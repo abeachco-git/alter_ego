@@ -5,15 +5,15 @@
 #include <string>
 
 namespace AlterEgo::SectionLayout {
-enum class Mode { Automatic, Narrow, Medium, Wide };
+enum class Mode { Wide, Narrow, Medium }; // Wide is the default, including zero-initialized preferences.
 inline constexpr const char* Name(Mode mode){
-    switch(mode){case Mode::Narrow:return "Narrow";case Mode::Medium:return "Medium";case Mode::Wide:return "Wide";default:return "Automatic";}
+    switch(mode){case Mode::Narrow:return "Narrow";case Mode::Medium:return "Medium";case Mode::Wide:return "Wide";default:return "Wide";}
 }
 inline Mode Parse(const std::string& value){
     if(value=="Narrow")return Mode::Narrow;
     if(value=="Medium")return Mode::Medium;
     if(value=="Wide")return Mode::Wide;
-    return Mode::Automatic;
+    return Mode::Wide; // includes legacy Automatic
 }
 inline int Limit(Mode mode,int wideLimit=4){
     return mode==Mode::Narrow?1:mode==Mode::Medium?2:std::max(1,wideLimit);
@@ -30,6 +30,12 @@ struct Card {
     bool fixed;
     bool visible;
 };
+// One consistent accumulation order for measuring exact-fit chip rows.
+inline float RequiredWidth(const std::vector<Card>& cards,float gap){
+    double width=0;bool first=true;
+    for(const auto& c:cards)if(c.visible){width+=double(c.minimum)+(first?0.0:double(gap));first=false;}
+    return static_cast<float>(width);
+}
 struct Placement {
     std::size_t index;
     int row;
@@ -45,16 +51,17 @@ inline Layout Pack(const std::vector<Card>& input, float width, float gap, int m
     Layout out;
     if (width <= 0) return out;
     std::vector<Card> row;
-    float used = 0;
+    double used = 0;
     auto flush = [&] {
         if (row.empty()) return;
         int flexible = 0;
         for (const auto& c : row) if (!c.fixed) ++flexible;
-        const float extra = flexible ? std::max(0.0f, width - used) / flexible : 0.0f;
-        float x = 0;
+        const double extra = flexible ? std::max(0.0, double(width) - used) / flexible : 0.0;
+        double x = 0;
         for (const auto& c : row) {
-            const float w = c.minimum + (c.fixed ? 0.0f : extra);
-            out.cards.push_back({c.index, out.rows, x, w});
+            const float left=static_cast<float>(std::min(x,double(width)));
+            const float w=static_cast<float>(std::clamp(double(c.minimum)+(c.fixed?0.0:extra),0.0,std::max(0.0,double(width)-left)));
+            out.cards.push_back({c.index,out.rows,left,w});
             x += w + gap;
         }
         ++out.rows;
@@ -64,8 +71,8 @@ inline Layout Pack(const std::vector<Card>& input, float width, float gap, int m
     for (auto c : input) {
         if (!c.visible) continue;
         c.minimum = std::clamp(c.minimum, 0.0f, width);
-        if (!row.empty() && (used + gap + c.minimum > width || (maxColumns>0 && static_cast<int>(row.size())>=maxColumns))) flush();
-        used += (row.empty() ? 0.0f : gap) + c.minimum;
+        if (!row.empty() && (used + gap + c.minimum > double(width)+0.001 || (maxColumns>0 && static_cast<int>(row.size())>=maxColumns))) flush();
+        used += double(row.empty() ? 0.0f : gap) + c.minimum;
         row.push_back(c);
     }
     flush();

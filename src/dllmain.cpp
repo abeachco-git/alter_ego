@@ -17429,7 +17429,7 @@ void AddonRender() {
             if (vaultVisible) {
                 vaultDemand.visible=g_WindowVisible;
                 g_MainTab = 3; // Keep original session tab ID.
-                AlterEgo::UI::BeginChild("##vault_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
+                AlterEgo::UI::BeginAnchoredListPane("##vault_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
                 RenderVault();
                 ImGui::EndChild();
                 RenderVaultStatusRow();
@@ -17443,7 +17443,7 @@ void AddonRender() {
                 ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (clearsVisible) {
                 g_MainTab = 6; // New session ID; do not renumber older tabs.
-                AlterEgo::UI::BeginChild("##clears_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
+                AlterEgo::UI::BeginAnchoredListPane("##clears_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
                 RenderClears();
                 ImGui::EndChild();
                 RenderClearsStatusRow();

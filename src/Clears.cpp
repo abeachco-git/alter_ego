@@ -1749,17 +1749,18 @@ static void RenderWingBanner(const std::string& wingShortName,const std::string&
     const int modifiers=int(isEmboldened)+int(isCallOfTheMists);
     const float gutter=ImGui::CalcTextSize(wingShortName.c_str()).x+gap+modifiers*(iconSize+gap)+gap;
     std::vector<SL::Card> measures;
-    float needed=0;
     for(size_t i=0;i<chips.size();++i){
         const auto& c=chips[i];
         const auto label=c.label+(c.bountyDate.empty()?"":" - "+c.bountyDate);
         float minimum=ImGui::CalcTextSize(label.c_str()).x+24.0f*scale;
-        measures.push_back({i,minimum,false,true});needed+=minimum+(i?gap:0.0f);
+        measures.push_back({i,minimum,false,true});
     }
     const float inner=std::max(1.0f,width-2*pad);
     const float compactWidth=std::max(0.0f,inner-gutter-fractionW-2*gap);
-    const bool compact=(mode==SL::Mode::Wide||mode==SL::Mode::Automatic)&&!chips.empty()&&needed<=compactWidth;
+    bool compact=mode==SL::Mode::Wide&&!chips.empty()&&SL::RequiredWidth(measures,gap)<=compactWidth;
     auto packed=SL::Pack(measures,compact?compactWidth:inner,gap,mode==SL::Mode::Narrow?1:0);
+    if(compact&&packed.rows!=1){compact=false;packed=SL::Pack(measures,inner,gap);}
+    // Wide retains the original single-row wing table, not a three-column cap.
     const float height=2*pad+rowH+(compact?0.0f:packed.rows*(rowH+gap));
     const ImVec2 end(origin.x+width,origin.y+height);
     CT::DrawGroup(dl,origin,end);
@@ -2212,7 +2213,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
 
     RenderGw2ServerDay();
     ImGui::Separator();
-    AlterEgo::UI::BeginChild("##VaultContentScroll", ImVec2(0, 0), false);
+    AlterEgo::UI::BeginAnchoredListResults("##VaultContentScroll");
 
     VaultPeriod daily,weekly,special;
     std::chrono::system_clock::time_point seasonEnd;
@@ -2261,7 +2262,7 @@ static constexpr const char* kClearLayoutKeys[]={"daily_fractals","daily_bountie
 static constexpr const char* kVaultLayoutKeys[]={"daily","weekly","special"};
 template<size_t N>
 static void ReadSectionLayouts(const nlohmann::json& j,const char* key,std::array<SL::Mode,N>& out,const char* const (&keys)[N]){
-    out.fill(SL::Mode::Automatic);
+    out.fill(SL::Mode::Wide);
     if(!j.contains(key)||!j[key].is_object())return;
     for(size_t i=0;i<N;++i)if(j[key].contains(keys[i])&&j[key][keys[i]].is_string())
         out[i]=SL::Parse(j[key][keys[i]].template get<std::string>());
@@ -2281,7 +2282,7 @@ static void LoadClearUiSettings() {
     // Older backups and missing settings keep the original visible default.
     g_ShowFractalNextResets = true;
     g_ShowBountyNextReset = true;
-    g_ClearLayouts.fill(SL::Mode::Automatic);g_VaultLayouts.fill(SL::Mode::Automatic);
+    g_ClearLayouts.fill(SL::Mode::Wide);g_VaultLayouts.fill(SL::Mode::Wide);
     g_ShowVaultAssistance = true;
     try {
         std::ifstream f(ClearUiSettingsPath());
@@ -2332,11 +2333,38 @@ static void SaveClearUiSettings() {
     } catch (...) {}
 }
 // Shared native heading target: collapse and context menu remain independent.
-static bool SectionLayoutMenu(SL::Mode& mode){
+enum class LayoutSection { Objectives, Bounties, Fractals, Wings, All };
+static const char* LayoutDescription(SL::Mode mode,LayoutSection section){
+    if(section==LayoutSection::Wings){
+        if(mode==SL::Mode::Narrow)return "Wing heading above individual encounter rows.";
+        if(mode==SL::Mode::Medium)return "Wing heading above measured encounter chips.";
+        return "Compact single-row wing table when all encounters fit; otherwise wrap below the heading.";
+    }
+    if(section==LayoutSection::Fractals){
+        if(mode==SL::Mode::Narrow)return "One card per row.";
+        if(mode==SL::Mode::Medium)return "Up to two measured cards per row.";
+        return "Fit up to four current cards or three forecast cards per row.";
+    }
+    if(section==LayoutSection::All){
+        if(mode==SL::Mode::Narrow)return "One objective or encounter per row.";
+        if(mode==SL::Mode::Medium)return "Two columns where applicable; grouped raid encounters.";
+        return "Use each section's widest safe layout, including the compact raid wing table.";
+    }
+    if(mode==SL::Mode::Narrow)return "One objective per row.";
+    if(mode==SL::Mode::Medium)return "Prefer two columns; fall back when space is limited.";
+    if(section==LayoutSection::Bounties)return "Prefer four columns; fall back when space is limited.";
+    return "Prefer three columns; fall back when space is limited.";
+}
+static bool LayoutChoice(SL::Mode choice,bool selected,LayoutSection section){
+    const bool clicked=ImGui::MenuItem(SL::Name(choice),nullptr,selected);
+    if(ImGui::IsItemHovered())AlterEgo::UI::Hint(LayoutDescription(choice,section));
+    return clicked;
+}
+static bool SectionLayoutMenu(SL::Mode& mode,LayoutSection section){
     bool changed=false;
     ImGui::TextDisabled("Section layout");
-    for(auto choice:{SL::Mode::Automatic,SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide})
-        if(ImGui::MenuItem(SL::Name(choice),nullptr,mode==choice)){mode=choice;changed=true;}
+    for(auto choice:{SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide})
+        if(LayoutChoice(choice,mode==choice,section)){mode=choice;changed=true;}
     return changed;
 }
 bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu){
@@ -2345,10 +2373,10 @@ bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu){
     mouseOverSubmenu=false;
     if(ImGui::BeginMenu("Set All Section Layouts")){
         mouseOverSubmenu=AlterEgo::UI::TabDropdownMenuHovered();
-        for(auto mode:{SL::Mode::Automatic,SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide}){
+        for(auto mode:{SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide}){
             const bool selected=vault?std::all_of(g_VaultLayouts.begin(),g_VaultLayouts.end(),[&](auto v){return v==mode;}):
                 std::all_of(g_ClearLayouts.begin(),g_ClearLayouts.end(),[&](auto v){return v==mode;});
-            if(ImGui::MenuItem(SL::Name(mode),nullptr,selected)){
+            if(LayoutChoice(mode,selected,vault?LayoutSection::Objectives:LayoutSection::All)){
                 if(vault)g_VaultLayouts.fill(mode);else g_ClearLayouts.fill(mode);
                 changed=true;
             }
@@ -2356,13 +2384,13 @@ bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu){
         ImGui::EndMenu();
     }
     if(ImGui::MenuItem("Reset Layout Preferences")){
-        if(vault)g_VaultLayouts.fill(SL::Mode::Automatic);else g_ClearLayouts.fill(SL::Mode::Automatic);
+        if(vault)g_VaultLayouts.fill(SL::Mode::Wide);else g_ClearLayouts.fill(SL::Mode::Wide);
         changed=true;
     }
     if(changed)SaveClearUiSettings();
     return changed;
 }
-static void CompletionHeadingInteraction(bool& expanded, SL::Mode& mode,const char* extraTip=nullptr){
+static void CompletionHeadingInteraction(bool& expanded, SL::Mode& mode,LayoutSection section,const char* extraTip=nullptr){
     const auto target=AlterEgo::CompletionTheme::BeginHeadingTarget("##section_heading_target");
     if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){expanded=!expanded;SaveClearUiSettings();}
     if(ImGui::IsItemHovered()){
@@ -2370,7 +2398,7 @@ static void CompletionHeadingInteraction(bool& expanded, SL::Mode& mode,const ch
         if(extraTip&&*extraTip)hint+="\n"+std::string(extraTip);
         AlterEgo::UI::Hint(hint.c_str());
     }
-    AlterEgo::UI::EntityContext("##section_layout",[&]{if(SectionLayoutMenu(mode))SaveClearUiSettings();});
+    AlterEgo::UI::EntityContext("##section_layout",[&]{if(SectionLayoutMenu(mode,section))SaveClearUiSettings();});
     AlterEgo::CompletionTheme::EndHeadingTarget(target);
 }
 static bool RenderVaultSectionToggle(int index, const char* title,
@@ -2402,7 +2430,7 @@ static bool RenderVaultSectionToggle(int index, const char* title,
         if (std::strftime(when, sizeof(when), "%a %b %d, %Y at %H:%M UTC", &utc))
             seasonTip="Wizard's Vault season ends: "+std::string(when);
     }
-    CompletionHeadingInteraction(g_VaultOpen[index],g_VaultLayouts[index],seasonTip.c_str());
+    CompletionHeadingInteraction(g_VaultOpen[index],g_VaultLayouts[index],LayoutSection::Objectives,seasonTip.c_str());
     ImGui::PopID();
     ImGui::PopID();
     return g_VaultOpen[index];
@@ -2436,18 +2464,19 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         const float nameW=ImGui::CalcTextSize(tile.name.c_str()).x;
         const float metaW=tile.metadata.empty()?0.0f:ImGui::CalcTextSize(tile.metadata.c_str()).x+gap;
         std::vector<SL::Card> chipMeasures;
-        float chipTotal=0;
         for(size_t j=0;j<tile.chips.size();++j){
             float w=ImGui::CalcTextSize(tile.chips[j].c_str()).x+2*pad;
-            chipMeasures.push_back({j,w,true,true});chipTotal+=w+(j?gap:0.0f);
+            chipMeasures.push_back({j,w,true,true});
         }
-        const bool inlineChips=nameW+metaW+(tile.chips.empty()?0.0f:gap+chipTotal)<=inner;
+        const float chipTotal=SL::RequiredWidth(chipMeasures,gap);
+        bool inlineChips=nameW+metaW+(tile.chips.empty()?0.0f:gap+chipTotal)<=inner;
+        auto cp=SL::Pack(chipMeasures,inlineChips?std::max(1.0f,chipTotal):inner,gap);
+        if(inlineChips&&cp.rows>1){inlineChips=false;cp=SL::Pack(chipMeasures,inner,gap);}
         const float labelWidth=inlineChips?std::max(1.0f,inner-metaW-(tile.chips.empty()?0.0f:gap+chipTotal)):inner;
         const float labelH=std::max(line,ImGui::CalcTextSize(tile.name.c_str(),nullptr,false,labelWidth).y);
-        auto cp=SL::Pack(chipMeasures,inlineChips?std::max(1.0f,chipTotal):inner,gap);
         const float chipX=inlineChips?pad+inner-chipTotal:pad;
         const float chipY=inlineChips?pad:pad+labelH+gap+(metaW?line+gap:0.0f);
-        const float height=2*pad+(inlineChips?std::max(labelH,chipH):
+        const float height=2*pad+(inlineChips?std::max(labelH,cp.rows?cp.rows*chipH+(cp.rows-1)*gap:line):
             labelH+(metaW?line+gap:0.0f)+(cp.rows?gap+cp.rows*chipH+(cp.rows-1)*gap:0.0f));
         rowHeights[item.row]=std::max(rowHeights[item.row],height);
         geoms.push_back({std::move(cp),labelH,chipX,chipY,metaW,inner,inlineChips});
@@ -2534,7 +2563,8 @@ static bool RenderClearSectionToggle(int index, const char* title,
     AlterEgo::CompletionTheme::SectionHeading(title, suffix, summary,
         summary ? AlterEgo::CompletionTheme::Text(summaryComplete)
                 : AlterEgo::CompletionTheme::kMetaText);
-    CompletionHeadingInteraction(g_ClearOpen[index],g_ClearLayouts[index]);
+    const LayoutSection kinds[]={LayoutSection::Fractals,LayoutSection::Bounties,LayoutSection::Objectives,LayoutSection::Wings};
+    CompletionHeadingInteraction(g_ClearOpen[index],g_ClearLayouts[index],kinds[index]);
     ImGui::PopID();
     return g_ClearOpen[index];
 }
@@ -2568,7 +2598,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
 
     RenderGw2ServerDay();
     ImGui::Separator();
-    AlterEgo::UI::BeginChild("##ClearsContentScroll", ImVec2(0, 0), false);
+    AlterEgo::UI::BeginAnchoredListResults("##ClearsContentScroll");
 
     std::vector<ClearEntry> dailyFractals,dailyBounties,weeklyWings;
     ClearEntry weeklyStrikes;

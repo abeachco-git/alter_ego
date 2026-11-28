@@ -14,7 +14,7 @@ int case_clears_rotation(int, char**) {
     std::vector<FractalCardLayout::Card> cards{
         {0,240,false,true},{1,260,false,true},{2,250,false,true},{3,150,true,true}};
     using namespace AlterEgo::SectionLayout;
-    assert(Parse("Wide")==Mode::Wide && Parse("invalid")==Mode::Automatic);
+    assert(Parse("Wide")==Mode::Wide && Parse("invalid")==Mode::Wide && Parse("Automatic")==Mode::Wide && Mode{}==Mode::Wide);
     assert(Columns(Mode::Narrow,1200,180,6)==1);
     assert(Columns(Mode::Medium,1200,180,6)==2);
     assert(Columns(Mode::Wide,350,180,6)==1);
@@ -25,6 +25,16 @@ int case_clears_rotation(int, char**) {
     assert(wrapped.rows==3 && wrapped.cards.size()==7);
     for(size_t i=0;i<wrapped.cards.size();++i){
         assert(wrapped.cards[i].index==i && wrapped.cards[i].x+wrapped.cards[i].width<=105.01f);
+    }
+    // Fractional font-scale exact fits must not wrap the final scale chip.
+    for(float scale:{0.85f,1.1f,1.33f,1.6f}){
+        std::vector<Card> measures;
+        for(size_t i=0;i<7;++i)measures.push_back({i,(18.f+float(i))*scale,true,true});
+        const float gap=4.f*scale,width=RequiredWidth(measures,gap);
+        auto exact=Pack(measures,width,gap);
+        assert(exact.rows==1&&exact.cards.size()==7);
+        assert(exact.cards.back().x+exact.cards.back().width<=width+0.001f);
+        assert(Pack(measures,width-1.f,gap).rows>1);
     }
     using namespace AlterEgo::RaidEncounterCatalog;
     assert(Display("Raid Bounty: Conjured Amalgamate")=="CA");
