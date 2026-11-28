@@ -1026,7 +1026,8 @@ static void RenderComponentNativeEditor(const std::string& kind,
         }
         if(kind=="legends"){
             std::vector<std::optional<uint32_t>> ownerThirds;
-            for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))ownerThirds.push_back(QualifiedStanceOwnerThird(specs));
+            const auto ownerSlots=AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255);
+            for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))ownerThirds.push_back(QualifiedStanceOwnerThird(specs,ownerSlots));
             const auto configuration=[&](size_t env,size_t position){
                 if(position==0){
                     ImGui::TextDisabled("Recorded template skills");

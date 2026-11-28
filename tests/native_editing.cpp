@@ -485,6 +485,17 @@ int case_native_editing(int,char**) {
         assert(Composable::CopyEditedForLoadout(wirelessGraph,"order","legends","private-wireless","Private captured order",wireless,error));
         assert(Composable::ValidateEditedRevenantContext(captured,wirelessGraph,context,canonical,error,resolve,reverse));
         assert(Composable::Find(wirelessGraph,"legends",capturedId)->data==capturedOriginal);
+        // A historically imported incompatible elite stance is not
+        // authorized for a new edit merely because its IDs are unchanged.
+        auto incompatible=captured;
+        auto* wrongBase=Composable::Find(incompatible,"base_build",incompatible.loadouts.front().refs.at("base_build"));
+        wrongBase->data["specializations"][2]["id"]=60;
+        const auto incompatibleOriginal=Composable::Find(incompatible,"legends",capturedId)->data;
+        auto invalidOrder=incompatibleOriginal;
+        assert(SkillEdit::ReorderRecordedStanceUtilities(invalidOrder,0,false,{1,0,2},resolve,canonical,reverse,60));
+        auto invalidGraph=incompatible;
+        Composable::Find(invalidGraph,"legends",capturedId)->data=invalidOrder;
+        assert(!Composable::ValidateEditedRevenantContext(incompatible,invalidGraph,context,canonical,error,resolve,reverse));
         // A mismatching second owner prevents shared mutation, even if the
         // first owner qualifies. The existing imported graph is not rewritten.
         auto mixed=graph;

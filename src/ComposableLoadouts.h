@@ -796,7 +796,10 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
             return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' has conflicting Legends.");
         for(size_t i=0;i<slots.values.size();++i){
             if(!slots.values[i])continue;
-            if(contextChanged||assigned||slots.values[i]!=previous.values[i]){
+            // Reordering is a new qualified edit even when the original
+            // recorded stance IDs are unchanged. Historical incompatible
+            // imports may be retained, not certified by a new edit.
+            if(contextChanged||assigned||order!=reordered.end()||slots.values[i]!=previous.values[i]){
                 if(!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))
                     return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' has incompatible or unverified Legends. Choose a compatible component.");
             }

@@ -7920,8 +7920,16 @@ static void RenderRevenantContextWarnings(const nlohmann::json& raw,const std::s
 }
 // Shared explicit reorder action for the Loadout and native Stances
 // editors. Evaluate cached membership only while the action menu is open.
-static std::optional<uint32_t> QualifiedStanceOwnerThird(const std::array<uint32_t,3>& specs){
-    return AlterEgo::GW2API::RevenantEliteContext(specs)?std::optional<uint32_t>(specs[2]):std::nullopt;
+static std::optional<uint32_t> QualifiedStanceOwnerThird(const std::array<uint32_t,3>& specs,
+    const AlterEgo::SkillEdit::CompanionProjection& slots){
+    using namespace AlterEgo;
+    const auto elite=GW2API::RevenantEliteContext(specs);
+    if(!elite)return std::nullopt;
+    const auto canonical=[](uint32_t id){return CanonicalCompanionIdentity(true,id);};
+    if(SkillEdit::QualifyLegends(slots,canonical).conflict)return std::nullopt;
+    for(size_t i=0;i<slots.values.size();++i)
+        if(slots.values[i]&&!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))return std::nullopt;
+    return specs[2];
 }
 static bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool inactive,
     const std::vector<std::optional<uint32_t>>& ownerThirds){
@@ -7966,7 +7974,7 @@ static void RenderLoadoutStanceUtilityActions(AlterEgo::SavedBuild& draft,size_t
     auto raw=RevenantTypedContext(draft,draft.CompanionSlots(true));
     raw["legend_codes"]=draft.CompanionPayload(true);
     if(!RenderRecordedStanceUtilityActions(raw,env,inactive,{QualifiedStanceOwnerThird(
-        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id})}))return;
+        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id},draft.CompanionSlots(true))}))return;
     if(inactive)draft.inactive_rev_skills=SkillEdit::ReadInactivePalettes(raw);
     else{
         const auto slots=SkillEdit::JsonDisplayBar(raw.at(env?"aquatic_skills":"skills"));
