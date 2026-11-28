@@ -843,11 +843,40 @@ INSERT INTO character_identity_pending VALUES('A',1);
     fixture.push_back({{"id",rune},{"location","Armory"},{"count",2}});
     auto mixed=ParseEquipment(Json{{"equipment",fixture}},"account-a","B");
     assert(mixed.size()==2&&mixed[0].id==rune&&mixed[0].count==2);
-    assert(InstalledObservation(mixed[1])&&mixed[1].id==rune&&mixed[1].count==4);
+    assert(InstalledObservation(mixed[1])&&mixed[1].id==rune&&mixed[1].count==6);
     assert(LocationLabel(mixed[1])=="Equipment / B / Installed (observed)");
     fixture.erase(fixture.end()-1);
     auto pure=ParseEquipment(Json{{"equipment",fixture}},"account-a","C");
     assert(pure.size()==1&&pure[0].count==6&&pure[0].character=="C");
+    // Reduced fixtures derived from live physical equipment responses:
+    // five sockets in inactive ordinary armor plus one standalone rune;
+    // one shared aquatic helm plus a distinct six-rune inactive stack.
+    const auto runeTotal=[&](const Json& rows){
+        int64_t n=0;
+        for(const auto& s:ParseEquipment(Json{{"equipment",rows}},"account-a","Hero"))
+            if(s.id==rune)n+=s.count;
+        return n;
+    };
+    Json mixedInactive=Json::array({Json{{"id",rune},{"count",1},{"location","Armory"},{"tabs",Json::array({1})}}});
+    for(int i=0;i<5;++i)mixedInactive.push_back({{"id",2000+i},{"count",1},{"location","Armory"},{"tabs",Json::array({1})},{"upgrades",Json::array({rune})}});
+    assert(runeTotal(mixedInactive)==6);
+    const Json aquaticAndStack=Json::array({
+        Json{{"id",3001},{"slot","HelmAquatic"},{"location","Equipped"},{"tabs",Json::array({1,2})},{"upgrades",Json::array({rune})}},
+        Json{{"id",rune},{"count",6},{"location","Armory"},{"tabs",Json::array({2})}}
+    });
+    assert(runeTotal(aquaticAndStack)==7);
+    fixture.push_back(aquaticAndStack[0]);
+    assert(runeTotal(fixture)==7);
+    assert(runeTotal(fixture)+runeTotal(mixedInactive)+runeTotal(aquaticAndStack)==20);
+    // A tab-only legendary reference can overlap explicit standalone stock,
+    // but must never subtract an independently installed ordinary socket.
+    Json ambiguous=aquaticAndStack;
+    ambiguous.push_back({{"id",4001},{"location","LegendaryArmory"},{"tabs",Json::array({2})},{"upgrades",Json::array({rune})}});
+    assert(runeTotal(ambiguous)==7);
+    const auto allSockets=ParseEquipment(Json::parse(R"({"equipment":[{"id":100,"slot":"WeaponA1","location":"Equipped","upgrades":[201,202],"infusions":[301,301]},{"id":101,"slot":"Amulet","location":"EquippedFromLegendaryArmory","tabs":[1],"infusions":[302]},{"id":102,"slot":"Sickle","location":"Equipped","upgrades":[401]},{"id":103,"slot":"Axe","location":"Equipped","upgrades":[401]},{"id":104,"slot":"Pick","location":"Equipped","upgrades":[401]}]})"),"account-a","Hero");
+    SocketCounts seenSockets;
+    for(const auto& s:allSockets)if(InstalledObservation(s))AddSocketCount(seenSockets,s.id,s.count);
+    assert(seenSockets.size()==5&&seenSockets.at(201)==1&&seenSockets.at(202)==1&&seenSockets.at(301)==2&&seenSockets.at(302)==1&&seenSockets.at(401)==3);
     const auto bankSockets=ParseArray(Json::parse(R"([null,{"id":20,"count":1,"upgrades":[30,30],"infusions":[31]}])"),"account-a","Bank");
     assert(bankSockets.size()==4&&bankSockets.back().id==20);
     assert(LocationLabel(bankSockets.front())=="Bank / Tab 1 / Slot 2 / Installed (observed)");

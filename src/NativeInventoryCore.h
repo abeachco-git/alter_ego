@@ -183,9 +183,11 @@ inline std::vector<Slot> ParseBags(const Json& j,const std::string& account,cons
 }
 // One ordinary physical equipment record may refer to several templates.
 // Legendary parent references are not stock, but their sockets are evidence.
-// Physical upgrade identity across legendary configurations is not exposed:
-// count the maximum simultaneous observations, never the sum across tabs,
-// and conservatively overlap separately reported items of the same ID.
+// Ordinary physical parent sockets and active legendary parent sockets are
+// distinct from explicitly reported inactive Armory stacks. Real equipment
+// responses contain both simultaneously, even for the same upgrade ID.
+// Inactive legendary socket references, if present, lack physical identity:
+// only retain a conservative excess over active sockets and standalone stock.
 using SocketCounts=std::map<uint32_t,int64_t>;
 inline void AddSocketCount(SocketCounts& counts,uint32_t id,int64_t count){
     auto& n=counts[id];
@@ -202,7 +204,7 @@ inline std::vector<Slot> ParseEquipment(const Json& j,const std::string& account
     const auto& equipment=j.at("equipment");
     if(!equipment.is_array())throw std::runtime_error("Invalid equipment response");
     std::vector<Slot> out;size_t i=0;
-    SocketCounts ordinary,standalone,unqualified;
+    SocketCounts ordinary,standalone,activeLegendary,unqualified;
     std::map<uint32_t,SocketCounts> legendaryTabs;
     for(const auto& raw:equipment){
         if(!raw.is_object())throw std::runtime_error("Invalid equipment row");
@@ -229,7 +231,10 @@ inline std::vector<Slot> ParseEquipment(const Json& j,const std::string& account
                 if(!list.is_array())throw std::runtime_error("Invalid equipment tabs");
                 for(const auto& tab:list)tabs.insert(ItemId(tab));
             }
-            if(tabs.empty()&&location=="EquippedFromLegendaryArmory")tabs.insert(0);
+            if(location=="EquippedFromLegendaryArmory"){
+                for(const auto& [id,n]:counts)AddSocketCount(activeLegendary,id,n);
+                continue;
+            }
             if(tabs.empty()){
                 // No template identity: a single row is evidence, but rows
                 // cannot safely be presumed to be simultaneous.
@@ -239,18 +244,26 @@ inline std::vector<Slot> ParseEquipment(const Json& j,const std::string& account
             continue;
         }
         for(const auto& [id,n]:counts)AddSocketCount(ordinary,id,n);
-        AddSocketCount(standalone,parsed.id,parsed.count);
+        if(location=="Armory"&&slot.empty())AddSocketCount(standalone,parsed.id,parsed.count);
         out.push_back(std::move(parsed));
     }
     for(const auto& [tab,counts]:legendaryTabs){
         (void)tab;
         for(const auto& [id,n]:counts)unqualified[id]=std::max(unqualified[id],n);
     }
-    for(const auto& [id,n]:unqualified)AddSocketCount(ordinary,id,n);
+    for(const auto& [id,n]:unqualified){
+        // Inactive legendary configurations may refer to upgrades already
+        // represented in active gear or standalone Armory stacks. Never let
+        // that ambiguity reduce the independently observed physical counts.
+        const auto active=activeLegendary[id];
+        const auto remaining=n>active?n-active:0;
+        const auto separate=standalone[id];
+        if(remaining>separate)AddSocketCount(ordinary,id,remaining-separate);
+    }
+    for(const auto& [id,n]:activeLegendary)AddSocketCount(ordinary,id,n);
     Slot parent;parent.account=account;parent.scope="Equipment";parent.character=character;
     for(const auto& [id,n]:ordinary){
-        const auto overlap=standalone[id];
-        if(n>overlap)out.push_back(InstalledSlot(parent,id,n-overlap,"equipment/"+std::to_string(id)));
+        if(n>0)out.push_back(InstalledSlot(parent,id,n,"equipment/"+std::to_string(id)));
     }
     return out;
 }
