@@ -13,6 +13,24 @@ int case_clears_rotation(int, char**) {
     // Actual visible cards determine wrapping and section height.
     std::vector<FractalCardLayout::Card> cards{
         {0,240,false,true},{1,260,false,true},{2,250,false,true},{3,150,true,true}};
+    using namespace AlterEgo::SectionLayout;
+    assert(Parse("Wide")==Mode::Wide && Parse("invalid")==Mode::Automatic);
+    assert(Columns(Mode::Narrow,1200,180,6)==1);
+    assert(Columns(Mode::Medium,1200,180,6)==2);
+    assert(Columns(Mode::Wide,350,180,6)==1);
+    assert(Pack(cards,1050,6,1).rows==4);
+    using namespace AlterEgo::RaidEncounterCatalog;
+    assert(Display("Raid Bounty: Conjured Amalgamate")=="CA");
+    assert(Display("Defeat the twin largos.")=="Twins");
+    assert(Find("Qadim")->wing!=Find("Qadim the Peerless")->wing);
+    assert(Display("Raid Bounty: Cardinal Adina")=="Adina");
+    assert(Display("Cull the bandits in the ruins.").empty());
+    for(int set=0;set<12;++set){
+        std::vector<std::string> bounty;
+        for(int col=3;col>=0;--col)bounty.push_back(std::string("Raid Bounty: ")+BountyName(set,col));
+        assert(FindDailyBountySet(bounty)==set);
+    }
+    assert(FindDailyBountySet({"CA","CA","Twins","Adina"})==-1);
     auto wide=FractalCardLayout::Pack(cards,1050,6);
     assert(wide.rows==1 && wide.cards.size()==4);
     assert(wide.cards.back().width==150 && wide.cards.back().x+150<=1050.01f);

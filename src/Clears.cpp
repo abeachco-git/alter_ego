@@ -1283,58 +1283,7 @@ static std::string ShortenFractalName(const std::string& name) {
 
 // Map verbose API encounter text to readable short names
 static std::string ShortenEncounterName(const std::string& text) {
-    static const std::unordered_map<std::string, std::string> nameMap = {
-        // W1 — Spirit Vale
-        {"Defeat the Vale Guardian.",                                      "Vale Guardian"},
-        {"Traverse the Spirit Woods.",                                     "Spirit Woods"},
-        {"Destroy Gorseval.",                                              "Gorseval"},
-        {"Cull the bandits to lure out the bandit leader.",                ""},
-        {"Defeat Sabetha the Saboteur.",                                   "Sabetha"},
-        // W2 — Salvation Pass
-        {"Defeat Slothasor.",                                              "Sloth"},
-        {"Protect the caged prisoners.",                                   "Trio"},
-        {"Cull the bandits in the ruins.",                                 ""},
-        {"Defeat Inquisitor Matthias Gabrel.",                             "Matthias"},
-        // W3 — Stronghold of the Faithful
-        {"Escort Glenna to the stronghold's courtyard.",                   "Escort"},
-        {"Defeat McLeod and breach the stronghold.",                       ""},
-        {"Destroy the Keep Construct.",                                    "Keep Construct"},
-        {"Traverse the Twisted Castle.",                                   "Twisted Castle"},
-        {"Defeat Xera.",                                                   "Xera"},
-        // W4 — Bastion of the Penitent
-        {"Defeat Cairn the Indomitable.",                                  "Cairn"},
-        {"Defeat the Mursaat Overseer.",                                   "Mursaat"},
-        {"Defeat Samarog.",                                                "Samarog"},
-        {"Free the prisoner from his bonds.",                              "Deimos"},
-        // W5 — Hall of Chains
-        {"Defeat the Soulless Horror.",                                    "Soulless Horror"},
-        {"Traverse the River of Souls.",                                   "River"},
-        {"Restore the Statue of Ice.",                                     "Broken King"},
-        {"Restore the Statue of Death and Resurrection.",                  "Eater"},
-        {"Restore the Statue of Darkness.",                                "Eyes"},
-        {"Defeat Dhuum.",                                                  "Dhuum"},
-        // W6 — Mythwright Gambit
-        {"Destroy the conjured amalgamate.",                               "CA"},
-        {"Make your way through the sorting and appraisal rooms.",         "Sorting"},
-        {"Defeat the twin largos.",                                        "Twins"},
-        {"Clear a path through Qadim's minions to the Mythwright Cauldron.", "Qadim's Minions"},
-        {"Defeat Qadim.",                                                  "Qadim"},
-        // W7 — Key of Ahdashim
-        {"Get Glenna and the key to Ahdashim's front gate.",               "Gate"},
-        {"Defeat Cardinal Adina.",                                         "Adina"},
-        {"Defeat Cardinal Sabir.",                                         "Sabir"},
-        {"Defeat Qadim the Peerless.",                                     "Qadim the Peerless"},
-        // W8 — Mount Balrior
-        {"Cleanse the camp of titanspawn.",                                "Camp"},
-        {"Defeat the sentient conduit.",                                   "Conduit"},
-        {"Defeat the blighted beast and his empowering allies.",           ""},
-        {"Defeat Decima.",                                                 "Decima"},
-        {"Defeat Greer.",                                                  "Greer"},
-        {"Defeat Ura.",                                                    "Ura"},
-    };
-    auto it = nameMap.find(text);
-    if (it != nameMap.end()) return it->second;
-    return text; // fallback to original
+    return AlterEgo::RaidEncounterCatalog::Display(text);
 }
 
 // Helper: render a done/not-done/unknown indicator
@@ -1423,30 +1372,8 @@ static std::string BountyToStrikeName(const std::string& name) {
 }
 
 static uint32_t BountyBossToWing(const std::string& bossName) {
-    static const std::unordered_map<std::string, uint32_t> map = {
-        // W1 Spirit Vale
-        {"Vale Guardian", 9128}, {"Gorseval", 9128}, {"Gorseval the Multifarious", 9128},
-        {"Sabetha", 9128}, {"Sabetha the Saboteur", 9128},
-        // W2 Salvation Pass
-        {"Slothasor", 9147}, {"Bandit Trio", 9147}, {"Matthias", 9147}, {"Matthias Gabrel", 9147},
-        // W3 Stronghold of the Faithful
-        {"Keep Construct", 9182}, {"Xera", 9182},
-        // W4 Bastion of the Penitent
-        {"Cairn", 9144}, {"Cairn the Indomitable", 9144},
-        {"Mursaat Overseer", 9144}, {"Samarog", 9144}, {"Deimos", 9144},
-        // W5 Hall of Chains
-        {"Soulless Horror", 9111}, {"Dhuum", 9111},
-        // W6 Mythwright Gambit
-        {"Conjured Amalgamate", 9120}, {"Twin Largos", 9120}, {"Largos", 9120}, {"Qadim", 9120},
-        // W7 Key of Ahdashim
-        {"Cardinal Adina", 9156}, {"Adina", 9156},
-        {"Cardinal Sabir", 9156}, {"Sabir", 9156},
-        {"Qadim the Peerless", 9156},
-        // W8 Mount Balrior
-        {"Greer", 9181}, {"Decima", 9181}, {"Ura", 9181},
-    };
-    auto it = map.find(bossName);
-    return (it != map.end()) ? it->second : 0;
+    const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(bossName);
+    return encounter && *encounter->label ? encounter->wing : 0;
 }
 
 static const char* WingExpansion(uint32_t wingId) {
@@ -1458,13 +1385,9 @@ static const char* WingExpansion(uint32_t wingId) {
     return "Raid";
 }
 
-static bool IsSecondaryRaidEncounter(const std::string& displayName) {
-    static const std::unordered_set<std::string> secondary = {
-        "Spirit Woods", "Trio", "Escort", "Twisted Castle",
-        "River", "Broken King", "Eater", "Eyes",
-        "Sorting", "Qadim's Minions", "Gate", "Camp", "Conduit"
-    };
-    return secondary.count(displayName) != 0;
+static bool IsSecondaryRaidEncounter(const std::string& name) {
+    const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(name);
+    return encounter && encounter->secondary;
 }
 
 // Unified one-line clear cell. Background artwork made the trackers visually
@@ -2861,6 +2784,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             std::string strikeName = wingId ? std::string() : BountyToStrikeName(display);
             std::string subtitle;
             if (wingId) {
+                display=AlterEgo::RaidEncounterCatalog::Display(display);
                 const char* wingShort = BountyWingShortName(wingId);
                 const char* wingFull  = BountyWingFullName(wingId);
                 if (wingShort && *wingShort) { subtitle = wingShort; }
@@ -3047,9 +2971,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 c.bitIndex = i;
                 c.parentAchievement = wing.id;
                 c.secondary = IsSecondaryRaidEncounter(shortEnc);
-                const std::string bountyKey =
-                    shortEnc == "CA" ? "Conjured Amalgamate" :
-                    shortEnc == "Twins" ? "Twin Largos" : shortEnc;
+                const std::string& bountyKey=wing.bitNames[i];
                 c.bountyDate = UpcomingBountyLabel(bountyKey, dailyBounties,
                     utcNow, weeklyEndUtc, bountyVerified, &c.dailyCompletedToday);
                 chips.push_back(c);

@@ -7,12 +7,14 @@
 // schedule and GW2Treasures live daily fractal listing. UTC throughout.
 // No network activity or user/account data is needed here.
 #include <array>
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <string>
 #include <vector>
+#include "RaidEncounterCatalog.h"
 
 namespace ClearsRotation {
 static constexpr int64_t kDay = 86400;
@@ -38,6 +40,11 @@ inline std::string Normalize(const std::string& name) {
     std::string s;
     for (unsigned char ch : name)
         if (std::isalnum(ch)) s.push_back(static_cast<char>(std::tolower(ch)));
+    // Raid identities use the same catalog as display labels; keep existing
+    // normalization tokens for the public rotation and compatibility tests.
+    if (const auto* raid=AlterEgo::RaidEncounterCatalog::Find(name);raid && *raid->canonical) {
+        s=AlterEgo::RaidEncounterCatalog::Fold(raid->canonical);
+    }
     // Wiki and weekly achievement names for the same encounter differ.
     if (s == "sloth") return "slothasor";
     if (s == "mursaat") return "mursaatoverseer";
@@ -51,6 +58,23 @@ inline std::string Normalize(const std::string& name) {
     if (s == "raidbountyvoiceandclawofthefallen") return "voiceandclawofthefallen";
     if (s.rfind("raidbounty", 0) == 0) return Normalize(s.substr(10));
     return s;
+}
+// Match exact unordered current four-bounty membership; reject ambiguous or
+// incomplete membership rather than silently trusting an absolute date anchor.
+inline int FindDailyBountySet(const std::vector<std::string>& current) {
+    if(current.size()!=4) return -1;
+    std::vector<std::string> live;
+    for(const auto& name:current) live.push_back(Normalize(name));
+    std::sort(live.begin(),live.end());
+    if(live.front().empty()||std::adjacent_find(live.begin(),live.end())!=live.end()) return -1;
+    int match=-1;
+    for(int set=0;set<12;++set){
+        std::vector<std::string> names;
+        for(int col=0;col<4;++col) names.push_back(Normalize(BountyName(set,col)));
+        std::sort(names.begin(),names.end());
+        if(names==live){if(match>=0)return -1;match=set;}
+    }
+    return match;
 }
 inline std::string DateLabel(int64_t midnightUtc) {
     std::time_t ts = static_cast<std::time_t>(midnightUtc);
