@@ -1752,212 +1752,75 @@ static uint32_t CurrentCallOfTheMistsWingId() {
 }
 
 
-static void RenderWingBanner(const std::string& wingShortName,    // e.g. "W4"
-                             const std::string& wingFullName,     // e.g. "Bastion of the Penitent"
-                             uint32_t wingId,
-                             int doneCount, int totalCount,
-                             bool fetched,
-                             const std::vector<WingEncChip>& chips,
-                             bool isEmboldened = false,
-                             bool isCallOfTheMists = false) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 cmin = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    float h = 52.0f;
-    ImVec2 cmax(cmin.x + w, cmin.y + h);
-
-    // A dark outer group separates wings, with brighter/dimmer shared
-    // item surfaces inside. Do not color the entire group when completed.
-    const bool fullyDone = fetched && totalCount > 0 && doneCount == totalCount;
-    AlterEgo::CompletionTheme::DrawGroup(dl, cmin, cmax);
-
-    // Top row text
-    float padX = 10.0f;
-    float topY = cmin.y + 6.0f;
-    // Roman
-    dl->AddText(ImVec2(cmin.x + padX, topY),
-        AlterEgo::CompletionTheme::Text(fullyDone), wingShortName.c_str());
-    // Name
-    ImVec2 wsSz = ImGui::CalcTextSize(wingShortName.c_str());
-    dl->AddText(ImVec2(cmin.x + padX + wsSz.x + 10.0f, topY),
-        AlterEgo::CompletionTheme::Text(fullyDone),
-        wingFullName.c_str());
-    ImVec2 nameSz = ImGui::CalcTextSize(wingFullName.c_str());
-    // Make the full wing heading a hover target on narrow windows too.
-    const ImVec2 restoredCursor = ImGui::GetCursorScreenPos();
-    ImGui::SetCursorScreenPos(ImVec2(cmin.x + padX, cmin.y + 2.0f));
-    ImGui::InvisibleButton("##wingHeadingHover",
-        ImVec2(wsSz.x + 10.0f + nameSz.x, 23.0f));
-    if (ImGui::IsItemHovered()) {
-        if(fetched) ImGui::SetTooltip("%s - %s\n%d / %d encounters completed",WingExpansion(wingId),wingFullName.c_str(),doneCount,totalCount);
-        else ImGui::SetTooltip("%s - %s\nUnverified",WingExpansion(wingId),wingFullName.c_str());
+static void RenderWingBanner(const std::string& wingShortName,const std::string& wingFullName,
+                             uint32_t wingId,int doneCount,int totalCount,bool fetched,
+                             const std::vector<WingEncChip>& chips,bool isEmboldened,bool isCallOfTheMists,SL::Mode mode){
+    namespace CT=AlterEgo::CompletionTheme;
+    auto* dl=ImGui::GetWindowDrawList();
+    const ImVec2 origin=ImGui::GetCursorScreenPos();
+    const float width=ImGui::GetContentRegionAvail().x;
+    if(width<=2.0f)return;
+    const float scale=ImGui::GetFontSize()/13.0f,pad=6.0f*scale,gap=4.0f*scale;
+    const float rowH=std::max(20.0f*scale,ImGui::GetTextLineHeight()+4.0f*scale),iconSize=16.0f*scale;
+    const std::string fraction=fetched?std::to_string(doneCount)+" / "+std::to_string(totalCount):"Unverified";
+    const float fractionW=ImGui::CalcTextSize(fraction.c_str()).x;
+    const int modifiers=int(isEmboldened)+int(isCallOfTheMists);
+    const float gutter=ImGui::CalcTextSize(wingShortName.c_str()).x+gap+modifiers*(iconSize+gap)+gap;
+    std::vector<SL::Card> measures;
+    float needed=0;
+    for(size_t i=0;i<chips.size();++i){
+        const auto& c=chips[i];
+        const auto label=c.label+(c.bountyDate.empty()?"":" - "+c.bountyDate);
+        float minimum=ImGui::CalcTextSize(label.c_str()).x+24.0f*scale;
+        measures.push_back({i,minimum,false,true});needed+=minimum+(i?gap:0.0f);
     }
+    const float inner=std::max(1.0f,width-2*pad);
+    const float compactWidth=std::max(0.0f,inner-gutter-fractionW-2*gap);
+    const bool compact=(mode==SL::Mode::Wide||mode==SL::Mode::Automatic)&&!chips.empty()&&needed<=compactWidth;
+    auto packed=SL::Pack(measures,compact?compactWidth:inner,gap,mode==SL::Mode::Narrow?1:0);
+    const float height=2*pad+rowH+(compact?0.0f:packed.rows*(rowH+gap));
+    const ImVec2 end(origin.x+width,origin.y+height);
+    CT::DrawGroup(dl,origin,end);
+    const bool complete=fetched&&totalCount>0&&doneCount==totalCount;
+    const float y=origin.y+pad,textY=y+(rowH-ImGui::GetTextLineHeight())*.5f;
+    const float fractionX=std::max(origin.x+pad,end.x-pad-fractionW);
+    const float iconStart=compact?origin.x+pad+ImGui::CalcTextSize(wingShortName.c_str()).x+gap:
+        std::max(origin.x+pad,fractionX-gap-modifiers*(iconSize+gap));
+    const float labelEnd=compact?iconStart:iconStart-gap;
+    const std::string title=compact?wingShortName:wingShortName+"  "+wingFullName;
+    const float labelW=std::max(1.0f,labelEnd-origin.x-pad);
+    dl->PushClipRect(ImVec2(origin.x+pad,y),ImVec2(origin.x+pad+labelW,y+rowH),true);
+    dl->AddText(ImVec2(origin.x+pad,textY),CT::Text(complete),title.c_str());
+    dl->PopClipRect();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x+pad,y));
+    ImGui::InvisibleButton("##wing_label",ImVec2(labelW,rowH));
+    if(ImGui::IsItemHovered())AlterEgo::UI::Hint((wingFullName+"\n"+WingExpansion(wingId)+"\n"+fraction).c_str());
     AlterEgo::UI::EntityContext("##wing_actions",[&]{AchievementReferenceActions(wingFullName,wingId);});
-    ImGui::SetCursorScreenPos(restoredCursor);
-    // Progress fraction (right-aligned)
-    char prog[32];
-    if(fetched) snprintf(prog, sizeof(prog), "%d / %d", doneCount, totalCount);
-    else snprintf(prog,sizeof(prog),"Unverified");
-    ImVec2 pSz = ImGui::CalcTextSize(prog);
-    ImU32 progCol = !fetched ? AlterEgo::CompletionTheme::kUnknownText : fullyDone ? AlterEgo::CompletionTheme::kCompleteText
-        : doneCount > 0 && doneCount < totalCount
-            ? AlterEgo::CompletionTheme::kInProgressGold
-            : AlterEgo::CompletionTheme::kAvailableText;
-    dl->AddText(ImVec2(cmax.x - padX - pSz.x, topY), progCol, prog);
-
-    // Weekly modifiers: unobtrusive, icon-only, with the full explanation
-    // on hover. These are independent of the wing's completion state.
-    if (isEmboldened || isCallOfTheMists) {
-        const float iconSz = 19.0f;
-        const float iconY = topY + (ImGui::GetTextLineHeight() - iconSz) * 0.5f;
-        float iconX = cmin.x + padX + wsSz.x + 10.0f + nameSz.x + 10.0f;
-        const float rightLimit = cmax.x - padX - pSz.x - 10.0f;
-        auto drawModifierIcon = [&](uint32_t iconId, const char* tooltip) {
-            if (iconX + iconSz > rightLimit) return;
-            const ImVec2 min(iconX, iconY);
-            const ImVec2 max(iconX + iconSz, iconY + iconSz);
-            Texture_t* tex = AlterEgo::IconManager::GetIcon(iconId);
-            if (tex && tex->Resource) {
-                dl->AddImage(tex->Resource, min, max);
-            } else {
-                dl->AddText(min, AlterEgo::CompletionTheme::kUnknownText, "?");
-            }
-            const ImVec2 previous = ImGui::GetCursorScreenPos();
-            ImGui::SetCursorScreenPos(min);
-            ImGui::PushID(static_cast<int>(iconId));
-            ImGui::InvisibleButton("##weeklyModifier", ImVec2(iconSz, iconSz));
-            if (ImGui::IsItemHovered()) AlterEgo::UI::Hint(tooltip);
-            ImGui::PopID();
-            ImGui::SetCursorScreenPos(previous);
-            iconX += iconSz + 6.0f;
-        };
-        if (isCallOfTheMists)
-            drawModifierIcon(AlterEgo::kCallOfTheMistsIcon,
-                "Call of the Mists - boss gold and XP are doubled this week.");
-        if (isEmboldened)
-            drawModifierIcon(AlterEgo::kEmboldenedIcon,
-                "Emboldened Mode - stacking buff for easier clears this week.");
-    }
-
-    // Encounter chips along the bottom
-    float chipsY = cmin.y + h - 22.0f;
-    float chipsX = cmin.x + padX;
-    float chipsW = w - padX * 2;
-    float chipH = 18.0f;
-    if (!chips.empty()) {
-        float gap = 4.0f;
-        std::vector<std::string> labels;
-        for (const auto& chip : chips) labels.push_back(chip.label);
-        const auto widths = AlterEgo::RaidChipWidths::Calculate(wingId, labels, chipsW, gap);
-        float chipX = chipsX;
-        for (size_t i = 0; i < chips.size(); i++) {
-            const float chipW = widths[i];
-            ImVec2 chmin(chipX, chipsY);
-            ImVec2 chmax(chmin.x + chipW, chmin.y + chipH);
-            chipX += chipW + gap;
-
-            DrawEncounterChip(dl, chips[i], chmin, chmax,
-                              /*dotRadius*/ 4.0f, /*showBountyDate*/ true);
-
-            // Hover area + tooltip with full encounter name
-            ImGui::SetCursorScreenPos(chmin);
-            ImGui::PushID(static_cast<int>(chips[i].bitIndex));
-            ImGui::InvisibleButton("##chip", ImVec2(chipW, chipH));
-            EncounterChipDetails(chips[i]);
-            ImGui::PopID();
+    float iconX=iconStart;
+    auto modifier=[&](bool enabled,uint32_t id,const char* tip){
+        if(!enabled)return;
+        const ImVec2 a(iconX,y+(rowH-iconSize)*.5f),b(a.x+iconSize,a.y+iconSize);
+        if(b.x<=fractionX){
+            Texture_t* tex=AlterEgo::IconManager::GetIcon(id);
+            if(tex&&tex->Resource)dl->AddImage(tex->Resource,a,b);else dl->AddText(a,CT::kUnknownText,"?");
+            ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(id));
+            ImGui::InvisibleButton("##modifier",ImVec2(iconSize,iconSize));
+            if(ImGui::IsItemHovered())AlterEgo::UI::Hint(tip);ImGui::PopID();
         }
-    }
-
-    // Final cursor advance for the whole banner
-    ImGui::SetCursorScreenPos(ImVec2(cmin.x, cmax.y + 1.0f));
-}
-
-// Compact wide-window raid layout: W1 [+modifiers] | encounter chips | 4/4.
-// Preserve original two-row wing banners as the narrow-window fallback.
-static void RenderCompactWingBanner(const std::string& wingShortName,
-                                   const std::string& wingFullName,
-                                   uint32_t wingId,
-                                   int doneCount, int totalCount, bool fetched,
-                                   const std::vector<WingEncChip>& chips,
-                                   bool isEmboldened, bool isCallOfTheMists) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 min = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    const float height = 29.0f;
-    const ImVec2 max(min.x + width, min.y + height);
-    const bool fullyDone = fetched && totalCount > 0 && doneCount == totalCount;
-    AlterEgo::CompletionTheme::DrawGroup(dl, min, max);
-    const float textY = min.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
-    const float leftX = min.x + 10.0f;
-    dl->AddText(ImVec2(leftX, textY),
-        AlterEgo::CompletionTheme::Text(fullyDone), wingShortName.c_str());
-
-    // Hovering W1, W2, etc. gives the full wing name and completion summary.
-    ImGui::SetCursorScreenPos(ImVec2(leftX - 3.0f, min.y + 2.0f));
-    ImGui::InvisibleButton("##wingLabel", ImVec2(31.0f, height - 4.0f));
-    if (ImGui::IsItemHovered()) {
-        if(fetched) ImGui::SetTooltip("%s - %s\n%d / %d encounters completed",WingExpansion(wingId),wingFullName.c_str(),doneCount,totalCount);
-        else ImGui::SetTooltip("%s - %s\nUnverified",WingExpansion(wingId),wingFullName.c_str());
-    }
-    AlterEgo::UI::EntityContext("##wing_actions",[&]{AchievementReferenceActions(wingFullName,wingId);});
-
-    // Keep both weekly modifier icons beside the abbreviated wing label.
-    float iconX = min.x + 40.0f;
-    auto modifier = [&](bool enabled, uint32_t iconId, const char* tip) {
-        if (!enabled) return;
-        const float iconSize = 16.0f;
-        const ImVec2 iMin(iconX, min.y + (height - iconSize) * 0.5f);
-        const ImVec2 iMax(iMin.x + iconSize, iMin.y + iconSize);
-        Texture_t* tex = AlterEgo::IconManager::GetIcon(iconId);
-        if (tex && tex->Resource) dl->AddImage(tex->Resource, iMin, iMax);
-        else dl->AddText(iMin, AlterEgo::CompletionTheme::kUnknownText, "?");
-        ImGui::SetCursorScreenPos(iMin);
-        ImGui::PushID(static_cast<int>(iconId));
-        ImGui::InvisibleButton("##wingModifier", ImVec2(iconSize, iconSize));
-        if (ImGui::IsItemHovered()) AlterEgo::UI::Hint(tip);
-        ImGui::PopID();
-        iconX += iconSize + 3.0f;
+        iconX+=iconSize+gap;
     };
-    modifier(isCallOfTheMists, AlterEgo::kCallOfTheMistsIcon,
-             "Call of the Mists - boss gold and XP are doubled this week.");
-    modifier(isEmboldened, AlterEgo::kEmboldenedIcon,
-             "Emboldened Mode - stacking buff for easier clears this week.");
-
-    char fraction[32];
-    if(fetched) snprintf(fraction, sizeof(fraction), "%d / %d", doneCount, totalCount);
-    else snprintf(fraction,sizeof(fraction),"Unverified");
-    const float fractionWidth = ImGui::CalcTextSize(fraction).x;
-    const ImU32 counterColor = !fetched ? AlterEgo::CompletionTheme::kUnknownText : fullyDone ? AlterEgo::CompletionTheme::kCompleteText
-        : doneCount > 0 ? AlterEgo::CompletionTheme::kInProgressGold
-        : AlterEgo::CompletionTheme::kAvailableText;
-    dl->AddText(ImVec2(max.x - fractionWidth - 9.0f, textY),
-                counterColor, fraction);
-
-    // Reserve an icon gutter on every wing so encounter columns align.
-    const float chipStart = min.x + 85.0f;
-    const float chipEnd = max.x - fractionWidth - 20.0f;
-    const float chipWTotal = ImMax(0.0f, chipEnd - chipStart);
-    const float gap = 4.0f;
-    if (!chips.empty() && chipWTotal > gap * (chips.size() - 1)) {
-        std::vector<std::string> labels;
-        for (const auto& chip : chips) labels.push_back(chip.label);
-        const auto widths = AlterEgo::RaidChipWidths::Calculate(wingId, labels, chipWTotal, gap);
-        float chipX = chipStart;
-        const float chipY = min.y + (height - 19.0f) * 0.5f;
-        for (size_t i = 0; i < chips.size(); ++i) {
-            const float chipW = widths[i];
-            const ImVec2 cMin(chipX, chipY);
-            const ImVec2 cMax(cMin.x + chipW, chipY + 19.0f);
-            chipX += chipW + gap;
-            DrawEncounterChip(dl, chips[i], cMin, cMax, 3.5f, true);
-            ImGui::SetCursorScreenPos(cMin);
-            ImGui::PushID(static_cast<int>(chips[i].bitIndex));
-            ImGui::InvisibleButton("##chip", ImVec2(chipW, 19.0f));
-            EncounterChipDetails(chips[i]);
-            ImGui::PopID();
-        }
+    modifier(isCallOfTheMists,AlterEgo::kCallOfTheMistsIcon,"Call of the Mists - boss gold and XP are doubled this week.");
+    modifier(isEmboldened,AlterEgo::kEmboldenedIcon,"Emboldened Mode - stacking buff for easier clears this week.");
+    dl->AddText(ImVec2(fractionX,textY),!fetched?CT::kUnknownText:complete?CT::kCompleteText:doneCount>0?CT::kInProgressGold:CT::kAvailableText,fraction.c_str());
+    for(const auto& pos:packed.cards){
+        const auto& chip=chips[pos.index];
+        const ImVec2 a(origin.x+pad+(compact?gutter:0.0f)+pos.x,y+(compact?0.0f:rowH+gap)+pos.row*(rowH+gap));
+        const ImVec2 b(a.x+pos.width,a.y+rowH);
+        DrawEncounterChip(dl,chip,a,b,3.5f*scale,true);
+        ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(chip.bitIndex));
+        ImGui::InvisibleButton("##chip",ImVec2(pos.width,rowH));EncounterChipDetails(chip);ImGui::PopID();
     }
-    ImGui::SetCursorScreenPos(ImVec2(min.x, max.y + 2.0f));
+    ImGui::SetCursorScreenPos(ImVec2(origin.x,end.y));ImGui::Dummy(ImVec2(0,2.0f));
 }
 
 // Get wing short name "W1"-"W8" from wing ID, fallback empty string.
@@ -2560,6 +2423,115 @@ static bool RenderVaultSectionToggle(int index, const char* title,
     ImGui::PopID();
     return g_VaultOpen[index];
 }
+struct ForecastTile { std::string name,metadata,tooltip; std::vector<std::string> chips; };
+static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& tiles,SL::Mode mode,int maxColumns){
+    namespace CT=AlterEgo::CompletionTheme;
+    if(tiles.empty())return;
+    ImGui::PushID(id);
+    const float scale=ImGui::GetFontSize()/13.0f,pad=6.0f*scale,gap=4.0f*scale;
+    const float line=ImGui::GetTextLineHeight(),chipH=line+4.0f*scale;
+    const ImVec2 origin=ImGui::GetCursorScreenPos();
+    const float width=ImGui::GetContentRegionAvail().x;
+    if(width<=1.0f){ImGui::PopID();return;}
+    auto* draw=ImGui::GetWindowDrawList();
+    std::vector<SL::Card> cards;
+    for(size_t i=0;i<tiles.size();++i){
+        const auto& tile=tiles[i];
+        float minimum=ImGui::CalcTextSize(tile.name.c_str()).x+2*pad;
+        if(!tile.metadata.empty())minimum+=gap+ImGui::CalcTextSize(tile.metadata.c_str()).x;
+        for(const auto& chip:tile.chips)minimum+=gap+ImGui::CalcTextSize(chip.c_str()).x+2*pad;
+        cards.push_back({i,minimum,false,true});
+    }
+    const auto layout=SL::Pack(cards,width,gap,SL::Limit(mode,maxColumns));
+    std::vector<float> rowHeights(layout.rows,0.0f);
+    struct Geometry{SL::Layout chips;float labelH,chipX,chipY,metadataW,inner;bool inlineChips;};
+    std::vector<Geometry> geoms;
+    for(const auto& item:layout.cards){
+        const auto& tile=tiles[item.index];
+        const float inner=std::max(1.0f,item.width-2*pad);
+        const float nameW=ImGui::CalcTextSize(tile.name.c_str()).x;
+        const float metaW=tile.metadata.empty()?0.0f:ImGui::CalcTextSize(tile.metadata.c_str()).x+gap;
+        std::vector<SL::Card> chipMeasures;
+        float chipTotal=0;
+        for(size_t j=0;j<tile.chips.size();++j){
+            float w=ImGui::CalcTextSize(tile.chips[j].c_str()).x+2*pad;
+            chipMeasures.push_back({j,w,true,true});chipTotal+=w+(j?gap:0.0f);
+        }
+        const bool inlineChips=nameW+metaW+(tile.chips.empty()?0.0f:gap+chipTotal)<=inner;
+        const float labelWidth=inlineChips?std::max(1.0f,inner-metaW-(tile.chips.empty()?0.0f:gap+chipTotal)):inner;
+        const float labelH=std::max(line,ImGui::CalcTextSize(tile.name.c_str(),nullptr,false,labelWidth).y);
+        auto cp=SL::Pack(chipMeasures,inlineChips?std::max(1.0f,chipTotal):inner,gap);
+        const float chipX=inlineChips?pad+inner-chipTotal:pad;
+        const float chipY=inlineChips?pad:pad+labelH+gap+(metaW?line+gap:0.0f);
+        const float height=2*pad+(inlineChips?std::max(labelH,chipH):
+            labelH+(metaW?line+gap:0.0f)+(cp.rows?gap+cp.rows*chipH+(cp.rows-1)*gap:0.0f));
+        rowHeights[item.row]=std::max(rowHeights[item.row],height);
+        geoms.push_back({std::move(cp),labelH,chipX,chipY,metaW,inner,inlineChips});
+    }
+    std::vector<float> ys(layout.rows,0.0f);
+    for(int i=1;i<layout.rows;++i)ys[i]=ys[i-1]+rowHeights[i-1]+gap;
+    for(size_t i=0;i<layout.cards.size();++i){
+        const auto& item=layout.cards[i];const auto& tile=tiles[item.index];const auto& g=geoms[i];
+        const ImVec2 a(origin.x+item.x,origin.y+ys[item.row]),b(a.x+item.width,a.y+rowHeights[item.row]);
+        CT::DrawRow(draw,a,b,false);
+        draw->PushClipRect(a,b,true);
+        const float labelWidth=g.inlineChips?std::max(1.0f,g.chipX-pad-g.metadataW-(tile.chips.empty()?0.0f:gap)):g.inner;
+        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(a.x+pad,a.y+pad+(g.inlineChips?(chipH-line)*.5f:0.0f)),CT::kAvailableText,tile.name.c_str(),nullptr,labelWidth);
+        if(!tile.metadata.empty()){
+            const float x=g.inlineChips?a.x+g.chipX-g.metadataW:a.x+pad;
+            const float y=g.inlineChips?a.y+pad+(chipH-line)*.5f:a.y+pad+g.labelH+gap;
+            draw->AddText(ImVec2(x,y),CT::kMetaText,tile.metadata.c_str());
+        }
+        for(const auto& c:g.chips.cards){
+            const ImVec2 cmin(a.x+g.chipX+c.x,a.y+g.chipY+c.row*(chipH+gap)),cmax(cmin.x+c.width,cmin.y+chipH);
+            draw->AddRectFilled(cmin,cmax,CT::kCompletedIndicator,2.0f);
+            const auto& text=tile.chips[c.index];
+            draw->AddText(ImVec2(cmin.x+std::max(0.0f,(c.width-ImGui::CalcTextSize(text.c_str()).x)*.5f),cmin.y+(chipH-line)*.5f),CT::kAvailableText,text.c_str());
+        }
+        draw->PopClipRect();
+        ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(item.index));
+        ImGui::InvisibleButton("##forecast",ImVec2(item.width,rowHeights[item.row]));
+        if(ImGui::IsItemHovered())AlterEgo::UI::Hint(tile.tooltip.c_str());
+        AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.name);});
+        ImGui::PopID();
+    }
+    if(!ys.empty())ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+ys.back()+rowHeights.back()));
+    ImGui::Dummy(ImVec2(0,2.0f));ImGui::PopID();
+}
+static void ForecastHeading(const std::string& label){
+    ImGui::TextColored(ImVec4(.64f,.74f,.86f,1),"%s",label.c_str());
+    if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Unverified rotation forecast; completion unknown.");
+}
+static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode mode,const std::string& label){
+    ForecastHeading(label);
+    std::vector<ForecastTile> daily,rec;
+    for(const char* name:set.dailies){
+        ForecastTile tile{name,"",FractalScales::DailyTooltip(name)+"\nUnverified forecast",{}};
+        for(int value:FractalScales::AllScales(name))tile.chips.push_back(std::to_string(value));
+        if(tile.chips.empty())tile.chips.push_back("?");
+        daily.push_back(std::move(tile));
+    }
+    for(size_t i=0;i<set.recScales.size();++i){
+        const std::string name=set.recNames[i],tier="T"+std::to_string(i+1),scale=std::to_string(set.recScales[i]);
+        rec.push_back({name,tier,"Recommended - "+name+"\n"+tier+" scale "+scale+"\nSpecific scale required; unverified forecast",{scale}});
+    }
+    ImGui::TextDisabled("Dailies");RenderForecastTiles("daily",daily,mode,3);
+    ImGui::TextDisabled("Recommended");RenderForecastTiles("rec",rec,mode,3);
+}
+static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label){
+    ForecastHeading(label);
+    if(set<0){ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");return;}
+    std::vector<ForecastTile> tiles;
+    for(int col=0;col<4;++col){
+        const std::string name=ClearsRotation::BountyName(set,col);
+        auto wing=BountyBossToWing(name);auto strike=BountyToStrikeName(name);
+        const auto display=wing?AlterEgo::RaidEncounterCatalog::Display(name):AlterEgo::StrikeDisplayName(strike.empty()?name:strike);
+        const std::string category=wing?BountyWingFullName(wing):AlterEgo::StrikePickerCategory(strike.empty()?name:strike);
+        tiles.push_back({display,wing?BountyWingShortName(wing):"",name+"\n"+category+"\nUnverified forecast",{}});
+    }
+    RenderForecastTiles("bounties",tiles,mode,4);
+}
+
 static std::string ClearCompletionSummary(bool verified,size_t done,size_t total){
     if(!verified || !total) return "Unverified";
     return std::to_string(done)+" / "+std::to_string(total)+" completed";
@@ -2657,11 +2629,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             const auto* forecast = ClearsRotation::NextFractalsFromLive(
                 priorT4Names);
             if (forecast) {
-                ImGui::TextDisabled("Forecast from yesterday (unverified; completion unknown):");
-                for (const char* name : forecast->dailies)
-                    ImGui::BulletText("%s", name);
-                ImGui::TextDisabled("Recommended: T1 %d, T2 %d, T3 %d",
-                    forecast->recScales[0], forecast->recScales[1], forecast->recScales[2]);
+                RenderFractalForecast(*forecast,g_ClearLayouts[0],"Forecast from yesterday (unverified)");
             } else {
                 ImGui::TextDisabled("  Today's daily API schedule is pending.");
             }
@@ -2751,65 +2719,8 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         const std::string date = ClearsRotation::BountyDateLabel(
             (ClearsRotation::FloorDay(utcNow) + 1) * ClearsRotation::kDay);
         ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.13f, 0.16f, 0.92f));
-        // The preview is a fixed-height read-only card, not a scroll area.
-        // Forward mouse-wheel scrolling to the surrounding Clears page.
-        if (AlterEgo::UI::BeginChild("##nextFractalPreview", ImVec2(0, 79.0f),
-                              true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-            ImGui::TextColored(ImVec4(0.64f, 0.74f, 0.86f, 1.0f),
-                "Next Reset - %s", date.c_str());
-            if (ImGui::IsItemHovered())
-                AlterEgo::UI::Hint("Unverified forecast from today's matched fractal rotation; future completion is unknown.");
-            if (next) {
-                // Two rows x four invisible columns. The left column holds
-                // the category; the other three hold daily maps / recs.
-                // Use normal bright text, keeping only the heading blue.
-                if (ImGui::BeginTable("##nextResetGrid", 4,
-                                      ImGuiTableFlags_SizingStretchProp)) {
-                    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, 105.0f);
-                    ImGui::TableSetupColumn("One", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableSetupColumn("Two", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableSetupColumn("Three", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::PushStyleColor(ImGuiCol_Text,
-                        ImGui::ColorConvertU32ToFloat4(
-                            AlterEgo::CompletionTheme::kAvailableText));
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Dailies");
-                    for (int i = 0; i < 3; ++i) {
-                        ImGui::TableSetColumnIndex(i + 1);
-                        ImGui::TextUnformatted(next->dailies[i]);
-                        if (ImGui::IsItemHovered()) {
-                            const std::string info =
-                                FractalScales::DailyTooltip(next->dailies[i]);
-                            AlterEgo::UI::Hint(info.c_str());
-                        }
-                    }
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Recommended");
-                    for (int i = 0; i < 3; ++i) {
-                        ImGui::TableSetColumnIndex(i + 1);
-                        // Match the current Recommended tooltip ordering:
-                        // tier, exact scale in parentheses, fractal name.
-                        const std::string label = "T" + std::to_string(i + 1) +
-                            " (" + std::to_string(next->recScales[i]) + ") " +
-                            next->recNames[i];
-                        ImGui::TextUnformatted(label.c_str());
-                        if (ImGui::IsItemHovered()) {
-                            const std::string info = "Recommended\n" + label +
-                                "\nSpecific scale required";
-                            AlterEgo::UI::Hint(info.c_str());
-                        }
-                    }
-                    ImGui::PopStyleColor();
-                    ImGui::EndTable();
-                }
-            } else {
-                ImGui::TextDisabled("Next reset forecast unavailable");
-                ImGui::TextDisabled("Today's daily schedule could not be verified.");
-            }
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleColor();
+        if(next)RenderFractalForecast(*next,g_ClearLayouts[0],"Next Reset - "+date+" (unverified)");
+        else ImGui::TextDisabled("Next reset forecast unavailable: today's rotation could not be matched.");
     }
 
     } // expanded section
@@ -2833,9 +2744,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     if (dailyBounties.empty()) {
         if (rolloverPending) {
             const int rotation = ClearsRotation::BountySet(utcNow);
-            ImGui::TextDisabled("Rotation forecast (not API-verified; completion unknown):");
-            for (int column = 0; column < 4; ++column)
-                ImGui::BulletText("%s", ClearsRotation::BountyName(rotation, column));
+            RenderBountyForecast(rotation,g_ClearLayouts[1],"Rotation forecast (unverified)");
         } else {
             ImGui::TextDisabled("  No data");
         }
@@ -2901,6 +2810,12 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         if (visibleCount == 0)
             ImGui::TextDisabled("  All daily bounties completed.");
         ImGui::Unindent(4.0f);
+    }
+    if(g_ShowBountyNextReset&&!dailyBounties.empty()&&utcNow>=dailyEpoch+ClearsReset::kResetBufferSeconds){
+        std::vector<std::string> names;for(const auto& entry:dailyBounties)names.push_back(entry.name);
+        const int current=ClearsRotation::FindDailyBountySet(names);
+        const auto date=ClearsRotation::BountyDateLabel((ClearsRotation::FloorDay(utcNow)+1)*ClearsRotation::kDay);
+        ImGui::Spacing();RenderBountyForecast(current<0?-1:(current+1)%12,g_ClearLayouts[1],"Next Reset - "+date+" (unverified)");
     }
 
     } // expanded section
@@ -3074,17 +2989,8 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             if (g_ClearsHideComplete && wingVerified && totalCount>0 && chips.empty()) continue;
             ++visibleWings;
             ImGui::PushID((int)wing.id);
-            if (ImGui::GetContentRegionAvail().x >= 830.0f) {
-                RenderCompactWingBanner(shortW ? shortW : "", cleanName,
-                    wing.id, doneCount, totalCount, wingVerified, chips,
-                    wing.id == embWingId, wing.id == cotmWingId);
-            } else {
-                RenderWingBanner(shortW ? shortW : "", cleanName,
-                    wing.id, doneCount, totalCount, wingVerified,
-                    chips,
-                    /*isEmboldened*/ wing.id == embWingId,
-                    /*isCallOfTheMists*/ wing.id == cotmWingId);
-            }
+            RenderWingBanner(shortW ? shortW : "",cleanName,wing.id,doneCount,totalCount,wingVerified,chips,
+                wing.id==embWingId,wing.id==cotmWingId,g_ClearLayouts[3]);
             ImGui::PopID();
         }
         if (visibleWings == 0)

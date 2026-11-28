@@ -30,6 +30,11 @@ inline std::vector<int> ForTier(const std::string& name, int tier) {
         if (Normalized(kNames[scale]) == target) scales.push_back(scale);
     return scales;
 }
+inline std::vector<int> AllScales(const std::string& name){
+    std::vector<int> out;
+    for(int tier=1;tier<=4;++tier){auto scales=ForTier(name,tier);out.insert(out.end(),scales.begin(),scales.end());}
+    return out;
+}
 inline std::string TierScales(const std::string& name, int tier) {
     const auto scales = ForTier(name, tier);
     std::string out = "T" + std::to_string(tier) + " (";

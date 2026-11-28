@@ -17671,6 +17671,7 @@ void AddonRender() {
                     chosen = true;
                 }
                 ImGui::Separator();
+                if(ImGui::MenuItem("Show Raid Bounty Next Reset",nullptr,ShowBountyNextReset())){ToggleBountyNextReset();chosen=true;}
                 chosen=RenderCompletionLayoutMenu(false)||chosen;
                 FinishTabDropdown(clearsMenu, chosen, hovered);
                 ImGui::EndPopup();

@@ -31,6 +31,12 @@ int case_clears_rotation(int, char**) {
         assert(FindDailyBountySet(bounty)==set);
     }
     assert(FindDailyBountySet({"CA","CA","Twins","Adina"})==-1);
+    for(int scale=1;scale<=100;++scale){
+        const auto* name=FractalScales::NameForScale(scale);assert(name);
+        const auto levels=FractalScales::AllScales(name);
+        assert(std::is_sorted(levels.begin(),levels.end()));
+        assert(std::find(levels.begin(),levels.end(),scale)!=levels.end());
+    }
     auto wide=FractalCardLayout::Pack(cards,1050,6);
     assert(wide.rows==1 && wide.cards.size()==4);
     assert(wide.cards.back().width==150 && wide.cards.back().x+150<=1050.01f);
