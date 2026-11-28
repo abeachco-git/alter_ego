@@ -56,6 +56,42 @@ int case_clears_rotation(int, char**) {
     const auto all=Pack(trailing,180,3,0,true,72);
     assert(all.rows==1&&all.cards.back().x+all.cards.back().width==180);
     using namespace AlterEgo::RaidEncounterCatalog;
+    // The original #873 lookup repeatedly folded the entire catalog on
+    // every query. Compare the bounded immutable index to that reference,
+    // including first-match alias precedence and progress-only entries.
+    const auto linearFind=[](const std::string& input)->const Encounter*{
+        const auto key=Fold(input);
+        if(key.empty())return nullptr;
+        for(const auto& entry:kEncounters)
+            if(key==Fold(entry.api)||(*entry.label&&(key==Fold(entry.label)||key==Fold(entry.canonical)||(*entry.alias&&key==Fold(entry.alias)))))return &entry;
+        return nullptr;
+    };
+    const auto& index=FoldedIndex();
+    const size_t indexSize=index.size();
+    for(const auto& entry:kEncounters){
+        for(const char* name:{entry.api,entry.label,entry.canonical,entry.alias}){
+            assert(Find(name)==linearFind(name));
+            const std::string prefixed=std::string("Raid Bounty: ")+name;
+            assert(Find(prefixed)==linearFind(prefixed));
+        }
+    }
+    for(const char* unknown:{"","Raid Bounty: ","not an encounter","Silent Surf","Guardian's Glade"})
+        assert(Find(unknown)==linearFind(unknown));
+    assert(&FoldedIndex()==&index&&index.size()==indexSize);
+    // Exact normalized schedule equivalence, including missing/duplicate
+    // membership and date boundaries in the existing cases below.
+    for(int set=0;set<12;++set){
+        auto sorted=NormalizedBounties()[set];
+        for(int col=0;col<4;++col)assert(sorted[col]==Normalize(BountyName(set,col)));
+        std::sort(sorted.begin(),sorted.end());
+        assert(sorted==SortedBountyMembership()[set]);
+    }
+    for(int set=0;set<15;++set){
+        std::array<std::string,3> names{};
+        for(size_t i=0;i<names.size();++i)names[i]=Normalize(Fractals(set).dailies[i]);
+        std::sort(names.begin(),names.end());
+        assert(names==NormalizedFractalMembership()[set]);
+    }
     assert(Display("CA",false)=="Conjured Amalgamate"&&Display("CA")=="CA");
     assert(Display("Twins",false)=="Twin Largos"&&Display("Cull the bandits in the ruins.",false).empty());
     assert(AlterEgo::StrikeDisplayName("Bears",false)=="Voice and Claw of the Fallen");

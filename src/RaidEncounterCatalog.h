@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cctype>
 #include <string>
+#include <unordered_map>
+#include <utility>
 namespace AlterEgo::RaidEncounterCatalog {
 struct Encounter { uint32_t wing; const char* api; const char* canonical; const char* label; const char* alias; bool secondary; };
 inline constexpr Encounter kEncounters[] = {
@@ -53,13 +55,30 @@ inline std::string Fold(const std::string& name) {
     if(out.rfind("raidbounty",0)==0) out.erase(0,10);
     return out;
 }
+// Only the bounded, immutable catalog is indexed. Do not memoize arbitrary
+// API/user strings. Preserve original catalog order for any shared alias.
+inline const auto& FoldedIndex() {
+    static const auto index=[] {
+        std::unordered_map<std::string,const Encounter*> result;
+        result.reserve(sizeof(kEncounters)/sizeof(kEncounters[0])*4);
+        for(const auto& entry:kEncounters) {
+            const auto add=[&](const char* name){
+                auto key=Fold(name);
+                if(!key.empty())result.emplace(std::move(key),&entry);
+            };
+            add(entry.api);
+            if(*entry.label){add(entry.label);add(entry.canonical);if(*entry.alias)add(entry.alias);}
+        }
+        return result;
+    }();
+    return index;
+}
 inline const Encounter* Find(const std::string& input) {
     const auto key=Fold(input);
     if(key.empty()) return nullptr;
-    for(const auto& entry:kEncounters) {
-        if(key==Fold(entry.api) || (*entry.label && (key==Fold(entry.label)||key==Fold(entry.canonical)||(*entry.alias && key==Fold(entry.alias))))) return &entry;
-    }
-    return nullptr;
+    const auto& index=FoldedIndex();
+    const auto found=index.find(key);
+    return found==index.end()?nullptr:found->second;
 }
 inline std::string Display(const std::string& name,bool compact=true) {
     if(const auto* e=Find(name)) return compact?e->label:e->canonical;
