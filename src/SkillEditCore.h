@@ -434,6 +434,12 @@ template<class Json> bool ValidStanceArchive(const Json& data){
     if(data.contains("rev_unresolved")){
         const auto slot=JsonDisplaySlot(data.at("rev_unresolved"),3);
         if(slot.evidence==SlotEvidence::Unrecorded||!slot.id)return false;
+        const auto active=ReadPaletteEvidence(data);
+        const auto inactive=ReadInactivePalettes(data);
+        for(size_t env=0;env<2;++env)if(slot.id&(1u<<env)){
+            if(HasSkillSelection(JsonDisplayBar(data.value(env?"aquatic_skills":"skills",Json::object()))))return false;
+            if(HasPaletteBarEvidence(active,env!=0)||(inactive&&HasInactivePaletteGroup(*inactive,env)))return false;
+        }
     }
     if(!data.contains("rev_stance_archive"))return true;
     const auto& archive=data.at("rev_stance_archive");
@@ -475,6 +481,16 @@ template<class Json> bool ValidStanceArchive(const Json& data){
         }
     }
     return true;
+}
+// Preserve core choices and retire only positively incompatible elite
+// selections. The original pair and bar are archived by the transition.
+template<class Json,class Canonical> Json ReconcileStanceChoices(Json pairs,const EliteContext& elite,Canonical canonical){
+    if(!elite||!pairs.is_array())return pairs;
+    const auto slots=JsonCompanionSlots(pairs,255);
+    for(size_t i=0;i<slots.values.size();++i)
+        if(slots.values[i]&&LegendSpecialization(canonical(slots.values[i]),elite)==ContextVerdict::Incompatible)
+            SetCompanionPayloadSlot(pairs,i,0);
+    return pairs;
 }
 // Archive only the environment whose exact pair or third specialization
 // changes; the other environment is untouched. An unresolved intermediate

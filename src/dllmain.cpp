@@ -10194,11 +10194,21 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     ImGui::Spacing();
 
     const auto& specSource=g_LibEditMode?g_EditDraft:build;
-    const bool recordedStanceContext=specSource.profession=="Revenant"&&AlterEgo::Composable::HasRecordedStanceSkills(RevenantTypedContext(specSource,specSource.CompanionSlots(true)));
-    RenderSpecializationGrid(specSource.specializations,specSource.profession,g_LibEditMode&&!recordedStanceContext,
+    RenderSpecializationGrid(specSource.specializations,specSource.profession,g_LibEditMode,
         [&](int slot,uint32_t next){
             const auto previous=AlterEgo::GW2API::QualifiedEliteId(g_EditDraft.profession,
                 {g_EditDraft.specializations[0].spec_id,g_EditDraft.specializations[1].spec_id,g_EditDraft.specializations[2].spec_id});
+            if(g_EditDraft.profession=="Revenant"){
+                auto candidate=g_EditDraft;
+                const auto priorThird=candidate.specializations[2].spec_id;
+                if(AlterEgo::SkillEdit::SetSpecialization(candidate.specializations,slot,next,
+                    [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;})){
+                    if(AlterEgo::GW2API::ReconcileDraftStanceSpecialization(candidate,priorThird)){
+                        g_EditDraft=std::move(candidate);MarkEditDirty();
+                    }else if(APIDefs)APIDefs->GUI_SendAlert("Stance context could not be qualified; specialization unchanged.");
+                }
+                return;
+            }
             if(AlterEgo::SkillEdit::SetSpecialization(g_EditDraft.specializations,slot,next,
                 [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;})){
                 const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(g_EditDraft,previous,!previous,&g_EditAutomaticSkillPruning);
@@ -10227,6 +10237,10 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
             std::vector<AlterEgo::SkillEdit::EliteContext>{};
         const bool stanceContextKnown=!legend||contexts.front().has_value();
         const auto renderConfiguration=[&](size_t env,size_t position){
+            const auto originalSlots=skillSrc.CompanionSlots(true);
+            if(slots.values[env*2]!=originalSlots.values[env*2]||slots.values[env*2+1]!=originalSlots.values[env*2+1]){
+                ImGui::TextDisabled("Requalifying configuration");return;
+            }
             if(AlterEgo::SkillEdit::UnresolvedStanceEnvironments(skillSrc.rev_stance_source)&(1u<<env)){
                 ImGui::TextDisabled("Configuration unresolved; previous context retained.");return;
             }

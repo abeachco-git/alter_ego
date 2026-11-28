@@ -450,6 +450,8 @@ inline bool RecordedRevenantContextsMatch(const Json& skills,const Json& aBase,c
     const auto active=SkillEdit::ReadPaletteEvidence(skills);
     const auto inactive=SkillEdit::ReadInactivePalettes(skills);
     const auto aThird=SkillEdit::ThirdSpecialization(aBase),bThird=SkillEdit::ThirdSpecialization(bBase);
+    if(skills.contains("rev_stance_archive")||skills.contains("rev_unresolved"))
+        if(!aThird||aThird!=bThird||aLegends!=bLegends)return false;
     if(!SkillEdit::RecordedPaletteContextIssues(skills,aLegends,aThird).empty()||
        !SkillEdit::RecordedPaletteContextIssues(skills,bLegends,bThird).empty())return false;
     for(size_t env=0;env<2;++env){
@@ -502,9 +504,12 @@ inline bool HasRecordedStanceSkills(const Json& data){
     const auto inactive=SkillEdit::ReadInactivePalettes(data);
     return inactive&&(HasInactivePaletteGroup(*inactive,0)||HasInactivePaletteGroup(*inactive,1));
 }
+inline bool HasContextualStanceConfiguration(const Json& data){
+    return HasRecordedStanceSkills(data)||data.contains("rev_stance_archive")||data.contains("rev_unresolved");
+}
 inline bool CurrentStancesReuseAllowed(const Document& doc,const Component& candidate,const Json& base){
     if(base.value("profession",std::string())!="Revenant")return false;
-    if(!HasRecordedStanceSkills(candidate.data))return true;
+    if(!HasContextualStanceConfiguration(candidate.data))return true;
     const auto legends=candidate.data.value("legend_codes",Json::array());
     if(!RecordedRevenantContextsMatch(candidate.data,base,legends,base,legends))return false;
     bool owned=false;
@@ -781,7 +786,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         const auto oldIds=oldBase?SkillEdit::ContextSpecializations(oldBase->data):std::array<uint32_t,3>{};
         const auto elite=context?context(ids):std::nullopt;
         const auto oldElite=context?context(oldIds):std::nullopt;
-        const bool contextChanged=elite!=oldElite||((!elite||!oldElite)&&ids!=oldIds);
+        const bool contextChanged=elite!=oldElite||ids[2]!=oldIds[2]||((!elite||!oldElite)&&ids!=oldIds);
         const bool assigned=!prior||prior->id!=part->id;
         const auto order=reordered.find(part->id);
         if(order!=reordered.end()&&(!elite||std::any_of(order->second.begin(),order->second.end(),
@@ -791,7 +796,12 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         const auto pairs=part->data.value("legend_codes",Json::array());
         if(assigned&&SkillEdit::HasDifferentRecordedPaletteContext(part->data,pairs,SkillEdit::ThirdSpecialization(base->data)))
             return Fail(error,"Recorded Stances belong to a different palette context.");
-        if(HasRecordedStanceSkills(part->data)){
+        if(prior&&HasContextualStanceConfiguration(prior->data)&&!transitioned.count(part->id)&&
+           (!assigned||!Find(before,"legends",part->id))&&
+           (contextChanged||prior->data.value("legend_codes",Json::array())!=pairs)&&
+           !transitionMatches(*prior,*part))
+            return Fail(error,"Stance selection or specialization requires a qualified contextual transition.");
+        if(HasContextualStanceConfiguration(part->data)){
             const auto* original=Find(before,"legends",part->id);
             const bool existingReplacement=assigned&&original;
             // Never certify stale recorded skills after changing the owner
@@ -828,7 +838,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         if(reordered.count(part.id))return Fail(error,"Utility reorder requires a verified Loadout owner context.");
         const auto* prior=Find(before,"legends",part.id);
         if(prior&&prior->data==part.data)continue;
-        if(prior&&HasRecordedStanceSkills(part.data)&&prior->data.value("legend_codes",Json::array())!=part.data.value("legend_codes",Json::array()))
+        if(prior&&HasContextualStanceConfiguration(part.data)&&prior->data.value("legend_codes",Json::array())!=part.data.value("legend_codes",Json::array()))
             return Fail(error,"Changing a recorded stance pair requires requalification of its skill configuration.");
         const auto slots=projection(&part),previous=projection(prior);
         if(SkillEdit::QualifyLegends(slots,canonical).conflict)

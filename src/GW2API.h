@@ -647,6 +647,7 @@ namespace AlterEgo {
         static uint16_t ResolveRevenantSkillPalette(uint32_t skill,uint32_t legend,int environment,int slot);
         static bool HasRevenantPalettePair(uint16_t palette,uint32_t skill);
         static bool TransitionDraftStances(SavedBuild& draft,const nlohmann::json& pairs,uint32_t previousThird);
+        static bool ReconcileDraftStanceSpecialization(SavedBuild& draft,uint32_t previousThird);
         static SkillEdit::RetrievedSkillProjection ProjectLiveSkills(const BuildTemplate& build,bool aquatic);
         static void CaptureLiveSkills(const BuildTemplate& build,SavedBuild& saved);
         static uint16_t GetPaletteIdFromSkill(const std::string& profession, uint32_t skill_id);

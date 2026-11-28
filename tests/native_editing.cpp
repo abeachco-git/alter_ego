@@ -519,6 +519,19 @@ int case_native_editing(int,char**) {
         assert(Composable::CopyEditedForLoadout(transitionedGraph,"order","legends","private-transition","Private transition",transition,error));
         assert(Composable::ValidateEditedRevenantContext(graph,transitionedGraph,context,canonical,error,resolve,reverse));
         assert(Composable::Find(transitionedGraph,"legends",stance)->data==original);
+        // Specialization changes preserve core choices and archive both
+        // affected environments. Replacing the owner cannot certify stale bars.
+        auto specialized=original;
+        const auto newPairs=SkillEdit::ReconcileStanceChoices(original["legend_codes"],context({1,2,60}),canonical);
+        assert(newPairs==Json::array({0,2,3,4}));
+        assert(SkillEdit::TransitionStanceContext(specialized,newPairs,34,60));
+        assert(SkillEdit::UnresolvedStanceEnvironments(specialized)==3);
+        auto specGraph=graph;
+        Composable::Find(specGraph,"base_build",specGraph.loadouts.front().refs.at("base_build"))->data["specializations"][2]["id"]=60;
+        Composable::Find(specGraph,"legends",stance)->data=specialized;
+        assert(Composable::ValidateEditedRevenantContext(graph,specGraph,context,canonical,error,resolve,reverse));
+        auto illegal=specialized;illegal["skills"]["heal"]=100;
+        assert(!SkillEdit::ValidStanceArchive(illegal));
         // A mismatching second owner prevents shared mutation, even if the
         // first owner qualifies. The existing imported graph is not rewritten.
         auto mixed=graph;

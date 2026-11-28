@@ -2536,7 +2536,10 @@ namespace AlterEgo {
             // Overlay exact raw evidence for omitted/trailing fields while
             // retaining deliberate typed utility edits in the current bar.
             for(const auto* key:{"skills","aquatic_skills"}){
-                if(!b.rev_stance_source.contains(key))continue;
+                if(!b.rev_stance_source.contains(key)){
+                    if(!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(bj.at(key))))bj.erase(key);
+                    continue;
+                }
                 const auto& raw=b.rev_stance_source.at(key);
                 if(!raw.is_object())continue;
                 const auto slots=SkillEdit::JsonDisplayBar(raw);
@@ -3030,6 +3033,9 @@ namespace AlterEgo {
         const auto selectionKind=draft.profession=="Revenant"?"legends":"skills";
         const bool skillsChanged=previousRefs.at(selectionKind)!=afterRefs.at(selectionKind);
         if(skillsChanged)pruning={};
+        if(rebased.profession=="Revenant"&&baseChanged&&!skillsChanged&&
+           !ReconcileDraftStanceSpecialization(rebased,draft.specializations[2].spec_id))
+            return Composable::Fail(error,"The new Base Build stance context could not be qualified.");
         const auto cleared=ReconcileDraftSkillSpecialization(rebased,previous,baseChanged||skillsChanged,&pruning);
         if(clearedSkills)*clearedSkills=cleared;
         if(automaticPruning)*automaticPruning=pruning;
@@ -3050,7 +3056,8 @@ namespace AlterEgo {
         return context->empty()?0u:specs[2];
     }
     bool GW2API::TransitionDraftStances(SavedBuild& draft,const json& pairs,uint32_t previousThird){
-        if(draft.profession!="Revenant")return false;
+        if(draft.profession!="Revenant"||!RevenantEliteContext({draft.specializations[0].spec_id,
+            draft.specializations[1].spec_id,draft.specializations[2].spec_id}))return false;
         auto raw=SerializeSavedBuild(draft);
         auto stance=SkillEdit::StancePayload(raw);
         // A missing raw source bar is not an explicit empty configuration.
@@ -3068,6 +3075,15 @@ namespace AlterEgo {
         draft.rev_active_palettes=projected.rev_active_palettes;draft.inactive_rev_skills=projected.inactive_rev_skills;
         draft.rev_inactive_context=projected.rev_inactive_context;draft.rev_stance_source=std::move(projected.rev_stance_source);
         return true;
+    }
+    bool GW2API::ReconcileDraftStanceSpecialization(SavedBuild& draft,uint32_t previousThird){
+        if(draft.profession!="Revenant")return false;
+        if(previousThird==draft.specializations[2].spec_id)return true;
+        const auto elite=RevenantEliteContext({draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id});
+        if(!elite)return false;
+        const auto pairs=SkillEdit::ReconcileStanceChoices(draft.CompanionPayload(true),elite,
+            [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;});
+        return TransitionDraftStances(draft,pairs,previousThird);
     }
     unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous,bool explicitReferenceChange,
         SkillEdit::DraftSkillPruning* automaticPruning){
@@ -3565,6 +3581,10 @@ namespace AlterEgo {
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             const auto* original=Composable::FindLoadout(doc,id);
+            const auto* originalBase=original?Composable::DirectComponent(doc,*original,"base_build"):nullptr;
+            const auto previousThird=originalBase?SkillEdit::ThirdSpecialization(originalBase->data):0u;
+            const bool stanceChanged=original&&refs.count("legends")&&original->refs.count("legends")&&
+                original->refs.at("legends")!=refs.at("legends");
             const bool baseChanged=original&&refs.count("base_build")&&
                 original->refs.at("base_build")!=refs.at("base_build");
             if(!NativeLibrary::SaveLoadoutReferenceDraft(doc,id,setId,fashionId,refs,error))return false;
@@ -3573,6 +3593,9 @@ namespace AlterEgo {
             json raw;SavedBuild draft;
             if(!selected||!Composable::Resolve(doc,*selected,raw,error)||!DeserializeSavedBuild(raw,draft))return false;
             const auto baseline=SerializeSavedBuild(draft);
+            if(draft.profession=="Revenant"&&!stanceChanged&&
+               !ReconcileDraftStanceSpecialization(draft,previousThird))
+                return Composable::Fail(error,"The new Base Build stance context could not be qualified.");
             ReconcileDraftSkillSpecialization(draft,std::nullopt,true);
             // Use the same private replacement and exact round-trip policy as
             // the graphical editor; never rewrite the old shared Skills.
