@@ -8,6 +8,10 @@
 #include "RefreshStatusCore.h"
 
 namespace AlterEgo::SectionRefresh {
+// Retained current-period evidence survives ordinary refresh failures.
+inline bool VerifiedPeriod(int64_t success,int64_t now,int64_t minimumEpoch){
+    return success>0&&success<=now&&success>=minimumEpoch;
+}
 // Period completion is valid only for the current verified epoch. The
 // caller retains ownership of reset evidence and monotonic retry clocks.
 inline RefreshStatus::Scope Inspect(int64_t success,int64_t now,int64_t interval,int64_t offset,
@@ -15,7 +19,7 @@ inline RefreshStatus::Scope Inspect(int64_t success,int64_t now,int64_t interval
     int64_t retryRemaining,bool automatic,bool manual=false,bool blocked=false){
     namespace F=RefreshEngine;
     RefreshStatus::Scope out;out.success=success;out.automatic=automatic;
-    const bool verified=success>0&&success<=now&&success>=minimumEpoch;
+    const bool verified=VerifiedPeriod(success,now,minimumEpoch);
     out.periodComplete=verified&&completed&&!retryPending&&!blocked&&now>=resetReadyAt;
     out.fresh=out.periodComplete||(!retryPending&&!blocked&&now>=resetReadyAt&&F::TimedFresh(success,now,interval,minimumEpoch));
     if(blocked||now<resetReadyAt){out.eligibility={F::WaitReason::ResetGrace,resetReadyAt,false};return out;}

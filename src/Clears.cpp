@@ -190,7 +190,7 @@ static bool g_VaultOpen[3] = {true, true, true}; // Daily, Weekly, Special
 static void LoadClearUiSettings();
 static void SaveClearUiSettings();
 static bool RenderVaultSectionToggle(int index, const char* title,
-                                     ImVec4 color, const char* suffix,
+                                     const char* suffix,
                                      const char* summary,
                                      bool summaryComplete,std::chrono::system_clock::time_point seasonEnd);
 static std::chrono::system_clock::time_point g_VaultLastDailyReset{};
@@ -229,7 +229,7 @@ static nlohmann::json CaptureVaultCacheLocked();
 static bool PersistVaultCache(const std::string& account,const nlohmann::json& snapshot);
 static void RenderClearsTabContent(const std::string& dailyResetStr, const std::string& weeklyResetStr);
 static void RenderVaultPeriodSection(int sectionIndex, const char* title, const char* resetLabel,
-                                     ImVec4 color, const VaultPeriod& period,std::chrono::system_clock::time_point seasonEnd);
+                                     const VaultPeriod& period,std::chrono::system_clock::time_point seasonEnd);
 static void RenderVaultTab(const std::string& dailyResetStr, const std::string& weeklyResetStr);
 
 // Calculate the most recent daily reset (00:00 UTC) before 'now'
@@ -1352,31 +1352,6 @@ static void RenderClearStatus(bool fetched, bool done, const char* label) {
 // Raid/strike rows now use CompletionTheme styling; historical loading-screen
 // JPEG banner resources are unused and deliberately excluded from this DLL.
 
-struct ThemeGrad { ImU32 a, b; };
-
-static ThemeGrad WingTheme(uint32_t wingId) {
-    switch (wingId) {
-        case 9128: return { IM_COL32(26, 58, 94, 255),  IM_COL32(74, 139, 201, 255) }; // W1 Spirit Vale (blue)
-        case 9147: return { IM_COL32(74, 26, 26, 255),  IM_COL32(160, 60, 50, 255)  }; // W2 Salvation Pass (red)
-        case 9182: return { IM_COL32(20, 60, 32, 255),  IM_COL32(80, 150, 80, 255)  }; // W3 Stronghold (green)
-        case 9144: return { IM_COL32(58, 26, 78, 255),  IM_COL32(107, 42, 143, 255) }; // W4 Bastion (purple)
-        case 9111: return { IM_COL32(28, 24, 38, 255),  IM_COL32(90, 80, 130, 255)  }; // W5 Hall of Chains (dark slate)
-        case 9120: return { IM_COL32(78, 38, 14, 255),  IM_COL32(200, 110, 30, 255) }; // W6 Mythwright (gold/fire)
-        case 9156: return { IM_COL32(74, 42, 20, 255),  IM_COL32(200, 154, 74, 255) }; // W7 Key of Ahdashim (tan)
-        case 9181: return { IM_COL32(56, 28, 16, 255),  IM_COL32(150, 70, 40, 255)  }; // W8 Mount Balrior
-    }
-    return { IM_COL32(28, 26, 32, 255), IM_COL32(60, 56, 70, 255) };
-}
-
-static ThemeGrad FractalTierTheme(const std::string& tier) {
-    if (tier == "T1")  return { IM_COL32(30, 70, 36, 255),   IM_COL32(110, 200, 122, 255) }; // green
-    if (tier == "T2")  return { IM_COL32(26, 60, 110, 255),  IM_COL32(110, 192, 224, 255) }; // blue
-    if (tier == "T3")  return { IM_COL32(80, 50, 14, 255),   IM_COL32(216, 161, 74, 255)  }; // orange
-    if (tier == "T4")  return { IM_COL32(70, 22, 22, 255),   IM_COL32(217, 106, 106, 255) }; // red
-    if (tier == "Rec") return { IM_COL32(58, 32, 78, 255),   IM_COL32(160, 110, 200, 255) }; // purple/gold-ish
-    return { IM_COL32(40, 36, 28, 255), IM_COL32(120, 100, 60, 255) };
-}
-
 // Map a bounty boss name to its raid wing id (for banner background + theme).
 // Returns 0 if unknown.
 static const char* BountyWingFullName(uint32_t wingId) {
@@ -1492,25 +1467,6 @@ static bool IsSecondaryRaidEncounter(const std::string& displayName) {
     return secondary.count(displayName) != 0;
 }
 
-static ThemeGrad StrikeTheme(const std::string& name) {
-    // Hash → pick from a curated palette of 8 themes so colours stay stable per strike
-    static const ThemeGrad palette[] = {
-        { IM_COL32(26, 78, 110, 255), IM_COL32(90, 203, 230, 255) }, // ice blue
-        { IM_COL32(110, 58, 20, 255), IM_COL32(255, 155, 58, 255) }, // ember
-        { IM_COL32(78, 26, 26, 255),  IM_COL32(200, 74, 94, 255)  }, // crimson
-        { IM_COL32(74, 74, 110, 255), IM_COL32(26, 26, 62, 255)   }, // void
-        { IM_COL32(110, 90, 30, 255), IM_COL32(228, 196, 122, 255)}, // gold dust
-        { IM_COL32(20, 70, 36, 255),  IM_COL32(100, 180, 100, 255)}, // verdant
-        { IM_COL32(60, 30, 80, 255),  IM_COL32(160, 80, 200, 255) }, // amethyst
-        { IM_COL32(20, 30, 50, 255),  IM_COL32(80, 110, 180, 255) }, // dusk
-    };
-    size_t h = std::hash<std::string>{}(name) % (sizeof(palette) / sizeof(palette[0]));
-    return palette[h];
-}
-
-// Render a single banner row (strike / generic clear). If widthOverride > 0,
-// use that width instead of the full available width (used for multi-column layouts).
-// Retain the bannerKey argument for existing caller compatibility only.
 // Unified one-line clear cell. Background artwork made the trackers visually
 // inconsistent and obscured labels; raid dates and completion remain visible.
 static ImU32 BountyDateColor(const std::string& date,
@@ -1529,15 +1485,12 @@ static ImU32 BountyDateColor(const std::string& date,
 }
 
 static void RenderClearBanner(const std::string& title, const std::string& subtitle,
-                              bool fetched, bool done, ThemeGrad theme,
+                              bool fetched, bool done,
                               const char* tooltip = nullptr,
                               float widthOverride = 0.0f,
-                              const std::string& bannerKey = "",
                               const std::string& bountyDate = "",
                               const char* fullTooltipTitle = nullptr,
-                              bool dailyCompletedToday = false) {
-    (void)theme;
-    (void)bannerKey;
+                              bool dailyCompletedToday = false, uint32_t parentAchievement = 0) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 pos = ImGui::GetCursorScreenPos();
     const float width = widthOverride > 0.0f ? widthOverride : ImGui::GetContentRegionAvail().x;
@@ -1568,8 +1521,9 @@ static void RenderClearBanner(const std::string& title, const std::string& subti
     ImGui::InvisibleButton("##clear", ImVec2(width, height));
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
-        ImGui::TextUnformatted(fullTooltipTitle && *fullTooltipTitle ?
-            fullTooltipTitle : title.c_str());
+        AlterEgo::UI::TooltipLine(fullTooltipTitle && *fullTooltipTitle ?
+            fullTooltipTitle : title.c_str(),AlterEgo::UI::TooltipTitle);
+        ImGui::TextDisabled("%s", !fetched ? "Unverified" : done ? "Completed" : "Remaining");
         if (!subtitle.empty()) ImGui::TextDisabled("%s", subtitle.c_str());
         if (tooltip && *tooltip) ImGui::TextWrapped("%s", tooltip);
         if (!bountyDate.empty())
@@ -1577,12 +1531,18 @@ static void RenderClearBanner(const std::string& title, const std::string& subti
                                "Daily bounty: %s", bountyDate.c_str());
         ImGui::EndTooltip();
     }
+    AlterEgo::UI::EntityContext("##clear_actions",[&]{
+        AchievementReferenceActions(fullTooltipTitle && *fullTooltipTitle ? fullTooltipTitle : title,parentAchievement);
+    });
     ImGui::Dummy(ImVec2(0, 1.0f));
 }
 
 struct WingEncChip {
     std::string label, fullName;
     bool done = false;                  // WEEKLY encounter completion
+    bool verified = false;
+    size_t bitIndex = 0;
+    uint32_t parentAchievement = 0;
     bool secondary = false;
     std::string bountyDate;             // independent DAILY bounty date
     bool dailyCompletedToday = false;   // only claimed today's bounty is gray
@@ -1593,17 +1553,20 @@ struct WingEncChip {
 static void DrawEncounterChip(ImDrawList* dl, const WingEncChip& chip,
                               ImVec2 chmin, ImVec2 chmax,
                               float dotRadius, bool showBountyDate) {
-    AlterEgo::CompletionTheme::DrawRow(dl, chmin, chmax, chip.done, 3.0f, chip.secondary);
+    const bool complete = chip.verified && chip.done;
+    AlterEgo::CompletionTheme::DrawRow(dl, chmin, chmax, complete, 3.0f, chip.secondary);
     const float dotX = chmin.x + 7.0f;
     const float dotY = chmin.y + (chmax.y - chmin.y) * 0.5f;
     AlterEgo::CompletionTheme::DrawCompleteMark(
-        dl, ImVec2(dotX, dotY), chip.done, dotRadius);
+        dl, ImVec2(dotX, dotY), complete, dotRadius);
+    if (!chip.verified) dl->AddText(ImVec2(chmin.x+3.0f,dotY-ImGui::GetTextLineHeight()*0.5f),
+        AlterEgo::CompletionTheme::kUnknownText,"?");
     const float labelX = dotX + dotRadius + 5.0f;
     const ImVec2 labelSize = ImGui::CalcTextSize(chip.label.c_str());
     const float labelY = chmin.y + (chmax.y - chmin.y - labelSize.y) * 0.5f;
     dl->PushClipRect(chmin, chmax, true);
     dl->AddText(ImVec2(labelX, labelY),
-        AlterEgo::CompletionTheme::Text(chip.done, chip.secondary), chip.label.c_str());
+        chip.verified ? AlterEgo::CompletionTheme::Text(complete, chip.secondary) : AlterEgo::CompletionTheme::kUnknownText, chip.label.c_str());
     if (showBountyDate && !chip.bountyDate.empty()) {
         const std::string date = " - " + chip.bountyDate;
         dl->AddText(ImVec2(labelX + labelSize.x, labelY),
@@ -1612,6 +1575,19 @@ static void DrawEncounterChip(ImDrawList* dl, const WingEncChip& chip,
     dl->PopClipRect();
 }
 
+
+static void EncounterChipDetails(const WingEncChip& chip) {
+    if (ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        AlterEgo::UI::TooltipLine(chip.fullName.c_str(),AlterEgo::UI::TooltipTitle);
+        ImGui::TextDisabled("%s",!chip.verified ? "Unverified" : chip.done ? "Completed" : "Remaining");
+        if (!chip.bountyDate.empty()) ImGui::Text("Daily raid bounty: %s",chip.bountyDate.c_str());
+        ImGui::EndTooltip();
+    }
+    AlterEgo::UI::EntityContext("##encounter_actions",[&]{
+        AchievementReferenceActions(chip.fullName,chip.parentAchievement);
+    });
+}
 
 // Pack visible daily cards by measured content width; Rec has fixed width.
 // Preserve the exact recommended scales and original card IDs.
@@ -1737,6 +1713,7 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
                 }
                 AlterEgo::UI::Hint(info.c_str());
             }
+            if (!card.recommended) AlterEgo::UI::EntityContext("##fractal_title_actions",[&]{AchievementReferenceActions(card.title);});
         }
         for (int tier = 0; tier < slots; ++tier) {
             const ClearEntry* entry = card.entries[tier];
@@ -1753,6 +1730,8 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
             AlterEgo::CompletionTheme::DrawCompleteMark(
                 draw, ImVec2(x + std::min(7.0f * scale, actualWidth * 0.5f), centerY), done,
                 std::min(3.0f * scale, actualWidth * 0.4f));
+            if (!entry || !fetched) draw->AddText(ImVec2(x+3.0f*scale,centerY-lineH*0.5f),
+                AlterEgo::CompletionTheme::kUnknownText,"?");
             const std::string& text = card.labels[tier];
             const ImU32 ink = !entry ? AlterEgo::CompletionTheme::kUnknownText
                 : !fetched ? AlterEgo::CompletionTheme::kUnknownText
@@ -1783,10 +1762,11 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
                         FractalScales::TierScales(card.title, tier + 1);
                 }
                 info += !entry ? "\nNo objective data" :
-                    !fetched ? "\nProgress unknown" :
+                    !fetched ? "\nUnverified" :
                     done ? "\nCompleted" : "\nRemaining";
                 AlterEgo::UI::Hint(info.c_str());
             }
+            if (entry) AlterEgo::UI::EntityContext("##fractal_actions",[&]{AchievementReferenceActions(entry->name,entry->id);});
             ImGui::PopID();
         }
         ImGui::PopID();
@@ -1794,92 +1774,6 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
     ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height + 2.0f));
     ImGui::Dummy(ImVec2(0, 1.0f));
 }
-
-// Compact single-row tier banner with inline chips — for recommended fractals.
-// Layout: [accent] [TIER] [title]   [chip][chip][chip]   X/Y
-static void RenderTierRow(const char* tierLabel,
-                          const std::string& title,
-                          int doneCount, int totalCount,
-                          bool fetched,
-                          ThemeGrad theme,
-                          ImU32 accentColor,
-                          const std::vector<WingEncChip>& chips) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 cmin = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    float h = 34.0f;
-    ImVec2 cmax(cmin.x + w, cmin.y + h);
-
-    // Outer group is dark; inner REC cells use the shared item backgrounds.
-    const bool fullyDone = fetched && totalCount > 0 && doneCount == totalCount;
-    AlterEgo::CompletionTheme::DrawGroup(dl, cmin, cmax);
-    (void)theme;
-
-    // Neutral group heading; no category-colored stripe.
-    (void)accentColor;
-
-    float padX = 10.0f;
-    float midY = cmin.y + h * 0.5f;
-
-    // Tier label (left, tier-coloured)
-    float tierX = cmin.x + padX;
-    ImVec2 tierSz = ImGui::CalcTextSize(tierLabel);
-    dl->AddText(ImVec2(tierX, midY - tierSz.y * 0.5f),
-        AlterEgo::CompletionTheme::kAvailableText, tierLabel);
-
-    // Title
-    float titleX = tierX + tierSz.x + 10.0f;
-    ImU32 titleCol = AlterEgo::CompletionTheme::Text(fullyDone);
-    ImVec2 titleSz = ImGui::CalcTextSize(title.c_str());
-    dl->AddText(ImVec2(titleX, midY - titleSz.y * 0.5f), titleCol, title.c_str());
-
-    // Progress (right)
-    char prog[32];
-    snprintf(prog, sizeof(prog), "%d / %d", doneCount, totalCount);
-    ImVec2 progSz = ImGui::CalcTextSize(prog);
-    ImU32 progCol = doneCount > 0 && doneCount < totalCount
-        ? AlterEgo::CompletionTheme::kInProgressGold
-        : AlterEgo::CompletionTheme::kMetaText;
-    float progX = cmax.x - padX - progSz.x;
-    dl->AddText(ImVec2(progX, midY - progSz.y * 0.5f), progCol, prog);
-
-    // Hit-test the whole row first (so chips can override with their own)
-    ImGui::InvisibleButton("##tierrow", ImVec2(w, h));
-
-    // Chips area between title and progress
-    float chipsStartX = titleX + titleSz.x + 12.0f;
-    float chipsEndX = progX - 10.0f;
-    float chipsW = chipsEndX - chipsStartX;
-    float chipH = 18.0f;
-    float chipY = midY - chipH * 0.5f;
-    if (!chips.empty() && chipsW > 40.0f) {
-        float gap = 4.0f;
-        float chipW = (chipsW - gap * (chips.size() - 1)) / (float)chips.size();
-        for (size_t i = 0; i < chips.size(); i++) {
-            ImVec2 chmin(chipsStartX + (chipW + gap) * i, chipY);
-            ImVec2 chmax(chmin.x + chipW, chmin.y + chipH);
-
-            DrawEncounterChip(dl, chips[i], chmin, chmax,
-                              /*dotRadius*/ 3.5f, /*showBountyDate*/ false);
-
-            // Per-chip hover (overlay on top of the row hit area)
-            ImGui::SetCursorScreenPos(chmin);
-            ImGui::PushID((int)i);
-            ImGui::InvisibleButton("##chip", ImVec2(chipW, chipH));
-            if (ImGui::IsItemHovered() && !chips[i].fullName.empty()) {
-                ImGui::BeginTooltip();
-                ImGui::TextUnformatted(chips[i].fullName.c_str());
-                ImGui::EndTooltip();
-                // Tooltip supplies hover feedback without creating a false completion border.
-            }
-            ImGui::PopID();
-        }
-    }
-
-    ImGui::SetCursorScreenPos(ImVec2(cmin.x, cmin.y + h));
-    ImGui::Dummy(ImVec2(0, 2));
-}
-
 
 // ============================================================
 // Weekly raid wing rotations (Emboldened / Call of the Mists)
@@ -1935,9 +1829,7 @@ static void RenderWingBanner(const std::string& wingShortName,    // e.g. "W4"
                              uint32_t wingId,
                              int doneCount, int totalCount,
                              bool fetched,
-                             ThemeGrad theme,
                              const std::vector<WingEncChip>& chips,
-                             const std::string& bannerKey = "",
                              bool isEmboldened = false,
                              bool isCallOfTheMists = false) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1950,7 +1842,6 @@ static void RenderWingBanner(const std::string& wingShortName,    // e.g. "W4"
     // item surfaces inside. Do not color the entire group when completed.
     const bool fullyDone = fetched && totalCount > 0 && doneCount == totalCount;
     AlterEgo::CompletionTheme::DrawGroup(dl, cmin, cmax);
-    (void)theme; // Neutral wing heading, like the other groups.
 
     // Top row text
     float padX = 10.0f;
@@ -1969,15 +1860,18 @@ static void RenderWingBanner(const std::string& wingShortName,    // e.g. "W4"
     ImGui::SetCursorScreenPos(ImVec2(cmin.x + padX, cmin.y + 2.0f));
     ImGui::InvisibleButton("##wingHeadingHover",
         ImVec2(wsSz.x + 10.0f + nameSz.x, 23.0f));
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s - %s\n%d / %d encounters completed",
-            WingExpansion(wingId), wingFullName.c_str(), doneCount, totalCount);
+    if (ImGui::IsItemHovered()) {
+        if(fetched) ImGui::SetTooltip("%s - %s\n%d / %d encounters completed",WingExpansion(wingId),wingFullName.c_str(),doneCount,totalCount);
+        else ImGui::SetTooltip("%s - %s\nUnverified",WingExpansion(wingId),wingFullName.c_str());
+    }
+    AlterEgo::UI::EntityContext("##wing_actions",[&]{AchievementReferenceActions(wingFullName,wingId);});
     ImGui::SetCursorScreenPos(restoredCursor);
     // Progress fraction (right-aligned)
     char prog[32];
-    snprintf(prog, sizeof(prog), "%d / %d", doneCount, totalCount);
+    if(fetched) snprintf(prog, sizeof(prog), "%d / %d", doneCount, totalCount);
+    else snprintf(prog,sizeof(prog),"Unverified");
     ImVec2 pSz = ImGui::CalcTextSize(prog);
-    ImU32 progCol = fullyDone ? AlterEgo::CompletionTheme::kCompleteText
+    ImU32 progCol = !fetched ? AlterEgo::CompletionTheme::kUnknownText : fullyDone ? AlterEgo::CompletionTheme::kCompleteText
         : doneCount > 0 && doneCount < totalCount
             ? AlterEgo::CompletionTheme::kInProgressGold
             : AlterEgo::CompletionTheme::kAvailableText;
@@ -2039,17 +1933,9 @@ static void RenderWingBanner(const std::string& wingShortName,    // e.g. "W4"
 
             // Hover area + tooltip with full encounter name
             ImGui::SetCursorScreenPos(chmin);
-            ImGui::PushID((int)i);
+            ImGui::PushID(static_cast<int>(chips[i].bitIndex));
             ImGui::InvisibleButton("##chip", ImVec2(chipW, chipH));
-            if (ImGui::IsItemHovered() && !chips[i].fullName.empty()) {
-                ImGui::BeginTooltip();
-                ImGui::TextUnformatted(chips[i].fullName.c_str());
-                if (!chips[i].bountyDate.empty())
-                    ImGui::Text("Daily raid bounty: %s", chips[i].bountyDate.c_str());
-                ImGui::EndTooltip();
-                // Brighten border on hover
-                // Tooltip supplies hover feedback without a completion-like border.
-            }
+            EncounterChipDetails(chips[i]);
             ImGui::PopID();
         }
     }
@@ -2081,10 +1967,11 @@ static void RenderCompactWingBanner(const std::string& wingShortName,
     // Hovering W1, W2, etc. gives the full wing name and completion summary.
     ImGui::SetCursorScreenPos(ImVec2(leftX - 3.0f, min.y + 2.0f));
     ImGui::InvisibleButton("##wingLabel", ImVec2(31.0f, height - 4.0f));
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s - %s\n%d / %d encounters completed",
-                          WingExpansion(wingId), wingFullName.c_str(),
-                          doneCount, totalCount);
+    if (ImGui::IsItemHovered()) {
+        if(fetched) ImGui::SetTooltip("%s - %s\n%d / %d encounters completed",WingExpansion(wingId),wingFullName.c_str(),doneCount,totalCount);
+        else ImGui::SetTooltip("%s - %s\nUnverified",WingExpansion(wingId),wingFullName.c_str());
+    }
+    AlterEgo::UI::EntityContext("##wing_actions",[&]{AchievementReferenceActions(wingFullName,wingId);});
 
     // Keep both weekly modifier icons beside the abbreviated wing label.
     float iconX = min.x + 40.0f;
@@ -2109,9 +1996,10 @@ static void RenderCompactWingBanner(const std::string& wingShortName,
              "Emboldened Mode - stacking buff for easier clears this week.");
 
     char fraction[32];
-    snprintf(fraction, sizeof(fraction), "%d / %d", doneCount, totalCount);
+    if(fetched) snprintf(fraction, sizeof(fraction), "%d / %d", doneCount, totalCount);
+    else snprintf(fraction,sizeof(fraction),"Unverified");
     const float fractionWidth = ImGui::CalcTextSize(fraction).x;
-    const ImU32 counterColor = fullyDone ? AlterEgo::CompletionTheme::kCompleteText
+    const ImU32 counterColor = !fetched ? AlterEgo::CompletionTheme::kUnknownText : fullyDone ? AlterEgo::CompletionTheme::kCompleteText
         : doneCount > 0 ? AlterEgo::CompletionTheme::kInProgressGold
         : AlterEgo::CompletionTheme::kAvailableText;
     dl->AddText(ImVec2(max.x - fractionWidth - 9.0f, textY),
@@ -2135,15 +2023,9 @@ static void RenderCompactWingBanner(const std::string& wingShortName,
             chipX += chipW + gap;
             DrawEncounterChip(dl, chips[i], cMin, cMax, 3.5f, true);
             ImGui::SetCursorScreenPos(cMin);
-            ImGui::PushID((int)i);
+            ImGui::PushID(static_cast<int>(chips[i].bitIndex));
             ImGui::InvisibleButton("##chip", ImVec2(chipW, 19.0f));
-            if (ImGui::IsItemHovered()) {
-                ImGui::BeginTooltip();
-                ImGui::TextUnformatted(chips[i].fullName.c_str());
-                if (!chips[i].bountyDate.empty())
-                    ImGui::Text("Daily raid bounty: %s", chips[i].bountyDate.c_str());
-                ImGui::EndTooltip();
-            }
+            EncounterChipDetails(chips[i]);
             ImGui::PopID();
         }
     }
@@ -2392,7 +2274,7 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
     const bool fullyClaimed = !period.objectives.empty() &&
         claimedCount == static_cast<int>(period.objectives.size()) &&
         earnedAA >= totalAA;
-    if (!RenderVaultSectionToggle(sectionIndex, title, color, suffix,
+    if (!RenderVaultSectionToggle(sectionIndex, title, suffix,
                                   summary, fullyClaimed,seasonEnd))
         return;
     if (period.objectives.empty()) {
@@ -2561,14 +2443,12 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         daily=g_VaultDaily;weekly=g_VaultWeekly;special=g_VaultSpecial;seasonEnd=g_VaultSeasonEnd;
     }
 
-    RenderVaultPeriodSection(0, "Daily Objectives", dailyResetStr.c_str(),
-        ImVec4(0.61f, 0.43f, 0.92f, 1.0f), daily,seasonEnd);
+    RenderVaultPeriodSection(0, "Daily Objectives", dailyResetStr.c_str(), daily,seasonEnd);
 
     ImGui::Spacing();
     ImGui::Separator();
 
-    RenderVaultPeriodSection(1, "Weekly Objectives", weeklyResetStr.c_str(),
-        ImVec4(0.91f, 0.78f, 0.29f, 1.0f), weekly,seasonEnd);
+    RenderVaultPeriodSection(1, "Weekly Objectives", weeklyResetStr.c_str(), weekly,seasonEnd);
 
     { // Always show Special, including pending/empty seasonal data.
         ImGui::Spacing();
@@ -2587,8 +2467,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
                 seasonLabel = "ended";
             }
         }
-        RenderVaultPeriodSection(2, "Special Objectives", seasonLabel.c_str(),
-            ImVec4(0.9f, 0.70f, 0.30f, 1.0f), special,seasonEnd);
+        RenderVaultPeriodSection(2, "Special Objectives", seasonLabel.c_str(), special,seasonEnd);
     }
     ImGui::EndChild();
 }
@@ -2651,10 +2530,9 @@ static void SaveClearUiSettings() {
     } catch (...) {}
 }
 static bool RenderVaultSectionToggle(int index, const char* title,
-                                     ImVec4 color, const char* suffix,
+                                     const char* suffix,
                                      const char* summary,
                                      bool summaryComplete,std::chrono::system_clock::time_point seasonEnd) {
-    (void)color;
     LoadClearUiSettings();
     ImGui::PushID("VaultSection");
     ImGui::PushID(index);
@@ -2685,11 +2563,14 @@ static bool RenderVaultSectionToggle(int index, const char* title,
     ImGui::PopID();
     return g_VaultOpen[index];
 }
+static std::string ClearCompletionSummary(bool verified,size_t done,size_t total){
+    if(!verified || !total) return "Unverified";
+    return std::to_string(done)+" / "+std::to_string(total)+" completed";
+}
 static bool RenderClearSectionToggle(int index, const char* title,
-                                     ImVec4 color, const char* suffix,
+                                     const char* suffix,
                                      const char* summary = nullptr,
                                      bool summaryComplete = false) {
-    (void)color;
     LoadClearUiSettings();
     ImGui::PushID(index);
     if (AlterEgo::CompletionTheme::CenteredSectionToggle(
@@ -2709,14 +2590,13 @@ static std::string UpcomingBountyLabel(const std::string& encounter,
                                        bool completionKnown,
                                        bool* dailyCompletedToday = nullptr) {
     if (dailyCompletedToday) *dailyCompletedToday = false;
-    if (!completionKnown) return "";
     const std::string date = ClearsRotation::NextBountyDate(
         encounter, utcNow, weeklyEndUtc);
     if (date.empty()) return "";
 
     // Only check today's DAILY achievement, never the weekly encounter bit.
     const int64_t todayUtc = ClearsRotation::FloorDay(utcNow) * ClearsRotation::kDay;
-    if (dailyCompletedToday && date == ClearsRotation::BountyDateLabel(todayUtc)) {
+    if (completionKnown && dailyCompletedToday && date == ClearsRotation::BountyDateLabel(todayUtc)) {
         const std::string boss = ClearsRotation::Normalize(encounter);
         for (const auto& entry : daily) {
             if (ClearsRotation::Normalize(entry.name) == boss && entry.done) {
@@ -2739,26 +2619,36 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     std::vector<ClearEntry> dailyFractals,dailyBounties,weeklyWings;
     ClearEntry weeklyStrikes;
     std::vector<std::string> priorT4Names;
-    bool fetched,rolloverPending;
+    std::array<std::time_t,4> sectionSuccess{};
+    bool rolloverPending;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         dailyFractals=g_DailyFractals;dailyBounties=g_DailyBounties;
         weeklyWings=g_WeeklyWings;weeklyStrikes=g_WeeklyStrikes;
         priorT4Names=g_ClearsPriorDailyT4Names;
-        fetched=g_ClearsFetched;rolloverPending=g_ClearsDailyRolloverPending;
+        sectionSuccess=g_ClearsSectionSuccess;rolloverPending=g_ClearsDailyRolloverPending;
     }
-    const int64_t utcNow = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    const int64_t weeklyEndUtc = std::chrono::duration_cast<std::chrono::seconds>(
-        (CalcLastWeeklyReset(std::chrono::system_clock::now()) +
-        std::chrono::hours(24 * 7)).time_since_epoch()).count();
+    const auto wallNow = std::chrono::system_clock::now();
+    const int64_t utcNow = ResetEpoch(wallNow);
+    const int64_t dailyEpoch = ResetEpoch(CalcLastDailyReset(wallNow));
+    const int64_t weeklyEpoch = ResetEpoch(CalcLastWeeklyReset(wallNow));
+    const int64_t weeklyEndUtc = weeklyEpoch + 7*86400;
+    const auto verified = [&](size_t i) {
+        return AlterEgo::SectionRefresh::VerifiedPeriod(sectionSuccess[i],utcNow,
+            (i<2 ? dailyEpoch : weeklyEpoch)+ClearsReset::kResetBufferSeconds);
+    };
+    const bool fractalVerified=verified(0), bountyVerified=verified(1),
+        raidsVerified=verified(2), strikesVerified=verified(3);
 
     // ---- Daily Fractals ----
     bool showFractals = true;
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", dailyResetStr.c_str());
-        showFractals = RenderClearSectionToggle(0, "Daily Fractals", ImVec4(0.3f, 0.7f, 0.9f, 1.0f), suffix);
+        const auto count = std::count_if(dailyFractals.begin(),dailyFractals.end(),[](const auto& e){return e.done;});
+        const auto summary = ClearCompletionSummary(fractalVerified,count,dailyFractals.size());
+        showFractals = RenderClearSectionToggle(0, "Daily Fractals", suffix, summary.c_str(),
+            fractalVerified && !dailyFractals.empty() && count==dailyFractals.size());
     }
 
     if (showFractals) {
@@ -2837,19 +2727,22 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 recommended.labels[t] = "?";
         }
         cards.push_back(std::move(recommended));
-        RenderDailyFractalCards(cards, fetched,
-                                g_ClearsHideComplete && fetched);
+        RenderDailyFractalCards(cards, fractalVerified,
+                                g_ClearsHideComplete && fractalVerified);
 
         // Uncategorized fractals (no tier) — show as plain rows
         for (const auto& e : dailyFractals) {
-            if (!e.tier.empty() || (g_ClearsHideComplete && fetched && e.done)) continue;
+            if (!e.tier.empty() || (g_ClearsHideComplete && fractalVerified && e.done)) continue;
             ImGui::Text("  ");
             ImGui::SameLine();
-            RenderClearStatus(fetched, e.done, e.name.c_str());
+            ImGui::PushID(static_cast<int>(e.id));
+            RenderClearStatus(fractalVerified, e.done, e.name.c_str());
+            AlterEgo::UI::EntityContext("##fractal_other_actions",[&]{AchievementReferenceActions(e.name,e.id);});
+            ImGui::PopID();
         }
         ImGui::Unindent(4.0f);
     }
-    if (fetched && g_ShowFractalNextResets) {
+    if (fractalVerified && g_ShowFractalNextResets) {
         std::vector<std::string> todaysT4;
         for (const auto& e : dailyFractals)
             if (e.tier == "T4")
@@ -2929,15 +2822,15 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         snprintf(suffix, sizeof(suffix), "(resets in %s)", dailyResetStr.c_str());
         char summary[64] = {};
         int completed = 0;
-        if (fetched && !dailyBounties.empty()) {
+        if (bountyVerified && !dailyBounties.empty()) {
             for (const auto& bounty : dailyBounties)
                 if (bounty.done) ++completed;
             snprintf(summary, sizeof(summary), "%d / %zu completed",
                 completed, dailyBounties.size());
         }
         showBounties = RenderClearSectionToggle(1, "Daily Raid Bounties",
-            ImVec4(0.9f, 0.6f, 0.3f, 1.0f), suffix,
-            summary[0] ? summary : nullptr,
+            suffix,
+            summary[0] ? summary : "Unverified",
             summary[0] && completed == static_cast<int>(dailyBounties.size()));
     }
 
@@ -2958,11 +2851,11 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         float halfWBnty = (availW - gapBnty) * 0.5f;
         size_t visibleCount = 0;
         for (const auto& e : dailyBounties)
-            if (!g_ClearsHideComplete || !fetched || !e.done) ++visibleCount;
+            if (!g_ClearsHideComplete || !bountyVerified || !e.done) ++visibleCount;
         size_t shown = 0;
         for (size_t i = 0; i < dailyBounties.size(); i++) {
             const auto& e = dailyBounties[i];
-            if (g_ClearsHideComplete && fetched && e.done) continue;
+            if (g_ClearsHideComplete && bountyVerified && e.done) continue;
             std::string display = e.name;
             if (display.find("Raid Bounty: ") == 0)
                 display = display.substr(13);
@@ -2970,8 +2863,6 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             uint32_t wingId = BountyBossToWing(display);
             std::string strikeName = wingId ? std::string() : BountyToStrikeName(display);
             std::string subtitle;
-            std::string bannerKey;
-            ThemeGrad theme;
             if (wingId) {
                 const char* wingShort = BountyWingShortName(wingId);
                 const char* wingFull  = BountyWingFullName(wingId);
@@ -2981,24 +2872,19 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                     subtitle += wingFull;
                 }
                 if (subtitle.empty()) subtitle = "Raid Bounty";
-                bannerKey = "wing:" + std::to_string(wingId);
-                theme = WingTheme(wingId);
             } else if (!strikeName.empty()) {
                 display = AlterEgo::StrikeDisplayName(strikeName);
                 subtitle = AlterEgo::StrikePickerCategory(strikeName);
-                bannerKey = "strike:" + strikeName;
-                theme = StrikeTheme(strikeName);
             } else {
                 subtitle = "Raid Bounty";
-                theme = ThemeGrad{ IM_COL32(60, 44, 20, 255), IM_COL32(200, 154, 74, 255) };
             }
 
-            ImGui::PushID((int)i);
+            ImGui::PushID(static_cast<int>(e.id));
             ImVec2 startPos = ImGui::GetCursorScreenPos();
             RenderClearBanner(display, subtitle,
-                fetched, e.done, theme,
+                bountyVerified, e.done,
                 /*tooltip*/ nullptr, /*widthOverride*/ halfWBnty,
-                bannerKey);
+                "",e.name.c_str(),false,e.id);
             ImGui::PopID();
 
             ++shown;
@@ -3023,7 +2909,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
         char summary[64] = {};
         int completed = 0;
-        if (fetched && weeklyStrikes.id != 0 &&
+        if (strikesVerified && weeklyStrikes.id != 0 &&
             !weeklyStrikes.bitNames.empty()) {
             for (size_t i = 0; i < weeklyStrikes.bitNames.size(); ++i)
                 if (i < weeklyStrikes.bitDone.size() &&
@@ -3032,8 +2918,8 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 completed, weeklyStrikes.bitNames.size());
         }
         showStrikes = RenderClearSectionToggle(2, "Weekly Strikes",
-            ImVec4(0.7f, 0.4f, 0.9f, 1.0f), suffix,
-            summary[0] ? summary : nullptr,
+            suffix,
+            summary[0] ? summary : "Unverified",
             summary[0] && completed == static_cast<int>(weeklyStrikes.bitNames.size()));
     }
 
@@ -3064,7 +2950,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             for (const size_t i : pickerOrder) {
                 const bool bitDone = i < weeklyStrikes.bitDone.size() &&
                     weeklyStrikes.bitDone[i];
-                if (g_ClearsHideComplete && fetched && bitDone) continue;
+                if (g_ClearsHideComplete && strikesVerified && bitDone) continue;
 
                 const std::string& name = weeklyStrikes.bitNames[i];
                 // Display aliases only: never change the source achievement
@@ -3083,17 +2969,17 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 bool dailyCompletedToday = false;
                 const std::string date = UpcomingBountyLabel(
                     isKela ? "Kela" : name, dailyBounties,
-                    utcNow, weeklyEndUtc, fetched, &dailyCompletedToday);
+                    utcNow, weeklyEndUtc, bountyVerified, &dailyCompletedToday);
 
                 if (shown % strikeColumns == 0) ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex((int)(shown % strikeColumns));
                 ImGui::PushID((int)i);
                 RenderClearBanner(displayName, subtitle,
-                    fetched, bitDone, StrikeTheme(name),
+                    strikesVerified && i < weeklyStrikes.bitDone.size(), bitDone,
                     /*tooltip*/ description,
                     /*widthOverride*/ ImGui::GetContentRegionAvail().x,
-                    /*bannerKey*/ "strike:" + name, date,
-                    /*fullTooltipTitle*/ fullTitle, dailyCompletedToday);
+                    date,
+                    /*fullTooltipTitle*/ fullTitle, dailyCompletedToday,weeklyStrikes.id);
                 ImGui::PopID();
                 ++shown;
             }
@@ -3103,9 +2989,9 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             ImGui::TableSetColumnIndex((int)(shown % strikeColumns));
             ImGui::PushID("vloxx");
             RenderClearBanner("Nexus", "Visions of Eternity",
-                /*fetched*/ false, /*done*/ false, StrikeTheme("Vloxx"),
+                /*fetched*/ false, /*done*/ false,
                 "Vloxx. Weekly clear not verified because the 14-bit Weekly Raid Encounters achievement excludes Nexus of Eternity.",
-                ImGui::GetContentRegionAvail().x, "strike:vloxx", "",
+                ImGui::GetContentRegionAvail().x, "",
                 "Nexus of Eternity");
             ImGui::PopID();
             ImGui::EndTable();
@@ -3128,7 +3014,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
         char summary[64] = {};
         int completed = 0, total = 0;
-        if (fetched && !weeklyWings.empty()) {
+        if (raidsVerified && !weeklyWings.empty()) {
             for (const auto& wing : weeklyWings)
                 for (size_t i = 0; i < wing.bitNames.size(); ++i)
                     if (!ShortenEncounterName(wing.bitNames[i]).empty()) {
@@ -3141,8 +3027,8 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                     completed, total);
         }
         showRaids = RenderClearSectionToggle(3, "Weekly Raids",
-            ImVec4(0.9f, 0.7f, 0.3f, 1.0f), suffix,
-            summary[0] ? summary : nullptr, total > 0 && completed == total);
+            suffix,
+            summary[0] ? summary : "Unverified", total > 0 && completed == total);
     }
 
     if (showRaids) {
@@ -3166,32 +3052,34 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 bool bitDone = (i < wing.bitDone.size()) ? wing.bitDone[i] : false;
                 ++totalCount;
                 if (bitDone) ++doneCount;
-                if (g_ClearsHideComplete && fetched && bitDone) continue;
+                if (g_ClearsHideComplete && raidsVerified && bitDone) continue;
                 WingEncChip c;
                 c.label = shortEnc;
                 c.fullName = wing.bitNames[i];
                 c.done = bitDone;
+                c.verified = raidsVerified && i < wing.bitDone.size();
+                c.bitIndex = i;
+                c.parentAchievement = wing.id;
                 c.secondary = IsSecondaryRaidEncounter(shortEnc);
                 const std::string bountyKey =
                     shortEnc == "CA" ? "Conjured Amalgamate" :
                     shortEnc == "Twins" ? "Twin Largos" : shortEnc;
                 c.bountyDate = UpcomingBountyLabel(bountyKey, dailyBounties,
-                    utcNow, weeklyEndUtc, fetched, &c.dailyCompletedToday);
+                    utcNow, weeklyEndUtc, bountyVerified, &c.dailyCompletedToday);
                 chips.push_back(c);
             }
 
-            if (g_ClearsHideComplete && fetched && chips.empty()) continue;
+            if (g_ClearsHideComplete && raidsVerified && chips.empty()) continue;
             ++visibleWings;
             ImGui::PushID((int)wing.id);
             if (ImGui::GetContentRegionAvail().x >= 830.0f) {
                 RenderCompactWingBanner(shortW ? shortW : "", cleanName,
-                    wing.id, doneCount, totalCount, fetched, chips,
+                    wing.id, doneCount, totalCount, raidsVerified, chips,
                     wing.id == embWingId, wing.id == cotmWingId);
             } else {
                 RenderWingBanner(shortW ? shortW : "", cleanName,
-                    wing.id, doneCount, totalCount, fetched,
-                    WingTheme(wing.id), chips,
-                    /*bannerKey*/ "wing:" + std::to_string(wing.id),
+                    wing.id, doneCount, totalCount, raidsVerified,
+                    chips,
                     /*isEmboldened*/ wing.id == embWingId,
                     /*isCallOfTheMists*/ wing.id == cotmWingId);
             }

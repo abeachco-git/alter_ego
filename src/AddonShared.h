@@ -35,6 +35,7 @@ extern AddonAPI_t* APIDefs;
 void CopyToClipboard(const std::string& text);
 // Explicit verified-name search, shared across game entity menus.
 void ReferenceWikiSearchAction(const std::string& name);
+void RequestAchievementNavigation(uint32_t achievementId);
 // Copy plain names without IDs, formatting or chat-link encoding.
 inline void CopyNameMenuItem(const std::string& name,const char* label="Copy Name",bool icon=true){
     if(!name.empty()&&(icon?AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Copy):ImGui::MenuItem(label)))CopyToClipboard(name);
@@ -49,6 +50,13 @@ inline void CopyNativeLinkMenuItem(const std::string& link,const char* label="Co
 inline void CopyEntityChatLink(AlterEgo::ChatLinkType kind,uint32_t id,const char* label="Copy Chat Link",
                               uint32_t skin=0,uint32_t upgrade1=0,uint32_t upgrade2=0){
     CopyNativeLinkMenuItem(AlterEgo::ChatLink::EncodeEntity(kind,id,skin,upgrade1,upgrade2),label);
+}
+// Exact parent identity is independent of a displayed encounter bit or alias.
+inline void AchievementReferenceActions(const std::string& name,uint32_t parentId=0){
+    CopyNameMenuItem(name);
+    ReferenceWikiSearchAction(name);
+    if(parentId && AlterEgo::UI::MenuAction("Open in Achievements",AlterEgo::UI::MenuIcon::Open))
+        RequestAchievementNavigation(parentId);
 }
 inline void CopyEntityMenu(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id){
     CopyNameMenuItem(name,"Copy Name",true);

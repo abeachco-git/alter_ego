@@ -14511,8 +14511,11 @@ static void ApplyAchievementNavigation(const AchFrame& frame,uint32_t achId) {
     g_AchExpandedInList.insert(achId);
     g_AchNavigateToId = achId;
 }
+void RequestAchievementNavigation(uint32_t achId){
+    if(achId) RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Achievement,achId));
+}
 static void NavigateToAchievement(const AchFrame&,uint32_t achId){
-    RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Achievement,achId));
+    RequestAchievementNavigation(achId);
 }
 
 static bool IsAchPinned(uint32_t id) {
@@ -14556,8 +14559,7 @@ static void RenderAchProgressBar(float fraction, const ImVec4& color, float heig
 
 static void AchievementNameContextMenu(const std::string& name){
     if(ImGui::BeginPopupContextItem("##ach_name_actions")){
-        CopyNameMenuItem(name);
-        ReferenceWikiSearchAction(name);
+        AchievementReferenceActions(name);
         ImGui::EndPopup();
     }
 }

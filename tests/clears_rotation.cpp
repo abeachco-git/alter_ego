@@ -1,5 +1,6 @@
 #include "../src/ClearsRotation.h"
 #include "../src/ClearsReset.h"
+#include "../src/SectionRefresh.h"
 #include "../src/ClearsPublicEpoch.h"
 #include "../src/FractalScales.h"
 #include "../src/FractalCardLayout.h"
@@ -36,6 +37,13 @@ int case_clears_rotation(int, char**) {
     assert(Due(reset - day, reset, reset + 60));
     assert(!Due(reset, reset, reset + 3600));
     assert(!GracePassed(reset,reset+59)&&GracePassed(reset,reset+60));
+    using AlterEgo::SectionRefresh::VerifiedPeriod;
+    assert(VerifiedPeriod(reset+60,reset+600,reset+60));
+    assert(!VerifiedPeriod(0,reset+600,reset+60));
+    assert(!VerifiedPeriod(reset+59,reset+600,reset+60));
+    assert(!VerifiedPeriod(reset+601,reset+600,reset+60));
+    assert(VerifiedPeriod(reset+60,reset+80000,reset+60));
+    assert(!VerifiedPeriod(reset+60,reset+86460,reset+86460));
     assert(LooksUnrotated({101, 102}, {102, 101}));
     assert(!LooksUnrotated({101, 102}, {101, 103}));
     assert(LooksUnrotated({101, 102}, {}));
