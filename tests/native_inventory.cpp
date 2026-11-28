@@ -678,6 +678,18 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(Toggle(overrides,"guild")&&Expanded(overrides,"guild",false));
         assert(!Expanded(overrides,"guild",true));
         assert(Reveal(overrides,"guild",true)&&Expanded(overrides,"guild",true));
+        // Library detail sections share the same explicit override policy;
+        // defaults differ, neither toggle changes the other section.
+        std::set<std::string> detailOverrides;
+        assert(!Expanded(detailOverrides,"components",false));
+        assert(Expanded(detailOverrides,"loadout",true));
+        assert(Toggle(detailOverrides,"components"));
+        assert(Expanded(detailOverrides,"components",false)&&Expanded(detailOverrides,"loadout",true));
+        assert(Toggle(detailOverrides,"loadout"));
+        const auto restored=detailOverrides;
+        assert(Expanded(restored,"components",false)&&!Expanded(restored,"loadout",true));
+        assert(Toggle(detailOverrides,"components")&&Toggle(detailOverrides,"loadout"));
+        assert(detailOverrides.empty()&&!Expanded(detailOverrides,"components",false)&&Expanded(detailOverrides,"loadout",true));
         assert(PathKey({"a","b:c","d"})==GroupKey({"a","b:c","d"}));
         assert(StorageRank("Bank")<StorageRank("Bags")&&StorageRank("Equipment")<StorageRank("Bags"));
         tree.Add(bank,"Account A",true,{{0,20},{1,1}});

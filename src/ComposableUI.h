@@ -1351,14 +1351,25 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
     using namespace AlterEgo;
     const auto& doc=ComponentUISnapshot();
     const auto* l=ComponentUIFindLoadout(doc,loadoutId);if(!l)return;
-    static bool expanded=false,wasEditing=false;
+    static bool wasEditing=false;
     static std::string lastId,inlineError;
     const bool editing=g_LibEditMode&&g_EditRefsReady&&loadoutId==g_EditDraftId;
-    if(editing&&(!wasEditing||lastId!=loadoutId)){expanded=true;inlineError.clear();}
+    if(editing&&(!wasEditing||lastId!=loadoutId))inlineError.clear();
     if(lastId!=loadoutId)inlineError.clear();
     lastId=loadoutId;wasEditing=editing;
     ImGui::PushID(loadoutId.c_str());
-    if(UI::DisclosureHeading("##loadout_selector",expanded,"Loadout Components"))expanded=!expanded;
+    ImGui::PushID("##loadout_selector");
+    bool expanded=GroupBrowse::Expanded(g_LibDetailSectionOverrides,"components",false);
+    bool toggle=CompletionTheme::CenteredSectionToggle(expanded,"Loadout Components");
+    CompletionTheme::SectionHeading("Loadout Components",nullptr);
+    const auto heading=CompletionTheme::BeginHeadingTarget("##section_heading_target");
+    toggle=ImGui::IsItemClicked(ImGuiMouseButton_Left)||toggle;
+    CompletionTheme::EndHeadingTarget(heading);
+    ImGui::PopID();
+    if(toggle&&GroupBrowse::Toggle(g_LibDetailSectionOverrides,"components")){
+        expanded=GroupBrowse::Expanded(g_LibDetailSectionOverrides,"components",false);
+        SaveSession();
+    }
     if(!expanded){ImGui::PopID();return;}
     if(editing){
         const bool locked=g_GearDialogOpen;

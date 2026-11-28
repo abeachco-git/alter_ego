@@ -924,6 +924,8 @@ static std::optional<std::vector<AlterEgo::SnowCrows::InfusionTotal>> g_SourceIn
 static bool g_LibDetailsFetched = false;
 static std::unordered_set<std::string> g_LibCollapsedProfessions; // session-persisted
 static std::set<std::string> g_ComponentCollapsedKinds;
+// Explicit presentation overrides, shared across all Loadouts and View/Edit.
+static std::set<std::string> g_LibDetailSectionOverrides;
 // Inline edit buffers — std::string + ImGui resize callback so long names
 // or notes are never silently truncated by a fixed buffer size.
 static std::string g_LibEditName;
@@ -1895,6 +1897,7 @@ static bool SaveSession() {
     j["lib_filter_modes"] = g_LibFilterModes;
     j["lib_collapsed_professions"] = g_LibCollapsedProfessions;
     j["component_collapsed_kinds"] = g_ComponentCollapsedKinds;
+    j["lib_detail_section_overrides"] = g_LibDetailSectionOverrides;
     if (!g_LibCompareBuildId.empty()) j["compare_saved_id"] = g_LibCompareBuildId;
     const auto compare=AlterEgo::CharacterIdentity::EncodeSelection(g_LibCompareSelection);
     const auto previous=AlterEgo::CharacterIdentity::EncodeSelection(g_LibComparePreviousSelection);
@@ -1962,6 +1965,11 @@ static void LoadSession() {
         if(j.contains("component_collapsed_kinds")&&j["component_collapsed_kinds"].is_array()&&j["component_collapsed_kinds"].size()<=32){
             g_ComponentCollapsedKinds.clear();
             for(const auto& kind:j["component_collapsed_kinds"])if(kind.is_string()&&kind.get<std::string>().size()<=64)g_ComponentCollapsedKinds.insert(kind.get<std::string>());
+        }
+        g_LibDetailSectionOverrides.clear();
+        if(j.contains("lib_detail_section_overrides")&&j["lib_detail_section_overrides"].is_array()){
+            for(const auto& key:j["lib_detail_section_overrides"])
+                if(key.is_string()&&(key=="components"||key=="loadout"))g_LibDetailSectionOverrides.insert(key.get<std::string>());
         }
         if (j.contains("compare_saved_id"))
             g_LibCompareBuildId = j["compare_saved_id"].get<std::string>();
@@ -10064,6 +10072,24 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
 
 namespace { static void RenderLoadoutComponentSelectors(const std::string& loadoutId); }
 static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
+    RenderLoadoutComponentSelectors(source.id);
+    ImGui::Spacing();
+    // Same heading, row metrics and full-label hit target as Clears/Vault.
+    namespace CT=AlterEgo::CompletionTheme;
+    namespace GB=AlterEgo::GroupBrowse;
+    ImGui::PushID("##loadout_visual_section");
+    bool expanded=GB::Expanded(g_LibDetailSectionOverrides,"loadout",true);
+    bool toggle=CT::CenteredSectionToggle(expanded,"Loadout");
+    CT::SectionHeading("Loadout",nullptr);
+    const auto heading=CT::BeginHeadingTarget("##section_heading_target");
+    toggle=ImGui::IsItemClicked(ImGuiMouseButton_Left)||toggle;
+    CT::EndHeadingTarget(heading);
+    ImGui::PopID();
+    if(toggle&&GB::Toggle(g_LibDetailSectionOverrides,"loadout")){
+        expanded=GB::Expanded(g_LibDetailSectionOverrides,"loadout",true);
+        SaveSession();
+    }
+    if(!expanded)return;
     auto build=source;
     // Try to resolve any placeholder traits (negative values from import without spec cache)
     // Safe to cast: we only mutate trait values from negative to positive
@@ -10071,7 +10097,6 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     // Re-resolve any item/stat names that weren't available at import time
     // (e.g. API rate-limited or offline). Queues async fetches for missing IDs.
     ResolveBuildItemNames(build);
-    RenderLoadoutComponentSelectors(source.id);
     const auto& metadataSource=g_LibEditMode?g_EditDraft:build;
     DemandSavedGearMetadata(metadataSource);
     AlterEgo::GW2API::FetchSpecDetailsAsync({metadataSource.specializations[0].spec_id,metadataSource.specializations[1].spec_id,metadataSource.specializations[2].spec_id});

@@ -379,7 +379,7 @@ Rollover validation: enforce propagation grace on actual daily/weekly requests, 
 | `library/library.db` | Authoritative Loadouts, components, equipment sets, Fashion | Portable export; verified SQLite backup before restore; never cache-reset |
 | `config/accounts.db` | Account GUID, display name, label, permissions, character identity registry and Expected Loadout preferences (not API keys) | Cold copy while unloaded; portable choices omit local IDs and credentials; portable restore intentionally relinks accounts |
 | Windows Credential Manager `AlterEgo/GW2/<account GUID>` | API keys | Never exported; re-enter keys after moving machines |
-| `config/settings.json`, `session.json`, `char_sort.json`, `clears_ui.json` | Preferences, wallet pins, UI state | Portable Other group, atomic staged writes |
+| `config/settings.json`, `session.json`, `char_sort.json`, `clears_ui.json` | Preferences, wallet pins, UI state (including independent Library detail section overrides) | Portable Other group, atomic staged writes |
 | `config/character_activity.json` | Durable activity and login history; per-scope verification/attempt state | Preserve on cache reset; only login history projection exported; unreadable originals retained |
 | `config/character_loadouts.json` | Staged portable or legacy Loadout preferences | Preserve pending recovery; verified durable assignments live in the account registry |
 | `library/ach_tracked.json`, `login_times.json`, `character_logins.json` | Achievement pins and staged/legacy login history | Portable Other group; newer login observations win |
