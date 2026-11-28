@@ -90,7 +90,25 @@ int case_composable_loadouts(int, char**) {
                category == "skill" && id == 2 ? "Chilled to the Bone!" : "";
     };
     assert(SuggestComponentName("base_build", Json{{"profession","Necromancer"},
-        {"specializations",Json::array({Json{{"id",1}}})}}, lookup) == "Necromancer / Spite");
+        {"specializations",Json::array({Json{{"id",1}}})}}, lookup) == "[Necromancer] Spite");
+    {
+        const auto names=[](const std::string& category,uint32_t id)->std::string{
+            if(category=="spec_class")return id==34?"Necromancer:elite":id==60?"Engineer:elite":"Necromancer:core";
+            if(category!="spec")return {};
+            if(id==1)return "Spite";if(id==2)return "Soul Reaping";if(id==34)return "Reaper";
+            if(id==60)return "Other elite";return "Curses";
+        };
+        auto base=[](uint32_t a,uint32_t b,uint32_t c){
+            return Json{{"profession","Necromancer"},{"specializations",Json::array({Json{{"id",a}},Json{{"id",b}},Json{{"id",c}}})}};
+        };
+        assert(SuggestComponentName("base_build",base(1,2,34),names)=="[Reaper] Spite, Soul Reaping");
+        assert(SuggestComponentName("base_build",base(1,2,3),names)=="[Necromancer] Spite, Soul Reaping, Curses");
+        bool pending=false;
+        assert(SuggestComponentName("base_build",base(34,2,1),names,&pending).find("[Necromancer]")==0&&pending);
+        assert(SuggestComponentName("base_build",base(1,2,60),names,&pending).find("[Necromancer]")==0&&pending);
+        Document collision;collision.components["base_build"].push_back({"one","[Reaper] Spite, Soul Reaping",base(1,2,34)});
+        assert(UniqueComponentName(collision,"base_build",SuggestComponentName("base_build",base(1,2,34),names))=="[Reaper] Spite, Soul Reaping (2)");
+    }
     assert(SuggestComponentName("skills", Json{{"skills",{{"elite",2}}}}, lookup) ==
         "Chilled to the Bone!");
     const Json unresolved={{"skills",{{"heal",999},{"elite",2}}}};

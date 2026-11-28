@@ -7126,12 +7126,12 @@ static void RenderCompanionTooltip(const ProfessionChoiceDisplay& choice,const s
 // retain native focus, hover, accessibility and theme styling.
 static void DrawCompareCharacterProfessionIcon(ImDrawList* dl,
                                                ImVec2 itemMin, float itemHeight,
-                                               const std::string& profession) {
+                                               const std::string& profession,uint32_t iconOverride=0) {
     constexpr float iconSize = 17.0f;
     const ImVec2 iconMin(itemMin.x + 8.0f,
                          itemMin.y + (itemHeight - iconSize) * 0.5f);
     const ImVec2 iconMax(iconMin.x + iconSize, iconMin.y + iconSize);
-    const uint32_t iconId = GetProfessionIconId(profession);
+    const uint32_t iconId = iconOverride?iconOverride:GetProfessionIconId(profession);
     // Fixed class artwork is embedded. Opening a picker must not fetch metadata.
     if (iconId) {
         Texture_t* tex = AlterEgo::IconManager::GetIcon(iconId);
@@ -7156,9 +7156,9 @@ static void DrawCompareCharacterProfessionIcon(ImDrawList* dl,
 static void DrawProfessionCharacterEntry(ImDrawList* draw,
     ImVec2 min, ImVec2 max, const std::string& profession,
     const std::string& name, const char* prefix = nullptr,
-    bool preview = false) {
+    bool preview = false,uint32_t iconOverride=0) {
     const float h = max.y - min.y;
-    DrawCompareCharacterProfessionIcon(draw, min, h, profession);
+    DrawCompareCharacterProfessionIcon(draw, min, h, profession,iconOverride);
     const float y = min.y + (h - ImGui::GetTextLineHeight()) * 0.5f;
     float x = min.x + 32.0f;
     const float right = max.x - (preview ? 29.0f : 6.0f);
@@ -9450,8 +9450,8 @@ static void RenderBuildSkillRow(const AlterEgo::SavedBuild& src,float sz,bool ed
     if(!editable){
         RenderSkillBarPreview(slots,sz,aquatic);
     }else{
-        std::vector<uint32_t> specs;
-        for(const auto& spec:src.specializations)if(spec.spec_id)specs.push_back(spec.spec_id);
+        const auto specs=SE::EligibleEliteIds(AlterEgo::GW2API::QualifiedEliteId(src.profession,
+            {src.specializations[0].spec_id,src.specializations[1].spec_id,src.specializations[2].spec_id}));
         RenderSkillEditorBar(slots,sz,src.profession,specs,false,aquatic,false,[&](int slot,uint32_t next){
             auto& draft=aquatic?g_EditDraft.aquatic_skills:g_EditDraft.terrestrial_skills;
             if(SE::SetSlotWithPaletteEvidence(draft,g_EditDraft.rev_active_palettes,aquatic,slot,next))MarkEditDirty();

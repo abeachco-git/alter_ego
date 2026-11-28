@@ -2582,8 +2582,12 @@ namespace AlterEgo {
     }
 
     static std::string LookupComponentDisplayName(const std::string& category, uint32_t id) {
-        if (category == "spec") {
-            if (const auto info = GW2API::GetSpecInfo(id)) return info->name;
+        if (category == "spec" || category == "spec_class") {
+            if (const auto info = GW2API::GetSpecInfo(id)) {
+                if(category=="spec")return info->name;
+                if(!info->profession.empty()&&!info->name.empty())
+                    return info->profession+(info->elite?":elite":":core");
+            }
         } else if (category == "skill") {
             if (const auto info = GW2API::GetSkillInfo(id)) return info->name;
         } else if(category=="pet"){
@@ -2925,12 +2929,21 @@ namespace AlterEgo {
         draft=std::move(rebased);return true;
     }
 
-    std::optional<std::string> GW2API::RevenantEliteContext(const std::array<uint32_t,3>& specs){
-        return SkillEdit::ResolveEliteContext(specs,[](uint32_t id)->SkillEdit::EliteContext{
+    std::optional<std::string> GW2API::QualifiedEliteContext(const std::string& profession,const std::array<uint32_t,3>& specs){
+        if(!ProfessionMetadata::Code(profession))return std::nullopt;
+        return SkillEdit::ResolveEliteContext(specs,[&](uint32_t id)->SkillEdit::EliteContext{
             const auto spec=GetSpecInfo(id);
-            if(!spec||spec->profession!="Revenant"||spec->name.empty())return std::nullopt;
+            if(!spec||spec->profession!=profession||spec->name.empty())return std::nullopt;
             return spec->elite?spec->name:std::string{};
         });
+    }
+    std::optional<uint32_t> GW2API::QualifiedEliteId(const std::string& profession,const std::array<uint32_t,3>& specs){
+        const auto context=QualifiedEliteContext(profession,specs);
+        if(!context)return std::nullopt;
+        return context->empty()?0u:specs[2];
+    }
+    std::optional<std::string> GW2API::RevenantEliteContext(const std::array<uint32_t,3>& specs){
+        return QualifiedEliteContext("Revenant",specs);
     }
     std::vector<std::string> GW2API::RevenantContextWarnings(const json& raw){
         if(!raw.is_object()||raw.value("profession",std::string())!="Revenant")return {};
@@ -3228,7 +3241,7 @@ namespace AlterEgo {
         auto name=Composable::SuggestComponentName(kind,data,[&](const std::string& category,uint32_t id){
             auto resolved=LookupComponentDisplayName(category,id);
             if(resolved.empty()){
-                if(category=="spec")specs.push_back(id);
+                if(category=="spec"||category=="spec_class")specs.push_back(id);
                 else if(category=="skill")skills.push_back(id);
                 else if(category=="item")items.push_back(id);
             }

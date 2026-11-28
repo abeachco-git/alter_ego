@@ -569,13 +569,34 @@ inline std::string SuggestComponentName(const std::string& kind, const Json& dat
         }
     }
     if (kind == "base_build") {
-        std::string profession = field(data, "profession");
-        if (data.contains("specializations") && data["specializations"].is_array())
-            for (const auto& spec : data["specializations"]) {
-                const auto id = field(spec, "name", "id", "spec");
-                if (!id.empty()) profession += " / " + id;
+        const auto profession=field(data,"profession");
+        const auto ids=SkillEdit::ContextSpecializations(data);
+        const auto elite=SkillEdit::ResolveEliteContext(ids,[&](uint32_t id)->SkillEdit::EliteContext{
+            if(!lookup||profession.empty())return std::nullopt;
+            const auto type=lookup("spec_class",id);
+            if(type==profession+":core")return std::string{};
+            if(type!=profession+":elite")return std::nullopt;
+            const auto name=lookup("spec",id);
+            return name.empty()?std::nullopt:SkillEdit::EliteContext(name);
+        });
+        // Unknown/invalid specialization placement is never named as an elite.
+        // Partial intentional builds may still get a useful profession name.
+        if(!elite&&ids[0]&&ids[1]&&ids[2])incomplete=true;
+        const bool qualifiedElite=elite&&!elite->empty();
+        std::string name="["+(qualifiedElite?*elite:profession.empty()?std::string("Base Build"):profession)+"]";
+        std::string lines;
+        if(data.contains("specializations")&&data["specializations"].is_array()){
+            size_t i=0;
+            for(const auto& spec:data["specializations"]){
+                if(!(qualifiedElite&&i==2)){
+                    auto label=field(spec,"name","id","spec");
+                    if(!label.empty()){if(!lines.empty())lines+=", ";lines+=label;}
+                }
+                ++i;
             }
-        return finish(profession.empty() ? "Base Build" : profession);
+        }
+        if(!lines.empty())name+=" "+lines;
+        return finish(name);
     }
     if(IsCompanionKind(kind)){
         const auto values=data.find(CompanionField(kind));

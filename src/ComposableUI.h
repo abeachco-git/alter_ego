@@ -209,11 +209,27 @@ static std::string ComponentUIProfession(const std::string& kind,const Component
     const auto it=g_ComponentSkillOwners.find(id);
     return it==g_ComponentSkillOwners.end()?std::string{}:it->second.profession;
 }
+static std::shared_ptr<const AlterEgo::SpecializationInfo> ComponentUIElite(const std::string& kind,const ComponentJson& data){
+    if(kind!="base_build")return {};
+    const auto id=AlterEgo::GW2API::QualifiedEliteId(data.value("profession",std::string()),
+        AlterEgo::SkillEdit::ContextSpecializations(data));
+    return id&&*id?AlterEgo::GW2API::GetSpecInfo(*id):nullptr;
+}
 static std::string ComponentUIProfessionName(const std::string& kind,const ComponentJson& item) {
     const auto name=item.value("name",item.value("id",std::string()));
     if(kind!="skills"&&kind!="base_build"&&!AlterEgo::Composable::IsCompanionKind(kind))return name;
     const auto profession=ComponentUIProfession(kind,item.at("data"),item.value("id",std::string()));
-    return "["+(profession.empty()?std::string("Unknown profession"):profession)+"] "+name;
+    const auto elite=ComponentUIElite(kind,item.at("data"));
+    const auto prefix="["+(elite?elite->name:profession.empty()?std::string("Unknown profession"):profession)+"]";
+    const auto corePrefix="["+(profession.empty()?std::string("Base Build"):profession)+"]";
+    if(name.rfind(prefix+" ",0)==0||name==prefix)return name;
+    // A pending automatic name may retain its old core prefix until metadata
+    // repair. Present one qualifier without changing the saved name.
+    AlterEgo::Composable::NameOrigin origin=AlterEgo::Composable::NameOrigin::Unknown;
+    AlterEgo::Composable::DecodeNameOrigin(item,origin);
+    if(kind=="base_build"&&AlterEgo::Composable::IsAutomaticName(origin)&&name.rfind(corePrefix+" ",0)==0)
+        return prefix+name.substr(corePrefix.size());
+    return prefix+" "+name;
 }
 // Native selectable owns keyboard, click and context-menu behavior. The
 // profession artwork and name use the existing shared entry renderer.
@@ -224,16 +240,20 @@ static bool ComponentUISelectable(const std::string& kind,const ComponentJson& i
     const bool withIcon=!profession.empty()&&(kind=="skills"||kind=="base_build"||AlterEgo::Composable::IsCompanionKind(kind));
     const auto label=withIcon?stableId:visible+stableId;
     const bool clicked=ImGui::Selectable(label.c_str(),selected,0,ImVec2(0,withIcon?std::max(20.f,ImGui::GetTextLineHeight()):0.f));
-    if(withIcon)DrawProfessionCharacterEntry(ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),profession,visible);
+    if(withIcon){
+        const auto elite=ComponentUIElite(kind,item.at("data"));
+        DrawProfessionCharacterEntry(ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),profession,visible,
+            nullptr,false,elite?2000000u+elite->id:0u);
+    }
     if(defaultFocus&&selected)ImGui::SetItemDefaultFocus();
     return clicked;
 }
-static void RenderComponentProfessionLabel(const std::string& profession){
+static void RenderComponentProfessionLabel(const std::string& profession,const std::shared_ptr<const AlterEgo::SpecializationInfo>& elite={}){
     if(profession.empty()){ImGui::TextDisabled("Profession unknown");return;}
-    const auto icon=GetProfessionIconId(profession);
+    const auto icon=elite?2000000u+elite->id:GetProfessionIconId(profession);
     auto* texture=icon?AlterEgo::IconManager::GetIcon(icon):nullptr;
     if(texture&&texture->Resource){const float size=ImGui::GetTextLineHeight();ImGui::Image(texture->Resource,ImVec2(size,size));ImGui::SameLine();}
-    RenderProfessionCharacterName(profession,profession);
+    RenderProfessionCharacterName(elite?elite->name:profession,profession);
 }
 template<class Choose> static void RenderComponentProfessionChoice(const std::string& profession,Choose choose){
     ImGui::TextUnformatted("Profession");ImGui::SetNextItemWidth(210);
@@ -1680,7 +1700,7 @@ static void RenderComponentLibrary() {
         if(!selectedMatches)ImGui::TextDisabled("Selected component is outside current filters.");
         ImGui::TextWrapped("%s",name.c_str());
         ImGui::TextDisabled("%s | %d reference%s | %d affected Loadout(s)",ComponentLabel(kind),usage,usage==1?"":"s",ComponentUIEffectiveLoadoutCount(kind,id));
-        if(kind=="base_build"||AlterEgo::Composable::IsCompanionKind(kind))RenderComponentProfessionLabel(ComponentUIProfession(kind,item->at("data"),id));
+        if(kind=="base_build"||AlterEgo::Composable::IsCompanionKind(kind))RenderComponentProfessionLabel(ComponentUIProfession(kind,item->at("data"),id),ComponentUIElite(kind,item->at("data")));
         if(kind=="skills"){
             auto profession=ComponentUIProfession(kind,item->at("data"),id);
             const auto owner=g_ComponentSkillOwners.find(id);

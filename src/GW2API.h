@@ -607,6 +607,8 @@ namespace AlterEgo {
             const std::map<std::string,std::string>& newRefs,uint64_t revision,std::string& error,
             const std::map<std::string,std::string>& oldInherited={},const std::map<std::string,std::string>& newInherited={});
         // Cache-only, evidence-qualified context; no catalog demand here.
+        static std::optional<std::string> QualifiedEliteContext(const std::string& profession,const std::array<uint32_t,3>& specs);
+        static std::optional<uint32_t> QualifiedEliteId(const std::string& profession,const std::array<uint32_t,3>& specs);
         static std::optional<std::string> RevenantEliteContext(const std::array<uint32_t,3>& specs);
         static std::vector<std::string> RevenantContextWarnings(const nlohmann::json& raw);
         static bool ReviewUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,

@@ -342,6 +342,16 @@ template<class Lookup> EliteContext ResolveEliteContext(const std::array<uint32_
     }
     return std::nullopt;
 }
+// The ID form shares the existing placement/evidence rules. Zero is a
+// verified core context, not a missing specialization.
+template<class Lookup> std::optional<uint32_t> ResolveEliteId(const std::array<uint32_t,3>& ids,Lookup lookup){
+    const auto context=ResolveEliteContext(ids,lookup);
+    if(!context)return std::nullopt;
+    return context->empty()?0u:ids[2];
+}
+inline std::vector<uint32_t> EligibleEliteIds(std::optional<uint32_t> id){
+    return id&&*id?std::vector<uint32_t>{*id}:std::vector<uint32_t>{};
+}
 template<class Json> std::array<uint32_t,3> ContextSpecializations(const Json& raw){
     std::array<uint32_t,3> ids{};
     if(!raw.is_object()||!raw.contains("specializations"))return ids;

@@ -132,6 +132,20 @@ int case_skill_edit_core(int,char**) {
     }
     using namespace AlterEgo::SkillEdit;
     {
+        const auto lookup=[](uint32_t id)->EliteContext{
+            if(id==34)return std::string("Reaper");
+            if(id==1||id==2||id==3)return std::string{};
+            return std::nullopt;
+        };
+        assert(ResolveEliteId({1,2,34},lookup)==34);
+        assert(ResolveEliteId({1,2,3},lookup)==0);
+        assert(!ResolveEliteId({34,2,1},lookup));
+        assert(!ResolveEliteId({1,1,34},lookup));
+        assert(!ResolveEliteId({1,2,99},lookup));
+        assert(EligibleEliteIds(34)==std::vector<uint32_t>{34});
+        assert(EligibleEliteIds(0).empty()&&EligibleEliteIds(std::nullopt).empty());
+    }
+    {
         const std::vector<std::string> necro={"Necromancer"}, engineer={"Engineer"};
         const std::vector<uint32_t> reaper={34}, scourge={60}, core={};
         for(const std::string role:{"Heal","Utility","Elite"}){

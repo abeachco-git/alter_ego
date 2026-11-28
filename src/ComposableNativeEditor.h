@@ -89,12 +89,10 @@ static std::pair<std::vector<uint32_t>, bool> ComponentNativeSkillSpecs(
         const auto* base = ComponentUIFind(doc, "base_build",
             refs.value("base_build", std::string()));
         std::vector<uint32_t> ids;
-        if (base && base->contains("data") &&
-            (*base)["data"].contains("specializations") &&
-            (*base)["data"]["specializations"].is_array()) {
-            for (const auto& spec : (*base)["data"]["specializations"])
-                if (spec.is_object() && spec.value("id", uint32_t(0)))
-                    ids.push_back(spec.value("id", uint32_t(0)));
+        if(base&&base->contains("data")){
+            const auto& data=base->at("data");
+            ids=AlterEgo::SkillEdit::EligibleEliteIds(AlterEgo::GW2API::QualifiedEliteId(
+                data.value("profession",std::string()),AlterEgo::SkillEdit::ContextSpecializations(data)));
         }
         if (!found) {
             common = std::move(ids);
@@ -1016,7 +1014,7 @@ static void RenderComponentNativeEditor(const std::string& kind,
             !id.empty()&&ComponentUIUsage(ComponentUISnapshot(),kind,id)>0;
         if(fixed.empty()&&!referenced&&(!data.contains("specializations")||data.at("specializations").empty())){
             RenderComponentProfessionChoice(profession,[&](const std::string& choice){profession=choice;data["profession"]=choice;});
-        }else RenderComponentProfessionLabel(profession);
+        }else RenderComponentProfessionLabel(profession,ComponentUIElite(kind,data));
         if(profession.empty())ImGui::TextDisabled("Profession unresolved; recorded fields retained.");
         ComponentNativeSpecializations(data,profession);
     } else if (AlterEgo::Composable::IsCompanionKind(kind)) {
