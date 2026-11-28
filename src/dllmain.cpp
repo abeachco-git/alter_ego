@@ -17736,7 +17736,7 @@ void AddonRender() {
     ImGui::End();
     if (g_EditSavePending) {
         g_EditSavePending = false;
-        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds)) {
+        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshDraft)) {
             g_EditDraftId.clear();
             g_LibEditMode = false; g_EditDirty = false;
             g_EditIsNewBuild = false;

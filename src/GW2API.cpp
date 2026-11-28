@@ -2788,7 +2788,7 @@ namespace AlterEgo {
 
     // Apply native commands atomically; publish only after the durable commit.
     bool GW2API::CommitComposableEdit(
-        const std::function<bool(Composable::Document&, std::string&)>& edit) {
+        const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit) {
         std::lock_guard<std::mutex> persist(g_loadoutPersistenceMutex);
         NativeLibrary::Snapshot snapshot;
         std::string error;
@@ -2798,6 +2798,15 @@ namespace AlterEgo {
         Composable::Document next=before;
         if (!edit(next, error) || !Composable::Validate(next, error))
             return false;
+        if(validateSkillEdit&&!Composable::ValidateEditedOrdinarySkills(before,next,GW2API::QualifiedEliteId,
+            [](const std::string& profession,const char* role,std::optional<uint32_t> elite,bool aquatic,uint32_t id){
+                const auto info=GW2API::GetSkillInfo(id);
+                return info&&SkillEdit::OrdinarySkillChoiceAllowed(profession,role,SkillEdit::EligibleEliteIds(elite),
+                    aquatic,id,info->type,info->professions,info->specialization,info->no_underwater);
+            },error)){
+            if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
+            return false;
+        }
         // Already an explicit library transaction: name-only metadata changes
         // share its revision, durable commit and publication. No new SQL/HTTP
         // is triggered by ordinary rendering.
@@ -2892,7 +2901,7 @@ namespace AlterEgo {
             auto* l=Composable::FindLoadout(doc,draft.id);json raw;SavedBuild old;
             if(!l||!Composable::Resolve(doc,*l,raw,error)||!DeserializeSavedBuild(raw,old))return false;
             return NativeLibrary::PutLoadout(doc,NativeLibrary::PatchDraft(raw,SerializeSavedBuild(old),SerializeSavedBuild(draft)),error,LookupComponentDisplayName);
-        });
+        },true);
     }
 
     bool GW2API::RebaseLoadoutDraft(SavedBuild& draft,const std::string& oldSet,const std::string& oldFashion,
@@ -3031,7 +3040,7 @@ namespace AlterEgo {
 
     bool GW2API::SaveUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
         const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds,uint64_t revision,
-        const std::map<std::string,std::string>& inherited,const std::set<std::string>& sharedReferences){
+        const std::map<std::string,std::string>& inherited,const std::set<std::string>& sharedReferences,bool recordedSource){
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             if(!NativeLibrary::SaveParentReferenceDraft(doc,draft.id,setId,fashionId,refs,inherited,sharedReferences,error))return false;
@@ -3042,7 +3051,7 @@ namespace AlterEgo {
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName);
-        });
+        },!recordedSource);
     }
 
     bool GW2API::GetComposableLoadouts(nlohmann::json& snapshot) {
@@ -3057,7 +3066,7 @@ namespace AlterEgo {
                                         const std::string& componentId) {
         return CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
             return Composable::Assign(doc, loadoutId, kind, componentId, error);
-        });
+        },true);
     }
 
     bool GW2API::CopyLoadoutComponent(const std::string& loadoutId,
@@ -3092,7 +3101,7 @@ namespace AlterEgo {
             auto* part=Composable::Find(doc,kind,id);part->nameOrigin=nameOrigin;
             if(Composable::IsAutomaticName(nameOrigin))Composable::ApplyGeneratedName(doc,kind,*part,LookupComponentDisplayName);
             return true;
-        });
+        },true);
     }
 
     bool GW2API::ReuseEditedLoadoutComponent(const std::string& loadoutId,
@@ -3104,7 +3113,7 @@ namespace AlterEgo {
                 return Composable::Fail(error,"Library changed since reuse was selected.");
             return NativeLibrary::ReuseEditedForLoadout(doc,loadoutId,kind,sourceId,
                 candidateId,draft,error);
-        });
+        },true);
     }
 
     bool GW2API::EditSharedLoadoutComponent(const std::string& kind,
@@ -3112,7 +3121,7 @@ namespace AlterEgo {
                                              const nlohmann::json& data) {
         return CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
             return Composable::UpdateShared(doc, kind, componentId, data, error);
-        });
+        },true);
     }
 
     bool GW2API::EditAndRenameLoadoutComponent(const std::string& kind,
@@ -3130,7 +3139,7 @@ namespace AlterEgo {
             if(!Composable::UpdateSharedNamed(doc,kind,componentId,target.name,data,error))return false;
             Composable::Find(doc,kind,componentId)->nameOrigin=target.nameOrigin;
             return true;
-        });
+        },true);
     }
 
     bool GW2API::SetLoadoutFashion(const std::string& loadoutId,
@@ -3152,7 +3161,7 @@ namespace AlterEgo {
                                          const std::string& name,
                                          const nlohmann::json& data,
                                          std::string* savedId, bool reuseExact, const std::string& profession,
-                                         Composable::NameOrigin nameOrigin,bool generateName) {
+                                         Composable::NameOrigin nameOrigin,bool generateName,bool validateSkillEdit) {
         if (Composable::ComponentNameKey(name).empty() || !data.is_object() || !Composable::IsKind(kind)||!Composable::ValidNameOrigin(nameOrigin))
             return false;
         std::string resultId;
@@ -3173,7 +3182,7 @@ namespace AlterEgo {
             doc.components[kind].push_back(std::move(part));
             resultId = id;
             return Composable::Validate(doc, error);
-        });
+        },validateSkillEdit);
         if (ok && savedId) *savedId = resultId;
         return ok;
     }
@@ -3291,7 +3300,7 @@ namespace AlterEgo {
         if (selected == fields.end()||!Composable::KindApplies(kind,capture.profession)||
             (Composable::IsOptionalKind(kind)&&selected->second.empty())) return false;
         return CreateLoadoutComponent(kind,name,selected->second,savedId,reuseExact,capture.profession,
-            reuseExact?Composable::NameOrigin::Automatic:Composable::NameOrigin::Manual,reuseExact);
+            reuseExact?Composable::NameOrigin::Automatic:Composable::NameOrigin::Manual,reuseExact,false);
     }
 
     bool GW2API::SaveCapturedEquipmentSet(const SavedBuild& capture,const std::string& name,std::string* savedId,const std::set<std::string>& kinds) {
@@ -3359,7 +3368,7 @@ namespace AlterEgo {
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             return NativeLibrary::SaveLoadoutReferenceDraft(doc,id,setId,fashionId,refs,error);
-        });
+        },true);
     }
     bool GW2API::AssignEquipmentSetComponent(const std::string& setId,const std::string& kind,const std::string& componentId,uint64_t revision) {
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){

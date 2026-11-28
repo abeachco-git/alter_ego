@@ -179,6 +179,59 @@ int case_native_editing(int,char**) {
         assert(Composable::Find(legacyGraph,"skills",skills)->data.at("profession")=="Engineer");
         assert(Composable::Resolve(legacyGraph,*Composable::FindLoadout(legacyGraph,"a"),flat,err)&&flat.at("profession")=="Engineer");
     }
+    // Final-graph admission catches both standalone and composed manual
+    // edits, including shared Base Build changes. Old anomalies are retained.
+    {
+        using namespace AlterEgo;
+        const auto context=[](const std::string& p,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{
+            if(p!="Necromancer"||ids[0]!=1||ids[1]!=2)return std::nullopt;
+            if(ids[2]==34||ids[2]==60)return ids[2];
+            if(ids[2]==3)return 0u;
+            return std::nullopt;
+        };
+        const auto admit=[](const std::string& p,const char* role,std::optional<uint32_t> elite,bool aquatic,uint32_t id){
+            const uint32_t required=id==100?34u:id==200?60u:0u;
+            const char* type=id==300?"Utility":"Heal";
+            if(id==999)return false;
+            return SkillEdit::OrdinarySkillChoiceAllowed(p,role,SkillEdit::EligibleEliteIds(elite),
+                aquatic,id,type,{"Necromancer"},required,false);
+        };
+        auto raw=[](const char* id,uint32_t elite,uint32_t heal){
+            return Json{{"id",id},{"name",id},{"profession","Necromancer"},
+                {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",elite}}})},
+                {"skills",{{"heal",heal}}}};
+        };
+        Composable::Document graph;std::string error;
+        assert(PutLoadout(graph,raw("one",34,100),error));
+        assert(PutLoadout(graph,raw("two",34,100),error));
+        auto valid=[&](const auto& candidate){
+            return Composable::ValidateEditedOrdinarySkills(graph,candidate,context,admit,error);
+        };
+        const auto& l=graph.loadouts.front();
+        const auto base=l.refs.at("base_build"),skill=l.refs.at("skills");
+        auto change=graph;
+        Composable::Find(change,"base_build",base)->data["specializations"][2]["id"]=60;
+        assert(!valid(change)); // retained Reaper heal cannot accompany Scourge
+        Composable::Find(change,"skills",skill)->data["skills"]["heal"]=200;
+        assert(valid(change)); // paired change across all shared owners
+        change=graph;
+        Composable::Find(change,"skills",skill)->data["skills"]["heal"]=200;
+        assert(!valid(change));
+        Composable::Find(change,"skills",skill)->data["skills"]["heal"]=999;
+        assert(!valid(change));
+        Composable::Find(change,"skills",skill)->data["skills"]["heal"]=300;
+        assert(!valid(change)); // wrong role
+        change=graph;Composable::Find(change,"skills",skill)->data["skills"]["heal"]=0;
+        assert(valid(change)); // explicit clear
+        change=graph;change.components["skills"].push_back({"unused","Unused",Json{{"profession","Necromancer"},{"skills",{{"heal",100}}}}});
+        assert(!valid(change)); // no established specialization for a new unused component
+        change=graph;change.loadouts[0].metadata["name"]="Renamed";
+        assert(valid(change));
+        auto legacy=graph;
+        Composable::Find(legacy,"skills",skill)->data["skills"]["heal"]=999;
+        auto renamed=legacy;renamed.loadouts[0].metadata["name"]="Legacy";
+        assert(Composable::ValidateEditedOrdinarySkills(legacy,renamed,context,admit,error));
+    }
     // Functional utility equivalence does not authorize exact native reuse.
     // Exercise both explicit editing decisions and the unified aggregate Save.
     {

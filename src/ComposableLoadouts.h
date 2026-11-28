@@ -399,6 +399,85 @@ inline bool ValidateNoNewInfusionConflicts(const Document& before,const Document
     return true;
 }
 
+// Cache-independent edit admission. The adapter supplies positive cached
+// eligibility; no lookup occurs for unchanged historical selections.
+using SkillEliteContextLookup=std::function<std::optional<uint32_t>(const std::string&,const std::array<uint32_t,3>&)>;
+using OrdinarySkillAdmission=std::function<bool(const std::string&,const char*,std::optional<uint32_t>,bool,uint32_t)>;
+inline bool ValidateOrdinarySkillTransition(const Json& before,const Json& after,
+    const std::string& profession,std::optional<uint32_t> elite,bool requalify,
+    const OrdinarySkillAdmission& allowed,std::string& error){
+    if(profession=="Revenant")return true; // separate contextual palette policy
+    for(bool aquatic:{false,true}){
+        const char* key=aquatic?"aquatic_skills":"skills";
+        const auto old=SkillEdit::JsonDisplayBar(before.value(key,Json::object()));
+        const auto next=SkillEdit::JsonDisplayBar(after.value(key,Json::object()));
+        for(size_t i=0;i<next.size();++i){
+            const auto id=next[i].id;
+            if(!id||(!requalify&&id==old[i].id))continue;
+            if(!allowed||!allowed(profession,SkillEdit::SlotRole(i),elite,aquatic,id))
+                return Fail(error,std::string(aquatic?"Aquatic ":"Terrestrial ")+SkillEdit::SlotLabel(i)+
+                    " is incompatible or eligibility is unverified.");
+        }
+    }
+    return true;
+}
+// Validate the final graph, not intermediate reference selections. A private
+// Base Build/Skills replacement may be staged together. Every existing owner
+// is checked, including other Loadouts affected by a shared payload edit.
+// Exact unchanged evidence (including old anomalies) survives unrelated saves.
+inline bool ValidateEditedOrdinarySkills(const Document& before,const Document& after,
+    const SkillEliteContextLookup& context,const OrdinarySkillAdmission& allowed,std::string& error){
+    auto baseOf=[](const Document& d,const Loadout& l)->const Component*{
+        const auto ref=l.refs.find("base_build");
+        return ref==l.refs.end()?nullptr:Find(d,"base_build",ref->second);
+    };
+    auto skillsOf=[](const Document& d,const Loadout& l)->const Component*{
+        const auto ref=l.refs.find("skills");
+        return ref==l.refs.end()?nullptr:Find(d,"skills",ref->second);
+    };
+    std::set<std::string> used;
+    for(const auto& l:after.loadouts){
+        const auto* part=skillsOf(after,l);
+        const auto* base=baseOf(after,l);
+        if(!part||!base)continue;
+        used.insert(part->id);
+        const auto* prior=FindLoadout(before,l.id);
+        if(!prior)continue; // capture/import has its own recorded-evidence path
+        const auto* oldPart=skillsOf(before,*prior);
+        const auto* oldBase=baseOf(before,*prior);
+        if(!oldPart||!oldBase)continue;
+        const auto profession=base->data.value("profession",std::string());
+        const auto oldProfession=oldBase->data.value("profession",std::string());
+        if(profession=="Revenant")continue;
+        const auto ids=SkillEdit::ContextSpecializations(base->data);
+        const auto oldIds=SkillEdit::ContextSpecializations(oldBase->data);
+        const auto elite=context?context(profession,ids):std::nullopt;
+        const auto oldElite=context?context(oldProfession,oldIds):std::nullopt;
+        const bool contextChanged=profession!=oldProfession||elite!=oldElite||
+            ((!elite||!oldElite)&&ids!=oldIds);
+        const bool reassigned=part->id!=oldPart->id&&
+            SkillSelectionPayload(part->data)!=SkillSelectionPayload(oldPart->data);
+        if(!contextChanged&&!reassigned&&part->data==oldPart->data)continue;
+        if(!ValidateOrdinarySkillTransition(oldPart->data,part->data,profession,elite,
+                contextChanged||reassigned,allowed,error))
+            return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"': "+error);
+    }
+    // An unused Skills component has no verified elite context until the
+    // explicit specialization-ownership field is introduced. Core choices
+    // are allowed; existing recorded elite skills remain inspectable.
+    const auto group=after.components.find("skills");
+    if(group!=after.components.end())for(const auto& part:group->second){
+        if(used.count(part.id))continue;
+        const auto* prior=Find(before,"skills",part.id);
+        if(prior&&prior->data==part.data)continue;
+        const auto profession=StoredSkillsProfession(part.data);
+        if(!ValidateOrdinarySkillTransition(prior?prior->data:Json::object(),part.data,
+                profession,std::nullopt,false,allowed,error))
+            return Fail(error,"Skills '"+part.name+"': "+error);
+    }
+    return true;
+}
+
 // Slot groups are based on current SavedBuild serialization, not player
 // preferences. Unknown future slots remain in trinkets for round-trip safety.
 inline std::string SlotKind(const std::string& slot) {
