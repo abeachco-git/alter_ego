@@ -282,29 +282,46 @@ int case_selector_context(int, char**) {
     dropdownFrame(tabLabel,true,false,true);
     assert(!headerHovered&&!arrowOpened&&!labelPressed);
     dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
+    // Shared frame harness for native scrolling: ordinary split browsing
+    // panes and full-width content tabs use the same ImGui input path.
+    auto nativeScrollFrame=[&](const char* title,ImVec2 pos,ImVec2 size,ImVec2 mouse,float wheel,auto render){
+        io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=wheel;
+        io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+        ImGui::SetNextWindowPos(pos);ImGui::SetNextWindowSize(size);
+        ImGui::Begin(title,nullptr,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+        if(!ImGui::GetCurrentContext()->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+        render();
+        ImGui::End();ImGui::Render();
+    };
     // A list scrolls independently of its search/filter toolbar.
-    ImVec2 toolbarBefore,toolbarAfter;
-    auto anchoredFrame=[&](bool scroll,ImVec2& toolbar){
-        ImGui::NewFrame();
-        ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(320,240));
-        ImGui::Begin("Anchored list test");
-        BeginAnchoredListPane("pane");
-        static std::string query;
-        SearchField("search","Search...",query);
-        toolbar=ImGui::GetItemRectMin();
-        auto* pane=ImGui::GetCurrentWindow();
-        assert(pane->Flags&ImGuiWindowFlags_NoScrollWithMouse);
-        BeginAnchoredListResults();
-        if(scroll)ImGui::SetScrollY(120.f);
-        for(int i=0;i<80;++i)ImGui::Text("Result %d",i);
-        assert(ImGui::GetCurrentWindow()!=pane);
-        const float y=ImGui::GetScrollY();
-        ImGui::EndChild();ImGui::EndChild();ImGui::End();ImGui::Render();
+    ImVec2 toolbarBefore,toolbarAfter,listMouse;
+    auto anchoredFrame=[&](bool reveal,ImVec2& toolbar,ImVec2 mouse,float wheel=0.f){
+        float y=0.f;
+        nativeScrollFrame("Anchored list test",ImVec2(20,20),ImVec2(320,240),mouse,wheel,[&]{
+            BeginAnchoredListPane("pane");
+            static std::string query;
+            SearchField("search","Search...",query);
+            toolbar=ImGui::GetItemRectMin();
+            auto* pane=ImGui::GetCurrentWindow();
+            assert(pane->Flags&ImGuiWindowFlags_NoScrollWithMouse);
+            BeginAnchoredListResults();
+            auto* results=ImGui::GetCurrentWindow();
+            listMouse=results->InnerRect.GetCenter();
+            if(reveal)ImGui::SetScrollY(120.f);
+            for(int i=0;i<80;++i)ImGui::Text("Result %d",i);
+            assert(results!=pane);
+            y=ImGui::GetScrollY();
+            ImGui::EndChild();ImGui::EndChild();
+        });
         return y;
     };
-    anchoredFrame(false,toolbarBefore);anchoredFrame(false,toolbarBefore);
-    anchoredFrame(true,toolbarAfter);
-    assert(anchoredFrame(false,toolbarAfter)>0.f);
+    anchoredFrame(false,toolbarBefore,outside);anchoredFrame(false,toolbarBefore,outside);
+    const auto listTarget=listMouse;
+    anchoredFrame(false,toolbarAfter,listTarget);
+    anchoredFrame(false,toolbarAfter,listTarget,-1.f);
+    assert(anchoredFrame(false,toolbarAfter,listTarget)>0.f);
+    anchoredFrame(true,toolbarAfter,outside);
+    assert(anchoredFrame(false,toolbarAfter,outside)>0.f);
     assert(toolbarBefore.x==toolbarAfter.x&&toolbarBefore.y==toolbarAfter.y);
     // Entity grouping deduplicates exact links, not equal display names.
     std::vector<AlterEgo::EntityMenu::Entity> entities;
@@ -564,14 +581,10 @@ int case_selector_context(int, char**) {
     // with native wheel input (no host shim), including after a collapse.
     ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0,completionFooterY=0,step=0;
     auto wheelFrame=[&](ImVec2 mouse,float wheel,bool expanded){
-        io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=wheel;
-        io.DeltaTime=1.f/60.f;ImGui::NewFrame();
-        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
-        ImGui::Begin("Completion scroll test",nullptr,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-        if(!ImGui::GetCurrentContext()->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+        nativeScrollFrame("Completion scroll test",ImVec2(40,40),ImVec2(420,300),mouse,wheel,[&]{
         headerY=ImGui::GetCursorScreenPos().y;
         ImGui::TextUnformatted("GW2 Today");ImGui::Separator();
-        AlterEgo::UI::BeginChild("##results",ImVec2(0,-30),false);
+        AlterEgo::UI::BeginChild("##results",ImVec2(0,-AlterEgo::RefreshUI::RowHeight()),false);
         step=std::floor(std::min(5.f*ImGui::GetFontSize(),ImGui::GetCurrentWindow()->InnerRect.GetHeight()*.67f));
         const auto p=ImGui::GetCursorScreenPos();
         wheelPoint=ImVec2(p.x+40,p.y+60+ImGui::GetScrollY());
@@ -594,7 +607,8 @@ int case_selector_context(int, char**) {
         scroll=ImGui::GetScrollY();maxScroll=ImGui::GetScrollMaxY();
         ImGui::EndChild();
         completionFooterY=ImGui::GetCursorScreenPos().y;
-        ImGui::TextUnformatted("Refresh");ImGui::End();ImGui::Render();
+        AlterEgo::RefreshUI::Row("completion_footer",0,"test",AlterEgo::RefreshUI::State::Ready,"");
+        });
     };
     wheelFrame(outside,0,true);wheelFrame(outside,0,true);
     const float expandedHeight=groupHeight,dayY=headerY,refreshY=completionFooterY;
