@@ -567,7 +567,7 @@ int case_selector_context(int, char**) {
         io.DeltaTime=1.f/60.f;ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
         ImGui::Begin("Completion scroll test",nullptr,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::ClosePopupToLevel(0,true);
+        if(!ImGui::GetCurrentContext()->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
         BeginAnchoredListPane("##page",ImVec2(0,-30),false);
         headerY=ImGui::GetCursorScreenPos().y;
         ImGui::TextUnformatted("GW2 Today");ImGui::Separator();
