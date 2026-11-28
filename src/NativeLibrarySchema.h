@@ -4,7 +4,7 @@
 namespace AlterEgo::NativeLibrary {
 
 constexpr int kApplicationId = 0x41454c42; // AELB
-constexpr int kSchemaVersion = 8;
+constexpr int kSchemaVersion = 9;
 
 inline void UpgradeSchema(Database::Connection& db, int version) {
     // Existing v4 is rebuilt transactionally after a verified backup.
@@ -12,6 +12,10 @@ inline void UpgradeSchema(Database::Connection& db, int version) {
     if(version>=1&&version<5)return;
     // Version 8 uses the expanded constraints in the fresh schema below.
     // Existing versions are rebuilt by Repository after snapshot validation.
+    if(version==9){
+        db.Exec("ALTER TABLE component_payloads ADD COLUMN skills_elite_id INTEGER CHECK(skills_elite_id IS NULL OR (kind='skills' AND skills_elite_id BETWEEN 0 AND 4294967295))");
+        return;
+    }
     if(version==8)return;
     if(version==7){
         db.Exec(R"SQL(

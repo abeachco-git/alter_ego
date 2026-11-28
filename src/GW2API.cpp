@@ -2319,7 +2319,7 @@ namespace AlterEgo {
             if(!build.created)build.created=std::time(nullptr);
             position=static_cast<int>(doc.loadouts.size());
             for(int i=position-1;i>=0;--i)if(Composable::ProfessionOf(doc,doc.loadouts[i])==build.profession){position=i+1;break;}
-            if(!NativeLibrary::PutLoadout(doc,SerializeSavedBuild(build),error,LookupComponentDisplayName))return false;
+            if(!NativeLibrary::PutLoadout(doc,SerializeSavedBuild(build),error,LookupComponentDisplayName,GW2API::QualifiedEliteId))return false;
             if(!setId.empty()) {
                 const auto matches=NativeLibrary::ExactEquipmentSets(doc,SerializeSavedBuild(build));
                 if(std::none_of(matches.begin(),matches.end(),[&](const auto& m){return m.id==setId;}))
@@ -2786,6 +2786,17 @@ namespace AlterEgo {
         return true;
     }
 
+    static std::optional<uint32_t> CachedSkillEliteRequirement(const std::string& profession,uint32_t id){
+        const auto skill=GW2API::GetSkillInfo(id);
+        if(!skill||std::find(skill->professions.begin(),skill->professions.end(),profession)==skill->professions.end())
+            return std::nullopt;
+        if(skill->specialization){
+            const auto spec=GW2API::GetSpecInfo(skill->specialization);
+            if(!spec||!spec->elite||spec->profession!=profession)return std::nullopt;
+        }
+        return skill->specialization;
+    }
+
     // Apply native commands atomically; publish only after the durable commit.
     bool GW2API::CommitComposableEdit(
         const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit) {
@@ -2798,6 +2809,10 @@ namespace AlterEgo {
         Composable::Document next=before;
         if (!edit(next, error) || !Composable::Validate(next, error))
             return false;
+        if(validateSkillEdit&&!Composable::ValidateEditedSkillsOwnership(before,next,GW2API::QualifiedEliteId,error)){
+            if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
+            return false;
+        }
         if(validateSkillEdit&&!Composable::ValidateEditedOrdinarySkills(before,next,GW2API::QualifiedEliteId,
             [](const std::string& profession,const char* role,std::optional<uint32_t> elite,bool aquatic,uint32_t id){
                 const auto info=GW2API::GetSkillInfo(id);
@@ -2811,6 +2826,7 @@ namespace AlterEgo {
         // share its revision, durable commit and publication. No new SQL/HTTP
         // is triggered by ordinary rendering.
         Composable::RepairSkillsProfessions(next,GW2API::CachedSkillProfessions);
+        Composable::RepairSkillsSpecializations(next,GW2API::QualifiedEliteId,CachedSkillEliteRequirement);
         Composable::RefreshEditedAutomaticNames(before,next,LookupComponentDisplayName);
         Composable::RepairPendingNames(next,LookupComponentDisplayName);
         if(!Composable::ValidateNoNewInfusionConflicts(before,next,error)){
@@ -2900,7 +2916,7 @@ namespace AlterEgo {
             if(expectedRevision && expectedRevision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             auto* l=Composable::FindLoadout(doc,draft.id);json raw;SavedBuild old;
             if(!l||!Composable::Resolve(doc,*l,raw,error)||!DeserializeSavedBuild(raw,old))return false;
-            return NativeLibrary::PutLoadout(doc,NativeLibrary::PatchDraft(raw,SerializeSavedBuild(old),SerializeSavedBuild(draft)),error,LookupComponentDisplayName);
+            return NativeLibrary::PutLoadout(doc,NativeLibrary::PatchDraft(raw,SerializeSavedBuild(old),SerializeSavedBuild(draft)),error,LookupComponentDisplayName,GW2API::QualifiedEliteId);
         },true);
     }
 
@@ -3007,7 +3023,7 @@ namespace AlterEgo {
         const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
         const auto warnings=RevenantContextWarnings(edited);
         if(!warnings.empty())review.push_back({{"kind","revenant_context"},{"warnings",warnings}});
-        for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited)){
+        for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId)){
             if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             const bool shared=!change.oldId.empty()&&(change.owners>1||change.loadouts>1||change.setUsers>1);
             if(!includeAll&&!shared&&change.matches.empty())continue;
@@ -3048,9 +3064,9 @@ namespace AlterEgo {
             json raw;SavedBuild baseline;
             if(!l||!Composable::Resolve(doc,*l,raw,error)||!DeserializeSavedBuild(raw,baseline))return false;
             const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
-            for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited))
+            for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
-            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName);
+            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId);
         },!recordedSource);
     }
 
@@ -3166,7 +3182,9 @@ namespace AlterEgo {
             return false;
         std::string resultId;
         const bool ok = CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
-            if (reuseExact)
+            if(kind=="skills"&&validateSkillEdit&&!Composable::StoredSkillsElite(data))
+                return Composable::Fail(error,"Choose a Skills specialization.");
+            if (reuseExact&&(kind!="skills"||Composable::StoredSkillsElite(data)))
                 if (const auto matches=NativeLibrary::EditIndex(doc).Matches(kind,data,profession);!matches.empty()) {
                     resultId = matches.front().id;
                     return true;
@@ -3270,13 +3288,14 @@ namespace AlterEgo {
         // A no-op does not publish a revision or write the database.
         CommitComposableEdit([&](Composable::Document& doc,std::string&){
             const bool skills=Composable::RepairSkillsProfessions(doc,GW2API::CachedSkillProfessions);
-            return Composable::RepairPendingNames(doc,LookupComponentDisplayName)||skills;
+            const bool elite=Composable::RepairSkillsSpecializations(doc,GW2API::QualifiedEliteId,CachedSkillEliteRequirement);
+            return Composable::RepairPendingNames(doc,LookupComponentDisplayName)||skills||elite;
         });
     }
 
     std::string GW2API::SuggestCapturedComponentName(const SavedBuild& capture,
                                                       const std::string& kind) {
-        const auto fields = Composable::Split(SerializeSavedBuild(capture));
+        const auto fields = Composable::Split(SerializeSavedBuild(capture),GW2API::QualifiedEliteId);
         auto selected = fields.find(kind);
         if (selected == fields.end()) return "Component";
         const auto proposed = SuggestLibraryComponentName(kind, selected->second);
@@ -3295,7 +3314,7 @@ namespace AlterEgo {
                                                const std::string& name,
                                                std::string* savedId, bool reuseExact) {
         if (!Composable::IsKind(kind) || name.empty()) return false;
-        const auto fields = Composable::Split(SerializeSavedBuild(capture));
+        const auto fields = Composable::Split(SerializeSavedBuild(capture),GW2API::QualifiedEliteId);
         auto selected = fields.find(kind);
         if (selected == fields.end()||!Composable::KindApplies(kind,capture.profession)||
             (Composable::IsOptionalKind(kind)&&selected->second.empty())) return false;
@@ -3407,7 +3426,7 @@ namespace AlterEgo {
                                                   const std::string& kind,
                                                   const std::string& componentId) {
         if (!Composable::IsKind(kind) || componentId.empty()) return false;
-        const auto parts = Composable::Split(SerializeSavedBuild(capture));
+        const auto parts = Composable::Split(SerializeSavedBuild(capture),GW2API::QualifiedEliteId);
         const auto selected = parts.find(kind);
         if (selected == parts.end()||!Composable::KindApplies(kind,capture.profession)||
             (Composable::IsCompanionKind(kind)&&selected->second.empty())) return false;
@@ -3416,6 +3435,19 @@ namespace AlterEgo {
             if (!existing) return Composable::Fail(error, "Component not found.");
             if (!Composable::CaptureProfessionCompatible(doc, kind, componentId,
                     capture.profession, error)) return false;
+            if(kind=="skills"){
+                const auto captured=Composable::StoredSkillsElite(selected->second);
+                const auto stored=Composable::StoredSkillsElite(existing->data);
+                if(!captured||(stored&&stored!=captured))
+                    return Composable::Fail(error,"Captured Skills specialization is unknown or differs from the saved component.");
+                for(const auto& owner:doc.loadouts){
+                    const auto r=owner.refs.find("skills");
+                    if(r==owner.refs.end()||r->second!=componentId)continue;
+                    const auto* base=Composable::Find(doc,"base_build",owner.refs.at("base_build"));
+                    if(!base||Composable::BaseElite(base->data,GW2API::QualifiedEliteId)!=captured)
+                        return Composable::Fail(error,"Captured Skills specialization differs from a Loadout owner.");
+                }
+            }
             if(Composable::IsCompanionKind(kind)){
                 json merged;
                 uint8_t explicitEmpties=0;

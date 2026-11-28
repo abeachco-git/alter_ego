@@ -179,6 +179,59 @@ int case_native_editing(int,char**) {
         assert(Composable::Find(legacyGraph,"skills",skills)->data.at("profession")=="Engineer");
         assert(Composable::Resolve(legacyGraph,*Composable::FindLoadout(legacyGraph,"a"),flat,err)&&flat.at("profession")=="Engineer");
     }
+    // Qualified identity is distinct from the flat skill selection. Verify
+    // conservative recovery and reference admission, including identical bars.
+    {
+        const auto context=[](const std::string& p,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{
+            if(p!="Necromancer"||ids[0]!=1||ids[1]!=2)return std::nullopt;
+            if(ids[2]==34||ids[2]==60)return ids[2];
+            if(ids[2]==3)return 0u;
+            return std::nullopt;
+        };
+        const auto requirement=[](const std::string&,uint32_t id)->std::optional<uint32_t>{
+            if(id==100)return 34u;
+            if(id==200)return 60u;
+            if(id==10)return 0u;
+            return std::nullopt;
+        };
+        auto raw=[](const char* id,uint32_t elite){
+            return Json{{"id",id},{"name",id},{"profession","Necromancer"},
+                {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",elite}}})},
+                {"skills",{{"heal",10}}}};
+        };
+        Composable::Document graph;std::string error;
+        assert(PutLoadout(graph,raw("reaper",34),error,{},context));
+        assert(PutLoadout(graph,raw("scourge",60),error,{},context));
+        assert(PutLoadout(graph,raw("core",3),error,{},context));
+        const auto first=graph.loadouts[0].refs.at("skills"),second=graph.loadouts[1].refs.at("skills");
+        assert(first!=second);
+        const auto* a=Composable::Find(graph,"skills",first);
+        const auto* b=Composable::Find(graph,"skills",second);
+        assert(Composable::StoredSkillsElite(a->data)==34&&Composable::StoredSkillsElite(b->data)==60);
+        assert(Composable::SkillSelectionPayload(a->data)==Composable::SkillSelectionPayload(b->data));
+        Json flat;
+        assert(Composable::Resolve(graph,graph.loadouts[0],flat,error)&&flat==raw("reaper",34));
+        auto mismatch=graph;mismatch.loadouts[0].refs["skills"]=second;
+        assert(!Composable::ValidateEditedSkillsOwnership(graph,mismatch,context,error));
+        auto legacy=graph;
+        Composable::Find(legacy,"skills",first)->data.erase("skills_elite_id");
+        assert(Composable::RepairSkillsSpecializations(legacy,context,requirement));
+        assert(Composable::StoredSkillsElite(Composable::Find(legacy,"skills",first)->data)==34);
+        auto mixed=graph;
+        Composable::Find(mixed,"skills",first)->data.erase("skills_elite_id");
+        mixed.loadouts[1].refs["skills"]=first;
+        assert(!Composable::RepairSkillsSpecializations(mixed,context,requirement));
+        graph.components["skills"].push_back({"unowned","Unowned",Json{{"profession","Necromancer"},{"skills",{{"heal",100}}}}});
+        graph.components["skills"].push_back({"core-only","Core only",Json{{"profession","Necromancer"},{"skills",{{"heal",10}}}}});
+        assert(Composable::RepairSkillsSpecializations(graph,context,requirement));
+        assert(Composable::StoredSkillsElite(Composable::Find(graph,"skills","unowned")->data)==34);
+        assert(!Composable::StoredSkillsElite(Composable::Find(graph,"skills","core-only")->data));
+        auto edit=Composable::Find(graph,"skills",first)->data;edit["skills_elite_id"]=60;
+        assert(!Composable::UpdateShared(graph,"skills",first,edit,error));
+        const auto packet=Composable::ExportComponent("skills",*Composable::Find(graph,"skills",first));
+        std::string kind;Composable::Component restored;
+        assert(Composable::ImportComponent(packet,kind,restored,error)&&Composable::StoredSkillsElite(restored.data)==34);
+    }
     // Final-graph admission catches both standalone and composed manual
     // edits, including shared Base Build changes. Old anomalies are retained.
     {

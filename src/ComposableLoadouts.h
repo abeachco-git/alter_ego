@@ -201,6 +201,20 @@ inline std::string StoredSkillsProfession(const Json& data) {
 inline bool ValidSkillsProfession(const Json& data) {
     return !data.contains("profession")||!StoredSkillsProfession(data).empty();
 }
+// Absent means unknown; zero is an explicitly qualified core build.
+inline std::optional<uint32_t> StoredSkillsElite(const Json& data){
+    if(!data.is_object())return std::nullopt;
+    const auto it=data.find("skills_elite_id");
+    if(it==data.end()||!it->is_number_integer()||*it<0||*it>UINT32_MAX)return std::nullopt;
+    return it->get<uint32_t>();
+}
+inline bool SkillOwnershipField(const std::string& key){
+    return key=="profession"||key=="skills_elite_id";
+}
+inline bool ValidSkillsIdentity(const Json& data){
+    return ValidSkillsProfession(data)&&(!data.contains("skills_elite_id")||
+        (StoredSkillsElite(data).has_value()&&!StoredSkillsProfession(data).empty()));
+}
 struct SkillProfessionEvidence {
     std::string profession;
     bool conflict=false, incomplete=false;
@@ -274,11 +288,17 @@ inline bool RepairSkillsProfessions(Document& doc,const SkillProfessionLookup& l
     return changed;
 }
 inline Json SkillSelectionPayload(Json data) {
-    data.erase("profession");return data;
+    data.erase("profession");data.erase("skills_elite_id");return data;
 }
 inline bool PreserveSkillsProfession(const Json& prior,Json& draft,std::string& error) {
     const auto known=StoredSkillsProfession(prior);
-    if(!ValidSkillsProfession(draft))return Fail(error,"Invalid Skills profession.");
+    if(!ValidSkillsIdentity(draft))return Fail(error,"Invalid Skills identity.");
+    const auto elite=StoredSkillsElite(prior);
+    if(elite){
+        if(draft.contains("skills_elite_id")&&StoredSkillsElite(draft)!=elite)
+            return Fail(error,"Cannot change the specialization of a saved Skills component.");
+        draft["skills_elite_id"]=*elite;
+    }
     if(!known.empty()){
         if(draft.contains("profession")&&StoredSkillsProfession(draft)!=known)
             return Fail(error,"Cannot change the profession of a saved Skills component.");
@@ -295,7 +315,7 @@ inline bool Validate(const Document& doc, std::string& error) {
             if (item.id.empty() || !ids.insert(item.id).second ||
                 !item.data.is_object() || !ValidNameOrigin(item.nameOrigin))
                 return Fail(error, "Invalid or duplicate component: " + kind);
-            if(kind=="skills"&&!ValidSkillsProfession(item.data))return Fail(error,"Invalid Skills profession.");
+            if(kind=="skills"&&!ValidSkillsIdentity(item.data))return Fail(error,"Invalid Skills identity.");
         }
     }
     std::set<std::string> loadoutIds;
@@ -402,6 +422,82 @@ inline bool ValidateNoNewInfusionConflicts(const Document& before,const Document
 // Cache-independent edit admission. The adapter supplies positive cached
 // eligibility; no lookup occurs for unchanged historical selections.
 using SkillEliteContextLookup=std::function<std::optional<uint32_t>(const std::string&,const std::array<uint32_t,3>&)>;
+using SkillEliteRequirementLookup=std::function<std::optional<uint32_t>(const std::string&,uint32_t)>;
+inline std::optional<uint32_t> BaseElite(const Json& base,const SkillEliteContextLookup& lookup){
+    return lookup?lookup(base.value("profession",std::string()),SkillEdit::ContextSpecializations(base)):std::nullopt;
+}
+inline void QualifySkillsFromBase(Json& skills,const Json& base,const SkillEliteContextLookup& lookup){
+    if(!StoredSkillsElite(skills)&&!StoredSkillsProfession(skills).empty())
+        if(const auto elite=BaseElite(base,lookup))skills["skills_elite_id"]=*elite;
+}
+// Consistent owners establish even core-only bars. Unused bars require
+// complete metadata and a positive elite-only skill; core skills alone
+// cannot distinguish core from elite ownership.
+inline bool RepairSkillsSpecializations(Document& doc,const SkillEliteContextLookup& context,
+    const SkillEliteRequirementLookup& requirement){
+    bool changed=false;
+    auto group=doc.components.find("skills");
+    if(group==doc.components.end())return false;
+    for(auto& part:group->second){
+        if(part.data.contains("skills_elite_id"))continue;
+        const auto profession=StoredSkillsProfession(part.data);
+        if(profession.empty())continue;
+        bool owned=false,conflict=false,incomplete=false;
+        std::optional<uint32_t> ownerElite,exclusive;
+        for(const auto& l:doc.loadouts){
+            const auto ref=l.refs.find("skills");
+            if(ref==l.refs.end()||ref->second!=part.id)continue;
+            owned=true;
+            const auto b=l.refs.find("base_build");
+            const auto* base=b==l.refs.end()?nullptr:Find(doc,"base_build",b->second);
+            const auto elite=base?BaseElite(base->data,context):std::nullopt;
+            if(!elite||base->data.value("profession",std::string())!=profession){conflict=true;break;}
+            if(ownerElite&&*ownerElite!=*elite){conflict=true;break;}
+            ownerElite=elite;
+        }
+        if(conflict)continue;
+        for(const char* key:{"skills","aquatic_skills"}){
+            const auto bar=part.data.find(key);
+            if(bar==part.data.end())continue;
+            for(const auto& slot:SkillEdit::JsonDisplayBar(*bar)){
+                if(!slot.id)continue;
+                const auto required=requirement?requirement(profession,slot.id):std::nullopt;
+                if(!required){incomplete=true;continue;}
+                if(*required){
+                    if(exclusive&&*exclusive!=*required)conflict=true;
+                    exclusive=required;
+                }
+            }
+        }
+        if(conflict||(ownerElite&&exclusive&&*ownerElite!=*exclusive))continue;
+        const auto resolved=owned?ownerElite:(!incomplete?exclusive:std::nullopt);
+        if(resolved){part.data["skills_elite_id"]=*resolved;changed=true;}
+    }
+    return changed;
+}
+// Compare the final ownership graph. Same-bar reference replacements still
+// require qualified ownership; unchanged old anomalies remain inspectable.
+inline bool ValidateEditedSkillsOwnership(const Document& before,const Document& after,
+    const SkillEliteContextLookup& context,std::string& error){
+    for(const auto& l:after.loadouts){
+        const auto* old=FindLoadout(before,l.id);
+        if(!old)continue; // imported/captured evidence has independent admission
+        const auto* base=Find(after,"base_build",l.refs.at("base_build"));
+        const auto* part=Find(after,"skills",l.refs.at("skills"));
+        const auto* oldBase=Find(before,"base_build",old->refs.at("base_build"));
+        const auto* oldPart=Find(before,"skills",old->refs.at("skills"));
+        if(!base||!part||!oldBase||!oldPart)continue;
+        const auto elite=BaseElite(base->data,context);
+        const auto oldElite=BaseElite(oldBase->data,context);
+        const auto declared=StoredSkillsElite(part->data);
+        const bool changed=part->id!=oldPart->id||declared!=StoredSkillsElite(oldPart->data)||
+            elite!=oldElite||((!elite||!oldElite)&&
+            SkillEdit::ContextSpecializations(base->data)!=SkillEdit::ContextSpecializations(oldBase->data));
+        if(changed&&(!declared||!elite||*declared!=*elite))
+            return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' requires Skills owned by its verified specialization. Choose a compatible Skills component.");
+    }
+    return true;
+}
 using OrdinarySkillAdmission=std::function<bool(const std::string&,const char*,std::optional<uint32_t>,bool,uint32_t)>;
 inline bool ValidateOrdinarySkillTransition(const Json& before,const Json& after,
     const std::string& profession,std::optional<uint32_t> elite,bool requalify,
@@ -472,7 +568,7 @@ inline bool ValidateEditedOrdinarySkills(const Document& before,const Document& 
         if(prior&&prior->data==part.data)continue;
         const auto profession=StoredSkillsProfession(part.data);
         if(!ValidateOrdinarySkillTransition(prior?prior->data:Json::object(),part.data,
-                profession,std::nullopt,false,allowed,error))
+                profession,StoredSkillsElite(part.data),false,allowed,error))
             return Fail(error,"Skills '"+part.name+"': "+error);
     }
     return true;
@@ -530,13 +626,14 @@ inline std::string RootFieldOwner(const std::string& field,const Json& root) {
 // A legacy SavedBuild is split without discarding unknown root/slot fields.
 // Per-slot upgrades retain their exact physical position for inspection and
 // export; comparisons use independently derived functional requirements.
-inline std::map<std::string, Json> Split(const Json& old) {
+inline std::map<std::string, Json> Split(const Json& old,const SkillEliteContextLookup& context={}) {
     std::map<std::string, Json> parts;
     for (const auto& kind : Kinds()) parts[kind] = Json::object();
     for (const auto& [field, kind] : RootOwnership())
         if (old.contains(field)) parts[RootFieldOwner(field,old)][field] = old.at(field);
     const auto profession=StoredSkillsProfession(old);
     if(!profession.empty())parts["skills"]["profession"]=profession;
+    QualifySkillsFromBase(parts["skills"],parts["base_build"],context);
     if (old.contains("gear") && old.at("gear").is_object()) {
         for (auto it = old["gear"].begin(); it != old["gear"].end(); ++it) {
             const auto& slot = it.key();
@@ -956,7 +1053,7 @@ inline bool Resolve(const Document& doc, const Loadout& loadout,
         const auto* part = Find(doc, kind, id);
         if (!part) return Fail(error, "Missing component during Resolve: " + kind);
         for (auto it = part->data.begin(); it != part->data.end(); ++it) {
-            if(kind=="skills"&&it.key()=="profession")continue;
+            if(kind=="skills"&&SkillOwnershipField(it.key()))continue;
             if (it.key() != "gear") {
                 if (result.contains(it.key()))
                     return Fail(error, "Conflicting root ownership: " + it.key());
@@ -1002,10 +1099,10 @@ inline bool ProjectComponentContext(const Document& doc,const Loadout& owner,
         const auto* prior=Find(doc,kind,ref->second);
         if(!prior)return Fail(error,"Missing component context.");
         for(auto i=prior->data.begin();i!=prior->data.end();++i)
-            if(kind!="skills"||i.key()!="profession")projection.erase(i.key());
+            if(kind!="skills"||!SkillOwnershipField(i.key()))projection.erase(i.key());
     }
     for(auto i=candidate.begin();i!=candidate.end();++i)
-        if(kind!="skills"||i.key()!="profession")projection[i.key()]=i.value();
+        if(kind!="skills"||!SkillOwnershipField(i.key()))projection[i.key()]=i.value();
     return true;
 }
 // Preserve resolved projections, original terrestrial IDs and independent
@@ -1316,7 +1413,8 @@ inline bool ValidPortableGearField(const std::string& field, const Json& value) 
 inline bool ValidatePortablePayload(const std::string& kind,
                                     const Json& data, std::string& error) {
     if (!data.is_object()) return Fail(error, "Component data must be an object.");
-    if(kind=="skills"&&!ValidSkillsProfession(data))return Fail(error,"Invalid Skills profession.");
+    if(kind!="skills"&&data.contains("skills_elite_id"))return Fail(error,"Skills identity belongs to another component.");
+    if(kind=="skills"&&!ValidSkillsIdentity(data))return Fail(error,"Invalid Skills identity.");
     for (auto it = data.begin(); it != data.end(); ++it) {
         const auto& field = it.key();
         const auto& value = it.value();

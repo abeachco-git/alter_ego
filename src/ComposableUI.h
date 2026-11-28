@@ -158,7 +158,7 @@ static ComponentJson ComponentUIRevenantContext(const ComponentJson& doc,const C
         if(overrideData&&overrideKind==kind)payload=overrideData;
         else if(const auto* part=ComponentUIFind(doc,kind,refs.value(kind,std::string())))payload=&part->at("data");
         if(payload&&payload->is_object())for(auto field=payload->begin();field!=payload->end();++field)
-            if(std::string(kind)!="skills"||field.key()!="profession")raw[field.key()]=field.value();
+            if(std::string(kind)!="skills"||!AlterEgo::Composable::SkillOwnershipField(field.key()))raw[field.key()]=field.value();
     }
     return raw;
 }
@@ -210,10 +210,11 @@ static std::string ComponentUIProfession(const std::string& kind,const Component
     return it==g_ComponentSkillOwners.end()?std::string{}:it->second.profession;
 }
 static std::shared_ptr<const AlterEgo::SpecializationInfo> ComponentUIElite(const std::string& kind,const ComponentJson& data){
-    if(kind!="base_build")return {};
-    const auto id=AlterEgo::GW2API::QualifiedEliteId(data.value("profession",std::string()),
-        AlterEgo::SkillEdit::ContextSpecializations(data));
-    return id&&*id?AlterEgo::GW2API::GetSpecInfo(*id):nullptr;
+    const auto profession=data.value("profession",std::string());
+    const auto id=kind=="skills"?AlterEgo::Composable::StoredSkillsElite(data):
+        kind=="base_build"?AlterEgo::GW2API::QualifiedEliteId(profession,AlterEgo::SkillEdit::ContextSpecializations(data)):std::nullopt;
+    const auto spec=id&&*id?AlterEgo::GW2API::GetSpecInfo(*id):nullptr;
+    return spec&&spec->elite&&spec->profession==profession?spec:nullptr;
 }
 static std::string ComponentUIProfessionName(const std::string& kind,const ComponentJson& item) {
     const auto name=item.value("name",item.value("id",std::string()));
@@ -280,7 +281,9 @@ static bool ComponentSkillsDraftReady(const ComponentJson& data){
     if(g_ComponentEditorMode=="edit"&&owner!=g_ComponentSkillOwners.end()&&
        (owner->second.conflict||owner->second.incomplete||
         (!owner->second.profession.empty()&&owner->second.profession!=profession)))return false;
-    return !profession.empty()&&!AlterEgo::Composable::InferSkillsProfession(data,AlterEgo::GW2API::CachedSkillProfessions,profession).conflict;
+    const auto elite=AlterEgo::Composable::StoredSkillsElite(data);
+    return !profession.empty()&&elite&&(*elite==0||ComponentUIElite("skills",data))&&
+        !AlterEgo::Composable::InferSkillsProfession(data,AlterEgo::GW2API::CachedSkillProfessions,profession).conflict;
 }
 static std::string ComponentUIShortDescription(const std::string& kind,
                                                 const ComponentJson& data) {
@@ -594,7 +597,7 @@ static bool ComponentUIEditorCanCommit() {
         g_ComponentEditorError="Choose a profession for this Base Build.";return false;
     }
     if(g_ComponentEditorKind=="skills"&&!ComponentSkillsDraftReady(g_ComponentEditorDraft)){
-        g_ComponentEditorError="Choose a profession compatible with the recorded skills and Loadout owners.";return false;
+        g_ComponentEditorError="Choose a profession and specialization compatible with the recorded skills and Loadout owners.";return false;
     }
     if(g_ComponentEditorMode=="edit"&&(g_ComponentEditorKind=="infusions"||g_ComponentEditorKind=="aquatic")){
         AlterEgo::Composable::Document before;
@@ -1709,7 +1712,8 @@ static void RenderComponentLibrary() {
                 profession=inferred.profession;
                 if(!profession.empty())ImGui::TextDisabled("Inferred from cached skills; open Edit to confirm.");
             }
-            RenderComponentProfessionLabel(profession);
+            RenderComponentProfessionLabel(profession,ComponentUIElite(kind,item->at("data")));
+            if(!AlterEgo::Composable::StoredSkillsElite(item->at("data")))ImGui::TextDisabled("Specialization unresolved");
         }
         ImGui::TextWrapped("%s",ComponentUIShortDescription(kind,item->at("data")).c_str());
         ImGui::Separator();

@@ -62,11 +62,17 @@ int case_native_library(int,char**) {
         Scratch standalone;
         Native::Repository repo(standalone.db(),DB::Connection::OpenMode::Create);
         auto draft=repo.Read();
-        draft.loadouts.components["skills"].push_back({"standalone","Standalone Elementalist",Json{{"profession","Elementalist"},{"skills",{{"heal",100}}}}});
+        draft.loadouts.components["skills"].push_back({"standalone","Standalone Elementalist",Json{{"profession","Elementalist"},{"skills_elite_id",48},{"skills",{{"heal",100}}}}});
+        draft.loadouts.components["skills"].push_back({"core","Core Elementalist",Json{{"profession","Elementalist"},{"skills_elite_id",0}}});
+        draft.loadouts.components["skills"].push_back({"unknown","Unknown Elementalist",Json{{"profession","Elementalist"}}});
         assert(repo.Commit(repo.Read(),draft)==1);
         const auto restored=repo.Read();
         assert(C::Find(restored.loadouts,"skills","standalone")->data==draft.loadouts.components["skills"][0].data);
         assert(C::VerifiedSkillsProfession(restored.loadouts,"standalone")=="Elementalist");
+        assert(C::StoredSkillsElite(C::Find(restored.loadouts,"skills","standalone")->data)==48);
+        assert(C::StoredSkillsElite(C::Find(restored.loadouts,"skills","core")->data)==0);
+        assert(!C::StoredSkillsElite(C::Find(restored.loadouts,"skills","unknown")->data));
+        assert(!C::SkillSelectionPayload(C::Find(restored.loadouts,"skills","standalone")->data).contains("skills_elite_id"));
     }
     // Exercise a populated v7 companion migration. Use the old ownership
     // representation via direct relational rows and exact old fingerprint,

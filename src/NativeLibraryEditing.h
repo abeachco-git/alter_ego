@@ -140,7 +140,7 @@ inline Json PatchDraft(const Json& stored,const Json& baseline,const Json& edite
 // reuse wins over modifying existing records; shared records are copied.
 // Caller owns a disposable transaction draft; no live state is mutated.
 inline bool PutLoadout(Composable::Document& doc,const Json& raw,std::string& error,
-                       const Composable::ComponentNameLookup& lookup={}) {
+                       const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={}) {
     if(!raw.is_object()||!raw.contains("id")||!raw.at("id").is_string()||
        raw.at("id").get<std::string>().empty())
         return Composable::Fail(error,"Loadout requires a stable ID.");
@@ -161,7 +161,7 @@ inline bool PutLoadout(Composable::Document& doc,const Json& raw,std::string& er
     if(existing&&Composable::ProfessionOf(doc,*existing)!=profession)
         return Composable::Fail(error,"Cannot change profession of an existing Loadout; create a new Loadout instead.");
     next.metadata=Composable::Metadata(raw);
-    const auto parts=Composable::Split(raw);
+    const auto parts=Composable::Split(raw,context);
     const EditIndex index(doc);
     if(!next.equipment_set_id.empty()) {
         for(const auto& [kind,data]:parts)if(Composable::SetOwns(doc,next,kind)&&
@@ -179,15 +179,20 @@ inline bool PutLoadout(Composable::Document& doc,const Json& raw,std::string& er
         const auto ref=next.refs.find(kind);
         if(Composable::IsOptionalKind(kind)&&data.empty()&&ref==next.refs.end())continue;
         auto* previous=ref==next.refs.end()?nullptr:Composable::Find(doc,kind,ref->second);
-        if(existing&&oldParts.count(kind)&&ExactContent(oldParts.at(kind),data)) {
+        if(existing&&oldParts.count(kind)&&(kind=="skills"?
+            ExactContent(Composable::SkillSelectionPayload(oldParts.at(kind)),Composable::SkillSelectionPayload(data)):
+            ExactContent(oldParts.at(kind),data))) {
             if(previous)for(auto it=previous->data.begin();it!=previous->data.end();++it)
                 if(it.key()!="gear")next.metadata.erase(it.key());
             continue;
         }
         if(previous&&ExactContent(previous->data,data))continue;
-        const auto candidates=index.Matches(kind,data,profession);
+        const auto candidates=kind=="skills"&&context&&!Composable::StoredSkillsElite(data)?
+            std::vector<Match>{}:index.Matches(kind,data,profession);
         if(!candidates.empty()) {next.refs[kind]=candidates.front().id;continue;}
-        if(previous&&index.Users(kind,previous->id).size()==1) {
+        if(previous&&index.Users(kind,previous->id).size()==1&&
+            (kind!="skills"||!Composable::StoredSkillsElite(previous->data)||
+             Composable::StoredSkillsElite(previous->data)==Composable::StoredSkillsElite(data))) {
             previous->data=data;
             continue;
         }
@@ -404,14 +409,15 @@ struct UnifiedChange {
     size_t owners=0,loadouts=0,setUsers=0;
 };
 inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc,
-    const Composable::Loadout& l,const Json& before,const Json& raw){
+    const Composable::Loadout& l,const Json& before,const Json& raw,const Composable::SkillEliteContextLookup& context={}){
     std::vector<UnifiedChange> changes;
-    const auto prior=Composable::Split(before),edited=Composable::Split(raw);
+    const auto prior=Composable::Split(before),edited=Composable::Split(raw,context);
     const auto refs=Composable::EffectiveRefs(doc,l);
     const EditIndex index(doc);
     const auto profession=Composable::ProfessionOf(doc,l);
     for(const auto& [kind,data]:edited){
-        if(ExactContent(prior.at(kind),data))continue;
+        if(kind=="skills"?ExactContent(Composable::SkillSelectionPayload(prior.at(kind)),Composable::SkillSelectionPayload(data)):
+            ExactContent(prior.at(kind),data))continue;
         const auto r=refs.find(kind);
         const auto* part=r==refs.end()?nullptr:Composable::Find(doc,kind,r->second);
         UnifiedChange change;
@@ -425,7 +431,8 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
             change.setUsers=Composable::EquipmentSetUsers(doc,l.equipment_set_id).size();
         change.data=part?PatchDraft(part->data,prior.at(kind),data):data;
         if(kind=="skills"&&data.contains("profession"))change.data["profession"]=data.at("profession");
-        change.matches=index.Matches(kind,change.data,profession);
+        if(kind!="skills"||!context||Composable::StoredSkillsElite(change.data))
+            change.matches=index.Matches(kind,change.data,profession);
         changes.push_back(std::move(change));
     }
     return changes;
@@ -436,7 +443,7 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
 // untouched components. Shared mutation requires a per-kind explicit choice.
 inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
     const std::set<std::string>& sharedKinds,std::string& error,
-    const Composable::ComponentNameLookup& lookup={}){
+    const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={}){
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
         const auto id=raw.value("id",std::string());
         auto* l=Composable::FindLoadout(next,id);
@@ -444,7 +451,7 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
         if(!l||!Composable::Resolve(next,*l,before,err))return false;
         if(Composable::ProfessionOf(next,*l)!=raw.value("profession",std::string()))
             return Composable::Fail(err,"Cannot change profession of a referenced Loadout.");
-        const auto changes=UnifiedChanges(next,*l,before,raw);
+        const auto changes=UnifiedChanges(next,*l,before,raw,context);
         l->metadata=PatchDraft(l->metadata,Composable::Metadata(before),Composable::Metadata(raw));
         for(const auto& change:changes){
             const auto& kind=change.kind;
@@ -453,7 +460,10 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
             auto* part=oldId.empty()?nullptr:Composable::Find(next,kind,oldId);
             const bool inherited=Composable::SetOwns(next,*l,kind);
             const bool shared=part&&sharedKinds.count(kind);
+            const bool ownerChanged=kind=="skills"&&part&&Composable::StoredSkillsElite(part->data)&&
+                Composable::StoredSkillsElite(part->data)!=Composable::StoredSkillsElite(data);
             if(shared){
+                if(ownerChanged)return Composable::Fail(err,"Specialization changes require a private Skills replacement.");
                 if(kind=="base_build"&&part->data.value("profession",std::string())!=data.value("profession",std::string()))
                     return Composable::Fail(err,"Shared Base Build profession cannot change.");
                 part->data=data;
@@ -466,7 +476,7 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
             }
             const bool setShared=inherited&&Composable::EquipmentSetUsers(next,l->equipment_set_id).size()>1;
             const bool originallyShared=Composable::EffectiveComponentUsers(next,kind,oldId).size()>1;
-            if(chosen.empty()&&part&&!setShared&&!originallyShared&&change.owners==1){
+            if(chosen.empty()&&part&&!setShared&&!originallyShared&&change.owners==1&&!ownerChanged){
                 part->data=data;chosen=oldId;
             }
             if(chosen.empty()){

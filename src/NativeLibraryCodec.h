@@ -16,12 +16,17 @@ enum class Type { Integer, Text, Boolean };
 struct Field { const char* key; const char* column; Type type; };
 using Fields = std::vector<Field>;
 
-inline const Fields rootFields = {
+inline const Fields rootFieldsV8 = {
     {"profession","profession",Type::Text},
     {"rune_name","rune_name",Type::Text},{"rune_id","rune_id",Type::Integer},
     {"relic_name","relic_name",Type::Text},{"relic_id","relic_id",Type::Integer},
     {"infusion_summary_present","infusion_summary_present",Type::Boolean},
     {"infusion_ar_total","infusion_ar_total",Type::Integer}};
+inline const Fields rootFields=[]{
+    auto fields=rootFieldsV8;
+    fields.push_back({"skills_elite_id","skills_elite_id",Type::Integer});
+    return fields;
+}();
 inline const Fields specFields = {{"id","spec_id",Type::Integer}};
 inline const Fields barFields = {{"heal","heal",Type::Integer},{"elite","elite",Type::Integer}};
 inline const Fields gearFields = {
@@ -244,13 +249,14 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
             {kind,c.id,it.key(),it.value().get<std::int64_t>()});
 }
 
-inline Json ReadPayload(Connection& db,const std::string& kind,const std::string& id) {
+inline Json ReadPayload(Connection& db,const std::string& kind,const std::string& id,bool qualified=true) {
     const Keys key={kind,id};
-    auto q=db.Prepare(("SELECT flags,"+Select(rootFields)+
+    const auto& fields=qualified?rootFields:rootFieldsV8;
+    auto q=db.Prepare(("SELECT flags,"+Select(fields)+
         " FROM component_payloads WHERE kind=? AND component_id=?").c_str());
     BindKeys(q,key);
     if(!q.Step()) throw Database::Error(SQLITE_CORRUPT,"Component payload missing");
-    const auto flags=q.Integer(0); Json root=DecodeFields(q,1,rootFields);
+    const auto flags=q.Integer(0); Json root=DecodeFields(q,1,fields);
     if(q.Step()) throw Database::Error(SQLITE_CORRUPT,"Duplicate component payload");
     if(flags&Specs) {
         auto s=db.Prepare(("SELECT ordinal,traits_present,"+Select(specFields)+

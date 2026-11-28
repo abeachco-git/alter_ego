@@ -66,47 +66,37 @@ static std::string ComponentNativeProfession(const std::string& kind,
     return ComponentUIProfession(kind,data,id);
 }
 
-// Determine which elite specs *all* referencing Loadouts have equipped.
-// Unassigned Skills have no verified elite context; core choices only
-// until explicit specialization ownership. Shared components use the
-// intersection to avoid invalidating another referencing Loadout.
-static std::pair<std::vector<uint32_t>, bool> ComponentNativeSkillSpecs(
-    const std::string& componentId) {
-    std::vector<uint32_t> common;
-    bool found = false;
-    if(g_ComponentEditorMode!="edit"&&g_ComponentEditorMode!="copy_for_loadout")return {common,found};
-    const auto& doc = ComponentUISnapshot();
-    if (!doc.contains("loadouts") || !doc["loadouts"].is_array())
-        return {common, found};
-    for (const auto& loadout : doc["loadouts"]) {
-        if (!loadout.is_object() || !loadout.contains("refs") ||
-            !loadout["refs"].is_object()) continue;
-        if (g_ComponentEditorMode == "copy_for_loadout" &&
-            loadout.value("id", std::string()) != g_ComponentEditorPrivateLoadoutId)
-            continue;
-        const auto& refs = loadout["refs"];
-        if (refs.value("skills", std::string()) != componentId) continue;
-        const auto* base = ComponentUIFind(doc, "base_build",
-            refs.value("base_build", std::string()));
-        std::vector<uint32_t> ids;
-        if(base&&base->contains("data")){
-            const auto& data=base->at("data");
-            ids=AlterEgo::SkillEdit::EligibleEliteIds(AlterEgo::GW2API::QualifiedEliteId(
-                data.value("profession",std::string()),AlterEgo::SkillEdit::ContextSpecializations(data)));
-        }
-        if (!found) {
-            common = std::move(ids);
-            found = true;
-        } else {
-            common.erase(std::remove_if(common.begin(), common.end(),
-                [&](uint32_t value) {
-                    return std::find(ids.begin(), ids.end(), value) == ids.end();
-                }), common.end());
-        }
+// Explicit specialization ownership for standalone Skills. Reuse the
+// existing cached profession catalog, metadata demand and qualification icon.
+static void RenderComponentSkillSpecialization(ComponentJson& data,const std::string& profession){
+    using namespace AlterEgo;
+    const auto selected=Composable::StoredSkillsElite(data);
+    const auto fixed=Composable::StoredSkillsElite(g_ComponentEditorBaseline);
+    if(profession.empty())return;
+    const auto ids=GW2API::GetProfessionSpecIds(profession);
+    GW2API::FetchProfessionInfoAsync(profession);
+    if(!ids.empty())GW2API::FetchSpecDetailsAsync(ids);
+    if(fixed){
+        RenderComponentProfessionLabel(profession,ComponentUIElite("skills",data));
+        if(*fixed&&!ComponentUIElite("skills",data))ImGui::TextDisabled("Specialization metadata unavailable");
+        else if(!*fixed)ImGui::TextDisabled("Core specialization");
+        return;
     }
-    return {common, found};
+    const auto spec=ComponentUIElite("skills",data);
+    const std::string label=selected?(*selected?(spec?spec->name:"Unverified specialization"):"Core "+profession):"Choose specialization...";
+    ImGui::TextUnformatted("Specialization");ImGui::SetNextItemWidth(210);
+    if(UI::BeginCombo("##component_skills_elite",label.c_str())){
+        if(UI::SelectableOption(("Core "+profession).c_str(),selected&&!*selected))data["skills_elite_id"]=0;
+        for(const auto id:ids){
+            const auto info=GW2API::GetSpecInfo(id);
+            if(!info||!info->elite||info->profession!=profession||info->name.empty())continue;
+            auto* icon=IconManager::GetIcon(2000000u+id);
+            if(icon&&icon->Resource){const float size=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(size,size));ImGui::SameLine();}
+            if(UI::SelectableOption(info->name.c_str(),selected&&*selected==id))data["skills_elite_id"]=id;
+        }
+        ImGui::EndCombo();
+    }
 }
-
 static void ComponentNativeSkillBar(ComponentJson& data, const char* key,
                                     const char* title,
                                     const std::string& profession,
@@ -996,8 +986,11 @@ static void RenderComponentNativeEditor(const std::string& kind,
         }
         const bool editable=fixed.empty()&&(inferred.profession.empty()||inferred.profession!=profession);
         if(conflictingOwner)ImGui::TextWrapped("Conflicting or unknown Loadout ownership. Review the affected Loadouts first.");
-        if(editable)RenderComponentProfessionChoice(profession,[&](const std::string& choice){profession=choice;data["profession"]=choice;});
-        else RenderComponentProfessionLabel(profession);
+        if(editable)RenderComponentProfessionChoice(profession,[&](const std::string& choice){
+            if(profession!=choice)data.erase("skills_elite_id");
+            profession=choice;data["profession"]=choice;
+        });
+        RenderComponentSkillSpecialization(data,profession);
         if(Composable::InferSkillsProfession(data,GW2API::CachedSkillProfessions,profession).conflict)
             ImGui::TextWrapped("Recorded skills disagree with the selected profession. Review the skill selections.");
         if(!profession.empty())AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
@@ -1025,13 +1018,14 @@ static void RenderComponentNativeEditor(const std::string& kind,
             ImGui::TextDisabled("Choose the profession to enable its skill choices.");
         if(profession=="Revenant")
             ImGui::TextDisabled("Skills are determined by Legends; recorded selections are read-only.");
-        const auto specContext = ComponentNativeSkillSpecs(id);
-        if (specContext.second && specContext.first.empty())
-            ImGui::TextDisabled("Shared skill choices are limited to specs common to referencing Loadouts.");
+        const auto elite=AlterEgo::Composable::StoredSkillsElite(data);
+        const bool qualified=elite&&(!*elite||ComponentUIElite("skills",data));
+        if(!qualified)ImGui::TextDisabled("Choose a verified specialization to edit skills.");
+        const auto specs=AlterEgo::SkillEdit::EligibleEliteIds(qualified?elite:std::nullopt);
         ComponentNativeSkillBar(data, "skills", "Terrestrial skills",
-                                profession, specContext.first, !specContext.second);
+                                qualified?profession:std::string{}, specs, false);
         ComponentNativeSkillBar(data, "aquatic_skills", "Aquatic skills",
-                                profession, specContext.first, !specContext.second);
+                                qualified?profession:std::string{}, specs, false);
         if(const auto inactive=AlterEgo::SkillEdit::ReadInactivePalettes(data))
             RenderInactiveRevenantOrder(*inactive,AlterEgo::SkillEdit::ReadInactiveLegendContext(data),ICON_SIZE);
         else if(data.contains("inactive_rev_skills"))ImGui::TextDisabled("Unrecognized inactive utility order; retained");
