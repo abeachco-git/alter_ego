@@ -37,6 +37,7 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Tooltip title/body, destructive/warning/difference colors | UI::TooltipText and named palette values | UIControls.h |
 | Section header (equipment/detail) | RenderSectionHeader | AddonShared.h |
 | Completion/group heading, checkmark, progress | CompletionTheme::SectionHeading, CenteredSectionToggle, DrawCompleteMark, RenderPartialProgress | CompletionTheme.h |
+| Custom group disclosure | UI::DrawDisclosureChevron, UI::DisclosureToggle | UIControls.h |
 | Empty state and spinner | RenderEmptyCard / RenderSpinner | AddonShared.h |
 | Build and equipment template strip | RenderChipStrip | dllmain.cpp |
 | Character/profession text | RenderProfessionCharacterName / DrawProfessionCharacterName, GetProfessionColor | dllmain.cpp |
@@ -303,6 +304,8 @@ Clears content uses each section's own verified current-reset success timestamp,
 
 Daily raid bounties and weekly encounter labels use the same portable raid catalog. Preserve existing abbreviations, exact raw achievement identity and full-name tooltips; matching bounty dates no longer depends on presentation-only CA/Twins translations.
 
-Clears and Vault sections have persisted independent Automatic/Narrow/Medium/Wide modes (named keys in existing clears_ui.json). Left click heading or +/- collapses independently; right-click heading for mode. Tab flyouts set all or reset layouts. Narrow uses one column, Medium caps ordinary objective grids at two columns, Wide/Automatic fit measured content up to section limits.
+Clears and Vault sections have persisted independent Automatic/Narrow/Medium/Wide modes (named keys in existing clears_ui.json). Left click heading or disclosure chevron collapses independently; right-click heading for mode. Tab flyouts set all or reset layouts. Narrow uses one column, Medium caps ordinary objective grids at two columns, Wide/Automatic fit measured content up to section limits.
 
 Raid wings share one measured renderer, with compact same-row encounters only when every chip fits; otherwise chips pack below the heading. Narrow uses individual lines. Forecast tiles use numeric scale chips (all matching scales, sorted), recommended tier/exact scale, and shared raid aliases. Next bounty forecast requires unique current membership; rollover fallback remains explicitly unverified. Future tiles have no completion mark. Independent forecast toggles are in the Clears tab menu.
+
+Custom collapsible headers share `UI::DrawDisclosureChevron` (right collapsed, down expanded) and `UI::DisclosureToggle` for an independent native heading control. Inventory/Guild Bank fixed-pitch branch rows reuse the drawing primitive without changing row pitch or hit ownership. CompletionTheme centers it for Clears, Vault, Library Loadouts and Components; the arrow has a stable ID and no button fill. Clears/Vault and Components toggle on heading left click, retaining independent right-click actions. Library profession title remains a drag/reorder and context target; collapse on the chevron avoids accidental drag toggles. Native ImGui TreeNode/CollapsingHeader (including Achievements) and window/dropdown controls retain their own semantics.
