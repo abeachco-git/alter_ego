@@ -4146,7 +4146,7 @@ static void RenderInactiveRevenantOrder(const AlterEgo::InactiveLegendPalettes& 
             const auto slots=SkillEdit::InactiveUtilityDisplay(values,(*provenance)[env],env,GW2API::ResolveRevenantPalette);
             RenderSkillBarPreview(slots,size,env!=0,1);
         }else ImGui::TextDisabled("%s",verdict==InactiveContextVerdict::Different?
-            "Legend context changed; original order retained":"Original legend context unverified");
+            ""Stance context changed; original order retained":"Original stance context unverified");
         ImGui::PopID();
     }
 }
@@ -7069,7 +7069,7 @@ static LegendOption LegendOptionForCode(uint8_t code) {
         return {l->code,l->name,l->swap,l->icon};
     code=AlterEgo::PublicCatalog::CanonicalLegendCode(code);
     for (const auto& l : LegendOptions()) if (l.code == code) return l;
-    return {code,code?"Legend metadata unavailable":"Choose legend",0,{}};
+    return {code,code?"Stance metadata unavailable":"Choose stance",0,{}};
 }
 struct ProfessionChoiceDisplay {
     std::string name,icon,description;
@@ -7083,7 +7083,7 @@ static ProfessionChoiceDisplay ResolveProfessionChoice(bool legend,uint32_t curr
     ProfessionChoiceDisplay result;
     if(legend){
         const auto option=current<=255?LegendOptionForCode(static_cast<uint8_t>(current)):
-            LegendOption{0,"Legend metadata unavailable",0,{}};
+            LegendOption{0,"Stance metadata unavailable",0,{}};
         result.name=option.name;result.swap=option.swap;result.icon=option.icon;
         const auto catalog=AlterEgo::PublicCatalog::Get();
         if(const auto* def=AlterEgo::PublicCatalog::FindLegend(catalog->legends,current)){
@@ -7577,7 +7577,7 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
     if(AlterEgo::UI::SelectableOption("(None)",current==0)){next=0;changed=true;ImGui::CloseCurrentPopup();}
     static std::string query;
     if(ImGui::IsWindowAppearing())query.clear();
-    AlterEgo::UI::SearchField("companion_picker_search",legend?"Search legends...":"Search pets...",query,280.f);
+    AlterEgo::UI::SearchField("companion_picker_search",legend?"Search stances...":"Search pets...",query,280.f);
     const auto words=AlterEgo::Search::Words(query);
     struct Option {uint32_t id;std::string label;uint32_t artwork;std::string url;bool disabled,selected;std::string reason;};
     std::vector<Option> options;
@@ -7906,7 +7906,7 @@ static void RenderRevenantContextWarnings(const nlohmann::json& raw,const std::s
 static void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt) {
     if(bt.profession!="Ranger"&&bt.profession!="Revenant")return;
     const bool legend=bt.profession=="Revenant";
-    ImGui::Spacing();RenderSectionHeader(legend?"Legends":"Pets",AlterEgo::UI::SectionGold);
+    ImGui::Spacing();RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
     auto slots=LiveCompanionSlots(bt,legend);
     RenderProfessionPairSection(legend,slots,false);
     if(legend)RenderRevenantContextWarnings(RevenantTypedContext(bt,slots));
@@ -8736,7 +8736,7 @@ static void RenderSaveToLibraryDialog() {
         ImGui::EndCombo();
     }
     static const char* kinds[]={"Base Build","Skills","Weapons","Sigils","Armor","Runes",
-        "Trinkets","Relic","Infusions","Aquatic","Pets","Legends","Equipment Set"};
+        "Trinkets","Relic","Infusions","Aquatic","Pets",AlterEgo::Composable::kStancesLabel,"Equipment Set"};
     static const char* keys[]={"base_build","skills","weapons","sigils","armor","runes",
         "trinkets","relic","infusions","aquatic","pets","legends"};
     const bool fashion=g_SaveLibTarget==kSaveFashionTarget;
@@ -10129,7 +10129,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     const bool skillEditable=g_LibEditMode&&skillSrc.profession!="Revenant";
     if(skillSrc.profession=="Ranger"||skillSrc.profession=="Revenant"){
         const bool legend=skillSrc.profession=="Revenant";
-        ImGui::Spacing();RenderSectionHeader(legend?"Legends":"Pets",AlterEgo::UI::SectionGold);
+        ImGui::Spacing();RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
         auto slots=skillSrc.CompanionSlots(legend);
         const std::vector<AlterEgo::SkillEdit::EliteContext> contexts=legend?
             std::vector<AlterEgo::SkillEdit::EliteContext>{AlterEgo::GW2API::RevenantEliteContext({skillSrc.specializations[0].spec_id,skillSrc.specializations[1].spec_id,skillSrc.specializations[2].spec_id})}:
@@ -10898,7 +10898,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved) {
         size_t differences = 0, unverified = 0, matches = 0;
     };
     const struct { const char* kind; const char* label; } categories[] = {
-        {"base_build", "Base Build"}, {"skills", "Skills"}, {"pets", "Pets"}, {"legends", "Legends"},
+        {"base_build", "Base Build"}, {"skills", "Skills"}, {"pets", "Pets"}, {"legends", AlterEgo::Composable::kStancesLabel},
         {"weapons", "Weapons"}, {"armor", "Armor"},
         {"trinkets", "Trinkets"}, {"runes", "Runes"},
         {"sigils", "Sigils"}, {"infusions", "Infusions"}, {"relic", "Relic"}, {"aquatic", "Aquatic"}
@@ -18084,7 +18084,7 @@ void AddonOptions() {
     referenceAction("Refresh item stats","public_stats",[]{AlterEgo::GW2API::FetchAllItemStatsAsync(true);});
     referenceAction("Refresh dyes","public_dyes",[]{AlterEgo::GW2API::FetchDyeColorsAsync(true);});
     referenceAction("Refresh ranger pets","public_pets",[]{AlterEgo::PublicCatalog::RefreshPets(AlterEgo::GW2API::GetDataDirectory(),true);});
-    referenceAction("Refresh revenant legends","public_legends",[]{AlterEgo::PublicCatalog::RefreshLegends(AlterEgo::GW2API::GetDataDirectory(),true);});
+    referenceAction("Refresh revenant stances","public_legends",[]{AlterEgo::PublicCatalog::RefreshLegends(AlterEgo::GW2API::GetDataDirectory(),true);});
     if(RenderActionButton("Refresh profession metadata"))AlterEgo::GW2API::RefreshProfessionMetadataAsync();
     ImGui::TextDisabled("%s",AlterEgo::GW2API::ProfessionMetadataStatus().c_str());
     ImGui::Spacing();

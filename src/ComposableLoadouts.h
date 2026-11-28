@@ -30,6 +30,7 @@ namespace AlterEgo { namespace Composable {
 using Json = nlohmann::json;
 constexpr int kVersion = 2;
 constexpr const char* kFormat = "alter_ego_component_graph";
+inline constexpr const char* kStancesLabel = "Stances";
 
 inline const std::array<std::string, 12>& Kinds() {
     static const std::array<std::string, 12> values = {{
@@ -954,7 +955,7 @@ inline std::string SuggestComponentName(const std::string& kind, const Json& dat
             if(!name.empty())name+=" / ";
             name+=label;
         }
-        return finish(name.empty()?(kind=="pets"?"Pets":"Legends"):name);
+        return finish(name.empty()?(kind=="pets"?"Pets":kStancesLabel):name);
     }
     if (kind == "skills") {
         const auto describe=[&](const Json& bar){
@@ -1265,6 +1266,49 @@ inline bool Resolve(const Document& doc, const Loadout& loadout,
     return true;
 }
 
+// Nonmutating v9 migration preparation: retain original identities so the
+// eventual transaction can preserve names, sharing, and orphaned evidence.
+// Context agreement is not proof of skill membership or active stance.
+struct RevenantStanceMigrationEntry {
+    std::string loadoutId, sourceStancesId, sourceSkillsId;
+    Json payload=Json::object();
+    bool recordedContextsAgree=false;
+};
+inline bool PrepareRevenantStanceMigration(const Document& doc,
+    std::vector<RevenantStanceMigrationEntry>& output,std::string& error){
+    if(!Validate(doc,error))return false;
+    std::vector<RevenantStanceMigrationEntry> next;
+    std::map<std::string,bool> contextAgreement;
+    for(const auto& owner:doc.loadouts){
+        const auto* base=DirectComponent(doc,owner,"base_build");
+        if(!base||base->data.value("profession",std::string())!="Revenant")continue;
+        const auto* skills=DirectComponent(doc,owner,"skills");
+        const auto* stances=DirectComponent(doc,owner,"legends");
+        if(!skills)return Fail(error,"Revenant migration source lacks Skills.");
+        RevenantStanceMigrationEntry entry;
+        entry.loadoutId=owner.id;entry.sourceSkillsId=skills->id;
+        if(stances){entry.sourceStancesId=stances->id;entry.payload=stances->data;}
+        // Preserve unknown fields too. Never resolve a collision by overwrite.
+        const auto fields=SkillSelectionPayload(skills->data);
+        for(auto i=fields.begin();i!=fields.end();++i){
+            if(entry.payload.contains(i.key()))
+                return Fail(error,"Conflicting Revenant stance migration field: "+i.key());
+            entry.payload[i.key()]=i.value();
+        }
+        Json flat;
+        if(!Resolve(doc,owner,flat,error))return false;
+        for(auto i=entry.payload.begin();i!=entry.payload.end();++i)
+            if(!flat.contains(i.key())||flat.at(i.key()).dump()!=i.value().dump())
+                return Fail(error,"Revenant migration would change a recorded field: "+i.key());
+        auto [it,inserted]=contextAgreement.emplace(skills->id,false);
+        if(inserted)it->second=VerifiedSkillsProfession(doc,skills->id)=="Revenant"&&
+            RecordedRevenantOwnerGraphsMatch(doc,doc,*skills,*skills);
+        entry.recordedContextsAgree=it->second;
+        next.push_back(std::move(entry));
+    }
+    output=std::move(next);return true;
+}
+
 // A prospective edit affects the same canonical resolved Build projection
 // without changing references, exact identity, or committing another component.
 inline bool IsRevenantContextKind(const std::string& kind){
@@ -1398,7 +1442,7 @@ inline bool NormalizeCompanions(Document& doc,std::string& error) {
             std::string id=kind+":migrated:"+base.id;
             for(unsigned n=1;Find(next,kind,id);++n)id=kind+":migrated:"+base.id+":"+std::to_string(n);
             Json data={{field,base.data.at(field)}};
-            const auto name=UniqueComponentName(next,kind,base.name+(kind=="pets"?" - Pets":" - Legends"));
+            const auto name=UniqueComponentName(next,kind,base.name+" - "+(kind=="pets"?"Pets":kStancesLabel));
             next.components[kind].push_back({id,name,std::move(data)});
             base.data.erase(field);
             for(auto& l:next.loadouts){

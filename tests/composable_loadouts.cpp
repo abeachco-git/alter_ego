@@ -255,6 +255,48 @@ int case_composable_loadouts(int, char**) {
         assert(Semantics::ComparisonComponent("Ranger pets","Terrestrial 1")=="pets");
         assert(Semantics::ComparisonComponent("Revenant legends","Aquatic 2")=="legends");
     }
+    // Prepare exact v9 migration candidates without publishing a mixed graph.
+    {
+        Json legacy=kExample;
+        legacy["builds"][1]["profession"]="Revenant";
+        legacy["builds"][1]["legend_codes"]={8,2,3,4};
+        legacy["builds"][1]["specializations"]=Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}});
+        legacy["builds"][1]["inactive_rev_skills"]={1,2,3,0,0,0};
+        legacy["builds"][1]["rev_inactive_context"]=Json::array({Json::array({8,2,34}),Json::array({3,4,34})});
+        Document source;
+        assert(SplitLegacy(legacy,source,error));
+        auto shared=source.loadouts[1];shared.id="shared-rev";shared.metadata["id"]=shared.id;
+        source.loadouts.push_back(shared);
+        auto* bar=Find(source,"skills",shared.refs.at("skills"));
+        bar->name="Manual Revenant bar";bar->nameOrigin=NameOrigin::Manual;
+        bar->data["future_skill_field"]={{"exact",Json::array({3,1,2})}};
+        auto unused=*bar;unused.id="unused-rev";source.components["skills"].push_back(unused);
+        auto* stance=Find(source,"legends",shared.refs.at("legends"));
+        stance->data["future_stance_field"]="preserve";
+        const auto exact=ToJson(source);
+        std::vector<RevenantStanceMigrationEntry> plan;
+        assert(PrepareRevenantStanceMigration(source,plan,error)&&plan.size()==2);
+        assert(plan[0].recordedContextsAgree&&plan[1].recordedContextsAgree);
+        assert(plan[0].sourceStancesId==plan[1].sourceStancesId&&plan[0].sourceSkillsId==plan[1].sourceSkillsId);
+        assert(plan[0].payload==plan[1].payload);
+        assert(plan[0].payload.at("legend_codes")==Json::array({8,2,3,4}));
+        assert(plan[0].payload.at("future_skill_field")==unused.data.at("future_skill_field"));
+        assert(plan[0].payload.at("future_stance_field")=="preserve");
+        assert(!plan[0].payload.contains("profession")&&!plan[0].payload.contains("skills_elite_id"));
+        assert(ToJson(source)==exact&&Find(source,"skills","unused-rev"));
+        auto changed=*stance;changed.id="partner-changed";changed.data["legend_codes"][1]=6;
+        source.components["legends"].push_back(changed);
+        source.loadouts.back().refs["legends"]=changed.id;
+        assert(PrepareRevenantStanceMigration(source,plan,error)&&plan.size()==2);
+        assert(!plan[0].recordedContextsAgree&&!plan[1].recordedContextsAgree);
+        assert(plan[0].payload.at("legend_codes")!=plan[1].payload.at("legend_codes"));
+        assert(plan[1].payload.at("rev_inactive_context")==plan[0].payload.at("rev_inactive_context"));
+        const auto previous=plan[1].payload;
+        Find(source,"legends",changed.id)->data["future_skill_field"]="collision";
+        const auto conflicting=ToJson(source);
+        assert(!PrepareRevenantStanceMigration(source,plan,error));
+        assert(plan.size()==2&&plan[1].payload==previous&&ToJson(source)==conflicting);
+    }
     Json reconstructed;
     assert(ToLegacy(document, reconstructed, error));
     assert(reconstructed["builds"] == kExample["builds"]);

@@ -32,7 +32,7 @@ static const struct { const char* kind; const char* label; } kComponentKinds[] =
     {"infusions", "Infusions"},
     {"aquatic", "Aquatic"},
     {"pets", "Pets"},
-    {"legends", "Legends"}
+    {"legends", AlterEgo::Composable::kStancesLabel}
 };
 
 static const char* ComponentLabel(const std::string& kind) {
@@ -523,7 +523,7 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
         const auto field=data.find(AlterEgo::Composable::CompanionField(kind));
         const auto payload=field==data.end()?nlohmann::json():*field;
         auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(payload,legend?255u:UINT32_MAX);
-        RenderSectionHeader(legend?"Legends":"Pets",AlterEgo::UI::SectionGold);
+        RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
         RenderProfessionPairSection(legend,slots,false);
     }
     if (kind == "skills") {

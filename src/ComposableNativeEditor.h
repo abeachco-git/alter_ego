@@ -162,7 +162,7 @@ static void ComponentNativeProfessionPair(ComponentJson& data,const char* key,
                 if(!legend||AlterEgo::SkillEdit::LegendSlotChoiceAllowed(slots,i,next,contexts,
                     [](uint32_t id){return CanonicalCompanionIdentity(true,id);})){
                     while(values.size()<=i)values.push_back(0);values[i]=one["value"];data[key]=values;
-                }else if(APIDefs)APIDefs->GUI_SendAlert("Legend is incompatible or its eligibility is unverified.");
+                }else if(APIDefs)APIDefs->GUI_SendAlert("Stance is incompatible or its eligibility is unverified.");
             }
             ImGui::PopID();
         }
@@ -1018,17 +1018,17 @@ static void RenderComponentNativeEditor(const std::string& kind,
         RenderComponentProfessionLabel(profession,ComponentUIElite(kind,data));
         if(kind=="legends"){
             const auto qualification=ComponentUILegendQualification(data);
-            if(qualification.conflict)ImGui::TextDisabled("Conflicting legend requirements");
-            else if(!qualification.required)ImGui::TextDisabled("Legend specialization unresolved");
+            if(qualification.conflict)ImGui::TextDisabled("Conflicting stance requirements");
+            else if(!qualification.required)ImGui::TextDisabled("Stance specialization unresolved");
             else if(!qualification.required->empty())ImGui::TextDisabled("Requires %s",qualification.required->c_str());
             else ImGui::TextDisabled("Compatible with all Revenant specializations");
         }
-        ComponentNativeProfessionPair(data,AlterEgo::Composable::CompanionField(kind),kind=="pets"?"Pets":"Legends",kind=="legends",true,ComponentUIEliteContexts(kind,id));
+        ComponentNativeProfessionPair(data,AlterEgo::Composable::CompanionField(kind),kind=="pets"?"Pets":AlterEgo::Composable::kStancesLabel,kind=="legends",true,ComponentUIEliteContexts(kind,id));
     } else if (kind == "skills") {
         if (profession.empty())
             ImGui::TextDisabled("Choose the profession to enable its skill choices.");
         if(profession=="Revenant")
-            ImGui::TextDisabled("Skills are determined by Legends; recorded selections are read-only.");
+            ImGui::TextDisabled("Skills are determined by Stances; recorded selections are read-only.");
         const auto elite=AlterEgo::Composable::StoredSkillsElite(data);
         const bool qualified=elite&&(!*elite||ComponentUIElite("skills",data));
         if(!qualified)ImGui::TextDisabled("Choose a verified specialization to edit skills.");
