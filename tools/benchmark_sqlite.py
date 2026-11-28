@@ -40,6 +40,9 @@ def schema(path):
         # the backed-up v9 rebuild is exercised by native regression tests.
         if version in (9, 10) and len(blocks) == 4:
             return version, list(reversed(blocks))
+        # v11 adds relational contextual Stances state and archive keys.
+        if version == 11 and len(blocks) == 5:
+            return version, list(reversed(blocks))
         raise RuntimeError("Native library schema layout changed; update benchmark")
     if len(blocks) != version:
         raise RuntimeError("Schema migration layout changed; update benchmark")
