@@ -3121,7 +3121,7 @@ namespace AlterEgo {
         const auto specs=SkillEdit::ContextSpecializations(raw);
         const auto context=RevenantEliteContext(specs);
         const auto elite=context?std::optional<uint32_t>(context->empty()?0:specs[2]):std::nullopt;
-        return SkillEdit::RevenantContextWarnings(raw,context,elite,
+        auto warnings=SkillEdit::RevenantContextWarnings(raw,context,elite,
             [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},
             [](uint32_t id)->std::optional<uint32_t>{
                 const auto skill=GetSkillInfo(id);
@@ -3131,6 +3131,10 @@ namespace AlterEgo {
                 return spec->id;
             },
             [](uint32_t id)->std::optional<bool>{const auto skill=GetSkillInfo(id);return skill?skill->no_underwater:std::nullopt;});
+        const auto unresolved=SkillEdit::UnresolvedStanceEnvironments(raw);
+        for(size_t env=0;env<2;++env)if(unresolved&(1u<<env))
+            warnings.push_back(std::string(env?"Aquatic":"Terrestrial")+" stance configuration unresolved; previous source context retained.");
+        return warnings;
     }
     bool GW2API::ReviewUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
         const std::map<std::string,std::string>& refs,uint64_t revision,json& review,std::string& error,bool includeAll,
@@ -3364,7 +3368,7 @@ namespace AlterEgo {
                     if(!candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,captureContext,
                         captureContext.value("legend_codes",json::array()),GW2API::QualifiedEliteId))continue;
                 }
-                if(kind=="legends"&&Composable::HasRecordedStanceSkills(data)){
+                if(kind=="legends"&&Composable::HasContextualStanceConfiguration(data)){
                     const auto* candidate=Composable::Find(doc,kind,match.id);
                     if(captureContext.empty()||!candidate||!Composable::CurrentStancesReuseAllowed(doc,*candidate,captureContext))continue;
                 }

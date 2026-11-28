@@ -4,7 +4,7 @@
 namespace AlterEgo::NativeLibrary {
 
 constexpr int kApplicationId = 0x41454c42; // AELB
-constexpr int kSchemaVersion = 10;
+constexpr int kSchemaVersion = 11;
 
 inline void UpgradeSchema(Database::Connection& db, int version) {
     // Existing v4 is rebuilt transactionally after a verified backup.
@@ -14,6 +14,31 @@ inline void UpgradeSchema(Database::Connection& db, int version) {
     // Existing versions are rebuilt by Repository after snapshot validation.
     // All existing versions are rebuilt from their verified snapshots. The
     // fresh schema below admits typed Stances bars as well as ordinary Skills.
+    if(version==11){
+        // Context keys and current unresolved state are typed. The archived
+        // source evidence is intentionally retained exactly, not interpreted
+        // as the current active skill bar.
+        db.Exec(R"SQL(
+CREATE TABLE stance_context_state(
+    kind TEXT NOT NULL CHECK(kind='legends'), component_id TEXT NOT NULL,
+    unresolved_mask INTEGER NOT NULL CHECK(unresolved_mask BETWEEN 1 AND 3),
+    PRIMARY KEY(kind,component_id),
+    FOREIGN KEY(kind,component_id) REFERENCES component_payloads(kind,component_id) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE stance_context_archive(
+    kind TEXT NOT NULL CHECK(kind='legends'), component_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 127),
+    environment INTEGER NOT NULL CHECK(environment IN (0,1)),
+    third_specialization INTEGER NOT NULL CHECK(third_specialization BETWEEN 1 AND 255),
+    first_slot_json TEXT NOT NULL, second_slot_json TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    PRIMARY KEY(kind,component_id,ordinal),
+    UNIQUE(kind,component_id,environment,third_specialization,first_slot_json,second_slot_json),
+    FOREIGN KEY(kind,component_id) REFERENCES component_payloads(kind,component_id) ON DELETE CASCADE
+) STRICT;
+)SQL");
+        return;
+    }
     if(version==10)return;
     if(version==9){
         db.Exec(R"SQL(

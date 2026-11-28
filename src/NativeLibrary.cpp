@@ -77,7 +77,7 @@ Snapshot Repository::ReadUnlocked() {
             "SELECT kind,id,name,fingerprint,name_origin FROM components ORDER BY kind,ordinal,id":
             "SELECT kind,id,name,fingerprint,0 FROM components ORDER BY kind,ordinal,id");
         while(q.Step()) {
-            const auto kind=q.Text(0); Component c{q.Text(1),q.Text(2),ReadPayload(db_,kind,q.Text(1),schema>=9)};
+            const auto kind=q.Text(0); Component c{q.Text(1),q.Text(2),ReadPayload(db_,kind,q.Text(1),schema>=9,schema>=11)};
             const auto nameOrigin=q.Integer(4);
             if(nameOrigin<0||nameOrigin>3)throw Database::Error(SQLITE_CORRUPT,"Invalid component name provenance");
             c.nameOrigin=static_cast<Composable::NameOrigin>(nameOrigin);
@@ -243,6 +243,8 @@ DROP TABLE infusion_requirements;
 DROP TABLE gear_infusion_attributes;
 DROP TABLE gear_infusion_ids;
 DROP TABLE gear_slots;
+DROP TABLE IF EXISTS stance_context_archive;
+DROP TABLE IF EXISTS stance_context_state;
 DROP TABLE utility_skills;
 DROP TABLE skill_bars;
 DROP TABLE build_choices;
@@ -258,7 +260,8 @@ DROP TABLE library_state;
         UpgradeSchema(db_,8);
         UpgradeSchema(db_,9);
         UpgradeSchema(db_,10);
-        db_.Exec("PRAGMA user_version=10");
+        UpgradeSchema(db_,11);
+        db_.Exec("PRAGMA user_version=11");
         Snapshot empty;
         CommitUnlocked(empty,after);
         Run(db_,"UPDATE library_state SET revision=? WHERE singleton=1",{before.revision+(graphChanged?1:0)});

@@ -436,6 +436,7 @@ template<class Json> bool ValidStanceArchive(const Json& data){
         if(slot.evidence==SlotEvidence::Unrecorded||!slot.id)return false;
         const auto active=ReadPaletteEvidence(data);
         const auto inactive=ReadInactivePalettes(data);
+        if((data.contains("rev_active_palettes")&&!active)||(data.contains("inactive_rev_skills")&&!inactive))return false;
         for(size_t env=0;env<2;++env)if(slot.id&(1u<<env)){
             if(HasSkillSelection(JsonDisplayBar(data.value(env?"aquatic_skills":"skills",Json::object()))))return false;
             if(HasPaletteBarEvidence(active,env!=0)||(inactive&&HasInactivePaletteGroup(*inactive,env)))return false;
@@ -532,8 +533,26 @@ template<class Json> bool TransitionStanceContext(Json& data,const Json& nextPai
             }
         }
         const auto found=std::find_if(archive.begin(),archive.end(),[&](const Json& item){return matches(item,newContext);});
-        Json restored=found==archive.end()?Json::object():*found;
-        if(found!=archive.end())archive.erase(found);
+        Json restored=Json::object();
+        const LegendPaletteContext target={JsonDisplaySlot(newContext[0],255).id,JsonDisplaySlot(newContext[1],255).id,nextThird};
+        if(found!=archive.end()&&KnownLegendPaletteContext(target)){
+            // An imported source can contain context-qualified evidence
+            // belonging to another pair. Preserve it in the archive rather
+            // than presenting that source as the restored current bar.
+            bool compatible=true;
+            if(found->contains("active"))for(const auto& row:found->at("active")){
+                if(!JsonDisplaySlot(row[0],UINT16_MAX).id)continue;
+                const LegendPaletteContext recorded={JsonDisplaySlot(row[2],256).id,JsonDisplaySlot(row[3],256).id,JsonDisplaySlot(row[4],255).id};
+                if(KnownLegendPaletteContext(recorded)&&recorded!=target)compatible=false;
+            }
+            if(found->contains("inactive")&&found->contains("inactive_context")){
+                const auto& row=found->at("inactive_context");
+                const LegendPaletteContext recorded={JsonDisplaySlot(row[0],256).id,JsonDisplaySlot(row[1],256).id,JsonDisplaySlot(row[2],256).id};
+                if(KnownLegendPaletteContext(recorded)&&recorded!=target&&
+                    std::any_of(found->at("inactive").begin(),found->at("inactive").end(),[](const Json& id){return JsonDisplaySlot(id,UINT16_MAX).id!=0;}))compatible=false;
+            }
+            if(compatible){restored=*found;archive.erase(found);}
+        }
         // Only the archived exact context can restore a bar. New pair
         // selection is valid but its utility order remains unresolved.
         if(restored.contains("bar"))next[key]=restored.at("bar");

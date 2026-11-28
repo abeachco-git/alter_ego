@@ -7903,6 +7903,8 @@ static nlohmann::json RevenantTypedContext(const AlterEgo::SavedBuild& build,con
     if(build.rev_active_palettes)result["rev_active_palettes"]=*build.rev_active_palettes;
     if(build.inactive_rev_skills)result["inactive_rev_skills"]=*build.inactive_rev_skills;
     if(build.rev_inactive_context)result["rev_inactive_context"]=*build.rev_inactive_context;
+    for(const auto* key:{"rev_stance_archive","rev_unresolved"})
+        if(build.rev_stance_source.contains(key))result[key]=build.rev_stance_source.at(key);
     return result;
 }
 static nlohmann::json RevenantTypedContext(const AlterEgo::BuildTemplate& build,const AlterEgo::SkillEdit::CompanionProjection& slots){

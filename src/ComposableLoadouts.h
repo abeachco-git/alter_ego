@@ -736,6 +736,11 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
     const auto transitionMatches=[&](const Component& prior,const Component& part){
         const auto oldThird=sourceThird(prior.id),newThird=ownerThird(after,part.id);
         if(!oldThird||!newThird)return false;
+        for(const auto& owner:after.loadouts){
+            if(DirectComponent(after,owner,"legends")!=&part)continue;
+            const auto* oldOwner=FindLoadout(before,owner.id);
+            if(oldOwner&&DirectComponent(before,*oldOwner,"legends")!=&prior)return false;
+        }
         auto expected=permutationPayload(prior.data);
         const auto pairs=part.data.value("legend_codes",Json::array());
         if(expected.value("legend_codes",Json::array())==pairs&&oldThird==newThird)return false;
@@ -1109,7 +1114,7 @@ inline std::string SuggestComponentName(const std::string& kind, const Json& dat
 inline const Component* ExactReusableComponent(const Document& doc, const std::string& kind,
                                                const Json& data) {
     // Skills are profession-sensitive; empty placeholders should remain private.
-    if (kind == "skills" || (kind=="legends"&&HasRecordedStanceSkills(data)) || data.empty()) return nullptr;
+    if (kind == "skills" || (kind=="legends"&&HasContextualStanceConfiguration(data)) || data.empty()) return nullptr;
     auto group = doc.components.find(kind);
     if (group != doc.components.end())
         for (const auto& candidate : group->second)
@@ -1217,7 +1222,7 @@ inline const Component* ReusableForLoadout(const Document& doc, const std::strin
     const auto key = data.dump();
     for (const auto& candidate : group->second) {
         if (candidate.data.dump() != key) continue;
-        if(kind=="legends"&&HasRecordedStanceSkills(data)&&(!base||!CurrentStancesReuseAllowed(doc,candidate,*base)))continue;
+        if(kind=="legends"&&HasContextualStanceConfiguration(data)&&(!base||!CurrentStancesReuseAllowed(doc,candidate,*base)))continue;
         if (kind == "skills" && (profession.empty()||VerifiedSkillsProfession(doc,candidate.id)!=profession||
             (context&&(!base||!CurrentSkillsReuseAllowed(doc,candidate,*base,legends,context))))) continue;
         return &candidate;
@@ -2546,7 +2551,7 @@ inline bool Merge(const Document& current, const Document& incoming,
                     const auto elite=StoredSkillsElite(existing->data);
                     same=!local.empty()&&local==remote&&elite&&elite==StoredSkillsElite(incomingPart.data);
                                     }
-                if(same&&kind=="legends"&&HasRecordedStanceSkills(existing->data)){
+                if(same&&kind=="legends"&&HasContextualStanceConfiguration(existing->data)){
                     const auto* original=Find(current,kind,targetId);
                     same=original&&RecordedRevenantOwnerGraphsMatch(current,incoming,*original,incomingPart);
                 }

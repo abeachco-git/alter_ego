@@ -327,6 +327,49 @@ int case_native_library(int,char**) {
         Native::Repository reopened(companionDb.db(),DB::Connection::OpenMode::Existing);
         assert(C::ToJson(reopened.Read().loadouts)==C::ToJson(final.loadouts));
     }
+    // Fresh contextual Stances records persist their exact archive and
+    // unresolved state independently of typed current skill bars.
+    {
+        Scratch contextDb;
+        Native::Snapshot source;
+        Json raw={{"id","contextual"},{"name","Contextual"},{"profession","Revenant"},
+            {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}})},
+            {"legend_codes",{1,2,3,4}},
+            {"skills",{{"heal",42},{"utilities",{10,11,12}},{"elite",43}}},
+            {"aquatic_skills",{{"heal",44},{"utilities",{20,21,22}},{"elite",45}}}};
+        assert(C::SplitLegacy(Json{{"builds",Json::array({raw})}},source.loadouts,error));
+        const auto id=C::FindLoadout(source.loadouts,"contextual")->refs.at("legends");
+        auto* part=C::Find(source.loadouts,"legends",id);
+        const auto original=part->data;
+        assert(AlterEgo::SkillEdit::TransitionStanceContext(part->data,Json::array({1,6,3,4}),34,34));
+        const auto transitioned=part->data;
+        Native::Repository repo(contextDb.db(),DB::Connection::OpenMode::Create);
+        assert(repo.Commit(repo.Read(),source)==1);
+        Native::Repository reopened(contextDb.db(),DB::Connection::OpenMode::Existing);
+        auto saved=reopened.Read();
+        assert(C::Find(saved.loadouts,"legends",id)->data==transitioned);
+        {
+            DB::Connection db(contextDb.db(),DB::Connection::OpenMode::ReadOnly);
+            assert(db.Scalar("SELECT unresolved_mask FROM stance_context_state")==1);
+            assert(db.Scalar("SELECT count(*) FROM stance_context_archive")==1);
+            assert(db.Scalar("SELECT third_specialization FROM stance_context_archive")==34);
+        }
+        const auto packet=Native::ExportPortableLibrary(saved,true,false);
+        Native::PortableLibrary parsed;
+        assert(Native::ParsePortableLibrary(packet,parsed,error));
+        Native::Snapshot restored;Native::ImportCounts counts;
+        assert(Native::MergePortableLibrary(Native::Snapshot{},parsed,true,false,true,restored,counts,error));
+        assert(C::Find(restored.loadouts,"legends",id)->data==transitioned);
+        const auto component=C::ExportComponent("legends",*C::Find(saved.loadouts,"legends",id));
+        std::string kind;C::Component imported;
+        assert(C::ImportComponent(component,kind,imported,error)&&imported.data==transitioned);
+        auto invalid=component;invalid["data"]["rev_unresolved"]=4;
+        assert(!C::ImportComponent(invalid,kind,imported,error));
+        assert(AlterEgo::SkillEdit::TransitionStanceContext(C::Find(restored.loadouts,"legends",id)->data,original.at("legend_codes"),34,34));
+        assert(C::Find(restored.loadouts,"legends",id)->data==original);
+        assert(repo.Commit(saved,restored)==2);
+        assert(C::Find(repo.Read().loadouts,"legends",id)->data==original);
+    }
     // The external build-link protocol must preserve both pairs and the six
     // inactive utility palette IDs independently of the active skill bars.
     for(const auto profession:{AlterEgo::PROF_RANGER,AlterEgo::PROF_REVENANT}){

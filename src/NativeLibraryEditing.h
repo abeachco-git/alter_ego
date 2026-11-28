@@ -100,7 +100,7 @@ inline bool ConsolidateExact(Composable::Document& doc,const std::string& kind,
         if(!elite||elite!=Composable::StoredSkillsElite(b->data))
             return Composable::Fail(error,"Skills specialization is unresolved or incompatible.");
     }
-    if(kind=="legends"&&Composable::HasRecordedStanceSkills(a->data)&&!Composable::RecordedRevenantOwnerGraphsMatch(doc,doc,*a,*b))
+    if(kind=="legends"&&Composable::HasContextualStanceConfiguration(a->data)&&!Composable::RecordedRevenantOwnerGraphsMatch(doc,doc,*a,*b))
         return Composable::Fail(error,"Recorded Stances have different or unverified owner contexts.");
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err) {
         for(auto& l:next.loadouts) {

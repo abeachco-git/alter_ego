@@ -196,6 +196,8 @@ inline std::int64_t Present(const Json& j,std::int64_t bit) {return j.is_null()?
 inline void WritePayload(Connection& db,const std::string& kind,const Composable::Component& c) {
     const Keys key={kind,c.id};
     Json root=c.data;
+    auto archive=Objects(root,"rev_stance_archive");
+    auto unresolved=Pull(root,"rev_unresolved",FitsInteger);
     auto specs=Objects(root,"specializations");
     auto pets=Integers(root,"pets"), legends=Integers(root,"legend_codes"),
          weapons=Integers(root,"weapons");
@@ -209,6 +211,16 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
         Present(weapons,Weapons)|Present(gear,Gear)|Present(req,Requirements)|Present(stats,Stats);
     InsertRecord(db,"component_payloads","kind,component_id,flags",Append(key,flags),
                  rootFields,std::move(root));
+    if(!unresolved.is_null())
+        Run(db,"INSERT INTO stance_context_state VALUES(?,?,?)",{kind,c.id,unresolved.get<std::int64_t>()});
+    if(!archive.is_null())for(size_t i=0;i<archive.size();++i){
+        auto evidence=archive[i];
+        const auto environment=evidence.at("environment").get<std::int64_t>();
+        const auto context=evidence.at("context");
+        evidence.erase("environment");evidence.erase("context");
+        Run(db,"INSERT INTO stance_context_archive VALUES(?,?,?,?,?,?,?,?)",
+            {kind,c.id,Number(i),environment,context[2].get<std::int64_t>(),context[0].dump(),context[1].dump(),evidence.dump()});
+    }
     if(!specs.is_null()) for(size_t i=0;i<specs.size();++i) {
         Json spec=specs[i]; auto traits=Integers(spec,"traits");
         const auto sk=Append(key,Number(i));
@@ -249,7 +261,7 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
             {kind,c.id,it.key(),it.value().get<std::int64_t>()});
 }
 
-inline Json ReadPayload(Connection& db,const std::string& kind,const std::string& id,bool qualified=true) {
+inline Json ReadPayload(Connection& db,const std::string& kind,const std::string& id,bool qualified=true,bool contextual=true) {
     const Keys key={kind,id};
     const auto& fields=qualified?rootFields:rootFieldsV8;
     auto q=db.Prepare(("SELECT flags,"+Select(fields)+
@@ -258,6 +270,25 @@ inline Json ReadPayload(Connection& db,const std::string& kind,const std::string
     if(!q.Step()) throw Database::Error(SQLITE_CORRUPT,"Component payload missing");
     const auto flags=q.Integer(0); Json root=DecodeFields(q,1,fields);
     if(q.Step()) throw Database::Error(SQLITE_CORRUPT,"Duplicate component payload");
+    if(contextual&&kind=="legends"){
+        if(root.contains("rev_unresolved")||root.contains("rev_stance_archive"))
+            throw Database::Error(SQLITE_CORRUPT,"Conflicting contextual Stances storage");
+        auto state=db.Prepare("SELECT unresolved_mask FROM stance_context_state WHERE kind=? AND component_id=?");
+        BindKeys(state,key);
+        if(state.Step())root["rev_unresolved"]=state.Integer(0);
+        auto rows=db.Prepare("SELECT ordinal,environment,third_specialization,first_slot_json,second_slot_json,evidence_json FROM stance_context_archive WHERE kind=? AND component_id=? ORDER BY ordinal");
+        BindKeys(rows,key);Json archive=Json::array();
+        while(rows.Step()){
+            if(rows.Integer(0)!=Number(archive.size()))throw Database::Error(SQLITE_CORRUPT,"Invalid stance archive ordering");
+            auto evidence=Json::parse(rows.Text(5));
+            if(!evidence.is_object()||evidence.contains("environment")||evidence.contains("context"))
+                throw Database::Error(SQLITE_CORRUPT,"Invalid archived stance evidence");
+            evidence["environment"]=rows.Integer(1);
+            evidence["context"]=Json::array({Json::parse(rows.Text(3)),Json::parse(rows.Text(4)),rows.Integer(2)});
+            archive.push_back(std::move(evidence));
+        }
+        if(!archive.empty())root["rev_stance_archive"]=std::move(archive);
+    }
     if(flags&Specs) {
         auto s=db.Prepare(("SELECT ordinal,traits_present,"+Select(specFields)+
             " FROM build_specializations WHERE kind=? AND component_id=? ORDER BY ordinal").c_str());
