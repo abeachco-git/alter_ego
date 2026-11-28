@@ -2264,7 +2264,7 @@ static void ReadSectionLayouts(const nlohmann::json& j,const char* key,std::arra
     out.fill(SL::Mode::Automatic);
     if(!j.contains(key)||!j[key].is_object())return;
     for(size_t i=0;i<N;++i)if(j[key].contains(keys[i])&&j[key][keys[i]].is_string())
-        out[i]=SL::Parse(j[key][keys[i]].get<std::string>());
+        out[i]=SL::Parse(j[key][keys[i]].template get<std::string>());
 }
 template<size_t N>
 static nlohmann::json WriteSectionLayouts(const std::array<SL::Mode,N>& modes,const char* const (&keys)[N]){
