@@ -16356,7 +16356,6 @@ void AddonRender() {
     RenderAchPopout();
 
     g_NavInputMask.store(0);
-    AlterEgo::UI::CompletionResultsWheel.BeginFrame();
     if (!g_WindowVisible) { CancelFastLoadUI();g_NavRequest.store(0); return; }
 
     if(g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
@@ -17430,9 +17429,7 @@ void AddonRender() {
             if (vaultVisible) {
                 vaultDemand.visible=g_WindowVisible;
                 g_MainTab = 3; // Keep original session tab ID.
-                AlterEgo::UI::BeginAnchoredListPane("##vault_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
                 RenderVault();
-                ImGui::EndChild();
                 RenderVaultStatusRow();
                 ImGui::EndTabItem();
             }
@@ -17444,9 +17441,7 @@ void AddonRender() {
                 ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (clearsVisible) {
                 g_MainTab = 6; // New session ID; do not renumber older tabs.
-                AlterEgo::UI::BeginAnchoredListPane("##clears_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
                 RenderClears();
-                ImGui::EndChild();
                 RenderClearsStatusRow();
                 ImGui::EndTabItem();
             }

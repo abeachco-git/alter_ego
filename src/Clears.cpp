@@ -2141,16 +2141,18 @@ static void RenderGw2ServerDay() {
     const std::string serverDay = ClearsRotation::BountyDateLabel(
         ClearsRotation::FloorDay(now) * ClearsRotation::kDay);
     ImGui::TextDisabled("GW2 Today: %s (UTC)", serverDay.c_str());
-    if (ImGui::IsItemHovered()){
-        ImGui::BeginTooltip();
-        ImGui::TextUnformatted("Daily reset: 00:00 UTC. Weekly reset: Monday 07:30 UTC.");
-        ImGui::TextUnformatted("GW2 Today can differ from your local date.");
-        const auto& wheel=AlterEgo::UI::CompletionResultsWheel;
-        ImGui::Separator();
-        ImGui::TextDisabled("Scroll: %.0f / %.0f | %s",wheel.lastScroll,wheel.lastMaximum,wheel.lastRoute);
-        ImGui::TextDisabled("Last wheel: ImGui %.1f, host %d",wheel.lastNative,wheel.lastRaw);
-        ImGui::EndTooltip();
-    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Daily reset: 00:00 UTC. Weekly reset: Monday 07:30 UTC. "
+                          "GW2 Today can differ from your local date.");
+}
+
+// Same native content child and footer reservation as Compare, Inventory,
+// Skinventory and Achievements. The day header is an ordinary anchored
+// item in the main tab, not a redundant outer child window.
+static bool BeginCompletionResults(const char* id){
+    RenderGw2ServerDay();
+    ImGui::Separator();
+    return AlterEgo::UI::BeginChild(id,ImVec2(0,-AlterEgo::RefreshUI::RowHeight()),false);
 }
 
 static void RenderVaultTab(const std::string& dailyResetStr, const std::string& weeklyResetStr)
@@ -2236,10 +2238,10 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
 
     LoadClearUiSettings();
 
-    RenderGw2ServerDay();
-    ImGui::Separator();
-    AlterEgo::UI::BeginAnchoredListResults("##VaultContentScroll");
-    AlterEgo::UI::CompletionResultsWheel.Update();
+    if(!BeginCompletionResults("##VaultContentScroll")){
+        ImGui::EndChild();
+        return;
+    }
 
     VaultPeriod daily,weekly,special;
     std::chrono::system_clock::time_point seasonEnd;
@@ -2544,9 +2546,10 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.reference.empty()?tile.name:tile.reference);});
         ImGui::PopID();
     }
-    // Native extent and cursor stay anchored to the group's left edge.
-    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+height));
-    ImGui::Dummy(ImVec2(0,0));ImGui::PopID();
+    // Register the actual measured group bounds as one ordinary native
+    // layout item. The individual tiles retain their own hit targets.
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(available,height));ImGui::PopID();
 }
 static bool ForecastHeading(const std::string& label,bool* expanded,float rightPad){
     namespace CT=AlterEgo::CompletionTheme;
@@ -2657,10 +2660,10 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
 {
     LoadClearUiSettings();
 
-    RenderGw2ServerDay();
-    ImGui::Separator();
-    AlterEgo::UI::BeginAnchoredListResults("##ClearsContentScroll");
-    AlterEgo::UI::CompletionResultsWheel.Update();
+    if(!BeginCompletionResults("##ClearsContentScroll")){
+        ImGui::EndChild();
+        return;
+    }
 
     std::vector<ClearEntry> dailyFractals,dailyBounties,weeklyWings;
     ClearEntry weeklyStrikes;

@@ -559,55 +559,60 @@ int case_selector_context(int, char**) {
     assert(contextOpens>0&&sectionOpen&&toggles==2);
     disclosureFrame(outside,false,false,true,1.4f);
     disclosureFrame(outside,false,false,false,1.4f);
-    // Content-sized group uses its owning results window, not a second
-    // scroll owner. Verify real wheel routing, not just scrollbar existence.
-    ScopedResultsWheel recovery;
-    ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0,step=0;
+    // Completion tabs use the same single native content child and reserved
+    // footer as other top-level pages. Exercise actual styled forecast groups
+    // with native wheel input (no host shim), including after a collapse.
+    ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0,footerY=0,step=0;
     auto wheelFrame=[&](ImVec2 mouse,float wheel,bool expanded){
-        recovery.BeginFrame();
         io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=wheel;
         io.DeltaTime=1.f/60.f;ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
         ImGui::Begin("Completion scroll test",nullptr,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
         if(!ImGui::GetCurrentContext()->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
-        BeginAnchoredListPane("##page",ImVec2(0,-30),false);
         headerY=ImGui::GetCursorScreenPos().y;
         ImGui::TextUnformatted("GW2 Today");ImGui::Separator();
-        BeginAnchoredListResults("##results");
-        recovery.Update();
+        AlterEgo::UI::BeginChild("##results",ImVec2(0,-30),false);
         step=std::floor(std::min(5.f*ImGui::GetFontSize(),ImGui::GetCurrentWindow()->InnerRect.GetHeight()*.67f));
         const auto p=ImGui::GetCursorScreenPos();
         wheelPoint=ImVec2(p.x+40,p.y+60+ImGui::GetScrollY());
         AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
             ImGui::TextUnformatted("Next Reset");
-            if(expanded)for(int i=0;i<35;++i){
-                ImGui::PushID(i);
-                ImGui::InvisibleButton("##chip",ImVec2(std::max(1.f,ImGui::GetContentRegionAvail().x-pad),24));
-                ImGui::PopID();
+            if(expanded){
+                const auto origin=ImGui::GetCursorScreenPos();
+                const float width=ImGui::GetContentRegionAvail().x-pad;
+                for(int i=0;i<35;++i){
+                    ImGui::PushID(i);
+                    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+i*27.f));
+                    ImGui::InvisibleButton("##chip",ImVec2(std::max(1.f,width),24));
+                    ImGui::PopID();
+                }
+                ImGui::SetCursorScreenPos(origin);
+                ImGui::Dummy(ImVec2(width,35*27.f-3.f));
             }
-        });
+        },{10.f,3.f,AlterEgo::CompletionTheme::kForecastGroup});
         groupHeight=ImGui::GetItemRectSize().y;
         scroll=ImGui::GetScrollY();maxScroll=ImGui::GetScrollMaxY();
-        ImGui::EndChild();ImGui::EndChild();
+        ImGui::EndChild();
+        footerY=ImGui::GetCursorScreenPos().y;
         ImGui::TextUnformatted("Refresh");ImGui::End();ImGui::Render();
     };
     wheelFrame(outside,0,true);wheelFrame(outside,0,true);
-    const float expandedHeight=groupHeight,dayY=headerY;
+    const float expandedHeight=groupHeight,dayY=headerY,refreshY=footerY;
     assert(maxScroll>0);
     const auto mouse=wheelPoint;
     wheelFrame(mouse,0,true);wheelFrame(mouse,-2,true);wheelFrame(mouse,0,true);
-    assert(scroll>0&&headerY==dayY);
+    assert(std::abs(scroll-2.f*step)<=1.f&&headerY==dayY&&footerY==refreshY);
     const float nativePos=scroll;
-    recovery.Observe(-120);wheelFrame(mouse,0,true);wheelFrame(mouse,0,true);
-    assert(std::abs(scroll-nativePos-step)<=1.f);
-    const float rawPos=scroll;
-    recovery.Observe(-120);wheelFrame(mouse,-1,true);wheelFrame(mouse,0,true);
-    assert(std::abs(scroll-rawPos-step)<=1.f); // native + raw must not double
+    wheelFrame(mouse,1,true);wheelFrame(mouse,0,true);
+    assert(std::abs(scroll-nativePos+step)<=1.f);
     wheelFrame(outside,0,true);const float outsidePos=scroll;
-    recovery.Observe(-120);wheelFrame(outside,0,true);wheelFrame(outside,0,true);
+    wheelFrame(outside,-1,true);wheelFrame(outside,0,true);
     assert(scroll==outsidePos);
     wheelFrame(mouse,0,false);wheelFrame(outside,0,false);wheelFrame(outside,0,false);
     assert(groupHeight<expandedHeight&&maxScroll==0);
+    wheelFrame(outside,0,true);wheelFrame(outside,0,true);
+    wheelFrame(mouse,0,true);wheelFrame(mouse,-1,true);wheelFrame(mouse,0,true);
+    assert(scroll>0&&headerY==dayY&&footerY==refreshY);
     // The canonical native ellipsis draws inside the supplied label bounds
     // without creating a second item or moving the cursor.
     io.MousePos=outside;io.MouseWheel=0;ImGui::NewFrame();
