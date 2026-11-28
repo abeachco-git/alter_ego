@@ -830,12 +830,43 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(!ReadRoster(root,"unknown-account"));
     assert(!Record(root,{"account-empty","Equipment","Gone","Failed",104,0}));
     auto equipped=ParseEquipment(Json::parse(R"({"equipment":[{"id":20,"location":"Equipped","slot":"WeaponA1","tabs":[1,2,3],"upgrades":[30],"infusions":[31]},{"id":20,"location":"Armory","tabs":[4]},{"id":21,"location":"EquippedFromLegendaryArmory","tabs":[1]},{"id":22,"slot":"Pick","charges":50}]})"),"account-a","B");
-    assert(equipped.size()==3&&equipped[0].count==1&&equipped[1].count==1&&equipped[2].charges==50);
+    assert(equipped.size()==5&&equipped[0].count==1&&equipped[1].count==1&&equipped[2].charges==50);
+    assert(InstalledObservation(equipped[3])&&equipped[3].id==30&&equipped[3].count==1);
+    assert(InstalledObservation(equipped[4])&&equipped[4].id==31&&equipped[4].count==1);
+    assert(!UsableLoose(equipped[3],"account-a","B",{},true));
+    // Repeated templates share the physical upgrade pool; a second character
+    // must retain a distinct account-qualified observation.
+    const auto rune=74978u;
+    Json fixture=Json::array();
+    for(int tab=1;tab<=2;++tab)for(int slot=1;slot<=6;++slot)
+        fixture.push_back({{"id",1000+slot},{"location",tab==1?"EquippedFromLegendaryArmory":"LegendaryArmory"},{"tabs",Json::array({tab})},{"upgrades",Json::array({rune})}});
+    fixture.push_back({{"id",rune},{"location","Armory"},{"count",2}});
+    auto mixed=ParseEquipment(Json{{"equipment",fixture}},"account-a","B");
+    assert(mixed.size()==2&&mixed[0].id==rune&&mixed[0].count==2);
+    assert(InstalledObservation(mixed[1])&&mixed[1].id==rune&&mixed[1].count==4);
+    assert(LocationLabel(mixed[1])=="Equipment / B / Installed (observed)");
+    fixture.erase(fixture.end()-1);
+    auto pure=ParseEquipment(Json{{"equipment",fixture}},"account-a","C");
+    assert(pure.size()==1&&pure[0].count==6&&pure[0].character=="C");
+    const auto bankSockets=ParseArray(Json::parse(R"([null,{"id":20,"count":1,"upgrades":[30,30],"infusions":[31]}])"),"account-a","Bank");
+    assert(bankSockets.size()==4&&bankSockets.back().id==20);
+    assert(LocationLabel(bankSockets.front())=="Bank / Tab 1 / Slot 2 / Installed (observed)");
+    assert(!UsableLoose(bankSockets.front(),"account-a","B",{},true));
+    assert(!PotentiallySellable(bankSockets.front(),ItemFlags{true,false,false,false},true));
     Record(root,{"account-a","Equipment","B","Ready",103,103},&equipped);
     v=Read(root);bool socket=false;for(const auto& row:v.rows)if(row.slot.id==20&&!row.slot.upgrades.empty())socket=row.slot.upgrades[0]==30&&row.slot.infusions[0]==31;
     assert(socket);
     auto armory=ParseArmory(Json::parse(R"([{"id":21,"count":2}])"),"account-a");
     assert(armory.size()==1&&armory[0].binding==Binding::Account&&armory[0].count==2);
+    {
+        const auto upgrades=ParseEquipment(Json::parse(R"({"equipment":[{"id":21,"location":"EquippedFromLegendaryArmory","tabs":[1],"upgrades":[30]}]})"),"socket-account","Hero");
+        const auto unlocked=ParseArmory(Json::parse(R"([{"id":30,"count":6}])"),"socket-account");
+        assert(Record(root,{"socket-account","Equipment","Hero","Ready",110,110},&upgrades));
+        assert(Record(root,{"socket-account","Legendary Armory","","Ready",110,110},&unlocked));
+        auto observed=Read(root);int64_t total=0;
+        for(const auto& row:observed.rows)if(row.slot.account=="socket-account"&&row.slot.id==30)total+=row.slot.count;
+        assert(total==6);
+    }
     const auto progress=NativeProgress::ParseAchievements(Json::parse(R"([{"id":1,"current":2,"max":3,"done":false,"bits":[0,70]},{"id":2,"done":true,"repeated":4}])"),500);
     assert(progress.entries.size()==2&&progress.entries.at(1).completed_bits.count(70)&&progress.entries.at(2).repeated==4);
     rejected=false;try{NativeProgress::ParseAchievements(Json::parse(R"([{"id":1,"done":false},{"id":1,"done":true}])"),500);}catch(...){rejected=true;}assert(rejected);

@@ -28,6 +28,18 @@ struct Slot {
     int64_t stat=-1, charges=-1;
     std::vector<uint32_t> upgrades, infusions;
 };
+// Installed observations use a reserved position namespace, never an API
+// position. They share the parent scope's verification stamp but are not loose
+// stock and do not establish exact ownership (legendary effects can reuse IDs).
+inline constexpr std::string_view InstalledPrefix="@installed/";
+inline bool InstalledObservation(const Slot& s){
+    return std::string_view(s.position).substr(0,InstalledPrefix.size())==InstalledPrefix;
+}
+inline Slot InstalledSlot(const Slot& parent,uint32_t id,int64_t count,std::string position){
+    Slot s;s.account=parent.account;s.scope=parent.scope;s.character=parent.character;
+    s.position=std::string(InstalledPrefix)+std::move(position);s.id=id;s.count=count;
+    return s;
+}
 // Physical positions are zero-based API indices, including empty entries.
 inline constexpr uint32_t BankSlotsPerTab=30;
 inline std::optional<uint32_t> PositionIndex(std::string_view value){
@@ -41,7 +53,13 @@ inline std::optional<uint32_t> PositionIndex(std::string_view value){
 }
 using PhysicalPosition=std::pair<uint32_t,uint32_t>;
 inline std::optional<PhysicalPosition> DecodePhysicalPosition(const Slot& s){
-    const std::string_view position=s.position;
+    std::string_view position=s.position;
+    if(InstalledObservation(s)){
+        position.remove_prefix(InstalledPrefix.size());
+        const auto separator=position.find('/');
+        if(separator==std::string_view::npos)return std::nullopt;
+        position.remove_prefix(separator+1);
+    }
     if(s.scope=="Bank"||s.scope=="Shared inventory"){
         auto index=PositionIndex(position);if(!index)return std::nullopt;
         if(s.scope=="Bank")return PhysicalPosition{*index/BankSlotsPerTab+1,*index%BankSlotsPerTab+1};
@@ -63,7 +81,8 @@ inline std::string LocationLabel(const Slot& s){
         else if(s.scope=="Bags")label+=" / Bag "+std::to_string(p->first);
         label+=" / Slot "+std::to_string(p->second);
     }
-    if(s.scope=="Equipment"){const auto slash=s.position.find('/');if(slash!=std::string::npos)label+=" / "+s.position.substr(slash+1);}
+    if(InstalledObservation(s))label+=" / Installed (observed)";
+    else if(s.scope=="Equipment"){const auto slash=s.position.find('/');if(slash!=std::string::npos)label+=" / "+s.position.substr(slash+1);}
     if(s.scope=="Legendary Armory")label+=" (unlocked count)";
     if(s.scope=="Delivery box")label+=" (not collected)";
     return label;
@@ -94,7 +113,7 @@ inline Binding ParseBinding(const Json& j,bool reportsBinding) {
 }
 inline Access Accessibility(const Slot& s,const std::string& account,const std::string& character,
                             bool transferVerified) {
-    if(account.empty()||s.account.empty()||s.binding==Binding::Unknown)return Access::Unknown;
+    if(InstalledObservation(s)||account.empty()||s.account.empty()||s.binding==Binding::Unknown)return Access::Unknown;
     if(s.binding==Binding::Character) {
         if(s.account!=account)return Access::Restricted;
         if(s.boundTo.empty()||character.empty())return Access::Unknown;
@@ -129,6 +148,17 @@ inline Slot ParseSlot(const Json& row,const std::string& account,const std::stri
     }
     return s;
 }
+// Stored gear has its own physical stack; expose each reported socket without
+// copying the parent's binding, stats or accessibility to the upgrade.
+inline void AppendStorageSockets(std::vector<Slot>& out,const Slot& parent){
+    if(parent.scope!="Bank"&&parent.scope!="Shared inventory"&&parent.scope!="Bags")return;
+    for(int kind=0;kind<2;++kind){
+        const auto& ids=kind?parent.infusions:parent.upgrades;
+        for(size_t i=0;i<ids.size();++i)
+            out.push_back(InstalledSlot(parent,ids[i],parent.count,
+                std::to_string(kind)+"-"+std::to_string(i)+"/"+parent.position));
+    }
+}
 inline std::vector<Slot> ParseArray(const Json& j,const std::string& account,const std::string& scope,
                                   const std::string& character={},const std::string& prefix={},
                                   bool reportsBinding=true) {
@@ -137,7 +167,7 @@ inline std::vector<Slot> ParseArray(const Json& j,const std::string& account,con
     for(const auto& row:j){const auto pos=prefix+std::to_string(i++);
         if(row.is_null())continue;
         auto s=ParseSlot(row,account,scope,character,pos,reportsBinding);
-        if(s.count)out.push_back(std::move(s));
+        if(s.count){AppendStorageSockets(out,s);out.push_back(std::move(s));}
     }
     return out;
 }
@@ -151,26 +181,76 @@ inline std::vector<Slot> ParseBags(const Json& j,const std::string& account,cons
     }
     return slots;
 }
-// The character equipment endpoint provides one physical item per record,
-// with a list of template references. Legendary references are not stock.
+// One ordinary physical equipment record may refer to several templates.
+// Legendary parent references are not stock, but their sockets are evidence.
+// Physical upgrade identity across legendary configurations is not exposed:
+// count the maximum simultaneous observations, never the sum across tabs,
+// and conservatively overlap separately reported items of the same ID.
+using SocketCounts=std::map<uint32_t,int64_t>;
+inline void AddSocketCount(SocketCounts& counts,uint32_t id,int64_t count){
+    auto& n=counts[id];
+    if(count<0||count>std::numeric_limits<int64_t>::max()-n)throw std::runtime_error("Socket count overflow");
+    n+=count;
+}
+inline SocketCounts SocketObservations(const Slot& parent){
+    SocketCounts counts;
+    for(auto id:parent.upgrades)AddSocketCount(counts,id,parent.count);
+    for(auto id:parent.infusions)AddSocketCount(counts,id,parent.count);
+    return counts;
+}
 inline std::vector<Slot> ParseEquipment(const Json& j,const std::string& account,const std::string& character){
     const auto& equipment=j.at("equipment");
     if(!equipment.is_array())throw std::runtime_error("Invalid equipment response");
     std::vector<Slot> out;size_t i=0;
+    SocketCounts ordinary,standalone,unqualified;
+    std::map<uint32_t,SocketCounts> legendaryTabs;
     for(const auto& raw:equipment){
         if(!raw.is_object())throw std::runtime_error("Invalid equipment row");
         const auto location=raw.value("location",std::string{});
-        if(location=="LegendaryArmory"||location=="EquippedFromLegendaryArmory"){++i;continue;}
+        const bool legendary=location=="LegendaryArmory"||location=="EquippedFromLegendaryArmory";
         const auto slot=raw.value("slot",std::string{});
         const bool tool=slot=="Sickle"||slot=="Axe"||slot=="Pick"||slot=="FishingRod"||slot=="FishingLure"||slot=="FishingBait";
         // Some character-wide tools omit the location field. For ordinary
         // gear an unknown location cannot establish physical ownership.
-        if(location!="Equipped"&&location!="Armory"&&!(tool&&location.empty()))
+        if(!legendary&&location!="Equipped"&&location!="Armory"&&!(tool&&location.empty()))
             throw std::runtime_error("Unknown physical equipment location");
-        auto row=raw;row["count"]=1;
+        auto row=raw;
+        // An explicit count on a non-legendary slotless record is stock
+        // evidence; a legendary parent unlock count is not socket multiplicity.
+        if(legendary||!slot.empty()||!row.contains("count"))row["count"]=1;
         const auto pos=std::to_string(i++)+"/"+(slot.empty()?location:slot);
         auto parsed=ParseSlot(row,account,"Equipment",character,pos,true);
+        if(!parsed.count)continue;
+        const auto counts=SocketObservations(parsed);
+        if(legendary){
+            std::set<uint32_t> tabs;
+            if(raw.contains("tabs")){
+                const auto& list=raw.at("tabs");
+                if(!list.is_array())throw std::runtime_error("Invalid equipment tabs");
+                for(const auto& tab:list)tabs.insert(ItemId(tab));
+            }
+            if(tabs.empty()&&location=="EquippedFromLegendaryArmory")tabs.insert(0);
+            if(tabs.empty()){
+                // No template identity: a single row is evidence, but rows
+                // cannot safely be presumed to be simultaneous.
+                for(const auto& [id,n]:counts)unqualified[id]=std::max(unqualified[id],n);
+            }else for(auto tab:tabs)for(const auto& [id,n]:counts)
+                AddSocketCount(legendaryTabs[tab],id,n);
+            continue;
+        }
+        for(const auto& [id,n]:counts)AddSocketCount(ordinary,id,n);
+        AddSocketCount(standalone,parsed.id,parsed.count);
         out.push_back(std::move(parsed));
+    }
+    for(const auto& [tab,counts]:legendaryTabs){
+        (void)tab;
+        for(const auto& [id,n]:counts)unqualified[id]=std::max(unqualified[id],n);
+    }
+    for(const auto& [id,n]:unqualified)AddSocketCount(ordinary,id,n);
+    Slot parent;parent.account=account;parent.scope="Equipment";parent.character=character;
+    for(const auto& [id,n]:ordinary){
+        const auto overlap=standalone[id];
+        if(n>overlap)out.push_back(InstalledSlot(parent,id,n-overlap,"equipment/"+std::to_string(id)));
     }
     return out;
 }
@@ -224,7 +304,7 @@ inline ItemFlags ParseFlags(const Json& flags){
 }
 inline bool UsableLoose(const Slot& s,const std::string& account,const std::string& character,
                        const ItemFlags& f,bool fresh,int64_t requestedStat=-1){
-    if(!fresh||account.empty()||s.account!=account)return false;
+    if(InstalledObservation(s)||!fresh||account.empty()||s.account!=account)return false;
     if(s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Bags"&&s.scope!="Materials")return false;
     if(requestedStat>0&&requestedStat!=s.stat)return false;
     if(s.binding==Binding::Character)return !character.empty()&&s.boundTo==character;

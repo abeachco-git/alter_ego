@@ -214,6 +214,15 @@ inline Projection Read(const std::string& root){
     auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity,COALESCE(i.name,''),COALESCE(i.rarity,''),COALESCE(i.type,''),COALESCE(i.chat_link,'') FROM native_guild_slots g LEFT JOIN reference_items i ON g.item_id=i.id");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.name=guildItems.Text(4);row.rarity=guildItems.Text(5);row.type=guildItems.Text(6);row.chat=guildItems.Text(7);row.captured=g.success;g.rows.push_back(std::move(row));}
     auto coins=db.Prepare("SELECT guild_id,value FROM native_guild_coins");while(coins.Step())out.guilds.at(coins.Text(0)).coins+=coins.Integer(1);
     auto flags=db.Prepare("SELECT item_id,account_bound,soulbound,bind_on_use FROM native_item_flags");while(flags.Step())out.flags[static_cast<uint32_t>(flags.Integer(0))]={true,flags.Integer(1)!=0,flags.Integer(2)!=0,flags.Integer(3)!=0};
+    // Account-wide legendary unlock quantities are authoritative. A socket
+    // reference to a known legendary ID must not increase ownership totals.
+    std::set<std::pair<std::string,uint32_t>> unlocks;
+    for(const auto& row:out.rows)if(row.slot.scope=="Legendary Armory")
+        unlocks.emplace(row.slot.account,row.slot.id);
+    out.rows.erase(std::remove_if(out.rows.begin(),out.rows.end(),[&](const Row& row){
+        return InstalledObservation(row.slot)&&
+            (row.rarity=="Legendary"||unlocks.count({row.slot.account,row.slot.id})!=0);
+    }),out.rows.end());
     tx.Commit();return out;
 }
 }

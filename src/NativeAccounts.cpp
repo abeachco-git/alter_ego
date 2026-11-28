@@ -1481,6 +1481,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         else if(UsableLoose(s,account,character,f,true,stat))status="In loose stock";
         else if(s.account!=account&&s.binding==Binding::Unbound&&f.known&&!f.accountBound&&!f.soulbound&&s.scope!="Equipment"&&s.scope!="Delivery box")status="Potentially transferable";
         else if(s.scope=="Legendary Armory")status="Armory ownership; check eligibility";
+        else if(InstalledObservation(s))status="Installed observation; verify reuse";
         else if(s.scope=="Equipment")status="Equipped elsewhere / verify reuse";
         else if(s.binding==Binding::Account||s.binding==Binding::Character)status="Restricted or stat mismatch";
         else status="Accessibility unverified";
@@ -2170,9 +2171,16 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     std::vector<uint32_t> definitionDemand{group.id},statDemand;
     ImGui::PushID(static_cast<int>(group.id));ItemMenu(group.id,name,representative.chat,loadTargets(group.id));ImGui::PopID();
     ImGui::TextDisabled("ID: %u",group.id);
-    int64_t total=0;const auto locations=v->index.find(group.id);
-    if(locations!=v->index.end())for(auto idx:locations->second)if(allowed(v->inventory.rows[idx].slot.account))total+=v->inventory.rows[idx].slot.count;
-    ImGui::Text("Total in account scope: %lld",static_cast<long long>(total));
+    int64_t total=0,observed=0;const auto locations=v->index.find(group.id);
+    if(locations!=v->index.end())for(auto idx:locations->second){
+        const auto& s=v->inventory.rows[idx].slot;if(!allowed(s.account))continue;
+        total+=s.count;if(InstalledObservation(s))observed+=s.count;
+    }
+    ImGui::Text(observed?"Reported quantity: %lld":"Total in account scope: %lld",static_cast<long long>(total));
+    if(observed){
+        ImGui::TextDisabled("Includes %lld installed observations",static_cast<long long>(observed));
+        if(ImGui::IsItemHovered())UI::Hint("Socket IDs may represent shared template references or selected legendary effects. Installed observations are not verified physical ownership or loose stock.");
+    }
     if(total!=group.count)ImGui::TextDisabled("Matching filters: %lld",static_cast<long long>(group.count));
     if(groupQuantity!=groupCounts.end())ImGui::TextDisabled("Selected group: %lld",static_cast<long long>(groupQuantity->second));
     RenderSectionHeader("Locations",UI::SectionGold);
@@ -2195,7 +2203,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             }
             ImGui::EndPopup();
         }
-        ImGui::TextDisabled("%s%s",BindingName(slot.binding),Fresh(*v,row)?"":" | Stale or failed");
+        ImGui::TextDisabled("%s%s",InstalledObservation(slot)?"Installed / ownership unverified":BindingName(slot.binding),Fresh(*v,row)?"":" | Stale or failed");
         if(!slot.boundTo.empty())ImGui::TextWrapped("Bound to %s",slot.boundTo.c_str());
         if(slot.charges>=0)ImGui::Text("Remaining charges: %lld",static_cast<long long>(slot.charges));
         if(slot.stat>0&&slot.stat<=UINT32_MAX){
@@ -2207,7 +2215,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::BeginTooltip();RenderSelectedItemStatDetails(group.id,id);ImGui::EndTooltip();
             }
         }
-        const bool glyph=slot.scope=="Equipment"&&(slot.position.find("/Pick")!=std::string::npos||slot.position.find("/Axe")!=std::string::npos||slot.position.find("/Sickle")!=std::string::npos);
+        const bool glyph=!InstalledObservation(slot)&&slot.scope=="Equipment"&&(slot.position.find("/Pick")!=std::string::npos||slot.position.find("/Axe")!=std::string::npos||slot.position.find("/Sickle")!=std::string::npos);
         if(glyph&&slot.upgrades.empty())ImGui::TextDisabled("Glyph: Unknown (not reported)");
         const auto socket=[&](const char* label,uint32_t id,int index){
             if(!id)return;
