@@ -38,12 +38,9 @@ Remaining approved batch: targeted 9B.3 audit and narrowly evidenced corrections
 
 ## Part 13 — Proposed features (discussion before implementation)
 
-- [ ] **13A — Inventory facets:** wallet categories, armor weight, weapon subtype, level and tradeability where supported. Preserve typed currency/item distinctions and List versus Groups behavior.
-- [ ] **13B — Acquisition aids:** extend existing exact-item/stock aids with semantic alternatives, full Loadout eligibility, broader Shopping mappings, legendary materials/currencies and unused ascended gear/upgrades. Distinguish ownership from verified usability; reuse canonical comparison and Inventory.
-- [ ] **13C — Gathering tools/glyphs:** verify authenticated installed glyph/socket fields before extending existing tool display/storage. Loose glyphs, homestead unlocks versus stock, unknown versus empty, charges/binding and owner navigation; character-wide tools are not per-equipment-tab or Equipment Set data.
-- [ ] **13D — Trading Post:** order-depth-aware estimates, optional visible-row batching and price sorting. No market listing requests, automatic full-result price fetching or fee-policy changes approved.
-- [ ] **13E — Achievement assistance:** verified contextual hints/chat links without guessed matches or external-page dependency; review scope/sources.
-- [ ] **13F — Wiki/resource additions:** weekly effects/festivals, specialization prose, bounded skin/currency/vendor data and optional core specialization icon embedding, deferred until practical need and rights review.
+- [ ] **13A — Acquisition aids:** extend existing exact-item/stock aids with semantic alternatives, full Loadout eligibility, broader Shopping mappings, legendary materials/currencies and unused ascended gear/upgrades. Distinguish ownership from verified usability; reuse canonical comparison and Inventory.
+- [ ] **13B — Achievement assistance:** verified contextual hints/chat links without guessed matches or external-page dependency; review scope/sources.
+- [ ] **13C — Wiki/resource additions:** weekly effects/festivals, specialization prose, bounded skin/currency/vendor data and optional core specialization icon embedding, deferred until practical need and rights review.
 
 ## Part 14 — First-class Ranger Pets and Revenant Legends (approved remainder)
 
