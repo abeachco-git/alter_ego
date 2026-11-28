@@ -1024,7 +1024,7 @@ static void RenderReferenceValue(const ComponentJson& doc,const std::string& kin
     const bool exists=ComponentUIFind(doc,kind,id)!=nullptr;
     const char* hint=inherited?"From Equipment Set. Right-click for actions.":"Right-click for actions.";
     if(AlterEgo::UI::ReferencePreviewRow("##reference",ComponentLabel(kind),name,inherited&&exists,hint,exists,frameAligned)&&mutableActions)
-        ComponentUIOpenLibrary(kind,id);
+        RequestLibraryRecord(2,id,kind);
     if(!exists)return;
     ReferenceComponentActions(doc,kind,id,mutableActions);
 }
@@ -1293,11 +1293,11 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         ImGui::PushID("equipment_set");
         const std::string setLabel=linked?linked->value("name",linkedId):"Independent components";
         if(UI::ReferencePreviewRow("##reference","Equipment Set",setLabel,false,"Right-click for Equipment Set actions.")&&actions&&linked){
-            g_EquipmentSetSelectedId=linkedId;NavigateToLibraryCollection(3);
+            RequestLibraryRecord(3,linkedId);
         }
         if(ImGui::BeginPopupContextItem("##set_actions")){
             if(linked){
-                if(actions&&AlterEgo::UI::MenuAction("Open in Equipment Sets",AlterEgo::UI::MenuIcon::Open)){g_EquipmentSetSelectedId=linkedId;NavigateToLibraryCollection(3);}
+                if(actions&&AlterEgo::UI::MenuAction("Open in Equipment Sets",AlterEgo::UI::MenuIcon::Open)){RequestLibraryRecord(3,linkedId);}
                 if(actions&&AlterEgo::UI::MenuAction("Edit Shared Set",AlterEgo::UI::MenuIcon::Edit))BeginReferenceEditor(*linked,true);
                 if(actions&&AlterEgo::UI::MenuAction("Detach Set",AlterEgo::UI::MenuIcon::Detach)){if(BeginReferenceEditor(*l,false))DraftSelectEquipmentSet(doc,"");}
                 CopyNameMenuItem(setLabel,"Copy Name",true);
@@ -1323,9 +1323,9 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         if(index<0)UI::ReferencePreviewRow("##reference","Fashion",ComponentUIFashionName(fashionId),false,nullptr,false);
         else{
             const auto& look=g_FashionLibrary.looks[index];
-            if(UI::ReferencePreviewRow("##reference","Fashion",look.name,false,"Right-click for Fashion actions.")&&actions){g_FashionSelectedId=look.id;g_FashionSearch[0]=0;NavigateToLibraryCollection(1);}
+            if(UI::ReferencePreviewRow("##reference","Fashion",look.name,false,"Right-click for Fashion actions.")&&actions){RequestLibraryRecord(1,look.id);}
             if(ImGui::BeginPopupContextItem("##fashion_actions")){
-                if(actions&&AlterEgo::UI::MenuAction("Open in Fashion",AlterEgo::UI::MenuIcon::Open)){g_FashionSelectedId=look.id;g_FashionSearch[0]=0;NavigateToLibraryCollection(1);}
+                if(actions&&AlterEgo::UI::MenuAction("Open in Fashion",AlterEgo::UI::MenuIcon::Open)){RequestLibraryRecord(1,look.id);}
                 if(actions&&AlterEgo::UI::MenuAction("Edit Fashion",AlterEgo::UI::MenuIcon::Edit,!g_FashionDialog,"Save or cancel the current Fashion draft first."))RunFashionAction(FashionAction::Edit,look);
                 RenderFashionClipboardActions(look);ImGui::EndPopup();
             }
@@ -1775,14 +1775,7 @@ static void RenderComponentLibrary() {
                     : loadout.value("id", std::string());
                 ImGui::PushID(loadout.value("id", std::string()).c_str());
                 if (ImGui::Selectable(loadoutName.c_str(), false)) {
-                    const auto& builds = AlterEgo::GW2API::GetSavedBuilds();
-                    for (int index = 0; index < static_cast<int>(builds.size()); ++index)
-                        if (builds[index].id == loadout.value("id", std::string())) {
-                            g_LibSelectedId=builds[index].id;
-                            g_LibraryCollection = 0;MarkNavigation();
-                            g_LibDetailsFetched = false;
-                            break;
-                        }
+                    RequestLibraryRecord(0,loadout.value("id",std::string{}));
                 }
                 ImGui::PopID();
             }
@@ -1792,7 +1785,7 @@ static void RenderComponentLibrary() {
             anyUsage=true;
             const auto setId=set.value("id",std::string());
             if(AlterEgo::UI::SelectableOption((set.value("name",setId)+" (Equipment Set)##"+setId).c_str())) {
-                g_EquipmentSetSelectedId=setId;g_LibraryCollection=3;MarkNavigation();
+                RequestLibraryRecord(3,setId);
             }
             for(const auto& l:doc.at("loadouts"))if(l.value("equipment_set_id",std::string())==setId)
                 ImGui::TextDisabled("  %s (via set)",l.at("metadata").value("name",l.value("id",std::string())).c_str());

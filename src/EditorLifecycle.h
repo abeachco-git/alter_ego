@@ -1,16 +1,49 @@
 #pragma once
+#include "CharacterSelectionCore.h"
+#include <cstdint>
+#include <string>
 // Pure draft lifecycle decisions, independent of ImGui, persistence and host input.
 namespace AlterEgo::EditorLifecycle {
 enum class CloseDecision { KeepOpen, Close, ConfirmDiscard };
 // Destination is retained separately from the draft and consumed only
 // after clean close or explicit discard. A second click cannot replace a
 // pending confirmation's original destination.
+enum class NavigationTarget { Page, LibraryRecord, InventoryItem, Skin, Achievement, Account, Character, Compare };
 struct NavigationIntent {
     int page=-1,collection=-1,history=0,subview=-1,grouped=-1;
-    bool operator==(const NavigationIntent& other)const{
-        return page==other.page&&collection==other.collection&&history==other.history&&subview==other.subview&&grouped==other.grouped;
+    NavigationTarget target=NavigationTarget::Page;
+    std::string id,kind;
+    uint32_t record=0;
+    CharacterIdentity::Selection character;
+    static NavigationIntent LibraryRecord(int collection,const std::string& id,const std::string& kind={}){
+        NavigationIntent n{1,collection};n.target=NavigationTarget::LibraryRecord;n.id=id;n.kind=kind;return n;
     }
-    bool Valid()const{return page>=0||history!=0;}
+    static NavigationIntent Entity(NavigationTarget target,uint32_t id){
+        NavigationIntent n;n.target=target;n.record=id;return n;
+    }
+    static NavigationIntent Account(const std::string& id){
+        NavigationIntent n;n.target=NavigationTarget::Account;n.id=id;return n;
+    }
+    static NavigationIntent Character(CharacterIdentity::Selection selection){
+        NavigationIntent n;n.target=NavigationTarget::Character;n.character=std::move(selection);return n;
+    }
+    static NavigationIntent Compare(const std::string& id,CharacterIdentity::Selection selection={}){
+        NavigationIntent n;n.target=NavigationTarget::Compare;n.id=id;n.character=std::move(selection);return n;
+    }
+    bool operator==(const NavigationIntent& other)const{
+        return page==other.page&&collection==other.collection&&history==other.history&&subview==other.subview&&grouped==other.grouped&&
+            target==other.target&&id==other.id&&kind==other.kind&&record==other.record&&character.SameIdentity(other.character);
+    }
+    bool Valid()const{
+        switch(target){
+        case NavigationTarget::LibraryRecord:return collection>=0&&collection<=3&&!id.empty()&&(collection!=2||!kind.empty());
+        case NavigationTarget::InventoryItem:case NavigationTarget::Skin:case NavigationTarget::Achievement:return record!=0;
+        case NavigationTarget::Account:return true; // empty means All Accounts
+        case NavigationTarget::Character:return !character.Empty();
+        case NavigationTarget::Compare:return !id.empty()||!character.Empty();
+        default:return page>=0||history!=0;
+        }
+    }
 };
 struct PendingNavigation {
     NavigationIntent destination;

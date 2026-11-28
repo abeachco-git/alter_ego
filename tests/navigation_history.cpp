@@ -102,6 +102,23 @@ int case_navigation_history(int,char**){
     pending.Clear();assert(!pending.destination.Valid());
     assert(pending.Queue({-1,-1,-1},false));
     assert(pending.TakeDestination().history==-1&&!pending.destination.Valid());
+    const auto record=NavigationIntent::LibraryRecord(2,"sigils-1","sigils");
+    assert(record.Valid()&&!NavigationIntent::LibraryRecord(2,"sigils-1").Valid());
+    assert(pending.Queue(record,false));
+    assert(!pending.Queue(NavigationIntent::Account("account-b"),false));
+    assert(pending.TakeRequest()&&pending.TakeDestination()==record);
+    const auto item=NavigationIntent::Entity(NavigationTarget::InventoryItem,42);
+    assert(item.Valid()&&!NavigationIntent::Entity(NavigationTarget::Skin,0).Valid());
+    assert(pending.Queue(item,false));
+    pending.Clear();assert(!pending.destination.Valid());
+    const auto all=NavigationIntent::Account({});
+    assert(all.Valid()&&pending.Queue(all,false)&&pending.TakeDestination()==all);
+    AlterEgo::CharacterIdentity::Selection hero{{"account-a",123},{"2020-01-01T00:00:00Z","Guardian","Human"},"Hero",false};
+    const auto compareIntent=NavigationIntent::Compare("loadout-a",hero);
+    assert(compareIntent.Valid()&&pending.Queue(compareIntent,false));
+    hero.name="Renamed";assert(pending.destination.character.name=="Hero");
+    assert(pending.TakeDestination().character.ref.id==123);
+    assert(!NavigationIntent::Compare("").Valid());
     // A parent close must account for a dirty child, even if the parent itself is clean.
     assert(RequestClose(true,false||true)==CloseDecision::ConfirmDiscard);
     return 0;

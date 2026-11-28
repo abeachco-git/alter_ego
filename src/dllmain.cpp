@@ -43,6 +43,7 @@
 #include "CharacterActivity.h"
 #include "CharacterOrderCore.h"
 #include "CharacterSelectionCore.h"
+#include "EditorLifecycle.h"
 #include "AutoRefreshPolicy.h"
 #include "FontResolve.h"
 #include "FontManager.h"
@@ -464,7 +465,13 @@ static bool g_SkinShowUnowned = true;
 static int  g_SkinViewMode = 0; // 0 = List, 1 = Grid
 static bool g_SkinInitialized = false;
 static bool g_SwitchToInventory = false;
+using NavigationIntent=AlterEgo::EditorLifecycle::NavigationIntent;
+using NavigationTarget=AlterEgo::EditorLifecycle::NavigationTarget;
+static bool RequestUserNavigation(NavigationIntent intent);
 static void OpenInventoryItem(uint32_t id);
+static void RequestLibraryRecord(int collection,const std::string& id,const std::string& kind={}){
+    RequestUserNavigation(NavigationIntent::LibraryRecord(collection,id,kind));
+}
 static bool g_SwitchToSkinventory = false; // set by achievements tab to navigate to Skinventory
 static bool g_ForceCharactersTab = false;
 static bool g_SwitchToCompare = false;     // set by Build Library to open Compare with its selected build
@@ -1400,7 +1407,7 @@ static std::vector<bool> g_RefreshSelection;    // parallel checkbox state
 
 // Multi-account selector state
 static std::string g_SelectedAccountFilter;    // empty = "All Accounts", else specific account GUID
-static void OpenInventoryItem(uint32_t id){if(id){MarkNavigation();g_SelectedAccountFilter=AlterEgo::NativeAccounts::RevealAccount(id,g_SelectedAccountFilter);AlterEgo::NativeAccounts::RevealItem(id);g_SwitchToInventory=true;}}
+static void OpenInventoryItem(uint32_t id){if(id)RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::InventoryItem,id));}
 
 // Returns the account name to use for per-account queries (dropdown selection only)
 std::string GetEffectiveAccountName() {
@@ -9621,8 +9628,7 @@ static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
         CopyPortableLoadout(build.id);
         break;
     case SavedLoadoutAction::Compare:
-        g_LibSelectedId=build.id;
-        ActivateSavedBuildCompare(build);
+        RequestUserNavigation(NavigationIntent::Compare(build.id));
         break;
     case SavedLoadoutAction::Edit:
         if(OtherLibraryEditorOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");break;}
@@ -10638,7 +10644,7 @@ namespace {
 static void ComponentUIOpenLibrary(const std::string& kind, const std::string& id);
 static void RenderComponentOpenAction(const std::string& kind,const std::string& id){
     if(AlterEgo::UI::MenuAction("Open in Components",AlterEgo::UI::MenuIcon::Open))
-        ComponentUIOpenLibrary(kind,id);
+        RequestLibraryRecord(2,id,kind);
 }
 }
 
@@ -10973,7 +10979,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved) {
                 if (!section.sourceId.empty()) {
                     ImGui::SameLine();
                     if (RenderActionButton("Open component##compare_source"))
-                        ComponentUIOpenLibrary(section.kind, section.sourceId);
+                        RequestLibraryRecord(2,section.sourceId,section.kind);
                 }
             }
             if (section.kind != "other" && !section.recorded)
@@ -11191,10 +11197,8 @@ static const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::C
     return cached;
 }
 static void NavigateToCharacterLoadoutCompare(const AlterEgo::Character& ch,const AlterEgo::SavedBuild& saved){
-    ExecuteSavedLoadoutAction(SavedLoadoutAction::Compare,saved);
-    g_LibCompareSelection=SelectCharacterIdentity(ch);
-    g_LibComparePreviousSelection=g_LibCompareSelection;
-    g_LibCompareBuildTab=-1;g_LibCompareEquipTab=0;
+    const auto selected=SelectCharacterIdentity(ch);
+    if(!selected.Empty())RequestUserNavigation(NavigationIntent::Compare(saved.id,selected));
 }
 static void RenderSavedLoadoutClipboardActions(const AlterEgo::SavedBuild& saved){
     using namespace AlterEgo::UI;
@@ -11207,11 +11211,11 @@ static void SavedLoadoutSelectorActions(const AlterEgo::SavedBuild& saved,const 
     using namespace AlterEgo::UI;
     RenderSavedLoadoutClipboardActions(saved);
     if(separateNavigation)ImGui::Separator();
-    if(MenuAction("Compare",MenuIcon::Compare,!LibraryDraftOpen(),"Finish the current Library draft first.")){
+    if(MenuAction("Compare",MenuIcon::Compare)){
         if(ch)NavigateToCharacterLoadoutCompare(*ch,saved);else ExecuteSavedLoadoutAction(SavedLoadoutAction::Compare,saved);
     }
-    if(MenuAction("Open in Library",MenuIcon::Open,!LibraryDraftOpen(),"Finish the current Library draft first.")){
-        g_LibSelectedId=saved.id;g_LibRevealId=saved.id;g_LibDetailsFetched=false;NavigateToLibraryCollection(0);
+    if(MenuAction("Open in Library",MenuIcon::Open)){
+        RequestLibraryRecord(0,saved.id);
     }
 }
 static void RenderCharacterLoadoutContext(const AlterEgo::Character& ch,const AlterEgo::SavedBuild* saved,bool preferenceActions){
@@ -11266,17 +11270,15 @@ static void CharacterSelectorActions(const std::string& name,const std::string& 
     if(target==roster->end()){RenderCharacterIdentityMenuActions(name,account,false,"Copy Name",false);return;}
     RenderCharacterIdentityMenuActions(name,account,true,"Copy Name",!LibraryDraftOpen()&&!g_SaveLibDialogOpen);
     const bool inScope=g_SelectedAccountFilter.empty()||g_SelectedAccountFilter==account;
-    const bool canNavigate=!LibraryDraftOpen()&&!g_SaveLibDialogOpen&&inScope;
+    const bool canNavigate=inScope;
     ImGui::Separator();
     if(MenuAction("Open in Characters",MenuIcon::Open,canNavigate,"Finish the current draft or select the character's account first.")){
-        MarkNavigation();g_SelectedCharacter=SelectCharacterIdentity(*target);
-        g_CharSearchBuf[0]=0;g_DetailsFetched=false;g_SelectedBuildTab=-1;g_SelectedEquipTab=0;g_ForceCharactersTab=true;
+        RequestUserNavigation(NavigationIntent::Character(SelectCharacterIdentity(*target)));
     }
     if(const auto* loadout=CharacterContextLoadout(*target)){
         if(MenuAction("Compare",MenuIcon::Compare,canNavigate,"Finish the current draft or select the character's account first."))NavigateToCharacterLoadoutCompare(*target,*loadout);
     }else if(MenuAction("Compare",MenuIcon::Compare,canNavigate&&!target->build_tabs.empty(),"Requires retrieved build data and no open draft.")){
-        MarkNavigation();g_LibCompareSelection=SelectCharacterIdentity(*target);g_LibComparePreviousSelection=g_LibCompareSelection;
-        g_LibCompareSavedManual=false;g_LibCompareBuildId.clear();g_LibCompareBuildTab=-1;g_LibCompareEquipTab=0;g_SwitchToCompare=true;
+        RequestUserNavigation(NavigationIntent::Compare({},SelectCharacterIdentity(*target)));
     }
 }
 static void RenderCharacterLoadoutSelector(const AlterEgo::Character& ch){
@@ -13938,12 +13940,7 @@ static void RenderSkinShoppingList() {
                 ImGui::PushStyleColor(ImGuiCol_Text, GetSkinRarityColor(skin.rarity));
                 if (ImGui::Selectable(selectLabel.c_str(), g_SkinSelectedId == entry.skinId,
                     ImGuiSelectableFlags_SpanAllColumns)) {
-                    MarkNavigation();g_SkinSelectedId = entry.skinId;
-                    Skinventory::WikiImage::RequestImage(entry.skinId, skin.name, skin.weight_class);
-                    Skinventory::Commerce::FetchPriceForSkin(entry.skinId);
-                    RevealSkinInBrowser(entry.skinId);
-                    g_SkinSwitchToBrowser = true;
-                    g_SkinScrollToSkin = true;
+                    RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,entry.skinId));
                 }
                 ImGui::PopStyleColor();
                 ImGui::PushID((int)entry.skinId);
@@ -14468,7 +14465,7 @@ static uint32_t FindAchIdByName(const AchFrame& frame,const std::string& name,co
 
 // Navigate to a specific achievement: find its category, select it, fetch defs, expand it
 static uint32_t g_NavAchievementId=0;
-static void NavigateToAchievement(const AchFrame& frame,uint32_t achId) {
+static void ApplyAchievementNavigation(const AchFrame& frame,uint32_t achId) {
     MarkNavigation();g_NavAchievementId=achId;
     // Find which category contains this achievement
     auto catIt = frame.groups->idToCategory.find(achId);
@@ -14491,6 +14488,9 @@ static void NavigateToAchievement(const AchFrame& frame,uint32_t achId) {
     // Mark this achievement as expanded and set scroll target
     g_AchExpandedInList.insert(achId);
     g_AchNavigateToId = achId;
+}
+static void NavigateToAchievement(const AchFrame&,uint32_t achId){
+    RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Achievement,achId));
 }
 
 static bool IsAchPinned(uint32_t id) {
@@ -14746,13 +14746,7 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
                 // Clickable skin entry → navigate to Skinventory
                 std::string selLabel = label + "###skinbit";
                 if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                    g_SkinSelectedId = skinId;
-                    RevealSkinInBrowser(skinId);
-                    g_SkinSwitchToBrowser = true;
-                    g_SkinScrollToSkin = true;
-                    MarkNavigation(); g_SwitchToSkinventory = true;
-                    Skinventory::WikiImage::RequestImage(skinId, skinInfo->name, skinInfo->weight_class);
-                    Skinventory::Commerce::FetchPriceForSkin(skinId);
+                    RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,skinId));
                 }
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Click to view in Skins");
@@ -15662,13 +15656,7 @@ static void RenderAchPopout() {
                         } else if (bd.skinId > 0 && !bd.skinName.empty()) {
                             std::string selLabel = "    [ ] " + bd.label + "###popskinbit";
                             if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                                g_SkinSelectedId = bd.skinId;
-                                RevealSkinInBrowser(bd.skinId);
-                                g_SkinSwitchToBrowser = true;
-                                g_SkinScrollToSkin = true;
-                                MarkNavigation(); g_SwitchToSkinventory = true;
-                                Skinventory::WikiImage::RequestImage(bd.skinId, bd.skinName, bd.skinWeightClass);
-                                Skinventory::Commerce::FetchPriceForSkin(bd.skinId);
+                                RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,bd.skinId));
                             }
                             if (ImGui::IsItemHovered()) {
                                 ImGui::SetTooltip("Click to view in Skins");
@@ -16299,6 +16287,7 @@ void AddonRender() {
     g_NavInputMask.store(0);
     if (!g_WindowVisible) { CancelFastLoadUI();g_NavRequest.store(0); return; }
 
+    if(g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(FLT_MAX, FLT_MAX));
     if (!AlterEgo::UI::BeginWindow("Alter Ego", &g_WindowVisible,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
@@ -16318,7 +16307,6 @@ void AddonRender() {
         ImGui::TextWrapped("Link your GW2 API key in Nexus > Alter Ego options. Saved Library data remains available.");
 
     // Global account scope, shown only for multiple linked accounts.
-    static bool accountFallbackNavigation=false;
     RenderNavigationControls();
     BeginNavigationFrame();
         // Account selector shares the navigation header, never overlays main tabs.
@@ -16336,24 +16324,13 @@ void AddonRender() {
             const float comboWidth=std::min(180.f,std::max(1.f,ImGui::GetContentRegionAvail().x));
             ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),ImGui::GetWindowContentRegionMax().x-comboWidth));
             if (RenderThemedCombo("##AccountSelect", currentLabel.c_str(), comboWidth)) {
-                std::string prevFilter = g_SelectedAccountFilter;
-                if (AlterEgo::UI::SelectableOption("All Accounts", g_SelectedAccountFilter.empty())) {
-                    g_SelectedAccountFilter.clear();
-                    if ((g_MainTab >= 2 && g_MainTab <= 4) || g_MainTab == 6) {
-                        g_ForceCharactersTab = true;accountFallbackNavigation=true;
-                    }
-                }
+                if (AlterEgo::UI::SelectableOption("All Accounts", g_SelectedAccountFilter.empty()))
+                    RequestUserNavigation(NavigationIntent::Account({}));
                 for (const auto& acct : accounts) {
                     bool selected = (g_SelectedAccountFilter == acct.name);
                     ImGui::PushID(acct.name.c_str());
-                    if (AlterEgo::UI::EntityOption(acct.display_name.c_str(), selected,[&]{CopyNameMenuItem(acct.display_name,acct.label.empty()?"Copy Account ID":"Copy Account Label",true);})) g_SelectedAccountFilter = acct.name;
+                    if (AlterEgo::UI::EntityOption(acct.display_name.c_str(), selected,[&]{CopyNameMenuItem(acct.display_name,acct.label.empty()?"Copy Account ID":"Copy Account Label",true);})) RequestUserNavigation(NavigationIntent::Account(acct.name));
                     ImGui::PopID();
-                }
-                if (g_SelectedAccountFilter != prevFilter && !g_SelectedAccountFilter.empty()) {
-                    Skinventory::OwnedSkins::SetAccountName(g_SelectedAccountFilter);
-                    g_ClearsNeedRequery = true;
-                    g_VaultNeedRequery = true;
-                    g_AchNeedRequery = true;
                 }
                 ImGui::EndCombo();
             }else if(!g_SelectedAccountFilter.empty()){
@@ -17458,8 +17435,8 @@ void AddonRender() {
         // Trigger after rendering so reset and account-switch checks run first.
         static int s_previousVisibleMainTab = -1;
         if (g_MainTab != s_previousVisibleMainTab) {
-            if(s_previousVisibleMainTab>=0&&!g_NavRestore&&!accountFallbackNavigation)MarkNavigation();
-            if(g_MainTab==0)accountFallbackNavigation=false;
+            if(s_previousVisibleMainTab>=0&&!g_NavRestore&&!g_AccountFallbackNavigation)MarkNavigation();
+            if(g_MainTab==0)g_AccountFallbackNavigation=false;
             if (g_MainTab == 3) RefreshVaultOnEntry();
             else if (g_MainTab == 6) RefreshClearsOnEntry();
             s_previousVisibleMainTab = g_MainTab;
