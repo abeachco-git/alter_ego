@@ -173,6 +173,13 @@ template<class Slot> void WriteComponentField(GearJson& part,CopyField field,boo
         part["infusion_snapshot"]=value.infusion_snapshot;str("infusion",value.infusion);
     }
 }
+template<class Slot> bool ApplyComponentInfusionGroupSlot(GearJson& dest,const std::string& kind,const std::string& slot,
+    const Slot& source,SocketCapacity capacity){
+    if(!ComponentOwnsField(kind,slot,CopyField::Infusions))return false;
+    Slot value{};
+    if(!ReadComponentField(dest,CopyField::Infusions,false,value,false)||!CopyInfusionGroupSlot(value,source,capacity))return false;
+    WriteComponentField(dest,CopyField::Infusions,false,value);return true;
+}
 template<class Slot> bool ApplyComponentField(GearJson& dest,CopyField field,bool armor,
     const Slot& source,int capacity,bool capacityVerified=true){
     Slot value{};

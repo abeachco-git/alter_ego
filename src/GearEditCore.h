@@ -183,6 +183,25 @@ template<class Slot> bool CanFillInfusionPositions(const Slot& dest,const Slot& 
 template<class Slot> bool FillInfusionPositions(Slot& dest,const Slot& source,SocketCapacity capacity){
     return CanFillInfusionPositions(dest,source,capacity)&&CopyInfusions(dest,source,capacity.limit,true);
 }
+// Group operations may fill only verified sockets, and may update (but not
+// create) existing positions when capacity is merely a physical upper bound.
+// A legacy-only or out-of-bound destination is not safe for bulk replacement.
+template<class Slot> int InfusionGroupTargetCount(const Slot& dest,const Slot& source,SocketCapacity capacity){
+    if(capacity.limit<=0||!dest.infusion.empty()||InfusionPositionCount(dest)>static_cast<size_t>(capacity.limit))return 0;
+    bool known=false;
+    for(size_t i=0;i<InfusionPositionCount(source);++i){
+        const auto req=InfusionPositionAt(source,i);if(req.exactId||!req.attribute.empty()){known=true;break;}
+    }
+    if(!known)return 0; // bulk copy is not an implicit clear
+    return capacity.verified?capacity.limit:static_cast<int>(InfusionPositionCount(dest));
+}
+template<class Slot> bool CopyInfusionGroupSlot(Slot& dest,const Slot& source,SocketCapacity capacity){
+    const int count=InfusionGroupTargetCount(dest,source,capacity);
+    if(!count)return false;
+    // count describes either verified sockets or existing positions; never
+    // expand beyond that count, even if the source has additional entries.
+    return CopyInfusions(dest,source,count,true);
+}
 template<class Slot> void CopyStats(Slot& dest,const Slot& source){
     dest.stat_id=source.stat_id;dest.stat_name=source.stat_name;
 }

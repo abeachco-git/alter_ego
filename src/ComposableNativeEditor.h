@@ -197,13 +197,38 @@ static bool ComponentNativeSlotAllowed(const std::string& kind,
     return AlterEgo::Composable::SlotKind(slot) == kind;
 }
 
-static AlterEgo::GearEdit::SocketCapacity ComponentInfusionCapacity(const ComponentJson& part,const std::string& slot,const std::string& profession){
+static AlterEgo::GearEdit::SocketCapacity ComponentInfusionCapacity(const ComponentJson& part,const std::string& kind,const std::string& slot,const std::string& profession){
+    // Only Aquatic owns exact item/weapon evidence as well as infusions.
+    if(kind!="aquatic")return ResolveGearInfusionCapacity(slot,profession,{},0);
     const auto exact=part.find("item_id");
     const uint32_t id=exact!=part.end()&&exact->is_number_integer()&&*exact>0&&*exact<=UINT32_MAX?exact->get<uint32_t>():0;
     const auto type=part.find("weapon_type");
     return ResolveGearInfusionCapacity(slot,profession,type!=part.end()&&type->is_string()?type->get<std::string>():std::string{},id);
 }
-static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& kind,const std::string& slot,const std::string& profession,ComponentGearPickerFrame* panel=nullptr) {
+static std::vector<std::string> ComponentInfusionGroupTargets(const ComponentJson& data,const std::string& kind,
+    const std::string& source,const std::string& profession,const GearClipboard& clip,const std::string& group){
+    using namespace AlterEgo::GearEdit;
+    std::vector<std::string> slots;
+    const auto gear=data.find("gear");
+    if(!clip.valid||clip.field!=CopyField::Infusions||gear==data.end()||!gear->is_object())return slots;
+    for(auto it=gear->begin();it!=gear->end();++it){
+        const auto& slot=it.key();
+        if(slot==source||!GearGroupIncludes(group,slot)||!ComponentOwnsField(kind,slot,CopyField::Infusions))continue;
+        AlterEgo::BuildGearSlot value;
+        if(ReadComponentField(it.value(),CopyField::Infusions,false,value,false)&&
+            InfusionGroupTargetCount(value,clip.data,ComponentInfusionCapacity(it.value(),kind,slot,profession))>0)slots.push_back(slot);
+    }
+    return slots;
+}
+static void CopyComponentInfusionGroup(ComponentJson& data,const std::string& kind,const std::string& source,
+    const std::string& profession,const GearClipboard& clip,const std::string& group){
+    const auto slots=ComponentInfusionGroupTargets(data,kind,source,profession,clip,group);
+    AlterEgo::GearEdit::EditComponentSlots(data,slots,[&](const auto& slot,auto& part){
+        return AlterEgo::GearEdit::ApplyComponentInfusionGroupSlot(part,kind,slot,clip.data,
+            ComponentInfusionCapacity(part,kind,slot,profession));
+    });
+}
+static void ComponentNativeInfusionSlots(ComponentJson& part,ComponentJson& data,const std::string& kind,const std::string& slot,const std::string& profession,ComponentGearPickerFrame* panel=nullptr) {
     using namespace AlterEgo;
     using namespace AlterEgo::GearEdit;
     if(!ComponentOwnsField(kind,slot,CopyField::Infusions))return;
@@ -212,7 +237,7 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& 
         ImGui::TextDisabled("Unsupported infusion fields; preserved.");return;
     }
     bool changed=false;
-    const auto socketCapacity=ComponentInfusionCapacity(part,slot,profession);
+    const auto socketCapacity=ComponentInfusionCapacity(part,kind,slot,profession);
     static std::string query;
     static uint32_t input=0;
     for(size_t i=0;i<InfusionPositionCount(value);++i){
@@ -255,6 +280,8 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& 
                 if(MenuAction("Fill This Item",MenuIcon::Copy,snapshot.valid&&CanFillInfusionPositions(value,snapshot.data,socketCapacity),
                     "Requires verified socket capacity and no excess imported positions."))
                     changed=FillInfusionPositions(value,snapshot.data,socketCapacity)||changed;
+                RenderInfusionGroupActions(snapshot.valid,[&](const auto& group){return !ComponentInfusionGroupTargets(data,kind,slot,profession,snapshot,group).empty();},
+                    [&](const auto& group){CopyComponentInfusionGroup(data,kind,slot,profession,snapshot,group);});
                 if(MenuAction("Clear",MenuIcon::Delete))remove=true;
             }
             ImGui::EndPopup();
@@ -505,7 +532,7 @@ static bool ComponentGearCanPaste(const ComponentJson& part,const std::string& k
     const std::string& slot,const GearClipboard& clip,const std::string& profession){
     using namespace AlterEgo::GearEdit;
     if(!clip.valid||!ComponentOwnsField(kind,slot,clip.field))return false;
-    if(clip.field==CopyField::Infusions&&ComponentInfusionCapacity(part,slot,profession).limit<=0)return false;
+    if(clip.field==CopyField::Infusions&&ComponentInfusionCapacity(part,kind,slot,profession).limit<=0)return false;
     if(clip.field==GearCopyField::Upgrade&&
        ((IsArmorSlot(slot)!=IsArmorSlot(clip.slot))||(!IsArmorSlot(slot)&&!IsWeaponSlot(slot))))return false;
     AlterEgo::BuildGearSlot checked;
@@ -534,7 +561,7 @@ static bool ComponentGearApply(ComponentJson& part,const std::string& kind,const
         if(!capacity)return false;
     }
     if(clip.field==GearCopyField::Infusions){
-        const auto sockets=ComponentInfusionCapacity(part,slot,profession);
+        const auto sockets=ComponentInfusionCapacity(part,kind,slot,profession);
         capacity=sockets.limit;capacityVerified=sockets.verified;
     }
     return ApplyComponentField(part,clip.field,IsArmorSlot(slot),clip.data,capacity,capacityVerified);
@@ -552,6 +579,7 @@ static bool ComponentGearSlotBlocked(const ComponentJson& data,const std::string
 
 static void ComponentGearApplyGroup(ComponentJson& data,const std::string& kind,const std::string& source,
     const std::string& profession,const GearClipboard& clip,bool recordedOnly){
+    if(clip.field==GearCopyField::Infusions){CopyComponentInfusionGroup(data,kind,source,profession,clip,"All");return;}
     std::vector<std::string> slots;
     if(recordedOnly){
         if(data.contains("gear")&&data.at("gear").is_object())
@@ -736,7 +764,7 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
             }
         }
         if (kind == "infusions" || water) {
-            ComponentNativeInfusionSlots(item,kind,slot,profession,panel);
+            ComponentNativeInfusionSlots(item,data,kind,slot,profession,panel);
         }
         if(kind=="armor"||kind=="trinkets"||kind=="runes"){
             const auto field=kind=="runes"?GearCopyField::Upgrade:GearCopyField::Stats;

@@ -95,6 +95,27 @@ int case_gear_edit_core(int, char**) {
     assert(CaptureInfusionPosition(positionClip,flexiblePosition,0)&&positionClip.infusion_ids==std::vector<uint32_t>({0}));
     assert(PasteInfusionPosition(positionTarget,1,positionClip,{3,true}));
     assert(positionTarget.infusion_attributes[1]=="Power"&&positionTarget.infusion_ids[1]==0);
+    // Conservative bulk copy never creates unknown positions or erases excess evidence.
+    Slot groupSource;groupSource.infusion_ids={11};groupSource.infusion_attributes={"Power"};
+    Slot groupDestination;groupDestination.infusion_ids={98,99};
+    assert(CopyInfusionGroupSlot(groupDestination,groupSource,{3,false}));
+    assert(groupDestination.infusion_ids==std::vector<uint32_t>({11,11}));
+    assert(CopyInfusionGroupSlot(groupDestination,groupSource,{3,true}));
+    assert(groupDestination.infusion_ids==std::vector<uint32_t>({11,11,11}));
+    assert(!CopyInfusionGroupSlot(groupDestination,groupSource,{2,true})&&groupDestination.infusion_ids.size()==3);
+    Slot emptyGroupDestination;
+    assert(!CopyInfusionGroupSlot(emptyGroupDestination,groupSource,{3,false})&&emptyGroupDestination.infusion_ids.empty());
+    assert(CopyInfusionGroupSlot(emptyGroupDestination,groupSource,{2,true})&&emptyGroupDestination.infusion_ids.size()==2);
+    Slot legacyGroup;legacyGroup.infusion="Legacy";
+    assert(!CopyInfusionGroupSlot(legacyGroup,groupSource,{2,true})&&legacyGroup.infusion=="Legacy");
+    Slot emptyGroupSource;emptyGroupSource.infusion_snapshot=true;
+    assert(!CopyInfusionGroupSlot(groupDestination,emptyGroupSource,{3,true}));
+    GearJson groupPart={{"infusion_ids",GearJson::array({91})},{"future",17}};
+    const auto groupBefore=groupPart;
+    assert(!ApplyComponentInfusionGroupSlot(groupPart,"weapons","WeaponA1",groupSource,{2,true})&&groupPart==groupBefore);
+    assert(!ApplyComponentInfusionGroupSlot(groupPart,"infusions","HelmAquatic",groupSource,{1,true})&&groupPart==groupBefore);
+    assert(ApplyComponentInfusionGroupSlot(groupPart,"infusions","Ring1",groupSource,{3,false}));
+    assert(groupPart.at("infusion_ids")==GearJson::array({11})&&groupPart.at("future")==17);
     Slot removal;
     removal.infusion_ids={11,22,33};
     removal.infusion_attributes={"Power","","Precision"};

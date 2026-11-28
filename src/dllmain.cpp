@@ -7977,6 +7977,15 @@ static int GearSigilCapacity(const AlterEgo::SavedBuild& b,const std::string& sl
     if(it==b.gear.end()||it->second.weapon_type.empty())return 0;
     return AlterEgo::GearEdit::SigilCapacity(slot,IsWeaponTwoHanded(b.profession,it->second.weapon_type));
 }
+static bool GearGroupIncludes(const std::string& group,const std::string& slot){
+    return group=="All"||(group=="Armor"&&IsArmorSlot(slot))||(group=="Weapons"&&IsWeaponSlot(slot))||(group=="Trinkets"&&IsTrinketSlot(slot));
+}
+template<class Can,class Apply> static void RenderInfusionGroupActions(bool valid,Can can,Apply apply){
+    if(!AlterEgo::UI::BeginActionMenu("Copy to Other Slots",AlterEgo::UI::MenuIcon::Copy,valid))return;
+    for(const auto* group:{"Armor","Weapons","Trinkets","All"})
+        if(AlterEgo::UI::MenuAction(group,AlterEgo::UI::MenuIcon::Copy,can(group),"No compatible recorded positions or verified sockets."))apply(group);
+    ImGui::EndMenu();
+}
 static bool GearSameGroup(const std::string& a,const std::string& b) {
     return (IsArmorSlot(a) && IsArmorSlot(b)) ||
            (IsWeaponSlot(a) && IsWeaponSlot(b)) ||
@@ -8016,7 +8025,7 @@ static void MarkGearEditDirty(const AlterEgo::SavedBuild& b) {
     if(&b==&g_GearDialogDraft)g_GearDialogDirty=true;
     else MarkEditDirty();
 }
-static void ApplyGearClipboard(AlterEgo::SavedBuild& b,const std::string& slot,const GearClipboard& c) {
+static void ApplyGearClipboard(AlterEgo::SavedBuild& b,const std::string& slot,const GearClipboard& c,bool groupCopy=false) {
     if (!GearCanPaste(b,slot,c)) return;
     if (c.field == GearCopyField::Relic) {
         b.relic_id = c.relicId; b.relic_name = c.relicName;
@@ -8045,7 +8054,10 @@ static void ApplyGearClipboard(AlterEgo::SavedBuild& b,const std::string& slot,c
         AlterEgo::GetInfusionMode(b)==AlterEgo::InfusionMode::Slots) {
         bool capacityVerified=false;
         const int capacity=GearInfusionCapacity(b,slot,&capacityVerified);
-        if(capacity>0)AlterEgo::GearEdit::CopyInfusions(dest,c.data,capacity,capacityVerified);
+        if(capacity>0){
+            if(groupCopy)AlterEgo::GearEdit::CopyInfusionGroupSlot(dest,c.data,{capacity,capacityVerified});
+            else AlterEgo::GearEdit::CopyInfusions(dest,c.data,capacity,capacityVerified);
+        }
     }
     MarkGearEditDirty(b);
 }
@@ -8086,6 +8098,16 @@ static GearClipboard CaptureGearClipboard(const AlterEgo::SavedBuild& b,const st
         c.valid=AlterEgo::GearEdit::HasInfusionRequirements(c.data);
     return c;
 }
+static bool GearInfusionGroupEligible(const AlterEgo::SavedBuild& b,const std::string& slot,const GearClipboard& c,const std::string& group){
+    if(slot==c.slot||!GearGroupIncludes(group,slot)||!GearCanPaste(b,slot,c))return false;
+    const auto it=b.gear.find(slot);if(it==b.gear.end())return false;
+    bool verified=false;const int limit=GearInfusionCapacity(b,slot,&verified);
+    return AlterEgo::GearEdit::InfusionGroupTargetCount(it->second,c.data,{limit,verified})>0;
+}
+static bool GearInfusionGroupAvailable(const AlterEgo::SavedBuild& b,const GearClipboard& c,const std::string& group){
+    for(const auto& slot:AlterEgo::GearEdit::BulkSlots(b.gear))if(GearInfusionGroupEligible(b,slot,c,group))return true;
+    return false;
+}
 static void CopyGearToGroup(AlterEgo::SavedBuild& b,const GearClipboard& c,const std::string& group) {
     // Terrestrial planning may populate armor/trinkets; optional aquatic
     // slots participate only when they already have recorded equipment.
@@ -8094,12 +8116,11 @@ static void CopyGearToGroup(AlterEgo::SavedBuild& b,const GearClipboard& c,const
         if ((c.field == GearCopyField::Infusions || IsWeaponSlot(s)) &&
             !b.gear.count(s)) continue;
         if (IsWeaponSlot(s) && GearSigilCapacity(b,s) == 0) continue;
-        if ((s != c.slot || c.field == GearCopyField::Infusions) &&
-            (group == "All" || (group == "Armor" && IsArmorSlot(s)) ||
-            (group == "Weapons" && IsWeaponSlot(s)) || (group == "Trinkets" && IsTrinketSlot(s))))
-            slots.push_back(s);
+        if(c.field==GearCopyField::Infusions){
+            if(GearInfusionGroupEligible(b,s,c,group))slots.push_back(s);
+        }else if(s!=c.slot&&GearGroupIncludes(group,s))slots.push_back(s);
     }
-    for (const auto& slot : slots) ApplyGearClipboard(b,slot,c);
+    for (const auto& slot : slots) ApplyGearClipboard(b,slot,c,true);
 }
 static void CopyWeaponSetSigils(AlterEgo::SavedBuild& b,const std::string& source) {
     if (!IsWeaponSlot(source)||AlterEgo::EquipmentChoice::IsAquaticWeaponSlot(source)) return;
@@ -8161,9 +8182,13 @@ static void RenderGearEditContext(AlterEgo::SavedBuild& b,const std::string& slo
             if (ImGui::MenuItem("Stats")) CopyGearToGroup(b,capture(GearCopyField::Stats),group);
             if ((IsArmorSlot(slot) || IsWeaponSlot(slot)) && ImGui::MenuItem("Rune / Sigils")) CopyGearToGroup(b,capture(GearCopyField::Upgrade),group);
             if (GearInfusionCapacity(b,slot) && ImGui::BeginMenu("Infusions")) {
-                if (ImGui::MenuItem("This item (fill slots)")) ApplyGearClipboard(b,slot,capture(GearCopyField::Infusions));
-                for (const auto& target : {"Armor","Weapons","Trinkets","All"})
-                    if (ImGui::MenuItem(target)) CopyGearToGroup(b,capture(GearCopyField::Infusions),target);
+                auto clip=capture(GearCopyField::Infusions);
+                bool verified=false;const int limit=GearInfusionCapacity(b,slot,&verified);
+                const bool canFill=verified&&saved!=b.gear.end()&&AlterEgo::GearEdit::InfusionGroupTargetCount(saved->second,clip.data,{limit,verified})>0;
+                if(AlterEgo::UI::MenuAction("This item (fill slots)",AlterEgo::UI::MenuIcon::Copy,canFill,"Requires verified socket capacity and compatible recorded requirements."))
+                    ApplyGearClipboard(b,slot,clip,true);
+                RenderInfusionGroupActions(clip.valid,[&](const auto& group){return GearInfusionGroupAvailable(b,clip,group);},
+                    [&](const auto& group){CopyGearToGroup(b,clip,group);});
                 ImGui::EndMenu();
             }
             if (IsWeaponSlot(slot) && !AlterEgo::EquipmentChoice::IsAquaticWeaponSlot(slot) && ImGui::MenuItem("Sigils to other weapon set")) CopyWeaponSetSigils(b,slot);
@@ -8467,11 +8492,8 @@ static void RenderGearCustomizeDialog() {
                         AlterEgo::GearEdit::CanFillInfusionPositions(gs,snapshot.data,capacity),
                         "Requires verified socket capacity and no excess imported positions."))
                         if(AlterEgo::GearEdit::FillInfusionPositions(gs,snapshot.data,capacity))commitGear();
-                    if (AlterEgo::UI::BeginActionMenu("Copy to All Slots",AlterEgo::UI::MenuIcon::Copy,snapshot.valid)) {
-                        for (const auto& group : {"Armor","Weapons","Trinkets","All"})
-                            if (ImGui::MenuItem(group)) CopyGearToGroup(*editBuild,snapshot,group);
-                        ImGui::EndMenu();
-                    }
+                    RenderInfusionGroupActions(snapshot.valid,[&](const auto& group){return GearInfusionGroupAvailable(*editBuild,snapshot,group);},
+                        [&](const auto& group){CopyGearToGroup(*editBuild,snapshot,group);});
                     if (AlterEgo::UI::MenuAction("Clear",AlterEgo::UI::MenuIcon::Delete)) removeInfusion = true;
                     } // configuration ID scope
                     ImGui::EndPopup();
