@@ -95,8 +95,11 @@ int case_composable_loadouts(int, char**) {
         const auto names=[](const std::string& category,uint32_t id)->std::string{
             if(category=="spec_class")return id==34?"Necromancer:elite":id==60?"Engineer:elite":"Necromancer:core";
             if(category!="spec")return {};
-            if(id==1)return "Spite";if(id==2)return "Soul Reaping";if(id==34)return "Reaper";
-            if(id==60)return "Other elite";return "Curses";
+            if(id==1)return "Spite";
+            if(id==2)return "Soul Reaping";
+            if(id==34)return "Reaper";
+            if(id==60)return "Other elite";
+            return "Curses";
         };
         auto base=[](uint32_t a,uint32_t b,uint32_t c){
             return Json{{"profession","Necromancer"},{"specializations",Json::array({Json{{"id",a}},Json{{"id",b}},Json{{"id",c}}})}};
