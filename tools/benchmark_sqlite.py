@@ -35,6 +35,9 @@ def schema(path):
         # two additive SQL blocks; the populated rebuild is a native test.
         if version == 8 and len(blocks) == 3:
             return version, list(reversed(blocks))
+        # v9 adds typed nullable Skills specialization ownership.
+        if version == 9 and len(blocks) == 4:
+            return version, list(reversed(blocks))
         raise RuntimeError("Native library schema layout changed; update benchmark")
     if len(blocks) != version:
         raise RuntimeError("Schema migration layout changed; update benchmark")
@@ -83,7 +86,7 @@ def seed(cache, library, mode, sync, scale):
         # Shared membership fixtures model linked and independent Loadouts.
         gear_kinds = ("weapons", "armor", "trinkets", "runes", "sigils", "infusions", "relic")
         db.execute("INSERT INTO components(kind,id,name,ordinal,fingerprint) VALUES('skills','skills-0','Skills',0,'skills-0')")
-        db.execute("INSERT INTO component_payloads(kind,component_id,flags,extension_json) VALUES('skills','skills-0',0,'{}')")
+        db.execute("INSERT INTO component_payloads(kind,component_id,flags,profession,skills_elite_id,extension_json) VALUES('skills','skills-0',0,'Necromancer',0,'{}')")
         for kind in gear_kinds:
             db.execute("INSERT INTO components(kind,id,name,ordinal,fingerprint) VALUES(?,?,?,0,?)", (kind,kind+"-0",kind,kind+"-0"))
             db.execute("INSERT INTO component_payloads(kind,component_id,flags,extension_json) VALUES(?,?,0,'{}')", (kind,kind+"-0"))

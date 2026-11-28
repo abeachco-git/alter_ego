@@ -13,7 +13,9 @@ inline void UpgradeSchema(Database::Connection& db, int version) {
     // Version 8 uses the expanded constraints in the fresh schema below.
     // Existing versions are rebuilt by Repository after snapshot validation.
     if(version==9){
-        db.Exec("ALTER TABLE component_payloads ADD COLUMN skills_elite_id INTEGER CHECK(skills_elite_id IS NULL OR (kind='skills' AND skills_elite_id BETWEEN 0 AND 4294967295))");
+        db.Exec(R"SQL(
+ALTER TABLE component_payloads ADD COLUMN skills_elite_id INTEGER CHECK(skills_elite_id IS NULL OR (kind='skills' AND skills_elite_id BETWEEN 0 AND 4294967295));
+)SQL");
         return;
     }
     if(version==8)return;
