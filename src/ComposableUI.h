@@ -571,9 +571,14 @@ static void RenderComponentUIEditor() {
     const ImVec2 maxSize(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
     // Skills now use compact icon strips; retain resizable workspaces for every category.
     const auto& kind=g_ComponentEditorKind;
-    const ImVec2 natural=kind=="relic"?ImVec2(400,300):kind=="skills"?ImVec2(560,440):
-        kind=="pets"||kind=="legends"?ImVec2(520,460):kind=="base_build"?ImVec2(680,600):
-        kind=="infusions"?ImVec2(670,600):kind=="weapons"||kind=="sigils"||kind=="aquatic"?ImVec2(560,430):ImVec2(480,530);
+    // Initial size targets reflect the full visible graphical editor and
+    // shared-owner header. Preserve manual resizing and display bounds.
+    const ImVec2 base=kind=="relic"?ImVec2(400,390):kind=="skills"?ImVec2(560,410):
+        kind=="pets"||kind=="legends"?ImVec2(520,580):kind=="base_build"?ImVec2(700,700):
+        kind=="infusions"?ImVec2(670,690):kind=="weapons"||kind=="sigils"?ImVec2(560,530):
+        kind=="aquatic"?ImVec2(560,500):ImVec2(480,620);
+    const float scale=std::max(1.f,ImGui::GetFontSize()/13.f);
+    const ImVec2 natural(base.x*scale,base.y*scale);
     ImGui::SetNextWindowSize(ImVec2(std::min(natural.x,maxSize.x),std::min(natural.y,maxSize.y)),ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(340.f,maxSize.x),std::min(240.f,maxSize.y)),maxSize);
     bool windowOpen=true;
@@ -591,9 +596,9 @@ static void RenderComponentUIEditor() {
                 g_ComponentEditorMode == "copy_for_loadout" ? "Edit private copy" :
                 "Create");
     if (g_ComponentEditorMode == "edit") {
-        if(shared)ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.40f, 1.0f),
-            "SHARED EDIT: %d direct owner(s), %d affected Loadout(s). Make a private copy for an independent edit.",
-            uses,effective);
+        if(shared)AlterEgo::UI::WrappedColoredText(ImVec4(.95f,.78f,.40f,1.f),
+            "SHARED EDIT: "+std::to_string(uses)+" direct owner(s), "+std::to_string(effective)+
+            " affected Loadout(s). Make a private copy for an independent edit.");
         else if(uses==0&&effective==0)ImGui::TextDisabled("Unused");
         else if(effective==1)ImGui::TextDisabled("Used by 1 Loadout");
         else ImGui::TextDisabled("Used by 1 Equipment Set");
@@ -621,7 +626,7 @@ static void RenderComponentUIEditor() {
             ImGui::TreePop();
         }
     } else if (g_ComponentEditorMode == "copy_for_loadout") {
-        ImGui::TextColored(ImVec4(.73f,.92f,.76f,1.0f),
+        AlterEgo::UI::WrappedColoredText(ImVec4(.73f,.92f,.76f,1.f),
             "PRIVATE COPY: Save creates a detached component for one Loadout.");
         ImGui::TextDisabled("Cancel keeps the original shared reference unchanged.");
     } else if (g_ComponentEditorMode == "duplicate") {
@@ -736,9 +741,9 @@ static void RenderComponentUIEditor() {
             }
             ImGui::EndChild();
             if (g_ComponentEditorMode == "edit")
-                ImGui::TextDisabled("Save keeps this component independent. Consolidate explicitly after saving.");
+                AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Save keeps this component independent. Consolidate explicitly after saving.");
             else if (g_ComponentEditorMode == "duplicate" || g_ComponentEditorMode == "copy_for_loadout")
-                ImGui::TextDisabled("Save creates a separate component instead of reusing a match.");
+                AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Save creates a separate component instead of reusing a match.");
         } else if (!similarName.empty()) {
             ImGui::TextDisabled("Similar functional totals: %s", similarName.c_str());
             if (ImGui::IsItemHovered())
@@ -947,11 +952,11 @@ static void ReferenceComponentActions(const ComponentJson& doc,const std::string
             ImGui::EndPopup();
         }
 }
-static void RenderReferenceValue(const ComponentJson& doc,const std::string& kind,const std::string& id,bool inherited,bool mutableActions,const char* empty="Not set"){
+static void RenderReferenceValue(const ComponentJson& doc,const std::string& kind,const std::string& id,bool inherited,bool mutableActions,const char* empty="Not set",bool frameAligned=false){
     const auto name=ComponentUIRefName(doc,kind,id,empty);
     const bool exists=ComponentUIFind(doc,kind,id)!=nullptr;
     const char* hint=inherited?"From Equipment Set. Right-click for actions.":"Right-click for actions.";
-    if(AlterEgo::UI::ReferencePreviewRow("##reference",ComponentLabel(kind),name,inherited&&exists,hint,exists)&&mutableActions)
+    if(AlterEgo::UI::ReferencePreviewRow("##reference",ComponentLabel(kind),name,inherited&&exists,hint,exists,frameAligned)&&mutableActions)
         ComponentUIOpenLibrary(kind,id);
     if(!exists)return;
     ReferenceComponentActions(doc,kind,id,mutableActions);
@@ -1011,7 +1016,7 @@ static void ReferenceLabel(const char* label){
     ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(label);
     ImGui::TableSetColumnIndex(1);
 }
-static void RenderEditableReferenceRows(const ComponentJson& doc,const ComponentJson* owner,ReferenceEditorDraft& e,const int* kinds,int count){
+static void RenderEditableReferenceRows(const ComponentJson& doc,const ComponentJson* owner,ReferenceEditorDraft& e,const int* kinds,int count,bool locked=false){
     const auto* linked=e.isSet?nullptr:ComponentUIFindSet(doc,e.setId);
     ComponentJson candidate=owner?*owner:ComponentJson::object();
     for(int j=0;j<count;++j){
@@ -1023,7 +1028,10 @@ static void RenderEditableReferenceRows(const ComponentJson& doc,const Component
         ImGui::PushID(kind.c_str());
         if(linked&&linked->at("refs").contains(kind)){
             const auto original=linked->at("refs").value(kind,std::string());
-            if(e.parentDraft){
+            if(locked){
+                const auto staged=e.inherited.find(kind);
+                RenderReferenceValue(doc,kind,staged==e.inherited.end()?original:staged->second,true,false,"Not set",true);
+            }else if(e.parentDraft){
                 ReferenceLabel(ComponentLabel(kind));
                 const auto staged=e.inherited.find(kind);
                 ReferenceMap selection{{kind,staged==e.inherited.end()?original:staged->second}};
@@ -1034,6 +1042,9 @@ static void RenderEditableReferenceRows(const ComponentJson& doc,const Component
                     e.confirmed=false;
                 }
             }else RenderReferenceValue(doc,kind,original,true,false);
+        }else if(locked){
+            RenderReferenceValue(doc,kind,ComponentUIRef(e.refs,kind),false,false,
+                e.isSet||AlterEgo::Composable::IsCompanionKind(kind)?"Not included":"Not set",true);
         }else{
             ReferenceLabel(ComponentLabel(kind));
             candidate["refs"]=e.refs;
@@ -1071,19 +1082,27 @@ static void RenderFashionReferencePicker(ReferenceEditorDraft& e){
         ImGui::PushID(e.fashionId.c_str());AlterEgo::UI::EntityContext("##fashion_ref_copy",[&]{for(const auto& look:g_FashionLibrary.looks)if(look.id==e.fashionId){RenderFashionClipboardActions(look);break;}ImGui::Separator();if(AlterEgo::UI::MenuAction("None",AlterEgo::UI::MenuIcon::Detach))e.fashionId.clear();});ImGui::PopID();
     }
 }
-static void RenderEditableReferences(const ComponentJson& doc,const ComponentJson* owner,ReferenceEditorDraft& e){
+static void RenderEditableReferences(const ComponentJson& doc,const ComponentJson* owner,ReferenceEditorDraft& e,bool locked=false){
     if(!e.isSet){
         RenderReferenceGroupLabel("Build");
         if(ImGui::BeginTable("##draft_build",2,ImGuiTableFlags_SizingStretchProp)){
-            ReferenceTableColumns();RenderEditableReferenceRows(doc,owner,e,kBuildReferenceOrder,IM_ARRAYSIZE(kBuildReferenceOrder));ImGui::EndTable();
+            ReferenceTableColumns();RenderEditableReferenceRows(doc,owner,e,kBuildReferenceOrder,IM_ARRAYSIZE(kBuildReferenceOrder),locked);ImGui::EndTable();
         }
     }
     RenderReferenceGroupLabel("Equipment");
     if(ImGui::BeginTable("##draft_equipment",2,ImGuiTableFlags_SizingStretchProp)){
         ReferenceTableColumns();
-        if(!e.isSet){ReferenceLabel("Equipment Set");RenderSetReferencePicker(doc,e);}
-        RenderEditableReferenceRows(doc,owner,e,kEquipmentReferenceOrder,IM_ARRAYSIZE(kEquipmentReferenceOrder));
-        if(!e.isSet){ReferenceLabel("Fashion");RenderFashionReferencePicker(e);}
+        if(!e.isSet){
+            if(locked){
+                const auto* set=ComponentUIFindSet(doc,e.setId);
+                AlterEgo::UI::ReferencePreviewRow("##locked_set","Equipment Set",set?set->value("name",e.setId):"Independent components",false,nullptr,false,true);
+            }else{ReferenceLabel("Equipment Set");RenderSetReferencePicker(doc,e);}
+        }
+        RenderEditableReferenceRows(doc,owner,e,kEquipmentReferenceOrder,IM_ARRAYSIZE(kEquipmentReferenceOrder),locked);
+        if(!e.isSet){
+            if(locked)AlterEgo::UI::ReferencePreviewRow("##locked_fashion","Fashion",ComponentUIFashionName(e.fashionId),false,nullptr,false,true);
+            else{ReferenceLabel("Fashion");RenderFashionReferencePicker(e);}
+        }
         ImGui::EndTable();
     }
 }
@@ -1163,11 +1182,12 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
     ImGui::PushID(loadoutId.c_str());
     if(UI::Button(expanded?"Loadout Components -##loadout_selector":"Loadout Components +##loadout_selector",ImVec2(0,0),UI::ButtonRole::Compact))expanded=!expanded;
     if(!expanded){ImGui::PopID();return;}
-    if(editing&&!g_GearDialogOpen){
+    if(editing){
+        const bool locked=g_GearDialogOpen;
         ReferenceEditorDraft e;e.parentDraft=true;e.id=loadoutId;e.revision=g_EditDraftRevision;e.refs=g_EditRefs;e.inherited=g_EditInheritedRefs;e.setId=g_EditSetId;e.fashionId=g_EditFashionId;
-        RenderEditableReferences(doc,l,e);
+        RenderEditableReferences(doc,l,e,locked);
         RenderRevenantContextWarnings(ComponentUIRevenantContext(doc,ComponentJson(e.refs)));
-        if(e.refs!=g_EditRefs||e.inherited!=g_EditInheritedRefs||e.setId!=g_EditSetId||e.fashionId!=g_EditFashionId){
+        if(!locked&&(e.refs!=g_EditRefs||e.inherited!=g_EditInheritedRefs||e.setId!=g_EditSetId||e.fashionId!=g_EditFashionId)){
             if(ApplyParentReferenceDraft(e))inlineError.clear();
             else inlineError=e.error.empty()?"Cannot apply reference change; review the selected component.":e.error;
         }

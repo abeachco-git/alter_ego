@@ -142,6 +142,11 @@ inline bool Button(const char* label, ImVec2 size = ImVec2(0,0),
 }
 // Shared explicit edit footer. Callers own validation, draft and commit.
 enum class EditAction { None, Save, Cancel };
+inline void WrappedColoredText(const ImVec4& color,const std::string& message){
+    ImGui::PushStyleColor(ImGuiCol_Text,color);
+    ImGui::TextWrapped("%s",message.c_str());
+    ImGui::PopStyleColor();
+}
 inline void ActionMessage(const char* message,bool error=false){
     if(!message||!*message)return;
     if(error)ImGui::PushStyleColor(ImGuiCol_Text,DestructiveText);
@@ -881,7 +886,7 @@ inline ReferenceRowLayout MeasureReferenceRow(float labelHeight,float valueHeigh
     return {height,(height-labelHeight)*.5f,(height-valueHeight)*.5f,height*.5f,wrap};
 }
 inline bool ReferencePreviewRow(const char* id,const char* label,const std::string& value,
-                                bool inherited,const char* hint,bool interactive=true) {
+                                bool inherited,const char* hint,bool interactive=true,bool frameAligned=false) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     const auto* table=ImGui::GetCurrentContext()->CurrentTable;
@@ -890,14 +895,20 @@ inline bool ReferencePreviewRow(const char* id,const char* label,const std::stri
     const float width=std::max(1.f,table->Columns[1].WorkMaxX-table->Columns[1].WorkMinX);
     const float reserve=inherited?line*1.4f:0.f;
     const float wrap=std::max(1.f,width-reserve);
-    const auto layout=MeasureReferenceRow(
-        ImGui::CalcTextSize(label,nullptr,false,labelWidth).y,
-        ImGui::CalcTextSize(value.c_str(),nullptr,false,wrap).y,line,wrap);
+    // A temporarily locked selector keeps the native combo's single-line
+    // frame geometry; ordinary read-only browsing still wraps.
+    const auto layout=frameAligned
+        ? MeasureReferenceRow(line,line,ImGui::GetFrameHeight(),wrap)
+        : MeasureReferenceRow(ImGui::CalcTextSize(label,nullptr,false,labelWidth).y,
+            ImGui::CalcTextSize(value.c_str(),nullptr,false,wrap).y,line,wrap);
     const auto start=ImGui::GetCursorScreenPos();
     auto* draw=ImGui::GetWindowDrawList();
-    if(!ImGui::GetCurrentWindow()->SkipItems)
+    if(!ImGui::GetCurrentWindow()->SkipItems){
+        if(frameAligned)draw->PushClipRect(start,ImVec2(start.x+labelWidth,start.y+layout.height),true);
         draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(start.x,start.y+layout.labelY),
-                      ImGui::GetColorU32(ImGuiCol_Text),label,nullptr,labelWidth);
+                      ImGui::GetColorU32(ImGuiCol_Text),label,nullptr,frameAligned?0.f:labelWidth);
+        if(frameAligned)draw->PopClipRect();
+    }
     ImGui::TableSetColumnIndex(1);
     const auto pos=ImGui::GetCursorScreenPos();
     // Zero width is essential: SpanAllColumns then uses the entire table
@@ -906,9 +917,12 @@ inline bool ReferencePreviewRow(const char* id,const char* label,const std::stri
         ? ImGui::Selectable(id,false,ImGuiSelectableFlags_SpanAllColumns,ImVec2(0,layout.height))
         : (ImGui::Dummy(ImVec2(width,layout.height)),false);
     if(!ImGui::GetCurrentWindow()->SkipItems){
-        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(pos.x,pos.y+layout.valueY),
+        const float inset=frameAligned?ImGui::GetStyle().FramePadding.x:0.f;
+        if(frameAligned)draw->PushClipRect(pos,ImVec2(pos.x+std::max(1.f,wrap-inset),pos.y+layout.height),true);
+        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(pos.x+inset,pos.y+layout.valueY),
                       ImGui::GetColorU32(interactive?ImGuiCol_Text:ImGuiCol_TextDisabled),
-                      value.c_str(),nullptr,layout.wrap);
+                      value.c_str(),nullptr,frameAligned?0.f:layout.wrap);
+        if(frameAligned)draw->PopClipRect();
         if(inherited&&width>=reserve){
             const float scale=line/13.f;
             const float x=pos.x+width-reserve*.5f,y=pos.y+layout.linkY;
@@ -918,7 +932,10 @@ inline bool ReferencePreviewRow(const char* id,const char* label,const std::stri
             draw->AddLine(ImVec2(x-scale,y+scale),ImVec2(x+scale,y-scale),color,1.2f*scale);
         }
     }
-    if(interactive&&hint&&ImGui::IsItemHovered())ImGui::SetTooltip("%s\n%s",value.c_str(),hint);
+    if((interactive||frameAligned)&&ImGui::IsItemHovered()){
+        if(hint)ImGui::SetTooltip("%s\n%s",value.c_str(),hint);
+        else if(frameAligned)ImGui::SetTooltip("%s",value.c_str());
+    }
     return clicked;
 }
 inline void ActiveIndicator(ImDrawList* draw, ImVec2 center) {

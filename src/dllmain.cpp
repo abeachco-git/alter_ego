@@ -16385,8 +16385,7 @@ void AddonRender() {
 
     ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(FLT_MAX, FLT_MAX));
     if (!AlterEgo::UI::BeginWindow("Alter Ego", &g_WindowVisible,
-            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
-            ImGuiWindowFlags_NoScrollWithMouse)) {
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         CancelFastLoadUI();ImGui::End();
         return;
     }
