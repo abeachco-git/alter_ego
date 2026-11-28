@@ -549,9 +549,26 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
         const auto payload=field==data.end()?nlohmann::json():*field;
         auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(payload,legend?255u:UINT32_MAX);
         RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
-        RenderProfessionPairSection(legend,slots,false);
+        RenderProfessionPairSection(legend,slots,false,{},[&](size_t env,size_t position){
+            namespace SE=AlterEgo::SkillEdit;
+            if(position==0){
+                const auto* key=env?"aquatic_skills":"skills";
+                const bool malformed=data.contains(key)&&!data.at(key).is_object();
+                const auto bar=SE::JsonPaletteDisplayBar(malformed?ComponentJson::object():data.value(key,ComponentJson::object()),
+                    SE::ReadPaletteEvidence(data),env!=0);
+                if(env&&!slots.values[env*2]&&!malformed&&!SE::HasSkillSelection(bar))return;
+                ImGui::TextDisabled("Recorded template skills");
+                if(malformed)ImGui::TextDisabled("Unrecognized skill data");
+                else RenderSkillBarPreview(bar,ICON_SIZE,env!=0);
+            }else if(const auto inactive=SE::ReadInactivePalettes(data);inactive&&AlterEgo::HasInactivePaletteGroup(*inactive,env)){
+                RenderInactiveRevenantOrder(*inactive,SE::ReadInactiveLegendContext(data),ICON_SIZE,std::nullopt,env);
+            }else if(slots.values[env*2+1])ImGui::TextDisabled("Utility order not recorded");
+        });
+        if(legend&&data.contains("rev_active_palettes"))ImGui::TextDisabled("Original Revenant palette evidence retained");
+        if(legend&&data.contains("inactive_rev_skills")&&!AlterEgo::SkillEdit::ReadInactivePalettes(data))
+            ImGui::TextDisabled("Unrecognized inactive utility order; retained");
     }
-    if (kind == "skills"||kind=="legends") {
+    if (kind == "skills") {
         namespace SE=AlterEgo::SkillEdit;
         const auto evidence=SE::ReadPaletteEvidence(data);
         for (const auto* bar : {"skills", "aquatic_skills"}) {
