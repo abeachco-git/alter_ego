@@ -5,6 +5,30 @@
 #include <limits>
 namespace AlterEgo::GearEdit {
 using GearJson=nlohmann::json;
+// Child customization owns a lossless copy. A provisional missing slot is
+// available to controls but is never returned to the parent on inspection.
+struct ComponentSlotDraft {
+    GearJson original,working;
+    std::string slot;
+    bool insertedGear=false,insertedSlot=false;
+    bool Begin(const GearJson& source,const std::string& key){
+        if(!source.is_object()||(source.contains("gear")&&!source.at("gear").is_object()))return false;
+        original=working=source;slot=key;
+        insertedGear=!working.contains("gear");
+        if(insertedGear)working["gear"]=GearJson::object();
+        insertedSlot=!working.at("gear").contains(slot);
+        if(insertedSlot)working["gear"][slot]=GearJson::object();
+        return true;
+    }
+    GearJson Result() const{
+        auto result=working;
+        if(insertedSlot&&result.contains("gear")&&result.at("gear").contains(slot)&&result.at("gear").at(slot)==GearJson::object())
+            result["gear"].erase(slot);
+        if(insertedGear&&result.contains("gear")&&result.at("gear").empty())result.erase("gear");
+        return result;
+    }
+    bool Changed() const{return Result()!=original;}
+};
 // Preserve unknown slot fields on explicit mode changes. The standalone
 // Infusions component owns only terrestrial infusion fields, not aquatic gear.
 inline void ClearComponentInfusionSlots(GearJson& data) {
@@ -44,7 +68,14 @@ inline bool ApplyComponentWeaponChange(GearJson& gear,const std::string& slot,co
     if(!plan.changed)return false;
     if(next.empty())item.erase("weapon_type");else item["weapon_type"]=next;
     item.erase("item_id");item.erase("item_name");
-    if(!plan.displacedOffhand.empty())gear.erase(plan.displacedOffhand);
+    if(!plan.displacedOffhand.empty()&&gear.contains(plan.displacedOffhand)){
+        auto& offhand=gear[plan.displacedOffhand];
+        if(offhand.is_object()){
+            for(const char* key:{"weapon_type","item_id","item_name","stat_id","stat_name"})offhand.erase(key);
+            if(offhand.empty())gear.erase(plan.displacedOffhand);
+        }
+        // Unrecognized imported evidence is retained, even when displaced.
+    }
     return true;
 }
 // Accept only known, typed fields. Never reinterpret an unfamiliar imported

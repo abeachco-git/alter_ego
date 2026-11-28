@@ -132,6 +132,19 @@ int case_gear_edit_core(int, char**) {
     auto changed=AlterEgo::EquipmentChoice::PlanWeaponChange("WeaponA1","Sword","Axe",false);
     ApplyWeaponChange(weapon,"Axe",changed);
     assert(weapon.item_id==0&&weapon.weapon_type=="Axe"&&weapon.sigil2_id==0&&weapon.infusion_ids.size()==1);
+    ComponentSlotDraft childSlot;
+    const GearJson blank={{"extension",42}};
+    assert(childSlot.Begin(blank,"Accessory1")&&!childSlot.Changed()&&childSlot.Result()==blank);
+    childSlot.working["gear"]["Accessory1"]["stat_id"]=7;
+    assert(childSlot.Changed()&&childSlot.Result()["gear"]["Accessory1"]["stat_id"]==7&&blank.size()==1);
+    childSlot.working["gear"]["Accessory1"].erase("stat_id");
+    assert(!childSlot.Changed()&&childSlot.Result()==blank);
+    const GearJson recordedEmpty={{"gear",{{"Ring1",GearJson::object()}}}};
+    assert(childSlot.Begin(recordedEmpty,"Ring1")&&!childSlot.Changed()&&childSlot.Result()==recordedEmpty);
+    childSlot.working["gear"].erase("Ring1");assert(childSlot.Changed());
+    GearJson withUnknown={{"WeaponA1",{{"weapon_type","Sword"}}},{"WeaponA2",{{"weapon_type","Axe"},{"extension",77}}}};
+    assert(ApplyComponentWeaponChange(withUnknown,"WeaponA1","Greatsword",true));
+    assert(withUnknown["WeaponA2"]==GearJson({{"extension",77}}));
     GearJson weapons={{"WeaponA1",{{"weapon_type","Sword"},{"item_id",42},{"future",99}}},
                       {"WeaponA2",{{"weapon_type","Axe"}}},
                       {"WeaponAquaticA",{{"weapon_type","Harpoon"},{"item_id",77}}}};

@@ -365,10 +365,8 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
             else actions.icon=item.item_id;
         }
         if(choose)actions.choose=[&]{choose(slot);};
-        if(recorded){
-            if(context)actions.context=[&]{context(slot);};
-            else actions.context=[&]{ComponentStoredNameActions(data.at("gear").at(slot));};
-        }
+        if(context)actions.context=[&]{context(slot);};
+        else if(recorded)actions.context=[&]{ComponentStoredNameActions(data.at("gear").at(slot));};
         if(actions.upgradeOnly)actions.label=GearSlotDisplayName(slot);
         if(found!=build.gear.end()){
             const auto& item=found->second;
@@ -476,6 +474,7 @@ static bool ComponentUIStartEditor(const std::string& mode,
     g_ComponentStatSearch.clear();
     g_ComponentGearSelectedSlot.clear();
     g_ComponentGearRemovalPending.clear();
+    g_ComponentGearOpenRequested=false;g_ComponentSlotDraft={};
     g_ComponentInfusionSlotDraft.reset();g_ComponentInfusionTotalsDraft.reset();
     g_ComponentEditorSaveQueued = false;
     g_ComponentEditorName = component
@@ -571,8 +570,11 @@ static void RenderComponentUIEditor() {
     const auto display=ImGui::GetIO().DisplaySize;
     const ImVec2 maxSize(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
     // Skills now use compact icon strips; retain resizable workspaces for every category.
-    const bool compactSkills=g_ComponentEditorKind=="skills";
-    ImGui::SetNextWindowSize(ImVec2(std::min(compactSkills?560.f:750.f,maxSize.x),std::min(compactSkills?440.f:660.f,maxSize.y)),ImGuiCond_Appearing);
+    const auto& kind=g_ComponentEditorKind;
+    const ImVec2 natural=kind=="relic"?ImVec2(400,300):kind=="skills"?ImVec2(560,440):
+        kind=="pets"||kind=="legends"?ImVec2(520,460):kind=="base_build"?ImVec2(680,600):
+        kind=="infusions"?ImVec2(670,600):kind=="weapons"||kind=="sigils"||kind=="aquatic"?ImVec2(560,430):ImVec2(480,530);
+    ImGui::SetNextWindowSize(ImVec2(std::min(natural.x,maxSize.x),std::min(natural.y,maxSize.y)),ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(340.f,maxSize.x),std::min(240.f,maxSize.y)),maxSize);
     bool windowOpen=true;
     if (!ImGui::BeginPopupModal("Component editor##ae_components",&windowOpen)){

@@ -10,6 +10,8 @@
 // an editor opens. It never lives in canonical v3 component data.
 static std::string g_ComponentGearSelectedSlot;
 static std::string g_ComponentGearRemovalPending;
+static bool g_ComponentGearOpenRequested=false;
+static AlterEgo::GearEdit::ComponentSlotDraft g_ComponentSlotDraft;
 
 static void ComponentNativeNumber(ComponentJson& data, const char* key,
                                   const char* label, int maximum = INT_MAX) {
@@ -106,10 +108,7 @@ static void ComponentNativeSkillBar(ComponentJson& data, const char* key,
     if(ImGui::TreeNodeEx("##bar",ImGuiTreeNodeFlags_DefaultOpen,"%s",title)){
         const auto evidence=SE::ReadPaletteEvidence(data);
         const bool missing=!data.contains(key);
-        if(missing&&!SE::HasPaletteBarEvidence(evidence,aquatic)){
-            if(RenderActionButton((std::string("Add ")+title+"##bar").c_str()))
-                data[key]={{"heal",0},{"utilities",ComponentJson::array({0,0,0})},{"elite",0}};
-        }else if(!missing&&!data[key].is_object()){
+        if(!missing&&!data[key].is_object()){
             ImGui::TextDisabled("Unsupported skill format; existing value preserved.");
         }else{
             const auto slots=SE::JsonPaletteDisplayBar(data.value(key,ComponentJson::object()),evidence,aquatic);
@@ -475,17 +474,20 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     static std::string copiedKind,copiedFrom;
     auto choose=[&](const std::string& slot){
         if(!ComponentNativeSlotAllowed(kind,slot)&&!(data.contains("gear")&&data.at("gear").contains(slot)))return;
-        g_ComponentGearSelectedSlot=slot;g_ComponentGearRemovalPending.clear();
+        g_ComponentGearSelectedSlot=slot;g_ComponentGearRemovalPending.clear();g_ComponentGearOpenRequested=true;
         g_ComponentCatalogSearch.clear();g_ComponentStatSearch.clear();
     };
     auto menu=[&](const std::string& slot){
-            const bool entities=ComponentStoredNameActions(data["gear"].at(slot),true);
+            const bool present=data.contains("gear")&&data.at("gear").contains(slot);
+            const auto empty=ComponentJson::object();
+            const auto& recorded=present?data.at("gear").at(slot):empty;
+            const bool entities=present&&ComponentStoredNameActions(recorded,true);
             {
             AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
-            auto capture=[&](GearCopyField field){return ComponentGearCapture(data["gear"].at(slot),kind,slot,field);};
+            auto capture=[&](GearCopyField field){return ComponentGearCapture(recorded,kind,slot,field);};
             if(AlterEgo::UI::BeginActionMenu("Copy",AlterEgo::UI::MenuIcon::Copy)){
-                if(ImGui::MenuItem("Exact slot")){
-                    copiedSlot=data["gear"].at(slot);copiedKind=kind;copiedFrom=slot;
+                if(ImGui::MenuItem("Exact slot",nullptr,false,present)){
+                    copiedSlot=recorded;copiedKind=kind;copiedFrom=slot;
                 }
                 for(const auto& choice:std::array<std::pair<GearCopyField,const char*>,3>{{
                     {GearCopyField::Stats,"Stats"},{GearCopyField::Upgrade,"Rune / Sigils"},{GearCopyField::Infusions,"Infusions"}}}){
@@ -494,8 +496,10 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                 }
                 ImGui::EndMenu();
             }
-            if(AlterEgo::UI::MenuAction("Paste",AlterEgo::UI::MenuIcon::Paste,ComponentGearCanPaste(data["gear"].at(slot),kind,slot,g_GearClipboard,profession)))
-                ComponentGearApply(data["gear"][slot],kind,slot,profession,g_GearClipboard);
+            if(AlterEgo::UI::MenuAction("Paste",AlterEgo::UI::MenuIcon::Paste,ComponentGearCanPaste(recorded,kind,slot,g_GearClipboard,profession))){
+                auto candidate=recorded;
+                if(ComponentGearApply(candidate,kind,slot,profession,g_GearClipboard)&&candidate!=recorded)data["gear"][slot]=std::move(candidate);
+            }
             if(AlterEgo::UI::MenuAction("Paste Exact Slot",AlterEgo::UI::MenuIcon::Paste,copiedKind==kind&&copiedFrom==slot&&copiedSlot.is_object()))
                 data["gear"][slot]=copiedSlot;
             if(AlterEgo::UI::BeginActionMenu("Copy to All Recorded Slots",AlterEgo::UI::MenuIcon::Copy)){
@@ -509,17 +513,14 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                 }
                 ImGui::EndMenu();
             }
-            if (AlterEgo::UI::MenuAction("Clear Slot",AlterEgo::UI::MenuIcon::Delete)) {
-                g_ComponentGearSelectedSlot = slot;
+            if (AlterEgo::UI::MenuAction("Remove Recorded Slot...",AlterEgo::UI::MenuIcon::Delete,present)) {
+                choose(slot);
                 g_ComponentGearRemovalPending = slot;
             }
             } // configuration ID scope
 
     };
     ImGui::TextDisabled("Select a slot to customize; right-click for actions.");
-    const float width=ImGui::GetContentRegionAvail().x;
-    const bool sideBySide=width>=620.f;
-    if(sideBySide)AlterEgo::UI::BeginChild("##component_card_list",ImVec2(width*.48f,0),true);
     RenderComponentGearCards(kind,data,profession,choose,menu,g_ComponentGearSelectedSlot);
     if(data.contains("gear")&&data.at("gear").is_object())
         for(const auto& slot:AlterEgo::Composable::Presentation::SortedGearSlots(data.at("gear"))){
@@ -528,25 +529,25 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
             if(ImGui::Selectable(slot.c_str(),g_ComponentGearSelectedSlot==slot))choose(slot);
             ImGui::PopID();
         }
-    if(sideBySide){ImGui::EndChild();ImGui::SameLine();AlterEgo::UI::BeginChild("##component_slot_editor",ImVec2(0,0),true);}
-    else ImGui::Separator();
-    if(g_ComponentGearSelectedSlot.empty()){
-        ImGui::TextDisabled("Select an equipment slot.");
-        if(sideBySide)ImGui::EndChild();return;
+    if(g_ComponentGearOpenRequested){
+        g_ComponentGearOpenRequested=false;
+        if(g_ComponentSlotDraft.Begin(data,g_ComponentGearSelectedSlot))ImGui::OpenPopup("Customize equipment##component_slot");
     }
-    if(!data.contains("gear")||!data.at("gear").contains(g_ComponentGearSelectedSlot)){
-        ImGui::Text("%s",GearSlotDisplayName(g_ComponentGearSelectedSlot));
-        if(RenderActionButton("Configure slot"))data["gear"][g_ComponentGearSelectedSlot]=ComponentJson::object();
-        if(sideBySide)ImGui::EndChild();return;
-    }
-    const std::string slot = g_ComponentGearSelectedSlot;
+    if(!ImGui::IsPopupOpen("Customize equipment##component_slot"))return;
+    const auto display=ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(460.f,std::max(1.f,display.x-24.f)),std::min(400.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
+    if(!ImGui::BeginPopupModal("Customize equipment##component_slot",nullptr))return;
+    auto& parent=data;
+    {
+    auto& data=g_ComponentSlotDraft.working;
+    const std::string slot=g_ComponentSlotDraft.slot;
+    ImGui::TextColored(AlterEgo::UI::SectionGold,"%s",GearSlotDisplayName(slot));
+    ImGui::TextDisabled("Apply updates the component draft; Save persists it.");
+    AlterEgo::UI::BeginChild("##component_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
     ImGui::PushID(slot.c_str());
-    ImGui::Text("%s", GearSlotDisplayName(slot));
-    const auto& recorded = data["gear"].at(slot);
-    ImGui::TextWrapped("%s", AlterEgo::Composable::Presentation::
-        GearSlotSummary(kind, recorded).c_str());
-    ImGui::Separator();
-    if (!recorded.is_object()) {
+    if(!data.at("gear").contains(slot)){
+        ImGui::TextDisabled("Slot removed from draft.");
+    }else if (!data.at("gear").at(slot).is_object()) {
         ImGui::TextDisabled("Unknown imported slot representation; retained as-is.");
     } else {
         auto& item = data["gear"][slot];
@@ -573,11 +574,11 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                 }
                 ImGui::TreePop();
             }
-            ImGui::TextUnformatted("Stats");
-            ComponentNativeStatChoice(item);
-            RenderSelectedItemStatDetails(id,AlterEgo::TooltipCore::FieldId(item,"stat_id"),false);
             if (weapon)
                 ComponentNativeWeaponChoice(item,data["gear"],profession,slot);
+            ImGui::TextUnformatted("Stats");
+            ComponentNativeStatChoice(item);
+            RenderSelectedItemStatDetails(AlterEgo::TooltipCore::FieldId(item,"item_id"),AlterEgo::TooltipCore::FieldId(item,"stat_id"),false);
             if (ImGui::TreeNode("##advanced_gear_ids", "Advanced: exact stats and weapon type")) {
                 ComponentNativeNumber(item, "stat_id", "Stat ID");
                 ComponentNativeText(item, "stat_name", "Stat name");
@@ -621,7 +622,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
             const auto type=item.value("weapon_type",std::string{});
             const int capacity=AlterEgo::GearEdit::SigilCapacity(slot,type.empty()||IsWeaponTwoHanded(profession,type));
             if(capacity>=2){
-                ImGui::TextUnformatted("Sigil 2 (two-handed weapons)");
+                ImGui::TextUnformatted(type.empty()&&!water?"Sigil 2 (capacity unverified)":"Sigil 2");
                 ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils");
             }else if(item.contains("sigil2_id")||item.contains("sigil2")){
                 ImGui::TextDisabled("Recorded second sigil exceeds known capacity; retained.");
@@ -647,17 +648,28 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                            "Remove %s from this component draft?", slot.c_str());
         if (RenderActionButton("Confirm remove##component_gear")) {
             data["gear"].erase(slot);
-            g_ComponentGearSelectedSlot.clear();
             g_ComponentGearRemovalPending.clear();
         }
         ImGui::SameLine();
         if (RenderActionButton("Keep slot##component_gear"))
             g_ComponentGearRemovalPending.clear();
-    } else if (RenderActionButton("Remove slot...##component_gear")) {
+    } else if (data.at("gear").contains(slot)&&!g_ComponentSlotDraft.insertedSlot&&RenderActionButton("Remove recorded slot...##component_gear")) {
         g_ComponentGearRemovalPending = slot;
     }
     ImGui::PopID();
-    if(sideBySide)ImGui::EndChild();
+    ImGui::EndChild();
+    }
+    const bool dirty=g_ComponentSlotDraft.Changed();
+    const auto action=AlterEgo::UI::SaveCancel("component_slot",dirty,"Apply","No changes to apply.");
+    if(action==AlterEgo::UI::EditAction::Save){
+        parent=g_ComponentSlotDraft.Result();
+        g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
+        ImGui::CloseCurrentPopup();
+    }else if(AlterEgo::UI::DiscardRequested("Discard slot changes?",action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape(),dirty)){
+        g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 static bool ComponentInfusionProjection(const ComponentJson& data,AlterEgo::SavedBuild& b) {
