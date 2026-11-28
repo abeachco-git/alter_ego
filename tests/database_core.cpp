@@ -254,6 +254,13 @@ int case_database_core(int, char**) {
     bool badBatch=false;
     try{ValidateBatch(Json::parse(R"([{"id":1,"name":"Test","type":"Relic"}])"),{1,2});}catch(...){badBatch=true;}
     assert(badBatch);
+    assert(MissingCatalogRetrySeconds(0,100)==0);
+    assert(MissingCatalogRetrySeconds(100,101)==Retry-1);
+    assert(MissingCatalogRetrySeconds(100,100+Retry)==0);
+    assert(MissingCatalogRetrySeconds(100,99)==Retry);
+    Snapshot missingMap;missingMap.upgradeAttempt=100;
+    missingMap.freshness["public_item_discovery"]={50,200};
+    assert(ItemMapAttempt(missingMap)==200);
     }
 
     Scratch temp;

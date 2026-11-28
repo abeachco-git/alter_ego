@@ -19,13 +19,22 @@ namespace Skinventory {
         bool pending=false;
         int64_t retry_at=0;
     };
+    enum class ItemMapState { Missing, Waiting, Building, Ready };
+    struct ItemMapStatus { ItemMapState state; std::string detail; };
+    struct SkinPriceStatus {
+        std::optional<PriceInfo> price;
+        bool mapped=false,pending=false;
+        int64_t retry_at=0;
+        std::string detail;
+    };
     class Commerce {
     public:
         // Set data directory for item map cache
         static void SetDataDirectory(const std::string& dir);
 
         // Fetch TP price for a single skin (async, on-demand)
-        static void FetchPriceForSkin(uint32_t skin_id);
+        static void FetchPriceForSkin(uint32_t skin_id,bool manual=false);
+        static SkinPriceStatus InspectSkinPrice(uint32_t skin_id);
         static constexpr int64_t PriceTTL=3600;
         static ItemPriceStatus GetItemPriceStatus(uint32_t id);
         static void RequestItemPrices(const std::vector<uint32_t>& ids,bool manual=false);
@@ -46,7 +55,9 @@ namespace Skinventory {
 
         // Item map: skin_id -> candidate item IDs and actual TP item names
         // Must be built once from /v2/items
-        static void BuildItemMapAsync();
+        static void BuildItemMapAsync(bool manual=false);
+        static ItemMapStatus GetItemMapStatus();
+        static uint64_t GetMappingGeneration();
         static void RefreshUpgradeCatalogAsync(bool manual, bool itemsOnly=false);
         static bool IsItemMapReady();
         static uint32_t GetItemIdForSkin(uint32_t skin_id);
@@ -78,6 +89,7 @@ namespace Skinventory {
         static std::unordered_map<uint32_t, std::vector<uint32_t>> s_skin_to_item;
         static std::unordered_map<uint32_t, std::string> s_item_names;
         static std::atomic<uint64_t> s_price_generation;
+        static std::atomic<uint64_t> s_mapping_generation;
 
         // skin_id -> vendor price in copper (cultural armor)
         static std::unordered_map<uint32_t, int> s_vendor_prices;

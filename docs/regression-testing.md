@@ -101,7 +101,7 @@ The database core case also covers 5,000 achievement progress rows and completed
 
 Achievement catalog regression coverage includes ordered group/category membership, definition bits/flags/prerequisites, rollback on invalid identity, group freshness rejection, legacy name migration. A populated v13 cache migration verifies retirement of both hero point tables and the waypoint catalog while preserving character rows, achievement names and verified name-index freshness. Legacy character import ignores retired hero point fields.
 
-Skin metadata tests cover preservation of catalog fields and Fashion dye data across both projections, ownership account isolation and stale snapshot rejection.
+Skin metadata tests cover preservation of catalog fields and Fashion dye data across both projections, ownership account isolation and stale snapshot rejection. Database core verifies missing-map cooldown boundaries and independent discovery/upgrade attempt ordering. Live: start with absent map after a failed attempt, automatic refresh disabled; confirm truthful retry status after restart, manual Refresh begins one worker, progress updates, selected price loads after map publication without reselecting, Shopping shows missing/working prices and no mapped item is not an error. Confirm local filters make no requests and prices use existing TTL/coalescing.
 
 Commerce and cache-path tests exercise one-to-many and many-to-many item relationships, shared item price observations, stale price rejection, vendor prices and migration of rebuildable JSON to the cache directory.
 

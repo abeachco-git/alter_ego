@@ -18,6 +18,7 @@ struct Observation {
     bool persist=false,aliases=false,upgrades=false,done=false;
     std::shared_ptr<const Json> raw;
     int64_t stamp=0;
+    std::string failure;
 };
 struct Exchange {
     std::mutex mutex;
@@ -84,11 +85,11 @@ inline Json Validate(const std::vector<uint32_t>& ids,const Json& raw){
     for(const auto& row:raw){
         const auto id=Cache::ReferenceId(row.at("id"));
         if(!id||!expected.count(id)||!seen.insert(id).second||row.at("name").get<std::string>().empty())
-            throw std::runtime_error("Invalid item response identity");
+            throw std::runtime_error("Invalid item response identity ID "+std::to_string(id));
     }
     return raw;
 }
-struct Result {Json rows=Json::array();Cache::ItemRequestStamps stamps;};
+struct Result {Json rows=Json::array();Cache::ItemRequestStamps stamps;std::string failure;};
 inline Result Await(const Work& job,std::chrono::milliseconds timeout=std::chrono::seconds(30)){
     auto& s=State();const auto until=std::chrono::steady_clock::now()+timeout;
     std::unique_lock<std::mutex> lock(s.mutex);
@@ -102,8 +103,9 @@ inline Result Await(const Work& job,std::chrono::milliseconds timeout=std::chron
     }
     if(Background::Workers().Stopping())throw Background::Cancelled{};
     Result out;
-    for(const auto& [id,slot]:job.wanted)if(slot->done&&slot->raw){
-        out.rows.push_back(*slot->raw);out.stamps.emplace(id,slot->stamp);
+    for(const auto& [id,slot]:job.wanted){
+        if(slot->done&&slot->raw){out.rows.push_back(*slot->raw);out.stamps.emplace(id,slot->stamp);}
+        else if(out.failure.empty())out.failure=slot->failure.empty()?"Missing item observation ID "+std::to_string(id):slot->failure;
     }
     return out;
 }
@@ -127,7 +129,7 @@ inline void Fetch(Work& job,Send&& send,Persist&& persist,Adopt&& adopt){
         try{
             auto response=send("/v2/items?ids="+query);
             Background::Checkpoint();attempted=response.attempted;
-            if(response.status_code<200||response.status_code>=300)throw std::runtime_error("Item HTTP failure");
+            if(response.status_code<200||response.status_code>=300)throw std::runtime_error("Item HTTP status "+std::to_string(response.status_code));
             auto raw=Validate(batch,Untrusted::Parse(response.body,Untrusted::PublicApi));
             std::map<uint32_t,std::shared_ptr<const Json>> rows;
             for(auto& row:raw){const auto id=Cache::ReferenceId(row.at("id"));rows.emplace(id,std::make_shared<const Json>(std::move(row)));}
@@ -167,7 +169,14 @@ inline void Fetch(Work& job,Send&& send,Persist&& persist,Adopt&& adopt){
                 }
                 if(!aliases.empty())adopt(aliases,true);
             }
-        }catch(const Background::Cancelled&){throw;}catch(...){
+        }catch(const Background::Cancelled&){throw;}catch(const std::exception& e){
+            Background::Checkpoint();
+            std::lock_guard<std::mutex> lock(state.mutex);
+            const auto reason=std::string(e.what()).substr(0,256);
+            for(auto id:batch)job.owned.at(id)->failure=reason;
+            if(attempted)job.claim->MarkAttempted(batch.begin(),batch.end());
+            job.FinishLocked(batch);
+        }catch(...){
             Background::Checkpoint();
             std::lock_guard<std::mutex> lock(state.mutex);
             if(attempted)job.claim->MarkAttempted(batch.begin(),batch.end());

@@ -1613,6 +1613,7 @@ namespace AlterEgo {
         // silently become a completed discovery because a tooltip is cooling down.
         auto job=ItemMetadata::Admit(ids,incremental?ItemMetadata::Demand::Discovery:ItemMetadata::Demand::InitialDiscovery,true);
         FetchOwnedItems(*job);auto result=ItemMetadata::Await(*job);
+        if(!result.failure.empty())throw std::runtime_error(result.failure);
         PublicCatalog::ValidateBatch(result.rows,std::set<uint32_t>(ids.begin(),ids.end()));
         stamps.insert(result.stamps.begin(),result.stamps.end());
         return std::move(result.rows);

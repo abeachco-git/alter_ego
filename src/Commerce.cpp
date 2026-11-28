@@ -51,6 +51,7 @@ namespace Skinventory {
     std::unordered_map<uint32_t, std::vector<uint32_t>> Commerce::s_skin_to_item;
     std::unordered_map<uint32_t, std::string> Commerce::s_item_names;
     std::atomic<uint64_t> Commerce::s_price_generation{0};
+    std::atomic<uint64_t> Commerce::s_mapping_generation{0};
     std::unordered_map<uint32_t, int> Commerce::s_vendor_prices;
     std::atomic<unsigned> Commerce::s_fetching{0};
     std::string Commerce::s_fetch_status;
@@ -142,7 +143,7 @@ namespace Skinventory {
                     if(std::find(needed.begin(),needed.end(),id)==needed.end())
                         claim->ReleaseIds(&id,&id+1,true);
                 claim->ReleaseIds(needed.begin(),needed.end(),attempted);
-                if(!needed.empty())Background::Pause(std::chrono::milliseconds(200));
+                Background::Checkpoint(); // Central transport owns request pacing.
             }
             finish(false);
         },[finish]{finish(true);});
@@ -208,10 +209,17 @@ namespace Skinventory {
         return s_fetching;
     }
 
-    std::string Commerce::GetFetchStatus() {
+    ItemMapStatus Commerce::GetItemMapStatus() {
+        const auto catalog=AlterEgo::PublicCatalog::Get();
+        const auto retry=AlterEgo::PublicCatalog::MissingCatalogRetrySeconds(AlterEgo::PublicCatalog::ItemMapAttempt(*catalog),AlterEgo::PublicCatalog::Now());
         std::lock_guard<std::mutex> lock(s_mutex);
-        return s_fetch_status;
+        if(s_item_map_ready)return {ItemMapState::Ready,s_fetch_status.empty()?"Item map available":s_fetch_status};
+        if(s_item_map_building)return {ItemMapState::Building,s_fetch_status.empty()?"Building item map...":s_fetch_status};
+        const std::string detail=s_fetch_status.empty()?"Item map not available":s_fetch_status;
+        if(retry>0)return {ItemMapState::Waiting,detail+"; automatic retry in "+std::to_string((retry+59)/60)+"m. Click Refresh to retry now."};
+        return {ItemMapState::Missing,detail+"; click Refresh to build."};
     }
+    std::string Commerce::GetFetchStatus() {return GetItemMapStatus().detail;}
 
     std::string Commerce::GetPriceFetchStatus(){
         std::lock_guard<std::mutex> lock(s_mutex);
@@ -241,8 +249,26 @@ namespace Skinventory {
     }
     uint64_t Commerce::GetPriceGeneration() { return s_price_generation.load(); }
 
-    void Commerce::FetchPriceForSkin(uint32_t skin_id) {
-        FetchPricesForSkins({skin_id});
+    uint64_t Commerce::GetMappingGeneration(){return s_mapping_generation.load();}
+    void Commerce::FetchPriceForSkin(uint32_t skin_id,bool manual) {
+        FetchPricesForSkins({skin_id},manual);
+    }
+    SkinPriceStatus Commerce::InspectSkinPrice(uint32_t skin_id){
+        SkinPriceStatus out;
+        const auto map=GetItemMapStatus();
+        if(map.state!=ItemMapState::Ready){out.detail=map.detail;return out;}
+        std::vector<uint32_t> candidates;
+        {std::lock_guard<std::mutex> lock(s_mutex);const auto it=s_skin_to_item.find(skin_id);if(it!=s_skin_to_item.end())candidates=it->second;}
+        out.price=GetPrice(skin_id);out.mapped=!candidates.empty();
+        if(!out.mapped){out.detail="No known Trading Post item";return out;}
+        const auto now=NowUnix();
+        for(auto id:candidates){const auto s=GetItemPriceStatus(id);out.pending|=s.pending;out.retry_at=std::max(out.retry_at,s.retry_at);}
+        out.detail=DescribePriceStatus(out.price,out.pending,out.retry_at,now,PriceTTL);
+        if(!out.pending&&out.retry_at<=now&&out.price&&out.price->fetched_at_unix>0){
+            if(!out.price->tradeable)out.detail="No tradeable listing; "+out.detail;
+            else if(!out.price->sell_price||!out.price->sell_quantity)out.detail="No sell listings; "+out.detail;
+        }
+        return out;
     }
 
     // Caller owns publication mutex; no DB or network operations under s_mutex.
@@ -254,6 +280,7 @@ namespace Skinventory {
             ++s_price_generation;
         }
         s_skin_to_item=std::move(skins);s_item_names=std::move(names);s_vendor_prices=std::move(vendors);
+        ++s_mapping_generation;
     }
 
     void Commerce::FetchPricesForSkins(const std::vector<uint32_t>& skin_ids,bool manual) {
@@ -326,17 +353,23 @@ namespace Skinventory {
         } catch(...) { return false; }
     }
 
-    void Commerce::BuildItemMapAsync() {
-        if (s_item_map_ready || s_item_map_building.exchange(true)) return;
+    void Commerce::BuildItemMapAsync(bool manual) {
+        using namespace AlterEgo;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_fetch_status = "Building item map...";
+            if(s_item_map_ready||s_item_map_building)return;
+            const auto catalog=PublicCatalog::Get();
+            if(!manual&&PublicCatalog::MissingCatalogRetrySeconds(PublicCatalog::ItemMapAttempt(*catalog),PublicCatalog::Now())>0)return;
+            s_item_map_building=true;s_fetch_status="Building item map...";
         }
-        AlterEgo::Background::Workers().Launch([] { AlterEgo::ApiActivity::ReasonScope reason(AlterEgo::ApiActivity::Reason::Background);ItemMapWorker(); }, [] { s_item_map_building = false; });
+        Background::Workers().Launch([manual]{ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);ItemMapWorker();},[]{
+            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item map retrieval interrupted";s_item_map_building=false;
+        });
     }
 
     void Commerce::RefreshUpgradeCatalogAsync(bool manual,bool itemsOnly) {
         using namespace AlterEgo;
+        if(!s_item_map_ready){BuildItemMapAsync(manual);return;}
         if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         auto current=PublicCatalog::Get();
         const auto now=PublicCatalog::Now();
@@ -365,7 +398,8 @@ namespace Skinventory {
             std::vector<uint32_t> ids(planned.begin(),planned.end());
             json upgrades=json::array(),observations=json::array();
             Cache::ItemRequestStamps itemStamps;
-            const size_t BATCH_SIZE=200,total=ids.size();
+            const size_t BATCH_SIZE=RefreshEngine::PublicBulkIdLimit,total=ids.size();
+            const auto started=std::chrono::steady_clock::now();
             std::unordered_map<uint32_t,std::vector<uint32_t>> skin_map;
             std::unordered_map<uint32_t,std::string> item_names;
             std::unordered_map<uint32_t,int> vendor_map;
@@ -383,18 +417,21 @@ namespace Skinventory {
             for (size_t i = 0; i < total; i += BATCH_SIZE) {
             AlterEgo::Background::Checkpoint();
                 size_t end = std::min(i + BATCH_SIZE, total);
-                int pct = (int)((i * 100) / total);
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    s_fetch_status = "Building item map " + std::to_string(pct) + "% ("
-                                   + std::to_string(skin_map.size()) + " skin mappings found)";
+                    const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+                    const auto rate=elapsed>=1.0?static_cast<size_t>(i/elapsed):0;
+                    s_fetch_status="Building item map "+std::to_string(i*100/total)+"% ("+std::to_string(i)+"/"+std::to_string(total)+" items; "+std::to_string(skin_map.size())+" skins; "+std::to_string(rate)+" items/s)";
                 }
 
                 // Full raw observations preserve cultural/vendor and skin
                 // mapping fields that are not part of the tooltip projection.
                 const std::vector<uint32_t> requested(ids.begin()+i,ids.begin()+end);
                 Cache::ItemRequestStamps batchStamps;
-                auto batch=GW2API::AcquireCatalogItemBatch(requested,incremental,batchStamps);
+                json batch;
+                try{batch=GW2API::AcquireCatalogItemBatch(requested,incremental,batchStamps);}
+                catch(const Background::Cancelled&){throw;}
+                catch(const std::exception& e){throw std::runtime_error("Item batch starting at ID "+std::to_string(ids[i])+": "+e.what());}
                 try {
                     for (const auto& item : batch) {
                         std::string type = item.value("type", "");
@@ -453,8 +490,8 @@ namespace Skinventory {
                     throw;
                 }
 
-                // Stay well under the 600 req/min GW2 API limit
-                AlterEgo::Background::Pause(std::chrono::milliseconds(200));
+                // The shared ArenaNet admission gate already paces every HTTP request.
+                Background::Checkpoint();
             }
 
             // Step 3: Store. A price worker cannot commit against an obsolete mapping.
@@ -483,10 +520,12 @@ namespace Skinventory {
             s_item_map_ready = true;
             s_item_map_building = false;
 
+        } catch (const Background::Cancelled&) {
+            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog retrieval cancelled";s_item_map_building=false;
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=std::string("Item catalog failed: ")+e.what()+(s_item_map_ready?"; cached mapping retained":"; no mapping available");s_item_map_building=false;
         } catch (...) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            s_fetch_status = "Item map failed: incomplete API data.";
-            s_item_map_building = false;
+            std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog failed: unknown error";s_item_map_building=false;
         }
     }
 

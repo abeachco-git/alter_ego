@@ -310,7 +310,7 @@ namespace Skinventory {
                     s_status_message = "Fetching skins " + std::to_string(i) + "/" + std::to_string(total) + "...";
                 }
                 FetchSkinBatch(ids,i,end,fetched,stamps);
-                AlterEgo::Background::Pause(std::chrono::milliseconds(200));
+                Background::Checkpoint(); // Central ArenaNet transport owns pacing.
             }
 
         AlterEgo::Background::Checkpoint();
@@ -387,7 +387,7 @@ namespace Skinventory {
             AlterEgo::Background::Checkpoint();
                 size_t end = std::min(i + BATCH_SIZE, new_ids.size());
                 FetchSkinBatch(new_ids,i,end,fetched,stamps);
-                AlterEgo::Background::Pause(std::chrono::milliseconds(200));
+                Background::Checkpoint(); // Central ArenaNet transport owns pacing.
             }
 
         AlterEgo::Background::Checkpoint();

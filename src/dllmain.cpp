@@ -501,6 +501,8 @@ struct SkinShopEntry {
 };
 static std::vector<SkinShopEntry> g_SkinShopList;
 static std::atomic<bool> g_SkinShopListDirty{true};
+static bool g_SkinShopNeedsPrices=true,g_SkinShopForcePrices=false;
+static size_t g_SkinShopMissingPrices=0;
 
 // =========================================================================
 // Achievement Tracker
@@ -12806,11 +12808,7 @@ void AddonLoad(AddonAPI_t* aApi) {
             Skinventory::SkinCache::FetchAllSkinsAsync();
         }
 
-        if (!Skinventory::Commerce::LoadItemMap()) {
-            const auto catalog=AlterEgo::PublicCatalog::Get();
-            if(!catalog->upgradeAttempt || AlterEgo::PublicCatalog::Now()-catalog->upgradeAttempt>=AlterEgo::PublicCatalog::Retry)
-                Skinventory::Commerce::BuildItemMapAsync();
-        }
+        if (!Skinventory::Commerce::LoadItemMap()) Skinventory::Commerce::BuildItemMapAsync();
         Skinventory::Commerce::LoadPriceCache();
         Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);
         AlterEgo::PublicCatalog::RefreshVault(dataDir,false);
@@ -13506,7 +13504,7 @@ static void RenderSkinList(float width) {
     const auto selectSkin=[&](const Skinventory::SkinInfo& skin){
         MarkNavigation();g_SkinSelectedId=skin.id;
         Skinventory::WikiImage::RequestImage(skin.id,skin.name,skin.weight_class);
-        Skinventory::Commerce::FetchPriceForSkin(skin.id);
+        // Visible detail owns price demand, including delayed map publication.
     };
     if (g_SkinViewMode == 1) {
         // ===== Grid view =====
@@ -13643,11 +13641,17 @@ static void RenderSkinDetailPanel() {
     bool isOwned = Skinventory::OwnedSkins::HasData() &&
                    Skinventory::OwnedSkins::IsOwned(g_SkinSelectedId);
     if (!isOwned) {
+        // Selection and mapping publication are explicit visible demand, not filtering or hover.
+        static uint32_t lastPriceSkin=0;
+        static uint64_t lastMapping=uint64_t(-1);
+        const auto mapping=Skinventory::Commerce::GetMappingGeneration();
+        if(Skinventory::Commerce::IsItemMapReady()&&(lastPriceSkin!=skin.id||lastMapping!=mapping)){
+            lastPriceSkin=skin.id;lastMapping=mapping;Skinventory::Commerce::FetchPriceForSkin(skin.id);
+        }
         int vendorPrice = Skinventory::Commerce::GetVendorPrice(g_SkinSelectedId);
-        const auto price = Skinventory::Commerce::GetPrice(g_SkinSelectedId);
-        bool hasPrice = (vendorPrice > 0) ||
-                        (price && price->tradeable && (price->sell_price > 0 || price->buy_price > 0)) ||
-                        (!price && vendorPrice == 0);
+        const auto inspection=Skinventory::Commerce::InspectSkinPrice(skin.id);
+        const auto& price=inspection.price;
+        const bool hasPrice=true;
 
         if (hasPrice) {
             sectionHeader("Pricing");
@@ -13670,19 +13674,14 @@ static void RenderSkinDetailPanel() {
                         ImGui::SameLine();
                         RenderCoins(price->sell_price);
                     }
-                    if (price->buy_price > 0) {
+                    if (price->buy_price > 0 && price->buy_quantity > 0) {
                         ImGui::Text("TP Sell:");
                         ImGui::SameLine();
                         RenderCoins(price->buy_price);
                     }
                 }
-            } else if (vendorPrice == 0) {
-                if (Skinventory::Commerce::IsItemMapReady()) {
-                    ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "Price: click to load");
-                } else {
-                    ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "Item map loading...");
-                }
             }
+            ImGui::TextDisabled("%s",inspection.detail.c_str());
         }
     }
 
@@ -13861,15 +13860,14 @@ static void RenderSkinShoppingList() {
     }
 
     if (!Skinventory::Commerce::IsItemMapReady()) {
-        std::string fetchMsg = Skinventory::Commerce::GetFetchStatus();
-        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.0f, 1.0f), "%s", fetchMsg.c_str());
-        ImGui::TextWrapped("Building the skin-to-item map from the GW2 API. This is a one-time operation and will be cached for future sessions.");
-        if(fetchMsg.find("failed")!=std::string::npos && RenderActionButton("Retry item map")) Skinventory::Commerce::BuildItemMapAsync();
+        const auto map=Skinventory::Commerce::GetItemMapStatus();
+        ImGui::TextColored(AlterEgo::UI::WarningText,"%s",map.detail.c_str());
+        if(map.state==Skinventory::ItemMapState::Building)ImGui::TextWrapped("Building the skin-to-item map from the GW2 API. Verified mappings are cached for future sessions.");
         return;
     }
 
-    static bool s_needsFetch = true;
-    static bool s_forcePriceFetch = false;
+    auto& s_needsFetch=g_SkinShopNeedsPrices;
+    auto& s_forcePriceFetch=g_SkinShopForcePrices;
     auto& query=g_ShopNavigationQuery;
     auto& filters=g_ShopNavigationFilters;
     auto& source=g_ShopNavigationSource;
@@ -13936,7 +13934,7 @@ static void RenderSkinShoppingList() {
 
     // Build the unfiltered acquisition list only on data changes. Local
     // filters never request prices or restart the ownership/refresh lifecycle.
-    static uint64_t lastOwned=0,lastPrice=0,lastCatalog=0;
+    static uint64_t lastOwned=0,lastPrice=0,lastCatalog=0,lastMapping=uint64_t(-1);
     struct ShopCandidate { Skinventory::SkinInfo skin; std::string itemName; int tp, vendor; uint32_t ownedItem=0; };
     static std::vector<ShopCandidate> candidates;
     static bool needsInitial=true;
@@ -13949,12 +13947,14 @@ static void RenderSkinShoppingList() {
     const auto shopAccount=GetEffectiveAccountName();
     const auto freshnessBucket=static_cast<int64_t>(std::time(nullptr))/30;
     if(lastInventory!=inventoryGen||lastShopAccount!=shopAccount||lastFreshnessBucket!=freshnessBucket){lastInventory=inventoryGen;lastShopAccount=shopAccount;lastFreshnessBucket=freshnessBucket;g_SkinShopListDirty=true;}
+    const auto mapping=Skinventory::Commerce::GetMappingGeneration();
+    if(lastMapping!=mapping||lastOwned!=owned||lastCatalog!=data.catalog){lastMapping=mapping;s_needsFetch=true;g_SkinShopListDirty=true;}
     if(lastOwned!=owned || lastPrice!=priceGen || lastCatalog!=data.catalog || needsInitial) {
         lastOwned=owned; lastPrice=priceGen; lastCatalog=data.catalog; needsInitial=false;
         g_SkinShopListDirty=true;
     }
     if(!isFetching&&g_SkinShopListDirty.exchange(false)) {
-        candidates.clear();
+        candidates.clear();g_SkinShopMissingPrices=0;
         std::vector<uint32_t> priceIds;
         const auto acquisitions=Skinventory::Commerce::UniqueSkinCandidates();
         for(const auto& row:data.rows) {
@@ -13963,6 +13963,7 @@ static void RenderSkinShoppingList() {
             const auto* skin=&row;
             if(s_needsFetch) priceIds.push_back(id);
             const auto p=Skinventory::Commerce::GetPrice(id);
+            if(!p)++g_SkinShopMissingPrices;
             const int tp=p && p->tradeable && p->sell_quantity>0 ? p->sell_price : 0;
             const int vendor=Skinventory::Commerce::GetVendorPrice(id);
             uint32_t ownedItem=0;
@@ -15836,6 +15837,8 @@ static void RenderAchPopout() {
 static void RenderSkinventory() {
     // Keep OwnedSkins account in sync with dropdown selection
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
+    if(!Skinventory::Commerce::IsItemMapReady())Skinventory::Commerce::BuildItemMapAsync();
+    if(Skinventory::SkinCache::GetStatus()==Skinventory::CacheStatus::Empty||Skinventory::SkinCache::GetStatus()==Skinventory::CacheStatus::Error)Skinventory::SkinCache::FetchAllSkinsAsync();
 
     auto cacheStatus = Skinventory::SkinCache::GetStatus();
 
@@ -16162,18 +16165,40 @@ static void RenderSkinventoryStatusRow() {
     const auto catalog=Skinventory::SkinCache::GetStatus();
     const bool catalogBusy=catalog==CacheStatus::Loading||catalog==CacheStatus::Updating;
     const bool catalogMissing=catalog==CacheStatus::Empty||catalog==CacheStatus::Error;
-    if(catalogBusy||catalogMissing){
-        state=catalogBusy?AlterEgo::RefreshUI::State::Working:AlterEgo::RefreshUI::State::Error;
-        detail=Skinventory::SkinCache::GetStatusMessage();
-        if(detail.empty())detail="No skin catalog - click Refresh";
+    using Skinventory::Commerce;using Skinventory::ItemMapState;
+    const auto map=Commerce::GetItemMapStatus();
+    const bool mapBusy=map.state==ItemMapState::Building;
+    const bool mapMissing=map.state==ItemMapState::Missing||map.state==ItemMapState::Waiting;
+    const bool ownershipMissing=!Skinventory::OwnedSkins::HasData();
+    const bool shop=g_SkinActiveTab==1;
+    const bool selected=!shop&&g_SkinSelectedId&&!Skinventory::OwnedSkins::IsOwned(g_SkinSelectedId);
+    const auto price=selected?Commerce::InspectSkinPrice(g_SkinSelectedId):Skinventory::SkinPriceStatus{};
+    const bool priceBusy=shop?Commerce::IsFetching():price.pending;
+    const bool priceMissing=shop?(g_SkinShopNeedsPrices||g_SkinShopMissingPrices>0):(price.mapped&&!price.price);
+    const auto priceMsg=shop?Commerce::GetPriceFetchStatus():price.detail;
+    const char* label=nullptr;
+    if(catalogBusy){state=AlterEgo::RefreshUI::State::Working;label="Loading skins";}
+    else if(catalogMissing){state=AlterEgo::RefreshUI::State::Error;label="Catalog missing";}
+    else if(mapBusy){state=AlterEgo::RefreshUI::State::Working;label="Building item map";}
+    else if(mapMissing){state=AlterEgo::RefreshUI::State::Error;label=map.state==ItemMapState::Waiting?"Item map retry available":"Item map missing";}
+    else if(querying){state=AlterEgo::RefreshUI::State::Working;label="Fetching ownership";}
+    else if(ownershipMissing){state=AlterEgo::RefreshUI::State::Error;label="Ownership missing";}
+    else if(priceBusy){state=AlterEgo::RefreshUI::State::Working;label="Fetching prices";}
+    else if(priceMissing||price.retry_at>static_cast<int64_t>(std::time(nullptr))||(shop&&priceMsg.find("Some prices could not be retrieved")==0)){
+        state=AlterEgo::RefreshUI::State::Error;label="Prices incomplete";
     }
-    if (AlterEgo::RefreshUI::Row("skinventory", catalogMissing||catalogBusy?0:Skinventory::OwnedSkins::GetLastSuccessTime(),
-             catalogMissing||catalogBusy?"skin catalog":"owned skins", state, detail, catalogBusy||(!catalogMissing&&!canRefresh)))
-    {
+    const std::string diagnostics="Skin catalog: "+Skinventory::SkinCache::GetStatusMessage()+"\nItem mapping: "+map.detail+"\nOwnership: "+detail+(priceMsg.empty()?"":"\nPricing: "+priceMsg);
+    const bool dependencyMissing=catalogMissing||catalogBusy||mapMissing||mapBusy||ownershipMissing;
+    const bool priceAction=map.state==ItemMapState::Ready&&!priceBusy&&(shop||(selected&&price.mapped));
+    const bool disabled=!(catalogMissing||mapMissing||canRefresh||priceAction);
+    if(AlterEgo::RefreshUI::Row("skinventory", dependencyMissing||priceBusy||priceMissing?0:Skinventory::OwnedSkins::GetLastSuccessTime(),
+             dependencyMissing||priceBusy||priceMissing?"required skin data":"owned skins",state,diagnostics,disabled,nullptr,label)){
         if(catalogMissing)Skinventory::SkinCache::UpdateCacheAsync(true);
-        else{
-            s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();
-            Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();
+        if(mapMissing)Commerce::BuildItemMapAsync(true);
+        if(canRefresh){s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();}
+        if(priceAction){
+            if(shop){g_SkinShopNeedsPrices=true;g_SkinShopForcePrices=true;g_SkinShopListDirty=true;}
+            else Commerce::FetchPriceForSkin(g_SkinSelectedId,true);
         }
     }
 }

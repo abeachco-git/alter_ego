@@ -16,6 +16,13 @@ inline int64_t Now() {
 inline bool Due(int64_t success,int64_t attempt,int64_t now,bool manual,int64_t interval=Week) {
     return manual || ((!success || now-success>=interval) && (!attempt || now-attempt>=Retry));
 }
+// A missing required cache ignores a successful age stamp, but respects the
+// existing failure backoff unless explicitly requested by the user.
+inline int64_t MissingCatalogRetrySeconds(int64_t attempt,int64_t now){
+    if(attempt<=0)return 0;
+    if(now<attempt)return Retry;
+    return std::max<int64_t>(0,Retry-(now-attempt));
+}
 inline uint32_t Id(const Json& v) {
     if(!v.is_number_integer())throw std::runtime_error("Invalid public ID");
     const auto n=v.get<int64_t>();
@@ -47,11 +54,12 @@ inline void ValidateBatch(const Json& rows,const std::set<uint32_t>& expected) {
     if(!rows.is_array())throw std::runtime_error("Invalid item batch");
     std::set<uint32_t> seen;
     for(const auto& row:rows) {
-        if(row.at("name").get<std::string>().empty()||!seen.insert(Id(row.at("id"))).second)
-            throw std::runtime_error("Invalid item row");
+        const auto id=Id(row.at("id"));
+        if(row.at("name").get<std::string>().empty()||!seen.insert(id).second||!expected.count(id))
+            throw std::runtime_error("Invalid item row ID "+std::to_string(id));
         (void)Kind(row);
     }
-    if(seen!=expected)throw std::runtime_error("Incomplete item batch");
+    for(auto id:expected)if(!seen.count(id))throw std::runtime_error("Incomplete item batch: missing ID "+std::to_string(id));
 }
 inline int64_t Fresh(Database::Connection& db,const std::string& dataset) {
     auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
@@ -342,6 +350,10 @@ struct Snapshot {
     std::vector<Legend> legends;
     std::map<std::string,std::pair<int64_t,int64_t>> freshness;
 };
+inline int64_t ItemMapAttempt(const Snapshot& s){
+    const auto it=s.freshness.find("public_item_discovery");
+    return std::max(s.upgradeAttempt,it==s.freshness.end()?int64_t(0):it->second.second);
+}
 inline Snapshot Read(Database::Connection& db) {
     Snapshot out;
     out.upgrades=Fresh(db,"public_upgrades");out.upgradeAttempt=Fresh(db,"public_upgrades_attempt");
