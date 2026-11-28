@@ -37,6 +37,7 @@
 #include "SectionRefresh.h"
 #include "AutoRefreshPolicy.h"
 #include "FractalScales.h"
+#include "SectionLayout.h"
 #include "FractalCardLayout.h"
 #include "CompletionTheme.h"
 #include "RaidChipWidths.h"
@@ -185,6 +186,10 @@ static std::mutex g_VaultSaveMutex;
 static bool g_ShowVaultAssistance = true;
 static bool g_VaultHideComplete = false;   // hide claimed vault objectives
 static bool g_ClearsHideComplete = false;  // hide completed clear encounters
+namespace SL = AlterEgo::SectionLayout;
+static std::array<SL::Mode,4> g_ClearLayouts{};
+static std::array<SL::Mode,3> g_VaultLayouts{};
+static bool g_ShowBountyNextReset = true;
 static bool g_ShowFractalNextResets = true; // show upcoming daily fractal forecast
 static bool g_VaultOpen[3] = {true, true, true}; // Daily, Weekly, Special
 static void LoadClearUiSettings();
@@ -1547,7 +1552,7 @@ static bool FractalCardComplete(const DailyFractalCard& card, bool fetched) {
 }
 
 static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
-                                    bool fetched, bool hideComplete) {
+                                    bool fetched, bool hideComplete, SL::Mode mode) {
     if (cards.empty()) return;
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -1568,7 +1573,7 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
         measures.push_back({i, minimum, card.recommended,
             !hideComplete || !FractalCardComplete(card, fetched)});
     }
-    const auto layout = FractalCardLayout::Pack(measures, width - 2.0f * pad, xgap);
+    const auto layout = SL::Pack(measures, width - 2.0f * pad, xgap, SL::Limit(mode));
     if (layout.cards.empty()) {
         if (std::none_of(measures.begin(), measures.end(), [](const auto& c) { return c.visible; }))
             ImGui::TextDisabled("  All daily fractals and recommendations completed.");
@@ -2228,7 +2233,12 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
     // a pair has a second line. Narrow windows use one column.
     const float availW = ImGui::GetContentRegionAvail().x - 4.0f;
     const float gap = 6.0f;
-    const int columns = availW >= 340.0f ? 2 : 1;
+    float minimum=180.0f*ImGui::GetFontSize()/13.0f;
+    for(const auto& obj:period.objectives){
+        if(g_VaultHideComplete&&obj.claimed)continue;
+        minimum=std::max(minimum,ImGui::CalcTextSize(obj.title.c_str()).x+ImGui::CalcTextSize(obj.track.c_str()).x+96.0f*ImGui::GetFontSize()/13.0f);
+    }
+    const int columns=SL::Columns(g_VaultLayouts[sectionIndex],availW,minimum,gap,3);
     const float cellW = ImMax(1.0f,(availW - gap * (columns-1)) / columns);
     const int64_t utc = static_cast<int64_t>(std::time(nullptr));
     std::vector<size_t> visible;
@@ -2402,6 +2412,21 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
 // UI-only preferences. Completion fetching remains active while collapsed.
 static bool g_ClearOpen[4] = {true, true, true, true};
 static bool g_ClearUiLoaded = false;
+static constexpr const char* kClearLayoutKeys[]={"daily_fractals","daily_bounties","weekly_strikes","weekly_raids"};
+static constexpr const char* kVaultLayoutKeys[]={"daily","weekly","special"};
+template<size_t N>
+static void ReadSectionLayouts(const nlohmann::json& j,const char* key,std::array<SL::Mode,N>& out,const char* const (&keys)[N]){
+    out.fill(SL::Mode::Automatic);
+    if(!j.contains(key)||!j[key].is_object())return;
+    for(size_t i=0;i<N;++i)if(j[key].contains(keys[i])&&j[key][keys[i]].is_string())
+        out[i]=SL::Parse(j[key][keys[i]].get<std::string>());
+}
+template<size_t N>
+static nlohmann::json WriteSectionLayouts(const std::array<SL::Mode,N>& modes,const char* const (&keys)[N]){
+    auto j=nlohmann::json::object();
+    for(size_t i=0;i<N;++i)j[keys[i]]=SL::Name(modes[i]);
+    return j;
+}
 static std::string ClearUiSettingsPath() {
     return AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "clears_ui.json");
 }
@@ -2410,12 +2435,18 @@ static void LoadClearUiSettings() {
     g_ClearUiLoaded = true;
     // Older backups and missing settings keep the original visible default.
     g_ShowFractalNextResets = true;
+    g_ShowBountyNextReset = true;
+    g_ClearLayouts.fill(SL::Mode::Automatic);g_VaultLayouts.fill(SL::Mode::Automatic);
     g_ShowVaultAssistance = true;
     try {
         std::ifstream f(ClearUiSettingsPath());
         if (!f.good()) return;
         nlohmann::json j; f >> j;
-        if (!j.is_object() || !j.contains("expanded") || !j["expanded"].is_array()) return;
+        if (!j.is_object()) return;
+        ReadSectionLayouts(j,"clears_layouts",g_ClearLayouts,kClearLayoutKeys);
+        ReadSectionLayouts(j,"vault_layouts",g_VaultLayouts,kVaultLayoutKeys);
+        if(j.contains("show_bounty_next_reset")&&j["show_bounty_next_reset"].is_boolean())g_ShowBountyNextReset=j["show_bounty_next_reset"].get<bool>();
+        if (!j.contains("expanded") || !j["expanded"].is_array()) return;
         const auto& a = j["expanded"];
         for (size_t i = 0; i < 4 && i < a.size(); ++i)
             if (a[i].is_boolean()) g_ClearOpen[i] = a[i].get<bool>();
@@ -2448,9 +2479,52 @@ static void SaveClearUiSettings() {
         j["show_vault_assistance"] = g_ShowVaultAssistance;
         j["hide_clears_complete"] = g_ClearsHideComplete;
         j["show_fractal_next_resets"] = g_ShowFractalNextResets;
+        j["show_bounty_next_reset"] = g_ShowBountyNextReset;
+        j["clears_layouts"]=WriteSectionLayouts(g_ClearLayouts,kClearLayoutKeys);
+        j["vault_layouts"]=WriteSectionLayouts(g_VaultLayouts,kVaultLayoutKeys);
         std::string error;
         AlterEgo::Storage::ReplaceFile(std::filesystem::u8path(path),j.dump(2),error);
     } catch (...) {}
+}
+// Shared native heading target: collapse and context menu remain independent.
+static bool SectionLayoutMenu(SL::Mode& mode){
+    bool changed=false;
+    ImGui::TextDisabled("Section layout");
+    for(auto choice:{SL::Mode::Automatic,SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide})
+        if(ImGui::MenuItem(SL::Name(choice),nullptr,mode==choice)){mode=choice;changed=true;}
+    return changed;
+}
+bool RenderCompletionLayoutMenu(bool vault){
+    LoadClearUiSettings();
+    bool changed=false;
+    if(ImGui::BeginMenu("Set All Section Layouts")){
+        for(auto mode:{SL::Mode::Automatic,SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide}){
+            const bool selected=vault?std::all_of(g_VaultLayouts.begin(),g_VaultLayouts.end(),[&](auto v){return v==mode;}):
+                std::all_of(g_ClearLayouts.begin(),g_ClearLayouts.end(),[&](auto v){return v==mode;});
+            if(ImGui::MenuItem(SL::Name(mode),nullptr,selected)){
+                if(vault)g_VaultLayouts.fill(mode);else g_ClearLayouts.fill(mode);
+                changed=true;
+            }
+        }
+        ImGui::EndMenu();
+    }
+    if(ImGui::MenuItem("Reset Layout Preferences")){
+        if(vault)g_VaultLayouts.fill(SL::Mode::Automatic);else g_ClearLayouts.fill(SL::Mode::Automatic);
+        changed=true;
+    }
+    if(changed)SaveClearUiSettings();
+    return changed;
+}
+static void CompletionHeadingInteraction(bool& expanded, SL::Mode& mode,const char* extraTip=nullptr){
+    const auto target=AlterEgo::CompletionTheme::BeginHeadingTarget("##section_heading_target");
+    if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){expanded=!expanded;SaveClearUiSettings();}
+    if(ImGui::IsItemHovered()){
+        std::string hint="Right-click to change section layout ("+std::string(SL::Name(mode))+")";
+        if(extraTip&&*extraTip)hint+="\n"+std::string(extraTip);
+        AlterEgo::UI::Hint(hint.c_str());
+    }
+    AlterEgo::UI::EntityContext("##section_layout",[&]{if(SectionLayoutMenu(mode))SaveClearUiSettings();});
+    AlterEgo::CompletionTheme::EndHeadingTarget(target);
 }
 static bool RenderVaultSectionToggle(int index, const char* title,
                                      const char* suffix,
@@ -2468,9 +2542,8 @@ static bool RenderVaultSectionToggle(int index, const char* title,
         AlterEgo::CompletionTheme::Text(summaryComplete));
     // The heading is a single invisible layout item, so the season's exact
     // end timestamp can be shown on hover without adding visible clutter.
-    if (index == 2 &&
-        seasonEnd != std::chrono::system_clock::time_point{} &&
-        ImGui::IsItemHovered()) {
+    std::string seasonTip;
+    if (index == 2 && seasonEnd != std::chrono::system_clock::time_point{}) {
         const std::time_t tt = std::chrono::system_clock::to_time_t(seasonEnd);
         std::tm utc{};
 #ifdef _WIN32
@@ -2480,8 +2553,9 @@ static bool RenderVaultSectionToggle(int index, const char* title,
 #endif
         char when[64]{};
         if (std::strftime(when, sizeof(when), "%a %b %d, %Y at %H:%M UTC", &utc))
-            ImGui::SetTooltip("Wizard's Vault season ends: %s", when);
+            seasonTip="Wizard's Vault season ends: "+std::string(when);
     }
+    CompletionHeadingInteraction(g_VaultOpen[index],g_VaultLayouts[index],seasonTip.c_str());
     ImGui::PopID();
     ImGui::PopID();
     return g_VaultOpen[index];
@@ -2504,6 +2578,7 @@ static bool RenderClearSectionToggle(int index, const char* title,
     AlterEgo::CompletionTheme::SectionHeading(title, suffix, summary,
         summary ? AlterEgo::CompletionTheme::Text(summaryComplete)
                 : AlterEgo::CompletionTheme::kMetaText);
+    CompletionHeadingInteraction(g_ClearOpen[index],g_ClearLayouts[index]);
     ImGui::PopID();
     return g_ClearOpen[index];
 }
@@ -2651,7 +2726,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         }
         cards.push_back(std::move(recommended));
         RenderDailyFractalCards(cards, fractalVerified,
-                                g_ClearsHideComplete && fractalVerified);
+                                g_ClearsHideComplete && fractalVerified,g_ClearLayouts[0]);
 
         // Uncategorized fractals (no tier) — show as plain rows
         for (const auto& e : dailyFractals) {
@@ -2768,7 +2843,17 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         ImGui::Indent(4.0f);
         float availW = ImGui::GetContentRegionAvail().x - 4.0f;
         float gapBnty = 6.0f;
-        float halfWBnty = (availW - gapBnty) * 0.5f;
+        float minBounty=125.0f*ImGui::GetFontSize()/13.0f;
+        for(const auto& entry:dailyBounties){
+            if(g_ClearsHideComplete&&bountyVerified&&entry.done)continue;
+            std::string name=entry.name;
+            if(name.rfind("Raid Bounty: ",0)==0)name=name.substr(13);
+            if(BountyBossToWing(name))name=AlterEgo::RaidEncounterCatalog::Display(name);
+            else if(auto strike=BountyToStrikeName(name);!strike.empty())name=AlterEgo::StrikeDisplayName(strike);
+            minBounty=std::max(minBounty,ImGui::CalcTextSize(name.c_str()).x+30.0f);
+        }
+        const int bountyColumns=SL::Columns(g_ClearLayouts[1],availW,minBounty,gapBnty,4);
+        float halfWBnty = std::max(1.0f,(availW-gapBnty*(bountyColumns-1))/bountyColumns);
         size_t visibleCount = 0;
         for (const auto& e : dailyBounties)
             if (!g_ClearsHideComplete || !bountyVerified || !e.done) ++visibleCount;
@@ -2809,7 +2894,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             ImGui::PopID();
 
             ++shown;
-            if (shown % 2 == 1 && shown < visibleCount) {
+            if (shown % bountyColumns != 0 && shown < visibleCount) {
                 ImGui::SetCursorScreenPos(ImVec2(startPos.x + halfWBnty + gapBnty, startPos.y));
             }
         }
@@ -2846,7 +2931,15 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         // ImGui table so rows wrap predictably even with Hide Complete enabled.
         // All 14 completion bits remain in their original order.
         const float gridWidth = ImGui::GetContentRegionAvail().x;
-        const int strikeColumns = gridWidth >= 900.0f ? 3 : 2;
+        float minStrike=155.0f*ImGui::GetFontSize()/13.0f;
+        for(size_t i=0;i<weeklyStrikes.bitNames.size();++i){
+            if(g_ClearsHideComplete&&strikesVerified&&i<weeklyStrikes.bitDone.size()&&weeklyStrikes.bitDone[i])continue;
+            const auto& name=weeklyStrikes.bitNames[i];
+            const auto date=UpcomingBountyLabel(ClearsRotation::Normalize(name)=="guardiansglade"?"Kela":name,dailyBounties,utcNow,weeklyEndUtc,bountyVerified);
+            minStrike=std::max(minStrike,ImGui::CalcTextSize(AlterEgo::StrikeDisplayName(name).c_str()).x+
+                (date.empty()?0.0f:ImGui::CalcTextSize((" - "+date).c_str()).x)+30.0f);
+        }
+        const int strikeColumns=SL::Columns(g_ClearLayouts[2],gridWidth,minStrike,ImGui::GetStyle().CellPadding.x*2,3);
         size_t shown = 0;
         std::vector<size_t> pickerOrder;
         pickerOrder.reserve(weeklyStrikes.bitNames.size());
@@ -3314,6 +3407,8 @@ void ToggleVaultAssistance() {
 }
 bool VaultHideComplete() { LoadClearUiSettings(); return g_VaultHideComplete; }
 bool ClearsHideComplete() { LoadClearUiSettings(); return g_ClearsHideComplete; }
+bool ShowBountyNextReset(){LoadClearUiSettings();return g_ShowBountyNextReset;}
+void ToggleBountyNextReset(){LoadClearUiSettings();g_ShowBountyNextReset=!g_ShowBountyNextReset;SaveClearUiSettings();}
 bool ShowFractalNextResets() { LoadClearUiSettings(); return g_ShowFractalNextResets; }
 void ToggleFractalNextResets() {
     LoadClearUiSettings();

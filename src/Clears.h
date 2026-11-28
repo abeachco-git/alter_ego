@@ -32,6 +32,9 @@ void ToggleVaultHideComplete();
 void ToggleClearsHideComplete();
 bool ShowFractalNextResets();
 void ToggleFractalNextResets();
+bool ShowBountyNextReset();
+void ToggleBountyNextReset();
+bool RenderCompletionLayoutMenu(bool vault);
 // Called once when navigating into a tab. Refreshes stale, unfinished
 // sections only; the tab's manual Refresh continues to fetch everything.
 void RefreshVaultOnEntry();

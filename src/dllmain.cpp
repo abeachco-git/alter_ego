@@ -17650,6 +17650,8 @@ void AddonRender() {
                     ToggleVaultAssistance();
                     chosen = true;
                 }
+                ImGui::Separator();
+                chosen=RenderCompletionLayoutMenu(true)||chosen;
                 FinishTabDropdown(vaultMenu, chosen, hovered);
                 ImGui::EndPopup();
             }
@@ -17668,6 +17670,8 @@ void AddonRender() {
                     ToggleFractalNextResets();
                     chosen = true;
                 }
+                ImGui::Separator();
+                chosen=RenderCompletionLayoutMenu(false)||chosen;
                 FinishTabDropdown(clearsMenu, chosen, hovered);
                 ImGui::EndPopup();
             }
