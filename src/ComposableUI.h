@@ -607,7 +607,7 @@ static bool ComponentEditorDirty(){
         (!creating&&g_ComponentEditorName!=g_ComponentEditorInitialName)||
         (g_ComponentSlotOpen&&g_ComponentSlotDraft.Changed());
 }
-static void RenderComponentUIEditor() {
+static void RenderComponentNameEditor() {
     using API=AlterEgo::GW2API;
     if(!g_ComponentNameTarget.id.empty()){
         const auto* item=ComponentUIFind(ComponentUISnapshot(),g_ComponentNameKind,g_ComponentNameTarget.id);
@@ -629,8 +629,11 @@ static void RenderComponentUIEditor() {
                 if(ok)g_ComponentNameTarget={};
                 return ok;
             },generate,ComponentLabel(g_ComponentNameKind));
-        if(!ImGui::IsPopupOpen("Name Component##component_name_action")&&!g_ComponentNameAction.pending)g_ComponentNameTarget={};
+        if(!g_ComponentNameAction.open)g_ComponentNameTarget={};
     }
+}
+static void RenderComponentUIEditor() {
+    using API=AlterEgo::GW2API;
     if(!g_ComponentEditorOpen)return;
     const auto display=ImGui::GetIO().DisplaySize;
     const ImVec2 maxSize(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
@@ -1869,6 +1872,26 @@ static void EquipmentSetCreationMenu(){
     using namespace AlterEgo::UI;
     if(MenuAction("New",MenuIcon::New))BeginNewEquipmentSet();
 }
+static void RenderEquipmentSetNameEditor(){
+    using namespace AlterEgo;
+    if(!g_SetNameTarget.id.empty()){
+        const auto& doc=ComponentUISnapshot();
+        const auto sets=doc.find("equipment_sets");
+        const bool valid=g_SetNameTarget.Current(GW2API::GetBuildLibraryRevision())&&sets!=doc.end()&&sets->is_array()&&
+            std::any_of(sets->begin(),sets->end(),[&](const auto& set){return set.value("id",std::string())==g_SetNameTarget.id;});
+        UI::RenderNameAction("Name Equipment Set##set_name_action",g_SetNameAction,valid,
+            g_SetNameAction.duplicate?"Create a separate set with the same component references.":"Only the name will change.",
+            [&](const std::string& name,bool duplicate){
+                std::string savedId;
+                const bool ok=duplicate?GW2API::DuplicateEquipmentSet(g_SetNameTarget.id,name,&savedId,g_SetNameTarget.revision):
+                    GW2API::RenameEquipmentSet(g_SetNameTarget.id,name,g_SetNameTarget.revision);
+                if(ok&&duplicate){g_EquipmentSetSelectedId=savedId;NavigateToLibraryCollection(3);}
+                if(ok)g_SetNameTarget={};
+                return ok;
+            });
+        if(!g_SetNameAction.open)g_SetNameTarget={};
+    }
+}
 static void RenderEquipmentSetLibrary() {
     using namespace AlterEgo;
     const auto& doc=ComponentUISnapshot();
@@ -1960,20 +1983,6 @@ static void RenderEquipmentSetLibrary() {
     }
     ImGui::EndChild();
     auto findSet=[&](const std::string& key){return std::find_if(sets.begin(),sets.end(),[&](const auto& set){return set.value("id",std::string())==key;});};
-    if(!g_SetNameTarget.id.empty()){
-        const bool valid=g_SetNameTarget.Current(GW2API::GetBuildLibraryRevision())&&findSet(g_SetNameTarget.id)!=sets.end();
-        UI::RenderNameAction("Name Equipment Set##set_name_action",g_SetNameAction,valid,
-            g_SetNameAction.duplicate?"Create a separate set with the same component references.":"Only the name will change.",
-            [&](const std::string& name,bool duplicate){
-                std::string savedId;
-                const bool ok=duplicate?GW2API::DuplicateEquipmentSet(g_SetNameTarget.id,name,&savedId,g_SetNameTarget.revision):
-                    GW2API::RenameEquipmentSet(g_SetNameTarget.id,name,g_SetNameTarget.revision);
-                if(ok&&duplicate){g_EquipmentSetSelectedId=savedId;MarkNavigation();}
-                if(ok)g_SetNameTarget={};
-                return ok;
-            });
-        if(!ImGui::IsPopupOpen("Name Equipment Set##set_name_action")&&!g_SetNameAction.pending)g_SetNameTarget={};
-    }
     if(g_SetDeletePending){g_SetDeletePending=false;ImGui::OpenPopup("Delete equipment set?");}
     if(UI::BeginConfirmationModal("Delete equipment set?","Delete")){
         const bool valid=g_SetDeleteTarget.Current(GW2API::GetBuildLibraryRevision())&&usage[g_SetDeleteTarget.id]==0&&findSet(g_SetDeleteTarget.id)!=sets.end();

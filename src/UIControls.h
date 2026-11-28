@@ -498,14 +498,14 @@ inline void ContentSizedWindow(float preferredWidth,float margin=24.f){
     ImGui::SetNextWindowSizeConstraints(ImVec2(width,0),ImVec2(width,height));
 }
 // Name-only record operations. The caller owns the stable target, validation
-// and commit. Failed transactions leave the name and popup intact.
+// and commit. Failed transactions leave the modeless draft intact.
 struct NameActionDraft{
     enum class Mode { Existing, Custom, Automatic };
     std::string name,error,initialName;
     Mode mode=Mode::Existing,initialMode=Mode::Existing;
-    bool pending=false,duplicate=false;
+    bool open=false,pending=false,duplicate=false,closeRequested=false;
     void Start(const std::string& original,bool copy,Mode origin=Mode::Existing){
-        name=original+(copy?" - Copy":"");initialName=name;error.clear();duplicate=copy;pending=true;
+        name=original+(copy?" - Copy":"");initialName=name;error.clear();duplicate=copy;open=true;pending=true;closeRequested=false;
         mode=initialMode=origin;
     }
     void ManualEdit(){mode=Mode::Custom;}
@@ -515,10 +515,14 @@ struct NameActionDraft{
 template<class Commit>
 inline void RenderNameAction(const char* popup,NameActionDraft& draft,bool valid,const char* explanation,Commit commit,
                              const std::function<std::string()>& generate={},const char* category=nullptr){
-    if(draft.pending){draft.pending=false;ImGui::OpenPopup(popup);}
-    if(!ImGui::IsPopupOpen(popup))return;
+    if(!draft.open)return;
+    if(draft.pending){draft.pending=false;ImGui::SetNextWindowFocus();}
     ContentSizedWindow(std::max(340.f,ImGui::GetFontSize()*26.f));
-    if(!ImGui::BeginPopupModal(popup,nullptr,ImGuiWindowFlags_AlwaysAutoResize))return;
+    bool windowOpen=true;
+    if(!BeginEditorWindow(popup,&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
+        draft.closeRequested=draft.closeRequested||!windowOpen;
+        ImGui::End();return;
+    }
     ImGui::TextUnformatted(draft.duplicate?"Duplicate record":"Rename record");
     if(category&&*category)ImGui::TextDisabled("%s",category);
     if(explanation&&*explanation)ImGui::TextWrapped("%s",explanation);
@@ -537,12 +541,14 @@ inline void RenderNameAction(const char* popup,NameActionDraft& draft,bool valid
     const char* reason=!valid?"Record changed; reopen this dialog.":!named?"Enter a name.":"No changes to save.";
     const auto action=SaveCancel("name_action",canSave,draft.duplicate?"Duplicate":"Save",reason,false,draft.error.c_str());
     if(action==EditAction::Save){
-        if(commit(draft.name,draft.duplicate)){draft={};ImGui::CloseCurrentPopup();}
+        if(commit(draft.name,draft.duplicate))draft={};
         else if(draft.error.empty())draft.error="Could not save. Check the name or reopen this record.";
-    }else if(DiscardRequested("Discard changes?##name_action",action==EditAction::Cancel||EditorEscape(),dirty)){
-        draft={};ImGui::CloseCurrentPopup();
+    }else if(DiscardRequested("Discard changes?##name_action",
+        action==EditAction::Cancel||!windowOpen||draft.closeRequested||EditorEscape(),dirty)){
+        draft={};
     }
-    ImGui::EndPopup();
+    draft.closeRequested=false;
+    ImGui::End();
 }
 // Compact search and filter presentation. All query state and filtering
 // semantics remain owned by the caller; these helpers never fetch data.

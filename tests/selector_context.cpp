@@ -451,7 +451,19 @@ int case_selector_context(int, char**) {
     assert(draft.Dirty()&&draft.mode==NameActionDraft::Mode::Automatic);
     draft.ManualEdit();assert(!draft.Dirty());
     draft.Regenerate("Generated");assert(draft.Dirty()&&draft.name=="Generated");
-    draft.Start("Original",true);assert(!draft.Dirty()&&draft.name=="Original - Copy");
+    draft.Start("Original",true);assert(!draft.Dirty()&&draft.name=="Original - Copy"&&draft.open&&draft.pending);
+    // A name form is a protected modeless window, not a popup or modal.
+    draft.Regenerate("Generated");
+    io.MousePos=outside;io.MouseDown[0]=io.MouseDown[1]=false;
+    ImGui::NewFrame();
+    RenderNameAction("Name editor test",draft,true,"Rename",[](const std::string&,bool){return false;});
+    auto* nameWindow=ImGui::FindWindowByName("Name editor test");
+    assert(nameWindow&&(nameWindow->Flags&ImGuiWindowFlags_NoCollapse));
+    assert(!(nameWindow->Flags&(ImGuiWindowFlags_Modal|ImGuiWindowFlags_Popup)));
+    assert(nameWindow->StateStorage.GetBool(EditorBackgroundKey()));
+    assert(draft.open&&!draft.pending&&draft.Dirty());
+    ImGui::Render();
+    draft={};assert(!draft.open&&!draft.pending);
     assert(ProtectedOverlayAlpha(.96f,0)==0.f&&ProtectedOverlayAlpha(.96f,5)==0.f);
     for(int p:{0,5,20,50,80}){
         const float a=BackgroundAlpha(.96f,p),overlay=ProtectedOverlayAlpha(.96f,p);

@@ -81,8 +81,7 @@ static NavigationSnapshot CaptureNavigation(bool withScroll=true) {
 }
 static bool EditorNavigationSaving(){
     return g_EditSavePending||g_EditReviewPending||g_ComponentEditorSaveQueued||g_ReferenceEditor.queued||
-        !g_ComponentNameTarget.id.empty()||!g_LibNameTarget.id.empty()||
-        g_NewBuildDialogOpen||g_LibShowImport; // these modal forms retain their existing guards
+        g_LibShowImport; // import remains modal until its async ownership audit is complete
 }
 static bool NavigationBlocked(){
     return EditorNavigationSaving()||
@@ -95,7 +94,11 @@ static bool NavigationDraftDirty(){
         (g_ComponentEditorOpen&&ComponentEditorDirty())||
         (g_ReferenceEditor.open&&ReferenceEditorDirty(g_ReferenceEditor))||
         (g_FashionDialog&&FashionFormSnapshot()!=g_FashionFormBaseline)||
-        (g_SaveLibDialogOpen&&CaptureFormSnapshot()!=g_SaveLibBaseline);
+        (g_SaveLibDialogOpen&&CaptureFormSnapshot()!=g_SaveLibBaseline)||
+        NewBuildFormDirty()||
+        (g_LibNameAction.open&&g_LibNameAction.Dirty())||
+        (g_ComponentNameAction.open&&g_ComponentNameAction.Dirty())||
+        (g_SetNameAction.open&&g_SetNameAction.Dirty());
 }
 static bool DiscardNavigationDrafts(){
     // Commit/removal is deferred until the page has finished rendering.
@@ -106,6 +109,10 @@ static bool DiscardNavigationDrafts(){
     g_ComponentEditorOpen=false;g_ComponentSlotOpen=false;g_ComponentGearOpenRequested=false;
     g_ComponentCloseRequested=false;g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
     g_ReferenceEditor={};g_FashionDialog=false;g_SaveLibDialogOpen=false;
+    g_NewBuildDialogOpen=false;g_NewBuildError.clear();
+    g_LibNameTarget={};g_LibNameAction={};
+    g_ComponentNameTarget={};g_ComponentNameAction={};
+    g_SetNameTarget={};g_SetNameAction={};
     return true;
 }
 static void ApplyAccountScope(const std::string& account){

@@ -864,6 +864,8 @@ static std::string g_LibSelectedId,g_LibRevealId;
 static void SelectLoadoutAt(int index);
 // Build editor: "+ New Loadout" dialog state
 static bool g_NewBuildDialogOpen = false;
+static AddonWindowFocusRequest g_NewBuildDialogFocus;
+static std::string g_NewBuildError;
 static std::string g_NewBuildProfessionPending;
 static std::vector<AlterEgo::GameMode> g_NewBuildModes{AlterEgo::GameMode::PvE};
 // Build editor: working draft + spec picker state
@@ -7247,29 +7249,34 @@ bool RenderCharacterMultiFilter(const char* label,AlterEgo::NativeInventory::Cha
     ImGui::PopID();return changed;
 }
 
-// "+ New Loadout" dialog: pick a profession + game mode, create a blank build,
-// and drop straight into edit mode.
+// New Loadout owns a compact protected form until profession selection
+// creates the provisional Loadout and hands ownership to the inline editor.
+static bool NewBuildFormDirty(){
+    return g_NewBuildDialogOpen&&(g_NewBuildModes.size()!=1||g_NewBuildModes.front()!=AlterEgo::GameMode::PvE);
+}
+static void OpenNewBuildDialog(){
+    if(LibraryDraftOpen())return;
+    g_NewBuildModes={AlterEgo::GameMode::PvE};g_NewBuildError.clear();
+    g_NewBuildDialogOpen=true;g_NewBuildDialogFocus.Request();
+}
 static void RenderNewBuildDialog() {
-    if(g_NewBuildDialogOpen&&(g_LibEditMode||OtherLibraryEditorOpen())){g_NewBuildDialogOpen=false;return;}
-    if (g_NewBuildDialogOpen && !ImGui::IsPopupOpen("New Loadout###newbuild"))
-        ImGui::OpenPopup("New Loadout###newbuild");
-
-    const ImVec2 dispSize = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(dispSize.x * 0.5f, dispSize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("New Loadout###newbuild", &g_NewBuildDialogOpen,
-                               ImGuiWindowFlags_AlwaysAutoResize)) {
-        constexpr float kGridWidth = 480.0f;
+    if(!g_NewBuildDialogOpen)return;
+    AlterEgo::UI::ContentSizedWindow(std::max(500.f,ImGui::GetFontSize()*38.f));
+    g_NewBuildDialogFocus.ApplyBeforeBegin();
+    bool windowOpen=true;
+    if(AlterEgo::UI::BeginEditorWindow("New Loadout###newbuild",&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
         ImGui::TextUnformatted("Game modes");
-        RenderGameModeSelector("new-build-modes", g_NewBuildModes);
+        RenderGameModeSelector("new-build-modes",g_NewBuildModes,true);
 
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextUnformatted("Choose a profession");
-        // Keep the modal's profession choices consistent with Characters and
-        // Compare: shared icon loader, shared color, shared action button sizing.
-        if (ImGui::BeginTable("##newBuildProfessions", 3,
-                              ImGuiTableFlags_SizingStretchSame, ImVec2(kGridWidth, 0))) {
+        // Select a column count using measured labels and icon padding.
+        float cellWidth=0.f;
+        for(const auto* profession:kBuildProfessions)
+            cellWidth=std::max(cellWidth,ImGui::CalcTextSize(profession).x+46.f+2.f*ImGui::GetStyle().FramePadding.x);
+        const int columns=std::max(1,std::min(3,static_cast<int>(ImGui::GetContentRegionAvail().x/std::max(1.f,cellWidth))));
+        if (ImGui::BeginTable("##newBuildProfessions",columns,ImGuiTableFlags_SizingStretchSame)) {
             for (int i = 0; i < 9; ++i) {
                 ImGui::TableNextColumn();
                 ImGui::PushID(i);
@@ -7294,21 +7301,23 @@ static void RenderNewBuildDialog() {
                         g_EditIsNewBuild = true;
                         AlterEgo::GW2API::FetchProfessionInfoAsync(profession);
                         AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
-                    }
-                    g_NewBuildDialogOpen = false;
-                    ImGui::CloseCurrentPopup();
+                        g_NewBuildDialogOpen=false;
+                    }else g_NewBuildError="Could not create Loadout. Try again.";
                 }
                 ImGui::PopID();
             }
             ImGui::EndTable();
         }
-        ImGui::Separator();
-        if (RenderActionButton("Cancel##newBuild")) {
-            g_NewBuildDialogOpen = false;
-            ImGui::CloseCurrentPopup();
+        if(g_NewBuildDialogOpen){
+            if(!g_NewBuildError.empty())ImGui::TextWrapped("%s",g_NewBuildError.c_str());
+            ImGui::Separator();
+            const bool cancel=RenderActionButton("Cancel##newBuild");
+            if(AlterEgo::UI::DiscardRequested("Discard changes?##new_loadout",
+                cancel||!windowOpen||AlterEgo::UI::EditorEscape(),NewBuildFormDirty()))
+                g_NewBuildDialogOpen=false;
         }
-        ImGui::EndPopup();
     }
+    ImGui::End();
 }
 
 // Specialization picker for the build editor. Lists the profession's specs,
@@ -11633,12 +11642,33 @@ static bool g_StorageMaintenancePending=false;
 static std::string g_StorageMaintenanceMessage;
 #include "ComposableUI.h"
 
+static void RenderLoadoutNameEditor(){
+    if(!g_LibNameTarget.id.empty()){
+        using API=AlterEgo::GW2API;
+        const bool valid=g_LibNameTarget.Current(API::GetBuildLibraryRevision())&&
+            AlterEgo::RecordSelection::ById(API::GetSavedBuilds(),g_LibNameTarget.id)>=0;
+        AlterEgo::UI::RenderNameAction("Name Loadout##loadout_name_action",g_LibNameAction,valid,
+            g_LibNameAction.duplicate?"Create a separate Loadout with the same component, Equipment Set and Fashion references.":"Only the name will change.",
+            [&](const std::string& name,bool duplicate){
+                std::string savedId;
+                const bool ok=duplicate?API::DuplicateSavedLoadout(g_LibNameTarget.id,name,g_LibNameTarget.revision,&savedId):
+                    API::RenameSavedLoadout(g_LibNameTarget.id,name,g_LibNameTarget.revision);
+                if(ok){
+                    if(duplicate){g_LibSelectedId=savedId;g_LibRevealId=savedId;NavigateToLibraryCollection(0);}
+                    g_LibDetailsFetched=false;g_EditDraftId.clear();g_LibNameTarget={};
+                }
+                return ok;
+            });
+        if(!g_LibNameAction.open)g_LibNameTarget={};
+    }
+}
 static bool OtherLibraryEditorOpen(){
-    return g_FashionDialog||g_ComponentEditorOpen||g_ComponentEditorSaveQueued||!g_ComponentNameTarget.id.empty()||
-        g_ReferenceEditor.open||g_ReferenceEditor.queued||g_SaveLibDialogOpen;
+    return g_FashionDialog||g_ComponentEditorOpen||g_ComponentEditorSaveQueued||
+        !g_ComponentNameTarget.id.empty()||!g_LibNameTarget.id.empty()||!g_SetNameTarget.id.empty()||
+        g_ReferenceEditor.open||g_ReferenceEditor.queued||g_SaveLibDialogOpen||g_NewBuildDialogOpen;
 }
 static bool LibraryDraftOpen(){
-    return g_LibEditMode||g_GearDialogOpen||OtherLibraryEditorOpen()||g_NewBuildDialogOpen||g_LibShowImport;
+    return g_LibEditMode||g_GearDialogOpen||OtherLibraryEditorOpen()||g_LibShowImport;
 }
 
 static void RenderLibraryImportDialog() {
@@ -11828,7 +11858,7 @@ static void LoadoutCreationMenu(){
     using namespace AlterEgo::UI;
     const bool ready=!LibraryDraftOpen();
     if(MenuAction("New",MenuIcon::New,ready,"Finish the current Library editor first.")){
-        g_NewBuildModes={AlterEgo::GameMode::PvE};g_NewBuildDialogOpen=true;
+        OpenNewBuildDialog();
     }
     if(MenuAction("Paste",MenuIcon::Paste,ready,"Finish the current Library editor first."))PastePortableLoadout();
 }
@@ -12359,24 +12389,6 @@ static void RenderBuildLibrary() {
     }
     ImGui::EndChild();
 
-    if(!g_LibNameTarget.id.empty()){
-        using API=AlterEgo::GW2API;
-        const bool valid=g_LibNameTarget.Current(API::GetBuildLibraryRevision())&&
-            AlterEgo::RecordSelection::ById(API::GetSavedBuilds(),g_LibNameTarget.id)>=0;
-        AlterEgo::UI::RenderNameAction("Name Loadout##loadout_name_action",g_LibNameAction,valid,
-            g_LibNameAction.duplicate?"Create a separate Loadout with the same component, Equipment Set and Fashion references.":"Only the name will change.",
-            [&](const std::string& name,bool duplicate){
-                std::string savedId;
-                const bool ok=duplicate?API::DuplicateSavedLoadout(g_LibNameTarget.id,name,g_LibNameTarget.revision,&savedId):
-                    API::RenameSavedLoadout(g_LibNameTarget.id,name,g_LibNameTarget.revision);
-                if(ok){
-                    if(duplicate){g_LibSelectedId=savedId;g_LibRevealId=savedId;MarkNavigation();}
-                    g_LibDetailsFetched=false;g_EditDraftId.clear();g_LibNameTarget={};
-                }
-                return ok;
-            });
-        if(!ImGui::IsPopupOpen("Name Loadout##loadout_name_action")&&!g_LibNameAction.pending)g_LibNameTarget={};
-    }
     if(g_LibDeletePending){g_LibDeletePending=false;ImGui::OpenPopup("Delete Loadout?##ctx");}
     if(AlterEgo::UI::BeginConfirmationModal("Delete Loadout?##ctx","Delete","Cancel",ImGuiWindowFlags_NoMove)){
         const auto target=g_LibDeleteTarget;
@@ -16331,6 +16343,9 @@ void AddonRender() {
     // Render gear customize dialog (separate window, always checked)
     RenderGearCustomizeDialog();
     RenderNewBuildDialog();
+    RenderLoadoutNameEditor();
+    RenderComponentNameEditor();
+    RenderEquipmentSetNameEditor();
     RenderSaveToLibraryDialog();
     RenderFashionDialog();
 
@@ -17574,8 +17589,7 @@ void AddonRender() {
                     ImVec2(subPos.x + ImGui::GetWindowSize().x,
                            subPos.y + ImGui::GetWindowSize().y), false);
                 if (ImGui::MenuItem("New",nullptr,false,!LibraryDraftOpen())) {
-                    g_NewBuildModes = {AlterEgo::GameMode::PvE};
-                    g_NewBuildDialogOpen = true;
+                    OpenNewBuildDialog();
                     libraryActionSelected = true;
                     // The parent menu should also close when launching New.
                     ImGui::CloseCurrentPopup();
