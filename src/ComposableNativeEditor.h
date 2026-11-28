@@ -67,10 +67,9 @@ static std::string ComponentNativeProfession(const std::string& kind,
 }
 
 // Determine which elite specs *all* referencing Loadouts have equipped.
-// An unassigned Skills component has no known spec context, so its editor
-// explicitly offers all profession skills. Shared components use the
-// intersection to prevent suggesting an elite-only skill that another
-// referencing Loadout cannot legally slot.
+// Unassigned Skills have no verified elite context; core choices only
+// until explicit specialization ownership. Shared components use the
+// intersection to avoid invalidating another referencing Loadout.
 static std::pair<std::vector<uint32_t>, bool> ComponentNativeSkillSpecs(
     const std::string& componentId) {
     std::vector<uint32_t> common;
@@ -1026,6 +1025,8 @@ static void RenderComponentNativeEditor(const std::string& kind,
     } else if (kind == "skills") {
         if (profession.empty())
             ImGui::TextDisabled("Choose the profession to enable its skill choices.");
+        if(profession=="Revenant")
+            ImGui::TextDisabled("Skills are determined by Legends; recorded selections are read-only.");
         const auto specContext = ComponentNativeSkillSpecs(id);
         if (specContext.second && specContext.first.empty())
             ImGui::TextDisabled("Shared skill choices are limited to specs common to referencing Loadouts.");

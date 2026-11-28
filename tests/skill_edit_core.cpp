@@ -132,6 +132,29 @@ int case_skill_edit_core(int,char**) {
     }
     using namespace AlterEgo::SkillEdit;
     {
+        const std::vector<std::string> necro={"Necromancer"}, engineer={"Engineer"};
+        const std::vector<uint32_t> reaper={34}, scourge={60}, core={};
+        for(const std::string role:{"Heal","Utility","Elite"}){
+            auto allowed=[&](const std::vector<uint32_t>& specs,uint32_t required,bool aquatic,
+                std::optional<bool> noWater,const std::vector<std::string>& owners,const std::string& type){
+                return OrdinarySkillChoiceAllowed("Necromancer",role,specs,aquatic,100,type,owners,required,noWater);
+            };
+            assert(allowed(reaper,34,false,std::nullopt,necro,role));
+            assert(allowed(reaper,0,false,std::nullopt,necro,role));
+            assert(!allowed(reaper,60,false,false,necro,role));
+            assert(!allowed(core,34,false,false,necro,role));
+            assert(allowed(scourge,60,true,false,necro,role));
+            assert(!allowed(reaper,34,true,true,necro,role));
+            assert(!allowed(reaper,34,true,std::nullopt,necro,role));
+            assert(!allowed(reaper,34,false,false,engineer,role));
+            assert(!allowed(reaper,34,false,false,{},role));
+            assert(!allowed(reaper,34,false,false,necro,"Weapon"));
+            assert(!OrdinarySkillChoiceAllowed("Revenant",role,{},false,100,role,{"Revenant"},0,false));
+            assert(!OrdinarySkillChoiceAllowed("",role,{},false,100,role,necro,0,false));
+            assert(OrdinarySkillChoiceAllowed("Necromancer",role,{},true,0,"",{},0,std::nullopt));
+        }
+    }
+    {
         struct RetrievedBar {uint32_t heal;uint32_t utilities[3];uint32_t elite;uint8_t empty_slots;};
         RetrievedBar api{77043,{76805,77291,77243},76968,0};
         auto resolve=[](uint16_t palette,uint32_t legend,int env,int slot)->uint32_t{

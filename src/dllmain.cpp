@@ -7361,14 +7361,21 @@ static bool RenderSpecializationChoices(const std::string& profession,
     if(ImGui::Selectable("(None)",ids[slot]==0)){next=0;changed=true;}
     return changed;
 }
-// Shared eligibility policy for both the monolithic Loadout editor and the
-// v3 standalone Skills component editor. Keep the GW2 skill-type, profession
-// and selected elite-spec checks in ONE place.
+// Both editor mutation paths use the same cached domain admission policy.
+static bool OrdinarySkillChoiceAllowed(const std::string& profession,const char* role,
+        const std::vector<uint32_t>& specs,bool aquatic,uint32_t id){
+    const auto info=id?AlterEgo::GW2API::GetSkillInfo(id):nullptr;
+    if(id&&!info)return false;
+    return AlterEgo::SkillEdit::OrdinarySkillChoiceAllowed(profession,role,specs,aquatic,id,
+        info?info->type:std::string{},info?info->professions:std::vector<std::string>{},
+        info?info->specialization:0,info?info->no_underwater:std::nullopt);
+}
 static std::vector<uint32_t> SelectableBuildSkillIds(
     const std::string& profession, const char* type,
     const std::vector<uint32_t>& specializationIds,
     bool allowAllSpecializations = false,bool aquatic=false,bool refreshEnvironment=false) {
-    if (profession.empty()) return {};
+    if (profession.empty()||profession=="Revenant") return {};
+    (void)allowAllSpecializations; // unknown context never authorizes every elite
     AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
     const auto allIds = AlterEgo::GW2API::GetProfessionSkillIds(profession);
     if (allIds.empty()) {
@@ -7381,15 +7388,9 @@ static std::vector<uint32_t> SelectableBuildSkillIds(
     for (uint32_t id : allIds) {
         const auto skill = AlterEgo::GW2API::GetSkillInfo(id);
         if (!skill) { missing.push_back(id); continue; }
-        if (skill->type != type) continue;
-        if (!allowAllSpecializations && skill->specialization &&
-            std::find(specializationIds.begin(), specializationIds.end(),
-                      skill->specialization) == specializationIds.end()) continue;
-        const bool owned = std::find(skill->professions.begin(),
-            skill->professions.end(), profession) != skill->professions.end();
-        if(!owned)continue; // never include racial skills
-        if(aquatic&&refreshEnvironment&&!skill->no_underwater.has_value())missing.push_back(id);
-        if(AlterEgo::SkillEdit::EnvironmentChoiceAllowed(aquatic,skill->no_underwater))matches.push_back(id);
+        if(aquatic&&refreshEnvironment&&skill->type==type&&!skill->no_underwater.has_value())missing.push_back(id);
+        if(AlterEgo::SkillEdit::OrdinarySkillChoiceAllowed(profession,type,specializationIds,aquatic,id,
+            skill->type,skill->professions,skill->specialization,skill->no_underwater))matches.push_back(id);
     }
     if (!missing.empty()) AlterEgo::GW2API::FetchSkillDetailsAsync(missing,aquatic&&refreshEnvironment);
     return matches;
@@ -7405,7 +7406,7 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
     ImGui::TextDisabled("%s - %s",profession.empty()?"Choose a profession":profession.c_str(),role);
     const auto choices=SelectableBuildSkillIds(profession,role,specs,allowAnySpec,aquatic,ImGui::IsWindowAppearing());
     if(aquatic){
-        ImGui::TextDisabled("Underwater: ? = eligibility unknown.");
+        ImGui::TextDisabled("Only verified underwater choices are selectable.");
         const auto info=AlterEgo::GW2API::GetSkillInfo(current);
         if(info&&info->no_underwater.value_or(false))ImGui::TextWrapped("Current skill is marked NoUnderwater; retained until you change it.");
     }
@@ -7454,10 +7455,12 @@ static bool RenderSkillEditorSlot(uint32_t current,float size,const std::string&
     const bool hovered=ImGui::IsItemHovered();
     bool changed=false;
     auto choose=[&](uint32_t id){
-        const auto info=id?AlterEgo::GW2API::GetSkillInfo(id):nullptr;
-        if((id!=current||unresolved)&&(!info||AlterEgo::SkillEdit::EnvironmentChoiceAllowed(aquatic,info->no_underwater))){
-            next=id;changed=true;
+        if(id==current&&!unresolved)return;
+        if(!OrdinarySkillChoiceAllowed(profession,role,specs,aquatic,id)){
+            if(APIDefs)APIDefs->GUI_SendAlert("Skill is incompatible or its eligibility is not verified.");
+            return;
         }
+        next=id;changed=true;
     };
     if(ImGui::BeginPopupContextItem("##skill_edit_context")){
         const auto info=AlterEgo::GW2API::GetSkillInfo(current);
@@ -7484,6 +7487,7 @@ template<class Apply> static void RenderSkillEditorBar(
     const std::string& profession,const std::vector<uint32_t>& specs,
     bool allowAnySpec,bool aquatic,bool advanced,Apply apply){
     namespace SE=AlterEgo::SkillEdit;
+    if(profession=="Revenant"){RenderSkillBarPreview(slots,size,aquatic);return;}
     DemandSkillBarMetadata(slots,aquatic);
     const auto columns=SE::IconColumns(ImGui::GetContentRegionAvail().x,size,ImGui::GetStyle().ItemSpacing.x,5);
     ImGui::PushID("editable_skill_bar");

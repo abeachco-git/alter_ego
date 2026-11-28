@@ -412,6 +412,19 @@ template<class Json> std::optional<bool> NoUnderwaterFlag(const Json& row) {
 inline bool EnvironmentChoiceAllowed(bool aquatic,std::optional<bool> noUnderwater) {
     return !aquatic||!noUnderwater.value_or(false);
 }
+// New ordinary selections require positive cached eligibility. Revenant
+// is legend-driven and must not use this generic mutation policy.
+inline bool OrdinarySkillChoiceAllowed(const std::string& profession,const std::string& role,
+    const std::vector<uint32_t>& specializations,bool aquatic,uint32_t id,
+    const std::string& skillRole,const std::vector<std::string>& skillProfessions,
+    uint32_t requiredElite,std::optional<bool> noUnderwater) {
+    if(profession.empty()||profession=="Revenant")return false;
+    if(!id)return true; // explicit clear
+    if((role!="Heal"&&role!="Utility"&&role!="Elite")||skillRole!=role)return false;
+    if(std::find(skillProfessions.begin(),skillProfessions.end(),profession)==skillProfessions.end())return false;
+    if(requiredElite&&std::find(specializations.begin(),specializations.end(),requiredElite)==specializations.end())return false;
+    return !aquatic||(noUnderwater.has_value()&&!*noUnderwater);
+}
 template<class Ids> bool SpecializationChoiceAllowed(const Ids& ids,int slot,uint32_t next,bool elite) {
     if(slot<0||slot>=3||(elite&&slot!=2))return false;
     if(next)for(int i=0;i<3;++i)if(i!=slot&&ids[i]==next)return false;
