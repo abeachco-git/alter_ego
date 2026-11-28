@@ -255,6 +255,12 @@ int case_native_editing(int,char**) {
         assert(Composable::ImportPortableLoadout(graph,portable,"anomalous-import",error,context));
         assert(Composable::FindLoadout(graph,"anomalous-import")->refs.at("skills")!=first);
         assert(EditIndex(graph).Matches("skills",Composable::Find(graph,"skills","core-only")->data,"Necromancer",true).empty());
+        auto unresolved=*Composable::Find(graph,"skills","core-only");
+        unresolved.id="core-only-copy";unresolved.name="Core only copy";
+        graph.components["skills"].push_back(unresolved);
+        const auto unresolvedGraph=Composable::ToJson(graph);
+        assert(!ConsolidateExact(graph,"skills","core-only-copy","core-only",error));
+        assert(Composable::ToJson(graph)==unresolvedGraph);
     }
     // Final-graph admission catches both standalone and composed manual
     // edits, including shared Base Build changes. Old anomalies are retained.
@@ -308,6 +314,31 @@ int case_native_editing(int,char**) {
         Composable::Find(legacy,"skills",skill)->data["skills"]["heal"]=999;
         auto renamed=legacy;renamed.loadouts[0].metadata["name"]="Legacy";
         assert(Composable::ValidateEditedOrdinarySkills(legacy,renamed,context,admit,error));
+    }
+    // Recorded-source admission is bound to the original staged skill
+    // context, not to a boolean indicating the editor's origin.
+    {
+        const Json source={{"id","source"},{"profession","Necromancer"},
+            {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}})},
+            {"skills",{{"heal",999}}},{"aquatic_skills",{{"heal",998}}}};
+        const std::map<std::string,std::string> refs={{"base_build","base"},{"skills","bar"}};
+        auto allowed=[&](const Json& draft,const std::map<std::string,std::string>& selected,
+            const std::set<std::string>& shared={}){
+            return RecordedSourceSkillContextUnchanged(source,draft,refs,selected,shared);
+        };
+        assert(allowed(source,refs));
+        auto draft=source;draft["name"]="Renamed";draft["gear"]["Helm"]["id"]=42;
+        assert(allowed(draft,refs,{"armor"}));
+        draft=source;draft["skills"]["heal"]=200;assert(!allowed(draft,refs));
+        draft=source;draft["aquatic_skills"]["heal"]=200;assert(!allowed(draft,refs));
+        draft=source;draft["specializations"][2]["id"]=60;assert(!allowed(draft,refs));
+        draft=source;draft["legend_codes"]=Json::array({1,2});assert(!allowed(draft,refs));
+        auto selected=refs;selected["skills"]="other";assert(!allowed(source,selected));
+        selected=refs;selected["base_build"]="other";assert(!allowed(source,selected));
+        assert(!allowed(source,refs,{"skills"}));
+        assert(!allowed(source,refs,{"base_build"}));
+        assert(!allowed(source,refs,{"legends"}));
+        assert(!RecordedSourceSkillContextUnchanged(Json{},source,refs,refs,{}));
     }
     // Functional utility equivalence does not authorize exact native reuse.
     // Exercise both explicit editing decisions and the unified aggregate Save.

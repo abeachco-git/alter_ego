@@ -1757,13 +1757,14 @@ static void RenderComponentLibrary() {
                     for(const auto& candidate:*group) {
                         const auto other=candidate.value("id",std::string());
                         if(other!=id&&candidate.contains("data")&&
-                            AlterEgo::NativeLibrary::ExactContent(candidate.at("data"),item->at("data")))
+                            AlterEgo::NativeLibrary::ExactContent(candidate.at("data"),item->at("data"))&&
+                            (kind!="skills"||AlterEgo::Composable::StoredSkillsElite(item->at("data"))))
                             duplicates.push_back(other);
                     }
                 duplicateRevision=revision;duplicateKind=kind;duplicateId=id;
             }
             ImGui::TextWrapped("Keep the selected component; explicitly replace references to an exact duplicate and remove that duplicate.");
-            if(kind=="skills") ImGui::TextDisabled("Skills require matching, verified professions on both components.");
+            if(kind=="skills") ImGui::TextDisabled("Skills require matching, verified profession and specialization on both components.");
             if(duplicates.empty()) ImGui::TextDisabled("No exact duplicates.");
             for(const auto& other:duplicates) {
                 const auto* candidate=ComponentUIFind(doc,kind,other);

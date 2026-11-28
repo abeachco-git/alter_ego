@@ -3105,7 +3105,10 @@ namespace AlterEgo {
 
     bool GW2API::SaveUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
         const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds,uint64_t revision,
-        const std::map<std::string,std::string>& inherited,const std::set<std::string>& sharedReferences,bool recordedSource){
+        const std::map<std::string,std::string>& inherited,const std::set<std::string>& sharedReferences,
+        const json& recordedSource,const std::map<std::string,std::string>& recordedSourceRefs){
+        const bool recordedEvidence=NativeLibrary::RecordedSourceSkillContextUnchanged(
+            recordedSource,EditorBuildSnapshot(draft),recordedSourceRefs,refs,sharedKinds);
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             const auto* original=Composable::FindLoadout(doc,draft.id);
@@ -3118,7 +3121,7 @@ namespace AlterEgo {
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged);
-        },!recordedSource);
+        },!recordedEvidence);
     }
 
     bool GW2API::GetComposableLoadouts(nlohmann::json& snapshot) {

@@ -80,6 +80,9 @@ inline bool ConsolidateExact(Composable::Document& doc,const std::string& kind,
         const auto second=Composable::VerifiedSkillsProfession(doc,survivor);
         if(first.empty()||first!=second)
             return Composable::Fail(error,"Skills profession is unverified or incompatible.");
+        const auto elite=Composable::StoredSkillsElite(a->data);
+        if(!elite||elite!=Composable::StoredSkillsElite(b->data))
+            return Composable::Fail(error,"Skills specialization is unresolved or incompatible.");
     }
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err) {
         for(auto& l:next.loadouts) {
@@ -405,6 +408,24 @@ inline bool SaveParentReferenceDraft(Composable::Document& doc,const std::string
         return true;
     },error);
 }
+// A recorded source is evidence for its own staged skill context only.
+// Manual context changes or shared propagation require ordinary admission.
+// Equipment and metadata-only edits do not invalidate the source evidence.
+inline bool RecordedSourceSkillContextUnchanged(const Json& source,const Json& draft,
+    const std::map<std::string,std::string>& sourceRefs,
+    const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds){
+    if(!source.is_object()||source.empty()||source.value("id",std::string()).empty()||
+        source.value("id",std::string())!=draft.value("id",std::string()))return false;
+    const auto original=Composable::Split(source),edited=Composable::Split(draft);
+    for(const std::string kind:{"base_build","skills","legends"}){
+        if(sharedKinds.count(kind)||!ExactContent(original.at(kind),edited.at(kind)))return false;
+        const auto old=sourceRefs.find(kind),now=refs.find(kind);
+        if((old==sourceRefs.end())!=(now==refs.end())||
+            (old!=sourceRefs.end()&&old->second!=now->second))return false;
+    }
+    return true;
+}
+
 // Review and commit use exactly the same patch/candidate computation.
 // This is a disposable projection of the selected reference graph.
 struct UnifiedChange {

@@ -617,7 +617,8 @@ namespace AlterEgo {
             const std::map<std::string,std::string>& inherited={});
         static bool SaveUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
             const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds,uint64_t revision,
-            const std::map<std::string,std::string>& inherited={},const std::set<std::string>& sharedReferences={},bool recordedSource=false);
+            const std::map<std::string,std::string>& inherited={},const std::set<std::string>& sharedReferences={},
+            const nlohmann::json& recordedSource={},const std::map<std::string,std::string>& recordedSourceRefs={});
         static bool ConsolidateLoadoutComponent(const std::string& kind, const std::string& source, const std::string& survivor, uint64_t expectedRevision);
         static bool ReplaceSavedBuildDefinition(const std::string& id, const SavedBuild& def);
         // Write the whole library to an arbitrary path as JSON.

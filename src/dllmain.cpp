@@ -917,6 +917,7 @@ static std::mutex g_BuildSourceResultMutex;
 static BuildSourceFetchResult g_BuildSourceResult;
 static std::string g_BuildSourceRefreshError;
 static bool g_SourceRefreshDraft=false;
+static nlohmann::json g_SourceRefreshSkillEvidence;
 static std::vector<std::string> g_SourceRefreshNotes;
 static std::optional<std::vector<AlterEgo::SnowCrows::InfusionTotal>> g_SourceInfusionOffer;
 static bool g_LibDetailsFetched = false;
@@ -934,7 +935,7 @@ static std::string g_LibEditNotes;
 static std::optional<AlterEgo::SavedBuild> g_InfusionSlotDraft, g_InfusionTotalsDraft;
 static void EnterBuildEditMode(const AlterEgo::SavedBuild& build) {
     g_InfusionSlotDraft.reset();g_InfusionTotalsDraft.reset();
-    g_SourceRefreshDraft=false;g_SourceRefreshNotes.clear();g_SourceInfusionOffer.reset();
+    g_SourceRefreshDraft=false;g_SourceRefreshSkillEvidence.clear();g_SourceRefreshNotes.clear();g_SourceInfusionOffer.reset();
     g_EditDraft = build;
     g_EditDraftId = build.id;
     g_EditDraftRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
@@ -9645,6 +9646,7 @@ static void PollBuildSource() {
             g_LibEditMode=false;g_EditDraftId.clear();reject("Source review could not open at the original revision.");return;
         }
         g_EditDraft=std::move(merged);g_SourceRefreshDraft=true;g_SourceRefreshNotes=std::move(report.notes);
+        g_SourceRefreshSkillEvidence=GW2API::EditorBuildSnapshot(g_EditDraft);
         if(report.offerInfusions)g_SourceInfusionOffer=patch.infusions;
         MarkEditDirty();g_LibDetailsFetched=false;NavigateToLibraryCollection(0);
         if(APIDefs)APIDefs->GUI_SendAlert("Source changes staged. Review the Loadout and Save or Cancel.");
@@ -17742,7 +17744,7 @@ void AddonRender() {
     ImGui::End();
     if (g_EditSavePending) {
         g_EditSavePending = false;
-        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshDraft)) {
+        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshSkillEvidence,g_EditBaselineRefs)) {
             g_EditDraftId.clear();
             g_LibEditMode = false; g_EditDirty = false;
             g_EditIsNewBuild = false;
