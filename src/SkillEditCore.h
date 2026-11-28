@@ -322,9 +322,53 @@ inline ContextVerdict LegendSpecialization(uint32_t canonicalCode,const EliteCon
     return *context==required?ContextVerdict::Compatible:ContextVerdict::Incompatible;
 }
 inline bool LegendChoiceAllowed(uint32_t canonicalCode,const std::vector<EliteContext>& contexts) {
-    return std::none_of(contexts.begin(),contexts.end(),[&](const auto& context){
-        return LegendSpecialization(canonicalCode,context)==ContextVerdict::Incompatible;
+    if(!canonicalCode)return true;
+    if(canonicalCode>8)return false;
+    return std::all_of(contexts.begin(),contexts.end(),[&](const auto& context){
+        return LegendSpecialization(canonicalCode,context)==ContextVerdict::Compatible;
     });
+}
+// Core pairs are profession-wide. Both environments contribute to the
+// requirement; unresolved evidence must not be certified as ownership.
+struct LegendQualification {
+    EliteContext required;
+    bool conflict=false;
+};
+template<class Canonical> LegendQualification QualifyLegends(const CompanionProjection& slots,Canonical canonical){
+    LegendQualification result;
+    std::string elite;
+    bool positive=false,unknown=slots.unresolved!=0;
+    for(size_t env=0;env<2;++env){
+        const auto first=env*2;
+        if(slots.Known(first)!=slots.Known(first+1))unknown=true;
+        if(CompanionPairContext(slots,env,canonical)==PairContext::Incompatible)result.conflict=true;
+    }
+    for(const auto value:slots.values){
+        if(!value)continue;
+        positive=true;
+        const auto code=canonical(value);
+        if(code<1||code>8){unknown=true;continue;}
+        if(const auto* required=LegendRequiredElite(code)){
+            if(!elite.empty()&&elite!=required)result.conflict=true;
+            else elite=required;
+        }
+    }
+    if(positive&&!unknown&&!result.conflict)result.required=elite;
+    return result;
+}
+template<class Canonical> bool LegendSlotChoiceAllowed(const CompanionProjection& slots,size_t index,uint32_t next,
+    const std::vector<EliteContext>& contexts,Canonical canonical){
+    if(index>=slots.values.size())return false;
+    const auto code=canonical(next);
+    if(!LegendChoiceAllowed(code,contexts))return false;
+    if(!code)return true;
+    if(canonical(slots.values[index^1u])==code)return false;
+    if(const auto* required=LegendRequiredElite(code))
+        for(size_t i=0;i<slots.values.size();++i)if(i!=index){
+            const auto* existing=LegendRequiredElite(canonical(slots.values[i]));
+            if(existing&&std::string(required)!=existing)return false;
+        }
+    return true;
 }
 inline ContextVerdict SkillSpecialization(uint32_t required,std::optional<uint32_t> selected) {
     if(!required||!selected)return ContextVerdict::Unknown;

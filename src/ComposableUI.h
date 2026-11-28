@@ -209,7 +209,21 @@ static std::string ComponentUIProfession(const std::string& kind,const Component
     const auto it=g_ComponentSkillOwners.find(id);
     return it==g_ComponentSkillOwners.end()?std::string{}:it->second.profession;
 }
+static AlterEgo::SkillEdit::LegendQualification ComponentUILegendQualification(const ComponentJson& data){
+    return AlterEgo::SkillEdit::QualifyLegends(
+        AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255),
+        [](uint32_t id){return CanonicalCompanionIdentity(true,id);});
+}
 static std::shared_ptr<const AlterEgo::SpecializationInfo> ComponentUIElite(const std::string& kind,const ComponentJson& data){
+    if(kind=="legends"){
+        const auto qualified=ComponentUILegendQualification(data);
+        if(!qualified.required||qualified.required->empty())return nullptr;
+        for(const auto id:AlterEgo::GW2API::GetProfessionSpecIds("Revenant")){
+            const auto spec=AlterEgo::GW2API::GetSpecInfo(id);
+            if(spec&&spec->elite&&spec->profession=="Revenant"&&spec->name==*qualified.required)return spec;
+        }
+        return nullptr;
+    }
     const auto profession=data.value("profession",std::string());
     const auto id=kind=="skills"?AlterEgo::Composable::StoredSkillsElite(data):
         kind=="base_build"?AlterEgo::GW2API::QualifiedEliteId(profession,AlterEgo::SkillEdit::ContextSpecializations(data)):std::nullopt;
@@ -222,8 +236,11 @@ static std::string ComponentUIProfessionName(const std::string& kind,const Compo
     const auto profession=ComponentUIProfession(kind,item.at("data"),item.value("id",std::string()));
     const auto elite=ComponentUIElite(kind,item.at("data"));
     const auto stored=kind=="skills"?AlterEgo::Composable::StoredSkillsElite(item.at("data")):std::nullopt;
+    const auto legends=kind=="legends"?ComponentUILegendQualification(item.at("data")):AlterEgo::SkillEdit::LegendQualification{};
     const auto qualifier=elite?elite->name:profession.empty()?std::string("Unknown profession"):
-        kind=="skills"?profession+(stored?(*stored?" / Unverified":" / Core"):" / Unresolved"):profession;
+        kind=="skills"?profession+(stored?(*stored?" / Unverified":" / Core"):" / Unresolved"):
+        kind=="legends"?legends.conflict?profession+" / Conflict":!legends.required?profession+" / Unresolved":
+            legends.required->empty()?profession:*legends.required:profession;
     const auto prefix="["+qualifier+"]";
     const auto corePrefix="["+(profession.empty()?std::string("Base Build"):profession)+"]";
     if(name.rfind(prefix+" ",0)==0||name==prefix)return name;
@@ -915,7 +932,17 @@ static bool ComponentUICompatible(const ComponentJson& doc,
     if (!base || !base->contains("data")) return true;
     const std::string profession =
         (*base)["data"].value("profession", std::string());
-    if(AlterEgo::Composable::IsCompanionKind(kind))return AlterEgo::Composable::KindApplies(kind,profession);
+    if(AlterEgo::Composable::IsCompanionKind(kind)){
+        if(!AlterEgo::Composable::KindApplies(kind,profession))return false;
+        if(kind!="legends")return true;
+        const auto qualification=ComponentUILegendQualification(candidate.at("data"));
+        if(qualification.conflict||!qualification.required)return false;
+        if(qualification.required->empty())return true;
+        const auto context=draft?AlterEgo::GW2API::RevenantEliteContext(
+            {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):
+            AlterEgo::GW2API::RevenantEliteContext(AlterEgo::SkillEdit::ContextSpecializations(base->at("data")));
+        return context&&*context==*qualification.required;
+    }
     if (profession.empty()) return true;
     if (kind == "base_build")
         return candidate.contains("data") &&

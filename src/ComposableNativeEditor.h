@@ -159,7 +159,14 @@ static void ComponentNativeProfessionPair(ComponentJson& data,const char* key,
             ComponentJson original=i<values.size()?values[i]:ComponentJson(0);
             ComponentJson one={{"value",original}};
             ComponentNativeNumber(one,"value",("Entry "+std::to_string(i+1)).c_str(),legend?255:INT_MAX);
-            if(one["value"]!=original){while(values.size()<=i)values.push_back(0);values[i]=one["value"];data[key]=values;}
+            if(one["value"]!=original){
+                const auto next=AlterEgo::SkillEdit::JsonDisplaySlot(one["value"],legend?255u:UINT32_MAX).id;
+                const auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(values,legend?255u:UINT32_MAX);
+                if(!legend||AlterEgo::SkillEdit::LegendSlotChoiceAllowed(slots,i,next,contexts,
+                    [](uint32_t id){return CanonicalCompanionIdentity(true,id);})){
+                    while(values.size()<=i)values.push_back(0);values[i]=one["value"];data[key]=values;
+                }else if(APIDefs)APIDefs->GUI_SendAlert("Legend is incompatible or its eligibility is unverified.");
+            }
             ImGui::PopID();
         }
         ImGui::TreePop();
@@ -1011,7 +1018,14 @@ static void RenderComponentNativeEditor(const std::string& kind,
         if(profession.empty())ImGui::TextDisabled("Profession unresolved; recorded fields retained.");
         ComponentNativeSpecializations(data,profession);
     } else if (AlterEgo::Composable::IsCompanionKind(kind)) {
-        RenderComponentProfessionLabel(profession);
+        RenderComponentProfessionLabel(profession,ComponentUIElite(kind,data));
+        if(kind=="legends"){
+            const auto qualification=ComponentUILegendQualification(data);
+            if(qualification.conflict)ImGui::TextDisabled("Conflicting legend requirements");
+            else if(!qualification.required)ImGui::TextDisabled("Legend specialization unresolved");
+            else if(!qualification.required->empty())ImGui::TextDisabled("Requires %s",qualification.required->c_str());
+            else ImGui::TextDisabled("Compatible with all Revenant specializations");
+        }
         ComponentNativeProfessionPair(data,AlterEgo::Composable::CompanionField(kind),kind=="pets"?"Pets":"Legends",kind=="legends",true,ComponentUIEliteContexts(kind,id));
     } else if (kind == "skills") {
         if (profession.empty())

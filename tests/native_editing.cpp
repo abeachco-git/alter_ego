@@ -315,6 +315,39 @@ int case_native_editing(int,char**) {
         auto renamed=legacy;renamed.loadouts[0].metadata["name"]="Legacy";
         assert(Composable::ValidateEditedOrdinarySkills(legacy,renamed,context,admit,error));
     }
+    // Manual Revenant admission checks both environments and preserves wire evidence.
+    {
+        auto canonical=[](uint32_t id){return id>=13&&id<=19?id-12:id;};
+        auto context=[](const std::array<uint32_t,3>& ids)->SkillEdit::EliteContext{
+            if(ids[2]==34)return std::string("Herald");
+            if(ids[2]==60)return std::string("Renegade");
+            return std::nullopt;
+        };
+        auto numeric=[](const std::string&,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{return ids[2];};
+        Json raw={{"id","rev"},{"name","Rev"},{"profession","Revenant"},
+            {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}})},
+            {"skills",{{"heal",100}}},{"legend_codes",Json::array({1,2,3,4})}};
+        Composable::Document graph;std::string error;
+        assert(PutLoadout(graph,raw,error,{},numeric));
+        const auto refs=graph.loadouts.front().refs;
+        auto valid=[&](const auto& candidate){return Composable::ValidateEditedRevenantContext(graph,candidate,context,canonical,error);};
+        auto candidate=graph;
+        Composable::Find(candidate,"skills",refs.at("skills"))->data["skills"]["heal"]=999;
+        assert(!valid(candidate));
+        candidate=graph;Composable::Find(candidate,"legends",refs.at("legends"))->data["legend_codes"][2]=5;
+        assert(!valid(candidate));
+        candidate=graph;Composable::Find(candidate,"base_build",refs.at("base_build"))->data["specializations"][2]["id"]=60;
+        assert(!valid(candidate));
+        Composable::Find(candidate,"legends",refs.at("legends"))->data["legend_codes"][0]=5;
+        assert(valid(candidate));
+        candidate=graph;assert(Composable::CopyForLoadout(candidate,"rev","skills","rev-copy","Copy",error));
+        assert(valid(candidate));
+        Composable::Find(candidate,"skills","rev-copy")->data["rev_active_palettes"]=Json::array();
+        assert(!valid(candidate));
+        candidate=graph;candidate.components["legends"].push_back({"unknown","Unknown",Json{{"legend_codes",Json::array({99,2})}}});
+        assert(!valid(candidate));
+        candidate=graph;candidate.loadouts.front().metadata["name"]="Renamed";assert(valid(candidate));
+    }
     // Recorded-source admission is bound to the original staged skill
     // context, not to a boolean indicating the editor's origin.
     {
@@ -538,6 +571,20 @@ int case_native_editing(int,char**) {
         Find(edited,"relic","custom")->data["relic_id"]=43;
         RefreshEditedAutomaticNames(graph,edited,lookup);
         assert(Find(edited,"relic","custom")->name=="Keep me");
+        const Json baseData={{"profession","Necromancer"},{"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}})}};
+        graph.components["base_build"].push_back({"old-auto","Old automatic",baseData,NameOrigin::Automatic});
+        graph.components["base_build"].push_back({"old-manual","Keep manual",baseData,NameOrigin::Manual});
+        graph.components["base_build"].push_back({"old-unknown","Keep unknown",baseData,NameOrigin::Unknown});
+        const ComponentNameLookup baseNames=[](const std::string& kind,uint32_t id){
+            if(kind=="spec_class")return std::string(id==34?"Necromancer:elite":"Necromancer:core");
+            if(kind=="spec")return std::string(id==34?"Reaper":id==1?"Spite":"Soul Reaping");
+            return std::string{};
+        };
+        assert(RepairAutomaticBaseBuildNames(graph,baseNames));
+        assert(Find(graph,"base_build","old-auto")->name=="[Reaper] Spite, Soul Reaping");
+        assert(Find(graph,"base_build","old-manual")->name=="Keep manual");
+        assert(Find(graph,"base_build","old-unknown")->name=="Keep unknown");
+        assert(!RepairAutomaticBaseBuildNames(graph,baseNames));
         Document loadout,importedGraph;
         assert(PutLoadout(loadout,a,error));
         const auto armorId=FindLoadout(loadout,"a")->refs.at("armor");

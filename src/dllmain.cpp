@@ -7508,7 +7508,8 @@ template<class Apply> static void RenderSkillEditorBar(
 // Selected slots share geometry and exact entity actions in read and edit modes.
 static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t other,uint32_t& next,
                                        bool editable,bool known,bool unresolved,
-                                       const std::vector<AlterEgo::SkillEdit::EliteContext>& contexts) {
+                                       const std::vector<AlterEgo::SkillEdit::EliteContext>& contexts,
+                                       const AlterEgo::SkillEdit::CompanionProjection& slots,size_t index) {
     using AlterEgo::SkillEdit::PairChoiceAllowed;
     const auto catalog=AlterEgo::PublicCatalog::Get();
     const auto& pets=catalog->pets;
@@ -7564,7 +7565,7 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
         for(const auto& l:LegendOptions()){
             const bool selected=canonical(current)==l.code;
             const bool duplicate=!PairChoiceAllowed(canonical(other),l.code);
-            const bool incompatible=!AlterEgo::SkillEdit::LegendChoiceAllowed(l.code,contexts);
+            const bool incompatible=!AlterEgo::SkillEdit::LegendSlotChoiceAllowed(slots,index,l.code,contexts,canonical);
             const auto* required=AlterEgo::SkillEdit::LegendRequiredElite(l.code);
             const std::string reason=duplicate?"Already selected in the other slot.":
                 incompatible&&required?std::string("Requires ")+required+" in every affected Loadout.":"";
@@ -7658,9 +7659,10 @@ static uint8_t RenderProfessionPairSection(bool legend,AlterEgo::SkillEdit::Comp
             ImGui::PushID(slot);
             auto next=values[slot];
             const auto otherId=CanonicalCompanionIdentity(legend,values[other]);
-            if(RenderProfessionPairChoice(legend,values[slot],values[other],next,editable,slots.Known(slot),slots.Unresolved(slot),contexts)&&
+            if(RenderProfessionPairChoice(legend,values[slot],values[other],next,editable,slots.Known(slot),slots.Unresolved(slot),contexts,slots,static_cast<size_t>(slot))&&
                 AlterEgo::SkillEdit::PairChoiceAllowed(otherId,CanonicalCompanionIdentity(legend,next))&&
-                (!legend||AlterEgo::SkillEdit::LegendChoiceAllowed(CanonicalCompanionIdentity(legend,next),contexts))&&
+                (!legend||AlterEgo::SkillEdit::LegendSlotChoiceAllowed(slots,slot,next,contexts,
+                    [](uint32_t id){return CanonicalCompanionIdentity(true,id);}))&&
                 (values[slot]!=next||!slots.Known(slot)||slots.Unresolved(slot))){
                 slots.Set(slot,next);changed|=static_cast<uint8_t>(1u<<slot);
             }

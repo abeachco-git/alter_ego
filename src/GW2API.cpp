@@ -2836,6 +2836,11 @@ namespace AlterEgo {
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
         }
+        if(validateSkillEdit&&!Composable::ValidateEditedRevenantContext(before,next,GW2API::RevenantEliteContext,
+            [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error)){
+            if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
+            return false;
+        }
         // Already an explicit library transaction: name-only metadata changes
         // share its revision, durable commit and publication. No new SQL/HTTP
         // is triggered by ordinary rendering.
@@ -2843,6 +2848,7 @@ namespace AlterEgo {
         Composable::RepairSkillsSpecializations(next,GW2API::QualifiedEliteId,CachedSkillEliteRequirement);
         Composable::RefreshEditedAutomaticNames(before,next,LookupComponentDisplayName);
         Composable::RepairPendingNames(next,LookupComponentDisplayName);
+        Composable::RepairAutomaticBaseBuildNames(next,LookupComponentDisplayName);
         if(!Composable::ValidateNoNewInfusionConflicts(before,next,error)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
@@ -3356,7 +3362,9 @@ namespace AlterEgo {
         CommitComposableEdit([&](Composable::Document& doc,std::string&){
             const bool skills=Composable::RepairSkillsProfessions(doc,GW2API::CachedSkillProfessions);
             const bool elite=Composable::RepairSkillsSpecializations(doc,GW2API::QualifiedEliteId,CachedSkillEliteRequirement);
-            return Composable::RepairPendingNames(doc,LookupComponentDisplayName)||skills||elite;
+            const bool names=Composable::RepairPendingNames(doc,LookupComponentDisplayName);
+            const bool baseNames=Composable::RepairAutomaticBaseBuildNames(doc,LookupComponentDisplayName);
+            return names||baseNames||skills||elite;
         });
     }
 

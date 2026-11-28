@@ -575,6 +575,78 @@ inline bool ValidateEditedOrdinarySkills(const Document& before,const Document& 
     return true;
 }
 
+// Manual Revenant transactions may retain/copy recorded Skills but cannot
+// synthesize arbitrary selections or wire palette evidence.
+using LegendCanonical=std::function<uint32_t(uint32_t)>;
+using LegendEliteContextLookup=std::function<SkillEdit::EliteContext(const std::array<uint32_t,3>&)>;
+inline bool ValidateEditedRevenantContext(const Document& before,const Document& after,
+    const LegendEliteContextLookup& context,const LegendCanonical& canonical,std::string& error){
+    const auto skills=after.components.find("skills");
+    if(skills!=after.components.end())for(const auto& part:skills->second){
+        if(VerifiedSkillsProfession(after,part.id)!="Revenant")continue;
+        const auto payload=SkillSelectionPayload(part.data);
+        const auto* prior=Find(before,"skills",part.id);
+        if(prior){
+            if(SkillSelectionPayload(prior->data)!=payload)
+                return Fail(error,"Revenant Skills are recorded and read-only. Choose a recorded Skills component.");
+            continue;
+        }
+        if(payload.empty())continue;
+        const auto old=before.components.find("skills");
+        if(old==before.components.end()||std::none_of(old->second.begin(),old->second.end(),[&](const auto& candidate){
+            return VerifiedSkillsProfession(before,candidate.id)=="Revenant"&&SkillSelectionPayload(candidate.data)==payload;
+        }))return Fail(error,"Cannot create arbitrary Revenant skill or palette evidence.");
+    }
+    auto projection=[](const Component* part){
+        return part?SkillEdit::JsonCompanionSlots(part->data.value("legend_codes",Json::array()),255):SkillEdit::CompanionProjection{};
+    };
+    auto findRef=[](const Document& doc,const Loadout& l,const char* kind)->const Component*{
+        const auto ref=l.refs.find(kind);return ref==l.refs.end()?nullptr:Find(doc,kind,ref->second);
+    };
+    std::set<std::string> used;
+    for(const auto& l:after.loadouts){
+        const auto* base=findRef(after,l,"base_build");
+        if(!base||base->data.value("profession",std::string())!="Revenant")continue;
+        const auto* part=findRef(after,l,"legends");
+        if(!part)continue;
+        used.insert(part->id);
+        const auto* old=FindLoadout(before,l.id);if(!old)continue;
+        const auto* prior=findRef(before,*old,"legends");
+        const auto* oldBase=findRef(before,*old,"base_build");
+        const auto ids=SkillEdit::ContextSpecializations(base->data);
+        const auto oldIds=oldBase?SkillEdit::ContextSpecializations(oldBase->data):std::array<uint32_t,3>{};
+        const auto elite=context?context(ids):std::nullopt;
+        const auto oldElite=context?context(oldIds):std::nullopt;
+        const bool contextChanged=elite!=oldElite||((!elite||!oldElite)&&ids!=oldIds);
+        const bool assigned=!prior||prior->id!=part->id;
+        if(!contextChanged&&!assigned&&prior->data==part->data)continue;
+        const auto slots=projection(part),previous=projection(prior);
+        if(SkillEdit::QualifyLegends(slots,canonical).conflict)
+            return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' has conflicting Legends.");
+        for(size_t i=0;i<slots.values.size();++i){
+            if(!slots.values[i])continue;
+            if(contextChanged||assigned||slots.values[i]!=previous.values[i]){
+                if(!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))
+                    return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' has incompatible or unverified Legends. Choose a compatible component.");
+            }
+        }
+        if(assigned&&slots.unresolved)return Fail(error,"Cannot assign unresolved Legends to a Loadout.");
+    }
+    const auto legends=after.components.find("legends");
+    if(legends!=after.components.end())for(const auto& part:legends->second){
+        if(used.count(part.id))continue;
+        const auto* prior=Find(before,"legends",part.id);
+        if(prior&&prior->data==part.data)continue;
+        const auto slots=projection(&part),previous=projection(prior);
+        if(SkillEdit::QualifyLegends(slots,canonical).conflict)
+            return Fail(error,"Legends have conflicting elite requirements or duplicate selections.");
+        for(size_t i=0;i<slots.values.size();++i)
+            if(slots.values[i]!=previous.values[i]&&!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{},canonical))
+                return Fail(error,"Legend selection is incompatible or unverified.");
+    }
+    return true;
+}
+
 // Slot groups are based on current SavedBuild serialization, not player
 // preferences. Unknown future slots remain in trinkets for round-trip safety.
 inline std::string SlotKind(const std::string& slot) {
@@ -1001,6 +1073,14 @@ inline bool RepairPendingNames(Document& doc,const ComponentNameLookup& lookup){
     for(auto& [kind,parts]:doc.components)for(auto& part:parts)
         if(part.nameOrigin==NameOrigin::AutomaticPending)
             changed=ApplyGeneratedName(doc,kind,part,lookup,true)||changed;
+    return changed;
+}
+inline bool RepairAutomaticBaseBuildNames(Document& doc,const ComponentNameLookup& lookup){
+    bool changed=false;
+    const auto group=doc.components.find("base_build");
+    if(group!=doc.components.end())for(auto& part:group->second)
+        if(IsAutomaticName(part.nameOrigin))
+            changed=ApplyGeneratedName(doc,"base_build",part,lookup,true)||changed;
     return changed;
 }
 inline void RefreshEditedAutomaticNames(const Document& before,Document& after,const ComponentNameLookup& lookup){
