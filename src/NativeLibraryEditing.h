@@ -508,14 +508,26 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
 // Capture the metadata-sensitive component decision, independently of
 // cosmetic labels. A revision guard covers the immutable library graph;
 // this token additionally covers cached specialization-driven qualification.
-inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::vector<UnifiedChange>& changes){
-    Json plan=Json::array();
+using ContextWarningLookup=std::function<std::vector<std::string>(const Json&)>;
+inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::vector<UnifiedChange>& changes,
+    const Json& raw=Json::object(),const ContextWarningLookup& warnings={}){
+    Json plan={{"changes",Json::array()},{"warnings",warnings?Json(warnings(raw)):Json::array()}};
+    const auto selected=raw.value("id",std::string());
     for(const auto& change:changes){
         if(!Composable::IsRevenantContextKind(change.kind))continue;
-        Json candidates=Json::array();
+        Json candidates=Json::array(),ownerWarnings=Json::object();
         for(const auto& match:change.matches)candidates.push_back(match.id);
-        plan.push_back({{"kind",change.kind},{"source",change.oldId},{"payload",change.data},
-            {"reuse",std::move(candidates)},{"owners",Composable::EffectiveComponentUsers(doc,change.kind,change.oldId)}});
+        const auto owners=Composable::EffectiveComponentUsers(doc,change.kind,change.oldId);
+        if(warnings)for(const auto& id:owners){
+            if(id==selected)continue;
+            const auto* owner=Composable::FindLoadout(doc,id);
+            Json projected;std::string error;
+            if(!owner||!Composable::ProjectComponentContext(doc,*owner,change.kind,change.data,projected,error))
+                return Json(); // review cannot qualify the affected owner
+            ownerWarnings[id]=warnings(projected);
+        }
+        plan["changes"].push_back({{"kind",change.kind},{"source",change.oldId},{"payload",change.data},
+            {"reuse",std::move(candidates)},{"owners",owners},{"owner_warnings",std::move(ownerWarnings)}});
     }
     return plan;
 }
@@ -527,7 +539,7 @@ inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::ve
 inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
     const std::set<std::string>& sharedKinds,std::string& error,
     const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={},bool baseReferenceChanged=false,
-    const Json* reviewedSkillPlan=nullptr){
+    const Json* reviewedSkillPlan=nullptr,const ContextWarningLookup& warnings={}){
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
         const auto id=raw.value("id",std::string());
         auto* l=Composable::FindLoadout(next,id);
@@ -536,8 +548,11 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
         if(Composable::ProfessionOf(next,*l)!=raw.value("profession",std::string()))
             return Composable::Fail(err,"Cannot change profession of a referenced Loadout.");
         const auto changes=UnifiedChanges(next,*l,before,raw,context,baseReferenceChanged);
-        if(reviewedSkillPlan&&UnifiedSkillReviewPlan(next,changes)!=*reviewedSkillPlan)
-            return Composable::Fail(err,"Skill eligibility or reuse changed since review. Review the draft again.");
+        if(reviewedSkillPlan){
+            const auto current=UnifiedSkillReviewPlan(next,changes,raw,warnings);
+            if(current.is_null()||current!=*reviewedSkillPlan)
+                return Composable::Fail(err,"Skill eligibility, reuse or context warnings changed since review. Review the draft again.");
+        }
         l->metadata=PatchDraft(l->metadata,Composable::Metadata(before),Composable::Metadata(raw));
         for(const auto& change:changes){
             const auto& kind=change.kind;

@@ -464,6 +464,17 @@ int case_native_editing(int,char**) {
         assert(!Composable::ValidateOrdinarySkillTransition(Json::object(),draft,"Necromancer",34,true,admit,error,&source));
         draft=source;draft["skills"]["heal"]=100;
         assert(!Composable::ValidateOrdinarySkillTransition(Json::object(),draft,"Necromancer",34,true,admit,error,&source));
+        // An untouched provider refresh may introduce unknown recorded IDs,
+        // but its recorded-evidence exception never certifies a known wrong skill.
+        const auto context=[](const std::string&,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{return ids[2];};
+        auto old=source;old["name"]="Source";old["skills"]["heal"]=200;old["aquatic_skills"]["heal"]=0;
+        Composable::Document graph;assert(PutLoadout(graph,old,error,{},context));
+        auto accepted=graph;auto recorded=source;recorded["name"]="Source";
+        assert(PutUnifiedLoadout(accepted,recorded,{},error,{},context));
+        assert(Composable::ValidateEditedOrdinarySkills(graph,accepted,context,admit,error,&recorded));
+        recorded["skills"]["heal"]=100;
+        auto incompatible=graph;assert(PutUnifiedLoadout(incompatible,recorded,{},error,{},context));
+        assert(!Composable::ValidateEditedOrdinarySkills(graph,incompatible,context,admit,error,&recorded));
     }
     // Functional utility equivalence does not authorize exact native reuse.
     // Exercise both explicit editing decisions and the unified aggregate Save.
@@ -507,7 +518,12 @@ int case_native_editing(int,char**) {
         const auto beforeReview=Composable::ToJson(graph);
         assert(!PutUnifiedLoadout(graph,original,{},error,{},unresolved,false,&plan));
         assert(Composable::ToJson(graph)==beforeReview);
-        assert(PutUnifiedLoadout(graph,original,{},error,{},context,false,&plan));
+        const ContextWarningLookup beforeWarnings=[](const Json&){return std::vector<std::string>{};};
+        const ContextWarningLookup afterWarnings=[](const Json&){return std::vector<std::string>{"Newly verified warning"};};
+        const auto warningPlan=UnifiedSkillReviewPlan(graph,UnifiedChanges(graph,*Composable::FindLoadout(graph,"a"),baseline,original,context),original,beforeWarnings);
+        assert(!PutUnifiedLoadout(graph,original,{},error,{},context,false,&warningPlan,afterWarnings));
+        assert(Composable::ToJson(graph)==beforeReview);
+        assert(PutUnifiedLoadout(graph,original,{},error,{},context,false,&warningPlan,beforeWarnings));
         assert(ref("a")==first&&ref("b")==first&&ref("c")==second);
         assert(Composable::Find(graph,"skills",first)->data==firstPayload);
         assert(Composable::Find(graph,"skills",second)->data==secondPayload);

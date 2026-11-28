@@ -264,17 +264,22 @@ namespace AlterEgo {
     template<class Reverse> std::optional<uint32_t> ProjectRevenantPalette(
         const std::optional<RevenantActivePaletteEvidence>& evidence,
         uint32_t id,int env,int slot,const DecodedBuildLink& link,Reverse reverse){
+        if(env<0||env>1||slot<0||slot>4)return std::nullopt;
+        const auto current=WireLegendPaletteContext(link,env);
         if(evidence){
             const auto& row=(*evidence)[env*5+slot];
             if(row[1]==id){
-                if(row[2]==link.legends[env*2]&&row[3]==link.legends[env*2+1]&&row[4]==link.specs[2].spec_id)
+                if(row[2]==current[0]&&row[3]==current[1]&&row[4]==current[2]){
+                    if(row[0]&&!KnownLegendPaletteContext(current))return std::nullopt;
                     return row[0];
+                }
                 // A still-unresolved nonzero imported palette cannot safely
                 // become an empty slot just because another reference changed.
                 if(!id&&row[0])return std::nullopt;
             }
         }
         if(!id)return 0u;
+        if(!KnownLegendPaletteContext(current))return std::nullopt;
         const auto value=reverse(id);
         return value?std::optional<uint32_t>(value):std::nullopt;
     }
@@ -340,6 +345,9 @@ namespace AlterEgo {
                     target[i]=static_cast<uint16_t>(value);
                 }
             }
+            if(link.profession==PROF_REVENANT&&
+                std::any_of(target,target+5,[](uint16_t value){return value!=0;})&&
+                !KnownLegendPaletteContext(WireLegendPaletteContext(link,env)))return false;
             return true;
         };
         if(!bar(b.terrestrial_skills,link.terrestrial_skills,0)||

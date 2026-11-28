@@ -2837,7 +2837,9 @@ namespace AlterEgo {
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
         }
-        if(validateSkillEdit&&!Composable::ValidateEditedOrdinarySkills(before,next,GW2API::QualifiedEliteId,
+        // A private recorded provider refresh may retain unknown exact
+        // physical slots, not newly known-incompatible ordinary choices.
+        if((validateSkillEdit||sourceEvidence)&&!Composable::ValidateEditedOrdinarySkills(before,next,GW2API::QualifiedEliteId,
             CachedOrdinarySkillAdmission,error,sourceEvidence)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
@@ -3112,10 +3114,12 @@ namespace AlterEgo {
         json raw;SavedBuild baseline;
         if(!l||!Composable::Resolve(doc,*l,raw,error)||!DeserializeSavedBuild(raw,baseline))return false;
         const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
-        const auto warnings=RevenantContextWarnings(edited);
-        if(!warnings.empty())review.push_back({{"kind","revenant_context"},{"warnings",warnings}});
         const auto changes=NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged);
-        if(reviewedSkillPlan)*reviewedSkillPlan=NativeLibrary::UnifiedSkillReviewPlan(doc,changes);
+        const auto skillPlan=NativeLibrary::UnifiedSkillReviewPlan(doc,changes,edited,GW2API::RevenantContextWarnings);
+        if(skillPlan.is_null())return Composable::Fail(error,"Could not review the affected skill contexts.");
+        if(reviewedSkillPlan)*reviewedSkillPlan=skillPlan;
+        const auto& warnings=skillPlan.at("warnings");
+        if(!warnings.empty())review.push_back({{"kind","revenant_context"},{"warnings",warnings}});
         for(const auto& change:changes){
             if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             const bool shared=!change.oldId.empty()&&(change.owners>1||change.loadouts>1||change.setUsers>1);
@@ -3135,11 +3139,11 @@ namespace AlterEgo {
                     if(!owner)continue;
                     auto label=owner->metadata.value("name",id);
                     if(Composable::IsRevenantContextKind(change.kind)){
-                        json projected;
-                        if(Composable::ProjectComponentContext(doc,*owner,change.kind,change.data,projected,error)){
-                            const auto issues=RevenantContextWarnings(projected);
-                            for(const auto& issue:issues)label+="; "+issue;
-                        }else return false;
+                        for(const auto& planRow:skillPlan.at("changes")){
+                            if(planRow.value("kind",std::string())!=change.kind)continue;
+                            for(const auto& issue:planRow.at("owner_warnings").at(id))
+                                label+="; "+issue.get<std::string>();
+                        }
                     }
                     affected.push_back(label);
                 }
@@ -3171,7 +3175,7 @@ namespace AlterEgo {
             const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
-            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan);
+            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan,GW2API::RevenantContextWarnings);
         },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError);
     }
 

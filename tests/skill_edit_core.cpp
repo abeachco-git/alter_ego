@@ -40,6 +40,9 @@ int case_skill_edit_core(int,char**) {
         assert(!ProjectDerivedBuildLink(b,trait,palette,unresolvedLegend));
         auto oversizedLegend=[](int)->std::optional<uint32_t>{return 256;};
         assert(!ProjectDerivedBuildLink(b,trait,palette,oversizedLegend));
+        auto duplicateLegend=[](int)->std::optional<uint32_t>{return 13;};
+        assert(!ProjectDerivedBuildLink(b,trait,palette,duplicateLegend));
+        assert(!ProjectDerivedBuildLink(b,trait,palette,legend));
         auto knownLegend=[](int i)->std::optional<uint32_t>{return static_cast<uint32_t>(13+i);};
         InactiveLegendPalettes raw={1,0,65535,4,5,6};
         const InactiveLegendContext context={LegendPaletteContext{13,14,0},LegendPaletteContext{15,16,0}};
@@ -122,6 +125,14 @@ int case_skill_edit_core(int,char**) {
         assert(ProjectRevenantPalette(evidence,0,1,4,packet,reverse)==65535);
         assert(ProjectRevenantPalette(evidence,200,0,1,packet,reverse)==11);
         assert(!ProjectRevenantPalette(evidence,202,0,1,packet,reverse));
+        // Equal raw bytes with an unknown/duplicate pair are not qualified
+        // native link evidence, even though the original packet is retained.
+        auto unqualified=*evidence;
+        packet.legends[1]=packet.legends[0];
+        unqualified[0][3]=packet.legends[1];
+        assert(!ProjectRevenantPalette(unqualified,100,0,0,packet,reverse));
+        assert(!ProjectRevenantPalette(std::nullopt,200,0,1,packet,reverse));
+        packet.legends[1]=2;
         packet.companion_choices_known=false;
         auto partial=RecordRevenantActivePalettes(packet,[](auto...){return 100u;});
         assert(partial&&(*partial)[0][0]==11&&(*partial)[0][1]==0&&(*partial)[0][2]==256);
