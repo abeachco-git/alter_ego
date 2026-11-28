@@ -252,6 +252,8 @@ The AE2 shared build format originated with [PieOrCake's Alter Ego](https://gith
 
 ## Native library companion evidence (not AE2 wire extensions)
 
+**Approved internal ownership transition (Part 16C; pending):** the following native component ownership descriptions apply to the current runtime. Move Revenant active/inactive wire evidence and its exact provenance to the Legends-owned stance configuration with a deliberate current-format portable adapter/version transition. Do not change the supported external GW2/AE2/relay wire contract or reinterpret unknown/omitted evidence. Preserve ordered raw fields through import/export and local migration; older experimental formats alone may be retired.
+
 Native Library Skills components may additionally carry `rev_inactive_context`: two rows [legend 1 code, legend 2 code, third specialization ID], terrestrial then aquatic, exact wire bytes or an all-256 unknown row. The independent six-value `inactive_rev_skills` block remains unchanged, including older unqualified records. The original packet remains available; no AE2 wire layout change. Native Library Skills components may additionally carry `rev_active_palettes`: ten bounded evidence rows (terrestrial five, aquatic five), each `[palette, original projected skill ID, legend 1 code, legend 2 code, third specialization ID]`. Zero projected skill ID with nonzero palette indicates unresolved reference evidence, not an empty skill. Regeneration uses the raw palette only when the typed slot and context still match; the AE2 wire format is unchanged.
 
 The two legend context fields allow 256 only as a missing-source sentinel (never written to GW2 wire); its projected skill ID must be zero. A truncated active block supplies no complete evidence.
