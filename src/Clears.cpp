@@ -2252,7 +2252,7 @@ static void RenderVaultObjectiveRow(const VaultObjective& obj, float width) {
 }
 
 static void RenderVaultPeriodSection(int sectionIndex, const char* title,
-                                     const char* resetLabel, ImVec4 color,
+                                     const char* resetLabel,
                                      const VaultPeriod& period,std::chrono::system_clock::time_point seasonEnd)
 {
     // One heading for title, reset, claimed count and Astral Acclaim.
