@@ -1922,43 +1922,66 @@ static void RenderVaultAssistance(AlterEgo::VaultAssist::Options options, float 
         ImGui::TextDisabled("Copy a location, paste into in-game chat.");
         ImGui::EndPopup();
     }
-    ImGui::SetCursorScreenPos(ImVec2(p.x,p.y+lineH));
+    ImGui::SetCursorScreenPos(ImVec2(p.x,p.y+lineH+ImGui::GetStyle().ItemSpacing.y));
 }
 
-// Slim two-column row for a single vault objective.
-static void RenderVaultObjectiveRow(const VaultObjective& obj, float width) {
+// All three Vault periods share the same compact row geometry. Only the
+// fixed metadata and a useful title budget constrain grid column count.
+struct VaultRowMetrics {
+    float scale, height, tagWidth, pillWidth, progressWidth;
+    bool done;
+    std::string pill,progress;
+};
+static VaultRowMetrics MeasureVaultRow(const VaultObjective& obj){
+    VaultRowMetrics m{};
+    m.scale=ImGui::GetFontSize()/13.f;
+    m.height=std::max(26.f*m.scale,ImGui::GetTextLineHeight()+8.f*m.scale);
+    m.done=obj.claimed||obj.isDone();
+    m.tagWidth=obj.track.empty()?0.f:ImGui::CalcTextSize(obj.track.c_str()).x+8.f*m.scale;
+    m.pill="+"+std::to_string(obj.acclaim);
+    m.pillWidth=ImGui::CalcTextSize(m.pill.c_str()).x+10.f*m.scale;
+    if(!m.done&&obj.progress_complete>1){
+        m.progress=std::to_string(obj.progress_current)+"/"+std::to_string(obj.progress_complete);
+        m.progressWidth=ImGui::CalcTextSize(m.progress.c_str()).x+6.f*m.scale;
+    }
+    return m;
+}
+static float VaultRowMinimum(const VaultRowMetrics& m){
+    return 36.f*m.scale+m.tagWidth+m.pillWidth+m.progressWidth+100.f*m.scale;
+}
+// Compact single-line objective card, independent of period.
+static void RenderVaultObjectiveRow(const VaultObjective& obj,float width,const VaultRowMetrics& metrics) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 cmin = ImGui::GetCursorScreenPos();
-    float h = 26.0f;
+    const float scale=metrics.scale,h=metrics.height;
     ImVec2 cmax(cmin.x + width, cmin.y + h);
 
     // Claimed rewards are complete, including in older snapshots where
     // progress is absent. Completed entries stay green like Clears.
     const bool claimed = obj.claimed;
-    const bool done = claimed || obj.isDone();
+    const bool done = metrics.done;
     AlterEgo::CompletionTheme::DrawRow(dl, cmin, cmax, done, 2.0f);
     const float midY = cmin.y + h * 0.5f;
-    const float dotX = cmin.x + 10.0f;
+    const float dotX = cmin.x + 10.0f*scale;
     AlterEgo::CompletionTheme::DrawCompleteMark(
         dl, ImVec2(dotX, midY), done);
 
-    float padX = 8.0f;
+    float padX = 8.0f*scale;
     // Fixed gutter for the completion check: labels do not jump.
-    float tagX = cmin.x + 20.0f;
+    float tagX = cmin.x + 20.0f*scale;
     if (!obj.track.empty()) {
         ImVec2 tagSz = ImGui::CalcTextSize(obj.track.c_str());
         dl->AddText(ImVec2(tagX, midY - tagSz.y * 0.5f),
                     done ? IM_COL32(122, 146, 125, 230) : VaultTrackColor(obj.track),
                     obj.track.c_str());
-        tagX += tagSz.x + 8.0f;
+        tagX += metrics.tagWidth;
     }
 
     // Acclaim pill (right-aligned)
-    char pill[16];
-    snprintf(pill, sizeof(pill), "+%d", obj.acclaim);
-    ImVec2 pillSz = ImGui::CalcTextSize(pill);
-    float pillPadX = 5.0f, pillPadY = 2.0f;
-    float pillW = pillSz.x + pillPadX * 2;
+    const char* pill=metrics.pill.c_str();
+    ImVec2 pillSz=ImGui::CalcTextSize(pill);
+    float pillPadX=5.0f*scale,pillPadY=2.0f*scale;
+    float pillW=metrics.pillWidth;
     float pillH = pillSz.y + pillPadY * 2;
     ImVec2 pillMin(cmax.x - padX - pillW, midY - pillH * 0.5f);
     ImVec2 pillMax(pillMin.x + pillW, pillMin.y + pillH);
@@ -1986,28 +2009,15 @@ static void RenderVaultObjectiveRow(const VaultObjective& obj, float width) {
     // The gold unclaimed AA pill above is intentionally still prominent.
     const ImU32 titleCol = AlterEgo::CompletionTheme::Text(done);
 
-    ImVec2 titleSz = ImGui::CalcTextSize(obj.title.c_str());
-    float titleX = tagX;
-    float titleEndX = pillMin.x - 8.0f;
-
-    // If there's room and the obj is in-progress, show "N/M" right before the pill
-    char progBuf[24] = {0};
-    bool showProg = !done && obj.progress_complete > 1;
-    float progW = 0.0f;
-    if (showProg) {
-        snprintf(progBuf, sizeof(progBuf), "%d/%d", obj.progress_current, obj.progress_complete);
-        progW = ImGui::CalcTextSize(progBuf).x + 6.0f;
-    }
-    float titleClipEnd = titleEndX - progW;
-
-    dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleClipEnd, cmax.y), true);
-    dl->AddText(ImVec2(titleX, midY - titleSz.y * 0.5f), titleCol, obj.title.c_str());
-    dl->PopClipRect();
-
-    if (showProg) {
-        ImVec2 pSz = ImGui::CalcTextSize(progBuf);
-        dl->AddText(ImVec2(titleEndX - pSz.x, midY - pSz.y * 0.5f),
-            IM_COL32(150, 142, 120, 230), progBuf);
+    const float titleX=tagX,titleEndX=pillMin.x-8.f*scale;
+    const float titleClipEnd=titleEndX-metrics.progressWidth;
+    const float line=ImGui::GetTextLineHeight();
+    AlterEgo::UI::DrawEllipsizedText(dl,ImVec2(titleX,midY-line*.5f),
+        ImVec2(titleClipEnd,midY+line*.5f),titleCol,obj.title);
+    if(!metrics.progress.empty()){
+        const auto pSz=ImGui::CalcTextSize(metrics.progress.c_str());
+        if(titleEndX-pSz.x>=titleX)
+            dl->AddText(ImVec2(titleEndX-pSz.x,midY-pSz.y*.5f),IM_COL32(150,142,120,230),metrics.progress.c_str());
     }
 
     // Hit test (whole row) — tooltip with full title if it was truncated
@@ -2019,8 +2029,10 @@ static void RenderVaultObjectiveRow(const VaultObjective& obj, float width) {
             ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.58f, 1.0f), "Completed - reward claimed");
         else if (done)
             ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.45f, 1.0f), "Completed - reward unclaimed");
-        else
+        else {
             ImGui::TextDisabled("Not completed");
+            if(!metrics.progress.empty())ImGui::TextDisabled("Progress: %s",metrics.progress.c_str());
+        }
         ImGui::EndTooltip();
         // Hover never changes an unfinished row into a bordered cell.
     }
@@ -2076,21 +2088,26 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
         return;
     }
 
-    // Keep the two-column grid aligned even when only one objective in
-    // a pair has a second line. Narrow windows use one column.
-    const float availW = ImGui::GetContentRegionAvail().x - 4.0f;
-    const float gap = 6.0f;
-    float minimum=180.0f*ImGui::GetFontSize()/13.0f;
-    for(const auto& obj:period.objectives){
-        if(g_VaultHideComplete&&obj.claimed)continue;
-        minimum=std::max(minimum,ImGui::CalcTextSize(obj.title.c_str()).x+ImGui::CalcTextSize(obj.track.c_str()).x+96.0f*ImGui::GetFontSize()/13.0f);
-    }
-    const int columns=SL::Columns(g_VaultLayouts[sectionIndex],availW,minimum,gap,3);
-    const float cellW = ImMax(1.0f,(availW - gap * (columns-1)) / columns);
-    const int64_t utc = static_cast<int64_t>(std::time(nullptr));
+    // Two useful columns at ordinary widths, three only at generous widths.
+    // Titles ellipsize instead of changing the entire period's geometry.
+    const float scale=ImGui::GetFontSize()/13.f;
+    const float availW=std::max(1.f,ImGui::GetContentRegionAvail().x-4.f*scale);
+    const float gap=6.f*scale;
+    float minimum=280.f*scale;
     std::vector<size_t> visible;
-    for (size_t i = 0; i < period.objectives.size(); ++i)
-        if (!g_VaultHideComplete || !period.objectives[i].claimed) visible.push_back(i);
+    std::vector<VaultRowMetrics> metrics;
+    for(size_t i=0;i<period.objectives.size();++i){
+        const auto& obj=period.objectives[i];
+        if(g_VaultHideComplete&&obj.claimed)continue;
+        visible.push_back(i);metrics.push_back(MeasureVaultRow(obj));
+        minimum=std::max(minimum,VaultRowMinimum(metrics.back()));
+    }
+    const int columns=SL::CompactColumns(g_VaultLayouts[sectionIndex],availW,minimum,400.f*scale,gap);
+    const float cellW=std::max(1.f,(availW-gap*(columns-1))/columns);
+    const int64_t utc=static_cast<int64_t>(std::time(nullptr));
+    const float rowGap=4.f*scale;
+    // Native item advancement already includes spacing; no extra Dummy row.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(ImGui::GetStyle().ItemSpacing.x,rowGap));
     for (size_t i = 0; i < visible.size(); i += columns) {
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         float bottom = origin.y;
@@ -2099,7 +2116,7 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
             const auto& obj = period.objectives[index];
             ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),origin.y));
             ImGui::PushID(static_cast<int>(index));
-            RenderVaultObjectiveRow(obj,cellW);
+            RenderVaultObjectiveRow(obj,cellW,metrics[i+column]);
             auto options = VaultOptions(obj);
             if (!options.empty()) {
                 ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
@@ -2110,8 +2127,8 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
             ImGui::PopID();
         }
         ImGui::SetCursorScreenPos(ImVec2(origin.x,bottom));
-        ImGui::Dummy(ImVec2(0,2));
     }
+    ImGui::PopStyleVar();
 
     ImGui::Unindent(4.0f);
 }
@@ -2339,7 +2356,7 @@ static void SaveClearUiSettings() {
     } catch (...) {}
 }
 // Shared native heading target: collapse and context menu remain independent.
-enum class LayoutSection { Objectives, Bounties, Fractals, Wings, All };
+enum class LayoutSection { Objectives, Vault, Bounties, Fractals, Wings, All };
 static const char* LayoutDescription(SL::Mode mode,LayoutSection section){
     if(section==LayoutSection::Wings){
         if(mode==SL::Mode::Narrow)return "Wing heading above individual encounter rows.";
@@ -2358,6 +2375,7 @@ static const char* LayoutDescription(SL::Mode mode,LayoutSection section){
     }
     if(mode==SL::Mode::Narrow)return "One objective per row.";
     if(mode==SL::Mode::Medium)return "Prefer two columns; fall back when space is limited.";
+    if(section==LayoutSection::Vault)return "Prefer two compact columns; use three when there is generous space. Long titles show ellipses.";
     if(section==LayoutSection::Bounties)return "Prefer four columns; fall back when space is limited.";
     return "Prefer three columns; fall back when space is limited.";
 }
@@ -2382,7 +2400,7 @@ bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu){
         for(auto mode:{SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide}){
             const bool selected=vault?std::all_of(g_VaultLayouts.begin(),g_VaultLayouts.end(),[&](auto v){return v==mode;}):
                 std::all_of(g_ClearLayouts.begin(),g_ClearLayouts.end(),[&](auto v){return v==mode;});
-            if(LayoutChoice(mode,selected,vault?LayoutSection::Objectives:LayoutSection::All)){
+            if(LayoutChoice(mode,selected,vault?LayoutSection::Vault:LayoutSection::All)){
                 if(vault)g_VaultLayouts.fill(mode);else g_ClearLayouts.fill(mode);
                 changed=true;
             }
@@ -2436,7 +2454,7 @@ static bool RenderVaultSectionToggle(int index, const char* title,
         if (std::strftime(when, sizeof(when), "%a %b %d, %Y at %H:%M UTC", &utc))
             seasonTip="Wizard's Vault season ends: "+std::string(when);
     }
-    CompletionHeadingInteraction(g_VaultOpen[index],g_VaultLayouts[index],LayoutSection::Objectives,seasonTip.c_str());
+    CompletionHeadingInteraction(g_VaultOpen[index],g_VaultLayouts[index],LayoutSection::Vault,seasonTip.c_str());
     ImGui::PopID();
     ImGui::PopID();
     return g_VaultOpen[index];

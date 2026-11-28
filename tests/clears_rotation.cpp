@@ -18,6 +18,14 @@ int case_clears_rotation(int, char**) {
     assert(Columns(Mode::Narrow,1200,180,6)==1);
     assert(Columns(Mode::Medium,1200,180,6)==2);
     assert(Columns(Mode::Wide,350,180,6)==1);
+    // Shared compact objective policy, independent of objective text length.
+    assert(CompactColumns(Mode::Wide,1100,280,400,6)==2);
+    assert(CompactColumns(Mode::Wide,1212,280,400,6)==3);
+    assert(CompactColumns(Mode::Wide,565,280,400,6)==1);
+    assert(CompactColumns(Mode::Medium,1800,280,400,6)==2);
+    assert(CompactColumns(Mode::Narrow,1800,280,400,6)==1);
+    assert(CompactColumns(Mode::Wide,1100,560,400,6)==1);
+    assert(CompactColumns(Mode::Wide,1650,420,600,9)==2);
     assert(Pack(cards,1050,6,1).rows==4);
     std::vector<Card> chips;
     for(size_t i=0;i<7;++i)chips.push_back({i,30,true,true});

@@ -122,6 +122,19 @@ inline void Hint(const char* text){DetailTooltip(text,nullptr,TooltipBody);}
 inline void DisabledHint(const char* reason){
     if(reason&&*reason&&ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))Hint(reason);
 }
+// Native 1.80 ellipsis geometry for manually drawn single-line rows.
+// The owner retains its own hit target and full-text tooltip.
+inline bool DrawEllipsizedText(ImDrawList* draw,ImVec2 min,ImVec2 max,ImU32 color,const std::string& text){
+    const auto size=ImGui::CalcTextSize(text.c_str(),nullptr,false);
+    const bool clipped=size.x>max.x-min.x;
+    if(max.x<=min.x||max.y<=min.y||text.empty())return clipped;
+    draw->PushClipRect(min,max,true);
+    ImGui::PushStyleColor(ImGuiCol_Text,ImGui::ColorConvertU32ToFloat4(color));
+    ImGui::RenderTextEllipsis(draw,min,max,max.x,max.x,text.c_str(),text.c_str()+text.size(),&size);
+    ImGui::PopStyleColor();
+    draw->PopClipRect();
+    return clipped;
+}
 inline void ClippedTextHint(bool hovered,const std::string& label,float available){
     if(hovered&&!label.empty()&&ImGui::CalcTextSize(label.c_str()).x>available)Hint(label.c_str());
 }

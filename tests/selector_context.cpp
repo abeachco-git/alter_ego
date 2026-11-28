@@ -595,6 +595,27 @@ int case_selector_context(int, char**) {
     assert(scroll>0&&headerY==dayY);
     wheelFrame(mouse,0,false);wheelFrame(outside,0,false);wheelFrame(outside,0,false);
     assert(groupHeight<expandedHeight&&maxScroll==0);
+    // The canonical native ellipsis draws inside the supplied label bounds
+    // without creating a second item or moving the cursor.
+    io.MousePos=outside;io.MouseWheel=0;ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
+    ImGui::Begin("Compact objective geometry test");
+    const auto textStart=ImGui::GetCursorScreenPos();
+    auto* dl=ImGui::GetWindowDrawList();
+    const auto cursorBefore=ImGui::GetCursorScreenPos();
+    const float textHeight=ImGui::GetTextLineHeight();
+    assert(!DrawEllipsizedText(dl,textStart,ImVec2(textStart.x+220,textStart.y+textHeight),IM_COL32_WHITE,"Short"));
+    assert(DrawEllipsizedText(dl,ImVec2(textStart.x,textStart.y+20),ImVec2(textStart.x+100,textStart.y+20+textHeight),IM_COL32_WHITE,"Complete a Meta-Event or Events in Horn of Maguuma or Events in Shiverpeak Mountains"));
+    assert(DrawEllipsizedText(dl,textStart,textStart,IM_COL32_WHITE,"No width"));
+    assert(ImGui::GetCursorScreenPos().x==cursorBefore.x&&ImGui::GetCursorScreenPos().y==cursorBefore.y);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(6,4));
+    const auto rowStart=ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##one",ImVec2(160,26));
+    const float nextRow=ImGui::GetCursorScreenPos().y;
+    assert(nextRow-rowStart.y==30.f);
+    ImGui::InvisibleButton("##two",ImVec2(160,26));
+    ImGui::PopStyleVar();
+    ImGui::End();ImGui::Render();
     ImGui::DestroyContext();
     return 0;
 }

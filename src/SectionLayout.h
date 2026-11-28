@@ -24,6 +24,12 @@ inline int Columns(Mode mode,float width,float minimum,float gap,int wideLimit=4
     while(count<cap && (count+1)*minimum+count*gap<=width)++count;
     return count;
 }
+// Compact single-line grids can reserve a more generous width for three
+// columns than for two. Title length is deliberately not an input.
+inline int CompactColumns(Mode mode,float width,float minTwo,float minThree,float gap){
+    if(mode==Mode::Wide&&Columns(mode,width,std::max(minTwo,minThree),gap,3)==3)return 3;
+    return Columns(mode,width,minTwo,gap,2);
+}
 struct Card {
     std::size_t index;
     float minimum;
