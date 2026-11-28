@@ -36,7 +36,9 @@ def schema(path):
         if version == 8 and len(blocks) == 3:
             return version, list(reversed(blocks))
         # v9 adds typed nullable Skills specialization ownership.
-        if version == 9 and len(blocks) == 4:
+        # v10 widens the baseline skill-bar owner CHECK for Stances;
+        # the backed-up v9 rebuild is exercised by native regression tests.
+        if version in (9, 10) and len(blocks) == 4:
             return version, list(reversed(blocks))
         raise RuntimeError("Native library schema layout changed; update benchmark")
     if len(blocks) != version:
