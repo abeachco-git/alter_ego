@@ -12,9 +12,9 @@ enum class NavigationTarget { Page, LibraryRecord, InventoryItem, Skin, Achievem
 struct NavigationIntent {
     int page=-1,collection=-1,history=0,subview=-1,grouped=-1;
     NavigationTarget target=NavigationTarget::Page;
-    std::string id,kind;
+    std::string id{},kind{};
     uint32_t record=0;
-    CharacterIdentity::Selection character;
+    CharacterIdentity::Selection character{};
     static NavigationIntent LibraryRecord(int collection,const std::string& id,const std::string& kind={}){
         NavigationIntent n{1,collection};n.target=NavigationTarget::LibraryRecord;n.id=id;n.kind=kind;return n;
     }
