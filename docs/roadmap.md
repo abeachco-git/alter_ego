@@ -36,12 +36,6 @@ Remaining approved batch: targeted 9B.3 audit and narrowly evidenced corrections
 - [ ] **11C — Diagnostics:** per-dataset byte-size reporting beyond existing file sizes/counts, and integrity-check versus quick-check policy. Keep inspection explicit and off ordinary render paths.
 - [ ] **11D — Deferred decision:** journal policy review only after native contention measurements (development status).
 
-## Part 12 — Defect investigations and separate decisions
-
-- [ ] **12A — Inventory/Skins row activation:** intermittent missed clicks correlated with ArcDPS overlapping affected regions. Shared pitch/hit-target corrections already exist; reproduce with ArcDPS moved/hidden and another Nexus window before changes. No speculative picker rewrite or native-input bypass.
-- [ ] **12B — Windows Defender:** investigate if reproduced, using the exact DLL and detection details; CI does not establish antivirus clearance.
-- [ ] **12C — Fast Load (separate decision only):** whether Disabled should also disable native roster sampling. Currently sampling and location remain available intentionally; no changes to native loading, memory scanning or switch lifecycle without explicit approval.
-
 ## Part 13 — Proposed features (discussion before implementation)
 
 - [ ] **13A — Inventory facets:** wallet categories, armor weight, weapon subtype, level and tradeability where supported. Preserve typed currency/item distinctions and List versus Groups behavior.
