@@ -3173,8 +3173,10 @@ void RenderSavedItemTooltip(uint32_t itemId,uint32_t statId){
     },[]{},[]{});
     ImGui::EndTooltip();
 }
-static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq, const char* slotName) {
+static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq, const char* slotName,
+        const AlterEgo::UI::EquipmentText* row=nullptr) {
     ImGui::PushID(slotName);
+    const auto iconPos=ImGui::GetCursorScreenPos();
 
     if (!eq || eq->id == 0) {
         // Empty slot
@@ -3185,7 +3187,8 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         ImGui::GetWindowDrawList()->AddRect(
             pos, ImVec2(pos.x + ICON_SIZE, pos.y + ICON_SIZE),
             IM_COL32(80, 80, 80, 200));
-        ImGui::Dummy(ImVec2(ICON_SIZE, ICON_SIZE));
+        if(row)row->HitTarget("##equipment_row",false);
+        else ImGui::Dummy(ImVec2(ICON_SIZE, ICON_SIZE));
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
             ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s (Empty)", slotName);
@@ -3223,7 +3226,8 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         if (tex && tex->Resource) {
             ImVec4 borderColor = GetRarityColor(rarity);
             ImVec2 pos = ImGui::GetCursorScreenPos();
-            ImGui::Image(tex->Resource, ImVec2(ICON_SIZE, ICON_SIZE));
+            if(row)ImGui::GetWindowDrawList()->AddImage(tex->Resource,pos,ImVec2(pos.x+ICON_SIZE,pos.y+ICON_SIZE));
+            else ImGui::Image(tex->Resource, ImVec2(ICON_SIZE, ICON_SIZE));
             ImGui::GetWindowDrawList()->AddRect(
                 pos, ImVec2(pos.x + ICON_SIZE, pos.y + ICON_SIZE),
                 ImGui::ColorConvertFloat4ToU32(borderColor), 0.0f, 0, 2.0f);
@@ -3236,10 +3240,9 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             ImGui::GetWindowDrawList()->AddRect(
                 pos, ImVec2(pos.x + ICON_SIZE, pos.y + ICON_SIZE),
                 ImGui::ColorConvertFloat4ToU32(col), 0.0f, 0, 1.0f);
-            ImGui::Dummy(ImVec2(ICON_SIZE, ICON_SIZE));
-
-
+            if(!row)ImGui::Dummy(ImVec2(ICON_SIZE, ICON_SIZE));
         }
+        if(row)row->HitTarget("##equipment_row",false);
 
         // Same infusion-count badge as the saved Build Library gear view.
         // This is display-only; all equipment comparison remains separate.
@@ -3249,7 +3252,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         if (infusionCount > 0) {
             const std::string marker = "Inf " + std::to_string(infusionCount);
             const ImVec2 ts = ImGui::CalcTextSize(marker.c_str());
-            const ImVec2 pos = ImGui::GetItemRectMin();
+            const ImVec2 pos = iconPos;
             const ImVec2 badgePos(pos.x + ICON_SIZE - ts.x - 5.0f,
                                   pos.y + ICON_SIZE - ts.y - 3.0f);
             ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3424,14 +3427,14 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
     std::string name,rarity;ResolveEquipDisplay(eq,slot,name,rarity);
     const auto pos=ImGui::GetCursorScreenPos();
     const float width=ImGui::GetContentRegionAvail().x;
-    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot));
     AlterEgo::UI::EquipmentText text(pos,ICON_SIZE,width);
     if(eq&&eq->id){
         text.Line(name,ImGui::ColorConvertFloat4ToU32(GetRarityColor(rarity)));
         text.Line(BuildEquipSubtitle(eq),IM_COL32(150,142,120,230));
-        ImGui::PushID(slot);ImGui::PushID(static_cast<int>(eq->id));text.ContextTarget();AlterEgo::UI::EntityContext("##eq_text_actions",[&]{RenderEquipmentContextActions(ch,eq);});ImGui::PopID();ImGui::PopID();
     }else text.Line(name,ImGui::GetColorU32(ImGuiCol_TextDisabled));
-    text.Finish();
+    ImGui::PushID(slot);
+    RenderEquipmentSlot(ch,eq,SlotDisplayName(slot),&text);
+    ImGui::PopID();
 }
 
 // Draw a race silhouette as a semi-transparent background overlay
@@ -9083,6 +9086,7 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
     // Draw icon (same size as equipment panel)
     float iconSz = ICON_SIZE;
     ImVec2 pos = ImGui::GetCursorScreenPos();
+    AlterEgo::UI::EquipmentText text(pos,iconSz,ImGui::GetContentRegionAvail().x);
 
     // Try to render a real item icon
     uint32_t iconItemId = component&&(component->icon||component->upgradeOnly||
@@ -9106,7 +9110,7 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
             pos,
             ImVec2(pos.x + iconSz, pos.y + iconSz),
             ImGui::ColorConvertFloat4ToU32(borderColor), 0.0f, 0, 1.5f);
-        ImGui::Image(tex->Resource, ImVec2(iconSz, iconSz));
+        ImGui::GetWindowDrawList()->AddImage(tex->Resource,pos,ImVec2(pos.x+iconSz,pos.y+iconSz));
     } else {
         // Fallback: colored placeholder with slot initial
         ImU32 bgCol = disabled ? IM_COL32(30, 30, 30, 120) : (hasData ? IM_COL32(50, 45, 30, 200) : IM_COL32(40, 40, 40, 180));
@@ -9139,7 +9143,6 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
         ImGui::GetWindowDrawList()->AddText(
             ImVec2(pos.x + (iconSz - textSz.x) * 0.5f, pos.y + (iconSz - textSz.y) * 0.5f),
             textCol, initial);
-        ImGui::Dummy(ImVec2(iconSz, iconSz));
     }
 
     // Compact infusion count badge; hover over the gear icon for item names.
@@ -9156,34 +9159,8 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
         badgeDraw->AddText(badgePos, IM_COL32(160, 225, 255, 255), marker.c_str());
     }
 
-    // Only editable in edit mode; read-only gear can still show tooltips.
-    ImGui::SetCursorScreenPos(pos);
-    if(component&&component->choose){
-        if(ImGui::InvisibleButton("##icon",ImVec2(iconSz,iconSz)))component->choose();
-        if(component->selected||ImGui::IsItemHovered())
-            ImGui::GetWindowDrawList()->AddRect(pos,ImVec2(pos.x+iconSz,pos.y+iconSz),IM_COL32(227,196,122,255),0.f,0,2.f);
-    }else if (disabled || !editable) {
-        ImGui::Dummy(ImVec2(iconSz, iconSz));
-    } else if (ImGui::InvisibleButton("##icon", ImVec2(iconSz, iconSz))) {
-        AlterEgo::BuildGearSlot current;
-        if (it != build.gear.end()) current = it->second;
-        current.slot = slot;
-        OpenGearDialog(build.id, slot, current);
-    }
-    bool hovered = (component||!disabled) && ImGui::IsItemHovered();
-    bool clearAfter = false;
-    if(component&&component->context)AlterEgo::UI::EntityContext("##component_slot_context",component->context);
-    else if (editable && !disabled) RenderGearEditContext(build,slot,clearAfter);
-    // Apply only after the menu returns; iterators below must not refer to erased slots.
-    if (clearAfter) ClearGearSlot(build,slot,GearCopyField::All);
-    it = build.gear.find(slot);
-    gearSlot = it != build.gear.end() ? &it->second : nullptr;
-    hasStat = it != build.gear.end() && (it->second.stat_id || !it->second.stat_name.empty());
-    hasWeaponType = it != build.gear.end() && !it->second.weapon_type.empty();
-
     // Text is wrapped by the same responsive helper as live equipment.
-    bool isRelicSlot = (strcmp(slot, "Relic") == 0);
-    AlterEgo::UI::EquipmentText text(pos,iconSz,ImGui::GetContentRegionAvail().x);
+    const bool isRelicSlot = strcmp(slot,"Relic")==0;
 
     // Line 1: stat/slot name
     char line1[256] = {};
@@ -9214,10 +9191,6 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
         snprintf(line1, sizeof(line1), "%s", GearSlotDisplayName(slot));
         line1Col = IM_COL32(128, 128, 128, 255);
     }
-    auto savedGearActions=[&]{
-        RenderSavedGearEntityMenu(gearSlot,isRelicSlot,build.relic_id,build.relic_name);
-    };
-    if(!component&&!editable&&!disabled&&hasData)AlterEgo::UI::EntityContext("##saved_gear_name",savedGearActions);
     text.Line(line1,line1Col);
     if (!isRelicSlot && it != build.gear.end()) {
         text.Line(it->second.rune,IM_COL32(153,153,255,255));
@@ -9227,9 +9200,33 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
         }
     }
     if(component)for(const auto& line:component->lines)text.Line(line,IM_COL32(160,225,255,255));
-    if(component&&component->context){text.ContextTarget();AlterEgo::UI::EntityContext("##saved_gear_text",component->context);}
-    else if(!component&&!disabled&&hasData){text.ContextTarget();AlterEgo::UI::EntityContext("##saved_gear_text",savedGearActions);}
-    text.Finish();
+    // One hit target for artwork, placeholder and every wrapped text line.
+    const bool canEdit=component?bool(component->choose):editable&&!disabled;
+    const bool activated=text.HitTarget("##icon",canEdit);
+    const bool hovered=(component||!disabled)&&ImGui::IsItemHovered();
+    if(component&&canEdit&&(component->selected||hovered))
+        ImGui::GetWindowDrawList()->AddRect(pos,ImVec2(pos.x+iconSz,pos.y+iconSz),IM_COL32(227,196,122,255),0.f,0,2.f);
+    if(activated){
+        if(component)component->choose();
+        else{
+            AlterEgo::BuildGearSlot current;
+            if(gearSlot)current=*gearSlot;
+            current.slot=slot;OpenGearDialog(build.id,slot,current);
+        }
+    }
+    // Keep the native row as the context owner, and do not retain iterators
+    // across an action which may erase or replace the recorded slot.
+    bool clearAfter=false;
+    if(component&&component->context)AlterEgo::UI::EntityContext("##component_slot_context",component->context);
+    else if(!component&&!disabled&&editable)RenderGearEditContext(build,slot,clearAfter);
+    else if(!component&&!disabled&&(hasData||infusionCount||(gearSlot&&AlterEgo::GearEdit::HasRecordedGear(*gearSlot))))
+        AlterEgo::UI::EntityContext("##saved_gear_name",[&]{
+            RenderSavedGearEntityMenu(gearSlot,isRelicSlot,build.relic_id,build.relic_name);
+        });
+    if(clearAfter)ClearGearSlot(build,slot,GearCopyField::All);
+    it=build.gear.find(slot);gearSlot=it==build.gear.end()?nullptr:&it->second;
+    hasStat=gearSlot&&(gearSlot->stat_id||!gearSlot->stat_name.empty());
+    hasWeaponType=gearSlot&&!gearSlot->weapon_type.empty();
 
     // Tooltip
     if (hovered && isRelicSlot && (!build.relic_name.empty()||build.relic_id)) {

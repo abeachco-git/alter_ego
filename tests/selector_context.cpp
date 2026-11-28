@@ -1,4 +1,5 @@
 #include "../src/UIControls.h"
+#include "../src/EquipmentLayout.h"
 #include "../src/RefreshUI.h"
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
@@ -110,6 +111,49 @@ int case_selector_context(int, char**) {
     referenceFrame(labelHit,false,true);referenceFrame(labelHit,false,false);assert(clicked);
     referenceFrame(outside,false,false,false,260.f);referenceFrame(outside,false,false,false,260.f);
     referenceFrame(linkHit,false,false,false,260.f);assert(hovered);
+    // Shared equipment target: artwork and wrapped name use one native ID
+    // and one context menu; read-only rows never activate an editor.
+    ImVec2 equipmentIcon,equipmentName;int equipmentClicks=0,equipmentContexts=0;
+    ImGuiID equipmentId=0;
+    auto equipmentFrame=[&](ImVec2 mouse,bool left,bool right,bool editable,bool dismiss=false){
+        io.DeltaTime=1.f/60.f;io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=right;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(240,250));
+        ImGui::Begin("Equipment row interaction");
+        if(dismiss)ImGui::ClosePopupToLevel(0,true);
+        const auto pos=ImGui::GetCursorScreenPos();
+        EquipmentText text(pos,40.f,ImGui::GetContentRegionAvail().x);
+        text.Line("A long equipment name that wraps onto several separate lines",IM_COL32_WHITE);
+        text.Line("Stat and upgrade details",IM_COL32_WHITE);
+        if(text.HitTarget("##icon",editable))++equipmentClicks;
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        assert(a.x==pos.x&&a.y==pos.y&&b.y>=pos.y+40&&b.y>=text.y);
+        assert(b.x>=text.x+text.width-1.f);
+        if(editable){
+            const auto id=ImGui::GetCurrentWindow()->DC.LastItemId;
+            if(equipmentId)assert(id==equipmentId);
+            equipmentId=id;
+        }
+        equipmentIcon=ImVec2(a.x+15,a.y+15);
+        equipmentName=ImVec2(text.x+8,b.y-5);
+        EntityContext("##equipment_menu",[&]{++equipmentContexts;ImGui::TextUnformatted("Equipment");});
+        ImGui::TextUnformatted("Next row");
+        assert(ImGui::GetItemRectMin().y>=b.y);
+        ImGui::End();ImGui::Render();
+    };
+    equipmentFrame(outside,false,false,true);equipmentFrame(outside,false,false,true);
+    for(const auto hit:{equipmentIcon,equipmentName}){
+        equipmentFrame(hit,true,false,true);equipmentFrame(hit,false,false,true);
+    }
+    assert(equipmentClicks==2);
+    for(const auto hit:{equipmentIcon,equipmentName}){
+        const int before=equipmentContexts;
+        equipmentFrame(hit,false,true,true);equipmentFrame(hit,false,false,true);equipmentFrame(hit,false,false,true);
+        assert(equipmentContexts>before&&equipmentClicks==2);
+        equipmentFrame(outside,false,false,true,true);equipmentFrame(outside,false,false,true);
+    }
+    equipmentFrame(equipmentName,true,false,false);equipmentFrame(equipmentName,false,false,false);
+    assert(equipmentClicks==2);
     // A locked summary and a native selector occupy the same table row
     // even for a long label that would wrap in ordinary browsing.
     auto referenceHeight=[&](bool locked){

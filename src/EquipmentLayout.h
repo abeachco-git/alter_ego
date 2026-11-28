@@ -1,5 +1,5 @@
 #pragma once
-#include "AddonShared.h"
+#include "UIControls.h"
 #include "EquipmentChoiceCore.h"
 #include <algorithm>
 #include <string>
@@ -18,14 +18,14 @@ struct EquipmentText {
             ImVec2(x,y),color,value.c_str(),nullptr,width);
         y+=ImGui::CalcTextSize(value.c_str(),nullptr,false,width).y;
     }
-    void ContextTarget() const {
-        ImGui::SetCursorScreenPos(ImVec2(x,origin.y));
-        ImGui::Dummy(ImVec2(width,std::max(1.f,y-origin.y)));
-    }
-    void Finish() const{
-        const auto bottom=std::max(origin.y+icon,y);
-        ImGui::SetCursorScreenPos(ImVec2(origin.x,bottom));
-        ImGui::Dummy(ImVec2(0,0));
+    // Submit exactly one native item after drawing icon and wrapped text.
+    // Read-only rows retain hover/context without a left-click action.
+    bool HitTarget(const char* id,bool editable) const{
+        ImGui::SetCursorScreenPos(origin);
+        const ImVec2 size(std::max(1.f,x-origin.x+width),std::max(1.f,std::max(icon,y-origin.y)));
+        if(editable)return ImGui::InvisibleButton(id,size);
+        ImGui::Dummy(size);
+        return false;
     }
 };
 using EquipmentChoice::ArmorSection;

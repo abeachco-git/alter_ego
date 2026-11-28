@@ -706,17 +706,25 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
         if (kind == "armor" || kind == "weapons" || kind == "trinkets" || water) {
             const uint32_t id = AlterEgo::TooltipCore::FieldId(item,"item_id");
             const auto info = id ? AlterEgo::GW2API::GetItemInfo(id) : nullptr;
-            if (info && !info->icon_url.empty()) {
-                Texture_t* tex = AlterEgo::IconManager::GetOrRequestIcon(id,info->icon_url);
-                if (tex && tex->Resource) {
-                    ImGui::Image(tex->Resource, ImVec2(40, 40));
-                    ImGui::SameLine();
-                }
+            const std::string stored=item.contains("item_name")&&item.at("item_name").is_string()?item.at("item_name").get<std::string>():std::string{};
+            if(id||!stored.empty()){
+                const auto pos=ImGui::GetCursorScreenPos();
+                constexpr float size=40.f;
+                AlterEgo::UI::EquipmentText header(pos,size,ImGui::GetContentRegionAvail().x);
+                auto* texture=info&&!info->icon_url.empty()?AlterEgo::IconManager::GetOrRequestIcon(id,info->icon_url):nullptr;
+                auto* draw=ImGui::GetWindowDrawList();
+                const ImVec2 end(pos.x+size,pos.y+size);
+                if(texture&&texture->Resource)draw->AddImage(texture->Resource,pos,end);
+                else draw->AddRectFilled(pos,end,IM_COL32(55,55,65,220));
+                const auto name=info&&!info->name.empty()?info->name:!stored.empty()?stored:std::string("Item metadata pending");
+                header.Line(name,ImGui::GetColorU32(ImGuiCol_Text));
+                header.HitTarget("##native_exact_item_row",false);
+                const bool hovered=ImGui::IsItemHovered();
+                AlterEgo::UI::EntityContext("##native_exact_item",[&]{
+                    CopyEntityMenu(info&&!info->name.empty()?info->name:stored,AlterEgo::LINK_ITEM,id);
+                });
+                if(hovered&&info)RenderSavedItemTooltip(id,AlterEgo::TooltipCore::FieldId(item,"stat_id"));
             }
-            if(id)ImGui::TextWrapped("%s",info&&!info->name.empty()?info->name.c_str():"Item metadata pending");
-            else if(item.contains("item_name")&&item.at("item_name").is_string())ImGui::TextWrapped("%s",item.at("item_name").get_ref<const std::string&>().c_str());
-            if(info&&ImGui::IsItemHovered())RenderSavedItemTooltip(id,AlterEgo::TooltipCore::FieldId(item,"stat_id"));
-            if(id)AlterEgo::UI::EntityContext("##native_exact_item", [&]{CopyEntityMenu(info?info->name:std::string{},AlterEgo::LINK_ITEM,id);});
             if (weapon)
                 ComponentNativeWeaponChoice(item,data["gear"],profession,slot,panel);
             ImGui::TextUnformatted("Stats");
