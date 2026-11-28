@@ -177,7 +177,7 @@ int case_selector_context(int, char**) {
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(760,300));
         ImGui::Begin("Grouped header interaction");
-        if(dismiss){ImGui::ClosePopupToLevel(0,true);dropdown={};}
+        if(dismiss){if(GImGui->OpenPopupStack.Size>0)ImGui::ClosePopupToLevel(0,true);dropdown={};}
         if(ImGui::BeginTabBar("main tabs")){
             auto* bar=GImGui->CurrentTabBar;
             firstTab=ImGui::GetID("Characters");
