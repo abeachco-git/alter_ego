@@ -341,6 +341,8 @@ namespace AlterEgo {
         std::optional<InactiveLegendPalettes> inactive_rev_skills; // exact wire order; absent if not reported
         std::optional<InactiveLegendContext> rev_inactive_context; // independent original environment contexts
         std::optional<RevenantActivePaletteEvidence> rev_active_palettes; // conditional imported wire evidence
+        // Exact transient Stances projection including archived source contexts.
+        nlohmann::json rev_stance_source;
         std::vector<uint32_t> weapons;
         // Gear (user-entered)
         std::map<std::string, BuildGearSlot> gear; // slot name -> gear data
@@ -644,6 +646,7 @@ namespace AlterEgo {
         static uint32_t ResolveEditableRevenantPalette(uint16_t palette,uint32_t legend,int environment,int slot);
         static uint16_t ResolveRevenantSkillPalette(uint32_t skill,uint32_t legend,int environment,int slot);
         static bool HasRevenantPalettePair(uint16_t palette,uint32_t skill);
+        static bool TransitionDraftStances(SavedBuild& draft,const nlohmann::json& pairs,uint32_t previousThird);
         static SkillEdit::RetrievedSkillProjection ProjectLiveSkills(const BuildTemplate& build,bool aquatic);
         static void CaptureLiveSkills(const BuildTemplate& build,SavedBuild& saved);
         static uint16_t GetPaletteIdFromSkill(const std::string& profession, uint32_t skill_id);

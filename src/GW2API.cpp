@@ -2366,6 +2366,7 @@ namespace AlterEgo {
     }
 
     std::string GW2API::EncodeSavedBuildToChatLink(const SavedBuild& b) {
+        if(b.profession=="Revenant"&&SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source))return {};
         if((b.profession=="Ranger"&&(!SkillEdit::CompanionPairsRepresentable(b.CompanionSlots(false))||b.CompanionPayload(false).size()>4))||
            (b.profession=="Revenant"&&(!SkillEdit::CompanionPairsRepresentable(b.CompanionSlots(true))||b.CompanionPayload(true).size()>4)))return {};
         const auto link=ProjectDerivedBuildLink(b,
@@ -2531,6 +2532,20 @@ namespace AlterEgo {
         if(b.inactive_rev_skills)bj["inactive_rev_skills"]=*b.inactive_rev_skills;
         if(b.rev_inactive_context)bj["rev_inactive_context"]=*b.rev_inactive_context;
         if(b.rev_active_palettes)bj["rev_active_palettes"]=*b.rev_active_palettes;
+        if(b.profession=="Revenant"&&b.rev_stance_source.is_object()){
+            // Overlay exact raw evidence for omitted/trailing fields while
+            // retaining deliberate typed utility edits in the current bar.
+            for(const auto* key:{"skills","aquatic_skills"}){
+                if(!b.rev_stance_source.contains(key))continue;
+                const auto& raw=b.rev_stance_source.at(key);
+                if(!raw.is_object())continue;
+                const auto slots=SkillEdit::JsonDisplayBar(raw);
+                const json baseline={{"heal",slots[0].id},{"utilities",{slots[1].id,slots[2].id,slots[3].id}},{"elite",slots[4].id}};
+                bj[key]=NativeLibrary::PatchDraft(raw,baseline,bj.at(key));
+            }
+            for(const auto* key:{"rev_stance_archive","rev_unresolved"})
+                if(b.rev_stance_source.contains(key))bj[key]=b.rev_stance_source.at(key);
+        }
         if (!b.weapons.empty()) bj["weapons"] = b.weapons;
 
         if (!b.gear.empty()) {
@@ -2687,6 +2702,7 @@ namespace AlterEgo {
         // but cannot become a typed protocol value by truncation.
         b.inactive_rev_skills=SkillEdit::ReadInactivePalettes(bj);
         b.rev_inactive_context=SkillEdit::ReadInactiveLegendContext(bj);
+        if(b.profession=="Revenant")b.rev_stance_source=SkillEdit::StancePayload(bj);
         if (bj.contains("weapons") && bj["weapons"].is_array()) {
             for (const auto& w : bj["weapons"])
                 b.weapons.push_back(w.get<uint32_t>());
@@ -3032,6 +3048,26 @@ namespace AlterEgo {
         const auto context=QualifiedEliteContext(profession,specs);
         if(!context)return std::nullopt;
         return context->empty()?0u:specs[2];
+    }
+    bool GW2API::TransitionDraftStances(SavedBuild& draft,const json& pairs,uint32_t previousThird){
+        if(draft.profession!="Revenant")return false;
+        auto raw=SerializeSavedBuild(draft);
+        auto stance=SkillEdit::StancePayload(raw);
+        // A missing raw source bar is not an explicit empty configuration.
+        if(draft.rev_stance_source.is_object())for(const auto* key:{"skills","aquatic_skills"})
+            if(!draft.rev_stance_source.contains(key)&&!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(stance.value(key,json::object()))))stance.erase(key);
+        if(!SkillEdit::TransitionStanceContext(stance,pairs,previousThird,draft.specializations[2].spec_id))return false;
+        for(const auto* key:{"legend_codes","skills","aquatic_skills","rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved"}){
+            if(stance.contains(key))raw[key]=stance.at(key);else raw.erase(key);
+        }
+        SavedBuild projected;
+        if(!DeserializeSavedBuild(raw,projected))return false;
+        draft.terrestrial_skills=projected.terrestrial_skills;draft.aquatic_skills=projected.aquatic_skills;
+        std::copy(std::begin(projected.legend_codes),std::end(projected.legend_codes),std::begin(draft.legend_codes));
+        draft.legends_recorded=projected.legends_recorded;draft.legends_source_slots=std::move(projected.legends_source_slots);
+        draft.rev_active_palettes=projected.rev_active_palettes;draft.inactive_rev_skills=projected.inactive_rev_skills;
+        draft.rev_inactive_context=projected.rev_inactive_context;draft.rev_stance_source=std::move(projected.rev_stance_source);
+        return true;
     }
     unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous,bool explicitReferenceChange,
         SkillEdit::DraftSkillPruning* automaticPruning){

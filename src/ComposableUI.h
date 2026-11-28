@@ -551,6 +551,9 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
         RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
         RenderProfessionPairSection(legend,slots,false,{},[&](size_t env,size_t position){
             namespace SE=AlterEgo::SkillEdit;
+            if(SE::UnresolvedStanceEnvironments(data)&(1u<<env)){
+                ImGui::TextDisabled("Configuration unresolved; previous context retained.");return;
+            }
             if(position==0){
                 const auto* key=env?"aquatic_skills":"skills";
                 const bool malformed=data.contains(key)&&!data.at(key).is_object();

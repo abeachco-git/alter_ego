@@ -496,6 +496,29 @@ int case_native_editing(int,char**) {
         auto invalidGraph=incompatible;
         Composable::Find(invalidGraph,"legends",capturedId)->data=invalidOrder;
         assert(!Composable::ValidateEditedRevenantContext(incompatible,invalidGraph,context,canonical,error,resolve,reverse));
+        // Context transitions preserve exact old evidence and isolate
+        // environments. Returning restores the archived configuration.
+        auto transition=original;
+        assert(SkillEdit::TransitionStanceContext(transition,Json::array({1,6,3,4}),34,34));
+        assert(SkillEdit::UnresolvedStanceEnvironments(transition)==1);
+        assert(transition["skills"]["utilities"]==Json::array({0,0,0}));
+        assert(transition["aquatic_skills"]==original["aquatic_skills"]);
+        assert(transition["rev_active_palettes"][6]==original["rev_active_palettes"][6]);
+        assert(transition["rev_stance_archive"][0]["bar"]==original["skills"]);
+        auto transitionedGraph=graph;Composable::Find(transitionedGraph,"legends",stance)->data=transition;
+        assert(Composable::ValidateEditedRevenantContext(graph,transitionedGraph,context,canonical,error,resolve,reverse));
+        auto forged=transition;forged["skills"]["heal"]=999;
+        Composable::Find(transitionedGraph,"legends",stance)->data=forged;
+        assert(!Composable::ValidateEditedRevenantContext(graph,transitionedGraph,context,canonical,error,resolve,reverse));
+        auto intermediate=transition;
+        assert(SkillEdit::TransitionStanceContext(intermediate,Json::array({2,6,3,4}),34,34));
+        assert(intermediate["rev_stance_archive"]==transition["rev_stance_archive"]);
+        assert(SkillEdit::TransitionStanceContext(intermediate,original["legend_codes"],34,34));
+        assert(intermediate==original);
+        transitionedGraph=graph;
+        assert(Composable::CopyEditedForLoadout(transitionedGraph,"order","legends","private-transition","Private transition",transition,error));
+        assert(Composable::ValidateEditedRevenantContext(graph,transitionedGraph,context,canonical,error,resolve,reverse));
+        assert(Composable::Find(transitionedGraph,"legends",stance)->data==original);
         // A mismatching second owner prevents shared mutation, even if the
         // first owner qualifies. The existing imported graph is not rewritten.
         auto mixed=graph;

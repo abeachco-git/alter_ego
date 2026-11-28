@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include <cstdint>
 #include <optional>
 #include <array>
@@ -410,6 +411,148 @@ template<class Json> uint32_t ThirdSpecialization(const Json& raw) {
     const auto& specs=raw.at("specializations");
     if(!specs.is_array()||specs.size()<3||!specs[2].is_object()||!specs[2].contains("id"))return 0;
     return JsonDisplaySlot(specs[2].at("id")).id;
+}
+// Context archive: active projection remains the existing typed skill bars.
+// The archive is original contextual evidence owned exclusively by Stances.
+// No inferred utility order or wire values are produced on a transition.
+template<class Json> Json StancePayload(const Json& data){
+    Json result=Json::object();
+    for(const auto* key:{"legend_codes","skills","aquatic_skills","rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved"})
+        if(data.contains(key))result[key]=data.at(key);
+    return result;
+}
+template<class Json> unsigned UnresolvedStanceEnvironments(const Json& data){
+    return data.contains("rev_unresolved")?JsonDisplaySlot(data.at("rev_unresolved"),3).id:0;
+}
+template<class Json> Json StancePairContext(const Json& pairs,size_t env,uint32_t third){
+    Json result=Json::array();
+    for(size_t i=0;i<2;++i)result.push_back(pairs.is_array()&&pairs.size()>env*2+i?pairs[env*2+i]:Json());
+    result.push_back(third);
+    return result;
+}
+template<class Json> bool ValidStanceArchive(const Json& data){
+    if(data.contains("rev_unresolved")){
+        const auto slot=JsonDisplaySlot(data.at("rev_unresolved"),3);
+        if(slot.evidence==SlotEvidence::Unrecorded||!slot.id)return false;
+    }
+    if(!data.contains("rev_stance_archive"))return true;
+    const auto& archive=data.at("rev_stance_archive");
+    if(!archive.is_array()||archive.empty()||archive.size()>128)return false;
+    std::set<std::string> keys;
+    for(const auto& row:archive){
+        if(!row.is_object()||!row.contains("environment")||!row.contains("context")||
+            JsonDisplaySlot(row.at("environment"),1).evidence==SlotEvidence::Unrecorded)return false;
+        const auto& context=row.at("context");
+        if(!context.is_array()||context.size()!=3||!JsonDisplaySlot(context[2],255).id)return false;
+        for(size_t i=0;i<2;++i)if(!context[i].is_null()&&
+            JsonDisplaySlot(context[i],255).evidence==SlotEvidence::Unrecorded&&
+            !(context[i].is_string()&&!context[i].template get_ref<const std::string&>().empty()&&
+              context[i].template get_ref<const std::string&>().size()<=256))return false;
+        if(!keys.insert(row.at("environment").dump()+":"+context.dump()).second)return false;
+        for(auto it=row.begin();it!=row.end();++it){
+            if(it.key()=="environment"||it.key()=="context")continue;
+            if(it.key()=="bar"){
+                if(!it.value().is_object())return false;
+                for(const auto* field:{"heal","elite"})if(it.value().contains(field)&&
+                    JsonDisplaySlot(it.value().at(field)).evidence==SlotEvidence::Unrecorded)return false;
+                if(it.value().contains("utilities")){
+                    const auto& utilities=it.value().at("utilities");
+                    if(!utilities.is_array()||utilities.size()>32)return false;
+                    for(const auto& id:utilities)if(JsonDisplaySlot(id).evidence==SlotEvidence::Unrecorded)return false;
+                }
+            }else if(it.key()=="active"){
+                if(!it.value().is_array()||it.value().size()!=5)return false;
+                Json probe=Json::object();probe["rev_active_palettes"]=RevenantActivePaletteEvidence{};
+                for(size_t i=0;i<5;++i)probe["rev_active_palettes"][i]=it.value()[i];
+                if(!ReadPaletteEvidence(probe))return false;
+            }else if(it.key()=="inactive"){
+                if(!it.value().is_array()||it.value().size()!=3)return false;
+                for(const auto& id:it.value())if(JsonDisplaySlot(id,UINT16_MAX).evidence==SlotEvidence::Unrecorded)return false;
+            }else if(it.key()=="inactive_context"){
+                Json rows=Json::array({it.value(),it.value()});
+                if(!ParseInactiveLegendContext(rows))return false;
+            }else return false;
+        }
+    }
+    return true;
+}
+// Archive only the environment whose exact pair or third specialization
+// changes; the other environment is untouched. An unresolved intermediate
+// context has no configuration to archive. Restore only an exact prior key.
+template<class Json> bool TransitionStanceContext(Json& data,const Json& nextPairs,uint32_t previousThird,uint32_t nextThird){
+    if(!data.is_object()||!nextPairs.is_array()||!previousThird||!nextThird||
+        previousThird>255||nextThird>255||!ValidStanceArchive(data))return false;
+    const auto previousPairs=data.value("legend_codes",Json::array());
+    if(!previousPairs.is_array())return false;
+    auto next=data;
+    auto archive=next.value("rev_stance_archive",Json::array());
+    unsigned unresolved=UnresolvedStanceEnvironments(next);
+    const auto active=ReadPaletteEvidence(next);
+    const auto inactive=ReadInactivePalettes(next);
+    const auto inactiveContext=ReadInactiveLegendContext(next);
+    if((next.contains("rev_active_palettes")&&!active)||(next.contains("inactive_rev_skills")&&!inactive)||
+       (next.contains("rev_inactive_context")&&!inactiveContext))return false;
+    for(size_t env=0;env<2;++env){
+        const auto oldContext=StancePairContext(previousPairs,env,previousThird);
+        const auto newContext=StancePairContext(nextPairs,env,nextThird);
+        if(oldContext==newContext)continue;
+        const auto bit=1u<<env;
+        const auto* key=env?"aquatic_skills":"skills";
+        auto matches=[&](const Json& row,const Json& context){
+            return JsonDisplaySlot(row.at("environment"),1).id==env&&row.at("context")==context;
+        };
+        if(!(unresolved&bit)){
+            Json row={{"environment",env},{"context",oldContext}};
+            if(next.contains(key))row["bar"]=next.at(key);
+            if(active){
+                row["active"]=Json::array();
+                for(size_t i=0;i<5;++i)row["active"].push_back((*active)[env*5+i]);
+            }
+            if(inactive)row["inactive"]=Json::array({(*inactive)[env*3],(*inactive)[env*3+1],(*inactive)[env*3+2]});
+            if(inactiveContext)row["inactive_context"]=(*inactiveContext)[env];
+            if(row.size()>2){
+                const auto old=std::find_if(archive.begin(),archive.end(),[&](const Json& item){return matches(item,oldContext);});
+                if(old!=archive.end())*old=std::move(row);else archive.push_back(std::move(row));
+            }
+        }
+        const auto found=std::find_if(archive.begin(),archive.end(),[&](const Json& item){return matches(item,newContext);});
+        Json restored=found==archive.end()?Json::object():*found;
+        if(found!=archive.end())archive.erase(found);
+        // Only the archived exact context can restore a bar. New pair
+        // selection is valid but its utility order remains unresolved.
+        if(restored.contains("bar"))next[key]=restored.at("bar");
+        else if(next.contains(key)){
+            next[key]=Json{{"heal",0},{"utilities",Json::array({0,0,0})},{"elite",0}};
+        }
+        if(active||restored.contains("active")){
+            if(!next.contains("rev_active_palettes"))next["rev_active_palettes"]=RevenantActivePaletteEvidence{};
+            for(size_t i=0;i<5;++i)next["rev_active_palettes"][env*5+i]=restored.contains("active")?
+                restored.at("active")[i]:Json(std::array<uint32_t,5>{});
+        }
+        if(inactive||restored.contains("inactive")){
+            if(!next.contains("inactive_rev_skills"))next["inactive_rev_skills"]=InactiveLegendPalettes{};
+            for(size_t i=0;i<3;++i)next["inactive_rev_skills"][env*3+i]=restored.contains("inactive")?
+                restored.at("inactive")[i]:Json(0);
+        }
+        if(inactiveContext||restored.contains("inactive_context")){
+            if(!next.contains("rev_inactive_context"))next["rev_inactive_context"]=UnknownInactiveLegendContext;
+            next["rev_inactive_context"][env]=restored.contains("inactive_context")?
+                restored.at("inactive_context"):Json(UnknownLegendPaletteContext);
+        }
+        if(restored.empty())unresolved|=bit;else unresolved&=~bit;
+    }
+    // Retire only wholly empty generated evidence arrays when no archived
+    // source required their presence; retain exact rows on the other side.
+    if(archive.empty())next.erase("rev_stance_archive");else{
+        std::sort(archive.begin(),archive.end(),[](const Json& a,const Json& b){
+            return a.at("environment").dump()+":"+a.at("context").dump()<b.at("environment").dump()+":"+b.at("context").dump();
+        });
+        next["rev_stance_archive"]=std::move(archive);
+    }
+    if(unresolved)next["rev_unresolved"]=unresolved;else next.erase("rev_unresolved");
+    next["legend_codes"]=nextPairs;
+    if(!ValidStanceArchive(next))return false;
+    data=std::move(next);return true;
 }
 // Recorded utility permutations preserve exact palette bytes and their source
 // context. The resolver must positively identify the same skill in its new

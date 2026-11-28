@@ -1029,6 +1029,9 @@ static void RenderComponentNativeEditor(const std::string& kind,
             const auto ownerSlots=AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255);
             for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))ownerThirds.push_back(QualifiedStanceOwnerThird(specs,ownerSlots));
             const auto configuration=[&](size_t env,size_t position){
+                if(AlterEgo::SkillEdit::UnresolvedStanceEnvironments(data)&(1u<<env)){
+                    ImGui::TextDisabled("Configuration unresolved; previous context retained.");return;
+                }
                 if(position==0){
                     ImGui::TextDisabled("Recorded template skills");
                     ComponentNativeSkillBar(data,env?"aquatic_skills":"skills","Revenant",{},false,false);
@@ -1038,10 +1041,19 @@ static void RenderComponentNativeEditor(const std::string& kind,
                     RenderRecordedStanceUtilityActions(data,env,true,ownerThirds);
                 }else ImGui::TextDisabled("Utility order not recorded");
             };
-            if(AlterEgo::Composable::HasRecordedStanceSkills(data)){
-                auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255);
-                RenderProfessionPairSection(true,slots,false,{},configuration);
-                ImGui::TextDisabled("Changing recorded stance pairs requires contextual requalification.");
+            const auto third=!ownerThirds.empty()&&ownerThirds.front()&&std::all_of(ownerThirds.begin(),ownerThirds.end(),
+                [&](const auto& value){return value==ownerThirds.front();})?ownerThirds.front():std::nullopt;
+            if(third){
+                auto slots=ownerSlots;
+                if(const auto changed=RenderProfessionPairSection(true,slots,true,ComponentUIEliteContexts(kind,id),configuration)){
+                    auto pairs=data.value("legend_codes",ComponentJson::array());
+                    for(size_t i=0;i<4;++i)if(changed&(1u<<i))AlterEgo::SkillEdit::SetCompanionPayloadSlot(pairs,i,slots.values[i]);
+                    if(!AlterEgo::SkillEdit::TransitionStanceContext(data,pairs,*third,*third)&&APIDefs)
+                        APIDefs->GUI_SendAlert("Stance context could not be preserved; draft unchanged.");
+                }
+            }else if(AlterEgo::Composable::HasRecordedStanceSkills(data)||data.contains("rev_stance_archive")||data.contains("rev_unresolved")){
+                auto slots=ownerSlots;RenderProfessionPairSection(true,slots,false,{},configuration);
+                ImGui::TextDisabled("A verified common owner context is required for recorded stance changes.");
             }else ComponentNativeProfessionPair(data,"legend_codes",AlterEgo::Composable::kStancesLabel,true,true,ComponentUIEliteContexts(kind,id),configuration);
             if(data.contains("inactive_rev_skills")&&!AlterEgo::SkillEdit::ReadInactivePalettes(data))
                 ImGui::TextDisabled("Unrecognized inactive utility order; retained");

@@ -10225,9 +10225,11 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         const std::vector<AlterEgo::SkillEdit::EliteContext> contexts=legend?
             std::vector<AlterEgo::SkillEdit::EliteContext>{AlterEgo::GW2API::RevenantEliteContext({skillSrc.specializations[0].spec_id,skillSrc.specializations[1].spec_id,skillSrc.specializations[2].spec_id})}:
             std::vector<AlterEgo::SkillEdit::EliteContext>{};
-        const bool recordedStances=legend&&AlterEgo::Composable::HasRecordedStanceSkills(RevenantTypedContext(skillSrc,slots));
-        if(g_LibEditMode&&recordedStances)ImGui::TextDisabled("Changing recorded stance pairs requires contextual requalification.");
+        const bool stanceContextKnown=!legend||contexts.front().has_value();
         const auto renderConfiguration=[&](size_t env,size_t position){
+            if(AlterEgo::SkillEdit::UnresolvedStanceEnvironments(skillSrc.rev_stance_source)&(1u<<env)){
+                ImGui::TextDisabled("Configuration unresolved; previous context retained.");return;
+            }
             if(position==0){
                 const auto& bar=env?skillSrc.aquatic_skills:skillSrc.terrestrial_skills;
                 const auto recorded=AlterEgo::SkillEdit::WithPaletteBar(AlterEgo::SkillEdit::DisplayBar(bar),skillSrc.rev_active_palettes,env!=0);
@@ -10243,18 +10245,18 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 if(g_LibEditMode)RenderLoadoutStanceUtilityActions(g_EditDraft,env,true);
             }else if(g_LibEditMode||slots.values[env*2+1])ImGui::TextDisabled("Utility order not recorded");
         };
-        if(const auto changed=RenderProfessionPairSection(legend,slots,g_LibEditMode&&!recordedStances,contexts,renderConfiguration)){
+        if(const auto changed=RenderProfessionPairSection(legend,slots,g_LibEditMode&&stanceContextKnown,contexts,renderConfiguration)){
             auto payload=skillSrc.CompanionPayload(legend);
             for(int i=0;i<4;++i)if(changed&(1u<<i)){
                 const auto id=slots.values[i];
                 AlterEgo::SkillEdit::SetCompanionPayloadSlot(payload,i,id);
-                if(legend)g_EditDraft.legend_codes[i]=static_cast<uint8_t>(id);
-                else if(i<2)g_EditDraft.pets.terrestrial[i]=id;
-                else g_EditDraft.pets.aquatic[i-2]=id;
+                if(!legend&&i<2)g_EditDraft.pets.terrestrial[i]=id;
+                else if(!legend)g_EditDraft.pets.aquatic[i-2]=id;
             }
-            if(legend){g_EditDraft.legends_recorded=true;g_EditDraft.legends_source_slots=std::move(payload);}
-            else{g_EditDraft.pets_recorded=true;g_EditDraft.pets_source_slots=std::move(payload);}
-            MarkEditDirty();
+            if(legend){
+                if(AlterEgo::GW2API::TransitionDraftStances(g_EditDraft,payload,g_EditDraft.specializations[2].spec_id))MarkEditDirty();
+                else if(APIDefs)APIDefs->GUI_SendAlert("Stance context could not be preserved; draft unchanged.");
+            }else{g_EditDraft.pets_recorded=true;g_EditDraft.pets_source_slots=std::move(payload);MarkEditDirty();}
         }
         if(legend)RenderRevenantContextWarnings(RevenantTypedContext(skillSrc,slots));
     }
