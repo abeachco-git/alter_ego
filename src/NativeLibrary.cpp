@@ -107,6 +107,18 @@ Snapshot Repository::ReadUnlocked() {
             snapshot.loadouts.equipment_sets.push_back(std::move(set));
         }
     }
+    if(schema<10){
+        // Historical Revenant conversion was explicitly retired. Detect even
+        // unused records before a protected rebuild can touch existing tables.
+        for(const auto& [kind,parts]:snapshot.loadouts.components)for(const auto& part:parts){
+            const auto profession=Composable::StoredSkillsProfession(part.data);
+            const bool unresolvedRevEvidence=kind=="skills"&&profession.empty()&&
+                (part.data.contains("rev_active_palettes")||part.data.contains("rev_inactive_context")||
+                 part.data.contains("inactive_rev_skills"));
+            if(kind=="legends"||((kind=="base_build"||kind=="skills")&&profession=="Revenant")||unresolvedRevEvidence)
+                throw Database::Error(SQLITE_CONSTRAINT,"Historical Revenant record '"+part.name+"' requires review before the Stances schema upgrade; original library retained.");
+        }
+    }
     ValidateSnapshot(snapshot,schema>=8);
     return snapshot;
 }
@@ -245,7 +257,8 @@ DROP TABLE library_state;
         UpgradeSchema(db_,7);
         UpgradeSchema(db_,8);
         UpgradeSchema(db_,9);
-        db_.Exec("PRAGMA user_version=9");
+        UpgradeSchema(db_,10);
+        db_.Exec("PRAGMA user_version=10");
         Snapshot empty;
         CommitUnlocked(empty,after);
         Run(db_,"UPDATE library_state SET revision=? WHERE singleton=1",{before.revision+(graphChanged?1:0)});

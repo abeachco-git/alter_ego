@@ -993,7 +993,7 @@ static void RenderComponentNativeEditor(const std::string& kind,
         if(editable)RenderComponentProfessionChoice(profession,[&](const std::string& choice){
             if(profession!=choice)data.erase("skills_elite_id");
             profession=choice;data["profession"]=choice;
-        });
+        },true);
         RenderComponentSkillSpecialization(data,profession);
         if(Composable::InferSkillsProfession(data,GW2API::CachedSkillProfessions,profession).conflict)
             ImGui::TextWrapped("Recorded skills disagree with the selected profession. Review the skill selections.");
@@ -1023,7 +1023,17 @@ static void RenderComponentNativeEditor(const std::string& kind,
             else if(!qualification.required->empty())ImGui::TextDisabled("Requires %s",qualification.required->c_str());
             else ImGui::TextDisabled("Compatible with all Revenant specializations");
         }
-        ComponentNativeProfessionPair(data,AlterEgo::Composable::CompanionField(kind),kind=="pets"?"Pets":AlterEgo::Composable::kStancesLabel,kind=="legends",true,ComponentUIEliteContexts(kind,id));
+        if(kind=="legends"&&AlterEgo::Composable::HasRecordedStanceSkills(data)){
+            auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255);
+            RenderProfessionPairSection(true,slots,false);
+            ImGui::TextDisabled("Recorded configuration is read-only until contextual editing is available.");
+        }else ComponentNativeProfessionPair(data,AlterEgo::Composable::CompanionField(kind),kind=="pets"?"Pets":AlterEgo::Composable::kStancesLabel,kind=="legends",true,ComponentUIEliteContexts(kind,id));
+        if(kind=="legends"){
+            ComponentNativeSkillBar(data,"skills","Revenant",{},false);
+            ComponentNativeSkillBar(data,"aquatic_skills","Revenant",{},false);
+            if(const auto inactive=AlterEgo::SkillEdit::ReadInactivePalettes(data))
+                RenderInactiveRevenantOrder(*inactive,AlterEgo::SkillEdit::ReadInactiveLegendContext(data),ICON_SIZE);
+        }
     } else if (kind == "skills") {
         if (profession.empty())
             ImGui::TextDisabled("Choose the profession to enable its skill choices.");

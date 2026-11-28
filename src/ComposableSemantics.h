@@ -139,12 +139,12 @@ inline Summary Sigils(const Json& sigils,bool observedComplete=false) {
 // Physical slot rows are not all "gear": armor, weapon, trinket and relic
 // have separate source components and separate match states.
 inline std::string ComparisonComponent(const std::string& group,
-                                       const std::string& field) {
+                                       const std::string& field,const std::string& profession={}) {
     if (group == "Ranger pets") return "pets";
     if (group == "Revenant legends") return "legends";
     if (group == "Specializations" || group == "Traits" || group == "Build")
         return "base_build";
-    if (group == "Terrestrial skills" || group == "Aquatic skills") return "skills";
+    if (group == "Terrestrial skills" || group == "Aquatic skills") return profession=="Revenant"?"legends":"skills";
     if (group == "Aquatic") return "aquatic";
     if (group == "Runes") return "runes";
     if (group == "Sigils") return "sigils";

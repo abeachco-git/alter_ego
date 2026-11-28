@@ -57,13 +57,14 @@ using Composable::VerifiedSkillsProfession;
 // owner and the proposed owner must have the same current qualified context.
 inline void FilterCurrentLoadoutMatches(const Composable::Document& doc,const Composable::Loadout* owner,
     const std::string& kind,std::vector<Match>& matches,const Composable::SkillEliteContextLookup& context){
-    if(kind!="skills")return;
+    if(kind!="skills"&&kind!="legends")return;
     const auto* base=owner?Composable::DirectComponent(doc,*owner,"base_build"):nullptr;
-    if(!base||!context){matches.clear();return;}
+    if(!base||(kind=="skills"&&!context)){matches.clear();return;}
     const auto legends=Composable::RecordedLegendCodes(doc,*owner);
     matches.erase(std::remove_if(matches.begin(),matches.end(),[&](const auto& match){
         const auto* candidate=Composable::Find(doc,kind,match.id);
-        return !candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,base->data,legends,context);
+        return !candidate||(kind=="legends"?!Composable::CurrentStancesReuseAllowed(doc,*candidate,base->data):
+            !Composable::CurrentSkillsReuseAllowed(doc,*candidate,base->data,legends,context));
     }),matches.end());
 }
 
@@ -99,6 +100,8 @@ inline bool ConsolidateExact(Composable::Document& doc,const std::string& kind,
         if(!elite||elite!=Composable::StoredSkillsElite(b->data))
             return Composable::Fail(error,"Skills specialization is unresolved or incompatible.");
     }
+    if(kind=="legends"&&Composable::HasRecordedStanceSkills(a->data)&&!Composable::RecordedRevenantOwnerGraphsMatch(doc,doc,*a,*b))
+        return Composable::Fail(error,"Recorded Stances have different or unverified owner contexts.");
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err) {
         for(auto& l:next.loadouts) {
             auto ref=l.refs.find(kind);
@@ -194,9 +197,9 @@ inline bool PutLoadout(Composable::Document& doc,const Json& raw,std::string& er
         }
     }
     for(const auto& [kind,data]:parts) {
-        if(Composable::SetOwns(doc,next,kind))continue;
+        if(Composable::SetOwns(doc,next,kind)||!Composable::KindApplies(kind,profession))continue;
         const auto ref=next.refs.find(kind);
-        if(Composable::IsOptionalKind(kind)&&data.empty()&&ref==next.refs.end())continue;
+        if(!Composable::IncludeSplitKind(kind,data,profession)&&ref==next.refs.end())continue;
         auto* previous=ref==next.refs.end()?nullptr:Composable::Find(doc,kind,ref->second);
         const bool requalify=kind=="skills"&&previous&&context&&
             Composable::BaseElite(oldParts.count("base_build")?oldParts.at("base_build"):Json::object(),context)!=
@@ -211,6 +214,11 @@ inline bool PutLoadout(Composable::Document& doc,const Json& raw,std::string& er
         }
         if(previous&&ExactContent(previous->data,data))continue;
         auto candidates=index.Matches(kind,data,profession,bool(context));
+        if(kind=="legends")
+            candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const auto& match){
+                const auto* candidate=Composable::Find(doc,kind,match.id);
+                return !candidate||!Composable::CurrentStancesReuseAllowed(doc,*candidate,parts.at("base_build"));
+            }),candidates.end());
         if(kind=="skills"&&context)
             candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const auto& match){
                 const auto* candidate=Composable::Find(doc,kind,match.id);
@@ -470,6 +478,7 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
     const EditIndex index(doc);
     const auto profession=Composable::ProfessionOf(doc,l);
     for(const auto& [kind,data]:edited){
+        if(!Composable::KindApplies(kind,profession))continue;
         const auto r=refs.find(kind);
         const auto* part=r==refs.end()?nullptr:Composable::Find(doc,kind,r->second);
         const bool requalify=kind=="skills"&&part&&context&&
@@ -495,6 +504,11 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
             }
         }
         change.matches=index.Matches(kind,change.data,profession,bool(context));
+        if(kind=="legends")
+            change.matches.erase(std::remove_if(change.matches.begin(),change.matches.end(),[&](const auto& match){
+                const auto* candidate=Composable::Find(doc,kind,match.id);
+                return !candidate||!Composable::CurrentStancesReuseAllowed(doc,*candidate,edited.at("base_build"));
+            }),change.matches.end());
         if(kind=="skills"&&context)
             change.matches.erase(std::remove_if(change.matches.begin(),change.matches.end(),[&](const auto& match){
                 const auto* candidate=Composable::Find(doc,kind,match.id);

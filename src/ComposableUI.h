@@ -295,10 +295,11 @@ static void RenderComponentProfessionLabel(const std::string& profession,const s
     if(texture&&texture->Resource){const float size=ImGui::GetTextLineHeight();ImGui::Image(texture->Resource,ImVec2(size,size));ImGui::SameLine();}
     RenderProfessionCharacterName(elite?elite->name:profession,profession);
 }
-template<class Choose> static void RenderComponentProfessionChoice(const std::string& profession,Choose choose){
+template<class Choose> static void RenderComponentProfessionChoice(const std::string& profession,Choose choose,bool ordinarySkills=false){
     ImGui::TextUnformatted("Profession");ImGui::SetNextItemWidth(210);
     if(AlterEgo::UI::BeginCombo("##component_profession",profession.empty()?"Choose profession...":profession.c_str())){
         for(const auto& candidate:AlterEgo::ProfessionMetadata::Names()){
+            if(ordinarySkills&&candidate=="Revenant")continue;
             const auto icon=GetProfessionIconId(candidate);
             auto* texture=icon?AlterEgo::IconManager::GetIcon(icon):nullptr;
             if(texture&&texture->Resource){const float size=ImGui::GetTextLineHeight();ImGui::Image(texture->Resource,ImVec2(size,size));ImGui::SameLine();}
@@ -321,7 +322,7 @@ static bool ComponentSkillsDraftReady(const ComponentJson& data){
        (owner->second.conflict||owner->second.incomplete||
         (!owner->second.profession.empty()&&owner->second.profession!=profession)))return false;
     const auto elite=AlterEgo::Composable::StoredSkillsElite(data);
-    return !profession.empty()&&elite&&(*elite==0||ComponentUIElite("skills",data))&&
+    return !profession.empty()&&profession!="Revenant"&&elite&&(*elite==0||ComponentUIElite("skills",data))&&
         !AlterEgo::Composable::InferSkillsProfession(data,AlterEgo::GW2API::CachedSkillProfessions,profession).conflict;
 }
 static std::string ComponentUIShortDescription(const std::string& kind,
@@ -545,7 +546,7 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
         RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
         RenderProfessionPairSection(legend,slots,false);
     }
-    if (kind == "skills") {
+    if (kind == "skills"||kind=="legends") {
         namespace SE=AlterEgo::SkillEdit;
         const auto evidence=SE::ReadPaletteEvidence(data);
         for (const auto* bar : {"skills", "aquatic_skills"}) {
@@ -965,11 +966,14 @@ static bool ComponentUICompatible(const ComponentJson& doc,
     if (!base || !base->contains("data")) return true;
     const std::string profession =
         (*base)["data"].value("profession", std::string());
+    if(!AlterEgo::Composable::KindApplies(kind,profession))return false;
     if(AlterEgo::Composable::IsCompanionKind(kind)){
-        if(!AlterEgo::Composable::KindApplies(kind,profession))return false;
         if(kind!="legends")return true;
         const auto qualification=ComponentUILegendQualification(candidate.at("data"));
         if(qualification.conflict||!qualification.required)return false;
+        const auto third=draft?draft->specializations[2].spec_id:AlterEgo::SkillEdit::ThirdSpecialization(base->at("data"));
+        if(AlterEgo::SkillEdit::HasDifferentRecordedPaletteContext(candidate.at("data"),
+            candidate.at("data").value("legend_codes",ComponentJson::array()),third))return false;
         if(qualification.required->empty())return true;
         const auto context=draft?AlterEgo::GW2API::RevenantEliteContext(
             {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):

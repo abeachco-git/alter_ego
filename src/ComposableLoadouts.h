@@ -28,7 +28,7 @@
 namespace AlterEgo { namespace Composable {
 
 using Json = nlohmann::json;
-constexpr int kVersion = 2;
+constexpr int kVersion = 3;
 constexpr const char* kFormat = "alter_ego_component_graph";
 inline constexpr const char* kStancesLabel = "Stances";
 
@@ -101,10 +101,14 @@ inline bool IsCompanionKind(const std::string& kind) {
     return !CompanionProfession(kind).empty();
 }
 inline bool KindApplies(const std::string& kind,const std::string& profession) {
-    return !IsCompanionKind(kind)||CompanionProfession(kind)==profession;
+    return (kind!="skills"||profession!="Revenant")&&(!IsCompanionKind(kind)||CompanionProfession(kind)==profession);
 }
 inline bool IsOptionalKind(const std::string& kind) {
     return kind=="aquatic"||IsCompanionKind(kind);
+}
+inline bool IncludeSplitKind(const std::string& kind,const Json& data,const std::string& profession) {
+    return KindApplies(kind,profession)&&(!IsOptionalKind(kind)||!data.empty()||
+        (kind=="legends"&&profession=="Revenant"));
 }
 inline bool IsEquipmentKind(const std::string& kind) {
     return IsKind(kind) && kind != "base_build" && kind != "skills" && !IsCompanionKind(kind);
@@ -282,7 +286,7 @@ inline bool RepairSkillsProfessions(Document& doc,const SkillProfessionLookup& l
         const auto owner=SkillsOwnerEvidence(doc,part.id);
         if(owner.conflict||owner.incomplete)continue;
         const auto inferred=InferSkillsProfession(part.data,lookup,owner.profession);
-        if(!inferred.conflict&&!inferred.profession.empty()){
+        if(!inferred.conflict&&!inferred.profession.empty()&&inferred.profession!="Revenant"){
             part.data["profession"]=inferred.profession;changed=true;
         }
     }
@@ -316,7 +320,7 @@ inline bool Validate(const Document& doc, std::string& error) {
             if (item.id.empty() || !ids.insert(item.id).second ||
                 !item.data.is_object() || !ValidNameOrigin(item.nameOrigin))
                 return Fail(error, "Invalid or duplicate component: " + kind);
-            if(kind=="skills"&&!ValidSkillsIdentity(item.data))return Fail(error,"Invalid Skills identity.");
+            if(kind=="skills"&&(!ValidSkillsIdentity(item.data)||StoredSkillsProfession(item.data)=="Revenant"))return Fail(error,"Invalid Skills identity; Revenant uses Stances.");
             if(kind!="skills"&&item.data.contains("skills_elite_id"))return Fail(error,"Skills identity belongs to another component.");
         }
     }
@@ -344,14 +348,20 @@ inline bool Validate(const Document& doc, std::string& error) {
             if (!IsKind(kind) || id.empty() || !Find(doc, kind, id))
                 return Fail(error, "Unresolved Loadout component: " + kind);
         }
-        if (!item.refs.count("base_build") || !item.refs.count("skills"))
-            return Fail(error, "Loadout lacks a Build or skill-selection component.");
+        if (!item.refs.count("base_build"))
+            return Fail(error, "Loadout lacks a Base Build.");
         const auto* base=Find(doc,"base_build",item.refs.at("base_build"));
         const auto profession=base?base->data.value("profession",std::string()):std::string();
-        const auto* skills=Find(doc,"skills",item.refs.at("skills"));
-        const auto declared=skills?StoredSkillsProfession(skills->data):std::string{};
-        if(!declared.empty()&&!profession.empty()&&declared!=profession)
-            return Fail(error,"Skills component belongs to another profession.");
+        if(profession=="Revenant"){
+            if(!item.refs.count("legends")||item.refs.count("skills"))
+                return Fail(error,"Revenant Loadout requires Stances and must not reference ordinary Skills.");
+        }else{
+            if(!item.refs.count("skills"))return Fail(error,"Loadout lacks Skills.");
+            const auto* skills=Find(doc,"skills",item.refs.at("skills"));
+            const auto declared=skills?StoredSkillsProfession(skills->data):std::string{};
+            if(!declared.empty()&&!profession.empty()&&declared!=profession)
+                return Fail(error,"Skills component belongs to another profession.");
+        }
         for(const auto& [kind,id]:item.refs)
             if(!KindApplies(kind,profession))return Fail(error,"Companion component belongs to another profession: "+kind);
     }
@@ -467,11 +477,11 @@ inline bool RecordedRevenantOwnerGraphsMatch(const Document& left,const Document
     const Component& a,const Component& b){
     bool compared=false;
     for(const auto& l:left.loadouts){
-        if(DirectComponent(left,l,"skills")!=&a)continue;
+        if(DirectComponent(left,l,"legends")!=&a)continue;
         const auto* lBase=DirectComponent(left,l,"base_build");
         if(!lBase)return false;
         for(const auto& r:right.loadouts){
-            if(DirectComponent(right,r,"skills")!=&b)continue;
+            if(DirectComponent(right,r,"legends")!=&b)continue;
             const auto* rBase=DirectComponent(right,r,"base_build");
             if(!rBase||!RecordedRevenantContextsMatch(a.data,lBase->data,RecordedLegendCodes(left,l),
                 rBase->data,RecordedLegendCodes(right,r)))return false;
@@ -480,25 +490,42 @@ inline bool RecordedRevenantOwnerGraphsMatch(const Document& left,const Document
     }
     return compared;
 }
-inline bool CurrentSkillsReuseAllowed(const Document& doc,const Component& candidate,const Json& base,
-    const Json& legends,const SkillEliteContextLookup& context){
-    const auto profession=base.value("profession",std::string());
-    const auto elite=BaseElite(base,context);
-    if(!elite||StoredSkillsElite(candidate.data)!=elite||StoredSkillsProfession(candidate.data)!=profession||
-        VerifiedSkillsProfession(doc,candidate.id)!=profession)return false;
-    if(profession=="Revenant"&&!RecordedRevenantContextsMatch(candidate.data,base,legends,base,legends))return false;
+inline bool HasRecordedStanceSkills(const Json& data){
+    for(const auto* key:{"skills","aquatic_skills"}){
+        const auto bar=SkillEdit::JsonDisplayBar(data.value(key,Json::object()));
+        if(std::any_of(bar.begin(),bar.end(),[](const auto& slot){return slot.id!=0;}))return true;
+    }
+    const auto active=SkillEdit::ReadPaletteEvidence(data);
+    if(active&&std::any_of(active->begin(),active->end(),[](const auto& row){return row[0]!=0;}))return true;
+    const auto inactive=SkillEdit::ReadInactivePalettes(data);
+    return inactive&&(HasInactivePaletteGroup(*inactive,0)||HasInactivePaletteGroup(*inactive,1));
+}
+inline bool CurrentStancesReuseAllowed(const Document& doc,const Component& candidate,const Json& base){
+    if(base.value("profession",std::string())!="Revenant")return false;
+    if(!HasRecordedStanceSkills(candidate.data))return true;
+    const auto legends=candidate.data.value("legend_codes",Json::array());
+    if(!RecordedRevenantContextsMatch(candidate.data,base,legends,base,legends))return false;
     bool owned=false;
     for(const auto& owner:doc.loadouts){
-        if(DirectComponent(doc,owner,"skills")!=&candidate)continue;
+        if(DirectComponent(doc,owner,"legends")!=&candidate)continue;
         owned=true;
         const auto* ownerBase=DirectComponent(doc,owner,"base_build");
-        if(!ownerBase||BaseElite(ownerBase->data,context)!=elite)return false;
-        if(profession=="Revenant"&&!RecordedRevenantContextsMatch(candidate.data,base,legends,
-            ownerBase->data,RecordedLegendCodes(doc,owner)))return false;
+        if(!ownerBase||!RecordedRevenantContextsMatch(candidate.data,base,legends,ownerBase->data,legends))return false;
     }
-    // Unused Revenant bars lack an independent owner pair. A current capture
-    // may retain them privately instead of asserting contextual equivalence.
-    return profession!="Revenant"||owned;
+    return owned;
+}
+inline bool CurrentSkillsReuseAllowed(const Document& doc,const Component& candidate,const Json& base,
+    const Json&,const SkillEliteContextLookup& context){
+    const auto profession=base.value("profession",std::string());
+    const auto elite=BaseElite(base,context);
+    if(profession=="Revenant"||!elite||StoredSkillsElite(candidate.data)!=elite||StoredSkillsProfession(candidate.data)!=profession||
+        VerifiedSkillsProfession(doc,candidate.id)!=profession)return false;
+    for(const auto& owner:doc.loadouts){
+        if(DirectComponent(doc,owner,"skills")!=&candidate)continue;
+        const auto* ownerBase=DirectComponent(doc,owner,"base_build");
+        if(!ownerBase||BaseElite(ownerBase->data,context)!=elite)return false;
+    }
+    return true;
 }
 inline void QualifySkillsFromBase(Json& skills,const Json& base,const SkillEliteContextLookup& lookup){
     if(!StoredSkillsElite(skills)&&!StoredSkillsProfession(skills).empty())
@@ -557,9 +584,9 @@ inline bool ValidateEditedSkillsOwnership(const Document& before,const Document&
         const auto* old=FindLoadout(before,l.id);
         if(!old)continue; // imported/captured evidence has independent admission
         const auto* base=Find(after,"base_build",l.refs.at("base_build"));
-        const auto* part=Find(after,"skills",l.refs.at("skills"));
+        const auto* part=DirectComponent(after,l,"skills");
         const auto* oldBase=Find(before,"base_build",old->refs.at("base_build"));
-        const auto* oldPart=Find(before,"skills",old->refs.at("skills"));
+        const auto* oldPart=DirectComponent(before,*old,"skills");
         if(!base||!part||!oldBase||!oldPart)continue;
         const auto elite=BaseElite(base->data,context);
         const auto oldElite=BaseElite(oldBase->data,context);
@@ -667,21 +694,29 @@ using LegendCanonical=std::function<uint32_t(uint32_t)>;
 using LegendEliteContextLookup=std::function<SkillEdit::EliteContext(const std::array<uint32_t,3>&)>;
 inline bool ValidateEditedRevenantContext(const Document& before,const Document& after,
     const LegendEliteContextLookup& context,const LegendCanonical& canonical,std::string& error){
-    const auto skills=after.components.find("skills");
-    if(skills!=after.components.end())for(const auto& part:skills->second){
-        if(VerifiedSkillsProfession(after,part.id)!="Revenant")continue;
-        const auto payload=SkillSelectionPayload(part.data);
-        const auto* prior=Find(before,"skills",part.id);
+    // Until contextual skill editing is admitted, manual edits may only
+    // preserve existing recorded skill fields. Recorded imports/captures
+    // have separate admission paths.
+    const auto recorded=[](const Json& data){
+        Json result=Json::object();
+        for(const auto* field:{"skills","aquatic_skills","inactive_rev_skills","rev_inactive_context","rev_active_palettes"})
+            if(data.contains(field))result[field]=data.at(field);
+        return result;
+    };
+    const auto group=after.components.find("legends");
+    if(group!=after.components.end())for(const auto& part:group->second){
+        const auto payload=recorded(part.data);
+        const auto* prior=Find(before,"legends",part.id);
         if(prior){
-            if(SkillSelectionPayload(prior->data)!=payload)
-                return Fail(error,"Revenant Skills are recorded and read-only. Choose a recorded Skills component.");
+            if(recorded(prior->data)!=payload)
+                return Fail(error,"Recorded stance skill configuration is read-only until contextual editing is qualified.");
             continue;
         }
-        if(payload.empty())continue;
-        const auto old=before.components.find("skills");
+        if(payload.empty()||!HasRecordedStanceSkills(part.data))continue;
+        const auto old=before.components.find("legends");
         if(old==before.components.end()||std::none_of(old->second.begin(),old->second.end(),[&](const auto& candidate){
-            return VerifiedSkillsProfession(before,candidate.id)=="Revenant"&&SkillSelectionPayload(candidate.data)==payload;
-        }))return Fail(error,"Cannot create arbitrary Revenant skill or palette evidence.");
+            return recorded(candidate.data)==payload&&candidate.data.value("legend_codes",Json::array())==part.data.value("legend_codes",Json::array());
+        }))return Fail(error,"Cannot create arbitrary stance skill or palette evidence.");
     }
     auto projection=[](const Component* part){
         return part?SkillEdit::JsonCompanionSlots(part->data.value("legend_codes",Json::array()),255):SkillEdit::CompanionProjection{};
@@ -696,17 +731,6 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         const auto* part=findRef(after,l,"legends");
         if(part)used.insert(part->id);
         const auto* old=FindLoadout(before,l.id);
-        const auto* oldSkills=old?findRef(before,*old,"skills"):nullptr;
-        const auto* newSkills=findRef(after,l,"skills");
-        // A new recorded Skills reference must not knowingly bind evidence
-        // to a different context. Existing evidence survives legend edits,
-        // and is surfaced as a warning rather than silently retired.
-        if(newSkills&&(!oldSkills||newSkills->id!=oldSkills->id)&&
-            (!oldSkills||Find(before,"skills",newSkills->id)||SkillSelectionPayload(newSkills->data)!=SkillSelectionPayload(oldSkills->data))&&
-            SkillEdit::HasDifferentRecordedPaletteContext(newSkills->data,
-                part?part->data.value("legend_codes",Json::array()):Json::array(),
-                SkillEdit::ThirdSpecialization(base->data)))
-            return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"': recorded Revenant Skills belong to a different legend context.");
         if(!part)continue;
         // New manual owners must qualify the same final graph as changed owners.
         // Recorded capture/import paths retain their distinct admission policy.
@@ -719,6 +743,24 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         const bool contextChanged=elite!=oldElite||((!elite||!oldElite)&&ids!=oldIds);
         const bool assigned=!prior||prior->id!=part->id;
         if(!contextChanged&&!assigned&&prior->data==part->data)continue;
+        const auto pairs=part->data.value("legend_codes",Json::array());
+        if(assigned&&SkillEdit::HasDifferentRecordedPaletteContext(part->data,pairs,SkillEdit::ThirdSpecialization(base->data)))
+            return Fail(error,"Recorded Stances belong to a different palette context.");
+        if(HasRecordedStanceSkills(part->data)){
+            const auto* original=Find(before,"legends",part->id);
+            const bool existingReplacement=assigned&&original;
+            // Never certify stale recorded skills after changing the owner
+            // specialization or either stance. Full contextual regeneration
+            // is a separate editing policy, not a storage inference.
+            if(!existingReplacement&&prior&&prior->data.value("legend_codes",Json::array())!=pairs&&recorded(prior->data)==recorded(part->data))
+                return Fail(error,"Changing a recorded stance pair requires requalification of its skill configuration.");
+            if(!existingReplacement&&contextChanged&&prior&&recorded(prior->data)==recorded(part->data))
+                return Fail(error,"Changing specialization requires requalification of recorded Stances.");
+            if(assigned){
+                if(original&&!CurrentStancesReuseAllowed(before,*original,base->data))
+                    return Fail(error,"Recorded Stances have an incompatible or unverified owner context.");
+            }
+        }
         const auto slots=projection(part),previous=projection(prior);
         if(SkillEdit::QualifyLegends(slots,canonical).conflict)
             return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' has conflicting Legends.");
@@ -737,6 +779,8 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         if(used.count(part.id))continue;
         const auto* prior=Find(before,"legends",part.id);
         if(prior&&prior->data==part.data)continue;
+        if(prior&&HasRecordedStanceSkills(part.data)&&prior->data.value("legend_codes",Json::array())!=part.data.value("legend_codes",Json::array()))
+            return Fail(error,"Changing a recorded stance pair requires requalification of its skill configuration.");
         const auto slots=projection(&part),previous=projection(prior);
         if(SkillEdit::QualifyLegends(slots,canonical).conflict)
             return Fail(error,"Legends have conflicting elite requirements or duplicate selections.");
@@ -788,6 +832,7 @@ inline const std::map<std::string, std::string>& RootOwnership() {
 inline std::string RootFieldOwner(const std::string& field,const Json& root) {
     const auto it=RootOwnership().find(field);
     if(it==RootOwnership().end())return {};
+    if(it->second=="skills"&&StoredSkillsProfession(root)=="Revenant")return "legends";
     if(IsCompanionKind(it->second)){
         const auto profession=root.find("profession");
         if(profession!=root.end()&&profession->is_string()&&
@@ -805,8 +850,10 @@ inline std::map<std::string, Json> Split(const Json& old,const SkillEliteContext
     for (const auto& [field, kind] : RootOwnership())
         if (old.contains(field)) parts[RootFieldOwner(field,old)][field] = old.at(field);
     const auto profession=StoredSkillsProfession(old);
-    if(!profession.empty())parts["skills"]["profession"]=profession;
-    QualifySkillsFromBase(parts["skills"],parts["base_build"],context);
+    if(profession!="Revenant"){
+        if(!profession.empty())parts["skills"]["profession"]=profession;
+        QualifySkillsFromBase(parts["skills"],parts["base_build"],context);
+    }
     if (old.contains("gear") && old.at("gear").is_object()) {
         for (auto it = old["gear"].begin(); it != old["gear"].end(); ++it) {
             const auto& slot = it.key();
@@ -1003,7 +1050,7 @@ inline std::string SuggestComponentName(const std::string& kind, const Json& dat
 inline const Component* ExactReusableComponent(const Document& doc, const std::string& kind,
                                                const Json& data) {
     // Skills are profession-sensitive; empty placeholders should remain private.
-    if (kind == "skills" || data.empty()) return nullptr;
+    if (kind == "skills" || (kind=="legends"&&HasRecordedStanceSkills(data)) || data.empty()) return nullptr;
     auto group = doc.components.find(kind);
     if (group != doc.components.end())
         for (const auto& candidate : group->second)
@@ -1026,7 +1073,7 @@ inline Json NormalizeUtilityBar(Json bar) {
 // Utility order and complete rune permutations are functionally interchangeable.
 // Preserve unknown fields, exact IDs, and physical weapon/infusion capacity.
 inline Json ReuseKey(const std::string& kind, Json data) {
-    if (kind == "skills") {
+    if (kind == "skills" || kind=="legends") {
         for (const char* key : {"skills", "aquatic_skills"}) {
             if (!data.contains(key) || !data[key].is_object()) continue;
             data[key] = NormalizeUtilityBar(data[key]);
@@ -1111,6 +1158,7 @@ inline const Component* ReusableForLoadout(const Document& doc, const std::strin
     const auto key = data.dump();
     for (const auto& candidate : group->second) {
         if (candidate.data.dump() != key) continue;
+        if(kind=="legends"&&HasRecordedStanceSkills(data)&&(!base||!CurrentStancesReuseAllowed(doc,candidate,*base)))continue;
         if (kind == "skills" && (profession.empty()||VerifiedSkillsProfession(doc,candidate.id)!=profession||
             (context&&(!base||!CurrentSkillsReuseAllowed(doc,candidate,*base,legends,context))))) continue;
         return &candidate;
@@ -1119,7 +1167,7 @@ inline const Component* ReusableForLoadout(const Document& doc, const std::strin
 }
 inline Json ReuseComparableBuild(const Json& raw) {
     auto parts = Split(raw);
-    for (const auto& kind : {std::string("skills"), std::string("runes"), std::string("sigils"), std::string("infusions")})
+    for (const auto& kind : {std::string("skills"), std::string("legends"), std::string("runes"), std::string("sigils"), std::string("infusions")})
         parts[kind] = ReuseKey(kind, parts.at(kind));
     return Json{{"metadata", Metadata(raw)}, {"components", parts}};
 }
@@ -1209,7 +1257,7 @@ inline bool SplitLegacy(const Json& legacy, Document& output, std::string& error
         loadout.metadata = Metadata(old);
         const auto parts = Split(old);
         for (const auto& [kind, data] : parts) {
-            if(IsOptionalKind(kind)&&data.empty())continue;
+            if(!IncludeSplitKind(kind,data,old.value("profession",std::string())))continue;
             Component part;
             part.id = kind + ":" + loadout.id;
             part.name = UniqueComponentName(next, kind, SuggestComponentName(kind, data));
@@ -1266,49 +1314,6 @@ inline bool Resolve(const Document& doc, const Loadout& loadout,
     if (hadGear) result["gear"] = std::move(gear);
     legacy = std::move(result);
     return true;
-}
-
-// Nonmutating v9 migration preparation: retain original identities so the
-// eventual transaction can preserve names, sharing, and orphaned evidence.
-// Context agreement is not proof of skill membership or active stance.
-struct RevenantStanceMigrationEntry {
-    std::string loadoutId, sourceStancesId, sourceSkillsId;
-    Json payload=Json::object();
-    bool recordedContextsAgree=false;
-};
-inline bool PrepareRevenantStanceMigration(const Document& doc,
-    std::vector<RevenantStanceMigrationEntry>& output,std::string& error){
-    if(!Validate(doc,error))return false;
-    std::vector<RevenantStanceMigrationEntry> next;
-    std::map<std::string,bool> contextAgreement;
-    for(const auto& owner:doc.loadouts){
-        const auto* base=DirectComponent(doc,owner,"base_build");
-        if(!base||base->data.value("profession",std::string())!="Revenant")continue;
-        const auto* skills=DirectComponent(doc,owner,"skills");
-        const auto* stances=DirectComponent(doc,owner,"legends");
-        if(!skills)return Fail(error,"Revenant migration source lacks Skills.");
-        RevenantStanceMigrationEntry entry;
-        entry.loadoutId=owner.id;entry.sourceSkillsId=skills->id;
-        if(stances){entry.sourceStancesId=stances->id;entry.payload=stances->data;}
-        // Preserve unknown fields too. Never resolve a collision by overwrite.
-        const auto fields=SkillSelectionPayload(skills->data);
-        for(auto i=fields.begin();i!=fields.end();++i){
-            if(entry.payload.contains(i.key()))
-                return Fail(error,"Conflicting Revenant stance migration field: "+i.key());
-            entry.payload[i.key()]=i.value();
-        }
-        Json flat;
-        if(!Resolve(doc,owner,flat,error))return false;
-        for(auto i=entry.payload.begin();i!=entry.payload.end();++i)
-            if(!flat.contains(i.key())||flat.at(i.key()).dump()!=i.value().dump())
-                return Fail(error,"Revenant migration would change a recorded field: "+i.key());
-        auto [it,inserted]=contextAgreement.emplace(skills->id,false);
-        if(inserted)it->second=VerifiedSkillsProfession(doc,skills->id)=="Revenant"&&
-            RecordedRevenantOwnerGraphsMatch(doc,doc,*skills,*skills);
-        entry.recordedContextsAgree=it->second;
-        next.push_back(std::move(entry));
-    }
-    output=std::move(next);return true;
 }
 
 // A prospective edit affects the same canonical resolved Build projection
@@ -1567,7 +1572,7 @@ inline bool FromJson(const Json& input, Document& output, std::string& error) {
 // monolithic Build format remains the compatibility interface; this v3-only
 // format never uses an existing component ID as its import identity.
 constexpr const char* kComponentFormat = "alter_ego_loadout_component";
-constexpr int kComponentVersion = 1;
+constexpr int kComponentVersion = 2;
 inline Json ExportComponent(const std::string& kind, const Component& component) {
     Json packet={{"format", kComponentFormat}, {"version", kComponentVersion},
                 {"kind", kind}, {"name", component.name}, {"data", component.data}};
@@ -1641,7 +1646,7 @@ inline bool ValidatePortablePayload(const std::string& kind,
                                     const Json& data, std::string& error) {
     if (!data.is_object()) return Fail(error, "Component data must be an object.");
     if(kind!="skills"&&data.contains("skills_elite_id"))return Fail(error,"Skills identity belongs to another component.");
-    if(kind=="skills"&&!ValidSkillsIdentity(data))return Fail(error,"Invalid Skills identity.");
+    if(kind=="skills"&&(!ValidSkillsIdentity(data)||StoredSkillsProfession(data)=="Revenant"))return Fail(error,"Invalid Skills identity; Revenant uses Stances.");
     for (auto it = data.begin(); it != data.end(); ++it) {
         const auto& field = it.key();
         const auto& value = it.value();
@@ -1788,7 +1793,8 @@ inline bool ImportComponent(const Json& input, std::string& kind,
         } else {
             auto owner = RootOwnership().find(it.key());
             const auto expected=owner==RootOwnership().end()?std::string{}:
-                (parsedKind=="base_build"?RootFieldOwner(it.key(),data):owner->second);
+                (parsedKind=="base_build"?RootFieldOwner(it.key(),data):
+                  parsedKind=="legends"&&owner->second=="skills"?"legends":owner->second);
             if (!expected.empty() && expected != parsedKind && !(parsedKind=="skills"&&it.key()=="profession"))
                 return Fail(error, "Field belongs to another component: " + it.key());
         }
@@ -1805,7 +1811,7 @@ inline bool ImportComponent(const Json& input, std::string& kind,
 // identity; importing always creates new independent component IDs, preventing
 // accidental edits to an unrelated existing shared component.
 constexpr const char* kPortableLoadoutFormat = "alter_ego_portable_loadout";
-constexpr int kPortableLoadoutVersion = 3;
+constexpr int kPortableLoadoutVersion = 4;
 inline bool ExportPortableLoadout(const Document& doc, const std::string& id,
                                   Json& packet, std::string& error) {
     if (!Validate(doc, error)) return false;
@@ -1873,8 +1879,11 @@ inline bool ImportPortableLoadout(Document& doc, const Json& packet,
         if(!ImportComponent(embedded,kind,part,error))return false;
         imported[kind] = std::move(part);
     }
-    if (!imported.count("base_build") || !imported.count("skills"))
-        return Fail(error, "Portable Loadout requires Base Build and Skills.");
+    if (!imported.count("base_build"))
+        return Fail(error,"Portable Loadout requires Base Build.");
+    const auto importedProfession=imported.at("base_build").data.value("profession",std::string());
+    if(importedProfession=="Revenant"?(!imported.count("legends")||imported.count("skills")):!imported.count("skills"))
+        return Fail(error,"Portable Loadout requires the profession's skill-selection component.");
     const auto fashion = packet.find("fashion_id");
     if (fashion != packet.end() && !fashion->is_string())
         return Fail(error, "Invalid optional Fashion reference.");
@@ -1888,11 +1897,13 @@ inline bool ImportPortableLoadout(Document& doc, const Json& packet,
         loadout.fashion_id = fashion == packet.end()
             ? std::string() : fashion->get<std::string>();
         const auto profession = imported.at("base_build").data.value("profession", std::string());
-        auto& skillData=imported.at("skills").data;
-        if(!skillData.contains("profession")&&ProfessionMetadata::Code(profession))skillData["profession"]=profession;
         const auto base=imported.at("base_build").data;
         const auto legends=imported.count("legends")?imported.at("legends").data.value("legend_codes",Json::array()):Json::array();
-        QualifySkillsFromBase(skillData,base,context);
+        if(imported.count("skills")){
+            auto& skillData=imported.at("skills").data;
+            if(!skillData.contains("profession")&&ProfessionMetadata::Code(profession))skillData["profession"]=profession;
+            QualifySkillsFromBase(skillData,base,context);
+        }
         const auto elite=BaseElite(base,context);
         for (auto& [kind, part] : imported) {
             // Preserve anomalous or incomplete imported evidence privately;
@@ -1946,8 +1957,8 @@ inline std::string ProfessionOf(const Document& doc, const Loadout& loadout) {
 inline bool AssignCompatible(const Document& doc, const Loadout& target,
                              const std::string& kind, const std::string& id,
                              std::string& error) {
-    if(IsCompanionKind(kind))
-        return KindApplies(kind,ProfessionOf(doc,target))||Fail(error,"Companion component belongs to another profession.");
+    if(!KindApplies(kind,ProfessionOf(doc,target)))return Fail(error,"Component belongs to another profession.");
+    if(IsCompanionKind(kind))return true;
     if (kind != "base_build" && kind != "skills") return true;
     const auto* incoming = Find(doc, kind, id);
     if (!incoming) return Fail(error, "Component does not exist.");
@@ -2018,8 +2029,8 @@ inline bool CaptureProfessionCompatible(const Document& doc,
                                          const std::string& id,
                                          const std::string& profession,
                                          std::string& error) {
-    if(IsCompanionKind(kind))
-        return KindApplies(kind,profession)||Fail(error,"Captured profession is not compatible with this companion component.");
+    if(!KindApplies(kind,profession))return Fail(error,"Captured profession is not compatible with this component.");
+    if(IsCompanionKind(kind))return true;
     if (kind != "base_build" && kind != "skills") return true;
     if (profession.empty()) return Fail(error, "Captured profession is unknown.");
     const auto* target = Find(doc, kind, id);
@@ -2047,7 +2058,7 @@ inline bool CaptureProfessionCompatible(const Document& doc,
 // Capturing over a shared Skills component is not a new independent import.
 // Validate each effective owner before replacing a recorded payload.
 inline bool ValidateCapturedSkillsReplacement(const Document& doc,const std::string& id,const Json& captured,
-    const Json& captureBase,const Json& captureLegends,const SkillEliteContextLookup& context,
+    const Json& captureBase,const Json&,const SkillEliteContextLookup& context,
     const OrdinarySkillAdmission& allowed,std::string& error){
     const auto* previous=Find(doc,"skills",id);
     if(!previous)return Fail(error,"Skills component not found.");
@@ -2062,12 +2073,35 @@ inline bool ValidateCapturedSkillsReplacement(const Document& doc,const std::str
         const auto label="Loadout '"+owner.metadata.value("name",owner.id)+"': ";
         if(!base||BaseElite(base->data,context)!=elite||base->data.value("profession",std::string())!=profession)
             return Fail(error,label+"captured Skills specialization differs from its owner.");
-        if(profession=="Revenant"){
-            if(!RecordedRevenantContextsMatch(captured,captureBase,captureLegends,
-                base->data,RecordedLegendCodes(doc,owner)))
-                return Fail(error,label+"captured Revenant Skills have a different or unverified legend context. Save as an independent component instead.");
-        }else if(!ValidateOrdinarySkillTransition(previous->data,captured,profession,elite,false,allowed,error))
+        if(!ValidateOrdinarySkillTransition(previous->data,captured,profession,elite,false,allowed,error))
             return Fail(error,label+error);
+    }
+    return true;
+}
+
+// Recorded live replacement is not manual skill editing. All affected owners
+// must agree with the captured pair and verified specialization before reuse.
+inline bool ValidateCapturedStancesReplacement(const Document& doc,const std::string& id,
+    const Json& captured,const Json& replacement,const Json& captureBase,
+    const LegendEliteContextLookup& context,const LegendCanonical& canonical,std::string& error){
+    const auto* previous=Find(doc,"legends",id);
+    if(!previous)return Fail(error,"Stances component not found.");
+    const auto pairs=replacement.value("legend_codes",Json::array());
+    const auto slots=SkillEdit::JsonCompanionSlots(pairs,255);
+    if(SkillEdit::QualifyLegends(slots,canonical).conflict)
+        return Fail(error,"Captured Stances contain conflicting choices.");
+    auto qualify=[&](const Json& base){
+        const auto elite=context?context(SkillEdit::ContextSpecializations(base)):std::nullopt;
+        for(size_t i=0;i<slots.values.size();++i)
+            if(slots.values[i]&&!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))return false;
+        return RecordedRevenantContextsMatch(replacement,captureBase,captured.value("legend_codes",Json::array()),base,pairs);
+    };
+    if(!qualify(captureBase))return Fail(error,"Captured stance configuration has incompatible or unverified context.");
+    for(const auto& owner:doc.loadouts){
+        if(DirectComponent(doc,owner,"legends")!=previous)continue;
+        const auto* base=DirectComponent(doc,owner,"base_build");
+        if(!base||!qualify(base->data))
+            return Fail(error,"Loadout '"+owner.metadata.value("name",owner.id)+"': captured Stances have incompatible or unverified context.");
     }
     return true;
 }
@@ -2323,7 +2357,7 @@ inline bool Reconcile(const Document& original, const Json& legacy,
             created.metadata = Metadata(item);
             const auto parts = Split(item);
             for (const auto& [kind, data] : parts) {
-                if(IsOptionalKind(kind)&&data.empty())continue;
+                if(!IncludeSplitKind(kind,data,item.value("profession",std::string())))continue;
                 std::string componentId = kind + ":" + id;
                 unsigned sequence = 1;
                 while (Find(next, kind, componentId))
@@ -2353,10 +2387,10 @@ inline bool Reconcile(const Document& original, const Json& legacy,
             }
         }
         for (const auto& [kind, data] : parts) {
-            if(SetOwns(next,updated,kind))continue;
+            if(SetOwns(next,updated,kind)||!KindApplies(kind,item.value("profession",std::string())))continue;
             const auto oldRef = updated.refs.find(kind);
             if (oldRef == updated.refs.end()) {
-                if(IsOptionalKind(kind)&&data.empty())continue;
+                if(!IncludeSplitKind(kind,data,item.value("profession",std::string())))continue;
                 if (const auto* match = ReusableForLoadout(next, kind, data,
                         item.value("profession", std::string()))) {
                     updated.refs[kind] = match->id;
@@ -2450,10 +2484,10 @@ inline bool Merge(const Document& current, const Document& incoming,
                     const auto remote=VerifiedSkillsProfession(incoming,incomingPart.id);
                     const auto elite=StoredSkillsElite(existing->data);
                     same=!local.empty()&&local==remote&&elite&&elite==StoredSkillsElite(incomingPart.data);
-                    if(same&&local=="Revenant"){
-                        const auto* original=Find(current,kind,targetId);
-                        same=original&&RecordedRevenantOwnerGraphsMatch(current,incoming,*original,incomingPart);
-                    }
+                                    }
+                if(same&&kind=="legends"&&HasRecordedStanceSkills(existing->data)){
+                    const auto* original=Find(current,kind,targetId);
+                    same=original&&RecordedRevenantOwnerGraphsMatch(current,incoming,*original,incomingPart);
                 }
                 if (!same) {
                     unsigned n = 1;

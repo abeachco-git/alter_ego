@@ -3010,7 +3010,8 @@ namespace AlterEgo {
         const bool baseChanged=previousRefs.at("base_build")!=afterRefs.at("base_build");
         // Explicit reference replacement rechecks the resulting bar, even if
         // the elite identity did not change or Skills was selected in tandem.
-        const bool skillsChanged=previousRefs.at("skills")!=afterRefs.at("skills");
+        const auto selectionKind=draft.profession=="Revenant"?"legends":"skills";
+        const bool skillsChanged=previousRefs.at(selectionKind)!=afterRefs.at(selectionKind);
         if(skillsChanged)pruning={};
         const auto cleared=ReconcileDraftSkillSpecialization(rebased,previous,baseChanged||skillsChanged,&pruning);
         if(clearedSkills)*clearedSkills=cleared;
@@ -3300,6 +3301,8 @@ namespace AlterEgo {
             return false;
         std::string resultId;
         const bool ok = CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
+            if(kind=="skills"&&Composable::StoredSkillsProfession(data)=="Revenant")
+                return Composable::Fail(error,"Revenant uses Stances, not ordinary Skills.");
             if(kind=="skills"&&validateSkillEdit&&!Composable::StoredSkillsElite(data))
                 return Composable::Fail(error,"Choose a Skills specialization.");
             if(reuseExact)for(const auto& match:NativeLibrary::EditIndex(doc).Matches(kind,data,profession,true)){
@@ -3307,6 +3310,10 @@ namespace AlterEgo {
                     const auto* candidate=Composable::Find(doc,kind,match.id);
                     if(!candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,captureContext,
                         captureContext.value("legend_codes",json::array()),GW2API::QualifiedEliteId))continue;
+                }
+                if(kind=="legends"&&Composable::HasRecordedStanceSkills(data)){
+                    const auto* candidate=Composable::Find(doc,kind,match.id);
+                    if(captureContext.empty()||!candidate||!Composable::CurrentStancesReuseAllowed(doc,*candidate,captureContext))continue;
                 }
                 resultId=match.id;return true;
             }
@@ -3433,6 +3440,10 @@ namespace AlterEgo {
                 const auto* candidate=Composable::Find(doc,kind,match.id);
                 if(!candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,context,
                     context.value("legend_codes",json::array()),GW2API::QualifiedEliteId))continue;
+            }
+            if(kind=="legends"){
+                const auto* candidate=Composable::Find(doc,kind,match.id);
+                if(!candidate||!Composable::CurrentStancesReuseAllowed(doc,*candidate,context))continue;
             }
             return match.name;
         }
@@ -3593,14 +3604,21 @@ namespace AlterEgo {
                     for(size_t i=0;i<4;++i)if(slots.Known(i)&&!slots.values[i])explicitEmpties|=static_cast<uint8_t>(1u<<i);
                 }
                 if(!Composable::MergeCapturedCompanion(kind,existing->data,selected->second,merged,error,explicitEmpties))return false;
+                if(kind=="legends"){
+                    auto replacement=Composable::ReplaceCapturedFieldsPreservingExtensions(existing->data,selected->second);
+                    replacement["legend_codes"]=merged.at("legend_codes");
+                    Composable::MergeCapturedRevenantSkillEvidence(existing->data,replacement,
+                        capture.terrestrial_skills.empty_slots,capture.aquatic_skills.empty_slots,capture.rev_active_palettes);
+                    if(!Composable::ValidateCapturedStancesReplacement(doc,componentId,selected->second,replacement,
+                        parts.at("base_build"),GW2API::RevenantEliteContext,
+                        [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error))return false;
+                    return Composable::UpdateShared(doc,kind,componentId,replacement,error);
+                }
                 return Composable::UpdateShared(doc,kind,componentId,merged,error);
             }
             auto replacement=Composable::ReplaceCapturedFieldsPreservingExtensions(existing->data,selected->second);
-            if(kind=="skills"&&capture.profession=="Revenant")
-                Composable::MergeCapturedRevenantSkillEvidence(existing->data,replacement,
-                    capture.terrestrial_skills.empty_slots,capture.aquatic_skills.empty_slots,capture.rev_active_palettes);
             return Composable::UpdateShared(doc,kind,componentId,replacement,error);
-        },kind=="base_build"||kind=="legends",nullptr,editError);
+        },kind=="base_build",nullptr,editError);
     }
 
     bool GW2API::ImportPortableComponent(const json& packet,std::string* savedId){

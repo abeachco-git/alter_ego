@@ -76,8 +76,7 @@ int case_native_portable(int,char**) {
     Composable::Find(compatible,"skills",skillId)->data["skills_elite_id"]=34;
     assert(Composable::Merge(local,compatible,false,merged,added,skipped,error));
     assert(merged.loadouts[1].refs.at("skills")==skillId+":import:2");
-    // Independent current graphs may use the same native Skills ID, name
-    // and typed bar but record different Revenant legend contexts.
+    // Exact Stances identity includes its own ordered pair and recorded bars.
     {
         Composable::Document a,b,c;
         Json raw={{"id","rev-left"},{"name","Rev Left"},{"profession","Revenant"},
@@ -87,16 +86,20 @@ int case_native_portable(int,char**) {
         assert(PutLoadout(a,raw,error,{},context));
         raw["id"]="rev-right";raw["name"]="Rev Right";
         assert(PutLoadout(b,raw,error,{},context));
-        const auto id=a.loadouts.front().refs.at("skills");
-        auto* part=Composable::Find(b,"skills",b.loadouts.front().refs.at("skills"));
-        part->id=id;part->name=Composable::Find(a,"skills",id)->name;
-        b.loadouts.front().refs["skills"]=id;
+        const auto id=a.loadouts.front().refs.at("legends");
+        auto* part=Composable::Find(b,"legends",b.loadouts.front().refs.at("legends"));
+        part->id=id;part->name=Composable::Find(a,"legends",id)->name;
+        b.loadouts.front().refs["legends"]=id;
         assert(Composable::Merge(a,b,false,c,added,skipped,error));
-        assert(c.loadouts.back().refs.at("skills")==id);
-        Composable::Find(b,"legends",b.loadouts.front().refs.at("legends"))->data["legend_codes"]={2,1};
+        assert(c.loadouts.back().refs.at("legends")==id);
+        part->data["legend_codes"]={2,1};
         assert(Composable::Merge(a,b,false,c,added,skipped,error));
-        assert(c.loadouts.back().refs.at("skills")!=id);
-        assert(Composable::Find(a,"skills",id)->data==Composable::Find(c,"skills",id)->data);
+        assert(c.loadouts.back().refs.at("legends")!=id);
+        assert(Composable::Find(a,"legends",id)->data==Composable::Find(c,"legends",id)->data);
+        part->data=Composable::Find(a,"legends",id)->data;
+        Composable::Find(b,"base_build",b.loadouts.front().refs.at("base_build"))->data["specializations"][2]["id"]=60;
+        assert(Composable::Merge(a,b,false,c,added,skipped,error));
+        assert(c.loadouts.back().refs.at("legends")!=id);
     }
     using AlterEgo::InfusionMode;
     for(auto mode:{InfusionMode::Slots,InfusionMode::Totals,InfusionMode::Conflict}){

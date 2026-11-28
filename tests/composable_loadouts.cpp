@@ -169,7 +169,7 @@ int case_composable_loadouts(int, char**) {
         Document companions;
         assert(SplitLegacy(legacy,companions,error));
         assert(companions.loadouts[0].refs.count("pets")&&!companions.loadouts[0].refs.count("legends"));
-        assert(companions.loadouts[1].refs.count("legends")&&!companions.loadouts[1].refs.count("pets"));
+        assert(companions.loadouts[1].refs.count("legends")&&!companions.loadouts[1].refs.count("pets")&&!companions.loadouts[1].refs.count("skills"));
         assert(!IsEquipmentKind("pets")&&!IsEquipmentKind("legends"));
         // Standalone and composed interchange must preserve partial slots,
         // explicit empty arrays and unknown extensions independently of identity.
@@ -211,8 +211,12 @@ int case_composable_loadouts(int, char**) {
             assert(ToJson(destination)==before);
 
             auto absent=loadoutPacket;absent["components"].erase(kind);
-            assert(ImportPortableLoadout(destination,absent,"omitted",error));
-            assert(!FindLoadout(destination,"omitted")->refs.count(kind));
+            if(kind=="legends"){
+                assert(!ImportPortableLoadout(destination,absent,"omitted",error));
+            }else{
+                assert(ImportPortableLoadout(destination,absent,"omitted",error));
+                assert(!FindLoadout(destination,"omitted")->refs.count(kind));
+            }
             auto explicitEmpty=loadoutPacket;
             explicitEmpty["components"][kind]["data"][field]=Json::array();
             assert(ImportPortableLoadout(destination,explicitEmpty,"empty",error));
@@ -236,13 +240,13 @@ int case_composable_loadouts(int, char**) {
         Json flat;assert(ToLegacy(companions,flat,error)&&flat["builds"]==legacy["builds"]);
         // Reconstruct the pre-split graph, retaining shared and unused base IDs.
         auto old=companions;
-        for(auto& l:old.loadouts)for(const auto& kind:{std::string("pets"),std::string("legends")}){
+        for(auto& l:old.loadouts)for(const auto& kind:{std::string("pets")}){
             const auto r=l.refs.find(kind);if(r==l.refs.end())continue;
             const auto* part=Find(old,kind,r->second);
             Find(old,"base_build",l.refs.at("base_build"))->data[CompanionField(kind)]=part->data.at(CompanionField(kind));
             l.refs.erase(r);
         }
-        old.components.erase("pets");old.components.erase("legends");
+        old.components.erase("pets");
         auto unused=*Find(old,"base_build","base_build:one");unused.id="unused";old.components["base_build"].push_back(unused);
         auto shared=old.loadouts[0];shared.id="shared";shared.metadata["id"]="shared";old.loadouts.push_back(shared);
         Json prior;assert(ToLegacy(old,prior,error));
@@ -255,7 +259,8 @@ int case_composable_loadouts(int, char**) {
         assert(Semantics::ComparisonComponent("Ranger pets","Terrestrial 1")=="pets");
         assert(Semantics::ComparisonComponent("Revenant legends","Aquatic 2")=="legends");
     }
-    // Prepare exact v9 migration candidates without publishing a mixed graph.
+    // The new graph has a single Stances owner for both environments and
+    // preserves exact native evidence across flat and portable boundaries.
     {
         Json legacy=kExample;
         legacy["builds"][1]["profession"]="Revenant";
@@ -265,37 +270,24 @@ int case_composable_loadouts(int, char**) {
         legacy["builds"][1]["rev_inactive_context"]=Json::array({Json::array({8,2,34}),Json::array({3,4,34})});
         Document source;
         assert(SplitLegacy(legacy,source,error));
-        auto shared=source.loadouts[1];shared.id="shared-rev";shared.metadata["id"]=shared.id;
-        source.loadouts.push_back(shared);
-        auto* bar=Find(source,"skills",shared.refs.at("skills"));
-        bar->name="Manual Revenant bar";bar->nameOrigin=NameOrigin::Manual;
-        bar->data["future_skill_field"]={{"exact",Json::array({3,1,2})}};
-        auto unused=*bar;unused.id="unused-rev";source.components["skills"].push_back(unused);
-        auto* stance=Find(source,"legends",shared.refs.at("legends"));
-        stance->data["future_stance_field"]="preserve";
-        const auto exact=ToJson(source);
-        std::vector<RevenantStanceMigrationEntry> plan;
-        assert(PrepareRevenantStanceMigration(source,plan,error)&&plan.size()==2);
-        assert(plan[0].recordedContextsAgree&&plan[1].recordedContextsAgree);
-        assert(plan[0].sourceStancesId==plan[1].sourceStancesId&&plan[0].sourceSkillsId==plan[1].sourceSkillsId);
-        assert(plan[0].payload==plan[1].payload);
-        assert(plan[0].payload.at("legend_codes")==Json::array({8,2,3,4}));
-        assert(plan[0].payload.at("future_skill_field")==unused.data.at("future_skill_field"));
-        assert(plan[0].payload.at("future_stance_field")=="preserve");
-        assert(!plan[0].payload.contains("profession")&&!plan[0].payload.contains("skills_elite_id"));
-        assert(ToJson(source)==exact&&Find(source,"skills","unused-rev"));
-        auto changed=*stance;changed.id="partner-changed";changed.data["legend_codes"][1]=6;
-        source.components["legends"].push_back(changed);
-        source.loadouts.back().refs["legends"]=changed.id;
-        assert(PrepareRevenantStanceMigration(source,plan,error)&&plan.size()==2);
-        assert(!plan[0].recordedContextsAgree&&!plan[1].recordedContextsAgree);
-        assert(plan[0].payload.at("legend_codes")!=plan[1].payload.at("legend_codes"));
-        assert(plan[1].payload.at("rev_inactive_context")==plan[0].payload.at("rev_inactive_context"));
-        const auto previous=plan[1].payload;
-        Find(source,"legends",changed.id)->data["future_skill_field"]="collision";
-        const auto conflicting=ToJson(source);
-        assert(!PrepareRevenantStanceMigration(source,plan,error));
-        assert(plan.size()==2&&plan[1].payload==previous&&ToJson(source)==conflicting);
+        const auto& owner=source.loadouts[1];
+        assert(!owner.refs.count("skills")&&owner.refs.count("legends"));
+        const auto* stance=Find(source,"legends",owner.refs.at("legends"));
+        assert(stance&&stance->data.at("skills")==legacy["builds"][1].at("skills"));
+        assert(stance->data.at("inactive_rev_skills")==legacy["builds"][1].at("inactive_rev_skills"));
+        assert(stance->data.at("rev_inactive_context")==legacy["builds"][1].at("rev_inactive_context"));
+        assert(!stance->data.contains("profession")&&!stance->data.contains("skills_elite_id"));
+        Json flat;assert(ToLegacy(source,flat,error)&&flat==legacy);
+        auto invalid=source;invalid.loadouts[1].refs["skills"]=source.loadouts[0].refs.at("skills");
+        assert(!Validate(invalid,error));
+        invalid=source;invalid.loadouts[1].refs.erase("legends");assert(!Validate(invalid,error));
+        invalid=source;invalid.components["skills"].push_back({"orphan-rev","Orphan Rev",Json{{"profession","Revenant"}}});
+        assert(!Validate(invalid,error));
+        Json packet;assert(ExportPortableLoadout(source,owner.id,packet,error));
+        Document restored;assert(ImportPortableLoadout(restored,packet,"roundtrip",error));
+        assert(Find(restored,"legends",restored.loadouts.front().refs.at("legends"))->data==stance->data);
+        assert(Semantics::ComparisonComponent("Terrestrial skills","Heal","Revenant")=="legends");
+        assert(Semantics::ComparisonComponent("Aquatic skills","Heal","Ranger")=="skills");
     }
     Json reconstructed;
     assert(ToLegacy(document, reconstructed, error));

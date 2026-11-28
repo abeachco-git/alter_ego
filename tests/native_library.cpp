@@ -1,4 +1,5 @@
 #include "../src/NativeLibraryPortable.h"
+#include "../src/NativeLibrarySchema.h"
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -18,6 +19,36 @@ struct Scratch {
     ~Scratch(){std::error_code ec;std::filesystem::remove_all(dir,ec);}
     std::string db() const {return (dir/"library.db").u8string();}
 };
+// Build the actual v9 CHECK constraint, not just a downgraded version flag.
+void RestoreV9SkillTables(DB::Connection& db){
+    DB::Transaction tx(db);
+    db.Exec(R"SQL(
+CREATE TEMP TABLE old_bars AS SELECT * FROM skill_bars;
+CREATE TEMP TABLE old_utilities AS SELECT * FROM utility_skills;
+DROP TABLE utility_skills;
+DROP TABLE skill_bars;
+CREATE TABLE skill_bars(
+    kind TEXT NOT NULL CHECK(kind='skills'), component_id TEXT NOT NULL,
+    bar TEXT NOT NULL CHECK(bar IN ('skills','aquatic_skills')),
+    utilities_present INTEGER NOT NULL, heal INTEGER, elite INTEGER,
+    extension_json TEXT NOT NULL,
+    PRIMARY KEY(kind,component_id,bar),
+    FOREIGN KEY(kind,component_id) REFERENCES component_payloads(kind,component_id) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE utility_skills(
+    kind TEXT NOT NULL, component_id TEXT NOT NULL, bar TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), skill_id INTEGER NOT NULL,
+    PRIMARY KEY(kind,component_id,bar,ordinal),
+    FOREIGN KEY(kind,component_id,bar) REFERENCES skill_bars(kind,component_id,bar) ON DELETE CASCADE
+) STRICT;
+INSERT INTO skill_bars SELECT * FROM old_bars;
+INSERT INTO utility_skills SELECT * FROM old_utilities;
+DROP TABLE old_bars;
+DROP TABLE old_utilities;
+PRAGMA user_version=9;
+)SQL");
+    db.Verify();tx.Commit();
+}
 }
 int case_native_library(int,char**) {
     Scratch tmp;
@@ -73,6 +104,70 @@ int case_native_library(int,char**) {
         assert(C::StoredSkillsElite(C::Find(restored.loadouts,"skills","core")->data)==0);
         assert(!C::StoredSkillsElite(C::Find(restored.loadouts,"skills","unknown")->data));
         assert(!C::SkillSelectionPayload(C::Find(restored.loadouts,"skills","standalone")->data).contains("skills_elite_id"));
+    }
+    // Real v9 schema: preserve non-Revenant graph, shared/unused records,
+    // exact names, extensions, Fashion and revision; reject stale backup.
+    {
+        Scratch old;auto prior=expected;
+        assert(C::DuplicateLoadout(prior.loadouts,"first","shared-v9","Shared",100,error));
+        auto unused=prior.loadouts.components.at("skills").front();
+        unused.id="unused-v9";unused.name="Manual unused";unused.nameOrigin=C::NameOrigin::Manual;
+        unused.data["future"]=Json::array({3,1,2});
+        prior.loadouts.components["skills"].push_back(unused);
+        {
+            Native::Repository repo(old.db(),DB::Connection::OpenMode::Create);
+            assert(repo.Commit(repo.Read(),prior)==1);
+        }
+        {
+            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
+            RestoreV9SkillTables(db);
+        }
+        bool stale=false;
+        try{Native::Repository invalid(old.db(),DB::Connection::OpenMode::Existing,Native::ExactFingerprint,true,999);}
+        catch(const DB::Error&){stale=true;}
+        assert(stale);
+        {
+            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("PRAGMA user_version")==9);
+            assert(db.Scalar("SELECT revision FROM library_state WHERE singleton=1")==1);
+        }
+        {
+            Native::Repository migrated(old.db(),DB::Connection::OpenMode::Existing,Native::ExactFingerprint,true,1);
+            const auto actual=migrated.Read();
+            assert(actual.revision==1&&C::ToJson(actual.loadouts)==C::ToJson(prior.loadouts));
+            assert(AlterEgo::Fashion::ToJson(actual.fashion.front())==AlterEgo::Fashion::ToJson(prior.fashion.front()));
+        }
+        Native::Repository reopened(old.db(),DB::Connection::OpenMode::Existing);
+        assert(C::ToJson(reopened.Read().loadouts)==C::ToJson(prior.loadouts));
+    }
+    // Unexpected historical Revenant records are never converted or removed.
+    {
+        Scratch old;auto prior=expected;
+        {
+            Native::Repository repo(old.db(),DB::Connection::OpenMode::Create);
+            assert(repo.Commit(repo.Read(),prior)==1);
+        }
+        {
+            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
+            RestoreV9SkillTables(db);
+            for(const auto* kind:{"base_build","skills"}){
+                auto* part=C::Find(prior.loadouts,kind,prior.loadouts.loadouts.front().refs.at(kind));
+                part->data["profession"]="Revenant";
+                auto payload=db.Prepare("UPDATE component_payloads SET profession='Revenant' WHERE kind=? AND component_id=?");
+                payload.Bind(1,std::string(kind));payload.Bind(2,part->id);payload.Execute();
+                auto fingerprint=db.Prepare("UPDATE components SET fingerprint=? WHERE kind=? AND id=?");
+                fingerprint.Bind(1,Native::ExactFingerprint(part->data));fingerprint.Bind(2,std::string(kind));fingerprint.Bind(3,part->id);fingerprint.Execute();
+            }
+        }
+        bool rejected=false;
+        try{Native::Repository invalid(old.db(),DB::Connection::OpenMode::Existing,Native::ExactFingerprint,true,1);}
+        catch(const DB::Error& e){rejected=std::string(e.what()).find("Historical Revenant record")!=std::string::npos;}
+        assert(rejected);
+        DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==9);
+        assert(db.Scalar("SELECT revision FROM library_state WHERE singleton=1")==1);
+        assert(db.Scalar("SELECT count(*) FROM component_payloads WHERE profession='Revenant'")==2);
+        db.Verify();
     }
     // Exercise a populated v7 companion migration. Use the old ownership
     // representation via direct relational rows and exact old fingerprint,
@@ -134,6 +229,8 @@ int case_native_library(int,char**) {
              {"pets",Json::array({4,nullptr,8,2})}},
             {{"id","revenant"},{"name","Revenant"},{"profession","Revenant"},
              {"legend_codes",Json::array({2,0,nullptr,"LegendFuture"})},
+             {"skills",{{"heal",42},{"utilities",{3,2,1}},{"elite",6}}},
+             {"aquatic_skills",{{"utilities",{7,0,8}}}},
              {"inactive_rev_skills",Json::array({65000,0,123,77,4,99})}},
             {{"id","omitted"},{"name","Omitted"},{"profession","Ranger"}},
             {{"id","empty"},{"name","Empty"},{"profession","Ranger"},{"pets",Json::array()}}
@@ -164,6 +261,12 @@ int case_native_library(int,char**) {
         assert(repo.Commit(repo.Read(),source)==1);
         const auto stored=repo.Read();
         assert(C::ToJson(stored.loadouts)==C::ToJson(source.loadouts));
+        {
+            DB::Connection db(companionDb.db(),DB::Connection::OpenMode::ReadOnly);
+            assert(db.Scalar("PRAGMA user_version")==Native::kSchemaVersion);
+            assert(db.Scalar("SELECT count(*) FROM skill_bars WHERE kind='legends'")==2);
+            assert(db.Scalar("SELECT count(*) FROM utility_skills WHERE kind='legends'")==6);
+        }
         const auto packet=Native::ExportPortableLibrary(stored,true,false);
         Native::PortableLibrary parsed;
         assert(Native::ParsePortableLibrary(packet,parsed,error));
@@ -180,16 +283,17 @@ int case_native_library(int,char**) {
         const auto* persistedPets=C::Find(restored.loadouts,"pets",petsId);
         assert(persistedLegend&&persistedLegend->data.at("legend_codes")==input["builds"][1]["legend_codes"]);
         assert(persistedPets&&persistedPets->data.at("pets")==input["builds"][0]["pets"]);
-        const auto* revSkills=C::Find(restored.loadouts,"skills",rev->refs.at("skills"));
+        assert(!rev->refs.count("skills"));
+        const auto* revSkills=persistedLegend;
         assert(revSkills&&revSkills->data.at("inactive_rev_skills")==input["builds"][1]["inactive_rev_skills"]);
         assert(revSkills->data.at("rev_active_palettes")==input["builds"][1]["rev_active_palettes"]);
         assert(revSkills->data.at("rev_inactive_context")==input["builds"][1]["rev_inactive_context"]);
         assert(AlterEgo::SkillEdit::ReadInactiveLegendContext(revSkills->data)==inactiveContext);
-        auto invalidPalettes=C::ExportComponent("skills",*revSkills);
+        auto invalidPalettes=C::ExportComponent("legends",*revSkills);
         invalidPalettes["data"]["inactive_rev_skills"][0]=65536;
         std::string importedKind;C::Component imported;
         assert(!C::ImportComponent(invalidPalettes,importedKind,imported,error));
-        auto invalidContext=C::ExportComponent("skills",*revSkills);
+        auto invalidContext=C::ExportComponent("legends",*revSkills);
         invalidContext["data"]["rev_inactive_context"][0][0]=256;
         assert(!C::ImportComponent(invalidContext,importedKind,imported,error));
         auto sparseLegend=C::ExportComponent("legends",*persistedLegend);
@@ -200,7 +304,7 @@ int case_native_library(int,char**) {
         assert(C::ImportComponent(sparsePets,importedKind,imported,error));
         sparsePets["data"]["pets"][1]="LegendFuture";
         assert(!C::ImportComponent(sparsePets,importedKind,imported,error));
-        auto invalidActive=C::ExportComponent("skills",*revSkills);
+        auto invalidActive=C::ExportComponent("legends",*revSkills);
         invalidActive["data"]["rev_active_palettes"][0][0]=65536;
         assert(!C::ImportComponent(invalidActive,importedKind,imported,error));
 
@@ -219,6 +323,9 @@ int case_native_library(int,char**) {
         assert(C::FindLoadout(final.loadouts,"ranger")->refs.at("pets")=="unused-pets");
         assert(C::FindLoadout(final.loadouts,"shared")->refs.at("pets")==petsId);
         assert(C::FindLoadout(final.loadouts,"revenant")->refs.at("legends")==legendsId);
+        assert(!C::FindLoadout(final.loadouts,"revenant")->refs.count("skills"));
+        Native::Repository reopened(companionDb.db(),DB::Connection::OpenMode::Existing);
+        assert(C::ToJson(reopened.Read().loadouts)==C::ToJson(final.loadouts));
     }
     // The external build-link protocol must preserve both pairs and the six
     // inactive utility palette IDs independently of the active skill bars.

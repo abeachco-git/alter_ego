@@ -47,15 +47,15 @@ int case_native_editing(int,char**) {
         Json second=first;second["id"]="rev-b";second["name"]="Rev B";second["specializations"][2]["id"]=4;
         assert(PutLoadout(graph,first,error));assert(PutLoadout(graph,second,error));
         const auto id=graph.loadouts[0].refs.at("legends");
-        assert(graph.loadouts[1].refs.at("legends")==id);
-        assert(Composable::EffectiveComponentUsers(graph,"legends",id).size()==2);
+        assert(graph.loadouts[1].refs.at("legends")!=id);
+        assert(Composable::EffectiveComponentUsers(graph,"legends",id).size()==1);
         Json projected;
-        const Json candidate={{"legend_codes",{2,7,0,8,999}}};
+        const Json candidate={{"legend_codes",{2,7,0,8,999}},{"skills",{{"heal",101}}}};
         assert(Composable::ProjectComponentContext(graph,graph.loadouts[1],"legends",candidate,projected,error));
         assert(projected["legend_codes"]==candidate["legend_codes"]&&projected["specializations"][2]["id"]==4);
         assert(projected["skills"]["heal"]==101);
         assert(Composable::Find(graph,"legends",id)->data["legend_codes"]==first["legend_codes"]);
-        assert(Composable::ProjectComponentContext(graph,graph.loadouts[0],"skills",Json{{"aquatic_skills",{{"heal",102}}}},projected,error));
+        assert(Composable::ProjectComponentContext(graph,graph.loadouts[0],"legends",Json{{"legend_codes",first["legend_codes"]},{"aquatic_skills",{{"heal",102}}}},projected,error));
         assert(!projected.contains("skills")&&projected["aquatic_skills"]["heal"]==102);
         assert(projected["legend_codes"]==first["legend_codes"]);
     }
@@ -341,61 +341,56 @@ int case_native_editing(int,char**) {
         Composable::Document graph;std::string error;
         assert(PutLoadout(graph,raw,error,{},numeric));
         const auto refs=graph.loadouts.front().refs;
+        assert(!refs.count("skills"));
+        const auto stanceId=refs.at("legends");
         auto valid=[&](const auto& candidate){return Composable::ValidateEditedRevenantContext(graph,candidate,context,canonical,error);};
         auto candidate=graph;
-        Composable::Find(candidate,"skills",refs.at("skills"))->data["skills"]["heal"]=999;
+        Composable::Find(candidate,"legends",stanceId)->data["skills"]["heal"]=999;
         assert(!valid(candidate));
-        candidate=graph;Composable::Find(candidate,"legends",refs.at("legends"))->data["legend_codes"][2]=5;
-        assert(!valid(candidate));
+        candidate=graph;Composable::Find(candidate,"legends",stanceId)->data["legend_codes"][1]=6;
+        assert(!valid(candidate)); // partner-only change must not certify stale skills
         candidate=graph;Composable::Find(candidate,"base_build",refs.at("base_build"))->data["specializations"][2]["id"]=60;
         assert(!valid(candidate));
-        Composable::Find(candidate,"legends",refs.at("legends"))->data["legend_codes"][0]=5;
+        candidate=graph;assert(Composable::CopyForLoadout(candidate,"rev","legends","rev-copy","Copy",error));
         assert(valid(candidate));
-        candidate=graph;assert(Composable::CopyForLoadout(candidate,"rev","skills","rev-copy","Copy",error));
-        assert(valid(candidate));
-        Composable::Find(candidate,"skills","rev-copy")->data["rev_active_palettes"]=Json::array();
+        Composable::Find(candidate,"legends","rev-copy")->data["rev_active_palettes"]=Json::array();
         assert(!valid(candidate));
         candidate=graph;candidate.components["legends"].push_back({"unknown","Unknown",Json{{"legend_codes",Json::array({99,2})}}});
         assert(!valid(candidate));
         candidate=graph;candidate.loadouts.front().metadata["name"]="Renamed";assert(valid(candidate));
-        // A newly introduced manual owner must not bypass stance admission.
         candidate=graph;auto newOwner=candidate.loadouts.front();
         newOwner.id="rev-new";newOwner.metadata["id"]=newOwner.id;
         candidate.loadouts.push_back(newOwner);assert(valid(candidate));
         auto incompatibleBase=*Composable::Find(graph,"base_build",refs.at("base_build"));
         incompatibleBase.id="rev-new-base";incompatibleBase.data["specializations"][2]["id"]=60;
         candidate.components["base_build"].push_back(incompatibleBase);
-        candidate.loadouts.back().refs["base_build"]=incompatibleBase.id;
-        assert(!valid(candidate));
-        // An unchanged, unused, incompatible Stances record is also rejected
-        // when it gains its first new owner (rather than escaping both loops).
+        candidate.loadouts.back().refs["base_build"]=incompatibleBase.id;assert(!valid(candidate));
         auto withUnused=graph;
         withUnused.components["legends"].push_back({"unused-rev","Unused",Json{{"legend_codes",Json::array({5,2,3,1})}}});
         auto newAssignment=withUnused;newAssignment.loadouts.push_back(newOwner);
         newAssignment.loadouts.back().refs["legends"]="unused-rev";
         assert(!Composable::ValidateEditedRevenantContext(withUnused,newAssignment,context,canonical,error));
-        // A recorded Skills component from a different exact pair is not
-        // a compatible new reference, even with the same specialization.
-        auto recorded=*Composable::Find(graph,"skills",refs.at("skills"));
+        auto recorded=*Composable::Find(graph,"legends",stanceId);
         recorded.id="different-context";recorded.name="Different context";
         RevenantActivePaletteEvidence palettes{};
         palettes[0]={4572,100,2,1,34};
         recorded.data["rev_active_palettes"]=palettes;
-        auto withRecorded=graph;withRecorded.components["skills"].push_back(recorded);
-        auto assigned=withRecorded;assigned.loadouts.front().refs["skills"]=recorded.id;
+        auto withRecorded=graph;withRecorded.components["legends"].push_back(recorded);
+        auto assigned=withRecorded;assigned.loadouts.front().refs["legends"]=recorded.id;
         assert(!Composable::ValidateEditedRevenantContext(withRecorded,assigned,context,canonical,error));
         auto addedRecorded=withRecorded;addedRecorded.loadouts.push_back(newOwner);
-        addedRecorded.loadouts.back().refs["skills"]=recorded.id;
+        addedRecorded.loadouts.back().refs["legends"]=recorded.id;
         assert(!Composable::ValidateEditedRevenantContext(withRecorded,addedRecorded,context,canonical,error));
-        // The original record remains inspectable; changing its own legend
-        // pair leaves evidence intact rather than rewriting its provenance.
-        auto same=withRecorded;same.loadouts.front().refs["skills"]=recorded.id;
-        auto* legend=Composable::Find(same,"legends",refs.at("legends"));
-        legend->data["legend_codes"]=Json::array({2,1,3,4});
-        assert(Composable::ValidateEditedRevenantContext(withRecorded,same,context,canonical,error));
-        assert(Composable::Find(same,"skills",recorded.id)->data==recorded.data);
+        // Pair-only configurations retain normal specialization gating.
+        auto empty=graph;Composable::Find(empty,"legends",stanceId)->data.erase("skills");
+        auto changed=empty;Composable::Find(changed,"legends",stanceId)->data["legend_codes"][2]=5;
+        assert(!Composable::ValidateEditedRevenantContext(empty,changed,context,canonical,error));
+        changed=empty;Composable::Find(changed,"base_build",refs.at("base_build"))->data["specializations"][2]["id"]=60;
+        assert(!Composable::ValidateEditedRevenantContext(empty,changed,context,canonical,error));
+        Composable::Find(changed,"legends",stanceId)->data["legend_codes"][0]=5;
+        assert(Composable::ValidateEditedRevenantContext(empty,changed,context,canonical,error));
     }
-    // Current captures/imports share only context-qualified recorded Skills.
+    // Current captures/imports share only context-qualified recorded Stances.
     {
         const auto context=[](const std::string&,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{
             return ids[2]?std::optional<uint32_t>(ids[2]):std::nullopt;
@@ -408,33 +403,33 @@ int case_native_editing(int,char**) {
             {"skills",{{"heal",100}}},{"legend_codes",{1,2}}};
         Composable::Document graph;std::string error;
         assert(PutLoadout(graph,source,error,{},context));
-        const auto first=graph.loadouts.front().refs.at("skills");
+        const auto first=graph.loadouts.front().refs.at("legends");
         auto next=source;next["id"]="capture-b";next["name"]="Capture B";
         assert(PutLoadout(graph,next,error,{},context));
-        assert(graph.loadouts.back().refs.at("skills")==first);
+        assert(graph.loadouts.back().refs.at("legends")==first);
         next["id"]="capture-c";next["name"]="Capture C";next["legend_codes"]={2,1};
         assert(PutLoadout(graph,next,error,{},context));
-        assert(graph.loadouts.back().refs.at("skills")!=first);
-        const auto other=graph.loadouts.back().refs.at("skills");
-        const auto otherPayload=Composable::Find(graph,"skills",other)->data;
-        auto exact=EditIndex(graph).Matches("skills",otherPayload,"Revenant",true);
-        FilterCurrentLoadoutMatches(graph,Composable::FindLoadout(graph,"capture-a"),"skills",exact,context);
-        assert(exact.size()==1&&exact.front().id==first);
-        const auto unchanged=Composable::ToJson(graph);
-        assert(!ReuseEditedForLoadout(graph,"capture-a","skills",first,other,otherPayload,error,context));
-        assert(Composable::ToJson(graph)==unchanged);
+        assert(graph.loadouts.back().refs.at("legends")!=first);
+        const auto other=graph.loadouts.back().refs.at("legends");
+        const auto otherPayload=Composable::Find(graph,"legends",other)->data;
+        auto exact=EditIndex(graph).Matches("legends",otherPayload,"Revenant",true);
+        FilterCurrentLoadoutMatches(graph,Composable::FindLoadout(graph,"capture-a"),"legends",exact,context);
+        assert(exact.size()==1&&exact.front().id==other);
+        auto independent=graph;
+        assert(ReuseEditedForLoadout(independent,"capture-a","legends",first,other,otherPayload,error,context));
+        assert(Composable::FindLoadout(independent,"capture-a")->refs.at("legends")==other);
         auto parts=Composable::Split(next,context);
-        assert(!Composable::ValidateCapturedSkillsReplacement(graph,first,parts.at("skills"),
-            parts.at("base_build"),parts.at("legends").at("legend_codes"),context,admit,error));
-        parts=Composable::Split(source,context);
-        assert(Composable::ValidateCapturedSkillsReplacement(graph,first,parts.at("skills"),
-            parts.at("base_build"),parts.at("legends").at("legend_codes"),context,admit,error));
+        auto wrong=parts.at("legends");wrong["legend_codes"]={1,2};
+        auto elite=[](const std::array<uint32_t,3>&)->SkillEdit::EliteContext{return std::string("Herald");};
+        auto canonical=[](uint32_t id){return id;};
+        assert(!Composable::ValidateCapturedStancesReplacement(graph,first,parts.at("legends"),wrong,parts.at("base_build"),elite,canonical,error));
+        assert(Composable::ValidateCapturedStancesReplacement(graph,first,parts.at("legends"),parts.at("legends"),parts.at("base_build"),elite,canonical,error));
         Json packet;assert(Composable::ExportPortableLoadout(graph,"capture-a",packet,error));
         assert(Composable::ImportPortableLoadout(graph,packet,"portable-same",error,context));
-        assert(graph.loadouts.back().refs.at("skills")==first);
+        assert(graph.loadouts.back().refs.at("legends")==first);
         packet["components"]["legends"]["data"]["legend_codes"]={1,3};
         assert(Composable::ImportPortableLoadout(graph,packet,"portable-other",error,context));
-        assert(graph.loadouts.back().refs.at("skills")!=first);
+        assert(graph.loadouts.back().refs.at("legends")!=first);
         auto ordinary=source;ordinary["id"]="necro-capture";ordinary["profession"]="Necromancer";ordinary.erase("legend_codes");
         assert(PutLoadout(graph,ordinary,error,{},context));
         const auto id=graph.loadouts.back().refs.at("skills");

@@ -8750,6 +8750,9 @@ static void RenderSaveToLibraryDialog() {
         "trinkets","relic","infusions","aquatic","pets","legends"};
     const bool fashion=g_SaveLibTarget==kSaveFashionTarget;
     if(g_SaveLibTarget!=0&&!fashion) {
+        if(sourceChar&&sourceChar->profession=="Revenant"&&g_SaveLibComponentKind==1){
+            g_SaveLibComponentKind=11;g_SaveLibUpdateId.clear();
+        }
         field("Component");
         if(RenderThemedCombo("##save_component_type",kinds[g_SaveLibComponentKind],width())) {
             auto option=[&](int i) {
@@ -8758,7 +8761,8 @@ static void RenderSaveToLibraryDialog() {
                     g_SaveLibComponentKind=i;
                 }
             };
-            AlterEgo::UI::MenuSectionHeading("BUILD COMPONENTS");option(0);option(1);
+            AlterEgo::UI::MenuSectionHeading("BUILD COMPONENTS");option(0);
+            if(!sourceChar||Composable::KindApplies("skills",sourceChar->profession))option(1);
             if(sourceChar&&Composable::KindApplies("pets",sourceChar->profession))option(10);
             if(sourceChar&&Composable::KindApplies("legends",sourceChar->profession))option(11);
             ImGui::Separator();AlterEgo::UI::MenuSectionHeading("EQUIPMENT COMPONENTS");
@@ -10113,7 +10117,8 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     ImGui::Spacing();
 
     const auto& specSource=g_LibEditMode?g_EditDraft:build;
-    RenderSpecializationGrid(specSource.specializations,specSource.profession,g_LibEditMode,
+    const bool recordedStanceContext=specSource.profession=="Revenant"&&AlterEgo::Composable::HasRecordedStanceSkills(RevenantTypedContext(specSource,specSource.CompanionSlots(true)));
+    RenderSpecializationGrid(specSource.specializations,specSource.profession,g_LibEditMode&&!recordedStanceContext,
         [&](int slot,uint32_t next){
             const auto previous=AlterEgo::GW2API::QualifiedEliteId(g_EditDraft.profession,
                 {g_EditDraft.specializations[0].spec_id,g_EditDraft.specializations[1].spec_id,g_EditDraft.specializations[2].spec_id});
@@ -10143,7 +10148,9 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         const std::vector<AlterEgo::SkillEdit::EliteContext> contexts=legend?
             std::vector<AlterEgo::SkillEdit::EliteContext>{AlterEgo::GW2API::RevenantEliteContext({skillSrc.specializations[0].spec_id,skillSrc.specializations[1].spec_id,skillSrc.specializations[2].spec_id})}:
             std::vector<AlterEgo::SkillEdit::EliteContext>{};
-        if(const auto changed=RenderProfessionPairSection(legend,slots,g_LibEditMode,contexts)){
+        const bool recordedStances=legend&&AlterEgo::Composable::HasRecordedStanceSkills(RevenantTypedContext(skillSrc,slots));
+        if(g_LibEditMode&&recordedStances)ImGui::TextDisabled("Recorded stance configuration is read-only until contextual editing is available.");
+        if(const auto changed=RenderProfessionPairSection(legend,slots,g_LibEditMode&&!recordedStances,contexts)){
             auto payload=skillSrc.CompanionPayload(legend);
             for(int i=0;i<4;++i)if(changed&(1u<<i)){
                 const auto id=slots.values[i];
@@ -10946,7 +10953,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved) {
 
     for (const auto& row : result.Rows()) {
         const std::string kind =
-            AlterEgo::Composable::Semantics::ComparisonComponent(row.group, row.field);
+            AlterEgo::Composable::Semantics::ComparisonComponent(row.group, row.field,saved.profession);
         auto found = std::find_if(sections.begin(), sections.end(),
             [&](const CompareSection& value) { return value.kind == kind; });
         if (found == sections.end()) {
