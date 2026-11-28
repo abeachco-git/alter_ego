@@ -9937,7 +9937,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 {g_EditDraft.specializations[0].spec_id,g_EditDraft.specializations[1].spec_id,g_EditDraft.specializations[2].spec_id});
             if(AlterEgo::SkillEdit::SetSpecialization(g_EditDraft.specializations,slot,next,
                 [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;})){
-                const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(g_EditDraft,previous,false,&g_EditAutomaticSkillPruning);
+                const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(g_EditDraft,previous,!previous,&g_EditAutomaticSkillPruning);
                 if(cleared&&APIDefs)APIDefs->GUI_SendAlert("Incompatible skills cleared from the Loadout draft. Choose replacements.");
                 MarkEditDirty();
             }
@@ -9945,6 +9945,8 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
             auto& prior=g_EditDraft.specializations[slot].traits[tier];
             if(prior!=next){prior=next;MarkEditDirty();}
         });
+    if(g_LibEditMode&&g_EditAutomaticSkillPruning.HasPending())
+        ImGui::TextDisabled("Some recorded skills have unverified eligibility; rechecked before Save.");
 
     ImGui::Spacing();
     ImGui::Separator();

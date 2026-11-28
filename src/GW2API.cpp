@@ -3005,8 +3005,9 @@ namespace AlterEgo {
         const bool baseChanged=previousRefs.at("base_build")!=afterRefs.at("base_build");
         // Explicit reference replacement rechecks the resulting bar, even if
         // the elite identity did not change or Skills was selected in tandem.
-        if(previousRefs.at("skills")!=afterRefs.at("skills"))pruning={};
-        const auto cleared=ReconcileDraftSkillSpecialization(rebased,previous,baseChanged,&pruning);
+        const bool skillsChanged=previousRefs.at("skills")!=afterRefs.at("skills");
+        if(skillsChanged)pruning={};
+        const auto cleared=ReconcileDraftSkillSpecialization(rebased,previous,baseChanged||skillsChanged,&pruning);
         if(clearedSkills)*clearedSkills=cleared;
         if(automaticPruning)*automaticPruning=pruning;
         draft=std::move(rebased);return true;
@@ -3033,8 +3034,22 @@ namespace AlterEgo {
         auto requirement=[&](uint32_t id){return CachedSkillEliteRequirement(draft.profession,id);};
         auto reconcile=[&](auto& bar,bool aquatic){
             const auto old=SkillEdit::DisplayBar(bar);
-            const auto cleared=SkillEdit::ClearIncompatibleEliteSkills(bar,previous,next,requirement,explicitReferenceChange);
+            const auto cleared=SkillEdit::ClearIncompatibleEliteSkills(bar,previous,next,requirement,explicitReferenceChange,
+                automaticPruning?&automaticPruning->pending[aquatic?1:0]:nullptr);
             if(cleared&&automaticPruning)automaticPruning->RecordAutomatic(aquatic,old,SkillEdit::DisplayBar(bar));
+            return cleared;
+        };
+        return reconcile(draft.terrestrial_skills,false)+reconcile(draft.aquatic_skills,true);
+    }
+    unsigned GW2API::ResolvePendingDraftSkillPruning(SavedBuild& draft,SkillEdit::DraftSkillPruning& automaticPruning){
+        if(draft.profession=="Revenant"||!automaticPruning.HasPending())return 0;
+        const auto next=QualifiedEliteId(draft.profession,{draft.specializations[0].spec_id,
+            draft.specializations[1].spec_id,draft.specializations[2].spec_id});
+        auto requirement=[&](uint32_t id){return CachedSkillEliteRequirement(draft.profession,id);};
+        auto reconcile=[&](auto& bar,bool aquatic){
+            const auto old=SkillEdit::DisplayBar(bar);
+            const auto cleared=SkillEdit::ResolvePendingEliteSkills(bar,next,requirement,automaticPruning.pending[aquatic?1:0]);
+            if(cleared)automaticPruning.RecordAutomatic(aquatic,old,SkillEdit::DisplayBar(bar));
             return cleared;
         };
         return reconcile(draft.terrestrial_skills,false)+reconcile(draft.aquatic_skills,true);

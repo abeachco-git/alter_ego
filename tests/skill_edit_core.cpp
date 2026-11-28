@@ -152,6 +152,22 @@ int case_skill_edit_core(int,char**) {
         Bar replacement;assert(ClearIncompatibleEliteSkills(replacement,60,34,requirement,true)==3);
         Bar unresolved;assert(ClearIncompatibleEliteSkills(unresolved,60,std::nullopt,requirement,true)==0);
         assert(unresolved.heal==200);
+        // A transition performed while metadata is missing remembers only
+        // original slots. New/manual values are never pruned by stale marks.
+        DraftSkillPruning late;
+        Bar lateBar;
+        assert(ClearIncompatibleEliteSkills(lateBar,60,std::nullopt,requirement,true,&late.pending[0])==0);
+        assert(late.HasPending()&&late.pending[0][0]==200&&late.pending[0][3]==999);
+        auto prior=DisplayBar(lateBar);
+        assert(SetSlot(lateBar,0,555));
+        late.RecordManual(false,prior,DisplayBar(lateBar));
+        prior=DisplayBar(lateBar);
+        assert(ResolvePendingEliteSkills(lateBar,34,requirement,late.pending[0])==2);
+        late.RecordAutomatic(false,prior,DisplayBar(lateBar));
+        assert(lateBar.heal==555&&lateBar.utilities[0]==10&&lateBar.utilities[2]==999);
+        assert(late.pending[0][0]==0&&late.pending[0][3]==999&&late.HasPending());
+        assert(ResolvePendingEliteSkills(lateBar,34,[](uint32_t)->std::optional<uint32_t>{return 60u;},late.pending[0])==1);
+        assert(!late.HasPending()&&lateBar.heal==555);
         // Successive transitions and explicit manual edits must not be
         // reconstructed from the final specialization alone.
         DraftSkillPruning tracking;

@@ -640,7 +640,11 @@ template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next) {
 // affected marks. Matching the original recorded ID prevents an automatic
 // clear of a manually chosen replacement from masquerading as a source edit.
 struct DraftSkillPruning {
-    std::array<std::array<uint32_t,5>,2> removed{};
+    std::array<std::array<uint32_t,5>,2> removed{},pending{};
+    bool HasPending()const{
+        for(const auto& bar:pending)for(auto id:bar)if(id)return true;
+        return false;
+    }
     void RecordAutomatic(bool aquatic,const std::array<DisplaySlot,5>& before,
         const std::array<DisplaySlot,5>& after){
         auto& marks=removed[aquatic?1:0];
@@ -651,7 +655,7 @@ struct DraftSkillPruning {
         const std::array<DisplaySlot,5>& after){
         auto& marks=removed[aquatic?1:0];
         for(size_t i=0;i<marks.size();++i)
-            if(before[i].id!=after[i].id)marks[i]=0;
+            if(before[i].id!=after[i].id){marks[i]=0;pending[aquatic?1:0][i]=0;}
     }
     template<class Bar> void ApplyToBaseline(Bar& bar,bool aquatic)const{
         const auto slots=DisplayBar(bar);
@@ -660,18 +664,35 @@ struct DraftSkillPruning {
             if(marks[i]&&slots[i].id==marks[i])SetSlot(bar,static_cast<int>(i),0);
     }
 };
+// Only original pending physical slot IDs may be rechecked when metadata
+// becomes available. Retire a mark on positive evidence or an intervening
+// edit; never prune unrelated historical selections.
+template<class Bar,class Requirement> unsigned ResolvePendingEliteSkills(Bar& bar,
+    std::optional<uint32_t> after,Requirement requirement,std::array<uint32_t,5>& pending){
+    const auto slots=DisplayBar(bar);
+    unsigned cleared=0;
+    for(size_t i=0;i<slots.size();++i){
+        if(!pending[i])continue;
+        if(slots[i].id!=pending[i]){pending[i]=0;continue;}
+        if(!after)continue;
+        const auto required=requirement(slots[i].id);
+        if(!required)continue;
+        pending[i]=0;
+        if(*required&&*required!=*after&&SetSlot(bar,static_cast<int>(i),0))++cleared;
+    }
+    return cleared;
+}
 // A deliberate context transition clears only positively incompatible
 // ordinary selections. Missing metadata is not permission to discard evidence.
 template<class Bar,class Requirement> unsigned ClearIncompatibleEliteSkills(Bar& bar,
-    std::optional<uint32_t> before,std::optional<uint32_t> after,Requirement requirement,bool explicitReferenceChange=false){
-    if(!after||(!explicitReferenceChange&&before==after))return 0;
-    unsigned cleared=0;
+    std::optional<uint32_t> before,std::optional<uint32_t> after,Requirement requirement,bool explicitReferenceChange=false,
+    std::array<uint32_t,5>* pending=nullptr){
+    if(!explicitReferenceChange&&before==after)return 0;
+    std::array<uint32_t,5> candidates{};
     const auto slots=DisplayBar(bar);
-    for(size_t i=0;i<slots.size();++i){
-        if(!slots[i].id)continue;
-        const auto required=requirement(slots[i].id);
-        if(required&&*required&&*required!=*after&&SetSlot(bar,static_cast<int>(i),0))++cleared;
-    }
+    for(size_t i=0;i<slots.size();++i)candidates[i]=slots[i].id;
+    const auto cleared=ResolvePendingEliteSkills(bar,after,requirement,candidates);
+    if(pending)*pending=candidates;
     return cleared;
 }
 template<class Bar> bool SetSlotWithPaletteEvidence(Bar& bar,

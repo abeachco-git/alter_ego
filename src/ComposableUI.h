@@ -1461,9 +1461,15 @@ static void RenderLoadoutSaveReview(){
     if(g_EditReviewPending){
         g_EditReviewPending=false;
         error.clear();sourceChanges.clear();
-        if(g_SourceRefreshDraft)SourceReviewChanges(g_EditBaseline,GW2API::EditorBuildSnapshot(g_EditDraft),"",sourceChanges);
         g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear(); // no implicit consent from an earlier attempt
         if(!g_LibEditMode||!g_EditRefsReady||g_GearDialogOpen)return;
+        // Resolve late-arriving metadata once at the review boundary, not
+        // during the modal or after explicit shared-owner consent.
+        if(GW2API::ResolvePendingDraftSkillPruning(g_EditDraft,g_EditAutomaticSkillPruning)){
+            MarkEditDirty();
+            if(APIDefs)APIDefs->GUI_SendAlert("Newly verified incompatible skills cleared before review.");
+        }
+        if(g_SourceRefreshDraft)SourceReviewChanges(g_EditBaseline,GW2API::EditorBuildSnapshot(g_EditDraft),"",sourceChanges);
         if(!GW2API::ReviewUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditDraftRevision,review,error,g_SourceRefreshDraft,g_EditInheritedRefs)){
             if(error.empty())error="Could not review the Loadout draft.";
             ImGui::OpenPopup("Review Loadout changes##ae_unified_review");

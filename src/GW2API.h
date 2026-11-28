@@ -613,6 +613,7 @@ namespace AlterEgo {
         static std::optional<uint32_t> QualifiedEliteId(const std::string& profession,const std::array<uint32_t,3>& specs);
         static unsigned ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous,bool explicitReferenceChange=false,
             SkillEdit::DraftSkillPruning* automaticPruning=nullptr);
+        static unsigned ResolvePendingDraftSkillPruning(SavedBuild& draft,SkillEdit::DraftSkillPruning& automaticPruning);
         static std::optional<std::string> RevenantEliteContext(const std::array<uint32_t,3>& specs);
         static std::vector<std::string> RevenantContextWarnings(const nlohmann::json& raw);
         static bool ReviewUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
