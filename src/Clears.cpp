@@ -2704,6 +2704,11 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     const bool fractalVerified=verified(0), bountyVerified=verified(1),
         raidsVerified=verified(2), strikesVerified=verified(3);
 
+    // All four sections form one native, content-sized group within the
+    // existing full-width scrolling child. No additional child, background,
+    // border, padding or input handling. The fixed day header/footer stay out.
+    ImGui::BeginGroup();
+
     // ---- Daily Fractals ----
     bool showFractals = true;
     {
@@ -3098,6 +3103,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     }
     } // expanded section
 
+    ImGui::EndGroup();
     ImGui::EndChild();
 }
 

@@ -580,7 +580,7 @@ int case_selector_context(int, char**) {
     // footer as other top-level pages. Exercise actual styled forecast groups
     // with native wheel input (no host shim), including after a collapse.
     ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0,completionFooterY=0,step=0;
-    auto wheelFrame=[&](ImVec2 mouse,float wheel,bool expanded){
+    auto wheelFrame=[&](ImVec2 mouse,float wheel,bool expanded,bool groupAll=false){
         nativeScrollFrame("Completion scroll test",ImVec2(40,40),ImVec2(420,300),mouse,wheel,[&]{
         headerY=ImGui::GetCursorScreenPos().y;
         ImGui::TextUnformatted("GW2 Today");ImGui::Separator();
@@ -588,6 +588,12 @@ int case_selector_context(int, char**) {
         step=std::floor(std::min(5.f*ImGui::GetFontSize(),ImGui::GetCurrentWindow()->InnerRect.GetHeight()*.67f));
         const auto p=ImGui::GetCursorScreenPos();
         wheelPoint=ImVec2(p.x+40,p.y+60+ImGui::GetScrollY());
+        const auto* owner=ImGui::GetCurrentWindowRead();
+        if(groupAll){
+            ImGui::BeginGroup();
+            // Represent the full-width native section heading before the cards.
+            ImGui::InvisibleButton("##section",ImVec2(ImGui::GetContentRegionAvail().x,20.f));
+        }
         AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
             ImGui::TextUnformatted("Next Reset");
             if(expanded){
@@ -609,6 +615,8 @@ int case_selector_context(int, char**) {
                 assert(std::abs(ImGui::GetCursorScreenPos().y-origin.y-measured)<=2.f);
             }
         },{10.f,3.f,AlterEgo::CompletionTheme::kForecastGroup});
+        if(groupAll)ImGui::EndGroup();
+        assert(ImGui::GetCurrentWindowRead()==owner);
         groupHeight=ImGui::GetItemRectSize().y;
         scroll=ImGui::GetScrollY();maxScroll=ImGui::GetScrollMaxY();
         ImGui::EndChild();
@@ -633,6 +641,19 @@ int case_selector_context(int, char**) {
     wheelFrame(outside,0,true);wheelFrame(outside,0,true);
     wheelFrame(mouse,0,true);wheelFrame(mouse,-1,true);wheelFrame(mouse,0,true);
     assert(scroll>0&&headerY==dayY&&completionFooterY==refreshY);
+    // The Clears page groups its entire content, but still uses the same
+    // native scroll owner, with no additional window or input handling.
+    wheelFrame(outside,0,false,true);wheelFrame(outside,0,false,true);
+    wheelFrame(outside,0,true,true);wheelFrame(outside,0,true,true);
+    assert(maxScroll>0);
+    const auto groupedMouse=wheelPoint;
+    wheelFrame(groupedMouse,0,true,true);
+    const float groupedStart=scroll;
+    wheelFrame(groupedMouse,-1,true,true);wheelFrame(groupedMouse,0,true,true);
+    assert(scroll>groupedStart&&headerY==dayY&&completionFooterY==refreshY);
+    const float groupedDown=scroll;
+    wheelFrame(groupedMouse,1,true,true);wheelFrame(groupedMouse,0,true,true);
+    assert(scroll<groupedDown);
     // The canonical native ellipsis draws inside the supplied label bounds
     // without creating a second item or moving the cursor.
     io.MousePos=outside;io.MouseWheel=0;ImGui::NewFrame();
