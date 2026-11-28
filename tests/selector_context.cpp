@@ -562,7 +562,7 @@ int case_selector_context(int, char**) {
     // Completion tabs use the same single native content child and reserved
     // footer as other top-level pages. Exercise actual styled forecast groups
     // with native wheel input (no host shim), including after a collapse.
-    ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0,footerY=0,step=0;
+    ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0,completionFooterY=0,step=0;
     auto wheelFrame=[&](ImVec2 mouse,float wheel,bool expanded){
         io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=wheel;
         io.DeltaTime=1.f/60.f;ImGui::NewFrame();
@@ -593,15 +593,15 @@ int case_selector_context(int, char**) {
         groupHeight=ImGui::GetItemRectSize().y;
         scroll=ImGui::GetScrollY();maxScroll=ImGui::GetScrollMaxY();
         ImGui::EndChild();
-        footerY=ImGui::GetCursorScreenPos().y;
+        completionFooterY=ImGui::GetCursorScreenPos().y;
         ImGui::TextUnformatted("Refresh");ImGui::End();ImGui::Render();
     };
     wheelFrame(outside,0,true);wheelFrame(outside,0,true);
-    const float expandedHeight=groupHeight,dayY=headerY,refreshY=footerY;
+    const float expandedHeight=groupHeight,dayY=headerY,refreshY=completionFooterY;
     assert(maxScroll>0);
     const auto mouse=wheelPoint;
     wheelFrame(mouse,0,true);wheelFrame(mouse,-2,true);wheelFrame(mouse,0,true);
-    assert(std::abs(scroll-2.f*step)<=1.f&&headerY==dayY&&footerY==refreshY);
+    assert(std::abs(scroll-2.f*step)<=1.f&&headerY==dayY&&completionFooterY==refreshY);
     const float nativePos=scroll;
     wheelFrame(mouse,1,true);wheelFrame(mouse,0,true);
     assert(std::abs(scroll-nativePos+step)<=1.f);
@@ -612,7 +612,7 @@ int case_selector_context(int, char**) {
     assert(groupHeight<expandedHeight&&maxScroll==0);
     wheelFrame(outside,0,true);wheelFrame(outside,0,true);
     wheelFrame(mouse,0,true);wheelFrame(mouse,-1,true);wheelFrame(mouse,0,true);
-    assert(scroll>0&&headerY==dayY&&footerY==refreshY);
+    assert(scroll>0&&headerY==dayY&&completionFooterY==refreshY);
     // The canonical native ellipsis draws inside the supplied label bounds
     // without creating a second item or moving the cursor.
     io.MousePos=outside;io.MouseWheel=0;ImGui::NewFrame();
