@@ -304,6 +304,22 @@ int case_selector_context(int, char**) {
             assert(ImGui::GetID(MenuIconLabel("Copy Name").c_str())==characterCopy);
         }
         assert(ImGui::GetID(MenuIconLabel("Copy Name").c_str())==root);
+        // Shared configuration scope is separate from entity actions and
+        // stable under independently identified field positions.
+        int configurationCallbacks=0;
+        ImGuiID configCopy[2]{};
+        for(int position=0;position<2;++position){
+            ImGui::PushID(position);
+            const auto parentCopy=ImGui::GetID(MenuIconLabel("Copy").c_str());
+            RenderFieldConfigurationMenu(true,false,false,false,
+                [&]{++configurationCallbacks;},[&]{++configurationCallbacks;},[&]{
+                    configCopy[position]=ImGui::GetID(MenuIconLabel("Copy").c_str());
+                    assert(configCopy[position]!=parentCopy);
+                },[&]{++configurationCallbacks;});
+            assert(ImGui::GetID(MenuIconLabel("Copy").c_str())==parentCopy);
+            ImGui::PopID();
+        }
+        assert(configCopy[0]!=configCopy[1]&&configurationCallbacks==0);
         ImGui::PushID(0);const auto firstSigil=ImGui::GetID("##single_upgrade_edit");ImGui::PopID();
         ImGui::PushID(1);const auto secondSigil=ImGui::GetID("##single_upgrade_edit");ImGui::PopID();
         assert(firstSigil!=secondSigil);

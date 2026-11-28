@@ -265,25 +265,12 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,ComponentJson& data
         }
         bool remove=false;
         if(ImGui::BeginPopupContextItem("##component_infusion_context")){
-            using AlterEgo::UI::MenuAction;
-            using AlterEgo::UI::MenuIcon;
-            const bool entities=RenderGearEntityMenu(ItemMenuEntity("Infusion",req.exactId),{}, {},{}, {},true);
-            {
-                AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
-                GearClipboard snapshot;snapshot.field=CopyField::Infusions;snapshot.slot=slot;
-                snapshot.valid=CaptureInfusionPosition(snapshot.data,value,i);
-                if(MenuAction("Copy",MenuIcon::Copy,snapshot.valid))g_GearClipboard=snapshot;
-                const bool compatible=g_GearClipboard.valid&&g_GearClipboard.field==CopyField::Infusions&&
-                    CanPasteInfusionPosition(value,i,g_GearClipboard.data,socketCapacity);
-                if(MenuAction("Paste",MenuIcon::Paste,compatible))
-                    changed=PasteInfusionPosition(value,i,g_GearClipboard.data,socketCapacity)||changed;
-                if(MenuAction("Fill This Item",MenuIcon::Copy,snapshot.valid&&CanFillInfusionPositions(value,snapshot.data,socketCapacity),
-                    "Requires verified socket capacity and no excess imported positions."))
-                    changed=FillInfusionPositions(value,snapshot.data,socketCapacity)||changed;
-                RenderInfusionGroupActions(snapshot.valid,[&](const auto& group){return !ComponentInfusionGroupTargets(data,kind,slot,profession,snapshot,group).empty();},
-                    [&](const auto& group){CopyComponentInfusionGroup(data,kind,slot,profession,snapshot,group);});
-                if(MenuAction("Clear",MenuIcon::Delete))remove=true;
-            }
+            remove=RenderInfusionPositionMenu(value,i,slot,socketCapacity,[&]{changed=true;},
+                [&](const auto& snapshot,const auto& group){
+                    return !ComponentInfusionGroupTargets(data,kind,slot,profession,snapshot,group).empty();
+                },[&](const auto& snapshot,const auto& group){
+                    CopyComponentInfusionGroup(data,kind,slot,profession,snapshot,group);
+                });
             ImGui::EndPopup();
         }
         remove=RenderInfusionRemoveButton()||remove;
@@ -392,31 +379,25 @@ static void RenderComponentCatalogContext(ComponentJson& item,const char* idFiel
         const bool rune=std::strcmp(family,"runes")==0,sigil=std::strcmp(family,"sigils")==0;
         const auto entity=ItemMenuEntity(rune?"Rune":sigil?"Sigil":"Relic",selectedId,selected);
         const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
-        {
-        AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
-        const auto field=rune||sigil?GearCopyField::Upgrade:GearCopyField::Relic;
-        const bool recorded=(item.contains(idField)||item.contains(nameField))&&
-            (!item.contains(idField)||(item[idField].is_number_integer()&&item[idField]>=0&&item[idField]<=UINT32_MAX))&&
-            (!item.contains(nameField)||item[nameField].is_string());
-        if(MenuAction("Copy",MenuIcon::Copy,recorded)){
-            GearClipboard clip;clip.valid=true;clip.field=field;
-            clip.slot=rune?"Helm":sigil?"WeaponA1":"Relic";
-            if(rune){clip.data.rune_id=selectedId;clip.data.rune=selected;}
-            else if(sigil){clip.data.sigil_id=selectedId;clip.data.sigil=selected;}
-            else{clip.relicId=selectedId;clip.relicName=selected;}
-            g_GearClipboard=std::move(clip);
-        }
-        const auto& clip=g_GearClipboard;
-        const bool compatible=clip.valid&&clip.field==field&&
-            (rune?IsArmorSlot(clip.slot):sigil?IsWeaponSlot(clip.slot):clip.slot=="Relic");
-        if(MenuAction("Paste",MenuIcon::Paste,compatible)){
+    const auto field=rune||sigil?GearCopyField::Upgrade:GearCopyField::Relic;
+    const bool recorded=item.contains(idField)||item.contains(nameField);
+    const auto& clip=g_GearClipboard;
+    const bool compatible=clip.valid&&clip.field==field&&
+        (rune?IsArmorSlot(clip.slot):sigil?IsWeaponSlot(clip.slot):clip.slot=="Relic");
+    AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded,compatible,recorded,
+        [&]{
+            GearClipboard next;next.valid=true;next.field=field;
+            next.slot=rune?"Helm":sigil?"WeaponA1":"Relic";
+            if(rune){next.data.rune_id=selectedId;next.data.rune=selected;}
+            else if(sigil){next.data.sigil_id=selectedId;next.data.sigil=selected;}
+            else{next.relicId=selectedId;next.relicName=selected;}
+            g_GearClipboard=std::move(next);
+        },[&]{
             const uint32_t nextId=rune?clip.data.rune_id:sigil?clip.data.sigil_id:clip.relicId;
             const auto& name=rune?clip.data.rune:sigil?clip.data.sigil:clip.relicName;
             if(nextId)item[idField]=nextId;else item.erase(idField);
             if(!name.empty())item[nameField]=name;else item.erase(nameField);
-        }
-        if (MenuAction("Clear",MenuIcon::Delete,recorded)) { item.erase(idField); item.erase(nameField); }
-        } // configuration ID scope
+        },[]{},[&]{item.erase(idField);item.erase(nameField);});
 
 }
 static void ComponentNativeCatalogChoice(ComponentJson& item,const char* idField,const char* nameField,
@@ -432,10 +413,12 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,const char* idField
     auto draw=[&item,idField,nameField,family](std::string& query,bool popup){
         RenderComponentCatalogPicker(item,idField,nameField,family,query,popup);
     };
-    if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,g_ComponentCatalogSearch,panel,draw)&&
-       ImGui::BeginPopupContextItem("##native_upgrade_context")){
-        RenderComponentCatalogContext(item,idField,nameField,family);
-        ImGui::EndPopup();
+    if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,g_ComponentCatalogSearch,panel,draw)){
+        if(info&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*info);
+        if(ImGui::BeginPopupContextItem("##native_upgrade_context")){
+            RenderComponentCatalogContext(item,idField,nameField,family);
+            ImGui::EndPopup();
+        }
     }
     ImGui::PopID();
 }
@@ -467,22 +450,17 @@ static void ComponentNativeStatChoice(ComponentJson& item,ComponentGearPickerFra
         using AlterEgo::UI::MenuIcon;
         const MenuEntity entity{"Stats",info&&!info->name.empty()?info->name:storedName,{}};
         const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
-        {
-        AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
-        AlterEgo::BuildGearSlot checked;
+        AlterEgo::BuildGearSlot checked,target;
         using namespace AlterEgo::GearEdit;
         const bool recorded=ReadComponentField(item,CopyField::Stats,true,checked);
-        if(MenuAction("Copy",MenuIcon::Copy,recorded)){
-            GearClipboard clip;clip.valid=true;clip.field=GearCopyField::Stats;clip.slot="Helm";clip.data=checked;
-            g_GearClipboard=std::move(clip);
-        }
-        AlterEgo::BuildGearSlot target;
         const bool compatible=g_GearClipboard.valid&&g_GearClipboard.field==GearCopyField::Stats&&
             ReadComponentField(item,CopyField::Stats,true,target,false);
-        if(MenuAction("Paste",MenuIcon::Paste,compatible))
-            ApplyComponentField(item,CopyField::Stats,true,g_GearClipboard.data,1);
-        if(MenuAction("Clear",MenuIcon::Delete,recorded)){item.erase("stat_id");item.erase("stat_name");}
-        } // configuration ID scope
+        AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded,compatible,recorded,
+            [&]{
+                GearClipboard clip;clip.valid=true;clip.field=GearCopyField::Stats;clip.slot="Helm";clip.data=checked;
+                g_GearClipboard=std::move(clip);
+            },[&]{ApplyComponentField(item,CopyField::Stats,true,g_GearClipboard.data,1);},
+            []{},[&]{item.erase("stat_id");item.erase("stat_name");});
         ImGui::EndPopup();
     }
     ImGui::PopID();

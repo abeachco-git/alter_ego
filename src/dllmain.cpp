@@ -7986,6 +7986,34 @@ template<class Can,class Apply> static void RenderInfusionGroupActions(bool vali
         if(AlterEgo::UI::MenuAction(group,AlterEgo::UI::MenuIcon::Copy,can(group),"No compatible recorded positions or verified sockets."))apply(group);
     ImGui::EndMenu();
 }
+// Both equipment editors share the same physical infusion menu. The
+// notification and group callbacks retain their independent draft ownership.
+template<class Changed,class CanGroup,class ApplyGroup>
+static bool RenderInfusionPositionMenu(AlterEgo::BuildGearSlot& value,size_t index,
+    const std::string& slot,AlterEgo::GearEdit::SocketCapacity capacity,
+    Changed changed,CanGroup canGroup,ApplyGroup applyGroup){
+    using namespace AlterEgo::GearEdit;
+    const auto req=InfusionPositionAt(value,index);
+    const bool entities=RenderGearEntityMenu(ItemMenuEntity("Infusion",req.exactId),{}, {},{}, {},true);
+    GearClipboard snapshot;snapshot.field=CopyField::Infusions;snapshot.slot=slot;
+    snapshot.valid=CaptureInfusionPosition(snapshot.data,value,index);
+    const bool compatible=g_GearClipboard.valid&&g_GearClipboard.field==CopyField::Infusions&&
+        CanPasteInfusionPosition(value,index,g_GearClipboard.data,capacity);
+    bool remove=false;
+    AlterEgo::UI::RenderFieldConfigurationMenu(entities,snapshot.valid,compatible,true,
+        [&]{g_GearClipboard=snapshot;},
+        [&]{if(PasteInfusionPosition(value,index,g_GearClipboard.data,capacity))changed();},
+        [&]{
+            if(AlterEgo::UI::MenuAction("Fill This Item",AlterEgo::UI::MenuIcon::Copy,
+                snapshot.valid&&CanFillInfusionPositions(value,snapshot.data,capacity),
+                "Requires verified socket capacity and no excess imported positions."))
+                if(FillInfusionPositions(value,snapshot.data,capacity))changed();
+            RenderInfusionGroupActions(snapshot.valid,
+                [&](const auto& group){return canGroup(snapshot,group);},
+                [&](const auto& group){applyGroup(snapshot,group);});
+        },[&]{remove=true;});
+    return remove;
+}
 static bool GearSameGroup(const std::string& a,const std::string& b) {
     return (IsArmorSlot(a) && IsArmorSlot(b)) ||
            (IsWeaponSlot(a) && IsWeaponSlot(b)) ||
@@ -8312,7 +8340,20 @@ static void RenderGearCustomizeDialog() {
             }
 
             if(ImGui::BeginPopupContextItem("##relic_name")){
-                CopyEntityMenu(editBuild->relic_name,AlterEgo::LINK_ITEM,editBuild->relic_id);ImGui::EndPopup();
+                const auto entity=ItemMenuEntity("Relic",editBuild->relic_id,editBuild->relic_name);
+                const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
+                auto snapshot=CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Relic);
+                const bool recorded=snapshot.relicId||!snapshot.relicName.empty();
+                const bool compatible=g_GearClipboard.field==GearCopyField::Relic&&
+                    GearCanPaste(*editBuild,g_GearDialogSlot,g_GearClipboard);
+                AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded,compatible,recorded,
+                    [&]{g_GearClipboard=snapshot;},
+                    [&]{ApplyGearClipboard(*editBuild,g_GearDialogSlot,g_GearClipboard);},[]{},[&]{
+                        // Keep the child slot reference alive while clearing.
+                        GearClipboard empty;empty.valid=true;empty.field=GearCopyField::Relic;empty.slot="Relic";
+                        ApplyGearClipboard(*editBuild,g_GearDialogSlot,empty);
+                    });
+                ImGui::EndPopup();
             }
             ImVec2 tp(p.x + 6, p.y + 3);
             if (!editBuild->relic_name.empty()||editBuild->relic_id) {
@@ -8339,6 +8380,21 @@ static void RenderGearCustomizeDialog() {
             if(RenderGearFieldCard("##statArea",p,w,h,g_GearSelectorTab==0)){
                 g_GearSelectorTab = 0;
                 memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+            }
+            if(ImGui::BeginPopupContextItem("##stat_configuration")){
+                const auto info=AlterEgo::GW2API::GetItemStatInfo(gs.stat_id);
+                const MenuEntity entity{"Stats",info&&!info->name.empty()?info->name:gs.stat_name,{}};
+                const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
+                const auto snapshot=CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats);
+                const bool recorded=gs.stat_id||!gs.stat_name.empty();
+                const bool compatible=g_GearClipboard.field==GearCopyField::Stats&&
+                    GearCanPaste(*editBuild,g_GearDialogSlot,g_GearClipboard);
+                const bool editable=!GearSlotBlocked(*editBuild,g_GearDialogSlot);
+                AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded&&editable,compatible,recorded&&editable,
+                    [&]{g_GearClipboard=snapshot;},
+                    [&]{ApplyGearClipboard(*editBuild,g_GearDialogSlot,g_GearClipboard);g_GearSelectedStatId=gs.stat_id;},
+                    []{},[&]{ClearGearSlot(*editBuild,g_GearDialogSlot,GearCopyField::Stats);g_GearSelectedStatId=0;});
+                ImGui::EndPopup();
             }
 
             ImVec2 tp(p.x + 6, p.y + 3);
@@ -8400,39 +8456,37 @@ static void RenderGearCustomizeDialog() {
                     const auto entity=ItemMenuEntity(upgradeLabel,isArmor?gs.rune_id:sigilIdx==1?gs.sigil2_id:gs.sigil_id,
                         upgradeName?*upgradeName:std::string{});
                     const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
-                    {
-                    AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
-                    auto snapshot = CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Upgrade);
-                    if (isWeapon) {
-                        if (sigilIdx == 1) {
-                            snapshot.data.sigil = gs.sigil2; snapshot.data.sigil_id = gs.sigil2_id;
-                        }
-                        snapshot.data.sigil2.clear(); snapshot.data.sigil2_id = 0;
+                    auto snapshot=CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Upgrade);
+                    if(isWeapon){
+                        if(sigilIdx==1){snapshot.data.sigil=gs.sigil2;snapshot.data.sigil_id=gs.sigil2_id;}
+                        snapshot.data.sigil2.clear();snapshot.data.sigil2_id=0;
                     }
-                    if (AlterEgo::UI::MenuAction("Copy",AlterEgo::UI::MenuIcon::Copy)) g_GearClipboard = snapshot;
-                    const bool compatible = g_GearClipboard.valid &&
-                        g_GearClipboard.field == GearCopyField::Upgrade &&
+                    const bool recorded=isArmor?(snapshot.data.rune_id||!snapshot.data.rune.empty()):
+                        (snapshot.data.sigil_id||!snapshot.data.sigil.empty());
+                    const bool editable=!GearSlotBlocked(*editBuild,g_GearDialogSlot);
+                    const bool compatible=editable&&g_GearClipboard.valid&&
+                        g_GearClipboard.field==GearCopyField::Upgrade&&
                         GearSameGroup(g_GearClipboard.slot,g_GearDialogSlot);
-                    if (AlterEgo::UI::MenuAction("Paste",AlterEgo::UI::MenuIcon::Paste,compatible)) {
-                        if (isArmor) {
-                            ExpandSharedRune(*editBuild);
-                            gs.rune = g_GearClipboard.data.rune; gs.rune_id = g_GearClipboard.data.rune_id;
-                        } else if (sigilIdx == 1) {
-                            gs.sigil2 = g_GearClipboard.data.sigil; gs.sigil2_id = g_GearClipboard.data.sigil_id;
-                        } else {
-                            gs.sigil = g_GearClipboard.data.sigil; gs.sigil_id = g_GearClipboard.data.sigil_id;
-                        }
-                        commitGear();
-                    }
-                    if (AlterEgo::UI::MenuAction("Copy to All Compatible Slots",AlterEgo::UI::MenuIcon::Copy))
-                        CopyGearToGroup(*editBuild,snapshot,isArmor ? "Armor" : "Weapons");
-                    if (AlterEgo::UI::MenuAction("Clear",AlterEgo::UI::MenuIcon::Delete)) {
-                        if (isArmor) { ExpandSharedRune(*editBuild); gs.rune.clear(); gs.rune_id = 0; }
-                        else if (sigilIdx == 1) { gs.sigil2.clear(); gs.sigil2_id = 0; }
-                        else { gs.sigil.clear(); gs.sigil_id = 0; }
-                        commitGear();
-                    }
-                    } // configuration ID scope
+                    AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded&&editable,compatible,recorded&&editable,
+                        [&]{g_GearClipboard=snapshot;},[&]{
+                            if(isArmor){
+                                ExpandSharedRune(*editBuild);
+                                gs.rune=g_GearClipboard.data.rune;gs.rune_id=g_GearClipboard.data.rune_id;
+                            }else if(sigilIdx==1){
+                                gs.sigil2=g_GearClipboard.data.sigil;gs.sigil2_id=g_GearClipboard.data.sigil_id;
+                            }else{
+                                gs.sigil=g_GearClipboard.data.sigil;gs.sigil_id=g_GearClipboard.data.sigil_id;
+                            }
+                            commitGear();
+                        },[&]{
+                            if(AlterEgo::UI::MenuAction("Copy to All Compatible Slots",AlterEgo::UI::MenuIcon::Copy,recorded&&editable))
+                                CopyGearToGroup(*editBuild,snapshot,isArmor?"Armor":"Weapons");
+                        },[&]{
+                            if(isArmor){ExpandSharedRune(*editBuild);gs.rune.clear();gs.rune_id=0;}
+                            else if(sigilIdx==1){gs.sigil2.clear();gs.sigil2_id=0;}
+                            else{gs.sigil.clear();gs.sigil_id=0;}
+                            commitGear();
+                        });
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();
@@ -8472,30 +8526,11 @@ static void RenderGearCustomizeDialog() {
                 }
                 bool removeInfusion = false;
                 if (ImGui::BeginPopupContextItem("##single_infusion_edit")) {
-                    const bool entities=RenderGearEntityMenu(ItemMenuEntity("Infusion",id),{}, {},{}, {},true);
-                    {
-                    AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
-                    auto snapshot = CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Infusions);
-                    snapshot.valid=AlterEgo::GearEdit::CaptureInfusionPosition(snapshot.data,gs,i);
                     bool verified=false;
                     const int limit=GearInfusionCapacity(*editBuild,g_GearDialogSlot,&verified);
-                    const AlterEgo::GearEdit::SocketCapacity capacity{limit,verified};
-                    if (AlterEgo::UI::MenuAction("Copy",AlterEgo::UI::MenuIcon::Copy,snapshot.valid))
-                        g_GearClipboard = snapshot;
-                    const bool compatible = g_GearClipboard.valid &&
-                        g_GearClipboard.field == GearCopyField::Infusions &&
-                        AlterEgo::GearEdit::CanPasteInfusionPosition(gs,i,g_GearClipboard.data,capacity);
-                    if (AlterEgo::UI::MenuAction("Paste",AlterEgo::UI::MenuIcon::Paste,compatible)) {
-                        if(AlterEgo::GearEdit::PasteInfusionPosition(gs,i,g_GearClipboard.data,capacity))commitGear();
-                    }
-                    if (AlterEgo::UI::MenuAction("Fill This Item",AlterEgo::UI::MenuIcon::Copy,snapshot.valid&&
-                        AlterEgo::GearEdit::CanFillInfusionPositions(gs,snapshot.data,capacity),
-                        "Requires verified socket capacity and no excess imported positions."))
-                        if(AlterEgo::GearEdit::FillInfusionPositions(gs,snapshot.data,capacity))commitGear();
-                    RenderInfusionGroupActions(snapshot.valid,[&](const auto& group){return GearInfusionGroupAvailable(*editBuild,snapshot,group);},
-                        [&](const auto& group){CopyGearToGroup(*editBuild,snapshot,group);});
-                    if (AlterEgo::UI::MenuAction("Clear",AlterEgo::UI::MenuIcon::Delete)) removeInfusion = true;
-                    } // configuration ID scope
+                    removeInfusion=RenderInfusionPositionMenu(gs,i,g_GearDialogSlot,{limit,verified},commitGear,
+                        [&](const auto& snapshot,const auto& group){return GearInfusionGroupAvailable(*editBuild,snapshot,group);},
+                        [&](const auto& snapshot,const auto& group){CopyGearToGroup(*editBuild,snapshot,group);});
                     ImGui::EndPopup();
                 }
                 const bool clickedRemove=RenderInfusionRemoveButton();

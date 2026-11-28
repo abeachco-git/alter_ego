@@ -335,6 +335,17 @@ inline bool MenuAction(const char* label,MenuIcon icon,bool enabled=true,const c
     else if(description&&*description&&ImGui::IsItemHovered())Hint(description);
     return clicked;
 }
+// Shared field configuration actions. Entity copying remains separately
+// scoped; owners supply typed clipboard evidence and draft mutation adapters.
+template<class Copy,class Paste,class Extra,class Clear>
+inline void RenderFieldConfigurationMenu(bool entities,bool canCopy,bool canPaste,bool canClear,
+    Copy copy,Paste paste,Extra extra,Clear clear){
+    MenuSection configuration("configuration",entities?"Configuration":nullptr,entities);
+    if(MenuAction("Copy",MenuIcon::Copy,canCopy))copy();
+    if(MenuAction("Paste",MenuIcon::Paste,canPaste,"Clipboard configuration is not compatible."))paste();
+    extra();
+    if(MenuAction("Clear",MenuIcon::Delete,canClear))clear();
+}
 // Optional native preview: never submit an item or its group divider when unavailable.
 inline constexpr const char* NativePreviewLabel="Preview in Game";
 inline constexpr const char* NativePreviewHint="Open the native game preview using Pie UI.";
