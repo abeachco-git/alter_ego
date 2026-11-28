@@ -13,6 +13,8 @@
 #include <cctype>
 #include <vector>
 #include <functional>
+#include <atomic>
+#include <cmath>
 
 namespace AlterEgo::UI {
 inline constexpr float ActionHeight = 30.0f;
@@ -99,6 +101,61 @@ inline bool BeginAnchoredListPane(const char* id,ImVec2 size=ImVec2(0,0),bool bo
 inline bool BeginAnchoredListResults(const char* id="##anchored_results"){
     return BeginChild(id,ImVec2(0,0),false);
 }
+// Scoped wheel recovery for completion results only. The host still owns
+// input dispatch and native scrolling. The existing WndProc callback can
+// observe wheel ticks without consuming them or touching ImGui off-thread.
+struct ScopedResultsWheel {
+    std::atomic<ImGuiID> hoveredOwner{0};
+    std::atomic<int> observedTicks{0};
+    ImGuiID frameOwner=0,previousOwner=0;
+    int frameTicks=0;
+    float previousTarget=0.f;
+    const char* lastRoute="No wheel observed";
+    float lastScroll=0.f,lastMaximum=0.f,lastNative=0.f;
+    int lastRaw=0;
+    bool lastHovered=false;
+    void Observe(int ticks){
+        if(hoveredOwner.load(std::memory_order_acquire))observedTicks.fetch_add(ticks,std::memory_order_relaxed);
+    }
+    void BeginFrame(){
+        frameOwner=hoveredOwner.exchange(0,std::memory_order_acq_rel);
+        frameTicks=observedTicks.exchange(0,std::memory_order_acq_rel);
+    }
+    void Update(){
+        auto* w=ImGui::GetCurrentWindow();
+        const auto& io=ImGui::GetIO();
+        const float pos=w->Scroll.y,maximum=w->ScrollMax.y;
+        const bool hovered=ImGui::IsWindowHovered()&&!ImGui::IsAnyItemActive()&&
+            !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel);
+        const bool same=previousOwner==w->ID;
+        const int raw=frameOwner==w->ID?frameTicks:0;
+        // ImGui applies its wheel ScrollTarget in BeginChild, before Update.
+        // Compare against the last expected position, including our own
+        // deferred target, so a native event is never applied twice.
+        const float expected=std::clamp(previousTarget,0.f,maximum);
+        const bool alreadyMoved=same&&std::abs(pos-expected)>.5f;
+        float target=pos;
+        if(hovered&&!io.KeyCtrl&&!io.KeyShift&&maximum>0.f){
+            hoveredOwner.store(w->ID,std::memory_order_release);
+            const float delta=io.MouseWheel!=0.f?io.MouseWheel:float(raw)/120.f;
+            if(delta!=0.f){
+                lastNative=io.MouseWheel;lastRaw=raw;
+                if(alreadyMoved)lastRoute="Native scroll";
+                else {
+                    const float step=std::floor(std::min(5.f*ImGui::GetFontSize(),w->InnerRect.GetHeight()*.67f));
+                    target=std::clamp(pos-delta*step,0.f,maximum);
+                    if(target!=pos)ImGui::SetScrollY(target);
+                    lastRoute=target==pos?"Scroll boundary":io.MouseWheel!=0.f?"Scoped ImGui wheel recovery":"Scoped host wheel recovery";
+                }
+            }
+        }
+        // Discard stale/mismatched events on page change, popup or loss of hover.
+        frameTicks=0;
+        previousOwner=w->ID;previousTarget=target;
+        lastScroll=pos;lastMaximum=maximum;lastHovered=hovered;
+    }
+};
+inline ScopedResultsWheel CompletionResultsWheel;
 // Presentation only: caller owns the native hit target and all data.
 inline float TooltipWrapWidth(float base=TooltipWidth){
     return std::max(1.f,std::min(base*ImGui::GetFontSize()/13.f,ImGui::GetIO().DisplaySize.x-2.f*ImGui::GetStyle().WindowPadding.x-16.f));

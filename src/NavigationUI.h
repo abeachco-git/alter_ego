@@ -313,6 +313,11 @@ static void RenderEditorNavigationConfirmation(){
 static UINT NavigationWndProc(HWND,UINT msg,WPARAM wParam,LPARAM){
     AlterEgo::Callbacks::Gate::Lease lease(AlterEgo::Callbacks::Runtime());
     if(!lease)return 1;
+    if(msg==WM_MOUSEWHEEL){
+        if(!(GET_KEYSTATE_WPARAM(wParam)&(MK_CONTROL|MK_SHIFT)))
+            AlterEgo::UI::CompletionResultsWheel.Observe(GET_WHEEL_DELTA_WPARAM(wParam));
+        return 1; // Observe only: never consume or inject host input.
+    }
     unsigned bit=0;int direction=0;bool up=false;
     if(msg==WM_XBUTTONDOWN||msg==WM_XBUTTONUP||msg==WM_XBUTTONDBLCLK){
         const auto x=HIWORD(wParam);if(x!=XBUTTON1&&x!=XBUTTON2)return 1;

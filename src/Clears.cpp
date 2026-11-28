@@ -2141,9 +2141,16 @@ static void RenderGw2ServerDay() {
     const std::string serverDay = ClearsRotation::BountyDateLabel(
         ClearsRotation::FloorDay(now) * ClearsRotation::kDay);
     ImGui::TextDisabled("GW2 Today: %s (UTC)", serverDay.c_str());
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Daily reset: 00:00 UTC. Weekly reset: Monday 07:30 UTC. "
-                          "GW2 Today can differ from your local date.");
+    if (ImGui::IsItemHovered()){
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted("Daily reset: 00:00 UTC. Weekly reset: Monday 07:30 UTC.");
+        ImGui::TextUnformatted("GW2 Today can differ from your local date.");
+        const auto& wheel=AlterEgo::UI::CompletionResultsWheel;
+        ImGui::Separator();
+        ImGui::TextDisabled("Scroll: %.0f / %.0f | %s",wheel.lastScroll,wheel.lastMaximum,wheel.lastRoute);
+        ImGui::TextDisabled("Last wheel: ImGui %.1f, host %d",wheel.lastNative,wheel.lastRaw);
+        ImGui::EndTooltip();
+    }
 }
 
 static void RenderVaultTab(const std::string& dailyResetStr, const std::string& weeklyResetStr)
@@ -2232,6 +2239,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
     RenderGw2ServerDay();
     ImGui::Separator();
     AlterEgo::UI::BeginAnchoredListResults("##VaultContentScroll");
+    AlterEgo::UI::CompletionResultsWheel.Update();
 
     VaultPeriod daily,weekly,special;
     std::chrono::system_clock::time_point seasonEnd;
@@ -2645,6 +2653,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     RenderGw2ServerDay();
     ImGui::Separator();
     AlterEgo::UI::BeginAnchoredListResults("##ClearsContentScroll");
+    AlterEgo::UI::CompletionResultsWheel.Update();
 
     std::vector<ClearEntry> dailyFractals,dailyBounties,weeklyWings;
     ClearEntry weeklyStrikes;

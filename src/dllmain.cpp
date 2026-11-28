@@ -16356,6 +16356,7 @@ void AddonRender() {
     RenderAchPopout();
 
     g_NavInputMask.store(0);
+    AlterEgo::UI::CompletionResultsWheel.BeginFrame();
     if (!g_WindowVisible) { CancelFastLoadUI();g_NavRequest.store(0); return; }
 
     if(g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
