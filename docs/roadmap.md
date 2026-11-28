@@ -69,7 +69,7 @@ Parts 7–8 and other completed implementation acceptance, discretionary perform
 ## Part 15 — First-class graphical components (approved remainder)
 
 - [ ] **15A — Conservative legacy Base Build recovery:** permit deliberate profession recovery for previously unqualified legacy Base Builds with recorded specialization data only where verified compatible evidence supports it. Do not guess or overwrite known profession identity, shared-owner constraints or raw imported fields. The existing known-profession guards remain authoritative; live acceptance is in [development status](development-status.md).
-- [ ] **15B — Finish field-level interaction parity:** consolidate remaining native/Loadout field card labels, configuration context actions and per-position upgrade presentation, including individually identifiable sigils, compatible infusion copy/paste/fill, and disabled offhand editing guards. Make exact recovery actions deliberately accessible without exposing unrelated fields; keep unknown records lossless. Verify icon/name activation, compact companion sections and category-appropriate sizing in the live host; preserve separate typed/native draft adapters and existing Library browsing splits.
+- [ ] **15B — Remaining compact companion presentation:** compact Pets and Legends sections and assess category sizing where not covered by the approved UI improvements below. Preserve the typed/native draft boundary.
 
 ## UI improvements — approved
 
@@ -82,3 +82,8 @@ Preserve the intentional split Library browser and field/catalog customization; 
 - [ ] Category-specific component initial sizes or bounded content sizing. User visual targets (approximate heights at their scale): sigils 510, runes 600, trinkets/armor 590, Base Build 680, Skills 390, Pets 570, Relic 370. Inspect remaining categories, wrap shared-owner warnings and other long messages; no needless default scrollbars. Preserve resizing and small-display overflow.
 - [ ] Gear Customize redundant outer scrollbar: constrain independent catalog results and allow outer overflow only when actually required; review both editors.
 - [ ] Infusion mode switching: reproduce unexpected navigation/dismissed confirmation during repeated totals/slots transitions; retain draft snapshots, modal confirmation and explicit cancel, compute fresh mode before rendering, no navigation change. Test repeated switches and parent Cancel; preserve unrelated imported fields and Aquatic ownership.
+- [ ] **Approved field-level parity (high):** consolidate Library and native component field labels, configuration context menus/actions through shared presentation and typed mutation adapters; do not merge draft owners.
+- [ ] **Approved graphical sigil parity (medium):** individually identifiable physical sigil positions, consistent icon/name activation and independent exact entity actions.
+- [ ] **Approved infusion parity (medium):** per-position copy/paste/fill through existing validated capacity and ownership helpers; never fill unverified sockets or cross component ownership.
+- [ ] **Approved offhand guard (medium):** prevent customization of physically disabled offhand slots where verified two-handed evidence exists; preserve imported unknowns and independent sigil/infusion components.
+- [ ] **Approved activation parity (medium):** audit item names/icons across Library, Characters, and component cards for one canonical hit target and correct context menus.
