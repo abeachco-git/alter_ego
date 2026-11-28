@@ -2671,56 +2671,19 @@ static std::string UpcomingBountyLabel(const std::string& encounter,
     return date;
 }
 
-static void RenderClearsTabContent(const std::string& dailyResetStr, const std::string& weeklyResetStr)
-{
-    LoadClearUiSettings();
-
-    if(!BeginCompletionResults("##ClearsContentScroll")){
-        ImGui::EndChild();
-        return;
-    }
-
-    std::vector<ClearEntry> dailyFractals,dailyBounties,weeklyWings;
-    ClearEntry weeklyStrikes;
-    std::vector<std::string> priorT4Names;
-    std::array<std::time_t,4> sectionSuccess{};
-    bool rolloverPending;
-    {
-        std::lock_guard<std::mutex> lock(g_ClearsMutex);
-        dailyFractals=g_DailyFractals;dailyBounties=g_DailyBounties;
-        weeklyWings=g_WeeklyWings;weeklyStrikes=g_WeeklyStrikes;
-        priorT4Names=g_ClearsPriorDailyT4Names;
-        sectionSuccess=g_ClearsSectionSuccess;rolloverPending=g_ClearsDailyRolloverPending;
-    }
-    const auto wallNow = std::chrono::system_clock::now();
-    const int64_t utcNow = ResetEpoch(wallNow);
-    const int64_t dailyEpoch = ResetEpoch(CalcLastDailyReset(wallNow));
-    const int64_t weeklyEpoch = ResetEpoch(CalcLastWeeklyReset(wallNow));
-    const int64_t weeklyEndUtc = weeklyEpoch + 7*86400;
-    const auto verified = [&](size_t i) {
-        return AlterEgo::SectionRefresh::VerifiedPeriod(sectionSuccess[i],utcNow,
-            (i<2 ? dailyEpoch : weeklyEpoch)+ClearsReset::kResetBufferSeconds);
-    };
-    const bool fractalVerified=verified(0), bountyVerified=verified(1),
-        raidsVerified=verified(2), strikesVerified=verified(3);
-
-    // All four sections form one native, content-sized group within the
-    // existing full-width scrolling child. No additional child, background,
-    // border, padding or input handling. The fixed day header/footer stay out.
-    ImGui::BeginGroup();
-
+static void RenderDailyFractalSection(const std::string& dailyResetStr, const std::vector<ClearEntry>& dailyFractals,
+    const std::vector<std::string>& priorT4Names, bool rolloverPending,
+    int64_t utcNow, int64_t dailyEpoch, bool fractalVerified) {
     // ---- Daily Fractals ----
-    bool showFractals = true;
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", dailyResetStr.c_str());
         const auto count = std::count_if(dailyFractals.begin(),dailyFractals.end(),[](const auto& e){return e.done;});
         const auto summary = ClearCompletionSummary(fractalVerified,count,dailyFractals.size());
-        showFractals = RenderClearSectionToggle(0, "Daily Fractals", suffix, summary.c_str(),
-            fractalVerified && !dailyFractals.empty() && count==dailyFractals.size());
+        if (!RenderClearSectionToggle(0, "Daily Fractals", suffix, summary.c_str(),
+            fractalVerified && !dailyFractals.empty() && count==dailyFractals.size())) return;
     }
 
-    if (showFractals) {
     if (dailyFractals.empty()) {
         if (rolloverPending) {
             // The hard-coded date anchor can drift. Only derive a forecast
@@ -2823,25 +2786,21 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");
         });
     }
+}
 
-    } // expanded section
-
-    ImGui::Spacing();
-    ImGui::Separator();
-
+static void RenderDailyBountySection(const std::string& dailyResetStr, const std::vector<ClearEntry>& dailyBounties,
+    bool rolloverPending, int64_t utcNow, int64_t dailyEpoch, bool bountyVerified) {
     // ---- Daily Raid Bounties ----
-    bool showBounties = true;
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", dailyResetStr.c_str());
         const auto completed = std::count_if(dailyBounties.begin(),dailyBounties.end(),[](const auto& e){return e.done;});
         const auto summary = ClearCompletionSummary(bountyVerified,completed,dailyBounties.size());
-        showBounties = RenderClearSectionToggle(1, "Daily Raid Bounties",
+        if (!RenderClearSectionToggle(1, "Daily Raid Bounties",
             suffix,summary.c_str(),
-            bountyVerified && !dailyBounties.empty() && completed==dailyBounties.size());
+            bountyVerified && !dailyBounties.empty() && completed==dailyBounties.size())) return;
     }
 
-    if (showBounties) {
     if (dailyBounties.empty()) {
         if (rolloverPending) {
             const int rotation = ClearsRotation::BountySet(utcNow);
@@ -2918,14 +2877,12 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         const auto date=ClearsRotation::BountyDateLabel((ClearsRotation::FloorDay(utcNow)+1)*ClearsRotation::kDay);
         ImGui::Spacing();RenderBountyForecast(current<0?-1:(current+1)%12,g_ClearLayouts[1],"Next Reset - "+date+" (unverified)",&g_BountyForecastOpen);
     }
+}
 
-    } // expanded section
-
-    ImGui::Spacing();
-    ImGui::Separator();
-
+static void RenderWeeklyStrikeSection(const std::string& weeklyResetStr, const ClearEntry& weeklyStrikes,
+    const std::vector<ClearEntry>& dailyBounties, int64_t utcNow,
+    int64_t weeklyEndUtc, bool bountyVerified, bool strikesVerified) {
     // ---- Weekly Strikes ----
-    bool showStrikes = true;
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
@@ -2934,11 +2891,10 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         const bool known = strikesVerified && weeklyStrikes.id != 0 && weeklyStrikes.bitDone.size() == total;
         if (known) completed = std::count(weeklyStrikes.bitDone.begin(),weeklyStrikes.bitDone.end(),true);
         const auto summary = ClearCompletionSummary(known,completed,total);
-        showStrikes = RenderClearSectionToggle(2, "Weekly Strikes",
-            suffix,summary.c_str(),known && total>0 && completed==total);
+        if (!RenderClearSectionToggle(2, "Weekly Strikes",
+            suffix,summary.c_str(),known && total>0 && completed==total)) return;
     }
 
-    if (showStrikes) {
     if (weeklyStrikes.id == 0) {
         ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
     } else {
@@ -3026,14 +2982,12 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
 
         ImGui::Unindent(4.0f);
     }
+}
 
-    } // expanded section
-
-    ImGui::Spacing();
-    ImGui::Separator();
-
+static void RenderWeeklyRaidSection(const std::string& weeklyResetStr, const std::vector<ClearEntry>& weeklyWings,
+    const std::vector<ClearEntry>& dailyBounties, int64_t utcNow,
+    int64_t weeklyEndUtc, bool bountyVerified, bool raidsVerified) {
     // ---- Weekly Raids ----
-    bool showRaids = true;
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
@@ -3048,11 +3002,10 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 }
         }
         const auto summary = ClearCompletionSummary(known,completed,total);
-        showRaids = RenderClearSectionToggle(3, "Weekly Raids",
-            suffix,summary.c_str(),known && total>0 && completed==total);
+        if (!RenderClearSectionToggle(3, "Weekly Raids",
+            suffix,summary.c_str(),known && total>0 && completed==total)) return;
     }
 
-    if (showRaids) {
     if (weeklyWings.empty()) {
         ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
     } else {
@@ -3101,9 +3054,65 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             ImGui::TextDisabled("  All weekly raids completed.");
         ImGui::Unindent(4.0f);
     }
-    } // expanded section
+}
 
-    ImGui::EndGroup();
+static void RenderClearsTabContent(const std::string& dailyResetStr, const std::string& weeklyResetStr)
+{
+    LoadClearUiSettings();
+
+    if(!BeginCompletionResults(AlterEgo::CompletionUIIds::ClearsResults)){
+        ImGui::EndChild();
+        return;
+    }
+
+    std::vector<ClearEntry> dailyFractals,dailyBounties,weeklyWings;
+    ClearEntry weeklyStrikes;
+    std::vector<std::string> priorT4Names;
+    std::array<std::time_t,4> sectionSuccess{};
+    bool rolloverPending;
+    {
+        std::lock_guard<std::mutex> lock(g_ClearsMutex);
+        dailyFractals=g_DailyFractals;dailyBounties=g_DailyBounties;
+        weeklyWings=g_WeeklyWings;weeklyStrikes=g_WeeklyStrikes;
+        priorT4Names=g_ClearsPriorDailyT4Names;
+        sectionSuccess=g_ClearsSectionSuccess;rolloverPending=g_ClearsDailyRolloverPending;
+    }
+    const auto wallNow = std::chrono::system_clock::now();
+    const int64_t utcNow = ResetEpoch(wallNow);
+    const int64_t dailyEpoch = ResetEpoch(CalcLastDailyReset(wallNow));
+    const int64_t weeklyEpoch = ResetEpoch(CalcLastWeeklyReset(wallNow));
+    const int64_t weeklyEndUtc = weeklyEpoch + 7*86400;
+    const auto verified = [&](size_t i) {
+        return AlterEgo::SectionRefresh::VerifiedPeriod(sectionSuccess[i],utcNow,
+            (i<2 ? dailyEpoch : weeklyEpoch)+ClearsReset::kResetBufferSeconds);
+    };
+    const bool fractalVerified=verified(0), bountyVerified=verified(1),
+        raidsVerified=verified(2), strikesVerified=verified(3);
+
+    // Match Vault: independent section renderers share one native scroll child.
+    // Each section owns a distinct ID scope; saved section/layout indices remain unchanged.
+    ImGui::PushID(AlterEgo::CompletionUIIds::DailyFractals);
+    RenderDailyFractalSection(dailyResetStr,dailyFractals,priorT4Names,rolloverPending,utcNow,dailyEpoch,fractalVerified);
+    ImGui::PopID();
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::PushID(AlterEgo::CompletionUIIds::DailyBounties);
+    RenderDailyBountySection(dailyResetStr,dailyBounties,rolloverPending,utcNow,dailyEpoch,bountyVerified);
+    ImGui::PopID();
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::PushID(AlterEgo::CompletionUIIds::WeeklyStrikes);
+    RenderWeeklyStrikeSection(weeklyResetStr,weeklyStrikes,dailyBounties,utcNow,weeklyEndUtc,bountyVerified,strikesVerified);
+    ImGui::PopID();
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::PushID(AlterEgo::CompletionUIIds::WeeklyRaids);
+    RenderWeeklyRaidSection(weeklyResetStr,weeklyWings,dailyBounties,utcNow,weeklyEndUtc,bountyVerified,raidsVerified);
+    ImGui::PopID();
+
     ImGui::EndChild();
 }
 

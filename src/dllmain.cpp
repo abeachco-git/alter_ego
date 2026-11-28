@@ -17438,7 +17438,7 @@ void AddonRender() {
                 ImGui::EndTabItem();
             }
             ImGuiID beforeClears = accountTabBar ? accountTabBar->SelectedTabId : 0;
-            const bool clearsVisible = ImGui::BeginTabItem("Clears    ##ae_clears_dropdown",nullptr,NavigationTabFlags(6));
+            const bool clearsVisible = ImGui::BeginTabItem(AlterEgo::CompletionUIIds::ClearsTab,nullptr,NavigationTabFlags(6));
             const ImGuiID clearsId = accountTabBar && accountTabBar->LastTabItemIdx >= 0
                 ? accountTabBar->Tabs[accountTabBar->LastTabItemIdx].ID : 0;
             HandleTabDropdown(clearsMenu, accountTabBar, beforeClears, clearsId,
@@ -17483,7 +17483,7 @@ void AddonRender() {
             if(next&&bar->SelectedTabId&&next!=bar->SelectedTabId){
                 const char* names[]={"Characters","Library    ##ae_library_dropdown","Skins    ##ae_skin_dropdown",
                     "Wizard's Vault    ##ae_vault_dropdown","Achievements    ##ae_achievements_dropdown",
-                    "Compare","Clears    ##ae_clears_dropdown","Inventory    ##ae_inventory_dropdown"};
+                    "Compare",AlterEgo::CompletionUIIds::ClearsTab,"Inventory    ##ae_inventory_dropdown"};
                 for(int page=0;page<8;++page)if(next==ImGui::GetID(names[page])){
                     // Creation/import may intentionally enter the new inline
                     // draft from another page; do not cancel its launch.
@@ -17672,9 +17672,9 @@ void AddonRender() {
             }
             SyncTabDropdownOpen(vaultMenu, "Vault menu##ae_main");
 
-            if (clearsMenu.requestOpen) ImGui::OpenPopup("Clears menu##ae_main");
+            if (clearsMenu.requestOpen) ImGui::OpenPopup(AlterEgo::CompletionUIIds::ClearsMenu);
             ImGui::SetNextWindowPos(clearsMenu.anchor, ImGuiCond_Appearing);
-            if (ImGui::BeginPopup("Clears menu##ae_main")) {
+            if (ImGui::BeginPopup(AlterEgo::CompletionUIIds::ClearsMenu)) {
                 bool chosen = false;
                 const bool hovered = TabDropdownMenuHovered();
                 if (ImGui::MenuItem("Hide Complete", nullptr, ClearsHideComplete())) {
@@ -17692,7 +17692,7 @@ void AddonRender() {
                 FinishTabDropdown(clearsMenu, chosen, hovered,layoutHovered);
                 ImGui::EndPopup();
             }
-            SyncTabDropdownOpen(clearsMenu, "Clears menu##ae_main");
+            SyncTabDropdownOpen(clearsMenu, AlterEgo::CompletionUIIds::ClearsMenu);
 
             if (achievementsMenu.requestOpen) ImGui::OpenPopup("Achievements menu##ae_main");
             ImGui::SetNextWindowPos(achievementsMenu.anchor, ImGuiCond_Appearing);
