@@ -695,21 +695,23 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         if(!base||base->data.value("profession",std::string())!="Revenant")continue;
         const auto* part=findRef(after,l,"legends");
         if(part)used.insert(part->id);
-        const auto* old=FindLoadout(before,l.id);if(!old)continue;
-        const auto* oldSkills=findRef(before,*old,"skills");
+        const auto* old=FindLoadout(before,l.id);
+        const auto* oldSkills=old?findRef(before,*old,"skills"):nullptr;
         const auto* newSkills=findRef(after,l,"skills");
         // A new recorded Skills reference must not knowingly bind evidence
         // to a different context. Existing evidence survives legend edits,
         // and is surfaced as a warning rather than silently retired.
-        if(newSkills&&oldSkills&&newSkills->id!=oldSkills->id&&
-            (Find(before,"skills",newSkills->id)||SkillSelectionPayload(newSkills->data)!=SkillSelectionPayload(oldSkills->data))&&
+        if(newSkills&&(!oldSkills||newSkills->id!=oldSkills->id)&&
+            (!oldSkills||Find(before,"skills",newSkills->id)||SkillSelectionPayload(newSkills->data)!=SkillSelectionPayload(oldSkills->data))&&
             SkillEdit::HasDifferentRecordedPaletteContext(newSkills->data,
                 part?part->data.value("legend_codes",Json::array()):Json::array(),
                 SkillEdit::ThirdSpecialization(base->data)))
             return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"': recorded Revenant Skills belong to a different legend context.");
         if(!part)continue;
-        const auto* prior=findRef(before,*old,"legends");
-        const auto* oldBase=findRef(before,*old,"base_build");
+        // New manual owners must qualify the same final graph as changed owners.
+        // Recorded capture/import paths retain their distinct admission policy.
+        const auto* prior=old?findRef(before,*old,"legends"):nullptr;
+        const auto* oldBase=old?findRef(before,*old,"base_build"):nullptr;
         const auto ids=SkillEdit::ContextSpecializations(base->data);
         const auto oldIds=oldBase?SkillEdit::ContextSpecializations(oldBase->data):std::array<uint32_t,3>{};
         const auto elite=context?context(ids):std::nullopt;
