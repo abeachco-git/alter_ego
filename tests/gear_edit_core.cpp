@@ -124,6 +124,17 @@ int case_gear_edit_core(int, char**) {
     ClearComponentInfusionSlots(data);
     assert(data["gear"]["Helm"]["extension"]==42&&!data["gear"]["Helm"].contains("infusion_ids"));
     assert(!data["gear"].contains("Ring1")&&data["gear"].contains("Ring2"));
+    const GearJson prior={{"gear",{{"Helm",{{"infusion_ids",{11}},{"extension",42}}},
+        {"HelmAquatic",{{"infusion_ids",{99}}}},{"Ring1",{{"infusion_snapshot",true}}}}}};
+    auto switched=prior;ClearComponentInfusionSlots(switched);
+    assert(switched["gear"]["HelmAquatic"]==prior["gear"]["HelmAquatic"]);
+    switched["gear"]["Helm"]["extension"]=77;
+    RestoreComponentInfusionSlots(switched,prior);
+    assert(switched["gear"]["Helm"]["infusion_ids"]==prior["gear"]["Helm"]["infusion_ids"]);
+    assert(switched["gear"]["Helm"]["extension"]==77&&switched["gear"]["Ring1"]==prior["gear"]["Ring1"]);
+    const auto restored=switched;
+    ClearComponentInfusionSlots(switched);RestoreComponentInfusionSlots(switched,restored);
+    assert(switched==restored);
     Slot weapon;
     weapon.weapon_type="Sword";weapon.item_id=42;weapon.sigil2_id=77;weapon.infusion_ids={1,2};
     auto same=AlterEgo::EquipmentChoice::PlanWeaponChange("WeaponA1","Sword","Sword",false);

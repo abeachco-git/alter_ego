@@ -644,7 +644,8 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     ImGui::TextDisabled("Apply updates the component draft; Save persists it.");
     AlterEgo::UI::BeginChild("##component_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
     ImGui::PushID(slot.c_str());
-    const bool split=ImGui::GetContentRegionAvail().x>=460.f&&BeginGearCustomizeColumns();
+    float columnsHeight=0.f;
+    const bool split=ImGui::GetContentRegionAvail().x>=460.f&&BeginGearCustomizeColumns(columnsHeight);
     ComponentGearPickerFrame picker{g_ComponentGearPickerField,g_ComponentGearPickerSearch,{}};
     auto* panel=split?&picker:nullptr;
     if(!data.at("gear").contains(slot)){
@@ -770,10 +771,10 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         g_ComponentGearRemovalPending = slot;
     }
     if(split){
-        ImGui::TableNextColumn();
+        NextGearCustomizeColumn(columnsHeight);
         if(picker.draw)picker.draw();
         else{picker.active.clear();ImGui::TextDisabled("Choose a field to customize.");}
-        ImGui::EndTable();
+        EndGearCustomizeColumns();
     }
     ImGui::PopID();
     ImGui::EndChild();
@@ -830,18 +831,21 @@ static bool ComponentNativeInfusionRequirements(ComponentJson& data) {
         if(mode==InfusionMode::Conflict)ImGui::SameLine();
         if(RenderActionButton("Use totals...##component"))ImGui::OpenPopup("##component_total_mode");
     }
-    if(ImGui::BeginPopup("##component_slot_mode")){
+    if(UI::BeginConfirmationModal("##component_slot_mode","Switch to slots")){
         ImGui::TextWrapped("Aggregate targets will be removed on Save. No automatic slot assignment.");
-        if(RenderActionButton("Switch to slots")){
+        const auto action=UI::SaveCancel("infusion_slot_mode",true,"Switch to slots");
+        if(action==UI::EditAction::Save){
             g_ComponentInfusionTotalsDraft=data;
             GearEdit::ClearComponentInfusionTotals(data);
-            if(g_ComponentInfusionSlotDraft&&g_ComponentInfusionSlotDraft->contains("gear"))
-                data["gear"]=g_ComponentInfusionSlotDraft->at("gear");
-            ImGui::CloseCurrentPopup();
+            if(g_ComponentInfusionSlotDraft)
+                GearEdit::RestoreComponentInfusionSlots(data,*g_ComponentInfusionSlotDraft);
+            ImGui::CloseCurrentPopup();ImGui::EndPopup();
+            return false; // render a fresh projection on the next frame
         }
+        if(action==UI::EditAction::Cancel)ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    if(ImGui::BeginPopup("##component_total_mode")){
+    if(UI::BeginConfirmationModal("##component_total_mode","Switch to totals")){
         ImGui::TextWrapped("Individual terrestrial infusion requirements will be removed on Save. A linked Aquatic component is not modified here.");
         auto configs=SavedInfusionConfigurations(projection);
         configs.erase(std::remove_if(configs.begin(),configs.end(),[](auto c){
@@ -857,7 +861,8 @@ static bool ComponentNativeInfusionRequirements(ComponentJson& data) {
         const bool picked=std::any_of(configs.begin(),configs.end(),[&](auto c){return static_cast<int>(c)==selected;});
         auto total=picked?ComputeSavedSlotInfusions(projection,static_cast<InfusionConfig>(selected)):InfusionSummary{false,false,0,{}};
         if(!restore&&picked&&!total.complete)ImGui::TextDisabled("Exact amounts or metadata are incomplete.");
-        const bool calculatedSwitch=(restore||(picked&&total.complete))&&RenderActionButton("Switch to totals");
+        const auto action=UI::SaveCancel("infusion_total_mode",restore||(picked&&total.complete),"Switch to totals","Choose a complete configuration or start blank.");
+        const bool calculatedSwitch=action==UI::EditAction::Save;
         const bool blankSwitch=!restore&&RenderActionButton("Start blank manual totals");
         if(calculatedSwitch||blankSwitch){
             g_ComponentInfusionSlotDraft=data;
@@ -873,8 +878,10 @@ static bool ComponentNativeInfusionRequirements(ComponentJson& data) {
                     data["infusion_stat_totals"]=total.stats;
                 }
             }
-            ImGui::CloseCurrentPopup();
+            ImGui::CloseCurrentPopup();ImGui::EndPopup();
+            return false;
         }
+        if(action==UI::EditAction::Cancel)ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     if(mode==InfusionMode::Slots){
@@ -897,13 +904,16 @@ static bool ComponentNativeInfusionRequirements(ComponentJson& data) {
         };
         if(!total.complete&&RenderActionButton("Replace with blank manual totals..."))
             ImGui::OpenPopup("##component_manual_targets");
-        if(ImGui::BeginPopup("##component_manual_targets")){
+        if(UI::BeginConfirmationModal("##component_manual_targets","Start manual totals")){
             ImGui::TextWrapped("Imported amounts cannot be verified. Starting blank replaces them on Save.");
-            if(RenderActionButton("Start manual totals")){
+            const auto action=UI::SaveCancel("infusion_manual_targets",true,"Start manual totals");
+            if(action==UI::EditAction::Save){
                 GearEdit::ClearComponentInfusionTotals(data);data["infusion_summary_present"]=true;
                 data["infusion_ar_total"]=0;data["infusion_stat_totals"]=ComponentJson::object();
-                ImGui::CloseCurrentPopup();
+                ImGui::CloseCurrentPopup();ImGui::EndPopup();
+                return false;
             }
+            if(action==UI::EditAction::Cancel)ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
         RenderInfusionTotals(total,update);

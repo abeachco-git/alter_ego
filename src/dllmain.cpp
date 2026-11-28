@@ -7868,6 +7868,7 @@ static bool RenderInfusionRemoveButton() {
 static void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requirement,
         uint32_t& exactInput,const char* query,float resultsHeight,
         const std::function<void(const AlterEgo::GearEdit::InfusionPosition&)>& apply) {
+    if(resultsHeight==0.f)resultsHeight=-std::max(1.f,ImGui::GetStyle().ItemSpacing.y);
     const bool flexible=!requirement.attribute.empty();
     if(ImGui::RadioButton("By Attribute",flexible)&&!flexible){requirement.attribute="Power";apply(requirement);}
     ImGui::SameLine();
@@ -8174,17 +8175,26 @@ static bool RenderGearFieldCard(const char* id,ImVec2 pos,float width,float heig
 // Shared customization layout: the current fields and the active catalog are
 // different concepts. Standalone component windows use this same focused
 // split when space permits, without exposing aggregate-only fields.
-static bool BeginGearCustomizeColumns(){
+static bool BeginGearCustomizeColumns(float& height){
+    const auto& style=ImGui::GetStyle();
+    height=std::max(1.f,ImGui::GetContentRegionAvail().y-2*style.CellPadding.y-2*style.ItemSpacing.y-2.f);
     if(!ImGui::BeginTable("##custLayout",2,ImGuiTableFlags_BordersInnerV))return false;
     ImGui::TableSetupColumn("##custLeft",ImGuiTableColumnFlags_WidthFixed,220.f);
     ImGui::TableSetupColumn("##custRight",ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableNextRow();ImGui::TableNextColumn();
+    AlterEgo::UI::BeginChild("##gear_fields",ImVec2(0,height),false);
     return true;
 }
+static void NextGearCustomizeColumn(float height){
+    ImGui::EndChild();ImGui::TableNextColumn();
+    AlterEgo::UI::BeginAnchoredListPane("##gear_catalog_pane",ImVec2(0,height),false);
+}
+static void EndGearCustomizeColumns(){ImGui::EndChild();ImGui::EndTable();}
 template<class Query> static void RenderGearPickerSearch(Query& query){
     AlterEgo::UI::SearchField("gear_catalog","Search...",query);
 }
 template<class Draw> static void RenderGearPickerList(const char* id,Draw draw,ImVec2 size=ImVec2(0,0)){
+    if(size.y==0.f)size.y=-std::max(1.f,ImGui::GetStyle().ItemSpacing.y);
     AlterEgo::UI::BeginChild(id,size,true);
     draw();
     ImGui::EndChild();
@@ -8218,7 +8228,8 @@ static void RenderGearCustomizeDialog() {
     ImGui::TextDisabled("Save applies to the Loadout draft; save the Loadout to persist.");
     AlterEgo::UI::BeginChild("##gear_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
     // Two-column layout: left = current item, right = selector
-    if (BeginGearCustomizeColumns()) {
+    float columnsHeight=0.f;
+    if (BeginGearCustomizeColumns(columnsHeight)) {
         // === LEFT: Current slot info ===
         ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", GearSlotDisplayName(g_GearDialogSlot));
         ImGui::Separator();
@@ -8486,7 +8497,7 @@ static void RenderGearCustomizeDialog() {
             CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats),"Trinkets");
 
         // === RIGHT: Selector panel ===
-        ImGui::TableNextColumn();
+        NextGearCustomizeColumn(columnsHeight);
 
         // Search bar (shared between tabs)
         RenderGearPickerSearch(g_GearStatSearch);
@@ -8546,7 +8557,7 @@ static void RenderGearCustomizeDialog() {
                 });
         }
 
-        ImGui::EndTable();
+        EndGearCustomizeColumns();
     }
     ImGui::EndChild();
     const bool dirty=GearDraftDirty();

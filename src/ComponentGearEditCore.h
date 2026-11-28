@@ -44,6 +44,7 @@ template<class Apply> size_t EditComponentSlots(GearJson& data,const std::vector
     }
     return changed;
 }
+inline bool ComponentOwnsField(const std::string& kind,const std::string& slot,CopyField field);
 // Preserve unknown slot fields on explicit mode changes. The standalone
 // Infusions component owns only terrestrial infusion fields, not aquatic gear.
 inline void ClearComponentInfusionSlots(GearJson& data) {
@@ -51,7 +52,7 @@ inline void ClearComponentInfusionSlots(GearJson& data) {
     auto& gear=data["gear"];
     for(auto it=gear.begin();it!=gear.end();){
         bool removed=false;
-        if(it.value().is_object())for(const char* key:{"infusion_ids","infusion_attributes","infusion_snapshot","infusion"})
+        if(ComponentOwnsField("infusions",it.key(),CopyField::Infusions)&&it.value().is_object())for(const char* key:{"infusion_ids","infusion_attributes","infusion_snapshot","infusion"})
             removed=it.value().erase(key)>0||removed;
         if(removed&&it.value().empty())it=gear.erase(it);else ++it;
     }
@@ -69,6 +70,18 @@ inline bool ComponentOwnsField(const std::string& kind,const std::string& slot,C
     if(field==CopyField::Upgrade)return water||(kind=="runes"&&armor)||(kind=="sigils"&&weapon);
     if(field==CopyField::Infusions)return (water||(kind=="infusions"&&(armor||weapon||trinket)))&&slot!="Amulet"&&slot!="Relic";
     return field==CopyField::Relic&&kind=="relic";
+}
+// Restore only fields owned by the terrestrial infusion component. Never
+// overwrite the whole gear object when returning to a prior draft mode.
+inline void RestoreComponentInfusionSlots(GearJson& data,const GearJson& prior){
+    if(!prior.contains("gear")||!prior.at("gear").is_object())return;
+    if(data.contains("gear")&&!data.at("gear").is_object())return;
+    for(auto it=prior.at("gear").begin();it!=prior.at("gear").end();++it){
+        if(!ComponentOwnsField("infusions",it.key(),CopyField::Infusions)||!it.value().is_object())continue;
+        if(data.contains("gear")&&data.at("gear").contains(it.key())&&!data.at("gear").at(it.key()).is_object())continue;
+        for(const char* key:{"infusion_ids","infusion_attributes","infusion_snapshot","infusion"})
+            if(it.value().contains(key))data["gear"][it.key()][key]=it.value().at(key);
+    }
 }
 // A standalone weapon edit can invalidate its exact identity and displace
 // its own offhand, but must not mutate independently referenced upgrades.
