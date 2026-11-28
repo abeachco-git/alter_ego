@@ -23,6 +23,8 @@ struct NavigationSnapshot {
 static AlterEgo::Navigation::History<NavigationSnapshot> g_Navigation;
 static std::optional<NavigationSnapshot> g_NavRestore;
 static int g_NavRestoreFrames=0;
+static AlterEgo::EditorLifecycle::PendingNavigation g_EditorNavigation;
+static int g_EditorNavigationPage=-1;
 static std::atomic<unsigned> g_NavInputMask{0}; // hover=1, focus=2, back=4, forward=8
 static std::atomic<int> g_NavRequest{0};
 static std::atomic<unsigned> g_NavConsumedButtons{0};
@@ -76,11 +78,34 @@ static NavigationSnapshot CaptureNavigation(bool withScroll=true) {
     }
     return s;
 }
+static bool EditorNavigationSaving(){
+    return g_EditSavePending||g_EditReviewPending||g_ComponentEditorSaveQueued||g_ReferenceEditor.queued||
+        !g_ComponentNameTarget.id.empty()||!g_LibNameTarget.id.empty()||
+        g_NewBuildDialogOpen||g_LibShowImport; // these modal forms retain their existing guards
+}
 static bool NavigationBlocked(){
-    return g_LibEditMode||g_FashionDialog||g_ComponentEditorOpen||g_ReferenceEditor.open||g_GearDialogOpen||
-        g_SaveLibDialogOpen||g_NewBuildDialogOpen||g_LibShowImport||
+    return EditorNavigationSaving()||
+        g_EditorNavigation.destination.Valid()||
         ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel)||
         ImGui::GetIO().WantTextInput;
+}
+static bool NavigationDraftDirty(){
+    return LoadoutDraftDirty()||GearDraftDirty()||
+        (g_ComponentEditorOpen&&ComponentEditorDirty())||
+        (g_ReferenceEditor.open&&ReferenceEditorDirty(g_ReferenceEditor))||
+        (g_FashionDialog&&FashionFormSnapshot()!=g_FashionFormBaseline)||
+        (g_SaveLibDialogOpen&&CaptureFormSnapshot()!=g_SaveLibBaseline);
+}
+static bool DiscardNavigationDrafts(){
+    // Commit/removal is deferred until the page has finished rendering.
+    if(g_LibEditMode){
+        if(g_EditIsNewBuild&&!DiscardProvisionalLoadout(g_EditDraftId,g_EditDraftRevision))return false;
+        CloseLoadoutDraft();
+    }
+    g_ComponentEditorOpen=false;g_ComponentSlotOpen=false;g_ComponentGearOpenRequested=false;
+    g_ComponentCloseRequested=false;g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
+    g_ReferenceEditor={};g_FashionDialog=false;g_SaveLibDialogOpen=false;
+    return true;
 }
 static void RestoreNavigation(const NavigationSnapshot& s){
     if(g_SelectedAccountFilter!=s.account){
@@ -145,7 +170,7 @@ static ImGuiTabItemFlags NavigationDetailFlags(int sub){
     return g_NavRestore&&g_NavRestore->page==0&&g_NavRestore->sub==sub?ImGuiTabItemFlags_SetSelected:0;
 }
 static ImGuiTabItemFlags NavigationTabFlags(int page){
-    return g_NavRestore&&g_NavRestore->page==page?ImGuiTabItemFlags_SetSelected:0;
+    return (g_EditorNavigationPage==page||(g_NavRestore&&g_NavRestore->page==page))?ImGuiTabItemFlags_SetSelected:0;
 }
 static void BeginNavigationFrame(){
     if(g_NavRestore&&g_NavRestore->page==2){
@@ -161,6 +186,36 @@ static void MoveNavigation(int direction){
         RestoreNavigation(*s);
         g_SwitchToLibrary=false;g_SwitchToCompare=false;g_SwitchToSkinventory=false;g_SwitchToInventory=false;
     }
+}
+static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationIntent& intent){
+    if(intent.history){MoveNavigation(intent.history);return;}
+    if(intent.page<0)return;
+    if(intent.page==1&&intent.collection>=0)NavigateToLibraryCollection(intent.collection);
+    else{
+        if(intent.page==7&&intent.subview>=0){
+            AlterEgo::NativeAccounts::SetInventorySubview(intent.subview);
+            if(intent.grouped>=0){AlterEgo::NativeAccounts::SetInventoryGrouped(intent.grouped!=0);SaveSettings();}
+        }
+        MarkNavigation();g_EditorNavigationPage=intent.page;
+    }
+}
+static bool RequestUserNavigation(AlterEgo::EditorLifecycle::NavigationIntent intent){
+    if(intent.page==g_MainTab&&(!intent.history)&&
+        (intent.collection<0||intent.collection==g_LibraryCollection)&&
+        (intent.subview<0||intent.subview==AlterEgo::NativeAccounts::InventorySubview())&&intent.grouped<0)return false;
+    if(EditorNavigationSaving()||ImGui::GetTopMostPopupModal())return false;
+    if(LibraryDraftOpen())return g_EditorNavigation.Queue(intent,false);
+    ApplyUserNavigation(intent);return true;
+}
+static void RenderEditorNavigationConfirmation(){
+    if(!g_EditorNavigation.destination.Valid())return;
+    bool keepEditing=false;
+    const bool requested=g_EditorNavigation.TakeRequest();
+    if(AlterEgo::UI::DiscardRequested("Leave editor?##ae_navigation",requested,NavigationDraftDirty(),EditorNavigationSaving(),
+        "Unsaved changes in the current editor and its nested drafts will be lost.",&keepEditing)){
+        if(DiscardNavigationDrafts())ApplyUserNavigation(g_EditorNavigation.TakeDestination());
+        else g_EditorNavigation.Clear();
+    }else if(keepEditing||EditorNavigationSaving())g_EditorNavigation.Clear();
 }
 static UINT NavigationWndProc(HWND,UINT msg,WPARAM wParam,LPARAM){
     AlterEgo::Callbacks::Gate::Lease lease(AlterEgo::Callbacks::Runtime());
@@ -196,10 +251,11 @@ static void RenderNavigationControls(){
     };
     button("<##nav_back","Back (mouse back / Alt+Left)",-1);ImGui::SameLine();
     button(">##nav_forward","Forward (mouse forward / Alt+Right)",1);
-    if(!blocked&&requested)MoveNavigation(requested);
+    if(!blocked&&requested)RequestUserNavigation({-1,-1,requested});
     ImGui::SameLine();
 }
 static void EndNavigationFrame(){
+    if(g_EditorNavigationPage==g_MainTab)g_EditorNavigationPage=-1;
     if(g_NavRestore){
         const auto& s=*g_NavRestore;
         if(g_MainTab==s.page&&(s.page!=2||g_SkinActiveTab==s.sub)&&(s.page!=0||g_SelectedTab==s.sub)){

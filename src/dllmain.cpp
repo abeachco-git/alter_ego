@@ -1451,6 +1451,17 @@ static nlohmann::json g_GearDialogBaseline;
 static bool GearDraftDirty(){
     return g_GearDialogOpen&&g_GearDialogDirty&&AlterEgo::GW2API::EditorBuildSnapshot(g_GearDialogDraft)!=g_GearDialogBaseline;
 }
+static void CloseLoadoutDraft(){
+    g_LibEditMode=false;g_EditDirty=false;g_EditIsNewBuild=false;g_EditDraftId.clear();g_EditError.clear();
+    g_GearDialogOpen=false;
+}
+static bool DiscardProvisionalLoadout(const std::string& id,uint64_t revision){
+    if(!AlterEgo::GW2API::RemoveSavedBuild(id,revision)){
+        g_EditError="Could not discard the provisional Loadout. Library changed; draft retained.";
+        return false;
+    }
+    g_LibSelectedId.clear();CloseLoadoutDraft();return true;
+}
 static AddonWindowFocusRequest g_GearDialogFocus;
 static std::string g_GearDialogSlot;          // Which slot is being edited
 static std::string g_GearDialogBuildId;       // Which saved build
@@ -9778,8 +9789,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
                     if(g_EditIsNewBuild){
                         g_DiscardNewBuildId=build.id;g_DiscardNewBuildRevision=g_EditDraftRevision;
                     }else{
-                        g_LibEditMode=false;g_EditDirty=false;g_EditDraftId.clear();g_EditError.clear();
-                        g_GearDialogOpen=false;
+                        CloseLoadoutDraft();
                     }
                 }
             } else {
@@ -12284,10 +12294,7 @@ static void RenderBuildLibrary() {
         // Deferred: a cancelled brand-new build is removed here, after the preview
         // has finished using `build` (removing it mid-draw would dangle the ref).
         if (!g_DiscardNewBuildId.empty()) {
-            if(AlterEgo::GW2API::RemoveSavedBuild(g_DiscardNewBuildId,g_DiscardNewBuildRevision)){
-                g_EditDraftId.clear();g_LibSelectedId.clear();g_LibEditMode=false;
-                g_EditDirty=false;g_EditIsNewBuild=false;g_GearDialogOpen=false;g_EditError.clear();
-            }else g_EditError="Could not discard the provisional Loadout. Library changed; draft retained.";
+            DiscardProvisionalLoadout(g_DiscardNewBuildId,g_DiscardNewBuildRevision);
             g_DiscardNewBuildId.clear();
         }
     } else {
@@ -16224,9 +16231,11 @@ static void HandleTabDropdown(TabDropdownState& state, ImGuiTabBar* tabBar,
     draw->AddLine(ImVec2(arrow.x, arrow.y + 2.0f),
                   ImVec2(arrow.x + 4.0f, arrow.y - 2.0f), color, 1.6f);
 
-    if(g_LibEditMode){state.requestClose=state.popupOpen;return;}
-    // IsItemHovered is blocked by active popups, especially for the active tab.
-    state.headerHovered = ImGui::IsMouseHoveringRect(tabMin, tabMax, false);
+    // Raw header rectangles must not react through a modeless editor,
+    // confirmation, or other addon window. Keep the dropdown's own hover bridge.
+    if(ImGui::GetTopMostPopupModal()){state.requestClose=state.popupOpen;return;}
+    state.headerHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup)&&
+        ImGui::IsMouseHoveringRect(tabMin, tabMax, true);
     const bool clicked = state.headerHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (!state.headerHovered) {
         state.hoverSeconds = 0.0f;
@@ -17357,7 +17366,7 @@ void AddonRender() {
         ImGuiTabBar* libraryTabBar = GImGui->CurrentTabBar;
         const ImGuiID previousSelectedTab = libraryTabBar ? libraryTabBar->SelectedTabId : 0;
         ImGuiTabItemFlags libraryFlags = NavigationTabFlags(1);
-        if(g_LibEditMode){g_LibraryCollection=0;libraryFlags|=ImGuiTabItemFlags_SetSelected;}
+        if(g_LibEditMode)g_LibraryCollection=0;
         if (g_SwitchToLibrary) {
             libraryFlags |= ImGuiTabItemFlags_SetSelected;
             g_SwitchToLibrary = false;
@@ -17369,7 +17378,14 @@ void AddonRender() {
         HandleTabDropdown(libraryMenu, libraryTabBar, previousSelectedTab,
             libraryTabId, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         const bool libraryDirectNavigationClick = libraryMenu.labelClicked;
-        if (libraryDirectNavigationClick) NavigateToLibraryCollection(0);
+        if(libraryDirectNavigationClick){
+            if(LibraryDraftOpen()){
+                if(g_MainTab!=1||g_LibraryCollection!=0){
+                    RequestUserNavigation({1,0});
+                    if(libraryTabBar)libraryTabBar->NextSelectedTabId=previousSelectedTab;
+                }
+            }else NavigateToLibraryCollection(0);
+        }
         if (libraryVisible) {
             g_MainTab = 1;
             if (g_LibraryCollection == 0) RenderBuildLibrary();
@@ -17402,7 +17418,10 @@ void AddonRender() {
         const ImGuiID inventoryId=inventoryBar&&inventoryBar->LastTabItemIdx>=0?inventoryBar->Tabs[inventoryBar->LastTabItemIdx].ID:0;
         HandleTabDropdown(inventoryMenu,inventoryBar,beforeInventory,inventoryId,ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
         if(inventoryMenu.labelClicked){
-            MarkNavigation();AlterEgo::NativeAccounts::SetInventorySubview(0);g_SwitchToInventory=true;
+            if(LibraryDraftOpen()){
+                RequestUserNavigation({7,-1,0,0});
+                if(inventoryBar)inventoryBar->NextSelectedTabId=beforeInventory;
+            }else{MarkNavigation();AlterEgo::NativeAccounts::SetInventorySubview(0);g_SwitchToInventory=true;}
         }
         if(inventoryVisible){
             g_MainTab=7;
@@ -17510,6 +17529,26 @@ void AddonRender() {
             }
         }
 
+        // Native tab selection is queued by ImGui until the following frame.
+        // Hold that selection while a draft owns the current destination.
+        if(LibraryDraftOpen()&&GImGui->CurrentTabBar){
+            auto* bar=GImGui->CurrentTabBar;
+            const ImGuiID next=bar->NextSelectedTabId;
+            if(next&&bar->SelectedTabId&&next!=bar->SelectedTabId){
+                const char* names[]={"Characters","Library    ##ae_library_dropdown","Skins    ##ae_skin_dropdown",
+                    "Wizard's Vault    ##ae_vault_dropdown","Achievements    ##ae_achievements_dropdown",
+                    "Compare","Clears    ##ae_clears_dropdown","Inventory    ##ae_inventory_dropdown"};
+                for(int page=0;page<8;++page)if(next==ImGui::GetID(names[page])){
+                    // Creation/import may intentionally enter the new inline
+                    // draft from another page; do not cancel its launch.
+                    if(!(page==1&&g_LibEditMode&&g_MainTab!=1&&!ImGui::IsMouseClicked(ImGuiMouseButton_Left))){
+                        RequestUserNavigation({page,page==1?0:-1});
+                        bar->NextSelectedTabId=bar->SelectedTabId;
+                    }
+                    break;
+                }
+            }
+        }
         // Group boundaries are drawn in existing tab gaps, never as tabs.
         // The Vault ID differs in All Accounts mode (nonselecting tab button).
         const ImGuiID vaultGroupId=ImGui::GetID(acctTabsDisabled?"Wizard's Vault":"Wizard's Vault    ##ae_vault_dropdown");
@@ -17539,7 +17578,12 @@ void AddonRender() {
         if(ImGui::BeginPopup("Inventory menu##ae_main")){
             bool chosen=false,subHovered=false;const bool hovered=TabDropdownMenuHovered();
             namespace Inventory=AlterEgo::NativeAccounts;
-            const auto select=[&](int sub){MarkNavigation();Inventory::SetInventorySubview(sub);g_SwitchToInventory=true;chosen=true;};
+            const auto select=[&](int sub,int grouped=-1){
+                if(LibraryDraftOpen())RequestUserNavigation({7,-1,0,sub,grouped});
+                else{MarkNavigation();Inventory::SetInventorySubview(sub);g_SwitchToInventory=true;
+                    if(grouped>=0){Inventory::SetInventoryGrouped(grouped!=0);SaveSettings();}}
+                chosen=true;
+            };
             const auto flyout=AlterEgo::UI::TabFlyoutRow("Items##ae_inventory_items",
                 g_MainTab==7&&Inventory::InventorySubview()==0,"##ae_inventory_view_arrow","Inventory view##ae_main");
             if(flyout.clicked){select(0);ImGui::CloseCurrentPopup();}
@@ -17547,10 +17591,10 @@ void AddonRender() {
             if(ImGui::BeginPopup("Inventory view##ae_main")){
                 subHovered=TabDropdownMenuHovered();
                 if(ImGui::MenuItem("View as List",nullptr,!Inventory::InventoryGrouped())){
-                    select(0);Inventory::SetInventoryGrouped(false);SaveSettings();ImGui::CloseCurrentPopup();
+                    select(0,0);ImGui::CloseCurrentPopup();
                 }
                 if(ImGui::MenuItem("View as Groups",nullptr,Inventory::InventoryGrouped())){
-                    select(0);Inventory::SetInventoryGrouped(true);SaveSettings();ImGui::CloseCurrentPopup();
+                    select(0,1);ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
             }
@@ -17587,8 +17631,8 @@ void AddonRender() {
             const bool buildsClicked=buildsFlyout.clicked;
             if (buildsClicked) {
                 libraryActionSelected = true;
-                NavigateToLibraryCollection(0);
-                if (libraryTabBar) libraryTabBar->NextSelectedTabId = libraryTabId;
+                if(LibraryDraftOpen())RequestUserNavigation({1,0});
+                else{NavigateToLibraryCollection(0);if(libraryTabBar)libraryTabBar->NextSelectedTabId=libraryTabId;}
                 ImGui::CloseCurrentPopup();
             }
 
@@ -17607,21 +17651,14 @@ void AddonRender() {
                 }
                 ImGui::EndPopup();
             }
-            if (ImGui::MenuItem("Components", nullptr, onComponents,!g_LibEditMode)) {
-                libraryActionSelected = true;
-                NavigateToLibraryCollection(2);
-                if (libraryTabBar) libraryTabBar->NextSelectedTabId = libraryTabId;
-            }
-            if(ImGui::MenuItem("Equipment Sets",nullptr,g_MainTab==1&&g_LibraryCollection==3,!g_LibEditMode)) {
+            const auto selectCollection=[&](int collection){
                 libraryActionSelected=true;
-                NavigateToLibraryCollection(3);
-                if(libraryTabBar)libraryTabBar->NextSelectedTabId=libraryTabId;
-            }
-            if (ImGui::MenuItem("Fashion", nullptr, onFashion,!g_LibEditMode)) {
-                libraryActionSelected = true;
-                NavigateToLibraryCollection(1);
-                if (libraryTabBar) libraryTabBar->NextSelectedTabId = libraryTabId;
-            }
+                if(LibraryDraftOpen())RequestUserNavigation({1,collection});
+                else{NavigateToLibraryCollection(collection);if(libraryTabBar)libraryTabBar->NextSelectedTabId=libraryTabId;}
+            };
+            if(ImGui::MenuItem("Components",nullptr,onComponents))selectCollection(2);
+            if(ImGui::MenuItem("Equipment Sets",nullptr,g_MainTab==1&&g_LibraryCollection==3))selectCollection(3);
+            if(ImGui::MenuItem("Fashion",nullptr,onFashion))selectCollection(1);
 
             ImGui::Separator();
             AlterEgo::UI::MenuSectionHeading("TEMPLATE IMPORT");
@@ -17740,6 +17777,7 @@ void AddonRender() {
     RenderReferenceEditor();
     RenderLoadoutSaveReview();
     ProcessComponentUICommand();
+    RenderEditorNavigationConfirmation();
     EndNavigationFrame();
     if(g_WindowVisible)RenderFastLoadConfirmation();else CancelFastLoadUI();
 

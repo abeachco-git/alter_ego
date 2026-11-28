@@ -94,6 +94,14 @@ int case_navigation_history(int,char**){
     assert(!CanSave(true,false)&&CanSave(true,true)&&CanSave(true,false,true));
     assert(!CanSave(false,true)&&!CanSave(true,true,false,true));
     assert(!CanReplaceEditor(true)&&!CanReplaceEditor(false,true)&&CanReplaceEditor(false));
+    PendingNavigation pending;
+    assert(!pending.Queue({5},true));
+    const NavigationIntent destination{1,2};
+    assert(pending.Queue(destination,false)&&!pending.Queue({7},false));
+    assert(pending.TakeRequest()&&!pending.TakeRequest()&&pending.destination==destination);
+    pending.Clear();assert(!pending.destination.Valid());
+    assert(pending.Queue({-1,-1,-1},false));
+    assert(pending.TakeDestination().history==-1&&!pending.destination.Valid());
     // A parent close must account for a dirty child, even if the parent itself is clean.
     assert(RequestClose(true,false||true)==CloseDecision::ConfirmDiscard);
     return 0;
