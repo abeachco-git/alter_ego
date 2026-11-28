@@ -559,6 +559,42 @@ int case_selector_context(int, char**) {
     assert(contextOpens>0&&sectionOpen&&toggles==2);
     disclosureFrame(outside,false,false,true,1.4f);
     disclosureFrame(outside,false,false,false,1.4f);
+    // Content-sized group uses its owning results window, not a second
+    // scroll owner. Verify real wheel routing, not just scrollbar existence.
+    ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0;
+    auto wheelFrame=[&](ImVec2 mouse,float wheel,bool expanded){
+        io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=wheel;
+        io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
+        ImGui::Begin("Completion scroll test",nullptr,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::ClosePopupToLevel(0,true);
+        BeginAnchoredListPane("##page",ImVec2(0,-30),false);
+        headerY=ImGui::GetCursorScreenPos().y;
+        ImGui::TextUnformatted("GW2 Today");ImGui::Separator();
+        BeginAnchoredListResults("##results");
+        const auto p=ImGui::GetCursorScreenPos();
+        wheelPoint=ImVec2(p.x+40,p.y+60+ImGui::GetScrollY());
+        AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
+            ImGui::TextUnformatted("Next Reset");
+            if(expanded)for(int i=0;i<35;++i){
+                ImGui::PushID(i);
+                ImGui::InvisibleButton("##chip",ImVec2(std::max(1.f,ImGui::GetContentRegionAvail().x-pad),24));
+                ImGui::PopID();
+            }
+        });
+        groupHeight=ImGui::GetItemRectSize().y;
+        scroll=ImGui::GetScrollY();maxScroll=ImGui::GetScrollMaxY();
+        ImGui::EndChild();ImGui::EndChild();
+        ImGui::TextUnformatted("Refresh");ImGui::End();ImGui::Render();
+    };
+    wheelFrame(outside,0,true);wheelFrame(outside,0,true);
+    const float expandedHeight=groupHeight,dayY=headerY;
+    assert(maxScroll>0);
+    const auto mouse=wheelPoint;
+    wheelFrame(mouse,0,true);wheelFrame(mouse,-2,true);wheelFrame(mouse,0,true);
+    assert(scroll>0&&headerY==dayY);
+    wheelFrame(mouse,0,false);wheelFrame(outside,0,false);wheelFrame(outside,0,false);
+    assert(groupHeight<expandedHeight&&maxScroll==0);
     ImGui::DestroyContext();
     return 0;
 }

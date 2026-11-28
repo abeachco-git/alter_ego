@@ -57,6 +57,24 @@ inline void DrawGroup(ImDrawList* draw, const ImVec2& min,
                       const ImVec2& max, float rounding = 3.0f) {
     draw->AddRectFilled(min, max, kGroupBackground, rounding);
 }
+// Content-sized backdrop, not a child window: all content remains in the
+// owning scroll region. Use only outside active ImGui table/column splits.
+template<class Render>
+inline void RenderContentGroup(Render render){
+    const auto start=ImGui::GetCursorScreenPos();
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float pad=6.f*ImGui::GetFontSize()/13.f;
+    auto* draw=ImGui::GetWindowDrawList();ImDrawListSplitter layers;
+    layers.Split(draw,2);layers.SetCurrentChannel(draw,1);
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(0,pad));ImGui::Indent(pad);
+    render(pad);
+    ImGui::Unindent(pad);ImGui::Dummy(ImVec2(width,pad));
+    ImGui::EndGroup();
+    const auto end=ImGui::GetItemRectMax();
+    layers.SetCurrentChannel(draw,0);DrawGroup(draw,start,ImVec2(start.x+width,end.y));
+    layers.Merge(draw);
+}
 inline void DrawCompleteMark(ImDrawList* draw, const ImVec2& center,
                              bool complete, float radius = 3.8f) {
     if (!complete) return;

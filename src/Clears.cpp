@@ -190,6 +190,7 @@ namespace SL = AlterEgo::SectionLayout;
 static std::array<SL::Mode,4> g_ClearLayouts{};
 static std::array<SL::Mode,3> g_VaultLayouts{};
 static bool g_ShowBountyNextReset = true;
+static bool g_FractalForecastOpen=true,g_BountyForecastOpen=true;
 static bool g_ShowFractalNextResets = true; // show upcoming daily fractal forecast
 static bool g_VaultOpen[3] = {true, true, true}; // Daily, Weekly, Special
 static void LoadClearUiSettings();
@@ -2282,6 +2283,7 @@ static void LoadClearUiSettings() {
     // Older backups and missing settings keep the original visible default.
     g_ShowFractalNextResets = true;
     g_ShowBountyNextReset = true;
+    g_FractalForecastOpen=g_BountyForecastOpen=true;
     g_ClearLayouts.fill(SL::Mode::Wide);g_VaultLayouts.fill(SL::Mode::Wide);
     g_ShowVaultAssistance = true;
     try {
@@ -2292,6 +2294,8 @@ static void LoadClearUiSettings() {
         ReadSectionLayouts(j,"clears_layouts",g_ClearLayouts,kClearLayoutKeys);
         ReadSectionLayouts(j,"vault_layouts",g_VaultLayouts,kVaultLayoutKeys);
         if(j.contains("show_bounty_next_reset")&&j["show_bounty_next_reset"].is_boolean())g_ShowBountyNextReset=j["show_bounty_next_reset"].get<bool>();
+        if(j.contains("fractal_forecast_expanded")&&j["fractal_forecast_expanded"].is_boolean())g_FractalForecastOpen=j["fractal_forecast_expanded"].get<bool>();
+        if(j.contains("bounty_forecast_expanded")&&j["bounty_forecast_expanded"].is_boolean())g_BountyForecastOpen=j["bounty_forecast_expanded"].get<bool>();
         if (!j.contains("expanded") || !j["expanded"].is_array()) return;
         const auto& a = j["expanded"];
         for (size_t i = 0; i < 4 && i < a.size(); ++i)
@@ -2326,6 +2330,8 @@ static void SaveClearUiSettings() {
         j["hide_clears_complete"] = g_ClearsHideComplete;
         j["show_fractal_next_resets"] = g_ShowFractalNextResets;
         j["show_bounty_next_reset"] = g_ShowBountyNextReset;
+        j["fractal_forecast_expanded"]=g_FractalForecastOpen;
+        j["bounty_forecast_expanded"]=g_BountyForecastOpen;
         j["clears_layouts"]=WriteSectionLayouts(g_ClearLayouts,kClearLayoutKeys);
         j["vault_layouts"]=WriteSectionLayouts(g_VaultLayouts,kVaultLayoutKeys);
         std::string error;
@@ -2436,14 +2442,14 @@ static bool RenderVaultSectionToggle(int index, const char* title,
     return g_VaultOpen[index];
 }
 struct ForecastTile { std::string name,metadata,tooltip; std::vector<std::string> chips; std::string reference; };
-static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& tiles,SL::Mode mode,int maxColumns){
+static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& tiles,SL::Mode mode,int maxColumns,float rightPad=0){
     namespace CT=AlterEgo::CompletionTheme;
     if(tiles.empty())return;
     ImGui::PushID(id);
     const float scale=ImGui::GetFontSize()/13.0f,pad=6.0f*scale,gap=4.0f*scale;
     const float line=ImGui::GetTextLineHeight(),chipH=line+4.0f*scale;
     const ImVec2 origin=ImGui::GetCursorScreenPos();
-    const float width=ImGui::GetContentRegionAvail().x;
+    const float width=ImGui::GetContentRegionAvail().x-rightPad;
     if(width<=1.0f){ImGui::PopID();return;}
     auto* draw=ImGui::GetWindowDrawList();
     std::vector<SL::Card> cards;
@@ -2511,12 +2517,32 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
     if(!ys.empty())ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+ys.back()+rowHeights.back()));
     ImGui::Dummy(ImVec2(0,2.0f));ImGui::PopID();
 }
-static void ForecastHeading(const std::string& label){
-    ImGui::TextColored(ImVec4(.64f,.74f,.86f,1),"%s",label.c_str());
+static bool ForecastHeading(const std::string& label,bool* expanded){
+    namespace CT=AlterEgo::CompletionTheme;
+    if(expanded&&CT::CenteredSectionToggle(*expanded,label.c_str())){
+        *expanded=!*expanded;SaveClearUiSettings();
+    }
+    const auto origin=ImGui::GetCursorScreenPos();
+    const float height=CT::SectionHeadingRowHeight(),width=std::max(1.f,ImGui::GetContentRegionAvail().x-6.f*ImGui::GetFontSize()/13.f);
+    ImGui::InvisibleButton("##forecast_heading",ImVec2(width,height));
+    auto* draw=ImGui::GetWindowDrawList();
+    draw->PushClipRect(origin,ImVec2(origin.x+width,origin.y+height),true);
+    draw->AddText(ImVec2(origin.x,origin.y+(height-ImGui::GetTextLineHeight())*.5f),IM_COL32(163,189,219,255),label.c_str());
+    draw->PopClipRect();
+    if(expanded&&ImGui::IsItemClicked(ImGuiMouseButton_Left)){*expanded=!*expanded;SaveClearUiSettings();}
     if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Unverified rotation forecast; completion unknown.");
+    return !expanded||*expanded;
 }
-static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode mode,const std::string& label){
-    ForecastHeading(label);
+template<class Render>
+static void RenderForecastGroup(const char* id,const std::string& label,bool* expanded,Render render){
+    ImGui::PushID(id);
+    AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
+        if(ForecastHeading(label,expanded))render(pad);
+    });
+    ImGui::PopID();
+}
+static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
+    RenderForecastGroup("fractal_forecast",label,expanded,[&](float pad){
     std::vector<ForecastTile> daily,rec;
     for(const char* name:set.dailies){
         ForecastTile tile{name,"",FractalScales::DailyTooltip(name)+"\nUnverified forecast",{}};
@@ -2528,11 +2554,12 @@ static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode
         const std::string name=set.recNames[i],tier="T"+std::to_string(i+1),scale=std::to_string(set.recScales[i]);
         rec.push_back({name,tier,"Recommended - "+name+"\n"+tier+" scale "+scale+"\nSpecific scale required; unverified forecast",{scale}});
     }
-    ImGui::TextDisabled("Dailies");RenderForecastTiles("daily",daily,mode,3);
-    ImGui::TextDisabled("Recommended");RenderForecastTiles("rec",rec,mode,3);
+    ImGui::TextDisabled("Dailies");RenderForecastTiles("daily",daily,mode,3,pad);
+    ImGui::TextDisabled("Recommended");RenderForecastTiles("rec",rec,mode,3,pad);
+    });
 }
-static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label){
-    ForecastHeading(label);
+static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
+    RenderForecastGroup("bounty_forecast",label,expanded,[&](float pad){
     if(set<0){ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");return;}
     std::vector<ForecastTile> tiles;
     for(int col=0;col<4;++col){
@@ -2542,7 +2569,8 @@ static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label)
         const std::string category=wing?BountyWingFullName(wing):AlterEgo::StrikePickerCategory(strike.empty()?name:strike);
         tiles.push_back({display,wing?BountyWingShortName(wing):"",name+"\n"+category+"\nUnverified forecast",{},name});
     }
-    RenderForecastTiles("bounties",tiles,mode,4);
+    RenderForecastTiles("bounties",tiles,mode,4,pad);
+    });
 }
 
 static std::string ClearCompletionSummary(bool verified,size_t done,size_t total){
@@ -2733,8 +2761,10 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         const std::string date = ClearsRotation::BountyDateLabel(
             (ClearsRotation::FloorDay(utcNow) + 1) * ClearsRotation::kDay);
         ImGui::Spacing();
-        if(next)RenderFractalForecast(*next,g_ClearLayouts[0],"Next Reset - "+date+" (unverified)");
-        else ImGui::TextDisabled("Next reset forecast unavailable: today's rotation could not be matched.");
+        if(next)RenderFractalForecast(*next,g_ClearLayouts[0],"Next Reset - "+date+" (unverified)",&g_FractalForecastOpen);
+        else RenderForecastGroup("fractal_forecast","Next Reset - "+date+" (unverified)",&g_FractalForecastOpen,[&](float){
+            ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");
+        });
     }
 
     } // expanded section
@@ -2829,7 +2859,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         std::vector<std::string> names;for(const auto& entry:dailyBounties)names.push_back(entry.name);
         const int current=ClearsRotation::FindDailyBountySet(names);
         const auto date=ClearsRotation::BountyDateLabel((ClearsRotation::FloorDay(utcNow)+1)*ClearsRotation::kDay);
-        ImGui::Spacing();RenderBountyForecast(current<0?-1:(current+1)%12,g_ClearLayouts[1],"Next Reset - "+date+" (unverified)");
+        ImGui::Spacing();RenderBountyForecast(current<0?-1:(current+1)%12,g_ClearLayouts[1],"Next Reset - "+date+" (unverified)",&g_BountyForecastOpen);
     }
 
     } // expanded section
