@@ -2944,8 +2944,9 @@ namespace AlterEgo {
         const std::map<std::string,std::string>& oldRefs,const std::string& newSet,const std::string& newFashion,
         const std::map<std::string,std::string>& newRefs,uint64_t revision,std::string& error,
         const std::map<std::string,std::string>& oldInherited,const std::map<std::string,std::string>& newInherited,
-        unsigned* clearedSkills){
+        unsigned* clearedSkills,SkillEdit::DraftSkillPruning* automaticPruning){
         if(clearedSkills)*clearedSkills=0;
+        auto pruning=automaticPruning?*automaticPruning:SkillEdit::DraftSkillPruning{};
         json snapshot;Composable::Document doc;
         if(revision!=GetBuildLibraryRevision()||!GetComposableLoadouts(snapshot)||
            revision!=GetBuildLibraryRevision()||!Composable::FromJson(snapshot,doc,error))
@@ -2969,12 +2970,14 @@ namespace AlterEgo {
             const auto newId=now==afterRefs.end()?std::string{}:now->second;
             if(oldId!=newId&&!NativeLibrary::ExactContent(oldParts.at(kind),data)){
                 if(kind=="skills"){
-                    // An automatically pruned bar is not a manual content edit.
-                    // Allow an explicit compatible Skills replacement afterward.
+                    // Use actual transient slot-removal evidence, not a
+                    // reconstruction from the final elite. Preserve raw
+                    // extensions in the comparison just as for manual edits.
                     auto pruned=baseline;
-                    for(size_t i=0;i<3;++i)pruned.specializations[i]=draft.specializations[i];
-                    ReconcileDraftSkillSpecialization(pruned,std::nullopt);
-                    const auto prunedParts=Composable::Split(SerializeSavedBuild(pruned));
+                    pruning.ApplyToBaseline(pruned.terrestrial_skills,false);
+                    pruning.ApplyToBaseline(pruned.aquatic_skills,true);
+                    const auto prunedParts=Composable::Split(NativeLibrary::PatchDraft(before,
+                        SerializeSavedBuild(baseline),SerializeSavedBuild(pruned)));
                     if(NativeLibrary::ExactContent(Composable::SkillSelectionPayload(prunedParts.at(kind)),
                         Composable::SkillSelectionPayload(data))){
                         // Discard only the automatic clearing diff so that
@@ -2998,8 +3001,10 @@ namespace AlterEgo {
         const bool baseChanged=previousRefs.at("base_build")!=afterRefs.at("base_build");
         // Explicit reference replacement rechecks the resulting bar, even if
         // the elite identity did not change or Skills was selected in tandem.
-        const auto cleared=ReconcileDraftSkillSpecialization(rebased,previous,baseChanged);
+        if(previousRefs.at("skills")!=afterRefs.at("skills"))pruning={};
+        const auto cleared=ReconcileDraftSkillSpecialization(rebased,previous,baseChanged,&pruning);
         if(clearedSkills)*clearedSkills=cleared;
+        if(automaticPruning)*automaticPruning=pruning;
         draft=std::move(rebased);return true;
     }
 
@@ -3016,13 +3021,19 @@ namespace AlterEgo {
         if(!context)return std::nullopt;
         return context->empty()?0u:specs[2];
     }
-    unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous,bool explicitReferenceChange){
+    unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous,bool explicitReferenceChange,
+        SkillEdit::DraftSkillPruning* automaticPruning){
         if(draft.profession=="Revenant")return 0; // retain exact legend/palette evidence
         const auto next=QualifiedEliteId(draft.profession,{draft.specializations[0].spec_id,
             draft.specializations[1].spec_id,draft.specializations[2].spec_id});
         auto requirement=[&](uint32_t id){return CachedSkillEliteRequirement(draft.profession,id);};
-        return SkillEdit::ClearIncompatibleEliteSkills(draft.terrestrial_skills,previous,next,requirement,explicitReferenceChange)+
-            SkillEdit::ClearIncompatibleEliteSkills(draft.aquatic_skills,previous,next,requirement,explicitReferenceChange);
+        auto reconcile=[&](auto& bar,bool aquatic){
+            const auto old=SkillEdit::DisplayBar(bar);
+            const auto cleared=SkillEdit::ClearIncompatibleEliteSkills(bar,previous,next,requirement,explicitReferenceChange);
+            if(cleared&&automaticPruning)automaticPruning->RecordAutomatic(aquatic,old,SkillEdit::DisplayBar(bar));
+            return cleared;
+        };
+        return reconcile(draft.terrestrial_skills,false)+reconcile(draft.aquatic_skills,true);
     }
     std::optional<std::string> GW2API::RevenantEliteContext(const std::array<uint32_t,3>& specs){
         return QualifiedEliteContext("Revenant",specs);

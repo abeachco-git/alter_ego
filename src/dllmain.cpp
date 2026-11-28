@@ -870,6 +870,7 @@ static std::string g_NewBuildProfessionPending;
 static std::vector<AlterEgo::GameMode> g_NewBuildModes{AlterEgo::GameMode::PvE};
 // Build editor: working draft + spec picker state
 static AlterEgo::SavedBuild g_EditDraft;   // working copy while editing a build's definition
+static AlterEgo::SkillEdit::DraftSkillPruning g_EditAutomaticSkillPruning;
 static uint64_t g_EditDraftRevision = 0;
 static bool g_EditRefsReady=false;
 static std::string g_EditSetId,g_EditFashionId;
@@ -937,6 +938,7 @@ static void EnterBuildEditMode(const AlterEgo::SavedBuild& build) {
     g_InfusionSlotDraft.reset();g_InfusionTotalsDraft.reset();
     g_SourceRefreshDraft=false;g_SourceRefreshSkillEvidence.clear();g_SourceRefreshNotes.clear();g_SourceInfusionOffer.reset();
     g_EditDraft = build;
+    g_EditAutomaticSkillPruning={};
     g_EditDraftId = build.id;
     g_EditDraftRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
     g_EditRefsReady=false;g_EditRefs.clear();g_EditInheritedRefs.clear();g_EditSetId.clear();g_EditFashionId.clear();g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear();
@@ -9457,7 +9459,11 @@ static void RenderBuildSkillRow(const AlterEgo::SavedBuild& src,float sz,bool ed
             {src.specializations[0].spec_id,src.specializations[1].spec_id,src.specializations[2].spec_id}));
         RenderSkillEditorBar(slots,sz,src.profession,specs,false,aquatic,false,[&](int slot,uint32_t next){
             auto& draft=aquatic?g_EditDraft.aquatic_skills:g_EditDraft.terrestrial_skills;
-            if(SE::SetSlotWithPaletteEvidence(draft,g_EditDraft.rev_active_palettes,aquatic,slot,next))MarkEditDirty();
+            const auto before=SE::DisplayBar(draft);
+            if(SE::SetSlotWithPaletteEvidence(draft,g_EditDraft.rev_active_palettes,aquatic,slot,next)){
+                g_EditAutomaticSkillPruning.RecordManual(aquatic,before,SE::DisplayBar(draft));
+                MarkEditDirty();
+            }
         });
     }
     ImGui::PopID();
@@ -9924,7 +9930,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 {g_EditDraft.specializations[0].spec_id,g_EditDraft.specializations[1].spec_id,g_EditDraft.specializations[2].spec_id});
             if(AlterEgo::SkillEdit::SetSpecialization(g_EditDraft.specializations,slot,next,
                 [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;})){
-                const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(g_EditDraft,previous);
+                const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(g_EditDraft,previous,false,&g_EditAutomaticSkillPruning);
                 if(cleared&&APIDefs)APIDefs->GUI_SendAlert("Incompatible skills cleared from the Loadout draft. Choose replacements.");
                 MarkEditDirty();
             }

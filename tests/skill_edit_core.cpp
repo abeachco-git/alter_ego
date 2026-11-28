@@ -152,6 +152,30 @@ int case_skill_edit_core(int,char**) {
         Bar replacement;assert(ClearIncompatibleEliteSkills(replacement,60,34,requirement,true)==3);
         Bar unresolved;assert(ClearIncompatibleEliteSkills(unresolved,60,std::nullopt,requirement,true)==0);
         assert(unresolved.heal==200);
+        // Successive transitions and explicit manual edits must not be
+        // reconstructed from the final specialization alone.
+        DraftSkillPruning tracking;
+        Bar draft;const Bar original=draft;
+        auto old=DisplayBar(draft);
+        assert(ClearIncompatibleEliteSkills(draft,60,34,requirement)==3);
+        tracking.RecordAutomatic(false,old,DisplayBar(draft));
+        assert(ClearIncompatibleEliteSkills(draft,34,60,requirement)==0);
+        Bar expected=original;tracking.ApplyToBaseline(expected,false);
+        assert(expected.heal==0&&expected.elite==0&&expected.utilities[1]==0);
+        assert(expected.utilities[0]==10&&expected.utilities[2]==999);
+        Bar aquatic=original;tracking.ApplyToBaseline(aquatic,true);assert(aquatic.heal==200);
+        old=DisplayBar(draft);assert(SetSlot(draft,0,999));
+        tracking.RecordManual(false,old,DisplayBar(draft));
+        old=DisplayBar(draft);assert(SetSlot(draft,0,0));
+        tracking.RecordManual(false,old,DisplayBar(draft));
+        expected=original;tracking.ApplyToBaseline(expected,false);assert(expected.heal==200);
+        // A manual replacement that is automatically cleared was never the
+        // original slot's value, and must not authorize dropping that edit.
+        old=DisplayBar(draft);assert(SetSlot(draft,0,201));
+        tracking.RecordManual(false,old,DisplayBar(draft));
+        old=DisplayBar(draft);assert(ClearIncompatibleEliteSkills(draft,60,34,requirement)==1);
+        tracking.RecordAutomatic(false,old,DisplayBar(draft));
+        expected=original;tracking.ApplyToBaseline(expected,false);assert(expected.heal==200);
     }
     {
         const auto lookup=[](uint32_t id)->EliteContext{

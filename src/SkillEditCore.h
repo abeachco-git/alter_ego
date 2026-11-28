@@ -588,6 +588,31 @@ template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next) {
     if(field==next)return false;
     field=next;return true;
 }
+// The editor owns transient automatic-clearing evidence, never persisted
+// component data. Manual changes (including utility swaps) retire only the
+// affected marks. Matching the original recorded ID prevents an automatic
+// clear of a manually chosen replacement from masquerading as a source edit.
+struct DraftSkillPruning {
+    std::array<std::array<uint32_t,5>,2> removed{};
+    void RecordAutomatic(bool aquatic,const std::array<DisplaySlot,5>& before,
+        const std::array<DisplaySlot,5>& after){
+        auto& marks=removed[aquatic?1:0];
+        for(size_t i=0;i<marks.size();++i)
+            if(before[i].id&&!after[i].id)marks[i]=before[i].id;
+    }
+    void RecordManual(bool aquatic,const std::array<DisplaySlot,5>& before,
+        const std::array<DisplaySlot,5>& after){
+        auto& marks=removed[aquatic?1:0];
+        for(size_t i=0;i<marks.size();++i)
+            if(before[i].id!=after[i].id)marks[i]=0;
+    }
+    template<class Bar> void ApplyToBaseline(Bar& bar,bool aquatic)const{
+        const auto slots=DisplayBar(bar);
+        const auto& marks=removed[aquatic?1:0];
+        for(size_t i=0;i<marks.size();++i)
+            if(marks[i]&&slots[i].id==marks[i])SetSlot(bar,static_cast<int>(i),0);
+    }
+};
 // A deliberate context transition clears only positively incompatible
 // ordinary selections. Missing metadata is not permission to discard evidence.
 template<class Bar,class Requirement> unsigned ClearIncompatibleEliteSkills(Bar& bar,

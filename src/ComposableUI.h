@@ -1092,7 +1092,7 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
     const std::string& kind,ReferenceMap& refs,bool allowOmit,bool inherited=false,bool parentDraft=false) {
     const auto ref=ComponentUIRef(refs,kind);
     auto label=(inherited?std::string("[Linked] "):std::string{})+ComponentUIRefName(doc,kind,ref,allowOmit?"Not included":"Not set");
-    if(kind=="skills"&&loadout&&!ref.empty()){
+    if((kind=="skills"||kind=="legends")&&loadout&&!ref.empty()){
         const auto* selected=ComponentUIFind(doc,kind,ref);
         const auto* draft=parentDraft&&loadout->at("refs").value("base_build",std::string())==
             ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
@@ -1247,7 +1247,7 @@ static bool ApplyParentReferenceDraft(ReferenceEditorDraft& e){
         e.error="Parent Loadout draft is unavailable. Close gear editing first.";return false;
     }
     unsigned cleared=0;
-    if(!AlterEgo::GW2API::RebaseLoadoutDraft(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,e.setId,e.fashionId,e.refs,e.revision,e.error,g_EditInheritedRefs,e.inherited,&cleared))return false;
+    if(!AlterEgo::GW2API::RebaseLoadoutDraft(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,e.setId,e.fashionId,e.refs,e.revision,e.error,g_EditInheritedRefs,e.inherited,&cleared,&g_EditAutomaticSkillPruning))return false;
     if(cleared&&APIDefs)APIDefs->GUI_SendAlert("Incompatible skills cleared from the Loadout draft. Choose replacements.");
     g_EditRefs=e.refs;g_EditInheritedRefs=e.inherited;g_EditSetId=e.setId;g_EditFashionId=e.fashionId;
     g_InfusionSlotDraft.reset();g_InfusionTotalsDraft.reset();
