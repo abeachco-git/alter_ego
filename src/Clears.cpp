@@ -19,6 +19,9 @@
 #include <memory>
 #include <array>
 #include <cctype>
+#include <cstdio>
+#include <sstream>
+#include <string_view>
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -2153,13 +2156,95 @@ static void RenderGw2ServerDay() {
                           "GW2 Today can differ from your local date.");
 }
 
+// Temporary, opt-in native input inspection. Only reads the host ImGui
+// context on the render thread; never observes raw WndProc, sets IO, changes
+// hover/scroll state or adds a window/hit target to either content region.
+// Copy via the existing clipboard helper and stop; nothing is persisted.
+namespace {
+struct CompletionScrollInspection {
+    bool active=false;
+    struct Page {
+        int frames=0, inside=0, ownHover=0, wheels=0, changes=0;
+        float lastScroll=-1.f;
+        std::string lastRoute;
+    } pages[2];
+    std::vector<std::string> events;
+    unsigned omitted=0;
+    void Start(){
+        pages[0]=Page{};pages[1]=Page{};events.clear();omitted=0;active=true;
+    }
+    void Observe(bool vault){
+        if(!active)return;
+        const auto& g=*GImGui;
+        const auto* w=ImGui::GetCurrentWindowRead();
+        const auto& io=g.IO;
+        auto& p=pages[vault?0:1];
+        ++p.frames;
+        const bool inside=w->OuterRectClipped.Contains(io.MousePos);
+        const bool own=g.HoveredWindow==w;
+        if(inside)++p.inside;
+        if(own)++p.ownHover;
+        const bool wheel=io.MouseWheel!=0.f||io.MouseWheelH!=0.f;
+        if(wheel)++p.wheels;
+        const bool moved=p.lastScroll>=0.f&&p.lastScroll!=w->Scroll.y;
+        if(moved)++p.changes;
+        p.lastScroll=w->Scroll.y;
+        // Do not expose other addons' window names or private data. Classify
+        // by ownership and native ID; record flags for unknown targets.
+        const auto owner=[&](const ImGuiWindow* v){
+            if(!v)return std::string("none");
+            const char* kind=v==w?"results":v==w->ParentWindow?"parent":
+                (v->Flags&ImGuiWindowFlags_Tooltip)?"tooltip":
+                (v->Flags&ImGuiWindowFlags_Popup)?"popup":"other";
+            char s[96];
+            std::snprintf(s,sizeof(s),"%s:%08x flags=%08x",kind,
+                static_cast<unsigned>(v->ID),static_cast<unsigned>(v->Flags));
+            return std::string(s);
+        };
+        std::ostringstream route;
+        route<<"inside="<<inside<<" hover="<<owner(g.HoveredWindow)
+             <<" lock="<<owner(g.WheelingWindow)
+             <<" activeWheel="<<(g.ActiveId!=0&&g.ActiveIdUsingMouseWheel)
+             <<" hoverWheel="<<(g.HoveredIdPreviousFrame!=0&&g.HoveredIdPreviousFrameUsingMouseWheel)
+             <<" ctrl="<<io.KeyCtrl<<" shift="<<io.KeyShift
+             <<" capture="<<io.WantCaptureMouse;
+        const std::string state=route.str();
+        if(wheel||moved||state!=p.lastRoute){
+            std::ostringstream line;
+            line<<(vault?"Vault":"Clears")<<" f="<<g.FrameCount
+                <<" wheel="<<io.MouseWheel<<","<<io.MouseWheelH
+                <<" scroll="<<w->Scroll.y<<"/"<<w->ScrollMax.y
+                <<" child="<<owner(w)<<" "<<state;
+            if(events.size()<128)events.push_back(line.str());else ++omitted;
+        }
+        p.lastRoute=state;
+    }
+    std::string Report()const{
+        std::ostringstream s;
+        s<<"Native completion scroll inspection (read-only)\n";
+        for(int i=0;i<2;++i){
+            const auto& p=pages[i];
+            s<<(i==0?"Vault":"Clears")<<": frames="<<p.frames
+             <<" inside="<<p.inside<<" ownHover="<<p.ownHover
+             <<" wheelFrames="<<p.wheels<<" scrollChanges="<<p.changes<<"\n";
+        }
+        for(const auto& event:events)s<<event<<"\n";
+        if(omitted)s<<"Additional events omitted: "<<omitted<<"\n";
+        return s.str();
+    }
+};
+CompletionScrollInspection g_CompletionScrollInspection;
+}
+
 // Same native content child and footer reservation as Compare, Inventory,
 // Skinventory and Achievements. The day header is an ordinary anchored
 // item in the main tab, not a redundant outer child window.
 static bool BeginCompletionResults(const char* id){
     RenderGw2ServerDay();
     ImGui::Separator();
-    return AlterEgo::UI::BeginChild(id,ImVec2(0,-AlterEgo::RefreshUI::RowHeight()),false);
+    const bool visible=AlterEgo::UI::BeginChild(id,ImVec2(0,-AlterEgo::RefreshUI::RowHeight()),false);
+    g_CompletionScrollInspection.Observe(std::string_view(id)=="##VaultContentScroll");
+    return visible;
 }
 
 static void RenderVaultTab(const std::string& dailyResetStr, const std::string& weeklyResetStr)
@@ -2429,6 +2514,17 @@ bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu){
         changed=true;
     }
     if(changed)SaveClearUiSettings();
+    ImGui::Separator();
+    if(!g_CompletionScrollInspection.active){
+        if(ImGui::MenuItem("Start native scroll inspection")){
+            g_CompletionScrollInspection.Start();
+            return true;
+        }
+    }else if(ImGui::MenuItem("Copy and stop scroll inspection")){
+        CopyToClipboard(g_CompletionScrollInspection.Report());
+        g_CompletionScrollInspection.active=false;
+        return true;
+    }
     return changed;
 }
 static void CompletionHeadingInteraction(bool& expanded, SL::Mode& mode,LayoutSection section,const char* extraTip=nullptr){
