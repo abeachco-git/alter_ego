@@ -19,6 +19,13 @@ int case_clears_rotation(int, char**) {
     assert(Columns(Mode::Medium,1200,180,6)==2);
     assert(Columns(Mode::Wide,350,180,6)==1);
     assert(Pack(cards,1050,6,1).rows==4);
+    std::vector<Card> chips;
+    for(size_t i=0;i<7;++i)chips.push_back({i,30,true,true});
+    const auto wrapped=Pack(chips,105,4);
+    assert(wrapped.rows==3 && wrapped.cards.size()==7);
+    for(size_t i=0;i<wrapped.cards.size();++i){
+        assert(wrapped.cards[i].index==i && wrapped.cards[i].x+wrapped.cards[i].width<=105.01f);
+    }
     using namespace AlterEgo::RaidEncounterCatalog;
     assert(Display("Raid Bounty: Conjured Amalgamate")=="CA");
     assert(Display("Defeat the twin largos.")=="Twins");

@@ -34,7 +34,7 @@ bool ShowFractalNextResets();
 void ToggleFractalNextResets();
 bool ShowBountyNextReset();
 void ToggleBountyNextReset();
-bool RenderCompletionLayoutMenu(bool vault);
+bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu);
 // Called once when navigating into a tab. Refreshes stale, unfinished
 // sections only; the tab's manual Refresh continues to fetch everything.
 void RefreshVaultOnEntry();

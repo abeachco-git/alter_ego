@@ -1412,39 +1412,42 @@ static ImU32 BountyDateColor(const std::string& date,
     return AlterEgo::CompletionTheme::kBountyFuture;
 }
 
+// Shared clear-cell paint: geometry and exact entity actions remain caller-owned.
+static void DrawClearCell(ImDrawList* dl,ImVec2 a,ImVec2 b,const std::string& title,
+                          bool verified,bool done,bool secondary,float rounding,float markRadius,
+                          const std::string& date,bool dailyCompleted,const std::string& metadata=""){
+    namespace CT=AlterEgo::CompletionTheme;
+    const bool complete=verified&&done;
+    CT::DrawRow(dl,a,b,complete,rounding,secondary);
+    const float scale=ImGui::GetFontSize()/13.0f;
+    const float y=(a.y+b.y)*.5f, textY=y-ImGui::GetTextLineHeight()*.5f;
+    CT::DrawCompleteMark(dl,ImVec2(a.x+8.0f*scale,y),complete,markRadius);
+    if(!verified)dl->AddText(ImVec2(a.x+4.0f*scale,textY),CT::kUnknownText,"?");
+    const float x=a.x+19.0f*scale;
+    const float metaW=metadata.empty()?0.0f:ImGui::CalcTextSize(metadata.c_str()).x+9.0f*scale;
+    const bool showMeta=metaW>0&&b.x-x>=metaW+20.0f*scale;
+    if(showMeta)dl->AddText(ImVec2(b.x-metaW+3.0f*scale,textY),CT::kMetaText,metadata.c_str());
+    dl->PushClipRect(ImVec2(x,a.y),ImVec2(std::max(x,b.x-(showMeta?metaW:0.0f)),b.y),true);
+    dl->AddText(ImVec2(x,textY),verified?CT::Text(complete,secondary):CT::kUnknownText,title.c_str());
+    if(!date.empty()){
+        const std::string suffix=" - "+date;
+        dl->AddText(ImVec2(x+ImGui::CalcTextSize(title.c_str()).x,textY),BountyDateColor(date,dailyCompleted),suffix.c_str());
+    }
+    dl->PopClipRect();
+}
 static void RenderClearBanner(const std::string& title, const std::string& subtitle,
                               bool fetched, bool done,
                               const char* tooltip = nullptr,
                               float widthOverride = 0.0f,
                               const std::string& bountyDate = "",
                               const char* fullTooltipTitle = nullptr,
-                              bool dailyCompletedToday = false, uint32_t parentAchievement = 0) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    const float width = widthOverride > 0.0f ? widthOverride : ImGui::GetContentRegionAvail().x;
-    const float height = 24.0f;
-    const ImVec2 end(pos.x + width, pos.y + height);
-    const bool complete = fetched && done;
-    // Shared completion state: completed muted/green; available bright/borderless.
-    AlterEgo::CompletionTheme::DrawRow(dl, pos, end, complete, 2.0f);
-    AlterEgo::CompletionTheme::DrawCompleteMark(
-        dl, ImVec2(pos.x + 9.0f, pos.y + height * 0.5f), complete);
-    if (!fetched) {
-        dl->AddText(ImVec2(pos.x + 5.0f, pos.y + (height - ImGui::GetTextLineHeight()) * 0.5f),
-                    IM_COL32(160, 155, 140, 255), "?");
-    }
-
-    // Check gutter is fixed even when unfinished, as in raid/fractal chips.
-    const ImVec2 titlePos(pos.x + 19.0f,
-                          pos.y + (height - ImGui::GetTextLineHeight()) * 0.5f);
-    dl->PushClipRect(ImVec2(titlePos.x, pos.y), end, true);
-    dl->AddText(titlePos, AlterEgo::CompletionTheme::Text(complete), title.c_str());
-    if (!bountyDate.empty()) {
-        const std::string suffix = " - " + bountyDate;
-        dl->AddText(ImVec2(titlePos.x + ImGui::CalcTextSize(title.c_str()).x, titlePos.y),
-            BountyDateColor(bountyDate, dailyCompletedToday), suffix.c_str());
-    }
-    dl->PopClipRect();
+                              bool dailyCompletedToday = false, uint32_t parentAchievement = 0,const std::string& metadata="") {
+    ImDrawList* dl=ImGui::GetWindowDrawList();
+    const ImVec2 pos=ImGui::GetCursorScreenPos();
+    const float width=std::max(1.0f,widthOverride>0.0f?widthOverride:ImGui::GetContentRegionAvail().x);
+    const float height=std::max(24.0f,ImGui::GetTextLineHeight()+6.0f);
+    const ImVec2 end(pos.x+width,pos.y+height);
+    DrawClearCell(dl,pos,end,title,fetched,done,false,2.0f,3.8f,bountyDate,dailyCompletedToday,metadata);
 
     ImGui::InvisibleButton("##clear", ImVec2(width, height));
     if (ImGui::IsItemHovered()) {
@@ -1466,7 +1469,7 @@ static void RenderClearBanner(const std::string& title, const std::string& subti
 }
 
 struct WingEncChip {
-    std::string label, fullName;
+    std::string label, fullName, canonicalName;
     bool done = false;                  // WEEKLY encounter completion
     bool verified = false;
     size_t bitIndex = 0;
@@ -1478,31 +1481,10 @@ struct WingEncChip {
 
 // Shared drawing only: tier and wing layouts still own their hit areas,
 // hover details, positions, and completion rules.
-static void DrawEncounterChip(ImDrawList* dl, const WingEncChip& chip,
-                              ImVec2 chmin, ImVec2 chmax,
-                              float dotRadius, bool showBountyDate) {
-    const bool complete = chip.verified && chip.done;
-    AlterEgo::CompletionTheme::DrawRow(dl, chmin, chmax, complete, 3.0f, chip.secondary);
-    const float dotX = chmin.x + 7.0f;
-    const float dotY = chmin.y + (chmax.y - chmin.y) * 0.5f;
-    AlterEgo::CompletionTheme::DrawCompleteMark(
-        dl, ImVec2(dotX, dotY), complete, dotRadius);
-    if (!chip.verified) dl->AddText(ImVec2(chmin.x+3.0f,dotY-ImGui::GetTextLineHeight()*0.5f),
-        AlterEgo::CompletionTheme::kUnknownText,"?");
-    const float labelX = dotX + dotRadius + 5.0f;
-    const ImVec2 labelSize = ImGui::CalcTextSize(chip.label.c_str());
-    const float labelY = chmin.y + (chmax.y - chmin.y - labelSize.y) * 0.5f;
-    dl->PushClipRect(chmin, chmax, true);
-    dl->AddText(ImVec2(labelX, labelY),
-        chip.verified ? AlterEgo::CompletionTheme::Text(complete, chip.secondary) : AlterEgo::CompletionTheme::kUnknownText, chip.label.c_str());
-    if (showBountyDate && !chip.bountyDate.empty()) {
-        const std::string date = " - " + chip.bountyDate;
-        dl->AddText(ImVec2(labelX + labelSize.x, labelY),
-            BountyDateColor(chip.bountyDate, chip.dailyCompletedToday), date.c_str());
-    }
-    dl->PopClipRect();
+static void DrawEncounterChip(ImDrawList* dl,const WingEncChip& chip,ImVec2 a,ImVec2 b,float radius,bool showBountyDate){
+    DrawClearCell(dl,a,b,chip.label,chip.verified,chip.done,chip.secondary,3.0f,radius,
+        showBountyDate?chip.bountyDate:"",chip.dailyCompletedToday);
 }
-
 
 static void EncounterChipDetails(const WingEncChip& chip) {
     if (ImGui::IsItemHovered()) {
@@ -1513,7 +1495,7 @@ static void EncounterChipDetails(const WingEncChip& chip) {
         ImGui::EndTooltip();
     }
     AlterEgo::UI::EntityContext("##encounter_actions",[&]{
-        AchievementReferenceActions(chip.fullName,chip.parentAchievement);
+        AchievementReferenceActions(chip.canonicalName.empty()?chip.fullName:chip.canonicalName,chip.parentAchievement);
     });
 }
 
@@ -2357,10 +2339,12 @@ static bool SectionLayoutMenu(SL::Mode& mode){
         if(ImGui::MenuItem(SL::Name(choice),nullptr,mode==choice)){mode=choice;changed=true;}
     return changed;
 }
-bool RenderCompletionLayoutMenu(bool vault){
+bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu){
     LoadClearUiSettings();
     bool changed=false;
+    mouseOverSubmenu=false;
     if(ImGui::BeginMenu("Set All Section Layouts")){
+        mouseOverSubmenu=AlterEgo::UI::TabDropdownMenuHovered();
         for(auto mode:{SL::Mode::Automatic,SL::Mode::Narrow,SL::Mode::Medium,SL::Mode::Wide}){
             const bool selected=vault?std::all_of(g_VaultLayouts.begin(),g_VaultLayouts.end(),[&](auto v){return v==mode;}):
                 std::all_of(g_ClearLayouts.begin(),g_ClearLayouts.end(),[&](auto v){return v==mode;});
@@ -2423,7 +2407,7 @@ static bool RenderVaultSectionToggle(int index, const char* title,
     ImGui::PopID();
     return g_VaultOpen[index];
 }
-struct ForecastTile { std::string name,metadata,tooltip; std::vector<std::string> chips; };
+struct ForecastTile { std::string name,metadata,tooltip; std::vector<std::string> chips; std::string reference; };
 static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& tiles,SL::Mode mode,int maxColumns){
     namespace CT=AlterEgo::CompletionTheme;
     if(tiles.empty())return;
@@ -2492,7 +2476,7 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(item.index));
         ImGui::InvisibleButton("##forecast",ImVec2(item.width,rowHeights[item.row]));
         if(ImGui::IsItemHovered())AlterEgo::UI::Hint(tile.tooltip.c_str());
-        AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.name);});
+        AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.reference.empty()?tile.name:tile.reference);});
         ImGui::PopID();
     }
     if(!ys.empty())ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+ys.back()+rowHeights.back()));
@@ -2527,7 +2511,7 @@ static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label)
         auto wing=BountyBossToWing(name);auto strike=BountyToStrikeName(name);
         const auto display=wing?AlterEgo::RaidEncounterCatalog::Display(name):AlterEgo::StrikeDisplayName(strike.empty()?name:strike);
         const std::string category=wing?BountyWingFullName(wing):AlterEgo::StrikePickerCategory(strike.empty()?name:strike);
-        tiles.push_back({display,wing?BountyWingShortName(wing):"",name+"\n"+category+"\nUnverified forecast",{}});
+        tiles.push_back({display,wing?BountyWingShortName(wing):"",name+"\n"+category+"\nUnverified forecast",{},name});
     }
     RenderForecastTiles("bounties",tiles,mode,4);
 }
@@ -2759,7 +2743,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             if(name.rfind("Raid Bounty: ",0)==0)name=name.substr(13);
             if(BountyBossToWing(name))name=AlterEgo::RaidEncounterCatalog::Display(name);
             else if(auto strike=BountyToStrikeName(name);!strike.empty())name=AlterEgo::StrikeDisplayName(strike);
-            minBounty=std::max(minBounty,ImGui::CalcTextSize(name.c_str()).x+30.0f);
+            minBounty=std::max(minBounty,ImGui::CalcTextSize(name.c_str()).x+55.0f*ImGui::GetFontSize()/13.0f);
         }
         const int bountyColumns=SL::Columns(g_ClearLayouts[1],availW,minBounty,gapBnty,4);
         float halfWBnty = std::max(1.0f,(availW-gapBnty*(bountyColumns-1))/bountyColumns);
@@ -2799,7 +2783,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             RenderClearBanner(display, subtitle,
                 bountyVerified, e.done,
                 /*tooltip*/ nullptr, /*widthOverride*/ halfWBnty,
-                "",e.name.c_str(),false,e.id);
+                "",e.name.c_str(),false,e.id,wingId?BountyWingShortName(wingId):"");
             ImGui::PopID();
 
             ++shown;
@@ -2974,6 +2958,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 WingEncChip c;
                 c.label = shortEnc;
                 c.fullName = wing.bitNames[i];
+                if(const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(c.fullName))c.canonicalName=encounter->canonical;
                 c.done = bitDone;
                 c.verified = raidsVerified && i < wing.bitDone.size();
                 c.bitIndex = i;

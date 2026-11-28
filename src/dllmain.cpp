@@ -17651,8 +17651,9 @@ void AddonRender() {
                     chosen = true;
                 }
                 ImGui::Separator();
-                chosen=RenderCompletionLayoutMenu(true)||chosen;
-                FinishTabDropdown(vaultMenu, chosen, hovered);
+                bool layoutHovered=false;
+                chosen=RenderCompletionLayoutMenu(true,layoutHovered)||chosen;
+                FinishTabDropdown(vaultMenu, chosen, hovered,layoutHovered);
                 ImGui::EndPopup();
             }
             SyncTabDropdownOpen(vaultMenu, "Vault menu##ae_main");
@@ -17670,10 +17671,11 @@ void AddonRender() {
                     ToggleFractalNextResets();
                     chosen = true;
                 }
-                ImGui::Separator();
                 if(ImGui::MenuItem("Show Raid Bounty Next Reset",nullptr,ShowBountyNextReset())){ToggleBountyNextReset();chosen=true;}
-                chosen=RenderCompletionLayoutMenu(false)||chosen;
-                FinishTabDropdown(clearsMenu, chosen, hovered);
+                ImGui::Separator();
+                bool layoutHovered=false;
+                chosen=RenderCompletionLayoutMenu(false,layoutHovered)||chosen;
+                FinishTabDropdown(clearsMenu, chosen, hovered,layoutHovered);
                 ImGui::EndPopup();
             }
             SyncTabDropdownOpen(clearsMenu, "Clears menu##ae_main");
