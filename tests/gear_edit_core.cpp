@@ -75,6 +75,26 @@ int case_gear_edit_core(int, char**) {
     assert(!ApplyComponentField(target,CopyField::Stats,true,typed,1)&&target==unchanged);
     assert(ComponentOwnsField("aquatic","HelmAquatic",CopyField::Upgrade));
     assert(!ComponentOwnsField("armor","Helm",CopyField::Upgrade));
+    // Both editors use these same per-position clipboard and fill operations.
+    Slot sourcePosition;sourcePosition.infusion_ids={11,22};sourcePosition.infusion_attributes={"","Precision"};
+    Slot positionClip;assert(CaptureInfusionPosition(positionClip,sourcePosition,1));
+    assert(positionClip.infusion_ids==std::vector<uint32_t>({22})&&positionClip.infusion_attributes==std::vector<std::string>({"Precision"}));
+    Slot positionTarget;positionTarget.infusion_ids={99,88};
+    assert(PasteInfusionPosition(positionTarget,0,positionClip,{3,false}));
+    assert(positionTarget.infusion_ids==std::vector<uint32_t>({22,88}));
+    assert(!PasteInfusionPosition(positionTarget,2,positionClip,{3,false}));
+    assert(!PasteInfusionPosition(positionTarget,1,positionClip,{1,true}));
+    assert(!FillInfusionPositions(positionTarget,positionClip,{3,false}));
+    assert(positionTarget.infusion_ids==std::vector<uint32_t>({22,88}));
+    assert(!FillInfusionPositions(positionTarget,positionClip,{1,true}));
+    assert(FillInfusionPositions(positionTarget,positionClip,{3,true}));
+    assert(positionTarget.infusion_ids==std::vector<uint32_t>({22,22,22}));
+    Slot emptyPosition;emptyPosition.infusion_ids={0};
+    assert(!CaptureInfusionPosition(positionClip,emptyPosition,0));
+    Slot flexible;flexible.infusion_attributes={"Power"};
+    assert(CaptureInfusionPosition(positionClip,flexible,0)&&positionClip.infusion_ids==std::vector<uint32_t>({0}));
+    assert(PasteInfusionPosition(positionTarget,1,positionClip,{3,true}));
+    assert(positionTarget.infusion_attributes[1]=="Power"&&positionTarget.infusion_ids[1]==0);
     Slot removal;
     removal.infusion_ids={11,22,33};
     removal.infusion_attributes={"Power","","Precision"};

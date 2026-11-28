@@ -42,6 +42,8 @@ The persistence.database_core case verifies v32-to-v33 item metadata migration, 
 
 Standalone offhand regression: `equipment.gear_edit_core` verifies that the shared physical blocking predicate is consulted only by the standalone Weapons owner, not independent Sigils/Infusions or Aquatic components. Existing weapon-change cases preserve displaced unknown fields. Live: exercise A/B blocked cards, icon/name activation, context paste and removal, group paste, child Apply, a one-handed replacement, absent/malformed type evidence, and independent upgrade components; recorded blocked data must remain intact.
 
+Infusion position parity: `equipment.gear_edit_core` covers exact and flexible clipboard capture, existing-position paste, refusal to create a position, known capacity bounds, refusal to fill an unverified or over-capacity item, and verified fill. Live: compare Copy/Paste/Fill This Item/Clear and entity actions between both editors, including aquatic slots and repeated mode changes. Ensure unknown extensions and untouched positions survive.
+
 ## CI maintenance
 
 The Windows workflow uses ccache for both native regression compilation and

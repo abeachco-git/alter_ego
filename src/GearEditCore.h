@@ -151,6 +151,31 @@ template<class Slot> bool CopyInfusions(Slot& dest, const Slot& source, int capa
     dest.infusion.clear();
     return true;
 }
+// A single-position clipboard preserves both exact and flexible evidence.
+// It is never interpreted as an instruction to create an unverified socket.
+template<class Slot> bool CaptureInfusionPosition(Slot& dest,const Slot& source,size_t index){
+    if(index>=InfusionPositionCount(source))return false;
+    const auto req=InfusionPositionAt(source,index);
+    if(!req.exactId&&req.attribute.empty())return false;
+    dest.infusion_ids={req.exactId};dest.infusion_attributes={req.attribute};
+    MarkInfusionSnapshot(dest);return true;
+}
+template<class Slot> bool CanPasteInfusionPosition(const Slot& dest,size_t index,const Slot& source,SocketCapacity capacity){
+    if(capacity.limit<=0||index>=static_cast<size_t>(capacity.limit)||index>=InfusionPositionCount(dest)||!InfusionPositionCount(source))return false;
+    const auto req=InfusionPositionAt(source,0);
+    return req.exactId||!req.attribute.empty();
+}
+template<class Slot> bool PasteInfusionPosition(Slot& dest,size_t index,const Slot& source,SocketCapacity capacity){
+    return CanPasteInfusionPosition(dest,index,source,capacity)&&SetInfusionPosition(dest,index,InfusionPositionAt(source,0));
+}
+template<class Slot> bool CanFillInfusionPositions(const Slot& dest,const Slot& source,SocketCapacity capacity){
+    if(!capacity.verified||capacity.limit<=0||InfusionPositionCount(dest)>static_cast<size_t>(capacity.limit)||InfusionPositionCount(source)!=1)return false;
+    const auto req=InfusionPositionAt(source,0);
+    return req.exactId||!req.attribute.empty();
+}
+template<class Slot> bool FillInfusionPositions(Slot& dest,const Slot& source,SocketCapacity capacity){
+    return CanFillInfusionPositions(dest,source,capacity)&&CopyInfusions(dest,source,capacity.limit,true);
+}
 template<class Slot> void CopyStats(Slot& dest,const Slot& source){
     dest.stat_id=source.stat_id;dest.stat_name=source.stat_name;
 }

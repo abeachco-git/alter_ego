@@ -8443,19 +8443,22 @@ static void RenderGearCustomizeDialog() {
                     {
                     AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
                     auto snapshot = CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Infusions);
-                    snapshot.data.infusion_ids = {id};
-                    snapshot.data.infusion_attributes = {attr};
-                    snapshot.valid=id||!attr.empty();
+                    snapshot.valid=AlterEgo::GearEdit::CaptureInfusionPosition(snapshot.data,gs,i);
+                    bool verified=false;
+                    const int limit=GearInfusionCapacity(*editBuild,g_GearDialogSlot,&verified);
+                    const AlterEgo::GearEdit::SocketCapacity capacity{limit,verified};
                     if (AlterEgo::UI::MenuAction("Copy",AlterEgo::UI::MenuIcon::Copy,snapshot.valid))
                         g_GearClipboard = snapshot;
                     const bool compatible = g_GearClipboard.valid &&
                         g_GearClipboard.field == GearCopyField::Infusions &&
-                        AlterEgo::GearEdit::InfusionPositionCount(g_GearClipboard.data)>0;
+                        AlterEgo::GearEdit::CanPasteInfusionPosition(gs,i,g_GearClipboard.data,capacity);
                     if (AlterEgo::UI::MenuAction("Paste",AlterEgo::UI::MenuIcon::Paste,compatible)) {
-                        if(AlterEgo::GearEdit::SetInfusionPosition(gs,i,AlterEgo::GearEdit::InfusionPositionAt(g_GearClipboard.data,0)))commitGear();
+                        if(AlterEgo::GearEdit::PasteInfusionPosition(gs,i,g_GearClipboard.data,capacity))commitGear();
                     }
-                    if (AlterEgo::UI::MenuAction("Fill This Item",AlterEgo::UI::MenuIcon::Copy,snapshot.valid))
-                        ApplyGearClipboard(*editBuild,g_GearDialogSlot,snapshot);
+                    if (AlterEgo::UI::MenuAction("Fill This Item",AlterEgo::UI::MenuIcon::Copy,snapshot.valid&&
+                        AlterEgo::GearEdit::CanFillInfusionPositions(gs,snapshot.data,capacity),
+                        "Requires verified socket capacity and no excess imported positions."))
+                        if(AlterEgo::GearEdit::FillInfusionPositions(gs,snapshot.data,capacity))commitGear();
                     if (AlterEgo::UI::BeginActionMenu("Copy to All Slots",AlterEgo::UI::MenuIcon::Copy,snapshot.valid)) {
                         for (const auto& group : {"Armor","Weapons","Trinkets","All"})
                             if (ImGui::MenuItem(group)) CopyGearToGroup(*editBuild,snapshot,group);

@@ -203,14 +203,16 @@ static AlterEgo::GearEdit::SocketCapacity ComponentInfusionCapacity(const Compon
     const auto type=part.find("weapon_type");
     return ResolveGearInfusionCapacity(slot,profession,type!=part.end()&&type->is_string()?type->get<std::string>():std::string{},id);
 }
-static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& slot,const std::string& profession,ComponentGearPickerFrame* panel=nullptr) {
+static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& kind,const std::string& slot,const std::string& profession,ComponentGearPickerFrame* panel=nullptr) {
     using namespace AlterEgo;
     using namespace AlterEgo::GearEdit;
+    if(!ComponentOwnsField(kind,slot,CopyField::Infusions))return;
     BuildGearSlot value;
     if(!ReadComponentField(part,CopyField::Infusions,false,value,false)){
         ImGui::TextDisabled("Unsupported infusion fields; preserved.");return;
     }
     bool changed=false;
+    const auto socketCapacity=ComponentInfusionCapacity(part,slot,profession);
     static std::string query;
     static uint32_t input=0;
     for(size_t i=0;i<InfusionPositionCount(value);++i){
@@ -238,10 +240,23 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& 
         }
         bool remove=false;
         if(ImGui::BeginPopupContextItem("##component_infusion_context")){
-            const auto item=req.exactId?GW2API::GetItemInfo(req.exactId):nullptr;
-            CopyEntityMenu(item?item->name:std::string{},AlterEgo::LINK_ITEM,req.exactId);
-            if(req.exactId)ImGui::Separator();
-            if(AlterEgo::UI::MenuAction("Clear",AlterEgo::UI::MenuIcon::Delete))remove=true;
+            using AlterEgo::UI::MenuAction;
+            using AlterEgo::UI::MenuIcon;
+            const bool entities=RenderGearEntityMenu(ItemMenuEntity("Infusion",req.exactId),{}, {},{}, {},true);
+            {
+                AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
+                GearClipboard snapshot;snapshot.field=CopyField::Infusions;snapshot.slot=slot;
+                snapshot.valid=CaptureInfusionPosition(snapshot.data,value,i);
+                if(MenuAction("Copy",MenuIcon::Copy,snapshot.valid))g_GearClipboard=snapshot;
+                const bool compatible=g_GearClipboard.valid&&g_GearClipboard.field==CopyField::Infusions&&
+                    CanPasteInfusionPosition(value,i,g_GearClipboard.data,socketCapacity);
+                if(MenuAction("Paste",MenuIcon::Paste,compatible))
+                    changed=PasteInfusionPosition(value,i,g_GearClipboard.data,socketCapacity)||changed;
+                if(MenuAction("Fill This Item",MenuIcon::Copy,snapshot.valid&&CanFillInfusionPositions(value,snapshot.data,socketCapacity),
+                    "Requires verified socket capacity and no excess imported positions."))
+                    changed=FillInfusionPositions(value,snapshot.data,socketCapacity)||changed;
+                if(MenuAction("Clear",MenuIcon::Delete))remove=true;
+            }
             ImGui::EndPopup();
         }
         remove=RenderInfusionRemoveButton()||remove;
@@ -259,7 +274,6 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& 
         }
         ImGui::PopID();
     }
-    const auto socketCapacity=ComponentInfusionCapacity(part,slot,profession);
     const int capacity=socketCapacity.limit;
     if(capacity>0&&!socketCapacity.verified)ImGui::TextDisabled("Socket capacity unverified (maximum %d).",capacity);
     if(InfusionPositionCount(value)>static_cast<size_t>(capacity))
@@ -718,7 +732,7 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
             }
         }
         if (kind == "infusions" || water) {
-            ComponentNativeInfusionSlots(item,slot,profession,panel);
+            ComponentNativeInfusionSlots(item,kind,slot,profession,panel);
         }
         if(kind=="armor"||kind=="trinkets"||kind=="runes"){
             const auto field=kind=="runes"?GearCopyField::Upgrade:GearCopyField::Stats;
