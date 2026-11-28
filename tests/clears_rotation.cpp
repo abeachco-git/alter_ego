@@ -4,6 +4,7 @@
 #include "../src/ClearsPublicEpoch.h"
 #include "../src/FractalScales.h"
 #include "../src/FractalCardLayout.h"
+#include "../src/StrikeDisplayName.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -44,7 +45,21 @@ int case_clears_rotation(int, char**) {
         assert(exact.cards.back().x+exact.cards.back().width<=width+0.001f);
         assert(Pack(measures,width-1.f,gap).rows>1);
     }
+    // Title reserves the first row only. Overflow stays in numeric order
+    // and each chip row ends at the same right edge.
+    const std::vector<Card> trailing{{0,20,true,true},{1,20,true,true},{2,20,true,true},{3,20,true,true}};
+    const auto partial=Pack(trailing,140,3,0,true,72);
+    assert(partial.rows==2&&partial.cards[0].row==0&&partial.cards[2].row==0&&partial.cards[3].row==1);
+    assert(partial.cards[2].x+partial.cards[2].width==140&&partial.cards[3].x+partial.cards[3].width==140);
+    const auto titleOnly=Pack(trailing,60,3,0,true,50);
+    assert(titleOnly.cards.front().row==1&&titleOnly.rows==3);
+    const auto all=Pack(trailing,180,3,0,true,72);
+    assert(all.rows==1&&all.cards.back().x+all.cards.back().width==180);
     using namespace AlterEgo::RaidEncounterCatalog;
+    assert(Display("CA",false)=="Conjured Amalgamate"&&Display("CA")=="CA");
+    assert(Display("Twins",false)=="Twin Largos"&&Display("Cull the bandits in the ruins.",false).empty());
+    assert(AlterEgo::StrikeDisplayName("Bears",false)=="Voice and Claw of the Fallen");
+    assert(AlterEgo::StrikeDisplayName("Fraenir of Jormag")=="Fraenir");
     assert(Display("Raid Bounty: Conjured Amalgamate")=="CA");
     assert(Display("Defeat the twin largos.")=="Twins");
     assert(Find("Qadim")->wing!=Find("Qadim the Peerless")->wing);

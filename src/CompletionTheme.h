@@ -15,6 +15,7 @@
 namespace AlterEgo::CompletionTheme {
 // Layered surfaces: dark group = structure, individual cells = actionable work.
 inline constexpr ImU32 kGroupBackground = IM_COL32(26, 28, 32, 246);
+inline constexpr ImU32 kForecastGroup=IM_COL32(29,48,51,246),kForecastTile=IM_COL32(52,73,75,245),kForecastChip=IM_COL32(37,54,56,245),kForecastHeading=IM_COL32(155,202,197,255);
 inline constexpr ImU32 kAvailableBackground = IM_COL32(58, 61, 68, 245);
 // Secondary encounters are still available, but intentionally less prominent.
 inline constexpr ImU32 kSecondaryBackground = IM_COL32(43, 46, 51, 245);
@@ -59,21 +60,33 @@ inline void DrawGroup(ImDrawList* draw, const ImVec2& min,
 }
 // Content-sized backdrop, not a child window: all content remains in the
 // owning scroll region. Use only outside active ImGui table/column splits.
+struct ContentGroupStyle {
+    float inset=0.f,pad=6.f; // logical pixels, scaled once
+    ImU32 color=kGroupBackground;
+};
 template<class Render>
-inline void RenderContentGroup(Render render){
+inline void RenderContentGroup(Render render,ContentGroupStyle style={}){
+    const float scale=ImGui::GetFontSize()/13.f;
+    const float inset=std::min(style.inset*scale,std::max(0.f,(ImGui::GetContentRegionAvail().x-2.f)*.5f));
+    const float pad=style.pad*scale;
+    if(inset>0.f)ImGui::Indent(inset);
     const auto start=ImGui::GetCursorScreenPos();
-    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
-    const float pad=6.f*ImGui::GetFontSize()/13.f;
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x-inset);
     auto* draw=ImGui::GetWindowDrawList();ImDrawListSplitter layers;
     layers.Split(draw,2);layers.SetCurrentChannel(draw,1);
     ImGui::BeginGroup();
-    ImGui::Dummy(ImVec2(0,pad));ImGui::Indent(pad);
-    render(pad);
-    ImGui::Unindent(pad);ImGui::Dummy(ImVec2(width,pad));
+    ImGui::Indent(pad);
+    ImGui::SetCursorScreenPos(ImVec2(start.x+pad,start.y+pad));
+    render(inset+pad);
+    const float bottom=ImGui::GetCursorScreenPos().y;
+    ImGui::Unindent(pad);
+    ImGui::SetCursorScreenPos(ImVec2(start.x,bottom));
+    ImGui::Dummy(ImVec2(width,pad));
     ImGui::EndGroup();
     const auto end=ImGui::GetItemRectMax();
-    layers.SetCurrentChannel(draw,0);DrawGroup(draw,start,ImVec2(start.x+width,end.y));
+    layers.SetCurrentChannel(draw,0);draw->AddRectFilled(start,ImVec2(start.x+width,end.y),style.color,3.f);
     layers.Merge(draw);
+    if(inset>0.f)ImGui::Unindent(inset);
 }
 inline void DrawCompleteMark(ImDrawList* draw, const ImVec2& center,
                              bool complete, float radius = 3.8f) {

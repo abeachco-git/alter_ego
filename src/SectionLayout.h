@@ -53,17 +53,20 @@ struct Layout {
 };
 // Pack visible cards in their original order. Give spare row space only
 // to flexible daily cards; the recommended card never grows.
-inline Layout Pack(const std::vector<Card>& input, float width, float gap, int maxColumns=0) {
+inline Layout Pack(const std::vector<Card>& input, float width, float gap, int maxColumns=0, bool alignRight=false, float firstRowReserve=0.f) {
     Layout out;
     if (width <= 0) return out;
     std::vector<Card> row;
     double used = 0;
+    const auto reserve=[&]{return out.rows==0?double(std::clamp(firstRowReserve,0.f,width)):0.0;};
+    const auto available=[&]{return double(width)-reserve();};
     auto flush = [&] {
         if (row.empty()) return;
         int flexible = 0;
         for (const auto& c : row) if (!c.fixed) ++flexible;
-        const double extra = flexible ? std::max(0.0, double(width) - used) / flexible : 0.0;
-        double x = 0;
+        const double spare=std::max(0.0,available()-used);
+        const double extra=flexible?spare/flexible:0.0;
+        double x=reserve()+((alignRight&&!flexible)?spare:0.0);
         for (const auto& c : row) {
             const float left=static_cast<float>(std::min(x,double(width)));
             const float w=static_cast<float>(std::clamp(double(c.minimum)+(c.fixed?0.0:extra),0.0,std::max(0.0,double(width)-left)));
@@ -77,7 +80,10 @@ inline Layout Pack(const std::vector<Card>& input, float width, float gap, int m
     for (auto c : input) {
         if (!c.visible) continue;
         c.minimum = std::clamp(c.minimum, 0.0f, width);
-        if (!row.empty() && (used + gap + c.minimum > double(width)+0.001 || (maxColumns>0 && static_cast<int>(row.size())>=maxColumns))) flush();
+        if (!row.empty() && (used + gap + c.minimum > available()+0.001 || (maxColumns>0 && static_cast<int>(row.size())>=maxColumns))) flush();
+        // Row zero can contain the label alone when even one chip will not
+        // fit beside it. Later rows use the full width.
+        if(row.empty()&&reserve()>0.0&&c.minimum>available()+0.001)++out.rows;
         used += double(row.empty() ? 0.0f : gap) + c.minimum;
         row.push_back(c);
     }

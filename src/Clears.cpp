@@ -2468,14 +2468,16 @@ static bool RenderVaultSectionToggle(int index, const char* title,
     return g_VaultOpen[index];
 }
 struct ForecastTile { std::string name,metadata,tooltip; std::vector<std::string> chips; std::string reference; };
-static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& tiles,SL::Mode mode,int maxColumns,float rightPad=0){
+static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& tiles,SL::Mode mode,int maxColumns,float rightPad=0,const char* groupLabel=nullptr,float labelGutter=0){
     namespace CT=AlterEgo::CompletionTheme;
     if(tiles.empty())return;
     ImGui::PushID(id);
-    const float scale=ImGui::GetFontSize()/13.0f,pad=6.0f*scale,gap=4.0f*scale;
+    const float scale=ImGui::GetFontSize()/13.0f,pad=4.0f*scale,gap=3.0f*scale;
     const float line=ImGui::GetTextLineHeight(),chipH=line+4.0f*scale;
     const ImVec2 origin=ImGui::GetCursorScreenPos();
-    const float width=ImGui::GetContentRegionAvail().x-rightPad;
+    const float available=ImGui::GetContentRegionAvail().x-rightPad;
+    const float gutter=groupLabel?std::min(labelGutter,std::max(0.f,available*.25f)):0.f;
+    const float width=available-gutter;
     if(width<=1.0f){ImGui::PopID();return;}
     auto* draw=ImGui::GetWindowDrawList();
     std::vector<SL::Card> cards;
@@ -2483,12 +2485,15 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         const auto& tile=tiles[i];
         float minimum=ImGui::CalcTextSize(tile.name.c_str()).x+2*pad;
         if(!tile.metadata.empty())minimum+=gap+ImGui::CalcTextSize(tile.metadata.c_str()).x;
-        for(const auto& chip:tile.chips)minimum+=gap+ImGui::CalcTextSize(chip.c_str()).x+2*pad;
+        // Prefer at least two chips beside the title; remaining chips may
+        // wrap. A single recommended scale keeps its natural width.
+        for(size_t j=0;j<std::min<size_t>(2,tile.chips.size());++j)
+            minimum+=gap+ImGui::CalcTextSize(tile.chips[j].c_str()).x+2*pad;
         cards.push_back({i,minimum,false,true});
     }
     const auto layout=SL::Pack(cards,width,gap,SL::Limit(mode,maxColumns));
     std::vector<float> rowHeights(layout.rows,0.0f);
-    struct Geometry{SL::Layout chips;float labelH,chipX,chipY,metadataW,inner;bool inlineChips;};
+    struct Geometry{SL::Layout chips;float labelWidth,metadataX,inner;};
     std::vector<Geometry> geoms;
     for(const auto& item:layout.cards){
         const auto& tile=tiles[item.index];
@@ -2496,42 +2501,41 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         const float nameW=ImGui::CalcTextSize(tile.name.c_str()).x;
         const float metaW=tile.metadata.empty()?0.0f:ImGui::CalcTextSize(tile.metadata.c_str()).x+gap;
         std::vector<SL::Card> chipMeasures;
-        for(size_t j=0;j<tile.chips.size();++j){
-            float w=ImGui::CalcTextSize(tile.chips[j].c_str()).x+2*pad;
-            chipMeasures.push_back({j,w,true,true});
-        }
-        const float chipTotal=SL::RequiredWidth(chipMeasures,gap);
-        bool inlineChips=nameW+metaW+(tile.chips.empty()?0.0f:gap+chipTotal)<=inner;
-        auto cp=SL::Pack(chipMeasures,inlineChips?std::max(1.0f,chipTotal):inner,gap);
-        if(inlineChips&&cp.rows>1){inlineChips=false;cp=SL::Pack(chipMeasures,inner,gap);}
-        const float labelWidth=inlineChips?std::max(1.0f,inner-metaW-(tile.chips.empty()?0.0f:gap+chipTotal)):inner;
-        const float labelH=std::max(line,ImGui::CalcTextSize(tile.name.c_str(),nullptr,false,labelWidth).y);
-        const float chipX=inlineChips?pad+inner-chipTotal:pad;
-        const float chipY=inlineChips?pad:pad+labelH+gap+(metaW?line+gap:0.0f);
-        const float height=2*pad+(inlineChips?std::max(labelH,cp.rows?cp.rows*chipH+(cp.rows-1)*gap:line):
-            labelH+(metaW?line+gap:0.0f)+(cp.rows?gap+cp.rows*chipH+(cp.rows-1)*gap:0.0f));
+        for(size_t j=0;j<tile.chips.size();++j)
+            chipMeasures.push_back({j,ImGui::CalcTextSize(tile.chips[j].c_str()).x+2*pad,true,true});
+        const float reserved=std::min(inner,nameW+metaW+(tile.chips.empty()?0.f:gap));
+        auto cp=SL::Pack(chipMeasures,inner,gap,0,true,reserved);
+        float firstChip=inner;
+        for(const auto& chip:cp.cards)if(chip.row==0)firstChip=std::min(firstChip,chip.x-gap);
+        const float metaX=std::max(0.f,firstChip-metaW);
+        const float labelWidth=std::max(0.f,tile.metadata.empty()?firstChip:metaX);
+        const int rows=std::max(1,cp.rows);
+        const float height=2*pad+rows*chipH+(rows-1)*gap;
         rowHeights[item.row]=std::max(rowHeights[item.row],height);
-        geoms.push_back({std::move(cp),labelH,chipX,chipY,metaW,inner,inlineChips});
+        geoms.push_back({std::move(cp),labelWidth,metaX,inner});
     }
     std::vector<float> ys(layout.rows,0.0f);
     for(int i=1;i<layout.rows;++i)ys[i]=ys[i-1]+rowHeights[i-1]+gap;
+    const float height=ys.empty()?0.f:ys.back()+rowHeights.back();
+    if(groupLabel&&gutter>0.f&&height>0.f){
+        const float y=origin.y+(height-line)*.5f;
+        AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(origin.x,y),ImVec2(origin.x+gutter-gap,y+line),CT::kForecastHeading,groupLabel);
+    }
     for(size_t i=0;i<layout.cards.size();++i){
         const auto& item=layout.cards[i];const auto& tile=tiles[item.index];const auto& g=geoms[i];
-        const ImVec2 a(origin.x+item.x,origin.y+ys[item.row]),b(a.x+item.width,a.y+rowHeights[item.row]);
-        CT::DrawRow(draw,a,b,false);
+        const ImVec2 a(origin.x+gutter+item.x,origin.y+ys[item.row]),b(a.x+item.width,a.y+rowHeights[item.row]);
+        draw->AddRectFilled(a,b,CT::kForecastTile,3.f);
         draw->PushClipRect(a,b,true);
-        const float labelWidth=g.inlineChips?std::max(1.0f,g.chipX-pad-g.metadataW-(tile.chips.empty()?0.0f:gap)):g.inner;
-        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(a.x+pad,a.y+pad+(g.inlineChips?(chipH-line)*.5f:0.0f)),CT::kAvailableText,tile.name.c_str(),nullptr,labelWidth);
-        if(!tile.metadata.empty()){
-            const float x=g.inlineChips?a.x+g.chipX-g.metadataW:a.x+pad;
-            const float y=g.inlineChips?a.y+pad+(chipH-line)*.5f:a.y+pad+g.labelH+gap;
-            draw->AddText(ImVec2(x,y),CT::kMetaText,tile.metadata.c_str());
-        }
-        for(const auto& c:g.chips.cards){
-            const ImVec2 cmin(a.x+g.chipX+c.x,a.y+g.chipY+c.row*(chipH+gap)),cmax(cmin.x+c.width,cmin.y+chipH);
-            draw->AddRectFilled(cmin,cmax,CT::kCompletedIndicator,2.0f);
-            const auto& text=tile.chips[c.index];
-            draw->AddText(ImVec2(cmin.x+std::max(0.0f,(c.width-ImGui::CalcTextSize(text.c_str()).x)*.5f),cmin.y+(chipH-line)*.5f),CT::kAvailableText,text.c_str());
+        const float textY=a.y+pad+(chipH-line)*.5f;
+        AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(a.x+pad,textY),ImVec2(a.x+pad+g.labelWidth,textY+line),CT::kAvailableText,tile.name);
+        if(!tile.metadata.empty())draw->AddText(ImVec2(a.x+pad+g.metadataX,textY),CT::kMetaText,tile.metadata.c_str());
+        for(const auto& chip:g.chips.cards){
+            const ImVec2 cmin(a.x+pad+chip.x,a.y+pad+chip.row*(chipH+gap)),cmax(cmin.x+chip.width,cmin.y+chipH);
+            draw->AddRectFilled(cmin,cmax,CT::kForecastChip,2.0f);
+            const auto& text=tile.chips[chip.index];
+            draw->PushClipRect(cmin,cmax,true);
+            draw->AddText(ImVec2(cmin.x+std::max(0.0f,(chip.width-ImGui::CalcTextSize(text.c_str()).x)*.5f),cmin.y+(chipH-line)*.5f),CT::kAvailableText,text.c_str());
+            draw->PopClipRect();
         }
         draw->PopClipRect();
         ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(item.index));
@@ -2540,32 +2544,34 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.reference.empty()?tile.name:tile.reference);});
         ImGui::PopID();
     }
-    if(!ys.empty())ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+ys.back()+rowHeights.back()));
-    ImGui::Dummy(ImVec2(0,2.0f));ImGui::PopID();
+    // Native extent and cursor stay anchored to the group's left edge.
+    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+height));
+    ImGui::Dummy(ImVec2(0,0));ImGui::PopID();
 }
-static bool ForecastHeading(const std::string& label,bool* expanded){
+static bool ForecastHeading(const std::string& label,bool* expanded,float rightPad){
     namespace CT=AlterEgo::CompletionTheme;
-    if(expanded&&CT::CenteredSectionToggle(*expanded,label.c_str())){
-        *expanded=!*expanded;SaveClearUiSettings();
-    }
     const auto origin=ImGui::GetCursorScreenPos();
-    const float height=CT::SectionHeadingRowHeight(),width=std::max(1.f,ImGui::GetContentRegionAvail().x-6.f*ImGui::GetFontSize()/13.f);
+    const float scale=ImGui::GetFontSize()/13.f,line=ImGui::GetTextLineHeight();
+    const float height=line+4.f*scale,width=std::max(1.f,ImGui::GetContentRegionAvail().x-rightPad);
     ImGui::InvisibleButton("##forecast_heading",ImVec2(width,height));
     auto* draw=ImGui::GetWindowDrawList();
-    draw->PushClipRect(origin,ImVec2(origin.x+width,origin.y+height),true);
-    draw->AddText(ImVec2(origin.x,origin.y+(height-ImGui::GetTextLineHeight())*.5f),IM_COL32(163,189,219,255),label.c_str());
-    draw->PopClipRect();
+    const float gutter=expanded?15.f*scale:0.f;
+    if(expanded)AlterEgo::UI::DrawDisclosureChevron(draw,ImVec2(origin.x+6.f*scale,origin.y+height*.5f),*expanded,CT::kForecastHeading,scale);
+    AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(origin.x+gutter,origin.y+(height-line)*.5f),
+        ImVec2(origin.x+width,origin.y+(height+line)*.5f),CT::kForecastHeading,label);
     if(expanded&&ImGui::IsItemClicked(ImGuiMouseButton_Left)){*expanded=!*expanded;SaveClearUiSettings();}
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Unverified rotation forecast; completion unknown.");
+    if(ImGui::IsItemHovered())AlterEgo::UI::Hint((label+"\nUnverified rotation forecast; completion unknown.").c_str());
     return !expanded||*expanded;
 }
 template<class Render>
 static void RenderForecastGroup(const char* id,const std::string& label,bool* expanded,Render render){
     ImGui::PushID(id);
+    const float scale=ImGui::GetFontSize()/13.f;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(ImGui::GetStyle().ItemSpacing.x,3.f*scale));
     AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
-        if(ForecastHeading(label,expanded))render(pad);
-    });
-    ImGui::PopID();
+        if(ForecastHeading(label,expanded,pad))render(pad);
+    },{10.f,3.f,AlterEgo::CompletionTheme::kForecastGroup});
+    ImGui::PopStyleVar();ImGui::PopID();
 }
 static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
     RenderForecastGroup("fractal_forecast",label,expanded,[&](float pad){
@@ -2580,8 +2586,9 @@ static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode
         const std::string name=set.recNames[i],tier="T"+std::to_string(i+1),scale=std::to_string(set.recScales[i]);
         rec.push_back({name,tier,"Recommended - "+name+"\n"+tier+" scale "+scale+"\nSpecific scale required; unverified forecast",{scale}});
     }
-    ImGui::TextDisabled("Dailies");RenderForecastTiles("daily",daily,mode,3,pad);
-    ImGui::TextDisabled("Recommended");RenderForecastTiles("rec",rec,mode,3,pad);
+    const float gutter=std::max(ImGui::CalcTextSize("Daily").x,ImGui::CalcTextSize("Recs").x)+8.f*ImGui::GetFontSize()/13.f;
+    RenderForecastTiles("daily",daily,mode,3,pad,"Daily",gutter);
+    RenderForecastTiles("rec",rec,mode,3,pad,"Recs",gutter);
     });
 }
 static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
@@ -2950,7 +2957,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 // name, bit index, theme, or bounty matching.
                 const std::string normalized = ClearsRotation::Normalize(name);
                 const bool isKela = normalized == "guardiansglade";
-                const std::string displayName = AlterEgo::StrikeDisplayName(name);
+                const std::string displayName = AlterEgo::StrikeDisplayName(name,g_ClearLayouts[2]!=SL::Mode::Narrow);
 
                 // One full encounter title, then its raid picker category;
                 // never include historical map/zone locations.
@@ -2981,7 +2988,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             if (shown % strikeColumns == 0) ImGui::TableNextRow();
             ImGui::TableSetColumnIndex((int)(shown % strikeColumns));
             ImGui::PushID("vloxx");
-            RenderClearBanner("Nexus", "Visions of Eternity",
+            RenderClearBanner(g_ClearLayouts[2]==SL::Mode::Narrow?"Nexus of Eternity":"Nexus", "Visions of Eternity",
                 /*fetched*/ false, /*done*/ false,
                 "Vloxx. Weekly clear not verified because the 14-bit Weekly Raid Encounters achievement excludes Nexus of Eternity.",
                 ImGui::GetContentRegionAvail().x, "",
@@ -3043,7 +3050,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 if (bitDone) ++doneCount;
                 if (g_ClearsHideComplete && raidsVerified && bitDone) continue;
                 WingEncChip c;
-                c.label = shortEnc;
+                c.label = g_ClearLayouts[3]==SL::Mode::Narrow?AlterEgo::RaidEncounterCatalog::Display(wing.bitNames[i],false):shortEnc;
                 c.fullName = wing.bitNames[i];
                 if(const auto* encounter=AlterEgo::RaidEncounterCatalog::Find(c.fullName))c.canonicalName=encounter->canonical;
                 c.done = bitDone;

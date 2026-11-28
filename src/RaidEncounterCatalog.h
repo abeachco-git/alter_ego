@@ -61,8 +61,8 @@ inline const Encounter* Find(const std::string& input) {
     }
     return nullptr;
 }
-inline std::string Display(const std::string& name) {
-    if(const auto* e=Find(name)) return e->label;
+inline std::string Display(const std::string& name,bool compact=true) {
+    if(const auto* e=Find(name)) return compact?e->label:e->canonical;
     return name;
 }
 inline std::string Identity(const std::string& name) {
