@@ -11754,7 +11754,7 @@ static void RenderBuildLibrary() {
     std::string pendingItemId, pendingItemTarget;
     bool pendingGroupAfter = false, pendingItemAfter = false;
     bool selectedMatches=false;
-    AlterEgo::UI::BeginChild("LibList", ImVec2(split.left, 0), true);
+    AlterEgo::UI::BeginAnchoredListPane("LibList", ImVec2(split.left, 0));
     {
         AlterEgo::UI::SearchToolbar("loadouts", "Search loadouts...", g_LibSearchBuf,
             [&] {
@@ -11770,6 +11770,7 @@ static void RenderBuildLibrary() {
             },
             [&] {g_LibFilterModes.clear();SaveSession();});
         ImGui::Separator();
+        AlterEgo::UI::BeginAnchoredListResults();
 
         if (builds.empty()) {
             ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
@@ -12115,7 +12116,8 @@ static void RenderBuildLibrary() {
         }
     }
 
-    ImGui::EndChild();
+    ImGui::EndChild(); // results
+    ImGui::EndChild(); // anchored pane
 
     if(split.Divider("##liblist_splitter",g_LibListWidth))SaveSettings();
 
@@ -16495,7 +16497,7 @@ void AddonRender() {
                 // Clamp width to reasonable bounds
                 const AlterEgo::UI::SplitPanel split(g_CharListWidth,200.f);
 
-                AlterEgo::UI::BeginChild("CharList", ImVec2(split.left, 0), true);
+                AlterEgo::UI::BeginAnchoredListPane("CharList", ImVec2(split.left, 0));
 
                 // Sort mode selector + direction toggle (inside the list child)
                 {
@@ -16525,6 +16527,7 @@ void AddonRender() {
                     AlterEgo::UI::SearchField("characters", "Search characters...", g_CharSearchBuf);
                 }
 
+                AlterEgo::UI::BeginAnchoredListResults();
                 // Collect item rects for insertion-line drag-and-drop
                 struct CharItemRect { float yMin, yMax; int di; std::string acctName; };
                 std::vector<CharItemRect> itemRects;
@@ -17023,7 +17026,8 @@ void AddonRender() {
                 }
 
                 RenderCharacterRosterBlankContext();
-                ImGui::EndChild();
+                ImGui::EndChild(); // results
+                ImGui::EndChild(); // anchored pane
 
                 if(split.Divider("##charlist_splitter",g_CharListWidth))SaveSettings();
 

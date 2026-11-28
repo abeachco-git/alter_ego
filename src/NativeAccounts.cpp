@@ -1775,6 +1775,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             ImGui::SetNextItemWidth(120.f);UI::Combo("##guild_sort",&nav.guildSort,guildSorts,2);
         }
         const auto searchWords=AlterEgo::Search::Words(q);
+        ImGui::Separator();
+        UI::BeginAnchoredListResults("##wallet_guild_results");
         if(subview==1){
             for(const auto& a:accounts){
                 if(multi&&all)ImGui::TextUnformatted(Display(a).c_str());
@@ -1869,6 +1871,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(!shown.empty()&&!anyGuild&&!searchWords.empty())ImGui::TextDisabled("No matching cached guild items.");
             if(shown.empty())ImGui::TextDisabled("No verified guild bank access.");
         }
+        ImGui::EndChild(); // wallet/guild results
         return;
     }
     const UI::SplitPanel split(listWidth,420.f,200.f,240.f);
