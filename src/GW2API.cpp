@@ -2959,12 +2959,27 @@ namespace AlterEgo {
             const auto old=previousRefs.find(kind),now=afterRefs.find(kind);
             const auto oldId=old==previousRefs.end()?std::string{}:old->second;
             const auto newId=now==afterRefs.end()?std::string{}:now->second;
-            if(oldId!=newId&&!NativeLibrary::ExactContent(oldParts.at(kind),data))
+            if(oldId!=newId&&!NativeLibrary::ExactContent(oldParts.at(kind),data)){
+                if(kind=="skills"){
+                    // An automatically pruned bar is not a manual content edit.
+                    // Allow an explicit compatible Skills replacement afterward.
+                    auto pruned=baseline;
+                    const auto oldElite=QualifiedEliteId(baseline.profession,{baseline.specializations[0].spec_id,
+                        baseline.specializations[1].spec_id,baseline.specializations[2].spec_id});
+                    for(size_t i=0;i<3;++i)pruned.specializations[i]=draft.specializations[i];
+                    ReconcileDraftSkillSpecialization(pruned,oldElite);
+                    const auto prunedParts=Composable::Split(SerializeSavedBuild(pruned));
+                    if(NativeLibrary::ExactContent(prunedParts.at(kind),data))continue;
+                }
                 return Composable::Fail(error,"Cannot replace "+kind+" while it has unsaved content edits. Undo those edits or save first.");
+            }
         }
         SavedBuild rebased;
         if(!DeserializeSavedBuild(NativeLibrary::PatchDraft(replacement,before,edited),rebased))
             return Composable::Fail(error,"Selected components cannot be projected.");
+        const auto previous=QualifiedEliteId(draft.profession,{draft.specializations[0].spec_id,
+            draft.specializations[1].spec_id,draft.specializations[2].spec_id});
+        if(previousRefs.at("skills")==afterRefs.at("skills"))ReconcileDraftSkillSpecialization(rebased,previous);
         draft=std::move(rebased);return true;
     }
 
@@ -2980,6 +2995,14 @@ namespace AlterEgo {
         const auto context=QualifiedEliteContext(profession,specs);
         if(!context)return std::nullopt;
         return context->empty()?0u:specs[2];
+    }
+    unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous){
+        if(draft.profession=="Revenant")return 0; // retain exact legend/palette evidence
+        const auto next=QualifiedEliteId(draft.profession,{draft.specializations[0].spec_id,
+            draft.specializations[1].spec_id,draft.specializations[2].spec_id});
+        auto requirement=[&](uint32_t id){return CachedSkillEliteRequirement(draft.profession,id);};
+        return SkillEdit::ClearIncompatibleEliteSkills(draft.terrestrial_skills,previous,next,requirement)+
+            SkillEdit::ClearIncompatibleEliteSkills(draft.aquatic_skills,previous,next,requirement);
     }
     std::optional<std::string> GW2API::RevenantEliteContext(const std::array<uint32_t,3>& specs){
         return QualifiedEliteContext("Revenant",specs);
@@ -3030,6 +3053,7 @@ namespace AlterEgo {
                     {"set_users",owners},{"affected",affected}});
             }
         }
+        const bool baseReferenceChanged=original&&refs.count("base_build")&&original->refs.at("base_build")!=refs.at("base_build");
         if(!NativeLibrary::SaveParentReferenceDraft(doc,draft.id,setId,fashionId,refs,inherited,{},error))return false;
         const auto* l=Composable::FindLoadout(doc,draft.id);
         json raw;SavedBuild baseline;
@@ -3037,7 +3061,7 @@ namespace AlterEgo {
         const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
         const auto warnings=RevenantContextWarnings(edited);
         if(!warnings.empty())review.push_back({{"kind","revenant_context"},{"warnings",warnings}});
-        for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId)){
+        for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged)){
             if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             const bool shared=!change.oldId.empty()&&(change.owners>1||change.loadouts>1||change.setUsers>1);
             if(!includeAll&&!shared&&change.matches.empty())continue;
@@ -3073,14 +3097,16 @@ namespace AlterEgo {
         const std::map<std::string,std::string>& inherited,const std::set<std::string>& sharedReferences,bool recordedSource){
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
+            const auto* original=Composable::FindLoadout(doc,draft.id);
+            const bool baseReferenceChanged=original&&refs.count("base_build")&&original->refs.at("base_build")!=refs.at("base_build");
             if(!NativeLibrary::SaveParentReferenceDraft(doc,draft.id,setId,fashionId,refs,inherited,sharedReferences,error))return false;
             auto* l=Composable::FindLoadout(doc,draft.id);
             json raw;SavedBuild baseline;
             if(!l||!Composable::Resolve(doc,*l,raw,error)||!DeserializeSavedBuild(raw,baseline))return false;
             const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
-            for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId))
+            for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
-            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId);
+            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged);
         },!recordedSource);
     }
 

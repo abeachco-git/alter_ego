@@ -213,6 +213,18 @@ int case_native_editing(int,char**) {
         assert(Composable::Resolve(graph,graph.loadouts[0],flat,error)&&flat==raw("reaper",34));
         auto mismatch=graph;mismatch.loadouts[0].refs["skills"]=second;
         assert(!Composable::ValidateEditedSkillsOwnership(graph,mismatch,context,error));
+        // Changing the elite with an identical core-only bar must replace
+        // the Skills identity, not mutate the previous shared component.
+        auto requalified=graph;
+        auto changedRaw=raw("reaper",60);
+        assert(PutUnifiedLoadout(requalified,changedRaw,{},error,{},context));
+        assert(Composable::FindLoadout(requalified,"reaper")->refs.at("skills")==second);
+        assert(Composable::StoredSkillsElite(Composable::Find(requalified,"skills",first)->data)==34);
+        assert(Composable::ValidateEditedSkillsOwnership(graph,requalified,context,error));
+        auto staged=graph;
+        staged.loadouts[0].refs["base_build"]=graph.loadouts[1].refs.at("base_build");
+        assert(PutUnifiedLoadout(staged,changedRaw,{},error,{},context,true));
+        assert(Composable::FindLoadout(staged,"reaper")->refs.at("skills")==second);
         auto legacy=graph;
         Composable::Find(legacy,"skills",first)->data.erase("skills_elite_id");
         assert(Composable::RepairSkillsSpecializations(legacy,context,requirement));

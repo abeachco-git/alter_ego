@@ -132,6 +132,20 @@ int case_skill_edit_core(int,char**) {
     }
     using namespace AlterEgo::SkillEdit;
     {
+        struct Bar {uint32_t heal=200;std::array<uint32_t,3> utilities{10,201,999};uint32_t elite=202;};
+        Bar bar;
+        const auto requirement=[](uint32_t id)->std::optional<uint32_t>{
+            if(id==999)return std::nullopt;
+            return id==10?0u:60u;
+        };
+        assert(ClearIncompatibleEliteSkills(bar,60,34,requirement)==3);
+        assert(bar.heal==0&&bar.elite==0&&bar.utilities[0]==10&&bar.utilities[1]==0&&bar.utilities[2]==999);
+        Bar unchanged;
+        assert(ClearIncompatibleEliteSkills(unchanged,60,60,requirement)==0);
+        assert(ClearIncompatibleEliteSkills(unchanged,60,std::nullopt,requirement)==0);
+        assert(unchanged.heal==200);
+    }
+    {
         const auto lookup=[](uint32_t id)->EliteContext{
             if(id==34)return std::string("Reaper");
             if(id==1||id==2||id==3)return std::string{};

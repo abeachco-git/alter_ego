@@ -180,7 +180,11 @@ inline bool PutLoadout(Composable::Document& doc,const Json& raw,std::string& er
         const auto ref=next.refs.find(kind);
         if(Composable::IsOptionalKind(kind)&&data.empty()&&ref==next.refs.end())continue;
         auto* previous=ref==next.refs.end()?nullptr:Composable::Find(doc,kind,ref->second);
-        if(existing&&oldParts.count(kind)&&(kind=="skills"?
+        const bool requalify=kind=="skills"&&previous&&context&&
+            Composable::BaseElite(oldParts.count("base_build")?oldParts.at("base_build"):Json::object(),context)!=
+            Composable::BaseElite(parts.at("base_build"),context)&&
+            Composable::StoredSkillsElite(previous->data)!=Composable::StoredSkillsElite(data);
+        if(existing&&oldParts.count(kind)&&!requalify&&(kind=="skills"?
             ExactContent(Composable::SkillSelectionPayload(oldParts.at(kind)),Composable::SkillSelectionPayload(data)):
             ExactContent(oldParts.at(kind),data))) {
             if(previous)for(auto it=previous->data.begin();it!=previous->data.end();++it)
@@ -410,17 +414,21 @@ struct UnifiedChange {
     size_t owners=0,loadouts=0,setUsers=0;
 };
 inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc,
-    const Composable::Loadout& l,const Json& before,const Json& raw,const Composable::SkillEliteContextLookup& context={}){
+    const Composable::Loadout& l,const Json& before,const Json& raw,const Composable::SkillEliteContextLookup& context={},
+    bool baseReferenceChanged=false){
     std::vector<UnifiedChange> changes;
     const auto prior=Composable::Split(before),edited=Composable::Split(raw,context);
     const auto refs=Composable::EffectiveRefs(doc,l);
     const EditIndex index(doc);
     const auto profession=Composable::ProfessionOf(doc,l);
     for(const auto& [kind,data]:edited){
-        if(kind=="skills"?ExactContent(Composable::SkillSelectionPayload(prior.at(kind)),Composable::SkillSelectionPayload(data)):
-            ExactContent(prior.at(kind),data))continue;
         const auto r=refs.find(kind);
         const auto* part=r==refs.end()?nullptr:Composable::Find(doc,kind,r->second);
+        const bool requalify=kind=="skills"&&part&&context&&
+            (baseReferenceChanged||Composable::BaseElite(prior.at("base_build"),context)!=Composable::BaseElite(edited.at("base_build"),context))&&
+            Composable::StoredSkillsElite(part->data)!=Composable::StoredSkillsElite(data);
+        if(!requalify&&(kind=="skills"?ExactContent(Composable::SkillSelectionPayload(prior.at(kind)),Composable::SkillSelectionPayload(data)):
+            ExactContent(prior.at(kind),data)))continue;
         UnifiedChange change;
         change.kind=kind;
         if(part){
@@ -431,7 +439,13 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
         if(Composable::SetOwns(doc,l,kind))
             change.setUsers=Composable::EquipmentSetUsers(doc,l.equipment_set_id).size();
         change.data=part?PatchDraft(part->data,prior.at(kind),data):data;
-        if(kind=="skills"&&data.contains("profession"))change.data["profession"]=data.at("profession");
+        if(kind=="skills"&&data.contains("profession")){
+            change.data["profession"]=data.at("profession");
+            if(context){
+                if(const auto elite=Composable::StoredSkillsElite(data))change.data["skills_elite_id"]=*elite;
+                else change.data.erase("skills_elite_id");
+            }
+        }
         if(kind!="skills"||!context||Composable::StoredSkillsElite(change.data))
             change.matches=index.Matches(kind,change.data,profession);
         changes.push_back(std::move(change));
@@ -444,7 +458,7 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
 // untouched components. Shared mutation requires a per-kind explicit choice.
 inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
     const std::set<std::string>& sharedKinds,std::string& error,
-    const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={}){
+    const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={},bool baseReferenceChanged=false){
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
         const auto id=raw.value("id",std::string());
         auto* l=Composable::FindLoadout(next,id);
@@ -452,7 +466,7 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
         if(!l||!Composable::Resolve(next,*l,before,err))return false;
         if(Composable::ProfessionOf(next,*l)!=raw.value("profession",std::string()))
             return Composable::Fail(err,"Cannot change profession of a referenced Loadout.");
-        const auto changes=UnifiedChanges(next,*l,before,raw,context);
+        const auto changes=UnifiedChanges(next,*l,before,raw,context,baseReferenceChanged);
         l->metadata=PatchDraft(l->metadata,Composable::Metadata(before),Composable::Metadata(raw));
         for(const auto& change:changes){
             const auto& kind=change.kind;

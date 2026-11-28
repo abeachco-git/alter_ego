@@ -9916,8 +9916,14 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     const auto& specSource=g_LibEditMode?g_EditDraft:build;
     RenderSpecializationGrid(specSource.specializations,specSource.profession,g_LibEditMode,
         [&](int slot,uint32_t next){
+            const auto previous=AlterEgo::GW2API::QualifiedEliteId(g_EditDraft.profession,
+                {g_EditDraft.specializations[0].spec_id,g_EditDraft.specializations[1].spec_id,g_EditDraft.specializations[2].spec_id});
             if(AlterEgo::SkillEdit::SetSpecialization(g_EditDraft.specializations,slot,next,
-                [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;}))MarkEditDirty();
+                [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;})){
+                const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(g_EditDraft,previous);
+                if(cleared&&APIDefs)APIDefs->GUI_SendAlert("Incompatible skills cleared from the Loadout draft. Choose replacements.");
+                MarkEditDirty();
+            }
         },[&](int slot,int tier,int next){
             auto& prior=g_EditDraft.specializations[slot].traits[tier];
             if(prior!=next){prior=next;MarkEditDirty();}

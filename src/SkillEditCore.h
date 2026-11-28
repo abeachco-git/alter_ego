@@ -528,6 +528,20 @@ template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next) {
     if(field==next)return false;
     field=next;return true;
 }
+// A deliberate context transition clears only positively incompatible
+// ordinary selections. Missing metadata is not permission to discard evidence.
+template<class Bar,class Requirement> unsigned ClearIncompatibleEliteSkills(Bar& bar,
+    std::optional<uint32_t> before,std::optional<uint32_t> after,Requirement requirement){
+    if(!after||before==after)return 0;
+    unsigned cleared=0;
+    const auto slots=DisplayBar(bar);
+    for(size_t i=0;i<slots.size();++i){
+        if(!slots[i].id)continue;
+        const auto required=requirement(slots[i].id);
+        if(required&&*required&&*required!=*after&&SetSlot(bar,static_cast<int>(i),0))++cleared;
+    }
+    return cleared;
+}
 template<class Bar> bool SetSlotWithPaletteEvidence(Bar& bar,
     std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,int slot,uint32_t next){
     if(slot<0||slot>=5)return false;

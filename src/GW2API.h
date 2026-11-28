@@ -609,6 +609,7 @@ namespace AlterEgo {
         // Cache-only, evidence-qualified context; no catalog demand here.
         static std::optional<std::string> QualifiedEliteContext(const std::string& profession,const std::array<uint32_t,3>& specs);
         static std::optional<uint32_t> QualifiedEliteId(const std::string& profession,const std::array<uint32_t,3>& specs);
+        static unsigned ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous);
         static std::optional<std::string> RevenantEliteContext(const std::array<uint32_t,3>& specs);
         static std::vector<std::string> RevenantContextWarnings(const nlohmann::json& raw);
         static bool ReviewUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
