@@ -383,7 +383,7 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
         if(recorded&&!gear->at(slot).is_object())actions.label=std::string(GearSlotDisplayName(slot))+" (unresolved)";
         if(kind=="relic"){
             actions.icon=build.relic_id;
-            if(build.relic_id||!build.relic_name.empty())actions.context=[&]{RenderSavedGearEntityMenu(nullptr,true,build.relic_id,build.relic_name);};
+            if(!context&&(build.relic_id||!build.relic_name.empty()))actions.context=[&]{RenderSavedGearEntityMenu(nullptr,true,build.relic_id,build.relic_name);};
         }
         RenderBuildGearSlot(build,slot.c_str(),false,&actions);
     },[](const char* title,int){RenderSectionHeader(title,AlterEgo::UI::SectionGold);},AlterEgo::EquipmentChoice::ComponentSections(kind));

@@ -166,7 +166,7 @@ static void ComponentNativeProfessionPair(ComponentJson& data,const char* key,
         if(const auto changed=RenderProfessionPairSection(legend,slots,true,contexts))
             for(size_t i=0;i<slots.values.size();++i)if(changed&(1u<<i))set(i,slots.values[i]);
     }else ImGui::TextDisabled("Not applicable to this profession; exact fields preserved.");
-    if(ImGui::TreeNode("##advanced_ids","Advanced exact IDs")){
+    if(ImGui::TreeNode("##advanced_ids","Advanced recovery")){
         for(size_t i=0;i<4;++i){
             ImGui::PushID(static_cast<int>(i));
             ComponentJson original=i<values.size()?values[i]:ComponentJson(0);
@@ -193,7 +193,7 @@ static bool ComponentNativeSlotAllowed(const std::string& kind,
                                        const std::string& slot) {
     if (kind == "runes") return AlterEgo::Composable::SlotKind(slot) == "armor";
     if (kind == "sigils") return AlterEgo::Composable::SlotKind(slot) == "weapons";
-    if (kind == "infusions") return !AlterEgo::EquipmentChoice::IsAquaticGearSlot(slot)&&slot!="Amulet"&&slot!="Relic";
+    if (kind == "infusions") return AlterEgo::GearEdit::ComponentOwnsField(kind,slot,GearCopyField::Infusions);
     return AlterEgo::Composable::SlotKind(slot) == kind;
 }
 
@@ -318,22 +318,16 @@ template<class Draw> static bool RenderComponentChoiceField(const char* popup,co
     ImGui::EndPopup();
     return true;
 }
-static void ComponentNativeCatalogChoice(ComponentJson& item,
-                                          const char* idField,
-                                          const char* nameField,
-                                          const char* family,ComponentGearPickerFrame* panel=nullptr) {
-    if((item.contains(idField)&&(!item.at(idField).is_number_integer()||item.at(idField)<0||item.at(idField)>UINT32_MAX))||
-       (item.contains(nameField)&&!item.at(nameField).is_string())){
-        ImGui::TextDisabled("Unrecognized imported selection; retained.");return;
-    }
-    ImGui::PushID(idField);
-    const std::string selected = item.value(nameField, std::string());
-    const auto storedId = item.find(idField);
-    const uint32_t selectedId = storedId != item.end() && storedId->is_number_integer()
-        ? storedId->get<uint32_t>() : 0;
-    const auto info=selectedId?AlterEgo::GW2API::GetItemInfo(selectedId):nullptr;
-    const std::string shown=info&&!info->name.empty()?info->name:!selected.empty()?selected:selectedId?"Item metadata pending":"Choose item";
-    auto draw=[&item,idField,nameField,family,selectedId,selected](std::string& query,bool popup){
+static bool ComponentCatalogFieldsValid(const ComponentJson& item,const char* idField,const char* nameField){
+    return item.is_object()&&
+        (!item.contains(idField)||(item.at(idField).is_number_integer()&&item.at(idField)>=0&&item.at(idField)<=UINT32_MAX))&&
+        (!item.contains(nameField)||item.at(nameField).is_string());
+}
+static void RenderComponentCatalogPicker(ComponentJson& item,const char* idField,const char* nameField,
+        const char* family,std::string& query,bool popup){
+    if(!ComponentCatalogFieldsValid(item,idField,nameField))return;
+    const auto selected=item.value(nameField,std::string());
+    const auto selectedId=item.value(idField,0u);
         RenderGearPickerSearch(query);
         if(ImGui::Selectable("(none)")){
             item.erase(idField);item.erase(nameField);
@@ -347,9 +341,11 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,
                     if(popup){query.clear();ImGui::CloseCurrentPopup();}
                 });
         });
-    };
-    if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,g_ComponentCatalogSearch,panel,draw)&&
-       ImGui::BeginPopupContextItem("##native_upgrade_context")) {
+}
+static void RenderComponentCatalogContext(ComponentJson& item,const char* idField,const char* nameField,const char* family){
+    if(!ComponentCatalogFieldsValid(item,idField,nameField))return;
+    const auto selected=item.value(nameField,std::string());
+    const auto selectedId=item.value(idField,0u);
         using AlterEgo::UI::MenuAction;
         using AlterEgo::UI::MenuIcon;
         const bool rune=std::strcmp(family,"runes")==0,sigil=std::strcmp(family,"sigils")==0;
@@ -380,6 +376,24 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,
         }
         if (MenuAction("Clear",MenuIcon::Delete,recorded)) { item.erase(idField); item.erase(nameField); }
         } // configuration ID scope
+
+}
+static void ComponentNativeCatalogChoice(ComponentJson& item,const char* idField,const char* nameField,
+        const char* family,ComponentGearPickerFrame* panel=nullptr){
+    if(!ComponentCatalogFieldsValid(item,idField,nameField)){
+        ImGui::TextDisabled("Unrecognized imported selection; retained.");return;
+    }
+    ImGui::PushID(idField);
+    const auto selected=item.value(nameField,std::string());
+    const auto selectedId=item.value(idField,0u);
+    const auto info=selectedId?AlterEgo::GW2API::GetItemInfo(selectedId):nullptr;
+    const std::string shown=info&&!info->name.empty()?info->name:!selected.empty()?selected:selectedId?"Item metadata pending":"Choose item";
+    auto draw=[&item,idField,nameField,family](std::string& query,bool popup){
+        RenderComponentCatalogPicker(item,idField,nameField,family,query,popup);
+    };
+    if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,g_ComponentCatalogSearch,panel,draw)&&
+       ImGui::BeginPopupContextItem("##native_upgrade_context")){
+        RenderComponentCatalogContext(item,idField,nameField,family);
         ImGui::EndPopup();
     }
     ImGui::PopID();
@@ -395,7 +409,7 @@ static void ComponentNativeStatChoice(ComponentJson& item,ComponentGearPickerFra
     const auto info = AlterEgo::GW2API::GetItemStatInfo(id);
     const std::string storedName = item.value("stat_name", std::string());
     const std::string shown = !storedName.empty() ? storedName :
-        info ? info->name : id ? "#" + std::to_string(id) : "(choose stats)";
+        info ? info->name : id ? "Stat metadata pending" : "(choose stats)";
     auto draw=[&item,id](std::string& query,bool popup){
         RenderGearPickerSearch(query);
         if(ImGui::Selectable("(none)")){item.erase("stat_id");item.erase("stat_name");if(popup)ImGui::CloseCurrentPopup();}
@@ -512,6 +526,20 @@ static bool ComponentGearApply(ComponentJson& part,const std::string& kind,const
     return ApplyComponentField(part,clip.field,IsArmorSlot(slot),clip.data,capacity,capacityVerified);
 }
 
+static void ComponentGearApplyGroup(ComponentJson& data,const std::string& kind,const std::string& source,
+    const std::string& profession,const GearClipboard& clip,bool recordedOnly){
+    std::vector<std::string> slots;
+    if(recordedOnly){
+        if(data.contains("gear")&&data.at("gear").is_object())
+            for(auto it=data.at("gear").begin();it!=data.at("gear").end();++it)
+                if(it.key()!=source)slots.push_back(it.key());
+    }else for(const char* slot:kNativeGearSlots)
+        if(slot!=source&&ComponentNativeSlotAllowed(kind,slot))slots.emplace_back(slot);
+    AlterEgo::GearEdit::EditComponentSlots(data,slots,[&](const auto& slot,auto& item){
+        return ComponentGearApply(item,kind,slot,profession,clip);
+    });
+}
+
 // Same canonical slot order and readable details as Components > Inventory.
 // Graphical choice controls below reuse the original Loadout's profession,
 // stat, item, rune/sigil and relic metadata; all writes target only the draft.
@@ -568,8 +596,9 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                 ImGui::EndMenu();
             }
             if(AlterEgo::UI::MenuAction("Paste",AlterEgo::UI::MenuIcon::Paste,ComponentGearCanPaste(recorded,kind,slot,g_GearClipboard,profession))){
-                auto candidate=recorded;
-                if(ComponentGearApply(candidate,kind,slot,profession,g_GearClipboard)&&candidate!=recorded)data["gear"][slot]=std::move(candidate);
+                AlterEgo::GearEdit::EditComponentSlots(data,{slot},[&](const auto& target,auto& item){
+                    return ComponentGearApply(item,kind,target,profession,g_GearClipboard);
+                });
             }
             if(AlterEgo::UI::MenuAction("Paste Exact Slot",AlterEgo::UI::MenuIcon::Paste,copiedKind==kind&&copiedFrom==slot&&copiedSlot.is_object()))
                 data["gear"][slot]=copiedSlot;
@@ -578,8 +607,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                     {GearCopyField::Stats,"Stats"},{GearCopyField::Upgrade,"Rune / Sigils"},{GearCopyField::Infusions,"Infusions"}}}){
                     auto clip=capture(choice.first);
                     if(ImGui::MenuItem(choice.second,nullptr,false,clip.valid)){
-                        for(auto entry=data["gear"].begin();entry!=data["gear"].end();++entry)
-                            if(entry.key()!=slot)ComponentGearApply(entry.value(),kind,entry.key(),profession,clip);
+                        ComponentGearApplyGroup(data,kind,slot,profession,clip,true);
                     }
                 }
                 ImGui::EndMenu();
@@ -638,22 +666,49 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                 }
             }
             if(id)ImGui::TextWrapped("%s",info&&!info->name.empty()?info->name.c_str():"Item metadata pending");
-            else ImGui::TextDisabled("No exact item selected");
+            else if(item.contains("item_name")&&item.at("item_name").is_string())ImGui::TextWrapped("%s",item.at("item_name").get_ref<const std::string&>().c_str());
             if(info&&ImGui::IsItemHovered())RenderSavedItemTooltip(id,AlterEgo::TooltipCore::FieldId(item,"stat_id"));
             if(id)AlterEgo::UI::EntityContext("##native_exact_item", [&]{CopyEntityMenu(info?info->name:std::string{},AlterEgo::LINK_ITEM,id);});
-            if (ImGui::TreeNode("##exact_item", "Exact equipment item")) {
-                uint32_t exact=id;ImGui::SetNextItemWidth(150);
-                if(ImGui::InputScalar("Item ID",ImGuiDataType_U32,&exact)){
-                    if(exact!=id){item["item_id"]=exact;item.erase("item_name");}
-                }
-                ImGui::TreePop();
-            }
             if (weapon)
                 ComponentNativeWeaponChoice(item,data["gear"],profession,slot,panel);
             ImGui::TextUnformatted("Stats");
             ComponentNativeStatChoice(item,panel);
             RenderSelectedItemStatDetails(AlterEgo::TooltipCore::FieldId(item,"item_id"),AlterEgo::TooltipCore::FieldId(item,"stat_id"),false);
-            if (ImGui::TreeNode("##advanced_gear_ids", "Advanced: exact stats and weapon type")) {
+        }
+        if (kind == "runes" || (water&&slot=="HelmAquatic")) {
+            ImGui::TextUnformatted("Rune");
+            ComponentNativeCatalogChoice(item, "rune_id", "rune", "runes",panel);
+        }
+        if (kind == "sigils" || (water&&weapon)) {
+            ImGui::TextUnformatted("Sigil 1");
+            ComponentNativeCatalogChoice(item, "sigil_id", "sigil", "sigils",panel);
+            const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
+            const int capacity=AlterEgo::GearEdit::SigilCapacity(slot,type.empty()||IsWeaponTwoHanded(profession,type));
+            if(capacity>=2){
+                ImGui::TextUnformatted(type.empty()&&!water?"Sigil 2 (capacity unverified)":"Sigil 2");
+                ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils",panel);
+            }else if(item.contains("sigil2_id")||item.contains("sigil2")){
+                ImGui::TextDisabled("Recorded second sigil exceeds known capacity; retained.");
+                if(RenderActionButton("Clear second sigil")){item.erase("sigil2_id");item.erase("sigil2");}
+            }
+        }
+        if (kind == "infusions" || water) {
+            ComponentNativeInfusionSlots(item,slot,profession,panel);
+        }
+        if(kind=="armor"||kind=="trinkets"||kind=="runes"){
+            const auto field=kind=="runes"?GearCopyField::Upgrade:GearCopyField::Stats;
+            const auto clip=ComponentGearCapture(item,kind,slot,field);
+            const char* label=kind=="runes"?"Apply Rune to All Armor":kind=="armor"?"Apply Stat to All Armor":"Apply Stat to All Trinkets";
+            if(clip.valid&&RenderActionButton(label))ComponentGearApplyGroup(data,kind,slot,profession,clip,false);
+        }
+        if(ImGui::TreeNode("##advanced_recovery","Advanced recovery")){
+            if(kind=="armor"||kind=="weapons"||kind=="trinkets"||water){
+                const auto id=AlterEgo::TooltipCore::FieldId(item,"item_id");
+                uint32_t exact=id;ImGui::SetNextItemWidth(150);
+                if(ImGui::InputScalar("Item ID",ImGuiDataType_U32,&exact)){
+                    if(exact!=id){item["item_id"]=exact;item.erase("item_name");}
+                }
+
                 ComponentNativeNumber(item, "stat_id", "Stat ID");
                 ComponentNativeText(item, "stat_name", "Stat name");
                 if(weapon){
@@ -678,42 +733,25 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                         ImGui::TextDisabled("Known profession/hand restrictions apply; unknown definitions are unverified.");
                     }
                 }
-                ImGui::TreePop();
+
             }
-        }
-        if (kind == "runes" || (water&&slot=="HelmAquatic")) {
-            ImGui::TextUnformatted("Rune");
-            ComponentNativeCatalogChoice(item, "rune_id", "rune", "runes",panel);
-            if (ImGui::TreeNode("##advanced_rune", "Advanced rune ID and name")) {
+            if(kind=="runes"||(water&&slot=="HelmAquatic")){
                 ComponentNativeNumber(item, "rune_id", "Rune ID");
                 ComponentNativeText(item, "rune", "Rune name");
-                ImGui::TreePop();
+
             }
-        }
-        if (kind == "sigils" || (water&&weapon)) {
-            ImGui::TextUnformatted("Sigil 1");
-            ComponentNativeCatalogChoice(item, "sigil_id", "sigil", "sigils",panel);
-            const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
-            const int capacity=AlterEgo::GearEdit::SigilCapacity(slot,type.empty()||IsWeaponTwoHanded(profession,type));
-            if(capacity>=2){
-                ImGui::TextUnformatted(type.empty()&&!water?"Sigil 2 (capacity unverified)":"Sigil 2");
-                ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils",panel);
-            }else if(item.contains("sigil2_id")||item.contains("sigil2")){
-                ImGui::TextDisabled("Recorded second sigil exceeds known capacity; retained.");
-                if(RenderActionButton("Clear second sigil")){item.erase("sigil2_id");item.erase("sigil2");}
-            }
-            if (ImGui::TreeNode("##advanced_sigils", "Advanced exact sigil IDs and names")) {
+            if(kind=="sigils"||(water&&weapon)){
+                const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
+                const int capacity=AlterEgo::GearEdit::SigilCapacity(slot,type.empty()||IsWeaponTwoHanded(profession,type));
                 ComponentNativeNumber(item, "sigil_id", "Sigil 1 ID");
                 ComponentNativeText(item, "sigil", "Sigil 1 name");
                 if(capacity>=2){
                     ComponentNativeNumber(item,"sigil2_id","Sigil 2 ID");
                     ComponentNativeText(item,"sigil2","Sigil 2 name");
                 }
-                ImGui::TreePop();
+
             }
-        }
-        if (kind == "infusions" || water) {
-            ComponentNativeInfusionSlots(item,slot,profession,panel);
+            ImGui::TreePop();
         }
     }
     ImGui::Separator();
@@ -915,6 +953,7 @@ static void RenderComponentNativeEditor(const std::string& kind,
         if(profession.empty())ImGui::TextDisabled("Profession unresolved; recorded fields retained.");
         ComponentNativeSpecializations(data,profession);
     } else if (AlterEgo::Composable::IsCompanionKind(kind)) {
+        RenderComponentProfessionLabel(profession);
         ComponentNativeProfessionPair(data,AlterEgo::Composable::CompanionField(kind),kind=="pets"?"Pets":"Legends",kind=="legends",true,ComponentUIEliteContexts(kind,id));
     } else if (kind == "skills") {
         if (profession.empty())
@@ -930,22 +969,38 @@ static void RenderComponentNativeEditor(const std::string& kind,
             RenderInactiveRevenantOrder(*inactive,AlterEgo::SkillEdit::ReadInactiveLegendContext(data),ICON_SIZE);
         else if(data.contains("inactive_rev_skills"))ImGui::TextDisabled("Unrecognized inactive utility order; retained");
     } else if (kind == "relic") {
-        ComponentNativeCatalogChoice(data, "relic_id", "relic_name", "relic");
-        if (ImGui::TreeNode("##advanced_relic", "Advanced exact relic item ID")) {
+        bool open=false;
+        const bool valid=ComponentCatalogFieldsValid(data,"relic_id","relic_name");
+        RenderComponentGearCards(kind,data,{},[&](const std::string&){
+            if(valid){open=true;g_ComponentCatalogSearch.clear();}
+        },[&](const std::string&){
+            RenderComponentCatalogContext(data,"relic_id","relic_name","relic");
+        },{});
+        if(open)ImGui::OpenPopup("Choose relic##component_relic");
+        if(ImGui::IsPopupOpen("Choose relic##component_relic")){
+            const auto display=ImGui::GetIO().DisplaySize;
+            ImGui::SetNextWindowSize(ImVec2(std::min(360.f,std::max(1.f,display.x-24.f)),std::min(380.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
+        }
+        if(ImGui::BeginPopup("Choose relic##component_relic")){
+            RenderComponentCatalogPicker(data,"relic_id","relic_name","relic",g_ComponentCatalogSearch,true);
+            ImGui::EndPopup();
+        }
+        if(!valid)ImGui::TextDisabled("Unrecognized imported relic; retained.");
+        if (ImGui::TreeNode("##advanced_relic", "Advanced recovery")) {
             ComponentNativeNumber(data, "relic_id", "Relic item ID");
             ComponentNativeText(data, "relic_name", "Relic name");
             ImGui::TreePop();
         }
     } else {
-        if (kind == "runes") {
-            ImGui::TextUnformatted("Default rune (legacy imports)");
-            ComponentNativeCatalogChoice(data, "rune_id", "rune_name", "runes");
-            if (ImGui::TreeNode("##shared_rune_advanced", "Advanced default rune fields")) {
-                ComponentNativeNumber(data, "rune_id", "Shared rune ID");
-                ComponentNativeText(data, "rune_name", "Shared rune name");
+        if(kind=="runes"&&(data.contains("rune_id")||data.contains("rune_name"))&&
+           ImGui::TreeNode("##legacy_rune","Legacy shared rune (positions unverified)")){
+            ComponentNativeCatalogChoice(data,"rune_id","rune_name","runes");
+            if(ImGui::TreeNode("##shared_rune_advanced","Advanced recovery")){
+                ComponentNativeNumber(data,"rune_id","Shared rune ID");
+                ComponentNativeText(data,"rune_name","Shared rune name");
                 ImGui::TreePop();
             }
-            ImGui::TextDisabled("An unspecified shared rune count is unverified in Compare.");
+            ImGui::TreePop();
         }
         if(kind!="infusions"||ComponentNativeInfusionRequirements(data))
             ComponentNativeGear(data,kind,profession);

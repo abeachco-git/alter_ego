@@ -142,6 +142,14 @@ int case_gear_edit_core(int, char**) {
     const GearJson recordedEmpty={{"gear",{{"Ring1",GearJson::object()}}}};
     assert(childSlot.Begin(recordedEmpty,"Ring1")&&!childSlot.Changed()&&childSlot.Result()==recordedEmpty);
     childSlot.working["gear"].erase("Ring1");assert(childSlot.Changed());
+    GearJson bulkDraft={{"gear",{{"Ring1",{{"extension",42}}},{"Ring2","unresolved"}}}};
+    const auto beforeBulk=bulkDraft;
+    assert(EditComponentSlots(bulkDraft,{"Accessory1"},[](const auto&,auto&){return true;})==0&&bulkDraft==beforeBulk);
+    assert(EditComponentSlots(bulkDraft,{"Accessory1","Ring1","Ring2"},[](const auto&,auto& item){
+        if(!item.is_object())return false;
+        item["stat_id"]=7;return true;
+    })==2);
+    assert(bulkDraft["gear"]["Accessory1"]["stat_id"]==7&&bulkDraft["gear"]["Ring1"]["extension"]==42&&bulkDraft["gear"]["Ring2"]=="unresolved");
     GearJson withUnknown={{"WeaponA1",{{"weapon_type","Sword"}}},{"WeaponA2",{{"weapon_type","Axe"},{"extension",77}}}};
     assert(ApplyComponentWeaponChange(withUnknown,"WeaponA1","Greatsword",true));
     assert(withUnknown["WeaponA2"]==GearJson({{"extension",77}}));

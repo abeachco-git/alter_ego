@@ -29,6 +29,21 @@ struct ComponentSlotDraft {
     }
     bool Changed() const{return Result()!=original;}
 };
+// Apply an explicit field operation without constructing absent slots for
+// rejected or no-op edits. Both context paste and bulk buttons use this path.
+template<class Apply> size_t EditComponentSlots(GearJson& data,const std::vector<std::string>& slots,Apply apply){
+    if(!data.is_object()||(data.contains("gear")&&!data.at("gear").is_object()))return 0;
+    size_t changed=0;
+    for(const auto& slot:slots){
+        const bool present=data.contains("gear")&&data.at("gear").contains(slot);
+        const auto original=present?data.at("gear").at(slot):GearJson::object();
+        auto candidate=original;
+        if(apply(slot,candidate)&&candidate!=original){
+            data["gear"][slot]=std::move(candidate);++changed;
+        }
+    }
+    return changed;
+}
 // Preserve unknown slot fields on explicit mode changes. The standalone
 // Infusions component owns only terrestrial infusion fields, not aquatic gear.
 inline void ClearComponentInfusionSlots(GearJson& data) {
