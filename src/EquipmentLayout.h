@@ -2,6 +2,7 @@
 #include "UIControls.h"
 #include "EquipmentChoiceCore.h"
 #include <algorithm>
+#include <functional>
 #include <string>
 
 namespace AlterEgo::UI {
@@ -35,23 +36,10 @@ using EquipmentChoice::RelicSection;
 using EquipmentChoice::AquaticSection;
 using EquipmentChoice::AllEquipmentSections;
 template<class Slot,class Header>
-void EquipmentLayout(const char* id,bool aquatic,Slot slot,Header header,unsigned sections=AllEquipmentSections){
+void EquipmentLayout(const char* id,bool aquatic,Slot slot,Header header,unsigned sections=AllEquipmentSections,
+        const std::function<void()>& afterWeapons={}){
     ImGui::PushID(id);
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,ImVec2(4,2));
-    constexpr const char* armor[]={"Helm","Shoulders","Coat","Gloves","Leggings","Boots"};
-    constexpr const char* trinkets[]={"Backpack","Accessory1","Accessory2","Amulet","Ring1","Ring2"};
-    const bool showArmor=sections&ArmorSection,showTrinkets=sections&TrinketSection;
-    if((showArmor||showTrinkets)&&ImGui::BeginTable("##armor_trinkets",showArmor&&showTrinkets?2:1,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_RowBg)){
-        ImGui::TableNextRow();
-        if(showArmor){ImGui::TableNextColumn();header("Armor",4);}
-        if(showTrinkets){ImGui::TableNextColumn();header("Trinkets",6);}
-        for(int n=0;n<6;++n){
-            ImGui::TableNextRow();
-            if(showArmor){ImGui::TableNextColumn();slot(armor[n]);}
-            if(showTrinkets){ImGui::TableNextColumn();slot(trinkets[n]);}
-        }
-        ImGui::EndTable();
-    }
     const bool narrow=ImGui::GetContentRegionAvail().x<360.f;
     if(sections&WeaponSection){
     ImGui::Spacing();header("Weapons",2);
@@ -85,6 +73,21 @@ void EquipmentLayout(const char* id,bool aquatic,Slot slot,Header header,unsigne
         }
         ImGui::EndTable();
     }
+    if(afterWeapons)afterWeapons();
+    }
+    constexpr const char* armor[]={"Helm","Shoulders","Coat","Gloves","Leggings","Boots"};
+    constexpr const char* trinkets[]={"Backpack","Accessory1","Accessory2","Amulet","Ring1","Ring2"};
+    const bool showArmor=sections&ArmorSection,showTrinkets=sections&TrinketSection;
+    if((showArmor||showTrinkets)&&ImGui::BeginTable("##armor_trinkets",showArmor&&showTrinkets?2:1,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_RowBg)){
+        ImGui::TableNextRow();
+        if(showArmor){ImGui::TableNextColumn();header("Armor",4);}
+        if(showTrinkets){ImGui::TableNextColumn();header("Trinkets",6);}
+        for(int n=0;n<6;++n){
+            ImGui::TableNextRow();
+            if(showArmor){ImGui::TableNextColumn();slot(armor[n]);}
+            if(showTrinkets){ImGui::TableNextColumn();slot(trinkets[n]);}
+        }
+        ImGui::EndTable();
     }
     if(sections&RelicSection){ImGui::Spacing();header("Relic",7);slot("Relic");}
     if(aquatic&&(sections&AquaticSection)){
