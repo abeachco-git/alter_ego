@@ -221,11 +221,11 @@ namespace AlterEgo {
         if(!id)return 0;
         if(direct){
             const auto contextual=resolve(direct);
-            // A shared wire role changes meaning with the legend. A unique
-            // profession-wide pair alone does not authorize that role in an
-            // unresolved context (including a different physical role).
-            if(IsRevenantSharedRolePalette(direct))return contextual==id?direct:0;
-            return !contextual||contextual==id?direct:0;
+            // A profession-wide direct pair is not proof of membership in
+            // the selected stance and physical role, even for nonshared
+            // palettes. Unknown and incompatible results both refuse a new
+            // derived link. Qualified original wire evidence is independent.
+            return contextual==id?direct:0;
         }
         uint16_t found=0;
         for(auto palette:RevenantRolePalettes)if(resolve(palette)==id){

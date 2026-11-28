@@ -95,7 +95,11 @@ int case_skill_edit_core(int,char**) {
         assert(!ContextualRevenantReverse(201,4614,[&](uint16_t p){return contextual(p,0);}));
         assert(!ContextualRevenantReverse(201,4614,[&](uint16_t p){return contextual(p,1,7);}));
         assert(ContextualRevenantReverse(201,4614,[&](uint16_t p){return contextual(p,3);})==4614);
-        assert(ContextualRevenantReverse(999,999,[](uint16_t){return 0u;})==999);
+        // Nonshared direct pairs require the same positive contextual proof.
+        assert(!ContextualRevenantReverse(999,999,[](uint16_t){return 0u;}));
+        assert(!ContextualRevenantReverse(999,999,[](uint16_t){return 100u;}));
+        assert(ContextualRevenantReverse(999,999,[](uint16_t p){return p==999?999u:0u;})==999);
+        assert(!ContextualRevenantReverse(999,11,[&](uint16_t p){return ResolveLegendPalette(pairs,p,{200});}));
         assert(IsRevenantSharedRolePalette(4572)&&!IsRevenantSharedRolePalette(999));
         assert(!CompleteLegendRoles(200,std::vector<uint32_t>{201,201,203},204));
         assert(!CompleteLegendRoles(200,std::vector<uint32_t>{201,202},204));
@@ -120,6 +124,8 @@ int case_skill_edit_core(int,char**) {
         assert(ProjectRevenantPalette(evidence,100,0,0,packet,reverse)==11);
         assert(ProjectRevenantPalette(evidence,0,0,1,packet,reverse)==12);
         assert(ProjectRevenantPalette(evidence,0,1,4,packet,reverse)==65535);
+        // Changing only the partner of Alliance/Entity invalidates the
+        // recorded terrestrial context, but not its independent aquatic pair.
         packet.legends[1]=2;
         assert(!ProjectRevenantPalette(evidence,0,0,1,packet,reverse));
         assert(ProjectRevenantPalette(evidence,0,1,4,packet,reverse)==65535);
@@ -412,6 +418,16 @@ int case_skill_edit_core(int,char**) {
         assert(!HasDifferentRecordedPaletteContext(recorded,J::array({1,nullptr,3,4}),34));
         assert(RecordedPaletteContextIssues(recorded,J::array({1,nullptr,3,4}),34).size()==2);
         assert(RecordedPaletteContextIssues(recorded,J::array({1,2,4,3}),34).size()==1);
+        // Entity's other equipped stance is part of the context even when
+        // Entity stays in the same physical slot. No assumption of alternate IDs.
+        auto entity=recorded;
+        auto entityActive=active;entityActive[0]={4572,100,8,2,34};
+        entity["rev_active_palettes"]=entityActive;
+        entity["rev_inactive_context"][0]=J::array({8,2,34});
+        assert(RecordedPaletteContextIssues(entity,J::array({8,2,3,4}),34).empty());
+        const auto partnerChanged=RecordedPaletteContextIssues(entity,J::array({8,4,3,4}),34);
+        assert(partnerChanged.size()==2&&!partnerChanged[0].aquatic&&!partnerChanged[1].aquatic);
+        assert(RecordedPaletteContextIssues(entity,J::array({8,2,3,6}),34).size()==1);
         assert(SkillSpecialization(5,5)==V::Compatible);
         assert(SkillSpecialization(5,0)==V::Incompatible);
         assert(SkillSpecialization(5,std::nullopt)==V::Unknown);
