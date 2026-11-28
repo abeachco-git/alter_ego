@@ -144,6 +144,14 @@ int case_skill_edit_core(int,char**) {
         assert(ClearIncompatibleEliteSkills(unchanged,60,60,requirement)==0);
         assert(ClearIncompatibleEliteSkills(unchanged,60,std::nullopt,requirement)==0);
         assert(unchanged.heal==200);
+        // Replacing a Base Build reference is an explicit revalidation even
+        // when both references resolve to the same elite identity.
+        Bar existingMismatch;
+        assert(ClearIncompatibleEliteSkills(existingMismatch,34,34,requirement,true)==3);
+        assert(existingMismatch.heal==0&&existingMismatch.elite==0&&existingMismatch.utilities[0]==10&&existingMismatch.utilities[2]==999);
+        Bar replacement;assert(ClearIncompatibleEliteSkills(replacement,60,34,requirement,true)==3);
+        Bar unresolved;assert(ClearIncompatibleEliteSkills(unresolved,60,std::nullopt,requirement,true)==0);
+        assert(unresolved.heal==200);
     }
     {
         const auto lookup=[](uint32_t id)->EliteContext{

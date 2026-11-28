@@ -2937,7 +2937,9 @@ namespace AlterEgo {
     bool GW2API::RebaseLoadoutDraft(SavedBuild& draft,const std::string& oldSet,const std::string& oldFashion,
         const std::map<std::string,std::string>& oldRefs,const std::string& newSet,const std::string& newFashion,
         const std::map<std::string,std::string>& newRefs,uint64_t revision,std::string& error,
-        const std::map<std::string,std::string>& oldInherited,const std::map<std::string,std::string>& newInherited){
+        const std::map<std::string,std::string>& oldInherited,const std::map<std::string,std::string>& newInherited,
+        unsigned* clearedSkills){
+        if(clearedSkills)*clearedSkills=0;
         json snapshot;Composable::Document doc;
         if(revision!=GetBuildLibraryRevision()||!GetComposableLoadouts(snapshot)||
            revision!=GetBuildLibraryRevision()||!Composable::FromJson(snapshot,doc,error))
@@ -2987,7 +2989,11 @@ namespace AlterEgo {
             return Composable::Fail(error,"Selected components cannot be projected.");
         const auto previous=QualifiedEliteId(draft.profession,{draft.specializations[0].spec_id,
             draft.specializations[1].spec_id,draft.specializations[2].spec_id});
-        if(previousRefs.at("skills")==afterRefs.at("skills"))ReconcileDraftSkillSpecialization(rebased,previous);
+        const bool baseChanged=previousRefs.at("base_build")!=afterRefs.at("base_build");
+        // Explicit reference replacement rechecks the resulting bar, even if
+        // the elite identity did not change or Skills was selected in tandem.
+        const auto cleared=ReconcileDraftSkillSpecialization(rebased,previous,baseChanged);
+        if(clearedSkills)*clearedSkills=cleared;
         draft=std::move(rebased);return true;
     }
 
@@ -3004,13 +3010,13 @@ namespace AlterEgo {
         if(!context)return std::nullopt;
         return context->empty()?0u:specs[2];
     }
-    unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous){
+    unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous,bool explicitReferenceChange){
         if(draft.profession=="Revenant")return 0; // retain exact legend/palette evidence
         const auto next=QualifiedEliteId(draft.profession,{draft.specializations[0].spec_id,
             draft.specializations[1].spec_id,draft.specializations[2].spec_id});
         auto requirement=[&](uint32_t id){return CachedSkillEliteRequirement(draft.profession,id);};
-        return SkillEdit::ClearIncompatibleEliteSkills(draft.terrestrial_skills,previous,next,requirement)+
-            SkillEdit::ClearIncompatibleEliteSkills(draft.aquatic_skills,previous,next,requirement);
+        return SkillEdit::ClearIncompatibleEliteSkills(draft.terrestrial_skills,previous,next,requirement,explicitReferenceChange)+
+            SkillEdit::ClearIncompatibleEliteSkills(draft.aquatic_skills,previous,next,requirement,explicitReferenceChange);
     }
     std::optional<std::string> GW2API::RevenantEliteContext(const std::array<uint32_t,3>& specs){
         return QualifiedEliteContext("Revenant",specs);
@@ -3447,7 +3453,21 @@ namespace AlterEgo {
     bool GW2API::SaveLoadoutReferenceDraft(const std::string& id,const std::string& setId,const std::string& fashionId,const std::map<std::string,std::string>& refs,uint64_t revision) {
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
-            return NativeLibrary::SaveLoadoutReferenceDraft(doc,id,setId,fashionId,refs,error);
+            const auto* original=Composable::FindLoadout(doc,id);
+            const bool baseChanged=original&&refs.count("base_build")&&
+                original->refs.at("base_build")!=refs.at("base_build");
+            if(!NativeLibrary::SaveLoadoutReferenceDraft(doc,id,setId,fashionId,refs,error))return false;
+            if(!baseChanged)return true;
+            const auto* selected=Composable::FindLoadout(doc,id);
+            json raw;SavedBuild draft;
+            if(!selected||!Composable::Resolve(doc,*selected,raw,error)||!DeserializeSavedBuild(raw,draft))return false;
+            const auto baseline=SerializeSavedBuild(draft);
+            ReconcileDraftSkillSpecialization(draft,std::nullopt,true);
+            // Use the same private replacement and exact round-trip policy as
+            // the graphical editor; never rewrite the old shared Skills.
+            return NativeLibrary::PutUnifiedLoadout(doc,
+                NativeLibrary::PatchDraft(raw,baseline,SerializeSavedBuild(draft)),{},error,
+                LookupComponentDisplayName,GW2API::QualifiedEliteId,true);
         },true);
     }
     bool GW2API::AssignEquipmentSetComponent(const std::string& setId,const std::string& kind,const std::string& componentId,uint64_t revision) {

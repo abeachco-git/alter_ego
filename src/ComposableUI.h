@@ -1064,7 +1064,14 @@ static void RenderReferenceValue(const ComponentJson& doc,const std::string& kin
 static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* loadout,
     const std::string& kind,ReferenceMap& refs,bool allowOmit,bool inherited=false,bool parentDraft=false) {
     const auto ref=ComponentUIRef(refs,kind);
-    const auto label=(inherited?std::string("[Linked] "):std::string{})+ComponentUIRefName(doc,kind,ref,allowOmit?"Not included":"Not set");
+    auto label=(inherited?std::string("[Linked] "):std::string{})+ComponentUIRefName(doc,kind,ref,allowOmit?"Not included":"Not set");
+    if(kind=="skills"&&loadout&&!ref.empty()){
+        const auto* selected=ComponentUIFind(doc,kind,ref);
+        const auto* draft=parentDraft&&loadout->at("refs").value("base_build",std::string())==
+            ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
+        if(selected&&!ComponentUICompatible(doc,*loadout,kind,*selected,draft))
+            label="Replacement required: "+label;
+    }
     bool changed=false;
     ImGui::SetNextItemWidth(-1);
     if(AlterEgo::UI::BeginCombo("##ref",label.c_str())){
@@ -1212,7 +1219,9 @@ static bool ApplyParentReferenceDraft(ReferenceEditorDraft& e){
     if(!g_LibEditMode||!g_EditRefsReady||e.id!=g_EditDraftId||g_GearDialogOpen){
         e.error="Parent Loadout draft is unavailable. Close gear editing first.";return false;
     }
-    if(!AlterEgo::GW2API::RebaseLoadoutDraft(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,e.setId,e.fashionId,e.refs,e.revision,e.error,g_EditInheritedRefs,e.inherited))return false;
+    unsigned cleared=0;
+    if(!AlterEgo::GW2API::RebaseLoadoutDraft(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,e.setId,e.fashionId,e.refs,e.revision,e.error,g_EditInheritedRefs,e.inherited,&cleared))return false;
+    if(cleared&&APIDefs)APIDefs->GUI_SendAlert("Incompatible skills cleared from the Loadout draft. Choose replacements.");
     g_EditRefs=e.refs;g_EditInheritedRefs=e.inherited;g_EditSetId=e.setId;g_EditFashionId=e.fashionId;
     g_InfusionSlotDraft.reset();g_InfusionTotalsDraft.reset();
     g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear();g_LibDetailsFetched=false;MarkEditDirty();return true;
@@ -1250,6 +1259,8 @@ static void RenderReferenceEditor(){
     const bool valid=!stale&&dirty&&(!e.isSet||(!e.refs.empty()&&!Composable::ComponentNameKey(e.name).empty()&&(!adding||!users||e.confirmed)));
     if(e.isSet&&e.refs.empty())ImGui::TextDisabled("Include at least one equipment category.");
     if(e.parentDraft)ImGui::TextWrapped("Apply stages selections in the Loadout draft. The top Save commits all changes; Cancel discards them.");
+    else if(!e.isSet&&ComponentUIRef(e.refs,"base_build")!=ComponentUIRef(e.originalRefs,"base_build"))
+        ImGui::TextWrapped("Changing Base Build clears verified incompatible skills and privately replaces Skills when necessary. Existing saved Skills are preserved.");
     const auto action=UI::SaveCancel("reference_editor",valid,e.parentDraft?"Apply":"Save",
         stale?"Library changed. Cancel and reopen.":!dirty?"No changes to save.":!e.refs.size()&&e.isSet?"Include an equipment category.":"Review the required fields and shared replacement consent.",
         e.queued,e.error.c_str());

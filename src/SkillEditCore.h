@@ -531,8 +531,8 @@ template<class Bar> bool SetSlot(Bar& bar,int slot,uint32_t next) {
 // A deliberate context transition clears only positively incompatible
 // ordinary selections. Missing metadata is not permission to discard evidence.
 template<class Bar,class Requirement> unsigned ClearIncompatibleEliteSkills(Bar& bar,
-    std::optional<uint32_t> before,std::optional<uint32_t> after,Requirement requirement){
-    if(!after||before==after)return 0;
+    std::optional<uint32_t> before,std::optional<uint32_t> after,Requirement requirement,bool explicitReferenceChange=false){
+    if(!after||(!explicitReferenceChange&&before==after))return 0;
     unsigned cleared=0;
     const auto slots=DisplayBar(bar);
     for(size_t i=0;i<slots.size();++i){
