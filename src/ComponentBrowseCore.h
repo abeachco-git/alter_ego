@@ -11,16 +11,16 @@ inline bool MatchesKind(const std::set<std::string>& kinds,const std::string& ki
 }
 struct SortKey {
     std::string name,id;
-    int references=0;
+    int loadouts=0;
 };
-inline SortKey Key(std::string name,std::string id,int references){
+inline SortKey Key(std::string name,std::string id,int loadouts){
     for(char& c:name)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return {std::move(name),std::move(id),references};
+    return {std::move(name),std::move(id),loadouts};
 }
-// Usage ties keep alphabetical order in either direction. IDs make
+// Loadout count ties keep alphabetical order in either direction. IDs make
 // identical display names deterministic without altering saved identities.
 inline bool Less(const SortKey& a,const SortKey& b,bool usage,bool ascending){
-    if(usage&&a.references!=b.references)return ascending?a.references<b.references:a.references>b.references;
+    if(usage&&a.loadouts!=b.loadouts)return ascending?a.loadouts<b.loadouts:a.loadouts>b.loadouts;
     if(a.name!=b.name)return !usage&&!ascending?a.name>b.name:a.name<b.name;
     return a.id<b.id;
 }

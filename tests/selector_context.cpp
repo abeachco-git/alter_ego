@@ -664,6 +664,18 @@ int case_selector_context(int, char**) {
     assert(!DrawEllipsizedText(dl,textStart,ImVec2(textStart.x+220,textStart.y+textHeight),IM_COL32_WHITE,"Short"));
     assert(DrawEllipsizedText(dl,ImVec2(textStart.x,textStart.y+20),ImVec2(textStart.x+100,textStart.y+20+textHeight),IM_COL32_WHITE,"Complete a Meta-Event or Events in Horn of Maguuma or Events in Shiverpeak Mountains"));
     assert(DrawEllipsizedText(dl,textStart,textStart,IM_COL32_WHITE,"No width"));
+    // A trailing count takes priority over the label without registering
+    // another item or shifting the native row. Test short and long labels.
+    const std::string boundedLabel="Component name";
+    const float nameWidth=ImGui::CalcTextSize(boundedLabel.c_str()).x;
+    const float countWidth=ImGui::CalcTextSize("[123]").x;
+    const ImVec2 boundedEnd(textStart.x+nameWidth+1.f,textStart.y+textHeight);
+    assert(!DrawBoundedRowLabel(dl,textStart,boundedEnd,IM_COL32_WHITE,boundedLabel));
+    assert(DrawBoundedRowLabel(dl,textStart,boundedEnd,IM_COL32_WHITE,boundedLabel,"[123]"));
+    assert(!DrawBoundedRowLabel(dl,textStart,
+        ImVec2(boundedEnd.x+countWidth+ImGui::GetStyle().ItemInnerSpacing.x,boundedEnd.y),
+        IM_COL32_WHITE,boundedLabel,"[123]"));
+    assert(DrawBoundedRowLabel(dl,textStart,textStart,IM_COL32_WHITE,boundedLabel,"[123]"));
     assert(ImGui::GetCursorScreenPos().x==cursorBefore.x&&ImGui::GetCursorScreenPos().y==cursorBefore.y);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(6,4));
     const auto rowStart=ImGui::GetCursorScreenPos();

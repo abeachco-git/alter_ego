@@ -7175,23 +7175,30 @@ static void DrawCompareCharacterProfessionIcon(ImDrawList* dl,
 
 // Use the same icon and profession color for Characters, Compare and the New
 // Build profession choices. Optional prefixes stay neutral.
-static void DrawProfessionCharacterEntry(ImDrawList* draw,
+static bool DrawProfessionCharacterEntry(ImDrawList* draw,
     ImVec2 min, ImVec2 max, const std::string& profession,
     const std::string& name, const char* prefix = nullptr,
-    bool preview = false,uint32_t iconOverride=0) {
+    bool preview = false,uint32_t iconOverride=0,
+    bool bounded=false,const std::string& trailing={}) {
     const float h = max.y - min.y;
     DrawCompareCharacterProfessionIcon(draw, min, h, profession,iconOverride);
     const float y = min.y + (h - ImGui::GetTextLineHeight()) * 0.5f;
     float x = min.x + 32.0f;
     const float right = max.x - (preview ? 29.0f : 6.0f);
-    if (right <= x) return;
+    if (right <= x) return !name.empty();
     draw->PushClipRect(ImVec2(x,min.y), ImVec2(right,max.y), true);
     if (prefix && *prefix) {
         draw->AddText(ImVec2(x,y), ImGui::GetColorU32(ImGuiCol_Text), prefix);
         x += ImGui::CalcTextSize(prefix).x;
     }
-    DrawProfessionCharacterName(draw, ImVec2(x,y), name, profession);
+    bool clipped=false;
+    if(bounded)
+        clipped=AlterEgo::UI::DrawBoundedRowLabel(draw,ImVec2(x,min.y),ImVec2(right,max.y),
+            ImGui::ColorConvertFloat4ToU32(GetProfessionColor(profession)),name,trailing);
+    else
+        DrawProfessionCharacterName(draw, ImVec2(x,y), name, profession);
     draw->PopClipRect();
+    return clipped;
 }
 
 void DrawInventoryCharacterLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& name){

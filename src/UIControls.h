@@ -135,6 +135,20 @@ inline bool DrawEllipsizedText(ImDrawList* draw,ImVec2 min,ImVec2 max,ImU32 colo
     draw->PopClipRect();
     return clipped;
 }
+// A bounded single-line label with optional right-aligned metadata. The
+// caller owns the native row, its ID, leading artwork and tooltip.
+inline bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
+    ImU32 color,const std::string& label,const std::string& trailing={}){
+    if(max.x<=min.x||max.y<=min.y)return !label.empty();
+    const float y=min.y+std::max(0.f,(max.y-min.y-ImGui::GetTextLineHeight())*.5f);
+    const float tailWidth=trailing.empty()?0.f:ImGui::CalcTextSize(trailing.c_str(),nullptr,false).x;
+    const float tailX=std::max(min.x,max.x-tailWidth);
+    const float labelRight=trailing.empty()?max.x:std::max(min.x,tailX-ImGui::GetStyle().ItemInnerSpacing.x);
+    const bool clipped=DrawEllipsizedText(draw,ImVec2(min.x,y),ImVec2(labelRight,max.y),color,label);
+    if(!trailing.empty())
+        DrawEllipsizedText(draw,ImVec2(tailX,y),max,ImGui::GetColorU32(ImGuiCol_Text),trailing);
+    return clipped;
+}
 inline void ClippedTextHint(bool hovered,const std::string& label,float available){
     if(hovered&&!label.empty()&&ImGui::CalcTextSize(label.c_str()).x>available)Hint(label.c_str());
 }

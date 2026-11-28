@@ -64,7 +64,7 @@ struct ReferenceEditorDraft {
 static ReferenceEditorDraft g_ReferenceEditor;
 static std::string g_ComponentSearch;
 static bool g_ComponentUnusedOnly = false;
-static int g_ComponentSort = 0; // Name, Usage
+static int g_ComponentSort = 0; // Name, Loadout count
 static bool g_ComponentSortAscending=true;
 static std::string g_ComponentSelectedId,g_ComponentRevealId;
 static std::string g_ComponentSelectedKind;
@@ -94,7 +94,7 @@ static AlterEgo::UI::NameActionDraft g_ComponentNameAction;
 static AlterEgo::RecordSelection::RevisionTarget g_ComponentNameTarget;
 static std::string g_ComponentNameKind;
 static std::map<std::pair<std::string,std::string>,int> g_ComponentUsageIndex;
-static std::map<std::pair<std::string,std::string>,int> g_ComponentEffectiveLoadouts;
+static std::map<std::pair<std::string,std::string>,std::vector<std::string>> g_ComponentEffectiveLoadouts;
 static std::map<std::string,AlterEgo::Composable::SkillProfessionEvidence> g_ComponentSkillOwners;
 
 
@@ -112,7 +112,7 @@ static const ComponentJson& ComponentUISnapshot() {
         g_ComponentSkillOwners.clear();
         if(AlterEgo::Composable::FromJson(cached,graph,error)){
             for(const auto& l:graph.loadouts)for(const auto& [kind,id]:AlterEgo::Composable::EffectiveRefs(graph,l))
-                ++g_ComponentEffectiveLoadouts[{kind,id}];
+                g_ComponentEffectiveLoadouts[{kind,id}].push_back(l.id);
             const auto group=graph.components.find("skills");
             if(group!=graph.components.end())for(const auto& part:group->second)
                 g_ComponentSkillOwners[part.id]=AlterEgo::Composable::SkillsOwnerEvidence(graph,part.id);
@@ -196,9 +196,13 @@ static int ComponentUIUsage(const ComponentJson& doc, const std::string& kind,
     const auto it=g_ComponentUsageIndex.find({kind,id});
     return it==g_ComponentUsageIndex.end()?0:it->second;
 }
-static int ComponentUIEffectiveLoadoutCount(const std::string& kind,const std::string& id) {
+static const std::vector<std::string>& ComponentUIEffectiveLoadoutIds(const std::string& kind,const std::string& id) {
+    static const std::vector<std::string> empty;
     const auto it=g_ComponentEffectiveLoadouts.find({kind,id});
-    return it==g_ComponentEffectiveLoadouts.end()?0:it->second;
+    return it==g_ComponentEffectiveLoadouts.end()?empty:it->second;
+}
+static int ComponentUIEffectiveLoadoutCount(const std::string& kind,const std::string& id) {
+    return static_cast<int>(ComponentUIEffectiveLoadoutIds(kind,id).size());
 }
 static std::string ComponentUIProfession(const std::string& kind,const ComponentJson& data,const std::string& id={}){
     if(AlterEgo::Composable::IsCompanionKind(kind))return AlterEgo::Composable::CompanionProfession(kind);
@@ -255,18 +259,33 @@ static std::string ComponentUIProfessionName(const std::string& kind,const Compo
 // Native selectable owns keyboard, click and context-menu behavior. The
 // profession artwork and name use the existing shared entry renderer.
 static bool ComponentUISelectable(const std::string& kind,const ComponentJson& item,
-    const std::string& suffix,const std::string& stableId,bool selected,bool defaultFocus=false){
+    const std::string& trailing,const std::string& stableId,bool selected,bool defaultFocus=false){
+    namespace UI=AlterEgo::UI;
     const auto profession=ComponentUIProfession(kind,item.at("data"),item.value("id",std::string()));
-    const auto visible=ComponentUIProfessionName(kind,item)+suffix;
+    const auto visible=ComponentUIProfessionName(kind,item);
     const bool withIcon=!profession.empty()&&(kind=="skills"||kind=="base_build"||AlterEgo::Composable::IsCompanionKind(kind));
-    const auto label=withIcon?stableId:visible+stableId;
-    const bool clicked=ImGui::Selectable(label.c_str(),selected,0,ImVec2(0,withIcon?std::max(20.f,ImGui::GetTextLineHeight()):0.f));
-    if(withIcon){
-        const auto elite=ComponentUIElite(kind,item.at("data"));
-        DrawProfessionCharacterEntry(ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),profession,visible,
-            nullptr,false,elite?2000000u+elite->id:0u);
+    const auto origin=ImGui::GetCursorScreenPos();
+    const float height=withIcon?std::max(20.f,ImGui::GetTextLineHeight()):ImGui::GetTextLineHeight();
+    const bool clicked=ImGui::Selectable(stableId.c_str(),selected,0,ImVec2(0,height));
+    bool clipped=false;
+    if(ImGui::IsItemVisible()){
+        auto* draw=ImGui::GetWindowDrawList();
+        const auto min=ImGui::GetItemRectMin();
+        const auto max=ImGui::GetItemRectMax();
+        if(withIcon){
+            const auto elite=ComponentUIElite(kind,item.at("data"));
+            clipped=DrawProfessionCharacterEntry(draw,min,max,profession,visible,
+                nullptr,false,elite?2000000u+elite->id:0u,true,trailing);
+        }else{
+            // Native selectable adds half-spacing to its hit rect; anchor
+            // plain text to the actual content origin, not that padding.
+            clipped=UI::DrawBoundedRowLabel(draw,ImVec2(origin.x,min.y),
+                ImVec2(std::max(origin.x, max.x-6.f),max.y),
+                ImGui::GetColorU32(ImGuiCol_Text),visible,trailing);
+        }
     }
     if(defaultFocus&&selected)ImGui::SetItemDefaultFocus();
+    if(clipped&&ImGui::IsItemHovered())UI::Hint(visible.c_str());
     return clicked;
 }
 static void RenderComponentProfessionLabel(const std::string& profession,const std::shared_ptr<const AlterEgo::SpecializationInfo>& elite={}){
@@ -1656,8 +1675,8 @@ static void ComponentRowMenu(const ComponentJson& doc,const std::string& kind,co
     }
     if(!reference&&mutableActions){
         ImGui::Separator();
-        const auto reason="Used by "+std::to_string(ComponentUIUsage(doc,kind,id))+" direct owner(s). Remove or replace references first.";
-        if(MenuAction("Delete",MenuIcon::Delete,ComponentUIUsage(doc,kind,id)==0,reason.c_str()))RunComponentAction(ComponentAction::Delete,kind,item);
+        const char* reason="Used by a Loadout or Equipment Set. Remove or replace it there first.";
+        if(MenuAction("Delete",MenuIcon::Delete,ComponentUIUsage(doc,kind,id)==0,reason))RunComponentAction(ComponentAction::Delete,kind,item);
     }
 }
 static void RenderComponentDeleteConfirm(const ComponentJson& doc){
@@ -1711,16 +1730,18 @@ static void RenderComponentLibrary() {
             UI::MultiFilterChoice("Component type",g_ComponentKindFilters,kinds);
         },
         [&]{g_ComponentKindFilters.clear();g_ComponentUnusedOnly=false;});
-    const char* sorts[]={"Name","Usage"};
+    const char* sorts[]={"Name","Loadout count"};
     const float gap=ImGui::GetStyle().ItemSpacing.x;
     const float checkboxWidth=ImGui::GetFrameHeight()+ImGui::CalcTextSize("Unused only").x+ImGui::GetStyle().ItemInnerSpacing.x;
     const float available=ImGui::GetContentRegionAvail().x;
     const bool oneRow=available>=checkboxWidth+24.f+2*gap+75.f;
     ImGui::SetNextItemWidth(std::max(50.f,std::min(120.f,available-24.f-gap-(oneRow?checkboxWidth+gap:0.f))));
     if(UI::Combo("##component_sort",&g_ComponentSort,sorts,IM_ARRAYSIZE(sorts)))g_ComponentSortAscending=true;
+    if(ImGui::IsItemHovered()&&g_ComponentSort==1)UI::Hint("Sort by the number of Loadouts using each component.");
     ImGui::SameLine();UI::SortDirectionButton("##component_sortdir",g_ComponentSortAscending);
     if(oneRow)ImGui::SameLine();
     ImGui::Checkbox("Unused only",&g_ComponentUnusedOnly);
+    if(ImGui::IsItemHovered())UI::Hint("Only components not used by any Loadout or Equipment Set.");
     if(!g_ComponentStatus.empty())ImGui::TextWrapped("%s",g_ComponentStatus.c_str());
     ImGui::Separator();
     struct Entry {const ComponentJson* item;ComponentBrowse::SortKey key;};
@@ -1740,7 +1761,7 @@ static void RenderComponentLibrary() {
             const int references=ComponentUIUsage(doc,kind,id);
             if(g_ComponentUnusedOnly&&references>0)continue;
             if(!AlterEgo::Search::MatchesFields(searchWords,{name,id,ComponentUIProfession(kind,item["data"],id),ComponentUIShortDescription(kind,item["data"])}))continue;
-            g.items.push_back({&item,ComponentBrowse::Key(name,id,references)});
+            g.items.push_back({&item,ComponentBrowse::Key(name,id,ComponentUIEffectiveLoadoutCount(kind,id))});
         }
         if(filtered&&g.items.empty())continue;
         std::stable_sort(g.items.begin(),g.items.end(),[&](const Entry& a,const Entry& b){
@@ -1773,15 +1794,14 @@ static void RenderComponentLibrary() {
         if(expanded)for(const auto& entry:g.items){
             const auto* item=entry.item;
             const auto id=item->value("id",std::string()),name=item->value("name",id);
-            const int users=entry.key.references;
+            const int users=entry.key.loadouts;
             ImGui::PushID(id.c_str());
             const bool selected=g_ComponentSelectedKind==kind&&g_ComponentSelectedId==id;
-            const bool clicked=ComponentUISelectable(kind,*item,"  ["+std::to_string(users)+"]","###row",selected);
+            const bool clicked=ComponentUISelectable(kind,*item,"["+std::to_string(users)+"]","###row",selected);
             if(selected&&AlterEgo::GroupBrowse::ConsumeReveal(g_ComponentRevealId,AlterEgo::GroupBrowse::PathKey({kind,id})))ImGui::SetScrollHereY(.5f);
             if((clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&!selected){
                 MarkNavigation();g_ComponentSelectedKind=kind;g_ComponentSelectedId=id;selectedMatches=true;
             }
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%d direct reference%s; %d affected Loadout(s)",users,users==1?"":"s",ComponentUIEffectiveLoadoutCount(kind,id));
             if(ImGui::BeginPopupContextItem("##component_actions")){ComponentRowMenu(doc,kind,*item);ImGui::EndPopup();}
             ImGui::PopID();
         }
@@ -1804,7 +1824,8 @@ static void RenderComponentLibrary() {
         const int usage=ComponentUIUsage(doc,kind,id);
         if(!selectedMatches)ImGui::TextDisabled("Selected component is outside current filters.");
         ImGui::TextWrapped("%s",name.c_str());
-        ImGui::TextDisabled("%s | %d reference%s | %d affected Loadout(s)",ComponentLabel(kind),usage,usage==1?"":"s",ComponentUIEffectiveLoadoutCount(kind,id));
+        const int loadoutCount=ComponentUIEffectiveLoadoutCount(kind,id);
+        ImGui::TextDisabled("%s | Used by %d Loadout%s",ComponentLabel(kind),loadoutCount,loadoutCount==1?"":"s");
         if(kind=="base_build"||AlterEgo::Composable::IsCompanionKind(kind))RenderComponentProfessionLabel(ComponentUIProfession(kind,item->at("data"),id),ComponentUIElite(kind,item->at("data")));
         if(kind=="skills"){
             auto profession=ComponentUIProfession(kind,item->at("data"),id);
@@ -1829,8 +1850,8 @@ static void RenderComponentLibrary() {
         action("Copy",ComponentAction::Copy,true);
         if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy portable component including preserved imported fields.");
         UI::SameLineIfActionFits("Delete");
-        const auto reason="Used by "+std::to_string(usage)+" direct owner(s). Remove or replace references first.";
-        if(UI::AvailableActionButton("Delete",UI::ButtonRole::CompactDestructive,usage==0,reason.c_str()))
+        const char* reason="Used by a Loadout or Equipment Set. Remove or replace it there first.";
+        if(UI::AvailableActionButton("Delete",UI::ButtonRole::CompactDestructive,usage==0,reason))
             RunComponentAction(ComponentAction::Delete,kind,*item);
         ImGui::Separator();
         AlterEgo::UI::BeginChild("##component_detail_scroll",ImVec2(0,0),false);
@@ -1860,7 +1881,8 @@ static void RenderComponentLibrary() {
                 const auto* candidate=ComponentUIFind(doc,kind,other);
                 if(!candidate)continue;
                 ImGui::PushID(other.c_str());
-                ImGui::TextWrapped("%s (%d references)",candidate->value("name",other).c_str(),ComponentUIUsage(doc,kind,other));
+                const int count=ComponentUIEffectiveLoadoutCount(kind,other);
+                ImGui::TextWrapped("%s (%d Loadout%s)",candidate->value("name",other).c_str(),count,count==1?"":"s");
                 if(AlterEgo::UI::Button("Consolidate into selected",ImVec2(0,0),AlterEgo::UI::ButtonRole::Destructive)) {
                     pendingSource=other;pendingSurvivor=id;pendingKind=kind;pendingRevision=revision;
                     ImGui::OpenPopup("Confirm consolidation");
@@ -1891,37 +1913,34 @@ static void RenderComponentLibrary() {
         RenderComponentInventory(kind, item->at("data"));
         ImGui::Spacing();
         ImGui::TextDisabled("Used by (select to open):");
-        bool anyUsage = false;
-        if (doc.contains("loadouts") && doc["loadouts"].is_array()) {
-            for (const auto& loadout : doc["loadouts"]) {
-                if (!loadout.is_object() || !loadout.contains("refs") ||
-                    !loadout["refs"].is_object()) continue;
-                const auto& refs = loadout["refs"];
-                if (!refs.contains(kind) || !refs[kind].is_string() ||
-                    refs[kind].get<std::string>() != id) continue;
-                anyUsage = true;
-                const auto& meta = loadout.value("metadata", ComponentJson::object());
-                const std::string loadoutName = meta.is_object()
-                    ? meta.value("name", loadout.value("id", std::string()))
-                    : loadout.value("id", std::string());
-                ImGui::PushID(loadout.value("id", std::string()).c_str());
-                if (ImGui::Selectable(loadoutName.c_str(), false)) {
-                    RequestLibraryRecord(0,loadout.value("id",std::string{}));
-                }
-                ImGui::PopID();
+        bool anyUsage=false;
+        const auto& effectiveIds=ComponentUIEffectiveLoadoutIds(kind,id);
+        if(!effectiveIds.empty()){
+            ImGui::TextUnformatted("Loadouts");
+            for(const auto& loadout:doc.at("loadouts")){
+                const auto loadoutId=loadout.value("id",std::string());
+                if(std::find(effectiveIds.begin(),effectiveIds.end(),loadoutId)==effectiveIds.end())continue;
+                anyUsage=true;
+                const bool inherited=loadout.at("refs").value(kind,std::string())!=id;
+                const auto name=loadout.at("metadata").value("name",loadoutId);
+                ImGui::PushID("usage_loadout");ImGui::PushID(loadoutId.c_str());
+                if(UI::SelectableOption((name+(inherited?" (via set)":"")+"###usage").c_str()))
+                    RequestLibraryRecord(0,loadoutId);
+                ImGui::PopID();ImGui::PopID();
             }
         }
-        if(doc.contains("equipment_sets"))for(const auto& set:doc.at("equipment_sets")) {
+        bool setHeading=false;
+        if(doc.contains("equipment_sets"))for(const auto& set:doc.at("equipment_sets")){
             if(set.at("refs").value(kind,std::string())!=id)continue;
             anyUsage=true;
+            if(!setHeading){ImGui::TextUnformatted("Equipment Sets");setHeading=true;}
             const auto setId=set.value("id",std::string());
-            if(AlterEgo::UI::SelectableOption((set.value("name",setId)+" (Equipment Set)##"+setId).c_str())) {
+            ImGui::PushID("usage_set");ImGui::PushID(setId.c_str());
+            if(UI::SelectableOption((set.value("name",setId)+"###usage").c_str()))
                 RequestLibraryRecord(3,setId);
-            }
-            for(const auto& l:doc.at("loadouts"))if(l.value("equipment_set_id",std::string())==setId)
-                ImGui::TextDisabled("  %s (via set)",l.at("metadata").value("name",l.value("id",std::string())).c_str());
+            ImGui::PopID();ImGui::PopID();
         }
-        if (!anyUsage) ImGui::TextDisabled("No Loadouts or equipment sets reference this component.");
+        if(!anyUsage)ImGui::TextDisabled("No Loadouts or Equipment Sets use this component.");
         ImGui::Separator();
         if (AlterEgo::UI::BeginCombo("Assign to Loadout##component_attach",
                               "Select Loadout...")) {
