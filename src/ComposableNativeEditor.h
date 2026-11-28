@@ -98,25 +98,22 @@ static void RenderComponentSkillSpecialization(ComponentJson& data,const std::st
     }
 }
 static void ComponentNativeSkillBar(ComponentJson& data, const char* key,
-                                    const char* title,
                                     const std::string& profession,
                                     const std::vector<uint32_t>& specs,
                                     bool allowAnySpec) {
     namespace SE=AlterEgo::SkillEdit;
     const bool aquatic=std::string(key)=="aquatic_skills";
     ImGui::PushID(key);
-    if(ImGui::TreeNodeEx("##bar",ImGuiTreeNodeFlags_DefaultOpen,"%s",title)){
-        const auto evidence=SE::ReadPaletteEvidence(data);
-        const bool missing=!data.contains(key);
-        if(!missing&&!data[key].is_object()){
-            ImGui::TextDisabled("Unsupported skill format; existing value preserved.");
-        }else{
-            const auto slots=SE::JsonPaletteDisplayBar(data.value(key,ComponentJson::object()),evidence,aquatic);
-            RenderSkillEditorBar(slots,ICON_SIZE,profession,specs,allowAnySpec,aquatic,true,[&](int slot,uint32_t next){
-                SE::SetJsonSlotWithPaletteEvidence(data,aquatic,slot,next);
-            });
-        }
-        ImGui::TreePop();
+    RenderSkillSectionHeader(aquatic);
+    const auto evidence=SE::ReadPaletteEvidence(data);
+    const bool missing=!data.contains(key);
+    if(!missing&&!data[key].is_object()){
+        ImGui::TextDisabled("Unsupported skill format; existing value preserved.");
+    }else{
+        const auto slots=SE::JsonPaletteDisplayBar(data.value(key,ComponentJson::object()),evidence,aquatic);
+        RenderSkillEditorBar(slots,ICON_SIZE,profession,specs,allowAnySpec,aquatic,true,[&](int slot,uint32_t next){
+            SE::SetJsonSlotWithPaletteEvidence(data,aquatic,slot,next);
+        });
     }
     ImGui::PopID();
 }
@@ -1036,9 +1033,9 @@ static void RenderComponentNativeEditor(const std::string& kind,
         const bool qualified=elite&&(!*elite||ComponentUIElite("skills",data));
         if(!qualified)ImGui::TextDisabled("Choose a verified specialization to edit skills.");
         const auto specs=AlterEgo::SkillEdit::EligibleEliteIds(qualified?elite:std::nullopt);
-        ComponentNativeSkillBar(data, "skills", "Terrestrial skills",
+        ComponentNativeSkillBar(data, "skills",
                                 qualified?profession:std::string{}, specs, false);
-        ComponentNativeSkillBar(data, "aquatic_skills", "Aquatic skills",
+        ComponentNativeSkillBar(data, "aquatic_skills",
                                 qualified?profession:std::string{}, specs, false);
         if(const auto inactive=AlterEgo::SkillEdit::ReadInactivePalettes(data))
             RenderInactiveRevenantOrder(*inactive,AlterEgo::SkillEdit::ReadInactiveLegendContext(data),ICON_SIZE);
