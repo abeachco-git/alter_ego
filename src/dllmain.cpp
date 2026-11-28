@@ -6877,11 +6877,12 @@ static uint32_t GetGearSlotIconItemId(const AlterEgo::SavedBuild& build, const s
 }
 
 // Open the gear customize dialog for a specific slot
+static bool GearSlotBlocked(const AlterEgo::SavedBuild& b,const std::string& slot);
 static void OpenGearDialog(const std::string& buildId, const std::string& slot,
                            const AlterEgo::BuildGearSlot& current) {
+    if(!g_LibEditMode||g_EditDraft.id!=buildId||GearSlotBlocked(g_EditDraft,slot))return;
     g_GearDialogFocus.Request();
     if(g_GearDialogOpen)return; // Focus the existing draft; never silently replace it.
-    if(!g_LibEditMode||g_EditDraft.id!=buildId)return;
     g_GearDialogDraft=g_EditDraft;
     g_GearDialogBaseline=AlterEgo::GW2API::EditorBuildSnapshot(g_GearDialogDraft);
     g_GearDialogDirty=false;
@@ -8042,6 +8043,7 @@ static void ApplyGearClipboard(AlterEgo::SavedBuild& b,const std::string& slot,c
     MarkGearEditDirty(b);
 }
 static void ClearGearSlot(AlterEgo::SavedBuild& b,const std::string& slot,GearCopyField field) {
+    if(GearSlotBlocked(b,slot))return;
     if (slot == "Relic") { b.relic_id = 0; b.relic_name.clear(); b.gear.erase(slot); MarkGearEditDirty(b); return; }
     if (IsArmorSlot(slot) && (field == GearCopyField::All || field == GearCopyField::Upgrade)) ExpandSharedRune(b);
     auto it = b.gear.find(slot);
@@ -8986,15 +8988,7 @@ struct ComponentGearCardActions {
 };
 static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool editable,
         const ComponentGearCardActions* component=nullptr) {
-    // Check if off-hand is blocked by a two-handed main hand
-    bool disabled = false;
-    if (strcmp(slot, "WeaponA2") == 0 || strcmp(slot, "WeaponB2") == 0) {
-        const char* mainSlot = (strcmp(slot, "WeaponA2") == 0) ? "WeaponA1" : "WeaponB1";
-        auto mhIt = build.gear.find(mainSlot);
-        if (mhIt != build.gear.end() && !mhIt->second.weapon_type.empty()) {
-            disabled = IsWeaponTwoHanded(build.profession, mhIt->second.weapon_type);
-        }
-    }
+    const bool disabled=GearSlotBlocked(build,slot);
 
     auto it = build.gear.find(slot);
     // Source builds can have an explicit, usable stat name before the item
