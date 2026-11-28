@@ -561,8 +561,10 @@ int case_selector_context(int, char**) {
     disclosureFrame(outside,false,false,false,1.4f);
     // Content-sized group uses its owning results window, not a second
     // scroll owner. Verify real wheel routing, not just scrollbar existence.
-    ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0;
+    ScopedResultsWheel recovery;
+    ImVec2 wheelPoint;float scroll=0,maxScroll=0,groupHeight=0,headerY=0,step=0;
     auto wheelFrame=[&](ImVec2 mouse,float wheel,bool expanded){
+        recovery.BeginFrame();
         io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=wheel;
         io.DeltaTime=1.f/60.f;ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,300));
@@ -572,6 +574,8 @@ int case_selector_context(int, char**) {
         headerY=ImGui::GetCursorScreenPos().y;
         ImGui::TextUnformatted("GW2 Today");ImGui::Separator();
         BeginAnchoredListResults("##results");
+        recovery.Update();
+        step=std::floor(std::min(5.f*ImGui::GetFontSize(),ImGui::GetCurrentWindow()->InnerRect.GetHeight()*.67f));
         const auto p=ImGui::GetCursorScreenPos();
         wheelPoint=ImVec2(p.x+40,p.y+60+ImGui::GetScrollY());
         AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
@@ -593,6 +597,15 @@ int case_selector_context(int, char**) {
     const auto mouse=wheelPoint;
     wheelFrame(mouse,0,true);wheelFrame(mouse,-2,true);wheelFrame(mouse,0,true);
     assert(scroll>0&&headerY==dayY);
+    const float nativePos=scroll;
+    recovery.Observe(-120);wheelFrame(mouse,0,true);wheelFrame(mouse,0,true);
+    assert(std::abs(scroll-nativePos-step)<=1.f);
+    const float rawPos=scroll;
+    recovery.Observe(-120);wheelFrame(mouse,-1,true);wheelFrame(mouse,0,true);
+    assert(std::abs(scroll-rawPos-step)<=1.f); // native + raw must not double
+    wheelFrame(outside,0,true);const float outsidePos=scroll;
+    recovery.Observe(-120);wheelFrame(outside,0,true);wheelFrame(outside,0,true);
+    assert(scroll==outsidePos);
     wheelFrame(mouse,0,false);wheelFrame(outside,0,false);wheelFrame(outside,0,false);
     assert(groupHeight<expandedHeight&&maxScroll==0);
     // The canonical native ellipsis draws inside the supplied label bounds
