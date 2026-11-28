@@ -233,12 +233,19 @@ inline bool DiscardRequested(const char* popup,bool requested,bool dirty,bool pe
     if(decision==CloseDecision::ConfirmDiscard)ImGui::OpenPopup(popup);
     bool discard=false;
     if(BeginConfirmationModal(popup,"Discard changes","Keep editing")){
-        ImGui::TextWrapped("%s",message);
-        const auto action=ActionFooter("discard",true,"Discard changes","Keep editing",ButtonRole::Destructive);
-        if(action==EditAction::Save){discard=true;ImGui::CloseCurrentPopup();}
-        else if(action==EditAction::Cancel||EditorEscape()){
+        // A transaction may become pending after the confirmation was
+        // opened. In that case cancel the stale close intent, never discard.
+        if(pending){
             if(keptEditing)*keptEditing=true;
             ImGui::CloseCurrentPopup();
+        }else{
+            ImGui::TextWrapped("%s",message);
+            const auto action=ActionFooter("discard",true,"Discard changes","Keep editing",ButtonRole::Destructive);
+            if(action==EditAction::Save){discard=true;ImGui::CloseCurrentPopup();}
+            else if(action==EditAction::Cancel||EditorEscape()){
+                if(keptEditing)*keptEditing=true;
+                ImGui::CloseCurrentPopup();
+            }
         }
         ImGui::EndPopup();
     }

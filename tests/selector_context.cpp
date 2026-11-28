@@ -358,6 +358,21 @@ int case_selector_context(int, char**) {
     assert(std::abs(ImGui::GetItemRectMax().y-(y+available))<=3.f+ImGui::GetStyle().ItemSpacing.y);
     ImGui::End();ImGui::Render();
     }
+    // A save that begins after a dirty-close confirmation has opened
+    // cancels that confirmation without approving discard.
+    {
+        ImGui::NewFrame();
+        BeginWindow("Pending discard test");
+        bool kept=false;
+        assert(!DiscardRequested("Leave?##pending_discard",true,true,false,"Discard?",&kept));
+        assert(ImGui::IsPopupOpen("Leave?##pending_discard")&&!kept);
+        ImGui::End();ImGui::Render();
+        ImGui::NewFrame();
+        BeginWindow("Pending discard test");
+        assert(!DiscardRequested("Leave?##pending_discard",false,true,true,"Discard?",&kept));
+        assert(kept&&!ImGui::IsPopupOpen("Leave?##pending_discard"));
+        ImGui::End();ImGui::Render();
+    }
     // Exercise the shared background policy in the native ImGui context.
     assert(ClampWindowTransparency(-1)==0&&ClampWindowTransparency(100)==80);
     assert(ClampWindowTransparency(25)==25);
