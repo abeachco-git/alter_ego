@@ -143,6 +143,8 @@ The main window has shared Back/Forward controls, mouse side buttons and Alt+Lef
 
 ### Editor transaction convention
 
+Standalone Sigils and aquatic weapon previews use individually scoped position cards with exact item artwork, wrapped names, position-specific entity context and a single icon/name hit target. Possible positions are distinguished from known physical capacity; out-of-bound recorded positions remain visible without enabling invalid edits. Independent Sigils never infer equipped weapon type from another component or imported non-owned fields.
+
 The native and Loadout infusion position menus share typed position capture, paste and fill policy. Copy retains exact ID and flexible attribute evidence, Paste modifies an existing position within the physical bound, and Fill This Item requires verified socket count and refuses to truncate excess imported positions. Independent component ownership and explicit clear/removal are preserved; group actions remain scoped to the owning draft.
 
 Standalone Weapons cards and their context actions, child launch/apply and group mutations use the same physical offhand blocking policy as Loadouts. A known two-handed mainhand prevents customization, paste and removal through the blocked offhand editor, while recorded evidence and entity copy remain available. Standalone Sigils and Infusions do not inherit physical constraints from another component or Loadout. Unknown imported data is preserved.

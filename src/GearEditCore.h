@@ -75,6 +75,13 @@ inline int SigilCapacity(const std::string& slot,bool twoHanded,bool blocked=fal
     if(slot=="WeaponA1"||slot=="WeaponB1")return twoHanded?2:1;
     return 0;
 }
+// Capacity is a physical bound, not proof of an equipped weapon. Retain
+// the second recorded position even when it exceeds known capacity.
+struct SigilPositionLayout {int possible=0,displayed=0;bool verified=false;};
+inline SigilPositionLayout PlanSigilPositions(const std::string& slot,bool typeVerified,bool twoHanded,bool firstRecorded,bool secondRecorded){
+    const int possible=SigilCapacity(slot,typeVerified?twoHanded:true);
+    return {possible,std::max(possible,secondRecorded?2:firstRecorded?1:0),typeVerified};
+}
 template<class T> std::vector<T> FillPattern(const std::vector<T>& pattern, int capacity) {
     std::vector<T> result;
     if (pattern.empty()) return result;

@@ -8177,13 +8177,14 @@ static void RenderGearEditContext(AlterEgo::SavedBuild& b,const std::string& slo
 }
 
 
-static bool RenderGearFieldCard(const char* id,ImVec2 pos,float width,float height,bool selected){
+static bool RenderGearFieldCard(const char* id,ImVec2 pos,float width,float height,bool selected,bool interactive=true){
     auto* draw=ImGui::GetWindowDrawList();
     const ImVec2 end(pos.x+width,pos.y+height);
     draw->AddRectFilled(pos,end,selected?IM_COL32(50,60,70,200):IM_COL32(35,35,40,150),3.f);
     draw->AddRect(pos,end,selected?IM_COL32(100,160,220,255):IM_COL32(60,60,60,180),3.f);
     ImGui::SetCursorScreenPos(pos);
-    return ImGui::InvisibleButton(id,ImVec2(width,height));
+    if(interactive)return ImGui::InvisibleButton(id,ImVec2(width,height));
+    ImGui::Dummy(ImVec2(width,height));return false;
 }
 // Shared customization layout: the current fields and the active catalog are
 // different concepts. Standalone component windows use this same focused
@@ -8987,7 +8988,7 @@ struct ComponentGearCardActions {
     uint32_t icon=0;
     std::string label;
     std::vector<std::string> lines;
-    bool recorded=false,selected=false,upgradeOnly=false;
+    bool recorded=false,selected=false,upgradeOnly=false,separateSigils=false;
 };
 static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool editable,
         const ComponentGearCardActions* component=nullptr) {
@@ -9156,8 +9157,10 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
     text.Line(line1,line1Col);
     if (!isRelicSlot && it != build.gear.end()) {
         text.Line(it->second.rune,IM_COL32(153,153,255,255));
-        text.Line(it->second.sigil,IM_COL32(153,153,255,255));
-        text.Line(it->second.sigil2,IM_COL32(153,153,255,255));
+        if(!component||!component->separateSigils){
+            text.Line(it->second.sigil,IM_COL32(153,153,255,255));
+            text.Line(it->second.sigil2,IM_COL32(153,153,255,255));
+        }
     }
     if(component)for(const auto& line:component->lines)text.Line(line,IM_COL32(160,225,255,255));
     if(component&&component->context){text.ContextTarget();AlterEgo::UI::EntityContext("##saved_gear_text",component->context);}

@@ -291,16 +291,16 @@ static std::string g_ComponentCatalogSearch;
 static std::string g_ComponentStatSearch;
 // Same current-field card as Gear Customize. The standalone popup owns
 // its catalog and retains native JSON-only mutation and clipboard actions.
-static bool RenderNativeGearFieldCard(const std::string& label,uint32_t icon,bool selected){
+static bool RenderNativeGearFieldCard(const std::string& label,uint32_t icon,bool selected,bool interactive,bool reserveIcon){
     const auto pos=ImGui::GetCursorScreenPos();
     const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
-    const float iconSize=icon?24.f:0.f;
+    const float iconSize=(icon||reserveIcon)?24.f:0.f;
     const float wrap=std::max(1.f,width-12.f-(iconSize?iconSize+6.f:0.f));
     const float height=std::max(30.f,std::max(iconSize,ImGui::CalcTextSize(label.c_str(),nullptr,false,wrap).y)+8.f);
-    const bool clicked=RenderGearFieldCard("##native_field",pos,width,height,selected);
+    const bool clicked=RenderGearFieldCard("##native_field",pos,width,height,selected,interactive);
     auto* draw=ImGui::GetWindowDrawList();
-    if(icon){
-        const auto info=AlterEgo::GW2API::GetItemInfo(icon);
+    if(iconSize>0.f){
+        const auto info=icon?AlterEgo::GW2API::GetItemInfo(icon):nullptr;
         auto* texture=info?AlterEgo::IconManager::GetOrRequestIcon(icon,info->icon_url):nullptr;
         const ImVec2 at(pos.x+4.f,pos.y+(height-iconSize)*.5f);
         if(texture&&texture->Resource)draw->AddImage(texture->Resource,at,ImVec2(at.x+iconSize,at.y+iconSize));
@@ -524,8 +524,8 @@ static bool ComponentGearApply(ComponentJson& part,const std::string& kind,const
     if(!ComponentGearCanPaste(part,kind,slot,clip,profession))return false;
     const std::string type=part.contains("weapon_type")&&part["weapon_type"].is_string()?part["weapon_type"].get<std::string>():std::string{};
     const bool weapon=IsWeaponSlot(slot);
-    const bool knownTwo=weapon&&!type.empty()&&IsWeaponTwoHanded(profession,type);
-    const bool knownWeapon=weapon&&!type.empty();
+    const bool knownWeapon=weapon&&kind=="aquatic"&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(type)&&AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(slot,type);
+    const bool knownTwo=knownWeapon&&IsWeaponTwoHanded(profession,type);
     int capacity=1;
     bool capacityVerified=false;
     if(clip.field==GearCopyField::Upgrade&&weapon){
@@ -648,7 +648,10 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
 
     };
     ImGui::TextDisabled("Select a slot to customize; right-click for actions.");
-    RenderComponentGearCards(kind,data,profession,choose,menu,g_ComponentGearSelectedSlot);
+    RenderComponentGearCards(kind,data,profession,choose,menu,g_ComponentGearSelectedSlot,[&](const std::string& slot,int i){
+        choose(slot);
+        if(g_ComponentGearOpenRequested)g_ComponentGearPickerField=i?"sigil2_id":"sigil_id";
+    });
     if(data.contains("gear")&&data.at("gear").is_object())
         for(const auto& slot:AlterEgo::Composable::Presentation::SortedGearSlots(data.at("gear"))){
             if(std::find(std::begin(kNativeGearSlots),std::end(kNativeGearSlots),slot)!=std::end(kNativeGearSlots))continue;
@@ -722,9 +725,10 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
             ImGui::TextUnformatted("Sigil 1");
             ComponentNativeCatalogChoice(item, "sigil_id", "sigil", "sigils",panel);
             const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
-            const int capacity=AlterEgo::GearEdit::SigilCapacity(slot,type.empty()||IsWeaponTwoHanded(profession,type));
+            const bool known=water&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(type)&&AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(slot,type);
+            const int capacity=AlterEgo::GearEdit::PlanSigilPositions(slot,known,known&&IsWeaponTwoHanded(profession,type),false,false).possible;
             if(capacity>=2){
-                ImGui::TextUnformatted(type.empty()&&!water?"Sigil 2 (capacity unverified)":"Sigil 2");
+                ImGui::TextUnformatted(!known?"Sigil 2 (capacity unverified)":"Sigil 2");
                 ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils",panel);
             }else if(item.contains("sigil2_id")||item.contains("sigil2")){
                 ImGui::TextDisabled("Recorded second sigil exceeds known capacity; retained.");
@@ -781,7 +785,8 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
             }
             if(kind=="sigils"||(water&&weapon)){
                 const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
-                const int capacity=AlterEgo::GearEdit::SigilCapacity(slot,type.empty()||IsWeaponTwoHanded(profession,type));
+                const bool known=water&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(type)&&AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(slot,type);
+            const int capacity=AlterEgo::GearEdit::PlanSigilPositions(slot,known,known&&IsWeaponTwoHanded(profession,type),false,false).possible;
                 ComponentNativeNumber(item, "sigil_id", "Sigil 1 ID");
                 ComponentNativeText(item, "sigil", "Sigil 1 name");
                 if(capacity>=2){

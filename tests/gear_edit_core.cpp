@@ -127,6 +127,16 @@ int case_gear_edit_core(int, char**) {
     assert(ResolveSocketCapacity(2,0).limit==0&&ResolveSocketCapacity(2,0).verified);
     assert(SigilCapacity("WeaponA2",true)==1&&SigilCapacity("WeaponA1",true)==2);
     assert(SigilCapacity("WeaponAquaticA",false)==2&&SigilCapacity("Ring1",true)==0);
+    const auto possibleMain=PlanSigilPositions("WeaponA1",false,false,false,false);
+    assert(possibleMain.possible==2&&possibleMain.displayed==2&&!possibleMain.verified);
+    const auto recordedOffhand=PlanSigilPositions("WeaponA2",false,false,true,true);
+    assert(recordedOffhand.possible==1&&recordedOffhand.displayed==2&&!recordedOffhand.verified);
+    const auto oneHand=PlanSigilPositions("WeaponB1",true,false,true,true);
+    assert(oneHand.possible==1&&oneHand.displayed==2&&oneHand.verified);
+    assert(PlanSigilPositions("WeaponAquaticB",true,true,false,false).possible==2);
+    assert(PlanSigilPositions("AquaticA",false,false,false,false).displayed==2);
+    assert(AlterEgo::EquipmentChoice::KnownPhysicalWeaponType("LongBow"));
+    assert(!AlterEgo::EquipmentChoice::KnownPhysicalWeaponType("unrecognized"));
     // Physical offhand blocking is scoped to the owner of the weapon
     // configuration, never to independent shared upgrades.
     int physicalChecks=0;

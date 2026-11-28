@@ -44,6 +44,8 @@ Standalone offhand regression: `equipment.gear_edit_core` verifies that the shar
 
 Infusion position parity: `equipment.gear_edit_core` covers exact and flexible clipboard capture, existing-position paste, refusal to create a position, known capacity bounds, refusal to fill an unverified or over-capacity item, and verified fill. Live: compare Copy/Paste/Fill This Item/Clear and entity actions between both editors, including aquatic slots and repeated mode changes. Ensure unknown extensions and untouched positions survive.
 
+Sigil position regression: `equipment.gear_edit_core` covers possible unknown main/offhand positions, retained excess positions under known one-hand bounds, aquatic aliases and unknown weapon type. Live: inspect both positions independently in Sigils and Aquatic previews/editors; exercise icons, names, tooltip, exact entity actions, empty/unresolved and out-of-bound records, and targeted picker activation at wide and narrow widths.
+
 ## CI maintenance
 
 The Windows workflow uses ccache for both native regression compilation and

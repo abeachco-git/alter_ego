@@ -340,9 +340,52 @@ static AlterEgo::SavedBuild ComponentGearDisplay(const std::string& kind,const C
         }
     return build;
 }
+static bool RenderNativeGearFieldCard(const std::string& label,uint32_t icon,bool selected,bool interactive=true,bool reserveIcon=false);
+static void RenderComponentSigilPositions(const std::string& slot,const ComponentJson* part,
+    const AlterEgo::BuildGearSlot* item,bool ownsWeapon,const std::string& profession,
+    const std::function<void(int)>& choose,bool selected){
+    using namespace AlterEgo;
+    if(part&&!part->is_object()){ImGui::TextDisabled("Unrecognized recorded positions; retained.");return;}
+    const auto has=[&](const char* id,const char* name){return part&&(part->contains(id)||part->contains(name));};
+    const auto type=ownsWeapon&&item?item->weapon_type:std::string{};
+    const bool known=EquipmentChoice::KnownPhysicalWeaponType(type)&&EquipmentChoice::WeaponEnvironmentAllowed(slot,type);
+    const auto layout=GearEdit::PlanSigilPositions(slot,known,known&&IsWeaponTwoHanded(profession,type),
+        has("sigil_id","sigil"),has("sigil2_id","sigil2"));
+    for(int i=0;i<layout.displayed;++i){
+        ImGui::PushID(i);
+        const char* idField=i?"sigil2_id":"sigil_id";
+        const char* nameField=i?"sigil2":"sigil";
+        const bool recorded=has(idField,nameField);
+        const bool valid=!part||
+            ((!part->contains(idField)||(part->at(idField).is_number_integer()&&part->at(idField)>=0&&part->at(idField)<=UINT32_MAX))&&
+             (!part->contains(nameField)||part->at(nameField).is_string()));
+        const uint32_t id=valid&&part?TooltipCore::FieldId(*part,idField):0;
+        const std::string stored=valid&&part?part->value(nameField,std::string{}):std::string{};
+        const auto info=id?GW2API::GetItemInfo(id):nullptr;
+        const auto name=info&&!info->name.empty()?info->name:stored;
+        const bool possible=i<layout.possible;
+        std::string label="Sigil "+std::to_string(i+1);
+        if(!possible)label+=" (outside capacity)";
+        else if(!layout.verified)label+=" (possible)";
+        label+=": "+(!valid?std::string("Unresolved stored position"):!name.empty()?name:id?std::string("Item metadata pending"):recorded?std::string("No item recorded"):std::string("Not recorded"));
+        const bool editable=possible&&valid&&bool(choose);
+        if(RenderNativeGearFieldCard(label,id,selected,editable,true)&&editable)choose(i);
+        if(ImGui::IsItemHovered()){
+            if(info)RenderInstalledUpgradeTooltip(*info);
+            else UI::Hint(!possible?"Recorded outside the physical bound; retained.":!layout.verified?
+                "Possible position; equipped weapon capacity is not verified.":label.c_str());
+        }
+        UI::EntityContext("##sigil_position_actions",[&]{
+            const auto entity=ItemMenuEntity(i?"Sigil 2":"Sigil 1",id,stored);
+            if(entity.Visible())RenderGearEntityMenu(entity,{}, {},{}, {},editable);
+            if(editable&&UI::MenuAction("Edit Position",UI::MenuIcon::Edit))choose(i);
+        });
+        ImGui::PopID();
+    }
+}
 static void RenderComponentGearCards(const std::string& kind,const ComponentJson& data,const std::string& profession,
         const std::function<void(const std::string&)>& choose={},const std::function<void(const std::string&)>& context={},
-        const std::string& selected={}){
+        const std::string& selected={},const std::function<void(const std::string&,int)>& chooseSigil={}){
     auto build=ComponentGearDisplay(kind,data,profession);
     AlterEgo::UI::EquipmentLayout("##component_cards",true,[&](const char* raw){
         std::string slot=raw;
@@ -360,7 +403,6 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
         if(found!=build.gear.end()){
             const auto& item=found->second;
             if(kind=="runes")actions.icon=item.rune_id;
-            else if(kind=="sigils")actions.icon=item.sigil_id?item.sigil_id:item.sigil2_id;
             else if(kind=="infusions"&&!item.infusion_ids.empty())actions.icon=item.infusion_ids.front();
             else actions.icon=item.item_id;
         }
@@ -386,7 +428,23 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
             actions.icon=build.relic_id;
             if(!context&&(build.relic_id||!build.relic_name.empty()))actions.context=[&]{RenderSavedGearEntityMenu(nullptr,true,build.relic_id,build.relic_name);};
         }
-        RenderBuildGearSlot(build,slot.c_str(),false,&actions);
+        const bool sigilPositions=kind=="sigils"||(kind=="aquatic"&&AlterEgo::EquipmentChoice::IsAquaticWeaponSlot(slot));
+        actions.separateSigils=sigilPositions;
+        if(kind=="sigils"){
+            ImGui::PushID(slot.c_str());
+            ImGui::TextColored(AlterEgo::UI::SectionGold,"%s",actions.label.c_str());
+            if(actions.context)AlterEgo::UI::EntityContext("##component_slot_context",actions.context);
+            ImGui::PopID();
+        }else RenderBuildGearSlot(build,slot.c_str(),false,&actions);
+        if(sigilPositions){
+            ImGui::PushID(slot.c_str());
+            std::function<void(int)> onChoose;
+            if(chooseSigil&&!blocked)onChoose=[&](int i){chooseSigil(slot,i);};
+            else if(choose&&!blocked)onChoose=[&](int){choose(slot);};
+            RenderComponentSigilPositions(slot,recorded?&gear->at(slot):nullptr,
+                found!=build.gear.end()?&found->second:nullptr,kind=="aquatic",profession,onChoose,actions.selected);
+            ImGui::PopID();
+        }
     },[](const char* title,int){RenderSectionHeader(title,AlterEgo::UI::SectionGold);},AlterEgo::EquipmentChoice::ComponentSections(kind));
 }
 

@@ -51,6 +51,10 @@ inline constexpr PhysicalWeaponType PhysicalWeaponTypes[]={
     {"Staff",false,false,true},{"Sword",true,true,false},{"Torch",false,true,false},
     {"Trident",false,false,true},{"Warhorn",false,true,false}
 };
+inline bool KnownPhysicalWeaponType(const std::string& type){
+    for(const auto& entry:PhysicalWeaponTypes)if(type==entry.name)return true;
+    return type=="LongBow"||type=="ShortBow";
+}
 // A deliberate weapon type change invalidates the old exact physical item.
 // Aquatic weapons never remove a terrestrial offhand. A repeated selection
 // must not discard captured IDs, upgrades or other recorded fields.
