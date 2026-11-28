@@ -694,7 +694,7 @@ using LegendCanonical=std::function<uint32_t(uint32_t)>;
 using LegendEliteContextLookup=std::function<SkillEdit::EliteContext(const std::array<uint32_t,3>&)>;
 inline bool ValidateEditedRevenantContext(const Document& before,const Document& after,
     const LegendEliteContextLookup& context,const LegendCanonical& canonical,std::string& error,
-    const SkillEdit::StanceUtilityResolver& resolve={}){
+    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={}){
     // Manual changes may preserve existing records or permute a positively
     // qualified utility group. Other membership/variant edits remain barred.
     std::map<std::string,std::vector<LegendPaletteContext>> reordered;
@@ -709,6 +709,21 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         if(data.contains("legend_codes"))result["legend_codes"]=data.at("legend_codes");
         return result;
     };
+    // Without original palette context, only a unanimous verified source
+    // owner establishes the specialization of the captured configuration.
+    const auto sourceThird=[&](const std::string& id)->std::optional<uint32_t>{
+        std::optional<uint32_t> third;
+        for(const auto& owner:before.loadouts){
+            const auto* stance=DirectComponent(before,owner,"legends");
+            if(!stance||stance->id!=id)continue;
+            const auto* base=DirectComponent(before,owner,"base_build");
+            if(!base||base->data.value("profession",std::string())!="Revenant")return std::nullopt;
+            const auto specs=SkillEdit::ContextSpecializations(base->data);
+            if(!context||!context(specs)||!specs[2]||(third&&*third!=specs[2]))return std::nullopt;
+            third=specs[2];
+        }
+        return third;
+    };
     const auto group=after.components.find("legends");
     if(group!=after.components.end())for(const auto& part:group->second){
         const auto payload=recorded(part.data);
@@ -716,7 +731,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         if(prior){
             if(recorded(prior->data)!=payload&&
                 !SkillEdit::RecordedStanceUtilityPermutation(permutationPayload(prior->data),permutationPayload(part.data),
-                    resolve,canonical,reordered[part.id]))
+                    resolve,canonical,reordered[part.id],reverse,sourceThird(prior->id)))
                 return Fail(error,"Recorded Stances allow only verified utility permutations; other skill configuration edits are not qualified.");
             continue;
         }
@@ -725,7 +740,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         if(old==before.components.end()||std::none_of(old->second.begin(),old->second.end(),[&](const auto& candidate){
             if(recorded(candidate.data)==payload&&candidate.data.value("legend_codes",Json::array())==part.data.value("legend_codes",Json::array()))return true;
             std::vector<LegendPaletteContext> qualified;
-            if(!SkillEdit::RecordedStanceUtilityPermutation(permutationPayload(candidate.data),permutationPayload(part.data),resolve,canonical,qualified))return false;
+            if(!SkillEdit::RecordedStanceUtilityPermutation(permutationPayload(candidate.data),permutationPayload(part.data),resolve,canonical,qualified,reverse,sourceThird(candidate.id)))return false;
             reordered[part.id]=std::move(qualified);return true;
         }))return Fail(error,"Cannot create arbitrary stance skill or palette evidence.");
     }

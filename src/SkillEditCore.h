@@ -417,9 +417,11 @@ template<class Json> uint32_t ThirdSpecialization(const Json& raw) {
 // The existing resolver is not pair-aware for Alliance/Entity variants.
 using StanceUtilityResolver=std::function<uint32_t(uint16_t,uint32_t,int,int)>;
 using StanceCanonical=std::function<uint32_t(uint32_t)>;
+using StanceUtilityReverse=std::function<uint16_t(uint32_t,uint32_t,int,int)>;
 template<class Json> std::optional<LegendPaletteContext> ReorderRecordedStanceUtilities(
     Json& data,size_t env,bool inactive,const std::array<size_t,3>& order,
-    const StanceUtilityResolver& resolve,const StanceCanonical& canonical){
+    const StanceUtilityResolver& resolve,const StanceCanonical& canonical,
+    const StanceUtilityReverse& reverse={},std::optional<uint32_t> ownerThird=std::nullopt){
     if(env>1||!resolve||!canonical||!data.is_object())return std::nullopt;
     auto sorted=order;std::sort(sorted.begin(),sorted.end());
     if(sorted!=std::array<size_t,3>{0,1,2}||order==sorted)return std::nullopt;
@@ -443,10 +445,32 @@ template<class Json> std::optional<LegendPaletteContext> ReorderRecordedStanceUt
             ids[i]=resolve(palettes[i],second,static_cast<int>(env),static_cast<int>(i+1));
         }
     }else{
-        if(!active||!data.contains(key)||!data.at(key).is_object())return std::nullopt;
+        if((data.contains("rev_active_palettes")&&!active)||!data.contains(key)||!data.at(key).is_object())return std::nullopt;
         const auto& bar=data.at(key);
         if(!bar.contains("utilities")||!bar.at("utilities").is_array()||bar.at("utilities").size()!=3)return std::nullopt;
         const auto slots=JsonDisplayBar(bar);
+        // A captured skill order need not have native wire provenance. Require
+        // a known owner, complete distinct membership and positive forward/
+        // reverse resolution in every old and new slot. These temporary
+        // palettes qualify the edit only; they are never stored as evidence.
+        if(!HasPaletteBarEvidence(active,env!=0)){
+            if(!reverse||!ownerThird||!*ownerThird)return std::nullopt;
+            context={first,second,*ownerThird};
+            if(!KnownLegendPaletteContext(context))return std::nullopt;
+            for(size_t i=0;i<3;++i)ids[i]=slots[i+1].id;
+            auto distinct=ids;std::sort(distinct.begin(),distinct.end());
+            if(!distinct[0]||distinct[0]==distinct[1]||distinct[1]==distinct[2])return std::nullopt;
+            for(size_t i=0;i<3;++i){
+                const auto id=ids[order[i]];
+                const int oldSlot=static_cast<int>(order[i]+1),newSlot=static_cast<int>(i+1);
+                const auto oldPalette=reverse(id,first,static_cast<int>(env),oldSlot);
+                const auto newPalette=reverse(id,first,static_cast<int>(env),newSlot);
+                if(!oldPalette||!newPalette||resolve(oldPalette,first,static_cast<int>(env),oldSlot)!=id||
+                    resolve(newPalette,first,static_cast<int>(env),newSlot)!=id)return std::nullopt;
+            }
+            for(size_t i=0;i<3;++i)data[key]["utilities"][i]=ids[order[i]];
+            return context;
+        }
         const auto& row=(*active)[env*5+1];
         context={row[2],row[3],row[4]};
         for(size_t i=0;i<3;++i){
@@ -482,7 +506,8 @@ template<class Json> std::optional<LegendPaletteContext> ReorderRecordedStanceUt
 // must remain byte-equivalent. Used by final graph admission as well as UI.
 template<class Json> bool RecordedStanceUtilityPermutation(const Json& before,const Json& after,
     const StanceUtilityResolver& resolve,const StanceCanonical& canonical,
-    std::vector<LegendPaletteContext>& contexts){
+    std::vector<LegendPaletteContext>& contexts,const StanceUtilityReverse& reverse={},
+    std::optional<uint32_t> ownerThird=std::nullopt){
     contexts.clear();
     if(!before.is_object()||!after.is_object()||
         before.value("legend_codes",Json::array())!=after.value("legend_codes",Json::array()))return false;
@@ -504,7 +529,7 @@ template<class Json> bool RecordedStanceUtilityPermutation(const Json& before,co
         std::array<size_t,3> order={0,1,2};
         while(std::next_permutation(order.begin(),order.end())){
             auto candidate=working;
-            const auto context=ReorderRecordedStanceUtilities(candidate,env,inactive,order,resolve,canonical);
+            const auto context=ReorderRecordedStanceUtilities(candidate,env,inactive,order,resolve,canonical,reverse,ownerThird);
             if(context&&group(candidate)==group(after)){
                 working=std::move(candidate);contexts.push_back(*context);matched=true;break;
             }

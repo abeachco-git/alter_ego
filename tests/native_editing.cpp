@@ -456,6 +456,35 @@ int case_native_editing(int,char**) {
         assert(Composable::CopyEditedForLoadout(candidate,"order","legends","private-order","Private order",changed,error));
         assert(Composable::ValidateEditedRevenantContext(graph,candidate,context,canonical,error,resolve));
         assert(Composable::Find(candidate,"legends",stance)->data==original);
+        // A captured bar with no native evidence can reorder only with
+        // positive contextual resolution. No native bytes are manufactured.
+        auto capturedRaw=raw;capturedRaw.erase("rev_active_palettes");
+        Composable::Document captured;assert(PutLoadout(captured,capturedRaw,error));
+        const auto capturedId=captured.loadouts.front().refs.at("legends");
+        const auto capturedOriginal=Composable::Find(captured,"legends",capturedId)->data;
+        const auto reverse=[&](uint32_t id,uint32_t legend,int env,int slot)->uint16_t{
+            for(uint16_t palette=101;palette<=103;++palette)
+                if(resolve(palette,legend,env,slot)==id)return palette;
+            return 0;
+        };
+        auto wireless=capturedOriginal;
+        assert(!SkillEdit::ReorderRecordedStanceUtilities(wireless,0,false,{1,0,2},resolve,canonical,reverse));
+        assert(wireless==capturedOriginal);
+        assert(SkillEdit::ReorderRecordedStanceUtilities(wireless,0,false,{1,0,2},resolve,canonical,reverse,34));
+        assert(wireless["skills"]["utilities"]==Json::array({1102,1101,1103}));
+        assert(!wireless.contains("rev_active_palettes"));
+        assert(wireless["aquatic_skills"]==capturedOriginal["aquatic_skills"]);
+        assert(wireless["inactive_rev_skills"]==capturedOriginal["inactive_rev_skills"]);
+        auto wirelessGraph=captured;Composable::Find(wirelessGraph,"legends",capturedId)->data=wireless;
+        assert(Composable::ValidateEditedRevenantContext(captured,wirelessGraph,context,canonical,error,resolve,reverse));
+        assert(!Composable::ValidateEditedRevenantContext(captured,wirelessGraph,context,canonical,error,resolve));
+        auto bad=wireless;bad["skills"]["utilities"][0]=999;
+        Composable::Find(wirelessGraph,"legends",capturedId)->data=bad;
+        assert(!Composable::ValidateEditedRevenantContext(captured,wirelessGraph,context,canonical,error,resolve,reverse));
+        wirelessGraph=captured;
+        assert(Composable::CopyEditedForLoadout(wirelessGraph,"order","legends","private-wireless","Private captured order",wireless,error));
+        assert(Composable::ValidateEditedRevenantContext(captured,wirelessGraph,context,canonical,error,resolve,reverse));
+        assert(Composable::Find(wirelessGraph,"legends",capturedId)->data==capturedOriginal);
         // A mismatching second owner prevents shared mutation, even if the
         // first owner qualifies. The existing imported graph is not rewritten.
         auto mixed=graph;

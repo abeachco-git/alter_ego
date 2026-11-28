@@ -2847,7 +2847,7 @@ namespace AlterEgo {
         }
         if(validateSkillEdit&&!Composable::ValidateEditedRevenantContext(before,next,GW2API::RevenantEliteContext,
             [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error,
-            GW2API::ResolveEditableRevenantPalette)){
+            GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
         }

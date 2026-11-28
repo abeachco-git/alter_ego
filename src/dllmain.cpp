@@ -7923,7 +7923,12 @@ static bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,b
     if(inactive){
         const auto values=SkillEdit::ReadInactivePalettes(data);
         if(!values||!HasInactivePaletteGroup(*values,env))return false;
-    }else if(!SkillEdit::HasPaletteBarEvidence(SkillEdit::ReadPaletteEvidence(data),env!=0))return false;
+    }else if(!SkillEdit::HasPaletteBarEvidence(SkillEdit::ReadPaletteEvidence(data),env!=0)){
+        const auto slots=SkillEdit::JsonDisplayBar(data.value(env?"aquatic_skills":"skills",nlohmann::json::object()));
+        if(!slots[1].id||!slots[2].id||!slots[3].id)return false;
+    }
+    const auto ownerThird=!ownerThirds.empty()&&ownerThirds.front()&&std::all_of(ownerThirds.begin(),ownerThirds.end(),
+        [&](const auto& third){return third==ownerThirds.front();})?ownerThirds.front():std::nullopt;
     ImGui::PushID(static_cast<int>(env));ImGui::PushID(inactive?"inactive_order":"active_order");
     const auto label=inactive?(env?"Reorder aquatic inactive utilities":"Reorder terrestrial inactive utilities"):"Reorder utilities";
     if(RenderActionButton(label))ImGui::OpenPopup("##utility_order");
@@ -7934,7 +7939,8 @@ static bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,b
             auto candidate=data;
             std::array<size_t,3> order={0,1,2};std::swap(order[swap],order[swap+1]);
             const auto qualified=SkillEdit::ReorderRecordedStanceUtilities(candidate,env,inactive,order,
-                GW2API::ResolveEditableRevenantPalette,[](uint32_t id){return CanonicalCompanionIdentity(true,id);});
+                GW2API::ResolveEditableRevenantPalette,[](uint32_t id){return CanonicalCompanionIdentity(true,id);},
+                GW2API::ResolveRevenantSkillPalette,ownerThird);
             const bool allowed=qualified&&!ownerThirds.empty()&&std::all_of(ownerThirds.begin(),ownerThirds.end(),
                 [&](const auto& third){return third&&*third==(*qualified)[2];});
             if(!allowed)continue;
@@ -7950,8 +7956,7 @@ static bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,b
 }
 static void RenderLoadoutStanceUtilityActions(AlterEgo::SavedBuild& draft,size_t env,bool inactive){
     using namespace AlterEgo;
-    if(inactive?(!draft.inactive_rev_skills||!HasInactivePaletteGroup(*draft.inactive_rev_skills,env)):
-        !SkillEdit::HasPaletteBarEvidence(draft.rev_active_palettes,env!=0))return;
+    if(inactive&&(!draft.inactive_rev_skills||!HasInactivePaletteGroup(*draft.inactive_rev_skills,env)))return;
     auto raw=RevenantTypedContext(draft,draft.CompanionSlots(true));
     raw["legend_codes"]=draft.CompanionPayload(true);
     if(!RenderRecordedStanceUtilityActions(raw,env,inactive,{QualifiedStanceOwnerThird(
