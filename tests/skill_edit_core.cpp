@@ -452,6 +452,17 @@ int case_skill_edit_core(int,char**) {
         const auto bar=DisplayBar(TestBar{0,{2,0,4},0},1u|16u);
         assert(bar[0].evidence==SlotEvidence::Empty&&bar[1].id==2);
         assert(bar[2].evidence==SlotEvidence::Unrecorded&&bar[4].evidence==SlotEvidence::Empty);
+        // Optional read-only aquatic sections omit absent/empty selections
+        // but must display positive and unresolved recorded selections.
+        assert(HasSkillSelection(bar));
+        std::array<DisplaySlot,5> absent{};
+        assert(!HasSkillSelection(absent));
+        absent[0]=SlotDisplay(0,true);
+        assert(!HasSkillSelection(absent));
+        absent[4]={0,SlotEvidence::Unresolved};
+        assert(HasSkillSelection(absent));
+        absent[4]=SlotDisplay(47);
+        assert(HasSkillSelection(absent));
         const auto partial=JsonDisplayBar(J{{"heal",0},{"utilities",J::array({17,-1})}});
         assert(partial[0].evidence==SlotEvidence::Empty&&partial[1].id==17);
         assert(partial[2].evidence==SlotEvidence::Unrecorded&&partial[3].evidence==SlotEvidence::Unrecorded);
