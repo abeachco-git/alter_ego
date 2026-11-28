@@ -73,6 +73,11 @@ inline bool BeginWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags fla
     ImGui::GetCurrentWindow()->StateStorage.SetBool(EditorBackgroundKey(),role==BackgroundRole::Editor);
     return visible;
 }
+// Persistent draft windows are modeless, protected and non-collapsible.
+// Only a real confirmation or transient choice uses the popup stack.
+inline bool BeginEditorWindow(const char* name,bool* open=nullptr,ImGuiWindowFlags flags=0){
+    return BeginWindow(name,open,flags|ImGuiWindowFlags_NoCollapse,BackgroundRole::Editor);
+}
 // Local decorative backing for compact status surfaces in ordinary windows.
 // No new item, cursor movement, hit target, style override or popup changes.
 inline void DrawProtectedBackground(ImVec2 min,ImVec2 max,float rounding=3.f){
@@ -221,7 +226,7 @@ inline bool EditorEscape(){
 // Call at the owning window's stable ID scope every frame. No data is discarded
 // until the caller receives true, including when a nested draft is dirty.
 inline bool DiscardRequested(const char* popup,bool requested,bool dirty,bool pending=false,
-    const char* message="Your unsaved changes will be lost."){
+    const char* message="Your unsaved changes will be lost.",bool* keptEditing=nullptr){
     using namespace AlterEgo::EditorLifecycle;
     const auto decision=RequestClose(requested,dirty,pending);
     if(decision==CloseDecision::Close)return true;
@@ -231,7 +236,10 @@ inline bool DiscardRequested(const char* popup,bool requested,bool dirty,bool pe
         ImGui::TextWrapped("%s",message);
         const auto action=ActionFooter("discard",true,"Discard changes","Keep editing",ButtonRole::Destructive);
         if(action==EditAction::Save){discard=true;ImGui::CloseCurrentPopup();}
-        else if(action==EditAction::Cancel||EditorEscape())ImGui::CloseCurrentPopup();
+        else if(action==EditAction::Cancel||EditorEscape()){
+            if(keptEditing)*keptEditing=true;
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
     }
     return discard;

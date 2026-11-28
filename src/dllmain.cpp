@@ -8209,7 +8209,7 @@ static void RenderGearCustomizeDialog() {
     ImGui::SetNextWindowSize(ImVec2(540, 440), ImGuiCond_FirstUseEver);
     g_GearDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
-    if (!AlterEgo::UI::BeginWindow("Customize##GearDialog", &windowOpen, ImGuiWindowFlags_NoCollapse,AlterEgo::UI::BackgroundRole::Editor)) {
+    if (!AlterEgo::UI::BeginEditorWindow("Customize##GearDialog", &windowOpen)) {
         ImGui::End();
         return;
     }
@@ -8579,8 +8579,7 @@ static void RenderSaveToLibraryDialog() {
     AlterEgo::UI::ContentSizedWindow(420.f);
     g_SaveLibDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
-    if (!AlterEgo::UI::BeginWindow("Save to Library##SaveLibDialog", &windowOpen,
-            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize,AlterEgo::UI::BackgroundRole::Editor)) {
+    if (!AlterEgo::UI::BeginEditorWindow("Save to Library##SaveLibDialog", &windowOpen,ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::End();
         return;
     }
@@ -12358,7 +12357,6 @@ static void RenderBuildLibrary() {
                 pendingItemId, pendingItemTarget, pendingItemAfter);
         if(moved)SaveSession();
     }
-    RenderComponentUIEditor();
     ProcessComponentUICommand();
 }
 
@@ -17738,6 +17736,7 @@ void AddonRender() {
     RenderLibraryImportDialog();
     RenderLibraryBackupUI();
     if constexpr (AlterEgo::BuildRelay::Enabled) RenderShareRelayPopups();
+    RenderComponentUIEditor();
     RenderReferenceEditor();
     RenderLoadoutSaveReview();
     ProcessComponentUICommand();

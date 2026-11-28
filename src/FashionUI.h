@@ -216,8 +216,7 @@ static void RenderFashionDialog() {
     ImGui::SetNextWindowSizeConstraints(ImVec2(475, 310), ImVec2(FLT_MAX, FLT_MAX));
     g_FashionDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
-    if (!AlterEgo::UI::BeginWindow("Save Fashion##ae_fashion", &windowOpen,
-        ImGuiWindowFlags_NoCollapse,AlterEgo::UI::BackgroundRole::Editor)) {
+    if (!AlterEgo::UI::BeginEditorWindow("Save Fashion##ae_fashion", &windowOpen)) {
         ImGui::End();
         return;
     }

@@ -10,7 +10,7 @@
 // an editor opens. It never lives in canonical v3 component data.
 static std::string g_ComponentGearSelectedSlot;
 static std::string g_ComponentGearRemovalPending;
-static bool g_ComponentGearOpenRequested=false;
+static bool g_ComponentGearOpenRequested=false,g_ComponentSlotOpen=false;
 static AlterEgo::GearEdit::ComponentSlotDraft g_ComponentSlotDraft;
 static std::string g_ComponentGearPickerField,g_ComponentGearPickerSearch;
 static uint32_t g_ComponentGearPickerExactInfusion=0;
@@ -571,12 +571,14 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     static ComponentJson copiedSlot;
     static std::string copiedKind,copiedFrom;
     auto choose=[&](const std::string& slot){
+        if(g_ComponentSlotOpen)return;
         if(!ComponentNativeSlotAllowed(kind,slot)&&!(data.contains("gear")&&data.at("gear").contains(slot)))return;
         g_ComponentGearSelectedSlot=slot;g_ComponentGearRemovalPending.clear();g_ComponentGearOpenRequested=true;
         g_ComponentCatalogSearch.clear();g_ComponentStatSearch.clear();
         g_ComponentGearPickerField.clear();g_ComponentGearPickerSearch.clear();
     };
     auto menu=[&](const std::string& slot){
+            if(g_ComponentSlotOpen)return;
             const bool present=data.contains("gear")&&data.at("gear").contains(slot);
             const auto empty=ComponentJson::object();
             const auto& recorded=present?data.at("gear").at(slot):empty;
@@ -630,12 +632,18 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         }
     if(g_ComponentGearOpenRequested){
         g_ComponentGearOpenRequested=false;
-        if(g_ComponentSlotDraft.Begin(data,g_ComponentGearSelectedSlot))ImGui::OpenPopup("Customize equipment##component_slot");
+        if(g_ComponentSlotDraft.Begin(data,g_ComponentGearSelectedSlot)){
+            g_ComponentSlotOpen=true;
+            ImGui::SetWindowFocus("Customize equipment##component_slot");
+        }
     }
-    if(!ImGui::IsPopupOpen("Customize equipment##component_slot"))return;
+}
+static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kind,const std::string& profession){
+    if(!g_ComponentSlotOpen)return;
     const auto display=ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowSize(ImVec2(std::min(540.f,std::max(1.f,display.x-24.f)),std::min(440.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
-    if(!ImGui::BeginPopupModal("Customize equipment##component_slot",nullptr))return;
+    bool windowOpen=true;
+    if(!AlterEgo::UI::BeginEditorWindow("Customize equipment##component_slot",&windowOpen)){ImGui::End();return;}
     auto& parent=data;
     {
     auto& data=g_ComponentSlotDraft.working;
@@ -784,12 +792,12 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     if(action==AlterEgo::UI::EditAction::Save){
         parent=g_ComponentSlotDraft.Result();
         g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
-        ImGui::CloseCurrentPopup();
-    }else if(AlterEgo::UI::DiscardRequested("Discard slot changes?",action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape(),dirty)){
+        g_ComponentSlotOpen=false;
+    }else if(AlterEgo::UI::DiscardRequested("Discard slot changes?",!windowOpen||action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape(),dirty)){
         g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
-        ImGui::CloseCurrentPopup();
+        g_ComponentSlotOpen=false;
     }
-    ImGui::EndPopup();
+    ImGui::End();
 }
 
 static bool ComponentInfusionProjection(const ComponentJson& data,AlterEgo::SavedBuild& b) {

@@ -474,7 +474,7 @@ static bool ComponentUIStartEditor(const std::string& mode,
     g_ComponentStatSearch.clear();
     g_ComponentGearSelectedSlot.clear();
     g_ComponentGearRemovalPending.clear();
-    g_ComponentGearOpenRequested=false;g_ComponentSlotDraft={};
+    g_ComponentGearOpenRequested=false;g_ComponentSlotOpen=false;g_ComponentSlotDraft={};
     g_ComponentInfusionSlotDraft.reset();g_ComponentInfusionTotalsDraft.reset();
     g_ComponentEditorSaveQueued = false;
     g_ComponentEditorName = component
@@ -540,6 +540,14 @@ static std::string ComponentUIRegeneratedName(const std::string& kind,const std:
     return AlterEgo::Composable::FromJson(ComponentUISnapshot(),doc,error)?
         AlterEgo::Composable::UniqueComponentName(doc,kind,proposed,id):proposed;
 }
+static bool ComponentEditorDirty(){
+    const bool creating=g_ComponentEditorMode=="create"||g_ComponentEditorMode=="duplicate"||g_ComponentEditorMode=="copy_for_loadout";
+    return g_ComponentEditorNameOrigin!=g_ComponentEditorInitialNameOrigin||
+        g_ComponentEditorDraft!=g_ComponentEditorBaseline||
+        (!g_ComponentEditorAutoName&&g_ComponentEditorName!=g_ComponentEditorInitialName)||
+        (!creating&&g_ComponentEditorName!=g_ComponentEditorInitialName)||
+        (g_ComponentSlotOpen&&g_ComponentSlotDraft.Changed());
+}
 static void RenderComponentUIEditor() {
     using API=AlterEgo::GW2API;
     if(!g_ComponentNameTarget.id.empty()){
@@ -564,8 +572,6 @@ static void RenderComponentUIEditor() {
             },generate,ComponentLabel(g_ComponentNameKind));
         if(!ImGui::IsPopupOpen("Name Component##component_name_action")&&!g_ComponentNameAction.pending)g_ComponentNameTarget={};
     }
-    if (g_ComponentEditorOpen && !ImGui::IsPopupOpen("Component editor##ae_components"))
-        ImGui::OpenPopup("Component editor##ae_components");
     if(!g_ComponentEditorOpen)return;
     const auto display=ImGui::GetIO().DisplaySize;
     const ImVec2 maxSize(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
@@ -582,10 +588,14 @@ static void RenderComponentUIEditor() {
     ImGui::SetNextWindowSize(ImVec2(std::min(natural.x,maxSize.x),std::min(natural.y,maxSize.y)),ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(340.f,maxSize.x),std::min(240.f,maxSize.y)),maxSize);
     bool windowOpen=true;
-    if (!ImGui::BeginPopupModal("Component editor##ae_components",&windowOpen)){
+    const bool childOpen=g_ComponentSlotOpen;
+    if (!AlterEgo::UI::BeginEditorWindow("Component editor##ae_components",&windowOpen,childOpen?ImGuiWindowFlags_NoInputs:0)){
         if(!windowOpen)g_ComponentCloseRequested=true;
+        ImGui::End();
+        RenderComponentSlotEditor(g_ComponentEditorDraft,g_ComponentEditorKind,ComponentNativeProfession(g_ComponentEditorKind,g_ComponentEditorId,g_ComponentEditorDraft));
         return;
     }
+    if(childOpen)ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
 
     const int uses = ComponentUIUsage(ComponentUISnapshot(), g_ComponentEditorKind,g_ComponentEditorId);
     const int effective=ComponentUIEffectiveLoadoutCount(g_ComponentEditorKind,g_ComponentEditorId);
@@ -713,7 +723,7 @@ static void RenderComponentUIEditor() {
                     ImGui::Text("%s (%lld uses)", match.name.c_str(), static_cast<long long>(match.users));
                     if (g_ComponentEditorMode == "create" || g_ComponentEditorMode == "copy_for_loadout") {
                         ImGui::SameLine();
-                        if (RenderActionButton("Use Existing##component_editor") && ComponentUIEditorCanCommit()) {
+                        if (RenderActionButton("Use Existing##component_editor") && !childOpen && ComponentUIEditorCanCommit()) {
                             if (g_ComponentEditorMode == "create") {
                                 ComponentUIOpenLibrary(g_ComponentEditorKind, match.id);
                             } else {
@@ -731,8 +741,7 @@ static void RenderComponentUIEditor() {
                             g_ComponentEditorOpen = false;
                             ImGui::PopID();
                             ImGui::EndChild();
-                            ImGui::CloseCurrentPopup();
-                            ImGui::EndPopup();
+                            ImGui::End();
                             return;
                         }
                     }
@@ -761,14 +770,11 @@ static void RenderComponentUIEditor() {
         ImGui::EndChild();
     }
     const bool creating=g_ComponentEditorMode=="create"||g_ComponentEditorMode=="duplicate"||g_ComponentEditorMode=="copy_for_loadout";
-    const bool dirty=g_ComponentEditorNameOrigin!=g_ComponentEditorInitialNameOrigin||
-        g_ComponentEditorDraft!=g_ComponentEditorBaseline||
-        (!g_ComponentEditorAutoName&&g_ComponentEditorName!=g_ComponentEditorInitialName)||
-        (!creating&&g_ComponentEditorName!=g_ComponentEditorInitialName);
+    const bool dirty=ComponentEditorDirty();
     const bool named=!AlterEgo::Composable::ComponentNameKey(g_ComponentEditorName).empty();
     const bool skillReady=(g_ComponentEditorKind!="skills"||ComponentSkillsDraftReady(g_ComponentEditorDraft))&&
         (g_ComponentEditorKind!="base_build"||ComponentBaseDraftReady(g_ComponentEditorDraft));
-    const bool canSave=AlterEgo::EditorLifecycle::CanSave(!editorStale&&named&&g_ComponentEditorDraft.is_object()&&skillReady,dirty,creating,g_ComponentEditorSaveQueued);
+    const bool canSave=AlterEgo::EditorLifecycle::CanSave(!childOpen&&!editorStale&&named&&g_ComponentEditorDraft.is_object()&&skillReady,dirty,creating,g_ComponentEditorSaveQueued);
     const auto editAction=AlterEgo::UI::SaveCancel("component_editor",canSave,"Save",
         editorStale?"Library changed. Cancel and reopen.":!named?"Enter a component name.":!skillReady?"Choose a profession compatible with the recorded component and owners.":"No changes to save.",
         g_ComponentEditorSaveQueued,footerError.c_str());
@@ -796,15 +802,17 @@ static void RenderComponentUIEditor() {
             g_ComponentCommand = std::move(cmd);
             g_ComponentEditorSaveQueued = true;
             g_ComponentEditorOpen = false;
-            ImGui::CloseCurrentPopup();
         }
     }
-    const bool closeRequested=g_ComponentCloseRequested||editAction==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape();
+    if(childOpen)ImGui::PopItemFlag();
+    const bool closeRequested=!childOpen&&(!windowOpen||g_ComponentCloseRequested||editAction==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape());
     g_ComponentCloseRequested=false;
     if(g_ComponentEditorOpen&&AlterEgo::UI::DiscardRequested("Discard component changes?",closeRequested,dirty,g_ComponentEditorSaveQueued)){
-        g_ComponentEditorOpen=false;ImGui::CloseCurrentPopup();
+        g_ComponentEditorOpen=false;g_ComponentSlotOpen=false;
     }
-    ImGui::EndPopup();
+    ImGui::End();
+    if(g_ComponentEditorOpen&&g_ComponentSlotOpen)
+        RenderComponentSlotEditor(g_ComponentEditorDraft,g_ComponentEditorKind,ComponentNativeProfession(g_ComponentEditorKind,g_ComponentEditorId,g_ComponentEditorDraft));
 }
 static bool ComponentUICompatible(const ComponentJson& doc,
                                   const ComponentJson& target,
@@ -1115,17 +1123,19 @@ static bool ApplyParentReferenceDraft(ReferenceEditorDraft& e){
     g_InfusionSlotDraft.reset();g_InfusionTotalsDraft.reset();
     g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear();g_LibDetailsFetched=false;MarkEditDirty();return true;
 }
+static bool ReferenceEditorDirty(const ReferenceEditorDraft& e){
+    return e.refs!=e.originalRefs||e.inherited!=e.originalInherited||(e.isSet?e.name!=e.originalName:e.setId!=e.originalSet||e.fashionId!=e.originalFashion);
+}
 static void RenderReferenceEditor(){
     using namespace AlterEgo;
     auto& e=g_ReferenceEditor;
     if(!e.open)return;
     const char* popup=e.newSet?"New Equipment Set###ae_reference_editor":e.isSet?"Edit Equipment Set###ae_reference_editor":"Edit Loadout Components###ae_reference_editor";
-    if(!ImGui::IsPopupOpen(popup))ImGui::OpenPopup(popup);
     UI::ContentSizedWindow(580.f);
     bool windowOpen=true;
-    if(!ImGui::BeginPopupModal(popup,&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
+    if(!UI::BeginEditorWindow(popup,&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
         if(!windowOpen)e.closeRequested=true;
-        return;
+        ImGui::End();return;
     }
     const auto& doc=ComponentUISnapshot();
     const auto* owner=e.isSet?ComponentUIFindSet(doc,e.id):ComponentUIFindLoadout(doc,e.id);
@@ -1142,7 +1152,7 @@ static void RenderReferenceEditor(){
         ImGui::Spacing();ImGui::TextWrapped("Save changes the shared set for %d linked Loadout(s). Removing a category preserves its previous selection on each Loadout.",users);
         if(adding&&users)ImGui::Checkbox("Replace independent selections in linked Loadouts",&e.confirmed);
     }
-    const bool dirty=e.refs!=e.originalRefs||e.inherited!=e.originalInherited||(e.isSet?e.name!=e.originalName:e.setId!=e.originalSet||e.fashionId!=e.originalFashion);
+    const bool dirty=ReferenceEditorDirty(e);
     const bool valid=!stale&&dirty&&(!e.isSet||(!e.refs.empty()&&!Composable::ComponentNameKey(e.name).empty()&&(!adding||!users||e.confirmed)));
     if(e.isSet&&e.refs.empty())ImGui::TextDisabled("Include at least one equipment category.");
     if(e.parentDraft)ImGui::TextWrapped("Apply stages selections in the Loadout draft. The top Save commits all changes; Cancel discards them.");
@@ -1151,16 +1161,16 @@ static void RenderReferenceEditor(){
         e.queued,e.error.c_str());
     if(action==UI::EditAction::Save){
         if(e.parentDraft){
-            if(ApplyParentReferenceDraft(e)){e.open=false;ImGui::CloseCurrentPopup();}
+            if(ApplyParentReferenceDraft(e))e.open=false;
         }else{
             g_ComponentCommand={e.newSet?ComponentUICommand::CreateSet:e.isSet?ComponentUICommand::SaveSetDraft:ComponentUICommand::SaveReferences,e.id,"",e.setId,e.name,
                 ComponentJson{{"refs",e.refs},{"fashion",e.fashionId}},e.revision};
-            e.queued=true;e.open=false;ImGui::CloseCurrentPopup();
+            e.queued=true;e.open=false;
         }
     }
-    const bool closeRequested=e.closeRequested||action==UI::EditAction::Cancel||UI::EditorEscape();e.closeRequested=false;
-    if(e.open&&UI::DiscardRequested("Discard reference changes?",closeRequested,dirty,e.queued)){e={};ImGui::CloseCurrentPopup();}
-    ImGui::EndPopup();
+    const bool closeRequested=!windowOpen||e.closeRequested||action==UI::EditAction::Cancel||UI::EditorEscape();e.closeRequested=false;
+    if(e.open&&UI::DiscardRequested("Discard reference changes?",closeRequested,dirty,e.queued))e={};
+    ImGui::End();
 }
 // Read-only references share the same menu/action dispatcher as the Components collection.
 static void RenderReferencePreviewRow(const ComponentJson& doc,const std::string& kind,const std::string& ref,
@@ -1484,7 +1494,7 @@ static void RenderComponentLibrary() {
     using namespace AlterEgo;
     const auto& doc=ComponentUISnapshot();
     if(!doc.contains("components")||!doc["components"].is_object()){
-        ImGui::TextDisabled("Component library is not available.");RenderComponentUIEditor();return;
+        ImGui::TextDisabled("Component library is not available.");return;
     }
     if(g_ComponentPendingKind>=0&&g_ComponentPendingKind<IM_ARRAYSIZE(kComponentKinds)){
         const std::string kind=kComponentKinds[g_ComponentPendingKind].kind;
@@ -1782,7 +1792,6 @@ static void RenderComponentLibrary() {
     }
     ImGui::EndChild();
     RenderComponentDeleteConfirm(doc);
-    RenderComponentUIEditor();
 }
 
 static std::string g_EquipmentSetSearch;
@@ -1927,7 +1936,6 @@ static void RenderEquipmentSetLibrary() {
         }else if(action==UI::EditAction::Cancel||UI::EditorEscape()){g_SetDeleteTarget={};ImGui::CloseCurrentPopup();}
         ImGui::EndPopup();
     }
-    RenderComponentUIEditor();
 }
 
 static void ProcessComponentUICommand() {
