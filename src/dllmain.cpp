@@ -4146,7 +4146,7 @@ static void RenderInactiveRevenantOrder(const AlterEgo::InactiveLegendPalettes& 
             const auto slots=SkillEdit::InactiveUtilityDisplay(values,(*provenance)[env],env,GW2API::ResolveRevenantPalette);
             RenderSkillBarPreview(slots,size,env!=0,1);
         }else ImGui::TextDisabled("%s",verdict==InactiveContextVerdict::Different?
-            ""Stance context changed; original order retained":"Original stance context unverified");
+            "Stance context changed; original order retained":"Original stance context unverified");
         ImGui::PopID();
     }
 }
