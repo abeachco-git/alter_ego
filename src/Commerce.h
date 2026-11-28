@@ -7,7 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <optional>
-#include "SkinSearchCore.h"
+#include "CommercePriceCore.h"
 
 namespace Skinventory {
 
@@ -24,6 +24,7 @@ namespace Skinventory {
     struct SkinPriceStatus {
         std::optional<PriceInfo> price;
         bool mapped=false,pending=false;
+        SkinQuoteCoverage coverage=SkinQuoteCoverage::NoMapping;
         int64_t retry_at=0;
         std::string detail;
     };
@@ -43,7 +44,7 @@ namespace Skinventory {
         static void FetchPricesForSkins(const std::vector<uint32_t>& skin_ids,bool manual=false);
 
         // Thread-safe cached price snapshot. Empty if not fetched yet.
-        static std::optional<PriceInfo> GetPrice(uint32_t skin_id);
+        static std::optional<PriceInfo> GetPrice(uint32_t skin_id,bool verifiedOnly=false);
 
         // Get vendor price for a skin (0 if not a vendor skin). In copper.
         static int GetVendorPrice(uint32_t skin_id);

@@ -149,15 +149,15 @@ namespace Skinventory {
         },[finish]{finish(true);});
     }
 
-    std::optional<PriceInfo> Commerce::GetPrice(uint32_t skin_id) {
+    std::optional<PriceInfo> Commerce::GetPrice(uint32_t skin_id,bool verifiedOnly) {
         std::lock_guard<std::mutex> lock(s_mutex);
         const auto mapping=s_skin_to_item.find(skin_id);
         const auto old=s_prices.find(skin_id);
         if(mapping==s_skin_to_item.end()||mapping->second.empty()){
             if(s_item_map_ready)return PriceInfo{};
-            return old==s_prices.end()?std::nullopt:std::optional<PriceInfo>(old->second);
+            return verifiedOnly||old==s_prices.end()?std::nullopt:std::optional<PriceInfo>(old->second);
         }
-        return SelectSkinPrice(mapping->second,itemPrices,old==s_prices.end()?std::nullopt:std::optional<PriceInfo>(old->second));
+        return SelectSkinPrice(mapping->second,itemPrices,verifiedOnly||old==s_prices.end()?std::nullopt:std::optional<PriceInfo>(old->second));
     }
 
     int Commerce::GetVendorPrice(uint32_t skin_id) {
@@ -259,11 +259,14 @@ namespace Skinventory {
         if(map.state!=ItemMapState::Ready){out.detail=map.detail;return out;}
         std::vector<uint32_t> candidates;
         {std::lock_guard<std::mutex> lock(s_mutex);const auto it=s_skin_to_item.find(skin_id);if(it!=s_skin_to_item.end())candidates=it->second;}
-        out.price=GetPrice(skin_id);out.mapped=!candidates.empty();
+        const auto verified=GetPrice(skin_id,true);
+        out.price=verified?verified:GetPrice(skin_id);out.mapped=!candidates.empty();
         if(!out.mapped){out.detail="No known Trading Post item";return out;}
         const auto now=NowUnix();
+        out.coverage=ClassifySkinQuote(verified,now,PriceTTL);
         for(auto id:candidates){const auto s=GetItemPriceStatus(id);out.pending|=s.pending;out.retry_at=std::max(out.retry_at,s.retry_at);}
-        out.detail=DescribePriceStatus(out.price,out.pending,out.retry_at,now,PriceTTL);
+        out.detail=DescribePriceStatus(verified,out.pending,out.retry_at,now,PriceTTL);
+        if(!verified&&out.price)out.detail+="; showing retained quote";
         if(!out.pending&&out.retry_at<=now&&out.price&&out.price->fetched_at_unix>0){
             if(!out.price->tradeable)out.detail="No tradeable listing; "+out.detail;
             else if(!out.price->sell_price||!out.price->sell_quantity)out.detail="No sell listings; "+out.detail;
@@ -500,6 +503,7 @@ namespace Skinventory {
             // Persist derived mappings before marking the ID check complete.
             // Repeating a failed discovery is idempotent.
             if(newItems){
+                if(skin_map.empty())throw std::runtime_error("Empty item-to-skin map");
                 json skins=json::object(),names=json::object(),vendors=json::object();
                 for(const auto& kv:skin_map)skins[std::to_string(kv.first)]=kv.second;
                 for(const auto& kv:item_names)names[std::to_string(kv.first)]=kv.second;

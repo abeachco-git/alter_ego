@@ -53,6 +53,16 @@ inline std::unordered_map<uint32_t,PriceInfo> ParseCommercePrices(int status,con
         return out;
     }catch(...){return {};}
 }
+// A verified skin quote is complete only after every mapped item is observed.
+// SelectSkinPrice uses an engaged zero-stamp sentinel for no mapping, and
+// nullopt for incomplete coverage. Nontradeable/no-listing quotes with a
+// positive stamp are verified evidence, not missing prices.
+enum class SkinQuoteCoverage { NoMapping, Missing, Stale, Current };
+inline SkinQuoteCoverage ClassifySkinQuote(const std::optional<PriceInfo>& verified,int64_t now,int64_t ttl){
+    if(!verified)return SkinQuoteCoverage::Missing;
+    if(!verified->fetched_at_unix)return SkinQuoteCoverage::NoMapping;
+    return verified->fetched_at_unix>now||now-verified->fetched_at_unix>=ttl?SkinQuoteCoverage::Stale:SkinQuoteCoverage::Current;
+}
 // Presentation only; do not use as a request-admission policy.
 inline std::string DescribePriceStatus(const std::optional<PriceInfo>& price,bool pending,int64_t retryAt,int64_t now,int64_t ttl){
     if(pending)return "Queued or refreshing";

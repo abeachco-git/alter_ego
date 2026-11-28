@@ -8,6 +8,14 @@
 #include "../src/LibraryModeFilter.h"
 #include <cassert>
 int case_skin_search(int, char**) {
+    using Skinventory::SkinQuoteCoverage;
+    using Skinventory::ClassifySkinQuote;
+    assert(ClassifySkinQuote({},100,3600)==SkinQuoteCoverage::Missing);
+    assert(ClassifySkinQuote(Skinventory::PriceInfo{},100,3600)==SkinQuoteCoverage::NoMapping);
+    { Skinventory::PriceInfo p;p.fetched_at_unix=100;
+      assert(ClassifySkinQuote(p,100,3600)==SkinQuoteCoverage::Current); // verified no listing
+      assert(ClassifySkinQuote(p,3700,3600)==SkinQuoteCoverage::Stale);
+      assert(ClassifySkinQuote(p,99,3600)==SkinQuoteCoverage::Stale); }
     assert(Skinventory::DescribePriceStatus({},false,0,100,3600)=="Price not retrieved");
     assert(Skinventory::DescribePriceStatus({},true,0,100,3600)=="Queued or refreshing");
     assert(Skinventory::DescribePriceStatus({},false,160,100,3600)=="Refresh failed; retry in 1m");

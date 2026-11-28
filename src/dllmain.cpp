@@ -502,7 +502,7 @@ struct SkinShopEntry {
 static std::vector<SkinShopEntry> g_SkinShopList;
 static std::atomic<bool> g_SkinShopListDirty{true};
 static bool g_SkinShopNeedsPrices=true,g_SkinShopForcePrices=false;
-static size_t g_SkinShopMissingPrices=0;
+static size_t g_SkinShopMissingPrices=0,g_SkinShopStalePrices=0;
 
 // =========================================================================
 // Achievement Tracker
@@ -13504,7 +13504,7 @@ static void RenderSkinList(float width) {
     const auto selectSkin=[&](const Skinventory::SkinInfo& skin){
         MarkNavigation();g_SkinSelectedId=skin.id;
         Skinventory::WikiImage::RequestImage(skin.id,skin.name,skin.weight_class);
-        // Visible detail owns price demand, including delayed map publication.
+        Skinventory::Commerce::FetchPriceForSkin(skin.id); // Explicit selection; the owner coalesces with visible detail demand.
     };
     if (g_SkinViewMode == 1) {
         // ===== Grid view =====
@@ -13651,9 +13651,7 @@ static void RenderSkinDetailPanel() {
         int vendorPrice = Skinventory::Commerce::GetVendorPrice(g_SkinSelectedId);
         const auto inspection=Skinventory::Commerce::InspectSkinPrice(skin.id);
         const auto& price=inspection.price;
-        const bool hasPrice=true;
-
-        if (hasPrice) {
+        {
             sectionHeader("Pricing");
 
             if (vendorPrice > 0) {
@@ -13954,7 +13952,7 @@ static void RenderSkinShoppingList() {
         g_SkinShopListDirty=true;
     }
     if(!isFetching&&g_SkinShopListDirty.exchange(false)) {
-        candidates.clear();g_SkinShopMissingPrices=0;
+        candidates.clear();g_SkinShopMissingPrices=g_SkinShopStalePrices=0;
         std::vector<uint32_t> priceIds;
         const auto acquisitions=Skinventory::Commerce::UniqueSkinCandidates();
         for(const auto& row:data.rows) {
@@ -13963,7 +13961,9 @@ static void RenderSkinShoppingList() {
             const auto* skin=&row;
             if(s_needsFetch) priceIds.push_back(id);
             const auto p=Skinventory::Commerce::GetPrice(id);
-            if(!p)++g_SkinShopMissingPrices;
+            const auto coverage=Skinventory::ClassifySkinQuote(Skinventory::Commerce::GetPrice(id,true),static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL);
+            if(coverage==Skinventory::SkinQuoteCoverage::Missing)++g_SkinShopMissingPrices;
+            else if(coverage==Skinventory::SkinQuoteCoverage::Stale)++g_SkinShopStalePrices;
             const int tp=p && p->tradeable && p->sell_quantity>0 ? p->sell_price : 0;
             const int vendor=Skinventory::Commerce::GetVendorPrice(id);
             uint32_t ownedItem=0;
@@ -16174,7 +16174,8 @@ static void RenderSkinventoryStatusRow() {
     const bool selected=!shop&&g_SkinSelectedId&&!Skinventory::OwnedSkins::IsOwned(g_SkinSelectedId);
     const auto price=selected?Commerce::InspectSkinPrice(g_SkinSelectedId):Skinventory::SkinPriceStatus{};
     const bool priceBusy=shop?Commerce::IsFetching():price.pending;
-    const bool priceMissing=shop?(g_SkinShopNeedsPrices||g_SkinShopMissingPrices>0):(price.mapped&&!price.price);
+    const bool priceMissing=shop?(g_SkinShopNeedsPrices||g_SkinShopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
+    const bool priceStale=shop?g_SkinShopStalePrices>0:price.coverage==Skinventory::SkinQuoteCoverage::Stale;
     const auto priceMsg=shop?Commerce::GetPriceFetchStatus():price.detail;
     const char* label=nullptr;
     if(catalogBusy){state=AlterEgo::RefreshUI::State::Working;label="Loading skins";}
@@ -16186,10 +16187,11 @@ static void RenderSkinventoryStatusRow() {
     else if(priceBusy){state=AlterEgo::RefreshUI::State::Working;label="Fetching prices";}
     else if(priceMissing||price.retry_at>static_cast<int64_t>(std::time(nullptr))||(shop&&priceMsg.find("Some prices could not be retrieved")==0)){
         state=AlterEgo::RefreshUI::State::Error;label="Prices incomplete";
-    }
-    const std::string diagnostics="Skin catalog: "+Skinventory::SkinCache::GetStatusMessage()+"\nItem mapping: "+map.detail+"\nOwnership: "+detail+(priceMsg.empty()?"":"\nPricing: "+priceMsg);
-    const bool dependencyMissing=catalogMissing||catalogBusy||mapMissing||mapBusy||ownershipMissing;
+    }else if(priceStale){state=AlterEgo::RefreshUI::State::Waiting;label="Prices stale";}
+    const std::string diagnostics="Skin catalog: "+Skinventory::SkinCache::GetStatusMessage()+"\nItem mapping: "+map.detail+"\nOwnership: "+detail+(priceMsg.empty()?"":"\nPricing: "+priceMsg)+(shop?"\nShopping coverage: "+std::to_string(g_SkinShopMissingPrices)+" missing, "+std::to_string(g_SkinShopStalePrices)+" stale skin quotes":"");
+    const bool dependencyMissing=catalogMissing||catalogBusy||mapMissing||mapBusy||ownershipMissing||priceStale||state==AlterEgo::RefreshUI::State::Error;
     const bool priceAction=map.state==ItemMapState::Ready&&!priceBusy&&(shop||(selected&&price.mapped));
+    canRefresh=Skinventory::OwnedSkins::IsAccountAvailable()&&!querying;
     const bool disabled=!(catalogMissing||mapMissing||canRefresh||priceAction);
     if(AlterEgo::RefreshUI::Row("skinventory", dependencyMissing||priceBusy||priceMissing?0:Skinventory::OwnedSkins::GetLastSuccessTime(),
              dependencyMissing||priceBusy||priceMissing?"required skin data":"owned skins",state,diagnostics,disabled,nullptr,label)){
