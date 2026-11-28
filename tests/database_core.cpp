@@ -654,6 +654,22 @@ int case_database_core(int, char**) {
         auto invalid=newest;invalid.push_back(newest[0]);
         assert(!Cache::WriteSkins(orderedRoot,P::Catalog,invalid,&latest,&committed));
         assert(Cache::ReadSkins(orderedRoot,P::Fashion,absent)->at(0).at("name")=="Latest");
+        // Live public API returns unnamed but otherwise valid identities (e.g. 5353).
+        const auto coldRoot=(temp.dir/"skin-cold-unnamed").u8string();
+        const J unnamed={{"id",5353},{"name",""},{"type","Weapon"},{"rarity","Basic"},
+            {"flags",J::array()},{"restrictions",J::array()},{"details",{{"type","Shortbow"},{"damage_type","Physical"}}}};
+        const J unnamedArmor={{"id",681},{"name",""},{"type","Armor"},{"rarity","Basic"},
+            {"details",{{"type","Shoulders"},{"weight_class","Medium"},{"dye_slots",{{"default",J::array({J{{"color_id",15},{"material","metal"}},J{{"color_id",438},{"material","metal"}},nullptr,nullptr})}}}}}};
+        auto weapon=Cache::SkinObservation(unnamed),armor=Cache::SkinObservation(unnamedArmor);
+        assert(weapon.at("name")==""&&weapon.at("subtype")=="Shortbow");
+        assert(armor.at("name")==""&&armor.at("dye_slot_count")==2);
+        Cache::SkinRequestStamps coldStamps{{42,100},{5353,100},{681,100}};
+        assert(Cache::WriteSkins(coldRoot,P::Catalog,J::array({catalog.at(0),weapon,armor}),&coldStamps,&committed));
+        auto cold=Cache::ReadSkins(coldRoot,P::Catalog,absent);assert(cold&&cold->size()==3);
+        bool foundUnnamed=false;for(const auto& row:*cold)if(row.at("id")==5353){foundUnnamed=true;assert(row.at("name")==""&&row.at("subtype")=="Shortbow");}
+        assert(foundUnnamed);
+        for(const auto* field:{"name","id","type"}){auto bad=unnamed;bad.erase(field);bool rejected=false;try{(void)Cache::SkinObservation(bad);}catch(...){rejected=true;}assert(rejected);}
+        auto bad=unnamed;bad["name"]=nullptr;bool rejected=false;try{(void)Cache::SkinObservation(bad);}catch(...){rejected=true;}assert(rejected);
         Cache::OwnershipSnapshot owned;owned.fetchedAt=100;owned.ids={42,43};
         assert(Cache::WriteOwnership(root,"Account.1234",owned));
         Cache::OwnershipSnapshot empty;empty.fetchedAt=101;

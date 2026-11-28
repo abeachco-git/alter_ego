@@ -16151,15 +16151,23 @@ static void RenderSkinventoryStatusRow() {
     } else if (!Skinventory::OwnedSkins::IsAccountAvailable()) {
         detail = "Link an API key in Nexus options";
     }
-    if (Skinventory::SkinCache::GetStatus() == Skinventory::CacheStatus::Updating) {
-        state = AlterEgo::RefreshUI::State::Working;
-        detail = Skinventory::SkinCache::GetStatusMessage();
+    using Skinventory::CacheStatus;
+    const auto catalog=Skinventory::SkinCache::GetStatus();
+    const bool catalogBusy=catalog==CacheStatus::Loading||catalog==CacheStatus::Updating;
+    const bool catalogMissing=catalog==CacheStatus::Empty||catalog==CacheStatus::Error;
+    if(catalogBusy||catalogMissing){
+        state=catalogBusy?AlterEgo::RefreshUI::State::Working:AlterEgo::RefreshUI::State::Error;
+        detail=Skinventory::SkinCache::GetStatusMessage();
+        if(detail.empty())detail="No skin catalog - click Refresh";
     }
-    if (AlterEgo::RefreshUI::Row("skinventory", Skinventory::OwnedSkins::GetLastSuccessTime(),
-             "owned skins", state, detail, !canRefresh))
+    if (AlterEgo::RefreshUI::Row("skinventory", catalogMissing||catalogBusy?0:Skinventory::OwnedSkins::GetLastSuccessTime(),
+             catalogMissing||catalogBusy?"skin catalog":"owned skins", state, detail, catalogBusy||(!catalogMissing&&!canRefresh)))
     {
-        s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();
-        Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();
+        if(catalogMissing)Skinventory::SkinCache::UpdateCacheAsync(true);
+        else{
+            s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();
+            Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();
+        }
     }
 }
 

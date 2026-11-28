@@ -296,7 +296,7 @@ Callback lifetime regression now rejects reopening a closed session with a local
 
 Item detail ordering regression covers later request completing first, same-watermark replay, older unrelated ID acceptance, and duplicate-row rollback preserving verified records. Full catalog and partial runtime publication use the same durable row guard; live verification remains deferred.
 
-Skin metadata ordering regression covers delayed catalog vs Fashion, equal replay, older dye response, independent flags clearing, canonical cross-projection fields and duplicate-row transaction rollback. Live testing remains deferred.
+Skin metadata ordering regression covers delayed catalog vs Fashion, equal replay, older dye response, independent flags clearing, canonical cross-projection fields and duplicate-row transaction rollback. Cold-cache fixtures cover unnamed weapon and armor API observations (5353/681), mixed named/unnamed durable catalog round-trip and rejection of absent or mistyped required fields. Existing skin_search coverage excludes unnamed rows from browser and facets through EligibleSkin (also used by Shopping). Live: retry a failed empty catalog via Skins Refresh with automatic refresh disabled, verify named rows and account ownership independently and check failure diagnostics. Live testing remains deferred.
 
 Reference observation regression covers delayed disjoint/same-ID batches, equal replay, transactional malformed-child rollback and watermark reuse after rejection.
 

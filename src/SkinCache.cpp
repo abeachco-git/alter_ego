@@ -221,8 +221,8 @@ namespace Skinventory {
         s_status=CacheStatus::Loading;
         {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Starting skin fetch...";}
         Background::Workers().Launch([] { ApiActivity::ReasonScope reason(ApiActivity::Reason::Background);FetchWorker(); }, [] {
+            {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Skin fetch interrupted";s_status=s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;}
             PublicCatalog::EndDataset("public_skins",false);
-            std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Skin fetch interrupted";s_status=CacheStatus::Error;
         });
     }
     void SkinCache::UpdateCacheAsync(bool manual) {
@@ -233,21 +233,23 @@ namespace Skinventory {
         const bool empty=expected==CacheStatus::Empty||expected==CacheStatus::Error;
         s_status=empty?CacheStatus::Loading:CacheStatus::Updating;
         {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Checking for new skins...";}
-        Background::Workers().Launch([empty,manual] {ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);if(empty)FetchWorker();else UpdateWorker();}, [empty] {
+        Background::Workers().Launch([empty,manual] {ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);if(empty)FetchWorker();else UpdateWorker();}, [] {
+            {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Skin update interrupted";s_status=s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;}
             PublicCatalog::EndDataset("public_skins",false);
-            std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Skin update interrupted";s_status=empty?CacheStatus::Error:CacheStatus::Ready;
         });
     }
 
     // Helper: fetch skin IDs from the API. Returns empty vector on failure.
     static std::vector<uint32_t> FetchSkinIdList() {
-        std::string response = HttpClient::Get("https://api.guildwars2.com/v2/skins");
-        if (response.empty()) return {};
+        const auto response = HttpClient::GetEx("https://api.guildwars2.com/v2/skins");
+        AlterEgo::Background::Checkpoint();
+        if(response.status_code<200||response.status_code>=300)
+            throw std::runtime_error("Skin index HTTP status "+std::to_string(response.status_code));
         try {
-            json j = AlterEgo::Untrusted::Parse(response,AlterEgo::Untrusted::PublicApi);
+            json j = AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::PublicApi);
             const auto ids=AlterEgo::PublicCatalog::Index(j);
             return {ids.begin(),ids.end()};
-        } catch (...) { return {}; }
+        } catch (...) { throw std::runtime_error("Invalid skin ID index"); }
     }
 
     // Helper: fetch skin details for a batch of IDs, append to 'out'.
@@ -257,17 +259,29 @@ namespace Skinventory {
         std::string query;
         for(size_t j=start;j<end;++j){if(!query.empty())query+=',';query+=std::to_string(ids[j]);}
         const auto stamp=Cache::ReferenceSnapshotTime();
-        auto response=HttpClient::Get("https://api.guildwars2.com/v2/skins?ids="+query);
+        auto response=HttpClient::GetEx("https://api.guildwars2.com/v2/skins?ids="+query);
         Background::Checkpoint();
-        auto batch=Untrusted::Parse(response,Untrusted::PublicApi);
-        if(!batch.is_array())throw std::runtime_error("Invalid skin batch");
+        const auto batchLabel="skin batch starting at ID "+std::to_string(ids[start]);
+        if(response.status_code<200||response.status_code>=300)
+            throw std::runtime_error(batchLabel+": HTTP status "+std::to_string(response.status_code));
+        json batch;
+        try{batch=Untrusted::Parse(response.body,Untrusted::PublicApi);}
+        catch(...){throw std::runtime_error(batchLabel+": invalid JSON");}
+        if(!batch.is_array())throw std::runtime_error(batchLabel+": invalid array");
         std::set<uint32_t> expected(ids.begin()+start,ids.begin()+end);
         for(const auto& raw:batch){
-            auto row=Cache::SkinObservation(raw);const auto id=row.at("id").get<uint32_t>();
-            if(!expected.erase(id)||!stamps.emplace(id,stamp).second)throw std::runtime_error("Unexpected skin ID");
+            json row;
+            try{row=Cache::SkinObservation(raw);}
+            catch(...){
+                uint32_t id=0;
+                try{id=Cache::ReferenceId(raw.at("id"));}catch(...){}
+                throw std::runtime_error(batchLabel+": invalid metadata for ID "+std::to_string(id));
+            }
+            const auto id=row.at("id").get<uint32_t>();
+            if(!expected.erase(id)||!stamps.emplace(id,stamp).second)throw std::runtime_error(batchLabel+": unexpected or duplicate ID "+std::to_string(id));
             out.push_back(std::move(row));
         }
-        if(!expected.empty())throw std::runtime_error("Incomplete skin batch");
+        if(!expected.empty())throw std::runtime_error(batchLabel+": missing ID "+std::to_string(*expected.begin()));
     }
 
     void SkinCache::FetchWorker() {
@@ -312,11 +326,18 @@ namespace Skinventory {
             attempt.Finish();
             PublicCatalog::EndDataset("public_skins",true);
 
+        } catch (const std::exception& error) {
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                s_status_message = std::string("Skin fetch failed: ")+error.what()+(s_skins.empty()?"; no catalog available":"; cached data retained");
+                s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
+            }
+            PublicCatalog::EndDataset("public_skins",false);
         } catch (...) {
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
+                s_status_message = Background::Workers().Stopping()?"Skin retrieval cancelled":"Skin fetch failed";
                 s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
-                s_status_message = "Unexpected error during skin fetch; cached data retained";
             }
             PublicCatalog::EndDataset("public_skins",false);
         }
@@ -383,11 +404,18 @@ namespace Skinventory {
             attempt.Finish();
             PublicCatalog::EndDataset("public_skins",true);
 
+        } catch (const std::exception& error) {
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                s_status_message = std::string("Skin update failed: ")+error.what()+(s_skins.empty()?"; no catalog available":"; cached data retained");
+                s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
+            }
+            PublicCatalog::EndDataset("public_skins",false);
         } catch (...) {
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
+                s_status_message = Background::Workers().Stopping()?"Skin retrieval cancelled":"Skin update failed";
                 s_status = s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;
-                s_status_message = "Update error, using cached data";
             }
             PublicCatalog::EndDataset("public_skins",false);
         }

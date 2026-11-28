@@ -13,7 +13,9 @@ inline std::mutex& SkinPublicationMutex(){static std::mutex m;return m;}
 inline SkinJson SkinObservation(const SkinJson& raw){
     const auto id=ReferenceId(raw.at("id"));
     const auto name=raw.at("name").get<std::string>();
-    if(!id||name.empty())throw std::runtime_error("Invalid skin observation");
+    // ArenaNet exposes valid catalog identities with an explicitly empty name.
+    // Keep exact metadata for references; EligibleSkin excludes unnamed browser rows.
+    if(!id)throw std::runtime_error("Invalid skin observation ID");
     SkinJson row={{"id",id},{"name",name},{"type",raw.at("type").get<std::string>()},
                   {"rarity",raw.value("rarity",std::string{})},{"icon",raw.value("icon",std::string{})}};
     if(row.at("type").get<std::string>().empty())throw std::runtime_error("Missing skin type");
