@@ -526,6 +526,14 @@ static bool ComponentGearApply(ComponentJson& part,const std::string& kind,const
     return ApplyComponentField(part,clip.field,IsArmorSlot(slot),clip.data,capacity,capacityVerified);
 }
 
+// Standalone weapon drafts own physical main-hand evidence; independent
+// Sigils/Infusions do not. Reuse the Loadout blocked-slot policy without
+// consulting other components or discarding imported offhand extensions.
+static bool ComponentGearSlotBlocked(const ComponentJson& data,const std::string& kind,
+    const std::string& slot,const std::string& profession){
+    return kind=="weapons"&&IsOffhandSlot(slot)&&GearSlotBlocked(ComponentGearDisplay(kind,data,profession),slot);
+}
+
 static void ComponentGearApplyGroup(ComponentJson& data,const std::string& kind,const std::string& source,
     const std::string& profession,const GearClipboard& clip,bool recordedOnly){
     std::vector<std::string> slots;
@@ -536,7 +544,7 @@ static void ComponentGearApplyGroup(ComponentJson& data,const std::string& kind,
     }else for(const char* slot:kNativeGearSlots)
         if(slot!=source&&ComponentNativeSlotAllowed(kind,slot))slots.emplace_back(slot);
     AlterEgo::GearEdit::EditComponentSlots(data,slots,[&](const auto& slot,auto& item){
-        return ComponentGearApply(item,kind,slot,profession,clip);
+        return !ComponentGearSlotBlocked(data,kind,slot,profession)&&ComponentGearApply(item,kind,slot,profession,clip);
     });
 }
 
@@ -571,7 +579,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     static ComponentJson copiedSlot;
     static std::string copiedKind,copiedFrom;
     auto choose=[&](const std::string& slot){
-        if(g_ComponentSlotOpen)return;
+        if(g_ComponentSlotOpen||ComponentGearSlotBlocked(data,kind,slot,profession))return;
         if(!ComponentNativeSlotAllowed(kind,slot)&&!(data.contains("gear")&&data.at("gear").contains(slot)))return;
         g_ComponentGearSelectedSlot=slot;g_ComponentGearRemovalPending.clear();g_ComponentGearOpenRequested=true;
         g_ComponentCatalogSearch.clear();g_ComponentStatSearch.clear();
@@ -582,7 +590,9 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
             const bool present=data.contains("gear")&&data.at("gear").contains(slot);
             const auto empty=ComponentJson::object();
             const auto& recorded=present?data.at("gear").at(slot):empty;
-            const bool entities=present&&ComponentStoredNameActions(recorded,true);
+            const bool blocked=ComponentGearSlotBlocked(data,kind,slot,profession);
+            const bool entities=present&&ComponentStoredNameActions(recorded,!blocked);
+            if(blocked){ImGui::TextDisabled("Offhand unavailable: two-handed weapon equipped.");return;}
             {
             AlterEgo::UI::MenuSection config("configuration",entities?"Configuration":nullptr,entities);
             auto capture=[&](GearCopyField field){return ComponentGearCapture(recorded,kind,slot,field);};
@@ -632,7 +642,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         }
     if(g_ComponentGearOpenRequested){
         g_ComponentGearOpenRequested=false;
-        if(g_ComponentSlotDraft.Begin(data,g_ComponentGearSelectedSlot)){
+        if(!ComponentGearSlotBlocked(data,kind,g_ComponentGearSelectedSlot,profession)&&g_ComponentSlotDraft.Begin(data,g_ComponentGearSelectedSlot)){
             g_ComponentSlotOpen=true;
             ImGui::SetWindowFocus("Customize equipment##component_slot");
         }
@@ -656,7 +666,11 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
     const bool split=ImGui::GetContentRegionAvail().x>=460.f&&BeginGearCustomizeColumns(columnsHeight);
     ComponentGearPickerFrame picker{g_ComponentGearPickerField,g_ComponentGearPickerSearch,{}};
     auto* panel=split?&picker:nullptr;
-    if(!data.at("gear").contains(slot)){
+    const bool blocked=ComponentGearSlotBlocked(parent,kind,slot,profession);
+    if(blocked){
+        ImGui::TextDisabled("Offhand unavailable: two-handed weapon equipped.");
+        picker.draw={};picker.active.clear();
+    }else if(!data.at("gear").contains(slot)){
         ImGui::TextDisabled("Slot removed from draft.");
     }else if (!data.at("gear").at(slot).is_object()) {
         ImGui::TextDisabled("Unknown imported slot representation; retained as-is.");
@@ -764,7 +778,7 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
         }
     }
     ImGui::Separator();
-    if (g_ComponentGearRemovalPending == slot) {
+    if (!blocked&&g_ComponentGearRemovalPending == slot) {
         ImGui::TextColored(ImVec4(1.0f, 0.67f, 0.47f, 1.0f),
                            "Remove %s from this component draft?", slot.c_str());
         if (RenderActionButton("Confirm remove##component_gear")) {
@@ -775,7 +789,7 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
         ImGui::SameLine();
         if (RenderActionButton("Keep slot##component_gear"))
             g_ComponentGearRemovalPending.clear();
-    } else if (data.at("gear").contains(slot)&&!g_ComponentSlotDraft.insertedSlot&&RenderActionButton("Remove recorded slot...##component_gear")) {
+    } else if (!blocked&&data.at("gear").contains(slot)&&!g_ComponentSlotDraft.insertedSlot&&RenderActionButton("Remove recorded slot...##component_gear")) {
         g_ComponentGearRemovalPending = slot;
     }
     if(split){
@@ -788,7 +802,7 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
     ImGui::EndChild();
     }
     const bool dirty=g_ComponentSlotDraft.Changed();
-    const auto action=AlterEgo::UI::SaveCancel("component_slot",dirty,"Apply","No changes to apply.");
+    const auto action=AlterEgo::UI::SaveCancel("component_slot",dirty&&!ComponentGearSlotBlocked(parent,kind,g_ComponentSlotDraft.slot,profession),"Apply","No applicable changes.");
     if(action==AlterEgo::UI::EditAction::Save){
         parent=g_ComponentSlotDraft.Result();
         g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
