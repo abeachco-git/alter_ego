@@ -9411,8 +9411,18 @@ static void RenderWeaponSkillSection(const std::string& profession,
         for(auto id:skills[i])if(id)demand.push_back(id);
     }
     if(!demand.empty())AlterEgo::GW2API::FetchSkillDetailsAsync(demand);
-    if(ImGui::TreeNode("Weapon Skills##reference")){
-        ImGui::TextDisabled("Reference preview; not the active in-game skill bar.");
+    // Keep native per-window expansion storage and the previous tree ID.
+    const char* disclosureId="Weapon Skills##reference";
+    auto* storage=ImGui::GetStateStorage();
+    const ImGuiID key=ImGui::GetID(disclosureId);
+    bool expanded=storage->GetBool(key,false);
+    if(AlterEgo::UI::DisclosureHeading(disclosureId,expanded,"Weapon Skills")){
+        expanded=!expanded;
+        storage->SetBool(key,expanded);
+    }
+    if(expanded){
+        ImGui::PushID(disclosureId);
+        ImGui::Indent();
         if(profession=="Elementalist")ImGui::TextDisabled("Fire attunement when available.");
         if(demand.empty())ImGui::TextDisabled("Weapon skill reference unavailable.");
         for(size_t set=0;set<2;++set){
@@ -9429,7 +9439,8 @@ static void RenderWeaponSkillSection(const std::string& profession,
             }
             ImGui::PopID();
         }
-        ImGui::TreePop();
+        ImGui::Unindent();
+        ImGui::PopID();
     }
 }
 

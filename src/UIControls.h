@@ -402,6 +402,18 @@ inline bool DisclosureToggle(const char* id,bool expanded,const char* title,floa
     if(hovered)ImGui::SetTooltip("%s %s",expanded?"Collapse":"Expand",title);
     return clicked;
 }
+// Compact inline disclosure: shared outline chevron with a plain-text
+// clickable heading. Unlike group headings with drag/context actions, both
+// targets may toggle. No button fill, indentation or stored expansion policy.
+inline bool DisclosureHeading(const char* id,bool expanded,const char* title){
+    ImGui::PushID(id);
+    const bool arrow=DisclosureToggle("##chevron",expanded,title,ImGui::GetTextLineHeight());
+    ImGui::SameLine(0.f,4.f*ImGui::GetFontSize()/13.f);
+    ImGui::TextUnformatted(title);
+    const bool label=ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    ImGui::PopID();
+    return arrow||label;
+}
 // Shared split dropdown row: primary label navigates, independent side
 // chevron opens a flyout. Caller owns popup contents and close policy.
 struct TabFlyoutResult {bool clicked=false;ImVec2 anchor;};

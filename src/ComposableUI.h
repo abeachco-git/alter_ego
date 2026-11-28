@@ -1358,7 +1358,7 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
     if(lastId!=loadoutId)inlineError.clear();
     lastId=loadoutId;wasEditing=editing;
     ImGui::PushID(loadoutId.c_str());
-    if(UI::Button(expanded?"Loadout Components -##loadout_selector":"Loadout Components +##loadout_selector",ImVec2(0,0),UI::ButtonRole::Compact))expanded=!expanded;
+    if(UI::DisclosureHeading("##loadout_selector",expanded,"Loadout Components"))expanded=!expanded;
     if(!expanded){ImGui::PopID();return;}
     if(editing){
         const bool locked=g_GearDialogOpen;
