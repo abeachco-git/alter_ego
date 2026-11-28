@@ -364,7 +364,8 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
             else if(kind=="infusions"&&!item.infusion_ids.empty())actions.icon=item.infusion_ids.front();
             else actions.icon=item.item_id;
         }
-        if(choose)actions.choose=[&]{choose(slot);};
+        const bool blocked=AlterEgo::GearEdit::ComponentPhysicalSlotBlocked(kind,[&]{return GearSlotBlocked(build,slot);});
+        if(choose&&!blocked)actions.choose=[&]{choose(slot);};
         if(context)actions.context=[&]{context(slot);};
         else if(recorded)actions.context=[&]{ComponentStoredNameActions(data.at("gear").at(slot));};
         if(actions.upgradeOnly)actions.label=GearSlotDisplayName(slot);

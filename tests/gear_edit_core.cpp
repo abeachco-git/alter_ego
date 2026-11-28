@@ -107,6 +107,16 @@ int case_gear_edit_core(int, char**) {
     assert(ResolveSocketCapacity(2,0).limit==0&&ResolveSocketCapacity(2,0).verified);
     assert(SigilCapacity("WeaponA2",true)==1&&SigilCapacity("WeaponA1",true)==2);
     assert(SigilCapacity("WeaponAquaticA",false)==2&&SigilCapacity("Ring1",true)==0);
+    // Physical offhand blocking is scoped to the owner of the weapon
+    // configuration, never to independent shared upgrades.
+    int physicalChecks=0;
+    auto blockedCheck=[&]{++physicalChecks;return true;};
+    assert(ComponentPhysicalSlotBlocked("weapons",blockedCheck));
+    assert(!ComponentPhysicalSlotBlocked("sigils",blockedCheck));
+    assert(!ComponentPhysicalSlotBlocked("infusions",blockedCheck));
+    assert(!ComponentPhysicalSlotBlocked("aquatic",blockedCheck));
+    assert(physicalChecks==1);
+    assert(!ComponentPhysicalSlotBlocked("weapons",[]{return false;}));
     assert(!ComponentOwnsField("sigils","Ring1",CopyField::Upgrade));
     assert(!ComponentOwnsField("infusions","HelmAquatic",CopyField::Infusions));
     assert(!ComponentOwnsField("infusions","Amulet",CopyField::Infusions));

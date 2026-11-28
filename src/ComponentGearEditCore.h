@@ -44,6 +44,12 @@ template<class Apply> size_t EditComponentSlots(GearJson& data,const std::vector
     }
     return changed;
 }
+// Only a Weapons component owns terrestrial physical weapon configuration.
+// A shared upgrade component must not inherit an offhand restriction from
+// an unrelated Loadout or imported non-owned extension.
+template<class IsBlocked> bool ComponentPhysicalSlotBlocked(const std::string& kind,IsBlocked isBlocked){
+    return kind=="weapons"&&isBlocked();
+}
 inline bool ComponentOwnsField(const std::string& kind,const std::string& slot,CopyField field);
 // Preserve unknown slot fields on explicit mode changes. The standalone
 // Infusions component owns only terrestrial infusion fields, not aquatic gear.

@@ -531,7 +531,9 @@ static bool ComponentGearApply(ComponentJson& part,const std::string& kind,const
 // consulting other components or discarding imported offhand extensions.
 static bool ComponentGearSlotBlocked(const ComponentJson& data,const std::string& kind,
     const std::string& slot,const std::string& profession){
-    return kind=="weapons"&&IsOffhandSlot(slot)&&GearSlotBlocked(ComponentGearDisplay(kind,data,profession),slot);
+    return IsOffhandSlot(slot)&&AlterEgo::GearEdit::ComponentPhysicalSlotBlocked(kind,[&]{
+        return GearSlotBlocked(ComponentGearDisplay(kind,data,profession),slot);
+    });
 }
 
 static void ComponentGearApplyGroup(ComponentJson& data,const std::string& kind,const std::string& source,
@@ -802,7 +804,8 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
     ImGui::EndChild();
     }
     const bool dirty=g_ComponentSlotDraft.Changed();
-    const auto action=AlterEgo::UI::SaveCancel("component_slot",dirty&&!ComponentGearSlotBlocked(parent,kind,g_ComponentSlotDraft.slot,profession),"Apply","No applicable changes.");
+    const bool blocked=ComponentGearSlotBlocked(parent,kind,g_ComponentSlotDraft.slot,profession);
+    const auto action=AlterEgo::UI::SaveCancel("component_slot",dirty&&!blocked,"Apply",blocked?"Offhand unavailable.":"No changes to apply.");
     if(action==AlterEgo::UI::EditAction::Save){
         parent=g_ComponentSlotDraft.Result();
         g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
