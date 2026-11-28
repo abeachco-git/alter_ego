@@ -1,6 +1,7 @@
 #include "../src/UIControls.h"
 #include "../src/EquipmentLayout.h"
 #include "../src/RefreshUI.h"
+#include "../src/CompletionTheme.h"
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
 #include <cassert>
@@ -517,6 +518,47 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).w==base.w);
     assert(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg).w==child.w);
     WindowTransparencyPercent=0;
+    // Native disclosure target and independent heading context, stable
+    // across expansion and font changes.
+    bool sectionOpen=true;int toggles=0,contextOpens=0;
+    ImVec2 disclosure,headingPoint;ImGuiID toggleId=0;
+    auto disclosureFrame=[&](ImVec2 mouse,bool left,bool right,bool dismiss=false,float fontScale=1.f){
+        io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=right;
+        io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(400,300));
+        ImGui::Begin("Disclosure geometry test");
+        if(dismiss)ImGui::ClosePopupToLevel(0,true);
+        ImGui::SetWindowFontScale(fontScale);
+        ImGui::PushID("daily");
+        const auto start=ImGui::GetCursorScreenPos();
+        const auto rowHeight=AlterEgo::CompletionTheme::SectionHeadingRowHeight();
+        const bool clicked=AlterEgo::CompletionTheme::CenteredSectionToggle(sectionOpen,"Daily Fractals");
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        disclosure=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+        assert(std::abs(disclosure.y-(start.y+rowHeight*.5f))<=1.f);
+        const auto id=ImGui::GetCurrentWindow()->DC.LastItemId;
+        if(!toggleId)toggleId=id;else assert(toggleId==id);
+        if(clicked){sectionOpen=!sectionOpen;++toggles;}
+        AlterEgo::CompletionTheme::SectionHeading("Daily Fractals","reset","3 / 15");
+        const auto header=AlterEgo::CompletionTheme::BeginHeadingTarget("##heading");
+        headingPoint=ImVec2(header.min.x+10,(header.min.y+header.max.y)*.5f);
+        assert(header.min.x>=b.x);
+        if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){sectionOpen=!sectionOpen;++toggles;}
+        if(ImGui::BeginPopupContextItem("##layout")){++contextOpens;ImGui::TextUnformatted("Layout");ImGui::EndPopup();}
+        AlterEgo::CompletionTheme::EndHeadingTarget(header);
+        ImGui::PopID();ImGui::End();ImGui::Render();
+    };
+    disclosureFrame(outside,false,false);disclosureFrame(outside,false,false);
+    const auto arrow=disclosure;
+    disclosureFrame(arrow,true,false);disclosureFrame(arrow,false,false);
+    assert(!sectionOpen&&toggles==1);
+    const auto headerClick=headingPoint;
+    disclosureFrame(headerClick,true,false);disclosureFrame(headerClick,false,false);
+    assert(sectionOpen&&toggles==2);
+    disclosureFrame(headerClick,false,true);disclosureFrame(headerClick,false,false);disclosureFrame(headerClick,false,false);
+    assert(contextOpens>0&&sectionOpen&&toggles==2);
+    disclosureFrame(outside,false,false,true,1.4f);
+    disclosureFrame(outside,false,false,false,1.4f);
     ImGui::DestroyContext();
     return 0;
 }

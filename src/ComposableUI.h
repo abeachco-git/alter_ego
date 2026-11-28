@@ -1636,14 +1636,15 @@ static void RenderComponentLibrary() {
         first=false;
         const bool expanded=AlterEgo::GroupBrowse::Expanded(g_ComponentCollapsedKinds,kind,true,searching);
         const auto summary=std::to_string(g.items.size());
-        if(CompletionTheme::CenteredSectionToggle(expanded,ComponentLabel(kind))&&
-           AlterEgo::GroupBrowse::Toggle(g_ComponentCollapsedKinds,kind,searching))SaveSession();
+        bool toggle=CompletionTheme::CenteredSectionToggle(expanded,ComponentLabel(kind));
         CompletionTheme::SectionHeading(ComponentLabel(kind),nullptr,summary.c_str(),CompletionTheme::kAvailableText);
         // The canonical heading is drawn with a dummy; add a transparent
-        // hit target only over that heading, leaving the +/- button alone.
+        // hit target only over that heading, leaving the chevron alone.
         const auto heading=CompletionTheme::BeginHeadingTarget("##category_actions");
+        toggle=ImGui::IsItemClicked(ImGuiMouseButton_Left)||toggle;
         if(ImGui::BeginPopupContextItem("##category_menu")){ComponentCreationMenu(kind);ImGui::EndPopup();}
         CompletionTheme::EndHeadingTarget(heading);
+        if(toggle&&AlterEgo::GroupBrowse::Toggle(g_ComponentCollapsedKinds,kind,searching))SaveSession();
         if(expanded)for(const auto& entry:g.items){
             const auto* item=entry.item;
             const auto id=item->value("id",std::string()),name=item->value("name",id);

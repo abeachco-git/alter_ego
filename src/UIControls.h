@@ -372,6 +372,23 @@ inline bool AvailableActionButton(const char* label,ButtonRole role,bool enabled
     }
     return clicked;
 }
+// Shared outline disclosure geometry for custom collapsible groups.
+inline void DrawDisclosureChevron(ImDrawList* draw,ImVec2 c,bool expanded,ImU32 color,float s=1.f){
+    const ImVec2 a(c.x-(expanded?4.f:2.f)*s,c.y-(expanded?2.f:4.f)*s);
+    const ImVec2 b(c.x+(expanded?0.f:2.f)*s,c.y+(expanded?2.f:0.f)*s);
+    const ImVec2 end(c.x+(expanded?4.f:-2.f)*s,c.y+(expanded?-2.f:4.f)*s);
+    draw->AddLine(a,b,color,1.5f*s);draw->AddLine(b,end,color,1.5f*s);
+}
+inline bool DisclosureToggle(const char* id,bool expanded,const char* title,float height){
+    const auto p=ImGui::GetCursorScreenPos();
+    const float s=ImGui::GetFontSize()/13.f,w=std::max(1.f,16.f*s);
+    const bool clicked=ImGui::InvisibleButton(id,ImVec2(w,height));
+    const bool hovered=ImGui::IsItemHovered();
+    DrawDisclosureChevron(ImGui::GetWindowDrawList(),ImVec2(p.x+w*.5f,p.y+height*.5f),expanded,
+        ImGui::GetColorU32(ImGuiCol_Text),s);
+    if(hovered)ImGui::SetTooltip("%s %s",expanded?"Collapse":"Expand",title);
+    return clicked;
+}
 // Shared split dropdown row: primary label navigates, independent side
 // chevron opens a flyout. Caller owns popup contents and close policy.
 struct TabFlyoutResult {bool clicked=false;ImVec2 anchor;};

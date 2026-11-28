@@ -1,5 +1,6 @@
 #pragma once
 #include "GroupBrowseCore.h"
+#include "UIControls.h"
 
 // Unified progress/completion visual language for Alter Ego.
 // Shared by the Characters-independent Achievements, Vault, and Clears views.
@@ -90,13 +91,8 @@ inline float SectionHeadingRowHeight() {
 }
 inline bool CenteredSectionToggle(bool expanded, const char* title) {
     const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float buttonHeight = ImGui::GetFontSize(); // ImGui::SmallButton
-    const float offset = (SectionHeadingRowHeight() - buttonHeight) * 0.5f;
-    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + offset));
-    const bool clicked = ImGui::SmallButton(expanded ? "-" : "+");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s %s", expanded ? "Collapse" : "Expand", title);
-    ImGui::SameLine(0.0f, 5.0f);
+    const bool clicked = UI::DisclosureToggle("##section_toggle",expanded,title,SectionHeadingRowHeight());
+    ImGui::SameLine(0.0f, 5.0f*ImGui::GetFontSize()/13.0f);
     const ImVec2 labelPos = ImGui::GetCursorScreenPos();
     ImGui::SetCursorScreenPos(ImVec2(labelPos.x, start.y));
     return clicked;

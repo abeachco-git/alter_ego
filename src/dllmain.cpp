@@ -11953,7 +11953,7 @@ static void RenderBuildLibrary() {
             anyGroupDrawn = true;
             const bool expanded = AlterEgo::GroupBrowse::Expanded(g_LibCollapsedProfessions,profession,true,searching);
 
-            // No sidebar font override: same heading scale, +/- control,
+            // No sidebar font override: same heading scale, disclosure chevron,
             // and vertical metrics as Vault and Clears.
             if (AlterEgo::CompletionTheme::CenteredSectionToggle(
                     expanded, profession.c_str()) && AlterEgo::GroupBrowse::Toggle(g_LibCollapsedProfessions,profession,searching)) SaveSession();
@@ -11970,7 +11970,7 @@ static void RenderBuildLibrary() {
                 tex && tex->Resource ? tex->Resource : nullptr, 18.0f);
 
             // SectionHeading lays out the real row. This overlay makes the
-            // title draggable while leaving the +/- button fully clickable.
+            // title draggable while leaving the disclosure chevron fully clickable.
             const auto heading=AlterEgo::CompletionTheme::BeginHeadingTarget("##moveProfession");
             const auto headerMin=heading.min,headerMax=heading.max;
             if (ImGui::IsItemHovered())

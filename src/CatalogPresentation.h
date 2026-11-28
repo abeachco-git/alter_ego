@@ -152,13 +152,7 @@ inline bool CatalogBranchRow(int row,bool expanded,const std::string& name,
     auto* draw=ImGui::GetWindowDrawList();
     const auto color=ImGui::GetColorU32(ImGuiCol_Text);
     const ImVec2 c(p.x+8.f,p.y+h*.5f);
-    if(expanded){
-        draw->AddLine(ImVec2(c.x-4,c.y-2),ImVec2(c.x,c.y+2),color,1.5f);
-        draw->AddLine(ImVec2(c.x,c.y+2),ImVec2(c.x+4,c.y-2),color,1.5f);
-    }else{
-        draw->AddLine(ImVec2(c.x-2,c.y-4),ImVec2(c.x+2,c.y),color,1.5f);
-        draw->AddLine(ImVec2(c.x+2,c.y),ImVec2(c.x-2,c.y+4),color,1.5f);
-    }
+    DrawDisclosureChevron(draw,c,expanded,color);
     const ImVec2 left(p.x+18.f,p.y);
     if(end.x>left.x){
         draw->PushClipRect(left,end,true);
