@@ -26,8 +26,9 @@ public:
         auto i=users_.find({kind,id});return i==users_.end()?empty:i->second;
     }
     std::vector<Match> Matches(const std::string& kind,const Json& data,
-                              const std::string& profession={})const {
+                              const std::string& profession={},bool requireElite=false)const {
         std::vector<Match> out;
+        if(kind=="skills"&&requireElite&&!Composable::StoredSkillsElite(data))return out;
         const auto group=hashes_.find(kind);
         if(group==hashes_.end()||(!profession.empty()&&!Composable::KindApplies(kind,profession)))return out;
         const auto bucket=group->second.find(ExactFingerprint(data));

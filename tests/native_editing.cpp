@@ -231,6 +231,18 @@ int case_native_editing(int,char**) {
         const auto packet=Composable::ExportComponent("skills",*Composable::Find(graph,"skills",first));
         std::string kind;Composable::Component restored;
         assert(Composable::ImportComponent(packet,kind,restored,error)&&Composable::StoredSkillsElite(restored.data)==34);
+        Json portable;
+        assert(Composable::ExportPortableLoadout(graph,"reaper",portable,error));
+        portable["components"]["skills"]["data"].erase("skills_elite_id");
+        assert(Composable::ImportPortableLoadout(graph,portable,"reaper-import",error,context));
+        assert(Composable::FindLoadout(graph,"reaper-import")->refs.at("skills")==first);
+        portable["components"]["base_build"]["data"]["specializations"][2]["id"]=60;
+        assert(Composable::ImportPortableLoadout(graph,portable,"scourge-import",error,context));
+        assert(Composable::FindLoadout(graph,"scourge-import")->refs.at("skills")==second);
+        portable["components"]["skills"]["data"]["skills_elite_id"]=34;
+        assert(Composable::ImportPortableLoadout(graph,portable,"anomalous-import",error,context));
+        assert(Composable::FindLoadout(graph,"anomalous-import")->refs.at("skills")!=first);
+        assert(EditIndex(graph).Matches("skills",Composable::Find(graph,"skills","core-only")->data,"Necromancer",true).empty());
     }
     // Final-graph admission catches both standalone and composed manual
     // edits, including shared Base Build changes. Old anomalies are retained.

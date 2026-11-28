@@ -125,6 +125,24 @@ int case_native_migration(int,char**) {
         if(backup.Scalar("PRAGMA user_version")==6)v6Backup=true;
     }
     assert(v6Backup);store.Close();
+    // Real v8 shape lacks the typed ownership column. Backup must preserve
+    // exact prior rows and revision, with no invented specialization.
+    {
+        DB::Connection db(v4paths.Library().u8string(),DB::Connection::OpenMode::Existing);
+        db.Exec("ALTER TABLE component_payloads DROP COLUMN skills_elite_id;PRAGMA user_version=8;");
+    }
+    assert(store.Open(v4root.u8string(),error));assert(store.Read(snapshot,error));
+    assert(snapshot.revision==migrated.revision);
+    assert(C::ToJson(snapshot.loadouts)==C::ToJson(migrated.loadouts));
+    bool v8Backup=false;
+    for(const auto& entry:fs::directory_iterator(v4paths.Migration())){
+        DB::Connection backup((entry.path()/"library.db").u8string(),DB::Connection::OpenMode::ReadOnly);
+        if(backup.Scalar("PRAGMA user_version")==8){
+            assert(backup.Scalar("SELECT count(*) FROM pragma_table_info('component_payloads') WHERE name='skills_elite_id'")==0);
+            v8Backup=true;
+        }
+    }
+    assert(v8Backup);store.Close();
     const auto freshParts=C::Split(beforeWater.at("builds")[0]);
     assert(freshParts.at("aquatic").at("gear").at("HelmAquatic").at("rune_id")==9);
     assert(freshParts.at("aquatic").at("gear").at("WeaponAquaticA").at("infusion_ids")==Json::array({42,43}));

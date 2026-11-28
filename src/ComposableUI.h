@@ -221,7 +221,10 @@ static std::string ComponentUIProfessionName(const std::string& kind,const Compo
     if(kind!="skills"&&kind!="base_build"&&!AlterEgo::Composable::IsCompanionKind(kind))return name;
     const auto profession=ComponentUIProfession(kind,item.at("data"),item.value("id",std::string()));
     const auto elite=ComponentUIElite(kind,item.at("data"));
-    const auto prefix="["+(elite?elite->name:profession.empty()?std::string("Unknown profession"):profession)+"]";
+    const auto stored=kind=="skills"?AlterEgo::Composable::StoredSkillsElite(item.at("data")):std::nullopt;
+    const auto qualifier=elite?elite->name:profession.empty()?std::string("Unknown profession"):
+        kind=="skills"?profession+(stored?(*stored?" / Unverified":" / Core"):" / Unresolved"):profession;
+    const auto prefix="["+qualifier+"]";
     const auto corePrefix="["+(profession.empty()?std::string("Base Build"):profession)+"]";
     if(name.rfind(prefix+" ",0)==0||name==prefix)return name;
     // A pending automatic name may retain its old core prefix until metadata
@@ -785,7 +788,7 @@ static void RenderComponentUIEditor() {
                     profession = Composable::StoredSkillsProfession(matchedDraft);
                     if(profession.empty())profession=NativeLibrary::VerifiedSkillsProfession(document, matchedId);
                 }
-                matches = NativeLibrary::EditIndex(document).Matches(matchedKind, matchedDraft, profession);
+                matches = NativeLibrary::EditIndex(document).Matches(matchedKind, matchedDraft, profession,true);
                 matches.erase(std::remove_if(matches.begin(), matches.end(),
                     [&](const auto& m){ return m.id == matchedId; }), matches.end());
                 if (matches.empty() && matchedMode == "create") {

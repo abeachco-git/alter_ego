@@ -316,6 +316,7 @@ inline bool Validate(const Document& doc, std::string& error) {
                 !item.data.is_object() || !ValidNameOrigin(item.nameOrigin))
                 return Fail(error, "Invalid or duplicate component: " + kind);
             if(kind=="skills"&&!ValidSkillsIdentity(item.data))return Fail(error,"Invalid Skills identity.");
+            if(kind!="skills"&&item.data.contains("skills_elite_id"))return Fail(error,"Skills identity belongs to another component.");
         }
     }
     std::set<std::string> loadoutIds;
@@ -568,7 +569,7 @@ inline bool ValidateEditedOrdinarySkills(const Document& before,const Document& 
         if(prior&&prior->data==part.data)continue;
         const auto profession=StoredSkillsProfession(part.data);
         if(!ValidateOrdinarySkillTransition(prior?prior->data:Json::object(),part.data,
-                profession,StoredSkillsElite(part.data),false,allowed,error))
+                profession,StoredSkillsElite(part.data),prior&&StoredSkillsElite(prior->data)!=StoredSkillsElite(part.data),allowed,error))
             return Fail(error,"Skills '"+part.name+"': "+error);
     }
     return true;
@@ -1616,7 +1617,8 @@ inline bool Transaction(Document& doc,
     return true;
 }
 inline bool ImportPortableLoadout(Document& doc, const Json& packet,
-                                  const std::string& newId, std::string& error) {
+                                  const std::string& newId, std::string& error,
+                                  const SkillEliteContextLookup& context={}) {
     if (!packet.is_object() || !packet.contains("format") ||
         !packet["format"].is_string() ||
         packet["format"].get<std::string>() != kPortableLoadoutFormat ||
@@ -1662,8 +1664,15 @@ inline bool ImportPortableLoadout(Document& doc, const Json& packet,
         const auto profession = imported.at("base_build").data.value("profession", std::string());
         auto& skillData=imported.at("skills").data;
         if(!skillData.contains("profession")&&ProfessionMetadata::Code(profession))skillData["profession"]=profession;
+        const auto& base=imported.at("base_build").data;
+        QualifySkillsFromBase(skillData,base,context);
+        const auto elite=BaseElite(base,context);
         for (auto& [kind, part] : imported) {
-            if (const auto* match = ReusableForLoadout(next, kind, part.data, profession)) {
+            // Preserve anomalous or incomplete imported evidence privately;
+            // neither missing nor contradictory ownership authorizes reuse.
+            const bool mayReuse=kind!="skills"||!context||
+                (elite&&StoredSkillsElite(part.data)==elite);
+            if (const auto* match = mayReuse?ReusableForLoadout(next, kind, part.data, profession):nullptr) {
                 loadout.refs[kind] = match->id;
                 continue;
             }

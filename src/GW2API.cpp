@@ -2809,6 +2809,20 @@ namespace AlterEgo {
         Composable::Document next=before;
         if (!edit(next, error) || !Composable::Validate(next, error))
             return false;
+        if(validateSkillEdit){
+            const auto group=next.components.find("skills");
+            if(group!=next.components.end())for(const auto& part:group->second){
+                const auto* prior=Composable::Find(before,"skills",part.id);
+                if(prior&&prior->data==part.data)continue;
+                const auto elite=Composable::StoredSkillsElite(part.data);
+                const auto profession=Composable::StoredSkillsProfession(part.data);
+                if(!elite||profession.empty())return false;
+                if(*elite){
+                    const auto spec=GW2API::GetSpecInfo(*elite);
+                    if(!spec||!spec->elite||spec->profession!=profession)return false;
+                }
+            }
+        }
         if(validateSkillEdit&&!Composable::ValidateEditedSkillsOwnership(before,next,GW2API::QualifiedEliteId,error)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
@@ -3169,8 +3183,15 @@ namespace AlterEgo {
     bool GW2API::ConsolidateLoadoutComponent(const std::string& kind,const std::string& source,const std::string& survivor,uint64_t expectedRevision) {
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(expectedRevision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed since confirmation.");
+            if(kind=="skills"){
+                const auto* a=Composable::Find(doc,kind,source);
+                const auto* b=Composable::Find(doc,kind,survivor);
+                if(!a||!b||!Composable::StoredSkillsElite(a->data)||
+                    Composable::StoredSkillsElite(a->data)!=Composable::StoredSkillsElite(b->data))
+                    return Composable::Fail(error,"Skills specialization is unresolved or incompatible.");
+            }
             return NativeLibrary::ConsolidateExact(doc,kind,source,survivor,error);
-        });
+        },true);
     }
 
     bool GW2API::CreateLoadoutComponent(const std::string& kind,
@@ -3477,7 +3498,7 @@ namespace AlterEgo {
                 id = "portable:" + std::to_string(std::time(nullptr)) + ":" +
                     std::to_string(counter.fetch_add(1));
             } while (Composable::FindLoadout(doc, id));
-            if(!Composable::ImportPortableLoadout(doc,packet,id,error))return false;
+            if(!Composable::ImportPortableLoadout(doc,packet,id,error,GW2API::QualifiedEliteId))return false;
             auto* imported=Composable::FindLoadout(doc,id);
             if(imported)imported->fashion_id.clear(); // Portable single-loadout links do not carry Fashion data.
             return true;
