@@ -390,6 +390,85 @@ int case_native_editing(int,char**) {
         Composable::Find(changed,"legends",stanceId)->data["legend_codes"][0]=5;
         assert(Composable::ValidateEditedRevenantContext(empty,changed,context,canonical,error));
     }
+    // Exact utility permutations, shared by standalone and aggregate editors.
+    // The source palette bytes move with their typed IDs; all other fields
+    // and independently recorded environment groups must remain unchanged.
+    {
+        using namespace AlterEgo;
+        const auto canonical=[](uint32_t id){return id>=13&&id<=19?id-12:id;};
+        const auto context=[](const std::array<uint32_t,3>& ids)->SkillEdit::EliteContext{
+            if(ids[2]==34)return std::string("Herald");
+            if(ids[2]==60)return std::string("Renegade");
+            return std::nullopt;
+        };
+        const auto resolve=[](uint16_t palette,uint32_t legend,int env,int slot)->uint32_t{
+            if(slot<1||slot>3||palette<101||palette>103||!legend)return 0;
+            return 1000u*legend+100u*env+palette;
+        };
+        RevenantActivePaletteEvidence palettes{};
+        for(size_t env=0;env<2;++env)for(size_t i=0;i<3;++i){
+            const uint32_t legend=env?3:1,partner=env?4:2;
+            const uint32_t palette=101+static_cast<uint32_t>(i);
+            palettes[env*5+i+1]={palette,resolve(palette,legend,env,i+1),legend,partner,34};
+        }
+        Json raw={{"id","order"},{"name","Order"},{"profession","Revenant"},
+            {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}})},
+            {"legend_codes",{1,2,3,4}},
+            {"skills",{{"heal",42},{"utilities",{1101,1102,1103}},{"elite",43}}},
+            {"aquatic_skills",{{"heal",44},{"utilities",{3201,3202,3203}},{"elite",45}}},
+            {"rev_active_palettes",palettes},{"inactive_rev_skills",{101,102,103,103,102,101}},
+            {"rev_inactive_context",Json::array({Json::array({1,2,34}),Json::array({3,4,34})})}};
+        Composable::Document graph;std::string error;
+        assert(PutLoadout(graph,raw,error));
+        const auto stance=graph.loadouts.front().refs.at("legends");
+        const auto original=Composable::Find(graph,"legends",stance)->data;
+        auto changed=original;
+        assert(SkillEdit::ReorderRecordedStanceUtilities(changed,0,false,{1,0,2},resolve,canonical));
+        assert(changed["skills"]["utilities"]==Json::array({1102,1101,1103}));
+        assert(changed["rev_active_palettes"][1]==original["rev_active_palettes"][2]);
+        assert(changed["rev_active_palettes"][2]==original["rev_active_palettes"][1]);
+        assert(changed["aquatic_skills"]==original["aquatic_skills"]);
+        assert(changed["inactive_rev_skills"]==original["inactive_rev_skills"]);
+        assert(SkillEdit::ReorderRecordedStanceUtilities(changed,1,true,{2,0,1},resolve,canonical));
+        assert(changed["inactive_rev_skills"]==Json::array({101,102,103,101,103,102}));
+        std::vector<LegendPaletteContext> qualified;
+        assert(SkillEdit::RecordedStanceUtilityPermutation(original,changed,resolve,canonical,qualified)&&qualified.size()==2);
+        auto tampered=changed;tampered["skills"]["heal"]=99;
+        assert(!SkillEdit::RecordedStanceUtilityPermutation(original,tampered,resolve,canonical,qualified));
+        tampered=changed;tampered["rev_active_palettes"][1][0]=103;
+        assert(!SkillEdit::RecordedStanceUtilityPermutation(original,tampered,resolve,canonical,qualified));
+        tampered=original;tampered["legend_codes"][1]=8;
+        const auto before=tampered;
+        assert(!SkillEdit::ReorderRecordedStanceUtilities(tampered,0,false,{1,0,2},resolve,canonical)&&tampered==before);
+        tampered=original;tampered["rev_active_palettes"][2][1]=0;
+        const auto missing=tampered;
+        assert(!SkillEdit::ReorderRecordedStanceUtilities(tampered,0,false,{1,0,2},resolve,canonical)&&tampered==missing);
+        const auto slotSensitive=[&](uint16_t palette,uint32_t legend,int env,int slot)->uint32_t{
+            return palette==101&&slot!=1?0:resolve(palette,legend,env,slot);
+        };
+        tampered=original;
+        assert(!SkillEdit::ReorderRecordedStanceUtilities(tampered,0,false,{1,0,2},slotSensitive,canonical)&&tampered==original);
+        auto candidate=graph;Composable::Find(candidate,"legends",stance)->data=changed;
+        assert(Composable::ValidateEditedRevenantContext(graph,candidate,context,canonical,error,resolve));
+        assert(!Composable::ValidateEditedRevenantContext(graph,candidate,context,canonical,error));
+        // A private component copy is admitted only for the qualified owner.
+        candidate=graph;
+        assert(Composable::CopyEditedForLoadout(candidate,"order","legends","private-order","Private order",changed,error));
+        assert(Composable::ValidateEditedRevenantContext(graph,candidate,context,canonical,error,resolve));
+        assert(Composable::Find(candidate,"legends",stance)->data==original);
+        // A mismatching second owner prevents shared mutation, even if the
+        // first owner qualifies. The existing imported graph is not rewritten.
+        auto mixed=graph;
+        assert(Composable::DuplicateLoadout(mixed,"order","other-order","Other",10,error));
+        auto base=*Composable::Find(mixed,"base_build",mixed.loadouts.front().refs.at("base_build"));
+        base.id="other-base";base.data["specializations"][2]["id"]=60;
+        mixed.components["base_build"].push_back(base);mixed.loadouts.back().refs["base_build"]=base.id;
+        candidate=mixed;Composable::Find(candidate,"legends",stance)->data=changed;
+        assert(!Composable::ValidateEditedRevenantContext(mixed,candidate,context,canonical,error,resolve));
+        assert(Composable::Find(mixed,"legends",stance)->data==original);
+        candidate=mixed;assert(Composable::CopyEditedForLoadout(candidate,"order","legends","private-order","Private order",changed,error));
+        assert(Composable::ValidateEditedRevenantContext(mixed,candidate,context,canonical,error,resolve));
+    }
     // Current captures/imports share only context-qualified recorded Stances.
     {
         const auto context=[](const std::string&,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{

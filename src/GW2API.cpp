@@ -2846,7 +2846,8 @@ namespace AlterEgo {
             return false;
         }
         if(validateSkillEdit&&!Composable::ValidateEditedRevenantContext(before,next,GW2API::RevenantEliteContext,
-            [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error)){
+            [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error,
+            GW2API::ResolveEditableRevenantPalette)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
         }
@@ -3968,6 +3969,16 @@ namespace AlterEgo {
             if(skill&&skill->no_underwater.value_or(false))return 0;
         }
         return resolved;
+    }
+
+    uint32_t GW2API::ResolveEditableRevenantPalette(uint16_t palette,uint32_t legend,int environment,int slot){
+        const auto id=ResolveRevenantPalette(palette,legend,environment,slot);
+        if(!id)return 0;
+        if(environment){
+            const auto skill=GetSkillInfo(id);
+            if(!skill||!skill->no_underwater||*skill->no_underwater)return 0;
+        }
+        return id;
     }
 
     uint16_t GW2API::ResolveRevenantSkillPalette(uint32_t skill,uint32_t legend,int environment,int slot){

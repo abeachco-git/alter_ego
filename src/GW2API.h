@@ -639,6 +639,9 @@ namespace AlterEgo {
         // --- Palette ID mapping ---
         static uint32_t GetSkillIdFromPalette(const std::string& profession, uint16_t palette_id);
         static uint32_t ResolveRevenantPalette(uint16_t palette,uint32_t legend,int environment,int slot);
+        // Positive edit qualification; unlike read-only display, unknown
+        // aquatic eligibility is not sufficient for a new utility order.
+        static uint32_t ResolveEditableRevenantPalette(uint16_t palette,uint32_t legend,int environment,int slot);
         static uint16_t ResolveRevenantSkillPalette(uint32_t skill,uint32_t legend,int environment,int slot);
         static bool HasRevenantPalettePair(uint16_t palette,uint32_t skill);
         static SkillEdit::RetrievedSkillProjection ProjectLiveSkills(const BuildTemplate& build,bool aquatic);

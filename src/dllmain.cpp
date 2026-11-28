@@ -7912,6 +7912,59 @@ static void RenderRevenantContextWarnings(const nlohmann::json& raw,const std::s
         ImGui::PopStyleColor();
     }
 }
+// Shared explicit reorder action for the Loadout and native Stances
+// editors. Evaluate cached membership only while the action menu is open.
+static std::optional<uint32_t> QualifiedStanceOwnerThird(const std::array<uint32_t,3>& specs){
+    return AlterEgo::GW2API::RevenantEliteContext(specs)?std::optional<uint32_t>(specs[2]):std::nullopt;
+}
+static bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool inactive,
+    const std::vector<std::optional<uint32_t>>& ownerThirds){
+    using namespace AlterEgo;
+    if(inactive){
+        const auto values=SkillEdit::ReadInactivePalettes(data);
+        if(!values||!HasInactivePaletteGroup(*values,env))return false;
+    }else if(!SkillEdit::HasPaletteBarEvidence(SkillEdit::ReadPaletteEvidence(data),env!=0))return false;
+    ImGui::PushID(static_cast<int>(env));ImGui::PushID(inactive?"inactive_order":"active_order");
+    const auto label=inactive?(env?"Reorder aquatic inactive utilities":"Reorder terrestrial inactive utilities"):"Reorder utilities";
+    if(RenderActionButton(label))ImGui::OpenPopup("##utility_order");
+    bool changed=false;
+    if(ImGui::BeginPopup("##utility_order")){
+        bool any=false;
+        for(size_t swap=0;swap<2;++swap){
+            auto candidate=data;
+            std::array<size_t,3> order={0,1,2};std::swap(order[swap],order[swap+1]);
+            const auto qualified=SkillEdit::ReorderRecordedStanceUtilities(candidate,env,inactive,order,
+                GW2API::ResolveEditableRevenantPalette,[](uint32_t id){return CanonicalCompanionIdentity(true,id);});
+            const bool allowed=qualified&&!ownerThirds.empty()&&std::all_of(ownerThirds.begin(),ownerThirds.end(),
+                [&](const auto& third){return third&&*third==(*qualified)[2];});
+            if(!allowed)continue;
+            any=true;
+            if(UI::SelectableOption(swap?"Swap utility 2 and 3":"Swap utility 1 and 2",false)){
+                data=std::move(candidate);changed=true;ImGui::CloseCurrentPopup();break;
+            }
+        }
+        if(!any)ImGui::TextDisabled("Utility order or owner context is not verified.");
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();ImGui::PopID();return changed;
+}
+static void RenderLoadoutStanceUtilityActions(AlterEgo::SavedBuild& draft,size_t env,bool inactive){
+    using namespace AlterEgo;
+    if(inactive?(!draft.inactive_rev_skills||!HasInactivePaletteGroup(*draft.inactive_rev_skills,env)):
+        !SkillEdit::HasPaletteBarEvidence(draft.rev_active_palettes,env!=0))return;
+    auto raw=RevenantTypedContext(draft,draft.CompanionSlots(true));
+    raw["legend_codes"]=draft.CompanionPayload(true);
+    if(!RenderRecordedStanceUtilityActions(raw,env,inactive,{QualifiedStanceOwnerThird(
+        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id})}))return;
+    if(inactive)draft.inactive_rev_skills=SkillEdit::ReadInactivePalettes(raw);
+    else{
+        const auto slots=SkillEdit::JsonDisplayBar(raw.at(env?"aquatic_skills":"skills"));
+        auto& bar=env?draft.aquatic_skills:draft.terrestrial_skills;
+        for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+        draft.rev_active_palettes=SkillEdit::ReadPaletteEvidence(raw);
+    }
+    MarkEditDirty();
+}
 static void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt) {
     if(bt.profession!="Ranger"&&bt.profession!="Revenant")return;
     const bool legend=bt.profession=="Revenant";
@@ -10149,7 +10202,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
             std::vector<AlterEgo::SkillEdit::EliteContext>{AlterEgo::GW2API::RevenantEliteContext({skillSrc.specializations[0].spec_id,skillSrc.specializations[1].spec_id,skillSrc.specializations[2].spec_id})}:
             std::vector<AlterEgo::SkillEdit::EliteContext>{};
         const bool recordedStances=legend&&AlterEgo::Composable::HasRecordedStanceSkills(RevenantTypedContext(skillSrc,slots));
-        if(g_LibEditMode&&recordedStances)ImGui::TextDisabled("Recorded stance configuration is read-only until contextual editing is available.");
+        if(g_LibEditMode&&recordedStances)ImGui::TextDisabled("Changing recorded stance pairs requires contextual requalification.");
         if(const auto changed=RenderProfessionPairSection(legend,slots,g_LibEditMode&&!recordedStances,contexts)){
             auto payload=skillSrc.CompanionPayload(legend);
             for(int i=0;i<4;++i)if(changed&(1u<<i)){
@@ -10170,18 +10223,21 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                     {skillSrc.legend_codes[0],skillSrc.legend_codes[1],skillSrc.specializations[2].spec_id},
                     {skillSrc.legend_codes[2],skillSrc.legend_codes[3],skillSrc.specializations[2].spec_id}}};
                 RenderInactiveRevenantOrder(*skillSrc.inactive_rev_skills,skillSrc.rev_inactive_context,skillSz,context);
+                if(g_LibEditMode)for(size_t env=0;env<2;++env)RenderLoadoutStanceUtilityActions(g_EditDraft,env,true);
             }
         }
     }
 
     RenderSkillSectionHeader(false);
     RenderBuildSkillRow(skillSrc,skillSz,skillEditable);
+    if(g_LibEditMode&&skillSrc.profession=="Revenant")RenderLoadoutStanceUtilityActions(g_EditDraft,0,false);
     const bool recordedAquatic=AlterEgo::SkillEdit::HasSkillSelection(
         AlterEgo::SkillEdit::WithPaletteBar(AlterEgo::SkillEdit::DisplayBar(skillSrc.aquatic_skills),
             skillSrc.rev_active_palettes,true,false));
     if(g_LibEditMode||recordedAquatic){
         RenderSkillSectionHeader(true);
         RenderBuildSkillRow(skillSrc,skillSz,skillEditable,true);
+        if(g_LibEditMode&&skillSrc.profession=="Revenant")RenderLoadoutStanceUtilityActions(g_EditDraft,1,false);
     }
 
     ImGui::Spacing();

@@ -411,6 +411,108 @@ template<class Json> uint32_t ThirdSpecialization(const Json& raw) {
     if(!specs.is_array()||specs.size()<3||!specs[2].is_object()||!specs[2].contains("id"))return 0;
     return JsonDisplaySlot(specs[2].at("id")).id;
 }
+// Recorded utility permutations preserve exact palette bytes and their source
+// context. The resolver must positively identify the same skill in its new
+// physical slot; never infer a default order or edit heal/elite membership.
+// The existing resolver is not pair-aware for Alliance/Entity variants.
+using StanceUtilityResolver=std::function<uint32_t(uint16_t,uint32_t,int,int)>;
+using StanceCanonical=std::function<uint32_t(uint32_t)>;
+template<class Json> std::optional<LegendPaletteContext> ReorderRecordedStanceUtilities(
+    Json& data,size_t env,bool inactive,const std::array<size_t,3>& order,
+    const StanceUtilityResolver& resolve,const StanceCanonical& canonical){
+    if(env>1||!resolve||!canonical||!data.is_object())return std::nullopt;
+    auto sorted=order;std::sort(sorted.begin(),sorted.end());
+    if(sorted!=std::array<size_t,3>{0,1,2}||order==sorted)return std::nullopt;
+    const auto pair=JsonCompanionSlots(data.value("legend_codes",Json::array()),255);
+    if(!pair.Known(env*2)||!pair.Known(env*2+1))return std::nullopt;
+    const auto first=pair.values[env*2],second=pair.values[env*2+1];
+    const auto a=canonical(first),b=canonical(second);
+    if(a<1||a>6||b<1||b>6||a==b)return std::nullopt;
+    LegendPaletteContext context{};
+    std::array<uint32_t,3> ids{};
+    std::array<uint16_t,3> palettes{};
+    auto active=ReadPaletteEvidence(data);
+    auto inactiveValues=ReadInactivePalettes(data);
+    const auto key=env?"aquatic_skills":"skills";
+    if(inactive){
+        const auto provenance=ReadInactiveLegendContext(data);
+        if(!inactiveValues||!provenance)return std::nullopt;
+        context=(*provenance)[env];
+        for(size_t i=0;i<3;++i){
+            palettes[i]=(*inactiveValues)[env*3+i];
+            ids[i]=resolve(palettes[i],second,static_cast<int>(env),static_cast<int>(i+1));
+        }
+    }else{
+        if(!active||!data.contains(key)||!data.at(key).is_object())return std::nullopt;
+        const auto& bar=data.at(key);
+        if(!bar.contains("utilities")||!bar.at("utilities").is_array()||bar.at("utilities").size()!=3)return std::nullopt;
+        const auto slots=JsonDisplayBar(bar);
+        const auto& row=(*active)[env*5+1];
+        context={row[2],row[3],row[4]};
+        for(size_t i=0;i<3;++i){
+            const auto& evidence=(*active)[env*5+i+1];
+            ids[i]=slots[i+1].id;
+            if(!ids[i]||evidence[1]!=ids[i]||LegendPaletteContext{evidence[2],evidence[3],evidence[4]}!=context)return std::nullopt;
+            palettes[i]=static_cast<uint16_t>(evidence[0]);
+        }
+    }
+    if(!KnownLegendPaletteContext(context)||!context[2]||context[0]!=first||context[1]!=second)return std::nullopt;
+    auto distinct=ids;std::sort(distinct.begin(),distinct.end());
+    if(!distinct[0]||distinct[0]==distinct[1]||distinct[1]==distinct[2])return std::nullopt;
+    const auto stance=inactive?second:first;
+    for(size_t i=0;i<3;++i){
+        if(!palettes[i]||resolve(palettes[i],stance,static_cast<int>(env),static_cast<int>(i+1))!=ids[i]||
+            resolve(palettes[order[i]],stance,static_cast<int>(env),static_cast<int>(i+1))!=ids[order[i]])return std::nullopt;
+    }
+    if(inactive){
+        for(size_t i=0;i<3;++i)(*inactiveValues)[env*3+i]=palettes[order[i]];
+        data["inactive_rev_skills"]=*inactiveValues;
+    }else{
+        auto reordered=*active;
+        for(size_t i=0;i<3;++i){
+            data[key]["utilities"][i]=ids[order[i]];
+            reordered[env*5+i+1]=(*active)[env*5+order[i]+1];
+        }
+        data["rev_active_palettes"]=reordered;
+    }
+    return context;
+}
+// Recognize only exact permutations of the four independent utility groups.
+// Other fields, including original heal/elite and all unrelated wire rows,
+// must remain byte-equivalent. Used by final graph admission as well as UI.
+template<class Json> bool RecordedStanceUtilityPermutation(const Json& before,const Json& after,
+    const StanceUtilityResolver& resolve,const StanceCanonical& canonical,
+    std::vector<LegendPaletteContext>& contexts){
+    contexts.clear();
+    if(!before.is_object()||!after.is_object()||
+        before.value("legend_codes",Json::array())!=after.value("legend_codes",Json::array()))return false;
+    auto working=before;
+    for(size_t env=0;env<2;++env)for(bool inactive:{false,true}){
+        const auto key=env?"aquatic_skills":"skills";
+        auto group=[&](const Json& payload)->Json{
+            if(inactive){
+                const auto values=ReadInactivePalettes(payload);
+                if(!values)return Json();
+                return Json::array({(*values)[env*3],(*values)[env*3+1],(*values)[env*3+2]});
+            }
+            const auto bar=payload.find(key);
+            if(bar==payload.end()||!bar->is_object()||!bar->contains("utilities"))return Json();
+            return bar->at("utilities");
+        };
+        if(group(working)==group(after))continue;
+        bool matched=false;
+        std::array<size_t,3> order={0,1,2};
+        while(std::next_permutation(order.begin(),order.end())){
+            auto candidate=working;
+            const auto context=ReorderRecordedStanceUtilities(candidate,env,inactive,order,resolve,canonical);
+            if(context&&group(candidate)==group(after)){
+                working=std::move(candidate);contexts.push_back(*context);matched=true;break;
+            }
+        }
+        if(!matched)return false;
+    }
+    return !contexts.empty()&&working==after;
+}
 // Use exact native context, not display aliases or inferred legend order.
 // The same verdict is consumed by warnings and assignment admission.
 struct RecordedPaletteContextIssue {

@@ -1026,13 +1026,19 @@ static void RenderComponentNativeEditor(const std::string& kind,
         if(kind=="legends"&&AlterEgo::Composable::HasRecordedStanceSkills(data)){
             auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255);
             RenderProfessionPairSection(true,slots,false);
-            ImGui::TextDisabled("Recorded configuration is read-only until contextual editing is available.");
+            ImGui::TextDisabled("Changing recorded stance pairs requires contextual requalification.");
         }else ComponentNativeProfessionPair(data,AlterEgo::Composable::CompanionField(kind),kind=="pets"?"Pets":AlterEgo::Composable::kStancesLabel,kind=="legends",true,ComponentUIEliteContexts(kind,id));
         if(kind=="legends"){
+            std::vector<std::optional<uint32_t>> ownerThirds;
+            for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))ownerThirds.push_back(QualifiedStanceOwnerThird(specs));
             ComponentNativeSkillBar(data,"skills","Revenant",{},false);
+            RenderRecordedStanceUtilityActions(data,0,false,ownerThirds);
             ComponentNativeSkillBar(data,"aquatic_skills","Revenant",{},false);
-            if(const auto inactive=AlterEgo::SkillEdit::ReadInactivePalettes(data))
+            RenderRecordedStanceUtilityActions(data,1,false,ownerThirds);
+            if(const auto inactive=AlterEgo::SkillEdit::ReadInactivePalettes(data)){
                 RenderInactiveRevenantOrder(*inactive,AlterEgo::SkillEdit::ReadInactiveLegendContext(data),ICON_SIZE);
+                for(size_t env=0;env<2;++env)RenderRecordedStanceUtilityActions(data,env,true,ownerThirds);
+            }
         }
     } else if (kind == "skills") {
         if (profession.empty())

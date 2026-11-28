@@ -162,8 +162,8 @@ static ComponentJson ComponentUIRevenantContext(const ComponentJson& doc,const C
     }
     return raw;
 }
-static std::vector<AlterEgo::SkillEdit::EliteContext> ComponentUIEliteContexts(const std::string& kind,const std::string& id){
-    std::vector<AlterEgo::SkillEdit::EliteContext> out;
+static std::vector<std::array<uint32_t,3>> ComponentUIStanceOwnerSpecs(const std::string& kind,const std::string& id){
+    std::vector<std::array<uint32_t,3>> out;
     if(kind!="legends"||id.empty()||(g_ComponentEditorMode!="edit"&&g_ComponentEditorMode!="copy_for_loadout"))return out;
     const auto& doc=ComponentUISnapshot();
     if(!doc.contains("loadouts"))return out;
@@ -172,8 +172,13 @@ static std::vector<AlterEgo::SkillEdit::EliteContext> ComponentUIEliteContexts(c
         const auto refs=owner.value("refs",ComponentJson::object());
         if(refs.value(kind,std::string())!=id)continue;
         const auto* base=ComponentUIFind(doc,"base_build",refs.value("base_build",std::string()));
-        out.push_back(base?AlterEgo::GW2API::RevenantEliteContext(AlterEgo::SkillEdit::ContextSpecializations(base->at("data"))):std::nullopt);
+        out.push_back(base?AlterEgo::SkillEdit::ContextSpecializations(base->at("data")):std::array<uint32_t,3>{});
     }
+    return out;
+}
+static std::vector<AlterEgo::SkillEdit::EliteContext> ComponentUIEliteContexts(const std::string& kind,const std::string& id){
+    std::vector<AlterEgo::SkillEdit::EliteContext> out;
+    for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))out.push_back(AlterEgo::GW2API::RevenantEliteContext(specs));
     return out;
 }
 static void RenderComponentContextImpact(){
