@@ -591,16 +591,22 @@ int case_selector_context(int, char**) {
         AlterEgo::CompletionTheme::RenderContentGroup([&](float pad){
             ImGui::TextUnformatted("Next Reset");
             if(expanded){
-                const auto origin=ImGui::GetCursorScreenPos();
+                namespace SL=AlterEgo::SectionLayout;
                 const float width=ImGui::GetContentRegionAvail().x-pad;
-                for(int i=0;i<35;++i){
-                    ImGui::PushID(i);
-                    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+i*27.f));
-                    ImGui::InvisibleButton("##chip",ImVec2(std::max(1.f,width),24));
-                    ImGui::PopID();
-                }
-                ImGui::SetCursorScreenPos(origin);
-                ImGui::Dummy(ImVec2(width,35*27.f-3.f));
+                std::vector<SL::Card> cards;
+                for(int i=0;i<35;++i)cards.push_back({static_cast<size_t>(i),width*.45f,false,true});
+                const auto packed=SL::Pack(cards,width,3.f,2);
+                std::vector<float> heights(packed.rows,24.f);
+                for(int i=1;i<packed.rows;i+=2)heights[i]=32.f;
+                const auto origin=ImGui::GetCursorScreenPos();
+                AlterEgo::CompletionTheme::RenderPackedRows(packed,heights,3.f,0.f,
+                    [&](const SL::Placement& cell,size_t,float rowHeight){
+                        ImGui::PushID(static_cast<int>(cell.index));
+                        ImGui::InvisibleButton("##chip",ImVec2(cell.width,rowHeight-4.f));
+                        ImGui::PopID();
+                    });
+                float measured=0.f;for(float height:heights)measured+=height+3.f;
+                assert(std::abs(ImGui::GetCursorScreenPos().y-origin.y-measured)<=2.f);
             }
         },{10.f,3.f,AlterEgo::CompletionTheme::kForecastGroup});
         groupHeight=ImGui::GetItemRectSize().y;

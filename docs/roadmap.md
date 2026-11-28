@@ -72,7 +72,7 @@ Preserve the intentional split Library browser and field/catalog customization; 
 
 ## Clears — persistent live wheel failure (critical, approved)
 
-- [ ] **Critical live native scrolling confirmation:** verify the standardized single content child in Clears/Vault with native wheel and scrollbar dragging over cards and empty content, after expand/collapse, resize and tab switching. Native scroll fixture and exact-commit DLL verification passed; live defect remains open until user confirms. If persistent, audit native layout/hit ownership and compare working tabs; no page-specific wheel input shim, interception, synthetic IO or manual scroll target workaround.
+- [ ] **Critical live native scrolling confirmation:** verify the standardized single content child in Clears/Vault with native wheel and scrollbar dragging over cards and empty content, after expand/collapse, resize and tab switching. Native scroll fixture and exact-commit DLL verification passed; live defect remains open until user confirms. Build #890 still fails live wheel scrolling in Clears; Vault works. Preserve the shared page child and footer and use Vault as the working reference. Verify native measured row groups and all four Clears sections individually and together, including the fractal label and forecast subgroup refinements. No page-specific wheel input shim, interception, synthetic IO or manual scroll target workaround.
 
 ## Part 16 — Profession and elite-specialization integrity (approved)
 

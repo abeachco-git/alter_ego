@@ -1466,7 +1466,6 @@ static void RenderClearBanner(const std::string& title, const std::string& subti
     AlterEgo::UI::EntityContext("##clear_actions",[&]{
         AchievementReferenceActions(fullTooltipTitle && *fullTooltipTitle ? fullTooltipTitle : title,parentAchievement);
     });
-    ImGui::Dummy(ImVec2(0, 1.0f));
 }
 
 struct WingEncChip {
@@ -1546,11 +1545,12 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
     const float chipHeight = 20.0f * scale;
     const float chipWidth = std::max(ImGui::CalcTextSize("T4").x,
                                      ImGui::CalcTextSize("100").x) + 19.0f * scale;
+    const char* recLabel=mode==SL::Mode::Narrow?"Recommended":"Rec";
     std::vector<FractalCardLayout::Card> measures;
     for (size_t i = 0; i < cards.size(); ++i) {
         const auto& card = cards[i];
         const int slots = card.recommended ? 3 : 4;
-        const char* label = card.recommended ? "Rec" : card.title.c_str();
+        const char* label = card.recommended ? recLabel : card.title.c_str();
         const float minimum = ImGui::CalcTextSize(label).x + 23.0f * scale
             + slots * chipWidth + (slots - 1) * chipGap;
         measures.push_back({i, minimum, card.recommended,
@@ -1566,12 +1566,15 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
     AlterEgo::CompletionTheme::DrawGroup(
         draw, origin, ImVec2(origin.x + width, origin.y + height));
 
-    for (const auto& placement : layout.cards) {
+    ImGui::BeginGroup();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+pad));
+    AlterEgo::CompletionTheme::RenderPackedRows(layout,
+        std::vector<float>(layout.rows,cardHeight),ygap,pad,
+        [&](const SL::Placement& placement,size_t,float){
         const size_t i = placement.index;
         const auto& card = cards[i];
         const bool complete = FractalCardComplete(card, fetched);
-        const ImVec2 cmin(origin.x + pad + placement.x,
-                          origin.y + pad + placement.row * (cardHeight + ygap));
+        const ImVec2 cmin=ImGui::GetCursorScreenPos();
         const ImVec2 cmax(cmin.x + placement.width, cmin.y + cardHeight);
         AlterEgo::CompletionTheme::DrawRow(draw, cmin, cmax, complete);
 
@@ -1592,7 +1595,7 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
                                ImVec2(chipStart - 6.0f * scale, cmax.y), true);
             draw->AddText(ImVec2(cmin.x + 7.0f * scale, centerY - lineH * 0.5f),
                           AlterEgo::CompletionTheme::Text(complete),
-                          card.recommended ? "Rec" : card.title.c_str());
+                          card.recommended ? recLabel : card.title.c_str());
             draw->PopClipRect();
         }
 
@@ -1681,9 +1684,11 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
             ImGui::PopID();
         }
         ImGui::PopID();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height + 2.0f));
-    ImGui::Dummy(ImVec2(0, 1.0f));
+    });
+    // Reserve only the bottom padding, not a second item over the card grid.
+    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+height));
+    ImGui::Dummy(ImVec2(width,0));
+    ImGui::EndGroup();
 }
 
 // ============================================================
@@ -1796,15 +1801,17 @@ static void RenderWingBanner(const std::string& wingShortName,const std::string&
     modifier(isCallOfTheMists,AlterEgo::kCallOfTheMistsIcon,"Call of the Mists - boss gold and XP are doubled this week.");
     modifier(isEmboldened,AlterEgo::kEmboldenedIcon,"Emboldened Mode - stacking buff for easier clears this week.");
     dl->AddText(ImVec2(fractionX,textY),!fetched?CT::kUnknownText:complete?CT::kCompleteText:doneCount>0?CT::kInProgressGold:CT::kAvailableText,fraction.c_str());
-    for(const auto& pos:packed.cards){
+    ImGui::SetCursorScreenPos(ImVec2(origin.x,y+(compact?0.0f:rowH+gap)));
+    CT::RenderPackedRows(packed,std::vector<float>(packed.rows,rowH),gap,
+        pad+(compact?gutter:0.0f),[&](const SL::Placement& pos,size_t,float){
         const auto& chip=chips[pos.index];
-        const ImVec2 a(origin.x+pad+(compact?gutter:0.0f)+pos.x,y+(compact?0.0f:rowH+gap)+pos.row*(rowH+gap));
+        const ImVec2 a=ImGui::GetCursorScreenPos();
         const ImVec2 b(a.x+pos.width,a.y+rowH);
         DrawEncounterChip(dl,chip,a,b,3.5f*scale,true);
-        ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(chip.bitIndex));
+        ImGui::PushID(static_cast<int>(chip.bitIndex));
         ImGui::InvisibleButton("##chip",ImVec2(pos.width,rowH));EncounterChipDetails(chip);ImGui::PopID();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(origin.x,end.y));ImGui::Dummy(ImVec2(0,2.0f));
+    });
+    ImGui::SetCursorScreenPos(ImVec2(origin.x,end.y));ImGui::Dummy(ImVec2(width,0));
 }
 
 // Get wing short name "W1"-"W8" from wing ID, fallback empty string.
@@ -2478,8 +2485,9 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
     const float line=ImGui::GetTextLineHeight(),chipH=line+4.0f*scale;
     const ImVec2 origin=ImGui::GetCursorScreenPos();
     const float available=ImGui::GetContentRegionAvail().x-rightPad;
+    const float subgroupPad=groupLabel?3.f*scale:0.f;
     const float gutter=groupLabel?std::min(labelGutter,std::max(0.f,available*.25f)):0.f;
-    const float width=available-gutter;
+    const float width=available-gutter-2*subgroupPad;
     if(width<=1.0f){ImGui::PopID();return;}
     auto* draw=ImGui::GetWindowDrawList();
     std::vector<SL::Card> cards;
@@ -2516,16 +2524,20 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
         rowHeights[item.row]=std::max(rowHeights[item.row],height);
         geoms.push_back({std::move(cp),labelWidth,metaX,inner});
     }
-    std::vector<float> ys(layout.rows,0.0f);
-    for(int i=1;i<layout.rows;++i)ys[i]=ys[i-1]+rowHeights[i-1]+gap;
-    const float height=ys.empty()?0.f:ys.back()+rowHeights.back();
+    float height=0.f;
+    for(float rowHeight:rowHeights)height+=rowHeight;
+    if(layout.rows>1)height+=(layout.rows-1)*gap;
     if(groupLabel&&gutter>0.f&&height>0.f){
-        const float y=origin.y+(height-line)*.5f;
-        AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(origin.x,y),ImVec2(origin.x+gutter-gap,y+line),CT::kForecastHeading,groupLabel);
+        draw->AddRectFilled(origin,ImVec2(origin.x+available,origin.y+height+2*subgroupPad),CT::kForecastSubgroup,3.f);
+        const float y=origin.y+subgroupPad+(height-line)*.5f;
+        AlterEgo::UI::DrawEllipsizedText(draw,ImVec2(origin.x+subgroupPad,y),ImVec2(origin.x+subgroupPad+gutter-gap,y+line),CT::kForecastHeading,groupLabel);
     }
-    for(size_t i=0;i<layout.cards.size();++i){
-        const auto& item=layout.cards[i];const auto& tile=tiles[item.index];const auto& g=geoms[i];
-        const ImVec2 a(origin.x+gutter+item.x,origin.y+ys[item.row]),b(a.x+item.width,a.y+rowHeights[item.row]);
+    ImGui::BeginGroup();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+subgroupPad));
+    CT::RenderPackedRows(layout,rowHeights,gap,gutter+subgroupPad,
+        [&](const SL::Placement& item,size_t i,float rowHeight){
+        const auto& tile=tiles[item.index];const auto& g=geoms[i];
+        const ImVec2 a=ImGui::GetCursorScreenPos(),b(a.x+item.width,a.y+rowHeight);
         draw->AddRectFilled(a,b,CT::kForecastTile,3.f);
         draw->PushClipRect(a,b,true);
         const float textY=a.y+pad+(chipH-line)*.5f;
@@ -2540,16 +2552,18 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
             draw->PopClipRect();
         }
         draw->PopClipRect();
-        ImGui::SetCursorScreenPos(a);ImGui::PushID(static_cast<int>(item.index));
-        ImGui::InvisibleButton("##forecast",ImVec2(item.width,rowHeights[item.row]));
+        ImGui::PushID(static_cast<int>(item.index));
+        ImGui::InvisibleButton("##forecast",ImVec2(item.width,rowHeight));
         if(ImGui::IsItemHovered())AlterEgo::UI::Hint(tile.tooltip.c_str());
         AlterEgo::UI::EntityContext("##forecast_actions",[&]{AchievementReferenceActions(tile.reference.empty()?tile.name:tile.reference);});
         ImGui::PopID();
     }
-    // Register the actual measured group bounds as one ordinary native
-    // layout item. The individual tiles retain their own hit targets.
-    ImGui::SetCursorScreenPos(origin);
-    ImGui::Dummy(ImVec2(available,height));ImGui::PopID();
+    );
+    if(subgroupPad>0.f){
+        ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+height+2*subgroupPad));
+        ImGui::Dummy(ImVec2(available,0));
+    }
+    ImGui::EndGroup();ImGui::PopID();
 }
 static bool ForecastHeading(const std::string& label,bool* expanded,float rightPad){
     namespace CT=AlterEgo::CompletionTheme;
@@ -2589,9 +2603,10 @@ static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode
         const std::string name=set.recNames[i],tier="T"+std::to_string(i+1),scale=std::to_string(set.recScales[i]);
         rec.push_back({name,tier,"Recommended - "+name+"\n"+tier+" scale "+scale+"\nSpecific scale required; unverified forecast",{scale}});
     }
-    const float gutter=std::max(ImGui::CalcTextSize("Daily").x,ImGui::CalcTextSize("Recs").x)+8.f*ImGui::GetFontSize()/13.f;
+    const char* recLabel=mode==SL::Mode::Narrow?"Recommended":"Rec";
+    const float gutter=std::max(ImGui::CalcTextSize("Daily").x,ImGui::CalcTextSize(recLabel).x)+8.f*ImGui::GetFontSize()/13.f;
     RenderForecastTiles("daily",daily,mode,3,pad,"Daily",gutter);
-    RenderForecastTiles("rec",rec,mode,3,pad,"Recs",gutter);
+    RenderForecastTiles("rec",rec,mode,3,pad,recLabel,gutter);
     });
 }
 static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
@@ -2847,10 +2862,15 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         size_t visibleCount = 0;
         for (const auto& e : dailyBounties)
             if (!g_ClearsHideComplete || !bountyVerified || !e.done) ++visibleCount;
-        size_t shown = 0;
-        for (size_t i = 0; i < dailyBounties.size(); i++) {
-            const auto& e = dailyBounties[i];
-            if (g_ClearsHideComplete && bountyVerified && e.done) continue;
+        std::vector<SL::Card> measures;
+        for(size_t i=0;i<dailyBounties.size();++i)
+            if(!g_ClearsHideComplete||!bountyVerified||!dailyBounties[i].done)
+                measures.push_back({i,halfWBnty,true,true});
+        const auto packed=SL::Pack(measures,availW,gapBnty,bountyColumns);
+        AlterEgo::CompletionTheme::RenderPackedRows(packed,
+            std::vector<float>(packed.rows,std::max(24.f,ImGui::GetTextLineHeight()+6.f)),
+            ImGui::GetStyle().ItemSpacing.y,0.f,[&](const SL::Placement& cell,size_t,float){
+            const auto& e = dailyBounties[cell.index];
             std::string display = e.name;
             if (display.find("Raid Bounty: ") == 0)
                 display = display.substr(13);
@@ -2876,18 +2896,13 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             }
 
             ImGui::PushID(static_cast<int>(e.id));
-            ImVec2 startPos = ImGui::GetCursorScreenPos();
             RenderClearBanner(display, subtitle,
                 bountyVerified, e.done,
-                /*tooltip*/ nullptr, /*widthOverride*/ halfWBnty,
+                /*tooltip*/ nullptr, /*widthOverride*/ cell.width,
                 "",e.name.c_str(),false,e.id,wingId?BountyWingShortName(wingId):"");
             ImGui::PopID();
 
-            ++shown;
-            if (shown % bountyColumns != 0 && shown < visibleCount) {
-                ImGui::SetCursorScreenPos(ImVec2(startPos.x + halfWBnty + gapBnty, startPos.y));
-            }
-        }
+        });
         if (visibleCount == 0)
             ImGui::TextDisabled("  All daily bounties completed.");
         ImGui::Unindent(4.0f);
@@ -2923,10 +2938,10 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  No data");
     } else {
         ImGui::Indent(4.0f);
-        // Three columns at wider widths, two at narrower widths. Use an
-        // ImGui table so rows wrap predictably even with Hide Complete enabled.
-        // All 14 completion bits remain in their original order.
+        // Use the same native measured grid as the daily bounty cells.
+        // All 14 completion bits retain their original identities.
         const float gridWidth = ImGui::GetContentRegionAvail().x;
+        const float strikeGap=ImGui::GetStyle().CellPadding.x*2;
         float minStrike=155.0f*ImGui::GetFontSize()/13.0f;
         for(size_t i=0;i<weeklyStrikes.bitNames.size();++i){
             if(g_ClearsHideComplete&&strikesVerified&&i<weeklyStrikes.bitDone.size()&&weeklyStrikes.bitDone[i])continue;
@@ -2935,7 +2950,8 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
             minStrike=std::max(minStrike,ImGui::CalcTextSize(AlterEgo::StrikeDisplayName(name).c_str()).x+
                 (date.empty()?0.0f:ImGui::CalcTextSize((" - "+date).c_str()).x)+30.0f);
         }
-        const int strikeColumns=SL::Columns(g_ClearLayouts[2],gridWidth,minStrike,ImGui::GetStyle().CellPadding.x*2,3);
+        const int strikeColumns=SL::Columns(g_ClearLayouts[2],gridWidth,minStrike,strikeGap,3);
+        const float strikeWidth=std::max(1.f,(gridWidth-strikeGap*(strikeColumns-1))/strikeColumns);
         size_t shown = 0;
         std::vector<size_t> pickerOrder;
         pickerOrder.reserve(weeklyStrikes.bitNames.size());
@@ -2948,12 +2964,29 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                        AlterEgo::StrikePickerOrder(weeklyStrikes.bitNames[right]);
             });
 
-        if (ImGui::BeginTable("##WeeklyStrikesGrid", strikeColumns,
-                              ImGuiTableFlags_SizingStretchSame)) {
-            for (const size_t i : pickerOrder) {
-                const bool bitDone = i < weeklyStrikes.bitDone.size() &&
-                    weeklyStrikes.bitDone[i];
-                if (g_ClearsHideComplete && strikesVerified && bitDone) continue;
+        std::vector<SL::Card> measures;
+        const size_t nexusIndex=weeklyStrikes.bitNames.size();
+        for(const size_t i:pickerOrder){
+            if(g_ClearsHideComplete&&strikesVerified&&i<weeklyStrikes.bitDone.size()&&weeklyStrikes.bitDone[i])continue;
+            measures.push_back({i,strikeWidth,true,true});
+            ++shown;
+        }
+        measures.push_back({nexusIndex,strikeWidth,true,true});
+        const auto packed=SL::Pack(measures,gridWidth,strikeGap,strikeColumns);
+        AlterEgo::CompletionTheme::RenderPackedRows(packed,
+            std::vector<float>(packed.rows,std::max(24.f,ImGui::GetTextLineHeight()+6.f)),
+            ImGui::GetStyle().ItemSpacing.y,0.f,[&](const SL::Placement& cell,size_t,float){
+                const size_t i=cell.index;
+                if(i==nexusIndex){
+                    // Nexus is a visual cell, not a fifteenth verified achievement bit.
+                    ImGui::PushID("vloxx");
+                    RenderClearBanner(g_ClearLayouts[2]==SL::Mode::Narrow?"Nexus of Eternity":"Nexus", "Visions of Eternity",
+                        false,false,"Vloxx. Weekly clear not verified because the 14-bit Weekly Raid Encounters achievement excludes Nexus of Eternity.",
+                        cell.width,"","Nexus of Eternity");
+                    ImGui::PopID();
+                    return;
+                }
+                const bool bitDone = i < weeklyStrikes.bitDone.size() && weeklyStrikes.bitDone[i];
 
                 const std::string& name = weeklyStrikes.bitNames[i];
                 // Display aliases only: never change the source achievement
@@ -2974,31 +3007,15 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                     isKela ? "Kela" : name, dailyBounties,
                     utcNow, weeklyEndUtc, bountyVerified, &dailyCompletedToday);
 
-                if (shown % strikeColumns == 0) ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex((int)(shown % strikeColumns));
                 ImGui::PushID((int)i);
                 RenderClearBanner(displayName, subtitle,
                     strikesVerified && i < weeklyStrikes.bitDone.size(), bitDone,
                     /*tooltip*/ description,
-                    /*widthOverride*/ ImGui::GetContentRegionAvail().x,
+                    /*widthOverride*/ cell.width,
                     date,
                     /*fullTooltipTitle*/ fullTitle, dailyCompletedToday,weeklyStrikes.id);
                 ImGui::PopID();
-                ++shown;
-            }
-            // Nexus is a fifteenth visual cell, but NOT a fifteenth
-            // achievement bit. Keep unknown rather than claiming a clear.
-            if (shown % strikeColumns == 0) ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex((int)(shown % strikeColumns));
-            ImGui::PushID("vloxx");
-            RenderClearBanner(g_ClearLayouts[2]==SL::Mode::Narrow?"Nexus of Eternity":"Nexus", "Visions of Eternity",
-                /*fetched*/ false, /*done*/ false,
-                "Vloxx. Weekly clear not verified because the 14-bit Weekly Raid Encounters achievement excludes Nexus of Eternity.",
-                ImGui::GetContentRegionAvail().x, "",
-                "Nexus of Eternity");
-            ImGui::PopID();
-            ImGui::EndTable();
-        }
+        });
         if (shown == 0)
             ImGui::TextDisabled("  All weekly raid encounter objectives completed.");
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "GroupBrowseCore.h"
+#include "SectionLayout.h"
 #include "UIControls.h"
 
 // Unified progress/completion visual language for Alter Ego.
@@ -16,6 +17,7 @@ namespace AlterEgo::CompletionTheme {
 // Layered surfaces: dark group = structure, individual cells = actionable work.
 inline constexpr ImU32 kGroupBackground = IM_COL32(26, 28, 32, 246);
 inline constexpr ImU32 kForecastGroup=IM_COL32(29,48,51,246),kForecastTile=IM_COL32(52,73,75,245),kForecastChip=IM_COL32(37,54,56,245),kForecastHeading=IM_COL32(155,202,197,255);
+inline constexpr ImU32 kForecastSubgroup=IM_COL32(37,59,61,246);
 inline constexpr ImU32 kAvailableBackground = IM_COL32(58, 61, 68, 245);
 // Secondary encounters are still available, but intentionally less prominent.
 inline constexpr ImU32 kSecondaryBackground = IM_COL32(43, 46, 51, 245);
@@ -88,6 +90,35 @@ inline void RenderContentGroup(Render render,ContentGroupStyle style={}){
     layers.Merge(draw);
     if(inset>0.f)ImGui::Unindent(inset);
 }
+// Native measured rows: position only the cells of the current row. ImGui
+// owns each row's advancement and the containing window's scroll extent.
+// Cell callbacks may submit independent native hit targets (e.g. tier chips).
+// Keep this outside tables; never rewind across an entire multi-row group.
+template<class Render>
+inline void RenderPackedRows(const SectionLayout::Layout& layout,
+                             const std::vector<float>& heights,float gap,
+                             float leftInset,Render render){
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+        ImVec2(ImGui::GetStyle().ItemSpacing.x,gap));
+    size_t i=0;
+    for(int row=0;row<layout.rows;++row){
+        const ImVec2 origin=ImGui::GetCursorScreenPos();
+        ImGui::BeginGroup();
+        while(i<layout.cards.size()&&layout.cards[i].row==row){
+            const auto& cell=layout.cards[i];
+            ImGui::SetCursorScreenPos(ImVec2(origin.x+leftInset+cell.x,origin.y));
+            render(cell,i,heights[row]);
+            ++i;
+        }
+        // Account for any decoration/padding below the last native hit item.
+        // A zero-size layout item is not a separate mouse target.
+        ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+heights[row]));
+        ImGui::Dummy(ImVec2(0,0));
+        ImGui::EndGroup();
+    }
+    ImGui::PopStyleVar();
+}
+
 inline void DrawCompleteMark(ImDrawList* draw, const ImVec2& center,
                              bool complete, float radius = 3.8f) {
     if (!complete) return;
