@@ -972,6 +972,7 @@ static bool OtherLibraryEditorOpen();
 static bool LibraryDraftOpen();
 static bool g_EditSavePending = false;
 static bool g_EditReviewPending=false;
+static nlohmann::json g_EditReviewedSkillPlan;
 
 static std::string g_LibEditBuildId;   // which build is being edited
 static AlterEgo::RecordSelection::RevisionTarget g_LibDeleteTarget;
@@ -17762,7 +17763,7 @@ void AddonRender() {
     if (g_EditSavePending) {
         g_EditSavePending = false;
         std::string saveError;
-        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshSkillEvidence,g_EditBaselineRefs,&saveError)) {
+        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshSkillEvidence,g_EditBaselineRefs,&saveError,&g_EditReviewedSkillPlan)) {
             g_EditDraftId.clear();
             g_LibEditMode = false; g_EditDirty = false;
             g_EditIsNewBuild = false;

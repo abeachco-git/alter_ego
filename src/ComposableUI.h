@@ -780,6 +780,7 @@ static void RenderComponentUIEditor() {
         static std::string matchedKind, matchedId, matchedMode, matchedLoadout, similarName;
         static uint64_t matchedRevision = 0;
         static std::vector<NativeLibrary::Match> matches;
+        static Composable::Document matchedDocument;
         const auto revision = GW2API::GetBuildLibraryRevision();
         if (revision != matchedRevision || matchedKind != g_ComponentEditorKind ||
             matchedId != g_ComponentEditorId || matchedMode != g_ComponentEditorMode ||
@@ -793,7 +794,8 @@ static void RenderComponentUIEditor() {
             matchedDraft = g_ComponentEditorDraft;
             matches.clear();
             similarName.clear();
-            Composable::Document document;
+            matchedDocument=Composable::Document{};
+            auto& document=matchedDocument;
             std::string error;
             if (!matchedDraft.empty() &&
                 Composable::FromJson(ComponentUISnapshot(), document, error)) {
@@ -819,11 +821,15 @@ static void RenderComponentUIEditor() {
                 }
             }
         }
-        if (!matches.empty()) {
-            ImGui::TextDisabled("Exact existing component%s", matches.size() == 1 ? "" : "s");
+        auto visibleMatches=matches;
+        if(matchedMode=="copy_for_loadout"&&matchedKind=="skills")
+            NativeLibrary::FilterCurrentLoadoutMatches(matchedDocument,
+                Composable::FindLoadout(matchedDocument,matchedLoadout),matchedKind,visibleMatches,GW2API::QualifiedEliteId);
+        if (!visibleMatches.empty()) {
+            ImGui::TextDisabled("Exact existing component%s", visibleMatches.size() == 1 ? "" : "s");
             if (AlterEgo::UI::BeginChild("##component_matches", ImVec2(0, std::min(96.0f,
-                    ImGui::GetFrameHeightWithSpacing() * static_cast<float>(matches.size()) + 4.0f)), false)) {
-                for (const auto& match : matches) {
+                    ImGui::GetFrameHeightWithSpacing() * static_cast<float>(visibleMatches.size()) + 4.0f)), false)) {
+                for (const auto& match : visibleMatches) {
                     ImGui::PushID(match.id.c_str());
                     ImGui::Text("%s (%lld uses)", match.name.c_str(), static_cast<long long>(match.users));
                     if (g_ComponentEditorMode == "create" || g_ComponentEditorMode == "copy_for_loadout") {
@@ -1469,7 +1475,7 @@ static void RenderLoadoutSaveReview(){
     static std::vector<std::array<std::string,3>> sourceChanges;
     if(g_EditReviewPending){
         g_EditReviewPending=false;
-        error.clear();sourceChanges.clear();
+        error.clear();sourceChanges.clear();g_EditReviewedSkillPlan.clear();
         g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear(); // no implicit consent from an earlier attempt
         if(!g_LibEditMode||!g_EditRefsReady||g_GearDialogOpen)return;
         // Resolve late-arriving metadata once at the review boundary, not
@@ -1479,7 +1485,7 @@ static void RenderLoadoutSaveReview(){
             if(APIDefs)APIDefs->GUI_SendAlert("Newly verified incompatible skills cleared before review.");
         }
         if(g_SourceRefreshDraft)SourceReviewChanges(g_EditBaseline,GW2API::EditorBuildSnapshot(g_EditDraft),"",sourceChanges);
-        if(!GW2API::ReviewUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditDraftRevision,review,error,g_SourceRefreshDraft,g_EditInheritedRefs)){
+        if(!GW2API::ReviewUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditDraftRevision,review,error,g_SourceRefreshDraft,g_EditInheritedRefs,&g_EditReviewedSkillPlan)){
             if(error.empty())error="Could not review the Loadout draft.";
             ImGui::OpenPopup("Review Loadout changes##ae_unified_review");
         }else if(review.empty()&&!g_SourceRefreshDraft)g_EditSavePending=true;

@@ -53,16 +53,31 @@ public:
 // Native callers use the same persisted/legacy ownership evidence.
 using Composable::VerifiedSkillsProfession;
 
+// Explicit reuse is not just exact payload equality: every existing Skills
+// owner and the proposed owner must have the same current qualified context.
+inline void FilterCurrentLoadoutMatches(const Composable::Document& doc,const Composable::Loadout* owner,
+    const std::string& kind,std::vector<Match>& matches,const Composable::SkillEliteContextLookup& context){
+    if(kind!="skills")return;
+    const auto* base=owner?Composable::DirectComponent(doc,*owner,"base_build"):nullptr;
+    if(!base||!context){matches.clear();return;}
+    const auto legends=Composable::RecordedLegendCodes(doc,*owner);
+    matches.erase(std::remove_if(matches.begin(),matches.end(),[&](const auto& match){
+        const auto* candidate=Composable::Find(doc,kind,match.id);
+        return !candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,base->data,legends,context);
+    }),matches.end());
+}
+
 // An explicit choice in Copy & Edit changes only one reference. Check
 // source identity, exact payload and profession again inside the transaction.
 inline bool ReuseEditedForLoadout(Composable::Document& doc,
     const std::string& loadoutId,const std::string& kind,
     const std::string& source,const std::string& candidate,const Json& draft,
-    std::string& error) {
+    std::string& error,const Composable::SkillEliteContextLookup& context={}) {
     const auto* l=Composable::FindLoadout(doc,loadoutId);
     if(!l||!l->refs.count(kind)||l->refs.at(kind)!=source||source==candidate)
         return Composable::Fail(error,"The source component changed.");
-    const auto matches=EditIndex(doc).Matches(kind,draft,Composable::ProfessionOf(doc,*l));
+    auto matches=EditIndex(doc).Matches(kind,draft,Composable::ProfessionOf(doc,*l),kind=="skills");
+    FilterCurrentLoadoutMatches(doc,l,kind,matches,context);
     if(std::none_of(matches.begin(),matches.end(),[&](const Match& m){return m.id==candidate;}))
         return Composable::Fail(error,"The selected component is no longer an exact compatible match.");
     return Composable::Assign(doc,loadoutId,kind,candidate,error);
@@ -490,13 +505,29 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
     }
     return changes;
 }
+// Capture the metadata-sensitive component decision, independently of
+// cosmetic labels. A revision guard covers the immutable library graph;
+// this token additionally covers cached specialization-driven qualification.
+inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::vector<UnifiedChange>& changes){
+    Json plan=Json::array();
+    for(const auto& change:changes){
+        if(!Composable::IsRevenantContextKind(change.kind))continue;
+        Json candidates=Json::array();
+        for(const auto& match:change.matches)candidates.push_back(match.id);
+        plan.push_back({{"kind",change.kind},{"source",change.oldId},{"payload",change.data},
+            {"reuse",std::move(candidates)},{"owners",Composable::EffectiveComponentUsers(doc,change.kind,change.oldId)}});
+    }
+    return plan;
+}
+
 // Save the edited projection over the selected reference graph. Only changed
 // component kinds are touched; absent categories and unknown fields remain
 // absent/preserved. Private inherited changes fork a shared set, not its
 // untouched components. Shared mutation requires a per-kind explicit choice.
 inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
     const std::set<std::string>& sharedKinds,std::string& error,
-    const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={},bool baseReferenceChanged=false){
+    const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={},bool baseReferenceChanged=false,
+    const Json* reviewedSkillPlan=nullptr){
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
         const auto id=raw.value("id",std::string());
         auto* l=Composable::FindLoadout(next,id);
@@ -505,6 +536,8 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
         if(Composable::ProfessionOf(next,*l)!=raw.value("profession",std::string()))
             return Composable::Fail(err,"Cannot change profession of a referenced Loadout.");
         const auto changes=UnifiedChanges(next,*l,before,raw,context,baseReferenceChanged);
+        if(reviewedSkillPlan&&UnifiedSkillReviewPlan(next,changes)!=*reviewedSkillPlan)
+            return Composable::Fail(err,"Skill eligibility or reuse changed since review. Review the draft again.");
         l->metadata=PatchDraft(l->metadata,Composable::Metadata(before),Composable::Metadata(raw));
         for(const auto& change:changes){
             const auto& kind=change.kind;

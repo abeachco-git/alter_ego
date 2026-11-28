@@ -3077,7 +3077,8 @@ namespace AlterEgo {
     }
     bool GW2API::ReviewUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
         const std::map<std::string,std::string>& refs,uint64_t revision,json& review,std::string& error,bool includeAll,
-        const std::map<std::string,std::string>& inherited){
+        const std::map<std::string,std::string>& inherited,json* reviewedSkillPlan){
+        if(reviewedSkillPlan)reviewedSkillPlan->clear();
         json snapshot;Composable::Document doc;
         review=json::array();
         if(revision!=GetBuildLibraryRevision()||!GetComposableLoadouts(snapshot)||
@@ -3113,7 +3114,9 @@ namespace AlterEgo {
         const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
         const auto warnings=RevenantContextWarnings(edited);
         if(!warnings.empty())review.push_back({{"kind","revenant_context"},{"warnings",warnings}});
-        for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged)){
+        const auto changes=NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged);
+        if(reviewedSkillPlan)*reviewedSkillPlan=NativeLibrary::UnifiedSkillReviewPlan(doc,changes);
+        for(const auto& change:changes){
             if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             const bool shared=!change.oldId.empty()&&(change.owners>1||change.loadouts>1||change.setUsers>1);
             const auto* oldPart=Composable::Find(doc,change.kind,change.oldId);
@@ -3150,7 +3153,8 @@ namespace AlterEgo {
     bool GW2API::SaveUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
         const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds,uint64_t revision,
         const std::map<std::string,std::string>& inherited,const std::set<std::string>& sharedReferences,
-        const json& recordedSource,const std::map<std::string,std::string>& recordedSourceRefs,std::string* editError){
+        const json& recordedSource,const std::map<std::string,std::string>& recordedSourceRefs,std::string* editError,
+        const json* reviewedSkillPlan){
         const auto draftSnapshot=EditorBuildSnapshot(draft);
         const bool recordedEvidence=NativeLibrary::RecordedSourceSkillContextUnchanged(
             recordedSource,draftSnapshot,recordedSourceRefs,refs,sharedKinds);
@@ -3167,7 +3171,7 @@ namespace AlterEgo {
             const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
-            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged);
+            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan);
         },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError);
     }
 
@@ -3229,7 +3233,7 @@ namespace AlterEgo {
             if(expectedRevision!=g_buildLibraryRevision.load())
                 return Composable::Fail(error,"Library changed since reuse was selected.");
             return NativeLibrary::ReuseEditedForLoadout(doc,loadoutId,kind,sourceId,
-                candidateId,draft,error);
+                candidateId,draft,error,GW2API::QualifiedEliteId);
         },true);
     }
 
