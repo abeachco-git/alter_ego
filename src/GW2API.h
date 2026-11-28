@@ -620,7 +620,7 @@ namespace AlterEgo {
         static bool SaveUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
             const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds,uint64_t revision,
             const std::map<std::string,std::string>& inherited={},const std::set<std::string>& sharedReferences={},
-            const nlohmann::json& recordedSource={},const std::map<std::string,std::string>& recordedSourceRefs={});
+            const nlohmann::json& recordedSource={},const std::map<std::string,std::string>& recordedSourceRefs={},std::string* editError=nullptr);
         static bool ConsolidateLoadoutComponent(const std::string& kind, const std::string& source, const std::string& survivor, uint64_t expectedRevision);
         static bool ReplaceSavedBuildDefinition(const std::string& id, const SavedBuild& def);
         // Write the whole library to an arbitrary path as JSON.
@@ -646,7 +646,8 @@ namespace AlterEgo {
 
     private:
         static bool CommitComposableEdit(
-            const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit=false);
+            const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit=false,
+            const nlohmann::json* sourceEvidence=nullptr,std::string* editError=nullptr);
         static AddonAPI_t* s_api;
         static FetchStatus s_fetch_status;
         static std::string s_fetch_message;

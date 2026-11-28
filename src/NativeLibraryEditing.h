@@ -411,19 +411,26 @@ inline bool SaveParentReferenceDraft(Composable::Document& doc,const std::string
 // A recorded source is evidence for its own staged skill context only.
 // Manual context changes or shared propagation require ordinary admission.
 // Equipment and metadata-only edits do not invalidate the source evidence.
-inline bool RecordedSourceSkillContextUnchanged(const Json& source,const Json& draft,
+inline bool RecordedSourceContextUnchanged(const Json& source,const Json& draft,
     const std::map<std::string,std::string>& sourceRefs,
     const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds){
     if(!source.is_object()||source.empty()||source.value("id",std::string()).empty()||
         source.value("id",std::string())!=draft.value("id",std::string()))return false;
     const auto original=Composable::Split(source),edited=Composable::Split(draft);
     for(const std::string kind:{"base_build","skills","legends"}){
-        if(sharedKinds.count(kind)||!ExactContent(original.at(kind),edited.at(kind)))return false;
+        if(sharedKinds.count(kind)||(kind!="skills"&&!ExactContent(original.at(kind),edited.at(kind))))return false;
         const auto old=sourceRefs.find(kind),now=refs.find(kind);
         if((old==sourceRefs.end())!=(now==refs.end())||
             (old!=sourceRefs.end()&&old->second!=now->second))return false;
     }
     return true;
+}
+
+inline bool RecordedSourceSkillContextUnchanged(const Json& source,const Json& draft,
+    const std::map<std::string,std::string>& sourceRefs,
+    const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds){
+    return RecordedSourceContextUnchanged(source,draft,sourceRefs,refs,sharedKinds)&&
+        ExactContent(Composable::Split(source).at("skills"),Composable::Split(draft).at("skills"));
 }
 
 // Review and commit use exactly the same patch/candidate computation.

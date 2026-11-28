@@ -7859,6 +7859,13 @@ static nlohmann::json RevenantTypedContext(const Build& build,const AlterEgo::Sk
         J{{"id",build.specializations[1].spec_id}},J{{"id",build.specializations[2].spec_id}}})},
         {"legend_codes",slots.values},{"skills",bar(build.terrestrial_skills)},{"aquatic_skills",bar(build.aquatic_skills)}};
 }
+static nlohmann::json RevenantTypedContext(const AlterEgo::SavedBuild& build,const AlterEgo::SkillEdit::CompanionProjection& slots){
+    auto result=RevenantTypedContext<AlterEgo::SavedBuild>(build,slots);
+    if(build.rev_active_palettes)result["rev_active_palettes"]=*build.rev_active_palettes;
+    if(build.inactive_rev_skills)result["inactive_rev_skills"]=*build.inactive_rev_skills;
+    if(build.rev_inactive_context)result["rev_inactive_context"]=*build.rev_inactive_context;
+    return result;
+}
 static nlohmann::json RevenantTypedContext(const AlterEgo::BuildTemplate& build,const AlterEgo::SkillEdit::CompanionProjection& slots){
     auto projected=build;
     AlterEgo::SkillEdit::ApplyRetrievedSkillProjection(projected.terrestrial_skills,AlterEgo::GW2API::ProjectLiveSkills(build,false));
@@ -17752,13 +17759,14 @@ void AddonRender() {
     ImGui::End();
     if (g_EditSavePending) {
         g_EditSavePending = false;
-        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshSkillEvidence,g_EditBaselineRefs)) {
+        std::string saveError;
+        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshSkillEvidence,g_EditBaselineRefs,&saveError)) {
             g_EditDraftId.clear();
             g_LibEditMode = false; g_EditDirty = false;
             g_EditIsNewBuild = false;
             g_GearDialogOpen = false;
         } else {
-            g_EditError="Could not save Loadout. Check the library revision or component compatibility. Draft retained.";
+            g_EditError=saveError.empty()?"Could not save Loadout. Check the library revision or component compatibility. Draft retained.":saveError+" Draft retained.";
             if(APIDefs)APIDefs->GUI_SendAlert(g_EditError.c_str());
         }
     }

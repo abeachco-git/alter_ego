@@ -411,6 +411,47 @@ template<class Json> uint32_t ThirdSpecialization(const Json& raw) {
     if(!specs.is_array()||specs.size()<3||!specs[2].is_object()||!specs[2].contains("id"))return 0;
     return JsonDisplaySlot(specs[2].at("id")).id;
 }
+// Use exact native context, not display aliases or inferred legend order.
+// The same verdict is consumed by warnings and assignment admission.
+struct RecordedPaletteContextIssue {
+    bool aquatic=false,inactive=false;
+    InactiveContextVerdict verdict=InactiveContextVerdict::Unknown;
+};
+template<class Json> std::vector<RecordedPaletteContextIssue> RecordedPaletteContextIssues(
+    const Json& skills,const Json& legends,uint32_t third){
+    std::vector<RecordedPaletteContextIssue> issues;
+    const auto selected=JsonCompanionSlots(legends,255);
+    const auto active=ReadPaletteEvidence(skills);
+    const auto inactive=ReadInactivePalettes(skills);
+    const auto context=ReadInactiveLegendContext(skills);
+    for(size_t env=0;env<2;++env){
+        const LegendPaletteContext current={selected.values[env*2],selected.values[env*2+1],third};
+        if(active){
+            auto verdict=InactiveContextVerdict::Matches;
+            for(size_t i=0;i<5;++i){
+                const auto& row=(*active)[env*5+i];
+                if(!row[0])continue; // absent/zero evidence is not a nonzero palette
+                const InactiveLegendContext original={LegendPaletteContext{row[2],row[3],row[4]},
+                    LegendPaletteContext{row[2],row[3],row[4]}};
+                const auto check=InactivePaletteContextVerdict(original,env,current);
+                if(check==InactiveContextVerdict::Different)verdict=check;
+                else if(check==InactiveContextVerdict::Unknown&&verdict==InactiveContextVerdict::Matches)verdict=check;
+            }
+            if(verdict!=InactiveContextVerdict::Matches)issues.push_back({env!=0,false,verdict});
+        }
+        if(inactive&&HasInactivePaletteGroup(*inactive,env)){
+            const auto verdict=InactivePaletteContextVerdict(context,env,current);
+            if(verdict!=InactiveContextVerdict::Matches)issues.push_back({env!=0,true,verdict});
+        }
+    }
+    return issues;
+}
+template<class Json> bool HasDifferentRecordedPaletteContext(const Json& skills,const Json& legends,uint32_t third){
+    const auto issues=RecordedPaletteContextIssues(skills,legends,third);
+    return std::any_of(issues.begin(),issues.end(),[](const auto& issue){
+        return issue.verdict==InactiveContextVerdict::Different;
+    });
+}
 inline std::string LegendContextWarning(uint32_t canonicalCode,const EliteContext& context) {
     if(LegendSpecialization(canonicalCode,context)!=ContextVerdict::Incompatible)return {};
     return std::string("Legend requires ")+LegendRequiredElite(canonicalCode);
@@ -423,6 +464,12 @@ template<class Json> std::vector<std::string> RevenantContextWarnings(const Json
     std::vector<std::string> out;
     if(!raw.is_object()||!raw.contains("profession")||raw.at("profession")!="Revenant")return out;
     auto label=[](bool aquatic){return aquatic?"Aquatic":"Terrestrial";};
+    for(const auto& issue:RecordedPaletteContextIssues(raw,raw.value("legend_codes",Json::array()),ThirdSpecialization(raw))){
+        out.push_back(std::string(label(issue.aquatic))+(issue.inactive?" inactive":" active")+
+            (issue.verdict==InactiveContextVerdict::Different?
+                " recorded palette belongs to a different legend/specialization context; original evidence retained.":
+                " recorded palette context is unverified; original evidence retained."));
+    }
     if(raw.contains("legend_codes")){
         const auto slots=JsonCompanionSlots(raw.at("legend_codes"),255);
         for(int i=0;i<4;++i){

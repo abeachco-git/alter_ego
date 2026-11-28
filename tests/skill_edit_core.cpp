@@ -373,6 +373,18 @@ int case_skill_edit_core(int,char**) {
         assert(LegendSlotChoiceAllowed(pair,0,5,{},canonical));
         assert(!LegendChoiceAllowed(8,{EliteContext("Conduit"),EliteContext("Vindicator")}));
         assert(LegendChoiceAllowed(2,{EliteContext("Conduit"),EliteContext("Vindicator")}));
+        AlterEgo::RevenantActivePaletteEvidence active{};
+        active[0]={4572,100,1,2,34};
+        active[5]={4572,0,3,4,34};
+        J recorded={{"rev_active_palettes",active},{"inactive_rev_skills",J::array({1,2,3,0,0,0})},
+            {"rev_inactive_context",J::array({J::array({1,2,34}),J::array({3,4,34})})}};
+        assert(RecordedPaletteContextIssues(recorded,J::array({1,2,3,4}),34).empty());
+        const auto swapped=RecordedPaletteContextIssues(recorded,J::array({2,1,3,4}),34);
+        assert(swapped.size()==2&&!swapped[0].aquatic&&!swapped[0].inactive&&swapped[1].inactive);
+        assert(HasDifferentRecordedPaletteContext(recorded,J::array({2,1,3,4}),34));
+        assert(!HasDifferentRecordedPaletteContext(recorded,J::array({1,nullptr,3,4}),34));
+        assert(RecordedPaletteContextIssues(recorded,J::array({1,nullptr,3,4}),34).size()==2);
+        assert(RecordedPaletteContextIssues(recorded,J::array({1,2,4,3}),34).size()==1);
         assert(SkillSpecialization(5,5)==V::Compatible);
         assert(SkillSpecialization(5,0)==V::Incompatible);
         assert(SkillSpecialization(5,std::nullopt)==V::Unknown);

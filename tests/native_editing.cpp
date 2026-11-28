@@ -383,6 +383,19 @@ int case_native_editing(int,char**) {
         assert(!allowed(source,refs,{"base_build"}));
         assert(!allowed(source,refs,{"legends"}));
         assert(!RecordedSourceSkillContextUnchanged(Json{},source,refs,refs,{}));
+        draft=source;draft["skills"]["heal"]=200;
+        assert(RecordedSourceContextUnchanged(source,draft,refs,refs,{}));
+        assert(!RecordedSourceContextUnchanged(source,draft,refs,refs,{"skills"}));
+        assert(!RecordedSourceContextUnchanged(source,draft,refs,selected,{}));
+        const auto admit=[](const std::string&,const char*,std::optional<uint32_t>,bool,uint32_t id){
+            return id==200?SkillEdit::ContextVerdict::Compatible:id==100?SkillEdit::ContextVerdict::Incompatible:SkillEdit::ContextVerdict::Unknown;
+        };
+        std::string error;
+        assert(Composable::ValidateOrdinarySkillTransition(Json::object(),draft,"Necromancer",34,true,admit,error,&source));
+        draft["aquatic_skills"]["heal"]=997;
+        assert(!Composable::ValidateOrdinarySkillTransition(Json::object(),draft,"Necromancer",34,true,admit,error,&source));
+        draft=source;draft["skills"]["heal"]=100;
+        assert(!Composable::ValidateOrdinarySkillTransition(Json::object(),draft,"Necromancer",34,true,admit,error,&source));
     }
     // Functional utility equivalence does not authorize exact native reuse.
     // Exercise both explicit editing decisions and the unified aggregate Save.

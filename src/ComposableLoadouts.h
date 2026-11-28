@@ -502,18 +502,20 @@ inline bool ValidateEditedSkillsOwnership(const Document& before,const Document&
 using OrdinarySkillAdmission=std::function<SkillEdit::ContextVerdict(const std::string&,const char*,std::optional<uint32_t>,bool,uint32_t)>;
 inline bool ValidateOrdinarySkillTransition(const Json& before,const Json& after,
     const std::string& profession,std::optional<uint32_t> elite,bool requalify,
-    const OrdinarySkillAdmission& allowed,std::string& error){
+    const OrdinarySkillAdmission& allowed,std::string& error,const Json* sourceEvidence=nullptr){
     if(profession=="Revenant")return true; // separate contextual palette policy
     for(bool aquatic:{false,true}){
         const char* key=aquatic?"aquatic_skills":"skills";
         const auto old=SkillEdit::JsonDisplayBar(before.value(key,Json::object()));
         const auto next=SkillEdit::JsonDisplayBar(after.value(key,Json::object()));
+        const auto recorded=sourceEvidence?SkillEdit::JsonDisplayBar(sourceEvidence->value(key,Json::object())):
+            std::array<SkillEdit::DisplaySlot,5>{};
         for(size_t i=0;i<next.size();++i){
             const auto id=next[i].id;
             if(!id||(!requalify&&id==old[i].id))continue;
             const auto verdict=allowed?allowed(profession,SkillEdit::SlotRole(i),elite,aquatic,id):SkillEdit::ContextVerdict::Unknown;
             // An unchanged physical slot is recorded evidence, not a new choice.
-            if(verdict==SkillEdit::ContextVerdict::Unknown&&id==old[i].id)continue;
+            if(verdict==SkillEdit::ContextVerdict::Unknown&&(id==old[i].id||id==recorded[i].id))continue;
             if(verdict!=SkillEdit::ContextVerdict::Compatible)
                 return Fail(error,std::string(aquatic?"Aquatic ":"Terrestrial ")+SkillEdit::SlotLabel(i)+
                     " is incompatible or eligibility is unverified.");
@@ -526,7 +528,8 @@ inline bool ValidateOrdinarySkillTransition(const Json& before,const Json& after
 // is checked, including other Loadouts affected by a shared payload edit.
 // Exact unchanged evidence (including old anomalies) survives unrelated saves.
 inline bool ValidateEditedOrdinarySkills(const Document& before,const Document& after,
-    const SkillEliteContextLookup& context,const OrdinarySkillAdmission& allowed,std::string& error){
+    const SkillEliteContextLookup& context,const OrdinarySkillAdmission& allowed,std::string& error,
+    const Json* sourceEvidence=nullptr){
     auto baseOf=[](const Document& d,const Loadout& l)->const Component*{
         const auto ref=l.refs.find("base_build");
         return ref==l.refs.end()?nullptr:Find(d,"base_build",ref->second);
@@ -558,8 +561,15 @@ inline bool ValidateEditedOrdinarySkills(const Document& before,const Document& 
         const bool reassigned=part->id!=oldPart->id&&
             SkillSelectionPayload(part->data)!=SkillSelectionPayload(oldPart->data);
         if(!contextChanged&&!reassigned&&part->data==oldPart->data)continue;
+        // Only the private source draft's exact physical slots may retain
+        // unknown newly recorded IDs. Other effective owners are not exempt.
+        const Json* recorded=nullptr;
+        if(sourceEvidence&&sourceEvidence->value("id",std::string())==l.id&&
+            sourceEvidence->value("profession",std::string())==profession&&
+            SkillEdit::ContextSpecializations(*sourceEvidence)==ids)
+            recorded=sourceEvidence;
         if(!ValidateOrdinarySkillTransition(oldPart->data,part->data,profession,elite,
-                contextChanged||reassigned,allowed,error))
+                contextChanged||reassigned,allowed,error,recorded))
             return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"': "+error);
     }
     // An unused Skills component has no verified elite context until the
@@ -611,9 +621,20 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         const auto* base=findRef(after,l,"base_build");
         if(!base||base->data.value("profession",std::string())!="Revenant")continue;
         const auto* part=findRef(after,l,"legends");
-        if(!part)continue;
-        used.insert(part->id);
+        if(part)used.insert(part->id);
         const auto* old=FindLoadout(before,l.id);if(!old)continue;
+        const auto* oldSkills=findRef(before,*old,"skills");
+        const auto* newSkills=findRef(after,l,"skills");
+        // A new recorded Skills reference must not knowingly bind evidence
+        // to a different context. Existing evidence survives legend edits,
+        // and is surfaced as a warning rather than silently retired.
+        if(newSkills&&oldSkills&&newSkills->id!=oldSkills->id&&
+            SkillSelectionPayload(newSkills->data)!=SkillSelectionPayload(oldSkills->data)&&
+            SkillEdit::HasDifferentRecordedPaletteContext(newSkills->data,
+                part?part->data.value("legend_codes",Json::array()):Json::array(),
+                SkillEdit::ThirdSpecialization(base->data)))
+            return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"': recorded Revenant Skills belong to a different legend context.");
+        if(!part)continue;
         const auto* prior=findRef(before,*old,"legends");
         const auto* oldBase=findRef(before,*old,"base_build");
         const auto ids=SkillEdit::ContextSpecializations(base->data);

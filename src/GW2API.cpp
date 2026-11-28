@@ -2799,10 +2799,14 @@ namespace AlterEgo {
 
     // Apply native commands atomically; publish only after the durable commit.
     bool GW2API::CommitComposableEdit(
-        const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit) {
+        const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit,
+        const json* sourceEvidence,std::string* editError) {
         std::lock_guard<std::mutex> persist(g_loadoutPersistenceMutex);
         NativeLibrary::Snapshot snapshot;
         std::string error;
+        // The caller owns the synchronous error output; it is never stored
+        // globally or shared across transactions.
+        struct ErrorOutput{std::string& error;std::string* output;~ErrorOutput(){if(output)*output=error;}} report{error,editError};
         auto& store=NativeLibrary::RuntimeStore();
         if(!store.Read(snapshot,error))return false;
         auto& before=snapshot.loadouts;
@@ -2816,10 +2820,10 @@ namespace AlterEgo {
                 if(prior&&prior->data==part.data)continue;
                 const auto elite=Composable::StoredSkillsElite(part.data);
                 const auto profession=Composable::StoredSkillsProfession(part.data);
-                if(!elite||profession.empty())return false;
+                if(!elite||profession.empty())return Composable::Fail(error,"Skills profession or specialization ownership is unresolved.");
                 if(*elite){
                     const auto spec=GW2API::GetSpecInfo(*elite);
-                    if(!spec||!spec->elite||spec->profession!=profession)return false;
+                    if(!spec||!spec->elite||spec->profession!=profession)return Composable::Fail(error,"Skills specialization metadata is incompatible or unavailable.");
                 }
             }
         }
@@ -2832,7 +2836,7 @@ namespace AlterEgo {
                 const auto info=GW2API::GetSkillInfo(id);
                 return info?SkillEdit::OrdinarySkillContextVerdict(profession,role,elite,aquatic,id,
                     info->type,info->professions,info->specialization,info->no_underwater):SkillEdit::ContextVerdict::Unknown;
-            },error)){
+            },error,sourceEvidence)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
         }
@@ -3129,9 +3133,12 @@ namespace AlterEgo {
     bool GW2API::SaveUnifiedLoadout(const SavedBuild& draft,const std::string& setId,const std::string& fashionId,
         const std::map<std::string,std::string>& refs,const std::set<std::string>& sharedKinds,uint64_t revision,
         const std::map<std::string,std::string>& inherited,const std::set<std::string>& sharedReferences,
-        const json& recordedSource,const std::map<std::string,std::string>& recordedSourceRefs){
+        const json& recordedSource,const std::map<std::string,std::string>& recordedSourceRefs,std::string* editError){
+        const auto draftSnapshot=EditorBuildSnapshot(draft);
         const bool recordedEvidence=NativeLibrary::RecordedSourceSkillContextUnchanged(
-            recordedSource,EditorBuildSnapshot(draft),recordedSourceRefs,refs,sharedKinds);
+            recordedSource,draftSnapshot,recordedSourceRefs,refs,sharedKinds);
+        const bool retainedSourceSlots=NativeLibrary::RecordedSourceContextUnchanged(
+            recordedSource,draftSnapshot,recordedSourceRefs,refs,sharedKinds)&&draft.profession!="Revenant";
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             const auto* original=Composable::FindLoadout(doc,draft.id);
@@ -3144,7 +3151,7 @@ namespace AlterEgo {
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged);
-        },!recordedEvidence);
+        },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError);
     }
 
     bool GW2API::GetComposableLoadouts(nlohmann::json& snapshot) {
