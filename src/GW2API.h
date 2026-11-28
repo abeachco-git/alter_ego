@@ -540,7 +540,7 @@ namespace AlterEgo {
                                            std::string* savedId = nullptr,
                                            bool reuseExact = false, const std::string& profession = {},
                                            Composable::NameOrigin nameOrigin=Composable::NameOrigin::Unknown,
-                                           bool generateName=false,bool validateSkillEdit=true);
+                                           bool generateName=false,bool validateSkillEdit=true,const nlohmann::json& captureContext={});
         static bool DuplicateLoadoutComponent(const std::string& kind,
                                               const std::string& componentId,
                                               const std::string& name,std::string* savedId=nullptr,uint64_t expectedRevision=0);

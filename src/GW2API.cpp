@@ -2797,6 +2797,12 @@ namespace AlterEgo {
         return skill->specialization;
     }
 
+    static SkillEdit::ContextVerdict CachedOrdinarySkillAdmission(const std::string& profession,const char* role,
+        std::optional<uint32_t> elite,bool aquatic,uint32_t id){
+        const auto info=GW2API::GetSkillInfo(id);
+        return info?SkillEdit::OrdinarySkillContextVerdict(profession,role,elite,aquatic,id,
+            info->type,info->professions,info->specialization,info->no_underwater):SkillEdit::ContextVerdict::Unknown;
+    }
     // Apply native commands atomically; publish only after the durable commit.
     bool GW2API::CommitComposableEdit(
         const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit,
@@ -2832,11 +2838,7 @@ namespace AlterEgo {
             return false;
         }
         if(validateSkillEdit&&!Composable::ValidateEditedOrdinarySkills(before,next,GW2API::QualifiedEliteId,
-            [](const std::string& profession,const char* role,std::optional<uint32_t> elite,bool aquatic,uint32_t id){
-                const auto info=GW2API::GetSkillInfo(id);
-                return info?SkillEdit::OrdinarySkillContextVerdict(profession,role,elite,aquatic,id,
-                    info->type,info->professions,info->specialization,info->no_underwater):SkillEdit::ContextVerdict::Unknown;
-            },error,sourceEvidence)){
+            CachedOrdinarySkillAdmission,error,sourceEvidence)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
         }
@@ -3283,18 +3285,22 @@ namespace AlterEgo {
                                          const std::string& name,
                                          const nlohmann::json& data,
                                          std::string* savedId, bool reuseExact, const std::string& profession,
-                                         Composable::NameOrigin nameOrigin,bool generateName,bool validateSkillEdit) {
+                                         Composable::NameOrigin nameOrigin,bool generateName,bool validateSkillEdit,
+                                         const json& captureContext) {
         if (Composable::ComponentNameKey(name).empty() || !data.is_object() || !Composable::IsKind(kind)||!Composable::ValidNameOrigin(nameOrigin))
             return false;
         std::string resultId;
         const bool ok = CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
             if(kind=="skills"&&validateSkillEdit&&!Composable::StoredSkillsElite(data))
                 return Composable::Fail(error,"Choose a Skills specialization.");
-            if (reuseExact&&(kind!="skills"||Composable::StoredSkillsElite(data)))
-                if (const auto matches=NativeLibrary::EditIndex(doc).Matches(kind,data,profession);!matches.empty()) {
-                    resultId = matches.front().id;
-                    return true;
+            if(reuseExact)for(const auto& match:NativeLibrary::EditIndex(doc).Matches(kind,data,profession,true)){
+                if(kind=="skills"&&!captureContext.empty()){
+                    const auto* candidate=Composable::Find(doc,kind,match.id);
+                    if(!candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,captureContext,
+                        captureContext.value("legend_codes",json::array()),GW2API::QualifiedEliteId))continue;
                 }
+                resultId=match.id;return true;
+            }
             static std::atomic<uint64_t> counter{0};
             std::string id;
             do {
@@ -3412,8 +3418,15 @@ namespace AlterEgo {
         std::string error;
         if (!GetComposableLoadouts(snapshot) || !Composable::FromJson(snapshot, doc, error))
             return proposed;
-        if (const auto matches=NativeLibrary::EditIndex(doc).Matches(kind,selected->second,capture.profession,true);!matches.empty())
-            return matches.front().name;
+        const auto context=SerializeSavedBuild(capture);
+        for(const auto& match:NativeLibrary::EditIndex(doc).Matches(kind,selected->second,capture.profession,true)){
+            if(kind=="skills"){
+                const auto* candidate=Composable::Find(doc,kind,match.id);
+                if(!candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,context,
+                    context.value("legend_codes",json::array()),GW2API::QualifiedEliteId))continue;
+            }
+            return match.name;
+        }
         return Composable::UniqueComponentName(doc, kind, proposed);
     }
 
@@ -3427,7 +3440,7 @@ namespace AlterEgo {
         if (selected == fields.end()||!Composable::KindApplies(kind,capture.profession)||
             (Composable::IsOptionalKind(kind)&&selected->second.empty())) return false;
         return CreateLoadoutComponent(kind,name,selected->second,savedId,reuseExact,capture.profession,
-            reuseExact?Composable::NameOrigin::Automatic:Composable::NameOrigin::Manual,reuseExact,false);
+            reuseExact?Composable::NameOrigin::Automatic:Composable::NameOrigin::Manual,reuseExact,false,SerializeSavedBuild(capture));
     }
 
     bool GW2API::SaveCapturedEquipmentSet(const SavedBuild& capture,const std::string& name,std::string* savedId,const std::set<std::string>& kinds) {
@@ -3557,19 +3570,9 @@ namespace AlterEgo {
             if (!existing) return Composable::Fail(error, "Component not found.");
             if (!Composable::CaptureProfessionCompatible(doc, kind, componentId,
                     capture.profession, error)) return false;
-            if(kind=="skills"){
-                const auto captured=Composable::StoredSkillsElite(selected->second);
-                const auto stored=Composable::StoredSkillsElite(existing->data);
-                if(!captured||(stored&&stored!=captured))
-                    return Composable::Fail(error,"Captured Skills specialization is unknown or differs from the saved component.");
-                for(const auto& owner:doc.loadouts){
-                    const auto r=owner.refs.find("skills");
-                    if(r==owner.refs.end()||r->second!=componentId)continue;
-                    const auto* base=Composable::Find(doc,"base_build",owner.refs.at("base_build"));
-                    if(!base||Composable::BaseElite(base->data,GW2API::QualifiedEliteId)!=captured)
-                        return Composable::Fail(error,"Captured Skills specialization differs from a Loadout owner.");
-                }
-            }
+            if(kind=="skills"&&!Composable::ValidateCapturedSkillsReplacement(doc,componentId,selected->second,
+                parts.at("base_build"),parts.at("legends").value("legend_codes",json::array()),
+                GW2API::QualifiedEliteId,CachedOrdinarySkillAdmission,error))return false;
             if(Composable::IsCompanionKind(kind)){
                 json merged;
                 uint8_t explicitEmpties=0;

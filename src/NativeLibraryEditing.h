@@ -195,8 +195,13 @@ inline bool PutLoadout(Composable::Document& doc,const Json& raw,std::string& er
             continue;
         }
         if(previous&&ExactContent(previous->data,data))continue;
-        const auto candidates=kind=="skills"&&context&&!Composable::StoredSkillsElite(data)?
-            std::vector<Match>{}:index.Matches(kind,data,profession);
+        auto candidates=index.Matches(kind,data,profession,bool(context));
+        if(kind=="skills"&&context)
+            candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const auto& match){
+                const auto* candidate=Composable::Find(doc,kind,match.id);
+                return !candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,parts.at("base_build"),
+                    parts.at("legends").value("legend_codes",Json::array()),context);
+            }),candidates.end());
         if(!candidates.empty()) {next.refs[kind]=candidates.front().id;continue;}
         if(previous&&index.Users(kind,previous->id).size()==1&&
             (kind!="skills"||!Composable::StoredSkillsElite(previous->data)||
@@ -474,8 +479,13 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
                 else change.data.erase("skills_elite_id");
             }
         }
-        if(kind!="skills"||!context||Composable::StoredSkillsElite(change.data))
-            change.matches=index.Matches(kind,change.data,profession);
+        change.matches=index.Matches(kind,change.data,profession,bool(context));
+        if(kind=="skills"&&context)
+            change.matches.erase(std::remove_if(change.matches.begin(),change.matches.end(),[&](const auto& match){
+                const auto* candidate=Composable::Find(doc,kind,match.id);
+                return !candidate||!Composable::CurrentSkillsReuseAllowed(doc,*candidate,edited.at("base_build"),
+                    edited.at("legends").value("legend_codes",Json::array()),context);
+            }),change.matches.end());
         changes.push_back(std::move(change));
     }
     return changes;

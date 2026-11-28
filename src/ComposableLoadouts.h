@@ -427,6 +427,58 @@ using SkillEliteRequirementLookup=std::function<std::optional<uint32_t>(const st
 inline std::optional<uint32_t> BaseElite(const Json& base,const SkillEliteContextLookup& lookup){
     return lookup?lookup(base.value("profession",std::string()),SkillEdit::ContextSpecializations(base)):std::nullopt;
 }
+// Current recorded capture/reuse must not certify merely matching flat
+// bars. For Revenant, compare exact ordered wire contexts in environments
+// with positive typed or raw palette evidence; an absent bar is irrelevant.
+inline bool RecordedRevenantContextsMatch(const Json& skills,const Json& aBase,const Json& aLegends,
+    const Json& bBase,const Json& bLegends){
+    const auto a=SkillEdit::JsonCompanionSlots(aLegends,255);
+    const auto b=SkillEdit::JsonCompanionSlots(bLegends,255);
+    const auto active=SkillEdit::ReadPaletteEvidence(skills);
+    const auto inactive=SkillEdit::ReadInactivePalettes(skills);
+    const auto aThird=SkillEdit::ThirdSpecialization(aBase),bThird=SkillEdit::ThirdSpecialization(bBase);
+    if(!SkillEdit::RecordedPaletteContextIssues(skills,aLegends,aThird).empty()||
+       !SkillEdit::RecordedPaletteContextIssues(skills,bLegends,bThird).empty())return false;
+    for(size_t env=0;env<2;++env){
+        const auto bar=SkillEdit::JsonDisplayBar(skills.value(env?"aquatic_skills":"skills",Json::object()));
+        bool positive=std::any_of(bar.begin(),bar.end(),[](const auto& slot){return slot.id!=0;});
+        if(active)for(size_t i=0;i<5;++i)positive=positive||(*active)[env*5+i][0]!=0;
+        positive=positive||(inactive&&HasInactivePaletteGroup(*inactive,env));
+        if(!positive)continue;
+        const LegendPaletteContext left={a.values[env*2],a.values[env*2+1],aThird};
+        const LegendPaletteContext right={b.values[env*2],b.values[env*2+1],bThird};
+        if(!KnownLegendPaletteContext(left)||!KnownLegendPaletteContext(right)||left!=right)return false;
+    }
+    return true;
+}
+inline const Component* DirectComponent(const Document& doc,const Loadout& owner,const std::string& kind){
+    const auto ref=owner.refs.find(kind);
+    return ref==owner.refs.end()?nullptr:Find(doc,kind,ref->second);
+}
+inline Json RecordedLegendCodes(const Document& doc,const Loadout& owner){
+    const auto* legends=DirectComponent(doc,owner,"legends");
+    return legends?legends->data.value("legend_codes",Json::array()):Json::array();
+}
+inline bool CurrentSkillsReuseAllowed(const Document& doc,const Component& candidate,const Json& base,
+    const Json& legends,const SkillEliteContextLookup& context){
+    const auto profession=base.value("profession",std::string());
+    const auto elite=BaseElite(base,context);
+    if(!elite||StoredSkillsElite(candidate.data)!=elite||StoredSkillsProfession(candidate.data)!=profession||
+        VerifiedSkillsProfession(doc,candidate.id)!=profession)return false;
+    if(profession=="Revenant"&&!RecordedRevenantContextsMatch(candidate.data,base,legends,base,legends))return false;
+    bool owned=false;
+    for(const auto& owner:doc.loadouts){
+        if(DirectComponent(doc,owner,"skills")!=&candidate)continue;
+        owned=true;
+        const auto* ownerBase=DirectComponent(doc,owner,"base_build");
+        if(!ownerBase||BaseElite(ownerBase->data,context)!=elite)return false;
+        if(profession=="Revenant"&&!RecordedRevenantContextsMatch(candidate.data,base,legends,
+            ownerBase->data,RecordedLegendCodes(doc,owner)))return false;
+    }
+    // Unused Revenant bars lack an independent owner pair. A current capture
+    // may retain them privately instead of asserting contextual equivalence.
+    return profession!="Revenant"||owned;
+}
 inline void QualifySkillsFromBase(Json& skills,const Json& base,const SkillEliteContextLookup& lookup){
     if(!StoredSkillsElite(skills)&&!StoredSkillsProfession(skills).empty())
         if(const auto elite=BaseElite(base,lookup))skills["skills_elite_id"]=*elite;
@@ -1027,14 +1079,17 @@ inline Json ReuseKey(const std::string& kind, Json data) {
     return data;
 }
 inline const Component* ReusableForLoadout(const Document& doc, const std::string& kind,
-                                          const Json& data, const std::string& profession) {
+                                          const Json& data, const std::string& profession,
+                                          const Json* base=nullptr,const Json& legends=Json::array(),
+                                          const SkillEliteContextLookup& context={}) {
     if (data.empty()) return nullptr;
     auto group = doc.components.find(kind);
     if (group == doc.components.end()) return nullptr;
     const auto key = data.dump();
     for (const auto& candidate : group->second) {
         if (candidate.data.dump() != key) continue;
-        if (kind == "skills" && (profession.empty()||VerifiedSkillsProfession(doc,candidate.id)!=profession)) continue;
+        if (kind == "skills" && (profession.empty()||VerifiedSkillsProfession(doc,candidate.id)!=profession||
+            (context&&(!base||!CurrentSkillsReuseAllowed(doc,candidate,*base,legends,context))))) continue;
         return &candidate;
     }
     return nullptr;
@@ -1769,7 +1824,8 @@ inline bool ImportPortableLoadout(Document& doc, const Json& packet,
         const auto profession = imported.at("base_build").data.value("profession", std::string());
         auto& skillData=imported.at("skills").data;
         if(!skillData.contains("profession")&&ProfessionMetadata::Code(profession))skillData["profession"]=profession;
-        const auto& base=imported.at("base_build").data;
+        const auto base=imported.at("base_build").data;
+        const auto legends=imported.count("legends")?imported.at("legends").data.value("legend_codes",Json::array()):Json::array();
         QualifySkillsFromBase(skillData,base,context);
         const auto elite=BaseElite(base,context);
         for (auto& [kind, part] : imported) {
@@ -1777,7 +1833,7 @@ inline bool ImportPortableLoadout(Document& doc, const Json& packet,
             // neither missing nor contradictory ownership authorizes reuse.
             const bool mayReuse=kind!="skills"||!context||
                 (elite&&StoredSkillsElite(part.data)==elite);
-            if (const auto* match = mayReuse?ReusableForLoadout(next, kind, part.data, profession):nullptr) {
+            if (const auto* match = mayReuse?ReusableForLoadout(next, kind, part.data, profession,&base,legends,context):nullptr) {
                 loadout.refs[kind] = match->id;
                 continue;
             }
@@ -1918,6 +1974,34 @@ inline bool CaptureProfessionCompatible(const Document& doc,
         if (!expected.empty() && expected != profession)
             return Fail(error,
                 "Captured profession differs from a Loadout using this component.");
+    }
+    return true;
+}
+
+// Capturing over a shared Skills component is not a new independent import.
+// Validate each effective owner before replacing a recorded payload.
+inline bool ValidateCapturedSkillsReplacement(const Document& doc,const std::string& id,const Json& captured,
+    const Json& captureBase,const Json& captureLegends,const SkillEliteContextLookup& context,
+    const OrdinarySkillAdmission& allowed,std::string& error){
+    const auto* previous=Find(doc,"skills",id);
+    if(!previous)return Fail(error,"Skills component not found.");
+    const auto profession=StoredSkillsProfession(captured);
+    const auto elite=StoredSkillsElite(captured);
+    if(!elite||profession.empty()||BaseElite(captureBase,context)!=elite||
+        (StoredSkillsElite(previous->data)&&StoredSkillsElite(previous->data)!=elite))
+        return Fail(error,"Captured Skills specialization is unknown or differs from the saved component.");
+    for(const auto& owner:doc.loadouts){
+        if(DirectComponent(doc,owner,"skills")!=previous)continue;
+        const auto* base=DirectComponent(doc,owner,"base_build");
+        const auto label="Loadout '"+owner.metadata.value("name",owner.id)+"': ";
+        if(!base||BaseElite(base->data,context)!=elite||base->data.value("profession",std::string())!=profession)
+            return Fail(error,label+"captured Skills specialization differs from its owner.");
+        if(profession=="Revenant"){
+            if(!RecordedRevenantContextsMatch(captured,captureBase,captureLegends,
+                base->data,RecordedLegendCodes(doc,owner)))
+                return Fail(error,label+"captured Revenant Skills have a different or unverified legend context. Save as an independent component instead.");
+        }else if(!ValidateOrdinarySkillTransition(previous->data,captured,profession,elite,false,allowed,error))
+            return Fail(error,label+error);
     }
     return true;
 }
