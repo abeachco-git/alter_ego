@@ -91,8 +91,8 @@ int case_gear_edit_core(int, char**) {
     assert(positionTarget.infusion_ids==std::vector<uint32_t>({22,22,22}));
     Slot emptyPosition;emptyPosition.infusion_ids={0};
     assert(!CaptureInfusionPosition(positionClip,emptyPosition,0));
-    Slot flexible;flexible.infusion_attributes={"Power"};
-    assert(CaptureInfusionPosition(positionClip,flexible,0)&&positionClip.infusion_ids==std::vector<uint32_t>({0}));
+    Slot flexiblePosition;flexiblePosition.infusion_attributes={"Power"};
+    assert(CaptureInfusionPosition(positionClip,flexiblePosition,0)&&positionClip.infusion_ids==std::vector<uint32_t>({0}));
     assert(PasteInfusionPosition(positionTarget,1,positionClip,{3,true}));
     assert(positionTarget.infusion_attributes[1]=="Power"&&positionTarget.infusion_ids[1]==0);
     Slot removal;
