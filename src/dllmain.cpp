@@ -3780,6 +3780,9 @@ static void RenderCharacterToolsPanel(const AlterEgo::Character& ch) {
     row("ServiceChip","Service Chip",false,false);
 }
 
+// Shared reference preview; callers supply only observed/configured types.
+static void RenderWeaponSkillSection(const std::string& profession,
+        const std::array<std::string,4>& types);
 static void RenderEquipmentPanel(const AlterEgo::Character& ch) {
     // Both detail views start at the same origin below the Equipment / Build tabs.
     // Equipment items supply their own padding further down the pane.
@@ -3868,6 +3871,17 @@ static void RenderEquipmentPanel(const AlterEgo::Character& ch) {
         [&](const char* label,int kind){
             RenderSectionHeader(label,AlterEgo::UI::SectionGold);
             if(kind>=0){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section");ImGui::PopID();}
+        },AlterEgo::UI::AllEquipmentSections,[&]{
+            std::array<std::string,4> types;
+            constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2"};
+            for(size_t i=0;i<types.size();++i){
+                const auto* eq=FindEquipment(ch,slots[i],tab);
+                if(!eq||!eq->id)continue;
+                const auto info=AlterEgo::GW2API::GetItemInfo(eq->id);
+                if(info&&info->details.is_object()&&info->details.contains("type")&&info->details["type"].is_string())
+                    types[i]=info->details["type"].get<std::string>();
+            }
+            RenderWeaponSkillSection(ch.profession,types);
         });
     RenderLiveInfusionTotals(ch, tab, [&]() {
         RenderLiveComponentSaveMenu(ch, tab, 8, "##save_live_infusions");
@@ -9310,6 +9324,115 @@ static void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,boo
     ImGui::PopID();
 }
 
+// Extract the existing terrestrial reference resolution without changing
+// palette selection (Fire by default for Elementalist; Thief dual wield).
+static void ResolveWeaponSkillReference(const std::string& profession,
+        const std::string& mhType,const std::string& ohType,
+        std::vector<uint32_t>& outSkills,std::string& outLabel){
+    outSkills.clear();outLabel.clear();
+    const auto profWeapons=AlterEgo::GW2API::GetProfessionWeapons(profession);
+    if(!profWeapons)return;
+    // Mainhand skills (1-3, or 1-5 for two-handed)
+    if (!mhType.empty()) {
+        auto wit = profWeapons->find(mhType);
+        if (wit != profWeapons->end()) {
+            const auto& wd = wit->second;
+            int count = wd.two_handed ? 5 : 3;
+
+            // Check for attunement skills (Elementalist) — use Fire by default
+            if (!wd.attunement_skills.empty()) {
+                auto attIt = wd.attunement_skills.find("Fire");
+                if (attIt == wd.attunement_skills.end())
+                    attIt = wd.attunement_skills.begin(); // fallback to first
+                for (int i = 0; i < count; i++) {
+                    outSkills.push_back(attIt->second[i]);
+                }
+            } else {
+                for (int i = 0; i < count; i++) {
+                    outSkills.push_back(wd.skills[i]);
+                }
+            }
+
+            // Thief dual wield: replace Weapon_3 if offhand-specific variant exists
+            if (!wd.dual_wield.empty() && !ohType.empty() && count >= 3) {
+                auto dwIt = wd.dual_wield.find(ohType);
+                if (dwIt != wd.dual_wield.end()) {
+                    outSkills[2] = dwIt->second;
+                }
+            }
+
+            outLabel = WeaponDisplayName(mhType);
+            if (wd.two_handed) { return; } // two-handed uses all 5 slots
+        }
+    }
+
+    // Offhand skills (4-5)
+    if (!ohType.empty()) {
+        auto wit = profWeapons->find(ohType);
+        if (wit != profWeapons->end()) {
+            const auto& wd = wit->second;
+            // Pad to 3 if mainhand didn't fill
+            while (outSkills.size() < 3) outSkills.push_back(0);
+
+            // Check for attunement skills (Elementalist offhand)
+            if (!wd.attunement_skills.empty()) {
+                auto attIt = wd.attunement_skills.find("Fire");
+                if (attIt == wd.attunement_skills.end())
+                    attIt = wd.attunement_skills.begin();
+                outSkills.push_back(attIt->second[3]);
+                outSkills.push_back(attIt->second[4]);
+            } else {
+                outSkills.push_back(wd.skills[3]);
+                outSkills.push_back(wd.skills[4]);
+            }
+
+            if (!outLabel.empty()) outLabel += " / ";
+            outLabel += WeaponDisplayName(ohType);
+        }
+    }
+}
+static std::array<std::string,4> SavedWeaponTypes(const AlterEgo::SavedBuild& build){
+    std::array<std::string,4> types;
+    constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2"};
+    for(size_t i=0;i<types.size();++i){
+        const auto it=build.gear.find(slots[i]);
+        if(it!=build.gear.end())types[i]=it->second.weapon_type;
+    }
+    return types;
+}
+static void RenderWeaponSkillSection(const std::string& profession,
+        const std::array<std::string,4>& types){
+    if(profession.empty()||std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();}))return;
+    std::array<std::vector<uint32_t>,2> skills;
+    std::array<std::string,2> labels;
+    std::vector<uint32_t> demand;
+    for(size_t i=0;i<2;++i){
+        ResolveWeaponSkillReference(profession,types[2*i],types[2*i+1],skills[i],labels[i]);
+        for(auto id:skills[i])if(id)demand.push_back(id);
+    }
+    if(!demand.empty())AlterEgo::GW2API::FetchSkillDetailsAsync(demand);
+    if(ImGui::TreeNode("Weapon Skills##reference")){
+        ImGui::TextDisabled("Reference preview; not the active in-game skill bar.");
+        if(profession=="Elementalist")ImGui::TextDisabled("Fire attunement when available.");
+        if(demand.empty())ImGui::TextDisabled("Weapon skill reference unavailable.");
+        for(size_t set=0;set<2;++set){
+            if(skills[set].empty())continue;
+            ImGui::PushID(static_cast<int>(set));
+            ImGui::TextColored(AlterEgo::UI::SectionGold,"Set %s - %s",set?"II":"I",labels[set].c_str());
+            const auto columns=AlterEgo::SkillEdit::IconColumns(ImGui::GetContentRegionAvail().x,
+                ICON_SIZE,ImGui::GetStyle().ItemSpacing.x,static_cast<int>(skills[set].size()));
+            for(size_t i=0;i<skills[set].size();++i){
+                if(i%columns)ImGui::SameLine();
+                ImGui::PushID(static_cast<int>(i));
+                RenderSkillIcon(skills[set][i],ICON_SIZE);
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+        }
+        ImGui::TreePop();
+    }
+}
+
 // Render the full gear section for a saved build
 static void RenderBuildGearPanel(AlterEgo::SavedBuild& build,bool editable) {
     AlterEgo::UI::EquipmentLayout("##saved_gear",g_LibEditMode||AlterEgo::GearEdit::HasRecordedAquaticGear(build.gear),
@@ -9321,7 +9444,19 @@ static void RenderBuildGearPanel(AlterEgo::SavedBuild& build,bool editable) {
                 RenderBuildGearSlot(build,"AquaticB",editable);
             else RenderBuildGearSlot(build,slot,editable);
         },
-        [](const char* label,int){RenderSectionHeader(label,AlterEgo::UI::SectionGold);});
+        [](const char* label,int){RenderSectionHeader(label,AlterEgo::UI::SectionGold);},
+        AlterEgo::UI::AllEquipmentSections,[&]{
+            const auto types=SavedWeaponTypes(build);
+            RenderWeaponSkillSection(build.profession,types);
+            if(std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();})&&!build.weapons.empty()){
+                std::string names;
+                for(auto id:build.weapons){
+                    if(!names.empty())names+=", ";
+                    names+=AlterEgo::ChatLink::WeaponName(static_cast<uint16_t>(id));
+                }
+                ImGui::TextWrapped("Template weapon picks: %s",names.c_str());
+            }
+        });
 }
 
 // Re-resolve item names (rune, relic, sigils, stats) for a saved build from
@@ -9953,180 +10088,9 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     ImGui::Spacing();
     ImGui::Separator();
 
-    // Helper lambda: get weapon skills for a weapon set from gear slots
-    // Handles: Elementalist attunements (Fire default), Thief dual wield, standard MH+OH
-    // Weapon skills and the gear panel reflect the draft while editing.
-    const AlterEgo::SavedBuild& gearSrc = g_LibEditMode ? g_EditDraft : build;
-    auto GetWeaponSkills = [&](const char* mhSlot, const char* ohSlot,
-                               std::vector<uint32_t>& outSkills, std::string& outLabel) {
-        outSkills.clear();
-        outLabel.clear();
-        const auto profWeapons = AlterEgo::GW2API::GetProfessionWeapons(gearSrc.profession);
-        if (!profWeapons) return;
-
-        auto mhIt = gearSrc.gear.find(mhSlot);
-        auto ohIt = gearSrc.gear.find(ohSlot);
-        std::string mhType = (mhIt != gearSrc.gear.end()) ? mhIt->second.weapon_type : "";
-        std::string ohType = (ohIt != gearSrc.gear.end()) ? ohIt->second.weapon_type : "";
-
-        // Mainhand skills (1-3, or 1-5 for two-handed)
-        if (!mhType.empty()) {
-            auto wit = profWeapons->find(mhType);
-            if (wit != profWeapons->end()) {
-                const auto& wd = wit->second;
-                int count = wd.two_handed ? 5 : 3;
-
-                // Check for attunement skills (Elementalist) — use Fire by default
-                if (!wd.attunement_skills.empty()) {
-                    auto attIt = wd.attunement_skills.find("Fire");
-                    if (attIt == wd.attunement_skills.end())
-                        attIt = wd.attunement_skills.begin(); // fallback to first
-                    for (int i = 0; i < count; i++) {
-                        outSkills.push_back(attIt->second[i]);
-                    }
-                } else {
-                    for (int i = 0; i < count; i++) {
-                        outSkills.push_back(wd.skills[i]);
-                    }
-                }
-
-                // Thief dual wield: replace Weapon_3 if offhand-specific variant exists
-                if (!wd.dual_wield.empty() && !ohType.empty() && count >= 3) {
-                    auto dwIt = wd.dual_wield.find(ohType);
-                    if (dwIt != wd.dual_wield.end()) {
-                        outSkills[2] = dwIt->second;
-                    }
-                }
-
-                outLabel = WeaponDisplayName(mhType);
-                if (wd.two_handed) { return; } // two-handed uses all 5 slots
-            }
-        }
-
-        // Offhand skills (4-5)
-        if (!ohType.empty()) {
-            auto wit = profWeapons->find(ohType);
-            if (wit != profWeapons->end()) {
-                const auto& wd = wit->second;
-                // Pad to 3 if mainhand didn't fill
-                while (outSkills.size() < 3) outSkills.push_back(0);
-
-                // Check for attunement skills (Elementalist offhand)
-                if (!wd.attunement_skills.empty()) {
-                    auto attIt = wd.attunement_skills.find("Fire");
-                    if (attIt == wd.attunement_skills.end())
-                        attIt = wd.attunement_skills.begin();
-                    outSkills.push_back(attIt->second[3]);
-                    outSkills.push_back(attIt->second[4]);
-                } else {
-                    outSkills.push_back(wd.skills[3]);
-                    outSkills.push_back(wd.skills[4]);
-                }
-
-                if (!outLabel.empty()) outLabel += " / ";
-                outLabel += WeaponDisplayName(ohType);
-            }
-        }
-    };
-
-    // Weapon set A skills
-    std::vector<uint32_t> wpnSkillsA, wpnSkillsB;
-    std::string wpnLabelA, wpnLabelB;
-    GetWeaponSkills("WeaponA1", "WeaponA2", wpnSkillsA, wpnLabelA);
-    GetWeaponSkills("WeaponB1", "WeaponB2", wpnSkillsB, wpnLabelB);
-
-    // Fetch skill details for weapon skills
-    {
-        std::vector<uint32_t> toFetch;
-        for (auto id : wpnSkillsA) { if (id) toFetch.push_back(id); }
-        for (auto id : wpnSkillsB) { if (id) toFetch.push_back(id); }
-        if (!toFetch.empty()) AlterEgo::GW2API::FetchSkillDetailsAsync(toFetch);
-    }
-
-    float skillSz = ICON_SIZE;
-
-    // While editing, the heal/util/elite icons reflect the draft and are clickable.
-    // Revenant skills are bound to its legends, so they are not independently slottable.
-    const AlterEgo::SavedBuild& skillSrc = g_LibEditMode ? g_EditDraft : build;
-    bool skillEditable = g_LibEditMode && build.profession != "Revenant";
-
-    // Compute heal/utility/elite offset: max weapon skill count + 1 icon gap
-    int maxWpnCount = 5; // default for two-handed
-    if (!wpnSkillsA.empty() && wpnSkillsA.size() > (size_t)maxWpnCount)
-        maxWpnCount = (int)wpnSkillsA.size();
-    if (!wpnSkillsB.empty() && wpnSkillsB.size() > (size_t)maxWpnCount)
-        maxWpnCount = (int)wpnSkillsB.size();
-    float utilOffset = (maxWpnCount + 1) * (skillSz + 4.0f);
-    const bool sideBySide=ImGui::GetContentRegionAvail().x>=utilOffset+5*skillSz+4*ImGui::GetStyle().ItemSpacing.x;
-
-    // Skills layout: weapon skills on the left, utility skills on the right
-    if (!wpnSkillsA.empty() || !wpnSkillsB.empty()) {
-        // Weapon Set A
-        if (!wpnSkillsA.empty()) {
-            ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", wpnLabelA.c_str());
-            if(sideBySide){
-                ImGui::SameLine(utilOffset);
-                ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "Heal / Utility / Elite");
-            }
-
-            ImGui::BeginGroup();
-            for (size_t i = 0; i < wpnSkillsA.size(); i++) {
-                if (i > 0) ImGui::SameLine();
-                RenderSkillIcon(wpnSkillsA[i], skillSz);
-            }
-            ImGui::EndGroup();
-
-            if(sideBySide)ImGui::SameLine(utilOffset);
-            else ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "Heal / Utility / Elite");
-            ImGui::BeginGroup();
-            RenderBuildSkillRow(skillSrc, skillSz, skillEditable);
-            ImGui::EndGroup();
-        } else {
-            // No weapon set A, just show utility skills
-            ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "Heal / Utility / Elite");
-            ImGui::BeginGroup();
-            RenderBuildSkillRow(skillSrc, skillSz, skillEditable);
-            ImGui::EndGroup();
-        }
-
-        // Weapon Set B
-        if (!wpnSkillsB.empty()) {
-            ImGui::Spacing();
-            ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", wpnLabelB.c_str());
-            ImGui::BeginGroup();
-            for (size_t i = 0; i < wpnSkillsB.size(); i++) {
-                if (i > 0) ImGui::SameLine();
-                RenderSkillIcon(wpnSkillsB[i], skillSz);
-            }
-            ImGui::EndGroup();
-        }
-    } else {
-        // Fallback: no weapon types selected, just show utility skills
-        ImGui::Text("Skills");
-        ImGui::BeginGroup();
-        RenderBuildSkillRow(skillSrc, skillSz, skillEditable);
-        ImGui::EndGroup();
-
-        // Legacy weapons from chat link
-        if (!build.weapons.empty()) {
-            ImGui::Spacing();
-            ImGui::Text("Weapons:");
-            ImGui::SameLine();
-            std::string wpnStr;
-            for (size_t i = 0; i < build.weapons.size(); i++) {
-                if (i > 0) wpnStr += ", ";
-                wpnStr += AlterEgo::ChatLink::WeaponName((uint16_t)build.weapons[i]);
-            }
-            ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.8f, 1.0f), "%s", wpnStr.c_str());
-        }
-    }
-
-    const bool recordedAquatic=AlterEgo::SkillEdit::HasSkillSelection(
-        AlterEgo::SkillEdit::WithPaletteBar(AlterEgo::SkillEdit::DisplayBar(skillSrc.aquatic_skills),
-            skillSrc.rev_active_palettes,true,false));
-    if((g_LibEditMode||recordedAquatic)&&ImGui::TreeNode("Aquatic skills##loadout")){
-        RenderBuildSkillRow(skillSrc,skillSz,skillEditable,true);ImGui::TreePop();
-    }
+    const float skillSz=ICON_SIZE;
+    const AlterEgo::SavedBuild& skillSrc=g_LibEditMode?g_EditDraft:build;
+    const bool skillEditable=g_LibEditMode&&skillSrc.profession!="Revenant";
     if(skillSrc.profession=="Ranger"||skillSrc.profession=="Revenant"){
         const bool legend=skillSrc.profession=="Revenant";
         ImGui::Spacing();RenderSectionHeader(legend?"Legends":"Pets",AlterEgo::UI::SectionGold);
@@ -10158,10 +10122,20 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         }
     }
 
+    RenderSkillSectionHeader(false);
+    RenderBuildSkillRow(skillSrc,skillSz,skillEditable);
+    const bool recordedAquatic=AlterEgo::SkillEdit::HasSkillSelection(
+        AlterEgo::SkillEdit::WithPaletteBar(AlterEgo::SkillEdit::DisplayBar(skillSrc.aquatic_skills),
+            skillSrc.rev_active_palettes,true,false));
+    if(g_LibEditMode||recordedAquatic){
+        RenderSkillSectionHeader(true);
+        RenderBuildSkillRow(skillSrc,skillSz,skillEditable,true);
+    }
+
     ImGui::Spacing();
     ImGui::Spacing();
 
-    // Gear slots are already grouped as Armor, Weapons, and Trinkets.
+    // Shared equipment layout begins with Weapons and their derived reference.
     if(g_GearDialogOpen)ImGui::TextDisabled("Save or cancel the gear customization draft first.");
     RenderBuildGearPanel(g_LibEditMode ? g_EditDraft : build,g_LibEditMode&&g_EditRefsReady&&!g_GearDialogOpen&&
         AlterEgo::GetInfusionMode(g_EditDraft)!=AlterEgo::InfusionMode::Conflict);
