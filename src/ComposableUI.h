@@ -488,7 +488,11 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
                 found!=build.gear.end()?&found->second:nullptr,kind=="aquatic",profession,onChoose,actions.selected);
             ImGui::PopID();
         }
-    },[](const char* title,int){RenderSectionHeader(title,AlterEgo::UI::SectionGold);},AlterEgo::EquipmentChoice::ComponentSections(kind));
+    },[](const char* title,int){RenderSectionHeader(title,AlterEgo::UI::SectionGold);},AlterEgo::EquipmentChoice::ComponentSections(kind),[&]{
+        // Weapons are normally profession-neutral standalone components.
+        // Only an explicit caller context permits the derived preview.
+        if(kind=="weapons"&&!profession.empty())RenderWeaponSkillSection(profession,SavedWeaponTypes(build));
+    });
 }
 
 static void RenderComponentInventory(const std::string& kind, const ComponentJson& data) {
@@ -526,13 +530,17 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
         namespace SE=AlterEgo::SkillEdit;
         const auto evidence=SE::ReadPaletteEvidence(data);
         for (const auto* bar : {"skills", "aquatic_skills"}) {
-            ImGui::PushID(bar);
             const bool aquatic=std::string(bar)=="aquatic_skills";
-            ImGui::TextDisabled("%s", aquatic?"Aquatic skills":"Terrestrial skills");
-            if(!data.contains(bar)&&!SE::HasPaletteBarEvidence(evidence,aquatic))ImGui::TextDisabled("Not recorded");
-            else if(data.contains(bar)&&!data[bar].is_object())ImGui::TextDisabled("Unrecognized skill data");
-            else RenderSkillBarPreview(SE::JsonPaletteDisplayBar(
-                data.value(bar,ComponentJson::object()),evidence,aquatic),ICON_SIZE,aquatic);
+            const bool malformed=data.contains(bar)&&!data[bar].is_object();
+            const auto slots=SE::JsonPaletteDisplayBar(
+                malformed?ComponentJson::object():data.value(bar,ComponentJson::object()),evidence,aquatic);
+            // An absent/empty aquatic selection may be omitted in a read-only
+            // view; unresolved wire or malformed stored evidence remains visible.
+            if(aquatic&&!malformed&&!SE::HasSkillSelection(slots))continue;
+            ImGui::PushID(bar);
+            RenderSkillSectionHeader(aquatic);
+            if(malformed)ImGui::TextDisabled("Unrecognized skill data");
+            else RenderSkillBarPreview(slots,ICON_SIZE,aquatic);
             ImGui::PopID();
         }
         if(data.contains("rev_active_palettes"))ImGui::TextDisabled("Original Revenant palette evidence retained");
