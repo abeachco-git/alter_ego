@@ -475,7 +475,7 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
             auto* part=oldId.empty()?nullptr:Composable::Find(next,kind,oldId);
             const bool inherited=Composable::SetOwns(next,*l,kind);
             const bool shared=part&&sharedKinds.count(kind);
-            const bool ownerChanged=kind=="skills"&&part&&Composable::StoredSkillsElite(part->data)&&
+            const bool ownerChanged=kind=="skills"&&part&&context&&
                 Composable::StoredSkillsElite(part->data)!=Composable::StoredSkillsElite(data);
             if(shared){
                 if(ownerChanged)return Composable::Fail(err,"Specialization changes require a private Skills replacement.");

@@ -2948,7 +2948,7 @@ namespace AlterEgo {
         json before;SavedBuild baseline;
         if(!l||!Composable::Resolve(doc,*l,before,error)||!DeserializeSavedBuild(before,baseline))return false;
         const auto previousRefs=Composable::EffectiveRefs(doc,*l);
-        const auto edited=NativeLibrary::PatchDraft(before,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
+        auto edited=NativeLibrary::PatchDraft(before,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
         doc=originalGraph;
         if(!NativeLibrary::SaveParentReferenceDraft(doc,draft.id,newSet,newFashion,newRefs,newInherited,{},error))return false;
         l=Composable::FindLoadout(doc,draft.id);
@@ -2964,12 +2964,20 @@ namespace AlterEgo {
                     // An automatically pruned bar is not a manual content edit.
                     // Allow an explicit compatible Skills replacement afterward.
                     auto pruned=baseline;
-                    const auto oldElite=QualifiedEliteId(baseline.profession,{baseline.specializations[0].spec_id,
-                        baseline.specializations[1].spec_id,baseline.specializations[2].spec_id});
                     for(size_t i=0;i<3;++i)pruned.specializations[i]=draft.specializations[i];
-                    ReconcileDraftSkillSpecialization(pruned,oldElite);
+                    ReconcileDraftSkillSpecialization(pruned,std::nullopt);
                     const auto prunedParts=Composable::Split(SerializeSavedBuild(pruned));
-                    if(NativeLibrary::ExactContent(prunedParts.at(kind),data))continue;
+                    if(NativeLibrary::ExactContent(Composable::SkillSelectionPayload(prunedParts.at(kind)),
+                        Composable::SkillSelectionPayload(data))){
+                        // Discard only the automatic clearing diff so that
+                        // it cannot overwrite the newly selected skill bar.
+                        for(const auto& [field,owner]:Composable::RootOwnership()){
+                            if(owner!="skills")continue;
+                            if(before.contains(field))edited[field]=before.at(field);
+                            else edited.erase(field);
+                        }
+                        continue;
+                    }
                 }
                 return Composable::Fail(error,"Cannot replace "+kind+" while it has unsaved content edits. Undo those edits or save first.");
             }
@@ -3064,11 +3072,14 @@ namespace AlterEgo {
         for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged)){
             if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             const bool shared=!change.oldId.empty()&&(change.owners>1||change.loadouts>1||change.setUsers>1);
-            if(!includeAll&&!shared&&change.matches.empty())continue;
+            const auto* oldPart=Composable::Find(doc,change.kind,change.oldId);
+            const bool privateOnly=change.kind=="skills"&&oldPart&&
+                Composable::StoredSkillsElite(oldPart->data)!=Composable::StoredSkillsElite(change.data);
+            if(!includeAll&&!shared&&change.matches.empty()&&!privateOnly)continue;
             std::string reuse;
             if(!change.matches.empty())reuse=change.matches.front().name;
             json row={{"kind",change.kind},{"name",change.name},{"shared",shared},
-                {"owners",change.owners},{"loadouts",change.loadouts},{"set_users",change.setUsers},{"reuse",reuse}};
+                {"owners",change.owners},{"loadouts",change.loadouts},{"set_users",change.setUsers},{"reuse",reuse},{"private_only",privateOnly}};
             if(shared){
                 json affected=json::array();
                 for(const auto& id:Composable::EffectiveComponentUsers(doc,change.kind,change.oldId)){

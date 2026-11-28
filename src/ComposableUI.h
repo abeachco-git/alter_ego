@@ -905,7 +905,7 @@ static void RenderComponentUIEditor() {
 static bool ComponentUICompatible(const ComponentJson& doc,
                                   const ComponentJson& target,
                                   const std::string& kind,
-                                  const ComponentJson& candidate) {
+                                  const ComponentJson& candidate,const AlterEgo::SavedBuild* draft=nullptr) {
     // Restrict cross-profession Build and Skills selection using the same
     // persisted or legacy owner evidence as the native assignment guard.
     const auto& refs = target["refs"];
@@ -922,7 +922,11 @@ static bool ComponentUICompatible(const ComponentJson& doc,
                candidate["data"].value("profession", std::string()) == profession;
     if (kind != "skills") return true;
     const auto owner=g_ComponentSkillOwners.find(candidate.value("id",std::string()));
-    return owner!=g_ComponentSkillOwners.end()&&!owner->second.conflict&&!owner->second.incomplete&&owner->second.profession==profession;
+    if(owner==g_ComponentSkillOwners.end()||owner->second.conflict||owner->second.incomplete||owner->second.profession!=profession)return false;
+    const auto elite=draft?AlterEgo::GW2API::QualifiedEliteId(draft->profession,
+        {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):
+        AlterEgo::Composable::BaseElite(base->at("data"),AlterEgo::GW2API::QualifiedEliteId);
+    return elite&&AlterEgo::Composable::StoredSkillsElite(candidate.at("data"))==elite;
 }
 
 static void ComponentUIOpenLibrary(const std::string& kind, const std::string& id) {
@@ -1058,7 +1062,7 @@ static void RenderReferenceValue(const ComponentJson& doc,const std::string& kin
     ReferenceComponentActions(doc,kind,id,mutableActions);
 }
 static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* loadout,
-    const std::string& kind,ReferenceMap& refs,bool allowOmit,bool inherited=false) {
+    const std::string& kind,ReferenceMap& refs,bool allowOmit,bool inherited=false,bool parentDraft=false) {
     const auto ref=ComponentUIRef(refs,kind);
     const auto label=(inherited?std::string("[Linked] "):std::string{})+ComponentUIRefName(doc,kind,ref,allowOmit?"Not included":"Not set");
     bool changed=false;
@@ -1069,7 +1073,9 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
         }
         const auto group=doc.at("components").find(kind);
         if(group!=doc.at("components").end())for(const auto& part:*group){
-            if(loadout&&!ComponentUICompatible(doc,*loadout,kind,part))continue;
+            const auto* draft=parentDraft&&loadout&&loadout->at("refs").value("base_build",std::string())==
+                ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
+            if(loadout&&!ComponentUICompatible(doc,*loadout,kind,part,draft))continue;
             const auto id=part.value("id",std::string());
             ImGui::PushID(id.c_str());
             const bool clicked=ComponentUISelectable(kind,part,"","##"+id,id==ref,true);
@@ -1144,7 +1150,7 @@ static void RenderEditableReferenceRows(const ComponentJson& doc,const Component
         }else{
             ReferenceLabel(ComponentLabel(kind));
             candidate["refs"]=e.refs;
-            if(RenderReferencePicker(doc,e.isSet?nullptr:&candidate,kind,e.refs,e.isSet||AlterEgo::Composable::IsCompanionKind(kind)))e.confirmed=false;
+            if(RenderReferencePicker(doc,e.isSet?nullptr:&candidate,kind,e.refs,e.isSet||AlterEgo::Composable::IsCompanionKind(kind),false,e.parentDraft))e.confirmed=false;
         }
         ImGui::PopID();
     }
@@ -1451,7 +1457,10 @@ static void RenderLoadoutSaveReview(){
             auto& sharedChoices=reference?g_EditSharedReferenceKinds:g_EditSharedKinds;
             const bool useShared=sharedChoices.count(kind)!=0;
             const std::string privateLabel=reference||reuse.empty()?"Only this Loadout":"Reuse "+reuse;
-            if(shared){
+            if(row.value("private_only",false)){
+                sharedChoices.erase(kind);
+                ImGui::TextWrapped("Specialization changed. %s; the original Skills component is preserved.",privateLabel.c_str());
+            }else if(shared){
                 if(ImGui::RadioButton((privateLabel+"##private").c_str(),!useShared))sharedChoices.erase(kind);
                 const auto label=reference
                     ?"Replace shared set reference ("+std::to_string(row.value("loadouts",0))+" Loadouts)"
