@@ -140,6 +140,30 @@ int case_selector_context(int, char**) {
         const float gap=grouped[i].Min.x-grouped[i-1].Max.x;
         assert(std::abs(gap-base-(i==2?TabGroupExtraGap:0.f))<1.f);
     }
+    // A list scrolls independently of its search/filter toolbar.
+    ImVec2 toolbarBefore,toolbarAfter;
+    auto anchoredFrame=[&](bool scroll,ImVec2& toolbar){
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(320,240));
+        ImGui::Begin("Anchored list test");
+        BeginAnchoredListPane("pane");
+        static std::string query;
+        SearchField("search","Search...",query);
+        toolbar=ImGui::GetItemRectMin();
+        auto* pane=ImGui::GetCurrentWindow();
+        assert(pane->Flags&ImGuiWindowFlags_NoScrollWithMouse);
+        BeginAnchoredListResults();
+        if(scroll)ImGui::SetScrollY(120.f);
+        for(int i=0;i<80;++i)ImGui::Text("Result %d",i);
+        assert(ImGui::GetCurrentWindow()!=pane);
+        const float y=ImGui::GetScrollY();
+        ImGui::EndChild();ImGui::EndChild();ImGui::End();ImGui::Render();
+        return y;
+    };
+    anchoredFrame(false,toolbarBefore);anchoredFrame(false,toolbarBefore);
+    anchoredFrame(true,toolbarAfter);
+    assert(anchoredFrame(false,toolbarAfter)>0.f);
+    assert(toolbarBefore.x==toolbarAfter.x&&toolbarBefore.y==toolbarAfter.y);
     // Entity grouping deduplicates exact links, not equal display names.
     std::vector<AlterEgo::EntityMenu::Entity> entities;
     using AlterEgo::EntityMenu::AppendUnique;

@@ -87,6 +87,13 @@ inline bool BeginChild(const char* id,ImVec2 size=ImVec2(0,0),bool border=false,
     return ImGui::BeginChild(id,size,border,flags);
 }
 
+// Anchored list: outer pane owns toolbar; only the inner results scroll.
+inline bool BeginAnchoredListPane(const char* id,ImVec2 size=ImVec2(0,0),bool border=true){
+    return BeginChild(id,size,border,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+}
+inline bool BeginAnchoredListResults(const char* id="##anchored_results"){
+    return BeginChild(id,ImVec2(0,0),false);
+}
 // Presentation only: caller owns the native hit target and all data.
 inline float TooltipWrapWidth(float base=TooltipWidth){
     return std::max(1.f,std::min(base*ImGui::GetFontSize()/13.f,ImGui::GetIO().DisplaySize.x-2.f*ImGui::GetStyle().WindowPadding.x-16.f));

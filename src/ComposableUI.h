@@ -1477,7 +1477,7 @@ static void RenderComponentLibrary() {
         g_ComponentSelectIdPending.clear();g_ComponentSelectNamePending.clear();
     }
     const UI::SplitPanel split(g_ComponentListWidth,270.f,160.f,220.f);
-    AlterEgo::UI::BeginChild("##component_list",ImVec2(split.left,0),true);
+    UI::BeginAnchoredListPane("##component_list",ImVec2(split.left,0));
     UI::SearchToolbar("components","Search components...",g_ComponentSearch,
         [&]{
             UI::FilterChips chips;
@@ -1533,6 +1533,7 @@ static void RenderComponentLibrary() {
     for(const auto& group:groups)if(group.kind==g_ComponentSelectedKind)for(const auto& entry:group.items)
         if(entry.item->value("id",std::string())==g_ComponentSelectedId)selectedMatches=true;
     ImGui::TextDisabled("%zu matching component%s",count,count==1?"":"s");
+    UI::BeginAnchoredListResults();
     bool first=true;
     const auto revealId=g_ComponentRevealId;
     for(const auto& g:groups){
@@ -1570,7 +1571,8 @@ static void RenderComponentLibrary() {
     if(ImGui::BeginPopupContextWindow("##component_empty_actions",ImGuiPopupFlags_MouseButtonRight|ImGuiPopupFlags_NoOpenOverItems)){
         ComponentCreationMenu();ImGui::EndPopup();
     }
-    ImGui::EndChild();
+    ImGui::EndChild(); // results
+    ImGui::EndChild(); // anchored pane
     if(split.Divider("##component_split",g_ComponentListWidth))SaveSettings();
     AlterEgo::UI::BeginChild("##component_detail",ImVec2(0,0),true);
     const std::string kind=g_ComponentSelectedKind;
@@ -1794,8 +1796,9 @@ static void RenderEquipmentSetLibrary() {
     std::map<std::string,int> usage;
     for(const auto& l:doc.at("loadouts"))++usage[l.value("equipment_set_id",std::string())];
     const UI::SplitPanel split(g_EquipmentSetListWidth,220.f,130.f,220.f);
-    AlterEgo::UI::BeginChild("##equipment_set_list",ImVec2(split.left,0),true);
+    UI::BeginAnchoredListPane("##equipment_set_list",ImVec2(split.left,0));
     UI::SearchField("equipment_sets_search","Search equipment sets...",search);ImGui::Separator();
+    UI::BeginAnchoredListResults();
     bool selectedVisible=false;
     if(sets.empty())ImGui::TextDisabled("No equipment sets. Right-click to create one.");
     const auto searchWords=AlterEgo::Search::Words(search);
@@ -1825,7 +1828,8 @@ static void RenderEquipmentSetLibrary() {
     if(ImGui::BeginPopupContextWindow("##set_empty_actions",ImGuiPopupFlags_MouseButtonRight|ImGuiPopupFlags_NoOpenOverItems)){
         EquipmentSetCreationMenu();ImGui::EndPopup();
     }
-    ImGui::EndChild();
+    ImGui::EndChild(); // results
+    ImGui::EndChild(); // anchored pane
     if(split.Divider("##equipment_set_split",g_EquipmentSetListWidth))SaveSettings();
     AlterEgo::UI::BeginChild("##equipment_set_detail",ImVec2(0,0),true);
     if(!selected){g_EquipmentSetSelectedId.clear();ImGui::TextDisabled("Select an equipment set.");}

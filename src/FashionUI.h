@@ -425,7 +425,7 @@ static void RenderFashionLibrary() {
     const char* filters[] = {"All weights", "Light", "Medium", "Heavy", "Any", "Unknown"};
     float avail = ImGui::GetContentRegionAvail().x;
     const AlterEgo::UI::SplitPanel split(g_FashionListWidth,220.f,130.f,220.f);
-    AlterEgo::UI::BeginChild("##fashion_list", ImVec2(split.left, 0), true);
+    AlterEgo::UI::BeginAnchoredListPane("##fashion_list", ImVec2(split.left, 0));
     g_FashionFilter = std::max(0, std::min(g_FashionFilter, IM_ARRAYSIZE(filters)-1));
     AlterEgo::UI::SearchToolbar("fashion", "Search looks / characters...", g_FashionSearch,
         [&] {
@@ -436,6 +436,7 @@ static void RenderFashionLibrary() {
         [&] { AlterEgo::UI::FilterChoice("Armor weight", g_FashionFilter, filters, IM_ARRAYSIZE(filters)); },
         [&] { g_FashionFilter = 0; });
     ImGui::Separator();
+    AlterEgo::UI::BeginAnchoredListResults();
     // Defer destructive actions until the details pane owns the confirmation popup.
     bool selectedVisible=false;
     if (g_FashionLibrary.looks.empty())
@@ -469,7 +470,8 @@ static void RenderFashionLibrary() {
     if(ImGui::BeginPopupContextWindow("##fashion_empty_actions",ImGuiPopupFlags_MouseButtonRight|ImGuiPopupFlags_NoOpenOverItems)){
         FashionCreationMenu();ImGui::EndPopup();
     }
-    ImGui::EndChild();
+    ImGui::EndChild(); // results
+    ImGui::EndChild(); // anchored pane
     if(split.Divider("##fashion_split",g_FashionListWidth))SaveSettings();
     AlterEgo::UI::BeginChild("##fashion_detail", ImVec2(0, 0), true);
     const int selectedIndex=AlterEgo::RecordSelection::ById(g_FashionLibrary.looks,g_FashionSelectedId);
