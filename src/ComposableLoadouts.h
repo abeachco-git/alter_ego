@@ -459,6 +459,26 @@ inline Json RecordedLegendCodes(const Document& doc,const Loadout& owner){
     const auto* legends=DirectComponent(doc,owner,"legends");
     return legends?legends->data.value("legend_codes",Json::array()):Json::array();
 }
+// A current-format merge has no metadata adapter. It can still avoid
+// combining distinct recorded Revenant owner contexts without changing
+// either imported payload or repairing historical records.
+inline bool RecordedRevenantOwnerGraphsMatch(const Document& left,const Document& right,
+    const Component& a,const Component& b){
+    bool compared=false;
+    for(const auto& l:left.loadouts){
+        if(DirectComponent(left,l,"skills")!=&a)continue;
+        const auto* lBase=DirectComponent(left,l,"base_build");
+        if(!lBase)return false;
+        for(const auto& r:right.loadouts){
+            if(DirectComponent(right,r,"skills")!=&b)continue;
+            const auto* rBase=DirectComponent(right,r,"base_build");
+            if(!rBase||!RecordedRevenantContextsMatch(a.data,lBase->data,RecordedLegendCodes(left,l),
+                rBase->data,RecordedLegendCodes(right,r)))return false;
+            compared=true;
+        }
+    }
+    return compared;
+}
 inline bool CurrentSkillsReuseAllowed(const Document& doc,const Component& candidate,const Json& base,
     const Json& legends,const SkillEliteContextLookup& context){
     const auto profession=base.value("profession",std::string());
@@ -681,7 +701,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         // to a different context. Existing evidence survives legend edits,
         // and is surfaced as a warning rather than silently retired.
         if(newSkills&&oldSkills&&newSkills->id!=oldSkills->id&&
-            SkillSelectionPayload(newSkills->data)!=SkillSelectionPayload(oldSkills->data)&&
+            (Find(before,"skills",newSkills->id)||SkillSelectionPayload(newSkills->data)!=SkillSelectionPayload(oldSkills->data))&&
             SkillEdit::HasDifferentRecordedPaletteContext(newSkills->data,
                 part?part->data.value("legend_codes",Json::array()):Json::array(),
                 SkillEdit::ThirdSpecialization(base->data)))
@@ -2384,6 +2404,10 @@ inline bool Merge(const Document& current, const Document& incoming,
                     const auto remote=VerifiedSkillsProfession(incoming,incomingPart.id);
                     const auto elite=StoredSkillsElite(existing->data);
                     same=!local.empty()&&local==remote&&elite&&elite==StoredSkillsElite(incomingPart.data);
+                    if(same&&local=="Revenant"){
+                        const auto* original=Find(current,kind,targetId);
+                        same=original&&RecordedRevenantOwnerGraphsMatch(current,incoming,*original,incomingPart);
+                    }
                 }
                 if (!same) {
                     unsigned n = 1;

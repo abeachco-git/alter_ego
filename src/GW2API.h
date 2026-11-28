@@ -575,7 +575,7 @@ namespace AlterEgo {
     static bool RenameEquipmentSet(const std::string& setId,const std::string& name,uint64_t expectedRevision=0);
     static bool RemoveEquipmentSet(const std::string& setId,uint64_t expectedRevision=0);
     static bool ReplaceCapturedLoadoutComponent(const SavedBuild& capture,
-        const std::string& kind, const std::string& componentId);
+        const std::string& kind, const std::string& componentId,std::string* editError=nullptr);
     static bool ImportPortableLoadout(const nlohmann::json& packet);
         static bool ImportPortableComponent(const nlohmann::json& packet,std::string* savedId=nullptr);
 

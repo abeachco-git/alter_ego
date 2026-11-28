@@ -3559,7 +3559,7 @@ namespace AlterEgo {
 
     bool GW2API::ReplaceCapturedLoadoutComponent(const SavedBuild& capture,
                                                   const std::string& kind,
-                                                  const std::string& componentId) {
+                                                  const std::string& componentId,std::string* editError) {
         if (!Composable::IsKind(kind) || componentId.empty()) return false;
         const auto parts = Composable::Split(SerializeSavedBuild(capture),GW2API::QualifiedEliteId);
         const auto selected = parts.find(kind);
@@ -3591,7 +3591,7 @@ namespace AlterEgo {
                 Composable::MergeCapturedRevenantSkillEvidence(existing->data,replacement,
                     capture.terrestrial_skills.empty_slots,capture.aquatic_skills.empty_slots,capture.rev_active_palettes);
             return Composable::UpdateShared(doc,kind,componentId,replacement,error);
-        },kind=="base_build"||kind=="legends");
+        },kind=="base_build"||kind=="legends",nullptr,editError);
     }
 
     bool GW2API::ImportPortableComponent(const json& packet,std::string* savedId){

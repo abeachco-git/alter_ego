@@ -9050,8 +9050,9 @@ static void RenderSaveToLibraryDialog() {
             ImGui::TextDisabled("Only reported selections replace slots; omitted slots are retained.");
         const auto action=UI::ConfirmCancel("replace_shared",sourceChar.has_value()&&!g_SaveLibPendingId.empty(),"Confirm Update",sourceChar?"Select the component to replace.":"Character source changed; reopen capture.",g_SaveLibError.c_str());
         if (action==UI::EditAction::Save) {
+            std::string captureError;
             const bool applied = AlterEgo::GW2API::ReplaceCapturedLoadoutComponent(
-                g_SaveLibPendingCapture, g_SaveLibPendingKind, g_SaveLibPendingId);
+                g_SaveLibPendingCapture, g_SaveLibPendingKind, g_SaveLibPendingId,&captureError);
             if (applied) {
                 g_ComponentPendingKind = g_SaveLibComponentKind;
                 g_ComponentSelectIdPending = g_SaveLibPendingId;
@@ -9059,7 +9060,7 @@ static void RenderSaveToLibraryDialog() {
                 g_SaveLibDialogOpen = false;
                 if (APIDefs) APIDefs->GUI_SendAlert("Saved component replaced.");
                 ImGui::CloseCurrentPopup();
-            } else g_SaveLibError="Component update failed. Original data is preserved.";
+            } else g_SaveLibError=captureError.empty()?"Component update failed. Original data is preserved.":captureError+" Original data is preserved.";
         }else if(action==UI::EditAction::Cancel||UI::EditorEscape())ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
@@ -9733,16 +9734,14 @@ static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
     }
 }
 static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showEditButton = true) {
-    ImVec4 profColor = GetProfessionColor(build.profession);
+    const auto& display=g_LibEditMode&&g_EditDraftId==build.id?g_EditDraft:build;
+    ImVec4 profColor = GetProfessionColor(display.profession);
     {
-        // Detect elite spec — use its icon and name in the header when present
-        std::shared_ptr<const AlterEgo::SpecializationInfo> eliteSpec;
-        for (int s = 0; s < 3; s++) {
-            uint32_t sid = build.specializations[s].spec_id;
-            if (!sid) continue;
-            const auto si = AlterEgo::GW2API::GetSpecInfo(sid);
-            if (si && si->elite) { eliteSpec = si; break; }
-        }
+        // Use the same qualified current context as component selectors;
+        // an unsaved change must not display the original elite's emblem.
+        const auto elite=AlterEgo::GW2API::QualifiedEliteId(display.profession,
+            {display.specializations[0].spec_id,display.specializations[1].spec_id,display.specializations[2].spec_id});
+        const auto eliteSpec=elite&&*elite?AlterEgo::GW2API::GetSpecInfo(*elite):nullptr;
 
         // Build header card: gold accent bar, name in profession color, sub-line with prof + mode
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -9838,7 +9837,8 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         ImGui::SetCursorScreenPos(ImVec2(textX, textTop + titleRowH + headerTextGap));
         std::string sub;
         if (eliteSpec) { sub = eliteSpec->name; sub += " "; }
-        sub += build.profession;
+        sub += display.profession;
+        if(!elite)sub+=" / Specialization unverified";
         // Brighten the specialization/profession text. Show the read-only mode
         // in a compact high-contrast badge; editing keeps its existing chips.
         ImGui::TextColored(ImVec4(0.87f, 0.86f, 0.79f, 1.0f),

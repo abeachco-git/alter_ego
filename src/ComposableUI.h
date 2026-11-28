@@ -1109,8 +1109,17 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
         const auto* selected=ComponentUIFind(doc,kind,ref);
         const auto* draft=parentDraft&&loadout->at("refs").value("base_build",std::string())==
             ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
-        if(selected&&!ComponentUICompatible(doc,*loadout,kind,*selected,draft))
-            label="Replacement required: "+label;
+        if(selected&&!ComponentUICompatible(doc,*loadout,kind,*selected,draft)){
+            const auto elite=draft?AlterEgo::GW2API::QualifiedEliteId(draft->profession,
+                {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):std::nullopt;
+            if(kind=="skills"&&draft&&draft->profession!="Revenant"&&elite&&
+                ref==ComponentUIRef(g_EditRefs,"skills")){
+                // The selected source remains intact; the aggregate draft
+                // already contains the pruned bar that will be requalified.
+                const auto spec=*elite?AlterEgo::GW2API::GetSpecInfo(*elite):nullptr;
+                label="Draft Skills ["+(spec?spec->name:draft->profession+" / Core")+"] (private on Save)";
+            }else label="Replacement required: "+label;
+        }
     }
     bool changed=false;
     ImGui::SetNextItemWidth(-1);

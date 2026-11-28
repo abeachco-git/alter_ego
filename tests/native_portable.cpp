@@ -76,6 +76,28 @@ int case_native_portable(int,char**) {
     Composable::Find(compatible,"skills",skillId)->data["skills_elite_id"]=34;
     assert(Composable::Merge(local,compatible,false,merged,added,skipped,error));
     assert(merged.loadouts[1].refs.at("skills")==skillId+":import:2");
+    // Independent current graphs may use the same native Skills ID, name
+    // and typed bar but record different Revenant legend contexts.
+    {
+        Composable::Document a,b,c;
+        Json raw={{"id","rev-left"},{"name","Rev Left"},{"profession","Revenant"},
+            {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}})},
+            {"legend_codes",{1,2}},{"skills",{{"heal",100}}}};
+        const auto context=[](const std::string&,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{return ids[2];};
+        assert(PutLoadout(a,raw,error,{},context));
+        raw["id"]="rev-right";raw["name"]="Rev Right";
+        assert(PutLoadout(b,raw,error,{},context));
+        const auto id=a.loadouts.front().refs.at("skills");
+        auto* part=Composable::Find(b,"skills",b.loadouts.front().refs.at("skills"));
+        part->id=id;part->name=Composable::Find(a,"skills",id)->name;
+        b.loadouts.front().refs["skills"]=id;
+        assert(Composable::Merge(a,b,false,c,added,skipped,error));
+        assert(c.loadouts.back().refs.at("skills")==id);
+        Composable::Find(b,"legends",b.loadouts.front().refs.at("legends"))->data["legend_codes"]={2,1};
+        assert(Composable::Merge(a,b,false,c,added,skipped,error));
+        assert(c.loadouts.back().refs.at("skills")!=id);
+        assert(Composable::Find(a,"skills",id)->data==Composable::Find(c,"skills",id)->data);
+    }
     using AlterEgo::InfusionMode;
     for(auto mode:{InfusionMode::Slots,InfusionMode::Totals,InfusionMode::Conflict}){
         Snapshot original;
