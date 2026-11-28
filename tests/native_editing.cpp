@@ -358,6 +358,22 @@ int case_native_editing(int,char**) {
         candidate=graph;candidate.components["legends"].push_back({"unknown","Unknown",Json{{"legend_codes",Json::array({99,2})}}});
         assert(!valid(candidate));
         candidate=graph;candidate.loadouts.front().metadata["name"]="Renamed";assert(valid(candidate));
+        // A newly introduced manual owner must not bypass stance admission.
+        candidate=graph;auto newOwner=candidate.loadouts.front();
+        newOwner.id="rev-new";newOwner.metadata["id"]=newOwner.id;
+        candidate.loadouts.push_back(newOwner);assert(valid(candidate));
+        auto incompatibleBase=*Composable::Find(graph,"base_build",refs.at("base_build"));
+        incompatibleBase.id="rev-new-base";incompatibleBase.data["specializations"][2]["id"]=60;
+        candidate.components["base_build"].push_back(incompatibleBase);
+        candidate.loadouts.back().refs["base_build"]=incompatibleBase.id;
+        assert(!valid(candidate));
+        // An unchanged, unused, incompatible Stances record is also rejected
+        // when it gains its first new owner (rather than escaping both loops).
+        auto withUnused=graph;
+        withUnused.components["legends"].push_back({"unused-rev","Unused",Json{{"legend_codes",Json::array({5,2,3,1})}}});
+        auto newAssignment=withUnused;newAssignment.loadouts.push_back(newOwner);
+        newAssignment.loadouts.back().refs["legends"]="unused-rev";
+        assert(!Composable::ValidateEditedRevenantContext(withUnused,newAssignment,context,canonical,error));
         // A recorded Skills component from a different exact pair is not
         // a compatible new reference, even with the same specialization.
         auto recorded=*Composable::Find(graph,"skills",refs.at("skills"));
@@ -368,6 +384,9 @@ int case_native_editing(int,char**) {
         auto withRecorded=graph;withRecorded.components["skills"].push_back(recorded);
         auto assigned=withRecorded;assigned.loadouts.front().refs["skills"]=recorded.id;
         assert(!Composable::ValidateEditedRevenantContext(withRecorded,assigned,context,canonical,error));
+        auto addedRecorded=withRecorded;addedRecorded.loadouts.push_back(newOwner);
+        addedRecorded.loadouts.back().refs["skills"]=recorded.id;
+        assert(!Composable::ValidateEditedRevenantContext(withRecorded,addedRecorded,context,canonical,error));
         // The original record remains inspectable; changing its own legend
         // pair leaves evidence intact rather than rewriting its provenance.
         auto same=withRecorded;same.loadouts.front().refs["skills"]=recorded.id;
