@@ -2587,7 +2587,7 @@ static bool RenderClearSectionToggle(int index, const char* title,
 static std::string UpcomingBountyLabel(const std::string& encounter,
                                        const std::vector<ClearEntry>& daily,
                                        int64_t utcNow, int64_t weeklyEndUtc,
-                                       bool completionKnown,
+                                       bool dailyProgressVerified,
                                        bool* dailyCompletedToday = nullptr) {
     if (dailyCompletedToday) *dailyCompletedToday = false;
     const std::string date = ClearsRotation::NextBountyDate(
@@ -2596,7 +2596,7 @@ static std::string UpcomingBountyLabel(const std::string& encounter,
 
     // Only check today's DAILY achievement, never the weekly encounter bit.
     const int64_t todayUtc = ClearsRotation::FloorDay(utcNow) * ClearsRotation::kDay;
-    if (completionKnown && dailyCompletedToday && date == ClearsRotation::BountyDateLabel(todayUtc)) {
+    if (dailyProgressVerified && dailyCompletedToday && date == ClearsRotation::BountyDateLabel(todayUtc)) {
         const std::string boss = ClearsRotation::Normalize(encounter);
         for (const auto& entry : daily) {
             if (ClearsRotation::Normalize(entry.name) == boss && entry.done) {
@@ -2742,7 +2742,9 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
         }
         ImGui::Unindent(4.0f);
     }
-    if (fractalVerified && g_ShowFractalNextResets) {
+    // The matched rotation needs current public schedule membership, not
+    // confirmed private completion. Never forecast from pre-grace prior-day rows.
+    if (!dailyFractals.empty() && utcNow >= dailyEpoch + ClearsReset::kResetBufferSeconds && g_ShowFractalNextResets) {
         std::vector<std::string> todaysT4;
         for (const auto& e : dailyFractals)
             if (e.tier == "T4")
@@ -2758,6 +2760,8 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                               true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             ImGui::TextColored(ImVec4(0.64f, 0.74f, 0.86f, 1.0f),
                 "Next Reset - %s", date.c_str());
+            if (ImGui::IsItemHovered())
+                AlterEgo::UI::Hint("Unverified forecast from today's matched fractal rotation; future completion is unknown.");
             if (next) {
                 // Two rows x four invisible columns. The left column holds
                 // the category; the other three hold daily maps / recs.
@@ -2820,18 +2824,11 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", dailyResetStr.c_str());
-        char summary[64] = {};
-        int completed = 0;
-        if (bountyVerified && !dailyBounties.empty()) {
-            for (const auto& bounty : dailyBounties)
-                if (bounty.done) ++completed;
-            snprintf(summary, sizeof(summary), "%d / %zu completed",
-                completed, dailyBounties.size());
-        }
+        const auto completed = std::count_if(dailyBounties.begin(),dailyBounties.end(),[](const auto& e){return e.done;});
+        const auto summary = ClearCompletionSummary(bountyVerified,completed,dailyBounties.size());
         showBounties = RenderClearSectionToggle(1, "Daily Raid Bounties",
-            suffix,
-            summary[0] ? summary : "Unverified",
-            summary[0] && completed == static_cast<int>(dailyBounties.size()));
+            suffix,summary.c_str(),
+            bountyVerified && !dailyBounties.empty() && completed==dailyBounties.size());
     }
 
     if (showBounties) {
@@ -2907,20 +2904,13 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
-        char summary[64] = {};
-        int completed = 0;
-        if (strikesVerified && weeklyStrikes.id != 0 &&
-            !weeklyStrikes.bitNames.empty()) {
-            for (size_t i = 0; i < weeklyStrikes.bitNames.size(); ++i)
-                if (i < weeklyStrikes.bitDone.size() &&
-                    weeklyStrikes.bitDone[i]) ++completed;
-            snprintf(summary, sizeof(summary), "%d / %zu completed",
-                completed, weeklyStrikes.bitNames.size());
-        }
+        size_t completed = 0;
+        const size_t total = weeklyStrikes.bitNames.size();
+        const bool known = strikesVerified && weeklyStrikes.id != 0 && weeklyStrikes.bitDone.size() == total;
+        if (known) completed = std::count(weeklyStrikes.bitDone.begin(),weeklyStrikes.bitDone.end(),true);
+        const auto summary = ClearCompletionSummary(known,completed,total);
         showStrikes = RenderClearSectionToggle(2, "Weekly Strikes",
-            suffix,
-            summary[0] ? summary : "Unverified",
-            summary[0] && completed == static_cast<int>(weeklyStrikes.bitNames.size()));
+            suffix,summary.c_str(),known && total>0 && completed==total);
     }
 
     if (showStrikes) {
@@ -3012,23 +3002,19 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
     {
         char suffix[64];
         snprintf(suffix, sizeof(suffix), "(resets in %s)", weeklyResetStr.c_str());
-        char summary[64] = {};
-        int completed = 0, total = 0;
-        if (raidsVerified && !weeklyWings.empty()) {
-            for (const auto& wing : weeklyWings)
-                for (size_t i = 0; i < wing.bitNames.size(); ++i)
-                    if (!ShortenEncounterName(wing.bitNames[i]).empty()) {
-                        ++total;
-                        if (i < wing.bitDone.size() && wing.bitDone[i])
-                            ++completed;
-                    }
-            if (total > 0)
-                snprintf(summary, sizeof(summary), "%d / %d completed",
-                    completed, total);
+        size_t completed = 0, total = 0;
+        bool known = raidsVerified && !weeklyWings.empty();
+        for (const auto& wing : weeklyWings) {
+            known = known && wing.bitNames.size()==wing.bitDone.size();
+            for (size_t i = 0; i < wing.bitNames.size(); ++i)
+                if (!ShortenEncounterName(wing.bitNames[i]).empty()) {
+                    ++total;
+                    if (i < wing.bitDone.size() && wing.bitDone[i]) ++completed;
+                }
         }
+        const auto summary = ClearCompletionSummary(known,completed,total);
         showRaids = RenderClearSectionToggle(3, "Weekly Raids",
-            suffix,
-            summary[0] ? summary : "Unverified", total > 0 && completed == total);
+            suffix,summary.c_str(),known && total>0 && completed==total);
     }
 
     if (showRaids) {
@@ -3069,16 +3055,17 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
                 chips.push_back(c);
             }
 
-            if (g_ClearsHideComplete && raidsVerified && chips.empty()) continue;
+            const bool wingVerified=raidsVerified && wing.bitDone.size()==wing.bitNames.size();
+            if (g_ClearsHideComplete && wingVerified && totalCount>0 && chips.empty()) continue;
             ++visibleWings;
             ImGui::PushID((int)wing.id);
             if (ImGui::GetContentRegionAvail().x >= 830.0f) {
                 RenderCompactWingBanner(shortW ? shortW : "", cleanName,
-                    wing.id, doneCount, totalCount, raidsVerified, chips,
+                    wing.id, doneCount, totalCount, wingVerified, chips,
                     wing.id == embWingId, wing.id == cotmWingId);
             } else {
                 RenderWingBanner(shortW ? shortW : "", cleanName,
-                    wing.id, doneCount, totalCount, raidsVerified,
+                    wing.id, doneCount, totalCount, wingVerified,
                     chips,
                     /*isEmboldened*/ wing.id == embWingId,
                     /*isCallOfTheMists*/ wing.id == cotmWingId);
