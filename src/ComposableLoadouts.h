@@ -491,7 +491,7 @@ inline bool ValidateEditedSkillsOwnership(const Document& before,const Document&
         const auto elite=BaseElite(base->data,context);
         const auto oldElite=BaseElite(oldBase->data,context);
         const auto declared=StoredSkillsElite(part->data);
-        const bool changed=part->id!=oldPart->id||declared!=StoredSkillsElite(oldPart->data)||
+        const bool changed=part->id!=oldPart->id||base->id!=oldBase->id||declared!=StoredSkillsElite(oldPart->data)||
             elite!=oldElite||((!elite||!oldElite)&&
             SkillEdit::ContextSpecializations(base->data)!=SkillEdit::ContextSpecializations(oldBase->data));
         if(changed&&(!declared||!elite||*declared!=*elite))
@@ -499,7 +499,7 @@ inline bool ValidateEditedSkillsOwnership(const Document& before,const Document&
     }
     return true;
 }
-using OrdinarySkillAdmission=std::function<bool(const std::string&,const char*,std::optional<uint32_t>,bool,uint32_t)>;
+using OrdinarySkillAdmission=std::function<SkillEdit::ContextVerdict(const std::string&,const char*,std::optional<uint32_t>,bool,uint32_t)>;
 inline bool ValidateOrdinarySkillTransition(const Json& before,const Json& after,
     const std::string& profession,std::optional<uint32_t> elite,bool requalify,
     const OrdinarySkillAdmission& allowed,std::string& error){
@@ -511,7 +511,10 @@ inline bool ValidateOrdinarySkillTransition(const Json& before,const Json& after
         for(size_t i=0;i<next.size();++i){
             const auto id=next[i].id;
             if(!id||(!requalify&&id==old[i].id))continue;
-            if(!allowed||!allowed(profession,SkillEdit::SlotRole(i),elite,aquatic,id))
+            const auto verdict=allowed?allowed(profession,SkillEdit::SlotRole(i),elite,aquatic,id):SkillEdit::ContextVerdict::Unknown;
+            // An unchanged physical slot is recorded evidence, not a new choice.
+            if(verdict==SkillEdit::ContextVerdict::Unknown&&id==old[i].id)continue;
+            if(verdict!=SkillEdit::ContextVerdict::Compatible)
                 return Fail(error,std::string(aquatic?"Aquatic ":"Terrestrial ")+SkillEdit::SlotLabel(i)+
                     " is incompatible or eligibility is unverified.");
         }
@@ -550,7 +553,7 @@ inline bool ValidateEditedOrdinarySkills(const Document& before,const Document& 
         const auto oldIds=SkillEdit::ContextSpecializations(oldBase->data);
         const auto elite=context?context(profession,ids):std::nullopt;
         const auto oldElite=context?context(oldProfession,oldIds):std::nullopt;
-        const bool contextChanged=profession!=oldProfession||elite!=oldElite||
+        const bool contextChanged=base->id!=oldBase->id||profession!=oldProfession||elite!=oldElite||
             ((!elite||!oldElite)&&ids!=oldIds);
         const bool reassigned=part->id!=oldPart->id&&
             SkillSelectionPayload(part->data)!=SkillSelectionPayload(oldPart->data);
@@ -630,7 +633,8 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
                     return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' has incompatible or unverified Legends. Choose a compatible component.");
             }
         }
-        if(assigned&&slots.unresolved)return Fail(error,"Cannot assign unresolved Legends to a Loadout.");
+        if(assigned&&Find(before,"legends",part->id)&&!SkillEdit::QualifyLegends(slots,canonical).required)
+            return Fail(error,"Cannot assign unresolved Legends to a Loadout.");
     }
     const auto legends=after.components.find("legends");
     if(legends!=after.components.end())for(const auto& part:legends->second){
@@ -2260,8 +2264,9 @@ inline bool Merge(const Document& current, const Document& incoming,
         return true;
     }
     Document merged = current;
-    // A Skills collision requires independently verified matching professions,
-    // including explicitly qualified unused records.
+    // Same ID/name/content does not establish cross-library Skills ownership.
+    // Unresolved specialization records remain independent; explicit core (0)
+    // is resolved, not the missing-ownership sentinel.
     std::map<std::string, std::map<std::string,std::string>> remap;
     for (const auto& [kind, list] : incoming.components) {
         for (const auto& incomingPart : list) {
@@ -2272,7 +2277,8 @@ inline bool Merge(const Document& current, const Document& incoming,
                 if(same&&kind=="skills") {
                     const auto local=VerifiedSkillsProfession(current,targetId);
                     const auto remote=VerifiedSkillsProfession(incoming,incomingPart.id);
-                    same=!local.empty()&&local==remote;
+                    const auto elite=StoredSkillsElite(existing->data);
+                    same=!local.empty()&&local==remote&&elite&&elite==StoredSkillsElite(incomingPart.data);
                 }
                 if (!same) {
                     unsigned n = 1;

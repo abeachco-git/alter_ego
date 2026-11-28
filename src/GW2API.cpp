@@ -2830,8 +2830,8 @@ namespace AlterEgo {
         if(validateSkillEdit&&!Composable::ValidateEditedOrdinarySkills(before,next,GW2API::QualifiedEliteId,
             [](const std::string& profession,const char* role,std::optional<uint32_t> elite,bool aquatic,uint32_t id){
                 const auto info=GW2API::GetSkillInfo(id);
-                return info&&SkillEdit::OrdinarySkillChoiceAllowed(profession,role,SkillEdit::EligibleEliteIds(elite),
-                    aquatic,id,info->type,info->professions,info->specialization,info->no_underwater);
+                return info?SkillEdit::OrdinarySkillContextVerdict(profession,role,elite,aquatic,id,
+                    info->type,info->professions,info->specialization,info->no_underwater):SkillEdit::ContextVerdict::Unknown;
             },error)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
@@ -3555,7 +3555,7 @@ namespace AlterEgo {
                 Composable::MergeCapturedRevenantSkillEvidence(existing->data,replacement,
                     capture.terrestrial_skills.empty_slots,capture.aquatic_skills.empty_slots,capture.rev_active_palettes);
             return Composable::UpdateShared(doc,kind,componentId,replacement,error);
-        });
+        },kind=="base_build"||kind=="legends");
     }
 
     bool GW2API::ImportPortableLoadout(const nlohmann::json& packet) {

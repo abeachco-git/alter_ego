@@ -368,7 +368,6 @@ int case_skill_edit_core(int,char**) {
         assert(AlterEgo::TooltipCore::MetadataLines(extra,{"Revenant"})==std::vector<std::string>({"Energy cost: 0","Initiative cost: 2","Categories: Stance"}));
         assert(AlterEgo::TooltipCore::MetadataLines(extra,{"Warrior"})[0]=="Resource cost (API): 0");
         assert(AlterEgo::TooltipCore::MetadataLines(J::object()).empty());
-        auto canonical=[](uint32_t id){return id>=13&&id<=19?id-12:id;};
         auto required=[](uint32_t id)->std::optional<uint32_t>{return id==9?std::optional<uint32_t>(4):std::nullopt;};
         auto water=[](uint32_t id)->std::optional<bool>{return id==10?std::optional<bool>(true):std::nullopt;};
         auto warnings=RevenantContextWarnings(raw,EliteContext("Conduit"),3,canonical,required,water);

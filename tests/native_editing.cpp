@@ -275,9 +275,8 @@ int case_native_editing(int,char**) {
         const auto admit=[](const std::string& p,const char* role,std::optional<uint32_t> elite,bool aquatic,uint32_t id){
             const uint32_t required=id==100?34u:id==200?60u:0u;
             const char* type=id==300?"Utility":"Heal";
-            if(id==999)return false;
-            return SkillEdit::OrdinarySkillChoiceAllowed(p,role,SkillEdit::EligibleEliteIds(elite),
-                aquatic,id,type,{"Necromancer"},required,false);
+            if(id==999)return SkillEdit::ContextVerdict::Unknown;
+            return SkillEdit::OrdinarySkillContextVerdict(p,role,elite,aquatic,id,type,{"Necromancer"},required,false);
         };
         auto raw=[](const char* id,uint32_t elite,uint32_t heal){
             return Json{{"id",id},{"name",id},{"profession","Necromancer"},
@@ -314,6 +313,18 @@ int case_native_editing(int,char**) {
         Composable::Find(legacy,"skills",skill)->data["skills"]["heal"]=999;
         auto renamed=legacy;renamed.loadouts[0].metadata["name"]="Legacy";
         assert(Composable::ValidateEditedOrdinarySkills(legacy,renamed,context,admit,error));
+        auto transitioned=legacy;
+        Composable::Find(transitioned,"base_build",base)->data["specializations"][2]["id"]=60;
+        assert(Composable::ValidateEditedOrdinarySkills(legacy,transitioned,context,admit,error));
+        Composable::Find(transitioned,"skills",skill)->data["skills"]["heal"]=100;
+        assert(!Composable::ValidateEditedOrdinarySkills(legacy,transitioned,context,admit,error));
+        auto reassigned=graph;
+        auto replacement=*Composable::Find(graph,"base_build",base);
+        replacement.id="same-elite-base";replacement.name="Another Base";
+        reassigned.components["base_build"].push_back(replacement);
+        reassigned.loadouts[0].refs["base_build"]=replacement.id;
+        assert(!Composable::ValidateEditedSkillsOwnership(graph,reassigned,context,error));
+        assert(valid(reassigned));
     }
     // Manual Revenant admission checks both environments and preserves wire evidence.
     {

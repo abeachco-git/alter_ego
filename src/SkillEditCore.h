@@ -479,6 +479,22 @@ inline bool OrdinarySkillChoiceAllowed(const std::string& profession,const std::
     if(requiredElite&&std::find(specializations.begin(),specializations.end(),requiredElite)==specializations.end())return false;
     return !aquatic||(noUnderwater.has_value()&&!*noUnderwater);
 }
+// A context transition must distinguish incompatible recorded selections
+// from temporarily unavailable metadata. New choices stay strict.
+inline ContextVerdict OrdinarySkillContextVerdict(const std::string& profession,const std::string& role,
+    std::optional<uint32_t> selectedElite,bool aquatic,uint32_t id,
+    const std::string& skillRole,const std::vector<std::string>& skillProfessions,
+    uint32_t requiredElite,std::optional<bool> noUnderwater){
+    if(!id)return ContextVerdict::Compatible;
+    if(profession.empty()||profession=="Revenant"||skillRole.empty())return ContextVerdict::Unknown;
+    if(skillRole!=role||std::find(skillProfessions.begin(),skillProfessions.end(),profession)==skillProfessions.end())
+        return ContextVerdict::Incompatible;
+    if(requiredElite&&selectedElite&&requiredElite!=*selectedElite)return ContextVerdict::Incompatible;
+    if(aquatic&&noUnderwater.value_or(false))return ContextVerdict::Incompatible;
+    if((requiredElite&&!selectedElite)||(aquatic&&!noUnderwater))return ContextVerdict::Unknown;
+    return OrdinarySkillChoiceAllowed(profession,role,EligibleEliteIds(selectedElite),aquatic,id,
+        skillRole,skillProfessions,requiredElite,noUnderwater)?ContextVerdict::Compatible:ContextVerdict::Incompatible;
+}
 template<class Ids> bool SpecializationChoiceAllowed(const Ids& ids,int slot,uint32_t next,bool elite) {
     if(slot<0||slot>=3||(elite&&slot!=2))return false;
     if(next)for(int i=0;i<3;++i)if(i!=slot&&ids[i]==next)return false;

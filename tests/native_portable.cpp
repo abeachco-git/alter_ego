@@ -61,14 +61,21 @@ int case_native_portable(int,char**) {
     assert(Composable::Find(merged,"skills",skillId+":import:1")->name=="Independent");
     assert(merged.loadouts[1].refs.at("armor")!=armorId);
     assert(Composable::Find(merged,"armor",merged.loadouts[1].refs.at("armor"))->name=="Different intentional name");
-    // With verified same-profession context and exact identity, reuse is safe.
+    // Same profession and identical unresolved bar do not establish elite identity.
     auto compatible=remote;
     auto baseId=compatible.loadouts[0].refs.at("base_build");
     Composable::Find(compatible,"base_build",baseId)->data["profession"]="Engineer";
     assert(!Composable::Merge(local,compatible,false,merged,added,skipped,error)); // contradictory explicit Skills identity
     Composable::Find(compatible,"skills",skillId)->data["profession"]="Engineer";
     assert(Composable::Merge(local,compatible,false,merged,added,skipped,error));
+    assert(merged.loadouts[1].refs.at("skills")==skillId+":import:2");
+    Composable::Find(local,"skills",skillId)->data["skills_elite_id"]=0;
+    Composable::Find(compatible,"skills",skillId)->data["skills_elite_id"]=0;
+    assert(Composable::Merge(local,compatible,false,merged,added,skipped,error));
     assert(merged.loadouts[1].refs.at("skills")==skillId);
+    Composable::Find(compatible,"skills",skillId)->data["skills_elite_id"]=34;
+    assert(Composable::Merge(local,compatible,false,merged,added,skipped,error));
+    assert(merged.loadouts[1].refs.at("skills")==skillId+":import:2");
     using AlterEgo::InfusionMode;
     for(auto mode:{InfusionMode::Slots,InfusionMode::Totals,InfusionMode::Conflict}){
         Snapshot original;
