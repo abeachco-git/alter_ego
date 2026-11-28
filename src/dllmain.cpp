@@ -4822,6 +4822,12 @@ static void RenderSpecializationGrid(const AlterEgo::SpecLine* lines,const std::
 
 }
 
+// Shared environment heading for live, saved and native component skill bars.
+static void RenderSkillSectionHeader(bool aquatic) {
+    ImGui::Spacing();
+    RenderSectionHeader(aquatic?"Aquatic Healing / Utility / Elite":"Terrestrial Healing / Utility / Elite",
+        AlterEgo::UI::SectionGold);
+}
 static void RenderBuildPanel(const AlterEgo::Character& ch) {
     if (ch.build_tabs.empty()) {
         ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "No build tabs available.");
@@ -4886,26 +4892,16 @@ static void RenderBuildPanel(const AlterEgo::Character& ch) {
     RenderSpecializationGrid(bt.specializations,bt.profession,false,[](int,uint32_t){},[](int,int,int){});
     ImGui::Spacing();
 
-    // The live API reports only recorded skills and explicit null slots.
-    ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "Heal / Utility / Elite");
-    ImGui::PushID("live_land_skills");
-    if(bt.profession=="Revenant")AlterEgo::GW2API::FetchProfessionInfoAsync(bt.profession);
-    RenderSkillBarPreview(AlterEgo::GW2API::ProjectLiveSkills(bt,false).slots,ICON_SIZE);
-    ImGui::PopID();
-    const auto& water=bt.aquatic_skills;
-    const auto projectedWater=AlterEgo::GW2API::ProjectLiveSkills(bt,true);
-    if(AlterEgo::SkillEdit::HasSkillSelection(projectedWater.slots)||water.empty_slots){
-        if(ImGui::TreeNode("Aquatic skills##live")){
-            RenderSkillBarPreview(projectedWater.slots,ICON_SIZE,true);
-            ImGui::TreePop();
-        }
-    }
-
+    // Companion choices precede the ordinary skill bars. A missing live
+    // aquatic observation is rendered as Not recorded, not as an empty build.
     RenderLiveProfessionPairs(bt);
+    for(bool aquatic:{false,true}){
+        ImGui::PushID(aquatic?"live_water_skills":"live_land_skills");
+        RenderSkillSectionHeader(aquatic);
+        RenderSkillBarPreview(AlterEgo::GW2API::ProjectLiveSkills(bt,aquatic).slots,ICON_SIZE,aquatic);
+        ImGui::PopID();
+    }
     ImGui::Unindent(4.0f);
-    RenderLiveInfusionTotals(ch,
-        g_SelectedEquipTab > 0 ? g_SelectedEquipTab :
-        (ch.active_equipment_tab > 0 ? ch.active_equipment_tab : 1));
 }
 
 // --- Build Library helpers ---
@@ -7420,7 +7416,9 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
         constexpr int columns=4;
         constexpr float cell=42.0f,gap=4.0f;
         const float width=columns*(cell+gap)+gap*2+ImGui::GetStyle().ScrollbarSize;
-        const float height=ImMin(360.0f,ImMax(80.0f,ImGui::GetIO().DisplaySize.y-100.0f));
+        const float rows=static_cast<float>((choices.size()+columns-1)/columns);
+        const float desired=rows*cell+(rows-1)*gap+2*ImGui::GetStyle().WindowPadding.y;
+        const float height=ImMin(desired,ImMin(360.0f,ImMax(80.0f,ImGui::GetIO().DisplaySize.y-100.0f)));
         if(AlterEgo::UI::BeginChild("##skill_grid",ImVec2(width,height),true)) {
             for(size_t i=0;i<choices.size();++i) {
                 if(i%columns)ImGui::SameLine(0,gap);
@@ -7439,7 +7437,10 @@ static bool RenderSkillPickerPopup(const char* popup,const std::string& professi
     if(AlterEgo::UI::Button("Clear slot",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact)){
         next=0;selected=true;
     }
-    if(selected)ImGui::CloseCurrentPopup();
+    ImGui::SameLine();
+    const bool cancel=AlterEgo::UI::Button("Cancel",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact);
+    if(selected||cancel)ImGui::CloseCurrentPopup();
+    if(cancel)selected=false;
     ImGui::EndPopup();
     return selected;
 }
@@ -12348,16 +12349,36 @@ static void RenderBuildLibrary() {
         }
         ImGui::Separator();
         if (!g_LibEditMode && !build.source_url.empty()) {
-            ImGui::TextWrapped("Source: %s", build.source_url.c_str());
-            if (RenderActionButton("Open Source##snow"))
-                ShellExecuteA(NULL, "open", build.source_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
-            AlterEgo::UI::SameLineIfActionFits("Refresh Source");
-            if (RenderActionButton("Refresh Source##snow") && !g_BuildSourceBusy)
-                FetchBuildSource(build.source_url, build.id);
-            if (g_BuildSourceBusy) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("Fetching...");
+            // Fixed-width adjacent actions. Only the URL consumes flexible
+            // space; if the pair cannot physically fit beside it, move the
+            // entire pair down together rather than resizing either button.
+            const float gap=ImGui::GetStyle().ItemSpacing.x;
+            const float buttonWidth=std::max(AlterEgo::UI::ActionButtonWidth("Open Source"),
+                AlterEgo::UI::ActionButtonWidth("Refresh Source"));
+            const float available=ImGui::GetContentRegionAvail().x;
+            const float pairWidth=2*buttonWidth+gap;
+            const bool inlineActions=available>=pairWidth+gap+ImGui::CalcTextSize("Source: ...").x;
+            const float textWidth=std::max(1.f,inlineActions?available-pairWidth-gap:available);
+            const float rowHeight=AlterEgo::UI::ActionButtonHeight();
+            const auto pos=ImGui::GetCursorScreenPos();
+            const float textY=pos.y+std::max(0.f,(rowHeight-ImGui::GetTextLineHeight())*.5f);
+            AlterEgo::UI::DrawEllipsizedText(ImGui::GetWindowDrawList(),ImVec2(pos.x,textY),
+                ImVec2(pos.x+textWidth,pos.y+rowHeight),ImGui::GetColorU32(ImGuiCol_Text),
+                "Source: "+build.source_url);
+            ImGui::InvisibleButton("##source_url",ImVec2(textWidth,rowHeight));
+            if(ImGui::IsItemHovered())AlterEgo::UI::Hint(build.source_url.c_str());
+            if(ImGui::BeginPopupContextItem("##source_url_menu")){
+                if(AlterEgo::UI::MenuAction("Copy Source",AlterEgo::UI::MenuIcon::Copy))
+                    CopyToClipboard(build.source_url);
+                ImGui::EndPopup();
             }
+            if(inlineActions)ImGui::SameLine();
+            if (RenderActionButton("Open Source##snow",ImVec2(buttonWidth,0)))
+                ShellExecuteA(NULL, "open", build.source_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
+            ImGui::SameLine();
+            if (RenderActionButton("Refresh Source##snow",ImVec2(buttonWidth,0)) && !g_BuildSourceBusy)
+                FetchBuildSource(build.source_url, build.id);
+            if (g_BuildSourceBusy) ImGui::TextDisabled("Fetching...");
             if (!g_BuildSourceRefreshError.empty())
                 ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", g_BuildSourceRefreshError.c_str());
             ImGui::Separator();
