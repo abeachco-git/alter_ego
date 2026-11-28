@@ -16199,113 +16199,11 @@ static std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(c
     return address;
 }
 
-struct TabDropdownState {
-    bool pinned = false;
-    bool popupOpen = false;
-    bool suppressHoverUntilLeave = false;
-    bool requestOpen = false;
-    bool requestClose = false;
-    bool labelClicked = false;
-    bool headerHovered = false;
-    float hoverSeconds = 0.0f;
-    float outsideSeconds = 0.0f;
-    ImVec2 anchor{};
-};
-
-// This is the Library tab's proven interaction model, shared unchanged by
-// the Achievements, Vault and Clears menus. The tab's label navigates; its
-// chevron pins or unpins; hovering opens temporarily and dismisses on leave.
-static void HandleTabDropdown(TabDropdownState& state, ImGuiTabBar* tabBar,
-                              ImGuiID previousTab, ImGuiID currentTab,
-                              ImVec2 tabMin, ImVec2 tabMax) {
-    state.requestOpen = false;
-    state.requestClose = false;
-    state.labelClicked = false;
-    state.anchor = ImVec2(tabMin.x, tabMax.y);
-
-    const ImVec2 arrow(tabMax.x - 13.0f, (tabMin.y + tabMax.y) * 0.5f);
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
-    draw->AddLine(ImVec2(arrow.x - 4.0f, arrow.y - 2.0f),
-                  ImVec2(arrow.x, arrow.y + 2.0f), color, 1.6f);
-    draw->AddLine(ImVec2(arrow.x, arrow.y + 2.0f),
-                  ImVec2(arrow.x + 4.0f, arrow.y - 2.0f), color, 1.6f);
-
-    // Raw header rectangles must not react through a modeless editor,
-    // confirmation, or other addon window. Keep the dropdown's own hover bridge.
-    if(ImGui::GetTopMostPopupModal()){state.requestClose=state.popupOpen;return;}
-    state.headerHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup)&&
-        ImGui::IsMouseHoveringRect(tabMin, tabMax, true);
-    const bool clicked = state.headerHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    if (!state.headerHovered) {
-        state.hoverSeconds = 0.0f;
-        state.suppressHoverUntilLeave = false;
-    }
-    if (clicked) {
-        state.hoverSeconds = 0.0f;
-        state.suppressHoverUntilLeave = true;
-        if (ImGui::GetIO().MousePos.x >= tabMax.x - 26.0f) {
-            if (state.pinned && state.popupOpen)
-                state.requestClose = true;
-            else {
-                state.pinned = true;
-                state.requestOpen = true;
-                state.outsideSeconds = 0.0f;
-            }
-            // BeginTabItem may have queued a selection; a chevron never navigates.
-            if (tabBar && previousTab && previousTab != currentTab)
-                tabBar->NextSelectedTabId = previousTab;
-        } else {
-            state.labelClicked = true;
-            if (tabBar) tabBar->NextSelectedTabId = currentTab;
-        }
-    } else if (state.headerHovered && !state.suppressHoverUntilLeave &&
-               !state.popupOpen) {
-        state.hoverSeconds += ImGui::GetIO().DeltaTime;
-        if (state.hoverSeconds >= 1.0f) {
-            state.hoverSeconds = 0.0f;
-            state.pinned = false;
-            state.outsideSeconds = 0.0f;
-            state.requestOpen = true;
-        }
-    }
-}
-
-static bool TabDropdownMenuHovered() {
-    const ImVec2 pos = ImGui::GetWindowPos();
-    const ImVec2 size = ImGui::GetWindowSize();
-    return ImGui::IsMouseHoveringRect(pos,
-        ImVec2(pos.x + size.x, pos.y + size.y), false);
-}
-
-static void FinishTabDropdown(TabDropdownState& state, bool actionSelected,
-                              bool mouseOverMenu, bool mouseOverSubmenu = false) {
-    if (state.labelClicked || state.requestClose || actionSelected) {
-        state.pinned = false;
-        state.outsideSeconds = 0.0f;
-        ImGui::CloseCurrentPopup();
-    } else if (!state.pinned) {
-        // Same 250ms bridge as Library, also protecting nested flyouts.
-        if (state.headerHovered || mouseOverMenu || mouseOverSubmenu) {
-            state.outsideSeconds = 0.0f;
-        } else {
-            state.outsideSeconds += ImGui::GetIO().DeltaTime;
-            if (state.outsideSeconds >= 0.25f) {
-                state.outsideSeconds = 0.0f;
-                state.suppressHoverUntilLeave = true;
-                ImGui::CloseCurrentPopup();
-            }
-        }
-    }
-}
-
-static void SyncTabDropdownOpen(TabDropdownState& state, const char* popup) {
-    state.popupOpen = ImGui::IsPopupOpen(popup);
-    if (!state.popupOpen) {
-        state.pinned = false;
-        state.outsideSeconds = 0.0f;
-    }
-}
+using AlterEgo::UI::TabDropdownState;
+using AlterEgo::UI::HandleTabDropdown;
+using AlterEgo::UI::TabDropdownMenuHovered;
+using AlterEgo::UI::FinishTabDropdown;
+using AlterEgo::UI::SyncTabDropdownOpen;
 
 #include "NavigationUI.h"
 

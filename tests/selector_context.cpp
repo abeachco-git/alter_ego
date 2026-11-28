@@ -164,6 +164,79 @@ int case_selector_context(int, char**) {
         const float gap=grouped[i].Min.x-grouped[i-1].Max.x;
         assert(std::abs(gap-base-(i==2?TabGroupExtraGap:0.f))<1.f);
     }
+    // Exercise the actual grouped-tab handler, not merely its geometry.
+    // ImGui's native mouse-down sets ActiveId before our header logic.
+    // Clicking the label selects; the chevron opens without selecting;
+    // an overlapping window or modal cannot activate the hidden header.
+    TabDropdownState dropdown;
+    ImVec2 tabLabel{},tabArrow{};
+    bool labelPressed=false,arrowOpened=false,headerHovered=false;
+    ImGuiID selectedTab=0,nextTab=0,firstTab=0,secondTab=0;
+    auto dropdownFrame=[&](ImVec2 mouse,bool down,bool cover=false,bool modal=false,bool dismiss=false){
+        io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;io.DeltaTime=1.f/60.f;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(760,300));
+        ImGui::Begin("Grouped header interaction");
+        if(dismiss){ImGui::ClosePopupToLevel(0,true);dropdown={};}
+        if(ImGui::BeginTabBar("main tabs")){
+            auto* bar=GImGui->CurrentTabBar;
+            firstTab=ImGui::GetID("Characters");
+            secondTab=ImGui::GetID("Library    ##dropdown");
+            if(ImGui::BeginTabItem("Characters"))ImGui::EndTabItem();
+            const auto before=bar->SelectedTabId;
+            const bool visible=ImGui::BeginTabItem("Library    ##dropdown");
+            const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+            tabLabel=ImVec2(a.x+8,(a.y+b.y)*.5f);
+            tabArrow=ImVec2(b.x-13,(a.y+b.y)*.5f);
+            HandleTabDropdown(dropdown,bar,before,secondTab,a,b);
+            labelPressed=dropdown.labelClicked;arrowOpened=dropdown.requestOpen;
+            headerHovered=dropdown.headerHovered;
+            selectedTab=bar->SelectedTabId;nextTab=bar->NextSelectedTabId;
+            if(visible)ImGui::EndTabItem();
+            ImGui::EndTabBar();
+        }
+        if(dropdown.requestOpen)ImGui::OpenPopup("test dropdown");
+        ImGui::SetNextWindowPos(dropdown.anchor,ImGuiCond_Appearing);
+        if(ImGui::BeginPopup("test dropdown")){
+            ImGui::TextUnformatted("Collections");
+            FinishTabDropdown(dropdown,false,TabDropdownMenuHovered());
+            ImGui::EndPopup();
+        }
+        SyncTabDropdownOpen(dropdown,"test dropdown");
+        if(modal&&!ImGui::IsPopupOpen("test modal"))ImGui::OpenPopup("test modal");
+        if(ImGui::BeginPopupModal("test modal",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+            ImGui::TextUnformatted("Confirmation");ImGui::EndPopup();
+        }
+        ImGui::End();
+        if(cover){
+            ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(760,140));
+            ImGui::SetNextWindowFocus();
+            ImGui::Begin("Overlapping editor");ImGui::TextUnformatted("Editor");ImGui::End();
+        }
+        ImGui::Render();
+    };
+    dropdownFrame(outside,false);dropdownFrame(outside,false);
+    dropdownFrame(tabArrow,false);assert(headerHovered);
+    dropdownFrame(tabArrow,true);
+    assert(arrowOpened&&!labelPressed&&selectedTab==firstTab&&nextTab==firstTab&&dropdown.popupOpen);
+    dropdownFrame(outside,false,false,false,true);
+    dropdownFrame(tabLabel,false);
+    dropdownFrame(tabLabel,true);
+    assert(labelPressed&&!arrowOpened&&nextTab==secondTab);
+    dropdownFrame(outside,false);
+    assert(selectedTab==secondTab);
+    // Opening the dropdown on the already-selected tab is also valid.
+    dropdownFrame(tabArrow,false);dropdownFrame(tabArrow,true);
+    assert(arrowOpened&&!labelPressed&&dropdown.popupOpen);
+    dropdownFrame(outside,false,false,false,true);
+    dropdownFrame(outside,false,true);dropdownFrame(tabArrow,false,true);
+    dropdownFrame(tabArrow,true,true);
+    assert(!headerHovered&&!arrowOpened&&!labelPressed);
+    dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
+    dropdownFrame(outside,false,false,true);dropdownFrame(tabLabel,false,false,true);
+    dropdownFrame(tabLabel,true,false,true);
+    assert(!headerHovered&&!arrowOpened&&!labelPressed);
+    dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
     // A list scrolls independently of its search/filter toolbar.
     ImVec2 toolbarBefore,toolbarAfter;
     auto anchoredFrame=[&](bool scroll,ImVec2& toolbar){
