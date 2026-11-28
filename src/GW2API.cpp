@@ -3397,7 +3397,7 @@ namespace AlterEgo {
         std::string error;
         if (!GetComposableLoadouts(snapshot) || !Composable::FromJson(snapshot, doc, error))
             return proposed;
-        if (const auto matches=NativeLibrary::EditIndex(doc).Matches(kind,selected->second,capture.profession);!matches.empty())
+        if (const auto matches=NativeLibrary::EditIndex(doc).Matches(kind,selected->second,capture.profession,true);!matches.empty())
             return matches.front().name;
         return Composable::UniqueComponentName(doc, kind, proposed);
     }
@@ -3574,6 +3574,17 @@ namespace AlterEgo {
                     capture.terrestrial_skills.empty_slots,capture.aquatic_skills.empty_slots,capture.rev_active_palettes);
             return Composable::UpdateShared(doc,kind,componentId,replacement,error);
         },kind=="base_build"||kind=="legends");
+    }
+
+    bool GW2API::ImportPortableComponent(const json& packet,std::string* savedId){
+        std::string kind,error;
+        Composable::Component imported;
+        if(!Composable::ImportComponent(packet,kind,imported,error))return false;
+        // A portable record is retained independently, without certifying
+        // eligibility or assigning it to an existing owner. Manual editing
+        // and future assignment still use their ordinary graph guards.
+        return CreateLoadoutComponent(kind,imported.name,imported.data,savedId,false,{},
+            imported.nameOrigin,false,false);
     }
 
     bool GW2API::ImportPortableLoadout(const nlohmann::json& packet) {

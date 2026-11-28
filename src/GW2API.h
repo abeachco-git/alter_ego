@@ -577,6 +577,7 @@ namespace AlterEgo {
     static bool ReplaceCapturedLoadoutComponent(const SavedBuild& capture,
         const std::string& kind, const std::string& componentId);
     static bool ImportPortableLoadout(const nlohmann::json& packet);
+        static bool ImportPortableComponent(const nlohmann::json& packet,std::string* savedId=nullptr);
 
 
 

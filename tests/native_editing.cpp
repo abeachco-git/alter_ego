@@ -358,6 +358,23 @@ int case_native_editing(int,char**) {
         candidate=graph;candidate.components["legends"].push_back({"unknown","Unknown",Json{{"legend_codes",Json::array({99,2})}}});
         assert(!valid(candidate));
         candidate=graph;candidate.loadouts.front().metadata["name"]="Renamed";assert(valid(candidate));
+        // A recorded Skills component from a different exact pair is not
+        // a compatible new reference, even with the same specialization.
+        auto recorded=*Composable::Find(graph,"skills",refs.at("skills"));
+        recorded.id="different-context";recorded.name="Different context";
+        RevenantActivePaletteEvidence palettes{};
+        palettes[0]={4572,100,2,1,34};
+        recorded.data["rev_active_palettes"]=palettes;
+        auto withRecorded=graph;withRecorded.components["skills"].push_back(recorded);
+        auto assigned=withRecorded;assigned.loadouts.front().refs["skills"]=recorded.id;
+        assert(!Composable::ValidateEditedRevenantContext(withRecorded,assigned,context,canonical,error));
+        // The original record remains inspectable; changing its own legend
+        // pair leaves evidence intact rather than rewriting its provenance.
+        auto same=withRecorded;same.loadouts.front().refs["skills"]=recorded.id;
+        auto* legend=Composable::Find(same,"legends",refs.at("legends"));
+        legend->data["legend_codes"]=Json::array({2,1,3,4});
+        assert(Composable::ValidateEditedRevenantContext(withRecorded,same,context,canonical,error));
+        assert(Composable::Find(same,"skills",recorded.id)->data==recorded.data);
     }
     // Recorded-source admission is bound to the original staged skill
     // context, not to a boolean indicating the editor's origin.

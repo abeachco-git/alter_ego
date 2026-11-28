@@ -43,7 +43,7 @@ static const char* ComponentLabel(const std::string& kind) {
 
 struct ComponentUICommand {
     enum Type { None, Assign, CopyEditedForLoadout, SetFashion, Create, Duplicate,
-                Rename, EditShared, RemoveUnused, ImportPortableLoadout, Consolidate, ReuseEdited, ApplySet, RenameSet, RemoveSet, DetachSet, SaveSet, DuplicateSet, AssignSetPart, SaveReferences, SaveSetDraft, CreateSet } type = None;
+                Rename, EditShared, RemoveUnused, ImportPortableLoadout, ImportPortableComponent, Consolidate, ReuseEdited, ApplySet, RenameSet, RemoveSet, DetachSet, SaveSet, DuplicateSet, AssignSetPart, SaveReferences, SaveSetDraft, CreateSet } type = None;
     std::string loadout_id, kind, component_id, name;
     ComponentJson data = ComponentJson::object();
     uint64_t expected_revision = 0;
@@ -953,7 +953,20 @@ static bool ComponentUICompatible(const ComponentJson& doc,
     const auto elite=draft?AlterEgo::GW2API::QualifiedEliteId(draft->profession,
         {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):
         AlterEgo::Composable::BaseElite(base->at("data"),AlterEgo::GW2API::QualifiedEliteId);
-    return elite&&AlterEgo::Composable::StoredSkillsElite(candidate.at("data"))==elite;
+    if(!elite||AlterEgo::Composable::StoredSkillsElite(candidate.at("data"))!=elite)return false;
+    if(profession=="Revenant"){
+        auto projected=ComponentUIRevenantContext(doc,refs,kind,&candidate.at("data"));
+        if(draft){
+            projected["specializations"]=AlterEgo::GW2API::EditorBuildSnapshot(*draft).value("specializations",ComponentJson::array());
+            const auto currentLegend=g_EditRefs.find("legends");
+            if(refs.value("legends",std::string())==(currentLegend==g_EditRefs.end()?std::string{}:currentLegend->second))
+                projected["legend_codes"]=draft->CompanionPayload(true);
+        }
+        if(AlterEgo::SkillEdit::HasDifferentRecordedPaletteContext(candidate.at("data"),
+                projected.value("legend_codes",ComponentJson::array()),
+                AlterEgo::SkillEdit::ThirdSpecialization(projected)))return false;
+    }
+    return true;
 }
 
 static void ComponentUIOpenLibrary(const std::string& kind, const std::string& id) {
@@ -1568,8 +1581,7 @@ static void ImportComponentClipboard(){
         std::string kind,error;AlterEgo::Composable::Component imported;
         if(!AlterEgo::Composable::ImportComponent(packet,kind,imported,error))g_ComponentStatus=error;
         else{
-            g_ComponentCommand={ComponentUICommand::Create,"",kind,"",imported.name,imported.data};
-            g_ComponentCommand.nameOrigin=imported.nameOrigin;
+            g_ComponentCommand={ComponentUICommand::ImportPortableComponent,"",kind,"",imported.name,packet};
         }
     }catch(const std::exception& e){g_ComponentStatus="Invalid or oversized component clipboard.";}
 }
@@ -2172,6 +2184,12 @@ static void ProcessComponentUICommand() {
         success = API::EditAndRenameLoadoutComponent(
             command.kind, command.component_id, command.name, command.data,command.expected_revision,command.nameOrigin);
         break;
+    case ComponentUICommand::ImportPortableComponent: {
+        std::string savedId;
+        success=API::ImportPortableComponent(command.data,&savedId);
+        if(success&&!savedId.empty())ComponentUIOpenLibrary(command.kind,savedId);
+        break;
+    }
     case ComponentUICommand::ImportPortableLoadout:
         success = API::ImportPortableLoadout(command.data);
         if (success) {
