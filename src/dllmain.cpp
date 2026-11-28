@@ -8171,6 +8171,24 @@ static bool RenderGearFieldCard(const char* id,ImVec2 pos,float width,float heig
     ImGui::SetCursorScreenPos(pos);
     return ImGui::InvisibleButton(id,ImVec2(width,height));
 }
+// Shared customization layout: the current fields and the active catalog are
+// different concepts. Standalone component windows use this same focused
+// split when space permits, without exposing aggregate-only fields.
+static bool BeginGearCustomizeColumns(){
+    if(!ImGui::BeginTable("##custLayout",2,ImGuiTableFlags_BordersInnerV))return false;
+    ImGui::TableSetupColumn("##custLeft",ImGuiTableColumnFlags_WidthFixed,220.f);
+    ImGui::TableSetupColumn("##custRight",ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableNextRow();ImGui::TableNextColumn();
+    return true;
+}
+template<class Query> static void RenderGearPickerSearch(Query& query){
+    AlterEgo::UI::SearchField("gear_catalog","Search...",query);
+}
+template<class Draw> static void RenderGearPickerList(const char* id,Draw draw,ImVec2 size=ImVec2(0,0)){
+    AlterEgo::UI::BeginChild(id,size,true);
+    draw();
+    ImGui::EndChild();
+}
 static void RenderGearCustomizeDialog() {
     if (!g_GearDialogOpen) return;
     if (!g_LibEditMode || g_GearDialogBuildId != g_EditDraft.id) {
@@ -8200,13 +8218,8 @@ static void RenderGearCustomizeDialog() {
     ImGui::TextDisabled("Save applies to the Loadout draft; save the Loadout to persist.");
     AlterEgo::UI::BeginChild("##gear_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
     // Two-column layout: left = current item, right = selector
-    if (ImGui::BeginTable("##custLayout", 2, ImGuiTableFlags_BordersInnerV)) {
-        ImGui::TableSetupColumn("##custLeft", ImGuiTableColumnFlags_WidthFixed, 220.0f);
-        ImGui::TableSetupColumn("##custRight", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableNextRow();
-
+    if (BeginGearCustomizeColumns()) {
         // === LEFT: Current slot info ===
-        ImGui::TableNextColumn();
         ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", GearSlotDisplayName(g_GearDialogSlot));
         ImGui::Separator();
 
@@ -8476,21 +8489,21 @@ static void RenderGearCustomizeDialog() {
         ImGui::TableNextColumn();
 
         // Search bar (shared between tabs)
-        AlterEgo::UI::SearchField("gear_catalog", "Search...", g_GearStatSearch);
+        RenderGearPickerSearch(g_GearStatSearch);
 
         if (g_GearSelectorTab == 0 && isRelic) {
-            AlterEgo::UI::BeginChild("##relicList",ImVec2(0,-30),true);
+            RenderGearPickerList("##relicList",[&]{
             RenderGearCatalogChoices("Relic",g_GearStatSearch,editBuild->relic_id,editBuild->relic_name,true,
                 [&](uint32_t id,const std::string& name){editBuild->relic_id=id;editBuild->relic_name=name;commitGear();});
-            ImGui::EndChild();
+            },ImVec2(0,-30));
         } else if (g_GearSelectorTab == 0) {
-            AlterEgo::UI::BeginChild("##statList",ImVec2(0,-30),true);
+            RenderGearPickerList("##statList",[&]{
             RenderGearStatChoices(g_GearStatSearch,g_GearSelectedStatId,true,[&](uint32_t id,const std::string& name){
                 g_GearSelectedStatId=id;gs.stat_id=id;gs.stat_name=name;commitGear();
             });
-            ImGui::EndChild();
+            },ImVec2(0,-30));
         } else if (g_GearSelectorTab == 1) {
-            AlterEgo::UI::BeginChild("##upgradeList",ImVec2(0,-30),true);
+            RenderGearPickerList("##upgradeList",[&]{
             if(isArmor)RenderGearCatalogChoices("Rune",g_GearStatSearch,gs.rune_id,gs.rune,true,
                 [&](uint32_t id,const std::string& name){ExpandSharedRune(*editBuild);gs.rune_id=id;gs.rune=name;commitGear();});
             else if(isWeapon)RenderGearCatalogChoices("Sigil",g_GearStatSearch,
@@ -8500,7 +8513,7 @@ static void RenderGearCustomizeDialog() {
                     else{gs.sigil_id=id;gs.sigil=name;}
                     commitGear();
                 });
-            ImGui::EndChild();
+            },ImVec2(0,-30));
         } else if (g_GearSelectorTab == 2 && isWeapon) {
             // --- Weapon type selector ---
             AlterEgo::GW2API::FetchProfessionPaletteAsync(editBuild->profession);
@@ -8508,7 +8521,7 @@ static void RenderGearCustomizeDialog() {
             if (!profWeapons) {
                 RenderSpinner("Loading weapon data...");
             } else {
-                AlterEgo::UI::BeginChild("##weaponTypeList",ImVec2(0,-30),true);
+                RenderGearPickerList("##weaponTypeList",[&]{
                 RenderWeaponTypeChoices(editBuild->profession,g_GearDialogSlot,gs.weapon_type,g_GearStatSearch,true,
                     [&](const std::string& name,const auto& wd){
                         const auto plan=AlterEgo::EquipmentChoice::PlanWeaponChange(g_GearDialogSlot,gs.weapon_type,name,wd.two_handed);
@@ -8519,7 +8532,7 @@ static void RenderGearCustomizeDialog() {
                         if(id)AlterEgo::GW2API::FetchItemDetailsAsync({id});
                         commitGear();
                     });
-                ImGui::EndChild();
+                },ImVec2(0,-30));
             }
         }
 

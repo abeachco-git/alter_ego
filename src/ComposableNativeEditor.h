@@ -12,6 +12,19 @@ static std::string g_ComponentGearSelectedSlot;
 static std::string g_ComponentGearRemovalPending;
 static bool g_ComponentGearOpenRequested=false;
 static AlterEgo::GearEdit::ComponentSlotDraft g_ComponentSlotDraft;
+static std::string g_ComponentGearPickerField,g_ComponentGearPickerSearch;
+static uint32_t g_ComponentGearPickerExactInfusion=0;
+// The frame retains only transient rendering callbacks; the active field and
+// search belong to the child draft, never to the parent Loadout or storage.
+struct ComponentGearPickerFrame {
+    std::string& active;
+    std::string& query;
+    std::function<void()> draw;
+    bool Select(const std::string& key,bool clicked){
+        if(active.empty()||clicked){active=key;query.clear();}
+        return active==key;
+    }
+};
 
 static void ComponentNativeNumber(ComponentJson& data, const char* key,
                                   const char* label, int maximum = INT_MAX) {
@@ -190,7 +203,7 @@ static AlterEgo::GearEdit::SocketCapacity ComponentInfusionCapacity(const Compon
     const auto type=part.find("weapon_type");
     return ResolveGearInfusionCapacity(slot,profession,type!=part.end()&&type->is_string()?type->get<std::string>():std::string{},id);
 }
-static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& slot,const std::string& profession) {
+static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& slot,const std::string& profession,ComponentGearPickerFrame* panel=nullptr) {
     using namespace AlterEgo;
     using namespace AlterEgo::GearEdit;
     BuildGearSlot value;
@@ -204,7 +217,23 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& 
         ImGui::PushID(static_cast<int>(i));
         const auto req=InfusionPositionAt(value,i);
         const auto label="Slot "+std::to_string(i+1)+": "+InfusionPositionLabel(req);
-        if(RenderInfusionPositionSelect(label,false)){
+        const auto key="infusion:"+std::to_string(i);
+        const bool clicked=RenderInfusionPositionSelect(label,panel&&panel->active==key);
+        if(panel){
+            const bool newSelection=panel->active.empty()||clicked;
+            if(panel->Select(key,clicked)){
+                if(newSelection)g_ComponentGearPickerExactInfusion=req.exactId;
+                panel->draw=[&part,panel,i,req]{
+                    RenderGearPickerSearch(panel->query);
+                    RenderInfusionPositionPicker(req,g_ComponentGearPickerExactInfusion,panel->query.c_str(),0,
+                        [&part,i](const auto& next){
+                            BuildGearSlot current;
+                            if(ReadComponentField(part,CopyField::Infusions,false,current,false)&&SetInfusionPosition(current,i,next))
+                                WriteComponentField(part,CopyField::Infusions,false,current);
+                        });
+                };
+            }
+        }else if(clicked){
             input=req.exactId;query.clear();ImGui::OpenPopup("##component_infusion_picker");
         }
         bool remove=false;
@@ -217,14 +246,15 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,const std::string& 
         }
         remove=RenderInfusionRemoveButton()||remove;
         ImGui::SetNextWindowSize(ImVec2(340,0),ImGuiCond_Appearing);
-        if(ImGui::BeginPopup("##component_infusion_picker")){
-            AlterEgo::UI::SearchField("component_infusion_search","Search...",query);
+        if(!panel&&ImGui::BeginPopup("##component_infusion_picker")){
+            RenderGearPickerSearch(query);
             RenderInfusionPositionPicker(InfusionPositionAt(value,i),input,query.c_str(),180,
                 [&](const auto& next){changed=SetInfusionPosition(value,i,next)||changed;});
             ImGui::EndPopup();
         }
         if(remove){
             changed=RemoveInfusion(value,i)||changed;
+            if(panel){panel->active.clear();panel->draw={};}
             ImGui::PopID();break;
         }
         ImGui::PopID();
@@ -247,14 +277,13 @@ static std::string g_ComponentCatalogSearch;
 static std::string g_ComponentStatSearch;
 // Same current-field card as Gear Customize. The standalone popup owns
 // its catalog and retains native JSON-only mutation and clipboard actions.
-static bool BeginNativeGearField(const char* popup,const std::string& label,uint32_t icon=0){
+static bool RenderNativeGearFieldCard(const std::string& label,uint32_t icon,bool selected){
     const auto pos=ImGui::GetCursorScreenPos();
     const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
     const float iconSize=icon?24.f:0.f;
     const float wrap=std::max(1.f,width-12.f-(iconSize?iconSize+6.f:0.f));
     const float height=std::max(30.f,std::max(iconSize,ImGui::CalcTextSize(label.c_str(),nullptr,false,wrap).y)+8.f);
-    const bool selected=ImGui::IsPopupOpen(popup);
-    if(RenderGearFieldCard("##native_field",pos,width,height,selected))ImGui::OpenPopup(popup);
+    const bool clicked=RenderGearFieldCard("##native_field",pos,width,height,selected);
     auto* draw=ImGui::GetWindowDrawList();
     if(icon){
         const auto info=AlterEgo::GW2API::GetItemInfo(icon);
@@ -265,16 +294,38 @@ static bool BeginNativeGearField(const char* popup,const std::string& label,uint
     }
     draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(pos.x+6.f+(iconSize?iconSize+6.f:0.f),pos.y+4.f),
         IM_COL32(220,200,170,255),label.c_str(),nullptr,wrap);
+    return clicked;
+}
+static bool BeginNativeGearField(const char* popup,const std::string& label,uint32_t icon){
+    if(RenderNativeGearFieldCard(label,icon,ImGui::IsPopupOpen(popup)))ImGui::OpenPopup(popup);
     if(ImGui::IsPopupOpen(popup)){
         const auto display=ImGui::GetIO().DisplaySize;
         ImGui::SetNextWindowSize(ImVec2(std::min(360.f,std::max(1.f,display.x-24.f)),std::min(380.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
     }
     return ImGui::BeginPopup(popup);
 }
+// The same field choice renders into the active right-hand catalog or a
+// bounded field popup on narrow displays and single-object editors.
+template<class Draw> static bool RenderComponentChoiceField(const char* popup,const char* key,
+        const std::string& label,uint32_t icon,std::string& fallback,ComponentGearPickerFrame* panel,Draw draw){
+    if(panel){
+        const bool clicked=RenderNativeGearFieldCard(label,icon,panel->active==key);
+        if(panel->Select(key,clicked))panel->draw=[panel,draw]{draw(panel->query,false);};
+        return false;
+    }
+    if(!BeginNativeGearField(popup,label,icon))return false;
+    draw(fallback,true);
+    ImGui::EndPopup();
+    return true;
+}
 static void ComponentNativeCatalogChoice(ComponentJson& item,
                                           const char* idField,
                                           const char* nameField,
-                                          const char* family) {
+                                          const char* family,ComponentGearPickerFrame* panel=nullptr) {
+    if((item.contains(idField)&&(!item.at(idField).is_number_integer()||item.at(idField)<0||item.at(idField)>UINT32_MAX))||
+       (item.contains(nameField)&&!item.at(nameField).is_string())){
+        ImGui::TextDisabled("Unrecognized imported selection; retained.");return;
+    }
     ImGui::PushID(idField);
     const std::string selected = item.value(nameField, std::string());
     const auto storedId = item.find(idField);
@@ -282,17 +333,23 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,
         ? storedId->get<uint32_t>() : 0;
     const auto info=selectedId?AlterEgo::GW2API::GetItemInfo(selectedId):nullptr;
     const std::string shown=info&&!info->name.empty()?info->name:!selected.empty()?selected:selectedId?"Item metadata pending":"Choose item";
-    if(BeginNativeGearField("##catalog",shown,selectedId)){
-        AlterEgo::UI::SearchField("catalog", "Search items...", g_ComponentCatalogSearch);
-        if (ImGui::Selectable("(none)")) {
-            item.erase(idField);
-            item.erase(nameField);ImGui::CloseCurrentPopup();
+    auto draw=[&item,idField,nameField,family,selectedId,selected](std::string& query,bool popup){
+        RenderGearPickerSearch(query);
+        if(ImGui::Selectable("(none)")){
+            item.erase(idField);item.erase(nameField);
+            if(popup)ImGui::CloseCurrentPopup();
         }
         const char* kind=std::strcmp(family,"runes")==0?"Rune":std::strcmp(family,"sigils")==0?"Sigil":"Relic";
-        RenderGearCatalogChoices(kind,g_ComponentCatalogSearch,selectedId,selected,true,
-            [&](uint32_t id,const std::string& name){if(id!=selectedId||!selectedId){item[idField]=id;item[nameField]=name;}g_ComponentCatalogSearch.clear();ImGui::CloseCurrentPopup();});
-        ImGui::EndPopup();
-    }else if (ImGui::BeginPopupContextItem("##native_upgrade_context")) {
+        RenderGearPickerList("##choices",[&]{
+            RenderGearCatalogChoices(kind,query,selectedId,selected,true,
+                [&](uint32_t id,const std::string& name){
+                    if(id!=selectedId||!selectedId){item[idField]=id;item[nameField]=name;}
+                    if(popup){query.clear();ImGui::CloseCurrentPopup();}
+                });
+        });
+    };
+    if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,g_ComponentCatalogSearch,panel,draw)&&
+       ImGui::BeginPopupContextItem("##native_upgrade_context")) {
         using AlterEgo::UI::MenuAction;
         using AlterEgo::UI::MenuIcon;
         const bool rune=std::strcmp(family,"runes")==0,sigil=std::strcmp(family,"sigils")==0;
@@ -328,24 +385,29 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,
     ImGui::PopID();
 }
 
-static void ComponentNativeStatChoice(ComponentJson& item) {
+static void ComponentNativeStatChoice(ComponentJson& item,ComponentGearPickerFrame* panel=nullptr) {
+    AlterEgo::BuildGearSlot validated;
+    if(!AlterEgo::GearEdit::ReadComponentField(item,GearCopyField::Stats,true,validated,false)){
+        ImGui::TextDisabled("Unrecognized imported stats; retained.");return;
+    }
     ImGui::PushID("##native_stats");
     const uint32_t id = AlterEgo::TooltipCore::FieldId(item,"stat_id");
     const auto info = AlterEgo::GW2API::GetItemStatInfo(id);
     const std::string storedName = item.value("stat_name", std::string());
     const std::string shown = !storedName.empty() ? storedName :
         info ? info->name : id ? "#" + std::to_string(id) : "(choose stats)";
-    if(BeginNativeGearField("##stats",shown)){
-        AlterEgo::UI::SearchField("stats", "Search stats...", g_ComponentStatSearch);
-        if (ImGui::Selectable("(none)")) {
-            item.erase("stat_id");
-            item.erase("stat_name");
-        }
-        RenderGearStatChoices(g_ComponentStatSearch.c_str(),id,true,[&](uint32_t next,const std::string& name){
-            if(next!=id||!id){item["stat_id"]=next;item["stat_name"]=name;}g_ComponentStatSearch.clear();ImGui::CloseCurrentPopup();
+    auto draw=[&item,id](std::string& query,bool popup){
+        RenderGearPickerSearch(query);
+        if(ImGui::Selectable("(none)")){item.erase("stat_id");item.erase("stat_name");if(popup)ImGui::CloseCurrentPopup();}
+        RenderGearPickerList("##choices",[&]{
+            RenderGearStatChoices(query.c_str(),id,true,[&](uint32_t next,const std::string& name){
+                if(next!=id||!id){item["stat_id"]=next;item["stat_name"]=name;}
+                if(popup){query.clear();ImGui::CloseCurrentPopup();}
+            });
         });
-        ImGui::EndPopup();
-    }else if(ImGui::BeginPopupContextItem("##native_stat_context")){
+    };
+    if(!RenderComponentChoiceField("##stats","stats",shown,0,g_ComponentStatSearch,panel,draw)&&
+       ImGui::BeginPopupContextItem("##native_stat_context")){
         using AlterEgo::UI::MenuAction;
         using AlterEgo::UI::MenuIcon;
         const MenuEntity entity{"Stats",info&&!info->name.empty()?info->name:storedName,{}};
@@ -373,7 +435,10 @@ static void ComponentNativeStatChoice(ComponentJson& item) {
 
 static void ComponentNativeWeaponChoice(ComponentJson& item,ComponentJson& gear,
                                         const std::string& profession,
-                                        const std::string& slot) {
+                                        const std::string& slot,ComponentGearPickerFrame* panel=nullptr) {
+    if(item.contains("weapon_type")&&!item.at("weapon_type").is_string()){
+        ImGui::TextDisabled("Unrecognized imported weapon type; retained.");return;
+    }
     if(!profession.empty())AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
     const auto weapons=AlterEgo::GW2API::GetProfessionWeapons(profession);
     if(!profession.empty()&&(!weapons||weapons->empty())){
@@ -383,21 +448,26 @@ static void ComponentNativeWeaponChoice(ComponentJson& item,ComponentJson& gear,
         return;
     }
     const std::string current = item.value("weapon_type", std::string());
-    auto apply=[&](const std::string& next,bool twoHanded){
-        AlterEgo::GearEdit::ApplyComponentWeaponChange(gear,slot,next,twoHanded);
-    };
     ImGui::TextUnformatted("Weapon type");
     if(profession.empty())ImGui::TextDisabled("Profession eligibility not verified");
-    if(BeginNativeGearField("##native_weapon",current.empty()?"Choose weapon type":WeaponDisplayName(current))){
-        static std::string filter;
-        if(ImGui::IsWindowAppearing())filter.clear();
-        AlterEgo::UI::SearchField("component_weapon_search","Search...",filter);
-        if(ImGui::Selectable("(none)",current.empty())&&!current.empty())apply("",false);
-        RenderWeaponTypeChoices(profession,slot,current,filter,true,[&](const auto& name,const auto& wd){
-            apply(name,wd.two_handed);if(!profession.empty())FetchChosenWeaponMetadata(wd);ImGui::CloseCurrentPopup();
+    auto draw=[&gear,slot,profession,current](std::string& query,bool popup){
+        auto apply=[&](const std::string& next,bool twoHanded){
+            AlterEgo::GearEdit::ApplyComponentWeaponChange(gear,slot,next,twoHanded);
+        };
+        if(popup&&ImGui::IsWindowAppearing())query.clear();
+        RenderGearPickerSearch(query);
+        if(ImGui::Selectable("(none)",current.empty())&&!current.empty()){
+            apply("",false);if(popup)ImGui::CloseCurrentPopup();
+        }
+        RenderGearPickerList("##choices",[&]{
+            RenderWeaponTypeChoices(profession,slot,current,query,true,[&](const auto& name,const auto& wd){
+                apply(name,wd.two_handed);if(!profession.empty())FetchChosenWeaponMetadata(wd);
+                if(popup)ImGui::CloseCurrentPopup();
+            });
         });
-        ImGui::EndPopup();
-    }else if(!current.empty())NameOptionContext(WeaponDisplayName(current));
+    };
+    if(!RenderComponentChoiceField("##native_weapon","weapon",current.empty()?"Choose weapon type":WeaponDisplayName(current),0,
+        g_ComponentStatSearch,panel,draw)&&!current.empty())NameOptionContext(WeaponDisplayName(current));
 }
 
 // Field-level clipboard adapters use the same typed clipboard and mutation
@@ -476,6 +546,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         if(!ComponentNativeSlotAllowed(kind,slot)&&!(data.contains("gear")&&data.at("gear").contains(slot)))return;
         g_ComponentGearSelectedSlot=slot;g_ComponentGearRemovalPending.clear();g_ComponentGearOpenRequested=true;
         g_ComponentCatalogSearch.clear();g_ComponentStatSearch.clear();
+        g_ComponentGearPickerField.clear();g_ComponentGearPickerSearch.clear();
     };
     auto menu=[&](const std::string& slot){
             const bool present=data.contains("gear")&&data.at("gear").contains(slot);
@@ -535,7 +606,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     }
     if(!ImGui::IsPopupOpen("Customize equipment##component_slot"))return;
     const auto display=ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowSize(ImVec2(std::min(460.f,std::max(1.f,display.x-24.f)),std::min(400.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(std::min(540.f,std::max(1.f,display.x-24.f)),std::min(440.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
     if(!ImGui::BeginPopupModal("Customize equipment##component_slot",nullptr))return;
     auto& parent=data;
     {
@@ -545,6 +616,9 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
     ImGui::TextDisabled("Apply updates the component draft; Save persists it.");
     AlterEgo::UI::BeginChild("##component_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
     ImGui::PushID(slot.c_str());
+    const bool split=ImGui::GetContentRegionAvail().x>=460.f&&BeginGearCustomizeColumns();
+    ComponentGearPickerFrame picker{g_ComponentGearPickerField,g_ComponentGearPickerSearch,{}};
+    auto* panel=split?&picker:nullptr;
     if(!data.at("gear").contains(slot)){
         ImGui::TextDisabled("Slot removed from draft.");
     }else if (!data.at("gear").at(slot).is_object()) {
@@ -575,9 +649,9 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                 ImGui::TreePop();
             }
             if (weapon)
-                ComponentNativeWeaponChoice(item,data["gear"],profession,slot);
+                ComponentNativeWeaponChoice(item,data["gear"],profession,slot,panel);
             ImGui::TextUnformatted("Stats");
-            ComponentNativeStatChoice(item);
+            ComponentNativeStatChoice(item,panel);
             RenderSelectedItemStatDetails(AlterEgo::TooltipCore::FieldId(item,"item_id"),AlterEgo::TooltipCore::FieldId(item,"stat_id"),false);
             if (ImGui::TreeNode("##advanced_gear_ids", "Advanced: exact stats and weapon type")) {
                 ComponentNativeNumber(item, "stat_id", "Stat ID");
@@ -609,7 +683,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         }
         if (kind == "runes" || (water&&slot=="HelmAquatic")) {
             ImGui::TextUnformatted("Rune");
-            ComponentNativeCatalogChoice(item, "rune_id", "rune", "runes");
+            ComponentNativeCatalogChoice(item, "rune_id", "rune", "runes",panel);
             if (ImGui::TreeNode("##advanced_rune", "Advanced rune ID and name")) {
                 ComponentNativeNumber(item, "rune_id", "Rune ID");
                 ComponentNativeText(item, "rune", "Rune name");
@@ -618,12 +692,12 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
         }
         if (kind == "sigils" || (water&&weapon)) {
             ImGui::TextUnformatted("Sigil 1");
-            ComponentNativeCatalogChoice(item, "sigil_id", "sigil", "sigils");
-            const auto type=item.value("weapon_type",std::string{});
+            ComponentNativeCatalogChoice(item, "sigil_id", "sigil", "sigils",panel);
+            const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
             const int capacity=AlterEgo::GearEdit::SigilCapacity(slot,type.empty()||IsWeaponTwoHanded(profession,type));
             if(capacity>=2){
                 ImGui::TextUnformatted(type.empty()&&!water?"Sigil 2 (capacity unverified)":"Sigil 2");
-                ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils");
+                ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils",panel);
             }else if(item.contains("sigil2_id")||item.contains("sigil2")){
                 ImGui::TextDisabled("Recorded second sigil exceeds known capacity; retained.");
                 if(RenderActionButton("Clear second sigil")){item.erase("sigil2_id");item.erase("sigil2");}
@@ -639,7 +713,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
             }
         }
         if (kind == "infusions" || water) {
-            ComponentNativeInfusionSlots(item,slot,profession);
+            ComponentNativeInfusionSlots(item,slot,profession,panel);
         }
     }
     ImGui::Separator();
@@ -648,6 +722,7 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                            "Remove %s from this component draft?", slot.c_str());
         if (RenderActionButton("Confirm remove##component_gear")) {
             data["gear"].erase(slot);
+            picker.draw={};picker.active.clear();
             g_ComponentGearRemovalPending.clear();
         }
         ImGui::SameLine();
@@ -655,6 +730,12 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
             g_ComponentGearRemovalPending.clear();
     } else if (data.at("gear").contains(slot)&&!g_ComponentSlotDraft.insertedSlot&&RenderActionButton("Remove recorded slot...##component_gear")) {
         g_ComponentGearRemovalPending = slot;
+    }
+    if(split){
+        ImGui::TableNextColumn();
+        if(picker.draw)picker.draw();
+        else{picker.active.clear();ImGui::TextDisabled("Choose a field to customize.");}
+        ImGui::EndTable();
     }
     ImGui::PopID();
     ImGui::EndChild();
