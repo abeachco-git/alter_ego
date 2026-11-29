@@ -258,6 +258,11 @@ int case_composable_loadouts(int, char**) {
         const auto exact=ToJson(old);assert(NormalizeCompanions(old,error)&&ToJson(old)==exact);
         assert(Semantics::ComparisonComponent("Ranger pets","Terrestrial 1")=="pets");
         assert(Semantics::ComparisonComponent("Revenant legends","Aquatic 2")=="legends");
+        for(const auto* group:{"Revenant stances","Terrestrial first stance","Terrestrial second stance",
+                               "Aquatic first stance","Aquatic second stance"}){
+            assert(IsStanceComparisonGroup(group));
+            assert(Semantics::ComparisonComponent(group,"Utilities","Revenant")=="legends");
+        }
     }
     // The new graph has a single Stances owner for both environments and
     // preserves exact native evidence across flat and portable boundaries.

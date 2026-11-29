@@ -422,6 +422,24 @@ int case_native_library(int,char**) {
         assert(C::ImportComponent(manualComponent,kind,imported,error)&&imported.data==typed->data);
         auto wrong=manualComponent;wrong["data"]["rev_second_skills"]["context"][1]=6;
         assert(!C::ImportComponent(wrong,kind,imported,error));
+        // Sparse positional guide evidence must survive typed SQLite,
+        // single-Loadout portable interchange and an exact archive restore.
+        auto sparse=reopenedManual;
+        auto* sparsePart=C::Find(sparse.loadouts,"legends",id);
+        sparsePart->data["skills"]=Json{{"utilities",Json::array({nullptr,0,105})}};
+        const auto sparseOriginal=sparsePart->data;
+        assert(repo.Commit(reopenedManual,sparse)==4);
+        auto sparseStored=reopened.Read();
+        assert(C::Find(sparseStored.loadouts,"legends",id)->data==sparseOriginal);
+        assert(C::ExportPortableLoadout(sparseStored.loadouts,"contextual",single,error));
+        C::Document sparseGraph;
+        assert(C::ImportPortableLoadout(sparseGraph,single,"single-sparse",error));
+        const auto sparseId=C::FindLoadout(sparseGraph,"single-sparse")->refs.at("legends");
+        auto* sparseCopy=C::Find(sparseGraph,"legends",sparseId);
+        assert(sparseCopy->data==sparseOriginal);
+        assert(AlterEgo::SkillEdit::TransitionStanceContext(sparseCopy->data,Json::array({1,6,3,4}),34,34));
+        assert(AlterEgo::SkillEdit::TransitionStanceContext(sparseCopy->data,Json::array({1,2,3,4}),34,34));
+        assert(sparseCopy->data==sparseOriginal);
     }
     // The external build-link protocol must preserve both pairs and the six
     // inactive utility palette IDs independently of the active skill bars.
