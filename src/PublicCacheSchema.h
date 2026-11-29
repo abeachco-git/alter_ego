@@ -59,6 +59,23 @@ CREATE TABLE skin_restrictions(skin_id INTEGER NOT NULL REFERENCES skins(id) ON 
     ordinal INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(skin_id,ordinal)) STRICT;
 CREATE TABLE skin_dye_materials(skin_id INTEGER NOT NULL REFERENCES skins(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(skin_id,ordinal)) STRICT;
+-- Source dye IDs may be unstable; these are observations, not defaults
+-- inferred for appearance rendering. Each field retains its own watermark.
+CREATE TABLE skin_extra_snapshots(skin_id INTEGER NOT NULL REFERENCES skins(id) ON DELETE CASCADE,
+    field TEXT NOT NULL CHECK(field IN ('description','damage_type','default_dyes','dye_overrides')),
+    observed_at INTEGER NOT NULL CHECK(observed_at>=0), text_value TEXT,
+    CHECK((field IN ('description','damage_type') AND text_value IS NOT NULL) OR
+          (field IN ('default_dyes','dye_overrides') AND text_value IS NULL)),
+    PRIMARY KEY(skin_id,field)) STRICT;
+CREATE TABLE skin_dye_layouts(skin_id INTEGER NOT NULL,field TEXT NOT NULL CHECK(field IN ('default_dyes','dye_overrides')),
+    variant TEXT NOT NULL CHECK(length(variant)<=64), PRIMARY KEY(skin_id,field,variant),
+    FOREIGN KEY(skin_id,field) REFERENCES skin_extra_snapshots(skin_id,field) ON DELETE CASCADE) STRICT;
+CREATE TABLE skin_dye_slots(skin_id INTEGER NOT NULL,field TEXT NOT NULL,variant TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 3), usable INTEGER NOT NULL CHECK(usable IN (0,1)),
+    color_id INTEGER CHECK(color_id BETWEEN 0 AND 4294967295), material TEXT,
+    CHECK(usable=1 OR (color_id IS NULL AND material IS NULL)),
+    PRIMARY KEY(skin_id,field,variant,ordinal),
+    FOREIGN KEY(skin_id,field,variant) REFERENCES skin_dye_layouts(skin_id,field,variant) ON DELETE CASCADE) STRICT;
 CREATE TABLE commerce_skin_items(skin_id INTEGER NOT NULL, item_id INTEGER NOT NULL,
     ordinal INTEGER NOT NULL, PRIMARY KEY(skin_id,item_id), UNIQUE(skin_id,ordinal)) STRICT;
 CREATE TABLE commerce_vendor_prices(skin_id INTEGER PRIMARY KEY, copper INTEGER NOT NULL) STRICT;
@@ -186,6 +203,22 @@ CREATE TABLE reference_record_watermarks(dataset TEXT NOT NULL,
     id INTEGER NOT NULL CHECK(id BETWEEN 0 AND 4294967295),
     request_at INTEGER NOT NULL CHECK(request_at>0), PRIMARY KEY(dataset,id)) STRICT;
 CREATE TABLE public_professions(id TEXT PRIMARY KEY,code INTEGER NOT NULL CHECK(code BETWEEN 1 AND 9),name TEXT NOT NULL,icon TEXT NOT NULL,icon_big TEXT NOT NULL,schema_version TEXT NOT NULL) STRICT;
+CREATE TABLE public_profession_extra_snapshots(profession TEXT NOT NULL REFERENCES public_professions(id) ON DELETE CASCADE,
+    field TEXT NOT NULL CHECK(field IN ('training','flags','skills')), observed_at INTEGER NOT NULL CHECK(observed_at>0),
+    PRIMARY KEY(profession,field)) STRICT;
+CREATE TABLE public_profession_training(profession TEXT NOT NULL REFERENCES public_professions(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), training_id INTEGER NOT NULL CHECK(training_id BETWEEN 0 AND 4294967295),
+    category TEXT NOT NULL, name TEXT NOT NULL, track_known INTEGER NOT NULL CHECK(track_known IN (0,1)), PRIMARY KEY(profession,ordinal)) STRICT;
+CREATE TABLE public_profession_training_steps(profession TEXT NOT NULL,training_ordinal INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), cost INTEGER NOT NULL CHECK(cost BETWEEN 0 AND 4294967295),
+    type TEXT NOT NULL, skill_id INTEGER CHECK(skill_id BETWEEN 0 AND 4294967295),trait_id INTEGER CHECK(trait_id BETWEEN 0 AND 4294967295),
+    PRIMARY KEY(profession,training_ordinal,ordinal),
+    FOREIGN KEY(profession,training_ordinal) REFERENCES public_profession_training(profession,ordinal) ON DELETE CASCADE) STRICT;
+CREATE TABLE public_profession_flags(profession TEXT NOT NULL REFERENCES public_professions(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0),flag TEXT NOT NULL,PRIMARY KEY(profession,ordinal)) STRICT;
+CREATE TABLE public_profession_skills(profession TEXT NOT NULL REFERENCES public_professions(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0),skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 0 AND 4294967295),
+    slot TEXT,type TEXT,source TEXT,PRIMARY KEY(profession,ordinal)) STRICT;
 CREATE TABLE public_profession_specs(profession TEXT NOT NULL REFERENCES public_professions(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,spec INTEGER NOT NULL CHECK(spec BETWEEN 1 AND 4294967295),PRIMARY KEY(profession,ordinal),UNIQUE(profession,spec)) STRICT;
 CREATE TABLE public_profession_palettes(profession TEXT NOT NULL REFERENCES public_professions(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,palette INTEGER NOT NULL CHECK(palette BETWEEN 0 AND 65535),skill INTEGER NOT NULL CHECK(skill BETWEEN 1 AND 4294967295),PRIMARY KEY(profession,ordinal)) STRICT;
 CREATE TABLE public_profession_weapons(profession TEXT NOT NULL REFERENCES public_professions(id) ON DELETE CASCADE,weapon TEXT NOT NULL,specialization INTEGER NOT NULL CHECK(specialization BETWEEN 0 AND 4294967295),PRIMARY KEY(profession,weapon)) STRICT;

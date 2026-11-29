@@ -250,6 +250,11 @@ int case_database_core(int, char**) {
         {
             AlterEgo::Cache::PublicCacheConnection db((root/"cache.db").string(),AlterEgo::Database::Connection::OpenMode::Create);
             auto raw=P::Json::parse(R"({"id":"Elementalist","code":6,"name":"Elementalist","icon":"small","icon_big":"big","specializations":[1,2],"skills_by_palette":[[100,10],[100,11],[101,11]],"weapons":{"Dagger":{"flags":["Mainhand","Offhand"],"skills":[{"id":1001,"slot":"Weapon_1","attunement":"Fire"},{"id":1002,"slot":"Weapon_1","attunement":"Water"},{"id":1003,"slot":"Weapon_3","offhand":"Pistol"}]}}})");
+            raw["flags"]=P::Json::array({"NoWeaponSwap"});
+            raw["skills"]=P::Json::array({{{"id",10},{"slot","Utility"},{"type","Utility"},{"source","Other"}}});
+            raw["training"]=P::Json::array({{{"id",2},{"category","Skills"},{"name","Training"},
+                {"track",P::Json::array({{{"cost",0},{"type","Skill"},{"skill_id",10}},{{"cost",4},{"type","Trait"},{"trait_id",11}}})}},
+                {{"id",3},{"category","Specializations"},{"name","Empty"},{"track",P::Json::array()}}});
             const auto r=P::Parse("Elementalist",raw);
             assert(r.paletteToSkill.at(100)==11&&r.skillToPalette.at(11)==101&&r.ambiguousPalettes.count(100)&&r.ambiguousSkills.count(11));
             assert(r.weapons.at("Dagger").attunement_skills.at("Fire")[0]==1001&&r.weapons.at("Dagger").attunement_skills.at("Water")[0]==1002);
@@ -259,6 +264,7 @@ int case_database_core(int, char**) {
             assert(projected.weapons.at("Dagger").attunement_skills.at("Fire")[0]==1004&&projected.ambiguousWeaponSlots.size()==1);
             {AlterEgo::Database::Transaction tx(db);AlterEgo::PublicCatalog::MarkAttempt(db,P::Key("Elementalist")+"_attempt",100);P::Store(db,r,100);tx.Commit();}
             assert(P::ReadStamps(db,"Elementalist").attempt==0);
+            assert(P::ReadExtras(db,"Elementalist")==r.extras);
             auto stored=P::Read(db,"Elementalist");
             assert(stored&&stored->palettes==r.palettes&&stored->paletteToSkill==r.paletteToSkill&&stored->skillToPalette==r.skillToPalette);
             assert(stored->weapons.at("Dagger").dual_wield.at("Pistol")==1003&&P::ReadStamps(db,"Elementalist").success==100);
@@ -269,6 +275,12 @@ int case_database_core(int, char**) {
             malformed=raw;malformed.erase("weapons");assert(reject([&]{P::Parse("Elementalist",malformed);}));
             assert(reject([&]{AlterEgo::Database::Transaction tx(db);P::Store(db,r,99);tx.Commit();}));
             assert(P::Read(db,"Elementalist")->info.icon_big_url=="big");
+            auto sparse=raw;sparse.erase("training");sparse["flags"]=P::Json::array();
+            {DB::Transaction tx(db);P::Store(db,P::Parse("Elementalist",sparse),101);tx.Commit();}
+            auto retained=P::ReadExtras(db,"Elementalist");
+            assert(retained.at("training")==r.extras.at("training")&&retained.at("flags").empty());
+            auto invalidTrack=raw;invalidTrack["training"][0]["track"][0]["cost"]=-1;
+            assert(reject([&]{P::Parse("Elementalist",invalidTrack);}));
             assert(!P::Due({100,0},100+AlterEgo::PublicCatalog::Week-1,false));
             assert(P::Due({100,0},100+AlterEgo::PublicCatalog::Week,false));
             assert(!P::Due({0,100},101,false)&&P::Due({0,100},101,true));
@@ -826,7 +838,7 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==59);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==67);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
     }
@@ -886,7 +898,9 @@ int case_database_core(int, char**) {
             {"flags",J::array()},{"restrictions",J::array()},{"details",{{"type","Shortbow"},{"damage_type","Physical"}}}};
         const J unnamedArmor={{"id",681},{"name",""},{"type","Armor"},{"rarity","Basic"},
             {"details",{{"type","Shoulders"},{"weight_class","Medium"},{"dye_slots",{{"default",J::array({J{{"color_id",15},{"material","metal"}},J{{"color_id",438},{"material","metal"}},nullptr,nullptr})}}}}}};
-        auto weapon=Cache::SkinObservation(unnamed),armor=Cache::SkinObservation(unnamedArmor);
+        auto armorRaw=unnamedArmor;armorRaw["description"]="";
+        armorRaw["details"]["dye_slots"]["overrides"]={{"AsuraMale",J::array({nullptr,J{{"color_id",0},{"material","cloth"}}})},{"HumanFemale",J::array()}};
+        auto weapon=Cache::SkinObservation(unnamed),armor=Cache::SkinObservation(armorRaw);
         assert(weapon.at("name")==""&&weapon.at("subtype")=="Shortbow");
         assert(armor.at("name")==""&&armor.at("dye_slot_count")==2);
         Cache::SkinRequestStamps coldStamps{{42,100},{5353,100},{681,100}};
@@ -894,6 +908,24 @@ int case_database_core(int, char**) {
         auto cold=Cache::ReadSkins(coldRoot,P::Catalog);assert(cold&&cold->size()==3);
         bool foundUnnamed=false;for(const auto& row:*cold)if(row.at("id")==5353){foundUnnamed=true;assert(row.at("name")==""&&row.at("subtype")=="Shortbow");}
         assert(foundUnnamed);
+        {
+            DB::Connection db(AlterEgo::Storage::Paths(coldRoot).PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+            auto extras=Cache::ReadSkinExtras(db,681);
+            assert(extras.at("description")==""&&extras.at("default_dyes")==armor.at("default_dyes")&&extras.at("dye_overrides")==armor.at("dye_overrides"));
+            assert(Cache::ReadSkinExtras(db,5353).at("damage_type")=="Physical");
+            auto narrow=armor;narrow.erase("default_dyes");narrow.erase("dye_overrides");narrow["description"]="new";
+            Cache::SkinRequestStamps newerStamp{{681,300}},olderStamp{{681,200}};
+            assert(Cache::WriteSkins(coldRoot,P::Fashion,J::array({narrow}),&newerStamp));
+            auto stale=armor;stale["description"]="old";
+            assert(Cache::WriteSkins(coldRoot,P::Catalog,J::array({stale}),&olderStamp));
+            extras=Cache::ReadSkinExtras(db,681);
+            assert(extras.at("description")=="new"&&extras.at("dye_overrides")==armor.at("dye_overrides"));
+            auto invalidExtra=armor;invalidExtra["default_dyes"]=J::array({J{{"color_id",-1}}});
+            Cache::SkinRequestStamps latestExtra{{681,400}};
+            assert(!Cache::WriteSkins(coldRoot,P::Fashion,J::array({invalidExtra}),&latestExtra));
+            assert(Cache::ReadSkinExtras(db,681)==extras);
+            db.Verify();
+        }
         for(const auto* field:{"name","id","type"}){auto bad=unnamed;bad.erase(field);bool rejected=false;try{(void)Cache::SkinObservation(bad);}catch(...){rejected=true;}assert(rejected);}
         auto bad=unnamed;bad["name"]=nullptr;bool rejected=false;try{(void)Cache::SkinObservation(bad);}catch(...){rejected=true;}assert(rejected);
         Cache::OwnershipSnapshot owned;owned.fetchedAt=100;owned.ids={42,43};

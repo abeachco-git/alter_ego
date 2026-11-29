@@ -20,6 +20,7 @@ on:
       - 'src/ItemMetadataCache.h'
       - 'src/PublicCacheSchema.h'
       - 'src/SkinDataCache.h'
+      - 'src/ProfessionMetadataCore.h'
       - 'src/AchievementDefinitionCore.h'
       - 'src/AchievementCatalogCache.h'
       - 'tests/CMakeLists.txt'

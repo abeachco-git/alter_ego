@@ -110,7 +110,9 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             RequireSeed(ids==std::set<std::string>(names.begin(),names.end()),"Incomplete profession IDs");
             MatchStrings(db,"SELECT id FROM public_professions WHERE schema_version='2019-12-19T00:00:00.000Z'",ids);
             RequireSeed(db.Scalar("SELECT count(*) FROM public_professions")==9,"Unexpected profession rows");
-            for(const auto& id:ids)FreshAt(db,ProfessionMetadata::Key(id),stamp,stamp);
+            for(const auto& id:ids){FreshAt(db,ProfessionMetadata::Key(id),stamp,stamp);(void)ProfessionMetadata::ReadExtras(db,id);}
+            auto extra=db.Prepare("SELECT count(*) FROM public_profession_extra_snapshots WHERE observed_at<>?");
+            extra.Bind(1,stamp/1000000);RequireSeed(extra.Step()&&extra.Integer(0)==0,"Invalid profession extra watermark");
             continue;
         }
         auto ids=SeedIds(row.at("ids"));
@@ -150,6 +152,9 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             auto q=db.Prepare("SELECT count(*) FROM skins WHERE catalog<>1 OR fashion<>0 OR common_verified_at<? OR common_verified_at>? OR catalog_verified_at<? OR catalog_verified_at>? OR (dye_verified_at<>0 AND (dye_verified_at<? OR dye_verified_at>?))");
             for(int i=1;i<=6;++i)q.Bind(i,i%2?opened:closed);
             RequireSeed(q.Step()&&q.Integer(0)==0,"Invalid skin evidence");
+            auto extra=db.Prepare("SELECT count(*) FROM skin_extra_snapshots WHERE observed_at<? OR observed_at>?");
+            extra.Bind(1,opened);extra.Bind(2,closed);RequireSeed(extra.Step()&&extra.Integer(0)==0,"Invalid skin extra watermark");
+            RequireSeed(db.Scalar("SELECT count(*) FROM skin_dye_layouts WHERE (field='default_dyes' AND variant<>'') OR (field='dye_overrides' AND variant='')")==0,"Invalid skin layout identity");
             FreshAt(db,"skin_catalog",opened,opened);FreshAt(db,"public_skins",opened,opened);
         }else if(key=="achievements"){
             RequireSeed(db.Scalar("SELECT count(*) FROM achievement_definitions d WHERE tiers_known<>1 OR max_count<>coalesce((SELECT max(required_count) FROM achievement_tiers t WHERE t.id=d.id),0) OR total_ap<>coalesce((SELECT sum(points) FROM achievement_tiers t WHERE t.id=d.id),0) OR (rewards_known=0 AND EXISTS(SELECT 1 FROM achievement_rewards r WHERE r.id=d.id))")==0,"Invalid achievement tier/reward coverage");

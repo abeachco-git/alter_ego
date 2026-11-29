@@ -10,6 +10,32 @@ using SkinJson=nlohmann::json;
 using SkinRequestStamps=std::map<uint32_t,int64_t>;
 // Serialize durable row merges and both live projections; never held during HTTP.
 inline std::mutex& SkinPublicationMutex(){static std::mutex m;return m;}
+inline SkinJson SkinDyeSlots(const SkinJson& slots){
+    if(!slots.is_array()||slots.size()>4)throw std::runtime_error("Invalid dye slots");
+    SkinJson result=SkinJson::array();
+    for(const auto& slot:slots){
+        if(slot.is_null()){result.push_back(nullptr);continue;}
+        if(!slot.is_object())throw std::runtime_error("Invalid dye slot");
+        SkinJson v=SkinJson::object();
+        if(slot.contains("color_id"))v["color_id"]=ReferenceId(slot.at("color_id"));
+        if(slot.contains("material"))v["material"]=ReferenceExtras::Text(slot.at("material"));
+        result.push_back(std::move(v));
+    }
+    return result;
+}
+inline SkinJson SkinDyeOverrides(const SkinJson& overrides){
+    if(!overrides.is_object()||overrides.size()>32)throw std::runtime_error("Invalid dye overrides");
+    SkinJson result=SkinJson::object();
+    for(const auto& [variant,slots]:overrides.items()){
+        if(variant.empty()||variant.size()>64)throw std::runtime_error("Invalid dye variant");
+        result[variant]=SkinDyeSlots(slots);
+    }
+    return result;
+}
+inline SkinJson SkinText(const SkinJson& v){
+    if(!v.is_string()||v.get_ref<const std::string&>().size()>8192)throw std::runtime_error("Invalid skin text");
+    return v;
+}
 inline SkinJson SkinObservation(const SkinJson& raw){
     const auto id=ReferenceId(raw.at("id"));
     const auto name=raw.at("name").get<std::string>();
@@ -23,13 +49,17 @@ inline SkinJson SkinObservation(const SkinJson& raw){
         if(raw.contains(key))row[key]=raw.at(key).get<std::vector<std::string>>();
         else row[key]=SkinJson::array();
     }
+    if(raw.contains("description"))row["description"]=SkinText(raw.at("description"));
     if(raw.contains("details")&&raw.at("details").is_object()){
         const auto& d=raw.at("details");
         row["subtype"]=d.value("type",std::string{});
         row["weight_class"]=d.value("weight_class",std::string{});
+        if(d.contains("damage_type"))row["damage_type"]=SkinText(d.at("damage_type"));
+        if(d.contains("dye_slots")&&d.at("dye_slots").is_object()&&d.at("dye_slots").contains("overrides"))
+            row["dye_overrides"]=SkinDyeOverrides(d.at("dye_slots").at("overrides"));
         if(d.contains("dye_slots")&&d.at("dye_slots").is_object()&&d.at("dye_slots").contains("default")){
             const auto& slots=d.at("dye_slots").at("default");
-            if(!slots.is_array()||slots.size()>4)throw std::runtime_error("Invalid dye slots");
+            row["default_dyes"]=SkinDyeSlots(slots);
             int count=0;auto materials=SkinJson::array();
             for(const auto& slot:slots){
                 if(slot.is_null())materials.push_back("");
@@ -39,6 +69,63 @@ inline SkinJson SkinObservation(const SkinJson& raw){
         }
     }
     return row;
+}
+// SQL-only extra fields shared by Catalog, Fashion and seed. Preserve absent
+// versus explicit empty layouts; reject older observations independently.
+inline void StoreSkinExtras(Database::Connection& db,uint32_t id,const SkinJson& row,int64_t stamp){
+    auto prior=db.Prepare("SELECT observed_at FROM skin_extra_snapshots WHERE skin_id=? AND field=?");
+    auto erase=db.Prepare("DELETE FROM skin_extra_snapshots WHERE skin_id=? AND field=?");
+    auto head=db.Prepare("INSERT INTO skin_extra_snapshots VALUES(?,?,?,?)");
+    auto layout=db.Prepare("INSERT INTO skin_dye_layouts VALUES(?,?,?)");
+    auto slot=db.Prepare("INSERT INTO skin_dye_slots VALUES(?,?,?,?,?,?,?)");
+    for(const char* key:{"description","damage_type","default_dyes","dye_overrides"}){
+        if(!row.contains(key))continue;
+        const std::string field(key);
+        prior.Bind(1,id);prior.Bind(2,field);const bool stale=prior.Step()&&prior.Integer(0)>=stamp;
+        prior.Reset();if(stale)continue;
+        const bool text=field=="description"||field=="damage_type";
+        SkinJson v=text?SkinText(row.at(key)):field=="default_dyes"?SkinDyeSlots(row.at(key)):SkinDyeOverrides(row.at(key));
+        erase.Bind(1,id);erase.Bind(2,field);erase.Execute();erase.Reset();
+        head.Bind(1,id);head.Bind(2,field);head.Bind(3,stamp);
+        if(text)head.Bind(4,v.get<std::string>());else head.BindNull(4);
+        head.Execute();head.Reset();
+        if(text)continue;
+        auto put=[&](const std::string& variant,const SkinJson& slots){
+            layout.Bind(1,id);layout.Bind(2,field);layout.Bind(3,variant);layout.Execute();layout.Reset();
+            int ordinal=0;
+            for(const auto& s:slots){
+                slot.Bind(1,id);slot.Bind(2,field);slot.Bind(3,variant);slot.Bind(4,ordinal++);slot.Bind(5,!s.is_null());
+                if(!s.is_null()&&s.contains("color_id"))slot.Bind(6,s.at("color_id").get<uint32_t>());else slot.BindNull(6);
+                if(!s.is_null()&&s.contains("material"))slot.Bind(7,s.at("material").get<std::string>());else slot.BindNull(7);
+                slot.Execute();slot.Reset();
+            }
+        };
+        if(field=="default_dyes")put("",v);
+        else for(const auto& [variant,slots]:v.items())put(variant,slots);
+    }
+}
+inline SkinJson ReadSkinExtras(Database::Connection& db,uint32_t id){
+    SkinJson out=SkinJson::object();
+    auto head=db.Prepare("SELECT field,text_value FROM skin_extra_snapshots WHERE skin_id=?");head.Bind(1,id);
+    while(head.Step()){
+        auto key=head.Text(0);
+        if(!head.IsNull(1))out[key]=head.Text(1);
+        else out[key]=key=="default_dyes"?SkinJson::array():SkinJson::object();
+    }
+    auto layouts=db.Prepare("SELECT field,variant FROM skin_dye_layouts WHERE skin_id=?");layouts.Bind(1,id);
+    while(layouts.Step())if(layouts.Text(0)=="dye_overrides")out.at("dye_overrides")[layouts.Text(1)]=SkinJson::array();
+    auto slots=db.Prepare("SELECT field,variant,usable,color_id,material FROM skin_dye_slots WHERE skin_id=? ORDER BY field,variant,ordinal");slots.Bind(1,id);
+    while(slots.Step()){
+        SkinJson v=nullptr;
+        if(slots.Integer(2)){
+            v=SkinJson::object();
+            if(!slots.IsNull(3))v["color_id"]=slots.Integer(3);
+            if(!slots.IsNull(4))v["material"]=slots.Text(4);
+        }
+        if(slots.Text(0)=="default_dyes")out.at("default_dyes").push_back(std::move(v));
+        else out.at("dye_overrides").at(slots.Text(1)).push_back(std::move(v));
+    }
+    return out;
 }
 // Return canonical values, including fields owned by the other projection.
 inline SkinJson CommittedSkin(Database::Connection& db,uint32_t id){
@@ -134,6 +221,8 @@ inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,con
         upsert.Bind(9,catalog);upsert.Bind(10,!catalog);
         upsert.Bind(11,stamp);upsert.Bind(12,catalogFields?stamp:0);upsert.Bind(13,dyeFields?stamp:0);
         upsert.Execute();upsert.Reset();
+        if(r.contains("description")||r.contains("damage_type")||r.contains("default_dyes")||r.contains("dye_overrides"))
+            StoreSkinExtras(db,id,r,stamp);
         if(catalogFields) {
             children(id,r,"flags",flagsDelete,flagsInsert);
             children(id,r,"restrictions",restrictionsDelete,restrictionsInsert);

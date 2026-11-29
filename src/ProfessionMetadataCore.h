@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <tuple>
 #include "ProfessionMetadataTypes.h"
+#include "ReferenceExtras.h"
 namespace AlterEgo {
 namespace ProfessionMetadata {
 using Json=nlohmann::json;
@@ -27,10 +28,44 @@ struct Weapon{
     std::vector<std::string> flags;
     std::vector<WeaponSkill> skills;
 };
+inline Json ExtraFields(const Json& raw){
+    Json out=Json::object();
+    for(const char* key:{"flags","skills","training"}){
+        if(!raw.contains(key))continue;
+        const auto& values=raw.at(key);
+        if(!values.is_array()||values.size()>4096)throw std::runtime_error("Invalid profession extra list");
+        auto& dst=out[key]=Json::array();
+        for(const auto& v:values){
+            const std::string field(key);
+            if(field=="flags"){dst.push_back(ReferenceExtras::Text(v));continue;}
+            Json row={{"id",Number(v.at("id"),true)}};
+            auto text=[&](const char* name){if(v.contains(name))row[name]=ReferenceExtras::Text(v.at(name));};
+            if(field=="skills"){
+                for(const char* name:{"slot","type","source"})text(name);
+            }else{
+                row["category"]=ReferenceExtras::Text(v.at("category"));
+                row["name"]=ReferenceExtras::Text(v.at("name"));
+                if(v.contains("track")){
+                    const auto& steps=v.at("track");
+                    if(!steps.is_array()||steps.size()>4096)throw std::runtime_error("Invalid training track");
+                    row["track"]=Json::array();
+                    for(const auto& step:steps){
+                        Json s={{"cost",Number(step.at("cost"),true)},{"type",ReferenceExtras::Text(step.at("type"))}};
+                        for(const char* name:{"skill_id","trait_id"})if(step.contains(name))s[name]=Number(step.at(name),true);
+                        row["track"].push_back(std::move(s));
+                    }
+                }
+            }
+            dst.push_back(std::move(row));
+        }
+    }
+    return out;
+}
 struct Record{
     std::string id;
     uint32_t code=0;
     ProfessionInfo info;
+    Json extras=Json::object(); // transient validated source fields
     // Ordered raw pairs preserve legitimate aliases and legacy mapping order.
     std::vector<std::pair<uint16_t,uint32_t>> palettes;
     std::map<std::string,Weapon> weaponRows;
@@ -104,17 +139,85 @@ inline Record Parse(const std::string& expected,const Json& raw){
         for(const auto& skill:row.at("skills"))w.skills.push_back({Number(skill.at("id")),skill.at("slot").get<std::string>(),Text(skill,"offhand"),Text(skill,"attunement")});
         r.weaponRows.emplace(name,std::move(w));
     }
+    r.extras=ExtraFields(raw);
     Project(r);return r;
 }
 struct Stamps{int64_t success=0,attempt=0;};
 inline bool Due(const Stamps& s,int64_t now,bool manual){return PublicCatalog::Due(s.success,s.attempt,now,manual,PublicCatalog::BalanceMetadataAge);}
 inline Stamps ReadStamps(Database::Connection& db,const std::string& prof){const auto key=Key(prof);return {PublicCatalog::Fresh(db,key),PublicCatalog::Fresh(db,key+"_attempt")};}
+inline void StoreExtras(Database::Connection& db,const Record& r,int64_t stamp){
+    const auto extras=ExtraFields(r.extras);
+    auto mark=db.Prepare("INSERT INTO public_profession_extra_snapshots VALUES(?,?,?) ON CONFLICT(profession,field) DO UPDATE SET observed_at=excluded.observed_at");
+    auto flag=db.Prepare("INSERT INTO public_profession_flags VALUES(?,?,?)");
+    auto skill=db.Prepare("INSERT INTO public_profession_skills VALUES(?,?,?,?,?,?)");
+    auto train=db.Prepare("INSERT INTO public_profession_training VALUES(?,?,?,?,?,?)");
+    auto step=db.Prepare("INSERT INTO public_profession_training_steps VALUES(?,?,?,?,?,?,?)");
+    for(const auto& [field,rows]:extras.items()){
+        auto del=db.Prepare(field=="flags"?"DELETE FROM public_profession_flags WHERE profession=?":
+            field=="skills"?"DELETE FROM public_profession_skills WHERE profession=?":"DELETE FROM public_profession_training WHERE profession=?");
+        del.Bind(1,r.id);del.Execute();
+        mark.Bind(1,r.id);mark.Bind(2,field);mark.Bind(3,stamp);mark.Execute();mark.Reset();
+        int ordinal=0;
+        for(const auto& row:rows){
+            if(field=="flags"){
+                flag.Bind(1,r.id);flag.Bind(2,ordinal++);flag.Bind(3,row.get<std::string>());flag.Execute();flag.Reset();
+            }else if(field=="skills"){
+                skill.Bind(1,r.id);skill.Bind(2,ordinal++);skill.Bind(3,row.at("id").get<uint32_t>());
+                int col=4;for(const char* key:{"slot","type","source"}){if(row.contains(key))skill.Bind(col,row.at(key).get<std::string>());else skill.BindNull(col);++col;}
+                skill.Execute();skill.Reset();
+            }else{
+                train.Bind(1,r.id);train.Bind(2,ordinal);train.Bind(3,row.at("id").get<uint32_t>());
+                train.Bind(4,row.at("category").get<std::string>());train.Bind(5,row.at("name").get<std::string>());
+                train.Bind(6,int(row.contains("track")));train.Execute();train.Reset();
+                int index=0;
+                for(const auto& s:row.value("track",Json::array())){
+                    step.Bind(1,r.id);step.Bind(2,ordinal);step.Bind(3,index++);step.Bind(4,s.at("cost").get<uint32_t>());step.Bind(5,s.at("type").get<std::string>());
+                    if(s.contains("skill_id"))step.Bind(6,s.at("skill_id").get<uint32_t>());else step.BindNull(6);
+                    if(s.contains("trait_id"))step.Bind(7,s.at("trait_id").get<uint32_t>());else step.BindNull(7);
+                    step.Execute();step.Reset();
+                }
+                ++ordinal;
+            }
+        }
+    }
+}
+inline Json ReadExtras(Database::Connection& db,const std::string& id){
+    Json out=Json::object();
+    auto mark=db.Prepare("SELECT field FROM public_profession_extra_snapshots WHERE profession=?");mark.Bind(1,id);
+    while(mark.Step())out[mark.Text(0)]=Json::array();
+    auto flag=db.Prepare("SELECT flag FROM public_profession_flags WHERE profession=? ORDER BY ordinal");flag.Bind(1,id);
+    while(flag.Step())out.at("flags").push_back(flag.Text(0));
+    auto skill=db.Prepare("SELECT skill_id,slot,type,source FROM public_profession_skills WHERE profession=? ORDER BY ordinal");skill.Bind(1,id);
+    while(skill.Step()){
+        Json v={{"id",skill.Integer(0)}};int col=1;
+        for(const char* key:{"slot","type","source"}){if(!skill.IsNull(col))v[key]=skill.Text(col);++col;}
+        out.at("skills").push_back(std::move(v));
+    }
+    auto train=db.Prepare("SELECT ordinal,training_id,category,name,track_known FROM public_profession_training WHERE profession=? ORDER BY ordinal");train.Bind(1,id);
+    while(train.Step()){
+        Json v={{"id",train.Integer(1)},{"category",train.Text(2)},{"name",train.Text(3)}};
+        if(train.Integer(4))v["track"]=Json::array();
+        out.at("training").push_back(std::move(v));
+    }
+    auto step=db.Prepare("SELECT training_ordinal,cost,type,skill_id,trait_id FROM public_profession_training_steps WHERE profession=? ORDER BY training_ordinal,ordinal");step.Bind(1,id);
+    while(step.Step()){
+        Json v={{"cost",step.Integer(1)},{"type",step.Text(2)}};
+        if(!step.IsNull(3))v["skill_id"]=step.Integer(3);
+        if(!step.IsNull(4))v["trait_id"]=step.Integer(4);
+        out.at("training").at(static_cast<size_t>(step.Integer(0))).at("track").push_back(std::move(v));
+    }
+    return ExtraFields(out);
+}
 // Call within the cache transaction. Existing snapshots survive any failure.
 inline void Store(Database::Connection& db,const Record& record,int64_t stamp){
     auto r=record;Project(r);
     if(stamp<=0||stamp<ReadStamps(db,r.id).success)throw std::runtime_error("Older profession snapshot");
-    auto del=db.Prepare("DELETE FROM public_professions WHERE id=?");del.Bind(1,r.id);del.Execute();
-    auto p=db.Prepare("INSERT INTO public_professions VALUES(?,?,?,?,?,?)");
+    // Replace the mandatory projection without cascading away independently
+    // retained optional observations missing from this response.
+    for(const char* sql:{"DELETE FROM public_profession_specs WHERE profession=?","DELETE FROM public_profession_palettes WHERE profession=?","DELETE FROM public_profession_weapons WHERE profession=?"}){
+        auto del=db.Prepare(sql);del.Bind(1,r.id);del.Execute();
+    }
+    auto p=db.Prepare("INSERT INTO public_professions VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET code=excluded.code,name=excluded.name,icon=excluded.icon,icon_big=excluded.icon_big,schema_version=excluded.schema_version");
     p.Bind(1,r.id);p.Bind(2,r.code);p.Bind(3,r.info.name);p.Bind(4,r.info.icon_url);p.Bind(5,r.info.icon_big_url);p.Bind(6,std::string(Schema));p.Execute();
     auto spec=db.Prepare("INSERT INTO public_profession_specs VALUES(?,?,?)");int ordinal=0;
     for(auto id:r.info.specialization_ids){spec.Bind(1,r.id);spec.Bind(2,ordinal++);spec.Bind(3,id);spec.Execute();spec.Reset();}
@@ -129,6 +232,7 @@ inline void Store(Database::Connection& db,const Record& record,int64_t stamp){
         ordinal=0;
         for(const auto& s:w.skills){skill.Bind(1,r.id);skill.Bind(2,name);skill.Bind(3,ordinal++);skill.Bind(4,s.id);skill.Bind(5,s.slot);skill.Bind(6,s.offhand);skill.Bind(7,s.attunement);skill.Execute();skill.Reset();}
     }
+    StoreExtras(db,r,stamp);
     PublicCatalog::Mark(db,Key(r.id),stamp);
     auto clearAttempt=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");
     clearAttempt.Bind(1,Key(r.id)+"_attempt");clearAttempt.Execute();

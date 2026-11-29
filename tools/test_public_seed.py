@@ -30,6 +30,8 @@ records += [
      "skills_request_us": stamp+5, "skills": [{"id": 100, "name": "Invoke", "professions": ["Revenant"], "description": "<c>Invocation</c>"}]},
     {"kind": "professions", "request_us": stamp+6, "index": professions,
      "rows": [{"id": name, "code": i+1, "name": name, "specializations": [i+1],
+               "flags": [], "skills": [{"id": 100, "type": "Profession"}],
+               "training": [{"id": 1, "category": "Skills", "name": "Track", "track": [{"cost": 0, "type": "Skill", "skill_id": 100}]}],
                "skills_by_palette": [[1, 100]], "weapons": {"Sword": {"flags": ["Mainhand"], "skills": [{"id": 100, "slot": "Weapon_1"}]}}}
               for i, name in enumerate(professions)]},
     {"kind": "currencies", "request_us": stamp+7, "index": [1, 2], "rows": [{"id": 1, "name": "Currency", "order": 1}, {"id": 2, "name": "", "order": 2}]},
@@ -44,8 +46,10 @@ reference_rows = {
     "colors": [{"id": i, "name": "Dye " + str(i), "base_rgb": [1, 2, 3], "item": 42, "categories": [],
                 "fur": {"brightness": -5, "contrast": 1.25, "rgb": [4, 5, 6]}} for i in range(100)],
     "skins": [{"id": 42, "name": "Armor", "type": "Armor", "flags": ["ShowInWardrobe"], "restrictions": [],
-               "details": {"type": "Coat", "weight_class": "Light", "dye_slots": {"default": [{"material": "cloth"}, None]}}},
-              {"id": 43, "name": "", "type": "Weapon", "flags": [], "restrictions": []}],
+               "details": {"type": "Coat", "weight_class": "Light", "dye_slots": {"default": [{"material": "cloth", "color_id": 0}, None],
+                    "overrides": {"HumanMale": [None, {"material": "metal", "color_id": 42}], "AsuraFemale": []}}}},
+              {"id": 43, "name": "", "type": "Weapon", "description": "", "flags": [], "restrictions": [],
+               "details": {"type": "Shortbow", "damage_type": "Physical"}}],
     "achievements": [{"id": 1, "name": "Achievement", "description": "", "requirement": "Do it", "type": "Default",
                       "flags": [], "tiers": [{"count": 1, "points": 2}, {"count": 2, "points": 3}],
                       "point_cap": 0, "locked_text": "", "rewards": [{"type": "Mastery", "id": 42, "region": "Tyria"}],
@@ -121,6 +125,11 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT item_id,categories_known,materials_known FROM reference_dyes WHERE id=0").fetchone() == (42,1,1)
         assert db.execute("SELECT brightness,contrast,r,g,b FROM reference_dye_materials WHERE id=0 AND material='fur'").fetchone() == (-5,1.25,4,5,6)
         assert db.execute("SELECT value FROM skin_dye_materials WHERE skin_id=42 ORDER BY ordinal").fetchall() == [("cloth",),("",)]
+        assert db.execute("SELECT usable,color_id FROM skin_dye_slots WHERE skin_id=42 AND field='default_dyes' ORDER BY ordinal").fetchall() == [(1,0),(0,None)]
+        assert db.execute("SELECT count(*) FROM skin_dye_layouts WHERE skin_id=42 AND field='dye_overrides'").fetchone() == (2,)
+        assert db.execute("SELECT text_value FROM skin_extra_snapshots WHERE skin_id=43 AND field='damage_type'").fetchone() == ("Physical",)
+        assert db.execute("SELECT cost,skill_id,trait_id FROM public_profession_training_steps WHERE profession='Guardian'").fetchone() == (0,100,None)
+        assert db.execute("SELECT count(*) FROM public_profession_extra_snapshots WHERE field='flags'").fetchone() == (9,)
         assert db.execute("SELECT achievement_id FROM achievement_category_members WHERE category_id=1").fetchone() == (1,)
         assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'").fetchone() == (stamp//1000000,)
     # Independent invocation evidence survives an unnamed later enumeration.
