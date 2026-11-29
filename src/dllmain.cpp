@@ -13053,6 +13053,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_AchActiveEventNextCheck=0;
     g_AchActiveEventFetching=false;
     APIDefs = aApi;
+    if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");
     ImGui::SetCurrentContext((ImGuiContext*)APIDefs->ImguiContext);
     ImGui::SetAllocatorFunctions((void* (*)(size_t, void*))APIDefs->ImguiMalloc,
                                  (void(*)(void*, void*))APIDefs->ImguiFree);
@@ -13263,6 +13265,8 @@ void AddonUnload() {
     SaveAchTrackerState();
     AlterEgo::GW2API::SaveItemNameCache();
     AlterEgo::FontManager::Shutdown();
+    if(!AlterEgo::Cache::AccountCacheOwner().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account checkpoint incomplete; committed cache/WAL retained.");
     if(!AlterEgo::NativeLibrary::RuntimeStore().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Library checkpoint incomplete; committed database/WAL retained.");
     APIDefs = nullptr;

@@ -21,6 +21,7 @@
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
 #include "../src/NativeLibraryStore.h"
+#include "../src/NativeInventoryStore.h"
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -54,6 +55,51 @@ void Upgrade(DB::Connection& db, int version) {
 }
 
 int case_database_core(int, char**) {
+    {
+        namespace C=AlterEgo::Cache;
+        Scratch scratch;
+        const auto path=AlterEgo::Storage::Paths(scratch.dir.u8string()).AccountCache();
+        DB::ConnectionOwner<C::AccountCacheConnection> owner;
+        assert(owner.Start(path));
+        assert(!std::filesystem::exists(path));
+        std::filesystem::create_directories(path.parent_path());
+        const auto id=owner.Call(path,DB::Connection::OpenMode::Create,[](DB::Connection& db){
+            assert(db.Scalar("PRAGMA synchronous")==2);
+            db.Exec("INSERT INTO achievement_snapshots VALUES('account',10)");
+            return std::this_thread::get_id();
+        });
+        assert(id!=std::this_thread::get_id());
+        std::thread second([&]{
+            assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+                assert(db.Scalar("SELECT fetched_at FROM achievement_snapshots")==10);
+                return std::this_thread::get_id();
+            })==id);
+        });second.join();
+        bool failed=false;
+        try{
+            owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+                DB::Transaction tx(db);db.Exec("DELETE FROM achievement_snapshots");
+                throw std::runtime_error("injected rollback");
+            });
+        }catch(const std::runtime_error&){failed=true;}
+        assert(failed);
+        assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+            return db.Scalar("SELECT fetched_at FROM achievement_snapshots");
+        })==10);
+        bool wrongPath=false;
+        try{owner.Call(scratch.dir/"other.db",DB::Connection::OpenMode::Create,[](DB::Connection&){});}
+        catch(...){wrongPath=true;}
+        assert(wrongPath&&!std::filesystem::exists(scratch.dir/"other.db"));
+        assert(owner.Close());
+        bool closed=false;
+        try{owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection&){});}catch(...){closed=true;}
+        assert(closed);
+        assert(owner.Start(path));
+        assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+            return db.Scalar("SELECT fetched_at FROM achievement_snapshots");
+        })==10);
+        assert(owner.Close());
+    }
     {
         namespace I=AlterEgo::ItemMetadata;
         namespace R=AlterEgo::RefreshEngine;
@@ -1351,6 +1397,41 @@ int case_database_core(int, char**) {
         assert(!Cache::WriteClearsSections(root,"A.B",partial));
         assert(Cache::ReadCompletion(root,D::Clears,"A.B")==both);
         assert(db.Scalar("SELECT count(*) FROM vault_snapshots")==1);
+    }
+    {
+        // Exercise the actual runtime adapters together, after all isolated
+        // direct schema fixtures: closing the runtime must not reopen SQL.
+        namespace C=AlterEgo::Cache;
+        namespace N=AlterEgo::NativeInventory;
+        Scratch scratch;
+        const auto root=scratch.dir.u8string();
+        const AlterEgo::Storage::Paths paths(root);
+        auto& owner=C::AccountCacheOwner();
+        assert(owner.Start(paths.AccountCache()));
+        assert(!C::ReadAchievements(root,"A")&&!std::filesystem::exists(paths.AccountCache()));
+        C::AchievementSnapshot progress;progress.fetchedAt=100;
+        assert(C::WriteAchievements(root,"A",progress));
+        C::OwnershipSnapshot owned;owned.fetchedAt=101;owned.ids={7,9};
+        assert(C::WriteOwnership(root,"A",owned));
+        assert(N::StoreRoster(root,"A",{"Character"},102));
+        std::thread caller([&]{
+            assert(C::ReadAchievements(root,"A")->fetchedAt==100);
+            assert(C::ReadOwnership(root,"A")->ids==owned.ids);
+            assert(N::ReadRoster(root,"A")->count("Character")==1);
+            const auto inventory=N::Read(root);
+            assert(inventory.rosters.at("A").count("Character")==1);
+            assert(!std::filesystem::exists(paths.PublicCache()));
+        });caller.join();
+        assert(!C::ReadAchievements(root,"B")&&!C::ReadOwnership(root,"B"));
+        assert(owner.Close());
+        bool closed=false;
+        try{(void)C::WriteAchievements(root,"B",progress);}catch(...){closed=true;}
+        assert(closed);
+        assert(owner.Start(paths.AccountCache()));
+        assert(C::ReadAchievements(root,"A")->fetchedAt==100);
+        assert(!C::ReadAchievements(root,"B"));
+        assert(C::ReadOwnership(root,"A")->ids==owned.ids);
+        assert(owner.Close());
     }
     return 0;
 }

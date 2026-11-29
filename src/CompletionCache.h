@@ -172,8 +172,9 @@ inline bool HasCompletion(const std::string& root,CompletionDataset d,const std:
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
-        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
-        return CompletionRows::Exists(db,d,account);
+        return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->bool{
+            return CompletionRows::Exists(db,d,account);
+        });
     }catch(...){return false;}
 }
 inline bool WriteCompletion(const std::string& root,CompletionDataset d,const std::string& account,const CompletionRows::Json& data) {
@@ -182,9 +183,10 @@ inline bool WriteCompletion(const std::string& root,CompletionDataset d,const st
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Database::Transaction tx(db);
-        CompletionRows::Store(db,d,account,data);tx.Commit();return true;
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            CompletionRows::Store(db,d,account,data);tx.Commit();return true;
+        });
     }catch(...){return false;}
 }
 // Merge verified periods transactionally; omitted sections retain their own
@@ -198,28 +200,29 @@ inline bool WriteClearsSections(const std::string& root,const std::string& accou
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Database::Transaction tx(db);
-        auto prior=Read(db,CompletionDataset::Clears,account);
-        Json merged=prior.value_or(Json{{"account",account},{"fetch_time",0}});
-        const int64_t legacyStamp=Number(merged,"fetch_time");
-        int64_t newest=legacyStamp;
-        // Convert the legacy aggregate timestamp into section stamps before
-        // moving the aggregate forward. Omitted sections keep their old age.
-        for(const char* key:{"dailyFractals","dailyBounties","weeklyWings","weeklyStrikes"}){
-            if(merged.contains(key)&&(!merged.contains("section_stamps")||!merged["section_stamps"].contains(key)))
-                merged["section_stamps"][key]=legacyStamp;
-            if(!patch.contains(key))continue;
-            const auto stamp=Number(patch.at("section_stamps"),key);
-            if(stamp<=0)throw std::runtime_error("Unverified Clears section");
-            if(merged.contains(key)&&stamp<Number(merged.at("section_stamps"),key))continue;
-            const auto& row=patch.at(key);
-            if(std::string(key)=="weeklyStrikes"?(!row.is_object()||Number(row,"id")<=0):(!row.is_array()||row.empty()))
-                throw std::runtime_error("Empty Clears section");
-            merged[key]=row;merged["section_stamps"][key]=stamp;newest=std::max(newest,stamp);
-        }
-        merged["fetch_time"]=newest;
-        Store(db,CompletionDataset::Clears,account,merged);tx.Commit();return true;
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            auto prior=Read(db,CompletionDataset::Clears,account);
+            Json merged=prior.value_or(Json{{"account",account},{"fetch_time",0}});
+            const int64_t legacyStamp=Number(merged,"fetch_time");
+            int64_t newest=legacyStamp;
+            // Convert the legacy aggregate timestamp into section stamps before
+            // moving the aggregate forward. Omitted sections keep their old age.
+            for(const char* key:{"dailyFractals","dailyBounties","weeklyWings","weeklyStrikes"}){
+                if(merged.contains(key)&&(!merged.contains("section_stamps")||!merged["section_stamps"].contains(key)))
+                    merged["section_stamps"][key]=legacyStamp;
+                if(!patch.contains(key))continue;
+                const auto stamp=Number(patch.at("section_stamps"),key);
+                if(stamp<=0)throw std::runtime_error("Unverified Clears section");
+                if(merged.contains(key)&&stamp<Number(merged.at("section_stamps"),key))continue;
+                const auto& row=patch.at(key);
+                if(std::string(key)=="weeklyStrikes"?(!row.is_object()||Number(row,"id")<=0):(!row.is_array()||row.empty()))
+                    throw std::runtime_error("Empty Clears section");
+                merged[key]=row;merged["section_stamps"][key]=stamp;newest=std::max(newest,stamp);
+            }
+            merged["fetch_time"]=newest;
+            Store(db,CompletionDataset::Clears,account,merged);tx.Commit();return true;
+        });
     }catch(...){return false;}
 }
 inline bool WriteVaultPeriods(const std::string& root,const std::string& account,const CompletionRows::Json& patch) {
@@ -229,29 +232,30 @@ inline bool WriteVaultPeriods(const std::string& root,const std::string& account
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Database::Transaction tx(db);
-        auto prior=Read(db,CompletionDataset::Vault,account);
-        Json merged=prior.value_or(Json{{"account",account},{"fetch_time",0}});
-        int64_t newest=Number(merged,"fetch_time");
-        const auto oldEnd=Number(merged,"season_end"),patchEnd=Number(patch,"season_end");
-        // Advancing a known season must not relabel its expired Special rows.
-        const bool seasonAdvanced=oldEnd>0&&patchEnd>oldEnd;
-        if(seasonAdvanced&&merged.contains("special")&&Number(merged.at("special"),"fetched_at")<oldEnd)
-            merged.erase("special");
-        for(const char* key:{"daily","weekly","special"}){
-            if(!patch.contains(key))continue;
-            const auto& row=patch.at(key);
-            auto stamp=Number(row,"fetched_at");
-            if(stamp<=0)throw std::runtime_error("Unverified Vault period");
-            if(std::string(key)=="special"&&((patchEnd>0&&patchEnd<oldEnd)||(seasonAdvanced&&stamp<oldEnd)))continue;
-            if(merged.contains(key)&&stamp<Number(merged.at(key),"fetched_at"))continue;
-            merged[key]=row;newest=std::max(newest,stamp);
-        }
-        if(patch.contains("season_end")&&Number(patch,"season_end")>0)
-            merged["season_end"]=std::max(Number(merged,"season_end"),Number(patch,"season_end"));
-        merged["fetch_time"]=newest;
-        Store(db,CompletionDataset::Vault,account,merged);tx.Commit();return true;
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            auto prior=Read(db,CompletionDataset::Vault,account);
+            Json merged=prior.value_or(Json{{"account",account},{"fetch_time",0}});
+            int64_t newest=Number(merged,"fetch_time");
+            const auto oldEnd=Number(merged,"season_end"),patchEnd=Number(patch,"season_end");
+            // Advancing a known season must not relabel its expired Special rows.
+            const bool seasonAdvanced=oldEnd>0&&patchEnd>oldEnd;
+            if(seasonAdvanced&&merged.contains("special")&&Number(merged.at("special"),"fetched_at")<oldEnd)
+                merged.erase("special");
+            for(const char* key:{"daily","weekly","special"}){
+                if(!patch.contains(key))continue;
+                const auto& row=patch.at(key);
+                auto stamp=Number(row,"fetched_at");
+                if(stamp<=0)throw std::runtime_error("Unverified Vault period");
+                if(std::string(key)=="special"&&((patchEnd>0&&patchEnd<oldEnd)||(seasonAdvanced&&stamp<oldEnd)))continue;
+                if(merged.contains(key)&&stamp<Number(merged.at(key),"fetched_at"))continue;
+                merged[key]=row;newest=std::max(newest,stamp);
+            }
+            if(patch.contains("season_end")&&Number(patch,"season_end")>0)
+                merged["season_end"]=std::max(Number(merged,"season_end"),Number(patch,"season_end"));
+            merged["fetch_time"]=newest;
+            Store(db,CompletionDataset::Vault,account,merged);tx.Commit();return true;
+        });
     }catch(...){return false;}
 }
 inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& root,CompletionDataset d,const std::string& account,bool singleAccount=false) {
@@ -261,8 +265,10 @@ inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& roo
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         if(std::filesystem::exists(path)) {
-            AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Database::Transaction tx(db);auto out=Read(db,d,account);tx.Commit();if(out)return out;
+            auto out=WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+                Database::Transaction tx(db);auto value=Read(db,d,account);tx.Commit();return value;
+            });
+            if(out)return out;
         }
         std::string legacy=Storage::ResolveCache(root,LegacyName(d,account));
         Json data;
@@ -279,9 +285,10 @@ inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& roo
         if(!verified)return std::nullopt;
         data["account"]=account;
         std::filesystem::create_directories(path.parent_path());
-        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Database::Transaction tx(db);
-        Store(db,d,account,data);auto out=Read(db,d,account);tx.Commit();
+        auto out=WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+            Database::Transaction tx(db);
+            Store(db,d,account,data);auto value=Read(db,d,account);tx.Commit();return value;
+        });
         std::error_code ec;std::filesystem::remove(std::filesystem::u8path(legacy),ec);
         return out;
     }catch(...){return std::nullopt;}

@@ -40,38 +40,39 @@ inline std::optional<AchievementSnapshot> ReadAchievements(
     std::lock_guard<std::mutex> lock(AccountCacheMutex());
     const auto path = Storage::Paths(root).AccountCache();
     if (!std::filesystem::exists(path)) return std::nullopt;
-    AccountCacheConnection db(path.u8string(), Database::Connection::OpenMode::Existing);
+    return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<AchievementSnapshot>{
     
-    Database::Transaction tx(db);
-    AchievementSnapshot result;
-    {
-        auto q = db.Prepare((std::string("SELECT fetched_at FROM ")+tables.snapshots+" WHERE account=?").c_str());
-        q.Bind(1, account);
-        if (!q.Step()) return std::nullopt;
-        result.fetchedAt = q.Integer(0);
-    }
-    {
-        auto q = db.Prepare((std::string("SELECT id,current_count,max_count,done,repeated,unlocked FROM ")+tables.progress+" WHERE account=? ORDER BY id").c_str());
-        q.Bind(1, account);
-        while (q.Step()) {
-            AchievementProgress row;
-            row.id = static_cast<uint32_t>(q.Integer(0));
-            row.current = static_cast<int>(q.Integer(1));
-            row.max = static_cast<int>(q.Integer(2));
-            row.done = q.Integer(3) != 0;
-            row.repeated = static_cast<int>(q.Integer(4));
-            row.unlocked = q.Integer(5) != 0;
-            result.entries.emplace(row.id, std::move(row));
+        Database::Transaction tx(db);
+        AchievementSnapshot result;
+        {
+            auto q = db.Prepare((std::string("SELECT fetched_at FROM ")+tables.snapshots+" WHERE account=?").c_str());
+            q.Bind(1, account);
+            if (!q.Step()) return std::nullopt;
+            result.fetchedAt = q.Integer(0);
         }
-    }
-    {
-        auto q = db.Prepare((std::string("SELECT achievement_id,bit FROM ")+tables.bits+" WHERE account=? ORDER BY achievement_id,bit").c_str());
-        q.Bind(1, account);
-        while (q.Step())
-            result.entries.at(static_cast<uint32_t>(q.Integer(0))).completed_bits.insert(static_cast<uint32_t>(q.Integer(1)));
-    }
-    tx.Commit();
-    return result;
+        {
+            auto q = db.Prepare((std::string("SELECT id,current_count,max_count,done,repeated,unlocked FROM ")+tables.progress+" WHERE account=? ORDER BY id").c_str());
+            q.Bind(1, account);
+            while (q.Step()) {
+                AchievementProgress row;
+                row.id = static_cast<uint32_t>(q.Integer(0));
+                row.current = static_cast<int>(q.Integer(1));
+                row.max = static_cast<int>(q.Integer(2));
+                row.done = q.Integer(3) != 0;
+                row.repeated = static_cast<int>(q.Integer(4));
+                row.unlocked = q.Integer(5) != 0;
+                result.entries.emplace(row.id, std::move(row));
+            }
+        }
+        {
+            auto q = db.Prepare((std::string("SELECT achievement_id,bit FROM ")+tables.bits+" WHERE account=? ORDER BY achievement_id,bit").c_str());
+            q.Bind(1, account);
+            while (q.Step())
+                result.entries.at(static_cast<uint32_t>(q.Integer(0))).completed_bits.insert(static_cast<uint32_t>(q.Integer(1)));
+        }
+        tx.Commit();
+        return result;
+    });
 }
 // An older fetch must not replace a newer persisted account snapshot.
 // Equal timestamps are allowed for incremental progress/optimistic updates.
@@ -84,34 +85,35 @@ inline bool WriteAchievements(const std::string& root, const std::string& accoun
     std::lock_guard<std::mutex> lock(AccountCacheMutex());
     const auto path = Storage::Paths(root).AccountCache();
     std::filesystem::create_directories(path.parent_path());
-    AccountCacheConnection db(path.u8string(), Database::Connection::OpenMode::Create);
+    return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
     
-    Database::Transaction tx(db);
-    {
-        auto q = db.Prepare((std::string("SELECT fetched_at FROM ")+tables.snapshots+" WHERE account=?").c_str());
-        q.Bind(1, account);
-        if (q.Step() && q.Integer(0) > snapshot.fetchedAt) return false;
-    }
-    {
-        auto q = db.Prepare((std::string("DELETE FROM ")+tables.snapshots+" WHERE account=?").c_str());
-        q.Bind(1, account); q.Execute();
-        auto put = db.Prepare((std::string("INSERT INTO ")+tables.snapshots+" VALUES(?,?)").c_str());
-        put.Bind(1, account); put.Bind(2, snapshot.fetchedAt); put.Execute();
-    }
-    auto row = db.Prepare((std::string("INSERT INTO ")+tables.progress+" VALUES(?,?,?,?,?,?,?)").c_str());
-    auto bit = db.Prepare((std::string("INSERT INTO ")+tables.bits+" VALUES(?,?,?)").c_str());
-    for (const auto& [id,p] : snapshot.entries) {
-        if (id != p.id) throw std::runtime_error("Achievement identity mismatch");
-        row.Bind(1, account); row.Bind(2, id); row.Bind(3, p.current);
-        row.Bind(4, p.max); row.Bind(5, p.done); row.Bind(6, p.repeated);
-        row.Bind(7, p.unlocked); row.Execute(); row.Reset();
-        for (const auto b : p.completed_bits) {
-            bit.Bind(1, account); bit.Bind(2, id); bit.Bind(3, b);
-            bit.Execute(); bit.Reset();
+        Database::Transaction tx(db);
+        {
+            auto q = db.Prepare((std::string("SELECT fetched_at FROM ")+tables.snapshots+" WHERE account=?").c_str());
+            q.Bind(1, account);
+            if (q.Step() && q.Integer(0) > snapshot.fetchedAt) return false;
         }
-    }
-    tx.Commit();
-    return true;
+        {
+            auto q = db.Prepare((std::string("DELETE FROM ")+tables.snapshots+" WHERE account=?").c_str());
+            q.Bind(1, account); q.Execute();
+            auto put = db.Prepare((std::string("INSERT INTO ")+tables.snapshots+" VALUES(?,?)").c_str());
+            put.Bind(1, account); put.Bind(2, snapshot.fetchedAt); put.Execute();
+        }
+        auto row = db.Prepare((std::string("INSERT INTO ")+tables.progress+" VALUES(?,?,?,?,?,?,?)").c_str());
+        auto bit = db.Prepare((std::string("INSERT INTO ")+tables.bits+" VALUES(?,?,?)").c_str());
+        for (const auto& [id,p] : snapshot.entries) {
+            if (id != p.id) throw std::runtime_error("Achievement identity mismatch");
+            row.Bind(1, account); row.Bind(2, id); row.Bind(3, p.current);
+            row.Bind(4, p.max); row.Bind(5, p.done); row.Bind(6, p.repeated);
+            row.Bind(7, p.unlocked); row.Execute(); row.Reset();
+            for (const auto b : p.completed_bits) {
+                bit.Bind(1, account); bit.Bind(2, id); bit.Bind(3, b);
+                bit.Execute(); bit.Reset();
+            }
+        }
+        tx.Commit();
+        return true;
+    });
 }
 
 inline std::optional<VaultSeasonSnapshot> ReadVaultSeason(const std::string& root) {

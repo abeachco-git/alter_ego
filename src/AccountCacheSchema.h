@@ -1,5 +1,6 @@
 #pragma once
 #include "Database.h"
+#include "ConnectionOwner.h"
 #include "StoragePaths.h"
 namespace AlterEgo::Cache {
 // Private retrieved observations only. Stable identity and user-created
@@ -153,4 +154,13 @@ public:
                 Storage::Rev1::SchemaVersion,CreateAccountCacheSchema);
     }
 };
+// The existing account-cache mutex still fences file-existence probes and
+// legacy fallback; the runtime SQL command itself runs only on this owner.
+inline Database::ConnectionOwner<AccountCacheConnection>& AccountCacheOwner(){
+    static Database::ConnectionOwner<AccountCacheConnection> owner;return owner;
+}
+template<class Fn> auto WithAccountCache(const std::filesystem::path& path,
+    Database::Connection::OpenMode mode,Fn fn){
+    return AccountCacheOwner().Call(path,mode,std::move(fn));
+}
 } // namespace AlterEgo::Cache

@@ -37,8 +37,9 @@ inline HistoricalCore ReadHistoricalCore(const std::string& root,const std::stri
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();
     if(!std::filesystem::exists(path))return {};
-    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    return ReadHistoricalCore(db,account);
+    return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->HistoricalCore{
+        return ReadHistoricalCore(db,account);
+    });
 }
 // Rebuildable cache adoption is an independent transaction. The durable
 // identity registry is committed first; the same state may then be replayed
@@ -116,8 +117,9 @@ inline std::optional<std::set<std::string>> AdoptCache(const std::string& root,c
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        return AdoptCache(db,state,roster);
+        return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->std::optional<std::set<std::string>>{
+            return AdoptCache(db,state,roster);
+        });
     }catch(...){return std::nullopt;}
 }
 } // namespace AlterEgo::CharacterIdentity

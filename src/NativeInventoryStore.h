@@ -34,47 +34,49 @@ inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,c
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     auto path=Storage::Paths(root).AccountCache();
     if(!std::filesystem::exists(path))return std::nullopt;
-    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Database::Transaction tx(db);
-    auto names=ReadRoster(db,account);tx.Commit();return names;
+    return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<std::set<std::string>>{
+        Database::Transaction tx(db);
+        auto names=ReadRoster(db,account);tx.Commit();return names;
+    });
 }
 inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
-    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Database::Transaction tx(db);
-    if((state.scope=="Bags"||state.scope=="Equipment")&&!state.character.empty()){
-        auto names=ReadRoster(db,state.account);
-        if(names&&!names->count(state.character))return false;
-    }
-    auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope=? AND character=?");
-    old.Bind(1,state.account);old.Bind(2,state.scope);old.Bind(3,state.character);
-    if(old.Step()&&old.Integer(0)>state.attempted)return false;
-    auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,?,?,?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
-    mark.Bind(1,state.account);mark.Bind(2,state.scope);mark.Bind(3,state.character);mark.Bind(4,state.status);
-    mark.Bind(5,state.attempted);mark.Bind(6,state.success);mark.Execute();
-    if(rows){
-        if(state.status!="Ready")throw std::runtime_error("Cannot publish incomplete inventory");
-        auto del=db.Prepare("DELETE FROM native_inventory_slots WHERE account=? AND scope=? AND character=?");
-        del.Bind(1,state.account);del.Bind(2,state.scope);del.Bind(3,state.character);del.Execute();
-        auto put=db.Prepare("INSERT INTO native_inventory_slots VALUES(?,?,?,?,?,?,?,?,?,?)");
-        auto socket=db.Prepare("INSERT INTO native_inventory_sockets VALUES(?,?,?,?,?,?,?)");
-        for(const auto& s:*rows){
-            if(s.account!=state.account||s.scope!=state.scope||s.character!=state.character)
-                throw std::runtime_error("Inventory scope mismatch");
-            put.Bind(1,s.account);put.Bind(2,s.scope);put.Bind(3,s.character);put.Bind(4,s.position);
-            put.Bind(5,s.id);put.Bind(6,s.count);put.Bind(7,static_cast<int>(s.binding));put.Bind(8,s.boundTo);
-            put.Bind(9,s.stat);put.Bind(10,s.charges);put.Execute();put.Reset();
-            for(int kind=0;kind<2;++kind){
-                const auto& values=kind?s.infusions:s.upgrades;
-                for(size_t i=0;i<values.size();++i){
-                    socket.Bind(1,s.account);socket.Bind(2,s.scope);socket.Bind(3,s.character);socket.Bind(4,s.position);
-                    socket.Bind(5,kind);socket.Bind(6,static_cast<int64_t>(i));socket.Bind(7,values[i]);socket.Execute();socket.Reset();
+    return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+        Database::Transaction tx(db);
+        if((state.scope=="Bags"||state.scope=="Equipment")&&!state.character.empty()){
+            auto names=ReadRoster(db,state.account);
+            if(names&&!names->count(state.character))return false;
+        }
+        auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope=? AND character=?");
+        old.Bind(1,state.account);old.Bind(2,state.scope);old.Bind(3,state.character);
+        if(old.Step()&&old.Integer(0)>state.attempted)return false;
+        auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,?,?,?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
+        mark.Bind(1,state.account);mark.Bind(2,state.scope);mark.Bind(3,state.character);mark.Bind(4,state.status);
+        mark.Bind(5,state.attempted);mark.Bind(6,state.success);mark.Execute();
+        if(rows){
+            if(state.status!="Ready")throw std::runtime_error("Cannot publish incomplete inventory");
+            auto del=db.Prepare("DELETE FROM native_inventory_slots WHERE account=? AND scope=? AND character=?");
+            del.Bind(1,state.account);del.Bind(2,state.scope);del.Bind(3,state.character);del.Execute();
+            auto put=db.Prepare("INSERT INTO native_inventory_slots VALUES(?,?,?,?,?,?,?,?,?,?)");
+            auto socket=db.Prepare("INSERT INTO native_inventory_sockets VALUES(?,?,?,?,?,?,?)");
+            for(const auto& s:*rows){
+                if(s.account!=state.account||s.scope!=state.scope||s.character!=state.character)
+                    throw std::runtime_error("Inventory scope mismatch");
+                put.Bind(1,s.account);put.Bind(2,s.scope);put.Bind(3,s.character);put.Bind(4,s.position);
+                put.Bind(5,s.id);put.Bind(6,s.count);put.Bind(7,static_cast<int>(s.binding));put.Bind(8,s.boundTo);
+                put.Bind(9,s.stat);put.Bind(10,s.charges);put.Execute();put.Reset();
+                for(int kind=0;kind<2;++kind){
+                    const auto& values=kind?s.infusions:s.upgrades;
+                    for(size_t i=0;i<values.size();++i){
+                        socket.Bind(1,s.account);socket.Bind(2,s.scope);socket.Bind(3,s.character);socket.Bind(4,s.position);
+                        socket.Bind(5,kind);socket.Bind(6,static_cast<int64_t>(i));socket.Bind(7,values[i]);socket.Execute();socket.Reset();
+                    }
                 }
             }
         }
-    }
-    tx.Commit();return true;
+        tx.Commit();return true;
+    });
 }
 inline bool StoreRosterInTransaction(Database::Connection& db,const std::string& account,const std::set<std::string>& names,int64_t stamp,int64_t attempted){
     if(!attempted)attempted=stamp;
@@ -98,10 +100,11 @@ inline bool StoreRosterInTransaction(Database::Connection& db,const std::string&
 inline bool StoreRoster(const std::string& root,const std::string& account,const std::set<std::string>& names,int64_t stamp,int64_t attempted=0){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
-    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Database::Transaction tx(db);
-    if(!StoreRosterInTransaction(db,account,names,stamp,attempted))return false;
-    tx.Commit();return true;
+    return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+        Database::Transaction tx(db);
+        if(!StoreRosterInTransaction(db,account,names,stamp,attempted))return false;
+        tx.Commit();return true;
+    });
 }
 // Native enrichment uses the same item-detail transaction and watermark as
 // direct item lookup and Commerce; caller holds ItemPublicationMutex through adoption.
@@ -115,17 +118,19 @@ inline Json StoreNames(const std::string& root,const Json& rows,int64_t stamp=Ca
 inline void RecordWallet(const std::string& root,const ScopeState& state,const std::vector<CurrencyBalance>* rows=nullptr){
     if(state.scope!="Wallet")throw std::runtime_error("Wrong wallet scope");
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
-    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);Database::Transaction tx(db);
-    auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope='Wallet' AND character=''");
-    old.Bind(1,state.account);if(old.Step()&&old.Integer(0)>state.attempted)return;
-    auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,'Wallet','',?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
-    mark.Bind(1,state.account);mark.Bind(2,state.status);mark.Bind(3,state.attempted);mark.Bind(4,state.success);mark.Execute();
-    if(rows){
-        if(state.status!="Ready")throw std::runtime_error("Incomplete wallet");
-        auto del=db.Prepare("DELETE FROM native_wallet WHERE account=?");del.Bind(1,state.account);del.Execute();
-        auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?)");
-        for(auto& r:*rows){put.Bind(1,state.account);put.Bind(2,r.id);put.Bind(3,r.value);put.Execute();put.Reset();}
-    }tx.Commit();
+    Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->void{
+        Database::Transaction tx(db);
+        auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope='Wallet' AND character=''");
+        old.Bind(1,state.account);if(old.Step()&&old.Integer(0)>state.attempted)return;
+        auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,'Wallet','',?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
+        mark.Bind(1,state.account);mark.Bind(2,state.status);mark.Bind(3,state.attempted);mark.Bind(4,state.success);mark.Execute();
+        if(rows){
+            if(state.status!="Ready")throw std::runtime_error("Incomplete wallet");
+            auto del=db.Prepare("DELETE FROM native_wallet WHERE account=?");del.Bind(1,state.account);del.Execute();
+            auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?)");
+            for(auto& r:*rows){put.Bind(1,state.account);put.Bind(2,r.id);put.Bind(3,r.value);put.Execute();put.Reset();}
+        }tx.Commit();
+    });
 }
 // Only the requested wallet currency IDs are tested; known-empty icons
 // are verified metadata, not a reason to repeat the public catalog call.
@@ -157,29 +162,33 @@ inline void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=
 }
 inline void StoreGuildAccess(const std::string& root,const std::string& account,const std::set<std::string>& ids,int64_t stamp){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
-    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);Database::Transaction tx(db);
-    auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope='Guild access' AND character=''");
-    old.Bind(1,account);if(old.Step()&&old.Integer(0)>stamp)return;
-    auto del=db.Prepare("DELETE FROM native_guild_access WHERE account=?");del.Bind(1,account);del.Execute();
-    auto put=db.Prepare("INSERT INTO native_guild_access VALUES(?,?)");for(auto& id:ids){put.Bind(1,account);put.Bind(2,id);put.Execute();put.Reset();}
-    auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,'Guild access','','Ready',?,?) ON CONFLICT(account,scope,character) DO UPDATE SET status='Ready',attempted=excluded.attempted,success=excluded.success");
-    mark.Bind(1,account);mark.Bind(2,stamp);mark.Bind(3,stamp);mark.Execute();tx.Commit();
+    Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->void{
+        Database::Transaction tx(db);
+        auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope='Guild access' AND character=''");
+        old.Bind(1,account);if(old.Step()&&old.Integer(0)>stamp)return;
+        auto del=db.Prepare("DELETE FROM native_guild_access WHERE account=?");del.Bind(1,account);del.Execute();
+        auto put=db.Prepare("INSERT INTO native_guild_access VALUES(?,?)");for(auto& id:ids){put.Bind(1,account);put.Bind(2,id);put.Execute();put.Reset();}
+        auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,'Guild access','','Ready',?,?) ON CONFLICT(account,scope,character) DO UPDATE SET status='Ready',attempted=excluded.attempted,success=excluded.success");
+        mark.Bind(1,account);mark.Bind(2,stamp);mark.Bind(3,stamp);mark.Execute();tx.Commit();
+    });
 }
 inline void RecordGuild(const std::string& root,const GuildRow& g,const GuildStock* stock=nullptr){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
-    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);Database::Transaction tx(db);
-    auto old=db.Prepare("SELECT attempted FROM native_guilds WHERE guild_id=?");old.Bind(1,g.id);if(old.Step()&&old.Integer(0)>g.attempted)return;
-    auto mark=db.Prepare("INSERT INTO native_guilds VALUES(?,?,?,?,?,?) ON CONFLICT(guild_id) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE native_guilds.name END,tag=CASE WHEN excluded.tag<>'' THEN excluded.tag ELSE native_guilds.tag END,status=excluded.status,attempted=excluded.attempted,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_guilds.success END");
-    mark.Bind(1,g.id);mark.Bind(2,g.name);mark.Bind(3,g.tag);mark.Bind(4,g.status);mark.Bind(5,g.attempted);mark.Bind(6,g.success);mark.Execute();
-    if(stock){
-        if(g.status!="Ready")throw std::runtime_error("Incomplete guild stock");
-        auto del=db.Prepare("DELETE FROM native_guild_slots WHERE guild_id=?");del.Bind(1,g.id);del.Execute();
-        auto d2=db.Prepare("DELETE FROM native_guild_coins WHERE guild_id=?");d2.Bind(1,g.id);d2.Execute();
-        auto put=db.Prepare("INSERT INTO native_guild_slots VALUES(?,?,?,?)");
-        for(auto& s:stock->slots){if(s.account!=g.id)throw std::runtime_error("Guild mismatch");put.Bind(1,g.id);put.Bind(2,s.position);put.Bind(3,s.id);put.Bind(4,s.count);put.Execute();put.Reset();}
-        auto coins=db.Prepare("INSERT INTO native_guild_coins VALUES(?,?,?)");
-        for(auto& [section,value]:stock->coins){coins.Bind(1,g.id);coins.Bind(2,section);coins.Bind(3,value);coins.Execute();coins.Reset();}
-    }tx.Commit();
+    Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->void{
+        Database::Transaction tx(db);
+        auto old=db.Prepare("SELECT attempted FROM native_guilds WHERE guild_id=?");old.Bind(1,g.id);if(old.Step()&&old.Integer(0)>g.attempted)return;
+        auto mark=db.Prepare("INSERT INTO native_guilds VALUES(?,?,?,?,?,?) ON CONFLICT(guild_id) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE native_guilds.name END,tag=CASE WHEN excluded.tag<>'' THEN excluded.tag ELSE native_guilds.tag END,status=excluded.status,attempted=excluded.attempted,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_guilds.success END");
+        mark.Bind(1,g.id);mark.Bind(2,g.name);mark.Bind(3,g.tag);mark.Bind(4,g.status);mark.Bind(5,g.attempted);mark.Bind(6,g.success);mark.Execute();
+        if(stock){
+            if(g.status!="Ready")throw std::runtime_error("Incomplete guild stock");
+            auto del=db.Prepare("DELETE FROM native_guild_slots WHERE guild_id=?");del.Bind(1,g.id);del.Execute();
+            auto d2=db.Prepare("DELETE FROM native_guild_coins WHERE guild_id=?");d2.Bind(1,g.id);d2.Execute();
+            auto put=db.Prepare("INSERT INTO native_guild_slots VALUES(?,?,?,?)");
+            for(auto& s:stock->slots){if(s.account!=g.id)throw std::runtime_error("Guild mismatch");put.Bind(1,g.id);put.Bind(2,s.position);put.Bind(3,s.id);put.Bind(4,s.count);put.Execute();put.Reset();}
+            auto coins=db.Prepare("INSERT INTO native_guild_coins VALUES(?,?,?)");
+            for(auto& [section,value]:stock->coins){coins.Bind(1,g.id);coins.Bind(2,section);coins.Bind(3,value);coins.Execute();coins.Reset();}
+        }tx.Commit();
+    });
 }
 // The private transaction never consults catalog tables.
 inline Projection ReadPrivateProjection(Database::Connection& db){
@@ -301,8 +310,8 @@ inline Projection Read(const std::string& root){
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return out;
-        Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
-        out=ReadPrivateProjection(db);
+        out=Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,
+            [&](Database::Connection& db){return ReadPrivateProjection(db);});
     }
     PublicProjection definitions;
     try{
