@@ -2048,42 +2048,11 @@ static void LoadAchTrackerState() {
 }
 
 // Persist the validated candidate, never a projection already published to readers.
-static bool SaveAchGroupCache(const decltype(g_AchGroups)& groupsCopy,
-                              const decltype(g_AchCategories)& catsCopy,
-                              int64_t epochSecs) {
+static bool SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs) {
     std::lock_guard<std::mutex> persist(g_AchGroupPersistMutex);
-    nlohmann::json j;
-    j["fetch_time"] = epochSecs;
-
-    {
-        nlohmann::json groups = nlohmann::json::array();
-        for (const auto& g : groupsCopy) {
-            nlohmann::json gj;
-            gj["id"] = g.id;
-            gj["name"] = g.name;
-            gj["description"] = g.description;
-            gj["order"] = g.order;
-            gj["categories"] = g.categories;
-            groups.push_back(gj);
-        }
-        j["groups"] = groups;
-
-        nlohmann::json cats = nlohmann::json::object();
-        for (const auto& [id, c] : catsCopy) {
-            nlohmann::json cj;
-            cj["id"] = c.id;
-            cj["name"] = c.name;
-            cj["description"] = c.description;
-            cj["order"] = c.order;
-            cj["icon_url"] = c.icon_url;
-            cj["achievements"] = c.achievements;
-            cats[std::to_string(id)] = cj;
-        }
-        j["categories"] = cats;
-    }
-
+    snapshot["fetch_time"]=epochSecs;
     return AlterEgo::Cache::WriteCatalog(AlterEgo::GW2API::GetDataDirectory(),
-        AlterEgo::Cache::AchievementDataset::Groups, j);
+        AlterEgo::Cache::AchievementDataset::Groups, snapshot);
 }
 
 static void LoadAchGroupCache() {
@@ -2259,9 +2228,9 @@ static void FetchAchGroups() {
             const auto categoryIds=get("categories");
             const auto categoryRows=get("categories?ids=all");
             Names::ValidateCatalogIdentities<uint32_t>(categoryIds,categoryRows);
-            Names::ValidateGroupCatalog(groupRows,categoryRows);
+            const auto projected=Names::ProjectGroupCatalog(groupRows,categoryRows);
             std::vector<AchGroupDef> groups;
-            for(const auto& row:groupRows) {
+            for(const auto& row:projected.at("groups")) {
                 AchGroupDef g;
                 g.id=row.at("id").get<std::string>();
                 g.name=row.at("name").get<std::string>();
@@ -2270,17 +2239,15 @@ static void FetchAchGroups() {
                 for(const auto& id:row.at("categories")) g.categories.push_back(Names::Id(id));
                 groups.push_back(std::move(g));
             }
-            std::sort(groups.begin(),groups.end(),
-                [](const AchGroupDef& a,const AchGroupDef& b){return a.order<b.order;});
             std::unordered_map<uint32_t,AchCategoryDef> cats;
             std::unordered_map<uint32_t,uint32_t> idToCat;
-            for(const auto& row:categoryRows) {
+            for(const auto& row:projected.at("categories")) {
                 AchCategoryDef c;
                 c.id=Names::Id(row.at("id"));
                 c.name=row.at("name").get<std::string>();
                 c.description=row.value("description","");
                 c.order=row.value("order",0);
-                c.icon_url=row.value("icon","");
+                c.icon_url=row.value("icon_url","");
                 for(const auto& id:row.at("achievements")){
                     const auto achievement=Names::Id(id);
                     c.achievements.push_back(achievement);
@@ -2289,7 +2256,7 @@ static void FetchAchGroups() {
                 cats.emplace(c.id,std::move(c));
             }
             AlterEgo::Background::Checkpoint();
-            if(!SaveAchGroupCache(groups,cats,started))
+            if(!SaveAchGroupCache(projected,started))
                 throw std::runtime_error("Could not save achievement group/category cache");
             AlterEgo::Background::Checkpoint();
             {

@@ -1105,6 +1105,19 @@ int case_database_core(int, char**) {
             {"minor_traits",J::array({9,8,7})},{"major_traits",J::array({6,5,4})}}});
         assert(Cache::WriteReference(root,D::Specializations,specs,100));
         assert(Cache::ReadReference(root,D::Specializations)==specs);
+        for(const auto& source:{J(42),J(0),J(nullptr)}){
+            auto raw=specs.at(0);raw["weapon_trait"]=source;
+            auto row=AlterEgo::ReferenceObservation(D::Specializations,raw);
+            assert(row.at("weapon_trait")==source);
+            J observed=J::array({row});
+            assert(Cache::WriteReference(root,D::Specializations,observed,101));
+            assert(Cache::ReadReference(root,D::Specializations)==observed);
+        }
+        auto invalidSpec=specs;invalidSpec[0]["weapon_trait"]=-1;
+        assert(!Cache::WriteReference(root,D::Specializations,invalidSpec,102));
+        assert(Cache::ReadReference(root,D::Specializations)->at(0).at("weapon_trait").is_null());
+        assert(Cache::WriteReference(root,D::Specializations,specs,103));
+        assert(!Cache::ReadReference(root,D::Specializations)->at(0).contains("weapon_trait"));
         J traits=J::array({{{"id",9},{"name","Trait"},{"icon","i"},{"description","d"},
             {"tier",1},{"order",2},{"slot","Major"}}});
         assert(Cache::WriteReference(root,D::Traits,traits,100));

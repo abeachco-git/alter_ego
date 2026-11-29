@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <set>
@@ -101,6 +102,24 @@ inline void ValidateGroupCatalog(const Json& groups, const Json& categories) {
                 throw std::runtime_error("Missing or duplicate group membership");
         }
     }
+}
+// Canonical durable projection of the currently requested (unversioned)
+// API group/category schemas. Keep presentation overrides out of persistence.
+inline Json ProjectGroupCatalog(const Json& groups,const Json& categories){
+    ValidateGroupCatalog(groups,categories);
+    Json groupRows=Json::array(),categoryRows=Json::object();
+    for(const auto& row:groups)
+        groupRows.push_back({{"id",row.at("id")},{"name",row.at("name")},
+            {"description",row.value("description",std::string{})},{"order",row.value("order",0)},
+            {"categories",row.at("categories")}});
+    std::stable_sort(groupRows.begin(),groupRows.end(),[](const Json& a,const Json& b){return a.at("order").get<int>()<b.at("order").get<int>();});
+    for(const auto& row:categories){
+        const auto id=Id(row.at("id"));
+        categoryRows[std::to_string(id)]={{"id",id},{"name",row.at("name")},
+            {"description",row.value("description",std::string{})},{"order",row.value("order",0)},
+            {"icon_url",row.value("icon",std::string{})},{"achievements",row.at("achievements")}};
+    }
+    return {{"groups",std::move(groupRows)},{"categories",std::move(categoryRows)}};
 }
 // Compare ids=all against the independently returned public ID list.
 template<class IdType>

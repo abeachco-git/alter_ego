@@ -91,7 +91,10 @@ CREATE TABLE reference_specializations(id INTEGER PRIMARY KEY CHECK(id BETWEEN 0
     "profession" TEXT NOT NULL,
     "profession_icon" TEXT NOT NULL,
     "profession_icon_big" TEXT NOT NULL,
-    "elite" INTEGER NOT NULL CHECK("elite" IN (0,1))) STRICT;
+    "elite" INTEGER NOT NULL CHECK("elite" IN (0,1)),
+    weapon_trait INTEGER CHECK(weapon_trait BETWEEN 0 AND 4294967295),
+    weapon_trait_known INTEGER NOT NULL CHECK(weapon_trait_known IN (0,1)),
+    CHECK(weapon_trait IS NULL OR weapon_trait_known=1)) STRICT;
 CREATE TABLE reference_specializations_minor_traits(id INTEGER NOT NULL REFERENCES reference_specializations(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(id,ordinal)) STRICT;
 CREATE TABLE reference_specializations_major_traits(id INTEGER NOT NULL REFERENCES reference_specializations(id) ON DELETE CASCADE,

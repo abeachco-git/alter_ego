@@ -1,6 +1,7 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
+Specialization weapon-trait source presence (including null/zero/absent) and malformed rollback, and canonical achievement group/category projection are covered in native and offline seed fixtures.
 Sparse achievement collection-bit fixtures cover blank objects, exact ordinal and field presence, null/empty/omitted arrays, strict definition type, malformed rollback and native/offline seed SQL parity. Exact Windows #1009 and offline candidate #10 passed; live scan skipped.
 Skin extras and profession training/flags/skills: typed source observation round-trip, explicit zero/null/empty, delayed and narrower responses, malformed rollback, shared Catalog/Fashion and offline seed parity. Exact build #1008 passed all 40 tests; offline seed #9 passed, live scan skipped.
 Public observation expansion fixture covers achievement tier/reward round trips, zero cap/empty locked text, aggregate consistency and malformed rollback; dye item, explicit empty categories, actual material RGB and fractional/signed adjustments; offline seed parity and candidate coverage. Exact Windows build #1007 passed all 40 tests; offline candidate #8 passed, live scan skipped.

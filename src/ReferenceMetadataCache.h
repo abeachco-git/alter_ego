@@ -28,6 +28,11 @@ inline uint32_t ReferenceId(const ReferenceJson& value) {
     if(id<0||id>UINT32_MAX) throw std::runtime_error("Invalid metadata ID");
     return static_cast<uint32_t>(id);
 }
+// Optional source weapon-proficiency trait, not a live eligibility assertion.
+// Null and absence are distinct; an explicit reported zero remains evidence.
+inline ReferenceJson SpecializationWeaponTrait(const ReferenceJson& value){
+    return value.is_null()?ReferenceJson(nullptr):ReferenceJson(ReferenceExtras::Unsigned(value));
+}
 inline int64_t ReferenceInteger(const ReferenceJson& row,const char* key) {
     if(!row.contains(key))return 0;
     const auto& value=row.at(key);
@@ -55,7 +60,7 @@ inline void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const
     case ReferenceDataset::Specializations: {
         if(replaceAll)db.Exec("DELETE FROM reference_specializations");
         auto erase=db.Prepare("DELETE FROM reference_specializations WHERE id=?");
-        auto q=db.Prepare("INSERT INTO reference_specializations VALUES(?,?,?,?,?,?,?,?)");
+        auto q=db.Prepare("INSERT INTO reference_specializations VALUES(?,?,?,?,?,?,?,?,?,?)");
         auto minor_traits=db.Prepare("INSERT INTO reference_specializations_minor_traits VALUES(?,?,?)");
         auto major_traits=db.Prepare("INSERT INTO reference_specializations_major_traits VALUES(?,?,?)");
         for(const auto& row:rows) {
@@ -70,6 +75,9 @@ inline void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const
             q.Bind(6,row.value("profession_icon",std::string()));
             q.Bind(7,row.value("profession_icon_big",std::string()));
             q.Bind(8,row.value("elite",false));
+            const auto weaponTrait=row.contains("weapon_trait")?SpecializationWeaponTrait(row.at("weapon_trait")):ReferenceJson(nullptr);
+            if(weaponTrait.is_null())q.BindNull(9);else q.Bind(9,weaponTrait.get<uint32_t>());
+            q.Bind(10,int(row.contains("weapon_trait")));
             q.Execute();q.Reset();
             if(row.contains("minor_traits")) {
                 const auto& values=row.at("minor_traits");
@@ -243,6 +251,7 @@ inline ReferenceJson ReadReferenceRows(Database::Connection& db,ReferenceDataset
             row["profession_icon"]=q.Text(5);
             row["profession_icon_big"]=q.Text(6);
             row["elite"]=q.Integer(7)!=0;
+            if(q.Integer(9))row["weapon_trait"]=q.IsNull(8)?ReferenceJson(nullptr):ReferenceJson(q.Integer(8));
             row["minor_traits"]=ReferenceJson::array();
             row["major_traits"]=ReferenceJson::array();
             out.push_back(std::move(row));

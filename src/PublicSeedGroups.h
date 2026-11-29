@@ -9,16 +9,9 @@ inline Json StoreGroups(Database::Connection& db,const Json& record){
     const auto& groupIds=record.at("group_ids");const auto& categoryIds=record.at("category_ids");
     AchievementNames::ValidateCatalogIdentities<std::string>(groupIds,groups);
     AchievementNames::ValidateCatalogIdentities<uint32_t>(categoryIds,categories);
-    AchievementNames::ValidateGroupCatalog(groups,categories);
-    Json groupRows=groups,categoryRows=Json::object();
-    std::stable_sort(groupRows.begin(),groupRows.end(),[](const Json& a,const Json& b){return a.value("order",0)<b.value("order",0);});
-    for(const auto& row:categories){
-        auto id=AchievementNames::Id(row.at("id"));
-        categoryRows[std::to_string(id)]={{"id",id},{"name",row.at("name")},{"description",row.value("description",std::string{})},
-            {"order",row.value("order",0)},{"icon_url",row.value("icon",std::string{})},{"achievements",row.at("achievements")}};
-    }
+    const auto projected=AchievementNames::ProjectGroupCatalog(groups,categories);
     Database::Transaction tx(db);
-    Cache::WriteCatalogRows(db,Cache::AchievementDataset::Groups,{{"groups",groupRows},{"categories",categoryRows}});
+    Cache::WriteCatalogRows(db,Cache::AchievementDataset::Groups,projected);
     PublicCatalog::Mark(db,"ach_groups",stamp/1000000);
     tx.Commit();
     return {{"group_ids",groupIds},{"category_ids",categoryIds},{"request_us",stamp},{"category_request_us",catStamp}};

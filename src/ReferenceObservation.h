@@ -39,6 +39,7 @@ using nlohmann::json;
             for(const char* key:{"background","profession","profession_icon","profession_icon_big"})
                 row[key]=raw.value(key,std::string{});
             row["elite"]=raw.value("elite",false);
+            if(raw.contains("weapon_trait"))row["weapon_trait"]=Cache::SpecializationWeaponTrait(raw.at("weapon_trait"));
             for(const char* key:{"minor_traits","major_traits"}){
                 row[key]=json::array();
                 if(raw.contains(key)){

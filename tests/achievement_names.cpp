@@ -27,6 +27,14 @@ int case_achievement_names(int,char**) {
         {{"id",2},{"name","Ungrouped"},{"achievements",Json::array()}}});
     const auto groups=Json::array({{{"id","g"},{"name","Group"},{"categories",Json::array({1})}}});
     ValidateGroupCatalog(groups,categories);
+    auto projected=ProjectGroupCatalog(groups,categories);
+    assert(projected.at("groups").at(0).at("id")=="g");
+    assert(projected.at("categories").at("1").at("achievements")==Json::array({5,6}));
+    assert(projected.at("categories").at("2").at("icon_url")=="");
+    auto detailed=categories;detailed[0]["icon"]="icon";detailed[0]["order"]=7;
+    auto enriched=ProjectGroupCatalog(groups,detailed);
+    assert(enriched.at("categories").at("1").at("icon_url")=="icon");
+    assert(enriched.at("categories").at("1").at("order")==7);
     ValidateCatalogIdentities<uint32_t>(Json::array({2,1}),categories);
     ValidateCatalogIdentities<std::string>(Json::array({"g"}),groups);
     assert(rejects([&]{ValidateCatalogIdentities<uint32_t>(Json::array({1,3}),categories);}));

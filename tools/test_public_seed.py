@@ -41,7 +41,8 @@ reference_rows = {
     "skills": [{"id": 100, "name": "Invoke", "professions": ["Revenant"], "description": "<c>Invocation</c>"},
                {"id": 101, "name": "Pet skill", "professions": ["Ranger"]}, {"id": 102, "name": ""}],
     "traits": [{"id": 1, "name": "Trait", "tier": 1, "order": 0}],
-    "specializations": [{"id": 1, "name": "Spec", "profession": "Guardian", "minor_traits": [1]}],
+    "specializations": [{"id": 1, "name": "Spec", "profession": "Guardian", "minor_traits": [1], "weapon_trait": 1},
+                        {"id": 2, "name": "Spec2", "weapon_trait": None}, {"id": 3, "name": "Spec3"}],
     "itemstats": [{"id": i, "name": "Stat " + str(i), "attributes": [{"attribute": "Power", "multiplier": 0.1, "value": 2}]} for i in range(1, 51)] + [{"id": 51, "name": ""}],
     "colors": [{"id": i, "name": "Dye " + str(i), "base_rgb": [1, 2, 3], "item": 42, "categories": [],
                 "fur": {"brightness": -5, "contrast": 1.25, "rgb": [4, 5, 6]}} for i in range(100)],
@@ -113,6 +114,7 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT count(*) FROM reference_dyes").fetchone() == (100,)
         assert db.execute("SELECT cloth_r,cloth_g,cloth_b FROM reference_dyes WHERE id=0").fetchone() == (1,2,3)
         assert db.execute("SELECT value FROM reference_specializations_minor_traits WHERE id=1").fetchone() == (1,)
+        assert db.execute("SELECT id,weapon_trait,weapon_trait_known FROM reference_specializations ORDER BY id").fetchall() == [(1,1,1),(2,None,1),(3,None,0)]
         assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='public_stats'").fetchone() == (stamp//1000000,)
         assert json.loads(db.execute("SELECT formulas FROM reference_itemstats WHERE id=1").fetchone()[0])[0]["multiplier"] == 0.1
         assert db.execute("SELECT name,catalog,fashion,dye_slot_count FROM skins WHERE id=42").fetchone() == ("Armor",1,0,1)
