@@ -7,6 +7,7 @@
 #include <limits>
 #include <vector>
 #include <map>
+#include <set>
 namespace AlterEgo::Cache::PrivateObservations {
 using Json=nlohmann::json;
 struct Value {
@@ -137,6 +138,128 @@ inline bool Write(const std::string& root,const std::string& account,const std::
         const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
         return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
             Database::Transaction tx(db);if(!Store(db,account,character,binding,revision,source,stamp,fields))return false;
+            tx.Commit();return true;
+        });
+    }catch(...){return false;}
+}
+// Preserve source row order, explicit field/array presence and exact slot/tab
+// relationships. These are evidence only: never add them to inventory stock.
+struct EquipmentValue {
+    int64_t tab=0,row=-1,ordinal=-1;
+    std::string key,kind;
+    std::optional<int64_t> number;
+    std::optional<std::string> text;
+};
+using EquipmentValues=std::vector<EquipmentValue>;
+inline void EquipmentScalar(EquipmentValues& out,int64_t tab,int64_t row,const std::string& key,
+                            const Json& j,const std::string& type,int64_t ordinal=-1){
+    EquipmentValue v{tab,row,ordinal,key,"null",{},{}};
+    if(!j.is_null()){
+        if(type=="text"){v.kind="text";v.text=Text(j);}
+        else if(type=="boolean"){v.kind="boolean";v.number=Bool(j);}
+        else if(type=="signed"){
+            if(!j.is_number_integer()||(j.is_number_unsigned()&&j.get<uint64_t>()>uint64_t(INT64_MAX)))
+                throw std::runtime_error("Invalid attribute");
+            v.kind="number";v.number=j.get<int64_t>();
+        }else{v.kind="number";v.number=type=="id"?Id(j):Number(j);}
+    }
+    out.push_back(std::move(v));
+}
+inline void EquipmentField(EquipmentValues& out,int64_t tab,int64_t row,const Json& raw,const char* key,const char* type,const std::string& prefix={}){
+    if(raw.contains(key))EquipmentScalar(out,tab,row,prefix+key,raw.at(key),type);
+}
+inline void EquipmentList(EquipmentValues& out,int64_t tab,int64_t row,const Json& raw,const char* key,const std::string& prefix={}){
+    if(!raw.contains(key))return;
+    const auto& j=raw.at(key);const auto name=prefix+key;
+    if(j.is_null()){EquipmentScalar(out,tab,row,name,j,"id");return;}
+    if(!j.is_array()||j.size()>256)throw std::runtime_error("Invalid equipment list");
+    out.push_back({tab,row,-1,name,"array",{},{}});
+    int64_t ordinal=0;for(const auto& value:j)EquipmentScalar(out,tab,row,name,value,"id",ordinal++);
+}
+inline void EquipmentRows(EquipmentValues& out,int64_t tab,const Json& items){
+    if(!items.is_array()||items.size()>4096)throw std::runtime_error("Invalid equipment rows");
+    int64_t row=0;
+    for(const auto& item:items){
+        if(!item.is_object()||!Id(item.at("id")))throw std::runtime_error("Invalid equipment identity");
+        for(auto key:{"id","skin","tab"})EquipmentField(out,tab,row,item,key,"id");
+        for(auto key:{"count","charges"})EquipmentField(out,tab,row,item,key,"number");
+        for(auto key:{"slot","location","binding","bound_to"})EquipmentField(out,tab,row,item,key,"text");
+        for(auto key:{"upgrades","infusions","dyes","tabs"})EquipmentList(out,tab,row,item,key);
+        if(item.contains("stats")){
+            const auto& stats=item.at("stats");
+            if(stats.is_null())EquipmentScalar(out,tab,row,"stats",stats,"id");
+            else{
+                if(!stats.is_object())throw std::runtime_error("Invalid equipment stats");
+                out.push_back({tab,row,-1,"stats","object",{},{}});
+                EquipmentField(out,tab,row,stats,"id","id","stats.");
+                if(stats.contains("attributes")){
+                    const auto& attrs=stats.at("attributes");
+                    if(attrs.is_null())EquipmentScalar(out,tab,row,"stats.attributes",attrs,"id");
+                    else{
+                        if(!attrs.is_object()||attrs.size()>256)throw std::runtime_error("Invalid equipment attributes");
+                        out.push_back({tab,row,-1,"stats.attributes","object",{},{}});
+                        for(const auto& [key,value]:attrs.items()){
+                            if(key.empty()||key.size()>900)throw std::runtime_error("Invalid attribute key");
+                            EquipmentScalar(out,tab,row,"stats.attributes."+key,value,"signed");
+                        }
+                    }
+                }
+            }
+        }
+        ++row;
+    }
+}
+inline EquipmentValues ProjectEquipment(const Json& raw,bool tabs){
+    EquipmentValues out;
+    if(!tabs){EquipmentRows(out,0,raw);return out;}
+    if(!raw.is_array()||raw.size()>256)throw std::runtime_error("Invalid equipment tabs");
+    std::set<int64_t> seen;
+    for(const auto& tab:raw){
+        const auto id=Id(tab.at("tab"));
+        if(!id||!seen.insert(id).second)throw std::runtime_error("Invalid equipment tab identity");
+        out.push_back({id,-1,-1,"equipment","array",{},{}});
+        EquipmentField(out,id,-1,tab,"name","text");EquipmentField(out,id,-1,tab,"is_active","boolean");
+        EquipmentRows(out,id,tab.at("equipment"));
+        if(tab.contains("equipment_pvp")){
+            const auto& p=tab.at("equipment_pvp");
+            if(p.is_null())EquipmentScalar(out,id,-1,"equipment_pvp",p,"id");
+            else{
+                if(!p.is_object())throw std::runtime_error("Invalid PvP equipment");
+                out.push_back({id,-1,-1,"equipment_pvp","object",{},{}});
+                for(auto key:{"amulet","rune","relic"})EquipmentField(out,id,-1,p,key,"id","equipment_pvp.");
+                EquipmentList(out,id,-1,p,"sigils","equipment_pvp.");
+            }
+        }
+    }
+    return out;
+}
+inline bool StoreEquipment(Database::Connection& db,const CharacterIdentity::Address& address,bool tabs,int64_t stamp,const EquipmentValues& values){
+    const std::string field=tabs?"equipment_tabs":"equipment_physical";
+    auto prior=db.Prepare("SELECT observed_us,binding_id,binding_revision FROM private_observation_snapshots WHERE account=? AND character=? AND field=?");
+    prior.Bind(1,address.account);prior.Bind(2,address.name);prior.Bind(3,field);
+    if(prior.Step()){
+        if(prior.Integer(1)!=address.binding.id||prior.Integer(2)!=address.binding.revision)return false;
+        if(prior.Integer(0)>=stamp)return true;
+    }
+    prior.Reset();
+    if(!Store(db,address.account,address.name,address.binding.id,address.binding.revision,
+              tabs?"character-equipmenttabs":"character-equipment",stamp,Fields{{field,{}}}))return false;
+    auto put=db.Prepare("INSERT INTO private_equipment_values VALUES(?,?,?,?,?,?,?,?,?,?)");
+    for(const auto& v:values){
+        put.Bind(1,address.account);put.Bind(2,address.name);put.Bind(3,field);put.Bind(4,v.tab);put.Bind(5,v.row);
+        put.Bind(6,v.key);put.Bind(7,v.ordinal);put.Bind(8,v.kind);BindOptional(put,9,v.number);BindOptional(put,10,v.text);
+        put.Execute();put.Reset();
+    }
+    return true;
+}
+inline bool CaptureEquipment(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,bool tabs,int64_t stamp){
+    try{
+        if(root.empty()||stamp<=0)return false;
+        const auto values=ProjectEquipment(raw,tabs);
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+            Database::Transaction tx(db);if(!StoreEquipment(db,address,tabs,stamp,values))return false;
             tx.Commit();return true;
         });
     }catch(...){return false;}

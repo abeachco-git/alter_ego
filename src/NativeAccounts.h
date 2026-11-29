@@ -84,7 +84,7 @@ PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& account,const 
 struct CharacterSummaryResult {
     int status=0;
     std::string error;
-    int64_t stamp=0;
+    int64_t stamp=0,observedUs=0;
     std::chrono::steady_clock::time_point received{};
     std::map<std::string,nlohmann::json> rows;
     std::map<std::string,PhysicalEquipmentResult> physical;

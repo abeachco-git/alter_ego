@@ -1,6 +1,7 @@
 #pragma once
 #include "ItemMetadataCache.h"
 #include "NativeInventoryCore.h"
+#include "PrivateObservations.h"
 #include "PublicCurrencyStore.h"
 #include "UntrustedInput.h"
 #include <map>
@@ -44,7 +45,9 @@ inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,c
         auto names=ReadRoster(db,account);tx.Commit();return names;
     });
 }
-inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr,const std::vector<BagContainer>* bags=nullptr){
+inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr,const std::vector<BagContainer>* bags=nullptr,
+                   const CharacterIdentity::Address* equipmentAddress=nullptr,int64_t equipmentStamp=0,
+                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence=nullptr){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
@@ -93,6 +96,11 @@ inline bool Record(const std::string& root,const ScopeState& state,const std::ve
                     }
                 }
             }
+        }
+        if(equipmentEvidence){
+            if(!rows||state.scope!="Equipment"||!equipmentAddress||equipmentAddress->account!=state.account||
+               equipmentAddress->name!=state.character||equipmentStamp<=0)throw std::runtime_error("Equipment evidence scope mismatch");
+            if(!Cache::PrivateObservations::StoreEquipment(db,*equipmentAddress,false,equipmentStamp,*equipmentEvidence))return false;
         }
         tx.Commit();return true;
     });

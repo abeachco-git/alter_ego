@@ -1284,9 +1284,16 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
     auto& cache=scope=="Bags"?bagCache:physicalCache;
     PhysicalEquipmentResult result{std::move(response),ticket.started,success};
     std::vector<Slot> slots;std::vector<BagContainer> bags;bool complete=false;
+    std::optional<Cache::PrivateObservations::EquipmentValues> equipmentEvidence;
     if(result.response)try{
         if(scope=="Bags"){auto snapshot=ParseBags(result.response.data,a.id,address.name);slots=std::move(snapshot.slots);bags=std::move(snapshot.containers);}
-        else slots=ParseEquipment(result.response.data,a.id,address.name);
+        else{
+            slots=ParseEquipment(result.response.data,a.id,address.name);
+            // Extra field malformation cannot invalidate ordinary inventory evidence.
+            if(result.response.observedUs>0)try{
+                equipmentEvidence=Cache::PrivateObservations::ProjectEquipment(result.response.data.at("equipment"),false);
+            }catch(const std::exception&){}
+        }
         complete=true;
     }catch(...){}
     const auto cancel=[&](const char* reason){
@@ -1305,7 +1312,8 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
             // A false Record is an obsolete roster/attempt rejection. A
             // thrown transaction error for an admitted owner is a write failure.
             try{
-                if(!Record(root,state,complete?&slots:nullptr,complete&&scope=="Bags"?&bags:nullptr))return false;
+                if(!Record(root,state,complete?&slots:nullptr,complete&&scope=="Bags"?&bags:nullptr,
+                    &address,result.response.observedUs,equipmentEvidence?&*equipmentEvidence:nullptr))return false;
             }catch(const Background::Cancelled&){throw;}catch(...){
                 if(Background::Workers().Stopping())return false;
                 CharacterActivity::PersistenceFailure(k,scope,ticket);
@@ -1405,7 +1413,7 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     const auto path=CharacterBatch::Path(names,Encode);
     if(path.empty())return out;
     auto response=Request(a,path,{"characters","builds","inventories"},"Cache-Control: no-cache\r\n",true);
-    out.status=response.status;out.error=response.error;out.stamp=Now();out.received=Clock::now();
+    out.status=response.status;out.error=response.error;out.stamp=Now();out.observedUs=response.observedUs;out.received=Clock::now();
     if(Background::Workers().Stopping())return out;
     bool changed=false;
     if(!response){
@@ -1432,7 +1440,7 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
             auto bags=PublishCharacterStorage(a,row.address,"Bags",
                 {200,Json{{"bags",data.value("bags",Json{})}},{}},row.bags,out.stamp,false,&out.itemIds,false);
             auto physical=PublishCharacterStorage(a,row.address,"Equipment",
-                {200,Json{{"equipment",data.value("equipment",Json{})}},{}},row.physical,out.stamp,false,&out.itemIds,false);
+                {200,Json{{"equipment",data.value("equipment",Json{})}},{},false,response.observedUs},row.physical,out.stamp,false,&out.itemIds,false);
             if(bags.inventoryCommitted){out.bags.insert(name);row.keepBags=true;changed=true;}
             else if(bags.persistenceFailed){out.bagPersistenceFailures.insert(name);row.keepBags=true;}
             if(physical.inventoryCommitted){out.physical.emplace(name,std::move(physical));row.keepPhysical=true;changed=true;}

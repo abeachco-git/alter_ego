@@ -150,8 +150,8 @@ CREATE TABLE private_observation_snapshots(
     source TEXT NOT NULL,
     CHECK((character='' AND binding_id=0 AND binding_revision=0 AND source='account' AND field IN
       ('created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
-      OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting') AND field IN
-      ('guild','title','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting'))),
+      OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting','character-equipment','character-equipmenttabs') AND field IN
+      ('guild','title','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_tabs'))),
     PRIMARY KEY(account,character,field)
 ) STRICT;
 CREATE TABLE private_observation_values(
@@ -168,6 +168,20 @@ CREATE TABLE private_observation_values(
       OR (value_type='crafting' AND number_value IS NULL AND text_value IS NOT NULL AND rank_value IS NOT NULL AND done_value IS NOT NULL)),
     PRIMARY KEY(account,character,field,ordinal),
     FOREIGN KEY(account,character,field) REFERENCES private_observation_snapshots(account,character,field) ON DELETE CASCADE
+) STRICT;
+-- Exact equipment source rows, not additional stock or a UI mirror.
+CREATE TABLE private_equipment_values(
+    account TEXT NOT NULL, character TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('equipment_physical','equipment_tabs')),
+    tab INTEGER NOT NULL CHECK(tab>=0), row_ordinal INTEGER NOT NULL CHECK(row_ordinal>=-1),
+    key TEXT NOT NULL CHECK(length(key) BETWEEN 1 AND 1024), ordinal INTEGER NOT NULL CHECK(ordinal>=-1),
+    kind TEXT NOT NULL CHECK(kind IN ('null','array','object','number','text','boolean')),
+    number_value INTEGER, text_value TEXT,
+    CHECK((kind IN ('null','array','object') AND number_value IS NULL AND text_value IS NULL)
+      OR (kind='number' AND number_value IS NOT NULL AND text_value IS NULL)
+      OR (kind='boolean' AND number_value IN (0,1) AND number_value IS NOT NULL AND text_value IS NULL)
+      OR (kind='text' AND number_value IS NULL AND text_value IS NOT NULL)),
+    PRIMARY KEY(account,character,field,tab,row_ordinal,key,ordinal),
+    FOREIGN KEY(account,character,field) REFERENCES private_observation_snapshots ON DELETE CASCADE
 ) STRICT;
 CREATE TABLE activity_cache_generation(id INTEGER PRIMARY KEY CHECK(id=1),generation TEXT NOT NULL CHECK(length(generation)=32)) STRICT;
 CREATE TABLE activity_scopes(

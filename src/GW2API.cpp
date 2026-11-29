@@ -453,7 +453,7 @@ namespace AlterEgo {
                 NativeAccounts::PhysicalEquipmentResult physical;
                 bool bagsCommitted=false,bagPersistenceFailed=false;
                 std::string failure;
-                int64_t stamp=0;
+                int64_t stamp=0,observedUs=0;
                 std::chrono::steady_clock::time_point received{};
                 ~CombinedRow(){
                     for(auto s:BS::Ordered){const auto i=BS::Index(s);
@@ -538,7 +538,7 @@ namespace AlterEgo {
                     for(auto& [name,data]:response.rows){
                         auto& row=admitted.at(name);
                         try{(void)ParseVerifiedCore(name,data);}catch(...){continue;}
-                        row->data=std::move(data);row->stamp=response.stamp;row->received=response.received;
+                        row->data=std::move(data);row->stamp=response.stamp;row->observedUs=response.observedUs;row->received=response.received;
                         if(auto physical=response.physical.find(name);physical!=response.physical.end())row->physical=std::move(physical->second);
                         row->bagsCommitted=response.bags.count(name)!=0;
                         row->bagPersistenceFailed=response.bagPersistenceFailures.count(name)!=0;
@@ -748,6 +748,10 @@ namespace AlterEgo {
                             }
                             if(!active)throw std::runtime_error("Missing active equipment tab");
                             next.active_equipment_tab=active;
+                            NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                                (void)Cache::PrivateObservations::CaptureEquipment(GetDataDirectory(),*address,eq,true,
+                                    combinedField?combined->observedUs:narrowObservationUs);return true;
+                            });
                             // Preserve independently retrieved physical fields.
                             // Legacy utilities were never tab-specific.
                             for(auto item:ch.equipment){

@@ -1494,6 +1494,26 @@ int case_database_core(int, char**) {
         auto store=[&](const J& j,int64_t stamp,bool combined){DB::Transaction tx(db);
             const auto ok=P::Store(db,"A","Hero",1,1,combined?"character-summary":"character-core",stamp,P::Character(address,j,combined));assert(ok);tx.Commit();};
         store(raw,100,true);
+        J physical=J::array({{{"id",88},{"location","EquippedFromLegendaryArmory"},{"slot","Helm"},{"tabs",{1,2}},
+                              {"upgrades",{31}},{"infusions",J::array()},{"dyes",J::array({0,nullptr})},
+                              {"stats",{{"id",0},{"attributes",{{"Power",123}}}}}},
+                             {{"id",89},{"location","Armory"},{"upgrades",nullptr}}});
+        J tabRows=J::array({{{"tab",2},{"is_active",true},{"name","Gear"},{"equipment",physical},
+                            {"equipment_pvp",{{"amulet",nullptr},{"sigils",J::array({10,nullptr})}}}}});
+        assert(P::CaptureEquipment(root,address,physical,false,100));
+        assert(P::CaptureEquipment(root,address,tabRows,true,101));
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical' AND key='location' AND text_value='EquippedFromLegendaryArmory'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical' AND row_ordinal=0 AND key='infusions' AND kind='array'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical' AND row_ordinal=1 AND key='upgrades' AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs' AND tab=2 AND key='equipment_pvp.sigils' AND ordinal=1 AND kind='null'")==1);
+        assert(db.Scalar("SELECT number_value FROM private_equipment_values WHERE field='equipment_physical' AND key='stats.attributes.Power'")==123);
+        assert(P::CaptureEquipment(root,address,J::array(),false,99));
+        auto badGear=physical;badGear[0]["tabs"]="bad";
+        assert(!P::CaptureEquipment(root,address,badGear,false,102));
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='equipment_physical'")==100);
+        AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Inventory);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
         assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='recipes'")==2);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE field='heropoints'")==0);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE field='flags'")==1);
@@ -1517,6 +1537,7 @@ int case_database_core(int, char**) {
         db.Verify();
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Characters);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character<>''")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values")==0);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character=''")>0);
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::AccountProgress);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
