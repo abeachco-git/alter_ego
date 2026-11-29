@@ -1,5 +1,6 @@
 #include "../src/BuildCompareCore.h"
 #include <cassert>
+#include <nlohmann/json.hpp>
 #include <vector>
 int case_build_compare_core(int, char**) {
     const auto key=AlterEgo::CanonicalUtilityIds({1,2,3});
@@ -31,6 +32,25 @@ int case_build_compare_core(int, char**) {
         assert(!ComparableStanceContext(a,a,0,34,60)&&!ComparableStanceContext(a,a,0,0,0));
         auto missing=b;missing.recorded=0;
         assert(!ComparableStanceContext(a,missing,0,34,34));
+        using J=nlohmann::json;
+        RevenantActivePaletteEvidence evidence{};
+        evidence[0]={4572,100,2,1,34};
+        evidence[5]={4572,100,3,4,34};
+        const auto pairs=J::array({1,2,3,4});
+        J saved={{"rev_active_palettes",evidence}};
+        assert(!ComparableSavedStanceContext(saved,pairs,a,a,0,34,34));
+        assert(ComparableSavedStanceContext(saved,pairs,a,a,1,34,34));
+        evidence[0]={4572,100,1,2,34};
+        saved["rev_active_palettes"]=evidence;
+        saved["inactive_rev_skills"]=J::array({101,102,103,0,0,0});
+        saved["rev_inactive_context"]=J::array({J::array({2,1,34}),J::array({3,4,34})});
+        assert(ComparableSavedStanceContext(saved,pairs,a,a,0,34,34));
+        assert(!SavedStancePositionContextMatches(saved,pairs,34,0,1));
+        evidence[0]={4572,100,256,256,256};
+        saved["rev_active_palettes"]=evidence;
+        assert(!ComparableSavedStanceContext(saved,pairs,a,a,0,34,34));
+        assert(ComparableSavedStanceContext(J::object(),pairs,a,a,0,34,34));
+        assert(!ComparableSavedStanceContext(J{{"rev_unresolved",1}},pairs,a,a,0,34,34));
         std::array<DisplaySlot,5> first{},reordered{};
         for(size_t i=0;i<5;++i)first[i]=SlotDisplay(static_cast<uint32_t>(100+i));
         reordered=first;std::swap(reordered[1],reordered[3]);

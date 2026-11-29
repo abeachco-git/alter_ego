@@ -273,6 +273,12 @@ inline bool ComparableStanceContext(const SkillEdit::CompanionProjection& saved,
     const LegendPaletteContext b={live.values[first],live.values[first+1],liveThird};
     return KnownLegendPaletteContext(a)&&a==b;
 }
+template<class Json> bool ComparableSavedStanceContext(const Json& data,const Json& legends,
+    const SkillEdit::CompanionProjection& saved,const SkillEdit::CompanionProjection& live,
+    size_t env,uint32_t savedThird,uint32_t liveThird){
+    return ComparableStanceContext(saved,live,env,savedThird,liveThird)&&
+        SkillEdit::SavedStancePositionContextMatches(data,legends,savedThird,env,0);
+}
 template<class Name> bool AddStanceBarComparison(BuildComparison& result,size_t env,size_t position,
     const std::array<SkillEdit::DisplaySlot,5>& saved,
     const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required,bool comparable){

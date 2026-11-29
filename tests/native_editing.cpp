@@ -723,6 +723,69 @@ int case_native_editing(int,char**) {
         auto forgedAfter=allChanged;
         assert(!PutUnifiedLoadout(forgedAfter,forgedBoth,{"base_build","legends"},error,{}, {},false,&forgedReview,{},context,canonical,fullResolve,fullReverse));
         assert(Composable::ToJson(forgedAfter)==bothSnapshot);
+        // A staged compatible reference is the real edit source, not the
+        // Loadout's former Stances. The selected source has its own owner
+        // and a distinct exact utility order.
+        auto sourceGraph=sharedBase;
+        auto selectedStance=*Composable::Find(sourceGraph,"legends",stance);
+        selectedStance.id="selected-stance";selectedStance.name="Selected Stances";
+        selectedStance.data=changed;
+        sourceGraph.components["legends"].push_back(selectedStance);
+        Composable::FindLoadout(sourceGraph,"peer-order")->refs["legends"]=selectedStance.id;
+        auto refs=Composable::FindLoadout(sourceGraph,"order")->refs;
+        refs["legends"]=selectedStance.id;
+        const auto source=Composable::StagedRevenantSource(sourceGraph,"order",refs);
+        assert(source.owner=="order"&&source.stances==selectedStance.id);
+        Composable::Document stagedSource;
+        assert(Composable::QualifyStagedRevenantReference(sourceGraph,source,stagedSource,context,canonical,error,fullResolve,fullReverse));
+        auto referenceAfter=stagedSource;
+        // Only the selected Loadout changes specialization/configuration.
+        assert(Composable::CopyEditedForLoadout(referenceAfter,"order","base_build","reference-base","Reference Base",targetBase,error));
+        auto selectedConfig=selectedStance.data;
+        assert(SkillEdit::TransitionStanceContext(selectedConfig,Json::array({5,2,3,4}),34,60));
+        assert(SkillEdit::ConfigureStanceBar(selectedConfig,0,0,{5100,5101,5102,5103,5104},fullResolve,canonical,fullReverse,60));
+        assert(Composable::CopyEditedForLoadout(referenceAfter,"order","legends","reference-config","Reference Config",selectedConfig,error));
+        assert(!Composable::ValidateEditedRevenantContext(sourceGraph,referenceAfter,context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::ValidateEditedRevenantWithStagedReference(sourceGraph,referenceAfter,source,context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::Find(referenceAfter,"legends",selectedStance.id)->data==changed);
+        assert(Composable::FindLoadout(referenceAfter,"peer-order")->refs.at("legends")==selectedStance.id);
+        // The selected source can also participate in a reviewed shared
+        // transition without modifying the previous or unrelated source.
+        Json selectedBaseline;
+        assert(Composable::Resolve(stagedSource,*Composable::FindLoadout(stagedSource,"order"),selectedBaseline,error));
+        auto selectedRaw=selectedBaseline;
+        selectedRaw["specializations"]=targetBase["specializations"];
+        for(auto it=changed.begin();it!=changed.end();++it)selectedRaw.erase(it.key());
+        for(auto it=selectedConfig.begin();it!=selectedConfig.end();++it)selectedRaw[it.key()]=it.value();
+        const auto selectedChanges=UnifiedChanges(stagedSource,*Composable::FindLoadout(stagedSource,"order"),selectedBaseline,selectedRaw);
+        const auto selectedReview=UnifiedSkillReviewPlan(stagedSource,selectedChanges,selectedRaw,{},context,canonical,fullResolve,fullReverse);
+        auto sharedReferenceAfter=stagedSource;
+        assert(PutUnifiedLoadout(sharedReferenceAfter,selectedRaw,{"base_build","legends"},error,{}, {},false,&selectedReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::ValidateEditedRevenantWithStagedReference(sourceGraph,sharedReferenceAfter,source,context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::Find(sharedReferenceAfter,"legends",stance)->data==original);
+        assert(Composable::Find(sharedReferenceAfter,"legends",selectedStance.id)->data==selectedConfig);
+        assert(Composable::FindLoadout(sharedReferenceAfter,"unaffected-order")->refs.at("legends")==stance);
+        auto invalidReference=referenceAfter;
+        Composable::Find(invalidReference,"legends","reference-config")->data["skills"]["heal"]=999;
+        assert(!Composable::ValidateEditedRevenantWithStagedReference(sourceGraph,invalidReference,source,context,canonical,error,fullResolve,fullReverse));
+        auto wrongSource=source;wrongSource.base="reference-base";
+        assert(!Composable::ValidateEditedRevenantWithStagedReference(sourceGraph,referenceAfter,wrongSource,context,canonical,error,fullResolve,fullReverse));
+        auto incompatibleSource=sourceGraph;
+        Composable::Find(incompatibleSource,"legends",selectedStance.id)->data["rev_active_palettes"][1][4]=60;
+        assert(!Composable::ValidateEditedRevenantWithStagedReference(incompatibleSource,referenceAfter,source,context,canonical,error,fullResolve,fullReverse));
+        assert(!Composable::ValidateEditedRevenantWithStagedReference(sourceGraph,referenceAfter,source,context,canonical,error,fullResolve));
+        // An ordinary selected position is independent of its exceptional
+        // partner, but the exceptional position remains unavailable.
+        auto exceptional=original;
+        assert(SkillEdit::TransitionStanceContext(exceptional,Json::array({8,2,3,4}),34,77));
+        assert(SkillEdit::ConfigureStanceBar(exceptional,0,1,{2100,2101,2102,2103,2104},fullResolve,canonical,fullReverse,77));
+        assert(SkillEdit::ReorderRecordedStanceUtilities(exceptional,0,true,{2,1,0},fullResolve,canonical,fullReverse,77));
+        assert(!SkillEdit::ConfigureStanceBar(exceptional,0,0,{8100,8101,8102,8103,8104},fullResolve,canonical,fullReverse,77));
+        auto ordinaryFirst=original;
+        assert(SkillEdit::TransitionStanceContext(ordinaryFirst,Json::array({2,7,3,4}),34,78));
+        assert(SkillEdit::ConfigureStanceBar(ordinaryFirst,0,0,{2100,2101,2102,2103,2104},fullResolve,canonical,fullReverse,78));
+        assert(SkillEdit::ReorderRecordedStanceUtilities(ordinaryFirst,0,false,{2,1,0},fullResolve,canonical,fullReverse,78));
+        assert(!SkillEdit::ConfigureStanceBar(ordinaryFirst,0,1,{7100,7101,7102,7103,7104},fullResolve,canonical,fullReverse,78));
         // Consolidation must review current owner contexts even when exact.
         auto duplicateGraph=sharedBase;
         auto duplicate=*Composable::Find(duplicateGraph,"legends",stance);

@@ -2841,7 +2841,7 @@ namespace AlterEgo {
     // Apply native commands atomically; publish only after the durable commit.
     bool GW2API::CommitComposableEdit(
         const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit,
-        const json* sourceEvidence,std::string* editError) {
+        const json* sourceEvidence,std::string* editError,const Composable::StagedRevenantReference* stagedStances) {
         std::lock_guard<std::mutex> persist(g_loadoutPersistenceMutex);
         NativeLibrary::Snapshot snapshot;
         std::string error;
@@ -2879,7 +2879,8 @@ namespace AlterEgo {
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
             return false;
         }
-        if(validateSkillEdit&&!Composable::ValidateEditedRevenantContext(before,next,GW2API::RevenantEliteContext,
+        if(validateSkillEdit&&!Composable::ValidateEditedRevenantWithStagedReference(before,next,
+            stagedStances?*stagedStances:Composable::StagedRevenantReference{},GW2API::RevenantEliteContext,
             [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error,
             GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette)){
             if(s_api)s_api->Log(LOGL_WARNING,"AlterEgo",error.c_str());
@@ -3184,6 +3185,13 @@ namespace AlterEgo {
             }
         }
         const bool baseReferenceChanged=original&&refs.count("base_build")&&original->refs.at("base_build")!=refs.at("base_build");
+        const auto source=Composable::StagedRevenantSource(doc,draft.id,refs);
+        if(!source.owner.empty()){
+            Composable::Document qualified;
+            if(!Composable::QualifyStagedRevenantReference(doc,source,qualified,GW2API::RevenantEliteContext,
+                [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error,
+                GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette))return false;
+        }
         if(!NativeLibrary::SaveParentReferenceDraft(doc,draft.id,setId,fashionId,refs,inherited,{},error))return false;
         const auto* l=Composable::FindLoadout(doc,draft.id);
         json raw;SavedBuild baseline;
@@ -3244,10 +3252,12 @@ namespace AlterEgo {
             recordedSource,draftSnapshot,recordedSourceRefs,refs,sharedKinds);
         const bool retainedSourceSlots=NativeLibrary::RecordedSourceContextUnchanged(
             recordedSource,draftSnapshot,recordedSourceRefs,refs,sharedKinds)&&draft.profession!="Revenant";
+        Composable::StagedRevenantReference stagedStances;
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             const auto* original=Composable::FindLoadout(doc,draft.id);
             const bool baseReferenceChanged=original&&refs.count("base_build")&&original->refs.at("base_build")!=refs.at("base_build");
+            stagedStances=Composable::StagedRevenantSource(doc,draft.id,refs);
             if(!NativeLibrary::SaveParentReferenceDraft(doc,draft.id,setId,fashionId,refs,inherited,sharedReferences,error))return false;
             auto* l=Composable::FindLoadout(doc,draft.id);
             json raw;SavedBuild baseline;
@@ -3257,7 +3267,7 @@ namespace AlterEgo {
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan,GW2API::RevenantContextWarnings,
                 GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette);
-        },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError);
+        },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError,&stagedStances);
     }
 
     bool GW2API::GetComposableLoadouts(nlohmann::json& snapshot) {

@@ -7962,8 +7962,8 @@ static bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t posi
        !std::all_of(ownerThirds.begin(),ownerThirds.end(),[&](const auto& third){return third==ownerThirds.front();}))return false;
     const auto pair=SkillEdit::JsonCompanionSlots(data.value("legend_codes",nlohmann::json::array()),255);
     const auto first=pair.values[env*2],second=pair.values[env*2+1];
-    const auto a=CanonicalCompanionIdentity(true,first),b=CanonicalCompanionIdentity(true,second);
-    if(a<1||a>6||b<1||b>6||a==b)return false;
+    if(!IndependentlyResolvableStance({first,second,*ownerThirds.front()},position,
+        [](uint32_t id){return CanonicalCompanionIdentity(true,id);}))return false;
     const auto catalog=PublicCatalog::Get();
     const auto* definition=PublicCatalog::FindLegend(catalog->legends,position?second:first);
     if(!definition||!definition->heal||!definition->elite||!definition->utilities||definition->utilities->size()!=3)return false;
@@ -10543,6 +10543,8 @@ static AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
     const bool revenant=saved.profession=="Revenant";
     const auto savedStances=revenant?saved.CompanionSlots(true):SE::CompanionProjection{};
     const auto liveStances=revenant&&live.legends_known?LiveCompanionSlots(live,true):SE::CompanionProjection{};
+    const auto savedContext=revenant?RevenantTypedContext(saved,savedStances):nlohmann::json::object();
+    const auto savedPairs=revenant?saved.CompanionPayload(true):nlohmann::json::array();
     for(size_t env=0;env<2;++env){
         const bool aquatic=env!=0;
         const auto& a=aquatic?saved.aquatic_skills:saved.terrestrial_skills;
@@ -10556,14 +10558,31 @@ static AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
             continue;
         }
         const bool unresolved=(SE::UnresolvedStanceEnvironments(saved.rev_stance_source)&(1u<<env))!=0;
-        const bool comparable=!unresolved&&AlterEgo::ComparableStanceContext(savedStances,liveStances,env,
+        const bool comparable=AlterEgo::ComparableSavedStanceContext(savedContext,savedPairs,savedStances,liveStances,env,
             saved.specializations[2].spec_id,live.specializations[2].spec_id);
         const auto second=SE::StanceBarKey(env,1);
         AlterEgo::AddStanceBarComparison(result,env,0,slots,observed,skillName,
             !aquatic||unresolved,comparable);
         if(saved.rev_stance_source.contains(second))
             AlterEgo::AddStanceBarComparison(result,env,1,SE::JsonDisplayBar(saved.rev_stance_source.at(second)),
-                std::array<SE::DisplaySlot,5>{},skillName,false,false);
+                std::array<SE::DisplaySlot,5>{},skillName,true,false);
+        else if(saved.inactive_rev_skills&&AlterEgo::HasInactivePaletteGroup(*saved.inactive_rev_skills,env)){
+            // Recorded inactive wire evidence is not a reported live bar.
+            // Resolve only known, exact current ordinary stance contexts.
+            std::array<SE::DisplaySlot,5> inactive{};
+            const AlterEgo::LegendPaletteContext current={savedStances.values[env*2],savedStances.values[env*2+1],saved.specializations[2].spec_id};
+            const bool qualified=SE::SavedStancePositionContextMatches(savedContext,savedPairs,current[2],env,1)&&
+                AlterEgo::IndependentlyResolvableStance(current,1,[](uint32_t id){return CanonicalCompanionIdentity(true,id);});
+            const auto slots=SE::InactiveUtilityDisplay(*saved.inactive_rev_skills,current,env,
+                [&](uint16_t palette,uint32_t stance,int water,int slot){
+                    return qualified?AlterEgo::GW2API::ResolveRevenantPalette(palette,stance,water,slot):0u;
+                });
+            for(size_t i=0;i<3;++i){
+                inactive[i+1]=slots[i];
+                if(!qualified&&(*saved.inactive_rev_skills)[env*3+i])inactive[i+1]={0,SE::SlotEvidence::Unresolved};
+            }
+            AlterEgo::AddStanceBarComparison(result,env,1,inactive,std::array<SE::DisplaySlot,5>{},skillName,true,false);
+        }
     }
     if(saved.profession=="Ranger"||saved.profession=="Revenant"){
         const bool legend=saved.profession=="Revenant";

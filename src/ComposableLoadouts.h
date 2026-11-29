@@ -867,6 +867,48 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
     return true;
 }
 
+// A selected Stances reference is a real source, not the old Loadout's
+// payload. Qualify the assignment independently before replaying any edits.
+// Only the selected owner's two references may differ in this transient
+// baseline; all components and other owners remain the durable originals.
+struct StagedRevenantReference {
+    std::string owner,base,stances;
+};
+inline StagedRevenantReference StagedRevenantSource(const Document& doc,const std::string& ownerId,
+    const std::map<std::string,std::string>& refs){
+    const auto* owner=FindLoadout(doc,ownerId);
+    const auto* old=owner?DirectComponent(doc,*owner,"legends"):nullptr;
+    const auto base=refs.find("base_build"),stance=refs.find("legends");
+    if(!old||base==refs.end()||stance==refs.end()||stance->second==old->id)return {};
+    return {ownerId,base->second,stance->second};
+}
+inline bool QualifyStagedRevenantReference(const Document& before,const StagedRevenantReference& source,
+    Document& staged,const LegendEliteContextLookup& context,const LegendCanonical& canonical,std::string& error,
+    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={}){
+    staged=before;
+    auto* owner=FindLoadout(staged,source.owner);
+    const auto* base=Find(staged,"base_build",source.base);
+    const auto* stance=Find(staged,"legends",source.stances);
+    const auto* oldBase=owner?DirectComponent(staged,*owner,"base_build"):nullptr;
+    const auto* oldStance=owner?DirectComponent(staged,*owner,"legends"):nullptr;
+    if(!owner||!base||!stance||!oldBase||!oldStance||oldStance->id==source.stances||
+       oldBase->data.value("profession",std::string())!="Revenant"||base->data.value("profession",std::string())!="Revenant"||
+       !context||!context(SkillEdit::ContextSpecializations(base->data)))
+        return Fail(error,"The selected Stances reference source or specialization is unverified.");
+    owner->refs["base_build"]=source.base;
+    owner->refs["legends"]=source.stances;
+    return ValidateEditedRevenantContext(before,staged,context,canonical,error,resolve,reverse);
+}
+inline bool ValidateEditedRevenantWithStagedReference(const Document& before,const Document& after,
+    const StagedRevenantReference& source,const LegendEliteContextLookup& context,const LegendCanonical& canonical,
+    std::string& error,const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={}){
+    if(source.owner.empty())return ValidateEditedRevenantContext(before,after,context,canonical,error,resolve,reverse);
+    if(!FindLoadout(after,source.owner))return Fail(error,"The selected Stances owner no longer exists.");
+    Document staged;
+    return QualifyStagedRevenantReference(before,source,staged,context,canonical,error,resolve,reverse)&&
+        ValidateEditedRevenantContext(staged,after,context,canonical,error,resolve,reverse);
+}
+
 // Slot groups are based on current SavedBuild serialization, not player
 // preferences. Unknown future slots remain in trinkets for round-trip safety.
 inline std::string SlotKind(const std::string& slot) {

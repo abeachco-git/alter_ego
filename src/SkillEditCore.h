@@ -667,8 +667,7 @@ template<class Json> bool QualifiedStanceBar(const Json& data,size_t env,size_t 
     const auto pair=JsonCompanionSlots(data.value("legend_codes",Json::array()),255);
     if(!pair.Known(env*2)||!pair.Known(env*2+1))return false;
     const auto first=pair.values[env*2],second=pair.values[env*2+1];
-    const auto a=canonical(first),b=canonical(second);
-    if(a<1||a>6||b<1||b>6||a==b||!KnownLegendPaletteContext({first,second,ownerThird}))return false;
+    if(!IndependentlyResolvableStance({first,second,ownerThird},position,canonical))return false;
     const auto stance=position?second:first;
     auto distinct=ids;std::sort(distinct.begin(),distinct.end());
     if(!distinct[0]||std::adjacent_find(distinct.begin(),distinct.end())!=distinct.end())return false;
@@ -753,8 +752,10 @@ template<class Json> std::optional<LegendPaletteContext> ReorderRecordedStanceUt
     const auto pair=JsonCompanionSlots(data.value("legend_codes",Json::array()),255);
     if(!pair.Known(env*2)||!pair.Known(env*2+1))return std::nullopt;
     const auto first=pair.values[env*2],second=pair.values[env*2+1];
-    const auto a=canonical(first),b=canonical(second);
-    if(a<1||a>6||b<1||b>6||a==b)return std::nullopt;
+    // Only the selected position must have independently resolved membership.
+    // Exact source/owner context is still checked below; exceptional selected
+    // positions remain unavailable even with an ordinary partner.
+    if(!IndependentlyResolvableStance({first,second,ownerThird.value_or(0)},inactive?1:0,canonical))return std::nullopt;
     LegendPaletteContext context{};
     std::array<uint32_t,3> ids{};
     std::array<uint16_t,3> palettes{};
@@ -942,6 +943,25 @@ template<class Json> std::vector<RecordedPaletteContextIssue> RecordedPaletteCon
         }
     }
     return issues;
+}
+// Only saved evidence is qualified here. An inactive source does not
+// invalidate an independently recorded first-position configuration.
+template<class Json> bool SavedStancePositionContextMatches(const Json& data,const Json& legends,
+    uint32_t third,size_t env,size_t position){
+    if(env>1||position>1||!third||(UnresolvedStanceEnvironments(data)&(1u<<env)))return false;
+    const auto pair=JsonCompanionSlots(legends,255);
+    const LegendPaletteContext current={pair.values[env*2],pair.values[env*2+1],third};
+    if(!KnownLegendPaletteContext(current))return false;
+    if(position&&data.contains(StanceBarKey(env,1))){
+        const auto recorded=ManualSecondStanceContext(data.at(StanceBarKey(env,1)));
+        if(!recorded||*recorded!=current)return false;
+    }
+    if(!position&&data.contains("rev_active_palettes")&&!ReadPaletteEvidence(data))return false;
+    if(position&&data.contains("inactive_rev_skills")&&!ReadInactivePalettes(data))return false;
+    const auto issues=RecordedPaletteContextIssues(data,legends,third);
+    return std::none_of(issues.begin(),issues.end(),[&](const auto& issue){
+        return issue.aquatic==(env!=0)&&issue.inactive==(position!=0);
+    });
 }
 template<class Json> bool HasDifferentRecordedPaletteContext(const Json& skills,const Json& legends,uint32_t third){
     const auto issues=RecordedPaletteContextIssues(skills,legends,third);

@@ -23,7 +23,7 @@
 
 namespace AlterEgo {
 
-    namespace Composable { struct Document; }
+    namespace Composable { struct Document; struct StagedRevenantReference; }
     namespace RefreshEngine { struct IdBatch; }
 
     enum class FetchStatus {
@@ -661,7 +661,8 @@ namespace AlterEgo {
     private:
         static bool CommitComposableEdit(
             const std::function<bool(Composable::Document&, std::string&)>& edit,bool validateSkillEdit=false,
-            const nlohmann::json* sourceEvidence=nullptr,std::string* editError=nullptr);
+            const nlohmann::json* sourceEvidence=nullptr,std::string* editError=nullptr,
+            const Composable::StagedRevenantReference* stagedStances=nullptr);
         static AddonAPI_t* s_api;
         static FetchStatus s_fetch_status;
         static std::string s_fetch_message;
