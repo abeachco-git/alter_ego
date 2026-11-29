@@ -4,14 +4,12 @@ Storage Rev 1 is the current verified offline baseline, not yet the final schema
 
 ## Remaining work
 
-Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove resolved items, and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
+Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove implemented items even while verification or DLL delivery is pending (track those in Development Status), and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
 
 **Recommended next — bounded approved corrections**
 
-- [ ] **Automatic character batch admission:** final broker admission, original-demand dispatch and actual-membership narrow repair corrections and regression fixtures implemented; retain pending exact-commit verification and DLL delivery. Live race acceptance remains in development status.
 - [ ] **Local and imported asset validation:** validate custom portraits and TTF/OTF before backup restore replacement or host loading. Reuse existing image/path bounds and add bounded font structural validation; preserve valid files on failure. Check equivalent local artwork paths for the same gap. Test valid, malformed, truncated and oversized inputs and failed-restore preservation. No new decoder, renderer or broad security subsystem; structural validation is not a guarantee of decoder safety.
 - [ ] **Gear editor field parity:** finish approved high-priority weapon-type and exact-item configuration parity, consistent labels/artwork/tooltips and compatible bulk actions across Library and native component customization, including aquatic. Reuse shared field menu, typed clipboard and owner-specific mutations; preserve individual sigil/infusion positions and draft isolation.
-- [ ] **Cached currency artwork recovery:** source correction and admission fixtures implemented; retain pending exact-commit verification and DLL delivery. Selective artwork reset with cached acquisition metadata remains a live acceptance scenario. No new worker, startup sweep, bulk crawl or unrelated metadata requests.
 
 **Approved follow-up — presentation and compatibility**
 
