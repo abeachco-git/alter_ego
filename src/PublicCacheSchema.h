@@ -250,10 +250,10 @@ CREATE TABLE public_pet_skills(pet_id INTEGER NOT NULL REFERENCES public_pets(id
 CREATE TABLE public_legend_utilities(code INTEGER NOT NULL REFERENCES public_legends(code) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL CHECK(ordinal>=0),skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 1 AND 4294967295),
     PRIMARY KEY(code,ordinal)) STRICT;
-CREATE TABLE public_additional_snapshots(dataset TEXT PRIMARY KEY CHECK(dataset IN ('mount_types','mount_skins','gliders','minis','outfits','titles','novelties','jadebots','skiffs','finishers','mailcarriers','emotes')),observed_us INTEGER NOT NULL CHECK(observed_us>0)) STRICT;
+CREATE TABLE public_additional_snapshots(dataset TEXT PRIMARY KEY CHECK(dataset IN ('mount_types','mount_skins','gliders','minis','outfits','titles','novelties','jadebots','skiffs','finishers','mailcarriers','emotes','home_nodes','home_cats','homestead_glyphs','dailycrafting')),observed_us INTEGER NOT NULL CHECK(observed_us>0)) STRICT;
 CREATE TABLE public_additional_definitions(dataset TEXT NOT NULL REFERENCES public_additional_snapshots ON DELETE CASCADE,id TEXT NOT NULL CHECK(length(id) BETWEEN 1 AND 128),PRIMARY KEY(dataset,id)) STRICT;
 CREATE TABLE public_additional_values(dataset TEXT NOT NULL,id TEXT NOT NULL,
-    field TEXT NOT NULL CHECK(field IN ('name','description','icon','order','mount','default_skin','item_id','skills','skins','dye_slots','unlock_items','default_dyes','achievement','achievements','slot','unlock_item','unlock_details','flags','commands')),
+    field TEXT NOT NULL CHECK(field IN ('name','description','icon','order','mount','default_skin','item_id','skills','skins','dye_slots','unlock_items','default_dyes','achievement','achievements','slot','unlock_item','unlock_details','flags','commands','hint')),
     ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN -1 AND 4095),kind TEXT NOT NULL CHECK(kind IN ('null','text','number','array','pair')),
     number_value INTEGER CHECK(number_value BETWEEN 0 AND 4294967295),text_value TEXT CHECK(length(text_value)<=8192),present_mask INTEGER NOT NULL CHECK(present_mask BETWEEN 0 AND 3),
     CHECK((kind='null' AND number_value IS NULL AND text_value IS NULL AND present_mask=0)

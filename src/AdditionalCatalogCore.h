@@ -7,7 +7,7 @@
 #include <algorithm>
 namespace AlterEgo::AdditionalCatalog {
 using Json=nlohmann::json;
-inline constexpr std::array<const char*,12> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots","skiffs","finishers","mailcarriers","emotes"}};
+inline constexpr std::array<const char*,16> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots","skiffs","finishers","mailcarriers","emotes","home_nodes","home_cats","homestead_glyphs","dailycrafting"}};
 inline bool Supported(const std::string& d){return std::find(Datasets.begin(),Datasets.end(),d)!=Datasets.end();}
 enum class Shape {Number,Text,Numbers,Texts,Skills,Dyes};
 using Rules=std::map<std::string,Shape>;
@@ -24,6 +24,14 @@ inline const Rules& Fields(const std::string& d){
     static const Rules finishers{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"unlock_details",Shape::Text},{"unlock_items",Shape::Numbers}};
     static const Rules mailcarriers{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"flags",Shape::Texts},{"unlock_items",Shape::Numbers}};
     static const Rules emotes{{"commands",Shape::Texts},{"unlock_items",Shape::Numbers}};
+    static const Rules homeNodes{};
+    static const Rules homeCats{{"hint",Shape::Text}};
+    static const Rules homesteadGlyphs{{"item_id",Shape::Number},{"slot",Shape::Text}};
+    static const Rules dailyCrafting{};
+    if(d=="home_nodes")return homeNodes;
+    if(d=="home_cats")return homeCats;
+    if(d=="homestead_glyphs")return homesteadGlyphs;
+    if(d=="dailycrafting")return dailyCrafting;
     if(d=="skiffs")return skiffs;
     if(d=="finishers")return finishers;
     if(d=="mailcarriers")return mailcarriers;
@@ -43,7 +51,7 @@ inline std::string Text(const Json& v){
     return v.get<std::string>();
 }
 inline uint32_t Number(const Json& v){return ReferenceExtras::Unsigned(v);}
-inline bool StringIdentity(const std::string& d){return d=="mount_types"||d=="emotes";}
+inline bool StringIdentity(const std::string& d){return d=="mount_types"||d=="emotes"||d=="home_nodes"||d=="homestead_glyphs"||d=="dailycrafting";}
 inline std::string Id(const std::string& d,const Json& v){
     (void)Fields(d);
     if(StringIdentity(d)){auto id=Text(v);if(id.empty()||id.size()>128)throw std::runtime_error("Invalid string catalog ID");return id;}

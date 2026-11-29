@@ -953,6 +953,23 @@ int case_database_core(int, char**) {
         auto malformed=emotes;malformed[0]["commands"]=A::Json::array({1});
         bad=false;try{DB::Transaction tx(db);A::Store(db,"emotes",emoteIndex,malformed,104);tx.Commit();}catch(...){bad=true;}assert(bad);
         A::Verify(db,"emotes",emoteIndex,103);
+        // ID-only records are complete observations, not missing-name failures.
+        const std::map<std::string,A::Json> sparse{
+            {"home_nodes",A::Json::parse(R"([{"id":"node-a"},{"id":"node-b"}])")},
+            {"home_cats",A::Json::parse(R"([{"id":20,"hint":""},{"id":21,"hint":null}])")},
+            {"homestead_glyphs",A::Json::parse(R"([{"id":"glyph-a","item_id":18,"slot":"logging"}])")},
+            {"dailycrafting",A::Json::parse(R"([{"id":"recipe-cooldown"}])")}
+        };
+        for(const auto& [dataset,definitions]:sparse){
+            auto ids=A::Json::array();for(const auto& def:definitions)ids.push_back(def.at("id"));
+            {DB::Transaction tx(db);assert(A::Store(db,dataset,ids,definitions,105));tx.Commit();}
+            A::Verify(db,dataset,ids,105);
+            const auto roundtrip=A::Read(db,dataset);
+            for(size_t i=0;i<roundtrip.definitions.size();++i)assert(A::Decode(dataset,roundtrip.definitions[i])==definitions.at(i));
+        }
+        assert(db.Scalar("SELECT count(*) FROM public_additional_values WHERE dataset IN ('home_nodes','dailycrafting')")==0);
+        auto invented=sparse.at("dailycrafting");invented[0]["name"]="fake";
+        bad=false;try{(void)A::Project("dailycrafting",invented[0]);}catch(...){bad=true;}assert(bad);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
         assert(A::Read(db,"gliders").stamp==0&&db.Scalar("SELECT count(*) FROM public_additional_values")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");

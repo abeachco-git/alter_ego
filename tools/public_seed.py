@@ -83,6 +83,8 @@ def acquire(path):
             ("novelties", "novelties", ""), ("jadebots", "jadebots", ""),
             ("skiffs", "skiffs", ""), ("finishers", "finishers", ""),
             ("mailcarriers", "mailcarriers", ""), ("emotes", "emotes", ""),
+            ("home_nodes", "home/nodes", ""), ("home_cats", "home/cats", ""),
+            ("homestead_glyphs", "homestead/glyphs", ""), ("dailycrafting", "dailycrafting", ""),
         ):
             path = "/v2/" + endpoint + "?lang=en"
             _, expected = get(path + version)
