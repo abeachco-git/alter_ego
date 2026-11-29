@@ -596,6 +596,54 @@ template<class Json> bool TransitionStanceContext(Json& data,const Json& nextPai
 using StanceUtilityResolver=std::function<uint32_t(uint16_t,uint32_t,int,int)>;
 using StanceCanonical=std::function<uint32_t(uint32_t)>;
 using StanceUtilityReverse=std::function<uint16_t(uint32_t,uint32_t,int,int)>;
+// An explicit new bar is typed configuration, not recorded wire evidence.
+// Every role (including heal/elite) needs positive contextual forward and
+// reverse resolution. The caller supplies the exact chosen utility order.
+template<class Json> bool ConfigureActiveStanceBar(Json& data,size_t env,const std::array<uint32_t,5>& ids,
+    const StanceUtilityResolver& resolve,const StanceCanonical& canonical,const StanceUtilityReverse& reverse,
+    uint32_t ownerThird){
+    if(env>1||!resolve||!canonical||!reverse||!ownerThird||!ValidStanceArchive(data))return false;
+    const auto pair=JsonCompanionSlots(data.value("legend_codes",Json::array()),255);
+    if(!pair.Known(env*2)||!pair.Known(env*2+1))return false;
+    const auto first=pair.values[env*2],second=pair.values[env*2+1];
+    const auto a=canonical(first),b=canonical(second);
+    if(a<1||a>6||b<1||b>6||a==b||!KnownLegendPaletteContext({first,second,ownerThird}))return false;
+    const auto* key=env?"aquatic_skills":"skills";
+    if(data.contains(key)&&!data.at(key).is_object())return false;
+    if(HasSkillSelection(JsonDisplayBar(data.value(key,Json::object()))))return false;
+    const auto evidence=ReadPaletteEvidence(data);
+    if((data.contains("rev_active_palettes")&&!evidence)||HasPaletteBarEvidence(evidence,env!=0))return false;
+    auto distinct=ids;std::sort(distinct.begin(),distinct.end());
+    if(!distinct[0]||std::adjacent_find(distinct.begin(),distinct.end())!=distinct.end())return false;
+    for(size_t slot=0;slot<ids.size();++slot){
+        const auto palette=reverse(ids[slot],first,static_cast<int>(env),static_cast<int>(slot));
+        if(!palette||resolve(palette,first,static_cast<int>(env),static_cast<int>(slot))!=ids[slot])return false;
+    }
+    auto next=data;
+    auto bar=next.value(key,Json::object());
+    bar["heal"]=ids[0];bar["utilities"]=Json::array({ids[1],ids[2],ids[3]});bar["elite"]=ids[4];
+    next[key]=std::move(bar);
+    const auto unresolved=UnresolvedStanceEnvironments(next)&~(1u<<env);
+    if(unresolved)next["rev_unresolved"]=unresolved;else next.erase("rev_unresolved");
+    if(!ValidStanceArchive(next))return false;
+    data=std::move(next);return true;
+}
+// Replay manual configuration on the exact transition result. Only empty
+// current bars may be configured; existing recorded evidence remains intact.
+template<class Json> bool ReplayNewStanceBars(Json& expected,const Json& edited,const StanceUtilityResolver& resolve,
+    const StanceCanonical& canonical,const StanceUtilityReverse& reverse,uint32_t third){
+    auto working=expected;
+    for(size_t env=0;env<2;++env){
+        const auto* key=env?"aquatic_skills":"skills";
+        if(working.value(key,Json::object())==edited.value(key,Json::object()))continue;
+        const auto slots=JsonDisplayBar(edited.value(key,Json::object()));
+        std::array<uint32_t,5> ids{};
+        for(size_t i=0;i<ids.size();++i)ids[i]=slots[i].id;
+        if(!ConfigureActiveStanceBar(working,env,ids,resolve,canonical,reverse,third))return false;
+    }
+    if(working!=edited)return false;
+    expected=std::move(working);return true;
+}
 template<class Json> std::optional<LegendPaletteContext> ReorderRecordedStanceUtilities(
     Json& data,size_t env,bool inactive,const std::array<size_t,3>& order,
     const StanceUtilityResolver& resolve,const StanceCanonical& canonical,

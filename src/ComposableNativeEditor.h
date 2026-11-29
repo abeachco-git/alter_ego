@@ -1030,11 +1030,14 @@ static void RenderComponentNativeEditor(const std::string& kind,
             for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))ownerThirds.push_back(QualifiedStanceOwnerThird(specs,ownerSlots));
             const auto configuration=[&](size_t env,size_t position){
                 if(AlterEgo::SkillEdit::UnresolvedStanceEnvironments(data)&(1u<<env)){
-                    ImGui::TextDisabled("Configuration unresolved; previous context retained.");return;
+                    ImGui::TextDisabled("Configuration unresolved; previous context retained.");
+                    if(position==0)RenderConfigureActiveStanceBar(data,env,ownerThirds);
+                    return;
                 }
                 if(position==0){
                     ImGui::TextDisabled("Recorded template skills");
                     ComponentNativeSkillBar(data,env?"aquatic_skills":"skills","Revenant",{},false,false);
+                    RenderConfigureActiveStanceBar(data,env,ownerThirds);
                     RenderRecordedStanceUtilityActions(data,env,false,ownerThirds);
                 }else if(const auto inactive=AlterEgo::SkillEdit::ReadInactivePalettes(data);inactive&&AlterEgo::HasInactivePaletteGroup(*inactive,env)){
                     RenderInactiveRevenantOrder(*inactive,AlterEgo::SkillEdit::ReadInactiveLegendContext(data),ICON_SIZE,std::nullopt,env);

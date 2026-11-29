@@ -3080,9 +3080,19 @@ namespace AlterEgo {
         if(draft.profession!="Revenant")return false;
         if(previousThird==draft.specializations[2].spec_id)return true;
         const auto elite=RevenantEliteContext({draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id});
-        if(!elite)return false;
         const auto pairs=SkillEdit::ReconcileStanceChoices(draft.CompanionPayload(true),elite,
             [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;});
+        // A fresh empty Base Build needs no historical context. Its first
+        // specialization selections must be editable in any order.
+        if(!Composable::HasContextualStanceConfiguration(SkillEdit::StancePayload(SerializeSavedBuild(draft)))){
+            if(pairs!=draft.CompanionPayload(true)){
+                const auto slots=SkillEdit::JsonCompanionSlots(pairs,255);
+                for(size_t i=0;i<4;++i)draft.legend_codes[i]=static_cast<uint8_t>(slots.values[i]);
+                draft.legends_source_slots=pairs;draft.legends_recorded=true;
+            }
+            return true;
+        }
+        if(!elite)return false;
         return TransitionDraftStances(draft,pairs,previousThird);
     }
     unsigned GW2API::ReconcileDraftSkillSpecialization(SavedBuild& draft,std::optional<uint32_t> previous,bool explicitReferenceChange,

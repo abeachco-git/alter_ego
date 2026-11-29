@@ -735,7 +735,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
     std::set<std::string> transitioned;
     const auto transitionMatches=[&](const Component& prior,const Component& part){
         const auto oldThird=sourceThird(prior.id),newThird=ownerThird(after,part.id);
-        if(!oldThird||!newThird)return false;
+        if(!newThird||(!oldThird&&HasContextualStanceConfiguration(prior.data)))return false;
         for(const auto& owner:after.loadouts){
             if(DirectComponent(after,owner,"legends")!=&part)continue;
             const auto* oldOwner=FindLoadout(before,owner.id);
@@ -743,9 +743,14 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         }
         auto expected=permutationPayload(prior.data);
         const auto pairs=part.data.value("legend_codes",Json::array());
-        if(expected.value("legend_codes",Json::array())==pairs&&oldThird==newThird)return false;
-        if(!SkillEdit::TransitionStanceContext(expected,pairs,*oldThird,*newThird))return false;
-        if(expected!=permutationPayload(part.data))return false;
+        const auto edited=permutationPayload(part.data);
+        if(expected==edited&&oldThird==newThird)return false;
+        if(expected.value("legend_codes",Json::array())!=pairs||oldThird!=newThird){
+            if(oldThird){
+                if(!SkillEdit::TransitionStanceContext(expected,pairs,*oldThird,*newThird))return false;
+            }else expected["legend_codes"]=pairs;
+        }
+        if(expected!=edited&&!SkillEdit::ReplayNewStanceBars(expected,edited,resolve,canonical,reverse,*newThird))return false;
         transitioned.insert(part.id);return true;
     };
     const auto group=after.components.find("legends");
@@ -829,7 +834,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
             // Reordering is a new qualified edit even when the original
             // recorded stance IDs are unchanged. Historical incompatible
             // imports may be retained, not certified by a new edit.
-            if(contextChanged||assigned||order!=reordered.end()||slots.values[i]!=previous.values[i]){
+            if(contextChanged||assigned||order!=reordered.end()||transitioned.count(part->id)||slots.values[i]!=previous.values[i]){
                 if(!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))
                     return Fail(error,"Loadout '"+l.metadata.value("name",l.id)+"' has incompatible or unverified Legends. Choose a compatible component.");
             }

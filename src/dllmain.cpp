@@ -7927,6 +7927,48 @@ static std::optional<uint32_t> QualifiedStanceOwnerThird(const std::array<uint32
         if(slots.values[i]&&!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))return std::nullopt;
     return specs[2];
 }
+// Both manual editors use the same explicit configuration menu. Catalog
+// membership supplies candidates; no order is selected until the user acts.
+static bool RenderConfigureActiveStanceBar(nlohmann::json& data,size_t env,
+    const std::vector<std::optional<uint32_t>>& ownerThirds){
+    using namespace AlterEgo;
+    const auto* key=env?"aquatic_skills":"skills";
+    if(SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(data.value(key,nlohmann::json::object())))||
+       SkillEdit::HasPaletteBarEvidence(SkillEdit::ReadPaletteEvidence(data),env!=0))return false;
+    if(ownerThirds.empty()||!ownerThirds.front()||
+       !std::all_of(ownerThirds.begin(),ownerThirds.end(),[&](const auto& third){return third==ownerThirds.front();}))return false;
+    const auto pair=SkillEdit::JsonCompanionSlots(data.value("legend_codes",nlohmann::json::array()),255);
+    const auto first=pair.values[env*2],second=pair.values[env*2+1];
+    const auto a=CanonicalCompanionIdentity(true,first),b=CanonicalCompanionIdentity(true,second);
+    if(a<1||a>6||b<1||b>6||a==b)return false;
+    const auto catalog=PublicCatalog::Get();
+    const auto* definition=PublicCatalog::FindLegend(catalog->legends,first);
+    if(!definition||!definition->heal||!definition->elite||!definition->utilities||definition->utilities->size()!=3)return false;
+    ImGui::PushID("configure_stance");
+    if(RenderActionButton("Configure utility order"))ImGui::OpenPopup("##configure_order");
+    bool changed=false;
+    if(ImGui::BeginPopup("##configure_order")){
+        std::array<uint32_t,3> order={definition->utilities->at(0),definition->utilities->at(1),definition->utilities->at(2)};
+        std::sort(order.begin(),order.end());
+        auto name=[](uint32_t id){
+            const auto skill=GW2API::GetSkillInfo(id);
+            return skill&&!skill->name.empty()?skill->name:std::string("#")+std::to_string(id);
+        };
+        bool any=false;
+        do{
+            auto candidate=data;
+            const std::array<uint32_t,5> ids={*definition->heal,order[0],order[1],order[2],*definition->elite};
+            if(!SkillEdit::ConfigureActiveStanceBar(candidate,env,ids,GW2API::ResolveEditableRevenantPalette,
+                [](uint32_t id){return CanonicalCompanionIdentity(true,id);},GW2API::ResolveRevenantSkillPalette,*ownerThirds.front()))continue;
+            any=true;
+            const auto label=name(order[0])+" / "+name(order[1])+" / "+name(order[2]);
+            if(UI::SelectableOption(label.c_str(),false)){data=std::move(candidate);changed=true;ImGui::CloseCurrentPopup();break;}
+        }while(std::next_permutation(order.begin(),order.end()));
+        if(!any)ImGui::TextDisabled("No complete context-qualified utility order available.");
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();return changed;
+}
 static bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool inactive,
     const std::vector<std::optional<uint32_t>>& ownerThirds){
     using namespace AlterEgo;
@@ -7963,6 +8005,23 @@ static bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,b
         ImGui::EndPopup();
     }
     ImGui::PopID();ImGui::PopID();return changed;
+}
+static void RenderLoadoutConfigureStance(AlterEgo::SavedBuild& draft,size_t env){
+    using namespace AlterEgo;
+    auto raw=RevenantTypedContext(draft,draft.CompanionSlots(true));
+    raw["legend_codes"]=draft.CompanionPayload(true);
+    if(!RenderConfigureActiveStanceBar(raw,env,{QualifiedStanceOwnerThird(
+        {draft.specializations[0].spec_id,draft.specializations[1].spec_id,draft.specializations[2].spec_id},draft.CompanionSlots(true))}))return;
+    const auto* key=env?"aquatic_skills":"skills";
+    const auto slots=SkillEdit::JsonDisplayBar(raw.at(key));
+    auto& bar=env?draft.aquatic_skills:draft.terrestrial_skills;
+    bar.heal=slots[0].id;bar.elite=slots[4].id;
+    for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+    if(!draft.rev_stance_source.is_object())draft.rev_stance_source=nlohmann::json::object();
+    draft.rev_stance_source[key]=raw.at(key);
+    if(raw.contains("rev_unresolved"))draft.rev_stance_source["rev_unresolved"]=raw.at("rev_unresolved");
+    else draft.rev_stance_source.erase("rev_unresolved");
+    MarkEditDirty();
 }
 static void RenderLoadoutStanceUtilityActions(AlterEgo::SavedBuild& draft,size_t env,bool inactive){
     using namespace AlterEgo;
@@ -10237,7 +10296,9 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 ImGui::TextDisabled("Requalifying configuration");return;
             }
             if(AlterEgo::SkillEdit::UnresolvedStanceEnvironments(skillSrc.rev_stance_source)&(1u<<env)){
-                ImGui::TextDisabled("Configuration unresolved; previous context retained.");return;
+                ImGui::TextDisabled("Configuration unresolved; previous context retained.");
+                if(position==0&&g_LibEditMode)RenderLoadoutConfigureStance(g_EditDraft,env);
+                return;
             }
             if(position==0){
                 const auto& bar=env?skillSrc.aquatic_skills:skillSrc.terrestrial_skills;
@@ -10245,7 +10306,10 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 if(!g_LibEditMode&&env&&!slots.values[env*2]&&!AlterEgo::SkillEdit::HasSkillSelection(recorded))return;
                 ImGui::TextDisabled("Recorded template skills");
                 RenderBuildSkillRow(skillSrc,skillSz,false,env!=0);
-                if(g_LibEditMode)RenderLoadoutStanceUtilityActions(g_EditDraft,env,false);
+                if(g_LibEditMode){
+                    RenderLoadoutConfigureStance(g_EditDraft,env);
+                    RenderLoadoutStanceUtilityActions(g_EditDraft,env,false);
+                }
             }else if(skillSrc.inactive_rev_skills&&AlterEgo::HasInactivePaletteGroup(*skillSrc.inactive_rev_skills,env)){
                 const AlterEgo::InactiveLegendContext current={{
                     {skillSrc.legend_codes[0],skillSrc.legend_codes[1],skillSrc.specializations[2].spec_id},

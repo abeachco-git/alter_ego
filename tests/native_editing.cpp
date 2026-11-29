@@ -505,6 +505,35 @@ int case_native_editing(int,char**) {
         assert(transition["aquatic_skills"]==original["aquatic_skills"]);
         assert(transition["rev_active_palettes"][6]==original["rev_active_palettes"][6]);
         assert(transition["rev_stance_archive"][0]["bar"]==original["skills"]);
+        // Configure only a complete positively resolved manual bar. No new
+        // native evidence is added; the archive and other environment survive.
+        const auto fullResolve=[&](uint16_t palette,uint32_t legend,int env,int slot)->uint32_t{
+            if(slot==0&&palette==100)return 1000u*legend+100u*env+100;
+            if(slot==4&&palette==104)return 1000u*legend+100u*env+104;
+            return resolve(palette,legend,env,slot);
+        };
+        const auto fullReverse=[&](uint32_t id,uint32_t legend,int env,int slot)->uint16_t{
+            for(uint16_t palette=100;palette<=104;++palette)
+                if(fullResolve(palette,legend,env,slot)==id)return palette;
+            return 0;
+        };
+        auto configured=transition;
+        assert(!SkillEdit::ConfigureActiveStanceBar(configured,0,{1100,1101,1101,1103,1104},fullResolve,canonical,fullReverse,34));
+        assert(!SkillEdit::ConfigureActiveStanceBar(configured,0,{1100,2101,1102,1103,1104},fullResolve,canonical,fullReverse,34));
+        assert(configured==transition);
+        assert(SkillEdit::ConfigureActiveStanceBar(configured,0,{1100,1103,1102,1101,1104},fullResolve,canonical,fullReverse,34));
+        assert(configured["rev_stance_archive"]==transition["rev_stance_archive"]);
+        assert(configured["rev_active_palettes"]==transition["rev_active_palettes"]);
+        assert(configured["aquatic_skills"]==transition["aquatic_skills"]);
+        assert(SkillEdit::UnresolvedStanceEnvironments(configured)==0);
+        auto configuredGraph=graph;Composable::Find(configuredGraph,"legends",stance)->data=configured;
+        assert(Composable::ValidateEditedRevenantContext(graph,configuredGraph,context,canonical,error,fullResolve,fullReverse));
+        assert(!Composable::ValidateEditedRevenantContext(graph,configuredGraph,context,canonical,error,fullResolve));
+        auto configuredFromTransition=graph;Composable::Find(configuredFromTransition,"legends",stance)->data=transition;
+        assert(Composable::ValidateEditedRevenantContext(configuredFromTransition,configuredGraph,context,canonical,error,fullResolve,fullReverse));
+        auto fabricated=configured;fabricated["rev_active_palettes"][0]={100,1100,1,6,34};
+        Composable::Find(configuredGraph,"legends",stance)->data=fabricated;
+        assert(!Composable::ValidateEditedRevenantContext(graph,configuredGraph,context,canonical,error,fullResolve,fullReverse));
         auto transitionedGraph=graph;Composable::Find(transitionedGraph,"legends",stance)->data=transition;
         assert(Composable::ValidateEditedRevenantContext(graph,transitionedGraph,context,canonical,error,resolve,reverse));
         auto forged=transition;forged["skills"]["heal"]=999;
