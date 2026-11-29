@@ -71,7 +71,15 @@ int case_library_backup(int, char**) {
         assert(PetOwnership::SetManual(db,ranger,23,PetOwnership::Manual::Owned));
         tx.Commit();
     }
-    const std::string portrait("\x89PNG\r\n\0test", 11);
+    // A complete 1x1 PNG (not merely its magic/header).
+    const unsigned char png[]={0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,13,0x49,0x48,0x44,0x52,0,0,0,1,0,0,0,1,8,6,0,0,0,0x1f,0x15,0xc4,0x89,0,0,0,13,0x49,0x44,0x41,0x54,8,0xd7,0x63,0xf8,0xcf,0xc0,0xf0,0x1f,0,5,0,1,0xff,0x89,0x99,0x3d,0x1d,0,0,0,0,0x49,0x45,0x4e,0x44,0xae,0x42,0x60,0x82};
+    const std::string portrait(reinterpret_cast<const char*>(png),sizeof(png));
+    assert(ExternalResource::ImageContainer(portrait));
+    assert(!ExternalResource::ImageContainer(portrait.substr(0,33)));
+    assert(!ExternalResource::ImageContainer(portrait.substr(0,portrait.size()-1)));
+    const std::string jpeg("\xff\xd8\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x01\xff\x00\xff\xd9",28);
+    assert(ExternalResource::ImageContainer(jpeg));
+    assert(!ExternalResource::ImageContainer(jpeg.substr(0,jpeg.size()-2)));
     Put(FilePath(src,"portraits/a.png"),portrait);
     std::string err;
     const std::string allZip = (base / "full.zip").u8string();
@@ -172,6 +180,17 @@ int case_library_backup(int, char**) {
     assert(!Composable::FindLoadout(native.loadouts,"build-a")->metadata.contains("source_identity"));
     assert(Settings::Load(dst,"settings.json")->at("show_age")==false);
     assert(Get(FilePath(dst,"portraits/a.png")) == portrait);
+    {
+        auto bad=full;bad.files["portraits/a.png"]=portrait.substr(0,33);
+        Plan rejected;assert(!Prepare(dst,bad,Other,true,rejected,err));
+        rejected={};rejected.writeFiles["portraits/a.png"]="invalid";
+        std::string rejectedRecovery;
+        assert(!Apply(dst,rejected,rejectedRecovery,err));
+        assert(Get(FilePath(dst,"portraits/a.png"))==portrait&&rejectedRecovery.empty());
+        size_t count=0;
+        assert(!ValidateCollection("fonts/bad.ttf","invalid",count,err));
+        assert(!ValidateCollection("portraits/a.png",std::string(ExternalResource::ArtworkBytes+1,'x'),count,err));
+    }
     assert(!Exists(FilePath(dst,"character_activity.json")));
     assert(CharacterLoadout::DecodePortable(nlohmann::json::parse(Get(FilePath(dst,"character_loadouts.json")))).count(preference));
     assert(PetOwnership::DecodePortable(nlohmann::json::parse(Get(FilePath(dst,"character_pets.json")))).size()==2);

@@ -8,7 +8,6 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Recommended next — bounded approved corrections**
 
-- [ ] **Local and imported asset validation:** validate custom portraits and TTF/OTF before backup restore replacement or host loading. Reuse existing image/path bounds and add bounded font structural validation; preserve valid files on failure. Check equivalent local artwork paths for the same gap. Test valid, malformed, truncated and oversized inputs and failed-restore preservation. No new decoder, renderer or broad security subsystem; structural validation is not a guarantee of decoder safety.
 - [ ] **Gear editor field parity:** finish approved high-priority weapon-type and exact-item configuration parity, consistent labels/artwork/tooltips and compatible bulk actions across Library and native component customization, including aquatic. Reuse shared field menu, typed clipboard and owner-specific mutations; preserve individual sigil/infusion positions and draft isolation.
 
 **Approved follow-up — presentation and compatibility**

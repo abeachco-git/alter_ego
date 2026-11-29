@@ -606,7 +606,7 @@ namespace Skinventory {
         std::string rev;
         {std::lock_guard<std::mutex> lock(s_mutex);auto it=s_sources.find(id);if(it!=s_sources.end())rev=it->second.revision;}
         const auto path=GetCacheFilePath(id,rev);
-        if(!PreviewFileExists(path))return false;
+        if(!PreviewFileExists(path)||!AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path)))return false;
         const auto identifier=TextureId(id,rev);
         try{
             auto* tex=s_API->Textures_GetOrCreateFromFile(identifier.c_str(),path.c_str());
@@ -722,6 +722,7 @@ namespace Skinventory {
             try {
                 std::string path = CurrencyIconCachePath(key);
                 std::string texId = CurrencyIconTexId(key);
+                if(!AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path)))continue;
                 Texture_t* tex = s_API->Textures_GetOrCreateFromFile(texId.c_str(), path.c_str());
                 if (tex && tex->Resource) {
                     std::lock_guard<std::mutex> lock(s_mutex);
@@ -915,7 +916,7 @@ namespace Skinventory {
         // Try loading from disk if cached
         std::string path = CurrencyIconCachePath(key);
         DWORD attrs = GetFileAttributesA(path.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES) {
+        if (attrs != INVALID_FILE_ATTRIBUTES && AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path))) {
             try {
                 tex = s_API->Textures_GetOrCreateFromFile(texId.c_str(), path.c_str());
                 if (tex && tex->Resource) {
@@ -967,7 +968,7 @@ namespace Skinventory {
         for (const auto& key : keyList) {
             std::string path = CurrencyIconCachePath(key);
             DWORD attrs = GetFileAttributesA(path.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES) {
+            if (attrs != INVALID_FILE_ATTRIBUTES && AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path))) {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 if (s_currencyIcons.find(key) == s_currencyIcons.end()) {
                     s_currencyReadyQueue.push_back(key);
@@ -1204,7 +1205,7 @@ namespace Skinventory {
             Artwork::Source previous;
             {std::lock_guard<std::mutex> lock(s_mutex);auto it=s_sources.find(req.skinId);if(it!=s_sources.end())previous=it->second;}
             const auto path=GetCacheFilePath(req.skinId,source->revision);
-            const bool unchanged=Artwork::SameRevision(previous,*source)&&PreviewFileExists(path);
+            const bool unchanged=Artwork::SameRevision(previous,*source)&&PreviewFileExists(path)&&AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path));
             if(!unchanged&&!HttpClient::DownloadToFile(source->url,path)){
                 RecordFailure(req.skinId,false,"Wiki image download failed");continue;
             }

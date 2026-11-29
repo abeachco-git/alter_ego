@@ -26,7 +26,7 @@ int main(){
             else data.erase(rng()%data.size(),1);
         }
         try{(void)U::Parse(data,U::Clipboard);}catch(const std::exception&){}
-        (void)R::ImageHeader(data);(void)R::SafeCacheKey(data);(void)R::Classify(data);
+        (void)R::ImageHeader(data);(void)R::ImageContainer(data);(void)R::FontContainer(data);(void)R::SafeCacheKey(data);(void)R::Classify(data);
         (void)AlterEgo::ChatLink::Base64Decode(data);
         AlterEgo::DecodedBuildLink build{}; (void)AlterEgo::ChatLink::DecodeBuild(data,build);
         AlterEgo::DecodedWardrobeLink wardrobe{}; (void)AlterEgo::ChatLink::DecodeWardrobe(data,wardrobe);

@@ -2706,17 +2706,15 @@ static Texture_t* GetCharacterPortraitTexture(const AlterEgo::Character& ch) {
     Texture_t* tex = APIDefs->Textures_Get(texId.c_str());
     if (!tex || !tex->Resource) {
         try {
-            auto fspath = std::filesystem::u8path(cacheIt->second.path);
-            std::ifstream ifs(fspath, std::ios::binary | std::ios::ate);
-            if (ifs.is_open()) {
-                auto sz = ifs.tellg();
-                if (sz > 0 && sz <= 32*1024*1024) {
-                    std::vector<uint8_t> buf((size_t)sz);
-                    ifs.seekg(0);
-                    ifs.read(reinterpret_cast<char*>(buf.data()), sz);
-                    tex = APIDefs->Textures_GetOrCreateFromMemory(
-                        texId.c_str(), buf.data(), (uint64_t)buf.size());
-                }
+            std::string bytes;
+            if(AlterEgo::ExternalResource::ReadBoundedFile(std::filesystem::u8path(cacheIt->second.path),bytes,
+                    AlterEgo::ExternalResource::ArtworkBytes)&&AlterEgo::ExternalResource::ImageContainer(bytes)){
+                tex=APIDefs->Textures_GetOrCreateFromMemory(texId.c_str(),bytes.data(),static_cast<uint64_t>(bytes.size()));
+            }else{
+                // Avoid repeated decoding attempts until explicit portrait
+                // rediscovery (selection/reload). Never remove the user's file.
+                s_portraitPathCache.erase(stem);s_portraitMissing.insert(stem);
+                return nullptr;
             }
         } catch (...) {}
     }

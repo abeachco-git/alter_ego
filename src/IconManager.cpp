@@ -208,7 +208,7 @@ bool IconManager::DownloadToFile(const std::string& url, const std::string& file
     if(response.status_code<200||response.status_code>=300||response.body.empty()||
        response.body.size()>32u*1024u*1024u)return false;
     const auto& buffer=response.body;
-    if(!AlterEgo::ExternalResource::ImageHeader(buffer))return false;
+    if(!AlterEgo::ExternalResource::ImageContainer(buffer))return false;
 
     // Verify image magic bytes (PNG or JPEG)
     bool isPng = (buffer.size() >= 8 && buffer[0] == (char)0x89 && buffer[1] == 'P' && buffer[2] == 'N' && buffer[3] == 'G');
@@ -241,6 +241,7 @@ bool IconManager::LoadIconFromDisk(const std::string& key) {
         path=path.substr(0,path.size()-4)+".jpg";
         if(GetFileAttributesA(path.c_str())==INVALID_FILE_ATTRIBUTES)return false;
     }
+    if(!ExternalResource::LocalAssetValid(std::filesystem::u8path(path)))return false;
     const std::string identifier="AE_ICON_"+key;
     try{
         Texture_t* tex=s_API->Textures_GetOrCreateFromFile(identifier.c_str(),path.c_str());

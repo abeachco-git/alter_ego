@@ -16,6 +16,7 @@ static AddonAPI_t* s_api = nullptr;
 static std::mutex s_mtx;
 static std::unordered_map<std::string, ImFont*> s_fonts;
 static std::unordered_set<std::string> s_requested;
+static std::unordered_set<std::string> s_rejected;
 
 static void ReceiveFont(const char* id, void* font) {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
@@ -33,16 +34,22 @@ static ImFont* RequestTtf(const Font::Config& cfg) {
     if (id.empty()) return nullptr;
 
     const auto& path=cfg.customPath;
-    if (cfg.face!=Font::Face::Custom || path.empty() ||
-        !std::filesystem::is_regular_file(path))
-        return nullptr;
+    if (cfg.face!=Font::Face::Custom || path.empty())return nullptr;
 
     std::unique_lock<std::mutex> lock(s_mtx);
     auto* api=s_api;
     if(!api||!api->Fonts_AddFromFile)return nullptr;
     auto it = s_fonts.find(id);
     if (it != s_fonts.end() && it->second) return it->second;
-    if (s_requested.count(id)) return nullptr;
+    if (s_requested.count(id)||s_rejected.count(path)) return nullptr;
+    lock.unlock();
+    // Validation happens once per attempted local font, not on each frame
+    // and not under the host callback mutex. Rejected paths retry on reload.
+    const bool valid=ExternalResource::LocalAssetValid(std::filesystem::u8path(path),true);
+    lock.lock();
+    api=s_api;
+    if(!api||!api->Fonts_AddFromFile||s_requested.count(id))return nullptr;
+    if(!valid){s_rejected.insert(path);return nullptr;}
     s_requested.insert(id);
     s_fonts[id] = nullptr;
     lock.unlock();
@@ -64,7 +71,7 @@ void Shutdown() {
         api = s_api;
         s_api = nullptr;
         releasing.swap(s_fonts);
-        s_requested.clear();
+        s_requested.clear();s_rejected.clear();
     }
     if (api && api->Fonts_Release)
         for (const auto& entry : releasing)

@@ -1,6 +1,10 @@
 #pragma once
 #include <cstdint>
 #include <string_view>
+#include <string>
+#include <set>
+#include <filesystem>
+#include <fstream>
 
 namespace AlterEgo::ExternalResource {
 enum class Origin { Unknown, Wiki, Render, SnowCrows, MetaBattle, Relay };
@@ -55,6 +59,96 @@ inline bool ImageHeader(std::string_view s) {
         p+=len;
     }
     return false;
+}
+// Structural admission, not a decoder. Reuse the existing size and dimension
+// limits; require complete container framing before passing local/remote bytes
+// to the host or replacing an existing asset.
+inline bool ImageContainer(std::string_view s){
+    if(!ImageHeader(s))return false;
+    auto b=[&](size_t i){return static_cast<unsigned char>(s[i]);};
+    auto u16=[&](size_t i){return (uint32_t(b(i))<<8)|b(i+1);};
+    auto u32=[&](size_t i){return (uint32_t(b(i))<<24)|(uint32_t(b(i+1))<<16)|(uint32_t(b(i+2))<<8)|b(i+3);};
+    if(s.substr(0,8)==std::string_view("\x89PNG\r\n\x1a\n",8)){
+        bool data=false;
+        for(size_t p=8;p<s.size();){
+            if(s.size()-p<12)return false;
+            const auto len=u32(p);const auto tag=s.substr(p+4,4);
+            if(len>s.size()-p-12)return false;
+            if(p!=8&&tag=="IHDR")return false;
+            if(tag=="IDAT"&&len)data=true;
+            if(tag=="IEND")return len==0&&data&&p+12==s.size();
+            p+=12+len;
+        }
+        return false;
+    }
+    // JPEG marker framing, including entropy byte stuffing and restart
+    // markers. Multiple scans (progressive JPEG) are permitted.
+    bool scan=false,seenScan=false;
+    size_t p=2;
+    while(p<s.size()){
+        if(scan&&b(p)!=0xff){++p;continue;}
+        if(b(p++)!=0xff)return false;
+        while(p<s.size()&&b(p)==0xff)++p;
+        if(p==s.size())return false;
+        const auto m=b(p++);
+        if(scan&&(m==0||(m>=0xd0&&m<=0xd7)))continue;
+        if(m==0xd9)return seenScan&&p==s.size();
+        scan=false;
+        if(m==0xd8||m==0||(m>=0xd0&&m<=0xd7))return false;
+        if(m==1)continue;
+        if(s.size()-p<2)return false;
+        const auto len=u16(p);
+        if(len<2||len>s.size()-p)return false;
+        if(m==0xda){if(len<6)return false;seenScan=true;scan=true;}
+        p+=len;
+    }
+    return false;
+}
+inline constexpr size_t FontBytes=32u*1024u*1024u;
+// Bounded single-face sfnt directory (TrueType or OpenType/CFF).
+// Collections and WOFF are not the supported TTF/OTF input format.
+inline bool FontContainer(std::string_view s){
+    if(s.size()<12||s.size()>FontBytes)return false;
+    const bool cff=s.substr(0,4)=="OTTO";
+    if(!cff&&s.substr(0,4)!=std::string_view("\0\1\0\0",4)&&s.substr(0,4)!="true")return false;
+    auto b=[&](size_t i){return static_cast<unsigned char>(s[i]);};
+    auto u16=[&](size_t i){return (uint32_t(b(i))<<8)|b(i+1);};
+    auto u32=[&](size_t i){return (uint32_t(b(i))<<24)|(uint32_t(b(i+1))<<16)|(uint32_t(b(i+2))<<8)|b(i+3);};
+    const auto n=u16(4);
+    if(!n||n>4096||n>(s.size()-12)/16)return false;
+    const size_t end=12+16*n;
+    std::set<std::string_view> tags;
+    bool head=false,cmap=false,maxp=false,hhea=false,hmtx=false,glyf=false,loca=false,outlines=false;
+    for(size_t p=12;p<end;p+=16){
+        const auto tag=s.substr(p,4);const auto offset=u32(p+8),length=u32(p+12);
+        if(!tags.insert(tag).second||offset<end||offset>s.size()||length>s.size()-offset)return false;
+        if(tag=="head")head=length>=54;
+        else if(tag=="cmap")cmap=length>=4;
+        else if(tag=="maxp")maxp=length>=6;
+        else if(tag=="hhea")hhea=length>=36;
+        else if(tag=="hmtx")hmtx=length>=4;
+        else if(tag=="glyf")glyf=true;
+        else if(tag=="loca")loca=length>=2;
+        else if(tag=="CFF "||tag=="CFF2")outlines=length>=4;
+    }
+    return head&&cmap&&maxp&&hhea&&hmtx&&(cff?outlines:(glyf&&loca));
+}
+inline bool ReadBoundedFile(const std::filesystem::path& path,std::string& bytes,size_t limit){
+    try{
+        std::error_code ec;
+        if(!std::filesystem::is_regular_file(path,ec)||ec)return false;
+        std::ifstream f(path,std::ios::binary|std::ios::ate);
+        if(!f)return false;
+        const auto size=f.tellg();
+        if(size<=0||static_cast<uint64_t>(size)>limit)return false;
+        bytes.resize(static_cast<size_t>(size));f.seekg(0);
+        return bool(f.read(bytes.data(),static_cast<std::streamsize>(bytes.size())));
+    }catch(...){return false;}
+}
+inline bool LocalAssetValid(const std::filesystem::path& path,bool font=false){
+    std::string bytes;
+    return ReadBoundedFile(path,bytes,font?FontBytes:ArtworkBytes)&&
+        (font?FontContainer(bytes):ImageContainer(bytes));
 }
 inline bool SafeCacheKey(std::string_view key){
     if(key.empty()||key.size()>120||key=="."||key=="..")return false;

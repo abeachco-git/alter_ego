@@ -7,6 +7,7 @@
 // only files actually present in selected import collections.
 // Nothing is written until all selected entries have passed validation.
 #include "BackupZip.h"
+#include "ExternalResourceSafety.h"
 #include "UntrustedInput.h"
 #include "FashionModel.h"
 #include "NativeLibraryPortable.h"
@@ -55,6 +56,12 @@ inline bool UserAsset(const std::string& name) {
     }
     return false;
 }
+inline bool ValidateUserAsset(const std::string& name,const std::string& bytes,std::string& error){
+    if(!UserAsset(name)||(name.rfind("fonts/",0)==0?!ExternalResource::FontContainer(bytes):!ExternalResource::ImageContainer(bytes))){
+        error=name+": invalid or oversized custom asset.";return false;
+    }
+    return true;
+}
 inline bool SupportedName(const std::string& name) {
     return name == "manifest.json" || name == "build_library.json" ||
            name == "library.json" ||
@@ -101,7 +108,7 @@ inline bool IsJsonName(const std::string& name) {
 inline bool ValidateCollection(const std::string& name, const std::string& bytes,
                                size_t& count, std::string& error) {
     count = 0;
-    if (!IsJsonName(name)) return UserAsset(name);
+    if (!IsJsonName(name)) return ValidateUserAsset(name,bytes,error);
     nlohmann::json j;
     try { j = Untrusted::Parse(bytes,Untrusted::Library); }
     catch (const std::exception& e) {
@@ -462,6 +469,7 @@ inline bool Prepare(const std::string& dir, const Package& package,
     }
     for(const auto& [name,bytes]:package.files) {
         if(!(selected&Other)||GroupForName(name)!=Other)continue;
+        if(UserAsset(name)&&!ValidateUserAsset(name,bytes,error))return false;
         if(name=="character_pets.json"){
             try{
                 auto pets=PetOwnership::DecodePortable(Untrusted::Parse(bytes,Untrusted::Library));
@@ -521,7 +529,7 @@ inline bool Apply(const std::string& dir, const Plan& plan,
     Settings::Documents settingsBefore,settingsAfter;
     std::set<std::string> absent;
     for (const auto& [name, data] : plan.writeFiles) {
-        (void)data;
+        if(!IsJsonName(name)&&!ValidateUserAsset(name,data,error))return false;
         std::string current;
         if (!ReadExisting(dir, name, current, error)) return false;
         if(Settings::IsGroup(name)){
