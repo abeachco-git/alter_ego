@@ -191,7 +191,7 @@ inline void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const
                         if(!formulas.is_null()&&formulas.at(ordinal).contains(key)){
                             mask|=1<<k;const auto& coefficient=formulas.at(ordinal).at(key);
                             if(coefficient.is_null())attributes.BindNull(4+k);
-                            else attributes.Bind(4+k,coefficient.get<double>());
+                            else attributes.BindReal(4+k,coefficient.get<double>());
                         }else attributes.BindNull(4+k);
                     }
                     attributes.Bind(6,mask);attributes.Execute();attributes.Reset();++ordinal;
