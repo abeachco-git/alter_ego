@@ -192,6 +192,8 @@ CREATE TABLE private_observation_snapshots(
     source TEXT NOT NULL,
     CHECK((character='' AND binding_id=0 AND binding_revision=0 AND source='account' AND field IN
       ('name','created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
+      OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-collection' AND field IN
+      ('mount_types','mount_skins','gliders','minis','outfits','dyes','titles','novelties','jadebots','skiffs','mailcarriers','emotes','home_nodes','home_cats','account_recipes','homestead_glyphs'))
       OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting','character-equipment','character-equipmenttabs') AND field IN
       ('guild','title','last_modified','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','active_build_tab','active_equipment_tab','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_tabs'))),
     PRIMARY KEY(account,character,field)

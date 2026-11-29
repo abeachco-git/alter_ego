@@ -23,6 +23,43 @@ inline Value Scalar(const Json& j,const std::string& type,bool nullable=false){
     if(type=="boolean")return {"boolean",Bool(j)};
     return {"number",type=="id"?Id(j):Number(j)};
 }
+// Only approved simple account collections; rich and reset-sensitive records
+// have different contracts. No network or public metadata dependency.
+struct AccountCollectionPolicy { const char* field; bool text; size_t maximum; };
+inline constexpr AccountCollectionPolicy AccountCollections[]={
+    {"mount_types",true,4096},{"mount_skins",false,100000},
+    {"gliders",false,100000},{"minis",false,100000},{"outfits",false,100000},
+    {"dyes",false,100000},{"titles",false,100000},{"novelties",false,100000},
+    {"jadebots",false,100000},{"skiffs",false,100000},{"mailcarriers",false,100000},
+    {"emotes",true,4096},{"home_nodes",true,4096},{"home_cats",false,100000},
+    {"account_recipes",false,100000},{"homestead_glyphs",true,4096}
+};
+inline const AccountCollectionPolicy& CollectionPolicy(const std::string& field){
+    for(const auto& policy:AccountCollections)if(field==policy.field)return policy;
+    throw std::runtime_error("Unknown account collection");
+}
+inline void ValidateAccountCollection(const AccountCollectionPolicy& policy,const std::vector<Value>& rows){
+    if(rows.size()>policy.maximum)throw std::runtime_error("Account collection bound exceeded");
+    std::set<int64_t> numbers;std::set<std::string> strings;
+    for(const auto& row:rows){
+        if(row.rank||row.done)throw std::runtime_error("Unexpected account collection value");
+        if(policy.text){
+            if(row.type!="text"||row.number||!row.text||!CharacterIdentity::Text(*row.text,128)||
+                !strings.insert(*row.text).second)throw std::runtime_error("Invalid or duplicate string collection ID");
+        }else{
+            if(row.type!="number"||row.text||!row.number||*row.number<=0||*row.number>UINT32_MAX||
+                !numbers.insert(*row.number).second)throw std::runtime_error("Invalid or duplicate numeric collection ID");
+        }
+    }
+}
+inline Fields ProjectAccountCollection(const std::string& field,const Json& raw){
+    const auto& policy=CollectionPolicy(field);
+    if(!raw.is_array()||raw.size()>policy.maximum)throw std::runtime_error("Invalid account collection array");
+    std::vector<Value> rows;rows.reserve(raw.size());
+    for(const auto& member:raw)rows.push_back(Scalar(member,policy.text?"text":"id"));
+    ValidateAccountCollection(policy,rows);
+    return {{field,std::move(rows)}};
+}
 // Each independent field is all-or-nothing. A malformed optional field
 // does not invalidate a different field or erase the previously saved value.
 template<class Fn> inline void Field(Fields& out,const Json& raw,const char* key,const char* name,Fn parse){
@@ -92,6 +129,11 @@ template<class T> inline void BindOptional(Database::Statement& q,int index,cons
 inline bool Store(Database::Connection& db,const std::string& account,const std::string& character,
                   int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields){
     if(account.empty()||stamp<=0)return false;
+    if(source=="account-collection"){
+        if(!CharacterIdentity::Text(account)||!character.empty()||binding||revision||fields.size()!=1)return false;
+        try{for(const auto& [name,rows]:fields)ValidateAccountCollection(CollectionPolicy(name),rows);}
+        catch(const std::exception&){return false;}
+    }
     if(!character.empty()){
         auto match=db.Prepare("SELECT 1 FROM cache_character_bindings WHERE account=? AND name=? AND local_id=? AND binding_revision=?");
         match.Bind(1,account);match.Bind(2,character);match.Bind(3,binding);match.Bind(4,revision);
@@ -132,6 +174,38 @@ inline bool Write(const std::string& root,const std::string& account,const std::
             tx.Commit();return true;
         });
     }catch(...){return false;}
+}
+// Worker-only read from the same owner; nullopt is missing, an empty member
+// vector with a watermark is a verified empty response.
+struct AccountCollectionSnapshot { int64_t observedUs; std::vector<Value> members; };
+inline std::optional<AccountCollectionSnapshot> ReadAccountCollection(Database::Connection& db,
+        const std::string& account,const std::string& field){
+    const auto& policy=CollectionPolicy(field);
+    if(!CharacterIdentity::Text(account))throw std::runtime_error("Invalid account identity");
+    auto head=db.Prepare("SELECT observed_us FROM private_observation_snapshots WHERE account=? AND character='' AND field=? AND source='account-collection'");
+    head.Bind(1,account);head.Bind(2,field);
+    if(!head.Step())return std::nullopt;
+    AccountCollectionSnapshot out{head.Integer(0),{}};
+    if(out.observedUs<=0)throw std::runtime_error("Invalid account collection watermark");
+    auto rows=db.Prepare("SELECT ordinal,value_type,number_value,text_value,rank_value,done_value FROM private_observation_values WHERE account=? AND character='' AND field=? ORDER BY ordinal");
+    rows.Bind(1,account);rows.Bind(2,field);
+    while(rows.Step()){
+        if(out.members.size()>=policy.maximum||rows.Integer(0)!=static_cast<int64_t>(out.members.size())||
+            !rows.IsNull(4)||!rows.IsNull(5))throw std::runtime_error("Invalid account collection member");
+        Value value{rows.Text(1)};
+        if(!rows.IsNull(2))value.number=rows.Integer(2);
+        if(!rows.IsNull(3))value.text=rows.Text(3);
+        out.members.push_back(std::move(value));
+    }
+    ValidateAccountCollection(policy,out.members);
+    return out;
+}
+// Future authenticated callers must hold NativeAccounts::CommitIfCurrent for
+// the exact admitted account. This adapter performs no network or admission.
+inline bool CaptureAccountCollection(const std::string& root,const std::string& account,
+        const std::string& field,const Json& raw,int64_t stamp){
+    try{return Write(root,account,"",0,0,"account-collection",stamp,ProjectAccountCollection(field,raw));}
+    catch(const std::exception&){return false;}
 }
 inline bool StoreEquipment(Database::Connection& db,const CharacterIdentity::Address& address,bool tabs,int64_t stamp,const EquipmentValues& values){
     const std::string field=tabs?"equipment_tabs":"equipment_physical";

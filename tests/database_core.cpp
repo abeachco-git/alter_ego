@@ -1629,6 +1629,55 @@ int case_database_core(int, char**) {
         auto store=[&](const J& j,int64_t stamp,bool combined){DB::Transaction tx(db);
             const auto ok=P::Store(db,"A","Hero",1,1,combined?"character-summary":"character-core",stamp,P::Character(address,j,combined));assert(ok);tx.Commit();};
         store(raw,100,true);
+        // All approved simple collections use the same account-qualified writer.
+        auto capture=[&](const std::string& account,const std::string& field,const J& values,int64_t stamp){
+            return P::CaptureAccountCollection(root,account,field,values,stamp);
+        };
+        assert(!P::ReadAccountCollection(db,"A","account_recipes"));
+        for(const auto& policy:P::AccountCollections){
+            const J values=policy.text?J::array({"Z-2","a-1"}):J::array({22,11});
+            assert(capture("A",policy.field,values,200));
+            const auto result=P::ReadAccountCollection(db,"A",policy.field);
+            assert(result&&result->observedUs==200&&result->members.size()==2);
+            if(policy.text)assert(result->members[0].text=="Z-2"&&result->members[1].text=="a-1");
+            else assert(result->members[0].number==22&&result->members[1].number==11);
+        }
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE character='Hero' AND field='recipes'")==2);
+        assert(capture("B","account_recipes",J::array({44}),201));
+        assert(capture("A","account_recipes",J::array({33}),202));
+        assert(capture("A","account_recipes",J::array({99}),201));
+        assert(capture("A","account_recipes",J::array({99}),202));
+        assert(P::ReadAccountCollection(db,"A","account_recipes")->members[0].number==33);
+        assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
+        for(const auto& bad:std::vector<J>{J(nullptr),J::object(),J::array({0}),J::array({-1}),
+             J::array({4294967296ULL}),J::array({1.5}),J::array({true}),J::array({"1"}),J::array({11,11})})
+            assert(!capture("A","account_recipes",bad,203));
+        for(const auto& bad:std::vector<J>{J::array({1}),J::array({""}),J::array({"x","x"}),
+             J::array({std::string(129,'a')}),J::array({std::string("a\0b",3)})})
+            assert(!capture("A","homestead_glyphs",bad,203));
+        J oversized=J::array();
+        for(size_t i=0;i<=P::CollectionPolicy("homestead_glyphs").maximum;++i)oversized.push_back(std::to_string(i));
+        assert(!capture("A","homestead_glyphs",oversized,203));
+        assert(!capture("","account_recipes",J::array(),203));
+        assert(!capture("A","account_recipes",J::array(),0));
+        assert(!capture("A","finishers",J::array(),203));
+        assert(!capture("A","dailycrafting",J::array(),203));
+        assert(!capture("A","heropoints",J::array(),203));
+        {DB::Transaction tx(db);
+            auto invalid=P::ProjectAccountCollection("account_recipes",J::array({11}));
+            invalid.at("account_recipes")[0].number=0;
+            assert(!P::Store(db,"A","",0,0,"account-collection",203,invalid));
+            assert(!P::Store(db,"A","Hero",1,1,"account-collection",203,P::ProjectAccountCollection("account_recipes",J::array({11}))));
+            tx.Commit();}
+        assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==202);
+        assert(P::ReadAccountCollection(db,"A","homestead_glyphs")->observedUs==200);
+        assert(capture("A","homestead_glyphs",J::array({"a-1"}),204));
+        assert(P::ReadAccountCollection(db,"A","homestead_glyphs")->members.size()==1);
+        assert(capture("A","account_recipes",J::array(),204));
+        const auto empty=P::ReadAccountCollection(db,"A","account_recipes");
+        assert(empty&&empty->observedUs==204&&empty->members.empty());
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE account='A' AND character='' AND field='account_recipes'")==0);
+        assert(!P::ReadAccountCollection(db,"C","account_recipes"));
         J physical=J::array({{{"id",88},{"location","EquippedFromLegendaryArmory"},{"slot","Helm"},{"tabs",{1,2}},
                               {"upgrades",{31}},{"infusions",J::array()},{"dyes",J::array({0,nullptr})},
                               {"stats",{{"id",0},{"attributes",{{"Power",123}}}}}},
@@ -1649,6 +1698,8 @@ int case_database_core(int, char**) {
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Inventory);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical'")==0);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
+        assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);
+        assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
         assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='recipes'")==2);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE field='heropoints'")==0);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE field='flags'")==1);
@@ -1674,8 +1725,14 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character<>''")==0);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values")==0);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character=''")>0);
+        assert(P::ReadAccountCollection(db,"A","homestead_glyphs")->members.size()==1);
+        assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::AccountProgress);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
+        assert(!P::ReadAccountCollection(db,"A","account_recipes"));
+        assert(!P::ReadAccountCollection(db,"A","homestead_glyphs"));
+        assert(!P::ReadAccountCollection(db,"B","account_recipes"));
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values")==0);
         db.Verify();
     }
     {
