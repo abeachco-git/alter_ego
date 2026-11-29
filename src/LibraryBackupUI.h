@@ -46,23 +46,36 @@ static void LibraryBackupNotify(const std::string& message) {
     if (APIDefs) APIDefs->GUI_SendAlert(message.c_str());
 }
 
-static bool LibraryBackupFilePicker(bool save, bool zip, char (&path)[MAX_PATH]) {
-    OPENFILENAMEA dialog = {};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = MAX_PATH;
-    dialog.lpstrTitle = save ? "Export Alter Ego Data" : "Import Alter Ego Data";
-    if (save) {
-        dialog.lpstrFilter = zip ?
-            "ZIP archive\0*.zip\0All files\0*.*\0" :
-            "JSON file\0*.json\0All files\0*.*\0";
-        dialog.lpstrDefExt = zip ? "zip" : "json";
-        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
-        return GetSaveFileNameA(&dialog) == TRUE;
+static bool LibraryBackupFilePicker(bool save, bool zip, std::string& path) {
+    try {
+        // The repository and backup APIs use UTF-8 paths, not the Windows ANSI code page.
+        wchar_t file[MAX_PATH] = {};
+        const auto initial=std::filesystem::u8path(path).wstring();
+        if(initial.size()>=MAX_PATH)throw std::runtime_error("Backup filename too long.");
+        std::copy(initial.begin(),initial.end(),file);
+        OPENFILENAMEW dialog = {};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.lpstrFile = file;
+        dialog.nMaxFile = MAX_PATH;
+        dialog.lpstrTitle = save ? L"Export Alter Ego Data" : L"Import Alter Ego Data";
+        if (save) {
+            dialog.lpstrFilter = zip ?
+                L"ZIP archive\0*.zip\0All files\0*.*\0" :
+                L"JSON file\0*.json\0All files\0*.*\0";
+            dialog.lpstrDefExt = zip ? L"zip" : L"json";
+            dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+            if(GetSaveFileNameW(&dialog)!=TRUE)return false;
+        }else{
+            dialog.lpstrFilter = L"Alter Ego backups\0*.zip;*.json\0ZIP archive\0*.zip\0JSON files\0*.json\0All files\0*.*\0";
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if(GetOpenFileNameW(&dialog)!=TRUE)return false;
+        }
+        path=std::filesystem::path(file).u8string();
+        return true;
+    }catch(const std::exception& e){
+        LibraryBackupNotify(std::string("Backup filename unavailable: ")+e.what());
+        return false;
     }
-    dialog.lpstrFilter = "Alter Ego backups\0*.zip;*.json\0ZIP archive\0*.zip\0JSON files\0*.json\0All files\0*.*\0";
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    return GetOpenFileNameA(&dialog) == TRUE;
 }
 
 static void LibraryBackupRestoreCurrentState(unsigned selected) {
@@ -133,7 +146,7 @@ static void BeginLibraryBackupExport() {
 
 static void BeginLibraryBackupImport() {
     auto& ui = g_LibraryBackupUI;
-    char path[MAX_PATH] = {};
+    std::string path;
     if (!LibraryBackupFilePicker(false, false, path)) return;
     ui.error.clear();
     if (!AlterEgo::Backup::ReadPackage(path, ui.package, ui.error)) {
@@ -188,16 +201,15 @@ static void RenderLibraryBackupUI() {
         const auto exportAction=AlterEgo::UI::SaveCancel("backup_export",mask!=0,"Export","Choose at least one export collection.",false,ui.error.c_str());
         if(exportAction==AlterEgo::UI::EditAction::Save) {
             const bool zip = !single || ui.exportZip;
-            char filename[MAX_PATH] = {};
-            if (!zip) {
-                std::snprintf(filename, sizeof(filename), "%s",
-                    "alter_ego_library.json");
-            } else {
+            std::string filename="alter_ego_library.json";
+            if (zip) {
+                char dated[64] = {};
                 const std::time_t now = std::time(nullptr);
                 std::tm local = *std::localtime(&now);
-                std::snprintf(filename, sizeof(filename),
+                std::snprintf(dated, sizeof(dated),
                     "AlterEgo_Backup_%04d%02d%02d.zip",
                     local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+                filename=dated;
             }
             if (LibraryBackupFilePicker(true, zip, filename)) {
                 // Only local preferences need flushing; saved builds and

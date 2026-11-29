@@ -638,14 +638,6 @@ static const std::unordered_map<uint32_t, FestivalMapping> FESTIVAL_MAPPINGS = {
     {233, {"Dragon Bash",            {"Dragon Bash"}}},
 };
 
-// Categories from Bonus Events group that are always junk (never surfaced)
-static bool IsBonusEventJunk(const std::string& name) {
-    return name.find("Marshaling") != std::string::npos ||
-           name.find("Mobilization") != std::string::npos ||
-           name.find("Black Lion") != std::string::npos ||
-           name.find("Wizard's Vault") != std::string::npos ||
-           name.find("Adventure Guide") != std::string::npos;
-}
 
 // Categories the in-game client lists under "Bonus Events" but the public API
 // files elsewhere (usually Historical). Force them into Bonus Events for parity.
@@ -1343,13 +1335,6 @@ static int CharacterOrderCalendarDay(){
     const auto now=std::time(nullptr);
     const auto* day=std::localtime(&now);
     return day?day->tm_year*366+day->tm_yday:-1;
-}
-static int CharacterDisplayIndex(const std::pair<std::string,std::string>& key){
-    if(!g_CharOrderRoster||key.second.empty())return -1;
-    return AlterEgo::RecordSelection::IndexOf(g_CharDisplayOrder,key,[](int i){
-        if(i<0||i>=(int)g_CharOrderRoster->size())return std::pair<std::string,std::string>{};
-        const auto& ch=(*g_CharOrderRoster)[i];return std::make_pair(ch.account_name,ch.name);
-    });
 }
 static void ReconcileSelectedCharacter(){
     const auto old=g_SelectedCharacter.name;
@@ -2722,53 +2707,6 @@ static Texture_t* GetCharacterPortraitTexture(const AlterEgo::Character& ch) {
     return (tex && tex->Resource) ? tex : nullptr;
 }
 
-// Render a right-aligned profession emblem (the wiki "tango" icon fetched via the GW2 API).
-// Draws a faint dark backing + gold-ish frame; shows a tooltip with the profession name.
-static void RenderProfessionEmblem(const std::string& profession, float size) {
-    if (profession.empty()) { ImGui::Dummy(ImVec2(size, size)); return; }
-
-    // Trigger fetch if we don't already have it
-    AlterEgo::GW2API::FetchProfessionInfoAsync(profession);
-    const auto prof = AlterEgo::GW2API::GetProfessionInfo(profession);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImVec2 maxp(pos.x + size, pos.y + size);
-
-    // Backing card (subtle, so it reads as part of the header)
-    dl->AddRectFilled(pos, maxp, IM_COL32(20, 20, 26, 180), 4.0f);
-    dl->AddRect(pos, maxp, IM_COL32(140, 113, 55, 160), 4.0f, 0, 1.0f);
-
-    bool drew = false;
-    if (GetProfessionBigIconId(profession)) {
-        uint32_t profIconId = GetProfessionBigIconId(profession);
-        Texture_t* tex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,prof?prof->icon_big_url:"");
-        if (tex && tex->Resource) {
-            float ir = size - 8.0f;
-            float ix = pos.x + (size - ir) * 0.5f;
-            float iy = pos.y + (size - ir) * 0.5f;
-            dl->AddImage(tex->Resource,
-                ImVec2(ix, iy), ImVec2(ix + ir, iy + ir),
-                ImVec2(0, 0), ImVec2(1, 1),
-                IM_COL32(240, 226, 190, 230));
-            drew = true;
-        }
-    }
-    if (!drew) {
-        // Placeholder: profession initial in dim gold
-        std::string init = profession.substr(0, 1);
-        ImVec2 ts = ImGui::CalcTextSize(init.c_str());
-        dl->AddText(ImVec2(pos.x + (size - ts.x) * 0.5f, pos.y + (size - ts.y) * 0.5f),
-            IM_COL32(180, 160, 110, 200), init.c_str());
-    }
-
-    ImGui::Dummy(ImVec2(size, size));
-    if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        ImGui::TextColored(GetProfessionColor(profession), "%s", profession.c_str());
-        ImGui::EndTooltip();
-    }
-}
 
 // Render a circular character avatar (size px). Uses per-character portrait if available,
 // falls back to the profession icon. Draws a gold ring around it.
@@ -3386,152 +3324,6 @@ static void RenderEquipRow(const AlterEgo::Character& ch, const char* slot, int 
     ImGui::PopID();
 }
 
-// Draw a race silhouette as a semi-transparent background overlay
-static void DrawRaceSilhouette(ImDrawList* dl, const std::string& race, const std::string& gender,
-                                ImVec2 center, float height) {
-    ImU32 col = IM_COL32(255, 255, 255, 25); // Very faint white
-    float s = height; // total height scale
-    bool female = (gender == "Female");
-
-    // Helper: offset from center
-    auto P = [&](float x, float y) -> ImVec2 {
-        return ImVec2(center.x + x * s, center.y + y * s);
-    };
-
-    if (race == "Asura") {
-        // Large head, big ears, tiny body
-        float headR = 0.18f;
-        dl->AddCircleFilled(P(0, -0.30f), headR * s, col, 24);
-        // Ears (triangles)
-        dl->AddTriangleFilled(P(-0.15f, -0.35f), P(-0.28f, -0.48f), P(-0.10f, -0.44f), col);
-        dl->AddTriangleFilled(P(0.15f, -0.35f), P(0.28f, -0.48f), P(0.10f, -0.44f), col);
-        // Eyes (dark spots)
-        ImU32 eyeCol = IM_COL32(0, 0, 0, 40);
-        dl->AddCircleFilled(P(-0.07f, -0.32f), 0.035f * s, eyeCol, 12);
-        dl->AddCircleFilled(P(0.07f, -0.32f), 0.035f * s, eyeCol, 12);
-        // Body (small)
-        float bw = female ? 0.09f : 0.11f;
-        ImVec2 body[] = { P(-bw, -0.12f), P(bw, -0.12f), P(bw * 0.8f, 0.15f), P(-bw * 0.8f, 0.15f) };
-        dl->AddConvexPolyFilled(body, 4, col);
-        // Arms
-        ImVec2 armL[] = { P(-bw, -0.10f), P(-bw - 0.06f, -0.08f), P(-bw - 0.08f, 0.10f), P(-bw, 0.08f) };
-        ImVec2 armR[] = { P(bw, -0.10f), P(bw + 0.06f, -0.08f), P(bw + 0.08f, 0.10f), P(bw, 0.08f) };
-        dl->AddConvexPolyFilled(armL, 4, col);
-        dl->AddConvexPolyFilled(armR, 4, col);
-        // Legs
-        ImVec2 legL[] = { P(-bw * 0.7f, 0.15f), P(-0.02f, 0.15f), P(-0.03f, 0.38f), P(-bw * 0.8f, 0.38f) };
-        ImVec2 legR[] = { P(0.02f, 0.15f), P(bw * 0.7f, 0.15f), P(bw * 0.8f, 0.38f), P(0.03f, 0.38f) };
-        dl->AddConvexPolyFilled(legL, 4, col);
-        dl->AddConvexPolyFilled(legR, 4, col);
-        // Feet (oversized)
-        dl->AddCircleFilled(P(-0.06f, 0.40f), 0.04f * s, col, 12);
-        dl->AddCircleFilled(P(0.06f, 0.40f), 0.04f * s, col, 12);
-    }
-    else if (race == "Charr") {
-        // Hunched, horns, snout, tail, digitigrade legs
-        float headR = 0.10f;
-        ImVec2 headC = P(0.02f, -0.32f);
-        dl->AddCircleFilled(headC, headR * s, col, 20);
-        // Horns
-        dl->AddTriangleFilled(P(-0.06f, -0.40f), P(-0.14f, -0.50f), P(-0.02f, -0.42f), col);
-        dl->AddTriangleFilled(P(0.10f, -0.40f), P(0.18f, -0.50f), P(0.06f, -0.42f), col);
-        // Snout
-        dl->AddTriangleFilled(P(-0.02f, -0.28f), P(0.06f, -0.28f), P(0.02f, -0.22f), col);
-        // Hunched torso
-        float sw = female ? 0.14f : 0.17f;
-        ImVec2 torso[] = { P(-sw, -0.22f), P(sw, -0.22f), P(sw * 0.7f, 0.12f), P(-sw * 0.7f, 0.12f) };
-        dl->AddConvexPolyFilled(torso, 4, col);
-        // Arms (thick)
-        ImVec2 armL[] = { P(-sw, -0.20f), P(-sw - 0.07f, -0.16f), P(-sw - 0.05f, 0.08f), P(-sw + 0.02f, 0.06f) };
-        ImVec2 armR[] = { P(sw, -0.20f), P(sw + 0.07f, -0.16f), P(sw + 0.05f, 0.08f), P(sw - 0.02f, 0.06f) };
-        dl->AddConvexPolyFilled(armL, 4, col);
-        dl->AddConvexPolyFilled(armR, 4, col);
-        // Digitigrade legs
-        ImVec2 legL[] = { P(-0.10f, 0.12f), P(-0.02f, 0.12f), P(-0.06f, 0.30f), P(-0.14f, 0.28f) };
-        ImVec2 legR[] = { P(0.02f, 0.12f), P(0.10f, 0.12f), P(0.14f, 0.28f), P(0.06f, 0.30f) };
-        dl->AddConvexPolyFilled(legL, 4, col);
-        dl->AddConvexPolyFilled(legR, 4, col);
-        // Lower legs (reversed knee)
-        ImVec2 lowerL[] = { P(-0.14f, 0.28f), P(-0.06f, 0.30f), P(-0.10f, 0.46f), P(-0.16f, 0.44f) };
-        ImVec2 lowerR[] = { P(0.06f, 0.30f), P(0.14f, 0.28f), P(0.16f, 0.44f), P(0.10f, 0.46f) };
-        dl->AddConvexPolyFilled(lowerL, 4, col);
-        dl->AddConvexPolyFilled(lowerR, 4, col);
-        // Tail
-        ImVec2 tail[] = { P(-0.08f, 0.08f), P(-0.06f, 0.12f), P(-0.24f, 0.20f), P(-0.26f, 0.16f) };
-        dl->AddConvexPolyFilled(tail, 4, col);
-    }
-    else {
-        // Human / Norn / Sylvari — humanoid with race-specific proportions
-        float headR, shoulderW, hipW, legLen, neckY;
-        if (race == "Norn") {
-            headR = 0.09f;
-            shoulderW = female ? 0.15f : 0.19f;
-            hipW = female ? 0.13f : 0.14f;
-            legLen = 0.22f;
-            neckY = -0.33f;
-        } else if (race == "Sylvari") {
-            headR = 0.08f;
-            shoulderW = female ? 0.11f : 0.13f;
-            hipW = female ? 0.10f : 0.10f;
-            legLen = 0.22f;
-            neckY = -0.34f;
-        } else { // Human
-            headR = 0.085f;
-            shoulderW = female ? 0.12f : 0.15f;
-            hipW = female ? 0.11f : 0.11f;
-            legLen = 0.21f;
-            neckY = -0.33f;
-        }
-
-        // Head
-        dl->AddCircleFilled(P(0, neckY - headR * 0.8f), headR * s, col, 24);
-
-        // Sylvari leaf crest
-        if (race == "Sylvari") {
-            dl->AddTriangleFilled(P(-0.04f, neckY - headR * 2.0f),
-                                   P(0.04f, neckY - headR * 2.0f),
-                                   P(0, neckY - headR * 3.2f), col);
-        }
-
-        // Torso
-        float torsoBot = 0.08f;
-        ImVec2 torso[] = {
-            P(-shoulderW, neckY + 0.02f), P(shoulderW, neckY + 0.02f),
-            P(hipW, torsoBot), P(-hipW, torsoBot)
-        };
-        dl->AddConvexPolyFilled(torso, 4, col);
-
-        // Arms
-        float armW = 0.045f;
-        ImVec2 armL[] = {
-            P(-shoulderW, neckY + 0.03f), P(-shoulderW - armW, neckY + 0.05f),
-            P(-shoulderW - armW + 0.01f, 0.14f), P(-shoulderW + 0.02f, 0.12f)
-        };
-        ImVec2 armR[] = {
-            P(shoulderW, neckY + 0.03f), P(shoulderW + armW, neckY + 0.05f),
-            P(shoulderW + armW - 0.01f, 0.14f), P(shoulderW - 0.02f, 0.12f)
-        };
-        dl->AddConvexPolyFilled(armL, 4, col);
-        dl->AddConvexPolyFilled(armR, 4, col);
-
-        // Legs
-        float legW = hipW * 0.55f;
-        ImVec2 legL[] = {
-            P(-hipW + 0.01f, torsoBot), P(-0.02f, torsoBot),
-            P(-0.03f, torsoBot + legLen), P(-hipW, torsoBot + legLen)
-        };
-        ImVec2 legR[] = {
-            P(0.02f, torsoBot), P(hipW - 0.01f, torsoBot),
-            P(hipW, torsoBot + legLen), P(0.03f, torsoBot + legLen)
-        };
-        dl->AddConvexPolyFilled(legL, 4, col);
-        dl->AddConvexPolyFilled(legR, 4, col);
-
-        // Feet
-        dl->AddCircleFilled(P(-hipW * 0.5f, torsoBot + legLen + 0.01f), 0.03f * s, col, 10);
-        dl->AddCircleFilled(P(hipW * 0.5f, torsoBot + legLen + 0.01f), 0.03f * s, col, 10);
-    }
-}
 
 // Render the equipment panel (game-matching layout)
 // Build a native GW2 wardrobe template chat link ([&...], type 0x0F) from the
@@ -4912,18 +4704,6 @@ static const char* ProfessionFromCode(uint8_t code) {
     }
 }
 
-static const char* GameModeImportNames[] = { "PvE", "WvW", "PvP", "Raid", "Fractal", "Other" };
-
-static AlterEgo::GameMode GameModeFromIndex(int idx) {
-    switch (idx) {
-        case 0: return AlterEgo::GameMode::PvE;
-        case 1: return AlterEgo::GameMode::WvW;
-        case 2: return AlterEgo::GameMode::PvP;
-        case 3: return AlterEgo::GameMode::Raid;
-        case 4: return AlterEgo::GameMode::Fractal;
-        default: return AlterEgo::GameMode::Other;
-    }
-}
 
 static const char* GameModeLabel(AlterEgo::GameMode m);
 // Shared across New, Import, Save and saved-build Edit. Always retain at least one mode.
@@ -6985,54 +6765,6 @@ template<class OnChoose> static void RenderGearStatChoices(const char* filter,
     }
 }
 
-// Helper: render a card-based selector list and return the selected name (empty = no change)
-// Returns true if a card was clicked (and sets outName)
-static bool RenderCardSelector(const char* searchBuf, const char* childId,
-                               const char* const* names, const char* const* descs, int count,
-                               const std::string& currentSelection) {
-    bool changed = false;
-    const auto searchWords=AlterEgo::Search::Words(searchBuf?searchBuf:"");
-
-    AlterEgo::UI::BeginChild(childId, ImVec2(0, -30), true);
-    for (int i = 0; i < count; i++) {
-        if(!AlterEgo::Search::MatchesFields(searchWords,{names[i],descs[i]}))continue;
-
-        ImGui::PushID(i);
-        bool isSelected = (currentSelection == names[i]);
-
-        ImVec2 cardStart = ImGui::GetCursorScreenPos();
-        float cardW = ImGui::GetContentRegionAvail().x;
-        float cardH = 32.0f;
-
-        ImU32 bgCol = isSelected ? IM_COL32(60, 80, 100, 200) : IM_COL32(35, 35, 40, 180);
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            cardStart, ImVec2(cardStart.x + cardW, cardStart.y + cardH), bgCol, 3.0f);
-        ImGui::GetWindowDrawList()->AddRect(
-            cardStart, ImVec2(cardStart.x + cardW, cardStart.y + cardH),
-            isSelected ? IM_COL32(100, 160, 220, 255) : IM_COL32(80, 80, 80, 180), 3.0f);
-
-        ImGui::SetCursorScreenPos(cardStart);
-        if (ImGui::InvisibleButton("##sel", ImVec2(cardW, cardH))) {
-            changed = true;
-        }
-
-        ImVec2 textPos(cardStart.x + 6, cardStart.y + 2);
-        ImGui::GetWindowDrawList()->AddText(textPos,
-            IM_COL32(200, 180, 255, 255), names[i]);
-        textPos.y += 14.0f;
-        ImGui::GetWindowDrawList()->AddText(textPos,
-            IM_COL32(150, 150, 150, 220), descs[i]);
-        ImGui::SetCursorScreenPos(ImVec2(cardStart.x, cardStart.y + cardH + 2));
-
-        ImGui::PopID();
-        if (changed) {
-            ImGui::EndChild();
-            return true; // caller should set the name from names[i]
-        }
-    }
-    ImGui::EndChild();
-    return false;
-}
 
 // Render the Customize popup dialog
 // Profession names in GW2 build-link order (1..9). Shared by the build editor.
@@ -15008,18 +14740,6 @@ static void MoveAchPin(uint32_t from,uint32_t to) {
     SaveAchTrackerState();
 }
 
-static void RenderAchProgressBar(float fraction, const ImVec4& color, float height = 4.0f) {
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    float width = ImGui::GetContentRegionAvail().x;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + height),
-        ImGui::GetColorU32(ImVec4(0.15f, 0.15f, 0.15f, 0.8f)));
-    if (fraction > 0.0f) {
-        dl->AddRectFilled(pos, ImVec2(pos.x + width * fraction, pos.y + height),
-            ImGui::GetColorU32(color));
-    }
-    ImGui::Dummy(ImVec2(width, height));
-}
 
 static void AchievementNameContextMenu(const std::string& name){
     if(ImGui::BeginPopupContextItem("##ach_name_actions")){
@@ -15900,7 +15620,6 @@ static uint64_t s_popoutLastProgressGen = 0, s_popoutLastCatalogGen = 0;
 static bool s_popoutCacheDirty = true;
 
 
-static void InvalidatePopoutCache() { s_popoutCacheDirty = true; }
 
 static void RebuildPopoutCache(const AchFrame& frame) {
     // Resolve skin labels and sub-achievements after releasing the domain lock.

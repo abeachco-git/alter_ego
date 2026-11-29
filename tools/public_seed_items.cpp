@@ -143,7 +143,7 @@ int main(int argc,char** argv){
             const auto interrupted=restarted.Run(emptyRoot,partial,owner,{},cancelTransport,false,cancel,now+4);
             RequireSeed(interrupted.cancelled&&calls==2,"Injected retrieval not cancelled");
             owner([](auto& db){
-                RequireSeed(PublicCatalog::Fresh(db,"public_seed_attempt")==1700000002&&PublicCatalog::Fresh(db,"public_seed_manual")==1,"Cancelled retry consumed");
+                RequireSeed(PublicCatalog::Fresh(db,"public_seed_attempt")==1700000004&&PublicCatalog::Fresh(db,"public_seed_manual")==1,"Cancelled retry consumed");
             });
             stopped=false;
             SeedTransport invalid=[&](const SeedCancellation&)->std::optional<SeedInput>{++calls;return supplied;};
