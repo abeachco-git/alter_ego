@@ -499,7 +499,7 @@ int case_database_core(int, char**) {
         namespace Cache = AlterEgo::Cache;
         const auto root = temp.dir.u8string();
         assert(!Cache::ReadAchievements(root, "Account.1234"));
-        assert(!std::filesystem::exists(AlterEgo::NativeLibrary::Paths(root).Cache()));
+        assert(!std::filesystem::exists(AlterEgo::NativeLibrary::Paths(root).AccountCache()));
         Cache::AchievementSnapshot first;
         first.fetchedAt = 100;
         for (uint32_t id = 1; id <= 5000; ++id) {
@@ -508,6 +508,14 @@ int case_database_core(int, char**) {
             first.entries.emplace(id, p);
         }
         assert(Cache::WriteAchievements(root, "Account.1234", first));
+        {
+            const auto path=AlterEgo::Storage::Paths(root).AccountCache();
+            Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("PRAGMA application_id")==AlterEgo::Storage::Rev1::AccountCacheApplicationId);
+            assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==2);
+            assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('reference_items','commerce_latest_prices','accounts','public_vault_season')")==0);
+            auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
+        }
         auto other = first;
         other.entries.clear();
         assert(Cache::WriteAchievements(root, "Account_1234", other));
@@ -1056,7 +1064,7 @@ int case_database_core(int, char**) {
         Cache::AchievementSnapshot progress;progress.fetchedAt=100;
         assert(Cache::WriteAchievements(root,"A",progress));
         {
-            DB::Connection db(paths.Cache().u8string(),DB::Connection::OpenMode::Existing);
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
             db.Exec("INSERT INTO native_roster_state VALUES('A',100); INSERT INTO native_rosters VALUES('A','Hero');"
                 "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',100,100),('A','Bags','Hero','Ready',100,100),('A','Bank','','Ready',100,100),('A','Wallet','','Ready',100,100);"
                 "INSERT INTO native_wallet VALUES('A',1,100); INSERT INTO native_guild_access VALUES('A','guild');"
@@ -1094,7 +1102,7 @@ int case_database_core(int, char**) {
         assert(!Cache::ReadCharacters(root).has_value());
         assert(Cache::ReadAchievements(root,"A").has_value());
         {
-            DB::Connection db(paths.Cache().u8string(),DB::Connection::OpenMode::Existing);
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
             assert(db.Scalar("SELECT count(*) FROM native_rosters")==0);
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Bags'")==0);
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Bank'")==1);
@@ -1105,7 +1113,7 @@ int case_database_core(int, char**) {
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Inventory,error));
         assert(Storage::RunStartupMaintenance(root).success);
         {
-            DB::Connection db(paths.Cache().u8string(),DB::Connection::OpenMode::Existing);
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
             assert(db.Scalar("SELECT count(*) FROM native_rosters")==1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==0);
@@ -1113,6 +1121,14 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM native_guild_coins")==0);
         }
         assert(Cache::ReadAchievements(root,"A").has_value());
+        assert(Storage::InspectStorage(root).accountCache.healthy);
+        assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::PublicCatalog,error));
+        assert(Storage::RunStartupMaintenance(root).success);
+        assert(Cache::ReadAchievements(root,"A").has_value());
+        assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::AccountProgress,error));
+        assert(Storage::RunStartupMaintenance(root).success);
+        assert(!Cache::ReadAchievements(root,"A").has_value());
+        assert(Cache::Wiki::Read(root,WikiKind::Metadata,wikiLegacy)==wikiData);
         assert(!std::filesystem::exists(paths.base/"characters.json"));
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Artwork,error));
         assert(Storage::RunStartupMaintenance(root).success);
@@ -1196,7 +1212,7 @@ int case_database_core(int, char**) {
         assert(Cache::WriteCharacters(root,updated));
         assert(Cache::ReadCharacters(root)->at("characters")[0]["build_tabs"][0]["legends"]==updated["characters"][0]["build_tabs"][0]["legends"]);
         assert(Cache::ReadCharacters(root)->at("characters")[0]["equipment"][0]["infusions"]==J::array({99}));
-        DB::Connection db(paths.Cache().u8string(),DB::Connection::OpenMode::Existing);
+        Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM character_rows")==3);
         const auto beforeIncrement=Cache::ReadCharacters(root);
         auto one=ch;one["data_refreshed"]=102;one["equipment"][0]["infusions"]={77};
@@ -1282,7 +1298,7 @@ int case_database_core(int, char**) {
         assert(Cache::ReadCompletion(root,D::Vault,"A.B")==reset);
         assert(!Cache::WriteCompletion(root,D::Vault,"A.B",vault));
         assert(!Cache::WriteCompletion(root,D::Vault,"A_B",vault));
-        DB::Connection db(paths.Cache().u8string(),DB::Connection::OpenMode::Existing);db.Verify();
+        Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);db.Verify();
         assert(db.Scalar("SELECT count(*) FROM clears_snapshots")==2);
         // A partial current-day commit must not relabel a failed prior section.
         J partial={{"account","A.B"},{"dailyFractals",J::array({clear})},{"section_stamps",{{"dailyFractals",300}}}};

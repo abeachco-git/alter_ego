@@ -266,11 +266,11 @@ inline std::optional<Json> Read(Database::Connection& db) {
 inline bool WriteCharacters(const std::string& root,const CharacterRows::Json& data,bool incremental=false) {
     if(root.empty())return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         CharacterRows::Store(db,data,incremental);tx.Commit();return true;
     }catch(...){return false;}
 }
@@ -280,11 +280,11 @@ inline bool DeleteAbsentCharacters(const std::string& root,const CharacterReques
     if(root.empty())return false;
     if(roster.empty())return true;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-        Initialize(db);Database::Transaction tx(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+        Database::Transaction tx(db);
         if(db.Scalar("SELECT count(*) FROM character_snapshot")==0)return false;
         auto read=db.Prepare("SELECT character_id,name FROM character_rows WHERE account_name=?");
         auto remove=db.Prepare("DELETE FROM character_rows WHERE character_id=? AND account_name=?");
@@ -306,30 +306,30 @@ inline bool DeleteAbsentCharacters(const std::string& root,const CharacterReques
 inline std::optional<bool> HasCharacterSnapshot(const std::string& root) {
     if(root.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-        Initialize(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+        
         return db.Scalar("SELECT count(*) FROM character_snapshot")!=0;
     }catch(...){return std::nullopt;}
 }
 inline std::optional<CharacterRows::Json> ReadCharacters(const std::string& root) {
     if(root.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         if(std::filesystem::exists(path)) {
-            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Initialize(db);Database::Transaction tx(db);
+            AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            Database::Transaction tx(db);
             auto out=CharacterRows::Read(db);tx.Commit();if(out)return out;
         }
         const auto legacy=Storage::ResolveCache(root,"characters.json");
         CharacterRows::Json data;
         {std::ifstream in(legacy);if(!in)return std::nullopt;in>>data;}
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         CharacterRows::Store(db,data);
         auto out=CharacterRows::Read(db);tx.Commit();
         // Native presence wins, including an empty roster. Retain the legacy

@@ -19,7 +19,7 @@ struct DatabaseDiagnostic {
     bool healthy=false;
 };
 struct CacheDiagnostics {
-    DatabaseDiagnostic library,cache,accounts,market;
+    DatabaseDiagnostic library,cache,accounts,market,accountCache;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
     uintmax_t artworkBytes=0;
@@ -81,15 +81,12 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
         if(cache) {
             struct Entry { const char* label; const char* count; const char* freshness; };
             const Entry entries[]={
-                {"Achievement progress","SELECT count(*) FROM achievement_progress",nullptr},
-                {"Verified achievement progress","SELECT count(*) FROM verified_achievement_progress",nullptr},
                 {"Public Vault season","SELECT count(*) FROM public_vault_season",nullptr},
                 {"Achievement definitions","SELECT count(*) FROM achievement_definitions","ach_defs"},
                 {"Achievement names","SELECT count(*) FROM achievement_names","ach_name_index_verified"},
                 {"Achievement categories","SELECT count(*) FROM achievement_categories","ach_groups"},
                 {"Skin catalog","SELECT count(*) FROM skins WHERE catalog=1","skin_catalog"},
                 {"Fashion skins","SELECT count(*) FROM skins WHERE fashion=1","skin_fashion"},
-                {"Owned skin records","SELECT count(*) FROM owned_skins",nullptr},
                 {"Commerce mappings","SELECT count(*) FROM commerce_skin_items","commerce_item_map"},
                 {"Items","SELECT count(*) FROM reference_items WHERE complete=1","item_cache"},
                 {"Item aliases","SELECT count(*) FROM item_name_aliases","item_name_cache"},
@@ -107,17 +104,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Specializations","SELECT count(*) FROM reference_specializations","spec_cache"},
                 {"Item stats","SELECT count(*) FROM reference_itemstats","itemstat_cache"},
                 {"Dyes","SELECT count(*) FROM reference_dyes","dye_cache"},
-                {"Characters","SELECT count(*) FROM character_rows",nullptr},
-                {"Native roster characters","SELECT count(*) FROM native_rosters",nullptr},
-                {"Inventory scopes","SELECT count(*) FROM native_inventory_scopes",nullptr},
-                {"Inventory item locations","SELECT count(*) FROM native_inventory_slots",nullptr},
-                {"Inventory sockets","SELECT count(*) FROM native_inventory_sockets",nullptr},
-                {"Wallet balances","SELECT count(*) FROM native_wallet",nullptr},
                 {"Currency definitions","SELECT count(*) FROM native_currencies",nullptr},
-                {"Guild banks","SELECT count(*) FROM native_guilds",nullptr},
-                {"Guild bank locations","SELECT count(*) FROM native_guild_slots",nullptr},
-                {"Clears entries","SELECT count(*) FROM clears_entries",nullptr},
-                {"Vault objectives","SELECT count(*) FROM vault_objectives",nullptr},
                 {"Wiki event timer starts","SELECT count(*) FROM wiki_event_starts","wiki_event_timers"},
                 {"Wiki acquisition metadata","SELECT count(*) FROM wiki_skin_metadata",nullptr},
                 {"Wiki skin failures","SELECT count(*) FROM wiki_skin_failures",nullptr},
@@ -149,6 +136,25 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 datasets.push_back(std::move(row));
             }
         }
+        if(identity==Rev1::AccountCacheApplicationId){
+            struct Entry{const char* label;const char* count;const char* stamp;};
+            const Entry entries[]={
+                {"Achievement progress","SELECT count(*) FROM achievement_progress","SELECT COALESCE(MAX(fetched_at),0) FROM achievement_snapshots"},
+                {"Verified achievement progress","SELECT count(*) FROM verified_achievement_progress","SELECT COALESCE(MAX(fetched_at),0) FROM verified_achievement_snapshots"},
+                {"Owned skin records","SELECT count(*) FROM owned_skins","SELECT COALESCE(MAX(fetched_at),0) FROM ownership_snapshots"},
+                {"Characters","SELECT count(*) FROM character_rows","SELECT COALESCE(MAX(last_updated),0) FROM character_snapshot"},
+                {"Native roster characters","SELECT count(*) FROM native_rosters",nullptr},
+                {"Inventory scopes","SELECT count(*) FROM native_inventory_scopes",nullptr},
+                {"Inventory item locations","SELECT count(*) FROM native_inventory_slots",nullptr},
+                {"Inventory sockets","SELECT count(*) FROM native_inventory_sockets",nullptr},
+                {"Wallet balances","SELECT count(*) FROM native_wallet",nullptr},
+                {"Guild banks","SELECT count(*) FROM native_guilds",nullptr},
+                {"Guild bank locations","SELECT count(*) FROM native_guild_slots",nullptr},
+                {"Clears entries","SELECT count(*) FROM clears_entries","SELECT COALESCE(MAX(fetch_time),0) FROM clears_snapshots"},
+                {"Vault objectives","SELECT count(*) FROM vault_objectives","SELECT COALESCE(MAX(fetch_time),0) FROM vault_snapshots"},
+            };
+            for(const auto& e:entries)datasets.push_back({e.label,db.Scalar(e.count),e.stamp?db.Scalar(e.stamp):0});
+        }
         if(identity==Rev1::MarketApplicationId){
             datasets.push_back({"Trading Post item prices",db.Scalar("SELECT count(*) FROM commerce_latest_prices"),
                 db.Scalar("SELECT COALESCE(MAX(fetched_at),0) FROM commerce_latest_prices")});
@@ -173,6 +179,10 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
     {
         std::lock_guard<std::mutex> lock(Cache::Mutex());
         out.cache=InspectDatabase(paths.Cache(),Cache::kApplicationId,Cache::kSchemaVersion,true,out.datasets);
+    }
+    {
+        std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+        out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::SchemaVersion,false,out.datasets);
     }
     out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);
     out.artworkBytes=ArtworkSize(paths.CacheDirectory()/"textures",out.artworkComplete)+

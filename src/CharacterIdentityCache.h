@@ -34,11 +34,11 @@ inline HistoricalCore ReadHistoricalCore(Database::Connection& db,const std::str
 }
 inline HistoricalCore ReadHistoricalCore(const std::string& root,const std::string& account){
     if(root.empty())throw std::runtime_error("Missing cache root");
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    const auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+    const auto path=Storage::Paths(root).AccountCache();
     if(!std::filesystem::exists(path))return {};
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Cache::Initialize(db);return ReadHistoricalCore(db,account);
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    return ReadHistoricalCore(db,account);
 }
 // Rebuildable cache adoption is an independent transaction. The durable
 // identity registry is committed first; the same state may then be replayed
@@ -113,11 +113,11 @@ inline std::optional<std::set<std::string>> AdoptCache(const std::string& root,c
     const std::optional<RosterEvidence>& roster=std::nullopt){
     if(root.empty())return std::nullopt;
     try{
-        std::lock_guard<std::mutex> lock(Cache::Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Cache::Initialize(db);return AdoptCache(db,state,roster);
+        Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        return AdoptCache(db,state,roster);
     }catch(...){return std::nullopt;}
 }
 } // namespace AlterEgo::CharacterIdentity

@@ -2,6 +2,8 @@
 
 ### Storage Rev 1 transition (in progress)
 
+Private account cache regression: direct AE1C schema, WAL/FULL and separate private/public files; existing typed character/identity adoption, account-isolated achievement, ownership, Clears/Vault and inventory tests exercise the new owner. Inventory's two-phase projection retains exact private quantities and socket IDs with absent public data, and enriches names/flags/currencies from a distinct transaction. Startup selective private/public resets preserve unrelated data; diagnostics report each owner. Public direct schema, persistent cache owners and remaining legacy import cleanup remain open.
+
 Market regression (`database_core`): direct AE1M schema and independent WAL owner, lazy creation, monotonic exact observations, rejection of malformed batch/foreign/future/blank/orphan paths, reopen, incomplete candidate coverage, oldest-observation freshness, nontradeable/no-listing evidence, mapping changes without erasing observations, public/market reset isolation and diagnostics. Historical price-winner fixtures are replaced with exact candidate derivation; mixed price DDL stays inert until the remaining mixed schema is removed. Live Skinventory/Shopping/Inventory/tooltip pricing and shutdown remain release checks.
 
 Library runtime lifecycle regression (`native_migration`): persistent owner, WAL snapshot read concurrent with a separate caller's edit, stale revision rejection, SQLite backup with uncheckpointed committed frames and no published sidecars, pinned-reader checkpoint refusal with committed recovery on reopen, orphan sidecar rejection, original v2 archive, and explicit shutdown. Library edit commands remain synchronous to preserve existing UI contracts; render-time snapshot reads perform no SQL.

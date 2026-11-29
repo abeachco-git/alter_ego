@@ -113,6 +113,14 @@ public:
                         JournalMode journalMode = JournalMode::Delete) {
         const bool mayInitialize = expected && mode == OpenMode::Create &&
             !std::filesystem::exists(std::filesystem::u8path(utf8Path));
+        if(mayInitialize){
+            for(const auto* suffix:{"-wal","-shm","-journal"}){
+                auto sidecar=std::filesystem::u8path(utf8Path);sidecar+=suffix;
+                const auto status=std::filesystem::symlink_status(sidecar);
+                if(std::filesystem::exists(status)||std::filesystem::is_symlink(status))
+                    throw Error(SQLITE_NOTADB,"Existing database recovery sidecar retained; archive manually");
+            }
+        }
         const int flags = SQLITE_OPEN_NOMUTEX |
             (mode == OpenMode::ReadOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
             (mode == OpenMode::Create ? SQLITE_OPEN_CREATE : 0);

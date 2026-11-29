@@ -169,21 +169,21 @@ inline std::string LegacyName(CompletionDataset d,const std::string& account) {
 inline bool HasCompletion(const std::string& root,CompletionDataset d,const std::string& account) {
     if(root.empty()||account.empty())return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-        Initialize(db);return CompletionRows::Exists(db,d,account);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+        return CompletionRows::Exists(db,d,account);
     }catch(...){return false;}
 }
 inline bool WriteCompletion(const std::string& root,CompletionDataset d,const std::string& account,const CompletionRows::Json& data) {
     if(root.empty()||account.empty())return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         CompletionRows::Store(db,d,account,data);tx.Commit();return true;
     }catch(...){return false;}
 }
@@ -195,11 +195,11 @@ inline bool WriteClearsSections(const std::string& root,const std::string& accou
     using namespace CompletionRows;
     if(root.empty()||account.empty()||!patch.is_object()||Text(patch,"account")!=account)return false;
     try{
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         auto prior=Read(db,CompletionDataset::Clears,account);
         Json merged=prior.value_or(Json{{"account",account},{"fetch_time",0}});
         const int64_t legacyStamp=Number(merged,"fetch_time");
@@ -226,11 +226,11 @@ inline bool WriteVaultPeriods(const std::string& root,const std::string& account
     using namespace CompletionRows;
     if(root.empty()||account.empty()||!patch.is_object()||Text(patch,"account")!=account)return false;
     try{
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         auto prior=Read(db,CompletionDataset::Vault,account);
         Json merged=prior.value_or(Json{{"account",account},{"fetch_time",0}});
         int64_t newest=Number(merged,"fetch_time");
@@ -258,11 +258,11 @@ inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& roo
     using namespace CompletionRows;
     if(root.empty()||account.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         if(std::filesystem::exists(path)) {
-            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Initialize(db);Database::Transaction tx(db);auto out=Read(db,d,account);tx.Commit();if(out)return out;
+            AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            Database::Transaction tx(db);auto out=Read(db,d,account);tx.Commit();if(out)return out;
         }
         std::string legacy=Storage::ResolveCache(root,LegacyName(d,account));
         Json data;
@@ -279,8 +279,8 @@ inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& roo
         if(!verified)return std::nullopt;
         data["account"]=account;
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         Store(db,d,account,data);auto out=Read(db,d,account);tx.Commit();
         std::error_code ec;std::filesystem::remove(std::filesystem::u8path(legacy),ec);
         return out;

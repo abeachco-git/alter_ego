@@ -160,16 +160,6 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     switch(op) {
     case CacheOperation::Artwork:
         db.Exec("DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; UPDATE wiki_skin_freshness SET attempt=0; INSERT OR IGNORE INTO wiki_cache_state VALUES('failures');");break;
-    case CacheOperation::Characters:
-        db.Exec("DELETE FROM character_rows; DELETE FROM character_snapshot;"
-                "DELETE FROM native_inventory_scopes WHERE scope IN ('Roster','Bags','Equipment'); DELETE FROM native_roster_state;"
-                "DELETE FROM cache_character_identity_state;");break;
-    case CacheOperation::Inventory:
-        // Retain the roster, independent character projections and public catalogs.
-        db.Exec("DELETE FROM native_inventory_scopes WHERE scope<>'Roster'; DELETE FROM native_wallet;"
-                "DELETE FROM native_guild_access; DELETE FROM native_guilds;");break;
-    case CacheOperation::AccountProgress:
-        db.Exec("DELETE FROM achievement_snapshots; DELETE FROM verified_achievement_snapshots; DELETE FROM ownership_snapshots; DELETE FROM clears_snapshots; DELETE FROM vault_snapshots;");break;
     case CacheOperation::AchievementCatalog:
         db.Exec("DELETE FROM achievement_names;"
                 "DELETE FROM achievement_definitions; DELETE FROM achievement_groups; DELETE FROM achievement_categories;"
@@ -189,6 +179,29 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
                 "DELETE FROM reference_freshness WHERE dataset IN ('spec_cache','trait_cache','skill_cache','itemstat_cache','dye_cache',"
                 "'item_cache','item_name_cache','skin_catalog','skin_fashion','commerce_item_map','commerce_prices','commerce_latest_prices');");break;
     default: throw std::runtime_error("Invalid selective operation");
+    }
+    db.Verify();tx.Commit();
+}
+inline bool PrivateOperation(CacheOperation op){
+    return op==CacheOperation::Characters||op==CacheOperation::Inventory||op==CacheOperation::AccountProgress;
+}
+inline void InvalidateAccountDatabase(const fs::path& path,CacheOperation op){
+    if(!fs::exists(path))return;
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    Database::Transaction tx(db);
+    switch(op){
+    case CacheOperation::Characters:
+        db.Exec("DELETE FROM character_rows; DELETE FROM character_snapshot;"
+                "DELETE FROM native_inventory_scopes WHERE scope IN ('Roster','Bags','Equipment'); DELETE FROM native_roster_state;"
+                "DELETE FROM cache_character_identity_state;");break;
+    case CacheOperation::Inventory:
+        // Retain the roster, independent character projections and public catalogs.
+        db.Exec("DELETE FROM native_inventory_scopes WHERE scope<>'Roster'; DELETE FROM native_wallet;"
+                "DELETE FROM native_guild_access; DELETE FROM native_guilds;");break;
+    case CacheOperation::AccountProgress:
+        db.Exec("DELETE FROM achievement_snapshots; DELETE FROM verified_achievement_snapshots; DELETE FROM ownership_snapshots; DELETE FROM clears_snapshots; DELETE FROM vault_snapshots;");break;
+    default:throw std::runtime_error("Invalid private cache operation");
     }
     db.Verify();tx.Commit();
 }
@@ -233,6 +246,10 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                 for(const auto* name:{"cache/market.db","cache/market.db-wal","cache/market.db-shm","cache/market.db-journal"})
                     archive.Move(name);
                 MaintenanceDetail::Legacy(archive,*op);
+            } else if(MaintenanceDetail::PrivateOperation(*op)){
+                MaintenanceDetail::Legacy(archive,*op);
+                CheckMaintenancePath(base,"cache/account.db");
+                MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),*op);
             } else if(*op==CacheOperation::Artwork) {
                 MaintenanceDetail::Artwork(archive);
                 CheckMaintenancePath(base,"cache/cache.db");

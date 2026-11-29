@@ -19,6 +19,7 @@ struct Projection {
     std::map<uint32_t,ItemPresentation> metadata;
     std::vector<ScopeState> states;
     std::map<std::string,std::set<std::string>> rosters;
+    std::string metadataError; // private rows are still usable if public metadata cannot be read
 };
 // Unknown ownership differs from a verified empty roster.
 inline std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,const std::string& account){
@@ -30,18 +31,18 @@ inline std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,
     return names;
 }
 inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,const std::string& account){
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+    auto path=Storage::Paths(root).AccountCache();
     if(!std::filesystem::exists(path))return std::nullopt;
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Cache::Initialize(db);Database::Transaction tx(db);
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    Database::Transaction tx(db);
     auto names=ReadRoster(db,account);tx.Commit();return names;
 }
 inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr){
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    const auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Cache::Initialize(db);Database::Transaction tx(db);
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+    const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+    Database::Transaction tx(db);
     if((state.scope=="Bags"||state.scope=="Equipment")&&!state.character.empty()){
         auto names=ReadRoster(db,state.account);
         if(names&&!names->count(state.character))return false;
@@ -95,10 +96,10 @@ inline bool StoreRosterInTransaction(Database::Connection& db,const std::string&
     return true;
 }
 inline bool StoreRoster(const std::string& root,const std::string& account,const std::set<std::string>& names,int64_t stamp,int64_t attempted=0){
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    const auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Cache::Initialize(db);Database::Transaction tx(db);
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+    const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+    Database::Transaction tx(db);
     if(!StoreRosterInTransaction(db,account,names,stamp,attempted))return false;
     tx.Commit();return true;
 }
@@ -113,8 +114,8 @@ inline Json StoreNames(const std::string& root,const Json& rows,int64_t stamp=Ca
 }
 inline void RecordWallet(const std::string& root,const ScopeState& state,const std::vector<CurrencyBalance>* rows=nullptr){
     if(state.scope!="Wallet")throw std::runtime_error("Wrong wallet scope");
-    std::lock_guard<std::mutex> lock(Cache::Mutex());auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);Cache::Initialize(db);Database::Transaction tx(db);
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);Database::Transaction tx(db);
     auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope='Wallet' AND character=''");
     old.Bind(1,state.account);if(old.Step()&&old.Integer(0)>state.attempted)return;
     auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,'Wallet','',?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
@@ -130,7 +131,9 @@ inline void RecordWallet(const std::string& root,const ScopeState& state,const s
 // are verified metadata, not a reason to repeat the public catalog call.
 inline bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids){
     std::lock_guard<std::mutex> lock(Cache::Mutex());
-    Database::Connection db(Storage::Paths(root).Cache().u8string(),Database::Connection::OpenMode::Existing);
+    const auto path=Storage::Paths(root).Cache();
+    if(!std::filesystem::exists(path))return !ids.empty();
+    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
     Cache::Initialize(db);
     auto q=db.Prepare("SELECT name,icon_known FROM native_currencies WHERE id=?");
     for(auto id:ids){q.Bind(1,id);if(!q.Step()||q.Text(0).empty()||!q.Integer(1))return true;q.Reset();}
@@ -138,7 +141,9 @@ inline bool MissingCurrencyDefinitions(const std::string& root,const std::set<ui
 }
 inline void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime()){
     if(!j.is_array()||j.empty()||stamp<=0)throw std::runtime_error("Invalid currency definitions");
-    std::lock_guard<std::mutex> lock(Cache::Mutex());Database::Connection db(Storage::Paths(root).Cache().u8string(),Database::Connection::OpenMode::Existing);
+    std::lock_guard<std::mutex> lock(Cache::Mutex());
+    const auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
+    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
     Cache::Initialize(db);Database::Transaction tx(db);
     auto q=db.Prepare("INSERT INTO native_currencies(id,name,description,sort_order,icon,icon_known) VALUES(?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,sort_order=excluded.sort_order,icon=CASE WHEN excluded.icon<>'' THEN excluded.icon ELSE native_currencies.icon END,icon_known=1");
     auto watermark=db.Prepare(Cache::RecordWatermarkSql);std::set<uint32_t> seen;
@@ -151,8 +156,8 @@ inline void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=
     }tx.Commit();
 }
 inline void StoreGuildAccess(const std::string& root,const std::string& account,const std::set<std::string>& ids,int64_t stamp){
-    std::lock_guard<std::mutex> lock(Cache::Mutex());auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);Cache::Initialize(db);Database::Transaction tx(db);
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);Database::Transaction tx(db);
     auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope='Guild access' AND character=''");
     old.Bind(1,account);if(old.Step()&&old.Integer(0)>stamp)return;
     auto del=db.Prepare("DELETE FROM native_guild_access WHERE account=?");del.Bind(1,account);del.Execute();
@@ -161,8 +166,8 @@ inline void StoreGuildAccess(const std::string& root,const std::string& account,
     mark.Bind(1,account);mark.Bind(2,stamp);mark.Bind(3,stamp);mark.Execute();tx.Commit();
 }
 inline void RecordGuild(const std::string& root,const GuildRow& g,const GuildStock* stock=nullptr){
-    std::lock_guard<std::mutex> lock(Cache::Mutex());auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);Cache::Initialize(db);Database::Transaction tx(db);
+    std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+    Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);Database::Transaction tx(db);
     auto old=db.Prepare("SELECT attempted FROM native_guilds WHERE guild_id=?");old.Bind(1,g.id);if(old.Step()&&old.Integer(0)>g.attempted)return;
     auto mark=db.Prepare("INSERT INTO native_guilds VALUES(?,?,?,?,?,?) ON CONFLICT(guild_id) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE native_guilds.name END,tag=CASE WHEN excluded.tag<>'' THEN excluded.tag ELSE native_guilds.tag END,status=excluded.status,attempted=excluded.attempted,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_guilds.success END");
     mark.Bind(1,g.id);mark.Bind(2,g.name);mark.Bind(3,g.tag);mark.Bind(4,g.status);mark.Bind(5,g.attempted);mark.Bind(6,g.success);mark.Execute();
@@ -176,24 +181,20 @@ inline void RecordGuild(const std::string& root,const GuildRow& g,const GuildSto
         for(auto& [section,value]:stock->coins){coins.Bind(1,g.id);coins.Bind(2,section);coins.Bind(3,value);coins.Execute();coins.Reset();}
     }tx.Commit();
 }
-inline Projection Read(const std::string& root){
+// The private transaction never consults catalog tables.
+inline Projection ReadPrivateProjection(Database::Connection& db){
     Projection out;
-    std::lock_guard<std::mutex> lock(Cache::Mutex());const auto path=Storage::Paths(root).Cache();
-    if(!std::filesystem::exists(path))return out;
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Cache::Initialize(db);Database::Transaction tx(db);
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
     auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
     while(q.Step())out.states.push_back({q.Text(0),q.Text(1),q.Text(2),q.Text(3),q.Integer(4),q.Integer(5)});
-    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,COALESCE(i.name,''),COALESCE(i.rarity,''),COALESCE(i.type,''),COALESCE(i.chat_link,''),m.success FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) LEFT JOIN reference_items i ON i.id=s.item_id ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
+    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){
         Row row;auto& s=row.slot;s.account=r.Text(0);s.scope=r.Text(1);s.character=r.Text(2);s.position=r.Text(3);
         s.id=static_cast<uint32_t>(r.Integer(4));s.count=r.Integer(5);s.binding=static_cast<Binding>(r.Integer(6));
         s.boundTo=r.Text(7);s.stat=r.Integer(8);s.charges=r.Integer(9);
-        row.name=r.Text(10);row.rarity=r.Text(11);row.type=r.Text(12);row.chat=r.Text(13);row.captured=r.Integer(14);
+        row.captured=r.Integer(10);
         out.rows.push_back(std::move(row));
     }
-    auto metadata=db.Prepare("SELECT id,icon,description,details,complete FROM reference_items WHERE id IN (SELECT item_id FROM native_inventory_slots UNION SELECT item_id FROM native_guild_slots UNION SELECT item_id FROM native_inventory_sockets)");
-    while(metadata.Step()){ItemPresentation p;p.icon=metadata.Text(1);p.description=metadata.Text(2);p.complete=metadata.Integer(4)!=0;if(!metadata.IsNull(3)){p.details=Json::parse(metadata.Text(3),nullptr,false);if(!p.details.is_object())p.details=Json::object();}out.metadata.emplace(static_cast<uint32_t>(metadata.Integer(0)),std::move(p));}
     auto sockets=db.Prepare("SELECT account,scope,character,position,kind,item_id FROM native_inventory_sockets ORDER BY account,scope,character,position,kind,ordinal");
     std::map<std::tuple<std::string,std::string,std::string,std::string>,size_t> slotIndex;
     for(size_t i=0;i<out.rows.size();++i){const auto& s=out.rows[i].slot;slotIndex.emplace(std::make_tuple(s.account,s.scope,s.character,s.position),i);}
@@ -207,13 +208,81 @@ inline Projection Read(const std::string& root){
     while(rosterState.Step())out.rosters[rosterState.Text(0)];
     auto roster=db.Prepare("SELECT account,character FROM native_rosters");
     while(roster.Step())out.rosters[roster.Text(0)].insert(roster.Text(1));
-    auto wallet=db.Prepare("SELECT w.account,w.currency_id,w.value,COALESCE(c.name,''),COALESCE(c.description,''),COALESCE(c.sort_order,0),COALESCE(c.icon,''),COALESCE(c.icon_known,0) FROM native_wallet w LEFT JOIN native_currencies c ON w.currency_id=c.id ORDER BY c.sort_order,w.currency_id");
-    while(wallet.Step())out.wallet.push_back({wallet.Text(0),wallet.Text(3),wallet.Text(4),static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2),static_cast<int>(wallet.Integer(5)),wallet.Text(6),wallet.Integer(7)!=0});
+    auto wallet=db.Prepare("SELECT account,currency_id,value FROM native_wallet ORDER BY currency_id,account");
+    while(wallet.Step())out.wallet.push_back({wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2)});
     auto access=db.Prepare("SELECT account,guild_id FROM native_guild_access");while(access.Step())out.guildAccess[access.Text(0)].insert(access.Text(1));
     auto guilds=db.Prepare("SELECT guild_id,name,tag,status,attempted,success FROM native_guilds");while(guilds.Step()){GuildRow g;g.id=guilds.Text(0);g.name=guilds.Text(1);g.tag=guilds.Text(2);g.status=guilds.Text(3);g.attempted=guilds.Integer(4);g.success=guilds.Integer(5);out.guilds.emplace(g.id,std::move(g));}
-    auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity,COALESCE(i.name,''),COALESCE(i.rarity,''),COALESCE(i.type,''),COALESCE(i.chat_link,'') FROM native_guild_slots g LEFT JOIN reference_items i ON g.item_id=i.id");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.name=guildItems.Text(4);row.rarity=guildItems.Text(5);row.type=guildItems.Text(6);row.chat=guildItems.Text(7);row.captured=g.success;g.rows.push_back(std::move(row));}
+    auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity FROM native_guild_slots g");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.captured=g.success;g.rows.push_back(std::move(row));}
     auto coins=db.Prepare("SELECT guild_id,value FROM native_guild_coins");while(coins.Step())out.guilds.at(coins.Text(0)).coins+=coins.Integer(1);
-    auto flags=db.Prepare("SELECT item_id,account_bound,soulbound,bind_on_use FROM native_item_flags");while(flags.Step())out.flags[static_cast<uint32_t>(flags.Integer(0))]={true,flags.Integer(1)!=0,flags.Integer(2)!=0,flags.Integer(3)!=0};
+    tx.Commit();return out;
+}
+struct PublicItemProjection {std::string name,rarity,type,chat;ItemPresentation presentation;};
+struct PublicCurrencyProjection {std::string name,description,icon;int order=0;bool iconKnown=false;};
+struct PublicProjection {
+    std::map<uint32_t,PublicItemProjection> items;
+    std::map<uint32_t,PublicCurrencyProjection> currencies;
+    std::map<uint32_t,ItemFlags> flags;
+};
+// Capture exact IDs from all locations including installed sockets and guild
+// rows. Prepared point lookups keep SQL length bounded and avoid a full catalog
+// scan. No private connection/transaction is held while reading definitions.
+inline PublicProjection ReadPublicProjection(Database::Connection& db,const Projection& privateRows){
+    std::set<uint32_t> ids,currencies;
+    auto collect=[&](const Row& r){
+        ids.insert(r.slot.id);ids.insert(r.slot.upgrades.begin(),r.slot.upgrades.end());
+        ids.insert(r.slot.infusions.begin(),r.slot.infusions.end());
+    };
+    for(const auto& r:privateRows.rows)collect(r);
+    for(const auto& [id,g]:privateRows.guilds)for(const auto& r:g.rows)collect(r);
+    for(const auto& w:privateRows.wallet)currencies.insert(w.id);
+    PublicProjection out;
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    auto item=db.Prepare("SELECT name,rarity,type,chat_link,icon,description,details,complete FROM reference_items WHERE id=?");
+    auto flags=db.Prepare("SELECT account_bound,soulbound,bind_on_use FROM native_item_flags WHERE item_id=?");
+    for(auto id:ids){
+        item.Bind(1,id);
+        if(item.Step()){
+            PublicItemProjection p{item.Text(0),item.Text(1),item.Text(2),item.Text(3)};
+            p.presentation.icon=item.Text(4);p.presentation.description=item.Text(5);
+            p.presentation.complete=item.Integer(7)!=0;
+            if(!item.IsNull(6)){p.presentation.details=Json::parse(item.Text(6),nullptr,false);
+                if(!p.presentation.details.is_object())p.presentation.details=Json::object();}
+            out.items.emplace(id,std::move(p));
+        }item.Reset();
+        flags.Bind(1,id);if(flags.Step())out.flags[id]={true,flags.Integer(0)!=0,flags.Integer(1)!=0,flags.Integer(2)!=0};flags.Reset();
+    }
+    auto currency=db.Prepare("SELECT name,description,sort_order,icon,icon_known FROM native_currencies WHERE id=?");
+    for(auto id:currencies){
+        currency.Bind(1,id);
+        if(currency.Step())out.currencies.emplace(id,PublicCurrencyProjection{currency.Text(0),currency.Text(1),currency.Text(3),
+            static_cast<int>(currency.Integer(2)),currency.Integer(4)!=0});
+        currency.Reset();
+    }
+    tx.Commit();return out;
+}
+// Pure qualified-ID join. Missing definitions do not alter authenticated
+// amounts, binding evidence, location or freshness.
+inline void EnrichProjection(Projection& out,PublicProjection definitions){
+    auto apply=[&](Row& r){
+        auto i=definitions.items.find(r.slot.id);
+        if(i==definitions.items.end())return;
+        r.name=i->second.name;r.rarity=i->second.rarity;r.type=i->second.type;r.chat=i->second.chat;
+    };
+    for(auto& r:out.rows)apply(r);
+    for(auto& [id,g]:out.guilds)for(auto& r:g.rows)apply(r);
+    for(auto& [id,p]:definitions.items)out.metadata.emplace(id,std::move(p.presentation));
+    out.flags=std::move(definitions.flags);
+    for(auto& w:out.wallet){
+        const auto i=definitions.currencies.find(w.id);if(i==definitions.currencies.end())continue;
+        w.name=i->second.name;w.description=i->second.description;w.order=i->second.order;
+        w.icon=i->second.icon;w.iconKnown=i->second.iconKnown;
+    }
+    std::sort(out.wallet.begin(),out.wallet.end(),[&](const WalletRow& a,const WalletRow& b){
+        // Match SQLite's previous NULL-first sort, with a deterministic
+        // account tie-break for the same currency across accounts.
+        const bool ak=definitions.currencies.count(a.id)!=0,bk=definitions.currencies.count(b.id)!=0;
+        return std::tie(ak,a.order,a.id,a.account)<std::tie(bk,b.order,b.id,b.account);
+    });
     // Account-wide legendary unlock quantities are authoritative. A socket
     // reference to a known legendary ID must not increase ownership totals.
     std::set<std::pair<std::string,uint32_t>> unlocks;
@@ -223,6 +292,27 @@ inline Projection Read(const std::string& root){
         return InstalledObservation(row.slot)&&
             (row.rarity=="Legendary"||unlocks.count({row.slot.account,row.slot.id})!=0);
     }),out.rows.end());
-    tx.Commit();return out;
+}
+// The caller's credential/publication gate fences the private identity
+// generation until the complete enriched projection is published.
+inline Projection Read(const std::string& root){
+    Projection out;
+    {
+        std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
+        if(!std::filesystem::exists(path))return out;
+        Cache::AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+        out=ReadPrivateProjection(db);
+    }
+    PublicProjection definitions;
+    try{
+        std::lock_guard<std::mutex> lock(Cache::Mutex());
+        const auto path=Storage::Paths(root).Cache();
+        if(std::filesystem::exists(path)){
+            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            Cache::Initialize(db);definitions=ReadPublicProjection(db,out);
+        }
+    }catch(const std::exception& e){out.metadataError=e.what();}
+    EnrichProjection(out,std::move(definitions));return out;
 }
 }

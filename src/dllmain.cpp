@@ -18326,6 +18326,7 @@ static void RenderStorageDiagnostics() {
     database("Saved library",snapshot.library);
     database("Account registry",snapshot.accounts);
     database("Mixed cache database",snapshot.cache);
+    database("Private account cache",snapshot.accountCache);
     database("Trading Post cache",snapshot.market);
     ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",
         static_cast<double>(snapshot.durableFileBytes)/(1024.0*1024.0),snapshot.durableFilesComplete?"":" (partial)");

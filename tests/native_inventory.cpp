@@ -538,7 +538,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         std::filesystem::create_directories(root);
         const auto path=(root/"cache.db").string();
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Create);Cache::Initialize(db);
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Create);
             db.Exec("INSERT INTO character_rows(character_id,account_name,name,created,profession,race,core_verified) VALUES(1,'A','Alice','2015-02-03T04:05:06Z','Necromancer','Asura',10),(2,'B','Alice','2020-01-02T03:04:05Z','Engineer','Human',10);");
             db.Exec("INSERT INTO native_roster_state VALUES('A',10); INSERT INTO native_rosters VALUES('A','Alice'),('A','Unretrieved');");
             const auto historical=CI::ReadHistoricalCore(db,"A");
@@ -557,7 +557,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
             db.Exec("DROP TRIGGER fail_adoption");
         }
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Existing);Cache::Initialize(db);
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
             // Skip the intermediate mapping entirely, simulating an interrupted
             // adoption followed by a second rename. Durable per-binding revisions
             // still detect the cycle and preserve Bob's unrelated data.
@@ -603,7 +603,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(CI::ReadVerifiedRoster(db,"A")->success==21);
             assert(!CI::Commit(db,"A",oldState.revision,{"Alice","Bob"},{},false,
                 CI::RosterEvidence{{"Alice","Bob"},10,11}));
-            Database::Connection cached(cache,Database::Connection::OpenMode::Create);Cache::Initialize(cached);
+            Cache::AccountCacheConnection cached(cache,Database::Connection::OpenMode::Create);
             assert(CI::AdoptCache(cached,oldState,CI::ReadVerifiedRoster(db,"A")));
             cached.Exec("INSERT INTO native_inventory_scopes VALUES('A','Bags','Alice','Ready',22,22),('A','Bank','','Ready',22,22),('A','Equipment','Bob','Ready',22,22);");
             activity.FenceBindings("A",CI::CurrentBindings(oldState));
@@ -623,7 +623,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         }
         {
             CI::RegistryConnection db(accounts,Database::Connection::OpenMode::Existing);
-            Database::Connection cached(cache,Database::Connection::OpenMode::Existing);Cache::Initialize(cached);
+            Cache::AccountCacheConnection cached(cache,Database::Connection::OpenMode::Existing);
             const auto recovered=CI::AdoptCache(cached,CI::Read(db,"A"),CI::ReadVerifiedRoster(db,"A"));
             assert(recovered&&recovered->count("Alice")&&recovered->count("Renamed"));
             assert(NativeInventory::ReadRoster(cached,"A")==std::optional<std::set<std::string>>(std::set<std::string>{"Bob","Renamed"}));
@@ -968,7 +968,20 @@ INSERT INTO character_identity_pending VALUES('A',1);
     GuildRow gr;gr.id="guild-a";gr.name="Guild";gr.status="Ready";gr.attempted=200;gr.success=200;
     RecordGuild(root,gr,&g);StoreGuildAccess(root,"account-a",{"guild-a"},200);StoreGuildAccess(root,"account-b",{"guild-a"},200);
     v=Read(root);assert(v.guilds.size()==1&&v.guilds.at("guild-a").rows.size()==1&&v.guilds.at("guild-a").coins==500);
-    assert(v.wallet.size()==2&&v.wallet.front().value>=0);
+    assert(v.wallet.size()==2&&v.wallet.front().id==2&&v.wallet.front().value==0);
+    // Actual separate files: private snapshot contains no reference tables;
+    // public-only metadata can be missing without losing private amounts.
+    {
+        const auto paths=AlterEgo::Storage::Paths(root);
+        Cache::AccountCacheConnection db(paths.AccountCache().u8string(),Database::Connection::OpenMode::Existing);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('reference_items','native_currencies','native_item_flags')")==0);
+        auto raw=ReadPrivateProjection(db);
+        assert(raw.wallet.size()==2&&raw.guilds.at("guild-a").rows.front().name.empty());
+        assert(raw.guilds.at("guild-a").rows.front().slot.count==4);
+        EnrichProjection(raw,{});
+        assert(raw.wallet.size()==2&&raw.metadata.empty()&&raw.flags.empty());
+        assert(raw.guilds.at("guild-a").rows.front().slot.count==4);
+    }
     for(const auto& row:v.wallet){
         if(row.id==1)assert(row.name=="Coin"&&row.iconKnown&&row.icon=="https://render.guildwars2.com/file/test/1.png");
         if(row.id==2)assert(!row.iconKnown&&row.icon.empty());

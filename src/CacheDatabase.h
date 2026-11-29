@@ -2,6 +2,7 @@
 // Rebuildable account achievement snapshots. No network or UI dependencies.
 #include "Database.h"
 #include "StoragePaths.h"
+#include "AccountCacheSchema.h"
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -541,11 +542,11 @@ inline std::optional<AchievementSnapshot> ReadAchievements(
     AchievementSnapshotKind kind=AchievementSnapshotKind::Projection) {
     if (account.empty()) return std::nullopt;
     const auto tables=Tables(kind);
-    std::lock_guard<std::mutex> lock(Mutex());
-    const auto path = Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(AccountCacheMutex());
+    const auto path = Storage::Paths(root).AccountCache();
     if (!std::filesystem::exists(path)) return std::nullopt;
-    Database::Connection db(path.u8string(), Database::Connection::OpenMode::Existing);
-    Initialize(db);
+    AccountCacheConnection db(path.u8string(), Database::Connection::OpenMode::Existing);
+    
     Database::Transaction tx(db);
     AchievementSnapshot result;
     {
@@ -585,11 +586,11 @@ inline bool WriteAchievements(const std::string& root, const std::string& accoun
     if (account.empty() || snapshot.fetchedAt < 0 ||
         (kind==AchievementSnapshotKind::Verified && snapshot.fetchedAt==0)) return false;
     const auto tables=Tables(kind);
-    std::lock_guard<std::mutex> lock(Mutex());
-    const auto path = Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(AccountCacheMutex());
+    const auto path = Storage::Paths(root).AccountCache();
     std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(), Database::Connection::OpenMode::Create);
-    Initialize(db);
+    AccountCacheConnection db(path.u8string(), Database::Connection::OpenMode::Create);
+    
     Database::Transaction tx(db);
     {
         auto q = db.Prepare((std::string("SELECT fetched_at FROM ")+tables.snapshots+" WHERE account=?").c_str());

@@ -208,11 +208,11 @@ struct OwnershipSnapshot {
 };
 inline bool WriteOwnership(const std::string& root,const std::string& account,const OwnershipSnapshot& snapshot) {
     if(root.empty() || account.empty() || snapshot.fetchedAt<0) return false;
-    std::lock_guard<std::mutex> lock(Mutex());
-    const auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(AccountCacheMutex());
+    const auto path=Storage::Paths(root).AccountCache();
     std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Initialize(db);
+    AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+    
     Database::Transaction tx(db);
     {
         auto q=db.Prepare("SELECT fetched_at FROM ownership_snapshots WHERE account=?");
@@ -228,11 +228,11 @@ inline bool WriteOwnership(const std::string& root,const std::string& account,co
 }
 inline std::optional<OwnershipSnapshot> ReadOwnership(const std::string& root,const std::string& account) {
     if(root.empty() || account.empty())return std::nullopt;
-    std::lock_guard<std::mutex> lock(Mutex());
-    const auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(AccountCacheMutex());
+    const auto path=Storage::Paths(root).AccountCache();
     if(!std::filesystem::exists(path))return std::nullopt;
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Initialize(db);
+    AccountCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    
     Database::Transaction tx(db);
     OwnershipSnapshot snapshot;
     auto q=db.Prepare("SELECT fetched_at FROM ownership_snapshots WHERE account=?");

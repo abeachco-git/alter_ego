@@ -1,0 +1,156 @@
+#pragma once
+#include "Database.h"
+#include "StoragePaths.h"
+namespace AlterEgo::Cache {
+// Private retrieved observations only. Stable identity and user-created
+// state remain in their durable repositories. No catalog or price tables.
+inline void CreateAccountCacheSchema(Database::Connection& db,int version){
+    if(version!=Storage::Rev1::SchemaVersion)throw Database::Error(SQLITE_ERROR,"Unknown account cache schema");
+    db.Exec(R"SQL(
+CREATE TABLE achievement_snapshots(
+    account TEXT PRIMARY KEY CHECK(length(account)>0),
+    fetched_at INTEGER NOT NULL CHECK(fetched_at>=0)
+) STRICT;
+CREATE TABLE achievement_progress(
+    account TEXT NOT NULL REFERENCES achievement_snapshots(account) ON DELETE CASCADE,
+    id INTEGER NOT NULL CHECK(id BETWEEN 0 AND 4294967295),
+    current_count INTEGER NOT NULL, max_count INTEGER NOT NULL,
+    done INTEGER NOT NULL CHECK(done IN (0,1)), repeated INTEGER NOT NULL,
+    unlocked INTEGER NOT NULL CHECK(unlocked IN (0,1)),
+    PRIMARY KEY(account,id)
+) STRICT;
+CREATE TABLE achievement_completed_bits(
+    account TEXT NOT NULL, achievement_id INTEGER NOT NULL,
+    bit INTEGER NOT NULL CHECK(bit BETWEEN 0 AND 4294967295),
+    PRIMARY KEY(account,achievement_id,bit),
+    FOREIGN KEY(account,achievement_id) REFERENCES achievement_progress(account,id) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE ownership_snapshots(account TEXT PRIMARY KEY CHECK(length(account)>0),
+    fetched_at INTEGER NOT NULL CHECK(fetched_at>=0)) STRICT;
+CREATE TABLE owned_skins(account TEXT NOT NULL REFERENCES ownership_snapshots(account) ON DELETE CASCADE,
+    skin_id INTEGER NOT NULL CHECK(skin_id BETWEEN 0 AND 4294967295),
+    PRIMARY KEY(account,skin_id)) STRICT;
+CREATE TABLE character_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_updated INTEGER NOT NULL CHECK(last_updated>=0)) STRICT;
+CREATE TABLE character_rows(character_id INTEGER PRIMARY KEY, account_name TEXT NOT NULL,
+    name TEXT NOT NULL CHECK(length(name)>0),
+    race TEXT,
+    gender TEXT,
+    profession TEXT,
+    level INTEGER,
+    age INTEGER,
+    created TEXT,
+    last_modified TEXT,
+    data_refreshed INTEGER,
+    deaths INTEGER,
+    crafting_cached INTEGER,
+    active_build_tab INTEGER,
+    active_equipment_tab INTEGER,
+    core_verified INTEGER NOT NULL DEFAULT 0 CHECK(core_verified>=0),
+    builds_verified INTEGER NOT NULL DEFAULT 0 CHECK(builds_verified>=0),
+    tabs_verified INTEGER NOT NULL DEFAULT 0 CHECK(tabs_verified>=0),
+    physical_verified INTEGER NOT NULL DEFAULT 0 CHECK(physical_verified>=0),
+    crafting_verified INTEGER NOT NULL DEFAULT 0 CHECK(crafting_verified>=0), UNIQUE(account_name,name)) STRICT;
+CREATE TABLE character_crafting(character_id INTEGER NOT NULL REFERENCES character_rows ON DELETE CASCADE, ordinal INTEGER NOT NULL, discipline TEXT, rating INTEGER, active INTEGER, PRIMARY KEY(character_id,ordinal)) STRICT;
+CREATE TABLE character_equipment(character_id INTEGER NOT NULL REFERENCES character_rows ON DELETE CASCADE, ordinal INTEGER NOT NULL, item_id INTEGER,
+    slot TEXT,
+    skin INTEGER,
+    tab INTEGER,
+    stat_id INTEGER,
+    binding TEXT,
+    bound_to TEXT,
+    charges INTEGER CHECK(charges>=0),
+    physical_supplement INTEGER CHECK(physical_supplement IN (0,1)), PRIMARY KEY(character_id,ordinal)) STRICT;
+CREATE TABLE character_equipment_values(character_id INTEGER NOT NULL, equipment_ordinal INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('upgrades','infusions','dyes')), ordinal INTEGER NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(character_id,equipment_ordinal,kind,ordinal), FOREIGN KEY(character_id,equipment_ordinal) REFERENCES character_equipment ON DELETE CASCADE) STRICT;
+CREATE TABLE character_equipment_attributes(character_id INTEGER NOT NULL, equipment_ordinal INTEGER NOT NULL, attribute TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(character_id,equipment_ordinal,attribute), FOREIGN KEY(character_id,equipment_ordinal) REFERENCES character_equipment ON DELETE CASCADE) STRICT;
+CREATE TABLE character_equipment_tab_names(character_id INTEGER NOT NULL REFERENCES character_rows ON DELETE CASCADE, tab INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(character_id,tab)) STRICT;
+CREATE TABLE character_build_tabs(character_id INTEGER NOT NULL REFERENCES character_rows ON DELETE CASCADE, ordinal INTEGER NOT NULL, tab INTEGER,
+    is_active INTEGER,
+    name TEXT,
+    profession TEXT,
+    spec0_id INTEGER,
+    spec0_trait0 INTEGER,
+    spec0_trait1 INTEGER,
+    spec0_trait2 INTEGER,
+    spec1_id INTEGER,
+    spec1_trait0 INTEGER,
+    spec1_trait1 INTEGER,
+    spec1_trait2 INTEGER,
+    spec2_id INTEGER,
+    spec2_trait0 INTEGER,
+    spec2_trait1 INTEGER,
+    spec2_trait2 INTEGER,
+    bar0_heal INTEGER,
+    bar0_utility0 INTEGER,
+    bar0_utility1 INTEGER,
+    bar0_utility2 INTEGER,
+    bar0_elite INTEGER,
+    bar1_heal INTEGER,
+    bar1_utility0 INTEGER,
+    bar1_utility1 INTEGER,
+    bar1_utility2 INTEGER,
+    bar1_elite INTEGER,
+    pet0 INTEGER,
+    pet1 INTEGER,
+    pet2 INTEGER,
+    pet3 INTEGER,
+    legend0 TEXT,
+    legend1 TEXT,
+    legend2 TEXT,
+    legend3 TEXT,
+    weapons_known INTEGER, PRIMARY KEY(character_id,ordinal)) STRICT;
+CREATE TABLE character_build_weapons(character_id INTEGER NOT NULL, build_ordinal INTEGER NOT NULL, ordinal INTEGER NOT NULL, weapon_id INTEGER NOT NULL, PRIMARY KEY(character_id,build_ordinal,ordinal), FOREIGN KEY(character_id,build_ordinal) REFERENCES character_build_tabs ON DELETE CASCADE) STRICT;
+CREATE TABLE clears_snapshots(account TEXT PRIMARY KEY CHECK(length(account)>0), fetch_time INTEGER NOT NULL CHECK(fetch_time>=0)) STRICT;
+CREATE TABLE clears_sections(account TEXT NOT NULL REFERENCES clears_snapshots ON DELETE CASCADE, section TEXT NOT NULL CHECK(section IN ('dailyFractals','dailyBounties','weeklyWings','weeklyStrikes')),
+    fetched_at INTEGER NOT NULL DEFAULT 0 CHECK(fetched_at>=0), PRIMARY KEY(account,section)) STRICT;
+CREATE TABLE clears_entries(account TEXT NOT NULL, section TEXT NOT NULL, ordinal INTEGER NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, tier TEXT NOT NULL, done INTEGER NOT NULL, current_count INTEGER NOT NULL, max_count INTEGER NOT NULL, PRIMARY KEY(account,section,ordinal), FOREIGN KEY(account,section) REFERENCES clears_sections ON DELETE CASCADE) STRICT;
+CREATE TABLE clears_bit_names(account TEXT NOT NULL, section TEXT NOT NULL, entry_ordinal INTEGER NOT NULL, ordinal INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(account,section,entry_ordinal,ordinal), FOREIGN KEY(account,section,entry_ordinal) REFERENCES clears_entries ON DELETE CASCADE) STRICT;
+CREATE TABLE clears_bit_done(account TEXT NOT NULL, section TEXT NOT NULL, entry_ordinal INTEGER NOT NULL, ordinal INTEGER NOT NULL, done INTEGER NOT NULL CHECK(done IN (0,1)), PRIMARY KEY(account,section,entry_ordinal,ordinal), FOREIGN KEY(account,section,entry_ordinal) REFERENCES clears_entries ON DELETE CASCADE) STRICT;
+CREATE TABLE vault_snapshots(account TEXT PRIMARY KEY CHECK(length(account)>0), fetch_time INTEGER NOT NULL CHECK(fetch_time>=0), season_end INTEGER) STRICT;
+CREATE TABLE vault_periods(account TEXT NOT NULL REFERENCES vault_snapshots ON DELETE CASCADE, section TEXT NOT NULL CHECK(section IN ('daily','weekly','special')), meta_current INTEGER NOT NULL, meta_complete INTEGER NOT NULL, meta_astral INTEGER NOT NULL, meta_claimed INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL DEFAULT 0 CHECK(fetched_at>=0), PRIMARY KEY(account,section)) STRICT;
+CREATE TABLE vault_objectives(account TEXT NOT NULL, section TEXT NOT NULL, ordinal INTEGER NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL, track TEXT NOT NULL, acclaim INTEGER NOT NULL, progress_current INTEGER NOT NULL, progress_complete INTEGER NOT NULL, claimed INTEGER NOT NULL, PRIMARY KEY(account,section,ordinal), FOREIGN KEY(account,section) REFERENCES vault_periods ON DELETE CASCADE) STRICT;
+CREATE TABLE native_roster_state(account TEXT PRIMARY KEY, fetched_at INTEGER NOT NULL) STRICT;
+CREATE TABLE native_rosters(account TEXT NOT NULL REFERENCES native_roster_state(account) ON DELETE CASCADE,character TEXT NOT NULL,PRIMARY KEY(account,character)) STRICT;
+CREATE TABLE native_inventory_scopes(account TEXT NOT NULL,scope TEXT NOT NULL,character TEXT NOT NULL,status TEXT NOT NULL,attempted INTEGER NOT NULL,success INTEGER NOT NULL,PRIMARY KEY(account,scope,character)) STRICT;
+CREATE TABLE native_inventory_slots(account TEXT NOT NULL,scope TEXT NOT NULL,character TEXT NOT NULL,position TEXT NOT NULL,item_id INTEGER NOT NULL CHECK(item_id BETWEEN 1 AND 4294967295),quantity INTEGER NOT NULL CHECK(quantity>0),binding INTEGER NOT NULL CHECK(binding BETWEEN 0 AND 3),bound_to TEXT NOT NULL,stat_id INTEGER NOT NULL,charges INTEGER NOT NULL,PRIMARY KEY(account,scope,character,position),FOREIGN KEY(account,scope,character) REFERENCES native_inventory_scopes ON DELETE CASCADE) STRICT;
+CREATE TABLE native_inventory_sockets(account TEXT NOT NULL,scope TEXT NOT NULL,character TEXT NOT NULL,position TEXT NOT NULL,kind INTEGER NOT NULL CHECK(kind IN (0,1)),ordinal INTEGER NOT NULL,item_id INTEGER NOT NULL,PRIMARY KEY(account,scope,character,position,kind,ordinal),FOREIGN KEY(account,scope,character,position) REFERENCES native_inventory_slots ON DELETE CASCADE) STRICT;
+CREATE TABLE native_wallet(account TEXT NOT NULL,currency_id INTEGER NOT NULL,value INTEGER NOT NULL CHECK(value>=0),PRIMARY KEY(account,currency_id)) STRICT;
+CREATE TABLE native_guild_access(account TEXT NOT NULL,guild_id TEXT NOT NULL,PRIMARY KEY(account,guild_id)) STRICT;
+CREATE TABLE native_guilds(guild_id TEXT PRIMARY KEY,name TEXT NOT NULL,tag TEXT NOT NULL,status TEXT NOT NULL,attempted INTEGER NOT NULL,success INTEGER NOT NULL) STRICT;
+CREATE TABLE native_guild_slots(guild_id TEXT NOT NULL REFERENCES native_guilds ON DELETE CASCADE,position TEXT NOT NULL,item_id INTEGER NOT NULL,quantity INTEGER NOT NULL CHECK(quantity>0),PRIMARY KEY(guild_id,position)) STRICT;
+CREATE TABLE native_guild_coins(guild_id TEXT NOT NULL REFERENCES native_guilds ON DELETE CASCADE,section TEXT NOT NULL,value INTEGER NOT NULL CHECK(value>=0),PRIMARY KEY(guild_id,section)) STRICT;
+CREATE TABLE verified_achievement_snapshots(
+    account TEXT PRIMARY KEY CHECK(length(account)>0),
+    fetched_at INTEGER NOT NULL CHECK(fetched_at>0)
+) STRICT;
+CREATE TABLE verified_achievement_progress(
+    account TEXT NOT NULL REFERENCES verified_achievement_snapshots(account) ON DELETE CASCADE,
+    id INTEGER NOT NULL CHECK(id BETWEEN 1 AND 4294967295),
+    current_count INTEGER NOT NULL, max_count INTEGER NOT NULL,
+    done INTEGER NOT NULL CHECK(done IN (0,1)), repeated INTEGER NOT NULL,
+    unlocked INTEGER NOT NULL CHECK(unlocked IN (0,1)),
+    PRIMARY KEY(account,id)
+) STRICT;
+CREATE TABLE verified_achievement_bits(
+    account TEXT NOT NULL, achievement_id INTEGER NOT NULL,
+    bit INTEGER NOT NULL CHECK(bit BETWEEN 0 AND 4294967295),
+    PRIMARY KEY(account,achievement_id,bit),
+    FOREIGN KEY(account,achievement_id) REFERENCES verified_achievement_progress(account,id) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE cache_character_identity_state(account TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=0)) STRICT;
+CREATE TABLE cache_character_bindings(account TEXT NOT NULL REFERENCES cache_character_identity_state(account) ON DELETE CASCADE,name TEXT NOT NULL,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),PRIMARY KEY(account,name),UNIQUE(account,local_id)) STRICT;
+CREATE INDEX native_inventory_item_lookup ON native_inventory_slots(item_id,account);
+)SQL");
+}
+inline std::mutex& AccountCacheMutex(){static std::mutex mutex;return mutex;}
+class AccountCacheConnection final : public Database::Connection {
+public:
+    explicit AccountCacheConnection(const std::string& path,OpenMode mode)
+        :Database::Connection(path,mode,ExpectedSchema{Storage::Rev1::AccountCacheApplicationId,
+            Storage::Rev1::SchemaVersion},JournalMode::Wal){
+        if(Scalar("PRAGMA application_id")==0)
+            Database::Migrate(*this,Storage::Rev1::AccountCacheApplicationId,
+                Storage::Rev1::SchemaVersion,CreateAccountCacheSchema);
+    }
+};
+} // namespace AlterEgo::Cache
