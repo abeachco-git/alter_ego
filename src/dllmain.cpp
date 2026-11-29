@@ -6813,12 +6813,9 @@ static void FetchChosenWeaponMetadata(const Definition& wd){
 
 // Profession -> armor weight class
 static int GetArmorWeight(const std::string& profession) {
-    // 0=Heavy, 1=Medium, 2=Light
-    if (profession == "Warrior" || profession == "Guardian" || profession == "Revenant") return 0;
-    if (profession == "Ranger" || profession == "Thief" || profession == "Engineer") return 1;
-    if (profession == "Elementalist" || profession == "Mesmer" || profession == "Necromancer") return 2;
-    // Elite specs map to base profession via the profession field in SavedBuild
-    return 0; // fallback heavy
+    // Representative artwork retains its existing heavy fallback.
+    const auto weight=AlterEgo::EquipmentChoice::ArmorWeight(profession);
+    return weight=="Medium"?1:weight=="Light"?2:0;
 }
 
 // Obsidian armor item IDs [weight][slot]: weight 0=Heavy,1=Medium,2=Light, slot 0=Helm..5=Boots
@@ -6832,7 +6829,8 @@ static const uint32_t OBSIDIAN_ARMOR[3][6] = {
 };
 
 // Gen1 legendary weapon item IDs by weapon type name
-static uint32_t GetLegendaryWeaponId(const std::string& wtype) {
+static uint32_t GetLegendaryWeaponId(const std::string& rawType) {
+    const auto wtype=AlterEgo::EquipmentChoice::CanonicalWeaponType(rawType);
     if (wtype == "Axe") return 30684;           // Frostfang
     if (wtype == "Dagger") return 30687;         // Incinerator
     if (wtype == "Focus") return 30701;          // The Minstrel
@@ -8536,18 +8534,30 @@ static bool RenderGearIdentityCard(const char* id,const std::string& label,uint3
         IM_COL32(220,200,170,255),label.c_str(),nullptr,wrap);
     return clicked;
 }
+static std::string GearCatalogFieldLabel(const std::string& role,uint32_t id,const std::string& stored){
+    const auto info=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
+    const auto name=info&&!info->name.empty()?info->name:!stored.empty()?stored:id?"Item #"+std::to_string(id)+" (metadata pending)":"Choose item";
+    return role+": "+name;
+}
+static std::string GearStatFieldLabel(uint32_t id,const std::string& stored){
+    const auto info=id?AlterEgo::GW2API::GetItemStatInfo(id):nullptr;
+    const auto name=info&&!info->name.empty()?info->name:!stored.empty()?stored:id?"Stat #"+std::to_string(id)+" (metadata pending)":"Choose stats";
+    return "Stats: "+name;
+}
 static std::string GearWeaponLabel(const std::string& type){
     return type.empty()?"Weapon type: choose":std::string("Weapon type: ")+WeaponDisplayName(type);
 }
-static std::optional<bool> GearWeaponChoice(const std::string& profession,const std::string& slot,const std::string& type){
+static std::optional<std::pair<std::string,bool>> GearWeaponChoice(const std::string& profession,const std::string& slot,const std::string& type){
     using namespace AlterEgo::EquipmentChoice;
-    if(type.empty())return false;
+    if(type.empty())return std::make_pair(std::string{},false);
     if(profession.empty()){
         for(const auto& w:PhysicalWeaponTypes)if(CanonicalWeaponType(type)==w.name)
-            return WeaponTypeEligible(slot,type,w.mainhand,w.offhand,w.twoHanded)?std::optional<bool>(w.twoHanded):std::nullopt;
+            return WeaponTypeEligible(slot,type,w.mainhand,w.offhand,w.twoHanded)?
+                std::optional<std::pair<std::string,bool>>({w.name,w.twoHanded}):std::nullopt;
     }else if(auto defs=AlterEgo::GW2API::GetProfessionWeapons(profession)){
         for(const auto& [name,w]:*defs)if(CanonicalWeaponType(name)==CanonicalWeaponType(type))
-            return WeaponTypeEligible(slot,type,w.mainhand,w.offhand,w.two_handed)?std::optional<bool>(w.two_handed):std::nullopt;
+            return WeaponTypeEligible(slot,type,w.mainhand,w.offhand,w.two_handed)?
+                std::optional<std::pair<std::string,bool>>({name,w.two_handed}):std::nullopt;
     }
     return std::nullopt;
 }
@@ -8558,11 +8568,11 @@ template<class Apply> static void RenderGearWeaponContext(const std::string& pro
     const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
     const auto& clip=g_GearClipboard;
     const auto allowed=clip.valid&&clip.field==GearCopyField::WeaponType?
-        GearWeaponChoice(profession,slot,clip.data.weapon_type):std::optional<bool>{};
+        GearWeaponChoice(profession,slot,clip.data.weapon_type):std::optional<std::pair<std::string,bool>>{};
     AlterEgo::UI::RenderFieldConfigurationMenu(entities,!current.empty(),allowed.has_value(),!current.empty(),
         [&]{GearClipboard next;next.valid=true;next.field=GearCopyField::WeaponType;next.slot=slot;
             next.data.weapon_type=current;g_GearClipboard=std::move(next);},
-        [&]{apply(clip.data.weapon_type,*allowed);},[]{},[&]{apply("",false);});
+        [&]{apply(allowed->first,allowed->second);},[]{},[&]{apply("",false);});
     ImGui::EndPopup();
 }
 static bool GearExactItemAllowed(uint32_t id,const std::string& slot,const std::string& profession,const std::string& weapon){
@@ -8700,15 +8710,11 @@ static void RenderGearCustomizeDialog() {
             });
 
         if (isRelic) {
-            // Relic display area (clickable to select relic)
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            float w = ImGui::GetContentRegionAvail().x;
-            float h = 44.0f;
-            if(RenderGearFieldCard("##relicArea",p,w,h,g_GearSelectorTab==0)){
-                g_GearSelectorTab = 0;
-                memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+            if(RenderGearIdentityCard("##relicArea",GearCatalogFieldLabel("Relic",editBuild->relic_id,editBuild->relic_name),
+                    editBuild->relic_id,g_GearSelectorTab==0,true,true)){
+                g_GearSelectorTab=0;memset(g_GearStatSearch,0,sizeof(g_GearStatSearch));
             }
-
+            const bool relicHovered=ImGui::IsItemHovered();
             if(ImGui::BeginPopupContextItem("##relic_name")){
                 const auto entity=ItemMenuEntity("Relic",editBuild->relic_id,editBuild->relic_name);
                 const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
@@ -8725,31 +8731,10 @@ static void RenderGearCustomizeDialog() {
                     });
                 ImGui::EndPopup();
             }
-            ImVec2 tp(p.x + 6, p.y + 3);
-            if (!editBuild->relic_name.empty()||editBuild->relic_id) {
-                const auto info=AlterEgo::GW2API::GetItemInfo(editBuild->relic_id);
-                const auto name=info&&!info->name.empty()?info->name:editBuild->relic_name.empty()?"Item #"+std::to_string(editBuild->relic_id):editBuild->relic_name;
-                ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(200, 180, 255, 255), name.c_str());
-                if(info&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*info);
-            } else {
-                ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(120, 120, 120, 200), "Relic: (click to select)");
-            }
-            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 4));
+            if(relicHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(editBuild->relic_id))RenderItemDefinitionTooltip(*info);
         } else {
-            // Stat combo (clickable to switch to stats tab)
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            float w = ImGui::GetContentRegionAvail().x;
-            // Dynamic height: stat name line + one line per attribute + padding
-            int numAttrs = 0;
-            if (gs.stat_id != 0) {
-                const auto si = AlterEgo::GW2API::GetItemStatInfo(gs.stat_id);
-                if (si) numAttrs = (int)si->attributes.size();
-            }
-            float h = 6.0f + 16.0f + numAttrs * 13.0f;
-            if (h < 30.0f) h = 30.0f;
-            if(RenderGearFieldCard("##statArea",p,w,h,g_GearSelectorTab==0)){
-                g_GearSelectorTab = 0;
-                memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+            if(RenderGearIdentityCard("##statArea",GearStatFieldLabel(gs.stat_id,gs.stat_name),0,g_GearSelectorTab==0)){
+                g_GearSelectorTab=0;memset(g_GearStatSearch,0,sizeof(g_GearStatSearch));
             }
             if(ImGui::BeginPopupContextItem("##stat_configuration")){
                 const auto info=AlterEgo::GW2API::GetItemStatInfo(gs.stat_id);
@@ -8769,30 +8754,20 @@ static void RenderGearCustomizeDialog() {
                 ImGui::EndPopup();
             }
 
-            ImVec2 tp(p.x + 6, p.y + 3);
-            if (gs.stat_id != 0 || !gs.stat_name.empty()) {
-                const auto label=gs.stat_name.empty()?"Stat #"+std::to_string(gs.stat_id)+" (metadata pending)":gs.stat_name;
-                ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(255, 210, 80, 255), label.c_str());
-                const auto statInfo = AlterEgo::GW2API::GetItemStatInfo(gs.stat_id);
-                if (statInfo) {
-                    const auto values=SelectedStatLines(gs.item_id,*statInfo);
-                    for(size_t i=0;i<statInfo->attributes.size();++i){
-                        tp.y += 13.0f;
-                        const auto label=values.size()==statInfo->attributes.size()?values[i]+" (calc.)":std::string(FriendlyAttrName(statInfo->attributes[i]));
-                        ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(100, 200, 100, 255), label.c_str());
-                    }
-                }
-            } else {
-                ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(120, 120, 120, 200), "Stat: (click to select)");
-            }
-            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 4));
+            RenderSelectedItemStatDetails(gs.item_id,gs.stat_id,false);
         }
 
         // Rune/Sigil area (clickable to switch to rune/sigil tab)
         if (isArmor || isWeapon) {
-            bool isTwoHand = isWeapon && editBuild && IsWeaponTwoHanded(editBuild->profession, gs.weapon_type);
-            int sigilCount = isWeapon?std::max(1,GearSigilCapacity(*editBuild,g_GearDialogSlot)):1;
-            if(isWeapon&&sigilCount<2&&(gs.sigil2_id||!gs.sigil2.empty()))ImGui::TextDisabled("Recorded second sigil exceeds known capacity; retained.");
+            const bool known=isWeapon&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(gs.weapon_type)&&
+                AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(g_GearDialogSlot,gs.weapon_type);
+            const bool two=known&&IsWeaponTwoHanded(editBuild->profession,gs.weapon_type);
+            const int sigilCount=isWeapon?AlterEgo::GearEdit::PlanSigilPositions(g_GearDialogSlot,known,two,
+                gs.sigil_id||!gs.sigil.empty(),gs.sigil2_id||!gs.sigil2.empty()).possible:1;
+            if(isWeapon&&sigilCount<2&&(gs.sigil2_id||!gs.sigil2.empty())){
+                ImGui::TextWrapped("Recorded second sigil exceeds known capacity; retained.");
+                if(RenderActionButton("Clear second sigil")){gs.sigil2_id=0;gs.sigil2.clear();commitGear();}
+            }
 
             for (int sigilIdx = 0; sigilIdx < sigilCount; sigilIdx++) {
                 const char* upgradeLabel;
@@ -8801,29 +8776,26 @@ static void RenderGearCustomizeDialog() {
                     upgradeLabel = "Rune";
                     upgradeName = &gs.rune;
                 } else if (sigilIdx == 0) {
-                    upgradeLabel = isTwoHand ? "Sigil 1" : "Sigil";
+                    upgradeLabel = "Sigil 1";
                     upgradeName = &gs.sigil;
                 } else {
-                    upgradeLabel = "Sigil 2";
+                    upgradeLabel = known?"Sigil 2":"Sigil 2 (capacity unverified)";
                     upgradeName = &gs.sigil2;
                 }
 
                 bool isActiveCard = (g_GearSelectorTab == 1) &&
                     (isArmor || (!g_GearEditingSigil2 && sigilIdx == 0) || (g_GearEditingSigil2 && sigilIdx == 1));
 
-                ImVec2 p = ImGui::GetCursorScreenPos();
-                float w = ImGui::GetContentRegionAvail().x;
-                float h = 30.0f;
-                char btnId[32];
-                snprintf(btnId, sizeof(btnId), "##upgradeArea%d", sigilIdx);
-                if(RenderGearFieldCard(btnId,p,w,h,isActiveCard)){
+                const uint32_t upgradeId=isArmor?gs.rune_id:sigilIdx==1?gs.sigil2_id:gs.sigil_id;
+                ImGui::PushID(sigilIdx);
+                if(RenderGearIdentityCard("##upgradeArea",GearCatalogFieldLabel(upgradeLabel,upgradeId,*upgradeName),upgradeId,isActiveCard,true,true)){
                     g_GearSelectorTab = 1;
                     g_GearEditingSigil2 = (sigilIdx == 1);
                     memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
                 }
 
-                // The two physical sigil positions must own separate native popup IDs.
-                ImGui::PushID(sigilIdx);
+                const bool upgradeHovered=ImGui::IsItemHovered();
+                // The two physical sigil positions own separate native popup IDs.
                 if (ImGui::BeginPopupContextItem("##single_upgrade_edit")) {
                     const auto entity=ItemMenuEntity(upgradeLabel,isArmor?gs.rune_id:sigilIdx==1?gs.sigil2_id:gs.sigil_id,
                         upgradeName?*upgradeName:std::string{});
@@ -8861,19 +8833,8 @@ static void RenderGearCustomizeDialog() {
                         });
                     ImGui::EndPopup();
                 }
+                if(upgradeHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(upgradeId))RenderItemDefinitionTooltip(*info);
                 ImGui::PopID();
-                ImVec2 tp(p.x + 6, p.y + 3);
-                if (!upgradeName->empty()) {
-                    char buf[256];
-                    snprintf(buf, sizeof(buf), "%s: %s", upgradeLabel, upgradeName->c_str());
-                    ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(200, 180, 255, 255), buf);
-                } else {
-                    char buf[64];
-                    snprintf(buf, sizeof(buf), "%s: (click to select)", upgradeLabel);
-                    ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(120, 120, 120, 200), buf);
-                }
-                tp.y += 14.0f;
-                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 4));
             }
         }
 
@@ -8945,7 +8906,9 @@ static void RenderGearCustomizeDialog() {
         if (IsArmorSlot(g_GearDialogSlot) && (!gs.rune.empty()||gs.rune_id) &&
             RenderActionButton("Apply Rune to All Armor"))
             CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Upgrade),"Armor");
-        if (gs.stat_id != 0 && IsTrinketSlot(g_GearDialogSlot) &&
+        if ((gs.stat_id||!gs.stat_name.empty())&&isWeapon&&RenderActionButton("Apply Stat to All Weapons"))
+            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats),"Weapons");
+        if ((gs.stat_id||!gs.stat_name.empty()) && IsTrinketSlot(g_GearDialogSlot) &&
             RenderActionButton("Apply Stat to All Trinkets"))
             CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats),"Trinkets");
 
@@ -8957,20 +8920,32 @@ static void RenderGearCustomizeDialog() {
 
         if (g_GearSelectorTab == 0 && isRelic) {
             RenderGearPickerList("##relicList",[&]{
+            if(ImGui::Selectable("(none)")){editBuild->relic_id=0;editBuild->relic_name.clear();gs.item_id=0;commitGear();}
             RenderGearCatalogChoices("Relic",g_GearStatSearch,editBuild->relic_id,editBuild->relic_name,true,
                 [&](uint32_t id,const std::string& name){editBuild->relic_id=id;editBuild->relic_name=name;commitGear();});
             },ImVec2(0,-30));
         } else if (g_GearSelectorTab == 0) {
             RenderGearPickerList("##statList",[&]{
+            if(ImGui::Selectable("(none)")){gs.stat_id=0;gs.stat_name.clear();g_GearSelectedStatId=0;commitGear();}
             RenderGearStatChoices(g_GearStatSearch,g_GearSelectedStatId,true,[&](uint32_t id,const std::string& name){
                 g_GearSelectedStatId=id;gs.stat_id=id;gs.stat_name=name;commitGear();
             });
             },ImVec2(0,-30));
         } else if (g_GearSelectorTab == 1) {
             RenderGearPickerList("##upgradeList",[&]{
+            if(ImGui::Selectable("(none)")){
+                if(isArmor){ExpandSharedRune(*editBuild);gs.rune_id=0;gs.rune.clear();}
+                else if(g_GearEditingSigil2){gs.sigil2_id=0;gs.sigil2.clear();}
+                else {gs.sigil_id=0;gs.sigil.clear();}
+                commitGear();
+            }
             if(isArmor)RenderGearCatalogChoices("Rune",g_GearStatSearch,gs.rune_id,gs.rune,true,
                 [&](uint32_t id,const std::string& name){ExpandSharedRune(*editBuild);gs.rune_id=id;gs.rune=name;commitGear();});
-            else if(isWeapon)RenderGearCatalogChoices("Sigil",g_GearStatSearch,
+            else if(isWeapon&&(!g_GearEditingSigil2||
+                AlterEgo::GearEdit::PlanSigilPositions(g_GearDialogSlot,
+                    AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(gs.weapon_type),
+                    IsWeaponTwoHanded(editBuild->profession,gs.weapon_type),false,false).possible>=2))
+                RenderGearCatalogChoices("Sigil",g_GearStatSearch,
                 g_GearEditingSigil2?gs.sigil2_id:gs.sigil_id,g_GearEditingSigil2?gs.sigil2:gs.sigil,true,
                 [&](uint32_t id,const std::string& name){
                     if(g_GearEditingSigil2){gs.sigil2_id=id;gs.sigil2=name;}

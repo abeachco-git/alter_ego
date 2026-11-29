@@ -94,7 +94,7 @@ struct WeaponChange {
 inline WeaponChange PlanWeaponChange(const std::string& slot,const std::string& current,
     const std::string& next,bool twoHanded) {
     WeaponChange plan;
-    if(current==next)return plan;
+    if(CanonicalWeaponType(current)==CanonicalWeaponType(next))return plan;
     plan.changed=true;
     if(next.empty())return plan;
     if(IsAquaticWeaponSlot(slot))return plan;

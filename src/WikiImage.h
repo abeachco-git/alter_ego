@@ -117,6 +117,7 @@ namespace Skinventory {
         static std::vector<std::string> s_currencyRequests;
         static std::unordered_set<std::string> s_currencyPending;
         static std::unordered_map<std::string,int64_t> s_currencyAttempts;
+        static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_currencyTexturePending;
         static std::string CurrencyIconCachePath(const std::string& key);
         static std::string CurrencyIconTexId(const std::string& key);
     };

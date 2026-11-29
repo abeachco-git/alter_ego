@@ -8,7 +8,6 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Recommended next — bounded approved corrections**
 
-- [ ] **Gear editor field parity:** finish remaining single-field bulk actions and shared upgrade/stat presentation across Library and standalone component customization; weapon-type and exact-item field controls implemented in the current batch. Preserve independent positions and ownership.
 
 **Approved follow-up — presentation and compatibility**
 

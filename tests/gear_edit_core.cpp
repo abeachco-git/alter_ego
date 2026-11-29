@@ -61,6 +61,13 @@ int case_gear_edit_core(int, char**) {
         assert(CopyUpgradePosition(target,source,false,1,2)&&target.sigil_id==7&&target.sigil2_id==42);
         assert(!CopyUpgradePosition(target,source,false,1,1)&&target.sigil_id==7&&target.sigil2_id==42);
         assert(CopyUpgradePosition(target,source,false,0,2)&&target.sigil_id==42&&target.sigil2_id==42);
+        GearJson raw={{"sigil_id",7},{"sigil2_id","opaque"},{"future",8}};
+        assert(ApplyComponentUpgradePosition(raw,"sigils","WeaponA1",source,false,0,2));
+        assert(raw["sigil_id"]==42&&raw["sigil2_id"]=="opaque"&&raw["future"]==8);
+        const auto saved=raw;
+        assert(!ApplyComponentUpgradePosition(raw,"sigils","WeaponA1",source,false,1,2)&&raw==saved);
+        assert(!ApplyComponentUpgradePosition(raw,"weapons","WeaponA1",source,false,0,2)&&raw==saved);
+        assert(!AlterEgo::EquipmentChoice::PlanWeaponChange("WeaponA1","Longbow","LongBow",true).changed);
     }
     src.infusion_ids = {42}; src.infusion_attributes = {"Power"};
     CopyInfusions(dst, src, InfusionCapacity("Ring1", false));

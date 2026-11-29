@@ -81,6 +81,13 @@ int case_library_backup(int, char**) {
     assert(ExternalResource::ImageContainer(jpeg));
     assert(!ExternalResource::ImageContainer(jpeg.substr(0,jpeg.size()-2)));
     Put(FilePath(src,"portraits/a.png"),portrait);
+    assert(ExternalResource::LocalAssetValid(fs::u8path(FilePath(src,"portraits/a.png"))));
+    std::string font;
+    const auto fontFixture=fs::path(__FILE__).parent_path().parent_path()/"lib/imgui/misc/fonts/Roboto-Medium.ttf";
+    assert(ExternalResource::ReadBoundedFile(fontFixture,font,ExternalResource::FontBytes));
+    assert(ExternalResource::FontContainer(font));
+    Put(FilePath(src,"fonts/fixture.ttf"),font);
+    assert(ExternalResource::LocalAssetValid(fs::u8path(FilePath(src,"fonts/fixture.ttf")),true));
     std::string err;
     const std::string allZip = (base / "full.zip").u8string();
     assert(Export(src, Builds|AlterEgo::Backup::Fashion|Other, allZip, true, err));
@@ -89,6 +96,7 @@ int case_library_backup(int, char**) {
     assert(full.zip && full.available == (Builds|AlterEgo::Backup::Fashion|Other));
     assert(full.buildCount == 1 && full.fashionCount == 1);
     assert(full.files.at("portraits/a.png") == portrait);
+    assert(full.files.at("fonts/fixture.ttf")==font);
     assert(full.files.count("settings.json") == 1);
     const auto localSettings=R"({"inventory_expanded_groups":["identity:local-id-and-evidence","shared-group"],"show_age":true})";
     const auto sanitized=nlohmann::json::parse(PortableSettings(localSettings));
@@ -187,6 +195,12 @@ int case_library_backup(int, char**) {
         std::string rejectedRecovery;
         assert(!Apply(dst,rejected,rejectedRecovery,err));
         assert(Get(FilePath(dst,"portraits/a.png"))==portrait&&rejectedRecovery.empty());
+        assert(Get(FilePath(dst,"fonts/fixture.ttf"))==font);
+        bad=full;bad.files["fonts/fixture.ttf"]=font.substr(0,12);
+        assert(!Prepare(dst,bad,Other,true,rejected,err));
+        rejected={};rejected.writeFiles["fonts/fixture.ttf"]="invalid";
+        assert(!Apply(dst,rejected,rejectedRecovery,err));
+        assert(Get(FilePath(dst,"fonts/fixture.ttf"))==font&&rejectedRecovery.empty());
         size_t count=0;
         assert(!ValidateCollection("fonts/bad.ttf","invalid",count,err));
         assert(!ValidateCollection("portraits/a.png",std::string(ExternalResource::ArtworkBytes+1,'x'),count,err));

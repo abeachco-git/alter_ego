@@ -48,6 +48,7 @@ namespace Skinventory {
     std::vector<std::string> WikiImage::s_currencyRequests;
     std::unordered_set<std::string> WikiImage::s_currencyPending;
     std::unordered_map<std::string,int64_t> WikiImage::s_currencyAttempts;
+    std::unordered_map<std::string,std::chrono::steady_clock::time_point> WikiImage::s_currencyTexturePending;
 
     void WikiImage::Initialize(AddonAPI_t* api, const std::string& cacheDir) {
         s_API = api;
@@ -94,7 +95,7 @@ namespace Skinventory {
         s_requestQueue.clear();
         s_readyQueue.clear();
         s_currencyReadyQueue.clear();
-        s_currencyRequests.clear();s_currencyPending.clear();s_currencyAttempts.clear();
+        s_currencyRequests.clear();s_currencyPending.clear();s_currencyAttempts.clear();s_currencyTexturePending.clear();
         s_currencyIcons.clear();
         s_wikiDataCache.clear();
         s_metadataFreshness.clear();
@@ -717,19 +718,9 @@ namespace Skinventory {
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             currReady.swap(s_currencyReadyQueue);
+            for(const auto& key:currReady)s_currencyTexturePending.erase(key);
         }
-        for (const auto& key : currReady) {
-            try {
-                std::string path = CurrencyIconCachePath(key);
-                std::string texId = CurrencyIconTexId(key);
-                if(!AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path)))continue;
-                Texture_t* tex = s_API->Textures_GetOrCreateFromFile(texId.c_str(), path.c_str());
-                if (tex && tex->Resource) {
-                    std::lock_guard<std::mutex> lock(s_mutex);
-                    s_currencyIcons[key] = tex;
-                }
-            } catch (...) {}
-        }
+        for(const auto& key:currReady)(void)GetCurrencyIcon(key);
     }
 
     // URL-encode a string for use in wiki API queries
@@ -909,10 +900,18 @@ namespace Skinventory {
         }
         if (tex && tex->Resource) {
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_currencyIcons[key] = tex;
+            s_currencyIcons[key] = tex;s_currencyTexturePending.erase(key);
             return tex;
         }
 
+        // Bound repeat local validation while Nexus publishes a texture or a
+        // rejected file awaits replacement. New worker results clear this wait.
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            const auto it=s_currencyTexturePending.find(key);
+            if(it!=s_currencyTexturePending.end()&&std::chrono::steady_clock::now()-it->second<std::chrono::seconds(15))return nullptr;
+            s_currencyTexturePending[key]=std::chrono::steady_clock::now();
+        }
         // Try loading from disk if cached
         std::string path = CurrencyIconCachePath(key);
         DWORD attrs = GetFileAttributesA(path.c_str());
@@ -921,7 +920,7 @@ namespace Skinventory {
                 tex = s_API->Textures_GetOrCreateFromFile(texId.c_str(), path.c_str());
                 if (tex && tex->Resource) {
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    s_currencyIcons[key] = tex;
+                    s_currencyIcons[key] = tex;s_currencyTexturePending.erase(key);
                     return tex;
                 }
             } catch (...) {}

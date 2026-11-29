@@ -186,6 +186,23 @@ template<class Slot> void WriteComponentField(GearJson& part,CopyField field,boo
         part["infusion_snapshot"]=value.infusion_snapshot;str("infusion",value.infusion);
     }
 }
+// Single-field bulk copy preserves every other recorded position, including
+// opaque imported evidence in the adjacent slot.
+template<class Slot> bool ApplyComponentUpgradePosition(GearJson& part,const std::string& kind,
+    const std::string& slot,const Slot& source,bool armor,size_t index,int capacity){
+    if(!ComponentOwnsField(kind,slot,CopyField::Upgrade)||!part.is_object())return false;
+    const char* id=armor?"rune_id":index?"sigil2_id":"sigil_id";
+    const char* name=armor?"rune":index?"sigil2":"sigil";
+    if((part.contains(id)&&(!part.at(id).is_number_integer()||part.at(id)<0||part.at(id)>UINT32_MAX))||
+       (part.contains(name)&&!part.at(name).is_string()))return false;
+    Slot result{};
+    if(!CopyUpgradePosition(result,source,armor,index,capacity))return false;
+    const uint32_t value=armor?result.rune_id:index?result.sigil2_id:result.sigil_id;
+    const auto& label=armor?result.rune:index?result.sigil2:result.sigil;
+    if(value)part[id]=value;else part.erase(id);
+    if(!label.empty())part[name]=label;else part.erase(name);
+    return true;
+}
 template<class Slot> bool ApplyComponentInfusionGroupSlot(GearJson& dest,const std::string& kind,const std::string& slot,
     const Slot& source,SocketCapacity capacity){
     if(!ComponentOwnsField(kind,slot,CopyField::Infusions))return false;

@@ -305,8 +305,8 @@ static std::string g_ComponentStatSearch;
 static bool RenderNativeGearFieldCard(const std::string& label,uint32_t icon,bool selected,bool interactive,bool reserveIcon){
     return RenderGearIdentityCard("##native_field",label,icon,selected,interactive,reserveIcon);
 }
-static bool BeginNativeGearField(const char* popup,const std::string& label,uint32_t icon){
-    if(RenderNativeGearFieldCard(label,icon,ImGui::IsPopupOpen(popup)))ImGui::OpenPopup(popup);
+static bool BeginNativeGearField(const char* popup,const std::string& label,uint32_t icon,bool reserveIcon=false){
+    if(RenderNativeGearFieldCard(label,icon,ImGui::IsPopupOpen(popup),true,reserveIcon))ImGui::OpenPopup(popup);
     if(ImGui::IsPopupOpen(popup)){
         const auto display=ImGui::GetIO().DisplaySize;
         ImGui::SetNextWindowSize(ImVec2(std::min(360.f,std::max(1.f,display.x-24.f)),std::min(380.f,std::max(1.f,display.y-24.f))),ImGuiCond_Appearing);
@@ -316,13 +316,13 @@ static bool BeginNativeGearField(const char* popup,const std::string& label,uint
 // The same field choice renders into the active right-hand catalog or a
 // bounded field popup on narrow displays and single-object editors.
 template<class Draw> static bool RenderComponentChoiceField(const char* popup,const char* key,
-        const std::string& label,uint32_t icon,std::string& fallback,ComponentGearPickerFrame* panel,Draw draw){
+        const std::string& label,uint32_t icon,std::string& fallback,ComponentGearPickerFrame* panel,Draw draw,bool reserveIcon=false){
     if(panel){
-        const bool clicked=RenderNativeGearFieldCard(label,icon,panel->active==key);
+        const bool clicked=RenderNativeGearFieldCard(label,icon,panel->active==key,true,reserveIcon);
         if(panel->Select(key,clicked))panel->draw=[panel,draw]{draw(panel->query,false);};
         return false;
     }
-    if(!BeginNativeGearField(popup,label,icon))return false;
+    if(!BeginNativeGearField(popup,label,icon,reserveIcon))return false;
     draw(fallback,true);
     ImGui::EndPopup();
     return true;
@@ -351,7 +351,8 @@ static void RenderComponentCatalogPicker(ComponentJson& item,const char* idField
                 });
         });
 }
-static void RenderComponentCatalogContext(ComponentJson& item,const char* idField,const char* nameField,const char* family){
+static void RenderComponentCatalogContext(ComponentJson& item,const char* idField,const char* nameField,const char* family,
+        const std::function<void(GearClipboard)>& bulk={}){
     if(!ComponentCatalogFieldsValid(item,idField,nameField))return;
     const auto selected=item.value(nameField,std::string());
     const auto selectedId=item.value(idField,0u);
@@ -365,24 +366,24 @@ static void RenderComponentCatalogContext(ComponentJson& item,const char* idFiel
     const auto& clip=g_GearClipboard;
     const bool compatible=clip.valid&&clip.field==field&&
         (rune?IsArmorSlot(clip.slot):sigil?IsWeaponSlot(clip.slot):clip.slot=="Relic");
+    GearClipboard snapshot;snapshot.valid=true;snapshot.field=field;
+    snapshot.slot=rune?"Helm":sigil?"WeaponA1":"Relic";
+    if(rune){snapshot.data.rune_id=selectedId;snapshot.data.rune=selected;}
+    else if(sigil){snapshot.data.sigil_id=selectedId;snapshot.data.sigil=selected;}
+    else{snapshot.relicId=selectedId;snapshot.relicName=selected;}
     AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded,compatible,recorded,
-        [&]{
-            GearClipboard next;next.valid=true;next.field=field;
-            next.slot=rune?"Helm":sigil?"WeaponA1":"Relic";
-            if(rune){next.data.rune_id=selectedId;next.data.rune=selected;}
-            else if(sigil){next.data.sigil_id=selectedId;next.data.sigil=selected;}
-            else{next.relicId=selectedId;next.relicName=selected;}
-            g_GearClipboard=std::move(next);
-        },[&]{
+        [&]{g_GearClipboard=snapshot;},[&]{
             const uint32_t nextId=rune?clip.data.rune_id:sigil?clip.data.sigil_id:clip.relicId;
             const auto& name=rune?clip.data.rune:sigil?clip.data.sigil:clip.relicName;
             if(nextId)item[idField]=nextId;else item.erase(idField);
             if(!name.empty())item[nameField]=name;else item.erase(nameField);
-        },[]{},[&]{item.erase(idField);item.erase(nameField);});
+        },[&]{if(bulk&&MenuAction("Copy to All Compatible Slots",MenuIcon::Copy,selectedId||!selected.empty()))bulk(snapshot);},
+        [&]{item.erase(idField);item.erase(nameField);});
 
 }
 static void ComponentNativeCatalogChoice(ComponentJson& item,const char* idField,const char* nameField,
-        const char* family,ComponentGearPickerFrame* panel=nullptr){
+        const char* family,ComponentGearPickerFrame* panel=nullptr,const std::function<void(GearClipboard)>& bulk={},
+        const char* fieldLabel=nullptr){
     if(!ComponentCatalogFieldsValid(item,idField,nameField)){
         ImGui::TextDisabled("Unrecognized imported selection; retained.");return;
     }
@@ -390,21 +391,23 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,const char* idField
     const auto selected=item.value(nameField,std::string());
     const auto selectedId=item.value(idField,0u);
     const auto info=selectedId?AlterEgo::GW2API::GetItemInfo(selectedId):nullptr;
-    const std::string shown=info&&!info->name.empty()?info->name:!selected.empty()?selected:selectedId?"Item metadata pending":"Choose item";
+    const char* role=fieldLabel?fieldLabel:std::strcmp(family,"runes")==0?"Rune":std::strcmp(family,"sigils")==0?"Sigil 1":"Relic";
+    const auto shown=GearCatalogFieldLabel(role,selectedId,selected);
     auto draw=[&item,idField,nameField,family](std::string& query,bool popup){
         RenderComponentCatalogPicker(item,idField,nameField,family,query,popup);
     };
-    if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,g_ComponentCatalogSearch,panel,draw)){
+    if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,g_ComponentCatalogSearch,panel,draw,true)){
         if(info&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*info);
         if(ImGui::BeginPopupContextItem("##native_upgrade_context")){
-            RenderComponentCatalogContext(item,idField,nameField,family);
+            RenderComponentCatalogContext(item,idField,nameField,family,bulk);
             ImGui::EndPopup();
         }
     }
     ImGui::PopID();
 }
 
-static void ComponentNativeStatChoice(ComponentJson& item,ComponentGearPickerFrame* panel=nullptr) {
+static void ComponentNativeStatChoice(ComponentJson& item,ComponentGearPickerFrame* panel=nullptr,
+        const std::function<void(GearClipboard)>& bulk={}) {
     AlterEgo::BuildGearSlot validated;
     if(!AlterEgo::GearEdit::ReadComponentField(item,GearCopyField::Stats,true,validated,false)){
         ImGui::TextDisabled("Unrecognized imported stats; retained.");return;
@@ -413,8 +416,7 @@ static void ComponentNativeStatChoice(ComponentJson& item,ComponentGearPickerFra
     const uint32_t id = AlterEgo::TooltipCore::FieldId(item,"stat_id");
     const auto info = AlterEgo::GW2API::GetItemStatInfo(id);
     const std::string storedName = item.value("stat_name", std::string());
-    const std::string shown = !storedName.empty() ? storedName :
-        info ? info->name : id ? "Stat metadata pending" : "(choose stats)";
+    const auto shown=GearStatFieldLabel(id,storedName);
     auto draw=[&item,id](std::string& query,bool popup){
         RenderGearPickerSearch(query);
         if(ImGui::Selectable("(none)")){item.erase("stat_id");item.erase("stat_name");if(popup)ImGui::CloseCurrentPopup();}
@@ -436,12 +438,11 @@ static void ComponentNativeStatChoice(ComponentJson& item,ComponentGearPickerFra
         const bool recorded=ReadComponentField(item,CopyField::Stats,true,checked);
         const bool compatible=g_GearClipboard.valid&&g_GearClipboard.field==GearCopyField::Stats&&
             ReadComponentField(item,CopyField::Stats,true,target,false);
+        GearClipboard snapshot;snapshot.valid=recorded;snapshot.field=GearCopyField::Stats;snapshot.slot="Helm";snapshot.data=checked;
         AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded,compatible,recorded,
-            [&]{
-                GearClipboard clip;clip.valid=true;clip.field=GearCopyField::Stats;clip.slot="Helm";clip.data=checked;
-                g_GearClipboard=std::move(clip);
-            },[&]{ApplyComponentField(item,CopyField::Stats,true,g_GearClipboard.data,1);},
-            []{},[&]{item.erase("stat_id");item.erase("stat_name");});
+            [&]{g_GearClipboard=snapshot;},[&]{ApplyComponentField(item,CopyField::Stats,true,g_GearClipboard.data,1);},
+            [&]{if(bulk&&MenuAction("Copy to All Compatible Slots",MenuIcon::Copy,recorded))bulk(snapshot);},
+            [&]{item.erase("stat_id");item.erase("stat_name");});
         ImGui::EndPopup();
     }
     ImGui::PopID();
@@ -482,7 +483,7 @@ static void ComponentNativeWeaponChoice(ComponentJson& item,ComponentJson& gear,
         });
     };
     if(!RenderComponentChoiceField("##native_weapon","weapon",GearWeaponLabel(current),GetLegendaryWeaponId(current),
-        g_ComponentStatSearch,panel,draw))RenderGearWeaponContext(profession,slot,current,apply);
+        g_ComponentStatSearch,panel,draw,true))RenderGearWeaponContext(profession,slot,current,apply);
 }
 
 // Field-level clipboard adapters use the same typed clipboard and mutation
@@ -552,6 +553,28 @@ static void ComponentGearApplyGroup(ComponentJson& data,const std::string& kind,
     });
 }
 
+static void ComponentCopySingleUpgradeToGroup(ComponentJson& data,const std::string& kind,const std::string& source,
+        const std::string& profession,const GearClipboard& clip,size_t index){
+    using namespace AlterEgo::GearEdit;
+    const bool armor=IsArmorSlot(source);
+    std::vector<std::string> slots;
+    if(armor&&kind=="runes"){
+        for(const char* slot:kNativeGearSlots)if(slot!=source&&ComponentNativeSlotAllowed(kind,slot))slots.emplace_back(slot);
+    }else if(data.contains("gear")&&data.at("gear").is_object()){
+        for(auto it=data.at("gear").begin();it!=data.at("gear").end();++it)
+            if(it.key()!=source&&GearSameGroup(source,it.key()))slots.push_back(it.key());
+    }
+    EditComponentSlots(data,slots,[&](const auto& slot,auto& item){
+        if(!item.is_object()||ComponentGearSlotBlocked(data,kind,slot,profession))return false;
+        const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").template get<std::string>():std::string{};
+        const bool known=kind=="aquatic"&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(type)&&
+            AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(slot,type);
+        const bool recordedSecond=item.contains("sigil2_id")||item.contains("sigil2");
+        const int capacity=armor?1:PlanSigilPositions(slot,known,known&&IsWeaponTwoHanded(profession,type),true,recordedSecond).possible;
+        if(!armor&&index==1&&!known&&!recordedSecond)return false;
+        return ApplyComponentUpgradePosition(item,kind,slot,clip.data,armor,index,capacity);
+    });
+}
 // Same canonical slot order and readable details as Components > Inventory.
 // Graphical choice controls below reuse the original Loadout's profession,
 // stat, item, rune/sigil and relic metadata; all writes target only the draft.
@@ -693,23 +716,27 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
                     AlterEgo::TooltipCore::FieldId(item,"stat_id"),item.value("item_name",std::string{}),
                     g_ComponentExactItemCandidate,[&](uint32_t next){AlterEgo::GearEdit::ApplyComponentExactItem(item,next);});
             }else ImGui::TextDisabled("Unrecognized imported exact item; retained.");
-            ImGui::TextUnformatted("Stats");
-            ComponentNativeStatChoice(item,panel);
+            ComponentNativeStatChoice(item,panel,[&](GearClipboard clip){
+                clip.slot=slot;ComponentGearApplyGroup(data,kind,slot,profession,clip,water||weapon);
+            });
             RenderSelectedItemStatDetails(AlterEgo::TooltipCore::FieldId(item,"item_id"),AlterEgo::TooltipCore::FieldId(item,"stat_id"),false);
         }
         if (kind == "runes" || (water&&slot=="HelmAquatic")) {
-            ImGui::TextUnformatted("Rune");
-            ComponentNativeCatalogChoice(item, "rune_id", "rune", "runes",panel);
+            ComponentNativeCatalogChoice(item,"rune_id","rune","runes",panel,[&](GearClipboard clip){
+                ComponentCopySingleUpgradeToGroup(data,kind,slot,profession,clip,0);
+            });
         }
         if (kind == "sigils" || (water&&weapon)) {
-            ImGui::TextUnformatted("Sigil 1");
-            ComponentNativeCatalogChoice(item, "sigil_id", "sigil", "sigils",panel);
+            ComponentNativeCatalogChoice(item,"sigil_id","sigil","sigils",panel,[&](GearClipboard clip){
+                ComponentCopySingleUpgradeToGroup(data,kind,slot,profession,clip,0);
+            },"Sigil 1");
             const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
             const bool known=water&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(type)&&AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(slot,type);
             const int capacity=AlterEgo::GearEdit::PlanSigilPositions(slot,known,known&&IsWeaponTwoHanded(profession,type),false,false).possible;
             if(capacity>=2){
-                ImGui::TextUnformatted(!known?"Sigil 2 (capacity unverified)":"Sigil 2");
-                ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils",panel);
+                ComponentNativeCatalogChoice(item,"sigil2_id","sigil2","sigils",panel,[&](GearClipboard clip){
+                    ComponentCopySingleUpgradeToGroup(data,kind,slot,profession,clip,1);
+                },known?"Sigil 2":"Sigil 2 (capacity unverified)");
             }else if(item.contains("sigil2_id")||item.contains("sigil2")){
                 ImGui::TextDisabled("Recorded second sigil exceeds known capacity; retained.");
                 if(RenderActionButton("Clear second sigil")){item.erase("sigil2_id");item.erase("sigil2");}
