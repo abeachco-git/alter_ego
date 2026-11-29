@@ -1,8 +1,9 @@
 #pragma once
 // First hostile-file boundary, shared by the portable verifier and future
 // bootstrap. No destination database or runtime publication is touched here.
-// Checksum/authenticity and complete typed field validation are separate gates.
+// Checksum integrity and externally qualified authenticity are separate gates.
 #include "PublicSeedGroups.h"
+#include "SeedChecksum.h"
 #include <fstream>
 namespace AlterEgo::PublicSeed {
 inline void RequireSeed(bool ok,const char* reason){
@@ -83,6 +84,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     MatchIds(db,"SELECT id FROM public_item_index",items);
     MatchIds(db,"SELECT id FROM reference_items WHERE complete=1 AND type<>''",items);
     MatchIds(db,"SELECT id FROM reference_items",items);
+    RequireSeed(db.Scalar("SELECT count(*) FROM reference_items WHERE partial_name_us IS NOT NULL")==0,"Local partial-name evidence in seed");
     MatchIds(db,"SELECT item_id FROM native_item_flags WHERE account_bound IN (0,1) AND soulbound IN (0,1) AND bind_on_use IN (0,1)",items);
     RequireSeed(db.Scalar("SELECT count(*) FROM native_item_flags")==static_cast<int64_t>(items.size()),"Invalid item flags");
     auto time=db.Prepare("SELECT min(verified_at),max(verified_at) FROM reference_items");
@@ -184,7 +186,18 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     MatchStrings(db,"SELECT dataset FROM reference_metadata_snapshots",{"item_cache","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache"});
     MatchStrings(db,"SELECT DISTINCT dataset FROM reference_record_watermarks",{"native_item_flags","native_currencies","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache","achievement-definitions"});
 }
-inline void VerifyCandidateFile(const std::filesystem::path& file,const std::filesystem::path& manifest){
+// Local explicit candidates are validated, never declared authenticated.
+// Remote admission requires an independently trusted manifest digest.
+// The caller owns a private standalone staged file for verification/merge.
+struct AdmissionEvidence{
+    bool remote=false;
+    std::string trustedManifestDigest;
+    SeedCancellation cancellation;
+};
+inline void VerifyCandidateFile(const std::filesystem::path& file,const std::filesystem::path& manifest,
+                                const AdmissionEvidence& evidence={}){
+    const auto& cancel=evidence.cancellation;cancel.Checkpoint();
+    RequireSeed(!evidence.remote||!evidence.trustedManifestDigest.empty(),"Remote seed has no trusted manifest evidence");
     namespace fs=std::filesystem;
     constexpr uintmax_t maxDb=256ull*1024*1024,maxManifest=32ull*1024*1024;
     auto regular=[](const fs::path& p,uintmax_t max){
@@ -198,24 +211,37 @@ inline void VerifyCandidateFile(const std::filesystem::path& file,const std::fil
     std::ifstream in(manifest,std::ios::binary);
     std::string body(static_cast<size_t>(fs::file_size(manifest)),'\0');
     RequireSeed(static_cast<bool>(in.read(body.data(),static_cast<std::streamsize>(body.size())))&&in.peek()==std::char_traits<char>::eof(),"Cannot read seed manifest");
+    cancel.Checkpoint();
+    if(!evidence.trustedManifestDigest.empty())
+        RequireSeed(HexDigest(Json(evidence.trustedManifestDigest))&&Digest(body)==evidence.trustedManifestDigest,"Untrusted seed manifest digest");
     const auto m=Untrusted::Parse(body,{maxManifest,6000000,4096,24});
     ExactKeys(m,{"format","scope","release_eligible","source","language","sha256","bytes","observations_sha256","coverage","profession_schema"});
     RequireSeed(m.at("format").is_number_integer()&&m.at("format")==1&&m.at("scope")=="public-reference-catalogs"&&
         m.at("release_eligible")==false&&m.at("source")=="https://api.guildwars2.com"&&m.at("language")=="en"&&
         m.at("profession_schema")=="2019-12-19T00:00:00.000Z"&&m.at("bytes").is_number_unsigned()&&m.at("bytes")==fs::file_size(file)&&
         HexDigest(m.at("sha256"))&&HexDigest(m.at("observations_sha256")),"Invalid seed manifest envelope");
+    const auto bytes=m.at("bytes").get<uintmax_t>();
+    const auto expectedDigest=m.at("sha256").get<std::string>();
+    RequireSeed(DigestFile(file,bytes,maxDb,cancel)==expectedDigest,"Seed checksum mismatch");
     Database::Connection db(file.u8string(),Database::Connection::OpenMode::ReadOnly);
-    db.BoundUntrustedRead(std::chrono::seconds(90));
+    db.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     RequireSeed(db.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign seed identity");
     {
         auto journal=db.Prepare("PRAGMA journal_mode");
         RequireSeed(journal.Step()&&journal.Text(0)=="delete"&&!journal.Step(),"Seed must be standalone DELETE journal");
     }
-    VerifyExactSchema(db);
-    db.Verify();
-    VerifyLocalExclusions(db);
-    VerifySeedCoverage(db,m.at("coverage"));
-    tx.Commit();
+    cancel.Checkpoint();VerifyExactSchema(db);
+    cancel.Checkpoint();db.Verify();
+    cancel.Checkpoint();VerifyLocalExclusions(db);
+    cancel.Checkpoint();VerifySeedCoverage(db,m.at("coverage"));
+    cancel.Checkpoint();
+    // Detect unexpected modification while validating the staged input.
+    RequireSeed(regular(file,maxDb)&&DigestFile(file,bytes,maxDb,cancel)==expectedDigest,"Seed changed during validation");
+    for(const auto* suffix:{"-wal","-shm","-journal"}){
+        auto side=file;side+=suffix;
+        RequireSeed(!fs::exists(fs::symlink_status(side))&&!fs::is_symlink(fs::symlink_status(side)),"Unexpected seed sidecar");
+    }
+    cancel.Checkpoint();tx.Commit();
 }
 }

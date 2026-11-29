@@ -254,6 +254,7 @@ with tempfile.TemporaryDirectory() as d:
         "UPDATE native_item_flags SET account_bound=2 WHERE item_id=1",
         "UPDATE reference_dyes SET name='bad' WHERE id=0; DELETE FROM reference_dyes WHERE id=1",
         "PRAGMA application_id=1",
+        "PRAGMA ignore_check_constraints=ON; UPDATE reference_items SET partial_name_us=1700000000000000 WHERE id=1",
     ]):
         target = root / ("hostile" + str(i))
         shutil.copytree(output, target)
@@ -269,6 +270,13 @@ with tempfile.TemporaryDirectory() as d:
             pass
         else:
             raise AssertionError("Hostile candidate accepted: " + sql)
+    # Bypass Python's digest precheck to exercise the native verifier itself.
+    subprocess.run([str(tool.absolute()), "--checksum-selftest"], check=True)
+    trusted = hashlib.sha256((output / "manifest.json").read_bytes()).hexdigest()
+    subprocess.run([str(tool.absolute()), "--verify", str(output / "public.db"), str(output / "manifest.json"), trusted], check=True)
+    for invalid_trust in ["0"*64, ""]:
+        bad = subprocess.run([str(tool.absolute()), "--verify", str(output / "public.db"), str(output / "manifest.json"), invalid_trust], capture_output=True)
+        assert bad.returncode != 0
     target = root / "bad-checksum"
     shutil.copytree(output, target)
     m = dict(manifest, sha256="0"*64)
@@ -279,6 +287,8 @@ with tempfile.TemporaryDirectory() as d:
         pass
     else:
         raise AssertionError("Bad checksum accepted")
+    bad = subprocess.run([str(tool.absolute()), "--verify", str(target / "public.db"), str(target / "manifest.json")], capture_output=True)
+    assert bad.returncode != 0 and b"checksum mismatch" in bad.stderr
     try:
         build(tool, output, lambda p: write(p, records))
     except ValueError:

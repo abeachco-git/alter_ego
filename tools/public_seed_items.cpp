@@ -6,8 +6,24 @@
 namespace fs=std::filesystem;
 int main(int argc,char** argv){
     try{
-        if(argc==4&&std::string(argv[1])=="--verify"){
-            AlterEgo::PublicSeed::VerifyCandidateFile(fs::u8path(argv[2]),fs::u8path(argv[3]));
+        if((argc==4||argc==5)&&std::string(argv[1])=="--verify"){
+            AlterEgo::PublicSeed::AdmissionEvidence evidence;
+            if(argc==5){evidence.remote=true;evidence.trustedManifestDigest=argv[4];}
+            AlterEgo::PublicSeed::VerifyCandidateFile(fs::u8path(argv[2]),fs::u8path(argv[3]),evidence);
+            return 0;
+        }
+        if(argc==2&&std::string(argv[1])=="--checksum-selftest"){
+            using namespace AlterEgo::PublicSeed;
+            if(Digest("")!="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"||
+               Digest("abc")!="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"||
+               Digest(std::string(1000000,'a'))!="cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+                throw std::runtime_error("SHA-256 known-answer test failed");
+            Sha256 split;split.Update("a",1);split.Update("bc",2);
+            if(split.Finish()!=Digest("abc"))throw std::runtime_error("SHA-256 streaming test failed");
+            bool cancelled=false;
+            SeedCancellation stop{[](void*) noexcept{return true;},nullptr};
+            try{stop.Checkpoint();}catch(...){cancelled=true;}
+            if(!cancelled)throw std::runtime_error("Cancellation test failed");
             return 0;
         }
         if(argc!=3)throw std::runtime_error("usage: ae_public_seed_items OBSERVATIONS.ndjson NEW_PUBLIC.db");

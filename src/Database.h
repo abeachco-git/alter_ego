@@ -108,9 +108,12 @@ public:
 class Connection {
     sqlite3* db_ = nullptr;
     std::chrono::steady_clock::time_point readDeadline_{};
+    bool (*readCancelled_)(void*) noexcept=nullptr;
+    void* readCancelContext_=nullptr;
     static int ReadDeadline(void* context) noexcept {
         auto* self=static_cast<Connection*>(context);
-        return std::chrono::steady_clock::now()>=self->readDeadline_?1:0;
+        return (std::chrono::steady_clock::now()>=self->readDeadline_||
+                (self->readCancelled_&&self->readCancelled_(self->readCancelContext_)))?1:0;
     }
 public:
     enum class OpenMode { Existing, Create, ReadOnly };
@@ -202,7 +205,7 @@ public:
     // Only explicitly opted-in untrusted read-only connections use this budget.
     // It is installed before schema inspection/integrity checks. The caller
     // owns the private staged file; no write/attach operations are authorized.
-    void BoundUntrustedRead(std::chrono::seconds duration) {
+    void BoundUntrustedRead(std::chrono::seconds duration,bool (*cancelled)(void*) noexcept=nullptr,void* context=nullptr) {
         if(sqlite3_db_readonly(db_,"main")!=1||duration.count()<=0)
             throw Error(SQLITE_MISUSE,"Read-only validation budget required");
         sqlite3_limit(db_,SQLITE_LIMIT_LENGTH,16*1024*1024);
@@ -211,6 +214,7 @@ public:
         sqlite3_limit(db_,SQLITE_LIMIT_EXPR_DEPTH,64);
         sqlite3_limit(db_,SQLITE_LIMIT_ATTACHED,0);
         readDeadline_=std::chrono::steady_clock::now()+duration;
+        readCancelled_=cancelled;readCancelContext_=context;
         sqlite3_progress_handler(db_,1000,ReadDeadline,this);
     }
     Statement Prepare(const char* sql) { return Statement(db_, sql); }
