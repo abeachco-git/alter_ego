@@ -7,6 +7,35 @@ using namespace AlterEgo::NativeLibrary;
 using Json=Composable::Json;
 
 int case_native_editing(int,char**) {
+    // Current aggregate editing preserves explicit empty companion references,
+    // detaches only the edited category, reuses exact data and retains opaque fields.
+    {
+        namespace C=AlterEgo::Composable;
+        C::Document graph;std::string error;
+        Json first={{"id","one"},{"name","One"},{"profession","Ranger"},{"pets",{1,2,3,4}},
+            {"relic_id",400},{"relic_name","Relic A"},{"future_extension",{{"hello","world"}}}};
+        auto second=first;second["id"]="two";second["name"]="Two";
+        assert(PutLoadout(graph,first,error)&&PutLoadout(graph,second,error));
+        assert(C::LinkFashion(graph,"one","look-123",error));
+        const auto relic=graph.loadouts[0].refs.at("relic");
+        assert(graph.loadouts[1].refs.at("relic")==relic);
+        auto edit=second;edit["relic_id"]=402;
+        assert(PutUnifiedLoadout(graph,edit,{},error));
+        assert(graph.loadouts[0].refs.at("relic")==relic&&graph.loadouts[1].refs.at("relic")!=relic);
+        assert(C::Find(graph,"relic",relic)->data.at("relic_id")==400);
+        assert(graph.loadouts[0].fashion_id=="look-123");
+        assert(PutUnifiedLoadout(graph,second,{},error)&&graph.loadouts[1].refs.at("relic")==relic);
+        const auto pet=graph.loadouts[0].refs.at("pets");
+        C::Find(graph,"pets",pet)->data=Json::object();
+        Json stored;assert(C::Resolve(graph,graph.loadouts[0],stored,error));
+        auto visible=stored;visible.erase("future_extension");
+        auto draft=visible;draft["notes"]="UI edit";
+        auto patched=PatchDraft(stored,visible,draft);
+        assert(PutUnifiedLoadout(graph,patched,{},error));
+        assert(graph.loadouts[0].refs.at("pets")==pet);
+        Json resolved;assert(C::Resolve(graph,graph.loadouts[0],resolved,error));
+        assert(resolved.at("future_extension")==first.at("future_extension")&&resolved.at("notes")=="UI edit");
+    }
     {
         const Json stored={{"pets",{4,5,6,7,999}},{"future",42}};
         const Json before={{"pets",{4,5}}};

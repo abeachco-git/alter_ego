@@ -1,3 +1,4 @@
+#include "ScratchDirectory.h"
 #include "../src/PublicCatalogCache.h"
 #include "../src/AdditionalCatalogStore.h"
 #include "../src/AdditionalCatalogAcquisition.h"
@@ -36,18 +37,7 @@
 
 namespace DB = AlterEgo::Database;
 namespace {
-struct Scratch {
-    std::filesystem::path dir;
-    Scratch() {
-        dir = std::filesystem::temp_directory_path() /
-            ("alterego-db-test-" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
-        if (!std::filesystem::create_directory(dir))
-            throw std::runtime_error("Cannot create test directory");
-    }
-    ~Scratch() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
-    std::string path(const char* name) const { return (dir / name).u8string(); }
-};
+using Scratch=TestSupport::ScratchDirectory;
 void Upgrade(DB::Connection& db, int version) {
     if (version == 1) {
         db.Exec("CREATE TABLE parent(id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
@@ -917,7 +907,7 @@ int case_database_core(int, char**) {
         assert(Cache::WriteCatalog(root,D::Names,blankNames,200));
         assert(Cache::ReadCatalog(root,D::Names)==blankNames);
         assert(Cache::ReadNameIndexVerification(root)==200);
-        // Retired reference tables are absent after a fresh migration.
+        // Retired reference tables are absent from direct Rev 1 creation.
         DB::Connection db(AlterEgo::Storage::Paths(root).PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('hero_challenges','character_hero_points','achievement_waypoints')")==0);
     }

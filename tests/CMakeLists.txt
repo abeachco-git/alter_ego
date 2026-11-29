@@ -15,6 +15,7 @@ execute_process(COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../
     --state "${AE_WIKI_STATE}" --generate "${CMAKE_CURRENT_BINARY_DIR}/wiki-generated" COMMAND_ERROR_IS_FATAL ANY)
 include_directories("${CMAKE_CURRENT_BINARY_DIR}/wiki-generated")
 add_test(NAME wiki.resources COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_wiki_resources.py")
+set_tests_properties(persistence.public_seed_items wiki.resources PROPERTIES TIMEOUT 120)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -44,7 +45,7 @@ function(ae_suite name)
     # Run each case in a fresh process; preserve isolation and CTest diagnostics.
     foreach(case IN LISTS SUITE_CASES)
         add_test(NAME "${name}.${case}" COMMAND ae_${name} "${case}")
-        set_tests_properties("${name}.${case}" PROPERTIES LABELS "${name}")
+        set_tests_properties("${name}.${case}" PROPERTIES LABELS "${name}" TIMEOUT 120)
     endforeach()
 endfunction()
 

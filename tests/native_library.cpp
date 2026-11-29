@@ -1,3 +1,4 @@
+#include "ScratchDirectory.h"
 #include "../src/NativeLibraryPortable.h"
 #include "../src/NativeLibrarySchema.h"
 #include <cassert>
@@ -9,16 +10,7 @@ namespace C=AlterEgo::Composable;
 namespace DB=AlterEgo::Database;
 using Json=C::Json;
 namespace {
-struct Scratch {
-    std::filesystem::path dir;
-    Scratch() {
-        dir=std::filesystem::temp_directory_path()/("ae-native-"+std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
-        if(!std::filesystem::create_directory(dir))throw std::runtime_error("test directory");
-    }
-    ~Scratch(){std::error_code ec;std::filesystem::remove_all(dir,ec);}
-    std::string db() const {return (dir/"library.db").u8string();}
-};
+using Scratch=TestSupport::ScratchDirectory;
 }
 int case_native_library(int,char**) {
     Scratch tmp;

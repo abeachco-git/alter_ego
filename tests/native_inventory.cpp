@@ -1,3 +1,4 @@
+#include "ScratchDirectory.h"
 #include <fstream>
 #include "../src/CharacterIdentityStore.h"
 #include "../src/StoragePaths.h"
@@ -363,7 +364,7 @@ INSERT INTO character_identity_names VALUES('A',1,'Alice'),('A',1,'Former Alice'
     // No retired/ambiguous fingerprint can inherit a preference.
     {
         namespace CI=AlterEgo::CharacterIdentity;
-        const auto root=std::filesystem::temp_directory_path()/("ae-ambiguity-migration-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto root=std::filesystem::temp_directory_path()/("ae-ambiguity-reopen-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root);const auto path=(root/"accounts.db").string();
         {
             CI::RegistryConnection db(path,Database::Connection::OpenMode::Create);
@@ -688,8 +689,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
     {
         namespace CA=AlterEgo::CharacterActivity;
         namespace CI=AlterEgo::CharacterIdentity;
-        const auto activityRoot=std::filesystem::temp_directory_path()/"alter_ego_typed_activity";
-        std::filesystem::remove_all(activityRoot);
+        TestSupport::ScratchDirectory activityScratch("ae-typed-activity");
+        const auto& activityRoot=activityScratch.dir;
         const Storage::Paths paths(activityRoot.u8string());
         std::filesystem::create_directories(paths.ConfigDirectory());
         std::filesystem::create_directories(paths.CacheDirectory());
@@ -807,7 +808,6 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(!durableFailure.durable&&!durableFailure.complete);
         assert(Storage::ReadMigrationBytes(paths.Accounts())=="foreign registry");
         assert(Storage::ReadMigrationBytes(paths.AccountCache())=="foreign cache");
-        std::filesystem::remove_all(activityRoot);
     }
     // Distinct group keys, hierarchy, selected leaf reveal and transient search expansion.
     {

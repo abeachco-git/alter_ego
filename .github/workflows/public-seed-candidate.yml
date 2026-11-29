@@ -8,24 +8,16 @@ on:
         default: false
   push:
     branches: [experiment/composable-loadouts]
+    # Watch the complete shared native source tree instead of maintaining
+    # a partial list of transitive seed dependencies.
     paths:
-      - '.github/workflows/public-seed-candidate.yml'
+      - 'src/**'
       - 'tools/public_seed*'
       - 'tools/test_public_seed.py'
-      - 'src/PublicSeed*'
-      - 'src/AdditionalCatalog*'
-      - 'src/ReferenceObservation.h'
-      - 'src/ReferenceExtras.h'
-      - 'src/ReferenceMetadataCache.h'
-      - 'src/ObservationTime.h'
-      - 'src/ItemMetadataCache.h'
-      - 'src/PublicCacheSchema.h'
-      - 'src/PublicCatalogCache.h'
-      - 'src/SkinDataCache.h'
-      - 'src/ProfessionMetadataCore.h'
-      - 'src/AchievementDefinitionCore.h'
-      - 'src/AchievementCatalogCache.h'
       - 'tests/CMakeLists.txt'
+      - 'cmake/**'
+      - 'lib/**'
+      - '.github/workflows/public-seed-candidate.yml'
 jobs:
   candidate:
     runs-on: ubuntu-latest

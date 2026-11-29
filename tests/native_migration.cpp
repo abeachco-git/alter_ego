@@ -1,3 +1,4 @@
+#include "ScratchDirectory.h"
 #include "../src/NativeLibraryStore.h"
 #include <cassert>
 #include <chrono>
@@ -11,12 +12,7 @@ namespace DB=AlterEgo::Database;
 namespace fs=std::filesystem;
 using Json=C::Json;
 namespace {
-struct Scratch {
-    fs::path dir;
-    Scratch(){dir=fs::temp_directory_path()/("ae-migration-"+std::to_string(
-        std::chrono::steady_clock::now().time_since_epoch().count()));assert(fs::create_directory(dir));}
-    ~Scratch(){std::error_code ec;fs::remove_all(dir,ec);}
-};
+using Scratch=TestSupport::ScratchDirectory;
 void Write(const fs::path& path,const std::string& bytes) {
     fs::create_directories(path.parent_path());std::ofstream out(path,std::ios::binary);
     out<<bytes;assert(out.good());

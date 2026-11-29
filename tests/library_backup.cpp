@@ -1,3 +1,4 @@
+#include "ScratchDirectory.h"
 #include "../src/LibraryBackup.h"
 #include <cassert>
 #include <filesystem>
@@ -18,8 +19,8 @@ static std::string Get(const std::string& path) {
     return text;
 }
 int case_library_backup(int, char**) {
-    fs::path base = fs::temp_directory_path() / "alter_ego_backup_regression";
-    fs::remove_all(base);
+    TestSupport::ScratchDirectory scratch("ae-backup");
+    const auto& base=scratch.dir;
     fs::create_directories(base / "source");
     fs::create_directories(base / "target");
     std::string src = (base / "source").u8string();
@@ -326,6 +327,5 @@ int case_library_backup(int, char**) {
         assert(store.Read(restored,err)&&C::ToJson(restored.loadouts)==C::ToJson(newer.loadouts));
     }
     NativeLibrary::RuntimeStore().Close();
-    fs::remove_all(base);
     return 0;
 }

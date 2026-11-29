@@ -1,3 +1,4 @@
+#include "ScratchDirectory.h"
 #include "../src/FashionLibrary.h"
 #include <cassert>
 #include <cstdio>
@@ -72,8 +73,8 @@ int case_fashion_library(int, char**) {
     assert(FromJson(nlohmann::json::object({{"id","abc"}, {"name","Test Wardrobe"},
         {"wardrobe_link",link}, {"characters",look.characters}}), restored));
     assert(restored.characters.size() == 2);
-    const std::string file=(std::filesystem::temp_directory_path()/"alter_ego_fashion_regression_db").u8string();
-    std::filesystem::remove_all(file);
+    TestSupport::ScratchDirectory scratch("ae-fashion");
+    const std::string file=scratch.path("fashion");
     Library lib;
     assert(lib.Load(file));
     int first = lib.Add(look);
@@ -138,6 +139,5 @@ int case_fashion_library(int, char**) {
     for(auto& l:expectedGraph.loadouts)l.fashion_id.clear();
     assert(Composable::ToJson(before.loadouts)==Composable::ToJson(expectedGraph));
     NativeLibrary::RuntimeStore().Close();
-    std::filesystem::remove_all(file);
     return 0;
 }

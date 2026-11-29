@@ -1,6 +1,5 @@
 #include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
-#include "../src/NativeLibraryEditing.h"
 #include "../src/ComposableSemantics.h"
 #include <cassert>
 #include <chrono>
@@ -228,14 +227,6 @@ int case_composable_loadouts(int, char**) {
             assert(FromJson(ToJson(destination),reimported,error));
             assert(ToJson(reimported)==ToJson(destination));
         }
-        // Metadata-only native edits preserve an explicit empty companion reference.
-        auto empty=companions;
-        auto* pet=Find(empty,"pets",empty.loadouts[0].refs.at("pets"));pet->data=Json::object();
-        Json emptyFlat;assert(ToLegacy(empty,emptyFlat,error));
-        const auto emptyRef=empty.loadouts[0].refs.at("pets");
-        emptyFlat["builds"][0]["notes"]="Metadata only";
-        assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(empty,emptyFlat["builds"][0],{},error));
-        assert(empty.loadouts[0].refs.at("pets")==emptyRef);
         assert(!Assign(companions,"two","pets",companions.loadouts[0].refs.at("pets"),error));
         Json flat;assert(ToLegacy(companions,flat,error)&&flat["builds"]==legacy["builds"]);
         // Current graphs reject old companion ownership, rather than converting it.
@@ -353,29 +344,6 @@ int case_composable_loadouts(int, char**) {
     assert(!CopyEditedForLoadout(draftCopy, "one", "relic", "new:private",
                                  "Duplicate ID", newPrivateData, error));
     assert(FindLoadout(draftCopy,"one")->refs.at("relic") == "valid:copy");
-
-    // Native aggregate edits detach only the affected shared component.
-    auto editedGraph=document;
-    Json oldView;assert(ToLegacy(editedGraph,oldView,error));
-    oldView["builds"][1]["relic_id"]=402;
-    assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(editedGraph,oldView["builds"][1],{},error));
-    assert(Find(editedGraph,"relic","relic:one")->data["relic_id"]==400);
-    assert(ToLegacy(editedGraph,reconstructed,error)&&reconstructed==oldView);
-    assert(editedGraph.loadouts[0].fashion_id=="look-123");
-    oldView["builds"][1]["relic_id"]=400;
-    oldView["builds"][1]["relic_name"]="Relic A";
-    assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(editedGraph,oldView["builds"][1],{},error));
-    assert(FindLoadout(editedGraph,"two")->refs.at("relic")==FindLoadout(editedGraph,"one")->refs.at("relic"));
-    // Patch the visible draft against exact stored evidence, as the native editor does.
-    auto futureSafe=document;
-    Json prior;assert(Resolve(futureSafe,*FindLoadout(futureSafe,"one"),prior,error));
-    auto visible=prior;visible.erase("future_extension");
-    auto draft=visible;draft["notes"]="UI edit";
-    auto patched=AlterEgo::NativeLibrary::PatchDraft(prior,visible,draft);
-    assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(futureSafe,patched,{},error));
-    assert(ToLegacy(futureSafe,reconstructed,error));
-    assert(reconstructed["builds"][0]["future_extension"]["hello"]=="world");
-    assert(reconstructed["builds"][0]["notes"]=="UI edit");
 
     // Utility positions may be swapped without a semantic mismatch.
     assert(Semantics::SameUtilities(
