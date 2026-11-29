@@ -58,7 +58,7 @@ int case_native_inventory(int,char**){
         std::atomic<int> sends{0},published{0};
         D::Configure(root,{},[&](const D::Ptr&){++published;});
         const auto row=[](uint32_t id){return D::Json{{"id",id},{"name","Test"},{"description",""},{"requirement",""},{"type","Default"},{"flags",D::Json::array()},{"tiers",D::Json::array({{{"count",1},{"points",1}}})}};};
-        auto good=[&](const std::string&){++sends;return Skinventory::HttpResponse{200,D::Json::array({row(1)}).dump(),true};};
+        auto good=[&](const std::string&){++sends;auto untyped=row(1);untyped.erase("type");return Skinventory::HttpResponse{200,D::Json::array({untyped}).dump(),true};};
         auto plan=D::MakePlan({1},true,true);
         auto claim=RefreshEngine::ClaimIds(Cache::AchievementDefinitionWatermark,{1},true);
         assert(claim->ids.size()==1);
@@ -66,7 +66,8 @@ int case_native_inventory(int,char**){
         std::vector<D::Ptr> joined;
         std::thread consumer([&]{joined=D::AcquirePlanned({1},plan,true,good);});
         D::Fetch(plan,claim,good);consumer.join();claim.reset();
-        assert(joined.size()==1&&sends==1&&published==1);
+        assert(joined.size()==1&&joined.front()->type.empty()&&sends==1&&published==1);
+        assert(Cache::ReadCatalog(root,Cache::AchievementDataset::Definitions)->at("1").at("type")=="");
         // A later batch in the same full manual scan also reuses that observation.
         assert(D::AcquirePlanned({1},plan,true,good).size()==1&&sends==1);
         assert(D::MakePlan({1},false,true).empty());

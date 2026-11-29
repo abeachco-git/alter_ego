@@ -197,7 +197,9 @@ inline void VerifyStoredAchievementRows(Database::Connection& db){
         VerifyChildOrdinals(db,table,"id",65536);
     const auto rows=Cache::ReadCatalogRows(db,Cache::AchievementDataset::Definitions,0);
     for(const auto& [key,row]:rows.items()){
-        RequireSeed(AchievementNames::Id(row.at("id"))==Cache::CatalogId(key)&&!row.at("type").get<std::string>().empty(),
+        // An empty top-level type represents an unreported classification.
+        // Identity and the independent tier/reward/bit constraints still apply.
+        RequireSeed(AchievementNames::Id(row.at("id"))==Cache::CatalogId(key)&&row.at("type").is_string(),
             "Invalid stored achievement identity/type");
         (void)AchievementDefinitions::Nonnegative(row.at("max_count"));
         (void)AchievementDefinitions::Nonnegative(row.at("total_ap"));

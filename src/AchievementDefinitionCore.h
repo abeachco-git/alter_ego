@@ -62,8 +62,10 @@ inline Definition ParseApi(const Json& row){
     Definition d;
     d.id=AchievementNames::Id(row.at("id"));d.name=row.at("name").get<std::string>();
     d.description=row.at("description").get<std::string>();d.requirement=row.at("requirement").get<std::string>();
-    d.icon_url=row.value("icon","");d.type=row.at("type").get<std::string>();
-    if(d.type.empty()||!row.at("flags").is_array()||!row.at("tiers").is_array())
+    // Some valid ArenaNet definitions omit the top-level type. The existing
+    // string projection uses empty for unreported type; present non-text is invalid.
+    d.icon_url=row.value("icon","");d.type=row.value("type",std::string{});
+    if(!row.at("flags").is_array()||!row.at("tiers").is_array())
         throw std::runtime_error("Incomplete achievement definition");
     for(const auto& flag:row.at("flags"))d.flags.push_back(flag.get<std::string>());
     if(row.contains("prerequisites")){

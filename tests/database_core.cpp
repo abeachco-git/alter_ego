@@ -879,8 +879,20 @@ int case_database_core(int, char**) {
         assert(Cache::WriteCatalog(root,D::Definitions,J{{"1",absentRow}}));
         assert(!Cache::ReadCatalog(root,D::Definitions)->at("1").contains("bits"));
         assert(Cache::WriteCatalog(root,D::Definitions,observations));
-        auto noType=raw;noType.erase("type");bool rejected=false;
-        try{(void)AlterEgo::AchievementDefinitions::ParseApi(noType);}catch(...){rejected=true;}assert(rejected);
+        auto noType=raw;noType.erase("type");
+        const auto untyped=AlterEgo::AchievementDefinitions::ParseApi(noType);
+        assert(untyped.type.empty()&&untyped.id==1&&untyped.max_count==2&&untyped.total_ap==3);
+        const J untypedRows={{"1",AlterEgo::AchievementDefinitions::EncodeObservation(untyped,noType)}};
+        assert(Cache::WriteCatalog(root,D::Definitions,untypedRows));
+        assert(Cache::ReadCatalog(root,D::Definitions)==untypedRows&&untypedRows.at("1").at("type")=="");
+        auto blankType=raw;blankType["type"]="";
+        assert(AlterEgo::AchievementDefinitions::ParseApi(blankType).type.empty());
+        for(const auto& bad:{J(nullptr),J(17),J::array()}){
+            auto malformedType=raw;malformedType["type"]=bad;bool rejected=false;
+            try{(void)AlterEgo::AchievementDefinitions::ParseApi(malformedType);}catch(...){rejected=true;}
+            assert(rejected);
+        }
+        assert(Cache::WriteCatalog(root,D::Definitions,observations));
         auto inconsistent=observations;inconsistent["1"]["total_ap"]=4;
         assert(!Cache::WriteCatalog(root,D::Definitions,inconsistent));
         assert(Cache::ReadCatalog(root,D::Definitions)==observations);

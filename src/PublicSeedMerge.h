@@ -66,6 +66,12 @@ inline std::string SeedCompleteKey(const std::string& key){return "seed_complete
 inline bool PositiveRows(Database::Connection& db,const std::string& key,const char* sql){
     return PublicCatalog::Fresh(db,key)>0&&db.Scalar(sql)>0;
 }
+// A verified names index is independent of definition coverage. Recheck the
+// actual IDs, including newer locally discovered names, on every readiness test.
+inline bool HasVerifiedAchievementCoverage(Database::Connection& db){
+    return PositiveRows(db,"ach_name_index_verified","SELECT count(*) FROM achievement_names")&&
+        db.Scalar("SELECT count(*) FROM achievement_names n WHERE NOT EXISTS(SELECT 1 FROM achievement_definitions d WHERE d.id=n.id)")==0;
+}
 inline bool HasLocalBaseCatalog(Database::Connection& db,const std::string& key){
     using PublicCatalog::Fresh;
     if(key=="items")return PositiveRows(db,"public_item_discovery","SELECT count(*) FROM public_item_index")&&
@@ -83,7 +89,7 @@ inline bool HasLocalBaseCatalog(Database::Connection& db,const std::string& key)
     if(key=="colors")return Fresh(db,"public_dyes")>0&&db.Scalar("SELECT count(*) FROM reference_dyes")>=100;
     if(key=="skins")return PositiveRows(db,"public_skins","SELECT count(*) FROM skins WHERE catalog=1")&&Fresh(db,"skin_catalog")>0;
     if(key=="achievement_groups")return PositiveRows(db,"ach_groups","SELECT count(*) FROM achievement_groups")&&db.Scalar("SELECT count(*) FROM achievement_categories")>0;
-    if(key=="achievements")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM achievement_definitions")&&Fresh(db,"ach_name_index_verified")>0;
+    if(key=="achievements")return HasVerifiedAchievementCoverage(db);
     if(key=="currencies")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM native_currencies WHERE icon_known=1");
     if(key=="skills")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM reference_skills");
     if(key=="traits")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM reference_traits");
@@ -308,7 +314,8 @@ inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandi
             Cache::WriteCatalogRows(local,Cache::AchievementDataset::Names,names);
         }
         if(!localIndex)mark("ach_name_index_verified");
-        PublicCatalog::Mark(local,SeedCompleteKey(key),o.marks.at("ach_name_index_verified"));
+        if(HasVerifiedAchievementCoverage(local))
+            PublicCatalog::Mark(local,SeedCompleteKey(key),o.marks.at("ach_name_index_verified"));
     }else{
         const auto d=BaseReference(key);
         MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){Cache::StoreReferenceObservations(local,d,rows,stamp);});

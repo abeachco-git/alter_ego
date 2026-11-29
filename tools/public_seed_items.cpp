@@ -256,6 +256,28 @@ int main(int argc,char** argv){
                     RequireSeed(PublicCatalog::Fresh(mixed,"public_upgrades")==0&&PublicCatalog::Fresh(mixed,"commerce_item_map")==0,"Invented mixed index coverage");
                     RequireSeed(MissingCatalogs(mixed,{"items"})==std::set<std::string>{"items"},"Direct item fallback not required");
                     mixed.Verify();
+                    // A newer verified names index may extend beyond an older seed.
+                    const auto achievements=ReadBaseCandidate(source,"achievements");
+                    {
+                        Database::Transaction tx(mixed);
+                        mixed.Exec("INSERT INTO achievement_names VALUES(1,'Newer local name'),(2,'Untyped achievement'),(9001,'New local achievement')");
+                        PublicCatalog::Mark(mixed,"ach_name_index_verified",achievements.marks.at("ach_name_index_verified")+1);
+                        tx.Commit();
+                    }
+                    RequireSeed(CommitMissingBaseCatalog(mixed,achievements),"Mixed achievements not merged");
+                    RequireSeed(mixed.Scalar("SELECT count(*) FROM achievement_names WHERE id=1 AND name='Newer local name'")==1,"Verified local achievement name replaced");
+                    RequireSeed(mixed.Scalar("SELECT count(*) FROM achievement_definitions WHERE id=2 AND type=''")==1,"Untyped achievement lost in merge");
+                    RequireSeed(!HasLocalBaseCatalog(mixed,"achievements")&&PublicCatalog::Fresh(mixed,SeedCompleteKey("achievements"))==0,"Invented achievement coverage");
+                    RequireSeed(MissingCatalogs(mixed,{"achievements"})==std::set<std::string>{"achievements"},"Missing achievement fallback not required");
+                    {
+                        Database::Transaction tx(mixed);
+                        Json row=achievements.rows.at(0);row["id"]=9001;row["name"]="New local achievement";
+                        Cache::StoreAchievementObservations(mixed,Json{{"9001",row}},achievements.stamps.at(1)+1000000);
+                        tx.Commit();
+                    }
+                    RequireSeed(HasLocalBaseCatalog(mixed,"achievements"),"Directly completed achievement coverage not recognized");
+                    RequireSeed(!CommitMissingBaseCatalog(mixed,achievements),"Complete local achievements replaced");
+                    mixed.Verify();
                     RequireSeed(local.Scalar("SELECT count(*) FROM reference_skills WHERE id=100 AND name='Newer invocation'")==1,"Newer skill replaced");
                     RequireSeed(local.Scalar("SELECT count(*) FROM reference_skills WHERE id=102 AND name=''")==1,"Blank skill discarded");
                     RequireSeed(local.Scalar("SELECT count(*) FROM reference_items WHERE id=6 AND name='Newer armor'")==1,"Newer item replaced");
