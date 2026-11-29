@@ -337,6 +337,14 @@ int case_native_library(int,char**) {
             {"legend_codes",{1,2,3,4}},
             {"skills",{{"heal",42},{"utilities",{10,11,12}},{"elite",43}}},
             {"aquatic_skills",{{"heal",44},{"utilities",{20,21,22}},{"elite",45}}}};
+        AlterEgo::DecodedBuildLink originalWire{};
+        originalWire.profession=AlterEgo::PROF_REVENANT;
+        originalWire.specs[2].spec_id=34;
+        originalWire.legends[0]=1;originalWire.legends[1]=2;
+        originalWire.legends[2]=3;originalWire.legends[3]=4;
+        originalWire.terrestrial_skills[0]=10;originalWire.inactive_rev_skills[0]=123;
+        raw["original_chat_link"]=AlterEgo::ChatLink::EncodeBuild(originalWire);
+        raw["original_ae2_code"]="AE2:original-source-fixture";
         assert(C::SplitLegacy(Json{{"builds",Json::array({raw})}},source.loadouts,error));
         const auto id=C::FindLoadout(source.loadouts,"contextual")->refs.at("legends");
         auto* part=C::Find(source.loadouts,"legends",id);
@@ -389,6 +397,27 @@ int case_native_library(int,char**) {
         Native::Snapshot restoredManual;Native::ImportCounts manualCounts;
         assert(Native::MergePortableLibrary(Native::Snapshot{},parsedManual,true,false,true,restoredManual,manualCounts,error));
         assert(C::Find(restoredManual.loadouts,"legends",id)->data==typed->data);
+        // A single-Loadout export/import must retain both independent bars,
+        // exact archived contexts and unresolved state, not just the full ZIP.
+        Json single;
+        assert(C::ExportPortableLoadout(reopenedManual.loadouts,"contextual",single,error));
+        C::Document singleGraph;
+        assert(C::ImportPortableLoadout(singleGraph,single,"single-context",error));
+        const auto singleId=C::FindLoadout(singleGraph,"single-context")->refs.at("legends");
+        assert(C::Find(singleGraph,"legends",singleId)->data==typed->data);
+        const auto* singleLoadout=C::FindLoadout(singleGraph,"single-context");
+        assert(singleLoadout->metadata.at("original_chat_link")==raw.at("original_chat_link"));
+        assert(singleLoadout->metadata.at("original_ae2_code")==raw.at("original_ae2_code"));
+        AlterEgo::DecodedBuildLink preservedWire{};
+        assert(AlterEgo::ChatLink::DecodeBuild(singleLoadout->metadata.at("original_chat_link").get<std::string>(),preservedWire));
+        assert(preservedWire.terrestrial_skills[0]==10&&preservedWire.inactive_rev_skills[0]==123);
+        auto archiveGraph=reopenedManual.loadouts;
+        auto* archivePart=C::Find(archiveGraph,"legends",id);
+        assert(AlterEgo::SkillEdit::TransitionStanceContext(archivePart->data,Json::array({1,6,3,4}),34,34));
+        assert(C::ExportPortableLoadout(archiveGraph,"contextual",single,error));
+        assert(C::ImportPortableLoadout(singleGraph,single,"single-archive",error));
+        const auto archiveId=C::FindLoadout(singleGraph,"single-archive")->refs.at("legends");
+        assert(C::Find(singleGraph,"legends",archiveId)->data==archivePart->data);
         const auto manualComponent=C::ExportComponent("legends",*typed);
         assert(C::ImportComponent(manualComponent,kind,imported,error)&&imported.data==typed->data);
         auto wrong=manualComponent;wrong["data"]["rev_second_skills"]["context"][1]=6;

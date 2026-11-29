@@ -5323,6 +5323,7 @@ static bool ImportBuildFromAE2(const std::string& ae2code, AlterEgo::SavedBuild&
     // Preserve the original AE2 code so we can re-resolve missing data later
     // if the GW2 API was unavailable or rate-limited during this import.
     out.ae2_code = ae2code;
+    out.original_ae2_code=ae2code;
 
     // Parse gear
     if (hasGear) {
@@ -5814,6 +5815,7 @@ static bool DecodeBuildLink(const std::string& link, const std::string& name,
 
     out.name = name;
     out.chat_link = link;
+    out.original_chat_link=link;
     out.profession = profession;
     out.game_mode = mode;
 
@@ -9872,6 +9874,7 @@ static bool SourcePageToSavedBuild(const AlterEgo::SnowCrows::Page& page,AlterEg
     blank.name=page.name;blank.source_url=page.sourceUrl;
     const auto patch=ProjectSourcePage(page,true);
     blank.chat_link=patch.verifiedTemplate;
+    blank.original_chat_link=patch.verifiedTemplate;
     SourceRefresh::Report report;
     return SourceRefresh::Apply(blank,patch,result,report,error,
         [&](const auto& type){return IsWeaponTwoHanded(page.profession,type);},SourceItemCompatibility,true);
@@ -10532,22 +10535,34 @@ static AlterEgo::BuildComparison CalculateSavedVsLiveComparison(
         }
     }
     namespace SE=AlterEgo::SkillEdit;
-    const auto compareSkills=[&](bool aquatic){
+    const bool revenant=saved.profession=="Revenant";
+    const auto savedStances=revenant?saved.CompanionSlots(true):SE::CompanionProjection{};
+    const auto liveStances=revenant&&live.legends_known?LiveCompanionSlots(live,true):SE::CompanionProjection{};
+    for(size_t env=0;env<2;++env){
+        const bool aquatic=env!=0;
         const auto& a=aquatic?saved.aquatic_skills:saved.terrestrial_skills;
-        const auto slots=SE::WithPaletteBar(SE::DisplayBar(a),saved.rev_active_palettes,aquatic,false);
-        AlterEgo::AddSkillBarComparison(result,aquatic?"Aquatic skills":"Terrestrial skills",
-            slots,AlterEgo::GW2API::ProjectLiveSkills(live,aquatic).slots,skillName,!aquatic);
-    };
-    compareSkills(false);compareSkills(true);
-    if(saved.profession=="Revenant")for(size_t env=0;env<2;++env){
-        const auto key=SE::StanceBarKey(env,1);
-        if(saved.rev_stance_source.contains(key))
-            AlterEgo::AddSkillBarComparison(result,env?"Aquatic second stance":"Terrestrial second stance",
-                SE::JsonDisplayBar(saved.rev_stance_source.at(key)),std::array<SE::DisplaySlot,5>{},skillName,false);
+        const auto first=SE::StanceBarKey(env,0);
+        const auto slots=revenant&&saved.rev_stance_source.is_object()?
+            SE::JsonPaletteDisplayBar(saved.rev_stance_source.value(first,nlohmann::json::object()),saved.rev_active_palettes,aquatic):
+            SE::WithPaletteBar(SE::DisplayBar(a),saved.rev_active_palettes,aquatic,false);
+        const auto observed=AlterEgo::GW2API::ProjectLiveSkills(live,aquatic).slots;
+        if(!revenant){
+            AlterEgo::AddSkillBarComparison(result,aquatic?"Aquatic skills":"Terrestrial skills",slots,observed,skillName,!aquatic);
+            continue;
+        }
+        const bool unresolved=(SE::UnresolvedStanceEnvironments(saved.rev_stance_source)&(1u<<env))!=0;
+        const bool comparable=!unresolved&&AlterEgo::ComparableStanceContext(savedStances,liveStances,env,
+            saved.specializations[2].spec_id,live.specializations[2].spec_id);
+        const auto second=SE::StanceBarKey(env,1);
+        AlterEgo::AddStanceBarComparison(result,env,0,slots,observed,skillName,
+            !aquatic||unresolved,comparable);
+        if(saved.rev_stance_source.contains(second))
+            AlterEgo::AddStanceBarComparison(result,env,1,SE::JsonDisplayBar(saved.rev_stance_source.at(second)),
+                std::array<SE::DisplaySlot,5>{},skillName,false,false);
     }
     if(saved.profession=="Ranger"||saved.profession=="Revenant"){
         const bool legend=saved.profession=="Revenant";
-        const auto group=legend?"Revenant legends":"Ranger pets";
+        const auto group=legend?"Revenant stances":"Ranger pets";
         const auto expectedSlots=saved.CompanionSlots(legend),observedSlots=LiveCompanionSlots(live,legend);
         const auto display=[&](const AlterEgo::SkillEdit::CompanionProjection& slots,int i){
             const auto id=slots.values[i];
@@ -11324,8 +11339,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved) {
                         const auto companion=live?row->liveCompanion:row->savedCompanion;
                         ImGui::PushID(row->group.c_str());ImGui::PushID(row->field.c_str());ImGui::PushID(live?1:0);
                         bool handled=false;
-                        if(companion&&(row->group=="Ranger pets"||row->group=="Revenant legends")){
-                            const bool legend=row->group=="Revenant legends";
+                        if(companion&&(row->group=="Ranger pets"||row->group=="Revenant stances")){
+                            const bool legend=row->group=="Revenant stances";
                             const auto choice=ResolveProfessionChoice(legend,companion);
                             const auto hit=AlterEgo::UI::CatalogRow(0,false,choice.key,choice.icon,label,"",{},false,-1,
                                 [&]{RenderCompanionTooltip(choice);},24.f,true);

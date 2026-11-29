@@ -9,6 +9,7 @@
 #include "SkillEditCore.h"
 #include <optional>
 #include <set>
+#include <type_traits>
 namespace AlterEgo::SourceRefresh {
 template<class T> using Field=std::optional<T>;
 struct GearPatch {
@@ -165,11 +166,18 @@ template<class Bar> uint8_t ApplyGuideBar(Bar& bar,const std::array<Field<uint32
     }
     return supplied;
 }
-template<class Build> void MergeGuideSkillEvidence(Build& b,const Patch& p,Report& report){
+template<class Build> void MergeGuideSkillEvidence(Build& b,const Patch& p,Report& report,
+    unsigned changedContexts=0,const std::array<bool,2>& qualifiedPair={}){
+
     for(size_t env=0;env<2;++env){
         auto& bar=env?b.aquatic_skills:b.terrestrial_skills;
         const auto oldBar=SkillEdit::DisplayBar(bar);
         auto skills=env?std::array<Field<uint32_t>,5>{}:p.skills;
+        if((changedContexts&(1u<<env))&&!qualifiedPair[env]){
+            if(std::any_of(skills.begin(),skills.end(),[](const auto& v){return v.has_value();}))
+                report.notes.push_back("Guide skills omitted from the new stance context: the complete matching pair was not supplied.");
+            continue;
+        }
         std::array<bool,5> adopt{};
         if(b.profession=="Revenant"&&p.activePalettes){
             for(size_t i=0;i<5;++i){
@@ -237,6 +245,8 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
     }
     // Companion selection is positional. A partially supplied pair must not
     // displace an omitted local slot or create an illegal duplicate.
+    unsigned changedContexts=0;
+    std::array<bool,2> qualifiedPair{};
     if(b.profession=="Ranger"||b.profession=="Revenant"){
         const bool legend=b.profession=="Revenant";
         std::array<bool,2> acceptedEnvironment{};
@@ -264,6 +274,38 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
                 pair[0]=a;pair[1]=c;
             }
         }
+        // The saved Stances payload is the exact prior context. Archive or
+        // restore before merging any proposed guide skills; omission is
+        // retention only within the same context, not across a stance swap.
+        if(legend&&!initial&&before.rev_stance_source.is_object()){
+            using Json=std::decay_t<decltype(b.rev_stance_source)>;
+            auto stance=before.rev_stance_source;
+            const auto oldPairs=stance.value("legend_codes",Json::array());
+            const auto pairs=SkillEdit::OverlayCompanionSlots(oldPairs,
+                {b.legend_codes[0],b.legend_codes[1],b.legend_codes[2],b.legend_codes[3]},255);
+            const auto oldThird=before.specializations[2].spec_id,newThird=b.specializations[2].spec_id;
+            for(size_t env=0;env<2;++env)
+                if(SkillEdit::StancePairContext(oldPairs,env,oldThird)!=SkillEdit::StancePairContext(pairs,env,newThird))
+                    changedContexts|=1u<<env;
+            if(changedContexts){
+                if(!SkillEdit::TransitionStanceContext(stance,pairs,oldThird,newThird)){
+                    error="Guide changed the stance context, but the previous configuration could not be safely archived.";
+                    return false;
+                }
+                SkillEdit::ApplyStancePayload(b,stance);
+                report.notes.push_back("Stances context changed; previous exact configuration archived or restored.");
+            }
+        }
+        // Guide skill IDs can only be associated with a changed context when
+        // the source supplies the exact new pair and third specialization.
+        if(legend){
+            DecodedBuildLink wire{};
+            const bool wireKnown=!p.verifiedTemplate.empty()&&ChatLink::DecodeBuild(p.verifiedTemplate,wire)&&
+                wire.profession==PROF_REVENANT&&wire.companion_choices_known;
+            for(size_t env=0;env<2;++env)
+                qualifiedPair[env]=wireKnown&&acceptedEnvironment[env]&&
+                    WireLegendPaletteContext(wire,env)==LegendPaletteContext{b.legend_codes[env*2],b.legend_codes[env*2+1],b.specializations[2].spec_id};
+        }
         // The wire block is two independent three-slot groups. Refresh
         // each only when its two legend choices and all three positive
         // palettes were supplied and accepted. An absent prior six-slot
@@ -276,7 +318,11 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
                 for(size_t env=0;env<2;++env){
                     const auto first=p.inactivePalettes->begin()+env*3;
                     const LegendPaletteContext current={b.legend_codes[env*2],b.legend_codes[env*2+1],b.specializations[2].spec_id};
-                    acceptedEnvironment[env]=acceptedEnvironment[env]&&
+                    const bool manualSecond=b.rev_stance_source.is_object()&&b.rev_stance_source.contains(SkillEdit::StanceBarKey(env,1));
+                    if(manualSecond&&acceptedEnvironment[env])
+                        report.notes.push_back("Local configured second Stances bar retained; guide inactive order not substituted.");
+                    acceptedEnvironment[env]=acceptedEnvironment[env]&&!manualSecond&&
+                        (!(changedContexts&(1u<<env))||qualifiedPair[env])&&
                         std::all_of(first,first+3,[](uint16_t id){return id!=0;})&&
                         InactivePaletteContextVerdict(p.inactiveContext,env,current)==InactiveContextVerdict::Matches;
                 }
@@ -293,7 +339,23 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
             }
         }
     }
-    MergeGuideSkillEvidence(b,p,report);
+    MergeGuideSkillEvidence(b,p,report,changedContexts,qualifiedPair);
+    if(b.profession=="Revenant"&&b.rev_stance_source.is_object()){
+        // Current positive source evidence resolves the environment's
+        // transition marker; a genuinely omitted first or second bar is
+        // still omitted. Do not invent a complete five-skill configuration.
+        auto mask=SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source);
+        for(size_t env=0;env<2;++env){
+            if(!(mask&(1u<<env)))continue;
+            const auto& bar=env?b.aquatic_skills:b.terrestrial_skills;
+            if(SkillEdit::HasSkillSelection(SkillEdit::DisplayBar(bar))||
+               SkillEdit::HasPaletteBarEvidence(b.rev_active_palettes,env!=0)||
+               (b.inactive_rev_skills&&HasInactivePaletteGroup(*b.inactive_rev_skills,env)))
+                mask&=~(1u<<env);
+        }
+        if(mask)b.rev_stance_source["rev_unresolved"]=mask;
+        else b.rev_stance_source.erase("rev_unresolved");
+    }
     const bool runePatch=p.rune||std::any_of(p.gear.begin(),p.gear.end(),[](const auto& e){return e.second.rune.has_value();});
     if(runePatch&&(b.rune_id||!b.rune_name.empty())){
         // The legacy global rune is a terrestrial fallback. Keep every

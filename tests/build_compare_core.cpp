@@ -21,7 +21,38 @@ int case_build_compare_core(int, char**) {
     assert(c.UnverifiedCount() == 1);
     {
         using namespace AlterEgo;
-        for(const auto* group:{"Ranger pets","Revenant legends"}){
+        using namespace AlterEgo::SkillEdit;
+        CompanionProjection a,b;
+        for(size_t i=0;i<4;++i){a.Set(i,static_cast<uint32_t>(i+1));b.Set(i,static_cast<uint32_t>(i+1));}
+        assert(ComparableStanceContext(a,b,0,34,34));
+        assert(ComparableStanceContext(a,b,1,34,34));
+        b.Set(1,6);
+        assert(!ComparableStanceContext(a,b,0,34,34)&&ComparableStanceContext(a,b,1,34,34));
+        assert(!ComparableStanceContext(a,a,0,34,60)&&!ComparableStanceContext(a,a,0,0,0));
+        auto missing=b;missing.recorded=0;
+        assert(!ComparableStanceContext(a,missing,0,34,34));
+        std::array<DisplaySlot,5> first{},reordered{};
+        for(size_t i=0;i<5;++i)first[i]=SlotDisplay(static_cast<uint32_t>(100+i));
+        reordered=first;std::swap(reordered[1],reordered[3]);
+        auto name=[](uint32_t id){return std::to_string(id);};
+        BuildComparison same;
+        assert(AddStanceBarComparison(same,0,0,first,reordered,name,true,true));
+        assert(same.DifferenceCount()==0&&same.UnverifiedCount()==0);
+        BuildComparison differentContext;
+        assert(AddStanceBarComparison(differentContext,0,0,first,reordered,name,true,false));
+        assert(differentContext.DifferenceCount()==0&&differentContext.UnverifiedCount()==3);
+        assert(differentContext.Rows()[0].savedLinks[0]==100&&differentContext.Rows()[0].liveLinks[0]==100);
+        assert(HealthCategory(differentContext.Rows()[0])=="Stances");
+        assert(!Recognize(differentContext).Full());
+        BuildComparison second;
+        assert(AddStanceBarComparison(second,0,1,first,reordered,name,true,true));
+        assert(second.UnverifiedCount()==3);
+        BuildComparison absent;
+        assert(!AddStanceBarComparison(absent,1,1,{}, {},name,false,false));
+    }
+    {
+        using namespace AlterEgo;
+        for(const auto* group:{"Ranger pets","Revenant stances"}){
             BuildComparison missing;
             missing.SetCoverage(true,true);
             assert(missing.AddCompanion(group,"Terrestrial 1",0,8,true,true,"Unknown","Pet"));

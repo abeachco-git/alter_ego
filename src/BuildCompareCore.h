@@ -223,7 +223,7 @@ private:
 // Compare, Character health and recognition use identical slot evidence.
 template<class Name> bool AddSkillBarComparison(BuildComparison& result,const char* group,
         const std::array<SkillEdit::DisplaySlot,5>& saved,
-        const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required=true){
+        const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required=true,bool comparable=true){
     using namespace SkillEdit;
     if(!required&&!HasSkillSelection(saved))return false;
     const auto label=[&](const DisplaySlot& slot){
@@ -232,7 +232,7 @@ template<class Name> bool AddSkillBarComparison(BuildComparison& result,const ch
     const auto single=[&](size_t i){
         const auto& a=saved[i];const auto& b=live[i];
         result.AddSkill(group,SlotLabel(i),std::to_string(a.id),std::to_string(b.id),
-            label(a),label(b),a.id&&b.id,a.id&&b.evidence==SlotEvidence::Empty);
+            label(a),label(b),comparable&&a.id&&b.id,comparable&&a.id&&b.evidence==SlotEvidence::Empty);
         result.SetLastRowLinks(LINK_SKILL,{a.id,0,0},{b.id,0,0});
     };
     single(0);
@@ -254,10 +254,38 @@ template<class Name> bool AddSkillBarComparison(BuildComparison& result,const ch
         return slot.id||slot.evidence==SlotEvidence::Empty;
     });
     result.AddSkill(group,"Utilities",key(a),key(b),names(saved),names(live),
-        savedComplete&&liveComplete,savedComplete&&liveKnown);
+        comparable&&savedComplete&&liveComplete,comparable&&savedComplete&&liveKnown);
     result.SetLastRowLinks(LINK_SKILL,{a[0],a[1],a[2]},{b[0],b[1],b[2]});
     single(4);
     return true;
+}
+
+// Functional utility equivalence requires the same physical stance context.
+// Exact raw pair codes are deliberate: canonicalizing variant aliases could
+// compare different skills or Entity partner-dependent configurations.
+// No eligibility inference or metadata check is performed on live choices.
+inline bool ComparableStanceContext(const SkillEdit::CompanionProjection& saved,
+    const SkillEdit::CompanionProjection& live,size_t env,uint32_t savedThird,uint32_t liveThird){
+    if(env>1||!savedThird||savedThird!=liveThird)return false;
+    const size_t first=env*2;
+    if(!saved.Known(first)||!saved.Known(first+1)||!live.Known(first)||!live.Known(first+1))return false;
+    const LegendPaletteContext a={saved.values[first],saved.values[first+1],savedThird};
+    const LegendPaletteContext b={live.values[first],live.values[first+1],liveThird};
+    return KnownLegendPaletteContext(a)&&a==b;
+}
+template<class Name> bool AddStanceBarComparison(BuildComparison& result,size_t env,size_t position,
+    const std::array<SkillEdit::DisplaySlot,5>& saved,
+    const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required,bool comparable){
+    if(env>1||position>1)return false;
+    static constexpr const char* groups[2][2]={{"Terrestrial first stance","Terrestrial second stance"},
+        {"Aquatic first stance","Aquatic second stance"}};
+    // The authenticated API reports only the first-position bar projection.
+    // Never infer the second bar or present different-context IDs as matches.
+    return AddSkillBarComparison(result,groups[env][position],saved,live,name,required,comparable&&position==0);
+}
+inline bool IsStanceComparisonGroup(const std::string& group){
+    return group=="Terrestrial first stance"||group=="Terrestrial second stance"||
+           group=="Aquatic first stance"||group=="Aquatic second stance"||group=="Revenant stances";
 }
 
 /* Classify the saved-vs-retrieved build template separately from equipment.
@@ -337,7 +365,7 @@ inline std::string HealthCategory(const ComparisonRow& row) {
     if(IsSkillComparisonGroup(g))return "Skills";
     if(g=="Traits"||g=="Specializations")return "Traits";
     if(g=="Ranger pets")return "Pets";
-    if(g=="Revenant legends")return "Legends";
+    if(IsStanceComparisonGroup(g)||g=="Revenant legends")return "Stances";
     if(g=="Build")return "Build";
     if(g=="Runes")return "Runes";
     if(g=="Sigils")return "Sigils";

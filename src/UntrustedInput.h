@@ -57,7 +57,7 @@ inline bool TextField(const Json& obj,const char* key,bool multiline=false,std::
 }
 inline bool LoadoutMetadata(const Json& obj){
     if(!obj.is_object())return false;
-    for(const auto* key:{"id","name","source_character","source_url","chat_link","ae2_code","game_mode"})
+    for(const auto* key:{"id","name","source_character","source_url","chat_link","ae2_code","original_chat_link","original_ae2_code","game_mode"})
         if(!TextField(obj,key))return false;
     if(!TextField(obj,"notes",true,256u*1024u)||!TextField(obj,"import_warning",true,256u*1024u))return false;
     if(obj.contains("game_modes")){

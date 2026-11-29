@@ -630,6 +630,26 @@ template<class Json> bool TransitionStanceContext(Json& data,const Json& nextPai
     if(!ValidStanceArchive(next))return false;
     data=std::move(next);return true;
 }
+// Apply the exact Stances payload to the transient editor/guide projection.
+// The typed fields and original sparse arrays are a single projection of
+// the payload, not independent persistent owners.
+template<class Build,class Json> void ApplyStancePayload(Build& build,const Json& payload){
+    for(size_t env=0;env<2;++env){
+        auto& bar=env?build.aquatic_skills:build.terrestrial_skills;
+        bar={};
+        const auto slots=JsonDisplayBar(payload.value(StanceBarKey(env,0),Json::object()));
+        bar.heal=slots[0].id;bar.elite=slots[4].id;
+        for(size_t i=0;i<3;++i)bar.utilities[i]=slots[i+1].id;
+    }
+    build.legends_source_slots=payload.value("legend_codes",Json());
+    build.legends_recorded=build.legends_source_slots.is_array();
+    const auto pair=JsonCompanionSlots(build.legends_source_slots,255);
+    for(size_t i=0;i<4;++i)build.legend_codes[i]=static_cast<uint8_t>(pair.values[i]);
+    build.rev_active_palettes=ReadPaletteEvidence(payload);
+    build.inactive_rev_skills=ReadInactivePalettes(payload);
+    build.rev_inactive_context=ReadInactiveLegendContext(payload);
+    build.rev_stance_source=payload;
+}
 // Recorded utility permutations preserve exact palette bytes and their source
 // context. The resolver must positively identify the same skill in its new
 // physical slot; never infer a default order or edit heal/elite membership.

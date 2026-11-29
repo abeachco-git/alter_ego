@@ -4,6 +4,7 @@
 #include <string>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 using namespace AlterEgo::SnowCrows;
 
 static std::string row(unsigned id, const std::string& label,
@@ -185,6 +186,8 @@ int case_snowcrows_import(int argc, char** argv) {
         uint8_t legend_codes[4]={};std::optional<InactiveLegendPalettes> inactive_rev_skills;
         std::optional<InactiveLegendContext> rev_inactive_context;
         std::optional<RevenantActivePaletteEvidence> rev_active_palettes;
+        bool legends_recorded=false;
+        nlohmann::json legends_source_slots,rev_stance_source;
         std::map<std::string,Slot> gear;std::vector<Requirement> infusion_totals;
         bool infusion_summary_present=false;int infusion_ar_total=0;std::map<std::string,int> infusion_stat_totals;};
     Build old;old.profession="Mesmer";old.source_url=url;old.name="Local";old.notes="Keep";
@@ -284,6 +287,45 @@ int case_snowcrows_import(int argc, char** argv) {
         patch=SR::FromPage(guide,tier,false,resolve,match);
         assert(SR::Apply(local,patch,merged,report,error,two));
         assert(merged.terrestrial_skills.utilities[1]==300&&(*merged.rev_active_palettes)[2][0]==0);
+    }
+    // Refresh a persisted contextual Stances record. Omitted skills from
+    // another pair must not be moved into the newly selected context.
+    {
+        using Json=nlohmann::json;
+        Build local;local.profession="Revenant";local.source_url=url;
+        local.specializations[2].spec_id=34;
+        const Json original={{"legend_codes",{1,2,3,4}},
+            {"skills",{{"heal",100},{"utilities",{101,102,103}},{"elite",104}}},
+            {"aquatic_skills",{{"heal",300},{"utilities",{301,302,303}},{"elite",304}}},
+            {"rev_second_skills",{{"heal",200},{"utilities",{201,202,203}},{"elite",204},{"context",{1,2,34}}}}};
+        AlterEgo::SkillEdit::ApplyStancePayload(local,original);
+        SR::Patch partial;partial.profession=local.profession;partial.sourceUrl=url;
+        partial.companions[1]=6;partial.skills[0]=999;
+        assert(SR::Apply(local,partial,merged,report,error,two));
+        assert(merged.legend_codes[1]==6&&merged.terrestrial_skills.heal==0&&merged.aquatic_skills.heal==300);
+        assert(!merged.rev_stance_source.contains("rev_second_skills"));
+        assert(merged.rev_stance_source.at("rev_unresolved")==1);
+        assert(merged.rev_stance_source.at("rev_stance_archive")[0].at("bar")==original.at("skills"));
+        assert(merged.rev_stance_source.at("rev_stance_archive")[0].at("second_bar")==original.at("rev_second_skills"));
+        auto changed=merged;
+        partial.companions[1]=2;partial.skills={};
+        assert(SR::Apply(changed,partial,merged,report,error,two));
+        assert(merged.rev_stance_source==original);
+        // A complete positively qualified guide pair may supply a new
+        // partial bar, but cannot restore omitted old-context slots.
+        DecodedBuildLink wire{};wire.profession=PROF_REVENANT;wire.specs[2].spec_id=34;
+        wire.legends[0]=1;wire.legends[1]=6;
+        partial.companions[0]=1;partial.companions[1]=6;
+        partial.verifiedTemplate=ChatLink::EncodeBuild(wire);partial.skills[0]=999;
+        assert(SR::Apply(local,partial,merged,report,error,two));
+        assert(merged.terrestrial_skills.heal==999&&merged.terrestrial_skills.utilities[0]==0);
+        assert(!merged.rev_stance_source.contains("rev_unresolved"));
+        assert(merged.rev_stance_source.at("rev_stance_archive")[0].at("second_bar")==original.at("rev_second_skills"));
+        // Unknown previous specialization cannot be assigned invented
+        // archival context; failure leaves the prior snapshot untouched.
+        auto unknown=local;unknown.specializations[2].spec_id=0;
+        const auto prior=merged.rev_stance_source;
+        assert(!SR::Apply(unknown,partial,merged,report,error,two)&&merged.rev_stance_source==prior);
     }
     // Exercise the shared provider-neutral template projection, not the
     // excluded MetaBattle parser. Omission and duplicate-pair protection

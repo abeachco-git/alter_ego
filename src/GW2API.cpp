@@ -2506,6 +2506,8 @@ namespace AlterEgo {
         if (!b.source_url.empty()) bj["source_url"] = b.source_url;
         bj["chat_link"] = b.chat_link;
         if (!b.ae2_code.empty()) bj["ae2_code"] = b.ae2_code;
+        if (!b.original_chat_link.empty()) bj["original_chat_link"]=b.original_chat_link;
+        if (!b.original_ae2_code.empty()) bj["original_ae2_code"]=b.original_ae2_code;
         bj["profession"] = b.profession;
         bj["game_mode"] = GameModeToStr(b.game_mode); // Legacy compatibility
         bj["game_modes"] = json::array();
@@ -2648,6 +2650,8 @@ namespace AlterEgo {
         b.source_url = bj.value("source_url", "");
         b.chat_link = bj.value("chat_link", "");
         b.ae2_code = bj.value("ae2_code", "");
+        b.original_chat_link=bj.value("original_chat_link",std::string());
+        b.original_ae2_code=bj.value("original_ae2_code",std::string());
         b.profession = bj.value("profession", "");
         b.game_mode = StrToGameMode(bj.value("game_mode", "PvE"));
         if (bj.contains("game_modes") && bj["game_modes"].is_array()) {
@@ -3075,16 +3079,7 @@ namespace AlterEgo {
         if(draft.rev_stance_source.is_object())for(const auto* key:{"skills","aquatic_skills"})
             if(!draft.rev_stance_source.contains(key)&&!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(stance.value(key,json::object()))))stance.erase(key);
         if(!SkillEdit::TransitionStanceContext(stance,pairs,previousThird,draft.specializations[2].spec_id))return false;
-        for(const auto* key:{"legend_codes","skills","aquatic_skills","rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved","rev_second_skills","rev_second_aquatic_skills"}){
-            if(stance.contains(key))raw[key]=stance.at(key);else raw.erase(key);
-        }
-        SavedBuild projected;
-        if(!DeserializeSavedBuild(raw,projected))return false;
-        draft.terrestrial_skills=projected.terrestrial_skills;draft.aquatic_skills=projected.aquatic_skills;
-        std::copy(std::begin(projected.legend_codes),std::end(projected.legend_codes),std::begin(draft.legend_codes));
-        draft.legends_recorded=projected.legends_recorded;draft.legends_source_slots=std::move(projected.legends_source_slots);
-        draft.rev_active_palettes=projected.rev_active_palettes;draft.inactive_rev_skills=projected.inactive_rev_skills;
-        draft.rev_inactive_context=projected.rev_inactive_context;draft.rev_stance_source=std::move(projected.rev_stance_source);
+        SkillEdit::ApplyStancePayload(draft,stance);
         return true;
     }
     bool GW2API::ReconcileDraftStanceSpecialization(SavedBuild& draft,uint32_t previousThird){

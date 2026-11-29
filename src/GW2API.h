@@ -303,7 +303,9 @@ namespace AlterEgo {
         std::string source_character; // Origin character, empty for legacy/imported builds
         std::string source_url;     // Snow Crows page, empty for local/other imports
         std::string import_warning; // Source fields missing or not resolved during import
-        std::string chat_link;      // Original chat link [&...]
+        std::string chat_link;      // Current shareable chat link [&...]
+        std::string original_chat_link; // exact imported native/guide packet, never regenerated
+        std::string original_ae2_code;  // exact imported external packet, independent of current code
         std::string profession;     // Profession name (decoded)
         GameMode game_mode = GameMode::PvE; // Primary/legacy mode for existing integrations
         std::vector<GameMode> game_modes; // Additional classification tags; empty means legacy primary only
