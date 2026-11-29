@@ -72,7 +72,7 @@ inline void SnapshotAt(Database::Connection& db,const char* key,int64_t first,in
     RequireSeed(q.Step()&&q.Integer(0)>=first&&q.Integer(0)<=last,"Invalid seed snapshot timestamp");
 }
 inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
-    ExactKeys(coverage,{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups"});
+    ExactKeys(coverage,{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups","mount_types","mount_skins","gliders","minis"});
     auto item=coverage.at("items");
     ExactKeys(item,{"ids","opened_us","closed_us"});
     const auto first=RequestStamp(item,"opened_us"),last=RequestStamp(item,"closed_us");
@@ -127,6 +127,12 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             FreshAt(db,"public_"+key,stamp,stamp);
         }
     }
+    std::set<std::string> additional;
+    for(const auto* dataset:AdditionalCatalog::Datasets){
+        const auto& row=coverage.at(dataset);ExactKeys(row,{"ids","request_us"});
+        AdditionalCatalog::Verify(db,dataset,row.at("ids"),RequestStamp(row));additional.insert(dataset);
+    }
+    MatchStrings(db,"SELECT dataset FROM public_additional_snapshots",additional);
     struct Ref {const char* kind;const char* table;const char* watermark;};
     for(const auto& ref:std::initializer_list<Ref>{{"skills","reference_skills","skill_cache"},{"traits","reference_traits","trait_cache"},{"specializations","reference_specializations","spec_cache"},{"itemstats","reference_itemstats","itemstat_cache"},{"colors","reference_dyes","dye_cache"},{"skins","skins",nullptr},{"achievements","achievement_definitions","achievement-definitions"}}){
         const std::string key(ref.kind);const auto& row=coverage.at(key);

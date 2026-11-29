@@ -1,5 +1,6 @@
 #pragma once
 #include "PublicCatalogCache.h"
+#include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
 #include "ArenaNetTransport.h"
 #include "BackgroundWorkers.h"
@@ -27,6 +28,13 @@ template<class F> inline void WithDb(const std::string& root,F action) {
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     auto path=Storage::Paths(root).PublicCache();std::filesystem::create_directories(path.parent_path());
     Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,std::move(action));
+}
+// Acquisition is intentionally not enabled until demand policy/live review.
+inline bool CommitAdditionalCatalog(const std::string& root,const std::string& dataset,const Json& index,const Json& rows,int64_t observedUs){
+    bool accepted=false;Background::Checkpoint();
+    WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);
+        accepted=AdditionalCatalog::Store(db,dataset,index,rows,observedUs);tx.Commit();});
+    return accepted;
 }
 inline void Load(const std::string& root) {
     {std::lock_guard<std::mutex> lock(stateMutex);state=std::make_shared<const Snapshot>();vaultStatus.clear();status.clear();busy.clear();}

@@ -522,3 +522,5 @@ Preference staging regression (`persistence.database_core`): ordinary saves pres
 Private inventory source evidence: `native_inventory` exercises the shared portable physical-gear/storage-slot appearance and stat codec, typed SQL-only bank slot values, null/empty/zero and signed attributes, omission, failed/stale scope retention and replacement cascade. Live bank/shared/bag source payload acceptance remains outstanding.
 
 Private source retention in `native_inventory` also verifies exact material category values (missing/null/zero), retained zero material/Armory records excluded from stock, duplicate zero Armory rejection, delivery coin watermark/omission/failure/reset semantics, and typed ordered guild stash section capacity including empty sections. Live payload acceptance remains outstanding.
+
+Additional catalog regression: `database_core` and `public_seed_items` share the mount type/skin, glider and mini codec; check exact identity coverage, sparse values, null/empty/zero, ordered members, stale/incomplete writes, cascade, and hostile candidate field/ordinal/watermark rejection. Live full payload review and runtime admission remain outstanding.

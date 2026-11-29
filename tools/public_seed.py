@@ -77,6 +77,8 @@ def acquire(path):
             ("pets", "pets", ""), ("legends", "legends", schema),
             ("professions", "professions", schema), ("currencies", "currencies", ""),
             ("vault", "wizardsvault/objectives", ""),
+            ("mount_types", "mounts/types", ""), ("mount_skins", "mounts/skins", ""),
+            ("gliders", "gliders", ""), ("minis", "minis", ""),
         ):
             path = "/v2/" + endpoint + "?lang=en"
             _, expected = get(path + version)

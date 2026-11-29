@@ -1,4 +1,5 @@
 #include "../src/PublicCatalogCache.h"
+#include "../src/AdditionalCatalogStore.h"
 #include "../src/WikiEventCache.h"
 #include "../src/WikiPreviewStore.h"
 #include "../src/Database.h"
@@ -894,8 +895,23 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==69);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==72);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
+        namespace A=AlterEgo::AdditionalCatalog;
+        const auto index=A::Json::array({1,2});
+        const auto rows=A::Json::parse(R"([{"id":1,"name":"Glider","order":0,"unlock_items":[],"default_dyes":[null,0,42]},{"id":2,"name":"","description":null}])");
+        {DB::Transaction tx(db);assert(A::Store(db,"gliders",index,rows,100));tx.Commit();}
+        A::Verify(db,"gliders",index,100);
+        auto stored=A::Read(db,"gliders");
+        assert(A::Decode("gliders",stored.definitions[0])==rows[0]&&A::Decode("gliders",stored.definitions[1])==rows[1]);
+        {DB::Transaction tx(db);assert(!A::Store(db,"gliders",index,rows,99));tx.Commit();}
+        bool bad=false;try{DB::Transaction tx(db);auto partial=rows;partial.erase(1);A::Store(db,"gliders",index,partial,101);tx.Commit();}catch(...){bad=true;}assert(bad);
+        A::Verify(db,"gliders",index,100);
+        bad=false;try{auto malformed=rows;malformed[0]["private_account"]="not allowed";(void)A::ProjectCatalog("gliders",index,malformed);}catch(...){bad=true;}assert(bad);
+        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='gliders' AND id='1' AND field='default_dyes' AND ordinal=1");bad=false;try{A::Verify(db,"gliders",index,100);}catch(...){bad=true;}assert(bad);}
+        A::Verify(db,"gliders",index,100);
+        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
+        assert(A::Read(db,"gliders").stamp==0&&db.Scalar("SELECT count(*) FROM public_additional_values")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
     }
     {

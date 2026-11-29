@@ -70,7 +70,18 @@ records.append({"kind": "achievement_groups", "request_us": stamp+40, "category_
     "categories": [{"id": 1, "name": "Category", "icon": "icon", "achievements": [1]}]})
 
 
-def write(path, data):
+additional_records = [
+    {"kind": "mount_types", "request_us": stamp+9, "index": ["raptor"], "rows": [{"id": "raptor", "name": "Raptor", "default_skin": 3, "skills": [{"id": 7, "slot": "MountAbility1"}, {"id": None}, {}], "skins": [3]}]},
+    {"kind": "mount_skins", "request_us": stamp+9, "index": [3], "rows": [{"id": 3, "mount": "raptor", "name": "Skin", "icon": "", "dye_slots": [None, {"color_id": 0, "material": "cloth"}, {"material": None}]}]},
+    {"kind": "gliders", "request_us": stamp+9, "index": [4, 5], "rows": [{"id": 4, "name": "Glider", "description": "", "icon": "", "order": 0, "unlock_items": [], "default_dyes": [0, None]}, {"id": 5, "name": "Other", "unlock_items": None}]},
+    {"kind": "minis", "request_us": stamp+9, "index": [6], "rows": [{"id": 6, "name": "Mini", "icon": "", "order": 1, "item_id": 7}]},
+]
+def write(path, data, additional=additional_records):
+    data = list(data)
+    for i, record in enumerate(data):
+        if record["kind"] == "reference_begin":
+            data[i:i] = additional
+            break
     path.write_text("".join(json.dumps(x)+"\n" for x in data), encoding="utf-8")
 
 
@@ -91,6 +102,10 @@ with tempfile.TemporaryDirectory() as d:
     assert manifest["coverage"]["achievement_groups"]["category_ids"] == [1]
     assert manifest["coverage"]["items"]["closed_us"] == stamp+2
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
+        assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (5,)
+        assert db.execute("SELECT number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=0").fetchone() == (7,"MountAbility1",3)
+        assert db.execute("SELECT kind,number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_skins' AND field='dye_slots' AND ordinal=1").fetchone() == ("pair",0,"cloth",3)
+        assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='gliders' AND field='unlock_items' ORDER BY id").fetchall() == [("array",0),("null",None)]
         assert db.execute("SELECT count(*) FROM public_item_index").fetchone() == (7,)
         assert db.execute("SELECT count(*) FROM native_item_flags").fetchone() == (7,)
         item_metadata = json.loads(db.execute("SELECT optional_metadata FROM reference_items WHERE id=6").fetchone()[0])
@@ -169,8 +184,19 @@ with tempfile.TemporaryDirectory() as d:
             assert not target.exists()
         else:
             raise AssertionError("Invalid seed accepted")
+    for i, invalid in enumerate([additional_records[:-1], additional_records + [additional_records[-1]], [dict(additional_records[0], rows=[])] + additional_records[1:]]):
+        target = root / ("invalid-additional" + str(i))
+        try:
+            build(tool, target, lambda p: write(p, records, invalid))
+        except subprocess.CalledProcessError:
+            assert not target.exists()
+        else:
+            raise AssertionError("Incomplete or duplicate additional catalog accepted")
     # Recompute checksum for hostile fixtures: integrity alone is not trust.
     for i, sql in enumerate([
+        "DELETE FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=1",
+        "UPDATE public_additional_snapshots SET observed_us=1 WHERE dataset='minis'",
+        "UPDATE public_additional_values SET field='mount' WHERE dataset='gliders' AND field='description'",
         "CREATE TABLE hidden_private(id INTEGER PRIMARY KEY)",
         "CREATE TRIGGER injected AFTER INSERT ON native_currencies BEGIN SELECT 1; END",
         "INSERT INTO wiki_currency_failures VALUES('local',1)",

@@ -5,6 +5,7 @@
 #include "ProfessionMetadataCore.h"
 #include "ReferenceObservation.h"
 #include "PublicCurrencyStore.h"
+#include "AdditionalCatalogStore.h"
 namespace AlterEgo::PublicSeed {
 inline int64_t RequestStamp(const Json& record,const char* key="request_us"){
     const auto& v=record.at(key);
@@ -96,13 +97,15 @@ public:
         }else if(kind=="vault"){
             NumericCoverage(index,rows);
             PublicCatalog::StoreObjectives(db_,PublicCatalog::ParseObjectives(rows),stamp/1000000);
+        }else if(AdditionalCatalog::Supported(kind)){
+            if(!AdditionalCatalog::Store(db_,kind,index,rows,stamp))throw std::runtime_error("Stale additional catalog");
         }else throw std::runtime_error("Unexpected seed catalog");
         tx.Commit();completed_.insert(kind);
         coverage_[kind]={{"ids",index},{"request_us",stamp}};
         coverage_[kind].update(additional);
     }
     const std::set<uint32_t>& LegendSkills() const{return legendSkills_;}
-    bool Finished() const{return completed_.size()==5;}
+    bool Finished() const{return completed_.size()==5+AdditionalCatalog::Datasets.size();}
     const Json& Coverage() const{return coverage_;}
 };
 }
