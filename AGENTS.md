@@ -48,6 +48,8 @@ This is the authoritative agent instruction file; `CLAUDE.md` delegates here. Do
 
 An approved implementation request is not complete until the verified DLL has been delivered, or a genuine blocker requiring the user's involvement has been explained.
 
+**Temporary Part 17 exception (owner approved):** While implementing Storage Rev 1, the passing required GitHub workflow for the exact implementation commit is sufficient. Continue all required regression, sanitizer, compilation, embedded-version, binary and packaging checks in CI; independent artifact download, extraction, integrity verification and DLL delivery (steps 4–5 below) may be deferred. Report the exact successful commit/run and outstanding live acceptance. Resume ordinary DLL delivery requirements after Part 17; no release or live seed publication is implied.
+
 1. Audit equivalent consumers and shared implementations, record the approved policy and necessary exceptions, implement at the canonical source, extend cross-consumer regression coverage and reconcile affected architecture/UI/testing guidance. Batch up to four related approved implementation tasks before DLL validation, unless an isolated fix or failure requires a smaller batch. Commit on the designated branch; reconcile the forward-looking Roadmap at every batch.
 2. Trigger or locate the Windows DLL workflow for the exact implementation commit. Follow it through required offline regression tests, compilation, binary verification and packaging.
 3. If a required step fails, inspect logs, diagnose, apply safe in-scope fixes or retry transient failures, and rebuild. Do not stop at a failure you can resolve.

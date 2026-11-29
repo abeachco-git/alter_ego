@@ -1,7 +1,8 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
-Exact equipment source evidence fixtures cover legendary parent retention, ordered tabs/socket/dye presence, explicit null and empty, typed stats and per-tab PvP, stale/malformed preservation and selective reset.
+Per-ID public failure fixtures cover partial outcomes, delayed failure/success, independent dataset keys, restart deadline reconstruction, explicit manual bypass and hostile seed exclusion.
+Exact equipment source evidence fixtures cover legendary parent retention, ordered tabs/socket/dye presence, explicit null and empty, typed stats and per-tab PvP, stale/malformed preservation and selective reset. Exact Windows #1014 passed; live acceptance outstanding.
 Commerce failure diagnostics fixtures cover newer/older attempts, independent discovery/upgrade clearing, retained mapping/success, selective reset and rejection of local diagnostics in a hostile seed with a recomputed checksum. Offline candidate #12 passed on the implementation commit; the fixture variable correction passed all exact Windows #1013 gates.
 Character persistence failure fixtures cover retained attempt, prior scope success/coverage, cancellation after terminal failure, obsolete tickets, restart and manual retry across all detail and physical storage scopes, plus a SQLite trigger fault during character row replacement. Exact Windows #1011 and #1013 passed; live failure/recovery acceptance remains outstanding.
 Specialization weapon-trait source presence (including null/zero/absent) and malformed rollback, and canonical achievement group/category projection are covered in native and offline seed fixtures. Exact Windows #1010 and offline candidate #11 passed; live scan skipped.

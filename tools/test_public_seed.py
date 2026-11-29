@@ -173,6 +173,7 @@ with tempfile.TemporaryDirectory() as d:
         "CREATE TRIGGER injected AFTER INSERT ON native_currencies BEGIN SELECT 1; END",
         "INSERT INTO wiki_currency_failures VALUES('local',1)",
         "INSERT INTO public_catalog_failures VALUES('public_item_discovery',1700000000000000,3,42)",
+        "INSERT INTO public_reference_failures VALUES('items',42,1700000000000000)",
         "INSERT INTO reference_freshness VALUES('unknown_key',1700000000)",
         "DELETE FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=101",
         "UPDATE reference_record_watermarks SET request_at=1 WHERE dataset='native_currencies'",

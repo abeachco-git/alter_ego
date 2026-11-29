@@ -465,6 +465,27 @@ int case_database_core(int, char**) {
         assert(failedCatalog.upgrades==100&&failedCatalog.index.size()==6);
         {DB::Transaction tx(db);P::ClearItemCatalogFailure(db,"public_item_discovery",200);tx.Commit();}
         assert(P::Read(db).itemFailures.count("public_item_discovery")==0&&P::Read(db).itemFailures.count("public_upgrades")==1);
+        {
+            namespace R=AlterEgo::Cache::PublicRetry;
+            DB::Transaction tx(db);
+            R::StoreOutcome(db,"skills",{100,101},{100},200);
+            R::StoreOutcome(db,"skills",{101},{},199);
+            R::StoreOutcome(db,"items",{123},{},201);
+            auto failedIds=R::Read(db);
+            assert(failedIds.size()==2&&failedIds[0].dataset=="items"&&failedIds[1].id==101&&failedIds[1].stamp==200);
+            R::StoreOutcome(db,"skills",{101},{101},199);
+            assert(R::Read(db).size()==2);
+            R::StoreOutcome(db,"skills",{101},{101},201);
+            assert(R::Read(db).size()==1);
+            assert(R::Remaining(1000000,2000000,86400)==86399&&R::Remaining(2000000,1000000,86400)==86400);
+            assert(R::Remaining(1000000,86401000000LL,86400)==0);
+            tx.Commit();
+            AlterEgo::RefreshEngine::ResetMetadata();
+            AlterEgo::RefreshEngine::RestoreMetadataFailure("items",123,60);
+            assert(AlterEgo::RefreshEngine::ClaimIds("items",{123},false)->ids.empty());
+            assert(AlterEgo::RefreshEngine::ClaimIds("items",{123},true)->ids.size()==1);
+            AlterEgo::RefreshEngine::ResetMetadata();
+        }
         auto saved=P::Read(db);
         assert(saved.pets.size()==1&&saved.pets[0].id==4&&saved.pets[0].icon=="url");
         assert(saved.legends.size()==1&&saved.legends[0].swap==500&&saved.legends[0].icon=="url");
@@ -873,7 +894,7 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==68);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==69);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
     }

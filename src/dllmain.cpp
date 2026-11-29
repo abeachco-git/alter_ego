@@ -18380,6 +18380,8 @@ void AddonOptions() {
     referenceAction("Refresh dyes","public_dyes",[]{AlterEgo::GW2API::FetchDyeColorsAsync(true);});
     referenceAction("Refresh ranger pets","public_pets",[]{AlterEgo::PublicCatalog::RefreshPets(AlterEgo::GW2API::GetDataDirectory(),true);});
     referenceAction("Refresh revenant stances","public_legends",[]{AlterEgo::PublicCatalog::RefreshLegends(AlterEgo::GW2API::GetDataDirectory(),true);});
+    if(RenderActionButton("Retry failed reference IDs"))AlterEgo::GW2API::RetryFailedPublicMetadataAsync();
+    ImGui::TextDisabled("Retries previously failed item, skill, trait and specialization IDs (up to 200 per dataset).");
     if(RenderActionButton("Refresh profession metadata"))AlterEgo::GW2API::RefreshProfessionMetadataAsync();
     ImGui::TextDisabled("%s",AlterEgo::GW2API::ProfessionMetadataStatus().c_str());
     ImGui::Spacing();
