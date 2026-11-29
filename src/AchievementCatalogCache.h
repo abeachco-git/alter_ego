@@ -50,7 +50,7 @@ inline void WriteCatalogRows(Database::Connection& db, AchievementDataset d,cons
             q.Bind(1,id);q.Bind(2,v.value("name",""));q.Bind(3,v.value("description",""));
             q.Bind(4,v.value("requirement",""));q.Bind(5,v.value("icon_url",""));q.Bind(6,v.value("type",""));
             const auto extras=AchievementDefinitions::ExtraFields(v);
-            const auto maxCount=AchievementDefinitions::Nonnegative(v.at("max_count")),totalAp=AchievementDefinitions::Nonnegative(v.at("total_ap"));
+            const auto maxCount=AchievementDefinitions::Nonnegative(v.value("max_count",Json(0))),totalAp=AchievementDefinitions::Nonnegative(v.value("total_ap",Json(0)));
             if(extras.contains("tiers")){
                 int count=0,points=0;
                 for(const auto& t:extras.at("tiers")){count=t.at("count").get<int>();points+=t.at("points").get<int>();}
