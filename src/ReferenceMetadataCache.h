@@ -375,10 +375,11 @@ inline bool WriteReferenceObservations(const std::string& root,ReferenceDataset 
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Database::Transaction tx(db);
-        auto committed=StoreReferenceObservations(db,d,rows,stamp);
-        tx.Commit();accepted=std::move(committed);return true;
+        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            auto committed=StoreReferenceObservations(db,d,rows,stamp);
+            tx.Commit();accepted=std::move(committed);return true;
+        });
     }catch(...){return false;}
 }
 inline bool WriteReference(const std::string& root,ReferenceDataset d,
@@ -388,13 +389,14 @@ inline bool WriteReference(const std::string& root,ReferenceDataset d,
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
         
-        Database::Transaction tx(db);
-        int64_t previous=0;
-        if(HasReferenceSnapshot(db,d,&previous)&&captured<previous)return false;
-        StoreReferenceSnapshot(db,d,rows,captured);
-        tx.Commit();return true;
+            Database::Transaction tx(db);
+            int64_t previous=0;
+            if(HasReferenceSnapshot(db,d,&previous)&&captured<previous)return false;
+            StoreReferenceSnapshot(db,d,rows,captured);
+            tx.Commit();return true;
+        });
     } catch(...) {return false;}
 }
 // Native snapshots win, even if a legacy file remains. A malformed or
@@ -412,16 +414,18 @@ inline std::optional<ReferenceJson> ReadReference(const std::string& root,Refere
     try {
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
-        const auto mode=Database::Connection::OpenMode::Existing;
         if(std::filesystem::exists(path)) {
-            PublicCacheConnection db(path.u8string(),mode);
+            auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<ReferenceJson>{
             
-            Database::Transaction tx(db);
-            if(HasReferenceSnapshot(db,d)) {
-                auto out=ReadReferenceRows(db,d);
-                if(withWatermarks)AttachReferenceWatermarks(db,d,out);
-                tx.Commit();return out;
-            }
+                Database::Transaction tx(db);
+                if(HasReferenceSnapshot(db,d)) {
+                    auto out=ReadReferenceRows(db,d);
+                    if(withWatermarks)AttachReferenceWatermarks(db,d,out);
+                    tx.Commit();return out;
+                }
+                return std::nullopt;
+            });
+            if(result)return result;
         }
         const auto legacy=Storage::ResolveCache(root,std::string(ReferenceName(d))+".json");
         ReferenceJson rows;
@@ -431,13 +435,13 @@ inline std::optional<ReferenceJson> ReadReference(const std::string& root,Refere
             f>>rows;
         }
         std::filesystem::create_directories(path.parent_path());
-        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        
-        Database::Transaction tx(db);
-        if(!HasReferenceSnapshot(db,d))StoreReferenceSnapshot(db,d,rows,0);
-        auto out=ReadReferenceRows(db,d);
-        if(withWatermarks)AttachReferenceWatermarks(db,d,out);
-        tx.Commit();
+        auto out=WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+            Database::Transaction tx(db);
+            if(!HasReferenceSnapshot(db,d))StoreReferenceSnapshot(db,d,rows,0);
+            auto value=ReadReferenceRows(db,d);
+            if(withWatermarks)AttachReferenceWatermarks(db,d,value);
+            tx.Commit();return value;
+        });
         std::error_code ec;
         std::filesystem::remove(std::filesystem::u8path(legacy),ec);
         return out;

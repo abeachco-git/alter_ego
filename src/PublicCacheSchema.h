@@ -1,5 +1,6 @@
 #pragma once
 #include "Database.h"
+#include "ConnectionOwner.h"
 #include "StoragePaths.h"
 #include <mutex>
 namespace AlterEgo::Cache {
@@ -181,4 +182,13 @@ public:
             Database::Migrate(*this,kPublicApplicationId,kPublicSchemaVersion,CreatePublicCacheSchema);
     }
 };
+// Runtime SQL shares the same owner for all public reference consumers.
+// Direct connections remain available for startup maintenance and offline tools.
+inline Database::ConnectionOwner<PublicCacheConnection>& PublicCacheOwner(){
+    static Database::ConnectionOwner<PublicCacheConnection> owner;return owner;
+}
+template<class Fn> auto WithPublicCache(const std::filesystem::path& path,
+    Database::Connection::OpenMode mode,Fn fn){
+    return PublicCacheOwner().Call(path,mode,std::move(fn));
+}
 } // namespace AlterEgo::Cache

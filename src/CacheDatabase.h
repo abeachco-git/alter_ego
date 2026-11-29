@@ -120,26 +120,28 @@ inline std::optional<VaultSeasonSnapshot> ReadVaultSeason(const std::string& roo
     std::lock_guard<std::mutex> lock(PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return std::nullopt;
-    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<VaultSeasonSnapshot>{
     
-    auto q=db.Prepare("SELECT verified_at,season_end FROM public_vault_season WHERE singleton=1");
-    if(!q.Step())return std::nullopt;
-    return VaultSeasonSnapshot{q.Integer(0),q.Integer(1)};
+        auto q=db.Prepare("SELECT verified_at,season_end FROM public_vault_season WHERE singleton=1");
+        if(!q.Step())return std::nullopt;
+        return VaultSeasonSnapshot{q.Integer(0),q.Integer(1)};
+    });
 }
 inline bool WriteVaultSeason(const std::string& root,const VaultSeasonSnapshot& season) {
     if(season.verifiedAt<=0||season.end<=season.verifiedAt)return false;
     std::lock_guard<std::mutex> lock(PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
     std::filesystem::create_directories(path.parent_path());
-    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+    return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
     
-    Database::Transaction tx(db);
-    {
-        auto q=db.Prepare("SELECT verified_at FROM public_vault_season WHERE singleton=1");
-        if(q.Step()&&q.Integer(0)>season.verifiedAt)return false;
-    }
-    auto q=db.Prepare("INSERT INTO public_vault_season VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET verified_at=excluded.verified_at,season_end=excluded.season_end");
-    q.Bind(1,season.verifiedAt);q.Bind(2,season.end);q.Execute();tx.Commit();
-    return true;
+        Database::Transaction tx(db);
+        {
+            auto q=db.Prepare("SELECT verified_at FROM public_vault_season WHERE singleton=1");
+            if(q.Step()&&q.Integer(0)>season.verifiedAt)return false;
+        }
+        auto q=db.Prepare("INSERT INTO public_vault_season VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET verified_at=excluded.verified_at,season_end=excluded.season_end");
+        q.Bind(1,season.verifiedAt);q.Bind(2,season.end);q.Execute();tx.Commit();
+        return true;
+    });
 }
 } // namespace AlterEgo::Cache

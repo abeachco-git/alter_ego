@@ -12,38 +12,39 @@ inline bool WriteCommerceMapping(const std::string& root,const Json& data) {
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
         
-        Database::Transaction tx(db);
-        if(data.value("version",0)!=2||!data.at("skins").is_object()||data.at("skins").empty()||
-           !data.at("names").is_object()||!data.at("vendors").is_object())return false;
-        // Candidate changes affect only the derived quote, not exact item observations.
-        db.Exec("DELETE FROM commerce_skin_items; DELETE FROM commerce_item_name_ids; DELETE FROM commerce_vendor_prices;");
-        auto skin=db.Prepare("INSERT INTO commerce_skin_items VALUES(?,?,?)");
-        auto name=db.Prepare("INSERT INTO commerce_item_name_ids VALUES(?)");
-        auto canonical=db.Prepare(kUpsertItemName);
-        auto vendor=db.Prepare("INSERT INTO commerce_vendor_prices VALUES(?,?)");
-        for(const auto& [key,ids]:data.at("skins").items()) {
-            if(!ids.is_array())throw std::runtime_error("Invalid skin item mapping");
-            const auto id=CatalogId(key);int n=0;
-            for(const auto& item:ids) {
-                skin.Bind(1,id);skin.Bind(2,item.get<uint32_t>());skin.Bind(3,n++);
-                skin.Execute();skin.Reset();
+            Database::Transaction tx(db);
+            if(data.value("version",0)!=2||!data.at("skins").is_object()||data.at("skins").empty()||
+               !data.at("names").is_object()||!data.at("vendors").is_object())return false;
+            // Candidate changes affect only the derived quote, not exact item observations.
+            db.Exec("DELETE FROM commerce_skin_items; DELETE FROM commerce_item_name_ids; DELETE FROM commerce_vendor_prices;");
+            auto skin=db.Prepare("INSERT INTO commerce_skin_items VALUES(?,?,?)");
+            auto name=db.Prepare("INSERT INTO commerce_item_name_ids VALUES(?)");
+            auto canonical=db.Prepare(kUpsertItemName);
+            auto vendor=db.Prepare("INSERT INTO commerce_vendor_prices VALUES(?,?)");
+            for(const auto& [key,ids]:data.at("skins").items()) {
+                if(!ids.is_array())throw std::runtime_error("Invalid skin item mapping");
+                const auto id=CatalogId(key);int n=0;
+                for(const auto& item:ids) {
+                    skin.Bind(1,id);skin.Bind(2,item.get<uint32_t>());skin.Bind(3,n++);
+                    skin.Execute();skin.Reset();
+                }
             }
-        }
-        for(const auto& [key,v]:data.at("names").items()) {
-            const auto id=CatalogId(key);
-            PutCanonicalItemName(canonical,id,v.get<std::string>());
-            name.Bind(1,id);name.Execute();name.Reset();
-        }
-        for(const auto& [key,v]:data.at("vendors").items()) {
-            vendor.Bind(1,CatalogId(key));vendor.Bind(2,v.get<int>());vendor.Execute();vendor.Reset();
-        }
-        auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
-        fresh.Bind(1,std::string("commerce_item_map"));
-        fresh.Bind(2,std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());
-        fresh.Execute();tx.Commit();return true;
+            for(const auto& [key,v]:data.at("names").items()) {
+                const auto id=CatalogId(key);
+                PutCanonicalItemName(canonical,id,v.get<std::string>());
+                name.Bind(1,id);name.Execute();name.Reset();
+            }
+            for(const auto& [key,v]:data.at("vendors").items()) {
+                vendor.Bind(1,CatalogId(key));vendor.Bind(2,v.get<int>());vendor.Execute();vendor.Reset();
+            }
+            auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
+            fresh.Bind(1,std::string("commerce_item_map"));
+            fresh.Bind(2,std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+            fresh.Execute();tx.Commit();return true;
+        });
     } catch(...) {return false;}
 }
 inline std::optional<Json> ReadCommerceMapping(const std::string& root) {
@@ -51,19 +52,20 @@ inline std::optional<Json> ReadCommerceMapping(const std::string& root) {
     std::lock_guard<std::mutex> lock(PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return std::nullopt;
-    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
     
-    Database::Transaction tx(db,Database::Transaction::Mode::Read);
-    auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset='commerce_item_map'");
-    if(!fresh.Step())return std::nullopt;
-    Json out;
-    out={{"version",2},{"skins",Json::object()},{"names",Json::object()},{"vendors",Json::object()}};
-    auto skin=db.Prepare("SELECT skin_id,item_id FROM commerce_skin_items ORDER BY skin_id,ordinal");
-    while(skin.Step())out["skins"][std::to_string(skin.Integer(0))].push_back(skin.Integer(1));
-    auto name=db.Prepare("SELECT i.id,i.name FROM commerce_item_name_ids m JOIN reference_items i ON i.id=m.item_id");
-    while(name.Step())out["names"][std::to_string(name.Integer(0))]=name.Text(1);
-    auto vendor=db.Prepare("SELECT skin_id,copper FROM commerce_vendor_prices");
-    while(vendor.Step())out["vendors"][std::to_string(vendor.Integer(0))]=vendor.Integer(1);
-    tx.Commit();return out;
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+        auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset='commerce_item_map'");
+        if(!fresh.Step())return std::nullopt;
+        Json out;
+        out={{"version",2},{"skins",Json::object()},{"names",Json::object()},{"vendors",Json::object()}};
+        auto skin=db.Prepare("SELECT skin_id,item_id FROM commerce_skin_items ORDER BY skin_id,ordinal");
+        while(skin.Step())out["skins"][std::to_string(skin.Integer(0))].push_back(skin.Integer(1));
+        auto name=db.Prepare("SELECT i.id,i.name FROM commerce_item_name_ids m JOIN reference_items i ON i.id=m.item_id");
+        while(name.Step())out["names"][std::to_string(name.Integer(0))]=name.Text(1);
+        auto vendor=db.Prepare("SELECT skin_id,copper FROM commerce_vendor_prices");
+        while(vendor.Step())out["vendors"][std::to_string(vendor.Integer(0))]=vendor.Integer(1);
+        tx.Commit();return out;
+    });
 }
 } // namespace AlterEgo::Cache

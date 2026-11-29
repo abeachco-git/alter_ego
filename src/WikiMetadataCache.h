@@ -107,9 +107,10 @@ inline bool Write(const std::string& root,Kind kind,const Json& input) {
         std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
         auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Replace(db,kind,data);
-        return true;
+        return Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Replace(db,kind,data);
+            return true;
+        });
     } catch(...) {return false;}
 }
 // Native presence wins, including a deliberately empty snapshot. Never
@@ -121,14 +122,17 @@ inline std::optional<Json> Read(const std::string& root,Kind kind,const std::fil
     const bool hasLegacy=std::filesystem::exists(legacy);
     if(!hasLegacy && !std::filesystem::exists(path))return std::nullopt;
     std::filesystem::create_directories(path.parent_path());
-    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-    
-    if(Present(db,kind))return Project(db,kind);
+    auto current=Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->std::optional<Json>{
+        if(Present(db,kind))return Project(db,kind);
+        return std::nullopt;
+    });
+    if(current)return current;
     if(!hasLegacy)return std::nullopt;
     const auto bytes=Storage::ReadMigrationBytes(legacy);
     const auto data=Normalize(kind,Json::parse(bytes));
-    Replace(db,kind,data);
-    auto verified=Project(db,kind);
+    auto verified=Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+        Replace(db,kind,data);return Project(db,kind);
+    });
     if(verified!=data)throw std::runtime_error("Wiki migration verification failed");
     std::error_code ec;
     if(Storage::ReadMigrationBytes(legacy)==bytes)std::filesystem::remove(legacy,ec);
@@ -172,9 +176,7 @@ template<class Fn> inline auto WithDb(const std::string& root,Fn fn) {
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     auto path=Storage::Paths(root).PublicCache();
     std::filesystem::create_directories(path.parent_path());
-    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-    
-    return fn(db);
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,std::move(fn));
 }
 
 }

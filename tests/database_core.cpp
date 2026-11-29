@@ -1407,7 +1407,9 @@ int case_database_core(int, char**) {
         const auto root=scratch.dir.u8string();
         const AlterEgo::Storage::Paths paths(root);
         auto& owner=C::AccountCacheOwner();
+        auto& publicOwner=C::PublicCacheOwner();
         assert(owner.Start(paths.AccountCache()));
+        assert(publicOwner.Start(paths.PublicCache()));
         assert(!C::ReadAchievements(root,"A")&&!std::filesystem::exists(paths.AccountCache()));
         C::AchievementSnapshot progress;progress.fetchedAt=100;
         assert(C::WriteAchievements(root,"A",progress));
@@ -1423,6 +1425,35 @@ int case_database_core(int, char**) {
             assert(!std::filesystem::exists(paths.PublicCache()));
         });caller.join();
         assert(!C::ReadAchievements(root,"B")&&!C::ReadOwnership(root,"B"));
+        // Real public adapters share one connection independently of private evidence.
+        const auto stamp=C::ReferenceSnapshotTime();
+        assert(C::WriteVaultSeason(root,{100,200}));
+        nlohmann::json accepted;
+        assert(C::WriteItemObservations(root,nlohmann::json::array({{{"id",7},{"name","Test item"},{"type","CraftingMaterial"},{"flags",nlohmann::json::array()}}}),stamp,accepted));
+        N::StoreCurrencies(root,nlohmann::json::array({{{"id",1},{"name","Test currency"},{"order",1}}}),stamp);
+        const auto publicThread=C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+            assert(db.Scalar("PRAGMA synchronous")==2);
+            return std::this_thread::get_id();
+        });
+        const auto privateThread=C::WithAccountCache(paths.AccountCache(),DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();});
+        assert(publicThread!=privateThread&&publicThread!=std::this_thread::get_id());
+        std::thread publicCaller([&]{
+            assert(C::ReadVaultSeason(root)->end==200);
+            assert(C::MissingInventoryItemMetadata(root,{7}).empty());
+            assert(!N::MissingCurrencyDefinitions(root,{1}));
+            assert(C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();})==publicThread);
+            assert(N::Read(root).rosters.at("A").count("Character")==1);
+        });publicCaller.join();
+        assert(publicOwner.Close());
+        bool publicClosed=false;
+        try{(void)C::ReadVaultSeason(root);}catch(...){publicClosed=true;}
+        assert(publicClosed);
+        const auto privateOnly=N::Read(root);
+        assert(!privateOnly.metadataError.empty()&&privateOnly.rosters.at("A").count("Character")==1);
+        assert(publicOwner.Start(paths.PublicCache()));
+        assert(C::ReadVaultSeason(root)->end==200);
+        assert(C::MissingInventoryItemMetadata(root,{7}).empty());
+        assert(publicOwner.Close());
         assert(owner.Close());
         bool closed=false;
         try{(void)C::WriteAchievements(root,"B",progress);}catch(...){closed=true;}

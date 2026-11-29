@@ -139,24 +139,25 @@ inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
         
-        Database::Transaction tx(db);
-        const int64_t stamp=d==AchievementDataset::Groups ? data.value("fetch_time",int64_t(0)) :
-            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        {
-            auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
-            q.Bind(1,std::string(DatasetName(d)));
-            if(q.Step() && q.Integer(0)>stamp) return false;
-        }
-        WriteCatalogRows(db,d,data);
-        auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
-        q.Bind(1,std::string(DatasetName(d)));q.Bind(2,stamp);q.Execute();
-        if(nameIndexVerifiedAt>0) {
-            auto verified=db.Prepare("INSERT INTO reference_freshness VALUES('ach_name_index_verified',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=max(saved_at,excluded.saved_at)");
-            verified.Bind(1,nameIndexVerifiedAt);verified.Execute();
-        }
-        tx.Commit();return true;
+            Database::Transaction tx(db);
+            const int64_t stamp=d==AchievementDataset::Groups ? data.value("fetch_time",int64_t(0)) :
+                std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            {
+                auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
+                q.Bind(1,std::string(DatasetName(d)));
+                if(q.Step() && q.Integer(0)>stamp) return false;
+            }
+            WriteCatalogRows(db,d,data);
+            auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
+            q.Bind(1,std::string(DatasetName(d)));q.Bind(2,stamp);q.Execute();
+            if(nameIndexVerifiedAt>0) {
+                auto verified=db.Prepare("INSERT INTO reference_freshness VALUES('ach_name_index_verified',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=max(saved_at,excluded.saved_at)");
+                verified.Bind(1,nameIndexVerifiedAt);verified.Execute();
+            }
+            tx.Commit();return true;
+        });
     } catch(...) { return false; }
 }
 // Canonical per-ID observations reuse the request-start watermark table.
@@ -190,10 +191,11 @@ inline bool WriteAchievementObservations(const std::string& root,const Json& row
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Database::Transaction tx(db);
-        auto committed=StoreAchievementObservations(db,rows,stamp);
-        tx.Commit();accepted=std::move(committed);return true;
+        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            auto committed=StoreAchievementObservations(db,rows,stamp);
+            tx.Commit();accepted=std::move(committed);return true;
+        });
     }catch(...){return false;}
 }
 inline std::map<uint32_t,int64_t> ReadAchievementWatermarks(const std::string& root){
@@ -201,12 +203,13 @@ inline std::map<uint32_t,int64_t> ReadAchievementWatermarks(const std::string& r
     std::lock_guard<std::mutex> lock(PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return out;
-    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::map<uint32_t,int64_t>{
     
-    auto q=db.Prepare("SELECT id,request_at FROM reference_record_watermarks WHERE dataset=?");
-    q.Bind(1,std::string(AchievementDefinitionWatermark));
-    while(q.Step())out.emplace(static_cast<uint32_t>(q.Integer(0)),q.Integer(1));
-    return out;
+        auto q=db.Prepare("SELECT id,request_at FROM reference_record_watermarks WHERE dataset=?");
+        q.Bind(1,std::string(AchievementDefinitionWatermark));
+        while(q.Step())out.emplace(static_cast<uint32_t>(q.Integer(0)),q.Integer(1));
+        return out;
+    });
 }
 inline bool VerifyAchievementIdIndex(const std::string& root,int64_t stamp){
     if(root.empty()||stamp<=0)return false;
@@ -214,10 +217,11 @@ inline bool VerifyAchievementIdIndex(const std::string& root,int64_t stamp){
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Database::Transaction tx(db);
-        auto q=db.Prepare("INSERT INTO reference_freshness VALUES('ach_name_index_verified',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=max(saved_at,excluded.saved_at)");
-        q.Bind(1,stamp);q.Execute();tx.Commit();return true;
+        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            auto q=db.Prepare("INSERT INTO reference_freshness VALUES('ach_name_index_verified',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=max(saved_at,excluded.saved_at)");
+            q.Bind(1,stamp);q.Execute();tx.Commit();return true;
+        });
     }catch(...){return false;}
 }
 // The ordinary names save time is not proof of a complete ArenaNet ID check.
@@ -225,24 +229,28 @@ inline int64_t ReadNameIndexVerification(const std::string& root) {
     std::lock_guard<std::mutex> lock(PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path)) return 0;
-    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->int64_t{
     
-    return db.Scalar("SELECT coalesce((SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'),0)");
+        return db.Scalar("SELECT coalesce((SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'),0)");
+    });
 }
 inline std::optional<Json> ReadCatalog(const std::string& root,AchievementDataset d) {
     {
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         if(std::filesystem::exists(path)) {
-            PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
             
-            Database::Transaction tx(db);
-            auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
-            q.Bind(1,std::string(DatasetName(d)));
-            if(q.Step()) {
-                auto result=ReadCatalogRows(db,d,q.Integer(0));
-                tx.Commit();return result;
-            }
+                Database::Transaction tx(db);
+                auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
+                q.Bind(1,std::string(DatasetName(d)));
+                if(q.Step()) {
+                    auto result=ReadCatalogRows(db,d,q.Integer(0));
+                    tx.Commit();return result;
+                }
+                return std::nullopt;
+            });
+            if(result)return result;
         }
     }
     const auto legacy=Storage::Paths(root).base/(std::string(DatasetName(d))+".json");
