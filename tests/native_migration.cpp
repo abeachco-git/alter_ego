@@ -116,36 +116,28 @@ int case_native_migration(int,char**) {
     assert(recovery.Read().loadouts.loadouts.empty());}
     assert(store.Close());
 
-    // Keep exact flat aquatic conversion coverage independently of discarded
-    // experimental SQLite migrations; persist the resulting current graph.
-    const auto waterRoot=scratch.dir/"water";Native::Paths waterPaths(waterRoot.u8string());
-    fs::create_directories(waterPaths.Library().parent_path());
-    Native::Snapshot old;assert(Native::SplitLegacyExact(legacy,old.loadouts,error));
-    const auto refs=old.loadouts.loadouts.front().refs;
-    C::Find(old.loadouts,"trinkets",refs.at("trinkets"))->data["gear"]["HelmAquatic"]={{"stat_id",1},{"future","retain"}};
-    C::Find(old.loadouts,"runes",refs.at("runes"))->data["gear"]["HelmAquatic"]={{"rune_id",9}};
-    C::Find(old.loadouts,"weapons",refs.at("weapons"))->data["gear"]["WeaponAquaticA"]={{"weapon_type","Trident"},{"stat_id",1}};
-    C::Find(old.loadouts,"sigils",refs.at("sigils"))->data["gear"]["WeaponAquaticA"]={{"sigil_id",10},{"sigil2_id",11}};
-    C::Find(old.loadouts,"infusions",refs.at("infusions"))->data["gear"]["WeaponAquaticA"]={{"infusion_ids",{42,43}},{"infusion_attributes",{"Power",""}},{"infusion_snapshot",true}};
-    old.loadouts.equipment_sets.push_back({"mixed","Mixed",{{"trinkets",refs.at("trinkets")},{"runes",refs.at("runes")}}});
-    for(auto& l:old.loadouts.loadouts){l.equipment_set_id="mixed";l.refs.erase("trinkets");l.refs.erase("runes");}
-    old.loadouts.components["armor"].push_back({"unused","Unused",Json{{"gear",Json{{"HelmAquatic",Json{{"item_id",99}}}}}}});
-    Json beforeWater;assert(C::ToLegacy(old.loadouts,beforeWater,error));
-    auto normalized=old;
-    assert(C::NormalizeAquatic(normalized.loadouts,error));
-    Json afterWater;assert(C::ToLegacy(normalized.loadouts,afterWater,error)&&beforeWater==afterWater);
-    assert(normalized.loadouts.loadouts[0].refs.at("aquatic")==normalized.loadouts.loadouts[1].refs.at("aquatic"));
-    assert(!normalized.loadouts.equipment_sets.front().refs.count("aquatic"));
-    assert(normalized.loadouts.components.at("aquatic").size()==3);
-    assert(normalized.loadouts.loadouts[0].refs.at("weapons")==refs.at("weapons"));
-    assert(!C::Find(normalized.loadouts,"weapons",refs.at("weapons"))->data.contains("gear"));
-    {
-        Native::Repository repo(waterPaths.Library().u8string(),DB::Connection::OpenMode::Create);
-        normalized.revision=repo.Commit(repo.Read(),normalized);
+    // Import supported original-v2 flat aquatic gear directly into Rev 1.
+    const auto waterRoot=scratch.dir/"water";
+    auto water=legacy;
+    for(auto& build:water["builds"]){
+        build["gear"]["HelmAquatic"]={{"stat_id",1},{"future","retain"},{"rune_id",9}};
+        build["gear"]["WeaponAquaticA"]={{"weapon_type","Trident"},{"stat_id",1},
+            {"sigil_id",10},{"sigil2_id",11},{"infusion_ids",{42,43}},
+            {"infusion_attributes",{"Power",""}},{"infusion_snapshot",true}};
     }
+    Write(waterRoot/"build_library.json",water.dump());
     assert(store.Open(waterRoot.u8string(),error));assert(store.Read(snapshot,error));
-    assert(snapshot.revision==normalized.revision&&C::ToJson(snapshot.loadouts)==C::ToJson(normalized.loadouts));
-    store.Close();
+    Json afterWater;assert(C::ToLegacy(snapshot.loadouts,afterWater,error)&&afterWater==water);
+    assert(snapshot.loadouts.loadouts[0].refs.at("aquatic")==snapshot.loadouts.loadouts[1].refs.at("aquatic"));
+    assert(snapshot.loadouts.components.at("aquatic").size()==1);
+    const auto& aquatic=C::Find(snapshot.loadouts,"aquatic",snapshot.loadouts.loadouts[0].refs.at("aquatic"))->data;
+    assert(aquatic.at("gear").at("HelmAquatic").at("future")=="retain");
+    assert(aquatic.at("gear").at("WeaponAquaticA").at("infusion_ids")==Json::array({42,43}));
+    assert(C::ValidateCurrentAquaticOwnership(snapshot.loadouts,error));
+    const auto exactWater=C::ToJson(snapshot.loadouts);
+    assert(store.Close()&&store.Open(waterRoot.u8string(),error)&&store.Read(snapshot,error));
+    assert(C::ToJson(snapshot.loadouts)==exactWater);
+    assert(store.Close());
 
     // An old, foreign, newer or empty database must never be initialized,
     // rebuilt or used as an excuse to import over the user's existing file.
@@ -171,7 +163,7 @@ int case_native_migration(int,char**) {
         catch(const DB::Error&){rejected=true;}
         assert(rejected&&Read(rejectedPaths.Library())==original);
     }
-    const auto freshParts=C::Split(beforeWater.at("builds")[0]);
+    const auto freshParts=C::Split(water.at("builds")[0]);
     assert(freshParts.at("aquatic").at("gear").at("HelmAquatic").at("rune_id")==9);
     assert(freshParts.at("aquatic").at("gear").at("WeaponAquaticA").at("infusion_ids")==Json::array({42,43}));
     assert(C::Split(first).at("aquatic").empty());

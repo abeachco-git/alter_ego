@@ -1,5 +1,6 @@
 #include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
+#include "../src/NativeLibraryEditing.h"
 #include "../src/ComposableSemantics.h"
 #include <cassert>
 #include <chrono>
@@ -227,35 +228,34 @@ int case_composable_loadouts(int, char**) {
             assert(FromJson(ToJson(destination),reimported,error));
             assert(ToJson(reimported)==ToJson(destination));
         }
-        // An explicit empty component reference is still an exact reference;
-        // unrelated metadata edits cannot silently detach it.
+        // Metadata-only native edits preserve an explicit empty companion reference.
         auto empty=companions;
         auto* pet=Find(empty,"pets",empty.loadouts[0].refs.at("pets"));pet->data=Json::object();
         Json emptyFlat;assert(ToLegacy(empty,emptyFlat,error));
+        const auto emptyRef=empty.loadouts[0].refs.at("pets");
         emptyFlat["builds"][0]["notes"]="Metadata only";
-        Document reconciled;
-        assert(Reconcile(empty,emptyFlat,reconciled,error));
-        assert(reconciled.loadouts[0].refs.at("pets")==empty.loadouts[0].refs.at("pets"));
+        assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(empty,emptyFlat["builds"][0],{},error));
+        assert(empty.loadouts[0].refs.at("pets")==emptyRef);
         assert(!Assign(companions,"two","pets",companions.loadouts[0].refs.at("pets"),error));
         Json flat;assert(ToLegacy(companions,flat,error)&&flat["builds"]==legacy["builds"]);
-        // Reconstruct the pre-split graph, retaining shared and unused base IDs.
+        // Current graphs reject old companion ownership, rather than converting it.
         auto old=companions;
-        for(auto& l:old.loadouts)for(const auto& kind:{std::string("pets")}){
-            const auto r=l.refs.find(kind);if(r==l.refs.end())continue;
-            const auto* part=Find(old,kind,r->second);
-            Find(old,"base_build",l.refs.at("base_build"))->data[CompanionField(kind)]=part->data.at(CompanionField(kind));
-            l.refs.erase(r);
-        }
-        old.components.erase("pets");
-        auto unused=*Find(old,"base_build","base_build:one");unused.id="unused";old.components["base_build"].push_back(unused);
-        auto shared=old.loadouts[0];shared.id="shared";shared.metadata["id"]="shared";old.loadouts.push_back(shared);
-        Json prior;assert(ToLegacy(old,prior,error));
-        assert(NormalizeCompanions(old,error));
-        assert(ValidateCurrentCompanionOwnership(old,error));
-        assert(old.loadouts[0].refs.at("pets")==old.loadouts[2].refs.at("pets"));
-        assert(old.components.at("pets").size()==2&&Find(old,"base_build","unused"));
-        assert(ToLegacy(old,flat,error)&&prior==flat);
-        const auto exact=ToJson(old);assert(NormalizeCompanions(old,error)&&ToJson(old)==exact);
+        auto& owner=old.loadouts[0];
+        auto* base=Find(old,"base_build",owner.refs.at("base_build"));
+        base->data["pets"]=Find(old,"pets",owner.refs.at("pets"))->data.at("pets");
+        owner.refs.erase("pets");
+        assert(!ValidateCurrentCompanionOwnership(old,error));
+        Document rejected;
+        assert(!FromJson(ToJson(old),rejected,error));
+        // Shared and unused identities survive current-format round trips.
+        auto current=companions;
+        auto unused=*Find(current,"base_build","base_build:one");unused.id="unused";unused.name="Unused Base";
+        current.components["base_build"].push_back(unused);
+        auto shared=current.loadouts[0];shared.id="shared";shared.metadata["id"]="shared";current.loadouts.push_back(shared);
+        Document reopened;assert(FromJson(ToJson(current),reopened,error));
+        assert(ToJson(current)==ToJson(reopened));
+        assert(reopened.loadouts[0].refs.at("pets")==reopened.loadouts.back().refs.at("pets"));
+        assert(Find(reopened,"base_build","unused"));
         assert(Semantics::ComparisonComponent("Ranger pets","Terrestrial 1")=="pets");
         assert(Semantics::ComparisonComponent("Revenant legends","Aquatic 2")=="legends");
         for(const auto* group:{"Revenant stances","Terrestrial first stance","Terrestrial second stance",
@@ -354,34 +354,28 @@ int case_composable_loadouts(int, char**) {
                                  "Duplicate ID", newPrivateData, error));
     assert(FindLoadout(draftCopy,"one")->refs.at("relic") == "valid:copy");
 
-    // Legacy UI edits detach only the affected shared component.
-    Json oldView;
-    assert(ToLegacy(document,oldView,error));
-    oldView["builds"][1]["relic_id"] = 402;
-    Document reconciled;
-    assert(Reconcile(document,oldView,reconciled,error));
-    assert(Find(reconciled,"relic","relic:one")->data["relic_id"] == 400);
-    assert(ToLegacy(reconciled,reconstructed,error));
-    assert(reconstructed == oldView);
-    assert(reconciled.loadouts[0].fashion_id == "look-123");
-    Json returnToOriginal = oldView;
-    returnToOriginal["builds"][1]["relic_id"] = 400;
-    returnToOriginal["builds"][1]["relic_name"] = "Relic A";
-    Document relinked;
-    assert(Reconcile(reconciled, returnToOriginal, relinked, error));
-    assert(FindLoadout(relinked, "two")->refs.at("relic") ==
-           FindLoadout(relinked, "one")->refs.at("relic"));
-    // The legacy SavedBuild serializer may not understand a newer field.
-    // An edit from that UI must not delete unknown imported metadata.
-    Json olderEditorView = oldView;
-    olderEditorView["builds"][0].erase("future_extension");
-    olderEditorView["builds"][0]["notes"] = "UI edit";
-    Document futureSafe;
-    assert(Reconcile(document, olderEditorView, futureSafe, error));
-    assert(ToLegacy(futureSafe, reconstructed, error));
-    assert(reconstructed["builds"][0]["future_extension"]["hello"] == "world");
-    assert(reconstructed["builds"][0]["notes"] == "UI edit");
-
+    // Native aggregate edits detach only the affected shared component.
+    auto editedGraph=document;
+    Json oldView;assert(ToLegacy(editedGraph,oldView,error));
+    oldView["builds"][1]["relic_id"]=402;
+    assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(editedGraph,oldView["builds"][1],{},error));
+    assert(Find(editedGraph,"relic","relic:one")->data["relic_id"]==400);
+    assert(ToLegacy(editedGraph,reconstructed,error)&&reconstructed==oldView);
+    assert(editedGraph.loadouts[0].fashion_id=="look-123");
+    oldView["builds"][1]["relic_id"]=400;
+    oldView["builds"][1]["relic_name"]="Relic A";
+    assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(editedGraph,oldView["builds"][1],{},error));
+    assert(FindLoadout(editedGraph,"two")->refs.at("relic")==FindLoadout(editedGraph,"one")->refs.at("relic"));
+    // Patch the visible draft against exact stored evidence, as the native editor does.
+    auto futureSafe=document;
+    Json prior;assert(Resolve(futureSafe,*FindLoadout(futureSafe,"one"),prior,error));
+    auto visible=prior;visible.erase("future_extension");
+    auto draft=visible;draft["notes"]="UI edit";
+    auto patched=AlterEgo::NativeLibrary::PatchDraft(prior,visible,draft);
+    assert(AlterEgo::NativeLibrary::PutUnifiedLoadout(futureSafe,patched,{},error));
+    assert(ToLegacy(futureSafe,reconstructed,error));
+    assert(reconstructed["builds"][0]["future_extension"]["hello"]=="world");
+    assert(reconstructed["builds"][0]["notes"]=="UI edit");
 
     // Utility positions may be swapped without a semantic mismatch.
     assert(Semantics::SameUtilities(
