@@ -164,11 +164,23 @@ int case_library_backup(int, char**) {
     assert(individual.available == AlterEgo::Backup::Fashion);
 
     // Merge skips matching IDs, preserves existing values, and adds new entries.
-    Put(FilePath(dst,"build_library.json"),R"({"builds":[{"id":"build-a","name":"Local version"},{"id":"build-b","name":"Local B"}]})");
+    Put(FilePath(dst,"build_library.json"),R"({"builds":[{"id":"build-a","name":"Local version","profession":"Warrior"},{"id":"build-b","name":"Local B","profession":"Guardian"}]})");
     Put(FilePath(dst,"fashion_library.json"),R"({"version":1,"looks":[]})");
     Settings::Save(dst,"settings.json",nlohmann::json{{"show_age",false}});
     Plan plan;
     assert(Prepare(dst, full, Builds|AlterEgo::Backup::Fashion|Other, false, plan, err));
+    // An invalid incoming profession must not reach restore or alter the local graph.
+    {
+        auto bad=full;
+        auto packet=Json::parse(bad.files.at("library.json"));
+        packet["loadouts"]["components"]["base_build"][0]["data"].erase("profession");
+        bad.files["library.json"]=packet.dump();
+        Plan rejected;
+        assert(!Prepare(dst,bad,Builds,false,rejected,err)&&!err.empty());
+        NativeLibrary::Snapshot retained;
+        assert(NativeLibrary::RuntimeStore().Read(retained,err));
+        assert(Composable::ToJson(retained.loadouts)==Composable::ToJson(plan.before.loadouts));
+    }
     assert(plan.buildAdded == 0 && plan.buildSkipped == 1);
     assert(plan.fashionAdded == 1 && plan.fashionSkipped == 0);
     assert(plan.otherSkipped == 1);
