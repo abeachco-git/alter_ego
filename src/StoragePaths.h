@@ -29,11 +29,12 @@ struct Paths {
     std::filesystem::path CacheDirectory() const { return base/"cache"; }
     std::filesystem::path Accounts() const { return ConfigDirectory()/"accounts.db"; }
     std::filesystem::path Library() const { return LibraryDirectory()/"library.db"; }
-    std::filesystem::path LegacyMixedCache() const { return CacheDirectory()/"cache.db"; } // never opened by runtime
     std::filesystem::path Settings() const { return ConfigDirectory()/"settings.db"; }
     std::filesystem::path PublicCache() const { return CacheDirectory()/"public.db"; }
     std::filesystem::path AccountCache() const { return CacheDirectory()/"private.db"; }
     std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }
+    std::filesystem::path Textures() const { return CacheDirectory()/"textures"; }
+    std::filesystem::path WikiImages() const { return CacheDirectory()/"wiki_images"; }
     std::filesystem::path Migration() const { return base/"backups"/"migration"; }
     std::filesystem::path Recovery() const { return base/"backups"/"recovery"; }
     std::filesystem::path CacheQuarantine() const { return base/"backups"/"cache-quarantine"; }
@@ -145,29 +146,5 @@ inline std::string Resolve(const std::string& root, const std::string& name) {
         if (std::filesystem::exists(dest,ec)) return dest.u8string();
         return old.u8string();
     }
-}
-// Rebuildable data needs no recovery archive. Move an old cache only when
-// its destination is absent; retain the old path on a migration failure.
-inline std::string ResolveCache(const std::string& root,const std::string& legacyName,
-                                const std::string& cacheName) {
-    const Paths paths(root);
-    const auto old=paths.base/std::filesystem::u8path(legacyName);
-    const auto dest=paths.CacheDirectory()/std::filesystem::u8path(cacheName);
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
-    std::error_code ec;
-    if(std::filesystem::exists(dest,ec))return dest.u8string();
-    if(ec)return old.u8string();
-    const bool legacy=std::filesystem::exists(old,ec);
-    if(ec)return old.u8string();
-    std::filesystem::create_directories(dest.parent_path(),ec);
-    if(ec)return old.u8string();
-    if(!legacy)return dest.u8string();
-    std::filesystem::rename(old,dest,ec);
-    if(!ec || std::filesystem::exists(dest))return dest.u8string();
-    return old.u8string();
-}
-inline std::string ResolveCache(const std::string& root,const std::string& name) {
-    return ResolveCache(root,name,name);
 }
 } // namespace AlterEgo::Storage

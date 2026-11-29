@@ -166,6 +166,40 @@ inline void StoreVerified(Database::Connection& db,uint32_t id,const Json& row,i
     db.Exec("INSERT OR IGNORE INTO wiki_cache_state VALUES('metadata')");
     tx.Commit();
 }
+// Local-only Wiki source/retry evidence. Raw source is bounded, validated and
+// kept out of a distributable public seed until separately reviewed.
+struct SpecialEventSnapshot { WikiFreshness::Stamp stamp; std::string body; };
+inline SpecialEventSnapshot ReadSpecialEvent(Database::Connection& db,int64_t now) {
+    SpecialEventSnapshot out;
+    auto q=db.Prepare("SELECT success,attempt,body FROM wiki_special_event WHERE singleton=1");
+    if(!q.Step())return out;
+    const auto success=q.Integer(0),attempt=q.Integer(1);
+    auto body=q.Text(2);
+    if(attempt>0&&attempt<=now)out.stamp.attempt=attempt;
+    if(WikiFreshness::ValidSpecialBody(body)){
+        out.body=std::move(body);
+        if(success>0&&success<=now)out.stamp.success=success;
+    }
+    return out;
+}
+// Single-flight caller owns request admission. Never turn a failed attempt
+// into new successful evidence or erase a previously accepted source.
+inline void MarkSpecialEventAttempt(Database::Connection& db,int64_t attempt) {
+    if(attempt<=0)throw std::runtime_error("Invalid Wiki special-event attempt");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=excluded.attempt");
+    q.Bind(1,attempt);q.Execute();
+}
+inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEventSnapshot& value) {
+    if(value.stamp.success<=0||value.stamp.attempt<=0||value.stamp.success<value.stamp.attempt||
+       !WikiFreshness::ValidSpecialBody(value.body))
+        throw std::runtime_error("Invalid Wiki special-event observation");
+    Database::Transaction tx(db);
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=excluded.attempt,body=excluded.body");
+    // A failed attempt write must not prevent the successful response from
+    // being stored. The runtime admits only one special-event worker.
+    q.Bind(1,value.stamp.success);q.Bind(2,value.stamp.attempt);q.Bind(3,value.body);q.Execute();
+    tx.Commit();
+}
 template<class Fn> inline auto WithDb(const std::string& root,Fn fn) {
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     auto path=Storage::Paths(root).PublicCache();

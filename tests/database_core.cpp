@@ -282,6 +282,19 @@ int case_database_core(int, char**) {
         stamp=W::ReadFreshness(db).at(42);
         assert(stamp.success==now+1&&stamp.attempt==now+F::SkinInterval+2);
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="New");
+        assert(W::ReadSpecialEvent(db,now).stamp.success==0);
+        W::MarkSpecialEventAttempt(db,now);
+        assert(W::ReadSpecialEvent(db,now).stamp.attempt==now);
+        const std::string body="== Active events ==\nTest";
+        W::StoreSpecialEventVerified(db,{{now+1,now},body});
+        W::MarkSpecialEventAttempt(db,now+F::SpecialInterval);
+        auto special=W::ReadSpecialEvent(db,now+F::SpecialInterval);
+        assert(special.body==body&&special.stamp.success==now+1&&special.stamp.attempt==now+F::SpecialInterval);
+        failed=false;
+        try{W::StoreSpecialEventVerified(db,{{now+F::SpecialInterval,now+F::SpecialInterval},"invalid"});}catch(...){failed=true;}
+        assert(failed&&W::ReadSpecialEvent(db,now+F::SpecialInterval).body==body);
+        assert(W::ReadSpecialEvent(db,now+F::SpecialInterval).stamp.success==now+1);
+        assert(W::ReadSpecialEvent(db,now-1).stamp.attempt==0);
     }
     {
         namespace W=AlterEgo::WikiEvents;
@@ -749,17 +762,14 @@ int case_database_core(int, char**) {
             catch(const DB::Error&){rejected=true;}
             assert(rejected&&Storage::ReadMigrationBytes(path)==bytes);
         }
-        const auto root=(temp.dir/"mixed-retained").u8string();
+        const auto root=(temp.dir/"public-clean-v1").u8string();
         const Storage::Paths paths(root);
         std::filesystem::create_directories(paths.CacheDirectory());
-        Storage::WriteMigrationBytes(paths.LegacyMixedCache(),"old database");
         assert(Cache::WriteCatalog(root,Cache::AchievementDataset::Names,Cache::Json{{"1","Retain"}},100));
-        assert(Storage::ReadMigrationBytes(paths.LegacyMixedCache())=="old database");
-        assert(Storage::InspectStorage(root).legacyMixedPresent);
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==53);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==54);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
     }
@@ -930,12 +940,6 @@ int case_database_core(int, char**) {
         AlterEgo::Storage::WriteMigrationBytes(orphan.u8string()+"-wal","retain");
         assert(!store.Open(orphanRoot,latest)&&!std::filesystem::exists(orphan));
         assert(AlterEgo::Storage::ReadMigrationBytes(orphan.u8string()+"-wal")=="retain");
-        auto paths=AlterEgo::Storage::Paths(root);
-        AlterEgo::Storage::WriteMigrationBytes(paths.base/"item_cache.json","[]");
-        auto moved=AlterEgo::Storage::ResolveCache(root,"item_cache.json");
-        assert(moved==(paths.CacheDirectory()/"item_cache.json").u8string());
-        assert(AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(moved))=="[]");
-        assert(!std::filesystem::exists(paths.base/"item_cache.json"));
     }
     {
         namespace Cache=AlterEgo::Cache;
@@ -1181,9 +1185,8 @@ int case_database_core(int, char**) {
         Storage::WriteMigrationBytes(paths.Library() ,"durable");
         Storage::WriteMigrationBytes(paths.LibraryDirectory()/"ach_tracked.json","pins");
         Storage::WriteMigrationBytes(paths.ConfigDirectory()/"settings.json","settings");
-        Storage::WriteMigrationBytes(paths.CacheDirectory()/"wiki_images"/"wiki_data.json","metadata");
         Storage::WriteMigrationBytes(paths.CacheDirectory()/"wiki_images"/"42.jpg","image");
-        Storage::WriteMigrationBytes(paths.CacheDirectory()/"wiki_images"/"wiki_failed.json","failures");
+        Storage::WriteMigrationBytes(paths.WikiImages()/"42.preview.json","preview");
         assert(Cache::WriteCharacters(root,J{{"last_updated",100},{"characters",J::array({{{"name","Hero"},{"account_name","A"}}})}}));
         Cache::AchievementSnapshot progress;progress.fetchedAt=100;
         assert(Cache::WriteAchievements(root,"A",progress));
@@ -1217,7 +1220,6 @@ int case_database_core(int, char**) {
         });
         assert(!Cache::Wiki::Write(root,WikiKind::Metadata,J{{"bad",{{"vendor","Bad"}}}}));
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
-        Storage::WriteMigrationBytes(paths.base/"characters.json","stale legacy");
         std::string error;
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Characters,error));
         assert(!Storage::ScheduleMaintenance(root,Storage::CacheOperation::All,error));
@@ -1254,12 +1256,10 @@ int case_database_core(int, char**) {
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!Cache::ReadAchievements(root,"A").has_value());
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
-        assert(!std::filesystem::exists(paths.base/"characters.json"));
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Artwork,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!std::filesystem::exists(paths.CacheDirectory()/"wiki_images"/"42.jpg"));
-        assert(!std::filesystem::exists(paths.CacheDirectory()/"wiki_images"/"wiki_failed.json"));
-        assert(Storage::ReadMigrationBytes(paths.CacheDirectory()/"wiki_images"/"wiki_data.json")=="metadata");
+        assert(!std::filesystem::exists(paths.WikiImages()/"42.preview.json"));
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         assert(Cache::Wiki::Read(root,WikiKind::Failures)==
             (J{{"skins",J::object()},{"currencies",J::object()}}));
@@ -1312,7 +1312,6 @@ int case_database_core(int, char**) {
         assert(paths.AccountCache().filename()=="private.db");
         std::filesystem::create_directories(paths.CacheDirectory());
         AlterEgo::Storage::WriteMigrationBytes(paths.CacheDirectory()/"account.db","previous cache");
-        assert(AlterEgo::Storage::InspectStorage(root).legacyAccountCachePresent);
         assert(AlterEgo::Storage::ReadMigrationBytes(paths.CacheDirectory()/"account.db")=="previous cache");
         assert(!Cache::ReadCharacters(root));
         assert(AlterEgo::Storage::ReadMigrationBytes(paths.base/"characters.json")==legacyData.dump());

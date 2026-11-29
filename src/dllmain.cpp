@@ -86,6 +86,7 @@
 #include "UntrustedInput.h"
 #include "RevisionSnapshot.h"
 #include "WikiFreshness.h"
+#include "WikiMetadataCache.h"
 #include "StoragePaths.h"
 #include "SettingsStore.h"
 #include "GameMemory.h"
@@ -2348,27 +2349,15 @@ static void FetchActiveSpecialEvent() {
         const auto now=static_cast<int64_t>(std::time(nullptr));
         W::Stamp stamp;
         std::string wikitext;
-        const auto cachePath=AlterEgo::Storage::ResolveCache(AlterEgo::GW2API::GetDataDirectory(),"wiki_special_event.json");
+        namespace WC=AlterEgo::Cache::Wiki;
+        const auto root=AlterEgo::GW2API::GetDataDirectory();
         try {
-            std::ifstream cf(cachePath);
-            if(cf.is_open()){
-                nlohmann::json wrap;cf>>wrap;
-                const auto body=wrap.value("body",std::string{});
-                stamp.attempt=wrap.value("attempt",int64_t{0});
-                if(W::ValidSpecialBody(body)){
-                    wikitext=body;stamp.success=wrap.value("ts",int64_t{0});
-                }
-                if(stamp.success<0||stamp.success>now)stamp.success=0;
-                if(stamp.attempt<0||stamp.attempt>now)stamp.attempt=0;
-            }
+            auto snapshot=WC::WithDb(root,[&](auto& db){return WC::ReadSpecialEvent(db,now);});
+            stamp=snapshot.stamp;wikitext=std::move(snapshot.body);
         }catch(...){stamp={};wikitext.clear();}
-        auto persist=[&]{
-            nlohmann::json wrap={{"ts",stamp.success},{"attempt",stamp.attempt},{"body",wikitext}};
-            return WriteFileAtomic(cachePath,wrap.dump());
-        };
         if(W::Due(stamp,now,W::SpecialInterval,W::SpecialRetry)){
             stamp.attempt=now;
-            persist();
+            try{WC::WithDb(root,[&](auto& db){WC::MarkSpecialEventAttempt(db,stamp.attempt);});}catch(...){}
             try{
                 auto response=Skinventory::HttpClient::GetEx(
                     "https://wiki.guildwars2.com/api.php?action=parse&page=Special_event&prop=wikitext&format=json");
@@ -2380,7 +2369,7 @@ static void FetchActiveSpecialEvent() {
                     throw std::runtime_error("Invalid Wiki special event page");
                 AlterEgo::Background::Checkpoint();
                 wikitext=std::move(body);stamp.success=static_cast<int64_t>(std::time(nullptr));
-                persist();
+                try{WC::WithDb(root,[&](auto& db){WC::StoreSpecialEventVerified(db,{stamp,wikitext});});}catch(...){}
             }catch(const AlterEgo::Background::Cancelled&){throw;}
             catch(...){ /* retain last known good, including original success age */ }
         }
@@ -13125,7 +13114,7 @@ void AddonLoad(AddonAPI_t* aApi) {
         std::string dataDir = AlterEgo::GW2API::GetDataDirectory();
         std::string skinDataDir = dataDir + "\\Skinventory";
         try { std::filesystem::create_directories(skinDataDir); } catch (...) {}
-        std::string wikiCacheDir = AlterEgo::Storage::ResolveCache(dataDir, "Skinventory/wiki_cache", "wiki_images");
+        std::string wikiCacheDir = AlterEgo::Storage::Paths(dataDir).WikiImages().u8string();
 
         Skinventory::SkinCache::SetDataDirectory(skinDataDir);
         Skinventory::Commerce::SetDataDirectory(skinDataDir);
@@ -13372,17 +13361,6 @@ static void SyncLoginHistory(){
     g_CharLastLoginSortDirty=true;
 }
 
-// Sanitize an account name to a filename-safe slug (account names contain '.').
-static std::string SanitizeForFilename(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        if (isalnum((unsigned char)c) || c == '-' || c == '_') out += c;
-        else out += '_';
-    }
-    return out;
-}
-
 // Persist g_AchProgress for the given account to disk. Per-account so that
 // switching accounts doesn't clobber the previous account's cache.
 static void SaveAchProgress(const std::string& account) {
@@ -13424,53 +13402,11 @@ static void SaveAchProgress(const std::string& account) {
 static void LoadAchProgress(const std::string& account) {
     if (account.empty()) return;
     const auto root = AlterEgo::GW2API::GetDataDirectory();
-    const auto path = root + "/cache/ach_progress_" + SanitizeForFilename(account) + ".json";
     std::unordered_map<uint32_t, AchProgress> restored;
     int64_t fetchedAt = 0;
     bool valid = false;
     try {
         auto snapshot = AlterEgo::Cache::ReadAchievements(root, account);
-        if (!snapshot) {
-            // Legacy cache is disposable. Import only when the embedded
-            // identity proves this slug belongs to the requested account.
-            std::ifstream file(path, std::ios::binary);
-            if (file.is_open()) {
-                const auto j = nlohmann::json::parse(file);
-                file.close();
-                if (!j.is_object() || !j.contains("entries") || !j["entries"].is_object() ||
-                    !j.contains("account") || j["account"].get<std::string>() != account)
-                    throw std::runtime_error("Unverified legacy achievement cache identity");
-                AlterEgo::Cache::AchievementSnapshot legacy;
-                legacy.fetchedAt = j.value("saved_at", (int64_t)0);
-                for (auto it = j["entries"].begin(); it != j["entries"].end(); ++it) {
-                    AchProgress p;
-                    size_t consumed = 0;
-                    const auto id = std::stoull(it.key(), &consumed);
-                    if (consumed != it.key().size() || id > UINT32_MAX)
-                        throw std::runtime_error("Invalid achievement id");
-                    p.id = static_cast<uint32_t>(id);
-                    const auto& e = it.value();
-                    p.current = e.value("c", 0);
-                    p.max = e.value("m", 0);
-                    p.done = e.value("d", false);
-                    p.repeated = e.value("r", 0);
-                    p.unlocked = e.value("u", true);
-                    if (e.contains("b") && e["b"].is_array())
-                        for (const auto& bit : e["b"])
-                            p.completed_bits.insert(bit.get<uint32_t>());
-                    if (!legacy.entries.emplace(p.id, std::move(p)).second)
-                        throw std::runtime_error("Duplicate achievement id");
-                }
-                // Re-read the authoritative transaction before removing the
-                // old cache, including when a newer snapshot won the race.
-                AlterEgo::Cache::WriteAchievements(root, account, legacy);
-                snapshot = AlterEgo::Cache::ReadAchievements(root, account);
-                if (snapshot) {
-                    std::error_code ec;
-                    std::filesystem::remove(std::filesystem::u8path(path), ec);
-                }
-            }
-        }
         if (snapshot) {
             fetchedAt = snapshot->fetchedAt;
             restored.reserve(snapshot->entries.size());
@@ -18338,8 +18274,6 @@ static void RenderStorageDiagnostics() {
     database("Account registry",snapshot.accounts);
     database("Settings",snapshot.settings);
     database("Public reference cache",snapshot.publicCache);
-    if(snapshot.legacyMixedPresent)ImGui::TextDisabled("Legacy mixed cache retained; not used. Archive manually.");
-    if(snapshot.legacyAccountCachePresent)ImGui::TextDisabled("Previous account.db cache retained; not used. Archive manually.");
     database("Private account cache",snapshot.accountCache);
     database("Trading Post cache",snapshot.market);
     ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",

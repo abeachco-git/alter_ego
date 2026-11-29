@@ -119,8 +119,10 @@ std::string IconManager::GetIconsDir() {
     // This is also where character data and other AlterEgo caches are stored.
     std::string addonDir = GW2API::GetDataDirectory();
     CreateDirectoryA(addonDir.c_str(), NULL);
-    s_IconsDir = AlterEgo::Storage::ResolveCache(addonDir, "icons", "textures");
-    CreateDirectoryA(s_IconsDir.c_str(), NULL);
+    const auto directory=AlterEgo::Storage::Paths(addonDir).Textures();
+    std::error_code ec;
+    std::filesystem::create_directories(directory,ec);
+    s_IconsDir=directory.u8string();
     return s_IconsDir;
 }
 

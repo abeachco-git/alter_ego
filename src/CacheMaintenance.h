@@ -101,48 +101,17 @@ struct Archive {
         for(const auto& name:names)Move(relative/name);
     }
 };
-inline bool JsonPrefix(const std::string& name,const std::string& prefix) {
-    return name.size()>prefix.size()+5 && name.compare(0,prefix.size(),prefix)==0 &&
-        name.compare(name.size()-5,5,".json")==0;
-}
-inline void Legacy(Archive& a,CacheOperation op) {
-    const bool all=op==CacheOperation::All;
-    auto both=[&](const char* name){a.Move(name);a.Move(fs::path("cache")/name);};
-    if(all||op==CacheOperation::Characters)both("characters.json");
-    if(all||op==CacheOperation::AccountProgress) {
-        for(const char* name:{"clears_cache.json","vault_cache.json","owned_skins.json"})both(name);
-        auto account=[](const std::string& name){
-            return JsonPrefix(name,"ach_progress_")||JsonPrefix(name,"clears_cache_")||
-                JsonPrefix(name,"vault_cache_")||JsonPrefix(name,"owned_skins_");
-        };
-        a.Files({},account);a.Files("cache",account);
-        a.Move("Skinventory/owned_skins.json");
-        a.Files("Skinventory",[](const std::string& name){return JsonPrefix(name,"owned_skins_");});
-    }
-    if(all||op==CacheOperation::AchievementCatalog)
-        for(const char* name:{"ach_name_index.json","ach_waypoints.json","hero_challenges.json",
-                             "ach_defs.json","ach_groups.json"})both(name);
-    if(all||op==CacheOperation::PublicCatalog) {
-        for(const char* name:{"spec_cache.json","trait_cache.json","skill_cache.json","itemstat_cache.json",
-                             "dye_cache.json","item_cache.json","item_name_cache.json","skin_cache.json",
-                             "wiki_special_event.json"})both(name);
-        for(const char* name:{"Skinventory/skin_cache.json","Skinventory/item_map_v2.json",
-                             "Skinventory/item_map.json"})a.Move(name);
-    }
-    if(all||op==CacheOperation::Market){a.Move("Skinventory/price_cache_v2.json");a.Move("Skinventory/price_cache.json");}
-    if(all) {a.Move("icons");a.Move("Skinventory/wiki_cache");}
-}
 inline void Artwork(Archive& a) {
-    a.Move("cache/textures");a.Move("icons");
+    const Paths paths(a.base.u8string());
+    a.Move(paths.Textures().lexically_relative(a.base));
     auto image=[](const std::string& name){
         const auto dot=name.find_last_of('.');
         if(dot==std::string::npos)return false;
         const auto ext=name.substr(dot);
-        return ext==".png"||ext==".jpg"||ext==".jpeg"||name=="wiki_failed.json"||
+        return ext==".png"||ext==".jpg"||ext==".jpeg"||
             (name.size()>13&&name.compare(name.size()-13,13,".preview.json")==0);
     };
-    a.Files("cache/wiki_images",image);
-    a.Files("Skinventory/wiki_cache",image);
+    a.Files(paths.WikiImages().lexically_relative(a.base),image);
 }
 inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     if(!fs::exists(path))return;
@@ -160,7 +129,7 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     case CacheOperation::PublicCatalog:
         // Item identities are shared by metadata and Commerce. Invalidate them
         // together; account ownership remains independent of catalog records.
-        db.Exec("DELETE FROM wiki_event_starts; DELETE FROM wiki_event_snapshot; DELETE FROM reference_freshness WHERE dataset IN ('wiki_event_timers','wiki_event_timers_attempt');"
+        db.Exec("DELETE FROM wiki_special_event; DELETE FROM wiki_event_starts; DELETE FROM wiki_event_snapshot; DELETE FROM reference_freshness WHERE dataset IN ('wiki_event_timers','wiki_event_timers_attempt');"
                 "DELETE FROM public_vault_season; DELETE FROM public_item_index; DELETE FROM public_upgrade_items; DELETE FROM public_vault_objectives; DELETE FROM public_pets; DELETE FROM public_legends; DELETE FROM public_professions; DELETE FROM reference_freshness WHERE dataset GLOB 'public_profession_*';"
                 "DELETE FROM reference_freshness WHERE dataset IN ('public_upgrades','public_upgrades_attempt','public_vault','public_vault_attempt','public_pets','public_pets_attempt','public_legends','public_legends_attempt','public_stats','public_stats_attempt','public_dyes','public_dyes_attempt','public_item_discovery','public_item_discovery_attempt','public_skins','public_skins_attempt');"
                 "DELETE FROM commerce_skin_items; DELETE FROM commerce_item_name_ids; DELETE FROM commerce_vendor_prices;"
@@ -228,7 +197,6 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                 // Atomic rename of the canonical cache, including any SQLite
                 // rollback/WAL sidecars. Never open a corrupt DB to clear it.
                 archive.Move("cache");
-                MaintenanceDetail::Legacy(archive,*op);
             } else if(*op==CacheOperation::Market) {
                 // Startup only: quarantine the classified file and its recovery
                 // sidecars; no public/private DB is opened or changed.
@@ -236,9 +204,7 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                     CheckMaintenancePath(base,name);
                 for(const auto* name:{"cache/market.db","cache/market.db-wal","cache/market.db-shm","cache/market.db-journal"})
                     archive.Move(name);
-                MaintenanceDetail::Legacy(archive,*op);
             } else if(MaintenanceDetail::PrivateOperation(*op)){
-                MaintenanceDetail::Legacy(archive,*op);
                 CheckMaintenancePath(base,paths.AccountCache().lexically_relative(paths.base));
                 MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),*op);
             } else if(*op==CacheOperation::Artwork) {
@@ -246,7 +212,6 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                 CheckMaintenancePath(base,"cache/public.db");
                 MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
             } else {
-                MaintenanceDetail::Legacy(archive,*op);
                 CheckMaintenancePath(base,"cache/public.db");
                 MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
             }

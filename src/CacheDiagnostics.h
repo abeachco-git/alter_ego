@@ -20,8 +20,6 @@ struct DatabaseDiagnostic {
 };
 struct CacheDiagnostics {
     DatabaseDiagnostic library,publicCache,accounts,settings,market,accountCache;
-    bool legacyMixedPresent=false;
-    bool legacyAccountCachePresent=false;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
     uintmax_t artworkBytes=0;
@@ -108,6 +106,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Dyes","SELECT count(*) FROM reference_dyes","dye_cache"},
                 {"Currency definitions","SELECT count(*) FROM native_currencies",nullptr},
                 {"Wiki event timer starts","SELECT count(*) FROM wiki_event_starts","wiki_event_timers"},
+                {"Wiki special event source","SELECT count(*) FROM wiki_special_event WHERE success>0",nullptr},
                 {"Wiki acquisition metadata","SELECT count(*) FROM wiki_skin_metadata",nullptr},
                 {"Wiki skin failures","SELECT count(*) FROM wiki_skin_failures",nullptr},
                 {"Wiki currency failures","SELECT count(*) FROM wiki_currency_failures",nullptr}
@@ -120,6 +119,8 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                     fresh.Bind(1,std::string(e.freshness));
                     if(fresh.Step())row.refreshedAt=fresh.Integer(0);
                     fresh.Reset();
+                } else if(row.label=="Wiki special event source") {
+                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(success),0) FROM wiki_special_event");
                 } else if(row.label=="Public Vault season") {
                     row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(verified_at),0) FROM public_vault_season");
                 }
@@ -175,10 +176,9 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::SchemaVersion,false,out.datasets);
     }
-    {std::error_code ec;out.legacyMixedPresent=std::filesystem::exists(paths.LegacyMixedCache(),ec);ec.clear();out.legacyAccountCachePresent=std::filesystem::exists(paths.CacheDirectory()/"account.db",ec);}
     out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);
-    out.artworkBytes=ArtworkSize(paths.CacheDirectory()/"textures",out.artworkComplete)+
-        ArtworkSize(paths.CacheDirectory()/"wiki_images",out.artworkComplete);
+    out.artworkBytes=ArtworkSize(paths.Textures(),out.artworkComplete)+
+        ArtworkSize(paths.WikiImages(),out.artworkComplete);
     out.inspectedAt=std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     return out;

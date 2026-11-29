@@ -140,6 +140,10 @@ CREATE TABLE public_legends(code INTEGER PRIMARY KEY CHECK(code BETWEEN 1 AND 25
     heal INTEGER CHECK(heal BETWEEN 0 AND 4294967295),
     elite INTEGER CHECK(elite BETWEEN 0 AND 4294967295),
     utilities_known INTEGER NOT NULL DEFAULT 0 CHECK(utilities_known IN (0,1))) STRICT;
+CREATE TABLE wiki_special_event(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    success INTEGER NOT NULL CHECK(success>=0), attempt INTEGER NOT NULL CHECK(attempt>=0),
+    body TEXT NOT NULL CHECK(length(CAST(body AS BLOB))<=4194304),
+    CHECK((success=0 AND body='') OR (success>0 AND length(body)>0))) STRICT;
 CREATE TABLE wiki_event_starts(label TEXT NOT NULL CHECK(length(label)>0),
     minute INTEGER NOT NULL CHECK(minute BETWEEN 0 AND 1439), PRIMARY KEY(label,minute)) STRICT;
 CREATE TABLE wiki_event_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
