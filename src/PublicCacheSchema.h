@@ -271,7 +271,7 @@ CREATE INDEX commerce_item_skins ON commerce_skin_items(item_id);
 CREATE INDEX reference_items_name ON reference_items(name);
 )SQL");
 }
-inline std::mutex& PublicCacheMutex(){static std::mutex mutex;return mutex;}
+inline std::mutex& PublicCacheMutex(){Database::RequireOutsideRepository();static std::mutex mutex;return mutex;}
 // Session-local invalidation token, NOT a verified retrieval watermark.
 // All runtime catalog mutation and inventory publication share PublicCacheMutex.
 // Rollback or reopening may conservatively invalidate; neither authorizes new

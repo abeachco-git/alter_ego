@@ -12,6 +12,19 @@
 #include <utility>
 
 namespace AlterEgo::Database {
+// A repository command must never synchronously enter another owner (or
+// re-enter itself). Reject before acquiring any caller-side owner/gate lock.
+inline thread_local bool InRepositoryCommand=false;
+inline void RequireOutsideRepository(){
+    if(InRepositoryCommand)throw std::logic_error("Synchronous repository re-entry is forbidden");
+}
+class RepositoryCommandScope {
+public:
+    RepositoryCommandScope(){RequireOutsideRepository();InRepositoryCommand=true;}
+    ~RepositoryCommandScope(){InRepositoryCommand=false;}
+    RepositoryCommandScope(const RepositoryCommandScope&)=delete;
+    RepositoryCommandScope& operator=(const RepositoryCommandScope&)=delete;
+};
 // Persistent thread-affine resource owner. Unlike the one-shot Background
 // worker group, the resource lives on this dedicated thread across commands.
 // Commands may only do repository work, never call hosts or another owner.
@@ -41,7 +54,7 @@ template<class Resource> class RepositoryWorker {
                 if(commands_.empty()&&stopping_)break;
                 command=std::move(commands_.front());commands_.pop_front();
             }
-            try{command->invoke(resource);}
+            try{RepositoryCommandScope scope;command->invoke(resource);}
             catch(...){command->done.set_exception(std::current_exception());continue;}
             command->done.set_value();
         }
@@ -51,6 +64,7 @@ template<class Resource> class RepositoryWorker {
     // Keep queue admission, completion and exception transport identical
     // for void and every owned return type.
     void Submit(Command fn){
+        RequireOutsideRepository();
         auto command=std::make_shared<Pending>(std::move(fn));
         auto future=command->done.get_future();
         {

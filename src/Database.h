@@ -130,13 +130,26 @@ public:
                         SyncMode syncMode = SyncMode::Full) {
         if(syncMode==SyncMode::Normal&&journalMode!=JournalMode::Wal)
             throw Error(SQLITE_MISUSE,"NORMAL synchronization requires WAL");
-        const bool mayInitialize = expected && mode == OpenMode::Create &&
-            !std::filesystem::exists(std::filesystem::u8path(utf8Path));
-        if(mayInitialize){
+        // Classified databases must be regular files (or genuinely absent).
+        // A dangling symlink is not absence; SQLite must not follow it and
+        // initialize an unintended target. Inspect recovery sidecars too.
+        bool mayInitialize=false;
+        if(expected){
+            const auto path=std::filesystem::u8path(utf8Path);
+            const auto regularOrMissing=[](const std::filesystem::path& p){
+                std::error_code ec;const auto status=std::filesystem::symlink_status(p,ec);
+                if(ec==std::errc::no_such_file_or_directory)return false;
+                if(ec)throw Error(SQLITE_CANTOPEN,"Cannot inspect classified database path");
+                if(status.type()==std::filesystem::file_type::not_found)return false;
+                if(!std::filesystem::is_regular_file(status))
+                    throw Error(SQLITE_CANTOPEN,"Classified database path is not a regular file");
+                return true;
+            };
+            const bool exists=regularOrMissing(path);
+            mayInitialize=mode==OpenMode::Create&&!exists;
             for(const auto* suffix:{"-wal","-shm","-journal"}){
-                auto sidecar=std::filesystem::u8path(utf8Path);sidecar+=suffix;
-                const auto status=std::filesystem::symlink_status(sidecar);
-                if(std::filesystem::exists(status)||std::filesystem::is_symlink(status))
+                auto sidecar=path;sidecar+=suffix;
+                if(regularOrMissing(sidecar)&&!exists)
                     throw Error(SQLITE_NOTADB,"Existing database recovery sidecar retained; archive manually");
             }
         }

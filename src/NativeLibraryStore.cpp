@@ -220,6 +220,7 @@ bool SplitLegacyExact(const Json& legacy,Composable::Document& output,std::strin
 }
 
 bool Store::Open(const std::string& directory,std::string& error) {
+    Database::RequireOutsideRepository();
     std::lock_guard<std::mutex> lock(mutex_);error.clear();
     if(loaded_&&directory_==directory) return true;
     if(!CloseUnlocked(&error))return false;
@@ -232,11 +233,13 @@ bool Store::Open(const std::string& directory,std::string& error) {
     } catch(const std::exception& e){error=e.what();worker_.reset();return false;}
 }
 bool Store::Read(Snapshot& snapshot,std::string& error) {
+    Database::RequireOutsideRepository();
     std::lock_guard<std::mutex> lock(mutex_);error.clear();
     if(!loaded_){error="Native library is not open";return false;}
     snapshot=snapshot_;return true;
 }
 bool Store::Commit(const Snapshot& before,Snapshot after,std::string& error) {
+    Database::RequireOutsideRepository();
     std::lock_guard<std::mutex> lock(mutex_);error.clear();
     if(!loaded_){error="Native library is not open";return false;}
     if(before.revision!=snapshot_.revision){error="Library changed; reopen the edit";return false;}
@@ -246,6 +249,7 @@ bool Store::Commit(const Snapshot& before,Snapshot after,std::string& error) {
     }catch(const std::exception& e){error=e.what();return false;}
 }
 bool Store::Backup(const std::string& destination,std::string& error) {
+    Database::RequireOutsideRepository();
     std::lock_guard<std::mutex> lock(mutex_);error.clear();
     if(!loaded_){error="Native library is not open";return false;}
     try {
@@ -280,6 +284,7 @@ bool Store::CloseUnlocked(std::string* error){
     return ok;
 }
 bool Store::Close(std::string* error) {
+    Database::RequireOutsideRepository();
     std::lock_guard<std::mutex> lock(mutex_);
     if(error)error->clear();
     return CloseUnlocked(error);

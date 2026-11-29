@@ -29,6 +29,8 @@ The native public item seed fixture exercises the same compiled item and Commerc
 
 Inventory public-generation tests cover actual public item commits, unrelated Vault writes, aborted item writes, malformed details, missing public owner and reopen without changing authenticated quantities or scope timestamps. The runtime publication fence holds the public gate through its local join; live cache-only demand/diagnostic acceptance remains outstanding. Exact-commit verification passed in #992.
 
+Owner lifecycle regressions in database_core reject nested same/cross-owner waits before cache/owner gate acquisition, preserve service after rejection, reject classified non-regular sidecars/dangling links without initialization, and distinguish failed credential compensation from successful rollback. Native Inventory identity fixtures check matching authoritative roster proof versus missing/mismatched private names. Live Credential Manager failure/removal and private publication failure/recovery remain acceptance checks.
+
 Repository worker cleanup tests cover move-only callables/results, void commands, non-standard exception transport, concurrent callers, continued service and resource destruction on the owning thread. Existing connection-owner rollback/reopen, path isolation, close and restart tests remain unchanged. Exact-commit verification passed in #991.
 
 Wiki preview storage tests exercise typed source validation, older revision rejection, reopen, retention on invalid write, independence from catalog reset, artwork reset and rejection of obsolete flat failure input without dropping existing rows. Exact-commit verification passed in #990; live preview texture and refresh acceptance remain required.

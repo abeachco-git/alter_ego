@@ -98,6 +98,9 @@ template<class Edit,class Project> auto EditRegistryProjection(const std::filesy
 // Local Credential Manager operations deliberately retain the existing
 // write-before-commit compensation contract under the credential gate.
 // No credential bytes enter SQL; no HTTP or host callbacks occur here.
+struct CredentialCompensationFailed : std::runtime_error {
+    CredentialCompensationFailed():std::runtime_error("Credential rollback failed"){}
+};
 template<class SaveCredential,class RestoreCredential> bool CommitAccountLink(
     Database::Connection& db,const std::string& id,const std::string& name,
     const std::string& label,const std::string& permissions,SaveCredential save,RestoreCredential restore){
@@ -105,7 +108,13 @@ template<class SaveCredential,class RestoreCredential> bool CommitAccountLink(
     auto q=db.Prepare("INSERT INTO accounts VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,label=excluded.label,permissions=excluded.permissions");
     q.Bind(1,id);q.Bind(2,name);q.Bind(3,label);q.Bind(4,permissions);q.Execute();
     if(!save())return false;
-    try{tx.Commit();}catch(...){restore();throw;}
+    try{tx.Commit();}catch(...){
+        // A failed compensating write is not a successful rollback. The
+        // caller must fence the affected credential rather than re-admit it.
+        try{if(!restore())throw CredentialCompensationFailed{};}
+        catch(...){throw CredentialCompensationFailed{};}
+        throw;
+    }
     return true;
 }
 // Caller owns a consistent transaction or serial account-registry access.

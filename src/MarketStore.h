@@ -93,6 +93,7 @@ class Store {
 public:
     ~Store(){Close();}
     bool Open(const std::string& root,Prices& out){
+        Database::RequireOutsideRepository();
         std::lock_guard<std::mutex> lock(mutex_);
         if(!CloseUnlocked()||root.empty())return false;
         try{
@@ -107,6 +108,7 @@ public:
         }catch(...){CloseUnlocked();return false;}
     }
     bool Write(const Prices& rows){
+        Database::RequireOutsideRepository();
         if(rows.empty())return true;
         if(!Valid(rows))return false;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -123,6 +125,6 @@ public:
             return true;
         }catch(...){return false;}
     }
-    bool Close(){std::lock_guard<std::mutex> lock(mutex_);return CloseUnlocked();}
+    bool Close(){Database::RequireOutsideRepository();std::lock_guard<std::mutex> lock(mutex_);return CloseUnlocked();}
 };
 } // namespace AlterEgo::Market

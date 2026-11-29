@@ -16,6 +16,7 @@ template<class Resource> class ConnectionOwner {
     std::unique_ptr<RepositoryWorker<Resource>> worker_;
 public:
     bool Start(const std::filesystem::path& path){
+        RequireOutsideRepository();
         std::lock_guard<std::mutex> lock(mutex_);
         if(state_==State::Active)return false;
         state_=State::Closed;
@@ -31,8 +32,10 @@ public:
         using R=std::invoke_result_t<Fn,Resource&>;
         static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R>,
                       "Repository commands return owned values");
+        RequireOutsideRepository();
         std::lock_guard<std::mutex> lock(mutex_);
         if(state_==State::Offline){
+            RepositoryCommandScope scope;
             Resource db(path.u8string(),mode);
             return fn(db);
         }
@@ -49,6 +52,7 @@ public:
         });
     }
     bool Close(){
+        RequireOutsideRepository();
         std::lock_guard<std::mutex> lock(mutex_);
         state_=State::Closed;
         bool ok=true;

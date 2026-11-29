@@ -42,6 +42,11 @@ public:
         ++attempts_;last_=now;hasAttempt_=true;return true;
     }
 };
+// The registry is the roster authority; a private projection alone cannot
+// qualify an observed name. A successful empty roster is still known.
+inline bool RosterMatches(const std::optional<RosterEvidence>& verified,const std::optional<std::set<std::string>>& cached){
+    return verified&&cached&&ValidRoster(*verified)&&verified->names==*cached;
+}
 inline Bindings CurrentBindings(const State& state){
     Bindings result;
     if(!state.initialized)return result;

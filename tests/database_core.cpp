@@ -96,6 +96,15 @@ int case_database_core(int, char**) {
             });
             for(auto& caller:callers)caller.join();
             assert(worker.Call([](auto& state){return state->count;})==256);
+            DB::RepositoryWorker<int> other;
+            assert(worker.Call([&](auto&){
+                bool same=false,cross=false,gate=false;
+                try{worker.Call([](auto&){});}catch(const std::logic_error&){same=true;}
+                try{other.Call([](auto&){});}catch(const std::logic_error&){cross=true;}
+                try{(void)AlterEgo::Cache::AccountCacheMutex();}catch(const std::logic_error&){gate=true;}
+                return same&&cross&&gate;
+            }));
+            assert(other.Call([](auto& state){state=std::make_unique<int>(7);return *state;})==7);
             assert(destroyed==std::thread::id{});
         }
         assert(destroyed==ownerId);
@@ -110,6 +119,22 @@ int case_database_core(int, char**) {
         try{DB::Connection db(path,M::Create,std::nullopt,J::Delete,S::Normal);}
         catch(const DB::Error&){rejected=true;}
         assert(rejected&&!std::filesystem::exists(path));
+        // An expected owner must not create a dangling symlink target or
+        // follow a non-regular sidecar. Windows test hosts may disallow symlinks.
+        const auto link=scratch.dir/"dangling.db",target=scratch.dir/"target.db";
+        std::error_code ec;std::filesystem::create_symlink(target,link,ec);
+        if(!ec){
+            bool blocked=false;
+            try{DB::Connection db(link.u8string(),M::Create,DB::Connection::ExpectedSchema{1234,1});}
+            catch(const DB::Error&){blocked=true;}
+            assert(blocked&&!std::filesystem::exists(target)&&std::filesystem::is_symlink(link));
+        }
+        auto sidecar=std::filesystem::u8path(path);sidecar+="-wal";
+        std::filesystem::create_directory(sidecar);
+        bool blocked=false;
+        try{DB::Connection db(path,M::Create,DB::Connection::ExpectedSchema{1234,1});}
+        catch(const DB::Error&){blocked=true;}
+        assert(blocked&&!std::filesystem::exists(path));std::filesystem::remove(sidecar);
         {DB::Connection db(path,M::Create,std::nullopt,J::Wal);
          assert(db.Scalar("PRAGMA synchronous")==2);
          db.Exec("CREATE TABLE marker(id INTEGER PRIMARY KEY);INSERT INTO marker VALUES(1)");}
@@ -154,6 +179,11 @@ int case_database_core(int, char**) {
         assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
             return db.Scalar("SELECT fetched_at FROM achievement_snapshots");
         })==10);
+        assert(owner.Call(path,DB::Connection::OpenMode::Existing,[&](DB::Connection&){
+            try{owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection&){});}
+            catch(const std::logic_error&){return true;}
+            return false;
+        }));
         bool wrongPath=false;
         try{owner.Call(scratch.dir/"other.db",DB::Connection::OpenMode::Create,[](DB::Connection&){});}
         catch(...){wrongPath=true;}
@@ -2280,9 +2310,9 @@ int case_database_core(int, char**) {
         std::string credential;
         auto thread=I::WithRegistry(path,M::Create,[&](DB::Connection& db){
             assert(db.Scalar("PRAGMA synchronous")==2);
-            assert(!I::CommitAccountLink(db,"A","Account","Label","[]",[]{return false;},[]{assert(false);}));
+            assert(!I::CommitAccountLink(db,"A","Account","Label","[]",[]{return false;},[]{assert(false);return false;}));
             assert(db.Scalar("SELECT count(*) FROM accounts")==0);
-            assert(I::CommitAccountLink(db,"A","Account","Label","[]",[&]{credential="first";return true;},[]{assert(false);}));
+            assert(I::CommitAccountLink(db,"A","Account","Label","[]",[&]{credential="first";return true;},[]{assert(false);return false;}));
             // Fixture-only deferred constraint causes a failure at COMMIT.
             db.Exec("CREATE TABLE test_fault(id TEXT REFERENCES accounts(id) DEFERRABLE INITIALLY DEFERRED)");
             return std::this_thread::get_id();
@@ -2293,9 +2323,20 @@ int case_database_core(int, char**) {
             I::CommitAccountLink(db,"A","Changed","Label","[]",[&]{
                 db.Exec("INSERT INTO test_fault VALUES('missing')");
                 credential="second";return true;
-            },[&]{credential="first";compensated=true;});
+            },[&]{credential="first";compensated=true;return true;});
         });}catch(...){failed=true;}
         assert(failed&&compensated&&credential=="first");
+        bool compensationFailed=false;
+        try{I::WithRegistry(path,M::Existing,[&](DB::Connection& db){
+            I::CommitAccountLink(db,"A","Changed","Label","[]",[&]{
+                db.Exec("INSERT INTO test_fault VALUES('missing')");credential="second";return true;
+            },[]{return false;});
+        });}catch(const I::CredentialCompensationFailed&){compensationFailed=true;}
+        assert(compensationFailed&&credential=="second");
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){
+            return db.Scalar("SELECT count(*) FROM accounts WHERE name='Account'")==1&&db.Scalar("SELECT count(*) FROM test_fault")==0;
+        }));
+        credential="first"; // explicit repair fixture
         std::thread caller([&]{
             const auto next=I::EditRegistryProjection(path,M::Existing,
                 [](DB::Connection& db){db.Exec("UPDATE accounts SET label='updated' WHERE id='A'");return true;},

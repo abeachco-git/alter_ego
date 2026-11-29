@@ -248,7 +248,7 @@ CREATE TABLE activity_scopes(
 CREATE INDEX native_inventory_item_lookup ON native_inventory_slots(item_id,account);
 )SQL");
 }
-inline std::mutex& AccountCacheMutex(){static std::mutex mutex;return mutex;}
+inline std::mutex& AccountCacheMutex(){Database::RequireOutsideRepository();static std::mutex mutex;return mutex;}
 class AccountCacheConnection final : public Database::Connection {
 public:
     explicit AccountCacheConnection(const std::string& path,OpenMode mode)
