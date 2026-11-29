@@ -4,7 +4,7 @@ Alter Ego runs locally inside Guild Wars 2 through Raidcore Nexus. Its account f
 
 ## Credentials and local data
 
-- API keys are entered explicitly in Nexus addon options and stored in Windows Credential Manager. Authenticated API requests send the key as an HTTPS authorization header to `api.guildwars2.com`. The account registry stores account identifiers, display names and granted permissions separately.
+- API keys are entered explicitly in Nexus addon options and stored in Windows Credential Manager. Authenticated API requests send the key as an HTTPS authorization header to `api.guildwars2.com`. The account registry stores account identifiers, display names and granted permissions separately. A pending credential-update marker contains the account identifier only, never the API key; interrupted updates require repair or unlink before authenticated requests resume.
 - The local addon folder contains saved loadouts, Fashion, settings, login history, account and character metadata, retrieved equipment and inventory (including source appearance and material categories), wallet and uncollected delivery balances, guild data (including stash section capacity and coins), unlocks, progression, and cached reference material. Local SQLite databases and exports are not application-level encrypted.
 - The addon reads local game identity and specialization information and uses a version-sensitive game-memory integration for character roster/location and explicit Fast Load. This is not a remote game-memory service.
 - No dedicated analytics or automatic crash-report upload was identified in the reviewed addon request paths. Nexus, the game, Windows and remote services operate independently and may have their own diagnostics or logging.

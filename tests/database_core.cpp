@@ -2566,6 +2566,25 @@ int case_database_core(int, char**) {
         assert(!retained->contains("selected_character_ref")&&retained->at("legacy_selected_character")==session.at("selected_character_ref"));
         S::Save(root,"session.json",{{"main_tab",3}});
         assert(S::Load(root,"session.json")->at("legacy_selected_character")==session.at("selected_character_ref"));
+        // A cleared optional object may still contain unknown extensions.
+        // Save must retain those extensions without reviving its typed identity.
+        const nlohmann::json future={{"opaque",nlohmann::json::array({1,"two"})}};
+        auto extended=session;
+        extended["selected_character_ref"]["future_selection"]=future;
+        extended["compare_character_ref"]={{"account","A"},{"local_id",int64_t(42)},{"future_compare",future}};
+        S::Replace(root,{{"session.json",extended}});
+        S::Save(root,"session.json",{{"main_tab",4}});
+        retained=S::Load(root,"session.json");
+        assert(retained->at("selected_character_ref")==nlohmann::json({{"future_selection",future}}));
+        assert(retained->at("compare_character_ref")==nlohmann::json({{"future_compare",future}}));
+        assert(!AlterEgo::CharacterIdentity::DecodeSelection(retained->at("selected_character_ref")));
+        assert(!AlterEgo::CharacterIdentity::DecodeSelection(retained->at("compare_character_ref")));
+        S::Save(root,"session.json",{{"main_tab",5}});
+        retained=S::Load(root,"session.json");
+        assert(retained->at("legacy_selected_character")==extended.at("selected_character_ref"));
+        assert(retained->at("selected_character_ref").at("future_selection")==future);
+        S::Replace(root,{{"session.json",nlohmann::json{{"main_tab",6}}}});
+        assert(!S::Load(root,"session.json")->contains("selected_character_ref"));
         const nlohmann::json ranks=nlohmann::json::array({{{"account","A"},{"character","Hero"},{"created","2015-02-03T04:05:06Z"},{"profession","Warrior"},{"race","Human"},{"rank",2}}});
         S::Replace(root,{{"char_sort.json",nlohmann::json{{"sort_mode",1},{"custom_order_refs",ranks}}}});
         S::Save(root,"char_sort.json",{{"sort_mode",2}});

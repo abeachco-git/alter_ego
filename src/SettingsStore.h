@@ -124,7 +124,16 @@ inline void MergeUnknown(const Fields& fields,Json& target,const Json& prior,con
     for(const auto& [key,value]:prior.items()){
         const auto kind=Kind(fields,parent,key);
         if(!kind||kind=='x'){if(!target.contains(key))target[key]=value;}
-        else if(kind=='o'&&target.contains(key))MergeUnknown(fields,target[key],value,Path(parent,key));
+        else if(kind=='o'){
+            if(target.contains(key))MergeUnknown(fields,target[key],value,Path(parent,key));
+            else {
+                // The current UI may intentionally clear an optional typed object.
+                // Retain only its unknown descendants, never the old typed values.
+                Json retained=Json::object();
+                MergeUnknown(fields,retained,value,Path(parent,key));
+                if(!retained.empty())target[key]=std::move(retained);
+            }
+        }
     }
 }
 // Inactive original selections never become live character identities.
@@ -136,8 +145,17 @@ inline void PreserveSessionEvidence(Json& target,const Json& prior){
     if(prior.contains("selected_char_account")&&!target.contains("selected_char_account"))
         target["selected_char_account"]=prior.at("selected_char_account");
     const auto old=prior.find("selected_character_ref");
-    if(old!=prior.end()&&!CharacterIdentity::DecodeSelection(*old))
-        target["legacy_selected_character"]=*old;
+    if(old!=prior.end()&&!CharacterIdentity::DecodeSelection(*old)){
+        // An extension-only shell left by MergeUnknown is not a new
+        // selection; do not let it overwrite archived identity evidence.
+        bool typed=false;
+        if(old->is_object())for(const auto& [key,value]:old->items()){
+            (void)value;
+            if(Kind(Schema().at("session.json"),"selected_character_ref",key))typed=true;
+        }
+        if(typed||!target.contains("legacy_selected_character"))
+            target["legacy_selected_character"]=*old;
+    }
 }
 inline Json& ObjectAt(Json& doc,const std::string& path){
     if(path.empty())return doc;
