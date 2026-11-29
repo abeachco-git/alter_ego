@@ -122,6 +122,103 @@ inline void VerifyStoredCompanions(Database::Connection& db){
     RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT code FROM public_legend_utilities GROUP BY code HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>64)")==0,
                 "Invalid stored legend utility ordinals");
 }
+// Validate ordered source children before readers normalize their ordinals.
+inline void VerifyChildOrdinals(Database::Connection& db,const char* table,const char* owner,size_t bound){
+    // All identifiers come from the fixed call sites below, never a candidate.
+    const auto sql=std::string("SELECT count(*) FROM (SELECT ")+owner+" FROM "+table+
+        " GROUP BY "+owner+" HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>"+std::to_string(bound)+")";
+    RequireSeed(db.Scalar(sql.c_str())==0,"Invalid stored child ordinals");
+}
+inline void VerifyStoredReferenceRows(Database::Connection& db){
+    for(bool skill:{false,true}){
+        auto q=db.Prepare(skill?"SELECT facts,optional_metadata FROM reference_skills":"SELECT facts,optional_metadata FROM reference_traits");
+        while(q.Step()){
+            if(!q.IsNull(0)){
+                const auto facts=Untrusted::Parse(q.Text(0),Untrusted::PublicApi);
+                // Ordinary and contextual facts share the bounded heterogeneous
+                // fact-object shape; do not invent a schema for individual types.
+                (void)ReferenceExtras::Project(Json{{"traited_facts",facts}},skill);
+                RequireSeed(facts.is_array(),"Invalid stored reference facts");
+            }
+            if(!q.IsNull(1)){
+                const auto extras=Untrusted::Parse(q.Text(1),Untrusted::PublicApi);
+                RequireSeed(extras.is_object()&&!extras.empty()&&extras==ReferenceExtras::Project(extras,skill),
+                    "Invalid stored reference extras");
+            }
+        }
+    }
+    RequireSeed(db.Scalar("SELECT count(*) FROM reference_traits WHERE tier NOT BETWEEN 0 AND 2147483647 OR \"order\" NOT BETWEEN 0 AND 2147483647")==0,"Invalid stored trait position");
+    RequireSeed(db.Scalar("SELECT count(*) FROM reference_skills WHERE specialization NOT BETWEEN 0 AND 4294967295")==0,"Invalid stored skill specialization");
+    for(const char* table:{"reference_specializations_minor_traits","reference_specializations_major_traits"}){
+        VerifyChildOrdinals(db,table,"id",256);
+        const auto sql=std::string("SELECT count(*) FROM ")+table+" WHERE value NOT BETWEEN 0 AND 4294967295";
+        RequireSeed(db.Scalar(sql.c_str())==0,"Invalid stored specialization trait");
+    }
+    VerifyChildOrdinals(db,"reference_skills_professions","id",256);
+    VerifyChildOrdinals(db,"reference_itemstats_attributes","id",128);
+    RequireSeed(db.Scalar("SELECT count(*) FROM reference_itemstats_attributes WHERE value='' OR length(CAST(value AS BLOB))>512")==0,"Invalid stored stat attribute");
+    VerifyChildOrdinals(db,"reference_dye_categories","id",256);
+    for(const auto& row:Cache::ReadReferenceRows(db,Cache::ReferenceDataset::Dyes)){
+        for(const char* key:{"base","cloth","leather","metal"})
+            for(size_t i=0;i<3;++i)(void)Cache::ReferenceChannel(row,key,i);
+        (void)ReferenceExtras::ProjectDye(row);
+    }
+}
+inline void VerifyStoredProfessionRows(Database::Connection& db){
+    for(const char* table:{"public_profession_specs","public_profession_palettes","public_profession_flags","public_profession_skills","public_profession_training"})
+        VerifyChildOrdinals(db,table,"profession",65536);
+    for(const char* table:{"public_profession_weapon_flags","public_profession_weapon_skills"})
+        VerifyChildOrdinals(db,table,"profession,weapon",65536);
+    VerifyChildOrdinals(db,"public_profession_training_steps","profession,training_ordinal",65536);
+    for(const auto& name:ProfessionMetadata::Names()){
+        RequireSeed(ProfessionMetadata::Read(db,name).has_value(),"Invalid stored profession");
+        (void)ProfessionMetadata::ReadExtras(db,name);
+    }
+}
+inline void VerifyStoredSkinRows(Database::Connection& db){
+    for(const char* table:{"skin_flags","skin_restrictions"})VerifyChildOrdinals(db,table,"skin_id",256);
+    VerifyChildOrdinals(db,"skin_dye_materials","skin_id",4);
+    VerifyChildOrdinals(db,"skin_dye_slots","skin_id,field,variant",4);
+    RequireSeed(db.Scalar("SELECT count(*) FROM skins WHERE type='' OR dye_slot_count NOT BETWEEN 0 AND 4")==0,"Invalid stored skin definition");
+    RequireSeed(db.Scalar("SELECT count(*) FROM skin_extra_snapshots s WHERE field='default_dyes' AND NOT EXISTS(SELECT 1 FROM skin_dye_layouts l WHERE l.skin_id=s.skin_id AND l.field=s.field AND l.variant='')")==0,"Missing stored default dye layout");
+    auto ids=db.Prepare("SELECT DISTINCT skin_id FROM skin_extra_snapshots ORDER BY skin_id");
+    while(ids.Step()){
+        const auto extras=Cache::ReadSkinExtras(db,Cache::ReferenceId(Json(ids.Integer(0))));
+        for(const auto& [key,value]:extras.items()){
+            if(key=="default_dyes")RequireSeed(value==Cache::SkinDyeSlots(value),"Invalid stored default dyes");
+            else if(key=="dye_overrides")RequireSeed(value==Cache::SkinDyeOverrides(value),"Invalid stored dye overrides");
+            else RequireSeed(value==Cache::SkinText(value),"Invalid stored skin extra text");
+        }
+    }
+}
+inline void VerifyStoredAchievementRows(Database::Connection& db){
+    for(const char* table:{"achievement_tiers","achievement_rewards"})VerifyChildOrdinals(db,table,"id",4096);
+    for(const char* table:{"achievement_definition_flags","achievement_prerequisites","achievement_bits"})
+        VerifyChildOrdinals(db,table,"id",65536);
+    const auto rows=Cache::ReadCatalogRows(db,Cache::AchievementDataset::Definitions,0);
+    for(const auto& [key,row]:rows.items()){
+        RequireSeed(AchievementNames::Id(row.at("id"))==Cache::CatalogId(key)&&!row.at("type").get<std::string>().empty(),
+            "Invalid stored achievement identity/type");
+        (void)AchievementDefinitions::Nonnegative(row.at("max_count"));
+        (void)AchievementDefinitions::Nonnegative(row.at("total_ap"));
+        (void)AchievementDefinitions::ExtraFields(row);
+        if(row.contains("bits"))RequireSeed(row.at("bits")==AchievementDefinitions::ProjectBits(row.at("bits"),false),"Invalid stored achievement bits");
+        for(const auto& id:row.at("prerequisites"))(void)AchievementNames::Id(id);
+    }
+}
+inline void VerifyStoredGroupRows(Database::Connection& db){
+    RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT count(*) n,min(ordinal) first,max(ordinal) last,count(DISTINCT ordinal) distinct_count FROM achievement_groups) WHERE first<>0 OR last<>n-1 OR distinct_count<>n")==0,"Invalid stored group ordinals");
+    VerifyChildOrdinals(db,"achievement_group_categories","group_id",65536);
+    VerifyChildOrdinals(db,"achievement_category_members","category_id",65536);
+    const auto stored=Cache::ReadCatalogRows(db,Cache::AchievementDataset::Groups,0);
+    auto categories=Json::array();
+    for(const auto& [key,row]:stored.at("categories").items()){
+        RequireSeed(AchievementNames::Id(row.at("id"))==Cache::CatalogId(key),"Invalid stored category identity");
+        auto api=row;api["icon"]=api.at("icon_url");api.erase("icon_url");categories.push_back(std::move(api));
+    }
+    const auto projected=AchievementNames::ProjectGroupCatalog(stored.at("groups"),categories);
+    RequireSeed(projected.at("groups")==stored.at("groups")&&projected.at("categories")==stored.at("categories"),"Invalid stored achievement group/category projection");
+}
 inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     static constexpr std::array<const char*,14> baseKeys{{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups"}};
     RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
@@ -148,6 +245,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items c WHERE c.ordinal<0 OR c.skin_id NOT BETWEEN 1 AND 4294967295 OR NOT EXISTS(SELECT 1 FROM public_item_index i WHERE i.id=c.item_id)")==0,"Invalid commerce mapping");
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper<0")==0,"Invalid vendor mapping");
     VerifyStoredItems(db);VerifyStoredCommerce(db);VerifyStoredCompanions(db);
+    VerifyStoredReferenceRows(db);VerifyStoredProfessionRows(db);VerifyStoredSkinRows(db);VerifyStoredAchievementRows(db);VerifyStoredGroupRows(db);
     const auto& legends=coverage.at("legends");
     ExactKeys(legends,{"ids","request_us","skill_ids","skills_request_us"});
     auto swaps=SeedIds(legends.at("skill_ids"));auto legendAt=RequestStamp(legends),swapAt=RequestStamp(legends,"skills_request_us");
