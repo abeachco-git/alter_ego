@@ -2172,7 +2172,7 @@ static void LoadAchNameIndex() {
             for (const auto& [key, value] : snapshot->items()) {
                 const auto id = AlterEgo::Cache::CatalogId(key);
                 const auto name = value.get<std::string>();
-                if (id && !name.empty()) loaded.emplace(id, name);
+                AlterEgo::AchievementNames::ObserveCommittedName(loaded,id,name);
             }
             std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
             g_AchNameIndex = std::move(loaded);
@@ -2183,7 +2183,7 @@ static void LoadAchNameIndex() {
     {
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
         for (const auto& [id, def] : g_AchDefs) {
-            if (id && !def->name.empty()) g_AchNameIndex.emplace(id, def->name);
+            if (id) g_AchNameIndex.emplace(id, def->name);
         }
         g_AchNameIndexReady = !g_AchNameIndex.empty();
         ++g_AchCatalogGeneration;
@@ -2195,10 +2195,8 @@ static void LoadAchNameIndex() {
 static void PublishAchDefinition(const std::shared_ptr<const AchDef>& def) {
     if(!def||!def->id)return;
     std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-    if(!def->name.empty()){
-        g_AchNameIndex[def->id]=def->name;
-        g_AchNameIndexReady=true;
-    }
+    AlterEgo::AchievementNames::ObserveCommittedName(g_AchNameIndex,def->id,def->name);
+    g_AchNameIndexReady=true;
     g_AchDefs[def->id]=def;
     ++g_AchCatalogGeneration;
 }
@@ -14824,7 +14822,8 @@ static AchFrame CaptureAchFrame() {
         AchCatalogFrame next{g_AchDefs,g_AchNameIndex,{}};
         next.reverseNames.reserve(g_AchNameIndex.size());
         // Match the original first-in-iteration exact-name precedence.
-        for(const auto& [id,name]:g_AchNameIndex)next.reverseNames.emplace(name,id);
+        for(const auto& [id,name]:g_AchNameIndex)
+            if(AlterEgo::AchievementNames::SearchableName(name))next.reverseNames.emplace(name,id);
         return next;
     });
     frame.groups=groups.Acquire(frame.groupsRevision,[]{
@@ -14935,7 +14934,7 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
     if (defIt == frame.catalog->defs.end()) {
         // Check name index for at least a name
         auto nameIt = frame.catalog->names.find(achId);
-        if (nameIt != frame.catalog->names.end()) {
+        if (nameIt != frame.catalog->names.end() && AlterEgo::AchievementNames::SearchableName(nameIt->second)) {
             ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s (loading...)", nameIt->second.c_str());
         } else {
             ImGui::TextColored(ImVec4(0.4f, 0.4f, 0.4f, 1.0f), "Achievement %u (loading...)", achId);
@@ -15039,9 +15038,10 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
     float titleX = cmin.x + padX + 10.0f;
     float titleEndX = rightX - 8.0f;
     const ImU32 titleCol = AlterEgo::CompletionTheme::Text(done);
-    ImVec2 tSz = ImGui::CalcTextSize(def.name.c_str());
+    const auto displayName=AlterEgo::AchievementNames::DisplayName(achId,def.name);
+    ImVec2 tSz = ImGui::CalcTextSize(displayName.c_str());
     dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleEndX, cmax.y), true);
-    dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, def.name.c_str());
+    dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, displayName.c_str());
     dl->PopClipRect();
 
     // Gold only for genuinely partial progress; a full green strip on every
@@ -15061,7 +15061,7 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
     // Hover tooltip with requirement text (so the row stays one line)
     if (rowHovered) {
         std::string cleanReq = StripGW2Markup(def.requirement);
-        AlterEgo::UI::DetailTooltip(def.name.c_str(),cleanReq.c_str());
+        AlterEgo::UI::DetailTooltip(displayName.c_str(),cleanReq.c_str());
     }
 
     // Position the pin button
@@ -15299,7 +15299,7 @@ static void RenderAchievements() {
             s_achSearchTruncated = false;
 
             for (const auto& [id, name] : frame.catalog->names) {
-                if (AlterEgo::Search::Matches(name,achievementSearchWords)) {
+                if (AlterEgo::AchievementNames::SearchableName(name) && AlterEgo::Search::Matches(name,achievementSearchWords)) {
                     // Skip achievements from hidden groups (e.g. Character Adventure Guide)
                     auto catIt = frame.groups->idToCategory.find(id);
                     if (catIt != frame.groups->idToCategory.end() && frame.groups->hiddenCats.count(catIt->second)) continue;
@@ -15330,7 +15330,8 @@ static void RenderAchievements() {
                 RenderAchEntry(frame,id,true);
             } else {
                 auto nameIt = frame.catalog->names.find(id);
-                ImGui::Text("%s", nameIt != frame.catalog->names.end() ? nameIt->second.c_str() : "?");
+                const auto name=AlterEgo::AchievementNames::DisplayName(id,nameIt!=frame.catalog->names.end()?nameIt->second:std::string{});
+                ImGui::Text("%s",name.c_str());
                 ImGui::SameLine(ImGui::GetContentRegionAvail().x - 30.0f);
                 ImGui::PushID((int)id);
                 bool pinned = IsAchPinned(id);
@@ -15954,7 +15955,8 @@ static void RenderAchPopout() {
                 ImGui::InvisibleButton("##poprow", ImVec2(rowHitW, rowH));
                 bool rowHovered = ImGui::IsItemHovered();
                 bool rowClicked = ImGui::IsItemClicked();
-                if(rowHovered&&disp.hasDef)AlterEgo::UI::DetailTooltip(disp.name.c_str(),disp.requirement.c_str());
+                const auto displayName=AlterEgo::AchievementNames::DisplayName(disp.achId,disp.name);
+                if(rowHovered&&disp.hasDef)AlterEgo::UI::DetailTooltip(displayName.c_str(),disp.requirement.c_str());
                 AchievementNameContextMenu(disp.name);
                 if (rowHovered)
                     dl->AddRect(cmin, cmax, IM_COL32(197, 161, 85, 130), 3.0f, 0, 1.0f);
@@ -15997,9 +15999,9 @@ static void RenderAchPopout() {
                 ImU32 titleCol = disp.done
                     ? IM_COL32(150, 200, 150, 255)
                     : IM_COL32(245, 220, 150, 255);
-                ImVec2 tSz = ImGui::CalcTextSize(disp.name.c_str());
+                ImVec2 tSz = ImGui::CalcTextSize(displayName.c_str());
                 dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleEndX, cmax.y), true);
-                dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, disp.name.c_str());
+                dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, displayName.c_str());
                 dl->PopClipRect();
 
                 // 2px progress strip at bottom

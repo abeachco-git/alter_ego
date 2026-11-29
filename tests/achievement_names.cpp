@@ -12,6 +12,17 @@ int case_achievement_names(int,char**) {
     const std::map<uint32_t,std::string> names{{1,"Known"},{2,""},{4,"Historical"}};
     assert(Plan(ids,names,false)==std::vector<uint32_t>({3}));
     assert(Plan(ids,names,true)==ids);
+    std::map<uint32_t,std::string> published;
+    ObserveCommittedName(published,1,"Previously named");
+    ObserveCommittedName(published,1,"");
+    ObserveCommittedName(published,2,"");
+    ObserveCommittedName(published,0,"Invalid ID");
+    assert(published.size()==2&&published.at(1).empty());
+    assert(Plan(ids,published,false)==std::vector<uint32_t>({3}));
+    assert(!SearchableName(published.at(1)));
+    assert(DisplayName(1,published.at(1))=="Achievement #1");
+    ObserveCommittedName(published,1,"New name");
+    assert(SearchableName(published.at(1))&&DisplayName(1,published.at(1))=="New name");
     assert(rejects([]{ParseIds(Json::array());}));
     assert(rejects([]{ParseIds(Json::array({1,1}));}));
     assert(rejects([]{ParseIds(Json::array({-1}));}));

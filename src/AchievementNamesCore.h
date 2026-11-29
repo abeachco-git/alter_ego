@@ -50,6 +50,17 @@ inline std::vector<uint32_t> ParseIds(const Json& response) {
     return {ids.begin(), ids.end()};
 }
 
+// Exact ID coverage is distinct from eligibility for a name search.
+// Only call ObserveCommittedName with a qualified, committed observation.
+template<class NameMap>
+void ObserveCommittedName(NameMap& known,uint32_t id,const std::string& name){
+    if(id)known.insert_or_assign(id,name);
+}
+inline bool SearchableName(const std::string& name){return !name.empty();}
+inline std::string DisplayName(uint32_t id,const std::string& name){
+    return SearchableName(name)?name:"Achievement #"+std::to_string(id);
+}
+
 template<class NameMap>
 std::vector<uint32_t> Plan(const std::vector<uint32_t>& ids, const NameMap& known, bool full) {
     std::vector<uint32_t> result;
