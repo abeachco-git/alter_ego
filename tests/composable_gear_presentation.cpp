@@ -84,7 +84,7 @@ int case_composable_gear_presentation(int, char**) {
     assert(!VendorValue(Json::object())&&!VendorValue(Json{{"vendor_value",-1}})&&!VendorValue(Json{{"vendor_value",4294967296ull}}));
     assert(ItemAcquisitionLines(Json::object()).empty());
     assert(ItemAcquisitionLines(Json{{"restrictions",Json::array()}}).empty());
-    assert(!extras.contains("flags"));
+    assert(extras.at("flags")==Json::array({"NoSell"})); // storage retains flags; presentation stays unchanged
     const auto raw=Json{{"id",161},{"name","Stat"},{"attributes",Json::array({Json{{"attribute","Power"},{"multiplier",0.35},{"value",0}},Json{{"attribute","Precision"},{"multiplier",0.25},{"value",0}}})}};
     const auto stat=AlterEgo::ReferenceExtras::StatObservation(raw);
     assert(stat["attributes"]==Json::array({"Power","Precision"}));
