@@ -657,6 +657,23 @@ int case_native_editing(int,char**) {
         Composable::Find(specGraph,"base_build",specGraph.loadouts.front().refs.at("base_build"))->data["specializations"][2]["id"]=60;
         Composable::Find(specGraph,"legends",stance)->data=specialized;
         assert(Composable::ValidateEditedRevenantContext(graph,specGraph,context,canonical,error,resolve,reverse));
+        // A complete intermediate elite configuration is admissible even
+        // when the final specialization returns to the original context.
+        auto crossed=original;
+        assert(SkillEdit::TransitionStanceContext(crossed,Json::array({5,2,3,4}),34,60));
+        assert(SkillEdit::ConfigureStanceBar(crossed,0,0,{5100,5101,5102,5103,5104},fullResolve,canonical,fullReverse,60));
+        assert(SkillEdit::ConfigureStanceBar(crossed,0,1,{2100,2101,2102,2103,2104},fullResolve,canonical,fullReverse,60));
+        assert(SkillEdit::ConfigureStanceBar(crossed,1,0,{3200,3201,3202,3203,3204},fullResolve,canonical,fullReverse,60));
+        assert(SkillEdit::TransitionStanceContext(crossed,original["legend_codes"],60,34));
+        auto crossGraph=graph;
+        Composable::Find(crossGraph,"legends",stance)->data=crossed;
+        assert(Composable::ValidateEditedRevenantContext(graph,crossGraph,context,canonical,error,fullResolve,fullReverse));
+        assert(crossed["skills"]==original["skills"]&&crossed["aquatic_skills"]==original["aquatic_skills"]);
+        assert(crossed["rev_active_palettes"]==original["rev_active_palettes"]);
+        const auto noIntermediateSpec=[&](const std::array<uint32_t,3>& ids)->SkillEdit::EliteContext{
+            return ids[2]==60?std::nullopt:context(ids);
+        };
+        assert(!Composable::ValidateEditedRevenantContext(graph,crossGraph,noIntermediateSpec,canonical,error,fullResolve,fullReverse));
         // Shared Base Build transitions affect every owner, preserving the
         // original Stances for owners whose Base Build does not change.
         auto sharedBase=graph;
@@ -706,6 +723,34 @@ int case_native_editing(int,char**) {
         auto aggregate=baseline;aggregate["specializations"]=targetBase["specializations"];
         for(auto it=original.begin();it!=original.end();++it)aggregate.erase(it.key());
         for(auto it=specialized.begin();it!=specialized.end();++it)aggregate[it.key()]=it.value();
+        // A successive draft can be saved privately, shared by all owners,
+        // or reuse an existing exact component with the same owner context.
+        auto successiveRaw=baseline;
+        for(auto it=original.begin();it!=original.end();++it)successiveRaw.erase(it.key());
+        for(auto it=crossed.begin();it!=crossed.end();++it)successiveRaw[it.key()]=it.value();
+        const auto successiveChanges=UnifiedChanges(sharedBase,*Composable::FindLoadout(sharedBase,"order"),baseline,successiveRaw);
+        const auto successiveReview=UnifiedSkillReviewPlan(sharedBase,successiveChanges,successiveRaw,{},context,canonical,fullResolve,fullReverse);
+        auto successivePrivate=sharedBase;
+        assert(PutUnifiedLoadout(successivePrivate,successiveRaw,{},error,{}, {},false,&successiveReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::ValidateEditedRevenantContext(sharedBase,successivePrivate,context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::Find(successivePrivate,"legends",stance)->data==original);
+        assert(Composable::FindLoadout(successivePrivate,"order")->refs.at("legends")!=stance);
+        auto successiveShared=sharedBase;
+        assert(PutUnifiedLoadout(successiveShared,successiveRaw,{"legends"},error,{}, {},false,&successiveReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::ValidateEditedRevenantContext(sharedBase,successiveShared,context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::Find(successiveShared,"legends",stance)->data==crossed);
+        auto reuseGraph=sharedBase;
+        auto reuseStance=*Composable::Find(successivePrivate,"legends",Composable::FindLoadout(successivePrivate,"order")->refs.at("legends"));
+        reuseGraph.components["legends"].push_back(reuseStance);
+        Composable::FindLoadout(reuseGraph,"peer-order")->refs["legends"]=reuseStance.id;
+        const auto reuseChanges=UnifiedChanges(reuseGraph,*Composable::FindLoadout(reuseGraph,"order"),baseline,successiveRaw);
+        const auto reuseReview=UnifiedSkillReviewPlan(reuseGraph,reuseChanges,successiveRaw,{},context,canonical,fullResolve,fullReverse);
+        auto reusedGraph=reuseGraph;
+        assert(PutUnifiedLoadout(reusedGraph,successiveRaw,{},error,{}, {},false,&reuseReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::FindLoadout(reusedGraph,"order")->refs.at("legends")==reuseStance.id);
+        assert(Composable::ValidateEditedRevenantContext(reuseGraph,reusedGraph,context,canonical,error,fullResolve,fullReverse));
+        auto staleSuccessive=successivePrivate;
+        assert(!Composable::ValidateEditedRevenantContext(sharedBase,staleSuccessive,noIntermediateSpec,canonical,error,fullResolve,fullReverse));
         const auto changes=UnifiedChanges(sharedBase,*Composable::FindLoadout(sharedBase,"order"),baseline,aggregate);
         const auto aggregateReview=UnifiedSkillReviewPlan(sharedBase,changes,aggregate,{},context,canonical);
         assert(!aggregateReview.is_null());
@@ -762,11 +807,13 @@ int case_native_editing(int,char**) {
         assert(Composable::ToJson(forgedAfter)==bothSnapshot);
         // A staged compatible reference is the real edit source, not the
         // Loadout's former Stances. The selected source has its own owner
-        // and a distinct exact utility order.
+        // and distinct source-recorded healing evidence that cannot be
+        // reproduced by a qualified permutation of the original.
         auto sourceGraph=sharedBase;
         auto selectedStance=*Composable::Find(sourceGraph,"legends",stance);
         selectedStance.id="selected-stance";selectedStance.name="Selected Stances";
         selectedStance.data=changed;
+        selectedStance.data["skills"]["heal"]=41;
         sourceGraph.components["legends"].push_back(selectedStance);
         Composable::FindLoadout(sourceGraph,"peer-order")->refs["legends"]=selectedStance.id;
         auto refs=Composable::FindLoadout(sourceGraph,"order")->refs;
@@ -784,7 +831,7 @@ int case_native_editing(int,char**) {
         assert(Composable::CopyEditedForLoadout(referenceAfter,"order","legends","reference-config","Reference Config",selectedConfig,error));
         assert(!Composable::ValidateEditedRevenantContext(sourceGraph,referenceAfter,context,canonical,error,fullResolve,fullReverse));
         assert(Composable::ValidateEditedRevenantWithStagedReference(sourceGraph,referenceAfter,source,context,canonical,error,fullResolve,fullReverse));
-        assert(Composable::Find(referenceAfter,"legends",selectedStance.id)->data==changed);
+        assert(Composable::Find(referenceAfter,"legends",selectedStance.id)->data==selectedStance.data);
         assert(Composable::FindLoadout(referenceAfter,"peer-order")->refs.at("legends")==selectedStance.id);
         // The selected source can also participate in a reviewed shared
         // transition without modifying the previous or unrelated source.
@@ -792,7 +839,7 @@ int case_native_editing(int,char**) {
         assert(Composable::Resolve(stagedSource,*Composable::FindLoadout(stagedSource,"order"),selectedBaseline,error));
         auto selectedRaw=selectedBaseline;
         selectedRaw["specializations"]=targetBase["specializations"];
-        for(auto it=changed.begin();it!=changed.end();++it)selectedRaw.erase(it.key());
+        for(auto it=selectedStance.data.begin();it!=selectedStance.data.end();++it)selectedRaw.erase(it.key());
         for(auto it=selectedConfig.begin();it!=selectedConfig.end();++it)selectedRaw[it.key()]=it.value();
         const auto selectedChanges=UnifiedChanges(stagedSource,*Composable::FindLoadout(stagedSource,"order"),selectedBaseline,selectedRaw);
         const auto selectedReview=UnifiedSkillReviewPlan(stagedSource,selectedChanges,selectedRaw,{},context,canonical,fullResolve,fullReverse);
