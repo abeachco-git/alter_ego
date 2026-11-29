@@ -14,7 +14,7 @@ on:
       - 'src/**'
       - 'tools/public_seed*'
       - 'tools/test_public_seed.py'
-      - 'tests/CMakeLists.txt'
+      - 'tests/**'
       - 'cmake/**'
       - 'lib/**'
       - '.github/workflows/public-seed-candidate.yml'
