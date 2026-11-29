@@ -155,8 +155,7 @@ inline bool WriteSkins(const std::string& root,SkinProjection projection,const S
         });
     } catch(...) { return false; }
 }
-inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection projection,
-                                        const std::filesystem::path& legacy) {
+inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection projection) {
     if(root.empty()) return std::nullopt;
     {
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
@@ -199,12 +198,7 @@ inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection 
             if(result)return result;
         }
     }
-    std::ifstream file(legacy);
-    if(!file) return std::nullopt;
-    auto rows=SkinJson::parse(file);file.close();
-    if(!WriteSkins(root,projection,rows)) return std::nullopt;
-    std::error_code ec;std::filesystem::remove(legacy,ec);
-    return ReadSkins(root,projection,legacy);
+    return std::nullopt;
 }
 struct OwnershipSnapshot {
     int64_t fetchedAt=0;

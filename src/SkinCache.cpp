@@ -178,8 +178,7 @@ namespace Skinventory {
             std::lock_guard<std::mutex> publication(AlterEgo::Cache::SkinPublicationMutex());
             auto snapshot=AlterEgo::Cache::ReadSkins(
                 AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),
-                AlterEgo::Cache::SkinProjection::Catalog,
-                std::filesystem::u8path(s_data_dir)/"skin_cache.json");
+                AlterEgo::Cache::SkinProjection::Catalog);
             if(!snapshot)return false;
             auto& j=*snapshot;
             if (!j.is_array() || j.empty()) return false;
@@ -202,8 +201,7 @@ namespace Skinventory {
                     parsed[skin.id] = std::move(skin);
                 }
             }
-            // Publish only a fully parsed catalog. A legacy or damaged file
-            // must not replace an existing working index with partial data.
+            // Publish only a fully parsed native catalog, never a partial index.
             std::lock_guard<std::mutex> lock(s_mutex);
             s_skins = std::move(parsed);
             RebuildIndex();

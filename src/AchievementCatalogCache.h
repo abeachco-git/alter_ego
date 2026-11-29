@@ -253,12 +253,7 @@ inline std::optional<Json> ReadCatalog(const std::string& root,AchievementDatase
             if(result)return result;
         }
     }
-    const auto legacy=Storage::Paths(root).base/(std::string(DatasetName(d))+".json");
-    std::ifstream file(legacy);
-    if(!file) return std::nullopt;
-    auto data=Json::parse(file);file.close();
-    if(!WriteCatalog(root,d,data)) return std::nullopt;
-    std::error_code ec;std::filesystem::remove(legacy,ec);
-    return data;
+    // Rev 1 starts with no public observation; existing experimental JSON is untouched.
+    return std::nullopt;
 }
 } // namespace AlterEgo::Cache

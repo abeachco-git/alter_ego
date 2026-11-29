@@ -399,9 +399,8 @@ inline bool WriteReference(const std::string& root,ReferenceDataset d,
         });
     } catch(...) {return false;}
 }
-// Native snapshots win, even if a legacy file remains. A malformed or
-// interrupted migration keeps the original source. Do not fall back from a
-// damaged/foreign database to stale JSON or overwrite it.
+// Rev 1 reads only native observations. Retired experimental cache files
+// are not imported or removed, including when the native snapshot is absent.
 inline void AttachReferenceWatermarks(Database::Connection& db,ReferenceDataset d,ReferenceJson& rows){
     auto q=db.Prepare("SELECT id,request_at FROM reference_record_watermarks WHERE dataset=?");
     q.Bind(1,std::string(ReferenceName(d)));
@@ -427,24 +426,7 @@ inline std::optional<ReferenceJson> ReadReference(const std::string& root,Refere
             });
             if(result)return result;
         }
-        const auto legacy=Storage::ResolveCache(root,std::string(ReferenceName(d))+".json");
-        ReferenceJson rows;
-        {
-            std::ifstream f(legacy);
-            if(!f.is_open())return std::nullopt;
-            f>>rows;
-        }
-        std::filesystem::create_directories(path.parent_path());
-        auto out=WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
-            Database::Transaction tx(db);
-            if(!HasReferenceSnapshot(db,d))StoreReferenceSnapshot(db,d,rows,0);
-            auto value=ReadReferenceRows(db,d);
-            if(withWatermarks)AttachReferenceWatermarks(db,d,value);
-            tx.Commit();return value;
-        });
-        std::error_code ec;
-        std::filesystem::remove(std::filesystem::u8path(legacy),ec);
-        return out;
+        return std::nullopt;
     } catch(...) {return std::nullopt;}
 }
 } // namespace AlterEgo::Cache

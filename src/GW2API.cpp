@@ -3901,8 +3901,7 @@ namespace AlterEgo {
         }
         if ([&]() {
             try {
-                auto snapshot=Cache::ReadSkins(GetDataDirectory(),Cache::SkinProjection::Fashion,
-                    std::filesystem::u8path(GetDataDirectory())/"skin_cache.json");
+                auto snapshot=Cache::ReadSkins(GetDataDirectory(),Cache::SkinProjection::Fashion);
                 if(!snapshot)return false;
                 j=std::move(*snapshot);return j.is_array();
             } catch(...) { return false; }

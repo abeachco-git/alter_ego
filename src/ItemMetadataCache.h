@@ -166,38 +166,15 @@ inline std::optional<ReferenceJson> ReadItems(const std::string& root,ItemDatase
         if(std::filesystem::exists(path)) {
             auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<ReferenceJson>{
                 Database::Transaction tx(db);
-                if(ItemSnapshotExists(db,d)) {
+                // Commerce can populate canonical names before a dedicated alias save.
+                if(ItemSnapshotExists(db,d)||d==ItemDataset::Aliases) {
                     auto out=ReadItemRows(db,d,withWatermarks);tx.Commit();return out;
                 }
                 return std::nullopt;
             });
             if(result)return result;
         }
-        const auto legacy=Storage::ResolveCache(root,std::string(ItemDatasetName(d))+".json");
-        ReferenceJson data;
-        {
-            std::ifstream f(legacy);
-            if(!f.is_open()) {
-                // Commerce may have populated canonical names before the
-                // GW2API name projection has ever been persisted.
-                if(d==ItemDataset::Aliases&&std::filesystem::exists(path)) {
-                    return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-                        Database::Transaction tx(db);
-                        auto out=ReadItemRows(db,d,withWatermarks);tx.Commit();return out;
-                    });
-                }
-                return std::nullopt;
-            }
-            f>>data;
-        }
-        std::filesystem::create_directories(path.parent_path());
-        auto out=WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
-            Database::Transaction tx(db);
-            if(!ItemSnapshotExists(db,d))StoreItemSnapshot(db,d,data,0);
-            auto value=ReadItemRows(db,d,withWatermarks);tx.Commit();return value;
-        });
-        std::error_code ec;std::filesystem::remove(std::filesystem::u8path(legacy),ec);
-        return out;
+        return std::nullopt;
     }catch(...){return std::nullopt;}
 }
 } // namespace AlterEgo::Cache

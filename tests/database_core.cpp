@@ -706,10 +706,11 @@ int case_database_core(int, char**) {
         groups["fetch_time"]=99;assert(!Cache::WriteCatalog(root,D::Groups,groups));
         J names={{"1","Name"},{"2","Other"}};
         AlterEgo::Storage::WriteMigrationBytes(AlterEgo::Storage::Paths(root).base/"ach_name_index.json",names.dump());
-        assert(Cache::ReadCatalog(root,D::Names)==names);
-        assert(!std::filesystem::exists(AlterEgo::Storage::Paths(root).base/"ach_name_index.json"));
-        assert(Cache::ReadNameIndexVerification(root)==0); // legacy save is not verification
+        assert(!Cache::ReadCatalog(root,D::Names));
+        assert(AlterEgo::Storage::ReadMigrationBytes(AlterEgo::Storage::Paths(root).base/"ach_name_index.json")==names.dump());
+        assert(Cache::ReadNameIndexVerification(root)==0);
         assert(Cache::WriteCatalog(root,D::Names,names,100));
+        assert(Cache::ReadCatalog(root,D::Names)==names);
         assert(Cache::ReadNameIndexVerification(root)==100);
         auto more=names;more["3"]="New";
         assert(Cache::WriteCatalog(root,D::Names,more));
@@ -776,10 +777,10 @@ int case_database_core(int, char**) {
         assert(Cache::WriteSkins(root,P::Catalog,catalog));
         assert(Cache::WriteSkins(root,P::Fashion,fashion));
         assert(Cache::WriteSkins(root,P::Catalog,catalog));
-        auto read=Cache::ReadSkins(root,P::Catalog,absent);
+        auto read=Cache::ReadSkins(root,P::Catalog);
         assert(read && read->at(0).at("subtype")=="Helm");
         assert(read->at(0).at("flags")==catalog.at(0).at("flags"));
-        read=Cache::ReadSkins(root,P::Fashion,absent);
+        read=Cache::ReadSkins(root,P::Fashion);
         assert(read && read->at(0).at("dye_slot_count")==2);
         assert(read->at(0).at("dye_slot_materials")==fashion.at(0).at("dye_slot_materials"));
         assert(read->at(0).at("weight_class")=="Heavy");
@@ -805,9 +806,15 @@ int case_database_core(int, char**) {
         assert(committed.at(0).at("name")=="Latest"&&committed.at(0).at("flags").empty()&&committed.at(0).at("dye_slot_count")==2);
         auto invalid=newest;invalid.push_back(newest[0]);
         assert(!Cache::WriteSkins(orderedRoot,P::Catalog,invalid,&latest,&committed));
-        assert(Cache::ReadSkins(orderedRoot,P::Fashion,absent)->at(0).at("name")=="Latest");
+        assert(Cache::ReadSkins(orderedRoot,P::Fashion)->at(0).at("name")=="Latest");
         // Live public API returns unnamed but otherwise valid identities (e.g. 5353).
         const auto coldRoot=(temp.dir/"skin-cold-unnamed").u8string();
+        const auto coldLegacy=AlterEgo::Storage::Paths(coldRoot).base/"skin_cache.json";
+        std::filesystem::create_directories(coldLegacy.parent_path());
+        AlterEgo::Storage::WriteMigrationBytes(coldLegacy,catalog.dump());
+        assert(!Cache::ReadSkins(coldRoot,P::Catalog)&&!Cache::ReadSkins(coldRoot,P::Fashion));
+        assert(!std::filesystem::exists(AlterEgo::Storage::Paths(coldRoot).PublicCache()));
+        assert(AlterEgo::Storage::ReadMigrationBytes(coldLegacy)==catalog.dump());
         const J unnamed={{"id",5353},{"name",""},{"type","Weapon"},{"rarity","Basic"},
             {"flags",J::array()},{"restrictions",J::array()},{"details",{{"type","Shortbow"},{"damage_type","Physical"}}}};
         const J unnamedArmor={{"id",681},{"name",""},{"type","Armor"},{"rarity","Basic"},
@@ -817,7 +824,7 @@ int case_database_core(int, char**) {
         assert(armor.at("name")==""&&armor.at("dye_slot_count")==2);
         Cache::SkinRequestStamps coldStamps{{42,100},{5353,100},{681,100}};
         assert(Cache::WriteSkins(coldRoot,P::Catalog,J::array({catalog.at(0),weapon,armor}),&coldStamps,&committed));
-        auto cold=Cache::ReadSkins(coldRoot,P::Catalog,absent);assert(cold&&cold->size()==3);
+        auto cold=Cache::ReadSkins(coldRoot,P::Catalog);assert(cold&&cold->size()==3);
         bool foundUnnamed=false;for(const auto& row:*cold)if(row.at("id")==5353){foundUnnamed=true;assert(row.at("name")==""&&row.at("subtype")=="Shortbow");}
         assert(foundUnnamed);
         for(const auto* field:{"name","id","type"}){auto bad=unnamed;bad.erase(field);bool rejected=false;try{(void)Cache::SkinObservation(bad);}catch(...){rejected=true;}assert(rejected);}
@@ -995,8 +1002,10 @@ int case_database_core(int, char**) {
         auto paths=AlterEgo::Storage::Paths(root);
         const auto legacy=paths.base/"itemstat_cache.json";
         AlterEgo::Storage::WriteMigrationBytes(legacy,stats.dump());
-        assert(Cache::ReadReference(root,D::ItemStats)==stats);
+        assert(!Cache::ReadReference(root,D::ItemStats));
+        assert(AlterEgo::Storage::ReadMigrationBytes(legacy)==stats.dump());
         assert(!std::filesystem::exists(paths.CacheDirectory()/"itemstat_cache.json"));
+        assert(Cache::WriteReference(root,D::ItemStats,stats,100));
         AlterEgo::Storage::WriteMigrationBytes(legacy,"[]");
         assert(Cache::ReadReference(root,D::ItemStats)==stats);
         auto richer=stats;
@@ -1033,8 +1042,12 @@ int case_database_core(int, char**) {
         J aliases={{"Old item spelling",11},{"Other item",12}};
         AlterEgo::Storage::WriteMigrationBytes(paths.base/"item_name_cache.json",aliases.dump());
         auto names=Cache::ReadItems(root,D::Aliases);
-        assert(names&&names->at("Old item spelling")==11&&names->at("Verified item")==11);
+        assert(names&&!names->contains("Old item spelling")&&names->at("Verified item")==11);
+        assert(AlterEgo::Storage::ReadMigrationBytes(paths.base/"item_name_cache.json")==aliases.dump());
         assert(!std::filesystem::exists(paths.CacheDirectory()/"item_name_cache.json"));
+        assert(Cache::WriteItems(root,D::Aliases,aliases,100));
+        names=Cache::ReadItems(root,D::Aliases);
+        assert(names&&names->at("Old item spelling")==11&&names->at("Verified item")==11);
         J map={{"version",2},{"skins",{{"42",J::array({11,12})}}},
             {"names",{{"11","Narrow stale name"},{"12","Commerce item"}}},{"vendors",J::object()}};
         assert(Cache::WriteCommerceMapping(root,map));
