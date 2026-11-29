@@ -79,9 +79,9 @@ inline void Replace(Database::Connection& db,Kind kind,const Json& data) {
     state.Bind(1,std::string(Name(kind)));state.Execute();
     tx.Commit();
 }
-inline Json Project(Database::Connection& db,Kind kind) {
+// Caller owns the read transaction, including snapshot presence checks.
+inline Json ProjectRows(Database::Connection& db,Kind kind) {
     Json out=Json::object();
-    Database::Transaction tx(db);
     if(kind==Kind::Metadata) {
         auto q=db.Prepare("SELECT * FROM wiki_skin_metadata ORDER BY skin_id");
         while(q.Step()) {
@@ -99,6 +99,11 @@ inline Json Project(Database::Connection& db,Kind kind) {
         auto currency=db.Prepare("SELECT currency,failed_at FROM wiki_currency_failures");
         while(currency.Step()) out["currencies"][currency.Text(0)]=currency.Integer(1);
     }
+    return out;
+}
+inline Json Project(Database::Connection& db,Kind kind) {
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    auto out=ProjectRows(db,kind);
     tx.Commit();return out;
 }
 inline bool Write(const std::string& root,Kind kind,const Json& input) {
@@ -121,9 +126,9 @@ inline std::optional<Json> Read(const std::string& root,Kind kind) {
     const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return std::nullopt;
     return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
-        Database::Transaction tx(db);
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
         std::optional<Json> value;
-        if(Present(db,kind))value=Project(db,kind);
+        if(Present(db,kind))value=ProjectRows(db,kind);
         tx.Commit();return value;
     });
 }

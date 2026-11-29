@@ -1310,6 +1310,7 @@ int case_database_core(int, char**) {
         AlterEgo::Storage::WriteMigrationBytes(paths.base/"characters.json",legacyData.dump());
         assert(!Cache::ReadCharacters(root));
         assert(paths.AccountCache().filename()=="private.db");
+        std::filesystem::create_directories(paths.CacheDirectory());
         AlterEgo::Storage::WriteMigrationBytes(paths.CacheDirectory()/"account.db","previous cache");
         assert(AlterEgo::Storage::InspectStorage(root).legacyAccountCachePresent);
         assert(AlterEgo::Storage::ReadMigrationBytes(paths.CacheDirectory()/"account.db")=="previous cache");
