@@ -912,8 +912,8 @@ int case_database_core(int, char**) {
         assert(!std::filesystem::exists(paths.CacheDirectory()/"item_name_cache.json"));
         J map={{"version",2},{"skins",{{"42",J::array({11,12})}}},
             {"names",{{"11","Narrow stale name"},{"12","Commerce item"}}},{"vendors",J::object()}};
-        assert(Cache::WriteCommerce(root,Cache::CommerceDataset::Mapping,map));
-        auto commerce=Cache::ReadCommerce(root,Cache::CommerceDataset::Mapping,paths.base/"absent.json");
+        assert(Cache::WriteCommerceMapping(root,map));
+        auto commerce=Cache::ReadCommerceMapping(root);
         assert(commerce&&commerce->at("names").at("11")=="Verified item");
         assert(commerce->at("names").at("12")=="Commerce item");
         assert(Cache::ReadItems(root,D::Details)==details);
