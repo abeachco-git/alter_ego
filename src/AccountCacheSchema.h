@@ -194,6 +194,8 @@ CREATE TABLE private_observation_snapshots(
       ('name','created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
       OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-collection' AND field IN
       ('mount_types','mount_skins','gliders','minis','outfits','dyes','titles','novelties','jadebots','skiffs','mailcarriers','emotes','home_nodes','home_cats','account_recipes','homestead_glyphs'))
+      OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-progression' AND field IN
+      ('finishers','homestead_decorations','masteries','mastery_points','account_progression'))
       OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting','character-equipment','character-equipmenttabs') AND field IN
       ('guild','title','last_modified','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','active_build_tab','active_equipment_tab','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_tabs'))),
     PRIMARY KEY(account,character,field)
@@ -209,7 +211,13 @@ CREATE TABLE private_observation_values(
       OR (value_type='text' AND number_value IS NULL AND text_value IS NOT NULL AND rank_value IS NULL AND done_value IS NULL)
       OR (value_type='rank' AND number_value IS NOT NULL AND text_value IS NULL AND rank_value IS NOT NULL AND done_value IS NULL)
       OR (value_type='training' AND number_value IS NOT NULL AND text_value IS NULL AND rank_value IS NOT NULL AND done_value IS NOT NULL)
-      OR (value_type='crafting' AND number_value IS NULL AND text_value IS NOT NULL AND rank_value IS NOT NULL AND done_value IS NOT NULL)),
+      OR (value_type='crafting' AND number_value IS NULL AND text_value IS NOT NULL AND rank_value IS NOT NULL AND done_value IS NOT NULL)
+      OR (character='' AND field='finishers' AND value_type='finisher' AND number_value IS NOT NULL AND number_value BETWEEN 1 AND 4294967295 AND text_value IS NULL AND done_value IS NOT NULL)
+      OR (character='' AND field='homestead_decorations' AND value_type='placed_decoration' AND number_value IS NOT NULL AND number_value BETWEEN 1 AND 4294967295 AND text_value IS NULL AND rank_value IS NOT NULL AND done_value IS NULL)
+      OR (character='' AND field='masteries' AND value_type='mastery_level' AND number_value IS NOT NULL AND number_value BETWEEN 1 AND 4294967295 AND text_value IS NULL AND done_value IS NULL)
+      OR (character='' AND field='mastery_points' AND value_type='mastery_total' AND number_value IS NOT NULL AND text_value IS NOT NULL AND length(text_value) BETWEEN 1 AND 128 AND rank_value IS NOT NULL AND done_value IS NULL)
+      OR (character='' AND field='mastery_points' AND value_type='mastery_unlocked' AND number_value IS NOT NULL AND number_value BETWEEN 1 AND 4294967295 AND text_value IS NULL AND rank_value IS NULL AND done_value IS NULL)
+      OR (character='' AND field='account_progression' AND value_type='progression_value' AND number_value IS NOT NULL AND text_value IS NOT NULL AND length(text_value) BETWEEN 1 AND 128 AND rank_value IS NULL AND done_value IS NULL)),
     PRIMARY KEY(account,character,field,ordinal),
     FOREIGN KEY(account,character,field) REFERENCES private_observation_snapshots(account,character,field) ON DELETE CASCADE
 ) STRICT;

@@ -60,6 +60,75 @@ inline Fields ProjectAccountCollection(const std::string& field,const Json& raw)
     ValidateAccountCollection(policy,rows);
     return {{field,std::move(rows)}};
 }
+// Rich endpoint rows use dedicated typed tags within the existing observation
+// repository. Each endpoint has a single snapshot, including mastery points:
+// totals first, then unlocked IDs, preserving both source array orders.
+inline size_t ProgressMaximum(const std::string& field){
+    if(field=="finishers"||field=="homestead_decorations"||field=="masteries")return 100000;
+    if(field=="account_progression")return 4096;
+    if(field=="mastery_points")return 104096; // 4096 regions + 100000 unlocked IDs
+    throw std::runtime_error("Unknown private progression endpoint");
+}
+inline void ValidateAccountProgress(const std::string& field,const std::vector<Value>& rows){
+    if(rows.size()>ProgressMaximum(field))throw std::runtime_error("Progress collection bound exceeded");
+    std::set<int64_t> ids;std::set<std::string> names;
+    bool unlocked=false;
+    for(const auto& v:rows){
+        const bool id=v.number&&*v.number>0&&*v.number<=UINT32_MAX;
+        const bool num=v.number&&*v.number>=0;
+        const bool rank=v.rank&&*v.rank>=0;
+        const bool text=v.text&&CharacterIdentity::Text(*v.text,128);
+        bool valid=false;
+        if(field=="finishers"){
+            valid=v.type=="finisher"&&id&&!v.text&&(!v.rank||rank)&&v.done&&(*v.done==0||*v.done==1);
+        }else if(field=="homestead_decorations"){
+            valid=v.type=="placed_decoration"&&id&&rank&&!v.text&&!v.done;
+        }else if(field=="masteries"){
+            valid=v.type=="mastery_level"&&id&&(!v.rank||rank)&&!v.text&&!v.done;
+        }else if(field=="account_progression"){
+            valid=v.type=="progression_value"&&text&&num&&!v.rank&&!v.done;
+        }else if(field=="mastery_points"){
+            if(v.type=="mastery_total")valid=!unlocked&&text&&num&&rank&&!v.done;
+            else if(v.type=="mastery_unlocked"){
+                unlocked=true;valid=id&&!v.text&&!v.rank&&!v.done;
+            }
+        }
+        if(!valid)throw std::runtime_error("Invalid typed progression row");
+        if(v.text){
+            if(!names.insert(*v.text).second||names.size()>4096)throw std::runtime_error("Duplicate or excessive progression string ID");
+        }else if(!ids.insert(*v.number).second||ids.size()>100000)throw std::runtime_error("Duplicate or excessive progression numeric ID");
+    }
+}
+inline Fields ProjectAccountProgress(const std::string& field,const Json& raw){
+    const auto maximum=ProgressMaximum(field);
+    std::vector<Value> rows;
+    auto array=[&](const Json& list,size_t bound,auto parse){
+        if(!list.is_array()||list.size()>bound)throw std::runtime_error("Invalid progression array");
+        rows.reserve(rows.size()+list.size());
+        for(const auto& row:list)rows.push_back(parse(row));
+    };
+    auto optionalNumber=[](const Json& row,const char* key)->std::optional<int64_t>{
+        if(!row.contains(key))return std::nullopt;
+        return Number(row.at(key));
+    };
+    if(field=="mastery_points"){
+        if(!raw.is_object())throw std::runtime_error("Invalid mastery points object");
+        array(raw.at("totals"),4096,[](const Json& row){
+            Value v{"mastery_total",Number(row.at("earned")),Number(row.at("spent"))};
+            v.text=Text(row.at("region"));return v;
+        });
+        array(raw.at("unlocked"),100000,[](const Json& row){return Value{"mastery_unlocked",Id(row)};});
+    }else{
+        array(raw,maximum,[&](const Json& row){
+            if(field=="finishers")return Value{"finisher",Id(row.at("id")),optionalNumber(row,"quantity"),Bool(row.at("permanent"))};
+            if(field=="homestead_decorations")return Value{"placed_decoration",Id(row.at("id")),Number(row.at("count"))};
+            if(field=="masteries")return Value{"mastery_level",Id(row.at("id")),optionalNumber(row,"level")};
+            Value v{"progression_value",Number(row.at("value"))};v.text=Text(row.at("id"));return v;
+        });
+    }
+    ValidateAccountProgress(field,rows);
+    return {{field,std::move(rows)}};
+}
 // Each independent field is all-or-nothing. A malformed optional field
 // does not invalidate a different field or erase the previously saved value.
 template<class Fn> inline void Field(Fields& out,const Json& raw,const char* key,const char* name,Fn parse){
@@ -129,10 +198,12 @@ template<class T> inline void BindOptional(Database::Statement& q,int index,cons
 inline bool Store(Database::Connection& db,const std::string& account,const std::string& character,
                   int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields){
     if(account.empty()||stamp<=0)return false;
-    if(source=="account-collection"){
+    if(source=="account-collection"||source=="account-progression"){
         if(!CharacterIdentity::Text(account)||!character.empty()||binding||revision||fields.size()!=1)return false;
-        try{for(const auto& [name,rows]:fields)ValidateAccountCollection(CollectionPolicy(name),rows);}
-        catch(const std::exception&){return false;}
+        try{for(const auto& [name,rows]:fields){
+            if(source=="account-collection")ValidateAccountCollection(CollectionPolicy(name),rows);
+            else ValidateAccountProgress(name,rows);
+        }}catch(const std::exception&){return false;}
     }
     if(!character.empty()){
         auto match=db.Prepare("SELECT 1 FROM cache_character_bindings WHERE account=? AND name=? AND local_id=? AND binding_revision=?");
@@ -178,33 +249,55 @@ inline bool Write(const std::string& root,const std::string& account,const std::
 // Worker-only read from the same owner; nullopt is missing, an empty member
 // vector with a watermark is a verified empty response.
 struct AccountCollectionSnapshot { int64_t observedUs; std::vector<Value> members; };
+// Single joined statement keeps header and members on the same SQLite read
+// snapshot, including when this helper is called without an outer transaction.
+inline std::optional<AccountCollectionSnapshot> ReadAccountObservation(Database::Connection& db,
+        const std::string& account,const std::string& field,const std::string& source,size_t maximum){
+    if(!CharacterIdentity::Text(account))throw std::runtime_error("Invalid account identity");
+    auto rows=db.Prepare("SELECT h.observed_us,v.ordinal,v.value_type,v.number_value,v.text_value,v.rank_value,v.done_value "
+        "FROM private_observation_snapshots h LEFT JOIN private_observation_values v USING(account,character,field) "
+        "WHERE h.account=? AND h.character='' AND h.field=? AND h.source=? ORDER BY v.ordinal");
+    rows.Bind(1,account);rows.Bind(2,field);rows.Bind(3,source);
+    if(!rows.Step())return std::nullopt;
+    AccountCollectionSnapshot out{rows.Integer(0),{}};
+    if(out.observedUs<=0)throw std::runtime_error("Invalid account observation watermark");
+    do{
+        if(rows.IsNull(1))break;
+        if(out.members.size()>=maximum||rows.Integer(1)!=static_cast<int64_t>(out.members.size()))
+            throw std::runtime_error("Invalid account observation member");
+        Value value{rows.Text(2)};
+        if(!rows.IsNull(3))value.number=rows.Integer(3);
+        if(!rows.IsNull(4))value.text=rows.Text(4);
+        if(!rows.IsNull(5))value.rank=rows.Integer(5);
+        if(!rows.IsNull(6))value.done=rows.Integer(6);
+        out.members.push_back(std::move(value));
+    }while(rows.Step());
+    return out;
+}
 inline std::optional<AccountCollectionSnapshot> ReadAccountCollection(Database::Connection& db,
         const std::string& account,const std::string& field){
     const auto& policy=CollectionPolicy(field);
-    if(!CharacterIdentity::Text(account))throw std::runtime_error("Invalid account identity");
-    auto head=db.Prepare("SELECT observed_us FROM private_observation_snapshots WHERE account=? AND character='' AND field=? AND source='account-collection'");
-    head.Bind(1,account);head.Bind(2,field);
-    if(!head.Step())return std::nullopt;
-    AccountCollectionSnapshot out{head.Integer(0),{}};
-    if(out.observedUs<=0)throw std::runtime_error("Invalid account collection watermark");
-    auto rows=db.Prepare("SELECT ordinal,value_type,number_value,text_value,rank_value,done_value FROM private_observation_values WHERE account=? AND character='' AND field=? ORDER BY ordinal");
-    rows.Bind(1,account);rows.Bind(2,field);
-    while(rows.Step()){
-        if(out.members.size()>=policy.maximum||rows.Integer(0)!=static_cast<int64_t>(out.members.size())||
-            !rows.IsNull(4)||!rows.IsNull(5))throw std::runtime_error("Invalid account collection member");
-        Value value{rows.Text(1)};
-        if(!rows.IsNull(2))value.number=rows.Integer(2);
-        if(!rows.IsNull(3))value.text=rows.Text(3);
-        out.members.push_back(std::move(value));
-    }
-    ValidateAccountCollection(policy,out.members);
-    return out;
+    auto result=ReadAccountObservation(db,account,field,"account-collection",policy.maximum);
+    if(result)ValidateAccountCollection(policy,result->members);
+    return result;
+}
+inline std::optional<AccountCollectionSnapshot> ReadAccountProgress(Database::Connection& db,
+        const std::string& account,const std::string& field){
+    auto result=ReadAccountObservation(db,account,field,"account-progression",ProgressMaximum(field));
+    if(result)ValidateAccountProgress(field,result->members);
+    return result;
 }
 // Future authenticated callers must hold NativeAccounts::CommitIfCurrent for
 // the exact admitted account. This adapter performs no network or admission.
 inline bool CaptureAccountCollection(const std::string& root,const std::string& account,
         const std::string& field,const Json& raw,int64_t stamp){
     try{return Write(root,account,"",0,0,"account-collection",stamp,ProjectAccountCollection(field,raw));}
+    catch(const std::exception&){return false;}
+}
+// Future authenticated callers must hold the exact account commit gate.
+inline bool CaptureAccountProgress(const std::string& root,const std::string& account,
+        const std::string& field,const Json& raw,int64_t stamp){
+    try{return Write(root,account,"",0,0,"account-progression",stamp,ProjectAccountProgress(field,raw));}
     catch(const std::exception&){return false;}
 }
 inline bool StoreEquipment(Database::Connection& db,const CharacterIdentity::Address& address,bool tabs,int64_t stamp,const EquipmentValues& values){

@@ -1678,6 +1678,86 @@ int case_database_core(int, char**) {
         assert(empty&&empty->observedUs==204&&empty->members.empty());
         assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE account='A' AND character='' AND field='account_recipes'")==0);
         assert(!P::ReadAccountCollection(db,"C","account_recipes"));
+        // Rich endpoint snapshots share the same private owner and watermark.
+        auto progress=[&](const std::string& account,const std::string& field,const J& value,int64_t stamp){
+            return P::CaptureAccountProgress(root,account,field,value,stamp);
+        };
+        auto readProgress=[&](const std::string& account,const std::string& field){
+            return P::ReadAccountProgress(db,account,field);
+        };
+        const J finishers=J::parse(R"([{"id":9,"permanent":true},{"id":5,"permanent":false,"quantity":0},{"id":8,"permanent":false,"quantity":6}])");
+        const J decorations=J::parse(R"([{"id":22,"count":12},{"id":11,"count":0}])");
+        const J masteries=J::parse(R"([{"id":9},{"id":4,"level":0},{"id":5,"level":3}])");
+        const J points=J::parse(R"({"totals":[{"region":"UnknownRegion","spent":5,"earned":2},{"region":"Tyria","spent":0,"earned":0}],"unlocked":[99,11]})");
+        const J progression=J::parse(R"([{"id":"luck","value":9223372036854775807},{"id":"fractal_agony_impedance","value":4},{"id":"fractal_empowerment","value":0},{"id":"fractal_karmic_retribution","value":2},{"id":"Future-ID","value":77}])");
+        const std::map<std::string,J> rich{{"finishers",finishers},{"homestead_decorations",decorations},
+            {"masteries",masteries},{"mastery_points",points},{"account_progression",progression}};
+        for(const auto& [field,payload]:rich){
+            assert(!readProgress("A",field));
+            assert(progress("A",field,payload,300));
+            const auto snapshot=readProgress("A",field);
+            assert(snapshot&&snapshot->observedUs==300&&!snapshot->members.empty());
+            assert(!readProgress("B",field));
+        }
+        const auto fin=readProgress("A","finishers")->members;
+        assert(fin.size()==3&&fin[0].number==9&&fin[0].done==1&&!fin[0].rank);
+        assert(fin[1].done==0&&fin[1].rank==0&&fin[2].rank==6);
+        const auto deco=readProgress("A","homestead_decorations")->members;
+        assert(deco[0].number==22&&deco[0].rank==12&&deco[1].rank==0);
+        const auto levels=readProgress("A","masteries")->members;
+        assert(!levels[0].rank&&levels[1].rank==0&&levels[2].rank==3);
+        const auto mp=readProgress("A","mastery_points")->members;
+        assert(mp.size()==4&&mp[0].type=="mastery_total"&&mp[0].text=="UnknownRegion"&&mp[0].number==2&&mp[0].rank==5);
+        assert(mp[1].number==0&&mp[1].rank==0&&mp[2].type=="mastery_unlocked"&&mp[2].number==99&&mp[3].number==11);
+        const auto pr=readProgress("A","account_progression")->members;
+        assert(pr.size()==5&&pr[0].text=="luck"&&pr[0].number==INT64_MAX&&pr[2].number==0&&pr[4].text=="Future-ID");
+        assert(progress("B","account_progression",J::parse(R"([{"id":"luck","value":17}])"),301));
+        assert(progress("A","finishers",J::parse(R"([{"id":8,"permanent":false,"quantity":1}])"),302));
+        assert(progress("A","homestead_decorations",J::parse(R"([{"id":22,"count":1}])"),302));
+        assert(progress("A","masteries",J::parse(R"([{"id":4}])"),302));
+        assert(progress("A","mastery_points",J::parse(R"({"totals":[],"unlocked":[7]})"),302));
+        assert(progress("A","account_progression",J::parse(R"([{"id":"fractal_empowerment","value":0}])"),302));
+        for(const auto& [field,payload]:rich){
+            assert(progress("A",field,payload,301));assert(progress("A",field,payload,302));
+            const auto snapshot=readProgress("A",field);assert(snapshot->observedUs==302&&snapshot->members.size()==1);
+        }
+        assert(readProgress("A","finishers")->members[0].rank==1);
+        assert(readProgress("A","homestead_decorations")->members[0].rank==1);
+        assert(!readProgress("A","masteries")->members[0].rank);
+        assert(readProgress("A","mastery_points")->members[0].number==7);
+        assert(readProgress("A","account_progression")->members[0].text=="fractal_empowerment");
+        assert(readProgress("B","account_progression")->members[0].number==17);
+        for(const auto& [field,raw]:std::vector<std::pair<std::string,std::string>>{
+            {"finishers",R"([{"id":0,"permanent":true}])"},{"finishers",R"([{"id":1,"permanent":0}])"},
+            {"finishers",R"([{"id":1,"permanent":false,"quantity":null}])"},{"finishers",R"([{"id":1,"permanent":false,"quantity":-1}])"},
+            {"homestead_decorations",R"([{"id":1}])"},{"homestead_decorations",R"([{"id":1,"count":1},{"id":1,"count":0}])"},
+            {"masteries",R"([{"id":4294967296,"level":0}])"},{"masteries",R"([{"id":1,"level":1.5}])"},
+            {"mastery_points",R"({"totals":[]})"},{"mastery_points",R"({"totals":[],"unlocked":[1,1]})"},
+            {"mastery_points",R"({"totals":[{"region":"X","spent":0,"earned":0},{"region":"X","spent":1,"earned":2}],"unlocked":[]})"},
+            {"account_progression",R"([{"id":"luck","value":9223372036854775808}])"},
+            {"account_progression",R"([{"id":"","value":0}])"},{"account_progression",R"([{"id":"luck","value":0},{"id":"luck","value":1}])"}}){
+            assert(!progress("A",field,J::parse(raw),303));
+            assert(readProgress("A",field)->observedUs==302);
+        }
+        J tooMany=J::array();for(size_t i=0;i<=P::ProgressMaximum("account_progression");++i)
+            tooMany.push_back(J{{"id",std::to_string(i)},{"value",0}});
+        assert(!progress("A","account_progression",tooMany,303));
+        assert(!progress("A","luck",J::array(),303));
+        assert(!progress("A","dailycrafting",J::array(),303));
+        assert(!progress("","masteries",J::array(),303));
+        assert(!progress("A","masteries",J::array(),0));
+        {DB::Transaction tx(db);
+            auto invalid=P::ProjectAccountProgress("masteries",masteries);
+            invalid.at("masteries")[0].rank=-1;
+            assert(!P::Store(db,"A","",0,0,"account-progression",303,invalid));
+            assert(!P::Store(db,"A","Hero",1,1,"account-progression",303,P::ProjectAccountProgress("finishers",finishers)));
+            tx.Commit();}
+        for(const auto& [field,payload]:rich){
+            const J emptyRich=field=="mastery_points"?J{{"totals",J::array()},{"unlocked",J::array()}}:J::array();
+            assert(progress("A",field,emptyRich,304));
+            const auto snapshot=readProgress("A",field);
+            assert(snapshot&&snapshot->observedUs==304&&snapshot->members.empty());
+        }
         J physical=J::array({{{"id",88},{"location","EquippedFromLegendaryArmory"},{"slot","Helm"},{"tabs",{1,2}},
                               {"upgrades",{31}},{"infusions",J::array()},{"dyes",J::array({0,nullptr})},
                               {"stats",{{"id",0},{"attributes",{{"Power",123}}}}}},
@@ -1699,6 +1779,8 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical'")==0);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
         assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);
+        assert(readProgress("A","finishers")->observedUs==304);
+        assert(readProgress("B","account_progression")->members[0].number==17);
         assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
         assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='recipes'")==2);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE field='heropoints'")==0);
@@ -1727,11 +1809,15 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character=''")>0);
         assert(P::ReadAccountCollection(db,"A","homestead_glyphs")->members.size()==1);
         assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
+        for(const auto& [field,payload]:rich)assert(readProgress("A",field)->observedUs==304);
+        assert(readProgress("B","account_progression")->members[0].number==17);
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::AccountProgress);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
         assert(!P::ReadAccountCollection(db,"A","account_recipes"));
         assert(!P::ReadAccountCollection(db,"A","homestead_glyphs"));
         assert(!P::ReadAccountCollection(db,"B","account_recipes"));
+        for(const auto& [field,payload]:rich)assert(!readProgress("A",field));
+        assert(!readProgress("B","account_progression"));
         assert(db.Scalar("SELECT count(*) FROM private_observation_values")==0);
         db.Verify();
     }
