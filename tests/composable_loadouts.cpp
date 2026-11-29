@@ -260,7 +260,7 @@ int case_composable_loadouts(int, char**) {
         assert(Semantics::ComparisonComponent("Revenant legends","Aquatic 2")=="legends");
         for(const auto* group:{"Revenant stances","Terrestrial first stance","Terrestrial second stance",
                                "Aquatic first stance","Aquatic second stance"}){
-            assert(IsStanceComparisonGroup(group));
+            assert(AlterEgo::IsStanceComparisonGroup(group));
             assert(Semantics::ComparisonComponent(group,"Utilities","Revenant")=="legends");
         }
     }
