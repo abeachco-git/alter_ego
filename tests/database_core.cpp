@@ -58,6 +58,45 @@ void Upgrade(DB::Connection& db, int version) {
 
 int case_database_core(int, char**) {
     {
+        // Exercise the common void completion path with owned noncopyable
+        // results/callables, simultaneous callers and non-std exceptions.
+        std::thread::id destroyed,ownerId;
+        struct Resource {
+            std::thread::id& destroyed;
+            int count=0;
+            explicit Resource(std::thread::id& id):destroyed(id){}
+            ~Resource(){destroyed=std::this_thread::get_id();}
+        };
+        {
+            DB::RepositoryWorker<Resource> worker;
+            ownerId=worker.Call([&](auto& state){
+                state=std::make_unique<Resource>(destroyed);
+                return std::this_thread::get_id();
+            });
+            assert(ownerId!=std::this_thread::get_id());
+            auto owned=worker.Call([value=std::make_unique<int>(41),ownerId](auto& state) mutable{
+                assert(state&&std::this_thread::get_id()==ownerId);
+                ++*value;return std::move(value);
+            });
+            assert(owned&&*owned==42);
+            bool failed=false;
+            try{worker.Call([](auto&){throw 17;});}
+            catch(int value){failed=value==17;}
+            assert(failed);
+            std::vector<std::thread> callers;
+            for(int i=0;i<4;++i)callers.emplace_back([&]{
+                for(int n=0;n<64;++n)worker.Call([&](auto& state){
+                    assert(std::this_thread::get_id()==ownerId);
+                    ++state->count;
+                });
+            });
+            for(auto& caller:callers)caller.join();
+            assert(worker.Call([](auto& state){return state->count;})==256);
+            assert(destroyed==std::thread::id{});
+        }
+        assert(destroyed==ownerId);
+    }
+    {
         Scratch scratch;
         const auto path=scratch.path("sync.db");
         using M=DB::Connection::OpenMode;

@@ -1,6 +1,8 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
+Repository worker cleanup tests cover move-only callables/results, void commands, non-standard exception transport, concurrent callers, continued service and resource destruction on the owning thread. Existing connection-owner rollback/reopen, path isolation, close and restart tests remain unchanged. Exact-commit verification pending.
+
 Wiki preview storage tests exercise typed source validation, older revision rejection, reopen, retention on invalid write, independence from catalog reset, artwork reset and rejection of obsolete flat failure input without dropping existing rows. Exact-commit verification passed in #990; live preview texture and refresh acceptance remain required.
 
 Activity ledger regression expansion: durable transaction rollback, damaged registry rejection without overwriting either owner, SQL-backed detach/reattach, rename scope fencing, pending portable identity adoption, matched/missing private generations, selective character and Inventory verification reset, and aggregate verification counts. Exact-commit verification passed in build #989; live Nexus save-failure diagnostics remain a manual check.
