@@ -27,6 +27,7 @@ struct Patch {
     std::optional<InactiveLegendContext> inactiveContext;
     std::optional<RevenantActivePaletteEvidence> activePalettes;
     std::string verifiedTemplate;
+    bool contradictoryInvocations=false;
     std::map<std::string,GearPatch> gear;
     std::set<std::string> removedSlots;
     Field<uint32_t> rune,relic;
@@ -70,8 +71,10 @@ Patch FromPage(const SnowCrows::Page& page,Tier tier,bool initial=false,Resolve 
                     // Independent invocation IDs corroborate the pair, not
                     // the active stance or the physical utility order.
                     const auto a=page.legendInvocationSkills[0],b=page.legendInvocationSkills[1];
-                    if(!((a==first&&b==second)||(a==second&&b==first)))
-                        p.warning+=" Published legend invocation skills differ from the native template; review the template selections.";
+                    if(!((a==first&&b==second)||(a==second&&b==first))){
+                        p.contradictoryInvocations=true;
+                        p.warning+=" Published legend invocation skills differ from the native template; terrestrial stance proposals omitted.";
+                    }
                 }
             }
             if(decoded.companion_choices_known&&(decoded.profession==PROF_RANGER||decoded.profession==PROF_REVENANT)){
@@ -167,17 +170,13 @@ template<class Bar> uint8_t ApplyGuideBar(Bar& bar,const std::array<Field<uint32
     return supplied;
 }
 template<class Build> void MergeGuideSkillEvidence(Build& b,const Patch& p,Report& report,
-    unsigned changedContexts=0,const std::array<bool,2>& qualifiedPair={}){
+    unsigned blockedContexts=0){
 
     for(size_t env=0;env<2;++env){
         auto& bar=env?b.aquatic_skills:b.terrestrial_skills;
         const auto oldBar=SkillEdit::DisplayBar(bar);
         auto skills=env?std::array<Field<uint32_t>,5>{}:p.skills;
-        if((changedContexts&(1u<<env))&&!qualifiedPair[env]){
-            if(std::any_of(skills.begin(),skills.end(),[](const auto& v){return v.has_value();}))
-                report.notes.push_back("Guide skills omitted from the new stance context: the complete matching pair was not supplied.");
-            continue;
-        }
+        if(blockedContexts&(1u<<env))continue;
         std::array<bool,5> adopt{};
         if(b.profession=="Revenant"&&p.activePalettes){
             for(size_t i=0;i<5;++i){
@@ -205,6 +204,28 @@ template<class Build> void MergeGuideSkillEvidence(Build& b,const Patch& p,Repor
         }
         const uint8_t supplied=ApplyGuideBar(bar,skills,report);
         if(b.profession!="Revenant")continue;
+        // A transition's zero-filled retirement marker is not an observed
+        // empty bar. Materialize only fields explicitly supplied by the guide.
+        if(b.rev_stance_source.is_object()){
+            using Json=std::decay_t<decltype(b.rev_stance_source)>;
+            const auto key=SkillEdit::StanceBarKey(env,0);
+            const bool retired=(SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source)&(1u<<env))!=0;
+            if(retired)b.rev_stance_source.erase(key);
+            if(supplied){
+                auto sparse=b.rev_stance_source.value(key,Json::object());
+                if(supplied&1u)sparse["heal"]=bar.heal;
+                if(supplied&16u)sparse["elite"]=bar.elite;
+                // JSON arrays use null for an unrecorded physical utility slot.
+                // Only grow through the last positively supplied position.
+                for(size_t i=0;i<3;++i)if(supplied&(1u<<(i+1))){
+                    if(!sparse.contains("utilities"))sparse["utilities"]=Json::array();
+                    auto& utilities=sparse["utilities"];
+                    while(utilities.size()<=i)utilities.push_back(nullptr);
+                    utilities[i]=bar.utilities[i];
+                }
+                b.rev_stance_source[key]=std::move(sparse);
+            }
+        }
         const auto after=SkillEdit::DisplayBar(bar);
         uint8_t explicitClears=0;
         for(size_t i=0;i<5;++i)if((supplied&(1u<<i))&&skills[i]&&!*skills[i])
@@ -245,7 +266,7 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
     }
     // Companion selection is positional. A partially supplied pair must not
     // displace an omitted local slot or create an illegal duplicate.
-    unsigned changedContexts=0;
+    unsigned changedContexts=0,blockedContexts=0;
     std::array<bool,2> qualifiedPair{};
     if(b.profession=="Ranger"||b.profession=="Revenant"){
         const bool legend=b.profession=="Revenant";
@@ -255,17 +276,21 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
             auto current=[&](size_t i)->uint32_t{
                 return legend?b.legend_codes[first+i]:(env?b.pets.aquatic[i]:b.pets.terrestrial[i]);
             };
+            if(legend&&env==0&&p.contradictoryInvocations){
+                blockedContexts|=1u<<env;continue;
+            }
             const auto a=p.companions[first].value_or(current(0));
             const auto c=p.companions[first+1].value_or(current(1));
             const bool complete=p.companions[first]&&p.companions[first+1]&&
                 *p.companions[first]&&*p.companions[first+1];
             if(!p.companions[first]&&!p.companions[first+1])continue;
             if(a&&a==c){
+                if(legend)blockedContexts|=1u<<env;
                 report.notes.push_back("Companion pair conflicts with a retained slot; pair left unchanged for review.");
                 continue;
             }
             if(legend){
-                if(a>UINT8_MAX||c>UINT8_MAX)continue;
+                if(a>UINT8_MAX||c>UINT8_MAX){blockedContexts|=1u<<env;continue;}
                 b.legend_codes[first]=static_cast<uint8_t>(a);
                 b.legend_codes[first+1]=static_cast<uint8_t>(c);
                 acceptedEnvironment[env]=complete;
@@ -302,16 +327,27 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
             DecodedBuildLink wire{};
             const bool wireKnown=!p.verifiedTemplate.empty()&&ChatLink::DecodeBuild(p.verifiedTemplate,wire)&&
                 wire.profession==PROF_REVENANT&&wire.companion_choices_known;
-            for(size_t env=0;env<2;++env)
-                qualifiedPair[env]=wireKnown&&acceptedEnvironment[env]&&
-                    WireLegendPaletteContext(wire,env)==LegendPaletteContext{b.legend_codes[env*2],b.legend_codes[env*2+1],b.specializations[2].spec_id};
+            for(size_t env=0;env<2;++env){
+                const LegendPaletteContext current={b.legend_codes[env*2],b.legend_codes[env*2+1],b.specializations[2].spec_id};
+                qualifiedPair[env]=wireKnown&&acceptedEnvironment[env]&&KnownLegendPaletteContext(current)&&
+                    WireLegendPaletteContext(wire,env)==current&&!(blockedContexts&(1u<<env));
+                const bool unresolved=b.rev_stance_source.is_object()&&
+                    (SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source)&(1u<<env));
+                const bool contradictory=wireKnown&&wire.legends[env*2]&&wire.legends[env*2+1]&&
+                    WireLegendPaletteContext(wire,env)!=current;
+                if(contradictory||(((changedContexts&(1u<<env))||unresolved)&&!qualifiedPair[env])){
+                    blockedContexts|=1u<<env;
+                    report.notes.push_back(std::string(env?"Aquatic":"Terrestrial")+
+                        " guide skill proposals omitted: the complete matching stance context was not supplied.");
+                }
+            }
         }
         // The wire block is two independent three-slot groups. Refresh
         // each only when its two legend choices and all three positive
         // palettes were supplied and accepted. An absent prior six-slot
         // block cannot represent one known group without inventing zeros.
         if(legend&&p.inactivePalettes){
-            if(initial){
+            if(initial&&!blockedContexts){
                 b.inactive_rev_skills=p.inactivePalettes;
                 b.rev_inactive_context=p.inactiveContext;
             }else{
@@ -322,7 +358,7 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
                     if(manualSecond&&acceptedEnvironment[env])
                         report.notes.push_back("Local configured second Stances bar retained; guide inactive order not substituted.");
                     acceptedEnvironment[env]=acceptedEnvironment[env]&&!manualSecond&&
-                        (!(changedContexts&(1u<<env))||qualifiedPair[env])&&
+                        !(blockedContexts&(1u<<env))&&
                         std::all_of(first,first+3,[](uint16_t id){return id!=0;})&&
                         InactivePaletteContextVerdict(p.inactiveContext,env,current)==InactiveContextVerdict::Matches;
                 }
@@ -339,7 +375,7 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
             }
         }
     }
-    MergeGuideSkillEvidence(b,p,report,changedContexts,qualifiedPair);
+    MergeGuideSkillEvidence(b,p,report,blockedContexts);
     if(b.profession=="Revenant"&&b.rev_stance_source.is_object()){
         // Current positive source evidence resolves the environment's
         // transition marker; a genuinely omitted first or second bar is

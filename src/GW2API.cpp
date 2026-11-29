@@ -2393,7 +2393,7 @@ namespace AlterEgo {
             },
             [&](uint32_t id,int env,int slot,const DecodedBuildLink& decoded)->std::optional<uint32_t>{
                 if(b.profession=="Revenant")return ProjectRevenantPalette(b.rev_active_palettes,id,env,slot,decoded,
-                    [&](uint32_t skill){return ResolveRevenantSkillPalette(skill,decoded.legends[env*2],env,slot);});
+                    [&](uint32_t skill){return ResolveContextualRevenantSkillPalette(skill,WireLegendPaletteContext(decoded,env),env,slot);});
                 if(!id)return 0u;
                 const auto value=GetPaletteIdFromSkill(b.profession,id);
                 return value?std::optional<uint32_t>(value):std::nullopt;
@@ -2692,7 +2692,7 @@ namespace AlterEgo {
                 int i = 0;
                 for (const auto& u : sj["utilities"]) {
                     if (i >= 3) break;
-                    sb.utilities[i] = u.get<uint32_t>();
+                    sb.utilities[i] = u.is_null()?0:u.get<uint32_t>();
                     i++;
                 }
             }
@@ -4068,6 +4068,18 @@ namespace AlterEgo {
         return ContextualRevenantReverse(skill,direct,[&](uint16_t palette){
             return ResolveRevenantPalette(palette,legend,environment,slot);
         });
+    }
+
+    // Contextual protocol resolution is separate from authenticated
+    // retrieval/display and manual eligibility. Preserve opaque original
+    // packets for exceptional selected stances rather than guessing variants.
+    uint32_t GW2API::ResolveContextualRevenantPalette(uint16_t palette,const LegendPaletteContext& context,int environment,int slot){
+        if(!IndependentlyResolvableStance(context,0,[](uint32_t id){return PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id));}))return 0;
+        return ResolveRevenantPalette(palette,context[0],environment,slot);
+    }
+    uint16_t GW2API::ResolveContextualRevenantSkillPalette(uint32_t skill,const LegendPaletteContext& context,int environment,int slot){
+        if(!IndependentlyResolvableStance(context,0,[](uint32_t id){return PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id));}))return 0;
+        return ResolveRevenantSkillPalette(skill,context[0],environment,slot);
     }
 
     SkillEdit::RetrievedSkillProjection GW2API::ProjectLiveSkills(const BuildTemplate& build,bool aquatic){

@@ -121,6 +121,15 @@ namespace AlterEgo {
     inline bool KnownLegendPaletteContext(const LegendPaletteContext& row){
         return row[0]&&row[1]&&row[0]!=row[1]&&row[0]<=255&&row[1]<=255&&row[2]<=255;
     }
+    // A fresh contextual resolution must receive both ordered stances.
+    // Ordinary stance membership is independent of its partner; exceptional
+    // selected stances require positive pair-aware evidence not yet available.
+    template<class Canonical> bool IndependentlyResolvableStance(const LegendPaletteContext& context,
+        size_t position,Canonical canonical){
+        if(position>1||!KnownLegendPaletteContext(context))return false;
+        const auto selected=canonical(context[position]),partner=canonical(context[1-position]);
+        return selected>=1&&selected<=6&&partner>=1&&partner<=8&&selected!=partner;
+    }
     inline LegendPaletteContext WireLegendPaletteContext(const DecodedBuildLink& link,size_t env){
         return {link.legends[env*2],link.legends[env*2+1],link.specs[2].spec_id};
     }
@@ -256,8 +265,13 @@ namespace AlterEgo {
             // regenerated as a different or fabricated legend selection.
             const uint32_t first=link.companion_choices_known?link.legends[env*2]:256u;
             const uint32_t second=link.companion_choices_known?link.legends[env*2+1]:256u;
-            evidence[env*5+slot]={palette,palette&&first<=255?resolve(palette,first,env,slot):0u,
-                first,second,link.specs[2].spec_id};
+            uint32_t projected=0;
+            if(palette&&first<=255){
+                if constexpr(std::is_invocable_v<Resolver,uint16_t,const LegendPaletteContext&,int,int>)
+                    projected=resolve(palette,LegendPaletteContext{first,second,link.specs[2].spec_id},env,slot);
+                else projected=resolve(palette,first,env,slot);
+            }
+            evidence[env*5+slot]={palette,projected,first,second,link.specs[2].spec_id};
         }
         return evidence;
     }

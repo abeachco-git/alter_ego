@@ -497,7 +497,7 @@ template<class Json> bool ValidStanceArchive(const Json& data){
                 if(it.value().contains("utilities")){
                     const auto& utilities=it.value().at("utilities");
                     if(!utilities.is_array()||utilities.size()>32)return false;
-                    for(const auto& id:utilities)if(JsonDisplaySlot(id).evidence==SlotEvidence::Unrecorded)return false;
+                    for(const auto& id:utilities)if(!id.is_null()&&JsonDisplaySlot(id).evidence==SlotEvidence::Unrecorded)return false;
                 }
             }else if(it.key()=="second_bar"){
                 const auto typed=ManualSecondStanceContext(it.value());

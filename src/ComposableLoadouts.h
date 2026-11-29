@@ -1814,7 +1814,7 @@ inline bool ValidatePortablePayload(const std::string& kind,
                 if (!value["utilities"].is_array() || value["utilities"].size()>32)
                     return Fail(error, "Utilities must be an array.");
                 for (const auto& skill : value["utilities"])
-                    if (!NonNegativeInteger(skill))
+                    if (!NonNegativeInteger(skill)&&!(kind=="legends"&&skill.is_null()))
                         return Fail(error, "Invalid utility skill ID.");
             }
         } else if (field == "infusion_totals") {

@@ -163,7 +163,7 @@ int case_snowcrows_import(int argc, char** argv) {
         rev.legendInvocationSkills[0]=999;
         patch=AlterEgo::SourceRefresh::FromPage(rev,tier,false,AlterEgo::SourceRefresh::UnknownPaletteResolver{},
             AlterEgo::SourceRefresh::UnknownPalettePair{},invocation);
-        assert(!patch.warning.empty()&&patch.companions[0]==8&&patch.companions[1]==2);
+        assert(!patch.warning.empty()&&patch.contradictoryInvocations&&patch.companions[0]==8&&patch.companions[1]==2);
         code.legends[1]=0;assert(!Parse(revUrl,withLink(code),rev,error));
         code.legends[1]=2;code.terrestrial_skills[2]=0;
         assert(!Parse(revUrl,withLink(code),rev,error));
@@ -308,6 +308,11 @@ int case_snowcrows_import(int argc, char** argv) {
         assert(merged.rev_stance_source.at("rev_stance_archive")[0].at("bar")==original.at("skills"));
         assert(merged.rev_stance_source.at("rev_stance_archive")[0].at("second_bar")==original.at("rev_second_skills"));
         auto changed=merged;
+        // A later guide without matching native context cannot populate
+        // the unresolved environment or clear its retirement marker.
+        SR::Patch omitted;omitted.profession=local.profession;omitted.sourceUrl=url;omitted.skills[0]=777;
+        assert(SR::Apply(changed,omitted,merged,report,error,two));
+        assert(merged.terrestrial_skills.heal==0&&merged.rev_stance_source.at("rev_unresolved")==1);
         partial.companions[1]=2;partial.skills={};
         assert(SR::Apply(changed,partial,merged,report,error,two));
         assert(merged.rev_stance_source==original);
@@ -320,7 +325,22 @@ int case_snowcrows_import(int argc, char** argv) {
         assert(SR::Apply(local,partial,merged,report,error,two));
         assert(merged.terrestrial_skills.heal==999&&merged.terrestrial_skills.utilities[0]==0);
         assert(!merged.rev_stance_source.contains("rev_unresolved"));
+        assert(merged.rev_stance_source.at("skills")==Json({{"heal",999}}));
+        auto sparsePatch=partial;sparsePatch.skills={};sparsePatch.skills[3]=555;
+        assert(SR::Apply(local,sparsePatch,merged,report,error,two));
+        assert(merged.rev_stance_source.at("skills").at("utilities")==Json::array({nullptr,nullptr,555}));
+        assert(SkillEdit::JsonDisplayBar(merged.rev_stance_source.at("skills"))[1].evidence==SkillEdit::SlotEvidence::Unrecorded);
+        assert(SR::Apply(local,partial,merged,report,error,two));
         assert(merged.rev_stance_source.at("rev_stance_archive")[0].at("second_bar")==original.at("rev_second_skills"));
+        // A duplicate pair that was rejected must not re-label guide IDs
+        // as belonging to the retained owner, even without a transition.
+        SR::Patch conflict=partial;conflict.companions[1]=1;conflict.skills[0]=777;
+        wire.legends[1]=1;conflict.verifiedTemplate=ChatLink::EncodeBuild(wire);
+        assert(SR::Apply(local,conflict,merged,report,error,two));
+        assert(merged.legend_codes[1]==2&&merged.terrestrial_skills.heal==100);
+        conflict=partial;conflict.contradictoryInvocations=true;
+        assert(SR::Apply(local,conflict,merged,report,error,two));
+        assert(merged.legend_codes[1]==2&&merged.terrestrial_skills.heal==100);
         // Unknown previous specialization cannot be assigned invented
         // archival context; failure leaves the prior snapshot untouched.
         auto unknown=local;unknown.specializations[2].spec_id=0;

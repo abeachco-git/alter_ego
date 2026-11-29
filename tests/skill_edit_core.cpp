@@ -140,6 +140,12 @@ int case_skill_edit_core(int,char**) {
         assert(!ProjectRevenantPalette(std::nullopt,200,0,1,packet,reverse));
         packet.legends[1]=2;
         packet.companion_choices_known=false;
+        // Pair-qualified protocol resolution cannot infer exceptional roles.
+        auto canonical=[](uint32_t id){return id;};
+        assert(IndependentlyResolvableStance({1,8,34},0,canonical));
+        assert(!IndependentlyResolvableStance({1,8,34},1,canonical));
+        assert(!IndependentlyResolvableStance({1,1,34},0,canonical));
+        assert(!IndependentlyResolvableStance({1,0,34},0,canonical));
         auto partial=RecordRevenantActivePalettes(packet,[](auto...){return 100u;});
         assert(partial&&(*partial)[0][0]==11&&(*partial)[0][1]==0&&(*partial)[0][2]==256);
         assert(ValidRevenantActivePaletteEvidence(*partial));

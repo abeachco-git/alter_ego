@@ -647,6 +647,8 @@ namespace AlterEgo {
         // aquatic eligibility is not sufficient for a new utility order.
         static uint32_t ResolveEditableRevenantPalette(uint16_t palette,uint32_t legend,int environment,int slot);
         static uint16_t ResolveRevenantSkillPalette(uint32_t skill,uint32_t legend,int environment,int slot);
+        static uint32_t ResolveContextualRevenantPalette(uint16_t palette,const LegendPaletteContext& context,int environment,int slot);
+        static uint16_t ResolveContextualRevenantSkillPalette(uint32_t skill,const LegendPaletteContext& context,int environment,int slot);
         static bool HasRevenantPalettePair(uint16_t palette,uint32_t skill);
         static bool TransitionDraftStances(SavedBuild& draft,const nlohmann::json& pairs,uint32_t previousThird);
         static bool ReconcileDraftStanceSpecialization(SavedBuild& draft,uint32_t previousThird);

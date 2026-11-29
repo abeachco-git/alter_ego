@@ -4189,7 +4189,7 @@ static std::string EncodeBuildTabChatLink(const AlterEgo::BuildTemplate& bt) {
         [&](uint32_t id,int env,int slot,const AlterEgo::DecodedBuildLink& decoded)->std::optional<uint32_t>{
             if(!id)return 0u;
             const auto value=bt.profession=="Revenant"?
-                AlterEgo::GW2API::ResolveRevenantSkillPalette(id,decoded.legends[env*2],env,slot):
+                AlterEgo::GW2API::ResolveContextualRevenantSkillPalette(id,AlterEgo::WireLegendPaletteContext(decoded,env),env,slot):
                 AlterEgo::GW2API::GetPaletteIdFromSkill(bt.profession,id);
             return value?std::optional<uint32_t>(value):std::nullopt;
         },
@@ -5726,6 +5726,11 @@ static void SendBuildToRelay(const AlterEgo::SavedBuild& build) {
 // export actions. The caller owns the popup and supplies the exact build data.
 static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& build,
     const AlterEgo::Character* liveCharacter) {
+                if(build.profession=="Revenant"&&(AlterEgo::SkillEdit::HasManualSecondStance(build.rev_stance_source)||
+                    build.rev_stance_source.contains("rev_stance_archive"))){
+                    ImGui::TextDisabled("GW2 / AE2 codes omit second stance heal/elite and archived contexts.");
+                    ImGui::TextDisabled("Use native Loadout export to preserve the full configuration.");
+                }
                 if (AlterEgo::UI::MenuAction("Copy build-only chat link",AlterEgo::UI::MenuIcon::Link,!build.chat_link.empty())) {
                     CopyToClipboard(build.chat_link);
                     if (APIDefs) APIDefs->GUI_SendAlert("Build link copied to clipboard!");
@@ -5853,9 +5858,7 @@ static bool DecodeBuildLink(const std::string& link, const std::string& name,
     // The catalog may not yet resolve a contextual alias; never substitute
     // a skill from an unrelated legend just because its palette matches.
     out.rev_active_palettes=AlterEgo::RecordRevenantActivePalettes(decoded,
-        [](uint16_t palette,uint32_t legend,int env,int slot){
-            return AlterEgo::GW2API::ResolveRevenantPalette(palette,legend,env,slot);
-        });
+        AlterEgo::GW2API::ResolveContextualRevenantPalette);
     auto resolveSkill = [&](uint16_t palette,int env,int slot) -> uint32_t {
         if(!palette)return 0;
         if(profession=="Revenant")
@@ -9860,7 +9863,7 @@ static AlterEgo::SourceRefresh::Patch ProjectSourcePage(const AlterEgo::SnowCrow
     using namespace AlterEgo;
     const auto catalog=PublicCatalog::Get();
     return SourceRefresh::FromPage(page,SourceTraitTier,initial,
-        GW2API::ResolveRevenantPalette,GW2API::HasRevenantPalettePair,
+        GW2API::ResolveContextualRevenantPalette,GW2API::HasRevenantPalettePair,
         [&](uint32_t code)->uint32_t{
             const auto* legend=PublicCatalog::FindLegend(catalog->legends,code);
             return legend?legend->swap:0;
@@ -9873,7 +9876,9 @@ static bool SourcePageToSavedBuild(const AlterEgo::SnowCrows::Page& page,AlterEg
     auto blank=GW2API::CreateBlankBuild(page.profession,mode);
     blank.name=page.name;blank.source_url=page.sourceUrl;
     const auto patch=ProjectSourcePage(page,true);
-    blank.chat_link=patch.verifiedTemplate;
+    // A contradictory guide packet remains original provenance, not a
+    // current shareable link for the filtered composed guide configuration.
+    if(!patch.contradictoryInvocations)blank.chat_link=patch.verifiedTemplate;
     blank.original_chat_link=patch.verifiedTemplate;
     SourceRefresh::Report report;
     return SourceRefresh::Apply(blank,patch,result,report,error,
