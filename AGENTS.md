@@ -48,7 +48,7 @@ This is the authoritative agent instruction file; `CLAUDE.md` delegates here. Do
 
 An approved implementation request is not complete until the verified DLL has been delivered, or a genuine blocker requiring the user's involvement has been explained.
 
-1. Audit equivalent consumers and shared implementations, record the approved policy and necessary exceptions, implement at the canonical source, extend cross-consumer regression coverage and reconcile affected architecture/UI/testing guidance. Commit on the designated branch.
+1. Audit equivalent consumers and shared implementations, record the approved policy and necessary exceptions, implement at the canonical source, extend cross-consumer regression coverage and reconcile affected architecture/UI/testing guidance. Batch up to four related approved implementation tasks before DLL validation, unless an isolated fix or failure requires a smaller batch. Commit on the designated branch; reconcile the forward-looking Roadmap at every batch.
 2. Trigger or locate the Windows DLL workflow for the exact implementation commit. Follow it through required offline regression tests, compilation, binary verification and packaging.
 3. If a required step fails, inspect logs, diagnose, apply safe in-scope fixes or retry transient failures, and rebuild. Do not stop at a failure you can resolve.
 4. Confirm GitHub Actions succeeded for the exact final implementation commit. Retrieve the matching artifact, extract `AlterEgo.dll`, verify Windows x64 UCRT and confirm the delivered file actually exists.

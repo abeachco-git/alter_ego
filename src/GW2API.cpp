@@ -3195,7 +3195,8 @@ namespace AlterEgo {
         if(!l||!Composable::Resolve(doc,*l,raw,error)||!DeserializeSavedBuild(raw,baseline))return false;
         const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
         const auto changes=NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged);
-        const auto skillPlan=NativeLibrary::UnifiedSkillReviewPlan(doc,changes,edited,GW2API::RevenantContextWarnings);
+        const auto skillPlan=NativeLibrary::UnifiedSkillReviewPlan(doc,changes,edited,GW2API::RevenantContextWarnings,
+            GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;});
         if(skillPlan.is_null())return Composable::Fail(error,"Could not review the affected skill contexts.");
         if(reviewedSkillPlan)*reviewedSkillPlan=skillPlan;
         const auto& warnings=skillPlan.at("warnings");
@@ -3211,6 +3212,9 @@ namespace AlterEgo {
             if(!change.matches.empty())reuse=change.matches.front().name;
             json row={{"kind",change.kind},{"name",change.name},{"shared",shared},
                 {"owners",change.owners},{"loadouts",change.loadouts},{"set_users",change.setUsers},{"reuse",reuse},{"private_only",privateOnly}};
+            if(change.kind=="base_build")for(const auto& planRow:skillPlan.at("changes"))
+                if(planRow.value("kind",std::string())==change.kind&&!planRow.value("stance_error",std::string()).empty())
+                    row["shared_blocked"]=planRow.at("stance_error");
             if(shared){
                 json affected=json::array();
                 for(const auto& id:Composable::EffectiveComponentUsers(doc,change.kind,change.oldId)){
@@ -3221,7 +3225,8 @@ namespace AlterEgo {
                     if(Composable::IsRevenantContextKind(change.kind)){
                         for(const auto& planRow:skillPlan.at("changes")){
                             if(planRow.value("kind",std::string())!=change.kind)continue;
-                            for(const auto& issue:planRow.at("owner_warnings").at(id))
+                            const auto& ownerWarnings=planRow.at("owner_warnings");
+                            if(ownerWarnings.contains(id))for(const auto& issue:ownerWarnings.at(id))
                                 label+="; "+issue.get<std::string>();
                         }
                     }
@@ -3255,7 +3260,8 @@ namespace AlterEgo {
             const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
-            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan,GW2API::RevenantContextWarnings);
+            return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan,GW2API::RevenantContextWarnings,
+                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;});
         },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError);
     }
 
@@ -3291,10 +3297,13 @@ namespace AlterEgo {
                                             const std::string& kind,
                                             const std::string& sourceComponentId,
                                             const std::string& name,
-                                            const nlohmann::json& data,uint64_t expectedRevision,Composable::NameOrigin nameOrigin) {
+                                            const nlohmann::json& data,uint64_t expectedRevision,Composable::NameOrigin nameOrigin,const json* reviewedBaseStances) {
         return CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
             if(expectedRevision&&expectedRevision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             if(!Composable::ValidNameOrigin(nameOrigin))return false;
+            json stancePlan=json::array();
+            if(kind=="base_build"&&!NativeLibrary::ReviewedBaseStanceTransitions(doc,sourceComponentId,data,loadoutId,
+                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},reviewedBaseStances,stancePlan,error))return false;
             static std::atomic<uint64_t> counter{0};
             std::string id;
             do {
@@ -3305,19 +3314,23 @@ namespace AlterEgo {
             if(!Composable::CopyEditedForLoadout(doc,loadoutId,kind,id,name,data,error,sourceComponentId))return false;
             auto* part=Composable::Find(doc,kind,id);part->nameOrigin=nameOrigin;
             if(Composable::IsAutomaticName(nameOrigin))Composable::ApplyGeneratedName(doc,kind,*part,LookupComponentDisplayName);
-            return true;
+            return NativeLibrary::ApplyBaseStanceTransitions(doc,stancePlan,error,LookupComponentDisplayName);
         },true);
     }
 
     bool GW2API::ReuseEditedLoadoutComponent(const std::string& loadoutId,
         const std::string& kind,const std::string& sourceId,
         const std::string& candidateId,const nlohmann::json& draft,
-        uint64_t expectedRevision) {
+        uint64_t expectedRevision,const json* reviewedBaseStances) {
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error) {
             if(expectedRevision!=g_buildLibraryRevision.load())
                 return Composable::Fail(error,"Library changed since reuse was selected.");
-            return NativeLibrary::ReuseEditedForLoadout(doc,loadoutId,kind,sourceId,
-                candidateId,draft,error,GW2API::QualifiedEliteId);
+            json stancePlan=json::array();
+            if(kind=="base_build"&&!NativeLibrary::ReviewedBaseStanceTransitions(doc,sourceId,draft,loadoutId,
+                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},reviewedBaseStances,stancePlan,error))return false;
+            if(!NativeLibrary::ReuseEditedForLoadout(doc,loadoutId,kind,sourceId,
+                candidateId,draft,error,GW2API::QualifiedEliteId))return false;
+            return NativeLibrary::ApplyBaseStanceTransitions(doc,stancePlan,error,LookupComponentDisplayName);
         },true);
     }
 
@@ -3332,9 +3345,12 @@ namespace AlterEgo {
     bool GW2API::EditAndRenameLoadoutComponent(const std::string& kind,
                                                const std::string& componentId,
                                                const std::string& name,
-                                               const nlohmann::json& data,uint64_t expectedRevision,Composable::NameOrigin nameOrigin) {
+                                               const nlohmann::json& data,uint64_t expectedRevision,Composable::NameOrigin nameOrigin,const json* reviewedBaseStances) {
         return CommitComposableEdit([&](Composable::Document& doc, std::string& error) {
             if(expectedRevision&&expectedRevision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
+            json stancePlan=json::array();
+            if(kind=="base_build"&&!NativeLibrary::ReviewedBaseStanceTransitions(doc,componentId,data,{},
+                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},reviewedBaseStances,stancePlan,error))return false;
             const auto* previous=Composable::Find(doc,kind,componentId);
             if(!previous||!Composable::ValidNameOrigin(nameOrigin))return false;
             auto target=*previous;target.name=name;target.data=data;target.nameOrigin=nameOrigin;
@@ -3343,7 +3359,7 @@ namespace AlterEgo {
                 Composable::ApplyGeneratedName(doc,kind,target,LookupComponentDisplayName);
             if(!Composable::UpdateSharedNamed(doc,kind,componentId,target.name,data,error))return false;
             Composable::Find(doc,kind,componentId)->nameOrigin=target.nameOrigin;
-            return true;
+            return NativeLibrary::ApplyBaseStanceTransitions(doc,stancePlan,error,LookupComponentDisplayName);
         },true);
     }
 
@@ -3358,14 +3374,8 @@ namespace AlterEgo {
     bool GW2API::ConsolidateLoadoutComponent(const std::string& kind,const std::string& source,const std::string& survivor,uint64_t expectedRevision) {
         return CommitComposableEdit([&](Composable::Document& doc,std::string& error){
             if(expectedRevision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed since confirmation.");
-            if(kind=="skills"){
-                const auto* a=Composable::Find(doc,kind,source);
-                const auto* b=Composable::Find(doc,kind,survivor);
-                if(!a||!b||!Composable::StoredSkillsElite(a->data)||
-                    Composable::StoredSkillsElite(a->data)!=Composable::StoredSkillsElite(b->data))
-                    return Composable::Fail(error,"Skills specialization is unresolved or incompatible.");
-            }
-            return NativeLibrary::ConsolidateExact(doc,kind,source,survivor,error);
+            return NativeLibrary::ConsolidateExact(doc,kind,source,survivor,error,GW2API::QualifiedEliteId,
+                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;});
         },true);
     }
 

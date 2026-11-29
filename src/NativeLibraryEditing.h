@@ -84,9 +84,112 @@ inline bool ReuseEditedForLoadout(Composable::Document& doc,
     return Composable::Assign(doc,loadoutId,kind,candidate,error);
 }
 
-// Explicit consolidation only: exact saved payload, never semantic similarity.
-inline bool ConsolidateExact(Composable::Document& doc,const std::string& kind,
-    const std::string& source,const std::string& survivor,std::string& error) {
+// Shared Base Build review uses the same exact owner-specific transition
+// as commit. The plan is value-only, not a second store.
+inline bool AppendBaseStanceTransition(Json& plan,const std::string& owner,const std::string& source,
+    const Json& oldBase,const Json& newBase,const Json& original,
+    const Composable::LegendEliteContextLookup& context,const Composable::LegendCanonical& canonical,
+    std::string& error){
+    if(oldBase.value("profession",std::string())!="Revenant"||
+       newBase.value("profession",std::string())!="Revenant")return true;
+    const auto oldSpecs=SkillEdit::ContextSpecializations(oldBase),newSpecs=SkillEdit::ContextSpecializations(newBase);
+    if(oldSpecs[2]==newSpecs[2])return true;
+    const auto elite=context?context(newSpecs):std::nullopt;
+    auto pairs=original.value("legend_codes",Json::array());
+    const bool configured=Composable::HasContextualStanceConfiguration(original);
+    const auto slots=SkillEdit::JsonCompanionSlots(pairs,255);
+    const bool selected=std::any_of(slots.values.begin(),slots.values.end(),[](uint32_t id){return id!=0;});
+    if(!configured&&!selected)return true;
+    if(!canonical||!pairs.is_array()||(configured&&(!elite||!newSpecs[2])))
+        return Composable::Fail(error,"The new Base Build stance context is not verified.");
+    pairs=SkillEdit::ReconcileStanceChoices(std::move(pairs),elite,canonical);
+    const auto reconciled=SkillEdit::JsonCompanionSlots(pairs,255);
+    for(size_t i=0;i<reconciled.values.size();++i)
+        if(reconciled.values[i]&&!SkillEdit::LegendSlotChoiceAllowed(reconciled,i,reconciled.values[i],{elite},canonical))
+            return Composable::Fail(error,"The remaining stance choices are incompatible or unverified.");
+    auto next=original;
+    if(configured){
+        if(!oldSpecs[2]||!context(oldSpecs)||
+           !SkillEdit::TransitionStanceContext(next,pairs,oldSpecs[2],newSpecs[2]))
+            return Composable::Fail(error,"The previous Stances context could not be preserved.");
+    }else next["legend_codes"]=pairs;
+    if(next!=original)plan.push_back({{"owner",owner},{"source",source},{"before",original},
+        {"after",std::move(next)},{"specializations",newSpecs}});
+    return true;
+}
+inline bool PlanBaseStanceTransitions(const Composable::Document& doc,const std::string& baseId,
+    const Json& draft,const std::string& onlyOwner,const std::string& excludeOwner,
+    const Composable::LegendEliteContextLookup& context,const Composable::LegendCanonical& canonical,
+    Json& plan,std::string& error){
+    plan=Json::array();
+    const auto* base=Composable::Find(doc,"base_build",baseId);
+    if(!base)return Composable::Fail(error,"Base Build is no longer available.");
+    for(const auto& owner:doc.loadouts){
+        if((!onlyOwner.empty()&&owner.id!=onlyOwner)||owner.id==excludeOwner||
+           Composable::DirectComponent(doc,owner,"base_build")!=base)continue;
+        const auto* stance=Composable::DirectComponent(doc,owner,"legends");
+        if(!stance)continue;
+        if(!AppendBaseStanceTransition(plan,owner.id,stance->id,base->data,draft,stance->data,context,canonical,error))
+            return Composable::Fail(error,"Loadout '"+owner.metadata.value("name",owner.id)+"': "+error);
+    }
+    return true;
+}
+// Keep unaffected owners on the original component. Never overwrite a
+// distinct manual edit. One subset copy serves all affected owners.
+inline bool ApplyBaseStanceTransitions(Composable::Document& doc,const Json& plan,std::string& error,
+    const Composable::ComponentNameLookup& lookup={}){
+    if(!plan.is_array())return Composable::Fail(error,"Invalid Stances transition review.");
+    if(plan.empty())return true;
+    return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
+        std::map<std::string,std::vector<const Json*>> groups;
+        for(const auto& row:plan){
+            const auto id=row.at("owner").get<std::string>(),source=row.at("source").get<std::string>();
+            const auto* owner=Composable::FindLoadout(next,id);
+            const auto* base=owner?Composable::DirectComponent(next,*owner,"base_build"):nullptr;
+            const auto* part=owner?Composable::DirectComponent(next,*owner,"legends"):nullptr;
+            if(!base||!part||part->id!=source||Json(SkillEdit::ContextSpecializations(base->data))!=row.at("specializations"))
+                return Composable::Fail(err,"The reviewed Base Build or Stances owner changed.");
+            if(part->data==row.at("after"))continue;
+            if(part->data!=row.at("before"))
+                return Composable::Fail(err,"Shared Stances have a separate incompatible edit. Review or edit them privately.");
+            groups[source].push_back(&row);
+        }
+        for(const auto& [source,rows]:groups){
+            const auto& desired=rows.front()->at("after");
+            std::set<std::string> owners;
+            for(const auto* row:rows){
+                if(row->at("after")!=desired)return Composable::Fail(err,"Conflicting reviewed Stances transitions.");
+                owners.insert(row->at("owner").get<std::string>());
+            }
+            const auto users=Composable::EffectiveComponentUsers(next,"legends",source);
+            if(owners.size()==users.size()&&std::all_of(users.begin(),users.end(),[&](const auto& id){return owners.count(id)!=0;})){
+                Composable::Find(next,"legends",source)->data=desired;
+            }else{
+                const auto prefix="legends:"+*owners.begin()+":base-context";
+                auto id=prefix;
+                for(unsigned n=1;Composable::Find(next,"legends",id);++n)id=prefix+":"+std::to_string(n);
+                next.components["legends"].push_back(Composable::GeneratedComponent(next,"legends",id,desired,lookup));
+                for(const auto& owner:owners)Composable::FindLoadout(next,owner)->refs["legends"]=id;
+            }
+        }
+        return true;
+    },error);
+}
+inline bool ReviewedBaseStanceTransitions(const Composable::Document& doc,const std::string& baseId,
+    const Json& draft,const std::string& onlyOwner,const Composable::LegendEliteContextLookup& context,
+    const Composable::LegendCanonical& canonical,const Json* reviewed,Json& plan,std::string& error){
+    if(!PlanBaseStanceTransitions(doc,baseId,draft,onlyOwner,{},context,canonical,plan,error))return false;
+    if((reviewed&&*reviewed!=plan)||(!reviewed&&!plan.empty()))
+        return Composable::Fail(error,"Affected Stances changed since review. Review the Base Build edit again.");
+    return true;
+}
+
+// Review and commit use the same exact-identity and current owner checks.
+// A captured record remains inspectable even when it is not reusable.
+inline bool ConsolidationAllowed(const Composable::Document& doc,const std::string& kind,
+    const std::string& source,const std::string& survivor,std::string& error,
+    const Composable::SkillEliteContextLookup& skillsContext={},
+    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={}) {
     const auto* a=Composable::Find(doc,kind,source);
     const auto* b=Composable::Find(doc,kind,survivor);
     if(source==survivor||!a||!b||!ExactContent(a->data,b->data))
@@ -99,9 +202,44 @@ inline bool ConsolidateExact(Composable::Document& doc,const std::string& kind,
         const auto elite=Composable::StoredSkillsElite(a->data);
         if(!elite||elite!=Composable::StoredSkillsElite(b->data))
             return Composable::Fail(error,"Skills specialization is unresolved or incompatible.");
+        for(const auto& owner:doc.loadouts){
+            const auto* used=Composable::DirectComponent(doc,owner,"skills");
+            if(used!=a&&used!=b)continue;
+            const auto* base=Composable::DirectComponent(doc,owner,"base_build");
+            if(!base||!skillsContext||
+               !Composable::CurrentSkillsReuseAllowed(doc,*a,base->data,Json::array(),skillsContext)||
+               !Composable::CurrentSkillsReuseAllowed(doc,*b,base->data,Json::array(),skillsContext))
+                return Composable::Fail(error,"An affected Loadout has an incompatible or unverified Skills owner context.");
+        }
     }
-    if(kind=="legends"&&Composable::HasContextualStanceConfiguration(a->data)&&!Composable::RecordedRevenantOwnerGraphsMatch(doc,doc,*a,*b))
-        return Composable::Fail(error,"Recorded Stances have different or unverified owner contexts.");
+    if(kind=="legends"){
+        if(Composable::HasContextualStanceConfiguration(a->data)&&!Composable::RecordedRevenantOwnerGraphsMatch(doc,doc,*a,*b))
+            return Composable::Fail(error,"Recorded Stances have different or unverified owner contexts.");
+        for(const auto& owner:doc.loadouts){
+            const auto* used=Composable::DirectComponent(doc,owner,"legends");
+            if(used!=a&&used!=b)continue;
+            const auto* base=Composable::DirectComponent(doc,owner,"base_build");
+            if(!base||!stanceContext||!canonical||
+               !Composable::CurrentStancesReuseAllowed(doc,*a,base->data)||
+               !Composable::CurrentStancesReuseAllowed(doc,*b,base->data))
+                return Composable::Fail(error,"An affected Loadout has an incompatible or unverified Stances owner context.");
+            const auto elite=stanceContext(SkillEdit::ContextSpecializations(base->data));
+            const auto slots=SkillEdit::JsonCompanionSlots(a->data.value("legend_codes",Json::array()),255);
+            if(!SkillEdit::QualifyLegends(slots,canonical).required)
+                return Composable::Fail(error,"Stances selections are unresolved or incompatible.");
+            for(size_t i=0;i<slots.values.size();++i)
+                if(slots.values[i]&&!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))
+                    return Composable::Fail(error,"A stance is incompatible with an affected Base Build.");
+        }
+    }
+    return true;
+}
+// Explicit consolidation only: exact saved payload, never semantic similarity.
+inline bool ConsolidateExact(Composable::Document& doc,const std::string& kind,
+    const std::string& source,const std::string& survivor,std::string& error,
+    const Composable::SkillEliteContextLookup& skillsContext={},
+    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={}) {
+    if(!ConsolidationAllowed(doc,kind,source,survivor,error,skillsContext,stanceContext,canonical))return false;
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err) {
         for(auto& l:next.loadouts) {
             auto ref=l.refs.find(kind);
@@ -524,7 +662,8 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
 // this token additionally covers cached specialization-driven qualification.
 using ContextWarningLookup=std::function<std::vector<std::string>(const Json&)>;
 inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::vector<UnifiedChange>& changes,
-    const Json& raw=Json::object(),const ContextWarningLookup& warnings={}){
+    const Json& raw=Json::object(),const ContextWarningLookup& warnings={},
+    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={}){
     Json plan={{"changes",Json::array()},{"warnings",warnings?Json(warnings(raw)):Json::array()}};
     const auto selected=raw.value("id",std::string());
     for(const auto& change:changes){
@@ -540,8 +679,27 @@ inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::ve
                 return Json(); // review cannot qualify the affected owner
             ownerWarnings[id]=warnings(projected);
         }
+        Json stancePlan=Json::array();std::string stanceError;
+        if(change.kind=="base_build"&&stanceContext&&!change.oldId.empty()&&
+            !PlanBaseStanceTransitions(doc,change.oldId,change.data,{},selected,stanceContext,canonical,stancePlan,stanceError))
+            stancePlan=Json::array();
+        for(const auto& transition:stancePlan){
+            const auto id=transition.at("owner").get<std::string>();
+            auto messages=Json::array({"Stances will be requalified; previous configuration retained in its exact context. Unaffected owners keep their Stances."});
+            if(warnings){
+                const auto* owner=Composable::FindLoadout(doc,id);
+                Json projected;std::string error;
+                if(!owner||!Composable::ProjectComponentContext(doc,*owner,"base_build",change.data,projected,error))return Json();
+                const auto old=SkillEdit::StancePayload(projected);
+                for(auto it=old.begin();it!=old.end();++it)projected.erase(it.key());
+                for(auto it=transition.at("after").begin();it!=transition.at("after").end();++it)projected[it.key()]=it.value();
+                for(const auto& issue:warnings(projected))messages.push_back(issue);
+            }
+            ownerWarnings[id]=std::move(messages);
+        }
         plan["changes"].push_back({{"kind",change.kind},{"source",change.oldId},{"payload",change.data},
-            {"reuse",std::move(candidates)},{"owners",owners},{"owner_warnings",std::move(ownerWarnings)}});
+            {"reuse",std::move(candidates)},{"owners",owners},{"owner_warnings",std::move(ownerWarnings)},
+            {"stance_transitions",std::move(stancePlan)},{"stance_error",std::move(stanceError)}});
     }
     return plan;
 }
@@ -553,7 +711,8 @@ inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::ve
 inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
     const std::set<std::string>& sharedKinds,std::string& error,
     const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={},bool baseReferenceChanged=false,
-    const Json* reviewedSkillPlan=nullptr,const ContextWarningLookup& warnings={}){
+    const Json* reviewedSkillPlan=nullptr,const ContextWarningLookup& warnings={},
+    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={}){
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
         const auto id=raw.value("id",std::string());
         auto* l=Composable::FindLoadout(next,id);
@@ -562,10 +721,17 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
         if(Composable::ProfessionOf(next,*l)!=raw.value("profession",std::string()))
             return Composable::Fail(err,"Cannot change profession of a referenced Loadout.");
         const auto changes=UnifiedChanges(next,*l,before,raw,context,baseReferenceChanged);
-        if(reviewedSkillPlan){
-            const auto current=UnifiedSkillReviewPlan(next,changes,raw,warnings);
-            if(current.is_null()||current!=*reviewedSkillPlan)
+        Json stancePlan=Json::array();
+        if(reviewedSkillPlan||stanceContext){
+            const auto current=UnifiedSkillReviewPlan(next,changes,raw,warnings,stanceContext,canonical);
+            if(current.is_null()||(reviewedSkillPlan&&current!=*reviewedSkillPlan))
                 return Composable::Fail(err,"Skill eligibility, reuse or context warnings changed since review. Review the draft again.");
+            if(sharedKinds.count("base_build"))for(const auto& row:current.at("changes")){
+                if(row.at("kind")!="base_build")continue;
+                const auto reason=row.value("stance_error",std::string());
+                if(!reason.empty())return Composable::Fail(err,reason);
+                stancePlan=row.at("stance_transitions");
+            }
         }
         l->metadata=PatchDraft(l->metadata,Composable::Metadata(before),Composable::Metadata(raw));
         for(const auto& change:changes){
@@ -614,8 +780,10 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
                 set->refs[kind]=chosen;
             }else l->refs[kind]=chosen;
         }
+        if(!ApplyBaseStanceTransitions(next,stancePlan,err,lookup))return false;
+        l=Composable::FindLoadout(next,id);
         Json assembled;
-        if(!Composable::Resolve(next,*l,assembled,err)||!ExactContent(assembled,raw))
+        if(!l||!Composable::Resolve(next,*l,assembled,err)||!ExactContent(assembled,raw))
             return Composable::Fail(err,"Edited Loadout cannot round-trip without changing recorded fields.");
         // A shared edit must also resolve every affected owner before commit.
         for(const auto& owner:next.loadouts){

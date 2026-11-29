@@ -50,6 +50,7 @@ struct ComponentUICommand {
     std::string candidate_id;
     AlterEgo::Composable::NameOrigin nameOrigin=AlterEgo::Composable::NameOrigin::Unknown;
     bool generateName=false;
+    ComponentJson reviewedBaseStances=ComponentJson::array();
 };
 static ComponentUICommand g_ComponentCommand;
 using ReferenceMap=std::map<std::string,std::string>;
@@ -181,18 +182,54 @@ static std::vector<AlterEgo::SkillEdit::EliteContext> ComponentUIEliteContexts(c
     for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))out.push_back(AlterEgo::GW2API::RevenantEliteContext(specs));
     return out;
 }
-static void RenderComponentContextImpact(){
+// Compute the same exact owner plan using the cached UI graph. No SQL,
+// network requests, or whole-Library copy during rendering.
+static ComponentJson ComponentBaseStanceReviewPlan(std::string& error){
+    using namespace AlterEgo;
+    ComponentJson plan=ComponentJson::array();
+    if(g_ComponentEditorKind!="base_build"||
+       (g_ComponentEditorMode!="edit"&&g_ComponentEditorMode!="copy_for_loadout")||
+       SkillEdit::ContextSpecializations(g_ComponentEditorBaseline)[2]==SkillEdit::ContextSpecializations(g_ComponentEditorDraft)[2])return plan;
+    const auto& doc=ComponentUISnapshot();
+    if(!doc.contains("loadouts"))return plan;
+    for(const auto& owner:doc.at("loadouts")){
+        const auto id=owner.value("id",std::string());
+        if(g_ComponentEditorMode=="copy_for_loadout"&&id!=g_ComponentEditorPrivateLoadoutId)continue;
+        const auto refs=owner.value("refs",ComponentJson::object());
+        if(refs.value("base_build",std::string())!=g_ComponentEditorId)continue;
+        const auto* part=ComponentUIFind(doc,"legends",refs.value("legends",std::string()));
+        if(!part)continue;
+        if(!NativeLibrary::AppendBaseStanceTransition(plan,id,part->at("id").get<std::string>(),
+            g_ComponentEditorBaseline,g_ComponentEditorDraft,part->at("data"),GW2API::RevenantEliteContext,
+            [](uint32_t code){return CanonicalCompanionIdentity(true,code);},error)){
+            error="Loadout '"+owner.at("metadata").value("name",id)+"': "+error;
+            return ComponentJson();
+        }
+    }
+    return plan;
+}
+static void RenderComponentContextImpact(const ComponentJson& stancePlan,const std::string& stanceError){
     if(!AlterEgo::Composable::IsRevenantContextKind(g_ComponentEditorKind)||
        (g_ComponentEditorMode!="edit"&&g_ComponentEditorMode!="copy_for_loadout")||
        g_ComponentEditorDraft==g_ComponentEditorBaseline)return;
     const auto& doc=ComponentUISnapshot();
+    if(!stanceError.empty())AlterEgo::UI::WrappedColoredText(AlterEgo::UI::WarningText,stanceError);
     if(!doc.contains("loadouts"))return;
     for(const auto& owner:doc.at("loadouts")){
         if(g_ComponentEditorMode=="copy_for_loadout"&&owner.value("id",std::string())!=g_ComponentEditorPrivateLoadoutId)continue;
         const auto refs=owner.value("refs",ComponentJson::object());
         if(refs.value(g_ComponentEditorKind,std::string())!=g_ComponentEditorId)continue;
-        const auto raw=ComponentUIRevenantContext(doc,refs,g_ComponentEditorKind,&g_ComponentEditorDraft);
-        RenderRevenantContextWarnings(raw,owner.at("metadata").value("name",owner.value("id",std::string())));
+        auto raw=ComponentUIRevenantContext(doc,refs,g_ComponentEditorKind,&g_ComponentEditorDraft);
+        const auto id=owner.value("id",std::string()),name=owner.at("metadata").value("name",id);
+        if(stancePlan.is_array())for(const auto& row:stancePlan){
+            if(row.at("owner")!=id)continue;
+            const auto old=AlterEgo::SkillEdit::StancePayload(raw);
+            for(auto it=old.begin();it!=old.end();++it)raw.erase(it.key());
+            for(auto it=row.at("after").begin();it!=row.at("after").end();++it)raw[it.key()]=it.value();
+            AlterEgo::UI::WrappedColoredText(AlterEgo::UI::WarningText,name+
+                ": Stances will be requalified; previous context retained. Unaffected owners keep their Stances.");
+        }
+        RenderRevenantContextWarnings(raw,name);
     }
 }
 static int ComponentUIUsage(const ComponentJson& doc, const std::string& kind,
@@ -757,6 +794,8 @@ static void RenderComponentUIEditor() {
     }
     if(childOpen)ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
 
+    std::string stanceReviewError;
+    const auto stanceReview=ComponentBaseStanceReviewPlan(stanceReviewError);
     const int uses = ComponentUIUsage(ComponentUISnapshot(), g_ComponentEditorKind,g_ComponentEditorId);
     const int effective=ComponentUIEffectiveLoadoutCount(g_ComponentEditorKind,g_ComponentEditorId);
     const bool shared=uses>1||effective>1;
@@ -877,7 +916,7 @@ static void RenderComponentUIEditor() {
             }
         }
         auto visibleMatches=matches;
-        if(matchedMode=="copy_for_loadout"&&matchedKind=="skills")
+        if(matchedMode=="copy_for_loadout"&&(matchedKind=="skills"||matchedKind=="legends"))
             NativeLibrary::FilterCurrentLoadoutMatches(matchedDocument,
                 Composable::FindLoadout(matchedDocument,matchedLoadout),matchedKind,visibleMatches,GW2API::QualifiedEliteId);
         if (!visibleMatches.empty()) {
@@ -889,7 +928,7 @@ static void RenderComponentUIEditor() {
                     ImGui::Text("%s (%lld uses)", match.name.c_str(), static_cast<long long>(match.users));
                     if (g_ComponentEditorMode == "create" || g_ComponentEditorMode == "copy_for_loadout") {
                         ImGui::SameLine();
-                        if (RenderActionButton("Use Existing##component_editor") && !childOpen && ComponentUIEditorCanCommit()) {
+                        if (RenderActionButton("Use Existing##component_editor") && !childOpen && stanceReview.is_array() && ComponentUIEditorCanCommit()) {
                             if (g_ComponentEditorMode == "create") {
                                 ComponentUIOpenLibrary(g_ComponentEditorKind, match.id);
                             } else {
@@ -901,6 +940,7 @@ static void RenderComponentUIEditor() {
                                 cmd.candidate_id = match.id;
                                 cmd.data = g_ComponentEditorDraft;
                                 cmd.expected_revision = g_ComponentEditorRevision;
+                                cmd.reviewedBaseStances=stanceReview;
                                 g_ComponentCommand = std::move(cmd);
                                 g_ComponentEditorSaveQueued = true;
                             }
@@ -932,7 +972,7 @@ static void RenderComponentUIEditor() {
         AlterEgo::UI::BeginChild("##component_native_editor", ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Save","Cancel",g_ComponentEditorSaveQueued,footerError.c_str())), false);
         RenderComponentNativeEditor(g_ComponentEditorKind, g_ComponentEditorId,
                                     g_ComponentEditorDraft);
-        RenderComponentContextImpact();
+        RenderComponentContextImpact(stanceReview,stanceReviewError);
         ImGui::EndChild();
     }
     const bool creating=g_ComponentEditorMode=="create"||g_ComponentEditorMode=="duplicate"||g_ComponentEditorMode=="copy_for_loadout";
@@ -940,7 +980,7 @@ static void RenderComponentUIEditor() {
     const bool named=!AlterEgo::Composable::ComponentNameKey(g_ComponentEditorName).empty();
     const bool skillReady=(g_ComponentEditorKind!="skills"||ComponentSkillsDraftReady(g_ComponentEditorDraft))&&
         (g_ComponentEditorKind!="base_build"||ComponentBaseDraftReady(g_ComponentEditorDraft));
-    const bool canSave=AlterEgo::EditorLifecycle::CanSave(!childOpen&&!editorStale&&named&&g_ComponentEditorDraft.is_object()&&skillReady,dirty,creating,g_ComponentEditorSaveQueued);
+    const bool canSave=AlterEgo::EditorLifecycle::CanSave(!childOpen&&!editorStale&&named&&g_ComponentEditorDraft.is_object()&&skillReady&&stanceReview.is_array(),dirty,creating,g_ComponentEditorSaveQueued);
     const auto editAction=AlterEgo::UI::SaveCancel("component_editor",canSave,"Save",
         editorStale?"Library changed. Cancel and reopen.":!named?"Enter a component name.":!skillReady?"Choose a profession compatible with the recorded component and owners.":"No changes to save.",
         g_ComponentEditorSaveQueued,footerError.c_str());
@@ -953,6 +993,7 @@ static void RenderComponentUIEditor() {
             cmd.name = g_ComponentEditorName;
             cmd.nameOrigin=g_ComponentEditorNameOrigin;
             cmd.generateName=g_ComponentEditorAutoName;
+            cmd.reviewedBaseStances=stanceReview;
             if (g_ComponentEditorMode == "copy_for_loadout") {
                 cmd.type = ComponentUICommand::CopyEditedForLoadout;
                 cmd.loadout_id = g_ComponentEditorPrivateLoadoutId;
@@ -1598,7 +1639,10 @@ static void RenderLoadoutSaveReview(){
             auto& sharedChoices=reference?g_EditSharedReferenceKinds:g_EditSharedKinds;
             const bool useShared=sharedChoices.count(kind)!=0;
             const std::string privateLabel=reference||reuse.empty()?"Only this Loadout":"Reuse "+reuse;
-            if(row.value("private_only",false)){
+            if(!row.value("shared_blocked",std::string()).empty()){
+                sharedChoices.erase(kind);
+                ImGui::TextWrapped("Only this Loadout: %s",row.at("shared_blocked").get<std::string>().c_str());
+            }else if(row.value("private_only",false)){
                 sharedChoices.erase(kind);
                 ImGui::TextWrapped("Specialization changed. %s; the original Skills component is preserved.",privateLabel.c_str());
             }else if(shared){
@@ -1890,11 +1934,15 @@ static void RenderComponentLibrary() {
             static uint64_t duplicateRevision=0;
             static std::string duplicateKind,duplicateId;
             static std::vector<std::string> duplicates;
+            static AlterEgo::Composable::Document duplicateGraph;
+            static bool duplicateGraphReady=false;
             static std::string pendingSource,pendingSurvivor,pendingKind;
             static uint64_t pendingRevision=0;
             const auto revision=AlterEgo::GW2API::GetBuildLibraryRevision();
             if(duplicateRevision!=revision||duplicateKind!=kind||duplicateId!=id) {
                 duplicates.clear();
+                std::string graphError;
+                duplicateGraphReady=AlterEgo::Composable::FromJson(doc,duplicateGraph,graphError);
                 if(group!=doc["components"].end()&&group->is_array())
                     for(const auto& candidate:*group) {
                         const auto other=candidate.value("id",std::string());
@@ -1914,7 +1962,12 @@ static void RenderComponentLibrary() {
                 ImGui::PushID(other.c_str());
                 const int count=ComponentUIEffectiveLoadoutCount(kind,other);
                 ImGui::TextWrapped("%s (%d Loadout%s)",candidate->value("name",other).c_str(),count,count==1?"":"s");
-                if(AlterEgo::UI::Button("Consolidate into selected",ImVec2(0,0),AlterEgo::UI::ButtonRole::Destructive)) {
+                std::string admissionError;
+                const bool allowed=duplicateGraphReady&&AlterEgo::NativeLibrary::ConsolidationAllowed(duplicateGraph,kind,other,id,admissionError,
+                    AlterEgo::GW2API::QualifiedEliteId,AlterEgo::GW2API::RevenantEliteContext,
+                    [](uint32_t code){return CanonicalCompanionIdentity(true,code);});
+                if(!duplicateGraphReady)admissionError="Library context unavailable.";
+                if(AlterEgo::UI::AvailableActionButton("Consolidate into selected",AlterEgo::UI::ButtonRole::Destructive,allowed,admissionError.c_str())) {
                     pendingSource=other;pendingSurvivor=id;pendingKind=kind;pendingRevision=revision;
                     ImGui::OpenPopup("Confirm consolidation");
                 }
@@ -1929,7 +1982,8 @@ static void RenderComponentLibrary() {
                         if(set.at("refs").value(kind,std::string())==other)
                             ImGui::BulletText("%s (Equipment Set)",set.value("name",std::string()).c_str());
                     if(pendingRevision!=revision) ImGui::TextDisabled("Library changed; cancel and review again.");
-                    const auto action=AlterEgo::UI::ConfirmCancel("consolidate",pendingRevision==revision,"Confirm","Library changed; review again.");
+                    if(!allowed)ImGui::TextWrapped("%s",admissionError.c_str());
+                    const auto action=AlterEgo::UI::ConfirmCancel("consolidate",pendingRevision==revision&&allowed,"Confirm","Library or owner context changed; review again.");
                     if(action==AlterEgo::UI::EditAction::Save) {
                         g_ComponentCommand={ComponentUICommand::Consolidate,pendingSurvivor,pendingKind,pendingSource,"",ComponentJson::object(),pendingRevision};
                         ImGui::CloseCurrentPopup();
@@ -2239,11 +2293,11 @@ static void ProcessComponentUICommand() {
     case ComponentUICommand::CopyEditedForLoadout:
         if (command.type == ComponentUICommand::ReuseEdited)
             success = API::ReuseEditedLoadoutComponent(command.loadout_id, command.kind,
-                command.component_id, command.candidate_id, command.data, command.expected_revision);
+                command.component_id, command.candidate_id, command.data, command.expected_revision,&command.reviewedBaseStances);
         else
             success = API::CopyEditedLoadoutComponent(
                 command.loadout_id, command.kind, command.component_id,
-                command.name, command.data,command.expected_revision,command.nameOrigin);
+                command.name, command.data,command.expected_revision,command.nameOrigin,&command.reviewedBaseStances);
         if (success && g_LibraryCollection == 2) {
             const auto& latest = ComponentUISnapshot();
             const auto* target = ComponentUIFindLoadout(latest, command.loadout_id);
@@ -2272,7 +2326,7 @@ static void ProcessComponentUICommand() {
         break;
     case ComponentUICommand::EditShared:
         success = API::EditAndRenameLoadoutComponent(
-            command.kind, command.component_id, command.name, command.data,command.expected_revision,command.nameOrigin);
+            command.kind, command.component_id, command.name, command.data,command.expected_revision,command.nameOrigin,&command.reviewedBaseStances);
         break;
     case ComponentUICommand::ImportPortableComponent: {
         std::string savedId;
