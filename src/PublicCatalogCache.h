@@ -1,6 +1,7 @@
 #pragma once
 #include "TooltipCore.h"
 #include "ItemMetadataCache.h"
+#include "AdditionalCatalogAcquisition.h"
 #include <algorithm>
 #include <chrono>
 
@@ -436,10 +437,32 @@ inline Snapshot Read(Database::Connection& db) {
     }
     for(const char* name:{"public_pets","public_legends","public_stats","public_dyes","public_item_discovery","public_skins"})
         out.freshness.emplace(name,std::make_pair(Fresh(db,name),Fresh(db,std::string(name)+"_attempt")));
+    // Additional definitions stay SQL-owned. Publish only their successful
+    // age and local attempt evidence, not a second catalog mirror.
+    for(const auto& spec:AdditionalCatalog::AcquisitionSpecs)
+        out.freshness.emplace(AdditionalCatalog::OwnerKey(spec.dataset),std::make_pair(0LL,0LL));
+    auto additional=db.Prepare("SELECT dataset,observed_us FROM public_additional_snapshots");
+    while(additional.Step()){
+        const auto key=AdditionalCatalog::OwnerKey(additional.Text(0));
+        out.freshness.at(key).first=additional.Integer(1)/1000000;
+    }
+    auto attempts=db.Prepare("SELECT dataset,saved_at FROM reference_freshness WHERE dataset LIKE 'public_additional_%_attempt'");
+    while(attempts.Step()){
+        const auto key=attempts.Text(0);
+        constexpr size_t suffix=8;
+        if(key.size()<=suffix||key.substr(key.size()-suffix)!="_attempt")continue;
+        auto it=out.freshness.find(key.substr(0,key.size()-suffix));
+        if(it!=out.freshness.end())it->second.second=attempts.Integer(1);
+    }
     return out;
 }
 inline bool DatasetDue(const Snapshot& s,const std::string& name,int64_t now,bool manual) {
     auto it=s.freshness.find(name);
+    const auto additional=AdditionalCatalog::DatasetFromOwner(name);
+    if(!additional.empty()){
+        const auto stamps=it==s.freshness.end()?std::pair<int64_t,int64_t>{}:it->second;
+        return AdditionalCatalog::Eligibility(AdditionalCatalog::Spec(additional),stamps.first,stamps.second,now,manual).due;
+    }
     const auto interval=name=="public_dyes"?Month:
         (name=="public_pets"||name=="public_legends"||name=="public_stats")?BalanceMetadataAge:Week;
     return it==s.freshness.end()||Due(it->second.first,it->second.second,now,manual,interval);

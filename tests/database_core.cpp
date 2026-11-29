@@ -1,5 +1,6 @@
 #include "../src/PublicCatalogCache.h"
 #include "../src/AdditionalCatalogStore.h"
+#include "../src/AdditionalCatalogAcquisition.h"
 #include "../src/WikiEventCache.h"
 #include "../src/WikiPreviewStore.h"
 #include "../src/Database.h"
@@ -983,12 +984,52 @@ int case_database_core(int, char**) {
             assert(A::Decode(dataset,A::Read(db,dataset).definitions.at(0))==definitions.at(0));
             {DB::Transaction tx(db);assert(!A::Store(db,dataset,ids,definitions,105));tx.Commit();}
         }
+        // Transport-injected acquisition checks exact coverage, fixed paths,
+        // qualification, independent cadence and retry, and cancellation.
+        std::set<std::string> covered;
+        for(const auto& spec:A::AcquisitionSpecs){
+            assert(A::Supported(spec.dataset)&&covered.insert(spec.dataset).second);
+            assert(!A::DemandAllowed(spec,true,true,true)); // unqualified even manually
+            auto qualified=spec;qualified.liveQualified=true;
+            assert(A::DemandAllowed(qualified,true,false,true));
+            assert(!A::DemandAllowed(qualified,false,true,true));
+            assert(!A::DemandAllowed(qualified,true,false,false));
+            assert(A::DemandAllowed(qualified,true,true,false));
+            assert(A::Eligibility(spec,100,0,101,false).due==false);
+            assert(A::Eligibility(spec,0,100,101,false).due==false);
+            assert(A::Eligibility(spec,0,100,101,true).due);
+            assert(A::Eligibility(spec,100,0,100+spec.interval+45,false).due);
+        }
+        assert(covered.size()==A::Datasets.size());
+        const auto recipeIndex=A::Json::array({25});
+        const auto recipePath=std::string("/v2/recipes?lang=en");
+        const auto version=std::string("&v=2022-03-09T02:00:00.000Z");
+        int calls=0;auto fetch=[&](const std::string& path)->A::Json{
+            ++calls;
+            if(calls==2){assert(path==recipePath+"&ids=25"+version);return rich.at("recipes");}
+            assert(path==recipePath+version);return recipeIndex;
+        };
+        const auto fetched=A::Acquire("recipes",fetch,[]{return int64_t(108);},[]{});
+        assert(calls==3&&fetched.stamp==108&&fetched.rows==rich.at("recipes"));
+        {DB::Transaction tx(db);assert(A::Store(db,"recipes",fetched.index,fetched.rows,fetched.stamp));tx.Commit();}
+        calls=0;bad=false;try{(void)A::Acquire("recipes",[&](const std::string& path){
+            auto data=fetch(path);return calls==3?A::Json::array({26}):data;
+        },[]{return int64_t(109);},[]{});}catch(...){bad=true;}assert(bad);
+        calls=0;bad=false;try{(void)A::Acquire("recipes",[&](const std::string& path){
+            auto data=fetch(path);if(calls==2)data[0]["id"]=26;return data;
+        },[]{return int64_t(109);},[]{});}catch(...){bad=true;}assert(bad&&calls==2);
+        calls=0;bad=false;try{(void)A::Acquire("recipes",fetch,[]{return int64_t(109);},[&]{if(calls==1)throw std::runtime_error("cancelled");});}catch(...){bad=true;}assert(bad&&calls==1);
+        A::Verify(db,"recipes",recipeIndex,108);
+        assert(A::DatasetFromOwner(A::OwnerKey("recipes"))=="recipes");
+        const auto publicState=AlterEgo::PublicCatalog::Read(db);
+        assert(publicState.freshness.count(A::OwnerKey("recipes"))==1);
+        // Continue malformed replacement tests against the newer observation.
         const auto recipeIds=A::Json::array({25});
         auto wrongRecipe=rich.at("recipes");wrongRecipe[0]["ingredients"][1].erase("type");
-        bad=false;try{DB::Transaction tx(db);A::Store(db,"recipes",recipeIds,wrongRecipe,107);tx.Commit();}catch(...){bad=true;}assert(bad);
-        A::Verify(db,"recipes",recipeIds,106);
-        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.type' AND ordinal=1");bad=false;try{A::Verify(db,"recipes",recipeIds,106);}catch(...){bad=true;}assert(bad);}
-        A::Verify(db,"recipes",recipeIds,106);
+        bad=false;try{DB::Transaction tx(db);A::Store(db,"recipes",recipeIds,wrongRecipe,109);tx.Commit();}catch(...){bad=true;}assert(bad);
+        A::Verify(db,"recipes",recipeIds,108);
+        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.type' AND ordinal=1");bad=false;try{A::Verify(db,"recipes",recipeIds,108);}catch(...){bad=true;}assert(bad);}
+        A::Verify(db,"recipes",recipeIds,108);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
         assert(A::Read(db,"gliders").stamp==0&&db.Scalar("SELECT count(*) FROM public_additional_values")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");

@@ -29,11 +29,11 @@ template<class F> inline void WithDb(const std::string& root,F action) {
     auto path=Storage::Paths(root).PublicCache();std::filesystem::create_directories(path.parent_path());
     Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,std::move(action));
 }
-// Acquisition is intentionally not enabled until demand policy/live review.
+// Shared canonical storage; acquisition qualification is independent.
 inline bool CommitAdditionalCatalog(const std::string& root,const std::string& dataset,const Json& index,const Json& rows,int64_t observedUs){
     bool accepted=false;Background::Checkpoint();
     WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);
-        accepted=AdditionalCatalog::Store(db,dataset,index,rows,observedUs);tx.Commit();});
+        accepted=AdditionalCatalog::Store(db,dataset,index,rows,observedUs);tx.Commit();Publish(db);});
     return accepted;
 }
 inline void Load(const std::string& root) {
@@ -151,6 +151,38 @@ inline void RefreshLegends(const std::string& root,bool manual=false,bool initia
         attempt.Finish();
         EndDataset("public_legends",true);
     },[]{EndDataset("public_legends",false);});
+}
+// No caller is registered until the dataset is qualified. Only explicit
+// visible demand can request one dataset; never enumerate these on startup.
+inline bool RefreshAdditionalCatalog(const std::string& root,const std::string& dataset,bool visible,bool manual=false){
+    const auto& spec=AdditionalCatalog::Spec(dataset);
+    if(!AdditionalCatalog::DemandAllowed(spec,visible,manual,AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog)))return false;
+    const auto key=AdditionalCatalog::OwnerKey(dataset);
+    if(!BeginDataset(key,manual))return false;
+    return Background::Workers().Launch([root,dataset,key,manual]{
+        ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
+        bool attempted=false;
+        const auto started=Now();
+        auto record=[&]{
+            if(!attempted)return;
+            WithDb(root,[&](auto& db){
+                if(Background::Workers().Stopping())return;
+                MarkAttempt(db,key+"_attempt",started);Publish(db);
+            });
+        };
+        Background::CompletedAttempt attempt([]{return Background::Workers().Stopping();},record);
+        auto fetched=AdditionalCatalog::Acquire(dataset,[&](const std::string& path){
+            auto r=ArenaNet::Get(path);
+            attempted=attempted||r.attempted;
+            Background::Checkpoint();
+            if(r.status_code!=200)throw std::runtime_error("Additional public API HTTP "+std::to_string(r.status_code));
+            if(r.body.size()>16u*1024u*1024u)throw std::runtime_error("Additional public response exceeds limit");
+            return Untrusted::Parse(r.body,Untrusted::PublicApi);
+        },[]{return Cache::ObservationTime();},[]{Background::Checkpoint();});
+        (void)CommitAdditionalCatalog(root,dataset,fetched.index,fetched.rows,fetched.stamp);
+        attempt.Dismiss();
+        EndDataset(key,true);
+    },[key]{EndDataset(key,false);});
 }
 inline std::string VaultStatus(){std::lock_guard<std::mutex> lock(stateMutex);return vaultStatus;}
 } // namespace AlterEgo::PublicCatalog
