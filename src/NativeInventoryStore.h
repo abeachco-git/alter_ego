@@ -243,7 +243,7 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
         row.captured=r.Integer(10);
         out.rows.push_back(std::move(row));
     }
-    auto sockets=db.Prepare("SELECT account,scope,character,position,kind,item_id FROM native_inventory_sockets JOIN native_inventory_slots USING(account,scope,character,position) WHERE quantity>0 ORDER BY account,scope,character,position,kind,ordinal");
+    auto sockets=db.Prepare("SELECT x.account,x.scope,x.character,x.position,x.kind,x.item_id FROM native_inventory_sockets x JOIN native_inventory_slots s USING(account,scope,character,position) WHERE s.quantity>0 ORDER BY x.account,x.scope,x.character,x.position,x.kind,x.ordinal");
     std::map<std::tuple<std::string,std::string,std::string,std::string>,size_t> slotIndex;
     for(size_t i=0;i<out.rows.size();++i){const auto& s=out.rows[i].slot;slotIndex.emplace(std::make_tuple(s.account,s.scope,s.character,s.position),i);}
     while(sockets.Step()){
