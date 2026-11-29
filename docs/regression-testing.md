@@ -1,6 +1,8 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
+The native public item seed fixture exercises the same compiled item and Commerce codecs as runtime: complete index and flags, five upgrade categories, deterministic acquisition/vendor mapping, exact timestamps, checksum, local alias/attempt exclusion, missing/duplicate/truncated batches, changed closing index and existing-output preservation. No live network request is required in regression. Verification pending.
+
 Inventory public-generation tests cover actual public item commits, unrelated Vault writes, aborted item writes, malformed details, missing public owner and reopen without changing authenticated quantities or scope timestamps. The runtime publication fence holds the public gate through its local join; live cache-only demand/diagnostic acceptance remains outstanding. Exact-commit verification passed in #992.
 
 Repository worker cleanup tests cover move-only callables/results, void commands, non-standard exception transport, concurrent callers, continued service and resource destruction on the owning thread. Existing connection-owner rollback/reopen, path isolation, close and restart tests remain unchanged. Exact-commit verification passed in #991.

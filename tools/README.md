@@ -16,6 +16,10 @@ These utilities are retained for active build use, dataset maintenance, or usefu
 
 Old banner and Janus icon generators and their generated artifacts have been retired. Git history retains them if needed.
 
+## Public seed candidate (development only)
+
+Build the native host tool with `cmake -S tests -B build-tests && cmake --build build-tests --target ae_public_seed_items`. `python3 tools/public_seed.py --tool build-tests/ae_public_seed_items --output /new/candidate-directory` explicitly scans public item and market-ID endpoints without credentials. The destination parent must exist; an existing output is never replaced. The result is an item-only standalone SQLite candidate and SHA-256 manifest, explicitly not release eligible. Normal DLL builds use only synthetic fixtures, not the live scan. Remaining catalogs, validation and publication gates are tracked in Part 17.
+
 ## SQLite benchmark
 
 Run `python3 tools/benchmark_sqlite.py --scale 1 --repeats 15 --output sqlite-benchmark.json`. Creates disposable synthetic cache and library databases using direct Rev 1 account/public/market/Library schemas, then measures warm startup projections, independent account/public inventory enrichment, market reads, account reads, incremental character and library writes, short vs persistent connections, a writer competing with a held reader, and active/closed file sizes. DELETE/FULL is the baseline; WAL/FULL isolates journal behavior and WAL/NORMAL is a separate durability tradeoff; WAL/HYBRID uses the approved runtime policy (NORMAL for cache/market, FULL for Library). Public and market 100-row batch commits are measured separately. No user paths are accepted. The Windows workflow runs the benchmark on its Linux build host and includes the JSON report with the DLL artifact. Python's SQLite version, host and fixture scale are recorded; this is not actual DLL startup, vendored SQLite, Windows storage, or real-game workload. Repeat on a target Windows host and measure native code before further policy changes.

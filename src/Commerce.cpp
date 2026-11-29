@@ -5,6 +5,7 @@
 #include "HttpClient.h"
 #include "SkinCache.h"
 #include "CommerceCache.h"
+#include "CommerceMappingCore.h"
 #include "MarketStore.h"
 #include "PublicCatalog.h"
 #include "SkinDataCache.h"
@@ -163,44 +164,6 @@ namespace Skinventory {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_vendor_prices.find(skin_id);
         if (it != s_vendor_prices.end()) return it->second;
-        return 0;
-    }
-
-    // Cultural armor vendor prices (coin) by tier and slot.
-    // Prices are fixed and never change.
-    static int GetCulturalArmorPrice(int level, const std::string& slot) {
-        // Tier from item level: T1=35, T2=60, T3=80
-        int tier = 0;
-        if (level <= 35) tier = 1;
-        else if (level <= 60) tier = 2;
-        else tier = 3;
-
-        // slot from item details.type: Boots, Coat, Gloves, Helm, Leggings, Shoulders
-        std::string s = slot;
-        std::transform(s.begin(), s.end(), s.begin(), ::tolower);
-
-        if (tier == 1) {
-            if (s == "boots")     return 3400;
-            if (s == "gloves")    return 3400;
-            if (s == "helm")      return 4000;
-            if (s == "shoulders") return 4000;
-            if (s == "leggings")  return 6000;
-            if (s == "coat")      return 8000;
-        } else if (tier == 2) {
-            if (s == "boots")     return 20000;
-            if (s == "gloves")    return 20000;
-            if (s == "helm")      return 20000;
-            if (s == "shoulders") return 20000;
-            if (s == "leggings")  return 35000;
-            if (s == "coat")      return 50000;
-        } else if (tier == 3) {
-            if (s == "boots")     return 100000;
-            if (s == "gloves")    return 100000;
-            if (s == "helm")      return 100000;
-            if (s == "shoulders") return 100000;
-            if (s == "leggings")  return 175000;
-            if (s == "coat")      return 250000;
-        }
         return 0;
     }
 
@@ -424,57 +387,12 @@ namespace Skinventory {
                 catch(const std::exception& e){throw std::runtime_error("Item batch starting at ID "+std::to_string(ids[i])+": "+e.what());}
                 try {
                     for (const auto& item : batch) {
-                        std::string type = item.value("type", "");
                         const uint32_t item_id=item.value("id",uint32_t(0));
                         if(!item_id) continue;
                         if(incremental){observations.push_back(item);itemStamps.emplace(item_id,batchStamps.at(item_id));}
                         else if(!PublicCatalog::Kind(item).empty()){upgrades.push_back(item);itemStamps.emplace(item_id,batchStamps.at(item_id));}
                         if(incremental&&(!discover||old->index.count(item_id)))continue;
-                        const uint32_t default_skin=item.value("default_skin",uint32_t(0));
-                        const bool equipment=type=="Armor" || type=="Weapon" || type=="Back";
-                        if(tradeable.count(item_id)) {
-                            auto add=[&](uint32_t skin) {
-                                if(!skin) return;
-                                auto& ids=skin_map[skin];
-                                if(std::find(ids.begin(),ids.end(),item_id)==ids.end()) ids.push_back(item_id);
-                                item_names[item_id]=item.value("name",std::string());
-                            };
-                            if(equipment) add(default_skin);
-                            // Deterministic skin-unlock consumables, not random wardrobe unlocks.
-                            if(type=="Consumable" && item.contains("details") && item["details"].is_object()) {
-                                const auto& details=item["details"];
-                                const auto kind=details.value("type",std::string());
-                                if((kind=="Unlock" || kind=="Transmutation") && details.contains("skins") && details["skins"].is_array())
-                                    for(const auto& id:details["skins"]) if(id.is_number_unsigned()) add(id.get<uint32_t>());
-                            }
-                        }
-                        if(!equipment || !default_skin) continue;
-
-                        // Detect cultural armor: Armor with race restrictions
-                        if (type == "Armor" && item.contains("restrictions") &&
-                            item["restrictions"].is_array() && !item["restrictions"].empty()) {
-                            bool hasRace = false;
-                            for (const auto& r : item["restrictions"]) {
-                                std::string rs = r.get<std::string>();
-                                if (rs == "Asura" || rs == "Charr" || rs == "Human" ||
-                                    rs == "Norn" || rs == "Sylvari") {
-                                    hasRace = true;
-                                    break;
-                                }
-                            }
-                            if (hasRace) {
-                                int level = item.value("level", 0);
-                                std::string slot;
-                                if (item.contains("details") && item["details"].is_object()) {
-                                    slot = item["details"].value("type", "");
-                                }
-                                int vendorPrice = GetCulturalArmorPrice(level, slot);
-                                if (vendorPrice > 0) {
-                                    auto old=vendor_map.find(default_skin);
-                                    if(old==vendor_map.end() || vendorPrice<old->second) vendor_map[default_skin]=vendorPrice;
-                                }
-                            }
-                        }
+                        CommerceMapping::Observe(item,tradeable,skin_map,item_names,vendor_map);
                     }
                 } catch (...) {
                     throw;
@@ -491,12 +409,7 @@ namespace Skinventory {
             // Repeating a failed discovery is idempotent.
             if(newItems){
                 if(skin_map.empty())throw std::runtime_error("Empty item-to-skin map");
-                json skins=json::object(),names=json::object(),vendors=json::object();
-                for(const auto& kv:skin_map)skins[std::to_string(kv.first)]=kv.second;
-                for(const auto& kv:item_names)names[std::to_string(kv.first)]=kv.second;
-                for(const auto& kv:vendor_map)vendors[std::to_string(kv.first)]=kv.second;
-                if(!Cache::WriteCommerceMapping(root,
-                    json{{"version",2},{"skins",skins},{"names",names},{"vendors",vendors}}))
+                if(!Cache::WriteCommerceMapping(root,CommerceMapping::Encode(skin_map,item_names,vendor_map)))
                     throw std::runtime_error("Item mapping persistence failed");
                 AdoptMapping(std::move(skin_map),std::move(item_names),std::move(vendor_map));
                 s_item_map_ready=true;
