@@ -163,7 +163,7 @@ inline bool ValidateCollection(const std::string& name, const std::string& bytes
 }
 inline std::string PortableSession(const std::string& bytes) {
     auto j=Untrusted::Parse(bytes,Untrusted::Library);
-    for(const auto* key:{"selected_character_ref","compare_character_ref","compare_previous_ref"})
+    for(const auto* key:{"selected_character_ref","compare_character_ref","compare_previous_ref","legacy_selected_character"})
         if(j.contains(key)&&j[key].is_object())j[key].erase("local_id");
     return j.dump(2);
 }

@@ -2,6 +2,7 @@
 #include "ConnectionOwner.h"
 #include "StoragePaths.h"
 #include "UntrustedInput.h"
+#include "CharacterSelectionCore.h"
 #include <cmath>
 #include <map>
 
@@ -12,7 +13,8 @@ using Fields=std::map<std::string,char>;
 inline constexpr Untrusted::Limits Limits{4u*1024u*1024u,200000,256u*1024u,32};
 // Explicit portable field contract. b/i/u/l/r/s = bool/int32/uint32/int64/
 // real/string; uppercase = ordered scalar collection; o = typed object;
-// x = bounded legacy or portable staging (not an active preference mirror).
+// x = bounded inert evidence or portable staging. Ordinary saves preserve it;
+// explicit exact-value acknowledgement consumes qualified portable staging.
 inline const std::map<std::string,Fields>& Schema(){
     static const auto schema=[]{
         std::map<std::string,Fields> groups;
@@ -121,9 +123,21 @@ inline void MergeUnknown(const Fields& fields,Json& target,const Json& prior,con
     if(!target.is_object()||!prior.is_object())return;
     for(const auto& [key,value]:prior.items()){
         const auto kind=Kind(fields,parent,key);
-        if(!kind){if(!target.contains(key))target[key]=value;}
+        if(!kind||kind=='x'){if(!target.contains(key))target[key]=value;}
         else if(kind=='o'&&target.contains(key))MergeUnknown(fields,target[key],value,Path(parent,key));
     }
+}
+// Inactive original selections never become live character identities.
+// Archive invalid prior selection evidence during the same ordinary save;
+// no long-lived JSON mirror or additional render-side persistence is needed.
+inline void PreserveSessionEvidence(Json& target,const Json& prior){
+    if(prior.contains("selected_char")&&!target.contains("selected_char"))
+        target["selected_char"]=prior.at("selected_char");
+    if(prior.contains("selected_char_account")&&!target.contains("selected_char_account"))
+        target["selected_char_account"]=prior.at("selected_char_account");
+    const auto old=prior.find("selected_character_ref");
+    if(old!=prior.end()&&!CharacterIdentity::DecodeSelection(*old))
+        target["legacy_selected_character"]=*old;
 }
 inline Json& ObjectAt(Json& doc,const std::string& path){
     if(path.empty())return doc;
@@ -217,14 +231,31 @@ inline std::optional<Json> Load(const std::string& root,const std::string& group
         Database::Transaction tx(db,Database::Transaction::Mode::Read);auto result=Read(db,group);tx.Commit();return result;
     });
 }
-// Normal saves preserve unknown imported extensions, but replace all known
-// fields (including explicit legacy staging once successfully consumed).
+// Normal saves preserve unknown extensions and unconsumed staging; only
+// explicit restore or exact acknowledgement can remove staged evidence.
 inline void Save(const std::string& root,const std::string& group,Json doc){
     if(root.empty())throw std::runtime_error("Missing settings root");
     const auto path=Storage::Paths(root).Settings();std::filesystem::create_directories(path.parent_path());
     Owner().Call(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
-        Database::Transaction tx(db);if(auto old=Read(db,group))MergeUnknown(Schema().at(group),doc,*old);
+        Database::Transaction tx(db);if(auto old=Read(db,group)){
+            MergeUnknown(Schema().at(group),doc,*old);
+            if(group=="session.json")PreserveSessionEvidence(doc,*old);
+        }
         Put(db,group,doc);tx.Commit();
+    });
+}
+// The registry transaction is complete before acknowledgement. If the process
+// stops between owners, its idempotent pending-rank insertion can replay.
+// Never clear a newer restore or malformed input because an earlier stage succeeded.
+inline bool AcknowledgeStagedOrder(const std::string& root,const Json& expected){
+    if(root.empty())throw std::runtime_error("Missing settings root");
+    const auto path=Storage::Paths(root).Settings();
+    if(!std::filesystem::exists(path))return false;
+    return Owner().Call(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+        Database::Transaction tx(db);
+        auto doc=Read(db,"char_sort.json");
+        if(!doc||!doc->contains("custom_order_refs")||doc->at("custom_order_refs")!=expected)return false;
+        doc->erase("custom_order_refs");Put(db,"char_sort.json",*doc);tx.Commit();return true;
     });
 }
 // Exact multi-group restore/rollback. Never silently replace a foreign DB.

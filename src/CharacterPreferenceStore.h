@@ -50,10 +50,6 @@ inline Json EncodePortable(const PortableChoices& choices){
         {"mode",p.choice.mode==Mode::None?"none":"explicit"},{"id",p.choice.id}});
     return {{"format","alter_ego_character_loadouts"},{"version",1},{"entries",entries}};
 }
-inline PortableChoices LegacyChoices(const Json& legacy){
-    Preferences old;if(!old.Decode(legacy))throw std::runtime_error("Invalid legacy Loadout preferences");
-    return DecodePortable({{"format","alter_ego_character_loadouts"},{"version",1},{"entries",old.Encode()}});
-}
 inline Choice ReadChoice(Database::Statement& q,int column){
     const auto mode=q.Integer(column);
     if(mode!=1&&mode!=2)throw std::runtime_error("Invalid stored Loadout preference");

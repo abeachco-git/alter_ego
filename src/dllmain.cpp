@@ -1212,7 +1212,6 @@ enum CharSortMode { Sort_Custom = AlterEgo::CharacterOrder::Custom, Sort_Name, S
 static int g_CharSortMode = Sort_Custom;
 static bool g_CharSortAscending = true;            // true = default direction, false = reversed
 static std::vector<int> g_CharDisplayOrder;        // indices into GetCharacters()
-static nlohmann::json g_PendingCustomOrder=nlohmann::json::array();
 static uint64_t g_CharOrderPreferenceRevision=0;
 static AlterEgo::CharacterIdentity::Selection g_CharDragSelection;
 static std::shared_ptr<const std::vector<AlterEgo::Character>> g_CharOrderRoster;
@@ -1845,7 +1844,6 @@ static bool SaveCharSortConfig() {
     nlohmann::json j;
     j["sort_mode"] = g_CharSortMode;
     j["sort_ascending"] = g_CharSortAscending;
-    if(!g_PendingCustomOrder.empty())j["custom_order_refs"]=g_PendingCustomOrder;
     return SavePreferenceFile(path,j);
 }
 
@@ -1856,15 +1854,15 @@ static void LoadCharSortConfig() {
         auto j=std::move(*doc);
         if (j.contains("sort_mode")) g_CharSortMode = j["sort_mode"].get<int>();
         if (j.contains("sort_ascending")) g_CharSortAscending = j["sort_ascending"].get<bool>();
-        g_PendingCustomOrder=j.value("custom_order_refs",nlohmann::json::array());
-        if(!g_PendingCustomOrder.empty()&&AlterEgo::NativeAccounts::StageCustomOrder(AlterEgo::CharacterOrder::DecodeRanks(g_PendingCustomOrder))){
-            g_PendingCustomOrder=nlohmann::json::array();SaveCharSortConfig();
+        if(const auto staged=j.find("custom_order_refs");staged!=j.end()){
+            const auto ranks=AlterEgo::CharacterOrder::DecodeRanks(*staged);
+            if(AlterEgo::NativeAccounts::StageCustomOrder(ranks))
+                AlterEgo::Settings::AcknowledgeStagedOrder(AlterEgo::GW2API::GetDataDirectory(),*staged);
         }
     } catch (...) {}
 }
 
 // Session restore persistence
-static nlohmann::json g_LegacySessionSelection=nullptr;
 
 static bool SaveSession() {
     const std::string path = "session.json";
@@ -1874,7 +1872,6 @@ static bool SaveSession() {
 
     const auto selection=AlterEgo::CharacterIdentity::EncodeSelection(g_SelectedCharacter);
     if(!selection.is_null())j["selected_character_ref"]=selection;
-    if(!g_LegacySessionSelection.is_null())j["legacy_selected_character"]=g_LegacySessionSelection;
     j["detail_tab"] = g_SelectedTab;
     j["equip_tab"] = g_SelectedEquipTab;
     j["build_tab"] = g_SelectedBuildTab;
@@ -1920,14 +1917,12 @@ static void LoadSession() {
             if (g_MainTab == 1) g_SwitchToLibrary = true;
         }
 
-        // Legacy name-only choices are archived, never rebound to a new owner.
-        g_SelectedCharacter={};g_LegacySessionSelection=j.value("legacy_selected_character",nlohmann::json(nullptr));
+        // Only qualified selections become live UI intent; the settings
+        // owner preserves inactive original evidence without a runtime mirror.
+        g_SelectedCharacter={};
         if(j.contains("selected_character_ref")){
             const auto selected=AlterEgo::CharacterIdentity::DecodeSelection(j["selected_character_ref"]);
             if(selected)g_SelectedCharacter=*selected;
-            else g_LegacySessionSelection=j["selected_character_ref"];
-        }else if(j.contains("selected_char")){
-            g_LegacySessionSelection={{"character",j["selected_char"]},{"account",j.value("selected_char_account",std::string{})}};
         }
         if (j.contains("detail_tab")) g_SelectedTab = j["detail_tab"].get<int>();
         if (j.contains("equip_tab")) g_SelectedEquipTab = j["equip_tab"].get<int>();

@@ -1611,6 +1611,28 @@ int case_database_core(int, char**) {
         std::thread caller([&]{assert(S::Load(root,"session.json")==session);assert(S::Owner().Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();})==thread);});caller.join();
         assert(thread!=std::this_thread::get_id()&&S::Owner().Close());
         assert(S::Owner().Start(path)&&S::Load(root,"settings.json")==saved);
+        // Inert original selection and invalid qualified evidence survive
+        // ordinary UI saves without being restored as live intent.
+        auto original=session;original["selected_char"]="Original Hero";original["selected_char_account"]="Old";
+        S::Replace(root,{{"session.json",original}});
+        S::Save(root,"session.json",{{"main_tab",2}});
+        auto retained=S::Load(root,"session.json");
+        assert(retained->at("selected_char")=="Original Hero"&&retained->at("selected_char_account")=="Old");
+        assert(!retained->contains("selected_character_ref")&&retained->at("legacy_selected_character")==session.at("selected_character_ref"));
+        S::Save(root,"session.json",{{"main_tab",3}});
+        assert(S::Load(root,"session.json")->at("legacy_selected_character")==session.at("selected_character_ref"));
+        const nlohmann::json ranks=nlohmann::json::array({{{"account","A"},{"character","Hero"},{"created","2015-02-03T04:05:06Z"},{"profession","Warrior"},{"race","Human"},{"rank",2}}});
+        S::Replace(root,{{"char_sort.json",nlohmann::json{{"sort_mode",1},{"custom_order_refs",ranks}}}});
+        S::Save(root,"char_sort.json",{{"sort_mode",2}});
+        assert(S::Load(root,"char_sort.json")->at("custom_order_refs")==ranks);
+        auto newer=ranks;newer[0]["rank"]=3;
+        S::Replace(root,{{"char_sort.json",nlohmann::json{{"sort_mode",3},{"custom_order_refs",newer}}}});
+        assert(!S::AcknowledgeStagedOrder(root,ranks)&&S::Load(root,"char_sort.json")->at("custom_order_refs")==newer);
+        assert(S::AcknowledgeStagedOrder(root,newer)&&!S::Load(root,"char_sort.json")->contains("custom_order_refs"));
+        assert(S::Load(root,"char_sort.json")->at("sort_mode")==3&&!S::AcknowledgeStagedOrder(root,newer));
+        S::Replace(root,{{"char_sort.json",nlohmann::json{{"custom_order_refs","malformed"}}}});
+        S::Save(root,"char_sort.json",{{"sort_mode",4}});
+        assert(S::Load(root,"char_sort.json")->at("custom_order_refs")=="malformed");
         S::Replace(root,{{"session.json",std::nullopt}});
         assert(!S::Load(root,"session.json")&&S::Owner().Close());
     }
