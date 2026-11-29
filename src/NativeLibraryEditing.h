@@ -657,13 +657,43 @@ inline std::vector<UnifiedChange> UnifiedChanges(const Composable::Document& doc
     }
     return changes;
 }
+// A divergent explicit shared Stances edit can accompany the automatic
+// Base Build transition only when all of its owners participate. Qualify
+// the final graph using the same admission/replay as the durable write;
+// never merge arbitrary fields into the reviewed automatic payload.
+inline bool QualifyCombinedBaseStanceTransitions(const Composable::Document& doc,
+    const UnifiedChange& base,const UnifiedChange& stance,const std::string& selected,
+    const Json& automatic,const Composable::LegendEliteContextLookup& context,
+    const Composable::LegendCanonical& canonical,const SkillEdit::StanceUtilityResolver& resolve,
+    const SkillEdit::StanceUtilityReverse& reverse,Json& combined,Composable::Document& projected,std::string& error){
+    combined=automatic;
+    std::set<std::string> participating{selected};
+    for(auto& row:combined){
+        if(row.at("source")!=stance.oldId)continue;
+        participating.insert(row.at("owner").get<std::string>());
+        row["after"]=stance.data;
+    }
+    const auto users=Composable::EffectiveComponentUsers(doc,"legends",stance.oldId);
+    if(std::any_of(users.begin(),users.end(),[&](const auto& id){return !participating.count(id);}))
+        return Composable::Fail(error,"Shared Stances also have owners outside this Base Build transition. Edit Stances privately.");
+    projected=doc;
+    auto* basePart=Composable::Find(projected,"base_build",base.oldId);
+    auto* stancePart=Composable::Find(projected,"legends",stance.oldId);
+    if(!basePart||!stancePart)return Composable::Fail(error,"The combined Base Build or Stances source is unavailable.");
+    basePart->data=base.data;
+    stancePart->data=stance.data;
+    if(!ApplyBaseStanceTransitions(projected,combined,error))return false;
+    return Composable::ValidateEditedRevenantContext(doc,projected,context,canonical,error,resolve,reverse);
+}
+
 // Capture the metadata-sensitive component decision, independently of
 // cosmetic labels. A revision guard covers the immutable library graph;
 // this token additionally covers cached specialization-driven qualification.
 using ContextWarningLookup=std::function<std::vector<std::string>(const Json&)>;
 inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::vector<UnifiedChange>& changes,
     const Json& raw=Json::object(),const ContextWarningLookup& warnings={},
-    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={}){
+    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={},
+    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={}){
     Json plan={{"changes",Json::array()},{"warnings",warnings?Json(warnings(raw)):Json::array()}};
     const auto selected=raw.value("id",std::string());
     for(const auto& change:changes){
@@ -701,6 +731,47 @@ inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::ve
             {"reuse",std::move(candidates)},{"owners",owners},{"owner_warnings",std::move(ownerWarnings)},
             {"stance_transitions",std::move(stancePlan)},{"stance_error",std::move(stanceError)}});
     }
+    // Review both consent choices before the user selects them. Only a
+    // genuinely divergent shared edit needs a separate combined plan.
+    const auto base=std::find_if(changes.begin(),changes.end(),[](const auto& change){return change.kind=="base_build";});
+    const auto stance=std::find_if(changes.begin(),changes.end(),[](const auto& change){return change.kind=="legends";});
+    if(base!=changes.end()&&stance!=changes.end()&&!stance->oldId.empty()){
+        auto& rows=plan["changes"];
+        auto baseRow=std::find_if(rows.begin(),rows.end(),[](const auto& row){return row.at("kind")=="base_build";});
+        auto stanceRow=std::find_if(rows.begin(),rows.end(),[](const auto& row){return row.at("kind")=="legends";});
+        if(baseRow!=rows.end()&&stanceRow!=rows.end()){
+            const auto& automatic=baseRow->at("stance_transitions");
+            const bool divergent=std::any_of(automatic.begin(),automatic.end(),[&](const auto& row){
+                return row.at("source")==stance->oldId&&row.at("after")!=stance->data;
+            });
+            if(divergent){
+                Json combined;std::string error;Composable::Document projected;
+                const bool qualified=QualifyCombinedBaseStanceTransitions(doc,*base,*stance,selected,automatic,
+                    stanceContext,canonical,resolve,reverse,combined,projected,error);
+                (*baseRow)["combined_stance_transitions"]=qualified?combined:Json();
+                (*baseRow)["combined_stance_error"]=error;
+                for(const auto& row:automatic){
+                    if(row.at("source")!=stance->oldId)continue;
+                    const auto owner=row.at("owner").get<std::string>();
+                    auto& baseMessages=(*baseRow)["owner_warnings"][owner];
+                    auto& stanceMessages=(*stanceRow)["owner_warnings"][owner];
+                    for(auto& message:baseMessages)message="If sharing Base Build only: "+message.get<std::string>();
+                    for(auto& message:stanceMessages)message="If sharing Stances only: "+message.get<std::string>();
+                    Json messages=Json::array();
+                    if(qualified){
+                        messages.push_back("If sharing both edits: the explicit qualified Stances configuration will be applied.");
+                        if(warnings){
+                            const auto* loadout=Composable::FindLoadout(projected,owner);
+                            Json finalRaw;std::string projectionError;
+                            if(!loadout||!Composable::Resolve(projected,*loadout,finalRaw,projectionError))return Json();
+                            for(const auto& issue:warnings(finalRaw))messages.push_back("If sharing both edits: "+issue);
+                        }
+                    }else messages.push_back("Sharing both edits is unavailable: "+error);
+                    for(const auto& message:messages){baseMessages.push_back(message);stanceMessages.push_back(message);}
+                }
+            }
+        }
+    }
     return plan;
 }
 
@@ -712,7 +783,8 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
     const std::set<std::string>& sharedKinds,std::string& error,
     const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={},bool baseReferenceChanged=false,
     const Json* reviewedSkillPlan=nullptr,const ContextWarningLookup& warnings={},
-    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={}){
+    const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={},
+    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={}){
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
         const auto id=raw.value("id",std::string());
         auto* l=Composable::FindLoadout(next,id);
@@ -723,14 +795,19 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
         const auto changes=UnifiedChanges(next,*l,before,raw,context,baseReferenceChanged);
         Json stancePlan=Json::array();
         if(reviewedSkillPlan||stanceContext){
-            const auto current=UnifiedSkillReviewPlan(next,changes,raw,warnings,stanceContext,canonical);
+            const auto current=UnifiedSkillReviewPlan(next,changes,raw,warnings,stanceContext,canonical,resolve,reverse);
             if(current.is_null()||(reviewedSkillPlan&&current!=*reviewedSkillPlan))
                 return Composable::Fail(err,"Skill eligibility, reuse or context warnings changed since review. Review the draft again.");
             if(sharedKinds.count("base_build"))for(const auto& row:current.at("changes")){
                 if(row.at("kind")!="base_build")continue;
                 const auto reason=row.value("stance_error",std::string());
                 if(!reason.empty())return Composable::Fail(err,reason);
-                stancePlan=row.at("stance_transitions");
+                if(sharedKinds.count("legends")&&row.contains("combined_stance_transitions")){
+                    const auto combinedError=row.value("combined_stance_error",std::string());
+                    if(!combinedError.empty()||row.at("combined_stance_transitions").is_null())
+                        return Composable::Fail(err,combinedError.empty()?"Combined Stances edit is not qualified.":combinedError);
+                    stancePlan=row.at("combined_stance_transitions");
+                }else stancePlan=row.at("stance_transitions");
             }
         }
         l->metadata=PatchDraft(l->metadata,Composable::Metadata(before),Composable::Metadata(raw));

@@ -3191,7 +3191,7 @@ namespace AlterEgo {
         const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
         const auto changes=NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged);
         const auto skillPlan=NativeLibrary::UnifiedSkillReviewPlan(doc,changes,edited,GW2API::RevenantContextWarnings,
-            GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;});
+            GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette);
         if(skillPlan.is_null())return Composable::Fail(error,"Could not review the affected skill contexts.");
         if(reviewedSkillPlan)*reviewedSkillPlan=skillPlan;
         const auto& warnings=skillPlan.at("warnings");
@@ -3256,7 +3256,7 @@ namespace AlterEgo {
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan,GW2API::RevenantContextWarnings,
-                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;});
+                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette);
         },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError);
     }
 

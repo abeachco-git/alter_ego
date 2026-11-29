@@ -677,6 +677,52 @@ int case_native_editing(int,char**) {
         assert(Composable::Find(aggregateAfter,"legends",stance)->data==original);
         assert(Composable::FindLoadout(aggregateAfter,"peer-order")->refs.at("legends")!=stance);
         assert(Composable::ValidateEditedRevenantContext(sharedBase,aggregateAfter,context,canonical,error,resolve,reverse));
+        // Combined shared consent may replace the automatic unresolved
+        // transition with an explicit, positively qualified final bar.
+        auto explicitStances=original;
+        assert(SkillEdit::TransitionStanceContext(explicitStances,Json::array({5,2,3,4}),34,60));
+        assert(SkillEdit::ConfigureStanceBar(explicitStances,0,0,{5100,5101,5102,5103,5104},fullResolve,canonical,fullReverse,60));
+        assert(SkillEdit::ConfigureStanceBar(explicitStances,0,1,{2100,2101,2102,2103,2104},fullResolve,canonical,fullReverse,60));
+        assert(SkillEdit::ReorderRecordedStanceUtilities(explicitStances,0,true,{2,0,1},fullResolve,canonical,fullReverse,60));
+        assert(SkillEdit::ConfigureStanceBar(explicitStances,1,0,{3200,3201,3202,3203,3204},fullResolve,canonical,fullReverse,60));
+        assert(explicitStances!=specialized);
+        auto expectedCombined=allChanged;
+        Composable::Find(expectedCombined,"base_build",baseId)->data=targetBase;
+        Composable::Find(expectedCombined,"legends",stance)->data=explicitStances;
+        assert(Composable::ValidateEditedRevenantContext(allChanged,expectedCombined,context,canonical,error,fullResolve,fullReverse));
+        auto both=baseline;both["specializations"]=targetBase["specializations"];
+        for(auto it=original.begin();it!=original.end();++it)both.erase(it.key());
+        for(auto it=explicitStances.begin();it!=explicitStances.end();++it)both[it.key()]=it.value();
+        const auto bothChanges=UnifiedChanges(allChanged,*Composable::FindLoadout(allChanged,"order"),baseline,both);
+        const auto bothReview=UnifiedSkillReviewPlan(allChanged,bothChanges,both,{},context,canonical,fullResolve,fullReverse);
+        assert(!bothReview.is_null());
+        auto bothAfter=allChanged;
+        const auto bothSnapshot=Composable::ToJson(bothAfter);
+        // Losing positive palette evidence after review must reject before mutation.
+        assert(!PutUnifiedLoadout(bothAfter,both,{"base_build","legends"},error,{}, {},false,&bothReview,{},context,canonical));
+        assert(Composable::ToJson(bothAfter)==bothSnapshot);
+        assert(PutUnifiedLoadout(bothAfter,both,{"base_build","legends"},error,{}, {},false,&bothReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::Find(bothAfter,"legends",stance)->data==explicitStances);
+        for(const auto& owner:bothAfter.loadouts)assert(owner.refs.at("legends")==stance);
+        assert(Composable::ValidateEditedRevenantContext(allChanged,bothAfter,context,canonical,error,fullResolve,fullReverse));
+        // An owner outside the Base Build transition keeps the original
+        // exact component: combined sharing fails, private Stances succeeds.
+        const auto subsetChanges=UnifiedChanges(sharedBase,*Composable::FindLoadout(sharedBase,"order"),baseline,both);
+        const auto subsetReview=UnifiedSkillReviewPlan(sharedBase,subsetChanges,both,{},context,canonical,fullResolve,fullReverse);
+        auto subsetAfter=sharedBase;const auto subsetSnapshot=Composable::ToJson(subsetAfter);
+        assert(!PutUnifiedLoadout(subsetAfter,both,{"base_build","legends"},error,{}, {},false,&subsetReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::ToJson(subsetAfter)==subsetSnapshot);
+        assert(PutUnifiedLoadout(subsetAfter,both,{"base_build"},error,{}, {},false,&subsetReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::Find(subsetAfter,"legends",stance)->data==original);
+        assert(Composable::FindLoadout(subsetAfter,"unaffected-order")->refs.at("legends")==stance);
+        assert(Composable::ValidateEditedRevenantContext(sharedBase,subsetAfter,context,canonical,error,fullResolve,fullReverse));
+        // Even unanimous consent cannot fabricate a skill or archive.
+        auto forgedBoth=both;forgedBoth["skills"]["heal"]=999;
+        const auto forgedChanges=UnifiedChanges(allChanged,*Composable::FindLoadout(allChanged,"order"),baseline,forgedBoth);
+        const auto forgedReview=UnifiedSkillReviewPlan(allChanged,forgedChanges,forgedBoth,{},context,canonical,fullResolve,fullReverse);
+        auto forgedAfter=allChanged;
+        assert(!PutUnifiedLoadout(forgedAfter,forgedBoth,{"base_build","legends"},error,{}, {},false,&forgedReview,{},context,canonical,fullResolve,fullReverse));
+        assert(Composable::ToJson(forgedAfter)==bothSnapshot);
         // Consolidation must review current owner contexts even when exact.
         auto duplicateGraph=sharedBase;
         auto duplicate=*Composable::Find(duplicateGraph,"legends",stance);
