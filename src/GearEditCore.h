@@ -8,7 +8,7 @@
 #include "EquipmentChoiceCore.h"
 
 namespace AlterEgo { namespace GearEdit {
-enum class CopyField { All, Stats, Upgrade, Infusions, Relic };
+enum class CopyField { All, Stats, Upgrade, Infusions, Relic, WeaponType, ExactItem };
 // A child gear editor works on a private draft. Applying it updates only
 // equipment fields, preserving concurrent metadata/build edits on the parent.
 template<class Build> void ApplyEquipmentDraft(Build& parent,const Build& draft) {
@@ -207,6 +207,14 @@ template<class Slot> void CopyStats(Slot& dest,const Slot& source){
 }
 template<class Slot> void CopyRune(Slot& dest,const Slot& source){
     dest.rune_id=source.rune_id;dest.rune=source.rune;
+}
+// A single field's group action never rewrites the other physical sigil.
+template<class Slot> bool CopyUpgradePosition(Slot& dest,const Slot& source,bool armor,size_t index,int capacity){
+    if(armor){if(index||(!source.rune_id&&source.rune.empty()))return false;CopyRune(dest,source);return true;}
+    if(index>1||capacity<=static_cast<int>(index)||(!source.sigil_id&&source.sigil.empty()))return false;
+    if(index==0){dest.sigil_id=source.sigil_id;dest.sigil=source.sigil;}
+    else {dest.sigil2_id=source.sigil_id;dest.sigil2=source.sigil;}
+    return true;
 }
 template<class Slot> void ClearInfusions(Slot& dest){
     dest.infusion_ids.clear();dest.infusion_attributes.clear();dest.infusion.clear();dest.infusion_snapshot=true;

@@ -55,6 +55,34 @@ inline bool KnownPhysicalWeaponType(const std::string& type){
     for(const auto& entry:PhysicalWeaponTypes)if(type==entry.name)return true;
     return type=="LongBow"||type=="ShortBow";
 }
+// Exact equipment identity is not a representative icon or a stat intent.
+inline std::string CanonicalWeaponType(std::string type){
+    if(type=="LongBow")return "Longbow";
+    if(type=="ShortBow")return "Shortbow";
+    return type;
+}
+inline std::string ArmorWeight(const std::string& profession){
+    if(profession=="Warrior"||profession=="Guardian"||profession=="Revenant")return "Heavy";
+    if(profession=="Ranger"||profession=="Thief"||profession=="Engineer")return "Medium";
+    if(profession=="Elementalist"||profession=="Mesmer"||profession=="Necromancer")return "Light";
+    return {};
+}
+inline bool ExactItemMatchesSlot(const std::string& slot,const std::string& weapon,
+    const std::string& profession,const std::string& type,const std::string& subtype,
+    const std::string& weight){
+    if(slot=="Backpack")return type=="Back";
+    if(slot=="Amulet"||slot=="Accessory1"||slot=="Accessory2"||slot=="Ring1"||slot=="Ring2")
+        return type=="Trinket"&&subtype==(slot=="Amulet"?"Amulet":slot.rfind("Accessory",0)==0?"Accessory":"Ring");
+    if(slot=="Helm"||slot=="HelmAquatic"||slot=="Shoulders"||slot=="Coat"||
+       slot=="Gloves"||slot=="Leggings"||slot=="Boots"){
+        const auto expected=ArmorWeight(profession);
+        return type=="Armor"&&subtype==slot&&(expected.empty()||weight==expected);
+    }
+    if(slot=="WeaponA1"||slot=="WeaponA2"||slot=="WeaponB1"||slot=="WeaponB2"||IsAquaticWeaponSlot(slot))
+        return type=="Weapon"&&!weapon.empty()&&KnownPhysicalWeaponType(weapon)&&
+            WeaponEnvironmentAllowed(slot,weapon)&&CanonicalWeaponType(weapon)==CanonicalWeaponType(subtype);
+    return false;
+}
 // A deliberate weapon type change invalidates the old exact physical item.
 // Aquatic weapons never remove a terrestrial offhand. A repeated selection
 // must not discard captured IDs, upgrades or other recorded fields.

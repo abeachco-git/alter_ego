@@ -13,7 +13,7 @@ static std::string g_ComponentGearRemovalPending;
 static bool g_ComponentGearOpenRequested=false,g_ComponentSlotOpen=false;
 static AlterEgo::GearEdit::ComponentSlotDraft g_ComponentSlotDraft;
 static std::string g_ComponentGearPickerField,g_ComponentGearPickerSearch;
-static uint32_t g_ComponentGearPickerExactInfusion=0;
+static uint32_t g_ComponentGearPickerExactInfusion=0,g_ComponentExactItemCandidate=0;
 // The frame retains only transient rendering callbacks; the active field and
 // search belong to the child draft, never to the parent Loadout or storage.
 struct ComponentGearPickerFrame {
@@ -303,23 +303,7 @@ static std::string g_ComponentStatSearch;
 // Same current-field card as Gear Customize. The standalone popup owns
 // its catalog and retains native JSON-only mutation and clipboard actions.
 static bool RenderNativeGearFieldCard(const std::string& label,uint32_t icon,bool selected,bool interactive,bool reserveIcon){
-    const auto pos=ImGui::GetCursorScreenPos();
-    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
-    const float iconSize=(icon||reserveIcon)?24.f:0.f;
-    const float wrap=std::max(1.f,width-12.f-(iconSize?iconSize+6.f:0.f));
-    const float height=std::max(30.f,std::max(iconSize,ImGui::CalcTextSize(label.c_str(),nullptr,false,wrap).y)+8.f);
-    const bool clicked=RenderGearFieldCard("##native_field",pos,width,height,selected,interactive);
-    auto* draw=ImGui::GetWindowDrawList();
-    if(iconSize>0.f){
-        const auto info=icon?AlterEgo::GW2API::GetItemInfo(icon):nullptr;
-        auto* texture=info?AlterEgo::IconManager::GetOrRequestIcon(icon,info->icon_url):nullptr;
-        const ImVec2 at(pos.x+4.f,pos.y+(height-iconSize)*.5f);
-        if(texture&&texture->Resource)draw->AddImage(texture->Resource,at,ImVec2(at.x+iconSize,at.y+iconSize));
-        else draw->AddRectFilled(at,ImVec2(at.x+iconSize,at.y+iconSize),IM_COL32(55,55,65,220));
-    }
-    draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(pos.x+6.f+(iconSize?iconSize+6.f:0.f),pos.y+4.f),
-        IM_COL32(220,200,170,255),label.c_str(),nullptr,wrap);
-    return clicked;
+    return RenderGearIdentityCard("##native_field",label,icon,selected,interactive,reserveIcon);
 }
 static bool BeginNativeGearField(const char* popup,const std::string& label,uint32_t icon){
     if(RenderNativeGearFieldCard(label,icon,ImGui::IsPopupOpen(popup)))ImGui::OpenPopup(popup);
@@ -475,15 +459,16 @@ static void ComponentNativeWeaponChoice(ComponentJson& item,ComponentJson& gear,
         ImGui::TextDisabled("Weapon definitions not available.");
         if (RenderActionButton("Fetch weapon data##component"))
             AlterEgo::GW2API::FetchProfessionInfoAsync(profession,true);
-        return;
     }
     const std::string current = item.value("weapon_type", std::string());
-    ImGui::TextUnformatted("Weapon type");
     if(profession.empty())ImGui::TextDisabled("Profession eligibility not verified");
-    auto draw=[&gear,slot,profession,current](std::string& query,bool popup){
-        auto apply=[&](const std::string& next,bool twoHanded){
-            AlterEgo::GearEdit::ApplyComponentWeaponChange(gear,slot,next,twoHanded);
-        };
+    auto apply=[&gear,slot](const std::string& next,bool twoHanded){
+        if(AlterEgo::GearEdit::ApplyComponentWeaponChange(gear,slot,next,twoHanded)){
+            const auto id=GetLegendaryWeaponId(next);
+            if(id)AlterEgo::GW2API::FetchItemDetailsAsync({id});
+        }
+    };
+    auto draw=[apply,slot,profession,current](std::string& query,bool popup){
         if(popup&&ImGui::IsWindowAppearing())query.clear();
         RenderGearPickerSearch(query);
         if(ImGui::Selectable("(none)",current.empty())&&!current.empty()){
@@ -496,8 +481,8 @@ static void ComponentNativeWeaponChoice(ComponentJson& item,ComponentJson& gear,
             });
         });
     };
-    if(!RenderComponentChoiceField("##native_weapon","weapon",current.empty()?"Choose weapon type":WeaponDisplayName(current),0,
-        g_ComponentStatSearch,panel,draw)&&!current.empty())NameOptionContext(WeaponDisplayName(current));
+    if(!RenderComponentChoiceField("##native_weapon","weapon",GearWeaponLabel(current),GetLegendaryWeaponId(current),
+        g_ComponentStatSearch,panel,draw))RenderGearWeaponContext(profession,slot,current,apply);
 }
 
 // Field-level clipboard adapters use the same typed clipboard and mutation
@@ -563,7 +548,7 @@ static void ComponentGearApplyGroup(ComponentJson& data,const std::string& kind,
     }else for(const char* slot:kNativeGearSlots)
         if(slot!=source&&ComponentNativeSlotAllowed(kind,slot))slots.emplace_back(slot);
     AlterEgo::GearEdit::EditComponentSlots(data,slots,[&](const auto& slot,auto& item){
-        return !ComponentGearSlotBlocked(data,kind,slot,profession)&&ComponentGearApply(item,kind,slot,profession,clip);
+        return GearSameGroup(source,slot)&&!ComponentGearSlotBlocked(data,kind,slot,profession)&&ComponentGearApply(item,kind,slot,profession,clip);
     });
 }
 
@@ -701,29 +686,13 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
         const bool water=kind=="aquatic";
         const bool weapon=kind=="weapons"||(water&&AlterEgo::EquipmentChoice::IsAquaticWeaponSlot(slot));
         if (kind == "armor" || kind == "weapons" || kind == "trinkets" || water) {
-            const uint32_t id = AlterEgo::TooltipCore::FieldId(item,"item_id");
-            const auto info = id ? AlterEgo::GW2API::GetItemInfo(id) : nullptr;
-            const std::string stored=item.contains("item_name")&&item.at("item_name").is_string()?item.at("item_name").get<std::string>():std::string{};
-            if(id||!stored.empty()){
-                const auto pos=ImGui::GetCursorScreenPos();
-                constexpr float size=40.f;
-                AlterEgo::UI::EquipmentText header(pos,size,ImGui::GetContentRegionAvail().x);
-                auto* texture=info&&!info->icon_url.empty()?AlterEgo::IconManager::GetOrRequestIcon(id,info->icon_url):nullptr;
-                auto* draw=ImGui::GetWindowDrawList();
-                const ImVec2 end(pos.x+size,pos.y+size);
-                if(texture&&texture->Resource)draw->AddImage(texture->Resource,pos,end);
-                else draw->AddRectFilled(pos,end,IM_COL32(55,55,65,220));
-                const auto name=info&&!info->name.empty()?info->name:!stored.empty()?stored:std::string("Item metadata pending");
-                header.Line(name,ImGui::GetColorU32(ImGuiCol_Text));
-                header.HitTarget("##native_exact_item_row",false);
-                const bool hovered=ImGui::IsItemHovered();
-                AlterEgo::UI::EntityContext("##native_exact_item",[&]{
-                    CopyEntityMenu(info&&!info->name.empty()?info->name:stored,AlterEgo::LINK_ITEM,id);
-                });
-                if(hovered&&info)RenderSavedItemTooltip(id,AlterEgo::TooltipCore::FieldId(item,"stat_id"));
-            }
-            if (weapon)
-                ComponentNativeWeaponChoice(item,data["gear"],profession,slot,panel);
+            if(weapon)ComponentNativeWeaponChoice(item,data["gear"],profession,slot,panel);
+            if(AlterEgo::GearEdit::ComponentExactItemEditable(item)){
+                const auto type=item.contains("weapon_type")&&item.at("weapon_type").is_string()?item.at("weapon_type").get<std::string>():std::string{};
+                RenderExactGearField(slot,profession,type,AlterEgo::TooltipCore::FieldId(item,"item_id"),
+                    AlterEgo::TooltipCore::FieldId(item,"stat_id"),item.value("item_name",std::string{}),
+                    g_ComponentExactItemCandidate,[&](uint32_t next){AlterEgo::GearEdit::ApplyComponentExactItem(item,next);});
+            }else ImGui::TextDisabled("Unrecognized imported exact item; retained.");
             ImGui::TextUnformatted("Stats");
             ComponentNativeStatChoice(item,panel);
             RenderSelectedItemStatDetails(AlterEgo::TooltipCore::FieldId(item,"item_id"),AlterEgo::TooltipCore::FieldId(item,"stat_id"),false);
@@ -749,45 +718,17 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
         if (kind == "infusions" || water) {
             ComponentNativeInfusionSlots(item,data,kind,slot,profession,panel);
         }
-        if(kind=="armor"||kind=="trinkets"||kind=="runes"){
+        if(kind=="armor"||kind=="trinkets"||kind=="runes"||kind=="weapons"||water){
             const auto field=kind=="runes"?GearCopyField::Upgrade:GearCopyField::Stats;
             const auto clip=ComponentGearCapture(item,kind,slot,field);
-            const char* label=kind=="runes"?"Apply Rune to All Armor":kind=="armor"?"Apply Stat to All Armor":"Apply Stat to All Trinkets";
-            if(clip.valid&&RenderActionButton(label))ComponentGearApplyGroup(data,kind,slot,profession,clip,false);
+            const char* label=kind=="runes"?"Apply Rune to All Armor":IsArmorSlot(slot)?"Apply Stat to All Armor":
+                IsWeaponSlot(slot)?"Apply Stat to All Weapons":"Apply Stat to All Trinkets";
+            if(clip.valid&&RenderActionButton(label))ComponentGearApplyGroup(data,kind,slot,profession,clip,water||weapon);
         }
         if(ImGui::TreeNode("##advanced_recovery","Advanced recovery")){
             if(kind=="armor"||kind=="weapons"||kind=="trinkets"||water){
-                const auto id=AlterEgo::TooltipCore::FieldId(item,"item_id");
-                uint32_t exact=id;ImGui::SetNextItemWidth(150);
-                if(ImGui::InputScalar("Item ID",ImGuiDataType_U32,&exact)){
-                    if(exact!=id){item["item_id"]=exact;item.erase("item_name");}
-                }
-
                 ComponentNativeNumber(item, "stat_id", "Stat ID");
                 ComponentNativeText(item, "stat_name", "Stat name");
-                if(weapon){
-                    // Advanced input is a deliberate Enter-confirmed transition,
-                    // not a raw mutation that leaves a stale exact item identity.
-                    const auto existing=item.find("weapon_type");
-                    if(existing!=item.end()&&!existing->is_string())ImGui::TextDisabled("Unknown weapon type representation; retained.");
-                    else{
-                        auto entered=existing==item.end()?std::string{}:existing->get<std::string>();
-                        ImGui::SetNextItemWidth(180);
-                        if(AlterEgo::UI::InputText("Weapon type (Enter to apply)",entered,ImGuiInputTextFlags_EnterReturnsTrue)){
-                            bool valid=AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(slot,entered);
-                            bool two=IsWeaponTwoHanded(profession,entered);
-                            const auto defs=AlterEgo::GW2API::GetProfessionWeapons(profession);
-                            if(defs&&!entered.empty()){
-                                const auto it=defs->find(entered);
-                                valid=valid&&it!=defs->end()&&AlterEgo::EquipmentChoice::WeaponTypeEligible(slot,entered,it->second.mainhand,it->second.offhand,it->second.two_handed);
-                                if(it!=defs->end())two=it->second.two_handed;
-                            }
-                            if(valid)AlterEgo::GearEdit::ApplyComponentWeaponChange(data["gear"],slot,entered,two);
-                        }
-                        ImGui::TextDisabled("Known profession/hand restrictions apply; unknown definitions are unverified.");
-                    }
-                }
-
             }
             if(kind=="runes"||(water&&slot=="HelmAquatic")){
                 ComponentNativeNumber(item, "rune_id", "Rune ID");

@@ -112,6 +112,19 @@ inline bool ApplyComponentWeaponChange(GearJson& gear,const std::string& slot,co
     }
     return true;
 }
+// Exact item changes are deliberately independent of stats and installed
+// upgrades. Preserve opaque imported representations until explicitly resolved.
+inline bool ComponentExactItemEditable(const GearJson& part){
+    return part.is_object()&&(!part.contains("item_id")||
+        (part.at("item_id").is_number_integer()&&part.at("item_id")>=0&&part.at("item_id")<=UINT32_MAX))&&
+        (!part.contains("item_name")||part.at("item_name").is_string());
+}
+inline bool ApplyComponentExactItem(GearJson& part,uint32_t id){
+    if(!ComponentExactItemEditable(part))return false;
+    if(part.contains("item_id")&&part.at("item_id")==id&&id)return false;
+    if(id)part["item_id"]=id;else part.erase("item_id");
+    part.erase("item_name");return true;
+}
 // Accept only known, typed fields. Never reinterpret an unfamiliar imported
 // representation as an empty value or silently overwrite it on paste.
 template<class Slot> bool ReadComponentField(const GearJson& part,CopyField field,

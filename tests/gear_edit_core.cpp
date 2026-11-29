@@ -30,6 +30,18 @@ int case_gear_edit_core(int, char**) {
         assert(ComponentSections("infusions")==(ArmorSection|TrinketSection|WeaponSection));
         assert(ComponentSections("aquatic")==AquaticSection);
         assert(!ComponentSections("base_build")&&!ComponentSections("skills")&&!ComponentSections("pets")&&!ComponentSections("legends"));
+        assert(ExactItemMatchesSlot("Helm","", "Guardian","Armor","Helm","Heavy"));
+        assert(!ExactItemMatchesSlot("Helm","", "Guardian","Armor","Helm","Light"));
+        assert(!ExactItemMatchesSlot("HelmAquatic","","","Armor","Helm","Heavy"));
+        assert(ExactItemMatchesSlot("HelmAquatic","","","Armor","HelmAquatic","Heavy"));
+        assert(ExactItemMatchesSlot("Ring2","","","Trinket","Ring",""));
+        assert(!ExactItemMatchesSlot("Ring2","","","Trinket","Accessory",""));
+        assert(ExactItemMatchesSlot("Backpack","","","Back","",""));
+        assert(ExactItemMatchesSlot("WeaponA1","Longbow","","Weapon","LongBow",""));
+        assert(!ExactItemMatchesSlot("WeaponA1","Harpoon","","Weapon","Harpoon",""));
+        assert(ExactItemMatchesSlot("WeaponAquaticA","Harpoon","","Weapon","Harpoon",""));
+        assert(!ExactItemMatchesSlot("WeaponAquaticA","Harpoon","","Weapon","Trident",""));
+        assert(!ExactItemMatchesSlot("WeaponA1","","","Weapon","Sword",""));
         for(const auto& type:PhysicalWeaponTypes){
             const bool land=WeaponEnvironmentAllowed("WeaponA1",type.name);
             assert(WeaponTypeEligible("WeaponA1",type.name,type.mainhand,type.offhand,type.twoHanded)==(land&&(type.mainhand||type.twoHanded)));
@@ -38,6 +50,18 @@ int case_gear_edit_core(int, char**) {
         }
     }
     Slot src, dst;
+    {
+        GearJson exact={{"item_id",7},{"item_name","Old"},{"stat_id",42},{"sigil_id",9},{"future",77}};
+        assert(ApplyComponentExactItem(exact,8)&&exact["item_id"]==8&&!exact.contains("item_name"));
+        assert(exact["stat_id"]==42&&exact["sigil_id"]==9&&exact["future"]==77);
+        assert(ApplyComponentExactItem(exact,0)&&!exact.contains("item_id"));
+        exact["item_id"]="opaque";const auto before=exact;
+        assert(!ApplyComponentExactItem(exact,9)&&exact==before);
+        Slot source,target;source.sigil_id=42;source.sigil="Test";target.sigil_id=7;target.sigil2_id=8;
+        assert(CopyUpgradePosition(target,source,false,1,2)&&target.sigil_id==7&&target.sigil2_id==42);
+        assert(!CopyUpgradePosition(target,source,false,1,1)&&target.sigil_id==7&&target.sigil2_id==42);
+        assert(CopyUpgradePosition(target,source,false,0,2)&&target.sigil_id==42&&target.sigil2_id==42);
+    }
     src.infusion_ids = {42}; src.infusion_attributes = {"Power"};
     CopyInfusions(dst, src, InfusionCapacity("Ring1", false));
     assert(dst.infusion_ids == std::vector<uint32_t>({42,42,42}));

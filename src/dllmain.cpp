@@ -1484,6 +1484,7 @@ static bool DiscardProvisionalLoadout(const std::string& id,uint64_t revision){
 }
 static AddonWindowFocusRequest g_GearDialogFocus;
 static std::string g_GearDialogSlot;          // Which slot is being edited
+static uint32_t g_GearExactItemCandidate=0;
 static std::string g_GearDialogBuildId;       // Which saved build
 static char g_GearStatSearch[128] = "";       // Search filter for stat combos
 static uint32_t g_GearSelectedStatId = 0;     // Currently selected stat in dialog
@@ -6903,6 +6904,7 @@ static void OpenGearDialog(const std::string& buildId, const std::string& slot,
     g_GearDialogDirty=false;
     g_GearDialogOpen = true;
     g_GearDialogSlot = slot;
+    g_GearExactItemCandidate=current.item_id;
     g_GearDialogBuildId = buildId;
     g_GearSelectedStatId = current.stat_id;
     bool isWeaponSlot = (slot.find("Weapon") == 0);
@@ -8274,6 +8276,8 @@ static bool GearSameGroup(const std::string& a,const std::string& b) {
 }
 static bool GearCanPaste(const AlterEgo::SavedBuild& b,const std::string& slot,const GearClipboard& c) {
     if (!c.valid || GearSlotBlocked(b,slot)) return false;
+    // These deliberate identity edits use field adapters, not whole-slot paste.
+    if(c.field==GearCopyField::WeaponType||c.field==GearCopyField::ExactItem)return false;
     if (c.field == GearCopyField::Relic) return slot == "Relic";
     if (!IsArmorSlot(slot) && !IsTrinketSlot(slot) && !IsWeaponSlot(slot)) return false;
     if (c.field == GearCopyField::Stats) return !IsWeaponSlot(slot) || GearSigilCapacity(b,slot) > 0;
@@ -8403,6 +8407,18 @@ static void CopyGearToGroup(AlterEgo::SavedBuild& b,const GearClipboard& c,const
     }
     for (const auto& slot : slots) ApplyGearClipboard(b,slot,c,true);
 }
+static void CopySingleUpgradeToGroup(AlterEgo::SavedBuild& b,const GearClipboard& clip,size_t index){
+    const bool armor=IsArmorSlot(clip.slot);
+    if(armor)ExpandSharedRune(b);
+    for(const auto& slot:AlterEgo::GearEdit::BulkSlots(b.gear)){
+        if(slot==clip.slot||!GearSameGroup(slot,clip.slot)||GearSlotBlocked(b,slot))continue;
+        if(!armor&&!b.gear.count(slot))continue;
+        const int capacity=armor?1:GearSigilCapacity(b,slot);
+        if(capacity<=static_cast<int>(index))continue;
+        auto& dest=b.gear[slot];dest.slot=slot;
+        if(AlterEgo::GearEdit::CopyUpgradePosition(dest,clip.data,armor,index,capacity))MarkGearEditDirty(b);
+    }
+}
 static void CopyWeaponSetSigils(AlterEgo::SavedBuild& b,const std::string& source) {
     if (!IsWeaponSlot(source)||AlterEgo::EquipmentChoice::IsAquaticWeaponSlot(source)) return;
     const std::string from = source.substr(0,7), to = from == "WeaponA" ? "WeaponB" : "WeaponA";
@@ -8499,6 +8515,108 @@ static bool RenderGearFieldCard(const char* id,ImVec2 pos,float width,float heig
     if(interactive)return ImGui::InvisibleButton(id,ImVec2(width,height));
     ImGui::Dummy(ImVec2(width,height));return false;
 }
+// Shared field presentation used by both aggregate and standalone drafts.
+static bool RenderGearIdentityCard(const char* id,const std::string& label,uint32_t icon,bool selected,
+        bool interactive=true,bool reserveIcon=false){
+    const auto pos=ImGui::GetCursorScreenPos();
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float iconSize=(icon||reserveIcon)?24.f:0.f;
+    const float wrap=std::max(1.f,width-12.f-(iconSize?iconSize+6.f:0.f));
+    const float height=std::max(30.f,std::max(iconSize,ImGui::CalcTextSize(label.c_str(),nullptr,false,wrap).y)+8.f);
+    const bool clicked=RenderGearFieldCard(id,pos,width,height,selected,interactive);
+    auto* draw=ImGui::GetWindowDrawList();
+    if(iconSize>0.f){
+        const auto info=icon?AlterEgo::GW2API::GetItemInfo(icon):nullptr;
+        auto* texture=info?AlterEgo::IconManager::GetOrRequestIcon(icon,info->icon_url):nullptr;
+        const ImVec2 at(pos.x+4.f,pos.y+(height-iconSize)*.5f);
+        if(texture&&texture->Resource)draw->AddImage(texture->Resource,at,ImVec2(at.x+iconSize,at.y+iconSize));
+        else draw->AddRectFilled(at,ImVec2(at.x+iconSize,at.y+iconSize),IM_COL32(55,55,65,220));
+    }
+    draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(pos.x+6.f+(iconSize?iconSize+6.f:0.f),pos.y+4.f),
+        IM_COL32(220,200,170,255),label.c_str(),nullptr,wrap);
+    return clicked;
+}
+static std::string GearWeaponLabel(const std::string& type){
+    return type.empty()?"Weapon type: choose":std::string("Weapon type: ")+WeaponDisplayName(type);
+}
+static std::optional<bool> GearWeaponChoice(const std::string& profession,const std::string& slot,const std::string& type){
+    using namespace AlterEgo::EquipmentChoice;
+    if(type.empty())return false;
+    if(profession.empty()){
+        for(const auto& w:PhysicalWeaponTypes)if(CanonicalWeaponType(type)==w.name)
+            return WeaponTypeEligible(slot,type,w.mainhand,w.offhand,w.twoHanded)?std::optional<bool>(w.twoHanded):std::nullopt;
+    }else if(auto defs=AlterEgo::GW2API::GetProfessionWeapons(profession)){
+        for(const auto& [name,w]:*defs)if(CanonicalWeaponType(name)==CanonicalWeaponType(type))
+            return WeaponTypeEligible(slot,type,w.mainhand,w.offhand,w.two_handed)?std::optional<bool>(w.two_handed):std::nullopt;
+    }
+    return std::nullopt;
+}
+template<class Apply> static void RenderGearWeaponContext(const std::string& profession,const std::string& slot,
+        const std::string& current,Apply apply){
+    if(!ImGui::BeginPopupContextItem("##weapon_type_configuration"))return;
+    const MenuEntity entity{"Weapon type",current.empty()?std::string{}:WeaponDisplayName(current),{}};
+    const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
+    const auto& clip=g_GearClipboard;
+    const auto allowed=clip.valid&&clip.field==GearCopyField::WeaponType?
+        GearWeaponChoice(profession,slot,clip.data.weapon_type):std::optional<bool>{};
+    AlterEgo::UI::RenderFieldConfigurationMenu(entities,!current.empty(),allowed.has_value(),!current.empty(),
+        [&]{GearClipboard next;next.valid=true;next.field=GearCopyField::WeaponType;next.slot=slot;
+            next.data.weapon_type=current;g_GearClipboard=std::move(next);},
+        [&]{apply(clip.data.weapon_type,*allowed);},[]{},[&]{apply("",false);});
+    ImGui::EndPopup();
+}
+static bool GearExactItemAllowed(uint32_t id,const std::string& slot,const std::string& profession,const std::string& weapon){
+    if(!id)return true;
+    const auto info=AlterEgo::GW2API::GetItemInfo(id);
+    if(!info)return false;
+    const auto field=[&](const char* key){
+        if(!info->details.is_object())return std::string{};
+        auto it=info->details.find(key);return it!=info->details.end()&&it->is_string()?it->get<std::string>():std::string{};
+    };
+    if(IsWeaponSlot(slot)&&!GearWeaponChoice(profession,slot,weapon).has_value())return false;
+    return AlterEgo::EquipmentChoice::ExactItemMatchesSlot(slot,weapon,profession,info->type,field("type"),field("weight_class"));
+}
+template<class Apply> static void RenderExactGearField(const std::string& slot,const std::string& profession,
+        const std::string& weapon,uint32_t id,uint32_t stat,const std::string& stored,
+        uint32_t& candidate,Apply apply){
+    ImGui::PushID("exact_item_field");
+    const auto info=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
+    const auto name=info&&!info->name.empty()?info->name:!stored.empty()?stored:id?"Item #"+std::to_string(id)+" (metadata pending)":"Not specified";
+    if(RenderGearIdentityCard("##exact_item",std::string("Exact item: ")+name,id,ImGui::IsPopupOpen("##exact_item_picker"),true,true)){
+        candidate=id;ImGui::OpenPopup("##exact_item_picker");
+    }
+    const bool hovered=ImGui::IsItemHovered();
+    if(ImGui::BeginPopupContextItem("##exact_item_configuration")){
+        const bool entities=RenderGearEntityMenu(ItemMenuEntity("Exact item",id,stored),{}, {},{}, {},true);
+        const auto& clip=g_GearClipboard;
+        const bool compatible=clip.valid&&clip.field==GearCopyField::ExactItem&&clip.data.item_id&&
+            GearExactItemAllowed(clip.data.item_id,slot,profession,weapon);
+        AlterEgo::UI::RenderFieldConfigurationMenu(entities,id!=0,compatible,id!=0||!stored.empty(),
+            [&]{GearClipboard next;next.valid=true;next.field=GearCopyField::ExactItem;next.slot=slot;
+                next.data.item_id=id;g_GearClipboard=std::move(next);},
+            [&]{apply(clip.data.item_id);},[]{},[&]{apply(0);});
+        ImGui::EndPopup();
+    }
+    if(hovered&&info)RenderSavedItemTooltip(id,stat);
+    if(ImGui::BeginPopup("##exact_item_picker")){
+        ImGui::SetNextItemWidth(180.f);ImGui::InputScalar("Item ID",ImGuiDataType_U32,&candidate);
+        const auto selected=candidate?AlterEgo::GW2API::GetItemInfo(candidate):nullptr;
+        if(candidate&&!selected){
+            ImGui::TextDisabled("Item metadata is required to verify compatibility.");
+            if(RenderActionButton("Fetch item data"))AlterEgo::GW2API::FetchItemDetailsAsync({candidate},true);
+        }else if(candidate){
+            ImGui::TextWrapped("%s",selected->name.empty()?"Unnamed item":selected->name.c_str());
+            if(!GearExactItemAllowed(candidate,slot,profession,weapon))
+                ImGui::TextWrapped("Item is not verified compatible with this slot and weapon type.");
+        }else ImGui::TextDisabled("Zero clears exact item identity only.");
+        const bool allowed=GearExactItemAllowed(candidate,slot,profession,weapon);
+        if(AlterEgo::UI::MenuAction("Apply",AlterEgo::UI::MenuIcon::Edit,allowed,"Choose a verified compatible item.")){
+            apply(candidate);ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
 // Shared customization layout: the current fields and the active catalog are
 // different concepts. Standalone component windows use this same focused
 // split when space permits, without exposing aggregate-only fields.
@@ -8561,26 +8679,25 @@ static void RenderGearCustomizeDialog() {
         ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", GearSlotDisplayName(g_GearDialogSlot));
         ImGui::Separator();
 
-        // Weapon type area FIRST (clickable to switch to weapon type tab, weapon slots only)
-        if (isWeapon) {
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            float w = ImGui::GetContentRegionAvail().x;
-            float h = 30.0f;
-            if(RenderGearFieldCard("##weaponTypeArea",p,w,h,g_GearSelectorTab==2)){
-                g_GearSelectorTab = 2;
-                memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+        const auto changeWeapon=[&](const std::string& next,bool twoHanded){
+            const auto plan=AlterEgo::EquipmentChoice::PlanWeaponChange(g_GearDialogSlot,gs.weapon_type,next,twoHanded);
+            if(!plan.changed)return;
+            AlterEgo::GearEdit::ApplyWeaponChange(gs,next,plan);
+            if(!plan.displacedOffhand.empty())editBuild->gear.erase(plan.displacedOffhand);
+            const auto id=GetLegendaryWeaponId(next);
+            if(id)AlterEgo::GW2API::FetchItemDetailsAsync({id});
+            commitGear();
+        };
+        if(isWeapon){
+            if(RenderGearIdentityCard("##weaponTypeArea",GearWeaponLabel(gs.weapon_type),GetLegendaryWeaponId(gs.weapon_type),g_GearSelectorTab==2,true,true)){
+                g_GearSelectorTab=2;memset(g_GearStatSearch,0,sizeof(g_GearStatSearch));
             }
-
-            ImVec2 tp(p.x + 6, p.y + 3);
-            if (!gs.weapon_type.empty()) {
-                char buf[128];
-                snprintf(buf, sizeof(buf), "Weapon: %s", WeaponDisplayName(gs.weapon_type));
-                ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(220, 200, 120, 255), buf);
-            } else {
-                ImGui::GetWindowDrawList()->AddText(tp, IM_COL32(120, 120, 120, 200), "Weapon: (click to select)");
-            }
-            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 4));
+            RenderGearWeaponContext(editBuild->profession,g_GearDialogSlot,gs.weapon_type,changeWeapon);
         }
+        if(!isRelic)RenderExactGearField(g_GearDialogSlot,editBuild->profession,gs.weapon_type,
+            gs.item_id,gs.stat_id,{},g_GearExactItemCandidate,[&](uint32_t next){
+                if(gs.item_id!=next){gs.item_id=next;commitGear();}
+            });
 
         if (isRelic) {
             // Relic display area (clickable to select relic)
@@ -8646,7 +8763,9 @@ static void RenderGearCustomizeDialog() {
                 AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded&&editable,compatible,recorded&&editable,
                     [&]{g_GearClipboard=snapshot;},
                     [&]{ApplyGearClipboard(*editBuild,g_GearDialogSlot,g_GearClipboard);g_GearSelectedStatId=gs.stat_id;},
-                    []{},[&]{ClearGearSlot(*editBuild,g_GearDialogSlot,GearCopyField::Stats);g_GearSelectedStatId=0;});
+                    [&]{if(AlterEgo::UI::MenuAction("Copy to All Compatible Slots",AlterEgo::UI::MenuIcon::Copy,recorded&&editable))
+                        CopyGearToGroup(*editBuild,snapshot,isArmor?"Armor":isWeapon?"Weapons":"Trinkets");},
+                    [&]{ClearGearSlot(*editBuild,g_GearDialogSlot,GearCopyField::Stats);g_GearSelectedStatId=0;});
                 ImGui::EndPopup();
             }
 
@@ -8733,7 +8852,7 @@ static void RenderGearCustomizeDialog() {
                             commitGear();
                         },[&]{
                             if(AlterEgo::UI::MenuAction("Copy to All Compatible Slots",AlterEgo::UI::MenuIcon::Copy,recorded&&editable))
-                                CopyGearToGroup(*editBuild,snapshot,isArmor?"Armor":"Weapons");
+                                CopySingleUpgradeToGroup(*editBuild,snapshot,static_cast<size_t>(sigilIdx));
                         },[&]{
                             if(isArmor){ExpandSharedRune(*editBuild);gs.rune.clear();gs.rune_id=0;}
                             else if(sigilIdx==1){gs.sigil2.clear();gs.sigil2_id=0;}
@@ -8867,15 +8986,10 @@ static void RenderGearCustomizeDialog() {
                 RenderSpinner("Loading weapon data...");
             } else {
                 RenderGearPickerList("##weaponTypeList",[&]{
+                if(ImGui::Selectable("(none)",gs.weapon_type.empty()))changeWeapon("",false);
                 RenderWeaponTypeChoices(editBuild->profession,g_GearDialogSlot,gs.weapon_type,g_GearStatSearch,true,
                     [&](const std::string& name,const auto& wd){
-                        const auto plan=AlterEgo::EquipmentChoice::PlanWeaponChange(g_GearDialogSlot,gs.weapon_type,name,wd.two_handed);
-                        AlterEgo::GearEdit::ApplyWeaponChange(gs,name,plan);
-                        if(!plan.displacedOffhand.empty())editBuild->gear.erase(plan.displacedOffhand);
-                        FetchChosenWeaponMetadata(wd);
-                        const auto id=GetLegendaryWeaponId(name);
-                        if(id)AlterEgo::GW2API::FetchItemDetailsAsync({id});
-                        commitGear();
+                        changeWeapon(name,wd.two_handed);FetchChosenWeaponMetadata(wd);
                     });
                 },ImVec2(0,-30));
             }
