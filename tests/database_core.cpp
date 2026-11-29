@@ -459,10 +459,10 @@ int case_database_core(int, char**) {
             P::ClearItemCatalogFailure(db,"public_item_discovery",199);
             tx.Commit();
         }
-        auto failed=P::Read(db);
-        assert(failed.itemFailures.size()==2&&failed.itemFailures.at("public_item_discovery").firstId==42);
-        assert(P::DescribeItemCatalogFailure(failed.itemFailures.at("public_item_discovery")).find("ID 42")!=std::string::npos);
-        assert(failed.upgrades==100&&failed.index.size()==6);
+        auto failedCatalog=P::Read(db);
+        assert(failedCatalog.itemFailures.size()==2&&failedCatalog.itemFailures.at("public_item_discovery").firstId==42);
+        assert(P::DescribeItemCatalogFailure(failedCatalog.itemFailures.at("public_item_discovery")).find("ID 42")!=std::string::npos);
+        assert(failedCatalog.upgrades==100&&failedCatalog.index.size()==6);
         {DB::Transaction tx(db);P::ClearItemCatalogFailure(db,"public_item_discovery",200);tx.Commit();}
         assert(P::Read(db).itemFailures.count("public_item_discovery")==0&&P::Read(db).itemFailures.count("public_upgrades")==1);
         auto saved=P::Read(db);
