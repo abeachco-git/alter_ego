@@ -1,3 +1,4 @@
+#include "BoundedWait.h"
 #include "ScratchDirectory.h"
 #include "../src/PublicCatalogCache.h"
 #include "../src/AdditionalCatalogStore.h"
@@ -457,11 +458,11 @@ int case_database_core(int, char**) {
         std::atomic<int> requests{0},completed{0};std::atomic<bool> entered{false},release{false};
         auto send=[&](const std::string& path){
             assert(path=="/v2/currencies?ids=all");++requests;entered=true;
-            while(!release.load())std::this_thread::yield();
+            TestSupport::WaitUntil([&]{return release.load();});
             return Skinventory::HttpResponse{200,R"([{"id":1,"name":"Coin","order":1,"icon":"coin"},{"id":74,"name":"","description":"","order":114,"icon":"https://render.guildwars2.com/file/1856A01E331452E4C14E4C9CF4F818E3FAEF9B79/3124964.png"}])",true};
         };
         std::thread first([&]{N::RefreshCurrencyDefinitionsWith(root.string(),{1},send);++completed;});
-        while(!entered.load())std::this_thread::yield();
+        TestSupport::WaitUntil([&]{return entered.load();});
         std::thread second([&]{N::RefreshCurrencyDefinitionsWith(root.string(),{74},send);++completed;});
         release=true;first.join();second.join();
         assert(requests==1&&completed==2&&!N::MissingCurrencyDefinitions(root.string(),{1,74}));

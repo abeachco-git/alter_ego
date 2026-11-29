@@ -1,3 +1,4 @@
+#include "BoundedWait.h"
 #include "../src/AccountCommitGate.h"
 #include <thread>
 #include <future>
@@ -135,12 +136,12 @@ int case_character_request(int,char**) {
     auto released=release.get_future();
     std::thread writer([&]{
         assert(AlterEgo::AccountCommit::Run(credential,[&]{return epoch==1;},[&]{
-            entered.set_value();released.wait();assert(epoch==1);return true;
+            entered.set_value();TestSupport::WaitReady(released);assert(epoch==1);return true;
         }));
     });
-    entered.get_future().wait();
+    TestSupport::WaitReady(entered.get_future());
     std::thread replacement([&]{changing.set_value();std::lock_guard<std::mutex> lock(credential);++epoch;});
-    changing.get_future().wait();release.set_value();writer.join();replacement.join();
+    TestSupport::WaitReady(changing.get_future());release.set_value();writer.join();replacement.join();
     assert(!AlterEgo::AccountCommit::Run(credential,[&]{return epoch==1;},[]{assert(false);return true;}));
     assert(AlterEgo::AccountCommit::Run(credential,[&]{return epoch==2;},[]{return true;}));
     // A queued request must retain its admitted generation, even if the

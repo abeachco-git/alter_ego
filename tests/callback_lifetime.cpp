@@ -1,3 +1,4 @@
+#include "BoundedWait.h"
 #include "../src/CallbackLifetime.h"
 #include "../src/UiCallbackInbox.h"
 #include <cassert>
@@ -15,9 +16,9 @@ int case_callback_lifetime(int,char**) {
         assert(lease);
         { Gate::Lease nested(gate); assert(nested); }
         entered.set_value();
-        released.wait();
+        TestSupport::WaitReady(released);
     });
-    entered.get_future().wait();
+    TestSupport::WaitReady(entered.get_future());
     gate.Close();
     assert(!Gate::Lease(gate));
     gate.Open(); // a retired session cannot reopen while a lease is active

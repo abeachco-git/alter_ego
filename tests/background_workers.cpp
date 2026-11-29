@@ -1,3 +1,4 @@
+#include "BoundedWait.h"
 #include "../src/BackgroundWorkers.h"
 #include "../src/RevisionSnapshot.h"
 #include <unordered_map>
@@ -23,14 +24,14 @@ int case_background_workers(int, char**) {
         {
             std::unique_lock<std::mutex> lock(mutex);
             entered = true; cv.notify_one();
-            cv.wait(lock, [&] { return release; });
+            assert(cv.wait_for(lock, std::chrono::seconds(5), [&] { return release; }));
         }
         assert(!group.Launch([] { assert(false); }, [&] { ++failures; }));
         group.Checkpoint();
     }, [&] { ++failures; }));
     {
         std::unique_lock<std::mutex> lock(mutex);
-        cv.wait(lock, [&] { return entered; });
+        assert(cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
     }
     assert(group.ActiveCount() >= 1);
     group.RequestStop();
@@ -65,7 +66,7 @@ int case_background_workers(int, char**) {
         assert(!group.WaitFor(std::chrono::seconds(30)));
         interrupted.set_value();
     }));
-    waiting.get_future().wait();
+    TestSupport::WaitReady(waiting.get_future());
     auto joining=std::async(std::launch::async,[&]{group.JoinAll();});
     assert(wake.wait_for(std::chrono::seconds(2))==std::future_status::ready);
     joining.get();
@@ -101,10 +102,10 @@ int case_background_workers(int, char**) {
     std::promise<void> reading,updated;
     auto read=reading.get_future(),update=updated.get_future();
     std::thread reader([&]{
-        reading.set_value();update.wait();
+        reading.set_value();TestSupport::WaitReady(update);
         assert(first->at(1)->front()==1&&first->at(2)->size()==20);
     });
-    read.wait();
+    TestSupport::WaitReady(read);
     canonical[1]=std::make_shared<const std::vector<unsigned>>(20,99);
     const auto second=capture(2);
     assert(builds==2&&second!=first&&second->at(1)->front()==99);
