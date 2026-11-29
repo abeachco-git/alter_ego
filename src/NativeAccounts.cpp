@@ -814,7 +814,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     else slots=ParseArray(j,a.id,name,character,{},name!="Materials");
                     Background::Checkpoint();state.success=Now();
                     scopeCommit([&]{
-                        if(!Record(root,state,&slots,nullptr,nullptr,0,nullptr,deliveryCoins?&*deliveryCoins:nullptr))throw Background::Cancelled{};
+                        if(!Record(root,state,&slots,nullptr,nullptr,0,nullptr,deliveryCoins?&*deliveryCoins:nullptr,observedUs))throw Background::Cancelled{};
                         if(ActivityScope(name))CharacterActivity::Success({a.id,character},name,ticket,state.success);
                     });
                     CollectItemIds(ids,slots);
@@ -868,9 +868,10 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                             auto meta=Fetch("/v2/guild/"+id,{});g.name=meta.at("name").get<std::string>();g.tag=meta.value("tag",std::string{});
                         }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();}
                         try{
+                            const auto stashStamp=Cache::ObservationTime();
                             auto stock=ParseGuild(fetchAccount("/v2/guild/"+id+"/stash"),id);
-                            g.status="Ready";g.success=Now();commit([&]{RecordGuild(root,g,&stock);});
-                            for(const auto& s:stock.slots)ids.insert(s.id);
+                            g.status="Ready";g.success=Now();commit([&]{RecordGuild(root,g,&stock,stashStamp);});
+                            CollectItemIds(ids,stock.slots);
                             fetchedGuilds.insert(id);
                         }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();g.status="Guild stash unavailable";commit([&]{RecordGuild(root,g);});}
                         publishProgress(true);
@@ -1334,7 +1335,8 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
             // thrown transaction error for an admitted owner is a write failure.
             try{
                 if(!Record(root,state,complete?&slots:nullptr,complete&&scope=="Bags"?&bags:nullptr,
-                    &address,result.response.observedUs,equipmentEvidence?&*equipmentEvidence:nullptr))return false;
+                    &address,result.response.observedUs,equipmentEvidence?&*equipmentEvidence:nullptr,nullptr,
+                    complete?result.response.observedUs:0))return false;
             }catch(const Background::Cancelled&){throw;}catch(...){
                 if(Background::Workers().Stopping())return false;
                 CharacterActivity::PersistenceFailure(k,scope,ticket);

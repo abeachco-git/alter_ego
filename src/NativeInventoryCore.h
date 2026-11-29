@@ -163,9 +163,7 @@ inline Slot ParseSlot(const Json& row,const std::string& account,const std::stri
     if(!row.is_object()||account.empty()||position.empty())throw std::runtime_error("Invalid inventory slot");
     Slot s; s.account=account;s.scope=scope;s.character=character;s.position=position;
     s.id=ItemId(row.at("id"));
-    const auto& count=row.at("count");
-    if(!count.is_number_integer()||(s.count=count.get<int64_t>())<0)
-        throw std::runtime_error("Invalid quantity");
+    s.count=Cache::PrivateObservations::Number(row.at("count"));
     s.binding=ParseBinding(row,reportsBinding);
     s.boundTo=row.value("bound_to",std::string{});
     if(row.contains("stats")&&!row.at("stats").is_null())s.stat=ItemId(row.at("stats").at("id"));
@@ -192,16 +190,27 @@ inline void AppendStorageSockets(std::vector<Slot>& out,const Slot& parent){
                 std::to_string(kind)+"-"+std::to_string(i)+"/"+parent.position));
     }
 }
+// Only positional sources report null as a physical slot observation.
+inline bool PositionalSource(const std::string& scope){
+    return scope=="Bank"||scope=="Shared inventory"||scope=="Bags"||scope=="Delivery box"||scope=="Guild bank";
+}
 inline std::vector<Slot> ParseArray(const Json& j,const std::string& account,const std::string& scope,
                                   const std::string& character={},const std::string& prefix={},
                                   bool reportsBinding=true) {
-    if(!j.is_array())throw std::runtime_error("Inventory response is not an array");
+    if(!j.is_array()||j.size()>UINT32_MAX||account.empty())throw std::runtime_error("Invalid inventory array");
     std::vector<Slot> out;size_t i=0;
     for(const auto& row:j){const auto pos=prefix+std::to_string(i++);
-        if(row.is_null())continue;
+        if(row.is_null()){
+            if(PositionalSource(scope)){
+                Slot empty;empty.account=account;empty.scope=scope;empty.character=character;empty.position=pos;
+                out.push_back(std::move(empty)); // ID zero is an in-memory null marker, never an item ID.
+            }
+            continue;
+        }
         auto s=ParseSlot(row,account,scope,character,pos,reportsBinding);
-        if(s.count){AppendStorageSockets(out,s);out.push_back(std::move(s));}
-        else if(scope=="Materials"||scope=="Legendary Armory")out.push_back(std::move(s)); // exact zero evidence, not stock
+        if(s.count)AppendStorageSockets(out,s);
+        if(s.count||PositionalSource(scope)||scope=="Materials"||scope=="Legendary Armory")
+            out.push_back(std::move(s));
     }
     return out;
 }
@@ -340,8 +349,8 @@ inline std::optional<DeliveryCoins> ParseDeliveryCoins(const Json& raw,int64_t s
 struct GuildSection {std::string id;int64_t capacity=0,coins=0;};
 struct GuildStock {std::vector<Slot> slots;std::vector<GuildSection> sections;};
 inline GuildStock ParseGuild(const Json& j,const std::string& guid){
-    if(!j.is_array())throw std::runtime_error("Invalid guild stash");
-    GuildStock out;std::set<std::string> sections;
+    if(!j.is_array()||j.size()>UINT32_MAX||guid.empty())throw std::runtime_error("Invalid guild stash");
+    GuildStock out;std::set<std::string> sections;int64_t totalCoins=0;
     for(const auto& r:j){
         auto section=std::to_string(ItemId(r.at("upgrade_id")));
         if(!sections.insert(section).second)throw std::runtime_error("Duplicate stash section");
@@ -349,7 +358,10 @@ inline GuildStock ParseGuild(const Json& j,const std::string& guid){
         if(!inv.is_array()||Nonnegative(r.at("size"))!=static_cast<int64_t>(inv.size()))throw std::runtime_error("Incomplete stash");
         auto slots=ParseArray(inv,guid,"Guild bank",{},section+"/",false);
         out.slots.insert(out.slots.end(),slots.begin(),slots.end());
-        out.sections.push_back({section,Nonnegative(r.at("size")),Nonnegative(r.at("coins"))});
+        const auto coins=Nonnegative(r.at("coins"));
+        if(coins>std::numeric_limits<int64_t>::max()-totalCoins)throw std::runtime_error("Guild coin total overflow");
+        totalCoins+=coins;
+        out.sections.push_back({section,Nonnegative(r.at("size")),coins});
     }
     return out;
 }

@@ -47,7 +47,7 @@ inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,c
 }
 inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr,const std::vector<BagContainer>* bags=nullptr,
                    const CharacterIdentity::Address* equipmentAddress=nullptr,int64_t equipmentStamp=0,
-                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence=nullptr,const DeliveryCoins* deliveryCoins=nullptr){
+                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence=nullptr,const DeliveryCoins* deliveryCoins=nullptr,int64_t slotStamp=0){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
@@ -59,12 +59,21 @@ inline bool Record(const std::string& root,const ScopeState& state,const std::ve
         auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope=? AND character=?");
         old.Bind(1,state.account);old.Bind(2,state.scope);old.Bind(3,state.character);
         if(old.Step()&&old.Integer(0)>state.attempted)return false;
+        if(rows&&slotStamp>0){
+            auto prior=db.Prepare("SELECT observed_us FROM native_inventory_slot_stamps WHERE account=? AND scope=? AND character=?");
+            prior.Bind(1,state.account);prior.Bind(2,state.scope);prior.Bind(3,state.character);
+            if(prior.Step()&&prior.Integer(0)>=slotStamp)return false;
+        }
         auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,?,?,?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
         mark.Bind(1,state.account);mark.Bind(2,state.scope);mark.Bind(3,state.character);mark.Bind(4,state.status);
         mark.Bind(5,state.attempted);mark.Bind(6,state.success);mark.Execute();
         if(bags&&(!rows||state.scope!="Bags"))throw std::runtime_error("Bag scope mismatch");
         if(rows){
             if(state.status!="Ready")throw std::runtime_error("Cannot publish incomplete inventory");
+            if(slotStamp>0){
+                auto stamp=db.Prepare("INSERT INTO native_inventory_slot_stamps VALUES(?,?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET observed_us=excluded.observed_us");
+                stamp.Bind(1,state.account);stamp.Bind(2,state.scope);stamp.Bind(3,state.character);stamp.Bind(4,slotStamp);stamp.Execute();
+            }
             if(state.scope=="Bags"){
                 if(!bags)throw std::runtime_error("Missing bag container snapshot");
                 auto delBags=db.Prepare("DELETE FROM native_character_bags WHERE account=? AND character=?");
@@ -87,7 +96,13 @@ inline bool Record(const std::string& root,const ScopeState& state,const std::ve
                 if(EquippedBagObservation(s)||s.account!=state.account||s.scope!=state.scope||s.character!=state.character)
                     throw std::runtime_error("Inventory scope mismatch");
                 put.Bind(1,s.account);put.Bind(2,s.scope);put.Bind(3,s.character);put.Bind(4,s.position);
-                put.Bind(5,s.id);put.Bind(6,s.count);put.Bind(7,static_cast<int>(s.binding));put.Bind(8,s.boundTo);
+                if(s.id)put.Bind(5,s.id);
+                else{
+                    if(!PositionalSource(s.scope)||InstalledObservation(s)||s.count||!s.upgrades.empty()||!s.infusions.empty()||!s.sourceDetails.empty())
+                        throw std::runtime_error("Invalid null slot evidence");
+                    put.BindNull(5);
+                }
+                put.Bind(6,s.count);put.Bind(7,static_cast<int>(s.binding));put.Bind(8,s.boundTo);
                 put.Bind(9,s.stat);put.Bind(10,s.charges);put.Execute();put.Reset();
                 for(const auto& v:s.sourceDetails){
                     if(InstalledObservation(s)||v.tab!=0||v.row!=0)throw std::runtime_error("Invalid storage source evidence");
@@ -206,19 +221,33 @@ inline void StoreGuildAccess(const std::string& root,const std::string& account,
         mark.Bind(1,account);mark.Bind(2,stamp);mark.Bind(3,stamp);mark.Execute();tx.Commit();
     });
 }
-inline void RecordGuild(const std::string& root,const GuildRow& g,const GuildStock* stock=nullptr){
+inline void RecordGuild(const std::string& root,const GuildRow& g,const GuildStock* stock=nullptr,int64_t slotStamp=0){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->void{
         Database::Transaction tx(db);
         auto old=db.Prepare("SELECT attempted FROM native_guilds WHERE guild_id=?");old.Bind(1,g.id);if(old.Step()&&old.Integer(0)>g.attempted)return;
+        if(stock&&slotStamp>0){
+            auto prior=db.Prepare("SELECT observed_us FROM native_guild_stash_stamps WHERE guild_id=?");
+            prior.Bind(1,g.id);if(prior.Step()&&prior.Integer(0)>=slotStamp)return;
+        }
         auto mark=db.Prepare("INSERT INTO native_guilds VALUES(?,?,?,?,?,?) ON CONFLICT(guild_id) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE native_guilds.name END,tag=CASE WHEN excluded.tag<>'' THEN excluded.tag ELSE native_guilds.tag END,status=excluded.status,attempted=excluded.attempted,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_guilds.success END");
         mark.Bind(1,g.id);mark.Bind(2,g.name);mark.Bind(3,g.tag);mark.Bind(4,g.status);mark.Bind(5,g.attempted);mark.Bind(6,g.success);mark.Execute();
         if(stock){
             if(g.status!="Ready")throw std::runtime_error("Incomplete guild stock");
+            if(slotStamp>0){
+                auto stamp=db.Prepare("INSERT INTO native_guild_stash_stamps VALUES(?,?) ON CONFLICT(guild_id) DO UPDATE SET observed_us=excluded.observed_us");
+                stamp.Bind(1,g.id);stamp.Bind(2,slotStamp);stamp.Execute();
+            }
             auto del=db.Prepare("DELETE FROM native_guild_slots WHERE guild_id=?");del.Bind(1,g.id);del.Execute();
             auto d2=db.Prepare("DELETE FROM native_guild_sections WHERE guild_id=?");d2.Bind(1,g.id);d2.Execute();
             auto put=db.Prepare("INSERT INTO native_guild_slots VALUES(?,?,?,?)");
-            for(auto& s:stock->slots){if(s.account!=g.id)throw std::runtime_error("Guild mismatch");put.Bind(1,g.id);put.Bind(2,s.position);put.Bind(3,s.id);put.Bind(4,s.count);put.Execute();put.Reset();}
+            for(auto& s:stock->slots){
+                if(s.account!=g.id||s.scope!="Guild bank"||!s.character.empty()||InstalledObservation(s)||(!s.id&&s.count))
+                    throw std::runtime_error("Guild mismatch");
+                put.Bind(1,g.id);put.Bind(2,s.position);
+                if(s.id)put.Bind(3,s.id);else put.BindNull(3);
+                put.Bind(4,s.count);put.Execute();put.Reset();
+            }
             auto sections=db.Prepare("INSERT INTO native_guild_sections(guild_id,section,ordinal,capacity,coins) VALUES(?,?,?,?,?)");
             int64_t ordinal=0;
             for(const auto& section:stock->sections){
@@ -272,7 +301,7 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
     while(wallet.Step())out.wallet.push_back({wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2),0,"",false});
     auto access=db.Prepare("SELECT account,guild_id FROM native_guild_access");while(access.Step())out.guildAccess[access.Text(0)].insert(access.Text(1));
     auto guilds=db.Prepare("SELECT guild_id,name,tag,status,attempted,success FROM native_guilds");while(guilds.Step()){GuildRow g;g.id=guilds.Text(0);g.name=guilds.Text(1);g.tag=guilds.Text(2);g.status=guilds.Text(3);g.attempted=guilds.Integer(4);g.success=guilds.Integer(5);out.guilds.emplace(g.id,std::move(g));}
-    auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity FROM native_guild_slots g");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.captured=g.success;g.rows.push_back(std::move(row));}
+    auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity FROM native_guild_slots g WHERE g.quantity>0");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.captured=g.success;g.rows.push_back(std::move(row));}
     auto coins=db.Prepare("SELECT guild_id,coins FROM native_guild_sections");while(coins.Step())out.guilds.at(coins.Text(0)).coins+=coins.Integer(1);
     tx.Commit();return out;
 }

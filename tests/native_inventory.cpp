@@ -894,27 +894,38 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(RefreshProgress::Character(2,5,"Test","Equipment tabs").find("2/5")!=std::string::npos);
     const auto root=(std::filesystem::temp_directory_path()/("ae-native-inventory-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).string();
     auto rows=ParseArray(Json::parse(R"([null,{"id":10,"count":2},{"id":11,"count":1,"binding":"Account"},{"id":12,"count":1,"binding":"Character","bound_to":"A"}])"),"account-a","Bank");
-    assert(rows.size()==3&&rows[0].position=="1"&&rows[0].binding==Binding::Unbound);
+    assert(rows.size()==4&&rows[0].id==0&&rows[0].count==0&&rows[0].position=="0");
+    assert(rows[1].position=="1"&&rows[1].binding==Binding::Unbound);
+    // Existing location/stock assertions use only positive observations.
+    auto allRows=rows;rows.erase(rows.begin());
     assert(LocationLabel(rows[0])=="Bank / Tab 1 / Slot 2");
     // Sparse positions and multiple stacks of one item survive cache persistence.
     Json sparse=Json::array();
     for(int i=0;i<301;++i)sparse.push_back(nullptr);
     for(auto index:{0,9,29,30,120,122,140,270,300})
         sparse[index]=Json{{"id",10},{"count",index==120?3:1}};
-    auto stacks=ParseArray(sparse,"location-test","Bank");
+    auto sparseEvidence=ParseArray(sparse,"location-test","Bank");
+    assert(sparseEvidence.size()==301&&sparseEvidence[300].id==10&&sparseEvidence[299].id==0);
+    auto stacks=sparseEvidence;
+    stacks.erase(std::remove_if(stacks.begin(),stacks.end(),[](const Slot& s){return !s.count;}),stacks.end());
     assert(stacks.size()==9&&LocationLabel(stacks[2])=="Bank / Tab 1 / Slot 30");
     assert(LocationLabel(stacks[3])=="Bank / Tab 2 / Slot 1");
     assert(LocationLabel(stacks[4])=="Bank / Tab 5 / Slot 1");
     assert(LocationLabel(stacks[7])=="Bank / Tab 10 / Slot 1");
     assert(LocationLabel(stacks[8])=="Bank / Tab 11 / Slot 1");
     const auto locationRoot=root+"-positions";
-    Record(locationRoot,{"location-test","Bank","","Ready",100,100},&stacks);
+    Record(locationRoot,{"location-test","Bank","","Ready",100,100},&sparseEvidence,nullptr,nullptr,0,nullptr,nullptr,100000001);
     auto cached=Read(locationRoot).rows;
     std::sort(cached.begin(),cached.end(),[](const Row& a,const Row& b){return LocationLess(a.slot,b.slot);});
     assert(cached.size()==stacks.size());
     for(size_t i=0;i<stacks.size();++i){
         assert(cached[i].slot.position==stacks[i].position&&cached[i].slot.count==stacks[i].count);
         assert(LocationLabel(cached[i].slot)==LocationLabel(stacks[i]));
+    }
+    {
+        Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(locationRoot).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE item_id IS NULL")==292);
+        assert(db.Scalar("SELECT observed_us FROM native_inventory_slot_stamps")==100000001);
     }
     // Exact source appearance stays SQL-only, independent of displayed stock.
     const auto detailed=ParseArray(Json::parse(R"([{"id":10,"count":2,"skin":0,"dyes":[null,0,42],"stats":{"id":15,"attributes":{"Power":0,"Precision":-2}}},{"id":11,"count":1,"skin":null,"dyes":[]},{"id":12,"count":1}])"),"location-test","Bank");
@@ -944,10 +955,11 @@ INSERT INTO character_identity_pending VALUES('A',1);
     }
     std::filesystem::remove_all(locationRoot);
     auto bag=ParseArray(Json::parse(R"([null,{"id":10,"count":2}])"),"account-a","Bags","A","2/");
+    assert(bag.size()==2&&bag[0].id==0);bag.erase(bag.begin());
     assert(LocationLabel(bag[0])=="Bags / A / Bag 3 / Slot 2");
     const auto bagSummary=Json::parse(R"({"name":"A","bags":[null,null,{"id":12345,"size":2,"inventory":[null,{"id":10,"count":2}]}],"equipment":[]})");
     const auto combinedBags=ParseBags(bagSummary,"account-a","A");
-    assert(combinedBags.slots.size()==1&&combinedBags.slots[0].position==bag[0].position&&combinedBags.slots[0].id==bag[0].id&&combinedBags.slots[0].count==bag[0].count);
+    assert(combinedBags.slots.size()==2&&combinedBags.slots[0].id==0&&combinedBags.slots[1].position==bag[0].position&&combinedBags.slots[1].id==bag[0].id&&combinedBags.slots[1].count==bag[0].count);
     assert(combinedBags.containers.size()==3&&!combinedBags.containers[0].item&&combinedBags.containers[2].item==12345&&combinedBags.containers[2].capacity==2);
     std::set<uint32_t> bagIds;CollectItemIds(bagIds,combinedBags);
     assert((bagIds==std::set<uint32_t>{10,12345}));
@@ -977,7 +989,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(Accessibility(rows[2],"account-a","B",true)==Access::Restricted);
     assert(Accessibility(rows[2],"account-a","A",true)==Access::Available);
     assert(Match("Superior Sigil of Force",10,"sigil force")&&Match("",10,"10"));
-    Record(root,{"account-a","Bank","","Ready",100,100},&rows);
+    Record(root,{"account-a","Bank","","Ready",100,100},&allRows);
     StoreNames(root,Json::array({Json{{"id",10},{"name","Item"},{"icon","https://example.test/icon.png"},{"description","Test description"},{"details",{{"type","Focus"}}},{"flags",Json::array()}}}));
     auto presentation=Read(root).metadata.at(10);assert(presentation.complete&&presentation.icon=="https://example.test/icon.png"&&presentation.description=="Test description"&&presentation.details.at("type")=="Focus");
     assert(Cache::MissingInventoryItemMetadata(root,{10,999})==std::vector<uint32_t>{999});
@@ -1011,6 +1023,16 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(Read(root).rows.size()==1);
     rejected=false;try{ParseArray(Json::parse(R"([{"id":10}])"),"account-a","Bank");}catch(...){rejected=true;}
     assert(rejected);
+    for(const auto* scope:{"Bank","Shared inventory","Delivery box"}){
+        auto evidence=ParseArray(Json::parse(R"([null,{"id":777,"count":0},{"id":10,"count":1},null])"),"zero-test",scope);
+        assert(evidence.size()==4&&evidence[0].id==0&&evidence[1].id==777&&evidence[1].count==0&&evidence[3].id==0);
+        std::set<uint32_t> ids;CollectItemIds(ids,evidence);assert((ids==std::set<uint32_t>{10}));
+        assert(Record(root+"-zero",{"zero-test",scope,"","Ready",200,200},&evidence,nullptr,nullptr,0,nullptr,nullptr,200000002));
+        std::vector<Slot> emptyEvidence;
+        assert(!Record(root+"-zero",{"zero-test",scope,"","Ready",200,200},&emptyEvidence,nullptr,nullptr,0,nullptr,nullptr,200000001));
+        assert(Record(root+"-zero",{"zero-test",scope,"","Ready",201,201},&emptyEvidence,nullptr,nullptr,0,nullptr,nullptr,201000001));
+    }
+    std::filesystem::remove_all(root+"-zero");
     auto material=ParseArray(Json::parse(R"([{"id":10,"count":1}])"),"account-a","Materials",{}, {},false);
     assert(material[0].binding==Binding::Unknown);
     {
@@ -1134,10 +1156,10 @@ INSERT INTO character_identity_pending VALUES('A',1);
     for(const auto& s:allSockets)if(InstalledObservation(s))AddSocketCount(seenSockets,s.id,s.count);
     assert(seenSockets.size()==5&&seenSockets.at(201)==1&&seenSockets.at(202)==1&&seenSockets.at(301)==2&&seenSockets.at(302)==1&&seenSockets.at(401)==3);
     const auto bankSockets=ParseArray(Json::parse(R"([null,{"id":20,"count":1,"upgrades":[30,30],"infusions":[31]}])"),"account-a","Bank");
-    assert(bankSockets.size()==4&&bankSockets.back().id==20);
-    assert(LocationLabel(bankSockets.front())=="Bank / Tab 1 / Slot 2 / Installed (observed)");
-    assert(!UsableLoose(bankSockets.front(),"account-a","B",{},true));
-    assert(!PotentiallySellable(bankSockets.front(),ItemFlags{true,false,false,false},true));
+    assert(bankSockets.size()==5&&bankSockets.front().id==0&&bankSockets.back().id==20);
+    assert(LocationLabel(bankSockets[1])=="Bank / Tab 1 / Slot 2 / Installed (observed)");
+    assert(!UsableLoose(bankSockets[1],"account-a","B",{},true));
+    assert(!PotentiallySellable(bankSockets[1],ItemFlags{true,false,false,false},true));
     Record(root,{"account-a","Equipment","B","Ready",103,103},&equipped);
     v=Read(root);bool socket=false;for(const auto& row:v.rows)if(row.slot.id==20&&!row.slot.upgrades.empty())socket=row.slot.upgrades[0]==30&&row.slot.infusions[0]==31;
     assert(socket);
@@ -1188,6 +1210,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         Cache::AccountCacheConnection db(paths.AccountCache().u8string(),Database::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('reference_items','native_currencies','native_item_flags')")==0);
         assert(db.Scalar("SELECT count(*) FROM native_guild_sections WHERE guild_id='guild-a'")==2);
+        assert(db.Scalar("SELECT count(*) FROM native_guild_slots WHERE guild_id='guild-a' AND item_id IS NULL AND quantity=0")==1);
         assert(db.Scalar("SELECT count(*) FROM native_guild_sections WHERE ordinal=0 AND section='2' AND capacity=0 AND coins=0")==1);
         assert(db.Scalar("SELECT count(*) FROM native_guild_sections WHERE ordinal=1 AND section='1' AND capacity=2 AND coins=500")==1);
         auto raw=ReadPrivateProjection(db);
