@@ -7,7 +7,7 @@
 #include <algorithm>
 namespace AlterEgo::AdditionalCatalog {
 using Json=nlohmann::json;
-inline constexpr std::array<const char*,4> Datasets{{"mount_types","mount_skins","gliders","minis"}};
+inline constexpr std::array<const char*,8> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots"}};
 inline bool Supported(const std::string& d){return std::find(Datasets.begin(),Datasets.end(),d)!=Datasets.end();}
 enum class Shape {Number,Text,Numbers,Skills,Dyes};
 using Rules=std::map<std::string,Shape>;
@@ -16,6 +16,14 @@ inline const Rules& Fields(const std::string& d){
     static const Rules skins{{"name",Shape::Text},{"mount",Shape::Text},{"icon",Shape::Text},{"dye_slots",Shape::Dyes}};
     static const Rules gliders{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"unlock_items",Shape::Numbers},{"default_dyes",Shape::Numbers}};
     static const Rules minis{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"item_id",Shape::Number}};
+    static const Rules outfits{{"name",Shape::Text},{"icon",Shape::Text},{"unlock_items",Shape::Numbers}};
+    static const Rules titles{{"name",Shape::Text},{"achievement",Shape::Number},{"achievements",Shape::Numbers}};
+    static const Rules novelties{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"slot",Shape::Text},{"unlock_item",Shape::Numbers}};
+    static const Rules jadebots{{"name",Shape::Text},{"description",Shape::Text},{"unlock_item",Shape::Number}};
+    if(d=="outfits")return outfits;
+    if(d=="titles")return titles;
+    if(d=="novelties")return novelties;
+    if(d=="jadebots")return jadebots;
     if(d=="mount_types")return types;
     if(d=="mount_skins")return skins;
     if(d=="gliders")return gliders;

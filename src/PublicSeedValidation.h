@@ -71,7 +71,10 @@ inline void SnapshotAt(Database::Connection& db,const char* key,int64_t first,in
     RequireSeed(q.Step()&&q.Integer(0)>=first&&q.Integer(0)<=last,"Invalid seed snapshot timestamp");
 }
 inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
-    ExactKeys(coverage,{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups","mount_types","mount_skins","gliders","minis"});
+    static constexpr std::array<const char*,14> baseKeys{{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups"}};
+    RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
+    for(const auto* key:baseKeys)RequireSeed(coverage.contains(key),"Missing manifest coverage field");
+    for(const auto* key:AdditionalCatalog::Datasets)RequireSeed(coverage.contains(key),"Missing additional manifest coverage field");
     auto item=coverage.at("items");
     ExactKeys(item,{"ids","opened_us","closed_us"});
     const auto first=RequestStamp(item,"opened_us"),last=RequestStamp(item,"closed_us");

@@ -919,6 +919,25 @@ int case_database_core(int, char**) {
         bad=false;try{auto malformed=rows;malformed[0]["private_account"]="not allowed";(void)A::ProjectCatalog("gliders",index,malformed);}catch(...){bad=true;}assert(bad);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='gliders' AND id='1' AND field='default_dyes' AND ordinal=1");bad=false;try{A::Verify(db,"gliders",index,100);}catch(...){bad=true;}assert(bad);}
         A::Verify(db,"gliders",index,100);
+        // Different wire shapes for similarly named unlock fields are dataset-specific.
+        const auto single=A::Json::array({7});
+        const std::map<std::string,A::Json> extras{
+            {"outfits",A::Json::parse(R"([{"id":7,"name":"","icon":"icon","unlock_items":[]}])")},
+            {"titles",A::Json::parse(R"([{"id":7,"name":"Title","achievement":null,"achievements":[11,12]}])")},
+            {"novelties",A::Json::parse(R"([{"id":7,"name":"Novelty","slot":"Toy","unlock_item":[13]}])")},
+            {"jadebots",A::Json::parse(R"([{"id":7,"name":"Bot","description":null,"unlock_item":14}])")}
+        };
+        for(const auto& [dataset,definitions]:extras){
+            {DB::Transaction tx(db);assert(A::Store(db,dataset,single,definitions,101));tx.Commit();}
+            A::Verify(db,dataset,single,101);
+            assert(A::Decode(dataset,A::Read(db,dataset).definitions.at(0))==definitions.at(0));
+        }
+        for(const auto* dataset:{"novelties","jadebots"}){
+            auto wrong=extras.at(dataset);
+            wrong[0]["unlock_item"]=std::string(dataset)=="novelties"?A::Json(13):A::Json::array({14});
+            bad=false;try{DB::Transaction tx(db);A::Store(db,dataset,single,wrong,102);tx.Commit();}catch(...){bad=true;}assert(bad);
+            A::Verify(db,dataset,single,101);
+        }
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
         assert(A::Read(db,"gliders").stamp==0&&db.Scalar("SELECT count(*) FROM public_additional_values")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");

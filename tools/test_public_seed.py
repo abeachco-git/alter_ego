@@ -75,6 +75,10 @@ additional_records = [
     {"kind": "mount_skins", "request_us": stamp+9, "index": [3], "rows": [{"id": 3, "mount": "raptor", "name": "Skin", "icon": "", "dye_slots": [None, {"color_id": 0, "material": "cloth"}, {"material": None}]}]},
     {"kind": "gliders", "request_us": stamp+9, "index": [4, 5], "rows": [{"id": 4, "name": "Glider", "description": "", "icon": "", "order": 0, "unlock_items": [], "default_dyes": [0, None]}, {"id": 5, "name": "Other", "unlock_items": None}]},
     {"kind": "minis", "request_us": stamp+9, "index": [6], "rows": [{"id": 6, "name": "Mini", "icon": "", "order": 1, "item_id": 7}]},
+    {"kind": "outfits", "request_us": stamp+9, "index": [7], "rows": [{"id": 7, "name": "", "icon": "icon", "unlock_items": []}]},
+    {"kind": "titles", "request_us": stamp+9, "index": [8], "rows": [{"id": 8, "name": "Title", "achievement": None, "achievements": [11, 12]}]},
+    {"kind": "novelties", "request_us": stamp+9, "index": [9], "rows": [{"id": 9, "name": "Novelty", "description": "", "icon": "icon", "slot": "Toy", "unlock_item": [13]}]},
+    {"kind": "jadebots", "request_us": stamp+9, "index": [10], "rows": [{"id": 10, "name": "Jade bot", "description": None, "unlock_item": 14}]},
 ]
 def write(path, data, additional=additional_records):
     data = list(data)
@@ -99,10 +103,15 @@ with tempfile.TemporaryDirectory() as d:
     assert manifest["coverage"]["achievement_groups"]["category_ids"] == [1]
     assert manifest["coverage"]["items"]["closed_us"] == stamp+2
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
-        assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (5,)
+        assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (9,)
         assert db.execute("SELECT number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=0").fetchone() == (7,"MountAbility1",3)
         assert db.execute("SELECT kind,number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_skins' AND field='dye_slots' AND ordinal=1").fetchone() == ("pair",0,"cloth",3)
         assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='gliders' AND field='unlock_items' ORDER BY id").fetchall() == [("array",0),("null",None)]
+        assert db.execute("SELECT text_value FROM public_additional_values WHERE dataset='outfits' AND field='name'").fetchone() == ("",)
+        assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='titles' AND field='achievement'").fetchone() == ("null",None)
+        assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='titles' AND field='achievements' AND ordinal>=0 ORDER BY ordinal").fetchall() == [(11,), (12,)]
+        assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='novelties' AND field='unlock_item' ORDER BY ordinal").fetchall() == [("array",1),("number",13)]
+        assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='jadebots' AND field='unlock_item'").fetchone() == ("number",14)
         assert db.execute("SELECT count(*) FROM public_item_index").fetchone() == (7,)
         assert db.execute("SELECT count(*) FROM native_item_flags").fetchone() == (7,)
         item_metadata = json.loads(db.execute("SELECT optional_metadata FROM reference_items WHERE id=6").fetchone()[0])
@@ -193,6 +202,8 @@ with tempfile.TemporaryDirectory() as d:
     for i, sql in enumerate([
         "DELETE FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=1",
         "UPDATE public_additional_snapshots SET observed_us=1 WHERE dataset='minis'",
+        "UPDATE public_additional_values SET kind='number',number_value=1 WHERE dataset='novelties' AND field='unlock_item' AND ordinal=-1",
+        "DELETE FROM public_additional_values WHERE dataset='titles' AND field='achievements' AND ordinal=0",
         "UPDATE public_additional_values SET field='mount' WHERE dataset='gliders' AND field='description'",
         "CREATE TABLE hidden_private(id INTEGER PRIMARY KEY)",
         "CREATE TRIGGER injected AFTER INSERT ON native_currencies BEGIN SELECT 1; END",
