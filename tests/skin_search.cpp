@@ -190,6 +190,16 @@ int case_skin_search(int, char**) {
         using AlterEgo::WikiFreshness::ArtworkRemaining;
         assert(ArtworkRemaining(100,101,false)==899&&ArtworkRemaining(100,1000,false)==0);
         assert(ArtworkRemaining(100,1000,true)>0&&ArtworkRemaining(100,99,true)==0);
+        using AlterEgo::WikiFreshness::CurrencyArtworkDue;
+        // Cached acquisition metadata is deliberately not an input. After a
+        // selective artwork reset an absent key may be admitted immediately.
+        assert(CurrencyArtworkDue(false,false,0,0,1000));
+        assert(!CurrencyArtworkDue(true,false,0,0,1000));
+        assert(!CurrencyArtworkDue(false,true,0,0,1000));
+        assert(!CurrencyArtworkDue(false,false,1000,0,1001));
+        assert(CurrencyArtworkDue(false,false,1000,0,1900));
+        assert(!CurrencyArtworkDue(false,false,0,1000,1900));
+        assert(CurrencyArtworkDue(false,false,0,1000,1000+7*86400));
     }
     return 0;
 }

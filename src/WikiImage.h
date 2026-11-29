@@ -45,10 +45,10 @@ namespace Skinventory {
         // Get wiki acquisition data for a skin (empty if not yet scraped)
         static WikiSkinData GetWikiData(uint32_t skinId);
 
-        // Get a currency icon texture (nullptr if not loaded)
+        // Get a currency icon texture; queue eligible missing artwork on visible demand.
         static Texture_t* GetCurrencyIcon(const std::string& key);
 
-        // Trigger async download of one or more wiki icons by file-stem name.
+        // Queue one or more wiki icons by file-stem name on the existing Wiki worker.
         // Accepts a comma-separated list (e.g. "Emboldened,Call_of_the_Mists").
         // Each key maps to wiki "File:<key>.png". Cached on disk; safe to call
         // repeatedly.
@@ -76,7 +76,7 @@ namespace Skinventory {
         static void SaveFailedCache();
         static void LoadFailedCache();
         static void RecordFailure(uint32_t skinId,bool confirmedMissing,const std::string& reason);
-        // (DownloadCurrencyIcons moved to public above.)
+        static void FetchCurrencyIcons(const std::vector<std::string>& keys);
 
         static AddonAPI_t* s_API;
         static std::string s_cacheDir;
@@ -114,6 +114,9 @@ namespace Skinventory {
         // Currency icon cache
         static std::unordered_map<std::string, Texture_t*> s_currencyIcons;
         static std::vector<std::string> s_currencyReadyQueue; // Downloaded, waiting for texture load
+        static std::vector<std::string> s_currencyRequests;
+        static std::unordered_set<std::string> s_currencyPending;
+        static std::unordered_map<std::string,int64_t> s_currencyAttempts;
         static std::string CurrencyIconCachePath(const std::string& key);
         static std::string CurrencyIconTexId(const std::string& key);
     };

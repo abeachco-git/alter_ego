@@ -45,6 +45,9 @@ namespace Skinventory {
     std::atomic<bool> WikiImage::s_stopWorker{true};
     std::unordered_map<std::string, Texture_t*> WikiImage::s_currencyIcons;
     std::vector<std::string> WikiImage::s_currencyReadyQueue;
+    std::vector<std::string> WikiImage::s_currencyRequests;
+    std::unordered_set<std::string> WikiImage::s_currencyPending;
+    std::unordered_map<std::string,int64_t> WikiImage::s_currencyAttempts;
 
     void WikiImage::Initialize(AddonAPI_t* api, const std::string& cacheDir) {
         s_API = api;
@@ -91,6 +94,7 @@ namespace Skinventory {
         s_requestQueue.clear();
         s_readyQueue.clear();
         s_currencyReadyQueue.clear();
+        s_currencyRequests.clear();s_currencyPending.clear();s_currencyAttempts.clear();
         s_currencyIcons.clear();
         s_wikiDataCache.clear();
         s_metadataFreshness.clear();
@@ -920,21 +924,41 @@ namespace Skinventory {
                     return tex;
                 }
             } catch (...) {}
+        } else {
+            // Cached acquisition metadata may outlive a selective artwork
+            // reset. Do not refresh it just to recover a visible icon.
+            DownloadCurrencyIcons(key);
         }
 
         return nullptr;
     }
 
     void WikiImage::DownloadCurrencyIcons(const std::string& keys) {
-        if(s_stopWorker)return;
-        // Split comma-separated keys
-        std::vector<std::string> keyList;
+        const auto now=static_cast<int64_t>(std::time(nullptr));
         std::istringstream iss(keys);
-        std::string k;
-        while (std::getline(iss, k, ',')) {
-            if (AlterEgo::ExternalResource::SafeCacheKey(k)) keyList.push_back(k);
+        std::string key;
+        bool queued=false;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            if(s_stopWorker)return;
+            const auto timestamp=[](const auto& map,const auto& k)->int64_t{
+                const auto it=map.find(k);return it==map.end()?0:it->second;
+            };
+            while(std::getline(iss,key,',')){
+                if(!AlterEgo::ExternalResource::SafeCacheKey(key))continue;
+                if(!AlterEgo::WikiFreshness::CurrencyArtworkDue(
+                    s_currencyIcons.count(key)!=0,s_currencyPending.count(key)!=0,
+                    timestamp(s_currencyAttempts,key),timestamp(s_currencyFailedPersistent,key),now))continue;
+                s_currencyPending.insert(key);
+                s_currencyRequests.push_back(key);
+                queued=true;
+            }
         }
+        if(queued)s_queueCV.notify_one();
+    }
 
+    void WikiImage::FetchCurrencyIcons(const std::vector<std::string>& keyList) {
+        if(s_stopWorker)return;
         // Phase 1: filter to keys that need network lookup.
         std::vector<std::string> toFetch;
         toFetch.reserve(keyList.size());
@@ -1126,21 +1150,41 @@ namespace Skinventory {
 
     void WikiImage::DownloadWorker() {
         while (!s_stopWorker) {
-            QueuedRequest req;
+            QueuedRequest req{};
+            std::vector<std::string> currencies;
 
             {
                 std::unique_lock<std::mutex> lock(s_mutex);
                 s_queueCV.wait_for(lock, std::chrono::milliseconds(200), [] {
-                    return s_stopWorker.load() || !s_requestQueue.empty();
+                    return s_stopWorker.load() || !s_requestQueue.empty() || !s_currencyRequests.empty();
                 });
                 if (s_stopWorker) return;
-                if (s_requestQueue.empty()) continue;
 
-                // Prefer previews over metadata so slow acquisition lookups
-                // do not postpone artwork already requested by the user.
+                // Prefer previews, then visible currency artwork, then metadata.
                 auto next=std::find_if(s_requestQueue.begin(),s_requestQueue.end(),[](const auto& r){return !r.metadataOnly;});
-                if(next==s_requestQueue.end())next=s_requestQueue.begin();
-                req=std::move(*next);s_requestQueue.erase(next);
+                if(next==s_requestQueue.end()&&!s_currencyRequests.empty()){
+                    const auto count=std::min<size_t>(50,s_currencyRequests.size());
+                    currencies.assign(s_currencyRequests.begin(),s_currencyRequests.begin()+count);
+                    s_currencyRequests.erase(s_currencyRequests.begin(),s_currencyRequests.begin()+count);
+                }else{
+                    if(s_requestQueue.empty())continue;
+                    if(next==s_requestQueue.end())next=s_requestQueue.begin();
+                    req=std::move(*next);s_requestQueue.erase(next);
+                }
+            }
+
+            if(!currencies.empty()){
+                AlterEgo::ApiActivity::ReasonScope reason(AlterEgo::ApiActivity::Reason::Visible);
+                try{FetchCurrencyIcons(currencies);}catch(...){}
+                std::unique_lock<std::mutex> lock(s_mutex);
+                if(s_stopWorker)return;
+                const auto now=static_cast<int64_t>(std::time(nullptr));
+                for(const auto& key:currencies){
+                    s_currencyPending.erase(key);
+                    s_currencyAttempts[key]=now;
+                }
+                if(s_queueCV.wait_for(lock,std::chrono::milliseconds(500),[]{return s_stopWorker.load();}))return;
+                continue;
             }
 
             AlterEgo::ApiActivity::ReasonScope reason(req.manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);

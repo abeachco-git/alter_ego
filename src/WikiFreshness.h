@@ -10,6 +10,12 @@ inline int64_t ArtworkRemaining(int64_t failedAt,int64_t now,bool confirmedMissi
     const auto interval=confirmedMissing?ArtworkMissingRetry:ArtworkRetry;
     return now-failedAt>=interval?0:interval-(now-failedAt);
 }
+// Artwork demand is independent of acquisition metadata freshness. Keep
+// queued/in-flight keys coalesced and back off incomplete Wiki responses.
+inline bool CurrencyArtworkDue(bool loaded,bool pending,int64_t attempt,int64_t failedAt,int64_t now){
+    return !loaded&&!pending&&ArtworkRemaining(attempt,now,false)==0&&
+        ArtworkRemaining(failedAt,now,true)==0;
+}
 struct Stamp {int64_t success=0,attempt=0;};
 inline bool Due(Stamp s,int64_t now,int64_t interval,int64_t retry) {
     return (!s.success||s.success>now||now-s.success>=interval) &&
