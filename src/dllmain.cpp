@@ -7251,9 +7251,11 @@ static bool DrawProfessionCharacterEntry(ImDrawList* draw,
     return clipped;
 }
 
-static std::shared_ptr<const AlterEgo::SpecializationInfo> SavedBuildIdentityElite(const AlterEgo::SavedBuild& build){
+static std::shared_ptr<const AlterEgo::SpecializationInfo> SavedBuildIdentityElite(const AlterEgo::SavedBuild& build,
+    std::optional<uint32_t>* qualification=nullptr){
     const auto elite=AlterEgo::GW2API::QualifiedEliteId(build.profession,
         {build.specializations[0].spec_id,build.specializations[1].spec_id,build.specializations[2].spec_id});
+    if(qualification)*qualification=elite;
     const auto spec=elite&&*elite?AlterEgo::GW2API::GetSpecInfo(*elite):nullptr;
     return spec&&spec->elite&&spec->profession==build.profession?spec:nullptr;
 }
@@ -10183,7 +10185,8 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
     {
         // Use the same qualified current context as component selectors;
         // an unsaved change must not display the original elite's emblem.
-        const auto eliteSpec=SavedBuildIdentityElite(display);
+        std::optional<uint32_t> elite;
+        const auto eliteSpec=SavedBuildIdentityElite(display,&elite);
 
         // Build header card: gold accent bar, name in profession color, sub-line with prof + mode
         ImDrawList* dl = ImGui::GetWindowDrawList();
