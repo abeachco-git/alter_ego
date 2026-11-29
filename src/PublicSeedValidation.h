@@ -201,8 +201,10 @@ inline void VerifyCandidateFile(const std::filesystem::path& file,const std::fil
     db.BoundUntrustedRead(std::chrono::seconds(90));
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     RequireSeed(db.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign seed identity");
-    auto journal=db.Prepare("PRAGMA journal_mode");
-    RequireSeed(journal.Step()&&journal.Text(0)=="delete","Seed must be standalone DELETE journal");
+    {
+        auto journal=db.Prepare("PRAGMA journal_mode");
+        RequireSeed(journal.Step()&&journal.Text(0)=="delete"&&!journal.Step(),"Seed must be standalone DELETE journal");
+    }
     VerifyExactSchema(db);
     db.Verify();
     VerifyLocalExclusions(db);
