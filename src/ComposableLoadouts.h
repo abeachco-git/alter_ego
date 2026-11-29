@@ -888,6 +888,19 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
     return true;
 }
 
+// New saved reference choices share the same destination-context predicate
+// as source staging. Existing historical references remain inspectable.
+inline bool StancesReferenceAllowed(const Document& doc,const Component& stance,const Json& base,
+    const LegendEliteContextLookup& context,const LegendCanonical& canonical){
+    if(base.value("profession",std::string())!="Revenant"||!context||!canonical)return false;
+    const auto elite=context(SkillEdit::ContextSpecializations(base));
+    if(!elite)return false;
+    const auto slots=SkillEdit::JsonCompanionSlots(stance.data.value("legend_codes",Json::array()),255);
+    if(!SkillEdit::QualifyLegends(slots,canonical).required)return false;
+    for(size_t i=0;i<slots.values.size();++i)
+        if(!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))return false;
+    return CurrentStancesReuseAllowed(doc,stance,base);
+}
 // A selected Stances reference is a real source, not the old Loadout's
 // payload. Qualify the assignment independently before replaying any edits.
 // Only the selected owner's two references may differ in this transient
@@ -930,14 +943,7 @@ inline bool QualifyStagedRevenantReference(const Document& before,const StagedRe
        !context)
         return Fail(error,"The selected Stances reference source or specialization is unverified.");
     const auto sourceSpecs=source.specs.value_or(SkillEdit::ContextSpecializations(base->data));
-    const auto elite=context(sourceSpecs);
-    if(!elite||!canonical)return Fail(error,"The selected Stances specialization is unverified.");
-    const auto slots=SkillEdit::JsonCompanionSlots(stance->data.value("legend_codes",Json::array()),255);
-    if(!SkillEdit::QualifyLegends(slots,canonical).required)
-        return Fail(error,"Cannot assign unresolved Stances to a Loadout.");
-    for(size_t i=0;i<slots.values.size();++i)
-        if(!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))
-            return Fail(error,"The selected Stances are incompatible with this specialization.");
+    if(!context(sourceSpecs)||!canonical)return Fail(error,"The selected Stances specialization is unverified.");
     // Only a private, disposable projection may represent an unsaved
     // specialization. Never edit the shared durable Base Build here.
     auto baseId=source.base;
@@ -952,7 +958,7 @@ inline bool QualifyStagedRevenantReference(const Document& before,const StagedRe
     }
     const auto* qualifiedBase=Find(staged,"base_build",baseId);
     const auto* durableStance=Find(before,"legends",source.stances);
-    if(!qualifiedBase||!durableStance||!CurrentStancesReuseAllowed(before,*durableStance,qualifiedBase->data))
+    if(!qualifiedBase||!durableStance||!StancesReferenceAllowed(before,*durableStance,qualifiedBase->data,context,canonical))
         return Fail(error,"The selected Stances have an incompatible or unverified recorded owner context.");
     owner->refs["base_build"]=baseId;
     owner->refs["legends"]=source.stances;

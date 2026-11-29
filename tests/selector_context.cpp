@@ -85,7 +85,8 @@ int case_selector_context(int, char**) {
             ImGui::TableSetupColumn("Category",ImGuiTableColumnFlags_WidthFixed,116.f);
             ImGui::TableSetupColumn("Selection",ImGuiTableColumnFlags_WidthStretch);
             clicked=ReferencePreviewRow("##ref","Weapons",
-                "Long weapon description with a second and third wrapped line for narrow view",true,"Linked");
+                "Long weapon description with a second and third wrapped line for narrow view",true,"Linked",true,false,
+                reinterpret_cast<ImTextureID>(static_cast<intptr_t>(1)),IM_COL32(180,200,220,255));
             const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
             const auto* table=ImGui::GetCurrentContext()->CurrentTable;
             assert(a.x<=table->Columns[0].WorkMinX&&b.x>=table->Columns[1].WorkMaxX);

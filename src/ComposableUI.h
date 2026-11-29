@@ -99,6 +99,10 @@ static std::map<std::pair<std::string,std::string>,std::vector<std::string>> g_C
 static std::map<std::string,AlterEgo::Composable::SkillProfessionEvidence> g_ComponentSkillOwners;
 
 
+// Revision-scoped derived read projection, not a persistent owner.
+// Reuse the graph already parsed for usage/ownership indexes to qualify
+// reference candidates against exactly the same saved graph as commit.
+static AlterEgo::Composable::Document g_ComponentReferenceGraph;
 static const ComponentJson& ComponentUISnapshot() {
     static ComponentJson cached = ComponentJson::object();
     static uint64_t previousRevision = 0;
@@ -109,15 +113,16 @@ static const ComponentJson& ComponentUISnapshot() {
             cached = std::move(latest);
         else cached = ComponentJson::object();
         g_ComponentUsageIndex.clear();g_ComponentEffectiveLoadouts.clear();
-        AlterEgo::Composable::Document graph;std::string error;
+        g_ComponentReferenceGraph={};std::string error;
         g_ComponentSkillOwners.clear();
-        if(AlterEgo::Composable::FromJson(cached,graph,error)){
+        if(AlterEgo::Composable::FromJson(cached,g_ComponentReferenceGraph,error)){
+            const auto& graph=g_ComponentReferenceGraph;
             for(const auto& l:graph.loadouts)for(const auto& [kind,id]:AlterEgo::Composable::EffectiveRefs(graph,l))
                 g_ComponentEffectiveLoadouts[{kind,id}].push_back(l.id);
             const auto group=graph.components.find("skills");
             if(group!=graph.components.end())for(const auto& part:group->second)
                 g_ComponentSkillOwners[part.id]=AlterEgo::Composable::SkillsOwnerEvidence(graph,part.id);
-        }
+        }else g_ComponentReferenceGraph={};
         if (cached.contains("loadouts")) for (const auto& l : cached.at("loadouts"))
             if (l.contains("refs") && l.at("refs").is_object())
                 for (auto ref=l.at("refs").begin(); ref!=l.at("refs").end(); ++ref)
@@ -1003,16 +1008,12 @@ static bool ComponentUICompatible(const ComponentJson& doc,
     if(!AlterEgo::Composable::KindApplies(kind,profession))return false;
     if(AlterEgo::Composable::IsCompanionKind(kind)){
         if(kind!="legends")return true;
-        const auto qualification=ComponentUILegendQualification(candidate.at("data"));
-        if(qualification.conflict||!qualification.required)return false;
-        const auto third=draft?draft->specializations[2].spec_id:AlterEgo::SkillEdit::ThirdSpecialization(base->at("data"));
-        if(AlterEgo::SkillEdit::HasDifferentRecordedPaletteContext(candidate.at("data"),
-            candidate.at("data").value("legend_codes",ComponentJson::array()),third))return false;
-        if(qualification.required->empty())return true;
-        const auto context=draft?AlterEgo::GW2API::RevenantEliteContext(
-            {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):
-            AlterEgo::GW2API::RevenantEliteContext(AlterEgo::SkillEdit::ContextSpecializations(base->at("data")));
-        return context&&*context==*qualification.required;
+        const auto* part=AlterEgo::Composable::Find(g_ComponentReferenceGraph,kind,candidate.value("id",std::string()));
+        if(!part)return false;
+        auto destination=base->at("data");
+        if(draft)destination["specializations"]=AlterEgo::GW2API::EditorBuildSnapshot(*draft).value("specializations",ComponentJson::array());
+        return AlterEgo::Composable::StancesReferenceAllowed(g_ComponentReferenceGraph,*part,destination,
+            AlterEgo::GW2API::RevenantEliteContext,[](uint32_t id){return CanonicalCompanionIdentity(true,id);});
     }
     if (profession.empty()) return true;
     if (kind == "base_build")
@@ -1219,7 +1220,13 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
                 refs[kind]=id;changed=true;
             }
             if(loadout&&AlterEgo::Composable::IsRevenantContextKind(kind)&&part.contains("data")&&ImGui::IsItemHovered()){
-                const auto projected=ComponentUIRevenantContext(doc,loadout->at("refs"),kind,&part.at("data"));
+                auto projected=ComponentUIRevenantContext(doc,loadout->at("refs"),kind,&part.at("data"));
+                if(draft&&kind!="base_build")projected["specializations"]=AlterEgo::GW2API::EditorBuildSnapshot(*draft).value("specializations",ComponentJson::array());
+                if(draft&&kind!="legends"&&loadout->at("refs").value("legends",std::string())==ComponentUIRef(g_EditRefs,"legends")){
+                    const auto current=RevenantTypedContext(*draft,draft->CompanionSlots(true));
+                    for(auto it=current.begin();it!=current.end();++it)
+                        if(AlterEgo::Composable::RootFieldOwner(it.key(),current)=="legends")projected[it.key()]=it.value();
+                }
                 const auto warnings=AlterEgo::GW2API::RevenantContextWarnings(projected);
                 if(!warnings.empty()){
                     std::string detail;for(const auto& warning:warnings){if(!detail.empty())detail+="\n";detail+=warning;}
@@ -1745,6 +1752,18 @@ static void RenderComponentDeleteConfirm(const ComponentJson& doc){
     }else if(action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape()){d={};ImGui::CloseCurrentPopup();}
     ImGui::EndPopup();
 }
+static bool SelectComponentOwnerLoadout(const char* id,const ComponentJson& doc,const ComponentJson& loadout,
+    const std::string& name,const std::string& trailing={}){
+    const auto* base=ComponentUIFind(doc,"base_build",loadout.at("refs").value("base_build",std::string()));
+    const auto profession=base?ComponentUIProfession("base_build",base->at("data"),base->value("id",std::string())):std::string{};
+    const auto elite=base?ComponentUIElite("base_build",base->at("data")):nullptr;
+    const bool clicked=SelectProfessionIdentityEntry(id,false,profession,name,IdentityEliteIcon(elite),ImGuiSelectableFlags_None,trailing);
+    const auto targetId=loadout.value("id",std::string());
+    AlterEgo::UI::EntityContext("##owner_loadout_actions",[&]{
+        for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==targetId){SavedLoadoutSelectorActions(b,nullptr);break;}
+    });
+    return clicked;
+}
 static void RenderComponentLibrary() {
     using namespace AlterEgo;
     const auto& doc=ComponentUISnapshot();
@@ -1983,7 +2002,7 @@ static void RenderComponentLibrary() {
                 const bool inherited=loadout.at("refs").value(kind,std::string())!=id;
                 const auto name=loadout.at("metadata").value("name",loadoutId);
                 ImGui::PushID("usage_loadout");ImGui::PushID(loadoutId.c_str());
-                if(UI::SelectableOption((name+(inherited?" (via set)":"")+"###usage").c_str()))
+                if(SelectComponentOwnerLoadout("###usage",doc,loadout,name,inherited?"via set":""))
                     RequestLibraryRecord(0,loadoutId);
                 ImGui::PopID();ImGui::PopID();
             }
@@ -2021,7 +2040,7 @@ static void RenderComponentLibrary() {
                         ? meta.value("name", targetId) : targetId;
                     offered = true;
                     ImGui::PushID(targetId.c_str());
-                    if (AlterEgo::UI::EntityOption((targetName + "##attach" + targetId).c_str(),false,[&]{for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==targetId){SavedLoadoutSelectorActions(b,nullptr);break;}})){
+                    if(SelectComponentOwnerLoadout("##attach",doc,loadout,targetName)){
                         if(BeginReferenceEditor(loadout,false))g_ReferenceEditor.refs[kind]=id;
                     }
                     ImGui::PopID();
@@ -2040,7 +2059,7 @@ static void RenderComponentLibrary() {
                 const std::string targetName = meta.is_object()
                     ? meta.value("name", targetId) : targetId;
                 ImGui::PushID(targetId.c_str());
-                if (AlterEgo::UI::EntityOption((targetName + "##detach" + targetId).c_str(),false,[&]{for(const auto& b:AlterEgo::GW2API::GetSavedBuilds())if(b.id==targetId){SavedLoadoutSelectorActions(b,nullptr);break;}})) {
+                if(SelectComponentOwnerLoadout("##detach",doc,loadout,targetName)) {
                     ComponentUIStartPrivateEditor(targetId, kind, id, item);
                 }
                 ImGui::PopID();

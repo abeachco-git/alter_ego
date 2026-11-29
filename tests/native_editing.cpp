@@ -860,6 +860,11 @@ int case_native_editing(int,char**) {
         const auto retained=Composable::StagedRevenantSource(rebaseGraph,"order",finalRefs,selectedContext);
         assert((retained.base==baseId&&retained.specs==std::optional<std::array<uint32_t,3>>({2,1,34})));
         assert(retained.Token().at("specs")==Json::array({2,1,34}));
+        const auto* actualSelected=Composable::Find(rebaseGraph,"legends",selectedStance.id);
+        const auto* actualBase=Composable::Find(rebaseGraph,"base_build",baseId);
+        assert(Composable::StancesReferenceAllowed(rebaseGraph,*actualSelected,actualBase->data,context,canonical));
+        assert(!Composable::StancesReferenceAllowed(rebaseGraph,*actualSelected,finalBase.data,context,canonical));
+        assert(!Composable::StancesReferenceAllowed(rebaseGraph,*actualSelected,actualBase->data,{},canonical));
         const auto durableSnapshot=Composable::ToJson(rebaseGraph);
         Composable::Document qualifiedSource;
         assert(Composable::QualifyStagedRevenantReference(rebaseGraph,retained,qualifiedSource,context,canonical,error,fullResolve,fullReverse));
