@@ -11,8 +11,8 @@ namespace AlterEgo::Cache::PrivateObservations {
 using Json=nlohmann::json;
 struct Value {
     std::string type;
-    std::optional<int64_t> number,rank,done;
-    std::optional<std::string> text;
+    std::optional<int64_t> number{},rank{},done{};
+    std::optional<std::string> text{};
 };
 using Fields=std::map<std::string,std::vector<Value>>;
 inline int64_t Number(const Json& j){
