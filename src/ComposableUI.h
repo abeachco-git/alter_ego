@@ -1182,6 +1182,9 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
     const std::string& kind,ReferenceMap& refs,bool allowOmit,bool inherited=false,bool parentDraft=false) {
     const auto ref=ComponentUIRef(refs,kind);
     auto label=(inherited?std::string("[Linked] "):std::string{})+ComponentUIRefName(doc,kind,ref,allowOmit?"Not included":"Not set");
+    const auto* previewDraft=parentDraft&&loadout&&loadout->at("refs").value("base_build",std::string())==
+        ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
+    bool showDraftIdentity=false;
     if((kind=="skills"||kind=="legends")&&loadout&&!ref.empty()){
         const auto* selected=ComponentUIFind(doc,kind,ref);
         const auto* draft=parentDraft&&loadout->at("refs").value("base_build",std::string())==
@@ -1195,13 +1198,19 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
                 // already contains the pruned bar that will be requalified.
                 const auto spec=*elite?AlterEgo::GW2API::GetSpecInfo(*elite):nullptr;
                 label="Draft Skills ["+(spec?spec->name:draft->profession+" / Core")+"] (private on Save)";
+                showDraftIdentity=true;
+            }else if(kind=="legends"&&draft&&draft->profession=="Revenant"&&elite&&ref==ComponentUIRef(g_EditRefs,"legends")&&
+                !AlterEgo::NativeLibrary::ExactContent(AlterEgo::SkillEdit::StancePayload(AlterEgo::GW2API::EditorBuildSnapshot(*draft)),selected->at("data"))){
+                label="Draft Stances (review on Save)";
+                showDraftIdentity=true;
             }else label="Replacement required: "+label;
         }
     }
     bool changed=false;
     const auto* selectedPart=ComponentUIFind(doc,kind,ref);
     const auto profession=selectedPart?ComponentUIProfession(kind,selectedPart->at("data"),ref):std::string{};
-    const auto elite=selectedPart?ComponentUIElite(kind,selectedPart->at("data")):nullptr;
+    const auto elite=showDraftIdentity&&previewDraft?SavedBuildIdentityElite(*previewDraft):
+        selectedPart?ComponentUIElite(kind,selectedPart->at("data")):nullptr;
     ImGui::SetNextItemWidth(-1);
     if(BeginProfessionIdentityCombo("##ref",label,profession,IdentityEliteIcon(elite))){
         if(allowOmit&&AlterEgo::UI::SelectableOption("Not included",ref.empty())&&!ref.empty()){
@@ -1447,11 +1456,11 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         const bool locked=g_GearDialogOpen;
         ReferenceEditorDraft e;e.parentDraft=true;e.id=loadoutId;e.revision=g_EditDraftRevision;e.refs=g_EditRefs;e.inherited=g_EditInheritedRefs;e.setId=g_EditSetId;e.fashionId=g_EditFashionId;
         RenderEditableReferences(doc,l,e,locked);
-        RenderRevenantContextWarnings(ComponentUIRevenantContext(doc,ComponentJson(e.refs)));
         if(!locked&&(e.refs!=g_EditRefs||e.inherited!=g_EditInheritedRefs||e.setId!=g_EditSetId||e.fashionId!=g_EditFashionId)){
             if(ApplyParentReferenceDraft(e))inlineError.clear();
             else inlineError=e.error.empty()?"Cannot apply reference change; review the selected component.":e.error;
         }
+        if(g_EditDraft.profession=="Revenant")RenderRevenantContextWarnings(RevenantTypedContext(g_EditDraft,g_EditDraft.CompanionSlots(true)));
         if(!inlineError.empty())ImGui::TextWrapped("%s",inlineError.c_str());
         ImGui::PopID();return;
     }

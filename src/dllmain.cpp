@@ -5755,6 +5755,15 @@ static void RenderBuildShareMenuItems(const AlterEgo::SavedBuild& build,
                     ImGui::TextDisabled("GW2 / AE2 codes omit second stance heal/elite and archived contexts.");
                     ImGui::TextDisabled("Use native Loadout export to preserve the full configuration.");
                 }
+                if(!liveCharacter&&!build.original_chat_link.empty()&&build.original_chat_link!=build.chat_link){
+                    AlterEgo::DecodedBuildLink original{};
+                    if(AlterEgo::ChatLink::DecodeBuild(build.original_chat_link,original)&&
+                       build.profession==AlterEgo::ChatLink::ProfessionName(original.profession)){
+                        ImGui::TextDisabled("Original imported packet may differ from this Loadout.");
+                        CopyNativeLinkMenuItem(build.original_chat_link,"Copy Original Imported Build Link");
+                        ImGui::Separator();
+                    }
+                }
                 if (AlterEgo::UI::MenuAction("Copy build-only chat link",AlterEgo::UI::MenuIcon::Link,!build.chat_link.empty())) {
                     CopyToClipboard(build.chat_link);
                     if (APIDefs) APIDefs->GUI_SendAlert("Build link copied to clipboard!");
