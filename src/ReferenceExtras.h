@@ -65,12 +65,15 @@ inline Json ProjectItem(const Json& row){
     for(const char* key:{"level","vendor_value"}){
         auto it=row.find(key);if(it!=row.end()&&!it->is_null())out[key]=Unsigned(*it);
     }
-    auto restrictions=row.find("restrictions");
-    if(restrictions!=row.end()&&!restrictions->is_null()){
-        if(!restrictions->is_array()||restrictions->size()>256)throw std::runtime_error("Invalid item restrictions");
+    // Preserve the exact source flags (including both bind-on-use variants)
+    // and game modes. Derived Inventory flags have independent watermarks.
+    for(const char* key:{"restrictions","flags","game_types"}){
+        auto values=row.find(key);
+        if(values==row.end()||values->is_null())continue;
+        if(!values->is_array()||values->size()>256)throw std::runtime_error("Invalid item string list");
         Json list=Json::array();
-        for(const auto& value:*restrictions){auto name=Text(value);if(name.empty())throw std::runtime_error("Empty item restriction");list.push_back(std::move(name));}
-        out["restrictions"]=std::move(list);
+        for(const auto& value:*values){auto name=Text(value);if(name.empty())throw std::runtime_error("Empty item list value");list.push_back(std::move(name));}
+        out[key]=std::move(list);
     }
     return out;
 }

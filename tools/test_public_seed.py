@@ -16,7 +16,7 @@ rows = [{"id": i, "name": "Item " + str(i), "flags": [], "type": "UpgradeCompone
 rows[2]["details"]["infusion_upgrade_flags"] = ["Infusion"]
 rows[3]["details"]["infusion_upgrade_flags"] = ["Enrichment"]
 rows += [{"id": 5, "name": "Relic", "flags": [], "type": "Relic"},
-         {"id": 6, "name": "Cultural armor", "flags": ["AccountBound"], "type": "Armor",
+         {"id": 6, "name": "Cultural armor", "flags": ["AccountBound", "AccountBindOnUse", "SoulBindOnUse", "NoSell"], "game_types": ["Pve", "Wvw"], "type": "Armor",
           "default_skin": 42, "level": 35, "restrictions": ["Human"], "details": {"type": "Coat"}},
          {"id": 7, "name": "Unlock", "flags": [], "type": "Consumable",
           "details": {"type": "Unlock", "skins": [42]}}]
@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory() as d:
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT count(*) FROM public_item_index").fetchone() == (7,)
         assert db.execute("SELECT count(*) FROM native_item_flags").fetchone() == (7,)
+        item_metadata = json.loads(db.execute("SELECT optional_metadata FROM reference_items WHERE id=6").fetchone()[0])
+        assert item_metadata["flags"] == rows[5]["flags"] and item_metadata["game_types"] == rows[5]["game_types"]
         assert db.execute("SELECT count(DISTINCT kind) FROM public_upgrade_items").fetchone() == (5,)
         assert db.execute("SELECT item_id FROM commerce_skin_items WHERE skin_id=42 ORDER BY ordinal").fetchall() == [(6,), (7,)]
         assert db.execute("SELECT copper FROM commerce_vendor_prices WHERE skin_id=42").fetchone() == (8000,)

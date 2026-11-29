@@ -1140,20 +1140,28 @@ int case_database_core(int, char**) {
         assert(Cache::ReadItems(orderRoot,D::Details)==ordered);
         auto rich=row(99,"new rich");
         rich["level"]=80;rich["vendor_value"]=0;rich["restrictions"]=J::array({"Human"});
+        rich["flags"]=J::array({"AccountBindOnUse","SoulBindOnUse","NoSell"});
+        rich["game_types"]=J::array({"Pve","Wvw"});
         const auto richStamp=Cache::ReferenceSnapshotTime();
         assert(Cache::WriteItemObservations(orderRoot,J::array({rich}),richStamp,accepted));
         assert(accepted.size()==1&&accepted[0]["vendor_value"]==0);
         auto durable=Cache::ReadItems(orderRoot,D::Details,true);
         assert(durable&&durable->at(0)["level"]==80&&durable->at(0)["vendor_value"]==0&&durable->at(0)["restrictions"]==J::array({"Human"}));
         assert(!durable->at(1).contains("level")&&!durable->at(1).contains("vendor_value"));
+        assert(durable->at(0)["flags"]==rich["flags"]&&durable->at(0)["game_types"]==rich["game_types"]);
+        assert(!durable->at(1).contains("flags")&&!durable->at(1).contains("game_types"));
+        auto malformedModes=rich;malformedModes["game_types"]=J::array({1});
+        assert(!Cache::WriteItemObservations(orderRoot,J::array({malformedModes}),Cache::ReferenceSnapshotTime(),accepted));
+        assert(Cache::ReadItems(orderRoot,D::Details,true)==durable);
         auto rejected=rich;rejected["level"]=-1;
         assert(!Cache::WriteItemObservations(orderRoot,J::array({rejected}),Cache::ReferenceSnapshotTime(),accepted));
         rejected=rich;rejected["restrictions"]=J::array({1});
         assert(!Cache::WriteItemObservations(orderRoot,J::array({rejected}),Cache::ReferenceSnapshotTime(),accepted));
         assert(Cache::ReadItems(orderRoot,D::Details,true)==durable);
-        rich["restrictions"]=J::array();
+        rich["restrictions"]=J::array();rich["flags"]=J::array();rich["game_types"]=J::array();
         assert(Cache::WriteItemObservations(orderRoot,J::array({rich}),Cache::ReferenceSnapshotTime(),accepted));
-        assert(Cache::ReadItems(orderRoot,D::Details)->at(0)["restrictions"].empty());
+        auto emptyLists=Cache::ReadItems(orderRoot,D::Details)->at(0);
+        assert(emptyLists["restrictions"]==J::array()&&emptyLists["flags"]==J::array()&&emptyLists["game_types"]==J::array());
     }
     {
         // Direct schema preserves a complete item, timestamp and missing optional fields.
