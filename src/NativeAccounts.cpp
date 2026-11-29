@@ -782,12 +782,8 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         state.attempted=physical.started;
                         if(physical.response&&physical.inventoryCommitted){
                             state.success=physical.success;
-                            std::vector<Slot> slots;
-                            if(bags){auto snapshot=ParseBags(physical.response.data,a.id,character);
-                                for(const auto& bag:snapshot.containers)if(bag.item)ids.insert(*bag.item);
-                                slots=std::move(snapshot.slots);
-                            }else slots=ParseEquipment(physical.response.data,a.id,character);
-                            for(const auto& slot:slots){ids.insert(slot.id);ids.insert(slot.upgrades.begin(),slot.upgrades.end());ids.insert(slot.infusions.begin(),slot.infusions.end());}
+                            if(bags)CollectItemIds(ids,ParseBags(physical.response.data,a.id,character));
+                            else CollectItemIds(ids,ParseEquipment(physical.response.data,a.id,character));
                         }else state.status=physical.response?"Invalid or incomplete response":physical.response.error;
                         if(!CommitIfCharacterCurrent(linked,*address,[&]{EndScope(state);return true;}))
                             throw Background::Cancelled{};
@@ -1297,11 +1293,7 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
             if(complete){
                 CharacterActivity::Success(k,scope,ticket,result.success);
                 result.inventoryCommitted=true;
-                if(itemIds)for(const auto& bag:bags)if(bag.item)itemIds->insert(*bag.item);
-                if(itemIds)for(const auto& slot:slots){
-                    itemIds->insert(slot.id);itemIds->insert(slot.upgrades.begin(),slot.upgrades.end());
-                    itemIds->insert(slot.infusions.begin(),slot.infusions.end());
-                }
+                if(itemIds)CollectItemIds(*itemIds,slots,bags);
             }else{
                 std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
                 CharacterActivity::State().Failure(k,scope,ticket,state.status);

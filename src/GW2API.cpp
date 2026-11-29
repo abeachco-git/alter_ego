@@ -898,8 +898,8 @@ namespace AlterEgo {
                     const auto bags=NativeAccounts::RequestCharacterBags(a,*address,manual);
                     if(!bags.inventoryCommitted)partial=true;
                     else try{
-                        const auto slots=NativeInventory::ParseBags(bags.response.data,a.id,name);
-                        for(const auto& slot:slots){metadataIds.insert(slot.id);metadataIds.insert(slot.upgrades.begin(),slot.upgrades.end());metadataIds.insert(slot.infusions.begin(),slot.infusions.end());}
+                        const auto snapshot=NativeInventory::ParseBags(bags.response.data,a.id,name);
+                        NativeInventory::CollectItemIds(metadataIds,snapshot);
                     }catch(...){}
                 }
                 for(const auto& item:ch.equipment){

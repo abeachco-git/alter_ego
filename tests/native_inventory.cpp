@@ -799,6 +799,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
     const auto combinedBags=ParseBags(bagSummary,"account-a","A");
     assert(combinedBags.slots.size()==1&&combinedBags.slots[0].position==bag[0].position&&combinedBags.slots[0].id==bag[0].id&&combinedBags.slots[0].count==bag[0].count);
     assert(combinedBags.containers.size()==3&&!combinedBags.containers[0].item&&combinedBags.containers[2].item==12345&&combinedBags.containers[2].capacity==2);
+    std::set<uint32_t> bagIds;CollectItemIds(bagIds,combinedBags);
+    assert((bagIds==std::set<uint32_t>{10,12345}));
     assert(ParseBags(Json{{"bags",Json::array()}},"account-a","A").containers.empty());
     auto incomplete=bagSummary;incomplete["bags"][2]["size"]=3;
     bool rejectedPartial=false;try{ParseBags(incomplete,"account-a","A");}catch(...){rejectedPartial=true;}assert(rejectedPartial);

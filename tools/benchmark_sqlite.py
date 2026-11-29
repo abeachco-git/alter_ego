@@ -77,6 +77,11 @@ def seed(cache, public, market, library, mode, sync, scale, durable_sync):
             db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Bank','','Ready',1,1)", (account,))
             db.executemany("INSERT INTO native_inventory_slots VALUES(?,'Bank','',?,?,1,0,'',0,0)",
                            ((account,str(n),10000+n) for n in range(500*scale)))
+            for n in range(20*scale):
+                hero = f"Hero {n}"
+                db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Bags',?,'Ready',1,1)", (account,hero))
+                db.executemany("INSERT INTO native_character_bags(account,character,position,item_id,capacity) VALUES(?,?,?,?,?)",
+                               ((account,hero,j,10000+j if j<5 else None,20 if j<5 else None) for j in range(6)))
             db.executemany("INSERT INTO native_wallet VALUES(?,?,?)", ((account,n,n*100) for n in range(1,51)))
         db.execute("COMMIT")
     with closing(connect(public, sync)) as db:
@@ -161,6 +166,9 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
     def inventory_projection(c, p):
         c.execute("BEGIN")
         slots = c.execute("SELECT account,item_id,quantity FROM native_inventory_slots").fetchall()
+        bags = c.execute("SELECT account,item_id,position,capacity FROM native_character_bags").fetchall()
+        slots.extend((account,ident,1) for account,ident,position,capacity in bags if ident is not None)
+        assert len(bags)==240*scale
         wallet = c.execute("SELECT account,currency_id,value FROM native_wallet").fetchall()
         c.execute("COMMIT")
         p.execute("BEGIN")
@@ -170,7 +178,7 @@ def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
         currencies = {ident:p.execute("SELECT name,description,sort_order,icon,icon_known FROM native_currencies WHERE id=?", (ident,)).fetchone()
                       for ident in {row[1] for row in wallet}}
         p.execute("COMMIT")
-        assert len(slots)==1000*scale and len(items)==500*scale and len(flags)==len(items) and len(currencies)==50
+        assert len(slots)==1200*scale and len(items)==500*scale and len(flags)==len(items) and len(currencies)==50
         return [(account, ident, quantity, items[ident]) for account,ident,quantity in slots]
 
     def account_read(db):
