@@ -125,6 +125,16 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def verify_candidate(tool, directory):
+    db, manifest = directory / "public.db", directory / "manifest.json"
+    if not manifest.is_file() or manifest.is_symlink() or not 0 < manifest.stat().st_size <= 32 * 1024 * 1024:
+        raise ValueError("Invalid seed manifest")
+    m = json.loads(manifest.read_text(encoding="utf-8"))
+    if not db.is_file() or db.is_symlink() or not 0 < db.stat().st_size <= MAX_STAGE or m["bytes"] != db.stat().st_size or m["sha256"] != digest(db):
+        raise ValueError("Seed checksum or size mismatch")
+    subprocess.run([str(tool.absolute()), "--verify", str(db), str(manifest)], check=True, timeout=120)
+
+
 def build(tool, destination, fetch=acquire):
     # Publish only a new candidate directory, after native verification and
     # complete checksum manifest. Prior candidates are never overwritten.
@@ -147,6 +157,7 @@ def build(tool, destination, fetch=acquire):
                     "bytes": db.stat().st_size, "observations_sha256": digest(staged),
                     "coverage": coverage, "profession_schema": "2019-12-19T00:00:00.000Z"}
         (candidate / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        verify_candidate(tool, candidate)
         candidate.rename(destination)
 
 

@@ -72,6 +72,7 @@ public:
             for(const auto& row:rows){
                 const auto id=Id(d,row.at("id"));
                 if(!pending.erase(id))throw std::runtime_error("Unexpected reference row");
+                try{
                 if(skins){
                     observed.push_back(Cache::SkinObservation(row));skinStamps.emplace(id,stamp);
                 }else if(achievements){
@@ -85,6 +86,9 @@ public:
                     observed.push_back(d==D::Dyes?DyeObservation(row):ReferenceObservation(d,row));
                 }
                 named_.insert(id);
+                }catch(const std::exception& e){
+                    throw std::runtime_error("Reference "+key+" ID "+std::to_string(id)+": "+e.what());
+                }
             }
             if(!pending.empty())throw std::runtime_error("Missing reference row");
             if(!observed.empty()||!definitions.empty()){

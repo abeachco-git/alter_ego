@@ -2,10 +2,11 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import sys
 import tempfile
-from public_seed import build
+from public_seed import build, verify_candidate
 
 tool = Path(sys.argv[1])
 stamp = 1700000000000000
@@ -143,6 +144,42 @@ with tempfile.TemporaryDirectory() as d:
             assert not target.exists()
         else:
             raise AssertionError("Invalid seed accepted")
+    # Recompute checksum for hostile fixtures: integrity alone is not trust.
+    for i, sql in enumerate([
+        "CREATE TABLE hidden_private(id INTEGER PRIMARY KEY)",
+        "CREATE TRIGGER injected AFTER INSERT ON native_currencies BEGIN SELECT 1; END",
+        "INSERT INTO wiki_currency_failures VALUES('local',1)",
+        "INSERT INTO reference_freshness VALUES('unknown_key',1700000000)",
+        "DELETE FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=101",
+        "UPDATE reference_record_watermarks SET request_at=1 WHERE dataset='native_currencies'",
+        "UPDATE native_item_flags SET account_bound=2 WHERE item_id=1",
+        "UPDATE reference_dyes SET name='bad' WHERE id=0; DELETE FROM reference_dyes WHERE id=1",
+        "PRAGMA application_id=1",
+    ]):
+        target = root / ("hostile" + str(i))
+        shutil.copytree(output, target)
+        with sqlite3.connect(target / "public.db") as db:
+            db.executescript(sql)
+        m = dict(manifest)
+        m["bytes"] = (target / "public.db").stat().st_size
+        m["sha256"] = hashlib.sha256((target / "public.db").read_bytes()).hexdigest()
+        (target / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        try:
+            verify_candidate(tool, target)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError("Hostile candidate accepted: " + sql)
+    target = root / "bad-checksum"
+    shutil.copytree(output, target)
+    m = dict(manifest, sha256="0"*64)
+    (target / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    try:
+        verify_candidate(tool, target)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Bad checksum accepted")
     try:
         build(tool, output, lambda p: write(p, records))
     except ValueError:

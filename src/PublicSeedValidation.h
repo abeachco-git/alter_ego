@@ -1,0 +1,212 @@
+#pragma once
+// First hostile-file boundary, shared by the portable verifier and future
+// bootstrap. No destination database or runtime publication is touched here.
+// Checksum/authenticity and complete typed field validation are separate gates.
+#include "PublicSeedGroups.h"
+#include <fstream>
+namespace AlterEgo::PublicSeed {
+inline void RequireSeed(bool ok,const char* reason){
+    if(!ok)throw std::runtime_error(reason);
+}
+inline void ExactKeys(const Json& obj,std::initializer_list<const char*> keys){
+    RequireSeed(obj.is_object()&&obj.size()==keys.size(),"Unexpected manifest fields");
+    for(auto key:keys)RequireSeed(obj.contains(key),"Missing manifest field");
+}
+inline bool HexDigest(const Json& v){
+    if(!v.is_string())return false;
+    const auto& s=v.get_ref<const std::string&>();
+    return s.size()==64&&std::all_of(s.begin(),s.end(),[](char c){return(c>='0'&&c<='9')||(c>='a'&&c<='f');});
+}
+inline void VerifyExactSchema(Database::Connection& db){
+    Database::Connection expected(":memory:",Database::Connection::OpenMode::Create);
+    Database::Migrate(expected,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+    constexpr auto sql="SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema ORDER BY type,name";
+    auto actual=db.Prepare(sql),canonical=expected.Prepare(sql);
+    while(canonical.Step()){
+        RequireSeed(actual.Step(),"Missing seed schema object");
+        for(int i=0;i<4;++i)RequireSeed(actual.Text(i)==canonical.Text(i),"Unexpected seed schema object");
+    }
+    RequireSeed(!actual.Step(),"Extra seed schema object");
+}
+inline std::set<uint32_t> SeedIds(const Json& rows,bool zero=false,bool empty=false){
+    RequireSeed(rows.is_array()&&rows.size()<=MaxItems&&(empty||!rows.empty()),"Invalid manifest IDs");
+    std::set<uint32_t> out;
+    for(const auto& v:rows){
+        auto id=Cache::ReferenceId(v);
+        RequireSeed((zero||id!=0)&&out.insert(id).second,"Invalid manifest ID");
+    }
+    return out;
+}
+inline void MatchIds(Database::Connection& db,const char* sql,std::set<uint32_t> ids){
+    auto q=db.Prepare(sql);
+    while(q.Step()){
+        auto id=q.Integer(0);
+        RequireSeed(id>=0&&id<=UINT32_MAX&&ids.erase(static_cast<uint32_t>(id))==1,"Unexpected stored seed ID");
+    }
+    RequireSeed(ids.empty(),"Missing stored seed ID");
+}
+inline void MatchStrings(Database::Connection& db,const char* sql,std::set<std::string> ids){
+    auto q=db.Prepare(sql);
+    while(q.Step())RequireSeed(ids.erase(q.Text(0))==1,"Unexpected stored string ID");
+    RequireSeed(ids.empty(),"Missing stored string ID");
+}
+inline void VerifyWatermarks(Database::Connection& db,const char* key,std::set<uint32_t> ids,int64_t first,int64_t last,
+                             const std::set<uint32_t>& independent={},int64_t independentAt=0){
+    auto q=db.Prepare("SELECT id,request_at FROM reference_record_watermarks WHERE dataset=?");
+    q.Bind(1,std::string(key));
+    while(q.Step()){
+        const auto id=q.Integer(0),stamp=q.Integer(1);
+        RequireSeed(id>=0&&id<=UINT32_MAX&&ids.erase(static_cast<uint32_t>(id))==1,"Unexpected seed watermark ID");
+        RequireSeed((stamp>=first&&stamp<=last)||(independent.count(static_cast<uint32_t>(id))&&stamp==independentAt),"Seed watermark outside observation window");
+    }
+    RequireSeed(ids.empty(),"Missing seed watermark");
+}
+inline void FreshAt(Database::Connection& db,const std::string& key,int64_t first,int64_t last){
+    auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
+    q.Bind(1,key);
+    RequireSeed(q.Step()&&q.Integer(0)>=first/1000000&&q.Integer(0)<=last/1000000,"Invalid seed dataset freshness");
+}
+inline void SnapshotAt(Database::Connection& db,const char* key,int64_t first,int64_t last){
+    auto q=db.Prepare("SELECT captured_at FROM reference_metadata_snapshots WHERE dataset=?");
+    q.Bind(1,std::string(key));
+    RequireSeed(q.Step()&&q.Integer(0)>=first&&q.Integer(0)<=last,"Invalid seed snapshot timestamp");
+}
+inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
+    ExactKeys(coverage,{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups"});
+    auto item=coverage.at("items");
+    ExactKeys(item,{"ids","opened_us","closed_us"});
+    const auto first=RequestStamp(item,"opened_us"),last=RequestStamp(item,"closed_us");
+    RequireSeed(first<=last,"Invalid item window");
+    auto items=SeedIds(item.at("ids"));
+    MatchIds(db,"SELECT id FROM public_item_index",items);
+    MatchIds(db,"SELECT id FROM reference_items WHERE complete=1 AND type<>''",items);
+    MatchIds(db,"SELECT id FROM reference_items",items);
+    MatchIds(db,"SELECT item_id FROM native_item_flags WHERE account_bound IN (0,1) AND soulbound IN (0,1) AND bind_on_use IN (0,1)",items);
+    RequireSeed(db.Scalar("SELECT count(*) FROM native_item_flags")==static_cast<int64_t>(items.size()),"Invalid item flags");
+    auto time=db.Prepare("SELECT min(verified_at),max(verified_at) FROM reference_items");
+    RequireSeed(time.Step()&&time.Integer(0)>=first&&time.Integer(1)<=last,"Item timestamp outside scan");
+    VerifyWatermarks(db,"native_item_flags",items,first,last);
+    FreshAt(db,"public_item_discovery",last,last);FreshAt(db,"public_upgrades",first,first);
+    FreshAt(db,"commerce_item_map",first,first);FreshAt(db,"item_cache",first,last);
+    SnapshotAt(db,"item_cache",first,last);
+    RequireSeed(db.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&db.Scalar("SELECT count(*) FROM commerce_skin_items")>0,"Incomplete item mappings");
+    RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items c WHERE c.ordinal<0 OR c.skin_id NOT BETWEEN 1 AND 4294967295 OR NOT EXISTS(SELECT 1 FROM public_item_index i WHERE i.id=c.item_id)")==0,"Invalid commerce mapping");
+    RequireSeed(db.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper<0")==0,"Invalid vendor mapping");
+    const auto& legends=coverage.at("legends");
+    ExactKeys(legends,{"ids","request_us","skill_ids","skills_request_us"});
+    auto swaps=SeedIds(legends.at("skill_ids"));auto legendAt=RequestStamp(legends),swapAt=RequestStamp(legends,"skills_request_us");
+    RequireSeed(legendAt<=swapAt,"Invalid independent skill window");
+    MatchStrings(db,"SELECT api_id FROM public_legends",StringIndex(legends.at("ids")));
+    MatchIds(db,"SELECT DISTINCT swap_skill FROM public_legends",swaps);
+    FreshAt(db,"public_legends",legendAt,legendAt);
+    for(const auto* kind:{"pets","vault","currencies","professions"}){
+        const std::string key(kind);const auto& row=coverage.at(key);
+        if(key=="currencies")ExactKeys(row,{"ids","request_us","excluded_unnamed"});
+        else ExactKeys(row,{"ids","request_us"});
+        const auto stamp=RequestStamp(row);
+        if(key=="professions"){
+            const auto& names=ProfessionMetadata::Names();
+            auto ids=StringIndex(row.at("ids"));
+            RequireSeed(ids==std::set<std::string>(names.begin(),names.end()),"Incomplete profession IDs");
+            MatchStrings(db,"SELECT id FROM public_professions WHERE schema_version='2019-12-19T00:00:00.000Z'",ids);
+            RequireSeed(db.Scalar("SELECT count(*) FROM public_professions")==9,"Unexpected profession rows");
+            for(const auto& id:ids)FreshAt(db,ProfessionMetadata::Key(id),stamp,stamp);
+            continue;
+        }
+        auto ids=SeedIds(row.at("ids"));
+        if(key=="currencies"){
+            for(auto id:SeedIds(row.at("excluded_unnamed"),false,true))RequireSeed(ids.erase(id)==1,"Unknown excluded currency ID");
+            RequireSeed(!ids.empty(),"No named currencies");
+            MatchIds(db,"SELECT id FROM native_currencies WHERE name<>'' AND icon_known=1",ids);
+            RequireSeed(db.Scalar("SELECT count(*) FROM native_currencies")==static_cast<int64_t>(ids.size()),"Unexpected currency rows");
+            VerifyWatermarks(db,"native_currencies",ids,stamp,stamp);
+        }else{
+            MatchIds(db,key=="pets"?"SELECT id FROM public_pets":"SELECT id FROM public_vault_objectives",ids);
+            FreshAt(db,"public_"+key,stamp,stamp);
+        }
+    }
+    struct Ref {const char* kind;const char* table;const char* watermark;};
+    for(const auto& ref:std::initializer_list<Ref>{{"skills","reference_skills","skill_cache"},{"traits","reference_traits","trait_cache"},{"specializations","reference_specializations","spec_cache"},{"itemstats","reference_itemstats","itemstat_cache"},{"colors","reference_dyes","dye_cache"},{"skins","skins",nullptr},{"achievements","achievement_definitions","achievement-definitions"}}){
+        const std::string key(ref.kind);const auto& row=coverage.at(key);
+        if(key=="skills")ExactKeys(row,{"ids","excluded_unnamed","opened_us","closed_us","retained_independent_ids"});
+        else ExactKeys(row,{"ids","excluded_unnamed","opened_us","closed_us"});
+        const auto opened=RequestStamp(row,"opened_us"),closed=RequestStamp(row,"closed_us");
+        RequireSeed(opened<=closed,"Invalid reference window");
+        auto ids=SeedIds(row.at("ids"),key=="colors");
+        const auto excluded=SeedIds(row.at("excluded_unnamed"),key=="colors",true);
+        for(auto id:excluded)RequireSeed(ids.erase(id)==1,"Unknown unnamed reference ID");
+        if(key=="skills"){
+            RequireSeed(SeedIds(row.at("retained_independent_ids"))==swaps,"Inconsistent independent invocation IDs");
+            const auto all=SeedIds(row.at("ids"));
+            for(auto id:swaps)RequireSeed(all.count(id)==1,"Independent invocation outside index");
+            ids.insert(swaps.begin(),swaps.end());
+        }
+        if(key=="colors"||key=="skins"||key=="achievements")RequireSeed(excluded.empty(),"Unexpected reference exclusion");
+        RequireSeed(!ids.empty(),"Empty stored reference coverage");
+        const auto sql=std::string("SELECT id FROM ")+ref.table;
+        MatchIds(db,sql.c_str(),ids);
+        if(ref.watermark)VerifyWatermarks(db,ref.watermark,ids,opened,closed,key=="skills"?swaps:std::set<uint32_t>{},swapAt);
+        if(key=="skins"){
+            auto q=db.Prepare("SELECT count(*) FROM skins WHERE catalog<>1 OR fashion<>0 OR common_verified_at<? OR common_verified_at>? OR catalog_verified_at<? OR catalog_verified_at>? OR (dye_verified_at<>0 AND (dye_verified_at<? OR dye_verified_at>?))");
+            for(int i=1;i<=6;++i)q.Bind(i,i%2?opened:closed);
+            RequireSeed(q.Step()&&q.Integer(0)==0,"Invalid skin evidence");
+            FreshAt(db,"skin_catalog",opened,opened);FreshAt(db,"public_skins",opened,opened);
+        }else if(key=="achievements"){
+            MatchIds(db,"SELECT id FROM achievement_names",ids);
+            RequireSeed(db.Scalar("SELECT count(*) FROM achievement_names n JOIN achievement_definitions d USING(id) WHERE n.name<>d.name OR n.name=''")==0,"Mismatched achievement names");
+            FreshAt(db,"ach_name_index",opened,closed);FreshAt(db,"ach_defs",opened,closed);
+            FreshAt(db,"ach_name_index_verified",closed,closed);
+        }else{
+            FreshAt(db,ref.watermark,opened,closed);SnapshotAt(db,ref.watermark,opened,closed);
+            if(key=="itemstats"){RequireSeed(ids.size()>=50,"Incomplete stat coverage");FreshAt(db,"public_stats",opened,opened);}
+            if(key=="colors"){RequireSeed(ids.size()>=100,"Incomplete dye coverage");FreshAt(db,"public_dyes",opened,opened);}
+        }
+    }
+    const auto& groups=coverage.at("achievement_groups");
+    ExactKeys(groups,{"group_ids","category_ids","request_us","category_request_us"});
+    const auto groupAt=RequestStamp(groups),categoryAt=RequestStamp(groups,"category_request_us");
+    RequireSeed(groupAt<=categoryAt,"Invalid group observation window");
+    MatchStrings(db,"SELECT id FROM achievement_groups",StringIndex(groups.at("group_ids")));
+    MatchIds(db,"SELECT id FROM achievement_categories",SeedIds(groups.at("category_ids")));
+    FreshAt(db,"ach_groups",groupAt,groupAt);
+    RequireSeed(db.Scalar("SELECT count(*) FROM achievement_group_categories g WHERE NOT EXISTS(SELECT 1 FROM achievement_categories c WHERE c.id=g.category_id)")==0,"Unknown category membership");
+    // Exact positive metadata-key sets, never permit local retry or alias keys.
+    std::set<std::string> fresh={"public_item_discovery","public_upgrades","commerce_item_map","item_cache","public_legends","public_pets","public_vault","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache","public_stats","public_dyes","skin_catalog","public_skins","ach_name_index","ach_defs","ach_name_index_verified","ach_groups"};
+    for(const auto& name:ProfessionMetadata::Names())fresh.insert(ProfessionMetadata::Key(name));
+    MatchStrings(db,"SELECT dataset FROM reference_freshness",fresh);
+    MatchStrings(db,"SELECT dataset FROM reference_metadata_snapshots",{"item_cache","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache"});
+    MatchStrings(db,"SELECT DISTINCT dataset FROM reference_record_watermarks",{"native_item_flags","native_currencies","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache","achievement-definitions"});
+}
+inline void VerifyCandidateFile(const std::filesystem::path& file,const std::filesystem::path& manifest){
+    namespace fs=std::filesystem;
+    constexpr uintmax_t maxDb=256ull*1024*1024,maxManifest=32ull*1024*1024;
+    auto regular=[](const fs::path& p,uintmax_t max){
+        return fs::is_regular_file(fs::symlink_status(p))&&fs::file_size(p)>0&&fs::file_size(p)<=max;
+    };
+    RequireSeed(regular(file,maxDb)&&regular(manifest,maxManifest),"Invalid seed file size or path");
+    for(const auto* suffix:{"-wal","-shm","-journal"}){
+        auto side=file;side+=suffix;
+        RequireSeed(!fs::exists(fs::symlink_status(side))&&!fs::is_symlink(fs::symlink_status(side)),"Unexpected seed sidecar");
+    }
+    std::ifstream in(manifest,std::ios::binary);
+    std::string body(static_cast<size_t>(fs::file_size(manifest)),'\0');
+    RequireSeed(static_cast<bool>(in.read(body.data(),static_cast<std::streamsize>(body.size())))&&in.peek()==std::char_traits<char>::eof(),"Cannot read seed manifest");
+    const auto m=Untrusted::Parse(body,{maxManifest,6000000,4096,24});
+    ExactKeys(m,{"format","scope","release_eligible","source","language","sha256","bytes","observations_sha256","coverage","profession_schema"});
+    RequireSeed(m.at("format").is_number_integer()&&m.at("format")==1&&m.at("scope")=="public-reference-catalogs"&&
+        m.at("release_eligible")==false&&m.at("source")=="https://api.guildwars2.com"&&m.at("language")=="en"&&
+        m.at("profession_schema")=="2019-12-19T00:00:00.000Z"&&m.at("bytes").is_number_unsigned()&&m.at("bytes")==fs::file_size(file)&&
+        HexDigest(m.at("sha256"))&&HexDigest(m.at("observations_sha256")),"Invalid seed manifest envelope");
+    Database::Connection db(file.u8string(),Database::Connection::OpenMode::ReadOnly);
+    db.BoundUntrustedRead(std::chrono::seconds(90));
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    RequireSeed(db.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign seed identity");
+    auto journal=db.Prepare("PRAGMA journal_mode");
+    RequireSeed(journal.Step()&&journal.Text(0)=="delete","Seed must be standalone DELETE journal");
+    VerifyExactSchema(db);
+    db.Verify();
+    VerifyLocalExclusions(db);
+    VerifySeedCoverage(db,m.at("coverage"));
+    tx.Commit();
+}
+}

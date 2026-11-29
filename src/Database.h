@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <optional>
+#include <chrono>
 
 namespace AlterEgo::Database {
 
@@ -106,6 +107,11 @@ public:
 
 class Connection {
     sqlite3* db_ = nullptr;
+    std::chrono::steady_clock::time_point readDeadline_{};
+    static int ReadDeadline(void* context) noexcept {
+        auto* self=static_cast<Connection*>(context);
+        return std::chrono::steady_clock::now()>=self->readDeadline_?1:0;
+    }
 public:
     enum class OpenMode { Existing, Create, ReadOnly };
     enum class JournalMode { Delete, Wal };
@@ -168,7 +174,8 @@ public:
                 auto journal = Prepare(journalMode == JournalMode::Wal ?
                     "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
                 const char* wanted = journalMode == JournalMode::Wal ? "wal" : "delete";
-                if (!journal.Step() || journal.Text(0) != wanted)
+                if (!journal.Step() || (journal.Text(0) != wanted &&
+                    !(utf8Path==":memory:" && journalMode==JournalMode::Delete && journal.Text(0)=="memory")))
                     throw Error(SQLITE_ERROR, "Requested journal mode unavailable");
             }
             Exec(syncMode==SyncMode::Normal?"PRAGMA synchronous=NORMAL":"PRAGMA synchronous=FULL");
@@ -191,6 +198,20 @@ public:
     using RowChangeHook=void(*)(void*,int,const char*,const char*,sqlite3_int64);
     void ObserveRowChanges(RowChangeHook callback,void* context=nullptr) {
         sqlite3_update_hook(db_,callback,context);
+    }
+    // Only explicitly opted-in untrusted read-only connections use this budget.
+    // It is installed before schema inspection/integrity checks. The caller
+    // owns the private staged file; no write/attach operations are authorized.
+    void BoundUntrustedRead(std::chrono::seconds duration) {
+        if(sqlite3_db_readonly(db_,"main")!=1||duration.count()<=0)
+            throw Error(SQLITE_MISUSE,"Read-only validation budget required");
+        sqlite3_limit(db_,SQLITE_LIMIT_LENGTH,16*1024*1024);
+        sqlite3_limit(db_,SQLITE_LIMIT_SQL_LENGTH,128*1024);
+        sqlite3_limit(db_,SQLITE_LIMIT_COLUMN,128);
+        sqlite3_limit(db_,SQLITE_LIMIT_EXPR_DEPTH,64);
+        sqlite3_limit(db_,SQLITE_LIMIT_ATTACHED,0);
+        readDeadline_=std::chrono::steady_clock::now()+duration;
+        sqlite3_progress_handler(db_,1000,ReadDeadline,this);
     }
     Statement Prepare(const char* sql) { return Statement(db_, sql); }
     void Exec(const char* sql) {
