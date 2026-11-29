@@ -126,9 +126,14 @@ CREATE TABLE reference_skills_professions(id INTEGER NOT NULL REFERENCES referen
     ordinal INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(id,ordinal)) STRICT;
 CREATE TABLE reference_itemstats(id INTEGER PRIMARY KEY CHECK(id BETWEEN 0 AND 4294967295),
     "name" TEXT NOT NULL,
-    formulas TEXT) STRICT;
+    formula_kind INTEGER NOT NULL DEFAULT 0 CHECK(formula_kind IN (0,1,2))) STRICT;
 CREATE TABLE reference_itemstats_attributes(id INTEGER NOT NULL REFERENCES reference_itemstats(id) ON DELETE CASCADE,
-    ordinal INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(id,ordinal)) STRICT;
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), value TEXT NOT NULL,
+    multiplier REAL CHECK(abs(multiplier)<=1000000000),
+    offset_value REAL CHECK(abs(offset_value)<=1000000000),
+    present_mask INTEGER NOT NULL DEFAULT 0 CHECK(present_mask BETWEEN 0 AND 3),
+    CHECK(multiplier IS NULL OR (present_mask & 1)<>0),
+    CHECK(offset_value IS NULL OR (present_mask & 2)<>0), PRIMARY KEY(id,ordinal), UNIQUE(id,value)) STRICT;
 CREATE TABLE reference_dyes(id INTEGER PRIMARY KEY CHECK(id BETWEEN 0 AND 4294967295),
     "name" TEXT NOT NULL,
     base_r INTEGER NOT NULL,

@@ -166,24 +166,35 @@ inline void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const
     case ReferenceDataset::ItemStats: {
         if(replaceAll)db.Exec("DELETE FROM reference_itemstats");
         auto erase=db.Prepare("DELETE FROM reference_itemstats WHERE id=?");
-        auto q=db.Prepare("INSERT INTO reference_itemstats(id,name,formulas) VALUES(?,?,?)");
-        auto attributes=db.Prepare("INSERT INTO reference_itemstats_attributes VALUES(?,?,?)");
+        auto q=db.Prepare("INSERT INTO reference_itemstats(id,name,formula_kind) VALUES(?,?,?)");
+        auto attributes=db.Prepare("INSERT INTO reference_itemstats_attributes VALUES(?,?,?,?,?,?)");
         for(const auto& row:rows) {
             if(!row.is_object())throw std::runtime_error("Invalid metadata row");
             const auto id=ReferenceId(row.at("id"));
             if(!replaceAll){erase.Bind(1,id);erase.Execute();erase.Reset();}
             q.Bind(1,id);
             q.Bind(2,row.value("name",std::string()));
-            const auto formulas=ReferenceExtras::ProjectStatFormulas(row);
-            if(formulas.is_null())q.BindNull(3);else q.Bind(3,formulas.dump());
+            const auto formulas=ReferenceExtras::ProjectStatSource(row);
+            q.Bind(3,formulas.is_null()?0:row.contains("source_formulas")?2:1);
             q.Execute();q.Reset();
             if(row.contains("attributes")) {
                 const auto& values=row.at("attributes");
-                if(!values.is_array())throw std::runtime_error("Invalid metadata child list");
-                int ordinal=0;
+                if(!values.is_array()||values.size()>128)throw std::runtime_error("Invalid metadata child list");
+                int ordinal=0;std::set<std::string> seen;
                 for(const auto& value:values) {
-                    attributes.Bind(1,id);attributes.Bind(2,ordinal++);attributes.Bind(3,value.get<std::string>());
-                    attributes.Execute();attributes.Reset();
+                    const auto name=ReferenceExtras::Text(value);
+                    if(name.empty()||!seen.insert(name).second)throw std::runtime_error("Invalid metadata attribute");
+                    attributes.Bind(1,id);attributes.Bind(2,ordinal);attributes.Bind(3,name);
+                    int mask=0;
+                    for(int k=0;k<2;++k){
+                        const char* key=k?"value":"multiplier";
+                        if(!formulas.is_null()&&formulas.at(ordinal).contains(key)){
+                            mask|=1<<k;const auto& coefficient=formulas.at(ordinal).at(key);
+                            if(coefficient.is_null())attributes.BindNull(4+k);
+                            else attributes.Bind(4+k,coefficient.get<double>());
+                        }else attributes.BindNull(4+k);
+                    }
+                    attributes.Bind(6,mask);attributes.Execute();attributes.Reset();++ordinal;
                 }
             }
         }
@@ -307,21 +318,37 @@ inline ReferenceJson ReadReferenceRows(Database::Connection& db,ReferenceDataset
         break;
     }
     case ReferenceDataset::ItemStats: {
-        auto q=db.Prepare("SELECT id,name,formulas FROM reference_itemstats ORDER BY id");
+        auto q=db.Prepare("SELECT id,name,formula_kind FROM reference_itemstats ORDER BY id");
         std::map<int64_t,size_t> indexes;
         while(q.Step()) {
             ReferenceJson row={{"id",q.Integer(0)}};
             indexes.emplace(q.Integer(0),out.size());
             row["name"]=q.Text(1);
             row["attributes"]=ReferenceJson::array();
-            if(!q.IsNull(2))row["formulas"]=ReferenceJson::parse(q.Text(2));
+            if(q.Integer(2)==1)row["formulas"]=ReferenceJson::array();
+            else if(q.Integer(2)==2)row["source_formulas"]=ReferenceJson::array();
             out.push_back(std::move(row));
         }
         {
-            auto child=db.Prepare("SELECT id,value FROM reference_itemstats_attributes ORDER BY id,ordinal");
-            while(child.Step())out.at(indexes.at(child.Integer(0)))["attributes"].push_back(child.Text(1));
+            auto child=db.Prepare("SELECT id,ordinal,value,multiplier,offset_value,present_mask FROM reference_itemstats_attributes ORDER BY id,ordinal");
+            while(child.Step()){
+                auto& row=out.at(indexes.at(child.Integer(0)));
+                if(child.Integer(1)!=static_cast<int64_t>(row.at("attributes").size()))throw std::runtime_error("Invalid stat ordinal");
+                row["attributes"].push_back(child.Text(2));
+                const char* key=row.contains("formulas")?"formulas":row.contains("source_formulas")?"source_formulas":nullptr;
+                const auto mask=child.Integer(5);
+                if(!key){if(mask)throw std::runtime_error("Unexpected stat coefficients");continue;}
+                ReferenceJson formula={{"attribute",child.Text(2)}};
+                for(int k=0;k<2;++k)if(mask&(1<<k)){
+                    formula[k?"value":"multiplier"]=child.IsNull(3+k)?ReferenceJson(nullptr):ReferenceJson(child.Real(3+k));
+                }
+                row[key].push_back(std::move(formula));
+            }
         }
-        for(auto& row:out)if(row.contains("formulas"))row["formulas"]=ReferenceExtras::ProjectStatFormulas(row);
+        for(auto& row:out){
+            if(row.contains("formulas"))row["formulas"]=ReferenceExtras::ProjectStatFormulas(row);
+            if(row.contains("source_formulas"))row["source_formulas"]=ReferenceExtras::ProjectStatSource(row);
+        }
         break;
     }
     case ReferenceDataset::Dyes: {

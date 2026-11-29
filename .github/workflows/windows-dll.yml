@@ -148,6 +148,30 @@ jobs:
                   data = json.load(r)
                   print(path, "HTTP", r.status, "records", len(data))
                   return data
+          # Bounded public schema samples only, not a live seed scan.
+          # Print keys/types, never authenticated data or a persisted payload.
+          import urllib.parse
+          def sample(path):
+              req = urllib.request.Request(base+path, headers={"User-Agent":"AlterEgo-Diagnostic/1.0"})
+              with urllib.request.urlopen(req, timeout=12) as r:
+                  body = r.read(2*1024*1024+1)
+                  if len(body)>2*1024*1024: raise ValueError("sample exceeds bound")
+                  return json.loads(body)
+          for endpoint in ("mounts/types","mounts/skins","gliders","minis","outfits","titles","novelties",
+                           "jadebots","skiffs","masteries","recipes","materials","finishers","mailcarriers",
+                           "emotes","home/nodes","home/cats","homestead/decorations","homestead/glyphs",
+                           "dailycrafting","legendaryarmory"):
+              try:
+                  ids=sample("/v2/"+endpoint)
+                  if not isinstance(ids,list) or not ids: raise ValueError("missing index")
+                  row=sample("/v2/"+endpoint+"/"+urllib.parse.quote(str(ids[0]),safe=""))
+                  if not isinstance(row,dict): raise ValueError("not a definition object")
+                  fields={k:type(v).__name__ for k,v in row.items()}
+                  nested={k:sorted(v.keys()) if isinstance(v,dict) else sorted(v[0].keys())
+                          for k,v in row.items() if isinstance(v,dict) or (isinstance(v,list) and v and isinstance(v[0],dict))}
+                  print("REV1_SCHEMA",endpoint,len(ids),json.dumps(fields,sort_keys=True),json.dumps(nested,sort_keys=True),flush=True)
+              except Exception as exc:
+                  print("REV1_SCHEMA_UNAVAILABLE",endpoint,type(exc).__name__,str(exc)[:160],flush=True)
           professions = get("/v2/professions?ids=all&v=2019-12-19T00:00:00.000Z")
           expected = ["Guardian","Warrior","Engineer","Ranger","Thief","Elementalist","Mesmer","Necromancer","Revenant"]
           assert len(professions) == 9 and {p["id"] for p in professions} == set(expected)

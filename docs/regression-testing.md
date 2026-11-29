@@ -1,6 +1,7 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
+Stat source formula fixtures cover typed coefficients, absent/null/zero, incomplete formula display suppression, malformed rollback and offline seed parity.
 Per-ID public failure fixtures cover partial outcomes, delayed failure/success, independent dataset keys, restart deadline reconstruction, explicit manual bypass and hostile seed exclusion. Exact Windows #1016 and offline candidate #14 passed.
 Portable pet ownership fixtures cover account-qualified renamed-character adoption, observed and manual round-trip, conflicting negatives, retained unresolved evidence, backup restore staging and export without local IDs. Strict compiler indentation correction after #1017; exact-build verification pending.
 Exact equipment source evidence fixtures cover legendary parent retention, ordered tabs/socket/dye presence, explicit null and empty, typed stats and per-tab PvP, stale/malformed preservation and selective reset. Exact Windows #1014 passed; live acceptance outstanding.

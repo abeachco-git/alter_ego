@@ -167,7 +167,8 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             FreshAt(db,"ach_name_index_verified",closed,closed);
         }else{
             FreshAt(db,ref.watermark,opened,closed);SnapshotAt(db,ref.watermark,opened,closed);
-            if(key=="itemstats"){RequireSeed(ids.size()>=50,"Incomplete stat coverage");FreshAt(db,"public_stats",opened,opened);}
+            if(key=="itemstats"){RequireSeed(ids.size()>=50,"Incomplete stat coverage");FreshAt(db,"public_stats",opened,opened);
+                (void)Cache::ReadReferenceRows(db,Cache::ReferenceDataset::ItemStats);}
             if(key=="colors"){RequireSeed(ids.size()>=100,"Incomplete dye coverage");
                 RequireSeed(db.Scalar("SELECT count(*) FROM reference_dyes d WHERE materials_known<>1 OR (categories_known=0 AND EXISTS(SELECT 1 FROM reference_dye_categories c WHERE c.id=d.id))")==0,"Invalid dye observation coverage");
                 FreshAt(db,"public_dyes",opened,opened);}

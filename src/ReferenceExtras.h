@@ -134,6 +134,32 @@ inline Json ProjectStatFormulas(const Json& row){
     }
     return formulas;
 }
+// Exact source coefficients, independent of the complete formula display.
+inline Json ProjectStatSource(const Json& row){
+    if(row.contains("formulas")&&row.contains("source_formulas"))throw std::runtime_error("Conflicting formula projections");
+    if(!row.contains("source_formulas"))return ProjectStatFormulas(row);
+    const auto& names=row.at("attributes");
+    const auto& values=row.at("source_formulas");
+    if(!values.is_array()||!names.is_array()||values.size()!=names.size()||values.size()>128)
+        throw std::runtime_error("Invalid source formula list");
+    Json result=Json::array();std::set<std::string> seen;
+    bool partial=false;
+    for(size_t i=0;i<values.size();++i){
+        const auto& f=values.at(i);
+        const auto name=Text(f.at("attribute"));
+        if(name.empty()||name!=Text(names.at(i))||!seen.insert(name).second)
+            throw std::runtime_error("Mismatched source formula");
+        Json exact={{"attribute",name}};
+        for(const auto* key:{"multiplier","value"}){
+            if(!f.contains(key)){partial=true;continue;}
+            if(f.at(key).is_null()){exact[key]=nullptr;partial=true;}
+            else exact[key]=StatNumber(f.at(key));
+        }
+        result.push_back(std::move(exact));
+    }
+    if(!partial)throw std::runtime_error("Complete formulas require canonical projection");
+    return result;
+}
 inline Json StatObservation(const Json& raw){
     Json row={{"id",Unsigned(raw.at("id"))},{"name",raw.at("name").get<std::string>()},{"attributes",Json::array()}};
     const auto& attrs=raw.at("attributes");
@@ -143,14 +169,16 @@ inline Json StatObservation(const Json& raw){
         const auto name=Text(attr.at("attribute"));
         if(name.empty()||!seen.insert(name).second)throw std::runtime_error("Invalid stat attribute");
         row["attributes"].push_back(name);
-        const bool multiplier=attr.contains("multiplier")&&!attr.at("multiplier").is_null();
-        const bool value=attr.contains("value")&&!attr.at("value").is_null();
-        const double m=multiplier?StatNumber(attr.at("multiplier")):0;
-        const double v=value?StatNumber(attr.at("value")):0;
-        if(multiplier&&value)formulas.push_back({{"attribute",name},{"multiplier",m},{"value",v}});
-        else complete=false;
+        Json formula={{"attribute",name}};
+        for(const auto* key:{"multiplier","value"}){
+            if(!attr.contains(key)){complete=false;continue;}
+            if(attr.at(key).is_null()){formula[key]=nullptr;complete=false;}
+            else formula[key]=StatNumber(attr.at(key));
+        }
+        formulas.push_back(std::move(formula));
     }
     if(complete){row["formulas"]=std::move(formulas);row["formulas"]=ProjectStatFormulas(row);}
+    else{row["source_formulas"]=std::move(formulas);row["source_formulas"]=ProjectStatSource(row);}
     return row;
 }
 inline void Merge(Json& row,const Json& extras){for(auto it=extras.begin();it!=extras.end();++it)row[it.key()]=it.value();}

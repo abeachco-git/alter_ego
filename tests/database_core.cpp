@@ -1189,6 +1189,16 @@ int case_database_core(int, char**) {
         badFormula=richer;badFormula[0]["formulas"][0]["attribute"]="Vitality";
         assert(!Cache::WriteReference(root,D::ItemStats,badFormula,103));
         assert(Cache::ReadReference(root,D::ItemStats)==richer);
+        const auto partialStat=AlterEgo::ReferenceExtras::StatObservation(J{{"id",5},{"name","Partial"},{"attributes",J::array({
+            J{{"attribute","Power"},{"multiplier",0.25}},J{{"attribute","Precision"},{"value",nullptr}}})}});
+        assert(partialStat.contains("source_formulas")&&!partialStat.contains("formulas"));
+        assert(partialStat.at("source_formulas").at(0).at("multiplier")==0.25);
+        assert(!partialStat.at("source_formulas").at(0).contains("value"));
+        assert(partialStat.at("source_formulas").at(1).at("value").is_null());
+        assert(Cache::WriteReference(root,D::ItemStats,J::array({partialStat}),104));
+        assert(Cache::ReadReference(root,D::ItemStats)==J::array({partialStat}));
+        assert(AlterEgo::ReferenceExtras::ProjectStatFormulas(partialStat).is_null());
+        assert(Cache::WriteReference(root,D::ItemStats,richer,105));
         J dyes=J::array({{{"id",0},{"name","Dye"},{"base",J::array({1,2,3})},
             {"cloth",J::array({4,5,6})},{"leather",J::array({7,8,9})},{"metal",J::array({10,11,12})}}});
         assert(Cache::WriteReference(root,D::Dyes,dyes,100));
@@ -1310,7 +1320,7 @@ int case_database_core(int, char**) {
         namespace Cache=AlterEgo::Cache;
         const auto path=temp.dir/"stat-formulas-rev1.db";
         Cache::PublicCacheConnection db(path.u8string(),DB::Connection::OpenMode::Create);
-        db.Exec("INSERT INTO reference_itemstats(id,name) VALUES(7,'Old stat'); INSERT INTO reference_itemstats_attributes VALUES(7,0,'Power')");
+        db.Exec("INSERT INTO reference_itemstats(id,name) VALUES(7,'Old stat'); INSERT INTO reference_itemstats_attributes(id,ordinal,value) VALUES(7,0,'Power')");
         auto rows=Cache::ReadReferenceRows(db,Cache::ReferenceDataset::ItemStats);
         assert(rows.size()==1&&rows[0]["attributes"]==Cache::ReferenceJson::array({"Power"})&&!rows[0].contains("formulas"));
     }
