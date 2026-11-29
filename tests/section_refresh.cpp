@@ -188,7 +188,7 @@ int case_section_refresh(int, char**) {
     assert(logins.LoginRevision()==revision);
     logins.Observe(key.first,key.second,35,true,now+15);
     assert(logins.LastLogin(key)==now+15&&logins.LoginRevision()!=revision);
-    A::Tracker loginReload;loginReload.Load(logins.Save());
+    A::Tracker loginReload;loginReload.Restore(logins.Capture());
     assert(loginReload.LastLogin(key)==now+15&&loginReload.ActiveKey().first.empty());
     tracker.Observe(key.first,key.second,34,true,now);
     assert(tracker.Due(key,"Bags",0,0,now+1));
@@ -265,13 +265,18 @@ int case_section_refresh(int, char**) {
     assert(tracker.Fresh(key,"Bags",now+661,now+999999));
     assert(!tracker.Due(key,"Bags",now+661,0,now+999999));
     assert(tracker.Due(key,"Equipment",now-100,0,now+999999));
-    A::Tracker restored;restored.Load(tracker.Save());
+    A::Tracker restored;restored.Restore(tracker.Capture());
     assert(restored.Fresh(key,"Bags",now+661,now+999999));
     assert(restored.Due(key,"Equipment",now-100,0,now+999999));
     // A snapshot timestamp that advanced without its matching verification
     // ledger must never be treated as a verified legacy snapshot.
     assert(!restored.Fresh(key,"Bags",now+900,now+1000));
     assert(restored.Due(key,"Bags",now+900,0,now+1000));
+    auto interrupted=tracker.Capture();
+    interrupted.rows.at(key).scopes.clear();
+    A::Tracker missingScope;missingScope.Restore(std::move(interrupted));
+    assert(!missingScope.Fresh(key,"Bags",now+661,now+1000));
+    assert(missingScope.Due(key,"Bags",now+661,0,now+1000));
     A::Tracker failed;
     failed.Observe(key.first,key.second,34,true,now);
     failed.Finish(now+10);

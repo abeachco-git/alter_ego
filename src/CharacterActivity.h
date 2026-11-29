@@ -65,6 +65,14 @@ struct Entry {
     CharacterIdentity::Evidence evidence;
     int64_t historicalLogin=0;
 };
+// Typed restart-safe snapshot; sessions, local request serials and errors are not persisted.
+struct Detached {std::string name;Entry entry;};
+struct Snapshot {
+    std::map<Key,Entry> rows;
+    std::map<CharacterIdentity::Ref,Detached> detached;
+    std::map<Key,int64_t> unresolved;
+    PortableLogins pending;
+};
 struct Ticket {int64_t started=0,seen=0,login=0,specChanged=0;bool active=false;int64_t verificationStarted=0;uint64_t serial=0;};
 using RefreshEngine::WaitReason;
 using RefreshEngine::Eligibility;
@@ -73,7 +81,6 @@ class Tracker {
     std::map<Key,Entry> rows_;
     // Address-keyed live projection; histories of unavailable characters
     // remain keyed by stable local identity and corroborating evidence.
-    struct Detached {std::string name;Entry entry;};
     std::map<CharacterIdentity::Ref,Detached> detached_;
     std::map<Key,int64_t> unresolvedLogins_;
     PortableLogins pendingPortable_;
@@ -96,17 +103,10 @@ class Tracker {
         if(active_.first.empty())return;
         Touch(active_,now);Touch({active_.first,{}},now);active_={};Dirty();
     }
-    static int64_t Covered(const Entry& e,const Scope& s,int64_t success){
-        if(!success)return 0;
-        if(s.success==success)return s.covered;
-        // A mismatched snapshot with an existing ledger is not a legacy
-        // snapshot. Its request may have started before the logout grace or
-        // failed to persist the verification watermark. Reconcile again.
-        if(s.success||s.attempt)return 0;
-        // A pre-migration snapshot is trustworthy for known activity only if
-        // retrieved beyond its propagation window. Unknown history is not
-        // evidence of change; retain cached rows until observed activity.
-        return e.lastSeen>0&&success>=e.lastSeen+RefreshEngine::LogoutGraceSeconds?e.lastSeen:0;
+    static int64_t Covered(const Entry&,const Scope& s,int64_t success){
+        // Only matching explicit verification counts. Missing scope evidence
+        // may reflect interruption, cache reset or unpersisted completion.
+        return success>0&&s.success==success?s.covered:0;
     }
 public:
     void Observe(const std::string& account,const std::string& name,uint32_t spec,bool gameplay,int64_t now){
@@ -363,71 +363,52 @@ public:
     bool DirtyState()const{return dirty_;}
     uint64_t Revision()const{return revision_;}
     void Saved(uint64_t rev){if(rev==revision_)dirty_=false;}
-    Json Save()const{
-        Json out=Json::array();
-        for(const auto& [k,e]:rows_){
-            Json scopes=Json::object();
-            for(const auto& [name,s]:e.scopes)scopes[name]={{"success",s.success},{"attempt",s.attempt},{"covered",s.covered},{"spec_covered",s.specCovered}};
-            out.push_back({{"account",k.first},{"character",k.second},{"last_seen",e.lastSeen},{"login",e.login},{"spec",e.spec},{"spec_changed",e.specChanged},{"scopes",scopes},{"binding_id",e.bindingId},{"binding_revision",e.bindingRevision},{"created",e.evidence.created},{"profession",e.evidence.profession},{"race",e.evidence.race},{"historical_login",e.historicalLogin}});
+    Snapshot Capture()const{
+        Snapshot out{rows_,detached_,unresolvedLogins_,pendingPortable_};
+        for(auto& [key,e]:out.rows){
+            (void)key;
+            for(auto& [name,s]:e.scopes){
+                (void)name;s.attemptSerial=0;s.error.clear();
+            }
         }
-        Json detached=Json::array(),unresolved=Json::array();
-        for(const auto& [ref,d]:detached_)detached.push_back({{"account",ref.account},{"character",d.name},
-            {"binding_id",ref.id},{"binding_revision",d.entry.bindingRevision},{"last_seen",d.entry.lastSeen},
-            {"login",d.entry.login},{"spec",d.entry.spec},{"spec_changed",d.entry.specChanged},
-            {"created",d.entry.evidence.created},{"profession",d.entry.evidence.profession},{"race",d.entry.evidence.race},
-            {"historical_login",d.entry.historicalLogin}});
-        for(const auto& [k,stamp]:unresolvedLogins_)unresolved.push_back({{"account",k.first},{"character",k.second},{"login",stamp}});
-        return {{"version",2},{"entries",out},{"detached",detached},{"unresolved_logins",unresolved},{"pending_portable",EncodePortableLogins(pendingPortable_)}};
+        for(auto& [ref,d]:out.detached){(void)ref;d.entry.scopes.clear();}
+        return out;
     }
-    void Load(const Json& j){
-        Tracker next;
-        const auto version=j.at("version").get<int>();
-        if(version!=2||!j.at("entries").is_array())throw std::runtime_error("Invalid activity data");
-        for(const auto& row:j.at("entries")){
-            Key k{row.at("account").get<std::string>(),row.at("character").get<std::string>()};
-            if(k.first.empty()||next.rows_.count(k))throw std::runtime_error("Invalid activity identity");
-            Entry e;e.lastSeen=row.at("last_seen").get<int64_t>();e.login=row.at("login").get<int64_t>();
-            e.spec=row.value("spec",0u);e.specChanged=row.value("spec_changed",int64_t(0));
-            e.bindingId=row.value("binding_id",int64_t(0));e.bindingRevision=row.value("binding_revision",int64_t(0));
-            e.historicalLogin=row.value("historical_login",int64_t(0));
-            e.evidence={row.value("created",std::string{}),row.value("profession",std::string{}),row.value("race",std::string{})};
+    void Restore(Snapshot snapshot){
+        const auto validEntry=[](const Entry& e){
             if(e.bindingId<0||e.bindingRevision<0||e.historicalLogin<0||
-               (e.bindingId>0&&!CharacterIdentity::Normalize(e.evidence)))
-                throw std::runtime_error("Invalid activity identity binding");
-            if(e.lastSeen<0||e.login<0||e.specChanged<0)throw std::runtime_error("Invalid activity timestamp");
-            for(auto it=row.at("scopes").begin();it!=row.at("scopes").end();++it){
-                Scope s{it.value().at("success").get<int64_t>(),it.value().at("attempt").get<int64_t>(),
-                    it.value().at("covered").get<int64_t>(),it.value().value("spec_covered",int64_t(0)),0,{}};
-                if(s.success<0||s.attempt<0||s.covered<0||s.specCovered<0)throw std::runtime_error("Invalid activity scope");
-                e.scopes[it.key()]=s;
-            }
-            next.rows_[k]=std::move(e);
-        }
-        {
-            if(!j.at("detached").is_array()||!j.at("unresolved_logins").is_array())
-                throw std::runtime_error("Invalid activity archives");
-            for(const auto& row:j.at("detached")){
-                CharacterIdentity::Ref ref{row.at("account").get<std::string>(),row.at("binding_id").get<int64_t>()};
-                Entry e;e.bindingId=ref.id;e.bindingRevision=row.at("binding_revision").get<int64_t>();
-                e.lastSeen=row.at("last_seen").get<int64_t>();e.login=row.at("login").get<int64_t>();
-                e.spec=row.at("spec").get<uint32_t>();e.specChanged=row.at("spec_changed").get<int64_t>();
-                e.historicalLogin=row.value("historical_login",int64_t(0));
-                e.evidence={row.at("created").get<std::string>(),row.at("profession").get<std::string>(),row.at("race").get<std::string>()};
-                const auto name=row.at("character").get<std::string>();
-                if(!ref.Valid()||name.empty()||e.bindingRevision<0||e.lastSeen<0||e.login<0||e.specChanged<0||e.historicalLogin<0||
-                   !CharacterIdentity::Normalize(e.evidence)||!next.detached_.emplace(ref,Detached{name,std::move(e)}).second)
-                    throw std::runtime_error("Invalid detached activity");
-            }
-            if(j.contains("pending_portable"))next.pendingPortable_=DecodePortableLogins(j.at("pending_portable"));
-            for(const auto& row:j.at("unresolved_logins")){
-                Key k{row.at("account").get<std::string>(),row.at("character").get<std::string>()};
-                const auto stamp=row.at("login").get<int64_t>();
-                if(k.second.empty()||stamp<=0||!next.unresolvedLogins_.emplace(k,stamp).second)
-                    throw std::runtime_error("Invalid unresolved login");
-            }
-        }
+               e.lastSeen<0||e.login<0||e.specChanged<0)return false;
+            if(e.bindingId>0){
+                const auto normalized=CharacterIdentity::Normalize(e.evidence);
+                if(!normalized||!(*normalized==e.evidence))return false;
+            }else if(e.bindingRevision||!(e.evidence==CharacterIdentity::Evidence{}))return false;
+            for(const auto& [name,s]:e.scopes)
+                if(!CharacterIdentity::Text(name)||s.success<0||s.attempt<0||
+                   s.covered<0||s.specCovered<0||s.attemptSerial||!s.error.empty())return false;
+            return true;
+        };
+        for(const auto& [key,e]:snapshot.rows)
+            if(!CharacterIdentity::Text(key.first)||
+               (!key.second.empty()&&!CharacterIdentity::Text(key.second))||
+               (key.second.empty()&&e.bindingId)||!validEntry(e))
+                throw std::runtime_error("Invalid activity identity");
+        for(const auto& [ref,d]:snapshot.detached)
+            if(!ref.Valid()||!CharacterIdentity::Text(d.name)||ref.id!=d.entry.bindingId||
+               !validEntry(d.entry)||!d.entry.scopes.empty())
+                throw std::runtime_error("Invalid detached activity");
+        for(const auto& [key,stamp]:snapshot.unresolved)
+            if((!key.first.empty()&&!CharacterIdentity::Text(key.first))||
+               !CharacterIdentity::Text(key.second)||stamp<=0)
+                throw std::runtime_error("Invalid unresolved login");
+        for(const auto& [p,stamp]:snapshot.pending)
+            if(!CharacterIdentity::Text(p.key.first)||!CharacterIdentity::Text(p.key.second)||
+               !p.HasEvidence()||stamp<=0)
+                throw std::runtime_error("Invalid pending login");
+        Tracker next;
+        next.rows_=std::move(snapshot.rows);next.detached_=std::move(snapshot.detached);
+        next.unresolvedLogins_=std::move(snapshot.unresolved);next.pendingPortable_=std::move(snapshot.pending);
         next.loginRevision_=loginRevision_+1;
-        *this=std::move(next); // no active identity survives restart
+        *this=std::move(next); // no active identity or request ticket survives restart
     }
 };
 // Portable backups contain only historical logins, never API verification or

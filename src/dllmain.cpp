@@ -41,7 +41,7 @@
 #include "SnowCrowsImport.h"
 #include "MetaBattleImport.h"
 #include "BuildRelayPolicy.h"
-#include "CharacterActivity.h"
+#include "CharacterActivityStore.h"
 #include "CharacterOrderCore.h"
 #include "CharacterSelectionCore.h"
 #include "EditorLifecycle.h"
@@ -13251,38 +13251,46 @@ void AddonUnload() {
 
 static void LoadCharacterActivity(){
     namespace A=AlterEgo::CharacterActivity;
-    std::lock_guard<std::mutex> lock(A::Mutex());A::State()=A::Tracker{};
-    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_activity.json");
     g_ActivityLoadValid=true;
-    try{
-        std::error_code ec;
-        const bool exists=std::filesystem::exists(std::filesystem::u8path(path),ec);
-        if(ec)throw std::runtime_error("Cannot inspect login history");
-        if(exists){
-            const auto bytes=AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path));
-            A::State().Load(AlterEgo::Untrusted::Parse(bytes,AlterEgo::Untrusted::Library));
-        }
-    }catch(...){g_ActivityLoadValid=false;}
+    A::Tracker restored;
+    try{restored=A::RestoreFromDisk(AlterEgo::GW2API::GetDataDirectory());}
+    catch(...){g_ActivityLoadValid=false;}
+    {
+        std::lock_guard<std::mutex> lock(A::Mutex());
+        A::State()=std::move(restored);
+    }
     g_LoginProjectionRevision=~uint64_t(0);
 }
-static bool SaveCharacterActivity(bool force){
+static bool FlushCharacterActivity(){
     namespace A=AlterEgo::CharacterActivity;
-    // Preserve an unreadable ledger for explicit recovery.
     if(!g_ActivityLoadValid)return false;
     static std::mutex saveMutex;
     std::lock_guard<std::mutex> saving(saveMutex);
-    static auto last=std::chrono::steady_clock::time_point{};
-    const auto now=std::chrono::steady_clock::now();
-    if(!force&&now-last<std::chrono::seconds(30))return false;
-    last=now;
-    nlohmann::json data;uint64_t revision=0;
-    {std::lock_guard<std::mutex> lock(A::Mutex());if(!A::State().DirtyState())return true;
-        data=A::State().Save();revision=A::State().Revision();}
-    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_activity.json");
-    if(WriteFileAtomic(path,data.dump())){
-        std::lock_guard<std::mutex> lock(A::Mutex());A::State().Saved(revision);return true;
+    A::Snapshot snapshot;uint64_t revision=0;
+    {
+        std::lock_guard<std::mutex> lock(A::Mutex());
+        if(!A::State().DirtyState())return true;
+        snapshot=A::State().Capture();revision=A::State().Revision();
     }
-    return false;
+    const auto result=A::Persist(AlterEgo::GW2API::GetDataDirectory(),snapshot);
+    if(result.complete){
+        std::lock_guard<std::mutex> lock(A::Mutex());A::State().Saved(revision);
+    }
+    // Explicit export and staging acknowledgement require durable history.
+    // The captured revision remains dirty until BOTH owners commit.
+    return result.durable;
+}
+static bool SaveCharacterActivity(bool force){
+    if(force)return FlushCharacterActivity();
+    if(!g_ActivityLoadValid)return false;
+    static auto last=std::chrono::steady_clock::time_point{};
+    static std::atomic<bool> pending{false};
+    const auto now=std::chrono::steady_clock::now();
+    if(now-last<std::chrono::seconds(30)||pending.exchange(true))return false;
+    last=now;
+    return AlterEgo::Background::Workers().Launch([]{
+        (void)FlushCharacterActivity();pending=false;
+    },[]{pending=false;});
 }
 static void LoadLegacyLoginHistory(){
     g_LegacyLoginHistory.clear();g_LegacyLoginArchivePending=false;
@@ -13325,10 +13333,12 @@ static void ImportPortableLoginHistory(){
     const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_logins.json");
     try{
         A::PortableLogins logins;
-        {std::ifstream f(path);if(!f)return;logins=A::DecodePortableLogins(nlohmann::json::parse(f));}
+        if(!std::filesystem::exists(std::filesystem::u8path(path)))return;
+        const auto bytes=AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path));
+        logins=A::DecodePortableLogins(AlterEgo::Untrusted::Parse(bytes,AlterEgo::Untrusted::Library));
         {std::lock_guard<std::mutex> lock(A::Mutex());A::State().StagePortableHistory(logins);}
         AlterEgo::NativeAccounts::AdoptPendingLoginHistory();
-        if(SaveCharacterActivity(true)){
+        if(SaveCharacterActivity(true)&&AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path))==bytes){
             std::error_code ec;std::filesystem::remove(std::filesystem::u8path(path),ec);
         } // on a failed write, leave the staged file for the next startup
     }catch(...){/* retain invalid input; do not overwrite activity */}
@@ -18146,7 +18156,7 @@ static void RenderStorageDiagnostics() {
         ImGui::EndTooltip();
     }
     if(!g_ActivityLoadValid)
-        ImGui::TextWrapped("Login history could not be loaded. Its original file is preserved; recover it with the addon unloaded.");
+        ImGui::TextWrapped("Login history could not be loaded from the account registry. The existing database is preserved; recover it with the addon unloaded.");
     if(g_StorageMaintenanceResult.attempted)
         ImGui::TextWrapped("%s",g_StorageMaintenanceResult.message.c_str());
     if(!g_StorageMaintenanceMessage.empty())

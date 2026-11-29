@@ -141,6 +141,16 @@ CREATE TABLE verified_achievement_bits(
 ) STRICT;
 CREATE TABLE cache_character_identity_state(account TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=0)) STRICT;
 CREATE TABLE cache_character_bindings(account TEXT NOT NULL REFERENCES cache_character_identity_state(account) ON DELETE CASCADE,name TEXT NOT NULL,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),PRIMARY KEY(account,name),UNIQUE(account,local_id)) STRICT;
+CREATE TABLE activity_cache_generation(id INTEGER PRIMARY KEY CHECK(id=1),generation TEXT NOT NULL CHECK(length(generation)=32)) STRICT;
+CREATE TABLE activity_scopes(
+    account TEXT NOT NULL CHECK(length(account)>0),character TEXT NOT NULL,
+    binding_id INTEGER NOT NULL CHECK(binding_id>=0),binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),
+    created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,scope TEXT NOT NULL CHECK(length(scope)>0),
+    success INTEGER NOT NULL CHECK(success>=0),attempt INTEGER NOT NULL CHECK(attempt>=0),
+    covered INTEGER NOT NULL CHECK(covered>=0),spec_covered INTEGER NOT NULL CHECK(spec_covered>=0),
+    CHECK((character='' AND binding_id=0) OR (character<>'' AND binding_id>0)),
+    PRIMARY KEY(account,character,scope)
+) STRICT;
 CREATE INDEX native_inventory_item_lookup ON native_inventory_slots(item_id,account);
 )SQL");
 }

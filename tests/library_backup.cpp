@@ -50,7 +50,9 @@ int case_library_backup(int, char**) {
     const CharacterActivity::Key hero{"account-a","Hero"};
     history.Observe(hero.first,hero.second,34,true,2000);
     history.Begin(hero,"Bags",2010);
-    Put(FilePath(src,"character_activity.json"),history.Save().dump());
+    // Obsolete experimental JSON is ignored and retained verbatim.
+    Put(FilePath(src,"character_activity.json"),R"({"version":2,"entries":"obsolete"})");
+    assert(CharacterActivity::Persist(src,history.Capture()).complete);
     const CharacterIdentity::Evidence creation{"2015-02-03T04:05:06Z","Warrior","Human"};
     const CharacterLoadout::PortableChoice preference{hero.first,hero.second,creation,{CharacterLoadout::Mode::Explicit,"build-a"}};
     {
@@ -81,6 +83,7 @@ int case_library_backup(int, char**) {
     const auto session=nlohmann::json::parse(full.files.at("session.json"));
     assert(!session["selected_character_ref"].contains("local_id")&&!session["compare_character_ref"].contains("local_id"));
     assert(!full.files.count("character_activity.json"));
+    assert(Get(FilePath(src,"character_activity.json"))==R"({"version":2,"entries":"obsolete"})");
     assert(!full.files.count("accounts.db"));
     const auto choices=CharacterLoadout::DecodePortable(nlohmann::json::parse(full.files.at("character_loadouts.json")));
     assert(choices.size()==1&&choices.count(preference));

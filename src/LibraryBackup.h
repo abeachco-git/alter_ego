@@ -11,7 +11,7 @@
 #include "FashionModel.h"
 #include "NativeLibraryPortable.h"
 #include "ComposableLoadouts.h"
-#include "CharacterActivity.h"
+#include "CharacterActivityStore.h"
 #include "CharacterPreferenceStore.h"
 #include "CharacterOrderStore.h"
 #include <nlohmann/json.hpp>
@@ -212,16 +212,11 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
         // Generate a portable projection from the flushed authoritative ledger;
         // never include the activity/verification ledger itself in a backup.
         try{
-            CharacterActivity::PortableLogins logins;
-            std::string ledger,pending;
-            if(!ReadExisting(dir,"character_activity.json",ledger,error)||
-               !ReadExisting(dir,"character_logins.json",pending,error))return false;
-            if(!ledger.empty()){
-                CharacterActivity::Tracker tracker;
-                tracker.Load(Untrusted::Parse(ledger,Untrusted::Library));logins=tracker.PortableHistory();
-            }
+            auto logins=CharacterActivity::ExportDurableHistory(dir);
+            std::string pending;
+            if(!ReadExisting(dir,"character_logins.json",pending,error))return false;
             if(!pending.empty())CharacterActivity::MergePortableLogins(logins,
-                CharacterActivity::DecodePortableLogins(nlohmann::json::parse(pending)));
+                CharacterActivity::DecodePortableLogins(Untrusted::Parse(pending,Untrusted::Library)));
             if(!logins.empty())files["character_logins.json"]=CharacterActivity::EncodePortableLogins(logins).dump(2);
         }catch(const std::exception& e){error=std::string("Cannot export login history: ")+e.what();return false;}
         // Export only portable preferences, never the account registry or

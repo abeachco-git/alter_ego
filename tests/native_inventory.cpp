@@ -7,7 +7,7 @@
 #include "../src/PetOwnership.h"
 #include "../src/CharacterScopes.h"
 #include "../src/CharacterIdentityCache.h"
-#include "../src/CharacterActivity.h"
+#include "../src/CharacterActivityStore.h"
 #include "../src/NativeInventoryStore.h"
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
@@ -638,7 +638,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
             activity.ObserveBound(CI::Capture(oldState,"Alice",1),99,true,32);
             assert(activity.LastSeen({"A","Alice"})==0);
             activity.Success({"A","Alice"},"Bags",stale,40);
-            const auto saved=activity.Save();CA::Tracker restored;restored.Load(saved);
+            const auto saved=activity.Capture();CA::Tracker restored;restored.Restore(saved);
             restored.FenceBindings("A",CI::CurrentBindings(newState));
             assert(restored.Inspect({"A","Alice"},"Bags",0,40).attempt==0);
             assert(restored.Inspect({"A","Bob"},"Equipment",23,40).success==23);
@@ -648,7 +648,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
             // through an old address. Reattaching the same ID restores it.
             restored.FenceBindings("A",{});
             assert(restored.LastLogin({"A","Renamed"})==0);
-            CA::Tracker detached;detached.Load(restored.Save());
+            CA::Tracker detached;detached.Restore(restored.Capture());
             detached.FenceBindings("A",CI::CurrentBindings(newState));
             assert(detached.LastLogin({"A","Renamed"})==21);
             auto replacement=CI::CurrentBindings(newState);
@@ -664,19 +664,82 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(portable.at({{"A","Renamed"},a})==21);
             assert(portable.at({{"A","Renamed"},replacement.at("Renamed").evidence})==200);
             CA::Tracker imported;imported.StagePortableHistory(portable);
-            CA::Tracker pending;pending.Load(imported.Save());
+            CA::Tracker pending;pending.Restore(imported.Capture());
             pending.FenceBindings("A",CI::CurrentBindings(newState));
             pending.AdoptPortableHistory(newState);
             assert(pending.LastLogin({"A","Renamed"})==21&&pending.LastSeen({"A","Renamed"})==0);
             assert(pending.ActiveKey()==CA::Key{});
             assert(!pending.Fresh({"A","Renamed"},"Bags",0,500));
             assert(pending.PortableHistory().count({{"A","Renamed"},replacement.at("Renamed").evidence}));
-            CA::Tracker legacy;auto old=activity.Save();old["version"]=1;
-            bool rejected=false;try{legacy.Load(old);}catch(...){rejected=true;}
-            assert(rejected&&legacy.LastLogin({"A","Renamed"})==0);
-            assert(!activity.Save().contains("legacy_entries"));
+            CA::Tracker invalid;auto malformed=activity.Capture();
+            malformed.rows.begin()->second.lastSeen=-1;
+            bool rejected=false;try{invalid.Restore(std::move(malformed));}catch(...){rejected=true;}
+            assert(rejected&&invalid.LastLogin({"A","Renamed"})==0);
         }
         std::filesystem::remove_all(root);
+    }
+    // Durable and disposable activity evidence must never cross a generation.
+    {
+        namespace CA=AlterEgo::CharacterActivity;
+        namespace CI=AlterEgo::CharacterIdentity;
+        const auto activityRoot=std::filesystem::temp_directory_path()/"alter_ego_typed_activity";
+        std::filesystem::remove_all(activityRoot);
+        const Storage::Paths paths(activityRoot.u8string());
+        std::filesystem::create_directories(paths.ConfigDirectory());
+        std::filesystem::create_directories(paths.CacheDirectory());
+        const CA::Key key{"A","Hero"},account{"A",{}};
+        const CI::Evidence e{"2021-02-03T04:05:06Z","Warrior","Human"};
+        const CI::Binding binding{1,e,1};
+        CA::Tracker tracker;tracker.FenceBindings("A",{{"Hero",binding}});
+        tracker.ObserveBound(CI::Address{"A","Hero",binding,1},34,true,1000);
+        tracker.Finish(1010);
+        auto ticket=tracker.Begin(key,"Bags",1610);
+        tracker.Success(key,"Bags",ticket,1611);
+        auto bank=tracker.Begin(account,"Bank",1610);
+        tracker.Success(account,"Bank",bank,1611);
+        tracker.RetainUnresolvedLogin({{},"Old Hero"},100);
+        tracker.StagePortableHistory({{{{"B","Other"},e},200}});
+        auto captured=tracker.Capture();const auto rev=tracker.Revision();
+        {
+            CI::RegistryConnection durable(paths.Accounts().u8string(),Database::Connection::OpenMode::Create);
+            Cache::AccountCacheConnection disposable(paths.AccountCache().u8string(),Database::Connection::OpenMode::Create);
+            const auto generation=CA::WriteDurable(durable,captured);
+            CA::WritePrivate(disposable,generation,captured);
+            auto restored=CA::ReadDurable(durable);
+            assert(CA::ReadPrivate(disposable,restored));
+            CA::Tracker full;full.Restore(std::move(restored.data));
+            assert(full.Fresh(key,"Bags",1611,2000)&&full.Fresh(account,"Bank",1611,2000));
+            assert(full.ActiveKey()==CA::Key{}&&full.LastLogin(key)==1000);
+            assert(full.PortableHistory().at({{{},"Old Hero"},{}})==100);
+            assert(full.PortableHistory().at({{"B","Other"},e})==200);
+            tracker.ImportLogin(key,1700);
+            tracker.Saved(rev);assert(tracker.DirtyState());
+            auto newer=tracker.Capture();
+            const auto next=CA::WriteDurable(durable,newer);
+            assert(next!=generation);
+            auto interrupted=CA::ReadDurable(durable);
+            assert(!CA::ReadPrivate(disposable,interrupted));
+            CA::Tracker partial;partial.Restore(std::move(interrupted.data));
+            assert(partial.LastLogin(key)==1700&&partial.LastSeen(key)==1010);
+            assert(!partial.Fresh(key,"Bags",1611,2000)&&partial.Due(key,"Bags",1611,0,2000));
+            assert(!partial.Fresh(account,"Bank",1611,2000));
+            CA::WritePrivate(disposable,next,newer);
+            disposable.Exec("UPDATE activity_scopes SET binding_revision=2 WHERE character='Hero'");
+            auto mismatched=CA::ReadDurable(durable);
+            assert(CA::ReadPrivate(disposable,mismatched));
+            CA::Tracker fenced;fenced.Restore(std::move(mismatched.data));
+            assert(!fenced.Fresh(key,"Bags",1611,2000)&&fenced.Fresh(account,"Bank",1611,2000));
+        }
+        std::filesystem::remove(paths.AccountCache());
+        auto recovered=CA::RestoreFromDisk(activityRoot.u8string());
+        assert(recovered.LastLogin(key)==1700&&!recovered.Fresh(key,"Bags",1611,2000));
+        {std::ofstream foreign(paths.AccountCache());foreign<<"foreign cache";}
+        const auto failure=CA::Persist(activityRoot.u8string(),tracker.Capture());
+        assert(failure.durable&&!failure.complete);
+        recovered=CA::RestoreFromDisk(activityRoot.u8string());
+        assert(recovered.LastLogin(key)==1700&&!recovered.Fresh(key,"Bags",1611,2000));
+        {std::ifstream foreign(paths.AccountCache());std::string contents;std::getline(foreign,contents);assert(contents=="foreign cache");}
+        std::filesystem::remove_all(activityRoot);
     }
     // Distinct group keys, hierarchy, selected leaf reveal and transient search expansion.
     {

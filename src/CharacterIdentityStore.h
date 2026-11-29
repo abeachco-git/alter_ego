@@ -38,6 +38,25 @@ CREATE TABLE character_pet_ownership(account TEXT NOT NULL,local_id INTEGER NOT 
     CHECK(observed=0 OR manual<>2), CHECK(observed=1 OR manual<>0),
     PRIMARY KEY(account,local_id,pet_id),
     FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
+CREATE TABLE activity_generation(id INTEGER PRIMARY KEY CHECK(id=1),generation TEXT NOT NULL CHECK(length(generation)=32)) STRICT;
+CREATE TABLE activity_history(
+    account TEXT NOT NULL CHECK(length(account)>0),character TEXT NOT NULL,
+    detached INTEGER NOT NULL CHECK(detached IN (0,1)),
+    binding_id INTEGER NOT NULL CHECK(binding_id>=0),binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),
+    created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,
+    last_seen INTEGER NOT NULL CHECK(last_seen>=0),login INTEGER NOT NULL CHECK(login>=0),
+    historical_login INTEGER NOT NULL CHECK(historical_login>=0),
+    specialization INTEGER NOT NULL CHECK(specialization BETWEEN 0 AND 4294967295),
+    spec_changed INTEGER NOT NULL CHECK(spec_changed>=0),
+    CHECK(detached=0 OR (binding_id>0 AND length(character)>0)),
+    PRIMARY KEY(account,character,detached,binding_id)
+) STRICT;
+CREATE TABLE activity_pending_logins(
+    account TEXT NOT NULL,character TEXT NOT NULL CHECK(length(character)>0),
+    created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,
+    login INTEGER NOT NULL CHECK(login>0),
+    PRIMARY KEY(account,character,created,profession,race)
+) STRICT;
 )SQL");
 }
 // Canonical open path for registry reads, writes and portable exports.
