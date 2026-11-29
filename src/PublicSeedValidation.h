@@ -238,6 +238,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     auto time=db.Prepare("SELECT min(verified_at),max(verified_at) FROM reference_items");
     RequireSeed(time.Step()&&time.Integer(0)>=first&&time.Integer(1)<=last,"Item timestamp outside scan");
     VerifyWatermarks(db,"native_item_flags",items,first,last);
+    RequireSeed(db.Scalar("SELECT count(*) FROM reference_items i JOIN reference_record_watermarks w ON w.dataset='native_item_flags' AND w.id=i.id WHERE w.request_at<>i.verified_at")==0,"Inconsistent item source stamp");
     FreshAt(db,"public_item_discovery",last,last);FreshAt(db,"public_upgrades",first,first);
     FreshAt(db,"commerce_item_map",first,first);FreshAt(db,"item_cache",first,last);
     SnapshotAt(db,"item_cache",first,last);
@@ -299,6 +300,8 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             auto q=db.Prepare("SELECT count(*) FROM skins WHERE catalog<>1 OR fashion<>0 OR common_verified_at<? OR common_verified_at>? OR catalog_verified_at<? OR catalog_verified_at>? OR (dye_verified_at<>0 AND (dye_verified_at<? OR dye_verified_at>?))");
             for(int i=1;i<=6;++i)q.Bind(i,i%2?opened:closed);
             RequireSeed(q.Step()&&q.Integer(0)==0,"Invalid skin evidence");
+            RequireSeed(db.Scalar("SELECT count(*) FROM skins WHERE catalog_verified_at<>common_verified_at OR (dye_verified_at<>0 AND dye_verified_at<>common_verified_at)")==0,"Inconsistent seed skin source stamp");
+            RequireSeed(db.Scalar("SELECT count(*) FROM skin_extra_snapshots e JOIN skins s ON s.id=e.skin_id WHERE e.observed_at<>s.common_verified_at")==0,"Inconsistent seed skin extra stamp");
             auto extra=db.Prepare("SELECT count(*) FROM skin_extra_snapshots WHERE observed_at<? OR observed_at>?");
             extra.Bind(1,opened);extra.Bind(2,closed);RequireSeed(extra.Step()&&extra.Integer(0)==0,"Invalid skin extra watermark");
             RequireSeed(db.Scalar("SELECT count(*) FROM skin_dye_layouts WHERE (field='default_dyes' AND variant<>'') OR (field='dye_overrides' AND variant='')")==0,"Invalid skin layout identity");

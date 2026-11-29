@@ -328,6 +328,10 @@ with tempfile.TemporaryDirectory() as d:
     assert not list(staging.iterdir())
     assert hashlib.sha256(source_db.read_bytes()).hexdigest() == original_hash
     assert source_manifest.read_bytes() == original_manifest
+    base_merged = stage("--merge-base-selftest")
+    if base_merged.returncode != 0:
+        raise AssertionError(base_merged.stderr.decode(errors="replace"))
+    assert not list(staging.iterdir())
     merged = stage("--merge-additional-selftest")
     if merged.returncode != 0:
         raise AssertionError(merged.stderr.decode(errors="replace"))

@@ -54,4 +54,267 @@ inline bool CommitMissingAdditionalCatalog(Database::Connection& local,
         throw std::runtime_error("Additional candidate admission failed");
     cancel.Checkpoint();tx.Commit();return true;
 }
+
+// Base catalogs use the same transaction-level writers as direct retrieval.
+// A per-ID metadata capture is not evidence of whole-catalog completeness.
+// Seed-only complete markers are local (never admissible in a candidate).
+inline constexpr std::array<const char*,14> BaseDatasets{{"items","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups","pets","legends","professions","currencies","vault"}};
+inline bool IsBaseDataset(const std::string& key){
+    return std::find(BaseDatasets.begin(),BaseDatasets.end(),key)!=BaseDatasets.end();
+}
+inline std::string SeedCompleteKey(const std::string& key){return "seed_complete_"+key;}
+inline bool PositiveRows(Database::Connection& db,const std::string& key,const char* sql){
+    return PublicCatalog::Fresh(db,key)>0&&db.Scalar(sql)>0;
+}
+inline bool HasLocalBaseCatalog(Database::Connection& db,const std::string& key){
+    using PublicCatalog::Fresh;
+    if(key=="items")return PositiveRows(db,"public_item_discovery","SELECT count(*) FROM public_item_index")&&
+        Fresh(db,"public_upgrades")>0&&db.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&
+        PositiveRows(db,"commerce_item_map","SELECT count(*) FROM commerce_skin_items");
+    if(key=="pets")return PositiveRows(db,"public_pets","SELECT count(*) FROM public_pets");
+    if(key=="legends")return PositiveRows(db,"public_legends","SELECT count(*) FROM public_legends");
+    if(key=="vault")return PositiveRows(db,"public_vault","SELECT count(*) FROM public_vault_objectives");
+    if(key=="professions"){
+        for(const auto& name:ProfessionMetadata::Names())
+            if(Fresh(db,ProfessionMetadata::Key(name))<=0||!ProfessionMetadata::Read(db,name))return false;
+        return true;
+    }
+    if(key=="itemstats")return Fresh(db,"public_stats")>0&&db.Scalar("SELECT count(*) FROM reference_itemstats")>=50;
+    if(key=="colors")return Fresh(db,"public_dyes")>0&&db.Scalar("SELECT count(*) FROM reference_dyes")>=100;
+    if(key=="skins")return PositiveRows(db,"public_skins","SELECT count(*) FROM skins WHERE catalog=1")&&Fresh(db,"skin_catalog")>0;
+    if(key=="achievement_groups")return PositiveRows(db,"ach_groups","SELECT count(*) FROM achievement_groups")&&db.Scalar("SELECT count(*) FROM achievement_categories")>0;
+    if(key=="achievements")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM achievement_definitions")&&Fresh(db,"ach_name_index_verified")>0;
+    if(key=="currencies")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM native_currencies WHERE icon_known=1");
+    if(key=="skills")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM reference_skills");
+    if(key=="traits")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM reference_traits");
+    if(key=="specializations")return PositiveRows(db,SeedCompleteKey(key),"SELECT count(*) FROM reference_specializations");
+    throw std::runtime_error("Unknown base seed catalog");
+}
+inline std::set<std::string> MissingCatalogs(Database::Connection& db,const std::set<std::string>& required){
+    std::set<std::string> missing;
+    for(const auto& key:required){
+        const bool ready=AdditionalCatalog::Supported(key)?HasLocalAdditionalCatalog(db,key):HasLocalBaseCatalog(db,key);
+        if(!ready)missing.insert(key);
+    }
+    return missing;
+}
+inline Cache::ReferenceDataset BaseReference(const std::string& key){
+    using D=Cache::ReferenceDataset;
+    if(key=="skills")return D::Skills;
+    if(key=="traits")return D::Traits;
+    if(key=="specializations")return D::Specializations;
+    if(key=="itemstats")return D::ItemStats;
+    if(key=="colors")return D::Dyes;
+    throw std::runtime_error("Unknown base reference catalog");
+}
+inline std::map<uint32_t,int64_t> CandidateWatermarks(Database::Connection& db,const std::string& key){
+    std::map<uint32_t,int64_t> out;
+    auto q=db.Prepare("SELECT id,request_at FROM reference_record_watermarks WHERE dataset=?");q.Bind(1,key);
+    while(q.Step())out.emplace(Cache::ReferenceId(Json(q.Integer(0))),q.Integer(1));
+    return out;
+}
+struct BaseCandidateObservation {
+    std::string dataset;
+    Json rows=Json::array(),mapping=Json::object(),index=Json::array();
+    std::map<uint32_t,int64_t> stamps;
+    std::map<std::string,int64_t> marks;
+    std::vector<ProfessionMetadata::Record> professions;
+    std::vector<PublicCatalog::Pet> pets;
+    std::vector<PublicCatalog::Legend> legends;
+    std::map<uint32_t,PublicCatalog::Objective> objectives;
+};
+// Decode only the requested dataset from the admitted private stage. The
+// source has already passed exact coverage/schema/typed validation.
+inline BaseCandidateObservation ReadBaseCandidate(Database::Connection& source,const std::string& key,
+                                                   const SeedCancellation& cancel={}){
+    RequireSeed(IsBaseDataset(key),"Unknown base seed catalog");
+    RequireSeed(source.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&
+        source.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign seed identity");
+    BaseCandidateObservation out;out.dataset=key;
+    auto mark=[&](const std::string& name){auto stamp=PublicCatalog::Fresh(source,name);RequireSeed(stamp>0,"Missing candidate success stamp");out.marks.emplace(name,stamp);};
+    cancel.Checkpoint();
+    if(key=="items"){
+        out.rows=Cache::ReadItemRows(source,Cache::ItemDataset::Details,true);
+        auto ids=source.Prepare("SELECT id FROM public_item_index ORDER BY id");
+        while(ids.Step()){cancel.Checkpoint();out.index.push_back(ids.Integer(0));}
+        out.mapping={{"version",2},{"skins",Json::object()},{"names",Json::object()},{"vendors",Json::object()}};
+        auto skins=source.Prepare("SELECT skin_id,item_id FROM commerce_skin_items ORDER BY skin_id,ordinal");
+        while(skins.Step())out.mapping["skins"][std::to_string(skins.Integer(0))].push_back(skins.Integer(1));
+        auto names=source.Prepare("SELECT i.id,i.name FROM commerce_item_name_ids m JOIN reference_items i ON i.id=m.item_id");
+        while(names.Step())out.mapping["names"][std::to_string(names.Integer(0))]=names.Text(1);
+        auto vendors=source.Prepare("SELECT skin_id,copper FROM commerce_vendor_prices");
+        while(vendors.Step())out.mapping["vendors"][std::to_string(vendors.Integer(0))]=vendors.Integer(1);
+        for(const char* name:{"public_item_discovery","public_upgrades","commerce_item_map"})mark(name);
+    }else if(key=="pets"||key=="legends"||key=="vault"){
+        auto snapshot=PublicCatalog::Read(source);
+        if(key=="pets")out.pets=std::move(snapshot.pets);
+        else if(key=="vault")out.objectives=std::move(snapshot.objectives);
+        else {
+            out.legends=std::move(snapshot.legends);
+            std::set<uint32_t> swaps;for(const auto& legend:out.legends)swaps.insert(legend.swap);
+            auto rows=Cache::ReadReferenceRows(source,Cache::ReferenceDataset::Skills);
+            for(auto& row:rows)if(swaps.count(Cache::ReferenceId(row.at("id"))))out.rows.push_back(std::move(row));
+            out.stamps=CandidateWatermarks(source,"skill_cache");
+        }
+        mark("public_"+key);
+    }else if(key=="professions"){
+        for(const auto& name:ProfessionMetadata::Names()){
+            auto row=ProfessionMetadata::Read(source,name);RequireSeed(row.has_value(),"Missing candidate profession");
+            row->extras=ProfessionMetadata::ReadExtras(source,name);
+            out.professions.push_back(std::move(*row));mark(ProfessionMetadata::Key(name));
+        }
+    }else if(key=="currencies"){
+        auto q=source.Prepare("SELECT id,name,description,sort_order,icon FROM native_currencies ORDER BY id");
+        while(q.Step())out.rows.push_back({{"id",q.Integer(0)},{"name",q.Text(1)},{"description",q.Text(2)},{"order",q.Integer(3)},{"icon",q.Text(4)}});
+        out.stamps=CandidateWatermarks(source,"native_currencies");
+    }else if(key=="skins"){
+        auto q=source.Prepare("SELECT id,common_verified_at FROM skins WHERE catalog=1 ORDER BY id");
+        while(q.Step()){
+            cancel.Checkpoint();const auto id=Cache::ReferenceId(Json(q.Integer(0)));
+            auto row=Cache::CommittedSkin(source,id);ReferenceExtras::Merge(row,Cache::ReadSkinExtras(source,id));
+            out.rows.push_back(std::move(row));out.stamps.emplace(id,q.Integer(1));
+        }
+        mark("skin_catalog");mark("public_skins");
+    }else if(key=="achievement_groups"){
+        out.mapping=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Groups,0);mark("ach_groups");
+    }else if(key=="achievements"){
+        auto definitions=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Definitions,0);
+        for(auto& row:definitions)out.rows.push_back(std::move(row));
+        out.stamps=CandidateWatermarks(source,Cache::AchievementDefinitionWatermark);
+        mark("ach_name_index_verified");
+    }else{
+        const auto d=BaseReference(key);out.rows=Cache::ReadReferenceRows(source,d);
+        out.stamps=CandidateWatermarks(source,Cache::ReferenceName(d));
+        if(key=="itemstats")mark("public_stats");
+        if(key=="colors")mark("public_dyes");
+    }
+    cancel.Checkpoint();return out;
+}
+// Group exact original request times to share the writer's batch path.
+template<class Writer>
+inline void MergeStampedRows(const BaseCandidateObservation& observation,const SeedCancellation& cancel,Writer writer){
+    std::map<int64_t,Json> batches;
+    for(const auto& row:observation.rows){
+        cancel.Checkpoint();const auto stamp=observation.stamps.at(Cache::ReferenceId(row.at("id")));
+        auto& batch=batches[stamp];if(batch.is_null())batch=Json::array();
+        batch.push_back(row);
+        if(batch.size()>=BatchLimit){writer(batch,stamp);batch.clear();}
+    }
+    for(const auto& [stamp,batch]:batches){cancel.Checkpoint();if(!batch.empty())writer(batch,stamp);}
+}
+inline void MergeBaseItems(Database::Connection& local,const BaseCandidateObservation& o,const SeedCancellation& cancel){
+    using PublicCatalog::Fresh;
+    // Independent discovery, upgrade and mapping completeness: never replace
+    // one complete local projection just because another is missing.
+    const bool indexReady=PositiveRows(local,"public_item_discovery","SELECT count(*) FROM public_item_index");
+    const bool upgradesReady=Fresh(local,"public_upgrades")>0&&local.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5;
+    const bool mapReady=PositiveRows(local,"commerce_item_map","SELECT count(*) FROM commerce_skin_items");
+    auto batch=Json::array();Cache::ItemRequestStamps stamps;int64_t latest=0;
+    auto flush=[&]{
+        if(batch.empty())return;
+        Cache::StoreItemSnapshot(local,Cache::ItemDataset::Details,batch,latest,&stamps);
+        batch.clear();stamps.clear();latest=0;
+    };
+    for(const auto& row:o.rows){
+        cancel.Checkpoint();const auto stamp=row.at("verified_at").get<int64_t>();
+        stamps.emplace(Cache::ReferenceId(row.at("id")),stamp);latest=std::max(latest,stamp);batch.push_back(row);
+        if(batch.size()>=BatchLimit)flush();
+    }
+    flush();
+    const auto sourceIds=SeedIds(o.index);
+    if(!indexReady){
+        local.Exec("DELETE FROM public_item_index");
+        auto q=local.Prepare("INSERT INTO public_item_index VALUES(?)");
+        for(auto id:sourceIds){cancel.Checkpoint();q.Bind(1,id);q.Execute();q.Reset();}
+        PublicCatalog::Mark(local,"public_item_discovery",o.marks.at("public_item_discovery"));
+    }
+    if(!upgradesReady){
+        // A newer local opening index may contain IDs absent from this seed.
+        // Never claim complete upgrade coverage in that case.
+        std::set<uint32_t> ids;auto q=local.Prepare("SELECT id FROM public_item_index");
+        while(q.Step())ids.insert(Cache::ReferenceId(Json(q.Integer(0))));
+        if(std::includes(sourceIds.begin(),sourceIds.end(),ids.begin(),ids.end())){
+            local.Exec("DELETE FROM public_upgrade_items");
+            auto put=local.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
+            for(auto id:ids){
+                cancel.Checkpoint();const auto kind=PublicCatalog::StoredKind(local,id);
+                if(kind.empty())continue;
+                put.Bind(1,id);put.Bind(2,kind);put.Execute();put.Reset();
+            }
+            if(local.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5)
+                PublicCatalog::Mark(local,"public_upgrades",o.marks.at("public_upgrades"));
+        }
+    }
+    if(!mapReady)Cache::StoreCommerceMapping(local,o.mapping,o.marks.at("commerce_item_map"));
+}
+inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandidateObservation& o,
+                                     const SeedCancellation& cancel={}){
+    cancel.Checkpoint();
+    RequireSeed(local.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&
+        local.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign local public identity");
+    Database::Transaction tx(local);
+    const auto& key=o.dataset;
+    if(HasLocalBaseCatalog(local,key)){tx.Commit();return false;}
+    auto mark=[&](const std::string& name){PublicCatalog::MarkAttempt(local,name,o.marks.at(name));};
+    if(key=="items")MergeBaseItems(local,o,cancel);
+    else if(key=="pets")PublicCatalog::StorePets(local,o.pets,o.marks.at("public_pets"));
+    else if(key=="vault")PublicCatalog::StoreObjectives(local,o.objectives,o.marks.at("public_vault"));
+    else if(key=="legends"){
+        MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){Cache::StoreReferenceObservations(local,Cache::ReferenceDataset::Skills,rows,stamp);});
+        auto legends=o.legends;
+        auto q=local.Prepare("SELECT name,icon FROM reference_skills WHERE id=?");
+        for(auto& legend:legends){
+            q.Bind(1,legend.swap);RequireSeed(q.Step(),"Missing committed invocation");
+            legend.name=q.Text(0);legend.icon=q.Text(1);q.Reset();
+        }
+        PublicCatalog::StoreLegends(local,legends,o.marks.at("public_legends"));
+    }else if(key=="professions"){
+        for(const auto& row:o.professions){
+            cancel.Checkpoint();const auto name=ProfessionMetadata::Key(row.id);
+            if(PublicCatalog::Fresh(local,name)>0&&ProfessionMetadata::Read(local,row.id))continue;
+            ProfessionMetadata::Store(local,row,o.marks.at(name));
+        }
+    }else if(key=="currencies"){
+        MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){NativeInventory::StoreCurrencyRows(local,rows,stamp);});
+        PublicCatalog::Mark(local,SeedCompleteKey(key),o.stamps.begin()->second/1000000);
+    }else if(key=="skins"){
+        Cache::SkinRequestStamps stamps(o.stamps.begin(),o.stamps.end());
+        auto batch=Json::array();
+        for(const auto& row:o.rows){
+            cancel.Checkpoint();batch.push_back(row);
+            if(batch.size()>=BatchLimit){Cache::StoreSkinRows(local,Cache::SkinProjection::Catalog,batch,&stamps);batch.clear();}
+        }
+        if(!batch.empty())Cache::StoreSkinRows(local,Cache::SkinProjection::Catalog,batch,&stamps);
+        mark("skin_catalog");mark("public_skins");
+    }else if(key=="achievement_groups"){
+        Cache::WriteCatalogRows(local,Cache::AchievementDataset::Groups,o.mapping);mark("ach_groups");
+    }else if(key=="achievements"){
+        // A verified local name index is independent of definition coverage.
+        const auto localIndex=PublicCatalog::Fresh(local,"ach_name_index_verified");
+        const auto priorNames=Cache::ReadCatalogRows(local,Cache::AchievementDataset::Names,0);
+        const bool newerNames=PublicCatalog::Fresh(local,"ach_name_index")>o.marks.at("ach_name_index_verified");
+        MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){
+            auto definitions=Json::object();
+            for(const auto& row:rows)definitions[std::to_string(Cache::ReferenceId(row.at("id")))]=row;
+            Cache::StoreAchievementObservations(local,definitions,stamp);
+        });
+        if(localIndex>0||newerNames){
+            auto names=localIndex>0?priorNames:Cache::ReadCatalogRows(local,Cache::AchievementDataset::Names,0);
+            if(!localIndex)names.update(priorNames);
+            Cache::WriteCatalogRows(local,Cache::AchievementDataset::Names,names);
+        }
+        if(!localIndex)mark("ach_name_index_verified");
+        PublicCatalog::Mark(local,SeedCompleteKey(key),o.marks.at("ach_name_index_verified"));
+    }else{
+        const auto d=BaseReference(key);
+        MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){Cache::StoreReferenceObservations(local,d,rows,stamp);});
+        if(key=="itemstats")mark("public_stats");
+        else if(key=="colors")mark("public_dyes");
+        else {
+            int64_t oldest=0;for(const auto& [id,stamp]:o.stamps){(void)id;if(!oldest||stamp<oldest)oldest=stamp;}
+            PublicCatalog::Mark(local,SeedCompleteKey(key),oldest/1000000);
+        }
+    }
+    cancel.Checkpoint();tx.Commit();return true;
+}
 }

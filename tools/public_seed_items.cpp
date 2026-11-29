@@ -77,6 +77,60 @@ int main(int argc,char** argv){
                 });
             return 0;
         }
+        if(argc==5&&std::string(argv[1])=="--merge-base-selftest"){
+            using namespace AlterEgo;
+            using namespace AlterEgo::PublicSeed;
+            WithValidatedCandidate(fs::u8path(argv[4]),fs::u8path(argv[2]),fs::u8path(argv[3]),{},
+                [](const fs::path& path,const fs::path&){
+                    Database::Connection source(path.u8string(),Database::Connection::OpenMode::ReadOnly);
+                    source.BoundUntrustedRead(std::chrono::seconds(90));
+                    Database::Connection local(":memory:",Database::Connection::OpenMode::Create);
+                    Database::Migrate(local,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+                    const std::set<std::string> required(BaseDatasets.begin(),BaseDatasets.end());
+                    RequireSeed(MissingCatalogs(local,required)==required,"Cold base coverage");
+                    const auto skills=ReadBaseCandidate(source,"skills");
+                    const auto items=ReadBaseCandidate(source,"items");
+                    const auto pets=ReadBaseCandidate(source,"pets");
+                    const auto currencies=ReadBaseCandidate(source,"currencies");
+                    {
+                        Database::Transaction tx(local);
+                        Cache::StoreReferenceObservations(local,Cache::ReferenceDataset::Skills,
+                            Json::array({{{"id",100},{"name","Newer invocation"},{"professions",Json::array({"Revenant"})}}}),skills.stamps.at(100)+1);
+                        Cache::StoreItemSnapshot(local,Cache::ItemDataset::Details,
+                            Json::array({{{"id",6},{"name","Newer armor"},{"type","Armor"},{"flags",Json::array()}}}),items.rows.at(5).at("verified_at").get<int64_t>()+1);
+                        PublicCatalog::StorePets(local,PublicCatalog::ParsePets(Json::array({{{"id",2},{"name","Older complete local pet"}}})),pets.marks.at("public_pets")-1);
+                        NativeInventory::StoreCurrencyRows(local,Json::array({{{"id",1},{"name",""},{"order",0}}}),currencies.stamps.at(1)+1);
+                        tx.Commit();
+                    }
+                    RequireSeed(!HasLocalBaseCatalog(local,"skills")&&!HasLocalBaseCatalog(local,"currencies"),"Partial rows became full coverage");
+                    RequireSeed(!CommitMissingBaseCatalog(local,pets),"Complete older local pets replaced");
+                    const auto groups=ReadBaseCandidate(source,"achievement_groups");
+                    unsigned checks=0;
+                    const SeedCancellation stop{[](void* p) noexcept{return ++*static_cast<unsigned*>(p)>=2;},&checks};
+                    bool cancelled=false;
+                    try{(void)CommitMissingBaseCatalog(local,groups,stop);}catch(...){cancelled=true;}
+                    RequireSeed(cancelled&&!HasLocalBaseCatalog(local,"achievement_groups"),"Cancelled base merge not rolled back");
+                    for(const auto* key:BaseDatasets){
+                        if(HasLocalBaseCatalog(local,key))continue;
+                        auto observation=ReadBaseCandidate(source,key);
+                        RequireSeed(CommitMissingBaseCatalog(local,observation),"Missing base merge failed");
+                        RequireSeed(HasLocalBaseCatalog(local,key),"Base merge did not establish readiness");
+                        RequireSeed(!CommitMissingBaseCatalog(local,observation),"Complete local base replaced");
+                    }
+                    RequireSeed(MissingCatalogs(local,required).empty(),"Missing base coverage after merge");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM reference_skills WHERE id=100 AND name='Newer invocation'")==1,"Newer skill replaced");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM reference_skills WHERE id=102 AND name=''")==1,"Blank skill discarded");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM reference_items WHERE id=6 AND name='Newer armor'")==1,"Newer item replaced");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM native_currencies WHERE id=1 AND name=''")==1,"Newer blank currency replaced");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM public_legends WHERE name='Newer invocation'")==1,"Legend invocation not canonical");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM public_pets WHERE id=2")==1,"Complete local pet replaced");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM skins WHERE fashion<>0")==0,"Seed fabricated Fashion membership");
+                    RequireSeed(local.Scalar((std::string("SELECT count(*) FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=101 AND request_at=")+std::to_string(skills.stamps.at(101))).c_str())==1,"Original skill stamp changed");
+                    RequireSeed(local.Scalar("SELECT count(*) FROM public_additional_snapshots")==0,"Undemanded additional data installed");
+                    local.Verify();
+                });
+            return 0;
+        }
         if(argc==2&&std::string(argv[1])=="--checksum-selftest"){
             using namespace AlterEgo::PublicSeed;
             if(Digest("")!="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"||
