@@ -22,6 +22,7 @@
 #include "../src/CompletionCache.h"
 #include "../src/NativeLibraryStore.h"
 #include "../src/NativeInventoryStore.h"
+#include "../src/CharacterIdentityStore.h"
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -1462,6 +1463,60 @@ int case_database_core(int, char**) {
         assert(C::ReadAchievements(root,"A")->fetchedAt==100);
         assert(!C::ReadAchievements(root,"B"));
         assert(C::ReadOwnership(root,"A")->ids==owned.ids);
+        assert(owner.Close());
+    }
+    {
+        // Persistent registry, actual link compensation and projection edits.
+        namespace I=AlterEgo::CharacterIdentity;
+        Scratch scratch;
+        const auto path=AlterEgo::Storage::Paths(scratch.dir.u8string()).Accounts();
+        auto& owner=I::RegistryOwner();
+        assert(owner.Start(path));
+        assert(!std::filesystem::exists(path));
+        std::filesystem::create_directories(path.parent_path());
+        using M=DB::Connection::OpenMode;
+        std::string credential;
+        auto thread=I::WithRegistry(path,M::Create,[&](DB::Connection& db){
+            assert(db.Scalar("PRAGMA synchronous")==2);
+            assert(!I::CommitAccountLink(db,"A","Account","Label","[]",[]{return false;},[]{assert(false);}));
+            assert(db.Scalar("SELECT count(*) FROM accounts")==0);
+            assert(I::CommitAccountLink(db,"A","Account","Label","[]",[&]{credential="first";return true;},[]{assert(false);}));
+            // Fixture-only deferred constraint causes a failure at COMMIT.
+            db.Exec("CREATE TABLE test_fault(id TEXT REFERENCES accounts(id) DEFERRABLE INITIALLY DEFERRED)");
+            return std::this_thread::get_id();
+        });
+        assert(thread!=std::this_thread::get_id()&&credential=="first");
+        bool compensated=false,failed=false;
+        try{I::WithRegistry(path,M::Existing,[&](DB::Connection& db){
+            I::CommitAccountLink(db,"A","Changed","Label","[]",[&]{
+                db.Exec("INSERT INTO test_fault VALUES('missing')");
+                credential="second";return true;
+            },[&]{credential="first";compensated=true;});
+        });}catch(...){failed=true;}
+        assert(failed&&compensated&&credential=="first");
+        std::thread caller([&]{
+            const auto next=I::EditRegistryProjection(path,M::Existing,
+                [](DB::Connection& db){db.Exec("UPDATE accounts SET label='updated' WHERE id='A'");return true;},
+                [](DB::Connection& db){return db.Scalar("SELECT count(*) FROM accounts WHERE label='updated' AND name='Account'");});
+            assert(next&&*next==1);
+            const auto rejected=I::EditRegistryProjection(path,M::Existing,
+                [](DB::Connection& db){db.Exec("DELETE FROM accounts");return false;},
+                [](DB::Connection& db){return db.Scalar("SELECT count(*) FROM accounts");});
+            assert(!rejected);
+            assert(I::WithRegistry(path,M::Existing,[&](DB::Connection& db){
+                assert(db.Scalar("SELECT count(*) FROM accounts")==1);
+                assert(db.Scalar("SELECT count(*) FROM test_fault")==0);
+                db.Exec("DROP TABLE test_fault");
+                return std::this_thread::get_id();
+            })==thread);
+        });caller.join();
+        {I::RegistryConnection reader(path.u8string(),M::ReadOnly);
+         assert(reader.Scalar("SELECT count(*) FROM accounts WHERE label='updated'")==1);}
+        assert(owner.Close());
+        bool closed=false;
+        try{I::WithRegistry(path,M::Existing,[](DB::Connection& db){return db.Scalar("SELECT count(*) FROM accounts");});}catch(...){closed=true;}
+        assert(closed&&owner.Start(path));
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){return db.Scalar("SELECT count(*) FROM accounts WHERE label='updated'");})==1);
         assert(owner.Close());
     }
     return 0;

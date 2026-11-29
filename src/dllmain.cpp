@@ -13053,6 +13053,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_AchActiveEventNextCheck=0;
     g_AchActiveEventFetching=false;
     APIDefs = aApi;
+    if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
@@ -13267,6 +13269,8 @@ void AddonUnload() {
     SaveAchTrackerState();
     AlterEgo::GW2API::SaveItemNameCache();
     AlterEgo::FontManager::Shutdown();
+    if(!AlterEgo::CharacterIdentity::RegistryOwner().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry checkpoint incomplete; committed database/WAL retained.");
     if(!AlterEgo::Cache::PublicCacheOwner().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public checkpoint incomplete; committed cache/WAL retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Close()&&APIDefs)

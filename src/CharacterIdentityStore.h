@@ -1,6 +1,7 @@
 #pragma once
 #include "CharacterIdentityCore.h"
 #include "Database.h"
+#include "ConnectionOwner.h"
 #include "StoragePaths.h"
 
 namespace AlterEgo::CharacterIdentity {
@@ -52,6 +53,37 @@ public:
                 Storage::kAccountRegistrySchemaVersion,CreateAccountRegistry);
     }
 };
+// Runtime commands execute on one thread; read-only portable export and
+// startup diagnostics retain independent snapshot connections.
+inline Database::ConnectionOwner<RegistryConnection>& RegistryOwner(){
+    static Database::ConnectionOwner<RegistryConnection> owner;return owner;
+}
+template<class Fn> auto WithRegistry(const std::filesystem::path& path,Database::Connection::OpenMode mode,Fn fn){
+    return RegistryOwner().Call(path,mode,std::move(fn));
+}
+// Prepare the owned projection before commit; only publish on the caller.
+template<class Edit,class Project> auto EditRegistryProjection(const std::filesystem::path& path,
+    Database::Connection::OpenMode mode,Edit edit,Project project){
+    using R=std::invoke_result_t<Project,Database::Connection&>;
+    return WithRegistry(path,mode,[&](Database::Connection& db)->std::optional<R>{
+        Database::Transaction tx(db);
+        if(!edit(db))return std::nullopt;
+        auto next=project(db);tx.Commit();return next;
+    });
+}
+// Local Credential Manager operations deliberately retain the existing
+// write-before-commit compensation contract under the credential gate.
+// No credential bytes enter SQL; no HTTP or host callbacks occur here.
+template<class SaveCredential,class RestoreCredential> bool CommitAccountLink(
+    Database::Connection& db,const std::string& id,const std::string& name,
+    const std::string& label,const std::string& permissions,SaveCredential save,RestoreCredential restore){
+    Database::Transaction tx(db);
+    auto q=db.Prepare("INSERT INTO accounts VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,label=excluded.label,permissions=excluded.permissions");
+    q.Bind(1,id);q.Bind(2,name);q.Bind(3,label);q.Bind(4,permissions);q.Execute();
+    if(!save())return false;
+    try{tx.Commit();}catch(...){restore();throw;}
+    return true;
+}
 // Caller owns a consistent transaction or serial account-registry access.
 // A missing registry is not equivalent to verified empty character evidence.
 inline State Read(Database::Connection& db,const std::string& account){
