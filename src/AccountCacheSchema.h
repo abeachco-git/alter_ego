@@ -138,6 +138,23 @@ CREATE TABLE native_delivery_coins(
 ) STRICT;
 CREATE TABLE native_wallet(account TEXT NOT NULL,currency_id INTEGER NOT NULL,value INTEGER NOT NULL CHECK(value>=0),PRIMARY KEY(account,currency_id)) STRICT;
 CREATE TABLE native_guild_access(account TEXT NOT NULL,guild_id TEXT NOT NULL,PRIMARY KEY(account,guild_id)) STRICT;
+CREATE TABLE native_guild_metadata_snapshots(
+    account TEXT NOT NULL,guild_id TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN
+      ('name','tag','motd','level','influence','aetherium','resonance','favor','member_count','member_capacity','emblem')),
+    observed_us INTEGER NOT NULL CHECK(observed_us>0),
+    PRIMARY KEY(account,guild_id,field),
+    FOREIGN KEY(account,guild_id) REFERENCES native_guild_access ON DELETE CASCADE
+) STRICT;
+CREATE TABLE native_guild_metadata_values(
+    account TEXT NOT NULL,guild_id TEXT NOT NULL,field TEXT NOT NULL,
+    key TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=-1),kind TEXT NOT NULL,
+    number_value INTEGER CHECK(number_value>=0),text_value TEXT,
+    CHECK((kind IN ('null','object','array') AND number_value IS NULL AND text_value IS NULL)
+      OR (kind='number' AND number_value IS NOT NULL AND text_value IS NULL)
+      OR (kind='text' AND number_value IS NULL AND text_value IS NOT NULL)),
+    PRIMARY KEY(account,guild_id,field,key,ordinal),
+    FOREIGN KEY(account,guild_id,field) REFERENCES native_guild_metadata_snapshots ON DELETE CASCADE
+) STRICT;
 CREATE TABLE native_guilds(guild_id TEXT PRIMARY KEY,name TEXT NOT NULL,tag TEXT NOT NULL,status TEXT NOT NULL,attempted INTEGER NOT NULL,success INTEGER NOT NULL) STRICT;
 CREATE TABLE native_guild_slots(guild_id TEXT NOT NULL REFERENCES native_guilds ON DELETE CASCADE,position TEXT NOT NULL,item_id INTEGER CHECK(item_id BETWEEN 1 AND 4294967295),quantity INTEGER NOT NULL CHECK(quantity>=0),CHECK(item_id IS NOT NULL OR quantity=0),PRIMARY KEY(guild_id,position)) STRICT;
 CREATE TABLE native_guild_stash_stamps(guild_id TEXT PRIMARY KEY REFERENCES native_guilds ON DELETE CASCADE,observed_us INTEGER NOT NULL CHECK(observed_us>0)) STRICT;

@@ -215,8 +215,14 @@ inline void StoreGuildAccess(const std::string& root,const std::string& account,
         Database::Transaction tx(db);
         auto old=db.Prepare("SELECT attempted FROM native_inventory_scopes WHERE account=? AND scope='Guild access' AND character=''");
         old.Bind(1,account);if(old.Step()&&old.Integer(0)>stamp)return;
-        auto del=db.Prepare("DELETE FROM native_guild_access WHERE account=?");del.Bind(1,account);del.Execute();
-        auto put=db.Prepare("INSERT INTO native_guild_access VALUES(?,?)");for(auto& id:ids){put.Bind(1,account);put.Bind(2,id);put.Execute();put.Reset();}
+        // Preserve metadata for retained memberships; only revoked access
+        // cascades its account-qualified observations.
+        std::vector<std::string> removed;
+        auto existing=db.Prepare("SELECT guild_id FROM native_guild_access WHERE account=?");existing.Bind(1,account);
+        while(existing.Step()){auto id=existing.Text(0);if(!ids.count(id))removed.push_back(std::move(id));}
+        auto del=db.Prepare("DELETE FROM native_guild_access WHERE account=? AND guild_id=?");
+        for(const auto& id:removed){del.Bind(1,account);del.Bind(2,id);del.Execute();del.Reset();}
+        auto put=db.Prepare("INSERT OR IGNORE INTO native_guild_access VALUES(?,?)");for(auto& id:ids){put.Bind(1,account);put.Bind(2,id);put.Execute();put.Reset();}
         auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,'Guild access','','Ready',?,?) ON CONFLICT(account,scope,character) DO UPDATE SET status='Ready',attempted=excluded.attempted,success=excluded.success");
         mark.Bind(1,account);mark.Bind(2,stamp);mark.Bind(3,stamp);mark.Execute();tx.Commit();
     });

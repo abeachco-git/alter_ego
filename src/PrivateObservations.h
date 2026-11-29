@@ -163,6 +163,36 @@ inline bool CaptureEquipment(const std::string& root,const CharacterIdentity::Ad
         });
     }catch(...){return false;}
 }
+// Guild metadata belongs to the account's verified guild access, not the
+// guild-wide stash success. No stash row or success timestamp is required.
+inline bool CaptureGuild(const std::string& root,const std::string& account,const std::string& guild,const Json& raw,int64_t stamp){
+    try{
+        if(account.empty()||stamp<=0)return false;
+        const auto fields=ProjectGuild(raw,guild);
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+            Database::Transaction tx(db);
+            auto access=db.Prepare("SELECT 1 FROM native_guild_access WHERE account=? AND guild_id=?");
+            access.Bind(1,account);access.Bind(2,guild);if(!access.Step())return false;
+            auto prior=db.Prepare("SELECT observed_us FROM native_guild_metadata_snapshots WHERE account=? AND guild_id=? AND field=?");
+            auto erase=db.Prepare("DELETE FROM native_guild_metadata_snapshots WHERE account=? AND guild_id=? AND field=?");
+            auto head=db.Prepare("INSERT INTO native_guild_metadata_snapshots VALUES(?,?,?,?)");
+            auto child=db.Prepare("INSERT INTO native_guild_metadata_values VALUES(?,?,?,?,?,?,?,?)");
+            const auto key=[&](Database::Statement& q,const std::string& field){q.Bind(1,account);q.Bind(2,guild);q.Bind(3,field);};
+            for(const auto& [field,values]:fields){
+                key(prior,field);const bool stale=prior.Step()&&prior.Integer(0)>=stamp;prior.Reset();if(stale)continue;
+                key(erase,field);erase.Execute();erase.Reset();
+                key(head,field);head.Bind(4,stamp);head.Execute();head.Reset();
+                for(const auto& v:values){
+                    key(child,field);child.Bind(4,v.key);child.Bind(5,v.ordinal);child.Bind(6,v.kind);
+                    BindOptional(child,7,v.number);BindOptional(child,8,v.text);child.Execute();child.Reset();
+                }
+            }
+            tx.Commit();return true;
+        });
+    }catch(...){return false;}
+}
 inline bool CaptureAccount(const std::string& root,const std::string& account,const Json& raw,int64_t stamp){
     try{return Write(root,account,"",0,0,"account",stamp,Account(account,raw));}catch(...){return false;}
 }

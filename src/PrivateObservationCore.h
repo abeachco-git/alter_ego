@@ -4,6 +4,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -54,6 +55,53 @@ inline void EquipmentList(EquipmentValues& out,int64_t tab,int64_t row,const Jso
     if(!j.is_array()||j.size()>256)throw std::runtime_error("Invalid equipment list");
     out.push_back({tab,row,-1,name,"array",{},{}});
     int64_t ordinal=0;for(const auto& value:j)EquipmentScalar(out,tab,row,name,value,"id",ordinal++);
+}
+// Independent fields of the existing guild detail response. The guild ID
+// qualifies the source rather than becoming a redundant value row.
+using GuildFields=std::map<std::string,EquipmentValues>;
+inline GuildFields ProjectGuild(const Json& raw,const std::string& guild){
+    if(guild.empty()||!raw.is_object()||Text(raw.at("id"))!=guild)
+        throw std::runtime_error("Guild observation mismatch");
+    GuildFields out;
+    const auto scalar=[&](const char* key,const char* type){
+        if(!raw.contains(key))return;
+        try{EquipmentValues values;EquipmentField(values,0,0,raw,key,type);out.emplace(key,std::move(values));}
+        catch(const std::exception&){}
+    };
+    for(auto key:{"name","tag","motd"})scalar(key,"text");
+    for(auto key:{"level","influence","aetherium","resonance","favor","member_count","member_capacity"})scalar(key,"number");
+    // The unauthenticated detail endpoint supplies emblem layers and flags.
+    // Preserve explicit null/empty/object evidence and ordered color/flag arrays.
+    if(raw.contains("emblem"))try{
+        EquipmentValues values;const auto& emblem=raw.at("emblem");
+        if(emblem.is_null())EquipmentScalar(values,0,0,"emblem",emblem,"id");
+        else{
+            if(!emblem.is_object())throw std::runtime_error("Invalid guild emblem");
+            values.push_back({0,0,-1,"emblem","object",{},{}});
+            for(auto key:{"background","foreground"})if(emblem.contains(key)){
+                const auto& layer=emblem.at(key);const auto prefix=std::string("emblem.")+key;
+                if(layer.is_null())EquipmentScalar(values,0,0,prefix,layer,"id");
+                else{
+                    if(!layer.is_object())throw std::runtime_error("Invalid guild emblem layer");
+                    values.push_back({0,0,-1,prefix,"object",{},{}});
+                    EquipmentField(values,0,0,layer,"id","id",prefix+".");
+                    EquipmentList(values,0,0,layer,"colors",prefix+".");
+                }
+            }
+            if(emblem.contains("flags")){
+                const auto& flags=emblem.at("flags");
+                if(flags.is_null())EquipmentScalar(values,0,0,"emblem.flags",flags,"text");
+                else{
+                    if(!flags.is_array()||flags.size()>256)throw std::runtime_error("Invalid guild emblem flags");
+                    values.push_back({0,0,-1,"emblem.flags","array",{},{}});
+                    int64_t ordinal=0;
+                    for(const auto& flag:flags)EquipmentScalar(values,0,0,"emblem.flags",flag,"text",ordinal++);
+                }
+            }
+        }
+        out.emplace("emblem",std::move(values));
+    }catch(const std::exception&){}
+    return out;
 }
 // Exact appearance/stat evidence shared by physical gear and storage slots.
 inline void ItemAppearance(EquipmentValues& out,int64_t tab,int64_t row,const Json& item){

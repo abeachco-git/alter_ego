@@ -865,7 +865,11 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         GuildRow g;g.id=id;g.attempted=Now();
                         SetActiveScope("Guild bank / "+(old!=previous->inventory.guilds.end()&&!old->second.name.empty()?old->second.name:id),ScopeKey{id,"Guild bank",{}});
                         try{
-                            auto meta=Fetch("/v2/guild/"+id,{});g.name=meta.at("name").get<std::string>();g.tag=meta.value("tag",std::string{});
+                            const auto metaStamp=Cache::ObservationTime();
+                            auto meta=Fetch("/v2/guild/"+id,{});
+                            if(meta.at("id").get<std::string>()!=id)throw std::runtime_error("Guild identity mismatch");
+                            commit([&]{(void)Cache::PrivateObservations::CaptureGuild(root,a.id,id,meta,metaStamp);});
+                            g.name=meta.at("name").get<std::string>();g.tag=meta.value("tag",std::string{});
                         }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();}
                         try{
                             const auto stashStamp=Cache::ObservationTime();

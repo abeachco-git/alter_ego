@@ -1220,6 +1220,45 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(raw.wallet.size()==2&&raw.metadata.empty()&&raw.flags.empty());
         assert(raw.guilds.at("guild-a").rows.front().slot.count==4);
     }
+    // Independently retained guild detail, even if no stash succeeds.
+    {
+        const auto r=root+"-guild-metadata";
+        using Cache::PrivateObservations::CaptureGuild;
+        const auto meta=Json::parse(R"({"id":"guild-a","name":"Guild","tag":"","emblem":{"background":{"id":4,"colors":[0,12]},"foreground":{"id":5,"colors":[]},"flags":["FlipBackgroundHorizontal"]}})");
+        StoreGuildAccess(r,"account-a",{"guild-a"},200);
+        StoreGuildAccess(r,"account-b",{"guild-a"},200);
+        assert(CaptureGuild(r,"account-a","guild-a",meta,200000001));
+        assert(!CaptureGuild(r,"account-a","wrong-guild",meta,200000002));
+        assert(!CaptureGuild(r,"account-c","guild-a",meta,200000002));
+        assert(CaptureGuild(r,"account-b","guild-a",Json{{"id","guild-a"},{"name","Other"}},200000002));
+        assert(CaptureGuild(r,"account-a","guild-a",Json{{"id","guild-a"},{"name","old"}},200000000));
+        assert(CaptureGuild(r,"account-a","guild-a",Json{{"id","guild-a"},{"name",7},{"tag",nullptr}},200000003));
+        StoreGuildAccess(r,"account-a",{"guild-a"},201);
+        GuildRow unavailable;unavailable.id="guild-a";unavailable.status="Guild stash unavailable";unavailable.attempted=201;
+        RecordGuild(r,unavailable);
+        const auto path=AlterEgo::Storage::Paths(r).AccountCache().u8string();
+        {
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-a' AND field='name' AND text_value='Guild'")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-a' AND field='tag' AND kind='null'")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-a' AND key='emblem.background.colors' AND ordinal=0 AND number_value=0")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-a' AND key='emblem.foreground.colors' AND kind='array'")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-b' AND field='name' AND text_value='Other'")==1);
+            assert(db.Scalar("SELECT success FROM native_guilds WHERE guild_id='guild-a'")==0);
+        }
+        StoreGuildAccess(r,"account-a",{},202);
+        assert(!CaptureGuild(r,"account-a","guild-a",meta,202000001));
+        {
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_snapshots WHERE account='account-a'")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-a'")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-b'")==1);
+            db.Exec("DELETE FROM native_guild_access; DELETE FROM native_guilds;");
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_snapshots")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values")==0);
+        }
+        std::filesystem::remove_all(r);
+    }
     for(const auto& row:v.wallet){
         if(row.id==1)assert(row.name=="Coin"&&row.iconKnown&&row.icon=="https://render.guildwars2.com/file/test/1.png");
         if(row.id==2)assert(!row.iconKnown&&row.icon.empty());
