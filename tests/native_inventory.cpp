@@ -27,7 +27,8 @@ using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
     {
-        const auto path=std::filesystem::temp_directory_path()/("ae-achievement-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-achievement");
+        const auto path=fixture.dir/"data";
         const auto root=path.string();
         using J=nlohmann::json;
         const auto row=[](uint32_t id,const std::string& name){return J{{"id",id},{"name",name},{"bits",J::array({{{"type","Text"},{"text","bit"}}})}};};
@@ -50,7 +51,8 @@ int case_native_inventory(int,char**){
     }
     {
         namespace D=AlterEgo::AchievementDefinitions;
-        const auto path=std::filesystem::temp_directory_path()/("ae-achievement-owner-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-achievement-owner");
+        const auto path=fixture.dir/"data";
         const auto root=path.string();RefreshEngine::ResetMetadata();
         assert(Background::Workers().Open());
         std::atomic<int> sends{0},published{0};
@@ -84,7 +86,8 @@ int case_native_inventory(int,char**){
     {
         namespace CI=AlterEgo::CharacterIdentity;
         namespace PO=AlterEgo::PetOwnership;
-        const auto root=std::filesystem::temp_directory_path()/("ae-pets-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-pets");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         const auto path=(root/"accounts.db").string();
         CI::Ref saved;
@@ -171,7 +174,8 @@ int case_native_inventory(int,char**){
     // account isolation, complete observation, clean Rev 1 and rollback.
     {
         namespace CI=AlterEgo::CharacterIdentity;
-        const auto root=std::filesystem::temp_directory_path()/("ae-identity-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-identity");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         const auto path=(root/"accounts.db").string();
         const CI::Evidence a{"2015-02-03T04:05:06Z","Necromancer","Asura"},
@@ -271,7 +275,8 @@ int case_native_inventory(int,char**){
     {
         namespace CI=AlterEgo::CharacterIdentity;
         namespace CL=AlterEgo::CharacterLoadout;
-        const auto root=std::filesystem::temp_directory_path()/("ae-preferences-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-preferences");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         const auto path=(root/"accounts.db").string();
         const CI::Evidence a{"2015-02-03T04:05:06Z","Necromancer","Asura"},
@@ -364,7 +369,8 @@ INSERT INTO character_identity_names VALUES('A',1,'Alice'),('A',1,'Former Alice'
     // No retired/ambiguous fingerprint can inherit a preference.
     {
         namespace CI=AlterEgo::CharacterIdentity;
-        const auto root=std::filesystem::temp_directory_path()/("ae-ambiguity-reopen-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-ambiguity-reopen");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);const auto path=(root/"accounts.db").string();
         {
             CI::RegistryConnection db(path,Database::Connection::OpenMode::Create);
@@ -395,7 +401,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
     // registries in both Create and Existing modes without changing bytes.
     {
         namespace CI=AlterEgo::CharacterIdentity;
-        const auto root=std::filesystem::temp_directory_path()/("ae-registry-reject-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-registry-reject");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         const auto bytes=[](const std::filesystem::path& p){
             std::ifstream f(p,std::ios::binary);
@@ -535,7 +542,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(back&&back.next.Current("Alice")->id==alice->binding.id&&!CI::Matches(back.next,*alice,10)&&CI::Matches(back.next,*bob,10));
         const auto changed=CI::ChangedAddresses(CI::CurrentBindings(first.next),CI::CurrentBindings(back.next));
         assert(changed==std::set<std::string>{"Alice"});
-        const auto root=std::filesystem::temp_directory_path()/("ae-identity-cache-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-identity-cache");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         const auto path=(root/"cache.db").string();
         {
@@ -579,7 +587,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
         namespace CA=AlterEgo::CharacterActivity;
         const CI::Evidence a{"2015-02-03T04:05:06Z","Necromancer","Asura"},
             b{"2020-01-02T03:04:05Z","Engineer","Human"};
-        const auto root=std::filesystem::temp_directory_path()/("ae-identity-live-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-identity-live");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         const auto accounts=(root/"accounts.db").string(),cache=(root/"cache.db").string();
         CI::State oldState,newState;
@@ -898,7 +907,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
     scopeProgress.Add("Ready",true);scopeProgress.Add("Refreshing",true);scopeProgress.Add("Missing permissions",true);scopeProgress.Add("Not retrieved",false);
     assert(scopeProgress.total==4&&scopeProgress.ready==1&&scopeProgress.working==1&&scopeProgress.failed==1&&scopeProgress.missing==1);
     assert(RefreshProgress::Character(2,5,"Test","Equipment tabs").find("2/5")!=std::string::npos);
-    const auto root=(std::filesystem::temp_directory_path()/("ae-native-inventory-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).string();
+    TestSupport::ScratchDirectory inventoryScratch("ae-native-inventory");
+    const auto root=(inventoryScratch.dir/"data").string();
     auto rows=ParseArray(Json::parse(R"([null,{"id":10,"count":2},{"id":11,"count":1,"binding":"Account"},{"id":12,"count":1,"binding":"Character","bound_to":"A"}])"),"account-a","Bank");
     assert(rows.size()==4&&rows[0].id==0&&rows[0].count==0&&rows[0].position=="0");
     assert(rows[1].position=="1"&&rows[1].binding==Binding::Unbound);

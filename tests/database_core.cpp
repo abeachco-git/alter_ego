@@ -285,7 +285,8 @@ int case_database_core(int, char**) {
 
     {
         namespace P=AlterEgo::ProfessionMetadata;
-        const auto root=std::filesystem::temp_directory_path()/("ae-profession-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-profession");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         {
             AlterEgo::Cache::PublicCacheConnection db((root/"cache.db").string(),AlterEgo::Database::Connection::OpenMode::Create);
@@ -449,7 +450,8 @@ int case_database_core(int, char**) {
         namespace N=AlterEgo::NativeInventory;
         namespace B=AlterEgo::Background;
         namespace R=AlterEgo::RefreshEngine;
-        const auto root=std::filesystem::temp_directory_path()/("ae-currency-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        TestSupport::ScratchDirectory fixture("ae-currency");
+        const auto root=fixture.dir/"data";
         std::filesystem::create_directories(root);
         const auto path=AlterEgo::Storage::Paths(root.string()).PublicCache();
         std::filesystem::create_directories(path.parent_path());
