@@ -918,29 +918,29 @@ INSERT INTO character_identity_pending VALUES('A',1);
     }
     // Exact source appearance stays SQL-only, independent of displayed stock.
     const auto detailed=ParseArray(Json::parse(R"([{"id":10,"count":2,"skin":0,"dyes":[null,0,42],"stats":{"id":15,"attributes":{"Power":0,"Precision":-2}}},{"id":11,"count":1,"skin":null,"dyes":[]},{"id":12,"count":1}])"),"location-test","Bank");
-    assert(detailed.size()==3&&detailed[0].stat==15&&detailed[2].sourceAppearance.empty());
+    assert(detailed.size()==3&&detailed[0].stat==15&&detailed[2].sourceDetails.empty());
     assert(Record(locationRoot,{"location-test","Bank","","Ready",101,101},&detailed));
     const auto evidencePath=AlterEgo::Storage::Paths(locationRoot).AccountCache().u8string();
     {
         Cache::AccountCacheConnection db(evidencePath,Database::Connection::OpenMode::Existing);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0'")==10);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0' AND key='skin' AND kind='number' AND number_value=0")==1);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0' AND key='dyes' AND ordinal=0 AND kind='null'")==1);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0' AND key='stats.attributes.Precision' AND number_value=-2")==1);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='1' AND key='dyes' AND kind='array'")==1);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='1' AND key='skin' AND kind='null'")==1);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='2'")==0);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE position='0'")==10);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE position='0' AND key='skin' AND kind='number' AND number_value=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE position='0' AND key='dyes' AND ordinal=0 AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE position='0' AND key='stats.attributes.Precision' AND number_value=-2")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE position='1' AND key='dyes' AND kind='array'")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE position='1' AND key='skin' AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE position='2'")==0);
     }
     assert(Record(locationRoot,{"location-test","Bank","","HTTP 503",102,0}));
     assert(!Record(locationRoot,{"location-test","Bank","","Ready",100,100},&stacks));
     {
         Cache::AccountCacheConnection db(evidencePath,Database::Connection::OpenMode::Existing);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance")==12);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values")==12);
     }
     assert(Record(locationRoot,{"location-test","Bank","","Ready",103,103},&stacks));
     {
         Cache::AccountCacheConnection db(evidencePath,Database::Connection::OpenMode::Existing);
-        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance")==0);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values")==0);
     }
     std::filesystem::remove_all(locationRoot);
     auto bag=ParseArray(Json::parse(R"([null,{"id":10,"count":2}])"),"account-a","Bags","A","2/");
@@ -1013,6 +1013,42 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(rejected);
     auto material=ParseArray(Json::parse(R"([{"id":10,"count":1}])"),"account-a","Materials",{}, {},false);
     assert(material[0].binding==Binding::Unknown);
+    {
+        const auto r=root+"-extra-storage";
+        auto mats=ParseArray(Json::parse(R"([{"id":10,"count":1,"category":5},{"id":11,"count":0,"category":0},{"id":12,"count":2,"category":null},{"id":13,"count":1}])"),"extra","Materials",{},{},false);
+        assert(mats.size()==4&&mats[1].count==0&&mats[3].sourceDetails.empty());
+        assert(Record(r,{"extra","Materials","","Ready",100,100},&mats));
+        auto armory=ParseArmory(Json::parse(R"([{"id":20,"count":0},{"id":21,"count":2}])"),"extra");
+        assert(armory.size()==2&&armory[0].count==0);
+        bool duplicate=false;try{ParseArmory(Json::parse(R"([{"id":20,"count":0},{"id":20,"count":1}])"),"extra");}catch(...){duplicate=true;}assert(duplicate);
+        assert(Record(r,{"extra","Legendary Armory","","Ready",100,100},&armory));
+        auto delivery=Json::parse(R"({"coins":0,"items":[{"id":90,"count":1}]})");
+        auto items=ParseArray(delivery.at("items"),"extra","Delivery box",{},{},false);
+        auto coins=ParseDeliveryCoins(delivery,100000001);assert(coins&&coins->value==0);
+        auto save=[&](int64_t time,const DeliveryCoins* c){return Record(r,{"extra","Delivery box","","Ready",time,time},&items,nullptr,nullptr,0,nullptr,c);};
+        assert(save(100,&*coins));
+        auto missing=ParseDeliveryCoins(Json{{"items",Json::array()}},100000002);assert(!missing&&save(101,nullptr));
+        assert(Record(r,{"extra","Delivery box","","HTTP 503",102,0}));
+        const auto path=AlterEgo::Storage::Paths(r).AccountCache().u8string();
+        {
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE quantity=0")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE scope='Materials' AND key='category'")==3);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE scope='Materials' AND kind='number' AND number_value=0")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE scope='Materials' AND kind='null'")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_delivery_coins WHERE observed_us=100000001 AND value=0")==1);
+        }
+        auto oldCoins=ParseDeliveryCoins(Json{{"coins",100}},100000000);assert(save(103,&*oldCoins));
+        auto view=Read(r);assert(view.rows.size()==5); // zero material and Armory evidence never appear as stock
+        auto latest=ParseDeliveryCoins(Json{{"coins",nullptr}},104000001);assert(save(104,&*latest));
+        {
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_delivery_coins WHERE observed_us=104000001 AND value IS NULL")==1);
+            db.Exec("DELETE FROM native_inventory_scopes WHERE account='extra' AND scope='Delivery box'");
+            assert(db.Scalar("SELECT count(*) FROM native_delivery_coins")==0);
+        }
+        std::filesystem::remove_all(r);
+    }
     StoreRoster(root,"account-a",{"A","B"},100);StoreRoster(root,"account-b",{"C"},100);
     auto bags=combinedBags.slots;
     auto containers=combinedBags.containers;
@@ -1137,7 +1173,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
     const auto currencyStamp=Cache::ReferenceSnapshotTime();
     StoreCurrencies(root,Json::parse(R"([{"id":1,"name":"Coin","description":"","order":1,"icon":"https://render.guildwars2.com/file/test/1.png"}])"),currencyStamp);
     StoreCurrencies(root,Json::parse(R"([{"id":1,"name":"Stale coin","order":2,"icon":"old"}])"),currencyStamp-1);
-    auto g=ParseGuild(Json::parse(R"([{"upgrade_id":1,"size":2,"coins":500,"inventory":[{"id":10,"count":4},null]}])"),"guild-a");
+    auto g=ParseGuild(Json::parse(R"([{"upgrade_id":2,"size":0,"coins":0,"inventory":[]},{"upgrade_id":1,"size":2,"coins":500,"inventory":[{"id":10,"count":4},null]}])"),"guild-a");
+    assert(g.sections.size()==2&&g.sections[0].id=="2"&&g.sections[0].capacity==0&&g.sections[1].capacity==2);
     GuildRow gr;gr.id="guild-a";gr.name="Guild";gr.status="Ready";gr.attempted=200;gr.success=200;
     RecordGuild(root,gr,&g);StoreGuildAccess(root,"account-a",{"guild-a"},200);StoreGuildAccess(root,"account-b",{"guild-a"},200);
     v=Read(root);assert(v.guilds.size()==1&&v.guilds.at("guild-a").rows.size()==1&&v.guilds.at("guild-a").coins==500);
@@ -1148,6 +1185,9 @@ INSERT INTO character_identity_pending VALUES('A',1);
         const auto paths=AlterEgo::Storage::Paths(root);
         Cache::AccountCacheConnection db(paths.AccountCache().u8string(),Database::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('reference_items','native_currencies','native_item_flags')")==0);
+        assert(db.Scalar("SELECT count(*) FROM native_guild_sections WHERE guild_id='guild-a'")==2);
+        assert(db.Scalar("SELECT count(*) FROM native_guild_sections WHERE ordinal=0 AND section='2' AND capacity=0 AND coins=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_guild_sections WHERE ordinal=1 AND section='1' AND capacity=2 AND coins=500")==1);
         auto raw=ReadPrivateProjection(db);
         assert(raw.wallet.size()==2&&raw.guilds.at("guild-a").rows.front().name.empty());
         assert(raw.guilds.at("guild-a").rows.front().slot.count==4);

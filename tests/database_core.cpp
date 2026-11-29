@@ -1389,7 +1389,7 @@ int case_database_core(int, char**) {
             db.Exec("INSERT INTO native_roster_state VALUES('A',100); INSERT INTO native_rosters VALUES('A','Hero');"
                 "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',100,100),('A','Bags','Hero','Ready',100,100),('A','Bank','','Ready',100,100),('A','Wallet','','Ready',100,100);"
                 "INSERT INTO native_wallet VALUES('A',1,100); INSERT INTO native_guild_access VALUES('A','guild');"
-                "INSERT INTO native_guilds VALUES('guild','Guild','G','Ready',100,100); INSERT INTO native_guild_coins VALUES('guild','one',10);");
+                "INSERT INTO native_guilds VALUES('guild','Guild','G','Ready',100,100); INSERT INTO native_guild_sections VALUES('guild','one',0,10,10);");
             db.Exec("INSERT INTO activity_scopes VALUES('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Core',100,0,0,0),"
                 "('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Bags',100,0,0,0),"
                 "('A','',0,0,'','','','Bank',100,0,0,0)");
@@ -1457,7 +1457,7 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM native_rosters")==1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_access")==0);
-            assert(db.Scalar("SELECT count(*) FROM native_guild_coins")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_sections")==0);
             assert(db.Scalar("SELECT count(*) FROM activity_scopes")==1);
             assert(db.Scalar("SELECT count(*) FROM activity_scopes WHERE scope='Core'")==1);
         }

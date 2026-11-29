@@ -114,10 +114,10 @@ CREATE TABLE native_roster_state(account TEXT PRIMARY KEY, fetched_at INTEGER NO
 CREATE TABLE native_rosters(account TEXT NOT NULL REFERENCES native_roster_state(account) ON DELETE CASCADE,character TEXT NOT NULL,PRIMARY KEY(account,character)) STRICT;
 CREATE TABLE native_inventory_scopes(account TEXT NOT NULL,scope TEXT NOT NULL,character TEXT NOT NULL,status TEXT NOT NULL,attempted INTEGER NOT NULL,success INTEGER NOT NULL,PRIMARY KEY(account,scope,character)) STRICT;
 CREATE TABLE native_character_bags(account TEXT NOT NULL,scope TEXT NOT NULL DEFAULT 'Bags' CHECK(scope='Bags'),character TEXT NOT NULL CHECK(character<>''),position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4294967294),item_id INTEGER CHECK(item_id BETWEEN 1 AND 4294967295),capacity INTEGER CHECK(capacity BETWEEN 1 AND 4294967295),CHECK(item_id IS NOT NULL OR capacity IS NULL),PRIMARY KEY(account,character,position),FOREIGN KEY(account,scope,character) REFERENCES native_inventory_scopes ON DELETE CASCADE) STRICT;
-CREATE TABLE native_inventory_slots(account TEXT NOT NULL,scope TEXT NOT NULL,character TEXT NOT NULL,position TEXT NOT NULL,item_id INTEGER NOT NULL CHECK(item_id BETWEEN 1 AND 4294967295),quantity INTEGER NOT NULL CHECK(quantity>0),binding INTEGER NOT NULL CHECK(binding BETWEEN 0 AND 3),bound_to TEXT NOT NULL,stat_id INTEGER NOT NULL,charges INTEGER NOT NULL,PRIMARY KEY(account,scope,character,position),FOREIGN KEY(account,scope,character) REFERENCES native_inventory_scopes ON DELETE CASCADE) STRICT;
+CREATE TABLE native_inventory_slots(account TEXT NOT NULL,scope TEXT NOT NULL,character TEXT NOT NULL,position TEXT NOT NULL,item_id INTEGER NOT NULL CHECK(item_id BETWEEN 1 AND 4294967295),quantity INTEGER NOT NULL CHECK(quantity>0 OR (quantity=0 AND scope IN ('Materials','Legendary Armory'))),binding INTEGER NOT NULL CHECK(binding BETWEEN 0 AND 3),bound_to TEXT NOT NULL,stat_id INTEGER NOT NULL,charges INTEGER NOT NULL,PRIMARY KEY(account,scope,character,position),FOREIGN KEY(account,scope,character) REFERENCES native_inventory_scopes ON DELETE CASCADE) STRICT;
 CREATE TABLE native_inventory_sockets(account TEXT NOT NULL,scope TEXT NOT NULL,character TEXT NOT NULL,position TEXT NOT NULL,kind INTEGER NOT NULL CHECK(kind IN (0,1)),ordinal INTEGER NOT NULL,item_id INTEGER NOT NULL,PRIMARY KEY(account,scope,character,position,kind,ordinal),FOREIGN KEY(account,scope,character,position) REFERENCES native_inventory_slots ON DELETE CASCADE) STRICT;
-CREATE TABLE native_inventory_appearance(
-    account TEXT NOT NULL,scope TEXT NOT NULL CHECK(scope IN ('Bank','Shared inventory','Bags')),
+CREATE TABLE native_inventory_source_values(
+    account TEXT NOT NULL,scope TEXT NOT NULL CHECK(scope IN ('Bank','Shared inventory','Bags','Materials')),
     character TEXT NOT NULL,position TEXT NOT NULL,
     key TEXT NOT NULL CHECK(length(key) BETWEEN 1 AND 1024),ordinal INTEGER NOT NULL CHECK(ordinal>=-1),
     kind TEXT NOT NULL CHECK(kind IN ('null','array','object','number','text','boolean')),
@@ -129,11 +129,19 @@ CREATE TABLE native_inventory_appearance(
     PRIMARY KEY(account,scope,character,position,key,ordinal),
     FOREIGN KEY(account,scope,character,position) REFERENCES native_inventory_slots ON DELETE CASCADE
 ) STRICT;
+CREATE TABLE native_delivery_coins(
+    account TEXT PRIMARY KEY,scope TEXT NOT NULL DEFAULT 'Delivery box' CHECK(scope='Delivery box'),
+    character TEXT NOT NULL DEFAULT '' CHECK(character=''),observed_us INTEGER NOT NULL CHECK(observed_us>0),
+    value INTEGER CHECK(value>=0),
+    FOREIGN KEY(account,scope,character) REFERENCES native_inventory_scopes ON DELETE CASCADE
+) STRICT;
 CREATE TABLE native_wallet(account TEXT NOT NULL,currency_id INTEGER NOT NULL,value INTEGER NOT NULL CHECK(value>=0),PRIMARY KEY(account,currency_id)) STRICT;
 CREATE TABLE native_guild_access(account TEXT NOT NULL,guild_id TEXT NOT NULL,PRIMARY KEY(account,guild_id)) STRICT;
 CREATE TABLE native_guilds(guild_id TEXT PRIMARY KEY,name TEXT NOT NULL,tag TEXT NOT NULL,status TEXT NOT NULL,attempted INTEGER NOT NULL,success INTEGER NOT NULL) STRICT;
 CREATE TABLE native_guild_slots(guild_id TEXT NOT NULL REFERENCES native_guilds ON DELETE CASCADE,position TEXT NOT NULL,item_id INTEGER NOT NULL,quantity INTEGER NOT NULL CHECK(quantity>0),PRIMARY KEY(guild_id,position)) STRICT;
-CREATE TABLE native_guild_coins(guild_id TEXT NOT NULL REFERENCES native_guilds ON DELETE CASCADE,section TEXT NOT NULL,value INTEGER NOT NULL CHECK(value>=0),PRIMARY KEY(guild_id,section)) STRICT;
+CREATE TABLE native_guild_sections(guild_id TEXT NOT NULL REFERENCES native_guilds ON DELETE CASCADE,
+    section TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),capacity INTEGER NOT NULL CHECK(capacity>=0),
+    coins INTEGER NOT NULL CHECK(coins>=0),PRIMARY KEY(guild_id,section),UNIQUE(guild_id,ordinal)) STRICT;
 CREATE TABLE verified_achievement_snapshots(
     account TEXT PRIMARY KEY CHECK(length(account)>0),
     fetched_at INTEGER NOT NULL CHECK(fetched_at>0)

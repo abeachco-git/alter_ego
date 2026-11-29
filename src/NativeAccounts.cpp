@@ -804,13 +804,17 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                                 throw Background::Cancelled{};
                         }else ticket=attempts.BeginScope(name);
                     }
-                    auto j=fetchAccount(path);std::vector<Slot> slots;
+                    const auto observedUs=Cache::ObservationTime();
+                    auto j=fetchAccount(path);std::vector<Slot> slots;std::optional<DeliveryCoins> deliveryCoins;
                     if(name=="Legendary Armory")slots=ParseArmory(j,a.id);
-                    else if(name=="Delivery box")slots=ParseArray(j.at("items"),a.id,name,{},{},false);
+                    else if(name=="Delivery box"){
+                        slots=ParseArray(j.at("items"),a.id,name,{},{},false);
+                        deliveryCoins=ParseDeliveryCoins(j,observedUs);
+                    }
                     else slots=ParseArray(j,a.id,name,character,{},name!="Materials");
                     Background::Checkpoint();state.success=Now();
                     scopeCommit([&]{
-                        if(!Record(root,state,&slots))throw Background::Cancelled{};
+                        if(!Record(root,state,&slots,nullptr,nullptr,0,nullptr,deliveryCoins?&*deliveryCoins:nullptr))throw Background::Cancelled{};
                         if(ActivityScope(name))CharacterActivity::Success({a.id,character},name,ticket,state.success);
                     });
                     for(const auto& s:slots){ids.insert(s.id);ids.insert(s.upgrades.begin(),s.upgrades.end());ids.insert(s.infusions.begin(),s.infusions.end());}

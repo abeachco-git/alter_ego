@@ -30,7 +30,7 @@ struct Slot {
     std::vector<uint32_t> upgrades, infusions;
     std::optional<uint32_t> bagCapacity; // only equipped bag projection
     // Retrieval-only source evidence; not rehydrated into the Inventory UI.
-    Cache::PrivateObservations::EquipmentValues sourceAppearance;
+    Cache::PrivateObservations::EquipmentValues sourceDetails;
 };
 struct BagContainer {
     uint32_t position=0;
@@ -177,7 +177,8 @@ inline Slot ParseSlot(const Json& row,const std::string& account,const std::stri
         for(const auto& id:values)dest.push_back(ItemId(id));
     }
     if(scope=="Bank"||scope=="Shared inventory"||scope=="Bags")
-        Cache::PrivateObservations::ItemAppearance(s.sourceAppearance,0,0,row);
+        Cache::PrivateObservations::ItemAppearance(s.sourceDetails,0,0,row);
+    if(scope=="Materials")Cache::PrivateObservations::EquipmentField(s.sourceDetails,0,0,row,"category","id");
     return s;
 }
 // Stored gear has its own physical stack; expose each reported socket without
@@ -200,6 +201,7 @@ inline std::vector<Slot> ParseArray(const Json& j,const std::string& account,con
         if(row.is_null())continue;
         auto s=ParseSlot(row,account,scope,character,pos,reportsBinding);
         if(s.count){AppendStorageSockets(out,s);out.push_back(std::move(s));}
+        else if(scope=="Materials"||scope=="Legendary Armory")out.push_back(std::move(s)); // exact zero evidence, not stock
     }
     return out;
 }
@@ -318,8 +320,7 @@ inline std::vector<Slot> ParseArmory(const Json& j,const std::string& account){
 }
 struct CurrencyBalance {uint32_t id=0;int64_t value=0;};
 inline int64_t Nonnegative(const Json& j){
-    if(!j.is_number_integer())throw std::runtime_error("Invalid quantity");
-    auto n=j.get<int64_t>();if(n<0)throw std::runtime_error("Negative quantity");return n;
+    return Cache::PrivateObservations::Number(j);
 }
 inline std::vector<CurrencyBalance> ParseWallet(const Json& j){
     if(!j.is_array())throw std::runtime_error("Invalid wallet");
@@ -327,7 +328,17 @@ inline std::vector<CurrencyBalance> ParseWallet(const Json& j){
     for(const auto& r:j){auto id=ItemId(r.at("id"));if(!seen.insert(id).second)throw std::runtime_error("Duplicate currency");out.push_back({id,Nonnegative(r.at("value"))});}
     return out;
 }
-struct GuildStock {std::vector<Slot> slots;std::map<std::string,int64_t> coins;};
+// Independent delivery balance evidence; absence does not assert zero.
+struct DeliveryCoins {int64_t observedUs=0;std::optional<int64_t> value;};
+inline std::optional<DeliveryCoins> ParseDeliveryCoins(const Json& raw,int64_t stamp){
+    if(!raw.is_object()||stamp<=0)throw std::runtime_error("Invalid delivery observation");
+    if(!raw.contains("coins"))return std::nullopt;
+    DeliveryCoins out{stamp,{}};
+    if(!raw.at("coins").is_null())out.value=Nonnegative(raw.at("coins"));
+    return out;
+}
+struct GuildSection {std::string id;int64_t capacity=0,coins=0;};
+struct GuildStock {std::vector<Slot> slots;std::vector<GuildSection> sections;};
 inline GuildStock ParseGuild(const Json& j,const std::string& guid){
     if(!j.is_array())throw std::runtime_error("Invalid guild stash");
     GuildStock out;std::set<std::string> sections;
@@ -338,7 +349,7 @@ inline GuildStock ParseGuild(const Json& j,const std::string& guid){
         if(!inv.is_array()||Nonnegative(r.at("size"))!=static_cast<int64_t>(inv.size()))throw std::runtime_error("Incomplete stash");
         auto slots=ParseArray(inv,guid,"Guild bank",{},section+"/",false);
         out.slots.insert(out.slots.end(),slots.begin(),slots.end());
-        out.coins[section]=Nonnegative(r.at("coins"));
+        out.sections.push_back({section,Nonnegative(r.at("size")),Nonnegative(r.at("coins"))});
     }
     return out;
 }

@@ -47,7 +47,7 @@ inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,c
 }
 inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr,const std::vector<BagContainer>* bags=nullptr,
                    const CharacterIdentity::Address* equipmentAddress=nullptr,int64_t equipmentStamp=0,
-                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence=nullptr){
+                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence=nullptr,const DeliveryCoins* deliveryCoins=nullptr){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
@@ -82,20 +82,20 @@ inline bool Record(const std::string& root,const ScopeState& state,const std::ve
             del.Bind(1,state.account);del.Bind(2,state.scope);del.Bind(3,state.character);del.Execute();
             auto put=db.Prepare("INSERT INTO native_inventory_slots VALUES(?,?,?,?,?,?,?,?,?,?)");
             auto socket=db.Prepare("INSERT INTO native_inventory_sockets VALUES(?,?,?,?,?,?,?)");
-            auto appearance=db.Prepare("INSERT INTO native_inventory_appearance VALUES(?,?,?,?,?,?,?,?,?)");
+            auto details=db.Prepare("INSERT INTO native_inventory_source_values VALUES(?,?,?,?,?,?,?,?,?)");
             for(const auto& s:*rows){
                 if(EquippedBagObservation(s)||s.account!=state.account||s.scope!=state.scope||s.character!=state.character)
                     throw std::runtime_error("Inventory scope mismatch");
                 put.Bind(1,s.account);put.Bind(2,s.scope);put.Bind(3,s.character);put.Bind(4,s.position);
                 put.Bind(5,s.id);put.Bind(6,s.count);put.Bind(7,static_cast<int>(s.binding));put.Bind(8,s.boundTo);
                 put.Bind(9,s.stat);put.Bind(10,s.charges);put.Execute();put.Reset();
-                for(const auto& v:s.sourceAppearance){
-                    if(InstalledObservation(s)||v.tab!=0||v.row!=0)throw std::runtime_error("Invalid storage appearance evidence");
-                    appearance.Bind(1,s.account);appearance.Bind(2,s.scope);appearance.Bind(3,s.character);appearance.Bind(4,s.position);
-                    appearance.Bind(5,v.key);appearance.Bind(6,v.ordinal);appearance.Bind(7,v.kind);
-                    Cache::PrivateObservations::BindOptional(appearance,8,v.number);
-                    Cache::PrivateObservations::BindOptional(appearance,9,v.text);
-                    appearance.Execute();appearance.Reset();
+                for(const auto& v:s.sourceDetails){
+                    if(InstalledObservation(s)||v.tab!=0||v.row!=0)throw std::runtime_error("Invalid storage source evidence");
+                    details.Bind(1,s.account);details.Bind(2,s.scope);details.Bind(3,s.character);details.Bind(4,s.position);
+                    details.Bind(5,v.key);details.Bind(6,v.ordinal);details.Bind(7,v.kind);
+                    Cache::PrivateObservations::BindOptional(details,8,v.number);
+                    Cache::PrivateObservations::BindOptional(details,9,v.text);
+                    details.Execute();details.Reset();
                 }
                 for(int kind=0;kind<2;++kind){
                     const auto& values=kind?s.infusions:s.upgrades;
@@ -105,6 +105,13 @@ inline bool Record(const std::string& root,const ScopeState& state,const std::ve
                     }
                 }
             }
+        }
+        if(deliveryCoins){
+            if(!rows||state.scope!="Delivery box"||!state.character.empty()||deliveryCoins->observedUs<=0)
+                throw std::runtime_error("Delivery coin scope mismatch");
+            auto q=db.Prepare("INSERT INTO native_delivery_coins(account,observed_us,value) VALUES(?,?,?) ON CONFLICT(account) DO UPDATE SET observed_us=excluded.observed_us,value=excluded.value WHERE excluded.observed_us>native_delivery_coins.observed_us");
+            q.Bind(1,state.account);q.Bind(2,deliveryCoins->observedUs);
+            Cache::PrivateObservations::BindOptional(q,3,deliveryCoins->value);q.Execute();
         }
         if(equipmentEvidence){
             if(!rows||state.scope!="Equipment"||!equipmentAddress||equipmentAddress->account!=state.account||
@@ -210,11 +217,15 @@ inline void RecordGuild(const std::string& root,const GuildRow& g,const GuildSto
         if(stock){
             if(g.status!="Ready")throw std::runtime_error("Incomplete guild stock");
             auto del=db.Prepare("DELETE FROM native_guild_slots WHERE guild_id=?");del.Bind(1,g.id);del.Execute();
-            auto d2=db.Prepare("DELETE FROM native_guild_coins WHERE guild_id=?");d2.Bind(1,g.id);d2.Execute();
+            auto d2=db.Prepare("DELETE FROM native_guild_sections WHERE guild_id=?");d2.Bind(1,g.id);d2.Execute();
             auto put=db.Prepare("INSERT INTO native_guild_slots VALUES(?,?,?,?)");
             for(auto& s:stock->slots){if(s.account!=g.id)throw std::runtime_error("Guild mismatch");put.Bind(1,g.id);put.Bind(2,s.position);put.Bind(3,s.id);put.Bind(4,s.count);put.Execute();put.Reset();}
-            auto coins=db.Prepare("INSERT INTO native_guild_coins VALUES(?,?,?)");
-            for(auto& [section,value]:stock->coins){coins.Bind(1,g.id);coins.Bind(2,section);coins.Bind(3,value);coins.Execute();coins.Reset();}
+            auto sections=db.Prepare("INSERT INTO native_guild_sections(guild_id,section,ordinal,capacity,coins) VALUES(?,?,?,?,?)");
+            int64_t ordinal=0;
+            for(const auto& section:stock->sections){
+                sections.Bind(1,g.id);sections.Bind(2,section.id);sections.Bind(3,ordinal++);
+                sections.Bind(4,section.capacity);sections.Bind(5,section.coins);sections.Execute();sections.Reset();
+            }
         }tx.Commit();
     });
 }
@@ -224,7 +235,7 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
     while(q.Step())out.states.push_back({q.Text(0),q.Text(1),q.Text(2),q.Text(3),q.Integer(4),q.Integer(5)});
-    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
+    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) WHERE s.quantity>0 ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){
         Row row;auto& s=row.slot;s.account=r.Text(0);s.scope=r.Text(1);s.character=r.Text(2);s.position=r.Text(3);
         s.id=static_cast<uint32_t>(r.Integer(4));s.count=r.Integer(5);s.binding=static_cast<Binding>(r.Integer(6));
@@ -263,7 +274,7 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
     auto access=db.Prepare("SELECT account,guild_id FROM native_guild_access");while(access.Step())out.guildAccess[access.Text(0)].insert(access.Text(1));
     auto guilds=db.Prepare("SELECT guild_id,name,tag,status,attempted,success FROM native_guilds");while(guilds.Step()){GuildRow g;g.id=guilds.Text(0);g.name=guilds.Text(1);g.tag=guilds.Text(2);g.status=guilds.Text(3);g.attempted=guilds.Integer(4);g.success=guilds.Integer(5);out.guilds.emplace(g.id,std::move(g));}
     auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity FROM native_guild_slots g");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.captured=g.success;g.rows.push_back(std::move(row));}
-    auto coins=db.Prepare("SELECT guild_id,value FROM native_guild_coins");while(coins.Step())out.guilds.at(coins.Text(0)).coins+=coins.Integer(1);
+    auto coins=db.Prepare("SELECT guild_id,coins FROM native_guild_sections");while(coins.Step())out.guilds.at(coins.Text(0)).coins+=coins.Integer(1);
     tx.Commit();return out;
 }
 struct PublicItemProjection {std::string name,rarity,type,chat;ItemPresentation presentation;};
