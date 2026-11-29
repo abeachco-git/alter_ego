@@ -9910,9 +9910,9 @@ static bool SourcePageToSavedBuild(const AlterEgo::SnowCrows::Page& page,AlterEg
     auto blank=GW2API::CreateBlankBuild(page.profession,mode);
     blank.name=page.name;blank.source_url=page.sourceUrl;
     const auto patch=ProjectSourcePage(page,true);
-    // A contradictory guide packet remains original provenance, not a
-    // current shareable link for the filtered composed guide configuration.
-    if(!patch.contradictoryInvocations)blank.chat_link=patch.verifiedTemplate;
+    // Revenant current links are derived from the accepted composition;
+    // the original packet is preserved independently even when filtered.
+    if(page.profession!="Revenant")blank.chat_link=patch.verifiedTemplate;
     blank.original_chat_link=patch.verifiedTemplate;
     SourceRefresh::Report report;
     return SourceRefresh::Apply(blank,patch,result,report,error,

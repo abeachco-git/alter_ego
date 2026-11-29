@@ -341,6 +341,24 @@ int case_snowcrows_import(int argc, char** argv) {
         conflict=partial;conflict.contradictoryInvocations=true;
         assert(SR::Apply(local,conflict,merged,report,error,two));
         assert(merged.legend_codes[1]==2&&merged.terrestrial_skills.heal==100);
+        // Initial guide projection never publishes the opaque original
+        // packet as its current link. A rejected pair is unresolved,
+        // including a contradictory invocation or duplicate wire pair.
+        Build fresh;fresh.profession="Revenant";fresh.source_url=url;
+        fresh.chat_link=conflict.verifiedTemplate;
+        conflict.specs[2].id=34;
+        assert(SR::Apply(fresh,conflict,merged,report,error,two,SR::UnknownCompatibility{},true));
+        assert(merged.chat_link.empty()&&!merged.terrestrial_skills.heal);
+        assert(SkillEdit::UnresolvedStanceEnvironments(merged.rev_stance_source)&1u);
+        assert(SkillEdit::ValidStanceArchive(merged.rev_stance_source));
+        auto duplicate=conflict;duplicate.contradictoryInvocations=false;
+        duplicate.companions[1]=1;
+        assert(SR::Apply(fresh,duplicate,merged,report,error,two,SR::UnknownCompatibility{},true));
+        assert(merged.chat_link.empty()&&SkillEdit::UnresolvedStanceEnvironments(merged.rev_stance_source)==1);
+        auto accepted=partial;accepted.specs[2].id=34;
+        assert(SR::Apply(fresh,accepted,merged,report,error,two,SR::UnknownCompatibility{},true));
+        assert(merged.chat_link.empty()&&merged.terrestrial_skills.heal==999);
+        assert(!SkillEdit::UnresolvedStanceEnvironments(merged.rev_stance_source));
         // Unknown previous specialization cannot be assigned invented
         // archival context; failure leaves the prior snapshot untouched.
         auto unknown=local;unknown.specializations[2].spec_id=0;

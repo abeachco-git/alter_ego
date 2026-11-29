@@ -376,6 +376,20 @@ template<class Build,class TwoHanded,class Compatibility=UnknownCompatibility> b
         }
     }
     MergeGuideSkillEvidence(b,p,report,blockedContexts);
+    if(initial&&b.profession=="Revenant"){
+        // The native guide packet is original provenance, not a current
+        // share link for an independently projected set of fields. Derive
+        // a current link only from the accepted composition after import.
+        b.chat_link.clear();
+        // On a fresh import, a rejected environment has no accepted bar.
+        // Keep it explicitly unresolved rather than encoding a false
+        // empty current configuration. Never retire existing refresh data.
+        if(blockedContexts){
+            using Json=std::decay_t<decltype(b.rev_stance_source)>;
+            if(!b.rev_stance_source.is_object())b.rev_stance_source=Json::object();
+            b.rev_stance_source["rev_unresolved"]=SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source)|blockedContexts;
+        }
+    }
     if(b.profession=="Revenant"&&b.rev_stance_source.is_object()){
         // Current positive source evidence resolves the environment's
         // transition marker; a genuinely omitted first or second bar is
