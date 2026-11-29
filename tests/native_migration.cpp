@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 namespace Native=AlterEgo::NativeLibrary;
 namespace C=AlterEgo::Composable;
@@ -65,6 +66,33 @@ int case_native_migration(int,char**) {
         assert(Read(entry.path()/"fashion_library.json")==fashionBytes);++archived;
     }
     assert(archived==1);
+    // Persistent owner: a read transaction pins the old graph while an
+    // explicit commit on a different caller thread reaches the WAL.
+    {
+        DB::Connection reader(paths.Library().u8string(),DB::Connection::OpenMode::ReadOnly);
+        {auto mode=reader.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");}
+        DB::Transaction held(reader,DB::Transaction::Mode::Read);
+        assert(reader.Scalar("SELECT revision FROM library_state")==snapshot.revision);
+        auto edited=snapshot;edited.loadouts.loadouts.front().metadata["name"]="WAL edit";
+        bool saved=false;std::string workerError;
+        std::thread editor([&]{saved=store.Commit(snapshot,edited,workerError);});editor.join();
+        assert(saved&&workerError.empty());
+        assert(reader.Scalar("SELECT revision FROM library_state")==snapshot.revision);
+        Native::Snapshot latest;assert(store.Read(latest,error)&&latest.revision==snapshot.revision+1);
+        assert(!store.Commit(snapshot,edited,error)); // stale plan
+        const auto liveBackup=paths.Recovery()/"live.db";
+        assert(store.Backup(liveBackup.u8string(),error));
+        assert(!fs::exists(liveBackup.u8string()+"-wal")&&!fs::exists(liveBackup.u8string()+"-shm"));
+        Native::Repository verified(liveBackup.u8string(),DB::Connection::OpenMode::ReadOnly);
+        assert(verified.Read().revision==latest.revision);
+        assert(C::ToJson(verified.Read().loadouts)==C::ToJson(latest.loadouts));
+        // Close under a pinned reader must not discard committed WAL frames.
+        std::string checkpoint;assert(!store.Close(&checkpoint)&&!checkpoint.empty());
+        assert(reader.Scalar("SELECT revision FROM library_state")==snapshot.revision);
+        held.Commit();
+        assert(store.Open(root.u8string(),error)&&store.Read(snapshot,error));
+        assert(snapshot.revision==latest.revision);
+    }
     auto next=snapshot;next.loadouts.loadouts.clear();next.loadouts.components.clear();next.fashion.clear();
     assert(store.Commit(snapshot,next,error));
     const auto backup=paths.Recovery()/"library.db";assert(store.Backup(backup.u8string(),error));
@@ -73,8 +101,9 @@ int case_native_migration(int,char**) {
     Write(root/"build_library.json",legacyBytes); // initialized empty DB must win
     assert(store.Open(root.u8string(),error));assert(store.Read(snapshot,error));
     assert(snapshot.loadouts.loadouts.empty()&&snapshot.fashion.empty());
-    Native::Repository recovery(backup.u8string(),DB::Connection::OpenMode::Existing);
-    assert(recovery.Read().loadouts.loadouts.empty());store.Close();
+    {Native::Repository recovery(backup.u8string(),DB::Connection::OpenMode::ReadOnly);
+    assert(recovery.Read().loadouts.loadouts.empty());}
+    assert(store.Close());
 
     // Keep exact flat aquatic conversion coverage independently of discarded
     // experimental SQLite migrations; persist the resulting current graph.
@@ -149,9 +178,14 @@ int case_native_migration(int,char**) {
     assert(!fs::exists(Native::Paths(malformed.u8string()).Library()));
     const auto v3=scratch.dir/"experimental";Write(v3/"loadouts_v3.json","{}");
     assert(!store.Open(v3.u8string(),error));assert(error.find("Experimental v3")!=std::string::npos);
+    const auto orphan=scratch.dir/"orphan";Native::Paths orphanPaths(orphan.u8string());
+    Write(orphanPaths.Library().u8string()+"-wal","recoverable");
+    assert(!store.Open(orphan.u8string(),error));
+    assert(!fs::exists(orphanPaths.Library())&&Read(orphanPaths.Library().u8string()+"-wal")=="recoverable");
     const auto fresh=scratch.dir/"fresh";
     assert(store.Open(fresh.u8string(),error));assert(store.Read(snapshot,error));
     assert(snapshot.revision==0&&snapshot.loadouts.loadouts.empty());
     assert(!fs::exists(Native::Paths(fresh.u8string()).Cache()));
+    assert(store.Close());
     return 0;
 }

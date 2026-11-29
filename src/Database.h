@@ -201,6 +201,15 @@ public:
         if (foreign.Step())
             throw Error(SQLITE_CONSTRAINT_FOREIGNKEY, "Database foreign key check failed");
     }
+    // Never delete or copy WAL sidecars by hand. A busy reader can pin
+    // committed frames; report incomplete checkpoint and keep them intact.
+    bool Checkpoint() {
+        int frames=0,done=0;
+        const int rc=sqlite3_wal_checkpoint_v2(db_,"main",SQLITE_CHECKPOINT_TRUNCATE,&frames,&done);
+        if((rc&0xff)==SQLITE_BUSY)return false;
+        Check(db_,rc,"WAL checkpoint");
+        return frames==done;
+    }
     // The caller owns an unpublished, fresh destination. Publish the backup
     // only after successful verification; never overwrite the active file.
     void BackupTo(Connection& destination) {
@@ -224,7 +233,10 @@ class Transaction {
     Connection& db_;
     bool active_ = true;
 public:
-    explicit Transaction(Connection& db) : db_(db) { db_.Exec("BEGIN IMMEDIATE"); }
+    enum class Mode { Write, Read };
+    explicit Transaction(Connection& db,Mode mode=Mode::Write) : db_(db) {
+        db_.Exec(mode==Mode::Write?"BEGIN IMMEDIATE":"BEGIN");
+    }
     ~Transaction() {
         if (active_) {
             try { db_.Exec("ROLLBACK"); } catch (...) {}

@@ -47,8 +47,8 @@ bool SameLoadout(const Loadout& a,const Loadout& b) {
 }
 }
 
-Repository::Repository(const std::string& path,Database::Connection::OpenMode mode,Fingerprint fingerprint,bool verify)
-    :db_(path,mode,Database::Connection::ExpectedSchema{kApplicationId,kSchemaVersion,verify}),
+Repository::Repository(const std::string& path,Database::Connection::OpenMode mode,Fingerprint fingerprint,bool verify,Database::Connection::JournalMode journal)
+    :db_(path,mode,Database::Connection::ExpectedSchema{kApplicationId,kSchemaVersion,verify},journal),
      fingerprint_(std::move(fingerprint)) {
     if(db_.Scalar("PRAGMA application_id")==0)
         Database::Migrate(db_,kApplicationId,kSchemaVersion,CreateSchema);
@@ -93,7 +93,7 @@ Snapshot Repository::ReadUnlocked() {
     return snapshot;
 }
 Snapshot Repository::Read() {
-    Database::Transaction tx(db_);auto snapshot=ReadUnlocked();tx.Commit();return snapshot;
+    Database::Transaction tx(db_,Database::Transaction::Mode::Read);auto snapshot=ReadUnlocked();tx.Commit();return snapshot;
 }
 std::int64_t Repository::Commit(const Snapshot& before,const Snapshot& after) {
     Database::Transaction tx(db_);

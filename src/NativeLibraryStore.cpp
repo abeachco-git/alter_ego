@@ -13,6 +13,7 @@ namespace AlterEgo::NativeLibrary {
 namespace fs=std::filesystem;
 using Json=Composable::Json;
 using Mode=Database::Connection::OpenMode;
+using Journal=Database::Connection::JournalMode;
 namespace {
 
 bool Exists(const fs::path& path) {
@@ -66,6 +67,12 @@ struct Scratch {
 };
 void PublishNew(const fs::path& source,const fs::path& target) {
     if(Exists(target)) throw std::runtime_error("Refusing to replace existing database: "+target.u8string());
+    for(const auto* suffix:{"-wal","-shm","-journal"}){
+        auto sidecar=source;sidecar+=suffix;
+        if(Exists(sidecar))throw std::runtime_error("Staged database still has a sidecar");
+        auto targetSidecar=target;targetSidecar+=suffix;
+        if(Exists(targetSidecar))throw std::runtime_error("Existing database recovery sidecar retained; archive manually");
+    }
     std::error_code ec;fs::create_hard_link(source,target,ec);
     if(!ec) return;
 #ifdef _WIN32
@@ -93,16 +100,20 @@ std::vector<Fashion::Look> ParseFashion(const std::string& bytes) {
     return looks;
 }
 void VerifySnapshot(const Snapshot& actual,const Snapshot& expected) {
-    if(!ExactContent(Composable::ToJson(actual.loadouts),Composable::ToJson(expected.loadouts))||
+    if(actual.revision!=expected.revision||!ExactContent(Composable::ToJson(actual.loadouts),Composable::ToJson(expected.loadouts))||
        !ExactContent(FashionJson(actual.fashion),FashionJson(expected.fashion)))
         throw std::runtime_error("Native library round-trip verification failed");
 }
 
-Snapshot OpenOrMigrate(const Paths& paths) {
+std::unique_ptr<Repository> OpenOrMigrate(const Paths& paths,Snapshot& verified) {
     const auto target=paths.Library();
     if(Exists(target)) {
-        Repository db(target.u8string(),Mode::Existing);
-        return db.Read();
+        auto db=std::make_unique<Repository>(target.u8string(),Mode::Existing);
+        verified=db->Read();return db;
+    }
+    for(const auto* suffix:{"-wal","-shm","-journal"}){
+        auto sidecar=target;sidecar+=suffix;
+        if(Exists(sidecar))throw std::runtime_error("Existing database recovery sidecar retained; archive manually");
     }
     // Experimental storage cannot be mistaken for the user's original library.
     for(const char* name:{"loadouts_v3.json","loadouts_v3.previous.json"})
@@ -126,14 +137,14 @@ Snapshot OpenOrMigrate(const Paths& paths) {
     Scratch stage(target.parent_path());
     const auto candidate=stage.path/"library.db";
     {
-        Repository db(candidate.u8string(),Mode::Create);
+        Repository db(candidate.u8string(),Mode::Create,ExactFingerprint,true,Journal::Delete);
         const auto empty=db.Read();
         proposed.revision=db.Commit(empty,proposed);
         VerifySnapshot(db.Read(),proposed);
     }
     // Verify after closing/reopening, before either publishing or archiving.
     {
-        Repository db(candidate.u8string(),Mode::Existing);
+        Repository db(candidate.u8string(),Mode::Existing,ExactFingerprint,true,Journal::Delete);
         VerifySnapshot(db.Read(),proposed);
     }
     fs::path backup;
@@ -145,11 +156,8 @@ Snapshot OpenOrMigrate(const Paths& paths) {
                 throw std::runtime_error("Legacy library changed during migration; source files retained");
     }
     PublishNew(candidate,target);
-    Snapshot verified;
-    {
-        Repository db(target.u8string(),Mode::Existing);
-        verified=db.Read();VerifySnapshot(verified,proposed);
-    }
+    auto db=std::make_unique<Repository>(target.u8string(),Mode::Existing);
+    verified=db->Read();VerifySnapshot(verified,proposed);
     // The verified DB is now authoritative, even when empty. Remove source
     // files only when identical archived copies exist. A crash before removal
     // is harmless: future startup sees the initialized DB and never reimports.
@@ -160,7 +168,7 @@ Snapshot OpenOrMigrate(const Paths& paths) {
             // An inaccessible original remains untouched; never overwrite it.
         }
     }
-    return verified;
+    return db;
 }
 } // namespace
 
@@ -218,11 +226,14 @@ bool SplitLegacyExact(const Json& legacy,Composable::Document& output,std::strin
 bool Store::Open(const std::string& directory,std::string& error) {
     std::lock_guard<std::mutex> lock(mutex_);error.clear();
     if(loaded_&&directory_==directory) return true;
-    loaded_=false;directory_.clear();snapshot_=Snapshot{};
+    if(!CloseUnlocked(&error))return false;
     try {
-        auto verified=OpenOrMigrate(Paths(directory));
+        worker_=std::make_unique<Database::RepositoryWorker<Repository>>();
+        auto verified=worker_->Call([&](auto& db){
+            Snapshot snapshot;db=OpenOrMigrate(Paths(directory),snapshot);return snapshot;
+        });
         directory_=directory;snapshot_=std::move(verified);loaded_=true;return true;
-    } catch(const std::exception& e){error=e.what();return false;}
+    } catch(const std::exception& e){error=e.what();worker_.reset();return false;}
 }
 bool Store::Read(Snapshot& snapshot,std::string& error) {
     std::lock_guard<std::mutex> lock(mutex_);error.clear();
@@ -234,8 +245,7 @@ bool Store::Commit(const Snapshot& before,Snapshot after,std::string& error) {
     if(!loaded_){error="Native library is not open";return false;}
     if(before.revision!=snapshot_.revision){error="Library changed; reopen the edit";return false;}
     try {
-        Repository db(Paths(directory_).Library().u8string(),Mode::Existing,ExactFingerprint,false);
-        after.revision=db.Commit(snapshot_,after);
+        after.revision=worker_->Call([&](auto& db){return db->Commit(snapshot_,after);});
         snapshot_=std::move(after);return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
@@ -243,26 +253,40 @@ bool Store::Backup(const std::string& destination,std::string& error) {
     std::lock_guard<std::mutex> lock(mutex_);error.clear();
     if(!loaded_){error="Native library is not open";return false;}
     try {
+        worker_->Call([&](auto& db){
         const auto target=fs::u8path(destination);
         if(Exists(target))throw std::runtime_error("Backup already exists; choose a new filename");
         Scratch stage(target.has_parent_path()?target.parent_path():fs::current_path());
         const auto candidate=stage.path/"backup.db";
         {
-            Database::Connection src(Paths(directory_).Library().u8string(),Mode::ReadOnly,
-                Database::Connection::ExpectedSchema{kApplicationId,kSchemaVersion});
             Database::Connection out(candidate.u8string(),Mode::Create);
-            src.BackupTo(out);
+            db->BackupTo(out);
         }
         {
-            Repository verify(candidate.u8string(),Mode::Existing);
+            Repository verify(candidate.u8string(),Mode::Existing,ExactFingerprint,true,Journal::Delete);
             VerifySnapshot(verify.Read(),snapshot_);
         }
-        PublishNew(candidate,target);return true;
+        PublishNew(candidate,target);
+        });
+        return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
-void Store::Close() {
-    std::lock_guard<std::mutex> lock(mutex_);
+bool Store::CloseUnlocked(std::string* error){
+    bool ok=true;
+    if(worker_){
+        try{
+            ok=worker_->Call([](auto& db){return !db||db->Checkpoint();});
+            if(!ok&&error)*error="Library checkpoint blocked; committed WAL retained";
+        }catch(const std::exception& e){ok=false;if(error)*error=e.what();}
+        worker_.reset(); // drains and closes the connection on its owning thread
+    }
     loaded_=false;directory_.clear();snapshot_=Snapshot{};
+    return ok;
+}
+bool Store::Close(std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(error)error->clear();
+    return CloseUnlocked(error);
 }
 Store& RuntimeStore(){static Store store;return store;}
 

@@ -13261,7 +13261,8 @@ void AddonUnload() {
     SaveAchTrackerState();
     AlterEgo::GW2API::SaveItemNameCache();
     AlterEgo::FontManager::Shutdown();
-    AlterEgo::NativeLibrary::RuntimeStore().Close();
+    if(!AlterEgo::NativeLibrary::RuntimeStore().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Library checkpoint incomplete; committed database/WAL retained.");
     APIDefs = nullptr;
 }
 

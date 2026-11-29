@@ -29,11 +29,14 @@ class Repository {
 public:
     using Fingerprint = std::function<std::string(const Composable::Json&)>;
     explicit Repository(const std::string& utf8Path, Database::Connection::OpenMode mode,
-                        Fingerprint fingerprint = ExactFingerprint, bool verify = true);
+                        Fingerprint fingerprint = ExactFingerprint, bool verify = true,
+                        Database::Connection::JournalMode journal=Database::Connection::JournalMode::Wal);
     Repository(const Repository&) = delete;
     Repository& operator=(const Repository&) = delete;
 
     Snapshot Read();
+    bool Checkpoint(){return db_.Checkpoint();}
+    void BackupTo(Database::Connection& destination){db_.BackupTo(destination);}
     // Apply only changed rows and changed dependent records in one transaction.
     // A stale edit plan must be refreshed rather than silently overwrite data.
     std::int64_t Commit(const Snapshot& before, const Snapshot& after);
