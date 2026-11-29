@@ -135,7 +135,7 @@ Storage diagnostics tests cover missing paths without creation, read-only databa
 
 Portable graph merge tests include same-ID/different-name records, incompatible Skills ownership, reserved collision suffixes, and verified compatible Skills reuse.
 
-Native editing and migration also verify that aggregate edits cannot change an existing Loadout's profession, and that identical legacy Skills with missing or different professions remain independent.
+Native editing and migration verify that aggregate edits cannot change an existing Loadout's profession and that identical legacy Skills from different professions remain independent. External original-v2/current portable Base Build imports reject missing, unknown or mistyped profession without modifying the destination; Core and Revenant Stances-only legacy builds remain valid. In game verify failed link/AE2/relay/guide commits warn and retain submitted input, and chat-toast import does not dismiss or announce success on failure.
 
 Character cache coverage exercises native-only clean creation, native-only reads without experimental migration, exact account identity, unknown-account records, ordered equipment and build data, missing newly persisted fields, stale capture rejection and rollback on duplicate identity.
 

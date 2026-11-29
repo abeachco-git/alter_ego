@@ -172,12 +172,15 @@ bool SplitLegacyExact(const Json& legacy,Composable::Document& output,std::strin
     try {
         Composable::Document doc;
         if(!Composable::SplitLegacy(legacy,doc,error)) return false;
+        if(!Composable::ValidateImportedBaseProfessions(doc,error))return false;
         // Every SplitLegacy component belongs to exactly one imported loadout.
         // Same-profession skill context avoids sharing ambiguous empty bars.
         std::unordered_map<std::string,std::string> skillProfessions;
         for(const auto& l:doc.loadouts) {
             const auto* base=Composable::Find(doc,"base_build",l.refs.at("base_build"));
-            skillProfessions[l.refs.at("skills")]=base?base->data.value("profession",std::string()):"";
+            const auto skills=l.refs.find("skills");
+            // Revenant owns Stances, not an ordinary Skills component.
+            if(skills!=l.refs.end())skillProfessions[skills->second]=base?base->data.value("profession",std::string()):"";
         }
         for(auto& group:doc.components) {
             std::unordered_map<std::string,std::vector<size_t>> indexed;

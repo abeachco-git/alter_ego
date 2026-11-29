@@ -19,6 +19,30 @@ int case_native_portable(int,char**) {
     assert(!ParsePortableLibrary(oldGraph,rejected,error));
     PortableLibrary in;assert(ParsePortableLibrary(packet,in,error));
     assert(in.loadouts&&!in.fashion&&in.data.fashion.size()==1);
+    // External identity is required, but Core and incomplete builds are valid.
+    Json single;assert(Composable::ExportPortableLoadout(s.loadouts,"a",single,error));
+    const auto& base=*Composable::Find(s.loadouts,"base_build",s.loadouts.loadouts.front().refs.at("base_build"));
+    const auto component=Composable::ExportComponent("base_build",base);
+    Composable::Document destination;
+    assert(Composable::ImportPortableLoadout(destination,single,"core",error));
+    const auto prior=Composable::ToJson(destination);
+    const auto previous=ExportPortableLibrary(in.data,true,false);
+    for(const auto& invalid:Json::array({nullptr,"","Core","Unknown",7})){
+        auto graph=packet;auto link=single;auto part=component;auto flat=raw;
+        auto invalidate=[&](Json& data){
+            if(invalid.is_null())data.erase("profession");else data["profession"]=invalid;
+        };
+        for(auto& entry:graph["loadouts"]["components"]["base_build"])invalidate(entry["data"]);
+        invalidate(link["components"]["base_build"]["data"]);
+        invalidate(part["data"]);invalidate(flat);
+        assert(!ParsePortableLibrary(graph,in,error)&&!error.empty());
+        assert(ExportPortableLibrary(in.data,true,false)==previous);
+        assert(!ParsePortableLibrary(Json{{"builds",Json::array({flat})}},in,error)&&!error.empty());
+        assert(!Composable::ImportPortableLoadout(destination,link,"rejected",error)&&!error.empty());
+        assert(Composable::ToJson(destination)==prior);
+        std::string kind;Composable::Component imported;
+        assert(!Composable::ImportComponent(part,kind,imported,error)&&!error.empty());
+    }
     assert(Composable::Find(in.data.loadouts,"armor","unused"));
     Snapshot current;Fashion::Look different=look;different.name="Local";
     current.fashion.push_back(different);

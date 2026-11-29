@@ -311,6 +311,25 @@ inline bool PreserveSkillsProfession(const Json& prior,Json& draft,std::string& 
     }
     return true;
 }
+// External imports require an explicit canonical profession, not a complete
+// build or available public metadata. Do not apply this policy to live capture
+// or to reading existing native records.
+inline bool ValidateImportedProfession(const std::string& profession,std::string& error) {
+    return ProfessionMetadata::Code(profession)!=0 ||
+        Fail(error,"Imported Base Build requires a recognized profession.");
+}
+inline bool ValidateImportedBaseProfession(const Json& data,std::string& error) {
+    if(!data.is_object()||!data.contains("profession")||!data.at("profession").is_string())
+        return Fail(error,"Imported Base Build requires a recognized profession.");
+    return ValidateImportedProfession(data.at("profession").get_ref<const std::string&>(),error);
+}
+inline bool ValidateImportedBaseProfessions(const Document& doc,std::string& error) {
+    const auto group=doc.components.find("base_build");
+    if(group!=doc.components.end())for(const auto& part:group->second)
+        if(!ValidateImportedBaseProfession(part.data,error))return false;
+    return true;
+}
+
 inline bool Validate(const Document& doc, std::string& error) {
     error.clear();
     for (const auto& [kind, list] : doc.components) {
@@ -1962,6 +1981,7 @@ inline bool ImportComponent(const Json& input, std::string& kind,
         !Untrusted::DisplayText(input.at("name").get_ref<const std::string&>()))
         return Fail(error, "Invalid component type or name.");
     const Json& data = input.at("data");
+    if(parsedKind=="base_build"&&!ValidateImportedBaseProfession(data,error))return false;
     // A v3 component owns only its root fields. This makes exported pieces
     // assignable without causing duplicate root ownership during Resolve().
     for (auto it = data.begin(); it != data.end(); ++it) {

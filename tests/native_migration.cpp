@@ -35,14 +35,25 @@ int case_native_migration(int,char**) {
     auto second=first;second["id"]="b";second["name"]="B";
     // Identical payload alone is insufficient for legacy Skills consolidation.
     auto unknownA=first;unknownA["id"]="unknown-a";unknownA.erase("profession");
-    auto unknownB=unknownA;unknownB["id"]="unknown-b";
     auto other=first;other["id"]="other";other["profession"]="Engineer";
+    Json rev={{"id","rev"},{"name","Core Revenant"},{"profession","Revenant"},
+        {"legend_codes",Json::array({1,2})}};
     C::Document isolated;
-    assert(Native::SplitLegacyExact(Json{{"builds",Json::array({first,second,unknownA,unknownB,other})}},isolated,error));
-    assert(isolated.components.at("skills").size()==4);
+    const Json valid={{"builds",Json::array({first,second,other,rev})}};
+    assert(Native::SplitLegacyExact(valid,isolated,error));
+    assert(isolated.components.at("skills").size()==2);
     assert(isolated.loadouts[0].refs.at("skills")==isolated.loadouts[1].refs.at("skills"));
-    assert(isolated.loadouts[2].refs.at("skills")!=isolated.loadouts[3].refs.at("skills"));
-    assert(isolated.loadouts[4].refs.at("skills")!=isolated.loadouts[0].refs.at("skills"));
+    assert(isolated.loadouts[2].refs.at("skills")!=isolated.loadouts[0].refs.at("skills"));
+    assert(isolated.loadouts[3].refs.count("legends")&&!isolated.loadouts[3].refs.count("skills"));
+    const auto prior=C::ToJson(isolated);
+    auto reject=[&](const Json& build){
+        assert(!Native::SplitLegacyExact(Json{{"builds",Json::array({first,build})}},isolated,error));
+        assert(!error.empty()&&C::ToJson(isolated)==prior);
+    };
+    reject(unknownA);
+    for(const auto& invalid:Json::array({"","Core","Unknown",7,nullptr})){
+        auto bad=unknownA;bad["profession"]=invalid;reject(bad);
+    }
     Json legacy={{"builds",Json::array({first,second})}};
     AlterEgo::DecodedWardrobeLink w{};w.helm_skin=42;
     Json look={{"id","f"},{"name","Fashion"},{"wardrobe_link",AlterEgo::ChatLink::EncodeWardrobe(w)},

@@ -5774,6 +5774,16 @@ static bool ImportSharedBuild(const std::string& input, AlterEgo::SavedBuild& ou
     return false; // Not a recognized format
 }
 
+// Explicit external imports share the same admission and commit-result check.
+// Capture and ordinary Library creation continue to use AddSavedBuild directly.
+static int SaveImportedBuild(AlterEgo::SavedBuild build,std::string& error) {
+    error.clear();
+    if(!AlterEgo::Composable::ValidateImportedProfession(build.profession,error))return -1;
+    const int idx=AlterEgo::GW2API::AddSavedBuild(std::move(build));
+    if(idx<0)error="Could not save imported build.";
+    return idx;
+}
+
 // Decode a build chat link and create a SavedBuild
 static bool DecodeBuildLink(const std::string& link, const std::string& name,
                             AlterEgo::GameMode mode, AlterEgo::SavedBuild& out) {
@@ -6200,9 +6210,8 @@ static void RenderBuildToast() {
                 std::string ae2err;
                 if (ImportBuildFromAE2(g_BuildToast.ae2_code, sb, ae2err)) {
                     sb.name = buildName;
-                    AlterEgo::GW2API::AddSavedBuild(std::move(sb));
-                    imported = true;
-                    if (APIDefs) APIDefs->GUI_SendAlert("Full build imported from chat!");
+                    imported = SaveImportedBuild(std::move(sb),ae2err)>=0;
+                    if (APIDefs) APIDefs->GUI_SendAlert(imported?"Full build imported from chat!":ae2err.c_str());
                 } else if (ae2err.find("Loading") != std::string::npos) {
                     // Palette data still loading — don't dismiss, let user retry
                     if (APIDefs) APIDefs->GUI_SendAlert("Loading skill data... click Import again.");
@@ -6219,9 +6228,9 @@ static void RenderBuildToast() {
                     AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
                     if (APIDefs) APIDefs->GUI_SendAlert("Loading skill data... click Import again.");
                 } else if (DecodeBuildLink(g_BuildToast.chat_link, buildName, AlterEgo::GameMode::PvE, sb)) {
-                    AlterEgo::GW2API::AddSavedBuild(std::move(sb));
-                    imported = true;
-                    if (APIDefs) APIDefs->GUI_SendAlert("Build imported from chat!");
+                    std::string error;
+                    imported = SaveImportedBuild(std::move(sb),error)>=0;
+                    if (APIDefs) APIDefs->GUI_SendAlert(imported?"Build imported from chat!":error.c_str());
                 } else {
                     if (APIDefs) APIDefs->GUI_SendAlert("Failed to import build. Try again.");
                 }
@@ -10135,7 +10144,7 @@ static void PollBuildSource() {
     } else {
         // Optional user-provided import name overrides the page's full title.
         if (g_LibImportName[0]) build.name = g_LibImportName;
-        int idx = AlterEgo::GW2API::AddSavedBuild(std::move(build));
+        int idx = SaveImportedBuild(std::move(build),g_LibImportError);
         if (idx >= 0) {
             SelectLoadoutAt(idx);
             NavigateToLibraryCollection(0);
@@ -10147,8 +10156,6 @@ static void PollBuildSource() {
             if (APIDefs) APIDefs->GUI_SendAlert(
                 received.page.sourceUrl.find("metabattle.com") != std::string::npos
                     ? "MetaBattle build imported." : "Snow Crows build imported.");
-        } else {
-            g_LibImportError = "Could not save imported build.";
         }
     }
 }
@@ -12171,15 +12178,17 @@ static void RenderLibraryImportDialog() {
                     if (!name.empty()) sharedBuild.name = name;
                     sharedBuild.game_modes = g_LibImportModes;
                     sharedBuild.game_mode = g_LibImportModes.front();
-                    int newIdx = AlterEgo::GW2API::AddSavedBuild(std::move(sharedBuild));
-                    g_LibShowImport = false;
-                    ImGui::CloseCurrentPopup();
-                    g_LibImportBuf[0] = '\0';
-                    g_LibImportName[0] = '\0';
-                    g_LibImportError.clear();
-                    if (newIdx >= 0) { SelectLoadoutAt(newIdx); NavigateToLibraryCollection(0); }
-                    g_LibDetailsFetched = false;
-                    if (APIDefs) APIDefs->GUI_SendAlert("Shared build imported!");
+                    int newIdx = SaveImportedBuild(std::move(sharedBuild),g_LibImportError);
+                    if(newIdx>=0){
+                        g_LibShowImport = false;
+                        ImGui::CloseCurrentPopup();
+                        g_LibImportBuf[0] = '\0';
+                        g_LibImportName[0] = '\0';
+                        g_LibImportError.clear();
+                        SelectLoadoutAt(newIdx); NavigateToLibraryCollection(0);
+                        g_LibDetailsFetched = false;
+                        if (APIDefs) APIDefs->GUI_SendAlert("Shared build imported!");
+                    }
                 } else if (!sharedError.empty()) {
                     // Shared format detected but failed. If the failure is just
                     // that the palette is still loading, arm an auto-retry so
@@ -12217,15 +12226,17 @@ static void RenderLibraryImportDialog() {
                                     if (DecodeBuildLink(input, name,
                                             g_LibImportModes.front(), build)) {
                                         build.game_modes = g_LibImportModes;
-                                        int newIdx = AlterEgo::GW2API::AddSavedBuild(std::move(build));
-                                        g_LibShowImport = false;
-                                        ImGui::CloseCurrentPopup();
-                                        g_LibImportBuf[0] = '\0';
-                                        g_LibImportName[0] = '\0';
-                                        g_LibImportError.clear();
-                                        if (newIdx >= 0) { SelectLoadoutAt(newIdx); NavigateToLibraryCollection(0); }
-                                        g_LibDetailsFetched = false;
-                                        if (APIDefs) APIDefs->GUI_SendAlert("Build imported!");
+                                        int newIdx = SaveImportedBuild(std::move(build),g_LibImportError);
+                                        if(newIdx>=0){
+                                            g_LibShowImport = false;
+                                            ImGui::CloseCurrentPopup();
+                                            g_LibImportBuf[0] = '\0';
+                                            g_LibImportName[0] = '\0';
+                                            g_LibImportError.clear();
+                                            SelectLoadoutAt(newIdx); NavigateToLibraryCollection(0);
+                                            g_LibDetailsFetched = false;
+                                            if (APIDefs) APIDefs->GUI_SendAlert("Build imported!");
+                                        }
                                     } else {
                                         g_LibImportError = "Failed to decode build.";
                                     }
