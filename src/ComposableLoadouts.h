@@ -2121,53 +2121,50 @@ inline bool CaptureProfessionCompatible(const Document& doc,
     return true;
 }
 
-// Capturing over a shared Skills component is not a new independent import.
-// Validate each effective owner before replacing a recorded payload.
+// Live data is authoritative. Only the *destination* saved owner is
+// checked here; do not query catalog eligibility for reported skill IDs.
+// Exact third-spec identity also works when public specialization metadata
+// is unavailable. Verified equivalent core contexts can share ordinary Skills.
+inline bool CapturedOwnerContextMatches(const Json& captureBase,const Json& savedBase,
+    const SkillEliteContextLookup& context={}){
+    const auto profession=captureBase.value("profession",std::string());
+    if(profession.empty()||savedBase.value("profession",std::string())!=profession)return false;
+    const auto a=SkillEdit::ThirdSpecialization(captureBase),b=SkillEdit::ThirdSpecialization(savedBase);
+    if(a&&a==b)return true;
+    const auto left=BaseElite(captureBase,context),right=BaseElite(savedBase,context);
+    return left&&right&&*left==*right;
+}
 inline bool ValidateCapturedSkillsReplacement(const Document& doc,const std::string& id,const Json& captured,
-    const Json& captureBase,const Json&,const SkillEliteContextLookup& context,
-    const OrdinarySkillAdmission& allowed,std::string& error){
+    const Json& captureBase,const SkillEliteContextLookup& context,std::string& error){
     const auto* previous=Find(doc,"skills",id);
     if(!previous)return Fail(error,"Skills component not found.");
     const auto profession=StoredSkillsProfession(captured);
-    const auto elite=StoredSkillsElite(captured);
-    if(!elite||profession.empty()||BaseElite(captureBase,context)!=elite||
-        (StoredSkillsElite(previous->data)&&StoredSkillsElite(previous->data)!=elite))
-        return Fail(error,"Captured Skills specialization is unknown or differs from the saved component.");
+    const auto elite=StoredSkillsElite(captured),priorElite=StoredSkillsElite(previous->data);
+    if(profession.empty()||StoredSkillsProfession(previous->data)!=profession||
+        (elite&&priorElite&&*elite!=*priorElite))
+        return Fail(error,"Captured Skills belong to a different saved component context.");
     for(const auto& owner:doc.loadouts){
         if(DirectComponent(doc,owner,"skills")!=previous)continue;
         const auto* base=DirectComponent(doc,owner,"base_build");
-        const auto label="Loadout '"+owner.metadata.value("name",owner.id)+"': ";
-        if(!base||BaseElite(base->data,context)!=elite||base->data.value("profession",std::string())!=profession)
-            return Fail(error,label+"captured Skills specialization differs from its owner.");
-        if(!ValidateOrdinarySkillTransition(previous->data,captured,profession,elite,false,allowed,error))
-            return Fail(error,label+error);
+        if(!base||!CapturedOwnerContextMatches(captureBase,base->data,context))
+            return Fail(error,"Loadout '"+owner.metadata.value("name",owner.id)+"': captured Skills belong to a different owner context.");
     }
     return true;
 }
-
-// Recorded live replacement is not manual skill editing. All affected owners
-// must agree with the captured pair and verified specialization before reuse.
 inline bool ValidateCapturedStancesReplacement(const Document& doc,const std::string& id,
-    const Json& captured,const Json& replacement,const Json& captureBase,
-    const LegendEliteContextLookup& context,const LegendCanonical& canonical,std::string& error){
+    const Json& captured,const Json& replacement,const Json& captureBase,std::string& error){
     const auto* previous=Find(doc,"legends",id);
     if(!previous)return Fail(error,"Stances component not found.");
-    const auto pairs=replacement.value("legend_codes",Json::array());
-    const auto slots=SkillEdit::JsonCompanionSlots(pairs,255);
-    if(SkillEdit::QualifyLegends(slots,canonical).conflict)
-        return Fail(error,"Captured Stances contain conflicting choices.");
-    auto qualify=[&](const Json& base){
-        const auto elite=context?context(SkillEdit::ContextSpecializations(base)):std::nullopt;
-        for(size_t i=0;i<slots.values.size();++i)
-            if(slots.values[i]&&!SkillEdit::LegendSlotChoiceAllowed(slots,i,slots.values[i],{elite},canonical))return false;
-        return RecordedRevenantContextsMatch(replacement,captureBase,captured.value("legend_codes",Json::array()),base,pairs);
-    };
-    if(!qualify(captureBase))return Fail(error,"Captured stance configuration has incompatible or unverified context.");
+    // Never splice old pair choices into a newly retrieved bar.
+    if(SkillEdit::StancePayload(captured)!=SkillEdit::StancePayload(replacement))
+        return Fail(error,"Captured Stances must retain their reported configuration.");
+    const auto third=SkillEdit::ThirdSpecialization(captureBase);
     for(const auto& owner:doc.loadouts){
         if(DirectComponent(doc,owner,"legends")!=previous)continue;
         const auto* base=DirectComponent(doc,owner,"base_build");
-        if(!base||!qualify(base->data))
-            return Fail(error,"Loadout '"+owner.metadata.value("name",owner.id)+"': captured Stances have incompatible or unverified context.");
+        if(!base||base->data.value("profession",std::string())!="Revenant"||
+            SkillEdit::ThirdSpecialization(base->data)!=third)
+            return Fail(error,"Loadout '"+owner.metadata.value("name",owner.id)+"': captured Stances belong to a different owner context.");
     }
     return true;
 }

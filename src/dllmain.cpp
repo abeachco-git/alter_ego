@@ -7674,7 +7674,7 @@ static AlterEgo::SkillEdit::CompanionProjection LiveCompanionSlots(const AlterEg
 using StancePositionRenderer=std::function<void(size_t,size_t)>;
 static uint8_t RenderProfessionPairSection(bool legend,AlterEgo::SkillEdit::CompanionProjection& slots,
                                         bool editable,const std::vector<AlterEgo::SkillEdit::EliteContext>& contexts={},
-                                        const StancePositionRenderer& configuration={}) {
+                                        const StancePositionRenderer& configuration={},bool authoritativeLive=false) {
     auto& values=slots.values;
     ImGui::PushID(legend?"legend_pairs":"pet_pairs");
     if(legend)AlterEgo::GW2API::FetchLegendsAsync();
@@ -7693,7 +7693,7 @@ static uint8_t RenderProfessionPairSection(bool legend,AlterEgo::SkillEdit::Comp
     uint8_t changed=0;
     for(int env=0;env<2;++env){
         ImGui::TextDisabled("%s",env?"Aquatic":"Terrestrial");
-        if(CompanionPairConflict(legend,slots,env))
+        if(!authoritativeLive&&CompanionPairConflict(legend,slots,env))
             ImGui::TextColored(AlterEgo::UI::WarningText,"Duplicate companion choices");
         for(int i=0;i<2;++i){
             const int slot=env*2+i,other=env*2+1-i;
@@ -7889,7 +7889,7 @@ static void RenderCharacterPetsPanel(const AlterEgo::Character& ch){
     }
     ImGui::EndChild();
 }
-// Same cache-only validator for typed live/saved and resolved component views.
+// Cache-only context projection for saved configurations and manual edits.
 template<class Build>
 static nlohmann::json RevenantTypedContext(const Build& build,const AlterEgo::SkillEdit::CompanionProjection& slots){
     using J=nlohmann::json;
@@ -7906,12 +7906,6 @@ static nlohmann::json RevenantTypedContext(const AlterEgo::SavedBuild& build,con
     for(const auto* key:{"rev_stance_archive","rev_unresolved"})
         if(build.rev_stance_source.contains(key))result[key]=build.rev_stance_source.at(key);
     return result;
-}
-static nlohmann::json RevenantTypedContext(const AlterEgo::BuildTemplate& build,const AlterEgo::SkillEdit::CompanionProjection& slots){
-    auto projected=build;
-    AlterEgo::SkillEdit::ApplyRetrievedSkillProjection(projected.terrestrial_skills,AlterEgo::GW2API::ProjectLiveSkills(build,false));
-    AlterEgo::SkillEdit::ApplyRetrievedSkillProjection(projected.aquatic_skills,AlterEgo::GW2API::ProjectLiveSkills(build,true));
-    return RevenantTypedContext<AlterEgo::BuildTemplate>(projected,slots);
 }
 static void RenderRevenantContextWarnings(const nlohmann::json& raw,const std::string& owner={}){
     for(const auto& issue:AlterEgo::GW2API::RevenantContextWarnings(raw)){
@@ -7996,8 +7990,7 @@ static void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt) {
             ImGui::TextDisabled("Recorded template skills");
             RenderSkillBarPreview(AlterEgo::GW2API::ProjectLiveSkills(bt,env!=0).slots,ICON_SIZE,env!=0);
         }else ImGui::TextDisabled("Utility order not reported");
-    });
-    if(legend)RenderRevenantContextWarnings(RevenantTypedContext(bt,slots));
+    },true);
 }
 
 static const char* InfusionAttributeLabel(const std::string& attribute);
@@ -10998,16 +10991,11 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved) {
     const auto& result = cache.result;
     if(saved.profession=="Ranger"||saved.profession=="Revenant"){
         const bool legend=saved.profession=="Revenant";
-        const auto expected=saved.CompanionSlots(legend),observed=LiveCompanionSlots(live,legend);
-        if(legend){
-            RenderRevenantContextWarnings(RevenantTypedContext(saved,expected),"Saved");
-            RenderRevenantContextWarnings(RevenantTypedContext(live,observed),"Retrieved");
-        }
-        for(int env=0;env<2;++env){
-            const bool a=CompanionPairConflict(legend,expected,env),b=CompanionPairConflict(legend,observed,env);
-            if(a||b)ImGui::TextColored(AlterEgo::UI::WarningText,"%s duplicate companion choices (%s)",
-                env?"Aquatic":"Terrestrial",a&&b?"saved and retrieved":a?"saved":"retrieved");
-        }
+        const auto expected=saved.CompanionSlots(legend);
+        if(legend)RenderRevenantContextWarnings(RevenantTypedContext(saved,expected),"Saved");
+        for(int env=0;env<2;++env)
+            if(CompanionPairConflict(legend,expected,env))
+                ImGui::TextColored(AlterEgo::UI::WarningText,"%s duplicate companion choices (saved)",env?"Aquatic":"Terrestrial");
     }
 
     // One independently expandable section per v3 component; fields retain

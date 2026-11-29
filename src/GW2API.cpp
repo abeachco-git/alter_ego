@@ -3655,32 +3655,18 @@ namespace AlterEgo {
             if (!Composable::CaptureProfessionCompatible(doc, kind, componentId,
                     capture.profession, error)) return false;
             if(kind=="skills"&&!Composable::ValidateCapturedSkillsReplacement(doc,componentId,selected->second,
-                parts.at("base_build"),parts.at("legends").value("legend_codes",json::array()),
-                GW2API::QualifiedEliteId,CachedOrdinarySkillAdmission,error))return false;
-            if(Composable::IsCompanionKind(kind)){
-                json merged;
-                uint8_t explicitEmpties=0;
-                // This entry point captures a retrieved character tab.
-                // Only its new sparse legend payload can assert explicit API
-                // nulls; no historic padded array is promoted to live evidence.
-                if(kind=="legends"&&capture.legends_source_slots.is_array()){
-                    const auto slots=SkillEdit::JsonCompanionSlots(capture.legends_source_slots,255);
-                    for(size_t i=0;i<4;++i)if(slots.Known(i)&&!slots.values[i])explicitEmpties|=static_cast<uint8_t>(1u<<i);
-                }
-                if(!Composable::MergeCapturedCompanion(kind,existing->data,selected->second,merged,error,explicitEmpties))return false;
-                if(kind=="legends"){
-                    auto replacement=Composable::ReplaceCapturedFieldsPreservingExtensions(existing->data,selected->second);
-                    replacement["legend_codes"]=merged.at("legend_codes");
-                    Composable::MergeCapturedRevenantSkillEvidence(existing->data,replacement,
-                        capture.terrestrial_skills.empty_slots,capture.aquatic_skills.empty_slots,capture.rev_active_palettes);
-                    if(!Composable::ValidateCapturedStancesReplacement(doc,componentId,selected->second,replacement,
-                        parts.at("base_build"),GW2API::RevenantEliteContext,
-                        [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error))return false;
-                    return Composable::UpdateShared(doc,kind,componentId,replacement,error);
-                }
-                return Composable::UpdateShared(doc,kind,componentId,merged,error);
-            }
+                parts.at("base_build"),GW2API::QualifiedEliteId,error))return false;
             auto replacement=Composable::ReplaceCapturedFieldsPreservingExtensions(existing->data,selected->second);
+            if(kind=="legends"){
+                // Replace known source fields as one authoritative snapshot.
+                // Do not relabel old inactive/active evidence as newly retrieved.
+                for(const auto* field:{"rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved"})
+                    if(!selected->second.contains(field))replacement.erase(field);
+                if(!Composable::ValidateCapturedStancesReplacement(doc,componentId,selected->second,replacement,
+                    parts.at("base_build"),error))return false;
+            }
+            // Ranger pair capture is likewise a snapshot, not a manual
+            // selection or a merge with unrelated older companion slots.
             return Composable::UpdateShared(doc,kind,componentId,replacement,error);
         },kind=="base_build",nullptr,editError);
     }

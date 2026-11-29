@@ -545,13 +545,10 @@ int case_native_editing(int,char**) {
         candidate=mixed;assert(Composable::CopyEditedForLoadout(candidate,"order","legends","private-order","Private order",changed,error));
         assert(Composable::ValidateEditedRevenantContext(mixed,candidate,context,canonical,error,resolve));
     }
-    // Current captures/imports share only context-qualified recorded Stances.
+    // Captures trust the authoritative source, while replacement checks the saved destination context.
     {
         const auto context=[](const std::string&,const std::array<uint32_t,3>& ids)->std::optional<uint32_t>{
             return ids[2]?std::optional<uint32_t>(ids[2]):std::nullopt;
-        };
-        const auto admit=[](const std::string&,const char*,std::optional<uint32_t>,bool,uint32_t id){
-            return id==999?SkillEdit::ContextVerdict::Unknown:id==101?SkillEdit::ContextVerdict::Incompatible:SkillEdit::ContextVerdict::Compatible;
         };
         Json source={{"id","capture-a"},{"name","Capture A"},{"profession","Revenant"},
             {"specializations",Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}})},
@@ -575,10 +572,12 @@ int case_native_editing(int,char**) {
         assert(Composable::FindLoadout(independent,"capture-a")->refs.at("legends")==other);
         auto parts=Composable::Split(next,context);
         auto wrong=parts.at("legends");wrong["legend_codes"]={1,2};
-        auto elite=[](const std::array<uint32_t,3>&)->SkillEdit::EliteContext{return std::string("Herald");};
-        auto canonical=[](uint32_t id){return id;};
-        assert(!Composable::ValidateCapturedStancesReplacement(graph,first,parts.at("legends"),wrong,parts.at("base_build"),elite,canonical,error));
-        assert(Composable::ValidateCapturedStancesReplacement(graph,first,parts.at("legends"),parts.at("legends"),parts.at("base_build"),elite,canonical,error));
+        assert(!Composable::ValidateCapturedStancesReplacement(graph,first,parts.at("legends"),wrong,parts.at("base_build"),error));
+        assert(Composable::ValidateCapturedStancesReplacement(graph,first,parts.at("legends"),parts.at("legends"),parts.at("base_build"),error));
+        auto reported=parts.at("legends");reported["legend_codes"]={8,8};reported["skills"]["heal"]=999999;
+        assert(Composable::ValidateCapturedStancesReplacement(graph,first,reported,reported,parts.at("base_build"),error));
+        auto otherBase=parts.at("base_build");otherBase["specializations"][2]["id"]=60;
+        assert(!Composable::ValidateCapturedStancesReplacement(graph,first,reported,reported,otherBase,error));
         Json packet;assert(Composable::ExportPortableLoadout(graph,"capture-a",packet,error));
         assert(Composable::ImportPortableLoadout(graph,packet,"portable-same",error,context));
         assert(graph.loadouts.back().refs.at("legends")==first);
@@ -590,11 +589,12 @@ int case_native_editing(int,char**) {
         const auto id=graph.loadouts.back().refs.at("skills");
         parts=Composable::Split(ordinary,context);
         parts["skills"]["skills"]["heal"]=101;
-        assert(!Composable::ValidateCapturedSkillsReplacement(graph,id,parts.at("skills"),parts.at("base_build"),Json::array(),context,admit,error));
+        assert(Composable::ValidateCapturedSkillsReplacement(graph,id,parts.at("skills"),parts.at("base_build"),context,error));
         parts["skills"]["skills"]["heal"]=999;
-        assert(!Composable::ValidateCapturedSkillsReplacement(graph,id,parts.at("skills"),parts.at("base_build"),Json::array(),context,admit,error));
-        parts["skills"]["skills"]["heal"]=102;
-        assert(Composable::ValidateCapturedSkillsReplacement(graph,id,parts.at("skills"),parts.at("base_build"),Json::array(),context,admit,error));
+        assert(Composable::ValidateCapturedSkillsReplacement(graph,id,parts.at("skills"),parts.at("base_build"),context,error));
+        assert(Composable::ValidateCapturedSkillsReplacement(graph,id,parts.at("skills"),parts.at("base_build"),{},error));
+        auto different=parts.at("base_build");different["specializations"][2]["id"]=60;
+        assert(!Composable::ValidateCapturedSkillsReplacement(graph,id,parts.at("skills"),different,context,error));
     }
     // Recorded-source admission is bound to the original staged skill
     // context, not to a boolean indicating the editor's origin.
