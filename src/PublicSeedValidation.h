@@ -71,6 +71,56 @@ inline void SnapshotAt(Database::Connection& db,const char* key,int64_t first,in
     q.Bind(1,std::string(key));
     RequireSeed(q.Step()&&q.Integer(0)>=first&&q.Integer(0)<=last,"Invalid seed snapshot timestamp");
 }
+// Validate stored item observations without constructing an entire catalog in
+// memory. Use the same optional-field and upgrade classification as admission.
+inline void VerifyStoredItems(Database::Connection& db){
+    auto q=db.Prepare(R"SQL(
+SELECT i.id,i.type,i.default_skin,i.details,i.optional_metadata,
+       f.account_bound,f.soulbound,f.bind_on_use,u.kind
+FROM reference_items i JOIN native_item_flags f ON f.item_id=i.id
+LEFT JOIN public_upgrade_items u ON u.id=i.id
+ORDER BY i.id
+)SQL");
+    while(q.Step()){
+        Json row={{"id",q.Integer(0)},{"type",q.Text(1)}};
+        (void)ReferenceExtras::Unsigned(Json(q.Integer(2)));
+        if(!q.IsNull(3)){
+            auto details=Untrusted::Parse(q.Text(3),Untrusted::PublicApi);
+            RequireSeed(details.is_object(),"Invalid stored item details");
+            row["details"]=std::move(details);
+        }
+        RequireSeed(!q.IsNull(4),"Missing stored item source flags");
+        auto extras=Untrusted::Parse(q.Text(4),Untrusted::PublicApi);
+        RequireSeed(extras.is_object()&&extras==ReferenceExtras::ProjectItem(extras),"Invalid stored item optional metadata");
+        const auto flags=NativeInventory::ParseFlags(extras.at("flags"));
+        RequireSeed(q.Integer(5)==int(flags.accountBound)&&q.Integer(6)==int(flags.soulbound)&&
+                    q.Integer(7)==int(flags.bindOnUse),"Inconsistent stored item binding flags");
+        const auto kind=PublicCatalog::Kind(row);
+        RequireSeed(kind.empty()?q.IsNull(8):(!q.IsNull(8)&&q.Text(8)==kind),"Inconsistent stored upgrade kind");
+    }
+}
+inline void VerifyStoredCommerce(Database::Connection& db){
+    // The market opening index is not persisted. Validate exact mapped-name
+    // membership and ordinal structure, not an invented complete market index.
+    RequireSeed(db.Scalar("SELECT count(*) FROM commerce_item_name_ids n WHERE NOT EXISTS(SELECT 1 FROM commerce_skin_items c WHERE c.item_id=n.item_id)")==0,
+                "Unexpected Commerce name membership");
+    RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items c WHERE NOT EXISTS(SELECT 1 FROM commerce_item_name_ids n WHERE n.item_id=c.item_id)")==0,
+                "Missing Commerce name membership");
+    RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT skin_id FROM commerce_skin_items GROUP BY skin_id HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1)")==0,
+                "Invalid Commerce mapping ordinals");
+    RequireSeed(db.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE copper>2147483647")==0,
+                "Out of range Commerce vendor value");
+}
+inline void VerifyStoredCompanions(Database::Connection& db){
+    RequireSeed(db.Scalar("SELECT count(*) FROM public_pets p WHERE (p.skills_known=0 AND EXISTS(SELECT 1 FROM public_pet_skills s WHERE s.pet_id=p.id)) OR length(CAST(p.description AS BLOB))>8192")==0,
+                "Invalid stored pet evidence");
+    RequireSeed(db.Scalar("SELECT count(*) FROM public_legends l WHERE l.swap_skill>4294967295 OR (l.utilities_known=0 AND EXISTS(SELECT 1 FROM public_legend_utilities u WHERE u.code=l.code))")==0,
+                "Invalid stored legend evidence");
+    RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT pet_id FROM public_pet_skills GROUP BY pet_id HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>64)")==0,
+                "Invalid stored pet skill ordinals");
+    RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT code FROM public_legend_utilities GROUP BY code HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>64)")==0,
+                "Invalid stored legend utility ordinals");
+}
 inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     static constexpr std::array<const char*,14> baseKeys{{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups"}};
     RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
@@ -96,6 +146,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     RequireSeed(db.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&db.Scalar("SELECT count(*) FROM commerce_skin_items")>0,"Incomplete item mappings");
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items c WHERE c.ordinal<0 OR c.skin_id NOT BETWEEN 1 AND 4294967295 OR NOT EXISTS(SELECT 1 FROM public_item_index i WHERE i.id=c.item_id)")==0,"Invalid commerce mapping");
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper<0")==0,"Invalid vendor mapping");
+    VerifyStoredItems(db);VerifyStoredCommerce(db);VerifyStoredCompanions(db);
     const auto& legends=coverage.at("legends");
     ExactKeys(legends,{"ids","request_us","skill_ids","skills_request_us"});
     auto swaps=SeedIds(legends.at("skill_ids"));auto legendAt=RequestStamp(legends),swapAt=RequestStamp(legends,"skills_request_us");
