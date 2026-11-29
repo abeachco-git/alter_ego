@@ -197,7 +197,7 @@ CREATE TABLE private_observation_snapshots(
       OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-progression' AND field IN
       ('finishers','homestead_decorations','masteries','mastery_points','account_progression'))
       OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting','character-equipment','character-equipmenttabs','character-buildtabs') AND field IN
-      ('guild','title','last_modified','gender','level','age','deaths','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','active_build_tab','active_equipment_tab','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_tabs','equipment_tabs_summary','build_tabs','build_tabs_summary','bags_discovery'))),
+      ('guild','title','last_modified','gender','level','age','deaths','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','active_build_tab','active_equipment_tab','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_physical_summary','equipment_tabs','equipment_tabs_summary','build_tabs','build_tabs_summary','bags_discovery','pvp_summary'))),
     PRIMARY KEY(account,character,field)
 ) STRICT;
 CREATE TABLE private_observation_values(
@@ -223,7 +223,7 @@ CREATE TABLE private_observation_values(
 ) STRICT;
 -- Exact structured character source rows, not additional stock or a UI mirror.
 CREATE TABLE private_equipment_values(
-    account TEXT NOT NULL, character TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('equipment_physical','equipment_tabs','equipment_tabs_summary','build_tabs','build_tabs_summary','bags_discovery')),
+    account TEXT NOT NULL, character TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('equipment_physical','equipment_physical_summary','equipment_tabs','equipment_tabs_summary','build_tabs','build_tabs_summary','bags_discovery','pvp_summary')),
     tab INTEGER NOT NULL CHECK(tab>=0), row_ordinal INTEGER NOT NULL CHECK(row_ordinal>=-1),
     key TEXT NOT NULL CHECK(length(key) BETWEEN 1 AND 1024), ordinal INTEGER NOT NULL CHECK(ordinal>=-1),
     kind TEXT NOT NULL CHECK(kind IN ('null','array','object','number','text','boolean')),

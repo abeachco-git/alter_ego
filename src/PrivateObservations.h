@@ -351,6 +351,18 @@ inline bool CaptureEquipment(const std::string& root,const CharacterIdentity::Ad
 inline bool CaptureBuildTabs(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,int64_t stamp){
     return CaptureStructured(root,address,raw,"build_tabs","character-buildtabs",stamp,ProjectBuildTabs);
 }
+// A complete tab index must also include the body required by the normal
+// projection. A source-only partial observation never supersedes it.
+inline bool CompleteSummaryTabs(const Json& raw,CharacterScopes::Scope scope){
+    const auto* rows=CharacterBatch::Field(raw,scope);
+    if(!rows)return false;
+    const bool builds=scope==CharacterScopes::Builds;
+    for(const auto& row:*rows){
+        const auto it=row.find(builds?"build":"equipment");
+        if(it==row.end()||(builds?!it->is_object():!it->is_array()))return false;
+    }
+    return true;
+}
 // Partial combined lists are observations of the summary, not authoritative
 // replacements for complete independently fetched tab sets. The existing
 // completeness policy classifies them without changing admission/freshness.
@@ -358,20 +370,24 @@ inline bool CaptureSummaryStructures(const std::string& root,const CharacterIden
         const Json& raw,int64_t stamp,bool discovery){
     bool ok=true;
     if(raw.contains("build_tabs")){
-        const bool complete=CharacterBatch::Field(raw,CharacterScopes::Builds)!=nullptr;
+        const bool complete=CompleteSummaryTabs(raw,CharacterScopes::Builds);
         ok=CaptureStructured(root,address,raw.at("build_tabs"),complete?"build_tabs":"build_tabs_summary",
             "character-summary",stamp,ProjectBuildTabs)&&ok;
     }
     if(raw.contains("equipment_tabs")){
-        const bool complete=CharacterBatch::Field(raw,CharacterScopes::Tabs)!=nullptr;
+        const bool complete=CompleteSummaryTabs(raw,CharacterScopes::Tabs);
         ok=CaptureStructured(root,address,raw.at("equipment_tabs"),complete?"equipment_tabs":"equipment_tabs_summary",
-            "character-summary",stamp,[](const Json& j){return ProjectEquipment(j,true);})&&ok;
+            "character-summary",stamp,[&](const Json& j){return ProjectEquipment(j,true,!complete);})&&ok;
     }
     // Normal summary storage uses the broker's existing atomic inventory
     // publisher; discovery never enters that broker or advances its scopes.
-    if(discovery&&raw.contains("equipment"))
-        ok=CaptureStructured(root,address,raw.at("equipment"),"equipment_physical","character-summary",stamp,
-            [](const Json& j){return ProjectEquipment(j,false);})&&ok;
+    if(raw.contains("equipment_pvp"))
+        ok=CaptureStructured(root,address,raw.at("equipment_pvp"),"pvp_summary","character-summary",stamp,ProjectPvp)&&ok;
+    if(discovery&&raw.contains("equipment")){
+        const auto& physical=raw.at("equipment");
+        ok=CaptureStructured(root,address,physical,physical.is_null()?"equipment_physical_summary":"equipment_physical",
+            "character-summary",stamp,[](const Json& j){return ProjectEquipment(j,false,true);})&&ok;
+    }
     if(discovery&&raw.contains("bags"))
         ok=CaptureStructured(root,address,raw.at("bags"),"bags_discovery","character-summary",stamp,ProjectDiscoveredBags)&&ok;
     return ok;

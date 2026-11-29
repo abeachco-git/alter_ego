@@ -1852,6 +1852,18 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs'")==96);
         assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='equipment_tabs'")==96);
         assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='bags_discovery'")==95);
+        auto partial=combined;partial["build_tabs"][0]["build"]=nullptr;
+        partial["equipment_tabs"][0].erase("equipment");
+        partial["equipment"]=nullptr;partial["equipment_pvp"]=nullptr;
+        assert(P::CaptureCharacter(root,address,partial,97,true,true));
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs'")==96);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='equipment_tabs'")==96);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs_summary' AND key='build' AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical_summary' AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='pvp_summary' AND key='equipment_pvp' AND kind='null'")==1);
+        auto absent=raw;absent.erase("equipment_pvp");
+        assert(P::CaptureCharacter(root,address,absent,98,true,true));
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='pvp_summary'")==97);
         assert(P::CaptureBuildTabs(root,address,J::array(),97));
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs'")==1);
         assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs'")==97);
@@ -1869,6 +1881,8 @@ int case_database_core(int, char**) {
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Inventory);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical'")==0);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='bags_discovery'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical_summary'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='pvp_summary'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
         assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);

@@ -235,10 +235,25 @@ inline void EquipmentRows(EquipmentValues& out,int64_t tab,const Json& items){
         ++row;
     }
 }
-inline EquipmentValues ProjectEquipment(const Json& raw,bool tabs){
+inline void PvpSourceFields(EquipmentValues& out,int64_t tab,const Json& p){
+    if(ObjectMarker(out,tab,-1,"equipment_pvp",p)){
+        for(auto key:{"amulet","rune","relic"})EquipmentField(out,tab,-1,p,key,"id","equipment_pvp.");
+        EquipmentList(out,tab,-1,p,"sigils","equipment_pvp.");
+    }
+}
+inline EquipmentValues ProjectPvp(const Json& raw){
+    EquipmentValues out;PvpSourceFields(out,0,raw);return out;
+}
+inline EquipmentValues ProjectEquipment(const Json& raw,bool tabs,bool partial=false){
     EquipmentValues out;
-    if(!tabs){EquipmentRows(out,0,raw);return out;}
-    if(!ArrayMarker(out,0,-1,"equipment_tabs",raw,256))return out;
+    if(!tabs){
+        if(partial&&raw.is_null()){EquipmentScalar(out,0,-1,"equipment",raw,"id");return out;}
+        EquipmentRows(out,0,raw);return out;
+    }
+    if(!ArrayMarker(out,0,-1,"equipment_tabs",raw,256)){
+        if(!partial)throw std::runtime_error("Invalid complete equipment tabs");
+        return out;
+    }
     std::set<int64_t> seen;
     int64_t ordinal=0;
     for(const auto& tab:raw){
@@ -248,16 +263,8 @@ inline EquipmentValues ProjectEquipment(const Json& raw,bool tabs){
         EquipmentField(out,id,-1,tab,"name","text");EquipmentField(out,id,-1,tab,"is_active","boolean");
         if(tab.contains("equipment")&&ArrayMarker(out,id,-1,"equipment",tab.at("equipment"),4096))
             EquipmentRows(out,id,tab.at("equipment"));
-        if(tab.contains("equipment_pvp")){
-            const auto& p=tab.at("equipment_pvp");
-            if(p.is_null())EquipmentScalar(out,id,-1,"equipment_pvp",p,"id");
-            else{
-                if(!p.is_object())throw std::runtime_error("Invalid PvP equipment");
-                out.push_back({id,-1,-1,"equipment_pvp","object",{},{}});
-                for(auto key:{"amulet","rune","relic"})EquipmentField(out,id,-1,p,key,"id","equipment_pvp.");
-                EquipmentList(out,id,-1,p,"sigils","equipment_pvp.");
-            }
-        }
+        else if(!partial)throw std::runtime_error("Missing complete equipment tab body");
+        if(tab.contains("equipment_pvp"))PvpSourceFields(out,id,tab.at("equipment_pvp"));
     }
     return out;
 }
