@@ -35,7 +35,11 @@ inline constexpr AccountCollectionPolicy AccountCollections[]={
     {"emotes",true,4096},{"home_nodes",true,4096},{"home_cats",false,100000},
     {"account_recipes",false,100000},{"homestead_glyphs",true,4096}
 };
+// Existing authenticated skin ownership is not an additional-acquisition
+// dataset. Its display cache also contains optimistic local unlock events.
+inline constexpr AccountCollectionPolicy VerifiedSkinOwnership{"skin_ownership",false,100000};
 inline const AccountCollectionPolicy& CollectionPolicy(const std::string& field){
+    if(field==VerifiedSkinOwnership.field)return VerifiedSkinOwnership;
     for(const auto& policy:AccountCollections)if(field==policy.field)return policy;
     throw std::runtime_error("Unknown account collection");
 }

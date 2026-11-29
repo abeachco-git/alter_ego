@@ -5,6 +5,7 @@
 #include "SkinDataCache.h"
 #include "SkinCache.h"
 #include "NativeAccounts.h"
+#include "PrivateObservations.h"
 #include "RefreshPolicy.h"
 #include <map>
 
@@ -140,6 +141,12 @@ namespace Skinventory {
                 snapshot.fetchedAt=static_cast<int64_t>(s_last_success_time);
                 snapshot.ids.insert(s_owned_skins.begin(),s_owned_skins.end());
             }
+            // Retain the exact authenticated response separately from the
+            // UI's optimistic local unlock marks. The existing account/epoch
+            // gate above qualified this response; no new retrieval or age.
+            (void)AlterEgo::Cache::PrivateObservations::CaptureAccountCollection(
+                AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),account,
+                AlterEgo::Cache::PrivateObservations::VerifiedSkinOwnership.field,result.data,result.observedUs);
             if(!PersistOwnership(s_data_dir,account,snapshot)){
                 std::lock_guard<std::mutex> lock(s_mutex);
                 if(accountEpoch==epoch&&s_account_name==account)s_status_message="Ownership retrieved; cache write failed.";

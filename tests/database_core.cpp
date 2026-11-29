@@ -1719,6 +1719,22 @@ int case_database_core(int, char**) {
         assert(empty&&empty->observedUs==204&&empty->members.empty());
         assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE account='A' AND character='' AND field='account_recipes'")==0);
         assert(!P::ReadAccountCollection(db,"C","account_recipes"));
+        // Existing UI skin ownership can include locally marked unlocks;
+        // these never become authenticated source membership.
+        const auto skinField=P::VerifiedSkinOwnership.field;
+        assert(P::CaptureAccountCollection(root,"A",skinField,J::array({22,11}),205));
+        assert(P::CaptureAccountCollection(root,"B",skinField,J::array({44}),205));
+        AlterEgo::Cache::OwnershipSnapshot optimistic;optimistic.fetchedAt=206;optimistic.ids={11,22,99};
+        assert(AlterEgo::Cache::WriteOwnership(root,"A",optimistic));
+        auto skinSource=P::ReadAccountCollection(db,"A",skinField);
+        assert(skinSource&&skinSource->observedUs==205&&skinSource->members.size()==2&&skinSource->members[0].number==22);
+        assert(AlterEgo::Cache::ReadOwnership(root,"A")->ids.count(99)==1);
+        assert(P::CaptureAccountCollection(root,"A",skinField,J::array({99}),204));
+        assert(!P::CaptureAccountCollection(root,"A",skinField,J::array({99,99}),206));
+        assert(P::ReadAccountCollection(db,"A",skinField)->members.size()==2);
+        assert(P::CaptureAccountCollection(root,"A",skinField,J::array(),206));
+        assert(P::ReadAccountCollection(db,"A",skinField)->members.empty());
+        assert(P::ReadAccountCollection(db,"B",skinField)->members.size()==1);
         // Rich endpoint snapshots share the same private owner and watermark.
         auto progress=[&](const std::string& account,const std::string& field,const J& value,int64_t stamp){
             return P::CaptureAccountProgress(root,account,field,value,stamp);
@@ -1923,6 +1939,9 @@ int case_database_core(int, char**) {
         assert(!P::ReadAccountCollection(db,"A","account_recipes"));
         assert(!P::ReadAccountCollection(db,"A","homestead_glyphs"));
         assert(!P::ReadAccountCollection(db,"B","account_recipes"));
+        assert(!P::ReadAccountCollection(db,"A",skinField));
+        assert(!P::ReadAccountCollection(db,"B",skinField));
+        assert(!AlterEgo::Cache::ReadOwnership(root,"A"));
         for(const auto& [field,payload]:rich)assert(!readProgress("A",field));
         assert(!readProgress("B","account_progression"));
         assert(db.Scalar("SELECT count(*) FROM private_observation_values")==0);

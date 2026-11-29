@@ -193,7 +193,7 @@ CREATE TABLE private_observation_snapshots(
     CHECK((character='' AND binding_id=0 AND binding_revision=0 AND source='account' AND field IN
       ('name','created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
       OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-collection' AND field IN
-      ('mount_types','mount_skins','gliders','minis','outfits','dyes','titles','novelties','jadebots','skiffs','mailcarriers','emotes','home_nodes','home_cats','account_recipes','homestead_glyphs'))
+      ('mount_types','mount_skins','gliders','minis','outfits','dyes','titles','novelties','jadebots','skiffs','mailcarriers','emotes','home_nodes','home_cats','account_recipes','homestead_glyphs','skin_ownership'))
       OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-progression' AND field IN
       ('finishers','homestead_decorations','masteries','mastery_points','account_progression'))
       OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting','character-equipment','character-equipmenttabs','character-buildtabs') AND field IN
