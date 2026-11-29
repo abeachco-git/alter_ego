@@ -50,12 +50,20 @@ inline std::string Kind(const Json& row) {
     }
     return {};
 }
+// A real public item can have an explicitly empty localized name. Identity
+// coverage is independent of whether a row is suitable for a named picker.
+inline uint32_t ItemIdentity(const Json& row){
+    const auto id=Id(row.at("id"));
+    if(!row.contains("name")||!row.at("name").is_string())
+        throw std::runtime_error("Invalid item name field ID "+std::to_string(id));
+    return id;
+}
 inline void ValidateBatch(const Json& rows,const std::set<uint32_t>& expected) {
     if(!rows.is_array())throw std::runtime_error("Invalid item batch");
     std::set<uint32_t> seen;
     for(const auto& row:rows) {
-        const auto id=Id(row.at("id"));
-        if(row.at("name").get<std::string>().empty()||!seen.insert(id).second||!expected.count(id))
+        const auto id=ItemIdentity(row);
+        if(!seen.insert(id).second||!expected.count(id))
             throw std::runtime_error("Invalid item row ID "+std::to_string(id));
         (void)Kind(row);
     }
@@ -90,8 +98,8 @@ inline void StoreUpgrades(Database::Connection& db,const std::set<uint32_t>& ids
     if(stamp<Fresh(db,"public_upgrades"))throw std::runtime_error("Older upgrade catalog");
     std::set<uint32_t> seen;std::set<std::string> kinds;
     for(const auto& row:rows) {
-        auto id=Id(row.at("id"));auto kind=Kind(row);
-        if(!ids.count(id)||kind.empty()||!seen.insert(id).second||row.at("name").get<std::string>().empty())
+        auto id=ItemIdentity(row);auto kind=Kind(row);
+        if(!ids.count(id)||kind.empty()||!seen.insert(id).second)
             throw std::runtime_error("Invalid upgrade catalog row");
         kinds.insert(kind);
     }
@@ -362,6 +370,7 @@ inline Snapshot Read(Database::Connection& db) {
     auto items=db.Prepare("SELECT i.id,i.name,i.description,i.details,u.kind,i.rarity,i.type FROM public_upgrade_items u JOIN reference_items i ON i.id=u.id ORDER BY i.name,i.id");
     while(items.Step()){
         const auto id=static_cast<uint32_t>(items.Integer(0));out.upgradeIds.insert(id);
+        if(items.Text(1).empty())continue; // Keep discovery membership, not a blank picker entry.
         auto details=items.IsNull(3)?Json::object():Json::parse(items.Text(3));
         out.entries.push_back({items.Text(1),Summary(details,items.Text(2),items.Text(6),items.Text(5)),items.Text(4),items.Text(5),id});
     }

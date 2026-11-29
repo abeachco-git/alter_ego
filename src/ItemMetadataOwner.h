@@ -83,8 +83,8 @@ inline Json Validate(const std::vector<uint32_t>& ids,const Json& raw){
     const std::set<uint32_t> expected(ids.begin(),ids.end());
     std::set<uint32_t> seen;
     for(const auto& row:raw){
-        const auto id=Cache::ReferenceId(row.at("id"));
-        if(!id||!expected.count(id)||!seen.insert(id).second||row.at("name").get<std::string>().empty())
+        const auto id=PublicCatalog::ItemIdentity(row);
+        if(!expected.count(id)||!seen.insert(id).second)
             throw std::runtime_error("Invalid item response identity ID "+std::to_string(id));
     }
     return raw;

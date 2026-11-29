@@ -102,6 +102,13 @@ int case_database_core(int, char**) {
         const auto incomplete=I::Await(*partial);assert(incomplete.rows.size()==1&&incomplete.stamps.count(6));
         bool rejected=false;try{AlterEgo::PublicCatalog::ValidateBatch(incomplete.rows,{6,7});}catch(...){rejected=true;}assert(rejected);
         partial.reset();
+        auto unnamed=I::Admit({63366,63367},I::Demand::InitialDiscovery,true);
+        I::Fetch(*unnamed,[](const std::string&){return Skinventory::HttpResponse{200,R"([{"id":63366,"name":"","type":"UpgradeComponent","details":{"type":"Rune"}},{"id":63367,"name":"","type":"CraftingMaterial"}])",true};},save,adopt);
+        const auto unknown=I::Await(*unnamed);assert(unknown.failure.empty()&&unknown.rows.size()==2&&persisted.count(63366)&&!persisted.count(63367));
+        AlterEgo::PublicCatalog::ValidateBatch(unknown.rows,{63366,63367});unnamed.reset();
+        for(const auto& bad:{J{{"id",63366}},J{{"id",63366},{"name",nullptr}},J{{"id",63366},{"name",7}}}){
+            bool invalidName=false;try{I::Validate({63366},J::array({bad}));}catch(...){invalidName=true;}assert(invalidName);
+        }
         auto abandoned=I::Admit({8},I::Demand::Details,true);
         auto joined=I::Admit({8},I::Demand::Discovery,true);
         abandoned.reset();assert(I::Await(*joined).rows.empty()&&!R::InspectId(I::Dataset,8).pending);
@@ -391,6 +398,22 @@ int case_database_core(int, char**) {
         failed=false;
         try{DB::Transaction tx(db);P::StoreObjectives(db,{},200);tx.Commit();}catch(...){failed=true;}
         assert(failed&&P::Read(db).objectives.size()==1);
+        // Separate database exercises initial and incremental membership without changing other fixture counts.
+        {
+            DB::Connection emptyNames(temp.path("public-catalog-unnamed.db"),DB::Connection::OpenMode::Create);
+            AlterEgo::Cache::Initialize(emptyNames);
+            auto withUnnamed=rows;withUnnamed.push_back(P::Json{{"id",63366},{"name",""},{"type","UpgradeComponent"},{"details",{{"type","Rune"}}}});
+            const std::set<uint32_t> index={1,2,3,4,5,6,63366};
+            {DB::Transaction tx(emptyNames);P::StoreUpgrades(emptyNames,index,withUnnamed,100);tx.Commit();}
+            auto snapshot=P::Read(emptyNames);assert(snapshot.entries.size()==5&&snapshot.upgradeIds.count(63366)&&snapshot.index==index);
+            auto renamed=withUnnamed;renamed.back()["name"]="Named rune";
+            {DB::Transaction tx(emptyNames);P::StoreIncrementalItems(emptyNames,index,renamed,false,true,200);tx.Commit();}
+            assert(P::Read(emptyNames).entries.size()==6);
+            P::Json accepted=P::Json::array();
+            {DB::Transaction tx(emptyNames);P::StoreIncrementalItems(emptyNames,index,withUnnamed,false,true,300,nullptr,&accepted);tx.Commit();}
+            assert(P::Read(emptyNames).entries.size()==6&&P::Read(emptyNames).upgradeIds.count(63366));
+            bool retained=false;for(const auto& row:accepted)if(row.at("id")==63366){assert(row.at("name")=="Named rune");retained=true;}assert(retained);
+        }
     }
     {
         namespace R=AlterEgo::ExternalResource;

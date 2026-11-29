@@ -42,7 +42,7 @@ ON CONFLICT(id) DO UPDATE SET
  chat_link=excluded.chat_link,default_skin=excluded.default_skin,details=excluded.details,complete=1,
  verified_at=excluded.verified_at,optional_metadata=excluded.optional_metadata
 WHERE reference_items.complete=0 OR excluded.verified_at>reference_items.verified_at
-RETURNING id
+RETURNING id,name
 )SQL");
         auto flagWatermark=db.Prepare(RecordWatermarkSql);
         auto flags=db.Prepare("INSERT INTO native_item_flags VALUES(?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET account_bound=excluded.account_bound,soulbound=excluded.soulbound,bind_on_use=excluded.bind_on_use");
@@ -63,7 +63,7 @@ RETURNING id
             const auto extras=ReferenceExtras::ProjectItem(row);
             if(extras.empty())q.BindNull(11);else q.Bind(11,extras.dump());
             if(q.Step()){
-                if(accepted){auto projected=row;projected["verified_at"]=verified;accepted->push_back(std::move(projected));}
+                if(accepted){auto projected=row;projected["name"]=q.Text(1);projected["verified_at"]=verified;accepted->push_back(std::move(projected));}
                 if(q.Step())throw std::runtime_error("Unexpected duplicate item result");
             }
             q.Reset();
