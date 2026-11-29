@@ -84,15 +84,20 @@ static void RenderComponentSkillSpecialization(ComponentJson& data,const std::st
     }
     const auto spec=ComponentUIElite("skills",data);
     const std::string label=selected?(*selected?(spec?spec->name:"Unverified specialization"):"Core "+profession):"Choose specialization...";
-    ImGui::TextUnformatted("Specialization");ImGui::SetNextItemWidth(210);
-    if(UI::BeginCombo("##component_skills_elite",label.c_str())){
-        if(UI::SelectableOption(("Core "+profession).c_str(),selected&&!*selected))data["skills_elite_id"]=0;
+    ImGui::TextUnformatted("Specialization");
+    const float width=std::min(210.f,ImGui::GetContentRegionAvail().x);
+    if(BeginProfessionIdentityCombo("##component_skills_elite",label,profession,IdentityEliteIcon(spec),width)){
+        UI::MenuSectionHeading("CORE");
+        if(SelectProfessionIdentityEntry("##core",selected&&!*selected,profession,"Core "+profession,0,ImGuiSelectableFlags_None,{},true))data["skills_elite_id"]=0;
+        ImGui::Separator();UI::MenuSectionHeading("ELITE SPECIALIZATIONS");
         for(const auto id:ids){
             const auto info=GW2API::GetSpecInfo(id);
             if(!info||!info->elite||info->profession!=profession||info->name.empty())continue;
-            auto* icon=IconManager::GetIcon(2000000u+id);
-            if(icon&&icon->Resource){const float size=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(size,size));ImGui::SameLine();}
-            if(UI::SelectableOption(info->name.c_str(),selected&&*selected==id))data["skills_elite_id"]=id;
+            ImGui::PushID(static_cast<int>(id));
+            if(SelectProfessionIdentityEntry("##elite",selected&&*selected==id,profession,info->name,
+                IdentityEliteIcon(info),ImGuiSelectableFlags_None,{},true))data["skills_elite_id"]=id;
+            NameOptionContext(info->name);
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }

@@ -302,33 +302,9 @@ static std::string ComponentUIProfessionName(const std::string& kind,const Compo
 // profession artwork and name use the existing shared entry renderer.
 static bool ComponentUISelectable(const std::string& kind,const ComponentJson& item,
     const std::string& trailing,const std::string& stableId,bool selected,bool defaultFocus=false){
-    namespace UI=AlterEgo::UI;
     const auto profession=ComponentUIProfession(kind,item.at("data"),item.value("id",std::string()));
-    const auto visible=ComponentUIProfessionName(kind,item);
-    const bool withIcon=!profession.empty()&&(kind=="skills"||kind=="base_build"||AlterEgo::Composable::IsCompanionKind(kind));
-    const auto origin=ImGui::GetCursorScreenPos();
-    const float height=withIcon?std::max(20.f,ImGui::GetTextLineHeight()):ImGui::GetTextLineHeight();
-    const bool clicked=ImGui::Selectable(stableId.c_str(),selected,0,ImVec2(0,height));
-    bool clipped=false;
-    if(ImGui::IsItemVisible()){
-        auto* draw=ImGui::GetWindowDrawList();
-        const auto min=ImGui::GetItemRectMin();
-        const auto max=ImGui::GetItemRectMax();
-        if(withIcon){
-            const auto elite=ComponentUIElite(kind,item.at("data"));
-            clipped=DrawProfessionCharacterEntry(draw,min,max,profession,visible,
-                nullptr,false,elite?2000000u+elite->id:0u,true,trailing);
-        }else{
-            // Native selectable adds half-spacing to its hit rect; anchor
-            // plain text to the actual content origin, not that padding.
-            clipped=UI::DrawBoundedRowLabel(draw,ImVec2(origin.x,min.y),
-                ImVec2(std::max(origin.x, max.x-6.f),max.y),
-                ImGui::GetColorU32(ImGuiCol_Text),visible,trailing);
-        }
-    }
-    if(defaultFocus&&selected)ImGui::SetItemDefaultFocus();
-    if(clipped&&ImGui::IsItemHovered())UI::Hint(visible.c_str());
-    return clicked;
+    return SelectProfessionIdentityEntry(stableId.c_str(),selected,profession,ComponentUIProfessionName(kind,item),
+        IdentityEliteIcon(ComponentUIElite(kind,item.at("data"))),ImGuiSelectableFlags_None,trailing,defaultFocus);
 }
 static void RenderComponentProfessionLabel(const std::string& profession,const std::shared_ptr<const AlterEgo::SpecializationInfo>& elite={}){
     if(profession.empty()){ImGui::TextDisabled("Profession unknown");return;}
@@ -338,14 +314,15 @@ static void RenderComponentProfessionLabel(const std::string& profession,const s
     RenderProfessionCharacterName(elite?elite->name:profession,profession);
 }
 template<class Choose> static void RenderComponentProfessionChoice(const std::string& profession,Choose choose,bool ordinarySkills=false){
-    ImGui::TextUnformatted("Profession");ImGui::SetNextItemWidth(210);
-    if(AlterEgo::UI::BeginCombo("##component_profession",profession.empty()?"Choose profession...":profession.c_str())){
+    ImGui::TextUnformatted("Profession");
+    const float width=std::min(210.f,ImGui::GetContentRegionAvail().x);
+    if(BeginProfessionIdentityCombo("##component_profession",profession.empty()?"Choose profession...":profession,profession,0,width)){
         for(const auto& candidate:AlterEgo::ProfessionMetadata::Names()){
             if(ordinarySkills&&candidate=="Revenant")continue;
-            const auto icon=GetProfessionIconId(candidate);
-            auto* texture=icon?AlterEgo::IconManager::GetIcon(icon):nullptr;
-            if(texture&&texture->Resource){const float size=ImGui::GetTextLineHeight();ImGui::Image(texture->Resource,ImVec2(size,size));ImGui::SameLine();}
-            if(AlterEgo::UI::SelectableOption(candidate.c_str(),profession==candidate))choose(candidate);
+            ImGui::PushID(candidate.c_str());
+            if(SelectProfessionIdentityEntry("##profession",profession==candidate,candidate,candidate,0,ImGuiSelectableFlags_None,{},true))choose(candidate);
+            NameOptionContext(candidate);
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }
@@ -911,9 +888,12 @@ static void RenderComponentUIEditor() {
                     ImGui::GetFrameHeightWithSpacing() * static_cast<float>(visibleMatches.size()) + 4.0f)), false)) {
                 for (const auto& match : visibleMatches) {
                     ImGui::PushID(match.id.c_str());
-                    ImGui::Text("%s (%lld uses)", match.name.c_str(), static_cast<long long>(match.users));
+                    const auto* part=ComponentUIFind(ComponentUISnapshot(),matchedKind,match.id);
+                    const auto label=part?ComponentUIProfessionName(matchedKind,*part):match.name;
+                    ImGui::TextWrapped("%s [%d Loadouts]",label.c_str(),ComponentUIEffectiveLoadoutCount(matchedKind,match.id));
+                    if(part)NameOptionContext(part->value("name",match.name));
                     if (g_ComponentEditorMode == "create" || g_ComponentEditorMode == "copy_for_loadout") {
-                        ImGui::SameLine();
+                        // Keep the action below the wrapped identity at narrow widths.
                         if (RenderActionButton("Use Existing##component_editor") && !childOpen && stanceReview.is_array() && ComponentUIEditorCanCommit()) {
                             if (g_ComponentEditorMode == "create") {
                                 ComponentUIOpenLibrary(g_ComponentEditorKind, match.id);
@@ -1185,9 +1165,14 @@ static void ReferenceComponentActions(const ComponentJson& doc,const std::string
 }
 static void RenderReferenceValue(const ComponentJson& doc,const std::string& kind,const std::string& id,bool inherited,bool mutableActions,const char* empty="Not set",bool frameAligned=false){
     const auto name=ComponentUIRefName(doc,kind,id,empty);
-    const bool exists=ComponentUIFind(doc,kind,id)!=nullptr;
+    const auto* part=ComponentUIFind(doc,kind,id);
+    const bool exists=part!=nullptr;
+    const auto profession=part?ComponentUIProfession(kind,part->at("data"),id):std::string{};
+    const auto elite=part?ComponentUIElite(kind,part->at("data")):nullptr;
+    auto* icon=profession.empty()?nullptr:AlterEgo::IconManager::GetIcon(elite?IdentityEliteIcon(elite):GetProfessionIconId(profession));
     const char* hint=inherited?"From Equipment Set. Right-click for actions.":"Right-click for actions.";
-    if(AlterEgo::UI::ReferencePreviewRow("##reference",ComponentLabel(kind),name,inherited&&exists,hint,exists,frameAligned)&&mutableActions)
+    if(AlterEgo::UI::ReferencePreviewRow("##reference",ComponentLabel(kind),name,inherited&&exists,hint,exists,frameAligned,
+        icon&&icon->Resource?icon->Resource:nullptr,profession.empty()?0:ImGui::ColorConvertFloat4ToU32(GetProfessionColor(profession)))&&mutableActions)
         RequestLibraryRecord(2,id,kind);
     if(!exists)return;
     ReferenceComponentActions(doc,kind,id,mutableActions);
@@ -1213,8 +1198,11 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
         }
     }
     bool changed=false;
+    const auto* selectedPart=ComponentUIFind(doc,kind,ref);
+    const auto profession=selectedPart?ComponentUIProfession(kind,selectedPart->at("data"),ref):std::string{};
+    const auto elite=selectedPart?ComponentUIElite(kind,selectedPart->at("data")):nullptr;
     ImGui::SetNextItemWidth(-1);
-    if(AlterEgo::UI::BeginCombo("##ref",label.c_str())){
+    if(BeginProfessionIdentityCombo("##ref",label,profession,IdentityEliteIcon(elite))){
         if(allowOmit&&AlterEgo::UI::SelectableOption("Not included",ref.empty())&&!ref.empty()){
             refs.erase(kind);changed=true;
         }
@@ -1225,7 +1213,7 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
             if(loadout&&!ComponentUICompatible(doc,*loadout,kind,part,draft))continue;
             const auto id=part.value("id",std::string());
             ImGui::PushID(id.c_str());
-            const bool clicked=ComponentUISelectable(kind,part,"","##"+id,id==ref,true);
+            const bool clicked=ComponentUISelectable(kind,part,"["+std::to_string(ComponentUIEffectiveLoadoutCount(kind,id))+"]","##"+id,id==ref,true);
             AlterEgo::UI::EntityContext("##entity_option_actions",[&]{ComponentRowMenu(doc,kind,part,true,false);});
             if(clicked&&id!=ref){
                 refs[kind]=id;changed=true;
@@ -1635,7 +1623,7 @@ static void RenderLoadoutSaveReview(){
                 if(ImGui::RadioButton((privateLabel+"##private").c_str(),!useShared))sharedChoices.erase(kind);
                 const auto label=reference
                     ?"Replace shared set reference ("+std::to_string(row.value("loadouts",0))+" Loadouts)"
-                    :"Edit shared ("+std::to_string(row.value("loadouts",0))+" Loadouts, "+std::to_string(row.value("owners",0))+" direct owners)";
+                    :"Edit shared ("+std::to_string(row.value("loadouts",0))+" Loadouts)";
                 if(ImGui::RadioButton((label+"##shared").c_str(),useShared))sharedChoices.insert(kind);
                 if(useShared&&row.contains("affected"))for(const auto& owner:row.at("affected")){
                     ImGui::Bullet();ImGui::TextWrapped("%s",owner.get<std::string>().c_str());

@@ -7242,6 +7242,52 @@ static bool DrawProfessionCharacterEntry(ImDrawList* draw,
     return clipped;
 }
 
+static std::shared_ptr<const AlterEgo::SpecializationInfo> SavedBuildIdentityElite(const AlterEgo::SavedBuild& build){
+    const auto elite=AlterEgo::GW2API::QualifiedEliteId(build.profession,
+        {build.specializations[0].spec_id,build.specializations[1].spec_id,build.specializations[2].spec_id});
+    const auto spec=elite&&*elite?AlterEgo::GW2API::GetSpecInfo(*elite):nullptr;
+    return spec&&spec->elite&&spec->profession==build.profession?spec:nullptr;
+}
+static uint32_t IdentityEliteIcon(const std::shared_ptr<const AlterEgo::SpecializationInfo>& elite){
+    return elite?2000000u+elite->id:0u;
+}
+// A native combo still owns keyboard focus, popup and right-click target.
+// Decorate only the existing preview rectangle, using the same bounded
+// profession row as the popup options; no nested selectable or new hit item.
+static bool BeginProfessionIdentityCombo(const char* id,const std::string& label,const std::string& profession,
+    uint32_t icon=0,float width=-1.f,AlterEgo::UI::ComboRole role=AlterEgo::UI::ComboRole::Native){
+    const bool decorated=!profession.empty();
+    const auto pos=ImGui::GetCursorScreenPos();
+    const float actualWidth=width>0.f?width:ImGui::CalcItemWidth(),height=ImGui::GetFrameHeight();
+    auto* draw=ImGui::GetWindowDrawList();
+    const bool open=AlterEgo::UI::BeginCombo(id,decorated?"":label.c_str(),0,width,role);
+    if(decorated){
+        const bool clipped=DrawProfessionCharacterEntry(draw,pos,ImVec2(pos.x+actualWidth,pos.y+height),
+            profession,label,nullptr,true,icon,true);
+        if(!open&&clipped&&ImGui::IsItemHovered())AlterEgo::UI::Hint(label.c_str());
+    }else if(!open)AlterEgo::UI::ClippedTextHint(ImGui::IsItemHovered(),label,std::max(1.f,actualWidth-height));
+    return open;
+}
+static bool SelectProfessionIdentityEntry(const char* id,bool selected,const std::string& profession,
+    const std::string& name,uint32_t icon=0,ImGuiSelectableFlags flags=ImGuiSelectableFlags_None,
+    const std::string& trailing={},bool focus=false){
+    const auto origin=ImGui::GetCursorScreenPos();
+    const bool decorated=!profession.empty();
+    const float height=decorated?std::max(20.f,ImGui::GetTextLineHeight()):ImGui::GetTextLineHeight();
+    const bool clicked=ImGui::Selectable(id,selected,flags,ImVec2(0,height));
+    bool clipped=false;
+    if(ImGui::IsItemVisible()){
+        const auto min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax();
+        auto* draw=ImGui::GetWindowDrawList();
+        clipped=decorated?DrawProfessionCharacterEntry(draw,min,max,profession,name,nullptr,false,icon,true,trailing):
+            AlterEgo::UI::DrawBoundedRowLabel(draw,ImVec2(origin.x,min.y),ImVec2(std::max(origin.x,max.x-6.f),max.y),
+                ImGui::GetColorU32(ImGuiCol_Text),name,trailing);
+    }
+    if(focus&&selected)ImGui::SetItemDefaultFocus();
+    if(clipped&&ImGui::IsItemHovered())AlterEgo::UI::Hint(name.c_str());
+    return clicked;
+}
+
 void DrawInventoryCharacterLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& name){
     DrawProfessionCharacterEntry(draw,min,max,profession,name);
 }
@@ -7405,9 +7451,17 @@ static bool RenderSpecializationChoices(const std::string& profession,
         if(!profession.empty()){RenderSpinner("Loading specializations...");}
         else ImGui::TextDisabled("No profession selected.");
     }
-    for(uint32_t sid:specIds){
+    for(bool eliteGroup:{false,true}){
+        if(eliteGroup&&slot!=2)continue;
+        bool heading=false;
+        for(uint32_t sid:specIds){
         const auto si=AlterEgo::GW2API::GetSpecInfo(sid);
-        if(!si||(si->elite&&slot!=2))continue;
+        if(!si||si->elite!=eliteGroup||si->profession!=profession)continue;
+        if(!heading){
+            if(eliteGroup)ImGui::Separator();
+            AlterEgo::UI::MenuSectionHeading(eliteGroup?"ELITE SPECIALIZATIONS":"CORE SPECIALIZATIONS");
+            heading=true;
+        }
         const bool allowed=AlterEgo::SkillEdit::SpecializationChoiceAllowed(ids,slot,sid,si->elite);
         const auto label=si->name+(si->elite?"  (Elite)":"");
         ImGui::PushID(static_cast<int>(sid));
@@ -7426,6 +7480,7 @@ static bool RenderSpecializationChoices(const std::string& profession,
         }
         NameOptionContext(si->name);
         ImGui::PopID();
+        }
     }
     ImGui::Separator();
     if(ImGui::Selectable("(None)",ids[slot]==0)){next=0;changed=true;}
@@ -8910,6 +8965,16 @@ static void RenderGearCustomizeDialog() {
 }
 
 // Save to Library: destination and name precede the relevant source selectors.
+namespace {
+static const nlohmann::json& ComponentUISnapshot();
+static std::string ComponentUIProfession(const std::string&,const nlohmann::json&,const std::string&);
+static std::shared_ptr<const AlterEgo::SpecializationInfo> ComponentUIElite(const std::string&,const nlohmann::json&);
+static std::string ComponentUIProfessionName(const std::string&,const nlohmann::json&);
+static bool ComponentUISelectable(const std::string&,const nlohmann::json&,const std::string&,const std::string&,bool,bool);
+static int ComponentUIEffectiveLoadoutCount(const std::string&,const std::string&);
+static int ComponentUIUsage(const nlohmann::json&,const std::string&,const std::string&);
+static void ComponentRowMenu(const nlohmann::json&,const std::string&,const nlohmann::json&,bool,bool);
+}
 static void RenderSaveToLibraryDialog() {
     if (!g_SaveLibDialogOpen) return;
 
@@ -8994,39 +9059,36 @@ static void RenderSaveToLibraryDialog() {
     // Explicitly distinguish creating an independent object from updating a
     // shared one. Display reference usage before allowing replacement.
     std::string existingComponentName;
-    int existingComponentUses = 0;
+    int existingComponentUses = 0,existingDirectOwners=0;
     if (g_SaveLibTarget == 2) {
-        nlohmann::json snapshot;
-        if (AlterEgo::GW2API::GetComposableLoadouts(snapshot) &&
-            snapshot.contains("components") && snapshot["components"].is_object()) {
+        const auto& snapshot=ComponentUISnapshot();
+        if (snapshot.contains("components") && snapshot["components"].is_object()) {
             const std::string kind = keys[g_SaveLibComponentKind];
             auto components = snapshot["components"].find(kind);
             if (components != snapshot["components"].end() && components->is_array()) {
-                for (const auto& comp : *components)
-                    if (comp.is_object() &&
-                        comp.value("id", std::string()) == g_SaveLibUpdateId)
-                        existingComponentName = comp.value("name", std::string());
-                if (snapshot.contains("loadouts") && snapshot["loadouts"].is_array())
-                    for (const auto& loadout : snapshot["loadouts"])
-                        if (loadout.is_object() && loadout.contains("refs") &&
-                            loadout["refs"].is_object() &&
-                            loadout["refs"].value(kind, std::string()) == g_SaveLibUpdateId)
-                            ++existingComponentUses;
-                if(snapshot.contains("equipment_sets"))
-                    for(const auto& set:snapshot.at("equipment_sets"))
-                        if(!g_SaveLibUpdateId.empty()&&set.at("refs").value(kind,std::string())==g_SaveLibUpdateId)++existingComponentUses;
+                const nlohmann::json* selectedComponent=nullptr;
+                for(const auto& comp:*components)if(comp.value("id",std::string())==g_SaveLibUpdateId){
+                    selectedComponent=&comp;
+                    existingComponentName=ComponentUIProfessionName(kind,comp);
+                    break;
+                }
+                if(selectedComponent){
+                    existingComponentUses=ComponentUIEffectiveLoadoutCount(kind,g_SaveLibUpdateId);
+                    existingDirectOwners=ComponentUIUsage(snapshot,kind,g_SaveLibUpdateId);
+                }
+                const auto selectedProfession=selectedComponent?ComponentUIProfession(kind,selectedComponent->at("data"),g_SaveLibUpdateId):std::string{};
+                const auto selectedElite=selectedComponent?ComponentUIElite(kind,selectedComponent->at("data")):nullptr;
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted("Replace");
                 ImGui::SameLine(130);
                 ImGui::SetNextItemWidth(ImMax(140.f, ImGui::GetContentRegionAvail().x));
-                if (RenderThemedCombo("##replace_saved_component",
-                    existingComponentName.empty() ? "(select component)" :
-                    existingComponentName.c_str(),
-                    ImMax(140.f, ImGui::GetContentRegionAvail().x))) {
+                if (BeginProfessionIdentityCombo("##replace_saved_component",
+                    existingComponentName.empty()?"(select component)":existingComponentName,selectedProfession,
+                    IdentityEliteIcon(selectedElite),ImMax(140.f,ImGui::GetContentRegionAvail().x),UI::ComboRole::Gold)) {
                     for (const auto& component : *components) {
                         if (!component.is_object()) continue;
                         const std::string candidateId = component.value("id", std::string());
-                        const std::string candidateName = component.value("name", candidateId);
+                        const std::string candidateName = ComponentUIProfessionName(kind,component);
                         bool compatible = true;
                         const std::string profession = sourceChar ? sourceChar->profession : "";
                         if (kind == "base_build" && component.contains("data") &&
@@ -9061,21 +9123,27 @@ static void RenderSaveToLibraryDialog() {
                         }
                         if (!compatible) continue;
                         ImGui::PushID(candidateId.c_str());
-                        if (UI::EntityOption((candidateName + "##" + candidateId).c_str(),candidateId == g_SaveLibUpdateId,[&]{CopyNameMenuItem(candidateName,"Copy Name",true);})) {
-                            g_SaveLibUpdateId = candidateId;
-                            existingComponentName = candidateName;
+                        const bool clicked=ComponentUISelectable(kind,component,
+                            "["+std::to_string(ComponentUIEffectiveLoadoutCount(kind,candidateId))+"]","##capture_component",
+                            candidateId==g_SaveLibUpdateId,true);
+                        UI::EntityContext("##capture_component_actions",[&]{ComponentRowMenu(snapshot,kind,component,true,false);});
+                        if(clicked){
+                            g_SaveLibUpdateId=candidateId;
+                            existingComponentName=candidateName;
+                            existingComponentUses=ComponentUIEffectiveLoadoutCount(kind,candidateId);
+                            existingDirectOwners=ComponentUIUsage(snapshot,kind,candidateId);
                         }
                         ImGui::PopID();
                     }
                     ImGui::EndCombo();
-                }else if(!existingComponentName.empty())NameOptionContext(existingComponentName);
+                }else if(selectedComponent)UI::EntityContext("##capture_selected_actions",[&]{ComponentRowMenu(snapshot,kind,*selectedComponent,true,false);});
             }
         }
         ImGui::TextDisabled("Updates the stored fields without changing its existing name or ID.");
-        if (existingComponentUses > 0)
-            ImGui::TextColored(ImVec4(.95f,.78f,.40f,1),
-                "SHARED: affects %d referencing record%s.",
-                existingComponentUses, existingComponentUses == 1 ? "" : "s");
+        if(existingComponentUses>0)
+            ImGui::TextColored(ImVec4(.95f,.78f,.40f,1),"Affects %d Loadout%s.",existingComponentUses,existingComponentUses==1?"":"s");
+        else if(existingDirectOwners>0)
+            ImGui::TextDisabled("Used by an Equipment Set; no linked Loadouts.");
     } else {
         if(sourceChar&&!g_SaveLibNameManuallyEdited) {
             const auto* bt=currentBuild();
@@ -10106,9 +10174,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
     {
         // Use the same qualified current context as component selectors;
         // an unsaved change must not display the original elite's emblem.
-        const auto elite=AlterEgo::GW2API::QualifiedEliteId(display.profession,
-            {display.specializations[0].spec_id,display.specializations[1].spec_id,display.specializations[2].spec_id});
-        const auto eliteSpec=elite&&*elite?AlterEgo::GW2API::GetSpecInfo(*elite):nullptr;
+        const auto eliteSpec=SavedBuildIdentityElite(display);
 
         // Build header card: gold accent bar, name in profession color, sub-line with prof + mode
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -11828,7 +11894,8 @@ static void RenderCompareTab() {
                 saved->name :
             "Choose a saved loadout";
         ImGui::SetNextItemWidth(-1.0f);
-        if (AlterEgo::UI::BeginCombo("##savedBuildCompare", chosenName.c_str())) {
+        if (BeginProfessionIdentityCombo("##savedBuildCompare",chosenName,saved?saved->profession:std::string{},
+            saved?IdentityEliteIcon(SavedBuildIdentityElite(*saved)):0u)) {
             if (ImGui::Selectable("Auto-match for selected character", !g_LibCompareSavedManual)) {
                 MarkNavigation();
                 g_LibCompareSavedManual = false;
@@ -11837,9 +11904,11 @@ static void RenderCompareTab() {
             for (const auto& b : builds) {
                 if (b.profession != target->profession) continue;
                 const bool selected = saved && b.id == saved->id;
-                const std::string label = b.name + " (" + GameModeLabel(b.game_mode) + ")";
                 ImGui::PushID(b.id.c_str());
-                if (AlterEgo::UI::EntityOption((label + "##" + b.id).c_str(), selected,[&]{SavedLoadoutSelectorActions(b,character);})) {
+                const bool clicked=SelectProfessionIdentityEntry("##saved_loadout",selected,b.profession,b.name,
+                    IdentityEliteIcon(SavedBuildIdentityElite(b)),ImGuiSelectableFlags_None,GameModeLabel(b.game_mode),true);
+                AlterEgo::UI::EntityContext("##saved_compare_option",[&]{SavedLoadoutSelectorActions(b,character);});
+                if (clicked) {
                     MarkNavigation();g_LibCompareBuildId = b.id;
                     g_LibCompareSavedManual = true;
                     saved = &b;
@@ -12355,16 +12424,9 @@ static void RenderBuildLibrary() {
             dl->AddRectFilled(ImVec2(cmin.x, cmin.y + 2),
                               ImVec2(cmin.x + 2, cmax.y - 2), accentCol);
 
-            // Determine elite spec for this build (if any). Search all three
-            // specialization slots — elite isn't always in position 2.
-            uint32_t eliteSpecId = 0;
-            std::shared_ptr<const AlterEgo::SpecializationInfo> eliteSpec;
-            for (int s = 0; s < 3; s++) {
-                uint32_t sid = b.specializations[s].spec_id;
-                if (!sid) continue;
-                const auto si = AlterEgo::GW2API::GetSpecInfo(sid);
-                if (si && si->elite) { eliteSpecId = sid; eliteSpec = si; break; }
-            }
+            // Same qualified saved identity as header and Compare.
+            const auto eliteSpec=SavedBuildIdentityElite(b);
+            const uint32_t eliteSpecId=eliteSpec?eliteSpec->id:0;
             // If we have a spec id but no info yet, kick off a fetch so we can
             // tell whether it's elite next frame.
             {

@@ -1097,7 +1097,8 @@ inline ReferenceRowLayout MeasureReferenceRow(float labelHeight,float valueHeigh
     return {height,(height-labelHeight)*.5f,(height-valueHeight)*.5f,height*.5f,wrap};
 }
 inline bool ReferencePreviewRow(const char* id,const char* label,const std::string& value,
-                                bool inherited,const char* hint,bool interactive=true,bool frameAligned=false) {
+                                bool inherited,const char* hint,bool interactive=true,bool frameAligned=false,
+                                ImTextureID valueIcon=nullptr,ImU32 valueColor=0) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     const auto* table=ImGui::GetCurrentContext()->CurrentTable;
@@ -1105,7 +1106,8 @@ inline bool ReferencePreviewRow(const char* id,const char* label,const std::stri
     const float labelWidth=std::max(1.f,ImGui::GetContentRegionAvail().x);
     const float width=std::max(1.f,table->Columns[1].WorkMaxX-table->Columns[1].WorkMinX);
     const float reserve=inherited?line*1.4f:0.f;
-    const float wrap=std::max(1.f,width-reserve);
+    const float iconWidth=valueIcon&&width-reserve>=line*2.f?line+ImGui::GetStyle().ItemInnerSpacing.x:0.f;
+    const float wrap=std::max(1.f,width-reserve-iconWidth);
     // A temporarily locked selector keeps the native combo's single-line
     // frame geometry; ordinary read-only browsing still wraps.
     const auto layout=frameAligned
@@ -1129,9 +1131,14 @@ inline bool ReferencePreviewRow(const char* id,const char* label,const std::stri
         : (ImGui::Dummy(ImVec2(width,layout.height)),false);
     if(!ImGui::GetCurrentWindow()->SkipItems){
         const float inset=frameAligned?ImGui::GetStyle().FramePadding.x:0.f;
-        if(frameAligned)draw->PushClipRect(pos,ImVec2(pos.x+std::max(1.f,wrap-inset),pos.y+layout.height),true);
-        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(pos.x+inset,pos.y+layout.valueY),
-                      ImGui::GetColorU32(interactive?ImGuiCol_Text:ImGuiCol_TextDisabled),
+        if(iconWidth>0.f){
+            const float y=pos.y+(layout.height-line)*.5f;
+            draw->AddImage(valueIcon,ImVec2(pos.x+inset,y),ImVec2(pos.x+inset+line,y+line));
+        }
+        const float valueX=pos.x+inset+iconWidth;
+        if(frameAligned)draw->PushClipRect(ImVec2(valueX,pos.y),ImVec2(std::max(valueX+1.f,pos.x+width-reserve),pos.y+layout.height),true);
+        draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),ImVec2(valueX,pos.y+layout.valueY),
+                      valueColor?valueColor:ImGui::GetColorU32(interactive?ImGuiCol_Text:ImGuiCol_TextDisabled),
                       value.c_str(),nullptr,frameAligned?0.f:layout.wrap);
         if(frameAligned)draw->PopClipRect();
         if(inherited&&width>=reserve){
