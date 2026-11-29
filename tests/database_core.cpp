@@ -1092,8 +1092,8 @@ int case_database_core(int, char**) {
         J expanded=J::array({observed});
         assert(Cache::WriteReference(root,D::Dyes,expanded,102));
         assert(Cache::ReadReference(root,D::Dyes)==expanded);
-        auto badExtra=expanded;badExtra[0]["material_properties"]["cloth"]["contrast"]="bad";
-        assert(!Cache::WriteReference(root,D::Dyes,badExtra,103));
+        auto badDyeExtra=expanded;badDyeExtra[0]["material_properties"]["cloth"]["contrast"]="bad";
+        assert(!Cache::WriteReference(root,D::Dyes,badDyeExtra,103));
         assert(Cache::ReadReference(root,D::Dyes)==expanded);
         DB::Connection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion);
