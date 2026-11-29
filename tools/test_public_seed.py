@@ -43,7 +43,7 @@ reference_rows = {
     "traits": [{"id": 1, "name": "Trait", "tier": 1, "order": 0}],
     "specializations": [{"id": 1, "name": "Spec", "profession": "Guardian", "minor_traits": [1], "weapon_trait": 1},
                         {"id": 2, "name": "Spec2", "weapon_trait": None}, {"id": 3, "name": "Spec3"}],
-    "itemstats": [{"id": i, "name": "Stat " + str(i), "attributes": [{"attribute": "Power", "multiplier": 0.1, "value": 2} if i != 2 else {"attribute": "Power", "multiplier": None}]} for i in range(1, 51)] + [{"id": 51, "name": ""}],
+    "itemstats": [{"id": i, "name": "Stat " + str(i), "attributes": [{"attribute": "Power", "multiplier": 0.1, "value": 2} if i != 2 else {"attribute": "Power", "multiplier": None}]} for i in range(1, 51)] + [{"id": 51, "name": "", "attributes": []}],
     "colors": [{"id": i, "name": "Dye " + str(i), "base_rgb": [1, 2, 3], "item": 42, "categories": [],
                 "fur": {"brightness": -5, "contrast": 1.25, "rgb": [4, 5, 6]}} for i in range(100)],
     "skins": [{"id": 42, "name": "Armor", "type": "Armor", "flags": ["ShowInWardrobe"], "restrictions": [],
@@ -92,11 +92,9 @@ with tempfile.TemporaryDirectory() as d:
     manifest = json.loads((output / "manifest.json").read_text())
     assert not manifest["release_eligible"] and manifest["scope"] == "public-reference-catalogs"
     assert hashlib.sha256((output / "public.db").read_bytes()).hexdigest() == manifest["sha256"]
-    assert manifest["coverage"]["skills"]["excluded_unnamed"] == [102]
     assert manifest["coverage"]["currencies"]["ids"] == [1, 2]
     assert manifest["coverage"]["legends"]["skill_ids"] == [100]
     assert manifest["coverage"]["legends"]["skills_request_us"] == stamp+5
-    assert manifest["coverage"]["skills"]["retained_independent_ids"] == [100]
     assert manifest["coverage"]["skins"]["ids"] == [42,43]
     assert manifest["coverage"]["achievement_groups"]["category_ids"] == [1]
     assert manifest["coverage"]["items"]["closed_us"] == stamp+2
@@ -123,8 +121,8 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT id FROM reference_record_watermarks WHERE dataset='native_currencies' ORDER BY id").fetchall() == [(1,), (2,)]
         assert db.execute("SELECT title FROM public_vault_objectives").fetchone() == ("Objective",)
         assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
-        assert db.execute("SELECT count(*) FROM reference_skills").fetchone() == (2,)
-        assert db.execute("SELECT count(*) FROM reference_itemstats").fetchone() == (50,)
+        assert db.execute("SELECT count(*) FROM reference_skills").fetchone() == (3,)
+        assert db.execute("SELECT count(*) FROM reference_itemstats").fetchone() == (51,)
         assert db.execute("SELECT count(*) FROM reference_dyes").fetchone() == (100,)
         assert db.execute("SELECT cloth_r,cloth_g,cloth_b FROM reference_dyes WHERE id=0").fetchone() == (1,2,3)
         assert db.execute("SELECT value FROM reference_specializations_minor_traits WHERE id=1").fetchone() == (1,)
@@ -152,16 +150,15 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT count(*) FROM public_profession_extra_snapshots WHERE field='flags'").fetchone() == (9,)
         assert db.execute("SELECT achievement_id FROM achievement_category_members WHERE category_id=1").fetchone() == (1,)
         assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'").fetchone() == (stamp//1000000,)
-    # Independent invocation evidence survives an unnamed later enumeration.
+    # A later authoritative blank name replaces an earlier invocation name.
     overlap = root / "independent"
     later = dict(records[9], rows=[dict(reference_rows["skills"][0], name="")] + reference_rows["skills"][1:])
     build(tool, overlap, lambda p: write(p, records[:9] + [later] + records[10:]))
     overlap_manifest = json.loads((overlap / "manifest.json").read_text())
-    assert overlap_manifest["coverage"]["skills"]["excluded_unnamed"] == [100,102]
-    assert overlap_manifest["coverage"]["skills"]["retained_independent_ids"] == [100]
     with sqlite3.connect("file:" + str(overlap / "public.db") + "?mode=ro", uri=True) as db:
-        assert db.execute("SELECT id FROM reference_skills ORDER BY id").fetchall() == [(100,), (101,)]
-        assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+5,)
+        assert db.execute("SELECT id FROM reference_skills ORDER BY id").fetchall() == [(100,), (101,), (102,)]
+        assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
+        assert db.execute("SELECT name FROM reference_skills WHERE id=100").fetchone() == ("",)
     for i, invalid in enumerate([records[:-1],
           records[:6] + [dict(records[6], rows=[{"id":1,"order":1},{"id":2,"name":"","order":2}])] + records[7:],
           records[:6] + [dict(records[6], rows=[{"id":1,"name":"Currency","order":1}])] + records[7:],

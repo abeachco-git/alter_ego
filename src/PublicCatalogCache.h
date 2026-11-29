@@ -158,7 +158,7 @@ inline std::map<uint32_t,Objective> ParseObjectives(const Json& rows) {
     std::map<uint32_t,Objective> out;
     for(const auto& row:rows) {
         Objective o{row.at("title").get<std::string>(),row.at("track").get<std::string>(),row.at("acclaim").get<int64_t>()};
-        if(o.title.empty()||!row.at("acclaim").is_number_integer()||o.acclaim<0||
+        if(!row.at("acclaim").is_number_integer()||o.acclaim<0||
            !out.emplace(Id(row.at("id")),std::move(o)).second)throw std::runtime_error("Invalid Vault definition");
     }
     return out;
@@ -255,7 +255,7 @@ inline std::vector<Pet> ParsePets(const Json& rows) {
     std::set<uint32_t> seen;std::vector<Pet> out;
     for(const auto& r:rows){
         auto id=Id(r.at("id"));auto name=r.at("name").get<std::string>();
-        if(id>255||name.empty()||!seen.insert(id).second)throw std::runtime_error("Invalid pet");
+        if(id>255||!seen.insert(id).second)throw std::runtime_error("Invalid pet");
         Pet pet{id,name,r.value("icon",std::string{})};
         const auto description=r.find("description");
         if(description!=r.end()&&!description->is_null()){
@@ -273,7 +273,7 @@ inline std::vector<Legend> ParseLegends(const Json& rows,const Json& skills) {
     std::map<uint32_t,std::pair<std::string,std::string>> names;
     for(const auto& s:skills){
         auto id=Id(s.at("id"));auto name=s.at("name").get<std::string>();
-        if(name.empty()||!names.emplace(id,std::make_pair(name,s.value("icon",std::string{}))).second)
+        if(!names.emplace(id,std::make_pair(name,s.value("icon",std::string{}))).second)
             throw std::runtime_error("Invalid legend skill");
     }
     std::set<uint32_t> codes;std::set<std::string> ids;std::vector<Legend> out;

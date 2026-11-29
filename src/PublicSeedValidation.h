@@ -133,24 +133,14 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     struct Ref {const char* kind;const char* table;const char* watermark;};
     for(const auto& ref:std::initializer_list<Ref>{{"skills","reference_skills","skill_cache"},{"traits","reference_traits","trait_cache"},{"specializations","reference_specializations","spec_cache"},{"itemstats","reference_itemstats","itemstat_cache"},{"colors","reference_dyes","dye_cache"},{"skins","skins",nullptr},{"achievements","achievement_definitions","achievement-definitions"}}){
         const std::string key(ref.kind);const auto& row=coverage.at(key);
-        if(key=="skills")ExactKeys(row,{"ids","excluded_unnamed","opened_us","closed_us","retained_independent_ids"});
-        else ExactKeys(row,{"ids","excluded_unnamed","opened_us","closed_us"});
+        ExactKeys(row,{"ids","opened_us","closed_us"});
         const auto opened=RequestStamp(row,"opened_us"),closed=RequestStamp(row,"closed_us");
         RequireSeed(opened<=closed,"Invalid reference window");
         auto ids=SeedIds(row.at("ids"),key=="colors");
-        const auto excluded=SeedIds(row.at("excluded_unnamed"),key=="colors",true);
-        for(auto id:excluded)RequireSeed(ids.erase(id)==1,"Unknown unnamed reference ID");
-        if(key=="skills"){
-            RequireSeed(SeedIds(row.at("retained_independent_ids"))==swaps,"Inconsistent independent invocation IDs");
-            const auto all=SeedIds(row.at("ids"));
-            for(auto id:swaps)RequireSeed(all.count(id)==1,"Independent invocation outside index");
-            ids.insert(swaps.begin(),swaps.end());
-        }
-        if(key=="colors"||key=="skins"||key=="achievements")RequireSeed(excluded.empty(),"Unexpected reference exclusion");
-        RequireSeed(!ids.empty(),"Empty stored reference coverage");
+        if(key=="skills")for(auto id:swaps)RequireSeed(ids.count(id)==1,"Independent invocation outside index");
         const auto sql=std::string("SELECT id FROM ")+ref.table;
         MatchIds(db,sql.c_str(),ids);
-        if(ref.watermark)VerifyWatermarks(db,ref.watermark,ids,opened,closed,key=="skills"?swaps:std::set<uint32_t>{},swapAt);
+        if(ref.watermark)VerifyWatermarks(db,ref.watermark,ids,opened,closed);
         if(key=="skins"){
             auto q=db.Prepare("SELECT count(*) FROM skins WHERE catalog<>1 OR fashion<>0 OR common_verified_at<? OR common_verified_at>? OR catalog_verified_at<? OR catalog_verified_at>? OR (dye_verified_at<>0 AND (dye_verified_at<? OR dye_verified_at>?))");
             for(int i=1;i<=6;++i)q.Bind(i,i%2?opened:closed);

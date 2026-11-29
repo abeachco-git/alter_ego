@@ -1152,6 +1152,10 @@ int case_database_core(int, char**) {
         assert(!Cache::WriteReferenceObservations(ordered,D::Skills,broken,300,accepted));
         assert(Cache::ReadReference(ordered,D::Skills)==stored);
         assert(Cache::WriteReferenceObservations(ordered,D::Skills,newer,300,accepted)&&accepted.size()==1);
+        auto blank=newer;blank[0]["name"]="";
+        assert(Cache::WriteReferenceObservations(ordered,D::Skills,blank,301,accepted)&&accepted==blank);
+        assert(Cache::WriteReferenceObservations(ordered,D::Skills,newer,300,accepted)&&accepted.empty());
+        assert(Cache::ReadReference(ordered,D::Skills)->at(0)["name"]=="");
 
         assert(Cache::ReadReference(root,D::Skills)==skills);
         auto malformed=skills;malformed.push_back(skills.at(0));

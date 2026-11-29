@@ -81,8 +81,6 @@ namespace AlterEgo {
         for(const auto& entry:raw){
             const auto id=Cache::ReferenceId(entry.at("id"));
             if(!expected.count(id)||!seen.insert(id).second)throw std::runtime_error("Unexpected reference ID");
-            // Some API stat rows are intentionally unnamed/nonselectable.
-            if(entry.at("name").get<std::string>().empty())continue;
             rows.push_back(ReferenceObservation(dataset,entry));
         }
         return rows;
@@ -1415,12 +1413,11 @@ namespace AlterEgo {
             std::set<uint32_t> seen;
             json rows=json::array();
             for(const auto& r:raw){
-                if(r.at("name").get<std::string>().empty())continue;
                 auto row=ReferenceObservation(Cache::ReferenceDataset::ItemStats,r);
                 if(!seen.insert(Cache::ReferenceId(row.at("id"))).second)throw std::runtime_error("Duplicate item stat");
                 rows.push_back(std::move(row));
             }
-            if(rows.size()<50)throw std::runtime_error("Incomplete named item stats");
+            if(rows.size()<50)throw std::runtime_error("Incomplete item stats");
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
             Background::Checkpoint();auto accepted=json::array();
@@ -1812,7 +1809,7 @@ namespace AlterEgo {
             }
             return result;
         };
-        const auto complete=[](const Evidence& e){return e.skill&&!e.skill->name.empty()&&!e.skill->icon_url.empty();};
+        const auto complete=[](const Evidence& e){return e.skill&&e.stamp>0;};
         const auto before=capture();const auto now=PublicCatalog::Now();
         std::vector<uint32_t> needed;
         for(const auto& [id,e]:before)

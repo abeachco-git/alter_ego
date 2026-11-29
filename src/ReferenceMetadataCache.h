@@ -418,7 +418,8 @@ inline ReferenceJson StoreReferenceObservations(Database::Connection& db,Referen
     auto accepted=ReferenceJson::array();std::set<uint32_t> seen;
     for(const auto& row:rows){
         const auto id=ReferenceId(row.at("id"));
-        if(!seen.insert(id).second||row.at("name").get<std::string>().empty()||
+        (void)row.at("name").get<std::string>();
+        if((!id&&d!=ReferenceDataset::Dyes)||!seen.insert(id).second||
            (d==ReferenceDataset::Skills&&(!row.contains("professions")||!row.at("professions").is_array())))
             throw std::runtime_error("Invalid reference observation");
         if(ClaimRecordWatermark(watermark,dataset,id,stamp))accepted.push_back(row);

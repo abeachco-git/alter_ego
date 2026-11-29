@@ -4,8 +4,8 @@
 #include "AchievementDefinitionCore.h"
 namespace AlterEgo::PublicSeed {
 // One sequential catalog at a time: a complete opening/closing index,
-// bounded exact batches, and real observation watermarks. An unnamed
-// enumerated record is observed but deliberately not made selectable.
+// bounded exact batches, and real observation watermarks. Explicit blank
+// names are authoritative and retained; picker eligibility is separate.
 class References {
     using D=Cache::ReferenceDataset;
     Database::Connection& db_;
@@ -14,7 +14,7 @@ class References {
     Json coverage_=Json::object();
     std::string active_;
     std::set<uint32_t> expected_,remaining_;
-    std::set<uint32_t> named_;
+    std::set<uint32_t> observed_;
     int64_t first_=0,last_=0;
     static D Dataset(const std::string& key){
         if(key=="skills")return D::Skills;
@@ -57,7 +57,7 @@ public:
         const auto stamp=RequestStamp(record);
         if(kind=="reference_begin"){
             if(!active_.empty()||completed_.count(key))throw std::runtime_error("Duplicate or overlapping reference catalog");
-            active_=key;expected_=Index(d,record.at("index"));remaining_=expected_;named_.clear();
+            active_=key;expected_=Index(d,record.at("index"));remaining_=expected_;observed_.clear();
             first_=last_=stamp;return;
         }
         if(active_!=key||stamp<last_)throw std::runtime_error("Invalid reference sequence");
@@ -79,13 +79,9 @@ public:
                     auto definition=AchievementDefinitions::ParseApi(row);
                     definitions[std::to_string(id)]=AchievementDefinitions::EncodeObservation(definition,row);
                 }else{
-                    if(row.at("name").get<std::string>().empty()){
-                        if(d==D::Dyes)throw std::runtime_error("Unnamed dye");
-                        continue;
-                    }
                     observed.push_back(d==D::Dyes?DyeObservation(row):ReferenceObservation(d,row));
                 }
-                named_.insert(id);
+                observed_.insert(id);
                 }catch(const std::exception& e){
                     throw std::runtime_error("Reference "+key+" ID "+std::to_string(id)+": "+e.what());
                 }
@@ -101,13 +97,13 @@ public:
             for(auto id:ids)remaining_.erase(id);
             last_=stamp;return;
         }
-        if(kind!="reference_finish"||!remaining_.empty()||Index(d,record.at("index"))!=expected_||named_.empty())
+        if(kind!="reference_finish"||!remaining_.empty()||Index(d,record.at("index"))!=expected_||observed_.empty())
             throw std::runtime_error("Incomplete or changed reference catalog");
         // Runtime's separately fetched legend invocation records may
-        // already exist. Require every named observation to be durable
+        // already exist. Require every enumerated observation to be durable
         // and every stored ID to belong to the enumerated index.
         auto q=db_.Prepare((std::string("SELECT id FROM ")+(skins?"skins":achievements?"achievement_definitions":Table(d))).c_str());
-        auto missing=named_;
+        auto missing=observed_;
         if(key=="skills"){
             for(auto id:legendSkills_){
                 if(!expected_.count(id))throw std::runtime_error("Legend skill outside catalog index");
@@ -128,17 +124,14 @@ public:
                 throw std::runtime_error("Incomplete achievement names");
             PublicCatalog::Mark(db_,"ach_name_index_verified",stamp/1000000);
         }else if(d==D::ItemStats){
-            if(named_.size()<50)throw std::runtime_error("Incomplete named stat catalog");
+            if(observed_.size()<50)throw std::runtime_error("Incomplete stat catalog");
             PublicCatalog::Mark(db_,"public_stats",first_/1000000);
         }else if(d==D::Dyes){
-            if(named_.size()<100)throw std::runtime_error("Incomplete dye catalog");
+            if(observed_.size()<100)throw std::runtime_error("Incomplete dye catalog");
             PublicCatalog::Mark(db_,"public_dyes",first_/1000000);
         }
         tx.Commit();
-        std::vector<uint32_t> excluded;
-        for(auto id:expected_)if(!named_.count(id))excluded.push_back(id);
-        coverage_[key]={{"ids",expected_},{"excluded_unnamed",excluded},{"opened_us",first_},{"closed_us",stamp}};
-        if(key=="skills")coverage_[key]["retained_independent_ids"]=legendSkills_;
+        coverage_[key]={{"ids",expected_},{"opened_us",first_},{"closed_us",stamp}};
         completed_.insert(key);active_.clear();
     }
     bool Finished() const{return active_.empty()&&completed_.size()==7;}

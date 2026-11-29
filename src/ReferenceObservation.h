@@ -31,7 +31,7 @@ using nlohmann::json;
         using D=Cache::ReferenceDataset;
         const auto id=Cache::ReferenceId(raw.at("id"));
         const auto name=raw.at("name").get<std::string>();
-        if(!id||name.empty())throw std::runtime_error("Invalid reference identity");
+        if(!id)throw std::runtime_error("Invalid reference identity");
         json row={{"id",id},{"name",name}};
         if(dataset!=D::ItemStats)row["icon"]=raw.value("icon",std::string{});
         switch(dataset){
@@ -79,7 +79,7 @@ using nlohmann::json;
 inline json DyeObservation(const json& raw){
     const auto id=Cache::ReferenceId(raw.at("id"));
     const auto name=raw.at("name").get<std::string>();
-    if(id>INT_MAX||name.empty())throw std::runtime_error("Invalid dye");
+    if(id>INT_MAX)throw std::runtime_error("Invalid dye");
     auto rgb=[](const json& a){
         if(!a.is_array()||a.size()!=3)throw std::runtime_error("Invalid dye RGB");
         const json wrapper={{"rgb",a}};
