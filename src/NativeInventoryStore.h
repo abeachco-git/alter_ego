@@ -82,12 +82,21 @@ inline bool Record(const std::string& root,const ScopeState& state,const std::ve
             del.Bind(1,state.account);del.Bind(2,state.scope);del.Bind(3,state.character);del.Execute();
             auto put=db.Prepare("INSERT INTO native_inventory_slots VALUES(?,?,?,?,?,?,?,?,?,?)");
             auto socket=db.Prepare("INSERT INTO native_inventory_sockets VALUES(?,?,?,?,?,?,?)");
+            auto appearance=db.Prepare("INSERT INTO native_inventory_appearance VALUES(?,?,?,?,?,?,?,?,?)");
             for(const auto& s:*rows){
                 if(EquippedBagObservation(s)||s.account!=state.account||s.scope!=state.scope||s.character!=state.character)
                     throw std::runtime_error("Inventory scope mismatch");
                 put.Bind(1,s.account);put.Bind(2,s.scope);put.Bind(3,s.character);put.Bind(4,s.position);
                 put.Bind(5,s.id);put.Bind(6,s.count);put.Bind(7,static_cast<int>(s.binding));put.Bind(8,s.boundTo);
                 put.Bind(9,s.stat);put.Bind(10,s.charges);put.Execute();put.Reset();
+                for(const auto& v:s.sourceAppearance){
+                    if(InstalledObservation(s)||v.tab!=0||v.row!=0)throw std::runtime_error("Invalid storage appearance evidence");
+                    appearance.Bind(1,s.account);appearance.Bind(2,s.scope);appearance.Bind(3,s.character);appearance.Bind(4,s.position);
+                    appearance.Bind(5,v.key);appearance.Bind(6,v.ordinal);appearance.Bind(7,v.kind);
+                    Cache::PrivateObservations::BindOptional(appearance,8,v.number);
+                    Cache::PrivateObservations::BindOptional(appearance,9,v.text);
+                    appearance.Execute();appearance.Reset();
+                }
                 for(int kind=0;kind<2;++kind){
                     const auto& values=kind?s.infusions:s.upgrades;
                     for(size_t i=0;i<values.size();++i){

@@ -15,6 +15,7 @@
 #include <charconv>
 #include "SkinSearchCore.h"
 #include "RefreshPolicy.h"
+#include "PrivateObservationCore.h"
 
 namespace AlterEgo::NativeInventory {
 using Json=nlohmann::json;
@@ -28,6 +29,8 @@ struct Slot {
     int64_t stat=-1, charges=-1;
     std::vector<uint32_t> upgrades, infusions;
     std::optional<uint32_t> bagCapacity; // only equipped bag projection
+    // Retrieval-only source evidence; not rehydrated into the Inventory UI.
+    Cache::PrivateObservations::EquipmentValues sourceAppearance;
 };
 struct BagContainer {
     uint32_t position=0;
@@ -173,6 +176,8 @@ inline Slot ParseSlot(const Json& row,const std::string& account,const std::stri
         auto& dest=std::string(kind)=="upgrades"?s.upgrades:s.infusions;
         for(const auto& id:values)dest.push_back(ItemId(id));
     }
+    if(scope=="Bank"||scope=="Shared inventory"||scope=="Bags")
+        Cache::PrivateObservations::ItemAppearance(s.sourceAppearance,0,0,row);
     return s;
 }
 // Stored gear has its own physical stack; expose each reported socket without

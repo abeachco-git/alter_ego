@@ -916,6 +916,32 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(cached[i].slot.position==stacks[i].position&&cached[i].slot.count==stacks[i].count);
         assert(LocationLabel(cached[i].slot)==LocationLabel(stacks[i]));
     }
+    // Exact source appearance stays SQL-only, independent of displayed stock.
+    const auto detailed=ParseArray(Json::parse(R"([{"id":10,"count":2,"skin":0,"dyes":[null,0,42],"stats":{"id":15,"attributes":{"Power":0,"Precision":-2}}},{"id":11,"count":1,"skin":null,"dyes":[]},{"id":12,"count":1}])"),"location-test","Bank");
+    assert(detailed.size()==3&&detailed[0].stat==15&&detailed[2].sourceAppearance.empty());
+    assert(Record(locationRoot,{"location-test","Bank","","Ready",101,101},&detailed));
+    const auto evidencePath=AlterEgo::Storage::Paths(locationRoot).AccountCache().u8string();
+    {
+        Cache::AccountCacheConnection db(evidencePath,Database::Connection::OpenMode::Existing);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0'")==10);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0' AND key='skin' AND kind='number' AND number_value=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0' AND key='dyes' AND ordinal=0 AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='0' AND key='stats.attributes.Precision' AND number_value=-2")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='1' AND key='dyes' AND kind='array'")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='1' AND key='skin' AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance WHERE position='2'")==0);
+    }
+    assert(Record(locationRoot,{"location-test","Bank","","HTTP 503",102,0}));
+    assert(!Record(locationRoot,{"location-test","Bank","","Ready",100,100},&stacks));
+    {
+        Cache::AccountCacheConnection db(evidencePath,Database::Connection::OpenMode::Existing);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance")==12);
+    }
+    assert(Record(locationRoot,{"location-test","Bank","","Ready",103,103},&stacks));
+    {
+        Cache::AccountCacheConnection db(evidencePath,Database::Connection::OpenMode::Existing);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_appearance")==0);
+    }
     std::filesystem::remove_all(locationRoot);
     auto bag=ParseArray(Json::parse(R"([null,{"id":10,"count":2}])"),"account-a","Bags","A","2/");
     assert(LocationLabel(bag[0])=="Bags / A / Bag 3 / Slot 2");
