@@ -72,4 +72,23 @@ using nlohmann::json;
         }
         return row;
     }
+
+// Public color API projection. Missing material RGB uses the base color,
+// matching the existing live renderer; malformed RGB is never accepted.
+inline json DyeObservation(const json& raw){
+    const auto id=Cache::ReferenceId(raw.at("id"));
+    const auto name=raw.at("name").get<std::string>();
+    if(id>INT_MAX||name.empty())throw std::runtime_error("Invalid dye");
+    auto rgb=[](const json& a){
+        if(!a.is_array()||a.size()!=3)throw std::runtime_error("Invalid dye RGB");
+        const json wrapper={{"rgb",a}};
+        return json::array({Cache::ReferenceChannel(wrapper,"rgb",0),
+            Cache::ReferenceChannel(wrapper,"rgb",1),Cache::ReferenceChannel(wrapper,"rgb",2)});
+    };
+    auto base=rgb(raw.at("base_rgb"));
+    json row={{"id",id},{"name",name},{"base",base}};
+    for(const char* key:{"cloth","leather","metal"})
+        row[key]=raw.contains(key)&&raw.at(key).contains("rgb")?rgb(raw.at(key).at("rgb")):base;
+    return row;
+}
 }

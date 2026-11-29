@@ -1842,27 +1842,17 @@ namespace AlterEgo {
             if(!raw.is_array()||raw.size()<100)throw std::runtime_error("Incomplete dye catalog");
             std::map<int,DyeColor> staged;json rows=json::array();
             for(const auto& r:raw){
-                DyeColor dc;dc.id=r.at("id").get<int>();dc.name=r.at("name").get<std::string>();
-                if(dc.id<0||dc.name.empty())throw std::runtime_error("Invalid dye");
-                auto rgb=[&](const json& a,int& x,int& y,int& z){
-                    if(!a.is_array()||a.size()!=3)throw std::runtime_error("Invalid dye RGB");
-                    json wrapper={{"rgb",a}};
-                    x=static_cast<int>(Cache::ReferenceChannel(wrapper,"rgb",0));
-                    y=static_cast<int>(Cache::ReferenceChannel(wrapper,"rgb",1));
-                    z=static_cast<int>(Cache::ReferenceChannel(wrapper,"rgb",2));
+                auto row=DyeObservation(r);
+                DyeColor dc;dc.id=row.at("id").get<int>();dc.name=row.at("name").get<std::string>();
+                auto rgb=[&](const char* key,int& x,int& y,int& z){
+                    const auto& a=row.at(key);x=a.at(0).get<int>();y=a.at(1).get<int>();z=a.at(2).get<int>();
                 };
-                rgb(r.at("base_rgb"),dc.r,dc.g,dc.b);
-                auto mat=[&](const char* key,int& x,int& y,int& z){
-                    if(r.contains(key)&&r.at(key).contains("rgb"))rgb(r.at(key).at("rgb"),x,y,z);
-                    else{x=dc.r;y=dc.g;z=dc.b;}
-                };
-                mat("cloth",dc.cloth_r,dc.cloth_g,dc.cloth_b);
-                mat("leather",dc.leather_r,dc.leather_g,dc.leather_b);
-                mat("metal",dc.metal_r,dc.metal_g,dc.metal_b);
+                rgb("base",dc.r,dc.g,dc.b);
+                rgb("cloth",dc.cloth_r,dc.cloth_g,dc.cloth_b);
+                rgb("leather",dc.leather_r,dc.leather_g,dc.leather_b);
+                rgb("metal",dc.metal_r,dc.metal_g,dc.metal_b);
                 if(!staged.emplace(dc.id,dc).second)throw std::runtime_error("Duplicate dye");
-                rows.push_back({{"id",dc.id},{"name",dc.name},{"base",{dc.r,dc.g,dc.b}},
-                    {"cloth",{dc.cloth_r,dc.cloth_g,dc.cloth_b}},{"leather",{dc.leather_r,dc.leather_g,dc.leather_b}},
-                    {"metal",{dc.metal_r,dc.metal_g,dc.metal_b}}});
+                rows.push_back(std::move(row));
             }
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());

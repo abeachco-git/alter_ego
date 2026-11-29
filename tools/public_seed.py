@@ -44,10 +44,10 @@ def get(path):
     return stamp, value
 
 
-def index(value):
+def index(value, allow_zero=False):
     if not isinstance(value, list) or not 0 < len(value) <= MAX_ITEMS:
         raise ValueError("Invalid public index")
-    if any(type(i) is not int or not 0 < i <= 4294967295 for i in value) or len(set(value)) != len(value):
+    if any(type(i) is not int or not (0 if allow_zero else 1) <= i <= 4294967295 for i in value) or len(set(value)) != len(value):
         raise ValueError("Invalid public IDs")
     return sorted(value)
 
@@ -92,6 +92,20 @@ def acquire(path):
             if not isinstance(expected, list) or not isinstance(final, list) or sorted(expected) != sorted(final):
                 raise ValueError("Public catalog index changed: " + kind)
             write(record)
+        for dataset in ("skills", "traits", "specializations", "itemstats", "colors"):
+            path = "/v2/" + dataset + "?lang=en"
+            allow_zero = dataset == "colors"
+            stamp, initial = get(path)
+            initial = index(initial, allow_zero)
+            write({"kind": "reference_begin", "dataset": dataset, "request_us": stamp, "index": initial})
+            for start in range(0, len(initial), BATCH):
+                ids = initial[start:start+BATCH]
+                stamp, rows = get(path + "&ids=" + ",".join(map(str, ids)))
+                write({"kind": "reference_batch", "dataset": dataset, "request_us": stamp, "ids": ids, "rows": rows})
+            stamp, final = get(path)
+            if index(final, allow_zero) != initial:
+                raise ValueError("Reference catalog index changed: " + dataset)
+            write({"kind": "reference_finish", "dataset": dataset, "request_us": stamp, "index": initial})
 
 
 def digest(path):
@@ -115,7 +129,7 @@ def build(tool, destination, fetch=acquire):
         subprocess.run([str(tool.absolute()), str(staged), str(db)], check=True)
         if not 0 < db.stat().st_size <= MAX_STAGE or any((candidate / ("public.db" + suffix)).exists() for suffix in ("-wal", "-shm", "-journal")):
             raise ValueError("Invalid standalone seed candidate")
-        manifest = {"format": 1, "scope": "items-companions-professions-currencies-vault", "release_eligible": False,
+        manifest = {"format": 1, "scope": "items-companions-professions-currencies-vault-references", "release_eligible": False,
                     "source": BASE, "language": "en", "sha256": digest(db),
                     "bytes": db.stat().st_size, "observations_sha256": digest(staged)}
         (candidate / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

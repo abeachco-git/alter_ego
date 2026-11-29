@@ -34,6 +34,22 @@ records += [
     {"kind": "currencies", "request_us": stamp+7, "index": [1], "rows": [{"id": 1, "name": "Currency", "order": 1}]},
     {"kind": "vault", "request_us": stamp+8, "index": [1], "rows": [{"id": 1, "title": "Objective", "track": "PvE", "acclaim": 10}]},
 ]
+reference_rows = {
+    "skills": [{"id": 100, "name": "Invoke", "professions": ["Revenant"], "description": "<c>Invocation</c>"},
+               {"id": 101, "name": "Pet skill", "professions": ["Ranger"]}, {"id": 102, "name": ""}],
+    "traits": [{"id": 1, "name": "Trait", "tier": 1, "order": 0}],
+    "specializations": [{"id": 1, "name": "Spec", "profession": "Guardian", "minor_traits": [1]}],
+    "itemstats": [{"id": i, "name": "Stat " + str(i), "attributes": [{"attribute": "Power", "multiplier": 0.1, "value": 2}]} for i in range(1, 51)] + [{"id": 51, "name": ""}],
+    "colors": [{"id": i, "name": "Dye " + str(i), "base_rgb": [1, 2, 3]} for i in range(100)],
+}
+for n, (dataset, entries) in enumerate(reference_rows.items()):
+    first = stamp + 10 + n * 3
+    expected = [row["id"] for row in entries]
+    records.extend([
+        {"kind": "reference_begin", "dataset": dataset, "request_us": first, "index": expected},
+        {"kind": "reference_batch", "dataset": dataset, "request_us": first + 1, "ids": expected, "rows": entries},
+        {"kind": "reference_finish", "dataset": dataset, "request_us": first + 2, "index": expected},
+    ])
 
 
 def write(path, data):
@@ -45,7 +61,7 @@ with tempfile.TemporaryDirectory() as d:
     output = root / "valid"
     build(tool, output, lambda p: write(p, records))
     manifest = json.loads((output / "manifest.json").read_text())
-    assert not manifest["release_eligible"] and manifest["scope"] == "items-companions-professions-currencies-vault"
+    assert not manifest["release_eligible"] and manifest["scope"] == "items-companions-professions-currencies-vault-references"
     assert hashlib.sha256((output / "public.db").read_bytes()).hexdigest() == manifest["sha256"]
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT count(*) FROM public_item_index").fetchone() == (7,)
@@ -62,14 +78,24 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT description FROM reference_skills WHERE id=100").fetchone() == ("Invocation",)
         assert db.execute("SELECT count(*) FROM native_currencies").fetchone() == (1,)
         assert db.execute("SELECT title FROM public_vault_objectives").fetchone() == ("Objective",)
-        assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+5,)
+        assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
+        assert db.execute("SELECT count(*) FROM reference_skills").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM reference_itemstats").fetchone() == (50,)
+        assert db.execute("SELECT count(*) FROM reference_dyes").fetchone() == (100,)
+        assert db.execute("SELECT cloth_r,cloth_g,cloth_b FROM reference_dyes WHERE id=0").fetchone() == (1,2,3)
+        assert db.execute("SELECT value FROM reference_specializations_minor_traits WHERE id=1").fetchone() == (1,)
+        assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='public_stats'").fetchone() == (stamp//1000000,)
+        assert json.loads(db.execute("SELECT formulas FROM reference_itemstats WHERE id=1").fetchone()[0])[0]["multiplier"] == 0.1
     for i, invalid in enumerate([records[:-1], [records[0], dict(records[1], rows=rows[:-1]), records[2]],
           [records[0], records[1], records[1], records[2]],
           [records[0], records[1], dict(records[2], index=ids[:-1])],
           records + [records[-1]],
           records[:4] + [dict(records[4], skills=[])] + records[5:],
           records[:5] + [dict(records[5], index=professions[:-1], rows=records[5]["rows"][:-1])] + records[6:],
-          records[:-1] + [dict(records[-1], index=[1, 2])]]):
+          records[:-1] + [dict(records[-1], index=[1, 2])],
+          records[:9] + [dict(records[9], rows=reference_rows["skills"][:-1])] + records[10:],
+          records[:10] + [records[9]] + records[10:],
+          records[:-2] + [dict(records[-2], rows=[dict(reference_rows["colors"][0], base_rgb=[1, 2, 999])] + reference_rows["colors"][1:])] + records[-1:]]):
         target = root / ("invalid" + str(i))
         try:
             build(tool, target, lambda p: write(p, invalid))

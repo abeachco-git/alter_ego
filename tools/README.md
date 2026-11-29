@@ -18,7 +18,7 @@ Old banner and Janus icon generators and their generated artifacts have been ret
 
 ## Public seed candidate (development only)
 
-Build the native host tool with `cmake -S tests -B build-tests && cmake --build build-tests --target ae_public_seed_items`. `python3 tools/public_seed.py --tool build-tests/ae_public_seed_items --output /new/candidate-directory` explicitly scans public item and market-ID endpoints without credentials. The destination parent must exist; an existing output is never replaced. The result is a standalone SQLite candidate covering items, companions, professions, currencies and Vault objectives and SHA-256 manifest, explicitly not release eligible. Normal DLL builds use only synthetic fixtures, not the live scan. Remaining catalogs, validation and publication gates are tracked in Part 17.
+Build the native host tool with `cmake -S tests -B build-tests && cmake --build build-tests --target ae_public_seed_items`. `python3 tools/public_seed.py --tool build-tests/ae_public_seed_items --output /new/candidate-directory` explicitly scans public item and market-ID endpoints without credentials. The destination parent must exist; an existing output is never replaced. The result is a standalone SQLite candidate covering items, companions, professions, currencies, Vault objectives and full reference scans (skills, traits, specializations, stats, dyes) and SHA-256 manifest, explicitly not release eligible. Normal DLL builds use only synthetic fixtures, not the live scan. Remaining catalogs, validation and publication gates are tracked in Part 17.
 
 ## SQLite benchmark
 
