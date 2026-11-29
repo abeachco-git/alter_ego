@@ -185,6 +185,22 @@ int case_database_core(int, char**) {
             catch(const std::logic_error&){return true;}
             return false;
         }));
+        // A command that returns normally with an open transaction is not
+        // a successful publication. The owner retires the connection, rolls
+        // back, and revalidates before the next admitted command.
+        bool leaked=false;
+        try{owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+            db.Exec("BEGIN IMMEDIATE; DELETE FROM achievement_snapshots");
+        });}catch(const DB::Error&){leaked=true;}
+        assert(leaked);
+        assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+            return db.Scalar("SELECT fetched_at FROM achievement_snapshots");
+        })==10);
+        assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+            DB::Transaction tx(db);bool refused=false;
+            try{(void)db.Checkpoint();}catch(const DB::Error&){refused=true;}
+            return refused;
+        }));
         bool wrongPath=false;
         try{owner.Call(scratch.dir/"other.db",DB::Connection::OpenMode::Create,[](DB::Connection&){});}
         catch(...){wrongPath=true;}

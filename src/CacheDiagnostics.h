@@ -129,6 +129,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
             }
         }
         if(identity==Rev1::AccountsApplicationId){
+            datasets.push_back({"Pending credential updates",db.Scalar("SELECT count(*) FROM credential_link_pending"),0});
             datasets.push_back({"Activity history",db.Scalar("SELECT count(*) FROM activity_history WHERE detached=0"),0});
             datasets.push_back({"Detached activity history",db.Scalar("SELECT count(*) FROM activity_history WHERE detached=1"),0});
             datasets.push_back({"Pending portable login history",db.Scalar("SELECT count(*) FROM activity_pending_logins"),0});

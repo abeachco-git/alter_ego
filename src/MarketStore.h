@@ -37,6 +37,7 @@ public:
             Database::Migrate(db_,Storage::Rev1::MarketApplicationId,Storage::Rev1::SchemaVersion,CreateSchema);
     }
     Prices Read(){
+        db_.RequireIdle();
         Prices out;
         auto q=db_.Prepare("SELECT item_id,fetched_at,buy,sell,buy_quantity,sell_quantity,tradeable FROM commerce_latest_prices");
         while(q.Step()){
@@ -49,6 +50,7 @@ public:
         return out;
     }
     void Write(const Prices& rows){
+        db_.RequireIdle();
         if(!Valid(rows))throw std::runtime_error("Invalid market observations");
         Database::Transaction tx(db_);
         auto q=db_.Prepare("INSERT INTO commerce_latest_prices VALUES(?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET fetched_at=excluded.fetched_at,buy=excluded.buy,sell=excluded.sell,buy_quantity=excluded.buy_quantity,sell_quantity=excluded.sell_quantity,tradeable=excluded.tradeable WHERE excluded.fetched_at>=commerce_latest_prices.fetched_at");
@@ -56,7 +58,7 @@ public:
             q.Bind(1,id);q.Bind(2,p.fetched_at_unix);q.Bind(3,p.buy_price);q.Bind(4,p.sell_price);
             q.Bind(5,p.buy_quantity);q.Bind(6,p.sell_quantity);q.Bind(7,p.tradeable?1:0);q.Execute();q.Reset();
         }
-        tx.Commit();
+        tx.Commit();db_.RequireIdle();
     }
     int64_t Synchronization(){return db_.Scalar("PRAGMA synchronous");}
     bool Checkpoint(){return db_.Checkpoint();}

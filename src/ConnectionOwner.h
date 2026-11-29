@@ -14,6 +14,12 @@ template<class Resource> class ConnectionOwner {
     State state_=State::Offline;
     std::filesystem::path path_;
     std::unique_ptr<RepositoryWorker<Resource>> worker_;
+    template<class Fn> static auto InvokeIdle(Resource& db,Fn& fn)->std::invoke_result_t<Fn,Resource&>{
+        using R=std::invoke_result_t<Fn,Resource&>;
+        db.RequireIdle();
+        if constexpr(std::is_void_v<R>){fn(db);db.RequireIdle();}
+        else{auto result=fn(db);db.RequireIdle();return result;}
+    }
 public:
     bool Start(const std::filesystem::path& path){
         RequireOutsideRepository();
@@ -37,13 +43,13 @@ public:
         if(state_==State::Offline){
             RepositoryCommandScope scope;
             Resource db(path.u8string(),mode);
-            return fn(db);
+            return InvokeIdle(db,fn);
         }
         if(state_!=State::Active||path.lexically_normal()!=path_||mode==Mode::ReadOnly)
             throw Error(SQLITE_MISUSE,"Repository session unavailable or wrong path");
         return worker_->Call([&](auto& db)->R{
             if(!db)db=std::make_unique<Resource>(path_.u8string(),mode);
-            try{return fn(*db);}
+            try{return InvokeIdle(*db,fn);}
             catch(...){
                 // Statement/transaction locals have unwound before reset.
                 // Retain committed frames and revalidate on the next command.

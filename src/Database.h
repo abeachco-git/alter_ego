@@ -263,9 +263,20 @@ public:
         if (foreign.Step())
             throw Error(SQLITE_CONSTRAINT_FOREIGNKEY, "Database foreign key check failed");
     }
+    // Commands must finish their transaction and reset/finalize all active
+    // statements before publication or checkpoint. A swallowed rollback
+    // failure must not leave an apparently successful reusable connection.
+    void RequireIdle(){
+        if(!sqlite3_get_autocommit(db_))
+            throw Error(SQLITE_MISUSE,"Repository command left an open transaction");
+        for(auto* statement=sqlite3_next_stmt(db_,nullptr);statement;statement=sqlite3_next_stmt(db_,statement))
+            if(sqlite3_stmt_busy(statement))
+                throw Error(SQLITE_MISUSE,"Repository command left an active statement");
+    }
     // Never delete or copy WAL sidecars by hand. A busy reader can pin
     // committed frames; report incomplete checkpoint and keep them intact.
     bool Checkpoint() {
+        RequireIdle();
         int frames=0,done=0;
         const int rc=sqlite3_wal_checkpoint_v2(db_,"main",SQLITE_CHECKPOINT_TRUNCATE,&frames,&done);
         if((rc&0xff)==SQLITE_BUSY)return false;

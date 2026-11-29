@@ -93,12 +93,14 @@ Snapshot Repository::ReadUnlocked() {
     return snapshot;
 }
 Snapshot Repository::Read() {
+    db_.RequireIdle();
     Database::Transaction tx(db_,Database::Transaction::Mode::Read);auto snapshot=ReadUnlocked();tx.Commit();return snapshot;
 }
 std::int64_t Repository::Commit(const Snapshot& before,const Snapshot& after) {
+    db_.RequireIdle();
     Database::Transaction tx(db_);
     const auto revision=CommitUnlocked(before,after);
-    tx.Commit();return revision;
+    tx.Commit();db_.RequireIdle();return revision;
 }
 std::int64_t Repository::CommitUnlocked(const Snapshot& before,const Snapshot& after) {
     ValidateSnapshot(after);
@@ -182,6 +184,7 @@ std::int64_t Repository::CommitUnlocked(const Snapshot& before,const Snapshot& a
     return revision;
 }
 std::vector<Match> Repository::ExactMatches(const std::string& kind,const Json& data) {
+    db_.RequireIdle();
     if(!Composable::IsKind(kind)||!data.is_object())
         throw Database::Error(SQLITE_MISUSE,"Invalid component match request");
     auto q=db_.Prepare("SELECT c.id,c.name,(SELECT count(*) FROM loadout_components r "
@@ -198,6 +201,7 @@ std::vector<Match> Repository::ExactMatches(const std::string& kind,const Json& 
     return result;
 }
 std::vector<std::string> Repository::Users(const std::string& kind,const std::string& id) {
+    db_.RequireIdle();
     auto q=db_.Prepare("SELECT l.id FROM loadout_components r JOIN loadouts l ON l.id=r.loadout_id "
         "WHERE r.kind=? AND r.component_id=? ORDER BY l.ordinal,l.id");
     BindKeys(q,{kind,id});std::vector<std::string> users;

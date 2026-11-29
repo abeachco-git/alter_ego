@@ -630,6 +630,7 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
             if(!expected.empty()&&expected!=a.id){Message("Key belongs to a different account.");return;}
             // Lock order: credential gate before registry database transaction.
             std::unique_lock<std::mutex> credentialLock(credentialMutex);
+            Background::Checkpoint(); // unload may have stopped producers while validation waited
             for(const auto& old:Accounts())if(old.id==a.id&&expected.empty()){Message("Account already linked. Select Edit to replace its key.");return;}
             std::filesystem::create_directories(AccountPath().parent_path());
             bool linked=false;
@@ -679,6 +680,7 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
 void Remove(const std::string& id){
     Launch([id]{
         std::lock_guard<std::mutex> credentialLock(credentialMutex);
+        Background::Checkpoint();
         CharacterIdentity::WithRegistry(AccountPath(),Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
             Database::Transaction tx(db);auto q=db.Prepare("DELETE FROM accounts WHERE id=?");q.Bind(1,id);q.Execute();
             CharacterIdentity::ClearCredentialLink(db,id);tx.Commit();
@@ -1862,7 +1864,9 @@ void RenderOptions(){
         ImGui::PushID(a.id.c_str());ImGui::Separator();ImGui::TextUnformatted(Display(a).c_str());
         if(!a.label.empty())ImGui::TextDisabled("%s",a.name.c_str());
         std::string missing;for(const auto& p:recommended)if(!a.permissions.count(p)){if(!missing.empty())missing+=", ";missing+=p;}
-        if(missing.empty())ImGui::TextUnformatted("All recommended permissions granted");
+        if(v->blockedCredentials.count(a.id))
+            ImGui::TextWrapped("Credential update incomplete; replace the key or unlink this account.");
+        else if(missing.empty())ImGui::TextUnformatted("All recommended permissions granted");
         else ImGui::TextWrapped("Missing: %s",missing.c_str());
         const bool canEdit=!busy.load()&&(editing==a.id||(!key[0]&&!label[0]&&editing.empty()));
         if(UI::AvailableActionButton("Edit",UI::ButtonRole::Standard,canEdit,"Finish or cancel the current account form first.")&&editing!=a.id){
@@ -1950,6 +1954,7 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     if(selected.empty()&&v->accounts.size()>1){selected=active.first;if(selected.empty())return;}
     const auto accounts=SelectedAccounts(*v,selected);
     for(const auto& a:accounts){
+        if(v->blockedCredentials.count(a.id))continue;
         auto run=[&](const std::string& scope,const std::string& ch={}){
             if(!ScopeDue(*v,a.id,scope,ch))return false;
             last=now;Refresh({a},v->credentialEpoch,scope=="Guild access"?"Guild bank":scope,true,ch);return true;
