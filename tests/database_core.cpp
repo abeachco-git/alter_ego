@@ -1581,6 +1581,14 @@ int case_database_core(int, char**) {
         auto invalidScope=one;invalidScope["data_refreshed"]=103;invalidScope["core_verified"]=-1;
         assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({invalidScope})}},true));
         assert(Cache::ReadCharacters(root)==afterIncrement);
+        // Fault injection after the prior character snapshot exists:
+        // failed storage must preserve both the old rows and scope clocks.
+        db.Exec("CREATE TRIGGER reject_character_write BEFORE INSERT ON character_equipment BEGIN SELECT RAISE(ABORT,'test rollback'); END");
+        auto interrupted=one;interrupted["data_refreshed"]=103;interrupted["tabs_verified"]=103;
+        interrupted["equipment"][0]["infusions"]={66};
+        assert(!Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({interrupted})}},true));
+        assert(Cache::ReadCharacters(root)==afterIncrement);
+        db.Exec("DROP TRIGGER reject_character_write");
         auto newChar=one;newChar["name"]="New Hero";
         assert(Cache::WriteCharacters(root,J{{"last_updated",103},{"characters",J::array({newChar})}},true));
         const auto beforeDelete=Cache::ReadCharacters(root);

@@ -426,6 +426,29 @@ int case_section_refresh(int, char**) {
     cancelling.Success(key,"Bags",success,now+614);
     cancelling.Cancel(key,"Bags",success);
     assert(cancelling.Fresh(key,"Bags",now+614,now+615));
+    // Persistence failure is terminal for the owning attempt but keeps
+    // its normal cooldown, previous success and logout coverage.
+    for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){
+        A::Tracker tr;tr.Observe(key.first,key.second,34,true,now);
+        auto initial=tr.Begin(key,scope,now);
+        tr.Success(key,scope,initial,now+1);
+        auto failed=tr.Begin(key,scope,now+2000);
+        const auto prior=tr.Capture().rows.at(key).scopes.at(scope);
+        tr.PersistenceFailure(key,scope,failed);
+        tr.Cancel(key,scope,failed);
+        tr.Success(key,scope,failed,now+2001);
+        const auto retained=tr.Capture().rows.at(key).scopes.at(scope);
+        assert(retained.success==prior.success&&retained.covered==prior.covered&&retained.specCovered==prior.specCovered);
+        assert(retained.attempt==failed.started&&!tr.Due(key,scope,now+1,0,now+2001));
+        assert(tr.Due(key,scope,now+1,0,now+2001,true,true));
+        A::Tracker reloaded;reloaded.Restore(tr.Capture());
+        assert(!reloaded.Due(key,scope,now+1,0,now+2001));
+        auto retry=tr.Begin(key,scope,now+2002);
+        tr.PersistenceFailure(key,scope,failed); // obsolete failure
+        assert(tr.Inspect(key,scope,now+1,now+2002).error.empty());
+        tr.Success(key,scope,retry,now+2003);
+        assert(tr.Inspect(key,scope,now+2003,now+2004).fresh);
+    }
     A::Tracker missingAtShutdown;
     missingAtShutdown.Observe(key.first,key.second,34,true,now);
     missingAtShutdown.Observe("",{},0,false,now+10);

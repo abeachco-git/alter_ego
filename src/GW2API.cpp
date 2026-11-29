@@ -451,7 +451,7 @@ namespace AlterEgo {
                 std::array<bool,5> used{};
                 json data;
                 NativeAccounts::PhysicalEquipmentResult physical;
-                bool bagsCommitted=false;
+                bool bagsCommitted=false,bagPersistenceFailed=false;
                 std::string failure;
                 int64_t stamp=0;
                 std::chrono::steady_clock::time_point received{};
@@ -541,6 +541,7 @@ namespace AlterEgo {
                         row->data=std::move(data);row->stamp=response.stamp;row->received=response.received;
                         if(auto physical=response.physical.find(name);physical!=response.physical.end())row->physical=std::move(physical->second);
                         row->bagsCommitted=response.bags.count(name)!=0;
+                        row->bagPersistenceFailed=response.bagPersistenceFailures.count(name)!=0;
                         combinedRows.emplace(row->key,std::move(row));
                     }
                 };
@@ -659,6 +660,17 @@ namespace AlterEgo {
                     if(scope!=S::Core&&!identityVerified){partial=true;continue;}
                     {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Activate(key,scope);}
                     const auto si=S::Index(scope);
+                    // A valid combined storage response already failed to
+                    // persist. Do not immediately repair it by another HTTP call.
+                    if(scope==S::Physical&&combined&&combined->physical.persistenceFailed){
+                        partial=true;
+                        if(combined->tickets[si].serial){
+                            if(NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                                CharacterActivity::PersistenceFailure(key,S::Name(scope),combined->tickets[si]);return true;
+                            }))combined->used[si]=true;
+                        }
+                        continue;
+                    }
                     combinedField=combined&&combined->stamp>=ch.scope_stamps[si]&&combined->tickets[si].serial?
                         (scope==S::Physical?(combined->physical.inventoryCommitted?&combined->physical.response.data:nullptr):
                             CharacterBatch::Field(combined->data,scope)):nullptr;
@@ -754,7 +766,14 @@ namespace AlterEgo {
                         case S::Physical:{
                             stage("Physical equipment");
                             auto physical=combinedField?combined->physical:NativeAccounts::RequestPhysicalEquipment(a,*address,manual);
-                            if(!physical.response){scopeError=physical.response.error;throw std::runtime_error("Physical equipment endpoint failed");}
+                            if(physical.persistenceFailed){
+                                partial=true;
+                                if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                                    CharacterActivity::PersistenceFailure(key,S::Name(scope),ticket);return true;
+                                }))CharacterActivity::Cancel(key,S::Name(scope),ticket);
+                                break;
+                            }
+                            if(!physical.response||!physical.inventoryCommitted){scopeError=physical.response.error;throw std::runtime_error("Physical equipment endpoint failed");}
                             const auto& supplement=physical.response.data;
                             if(!supplement.at("equipment").is_array())throw std::runtime_error("Invalid supplemental equipment");
                             next.equipment.erase(std::remove_if(next.equipment.begin(),next.equipment.end(),[](const EquipmentItem& e){
@@ -831,7 +850,8 @@ namespace AlterEgo {
                 }
                 // A successful full refresh also satisfies bags. Repair only
                 // a missing storage field, never a failed whole transport.
-                if(demand==S::All&&a.permissions.count("inventories")&&(!combined||!combined->bagsCommitted)){
+                if(combined&&combined->bagPersistenceFailed)partial=true;
+                if(demand==S::All&&a.permissions.count("inventories")&&(!combined||(!combined->bagsCommitted&&!combined->bagPersistenceFailed))){
                     stage("Character bags");
                     const auto bags=NativeAccounts::RequestCharacterBags(a,*address,manual);
                     if(!bags.inventoryCommitted)partial=true;
@@ -848,9 +868,18 @@ namespace AlterEgo {
                 {std::lock_guard<std::mutex> lock(s_mutex);S::Mask saving=0;
                     for(const auto& v:verified)saving|=v.scope;s_character_work.Activate(key,saving);}
                 stage("Saving verified scopes");
-                bool petOwnershipSaved=true;
+                bool petOwnershipSaved=true,persistenceFailed=false;
                 if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
-                    if(!SaveCharacterData(a.id,name,&ch,a.name))return false;
+                    bool saved=false;
+                    try{saved=SaveCharacterData(a.id,name,&ch,a.name);}
+                    catch(const Background::Cancelled&){throw;}catch(...){}
+                    if(!saved){
+                        if(!Background::Workers().Stopping()){
+                            for(const auto& v:verified)CharacterActivity::PersistenceFailure(key,S::Name(v.scope),v.ticket);
+                            persistenceFailed=true;
+                        }
+                        return false;
+                    }
                     // Ownership observations are monotonic and durable but
                     // never manufacture a success stamp for the Builds scope.
                     if(ch.profession=="Ranger"&&std::any_of(verified.begin(),verified.end(),[](const auto& v){return v.scope==S::Builds;}))
@@ -859,8 +888,9 @@ namespace AlterEgo {
                     return true;
                 })){ 
                     partial=true;
-                    for(const auto& v:verified)CharacterActivity::Cancel(key,S::Name(v.scope),v.ticket);
-                    {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Finish(key,0,CharacterActivity::Now(),"Could not save verified data");}
+                    if(!persistenceFailed)for(const auto& v:verified)CharacterActivity::Cancel(key,S::Name(v.scope),v.ticket);
+                    {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Finish(key,0,CharacterActivity::Now(),
+                        persistenceFailed?"Could not save verified data":"Character identity changed or request cancelled");}
                     continue;
                 }
                 if(!petOwnershipSaved&&s_api)s_api->Log(LOGL_WARNING,"AlterEgo","Verified pet selections could not be persisted to the identity registry.");

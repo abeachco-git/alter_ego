@@ -1302,7 +1302,17 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
         const bool accepted=CommitIfCharacterCurrent(a,address,[&]{
             ScopeState state{a.id,scope,address.name,complete?"Ready":
                 (result.response?"Invalid or incomplete response":result.response.error),ticket.started,complete?result.success:0};
-            if(!Record(root,state,complete?&slots:nullptr,complete&&scope=="Bags"?&bags:nullptr))return false;
+            // A false Record is an obsolete roster/attempt rejection. A
+            // thrown transaction error for an admitted owner is a write failure.
+            try{
+                if(!Record(root,state,complete?&slots:nullptr,complete&&scope=="Bags"?&bags:nullptr))return false;
+            }catch(const Background::Cancelled&){throw;}catch(...){
+                if(Background::Workers().Stopping())return false;
+                CharacterActivity::PersistenceFailure(k,scope,ticket);
+                result.persistenceFailed=true;result.success=0;
+                result.response={0,{},"Could not save verified data"};
+                return true;
+            }
             if(complete){
                 CharacterActivity::Success(k,scope,ticket,result.success);
                 result.inventoryCommitted=true;
@@ -1316,8 +1326,10 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
         });
         if(!accepted)return cancel("Account or character roster changed");
     }catch(...){
-        if(Background::Workers().Stopping())return cancel("Cancelled");
-        if(!CommitIfCharacterCurrent(a,address,[]{return true;}))return cancel("Account or character changed");
+        if(result.inventoryCommitted){
+            // The committed scope is still authoritative if later projection
+            // publication failed; never roll back its activity watermark.
+        }else return cancel("Account, character or publication changed");
     }
     if(result.inventoryCommitted)cache[k]={a.generation,result,std::chrono::steady_clock::now(),address.binding};
     else cache.erase(k);
@@ -1422,7 +1434,9 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
             auto physical=PublishCharacterStorage(a,row.address,"Equipment",
                 {200,Json{{"equipment",data.value("equipment",Json{})}},{}},row.physical,out.stamp,false,&out.itemIds,false);
             if(bags.inventoryCommitted){out.bags.insert(name);row.keepBags=true;changed=true;}
+            else if(bags.persistenceFailed){out.bagPersistenceFailures.insert(name);row.keepBags=true;}
             if(physical.inventoryCommitted){out.physical.emplace(name,std::move(physical));row.keepPhysical=true;changed=true;}
+            else if(physical.persistenceFailed){out.physical.emplace(name,std::move(physical));row.keepPhysical=true;}
             out.rows.emplace(name,std::move(data));
         }
     }

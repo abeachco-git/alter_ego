@@ -297,6 +297,15 @@ public:
         auto it=row->second.scopes.find(scope);if(it==row->second.scopes.end())return;
         if(it->second.attemptSerial==t.serial&&it->second.attempt==t.started)it->second.error=message;
     }
+    // A current, completed write failure retains the existing attempt clock.
+    // Retire its serial so cleanup/cancellation cannot undo the cooldown.
+    void PersistenceFailure(const Key& k,const std::string& scope,const Ticket& t){
+        auto row=rows_.find(k);if(row==rows_.end()||!t.serial)return;
+        auto it=row->second.scopes.find(scope);if(it==row->second.scopes.end())return;
+        auto& s=it->second;
+        if(s.attemptSerial!=t.serial||s.attempt!=t.started)return;
+        s.error="Could not save verified data";s.attemptSerial=0;Dirty();
+    }
     Ticket Begin(const Key& k,const std::string& scope,int64_t now){
         auto& e=rows_[k];auto& s=e.scopes[scope];s.attempt=now;s.attemptSerial=++nextTicket_;s.error.clear();Dirty();
         return {now,e.lastSeen,e.login,e.specChanged,Active(k),0,s.attemptSerial};
@@ -460,6 +469,9 @@ inline Ticket Begin(const Key& k,const std::string& scope){
 }
 inline void Cancel(const Key& k,const std::string& scope,const Ticket& t){
     std::lock_guard<std::mutex> lock(Mutex());State().Cancel(k,scope,t);
+}
+inline void PersistenceFailure(const Key& k,const std::string& scope,const Ticket& t){
+    std::lock_guard<std::mutex> lock(Mutex());State().PersistenceFailure(k,scope,t);
 }
 class CancelOnShutdown {
     Key key_;

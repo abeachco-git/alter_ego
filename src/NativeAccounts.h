@@ -78,7 +78,7 @@ Result Request(const LinkedAccount& account,const std::string& path,
 Result Request(const std::string& accountId,const std::string& path,
                const std::vector<std::string>& permissions);
 bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false);
-struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;};
+struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;};
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
 PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);
 struct CharacterSummaryResult {
@@ -88,7 +88,7 @@ struct CharacterSummaryResult {
     std::chrono::steady_clock::time_point received{};
     std::map<std::string,nlohmann::json> rows;
     std::map<std::string,PhysicalEquipmentResult> physical;
-    std::set<std::string> bags;
+    std::set<std::string> bags,bagPersistenceFailures;
     std::set<uint32_t> itemIds;
 };
 // Holds the same storage owner as targeted bags/equipment until publication.
