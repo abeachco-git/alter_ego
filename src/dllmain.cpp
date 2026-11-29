@@ -42,6 +42,7 @@
 #include "MetaBattleImport.h"
 #include "BuildRelayPolicy.h"
 #include "CharacterActivityStore.h"
+#include "BackupZip.h"
 #include "CharacterOrderCore.h"
 #include "CharacterSelectionCore.h"
 #include "EditorLifecycle.h"
