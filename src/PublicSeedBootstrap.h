@@ -64,7 +64,7 @@ class RetainedSeed {
         return Pointer{body[0],body.substr(2)};
     }
     std::filesystem::path Slot(char slot)const{return root_/std::string(1,slot);}
-    static void RemoveInactive(const std::filesystem::path& slot){
+    static void RemoveInactive(const std::filesystem::path& slot,const SeedCancellation& cancel){
         namespace fs=std::filesystem;
         if(!SeedPathPresent(slot))return;
         RequireSeed(fs::is_directory(fs::symlink_status(slot)),"Invalid inactive seed slot");
@@ -72,6 +72,10 @@ class RetainedSeed {
             const auto name=entry.path().filename().u8string();
             RequireSeed((name=="public.db"||name=="manifest.json")&&fs::is_regular_file(entry.symlink_status()),"Unexpected inactive seed file");
         }
+        // Even in an inactive classified slot, do not delete damaged or
+        // foreign files. Only a fully verified prior candidate may be retired.
+        VerifyCandidateFile(slot/"public.db",slot/"manifest.json",AdmissionEvidence{false,{},cancel});
+        cancel.Checkpoint();
         // Only remove files belonging to this inactive, explicitly classified
         // candidate slot. Never delete an unknown or active database.
         fs::remove(slot/"public.db");fs::remove(slot/"manifest.json");fs::remove(slot);
@@ -102,7 +106,7 @@ public:
         }
         const char next=previous&&previous->slot=='a'?'b':'a';
         const auto destination=Slot(next);
-        RemoveInactive(destination);
+        RemoveInactive(destination,cancel);
         cancel.Checkpoint();
         fs::rename(stagedDb.parent_path(),destination);
         cancel.Checkpoint();

@@ -340,7 +340,11 @@ namespace Skinventory {
         {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Refreshing public item catalogs...";}
         Background::Workers().Launch([discover,refresh,manual]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
-            if(!s_item_map_ready || PublicCatalog::Get()->index.empty()){ItemMapWorker();return;}
+            const auto current=PublicCatalog::Get();
+            // A mixed local/seed cache may have a verified map but no full
+            // upgrade discovery. The incremental plan cannot infer missing
+            // upgrade IDs; reuse the existing full discovery path instead.
+            if(!s_item_map_ready || current->index.empty() || !current->upgrades || current->upgradeIds.empty()){ItemMapWorker();return;}
             ItemMapWorker(true,discover,refresh);
         },[]{std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog refresh failed; cache retained";s_item_map_building=false;});
     }

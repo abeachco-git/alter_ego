@@ -228,12 +228,15 @@ inline void MergeBaseItems(Database::Connection& local,const BaseCandidateObserv
         for(auto id:sourceIds){cancel.Checkpoint();q.Bind(1,id);q.Execute();q.Reset();}
         PublicCatalog::Mark(local,"public_item_discovery",o.marks.at("public_item_discovery"));
     }
+    // A newer complete local opening index may include IDs the seed never
+    // observed. Neither upgrade discovery nor Commerce acquisition mapping
+    // can claim complete coverage of that local index from the older seed.
+    std::set<uint32_t> ids;
+    {auto q=local.Prepare("SELECT id FROM public_item_index");
+    while(q.Step())ids.insert(Cache::ReferenceId(Json(q.Integer(0))));}
+    const bool coversLocalIndex=std::includes(sourceIds.begin(),sourceIds.end(),ids.begin(),ids.end());
     if(!upgradesReady){
-        // A newer local opening index may contain IDs absent from this seed.
-        // Never claim complete upgrade coverage in that case.
-        std::set<uint32_t> ids;auto q=local.Prepare("SELECT id FROM public_item_index");
-        while(q.Step())ids.insert(Cache::ReferenceId(Json(q.Integer(0))));
-        if(std::includes(sourceIds.begin(),sourceIds.end(),ids.begin(),ids.end())){
+        if(coversLocalIndex){
             local.Exec("DELETE FROM public_upgrade_items");
             auto put=local.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
             for(auto id:ids){
@@ -245,7 +248,7 @@ inline void MergeBaseItems(Database::Connection& local,const BaseCandidateObserv
                 PublicCatalog::Mark(local,"public_upgrades",o.marks.at("public_upgrades"));
         }
     }
-    if(!mapReady)Cache::StoreCommerceMapping(local,o.mapping,o.marks.at("commerce_item_map"));
+    if(!mapReady&&coversLocalIndex)Cache::StoreCommerceMapping(local,o.mapping,o.marks.at("commerce_item_map"));
 }
 inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandidateObservation& o,
                                      const SeedCancellation& cancel={}){

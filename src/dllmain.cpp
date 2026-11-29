@@ -13005,11 +13005,12 @@ void AddonLoad(AddonAPI_t* aApi) {
     AlterEgo::FontManager::Initialize(APIDefs);
     AlterEgo::IconManager::Initialize(APIDefs);
 
+    // Admit supplied local public reference data before any cache projection.
+    AlterEgo::PublicCatalog::BootstrapSeed(AlterEgo::GW2API::GetDataDirectory());
     // Load cached character data and build library from disk
     AlterEgo::GW2API::LoadCharacterData();
     AlterEgo::GW2API::LoadBuildLibrary();
     g_FashionLibrary.Load(AlterEgo::GW2API::GetDataDirectory());
-    AlterEgo::PublicCatalog::BootstrapSeed(AlterEgo::GW2API::GetDataDirectory());
     AlterEgo::GW2API::LoadItemNameCache();
     AlterEgo::GW2API::LoadReferenceCaches();
     AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());

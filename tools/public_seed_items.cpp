@@ -139,6 +139,52 @@ int main(int argc,char** argv){
             const auto rejected=restarted.Run(emptyRoot,partial,owner,{},invalid,false,{},now+5);
             RequireSeed(rejected.failure==BootstrapFailure::Admission&&rejected.missing==std::set<std::string>{"traits"}&&calls==3,"Untrusted remote seed admitted or fallback plan wrong");
             owner([](auto& db){RequireSeed(PublicCatalog::Fresh(db,"public_seed_manual")==0,"Manual retry not consumed");});
+            const auto digest=DigestFile(supplied.manifest,fs::file_size(supplied.manifest),MaxSeedManifestBytes);
+            SeedTransport trusted=[&](const SeedCancellation&)->std::optional<SeedInput>{
+                ++calls;return SeedInput{supplied.db,supplied.manifest,digest};
+            };
+            const auto trustedResult=restarted.Run(emptyRoot,partial,owner,{},trusted,true,{},now+6);
+            RequireSeed(trustedResult.missing.empty()&&trustedResult.retained&&trustedResult.failure==BootstrapFailure::None&&calls==4,"Trusted injected retrieval failed");
+
+            // Interrupt after one dataset commits, before pointer publication.
+            const auto interruptedDb=temp/"interrupted.db";
+            const auto interruptedRoot=temp/"interrupted-retention";
+            bool stopAfterFirst=true;
+            auto interruptedOwner=[&](auto command){
+                Database::Connection db(interruptedDb.u8string(),Database::Connection::OpenMode::Create);
+                Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+                command(db);
+                if(stopAfterFirst&&HasLocalAdditionalCatalog(db,"gliders"))stopped=true;
+            };
+            const std::set<std::string> interruptedRequired{"gliders","skills"};
+            auto partialMerge=restarted.Run(interruptedRoot,interruptedRequired,interruptedOwner,supplied,{},false,cancel,now+7);
+            RequireSeed(partialMerge.cancelled&&!SeedPathPresent(interruptedRoot/"current"),"Interrupted stage published candidate");
+            stopAfterFirst=false;stopped=false;
+            interruptedOwner([](auto& db){
+                RequireSeed(HasLocalAdditionalCatalog(db,"gliders")&&!HasLocalBaseCatalog(db,"skills"),"Committed partial coverage lost");
+                RequireSeed(PublicCatalog::Fresh(db,"public_seed_attempt")==0,"Interrupted merge recorded failure");
+            });
+            Bootstrapper afterRestart;
+            const auto resumed=afterRestart.Run(interruptedRoot,interruptedRequired,interruptedOwner,supplied,{},false,{},now+8);
+            RequireSeed(resumed.missing.empty()&&resumed.retained,"Interrupted seed did not resume");
+
+            // A foreign file in the inactive slot must never be removed by
+            // retention. Use a distinct valid manifest for a replacement.
+            const auto active=Storage::ReadMigrationBytes(emptyRoot/"current");
+            const char inactive=active[0]=='a'?'b':'a';
+            const auto foreign=emptyRoot/std::string(1,inactive);
+            fs::create_directory(foreign);
+            Storage::WriteMigrationBytes(foreign/"public.db","foreign database bytes");
+            Storage::WriteMigrationBytes(foreign/"manifest.json","foreign manifest");
+            const auto changedManifest=temp/"changed-manifest.json";
+            auto manifest=Untrusted::Parse(Storage::ReadMigrationBytes(supplied.manifest),Untrusted::PublicApi);
+            manifest["observations_sha256"]=std::string(64,'f');
+            Storage::WriteMigrationBytes(changedManifest,manifest.dump());
+            const SeedInput replacement{supplied.db,changedManifest,{}};
+            const auto replacementResult=restarted.Run(emptyRoot,{"specializations"},owner,replacement,{},true,{},now+9);
+            RequireSeed(replacementResult.failure==BootstrapFailure::Retention&&replacementResult.missing.empty(),"Foreign inactive slot not rejected");
+            RequireSeed(Storage::ReadMigrationBytes(emptyRoot/"current")==active&&Storage::ReadMigrationBytes(foreign/"public.db")=="foreign database bytes","Prior/foreign candidate replaced");
+
             fs::remove_all(temp); // Test-owned temporary tree only.
             return 0;
         }
@@ -183,6 +229,22 @@ int main(int argc,char** argv){
                         RequireSeed(!CommitMissingBaseCatalog(local,observation),"Complete local base replaced");
                     }
                     RequireSeed(MissingCatalogs(local,required).empty(),"Missing base coverage after merge");
+                    // Preserve a newer complete local opening index, but do
+                    // not advertise acquisition or upgrade coverage for IDs
+                    // absent from the seed.
+                    Database::Connection mixed(":memory:",Database::Connection::OpenMode::Create);
+                    Database::Migrate(mixed,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+                    {
+                        Database::Transaction tx(mixed);
+                        mixed.Exec("INSERT INTO public_item_index VALUES(9001)");
+                        PublicCatalog::Mark(mixed,"public_item_discovery",items.marks.at("public_item_discovery")+1);
+                        tx.Commit();
+                    }
+                    RequireSeed(CommitMissingBaseCatalog(mixed,items),"Mixed item observations not merged");
+                    RequireSeed(!HasLocalBaseCatalog(mixed,"items")&&mixed.Scalar("SELECT count(*) FROM public_item_index WHERE id=9001")==1,"Mixed local index replaced");
+                    RequireSeed(PublicCatalog::Fresh(mixed,"public_upgrades")==0&&PublicCatalog::Fresh(mixed,"commerce_item_map")==0,"Invented mixed index coverage");
+                    RequireSeed(MissingCatalogs(mixed,{"items"})==std::set<std::string>{"items"},"Direct item fallback not required");
+                    mixed.Verify();
                     RequireSeed(local.Scalar("SELECT count(*) FROM reference_skills WHERE id=100 AND name='Newer invocation'")==1,"Newer skill replaced");
                     RequireSeed(local.Scalar("SELECT count(*) FROM reference_skills WHERE id=102 AND name=''")==1,"Blank skill discarded");
                     RequireSeed(local.Scalar("SELECT count(*) FROM reference_items WHERE id=6 AND name='Newer armor'")==1,"Newer item replaced");

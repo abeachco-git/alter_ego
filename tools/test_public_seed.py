@@ -249,6 +249,8 @@ with tempfile.TemporaryDirectory() as d:
         "INSERT INTO public_catalog_failures VALUES('public_item_discovery',1700000000000000,3,42)",
         "INSERT INTO public_reference_failures VALUES('items',42,1700000000000000)",
         "INSERT INTO reference_freshness VALUES('unknown_key',1700000000)",
+        "INSERT INTO reference_freshness VALUES('seed_complete_skills',1700000000)",
+        "INSERT INTO reference_freshness VALUES('public_seed_failure_retrieval',1700000000)",
         "DELETE FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=101",
         "UPDATE reference_record_watermarks SET request_at=1 WHERE dataset='native_currencies'",
         "UPDATE native_item_flags SET account_bound=2 WHERE item_id=1",
