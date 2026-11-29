@@ -4,6 +4,7 @@
 #include "CharacterIdentityRuntime.h"
 #include "CharacterBatchCore.h"
 #include "ObservationTime.h"
+#include "ClearsReset.h"
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <limits>
@@ -64,6 +65,20 @@ inline Fields ProjectAccountCollection(const std::string& field,const Json& raw)
     for(const auto& member:raw)rows.push_back(Scalar(member,policy.text?"text":"id"));
     ValidateAccountCollection(policy,rows);
     return {{field,std::move(rows)}};
+}
+// Daily completion IDs deliberately do not enter the ordinary unlock list.
+inline constexpr AccountCollectionPolicy DailyCraftingPolicy{"dailycrafting",true,4096};
+struct DailyCraftingEvidence {int64_t epoch=0,receivedUs=0;};
+inline bool DailyCraftingWindow(int64_t stamp,const DailyCraftingEvidence& evidence){
+    return stamp>0&&evidence.receivedUs>=stamp&&
+        ClearsReset::DailyWindow(evidence.epoch,stamp/1000000,evidence.receivedUs/1000000);
+}
+inline Fields ProjectDailyCrafting(const Json& raw){
+    if(!raw.is_array()||raw.size()>DailyCraftingPolicy.maximum)throw std::runtime_error("Invalid daily crafting array");
+    std::vector<Value> rows;rows.reserve(raw.size());
+    for(const auto& member:raw)rows.push_back(Scalar(member,"text"));
+    ValidateAccountCollection(DailyCraftingPolicy,rows);
+    return {{DailyCraftingPolicy.field,std::move(rows)}};
 }
 // Rich endpoint rows use dedicated typed tags within the existing observation
 // repository. Each endpoint has a single snapshot, including mastery points:
@@ -203,8 +218,15 @@ template<class T> inline void BindOptional(Database::Statement& q,int index,cons
 // Caller owns transaction and (in runtime) credential/identity commit gate.
 // Separate fields from replace-all CharacterRows to preserve narrow captures.
 inline bool Store(Database::Connection& db,const std::string& account,const std::string& character,
-                  int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields){
+                  int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields,
+                  std::optional<DailyCraftingEvidence> daily={}){
     if(account.empty()||stamp<=0)return false;
+    if(source=="account-dailycrafting"){
+        if(!CharacterIdentity::Text(account)||!character.empty()||binding||revision||fields.size()!=1||
+            !fields.count(DailyCraftingPolicy.field)||!daily||!DailyCraftingWindow(stamp,*daily))return false;
+        try{ValidateAccountCollection(DailyCraftingPolicy,fields.at(DailyCraftingPolicy.field));}
+        catch(const std::exception&){return false;}
+    }else if(daily)return false;
     if(source=="account-collection"||source=="account-progression"){
         if(!CharacterIdentity::Text(account)||!character.empty()||binding||revision||fields.size()!=1)return false;
         try{for(const auto& [name,rows]:fields){
@@ -219,7 +241,7 @@ inline bool Store(Database::Connection& db,const std::string& account,const std:
     }else if(binding||revision)return false;
     auto prior=db.Prepare("SELECT observed_us,binding_id,binding_revision FROM private_observation_snapshots WHERE account=? AND character=? AND field=?");
     auto erase=db.Prepare("DELETE FROM private_observation_snapshots WHERE account=? AND character=? AND field=?");
-    auto head=db.Prepare("INSERT INTO private_observation_snapshots(account,character,field,observed_us,binding_id,binding_revision,source) VALUES(?,?,?,?,?,?,?)");
+    auto head=db.Prepare("INSERT INTO private_observation_snapshots(account,character,field,observed_us,binding_id,binding_revision,source,reset_epoch) VALUES(?,?,?,?,?,?,?,?)");
     auto child=db.Prepare("INSERT INTO private_observation_values(account,character,field,ordinal,value_type,number_value,text_value,rank_value,done_value) VALUES(?,?,?,?,?,?,?,?,?)");
     auto key=[&](Database::Statement& q,const std::string& field){q.Bind(1,account);q.Bind(2,character);q.Bind(3,field);};
     for(const auto& [name,rows]:fields){
@@ -231,7 +253,7 @@ inline bool Store(Database::Connection& db,const std::string& account,const std:
         }
         prior.Reset();if(skip)continue;
         key(erase,name);erase.Execute();erase.Reset();
-        key(head,name);head.Bind(4,stamp);head.Bind(5,binding);head.Bind(6,revision);head.Bind(7,source);head.Execute();head.Reset();
+        key(head,name);head.Bind(4,stamp);head.Bind(5,binding);head.Bind(6,revision);head.Bind(7,source);if(daily)head.Bind(8,daily->epoch);else head.BindNull(8);head.Execute();head.Reset();
         int64_t ordinal=0;
         for(const auto& v:rows){
             key(child,name);child.Bind(4,ordinal++);child.Bind(5,v.type);BindOptional(child,6,v.number);BindOptional(child,7,v.text);BindOptional(child,8,v.rank);BindOptional(child,9,v.done);
@@ -241,33 +263,50 @@ inline bool Store(Database::Connection& db,const std::string& account,const std:
     return true;
 }
 inline bool Write(const std::string& root,const std::string& account,const std::string& character,
-                  int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields){
-    if(fields.empty())return true;
+                  int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields,
+                  std::optional<DailyCraftingEvidence> daily={}){
+    if(fields.empty())return source!="account-dailycrafting"&&!daily;
     if(root.empty())return false;
     try{
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
         return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
-            Database::Transaction tx(db);if(!Store(db,account,character,binding,revision,source,stamp,fields))return false;
+            Database::Transaction tx(db);if(!Store(db,account,character,binding,revision,source,stamp,fields,daily))return false;
             tx.Commit();return true;
         });
     }catch(...){return false;}
 }
 // Worker-only read from the same owner; nullopt is missing, an empty member
 // vector with a watermark is a verified empty response.
-struct AccountCollectionSnapshot { int64_t observedUs; std::vector<Value> members; };
+struct AccountCollectionSnapshot { int64_t observedUs; std::vector<Value> members; std::optional<int64_t> resetEpoch{}; };
+struct AccountObservationStamp {int64_t observedUs=0;std::optional<int64_t> resetEpoch{};};
+inline AccountObservationStamp ValidateAccountStamp(int64_t stamp,std::optional<int64_t> epoch,const std::string& source){
+    if(stamp<=0||(source=="account-dailycrafting"?
+        !epoch||!DailyCraftingWindow(stamp,{*epoch,stamp}):epoch.has_value()))
+        throw std::runtime_error("Invalid account observation watermark");
+    return {stamp,epoch};
+}
+// Header-only freshness read; never materializes a large member array.
+inline AccountObservationStamp ReadAccountObservationStamp(Database::Connection& db,
+        const std::string& account,const std::string& field,const std::string& source){
+    if(!CharacterIdentity::Text(account))throw std::runtime_error("Invalid account identity");
+    auto q=db.Prepare("SELECT observed_us,reset_epoch FROM private_observation_snapshots WHERE account=? AND character='' AND field=? AND source=?");
+    q.Bind(1,account);q.Bind(2,field);q.Bind(3,source);
+    if(!q.Step())return {};
+    return ValidateAccountStamp(q.Integer(0),q.IsNull(1)?std::nullopt:std::optional<int64_t>{q.Integer(1)},source);
+}
 // Single joined statement keeps header and members on the same SQLite read
 // snapshot, including when this helper is called without an outer transaction.
 inline std::optional<AccountCollectionSnapshot> ReadAccountObservation(Database::Connection& db,
         const std::string& account,const std::string& field,const std::string& source,size_t maximum){
     if(!CharacterIdentity::Text(account))throw std::runtime_error("Invalid account identity");
-    auto rows=db.Prepare("SELECT h.observed_us,v.ordinal,v.value_type,v.number_value,v.text_value,v.rank_value,v.done_value "
+    auto rows=db.Prepare("SELECT h.observed_us,v.ordinal,v.value_type,v.number_value,v.text_value,v.rank_value,v.done_value,h.reset_epoch "
         "FROM private_observation_snapshots h LEFT JOIN private_observation_values v USING(account,character,field) "
         "WHERE h.account=? AND h.character='' AND h.field=? AND h.source=? ORDER BY v.ordinal");
     rows.Bind(1,account);rows.Bind(2,field);rows.Bind(3,source);
     if(!rows.Step())return std::nullopt;
-    AccountCollectionSnapshot out{rows.Integer(0),{}};
-    if(out.observedUs<=0)throw std::runtime_error("Invalid account observation watermark");
+    const auto stamp=ValidateAccountStamp(rows.Integer(0),rows.IsNull(7)?std::nullopt:std::optional<int64_t>{rows.Integer(7)},source);
+    AccountCollectionSnapshot out{stamp.observedUs,{},stamp.resetEpoch};
     do{
         if(rows.IsNull(1))break;
         if(out.members.size()>=maximum||rows.Integer(1)!=static_cast<int64_t>(out.members.size()))
@@ -292,6 +331,11 @@ inline std::optional<AccountCollectionSnapshot> ReadAccountProgress(Database::Co
         const std::string& account,const std::string& field){
     auto result=ReadAccountObservation(db,account,field,"account-progression",ProgressMaximum(field));
     if(result)ValidateAccountProgress(field,result->members);
+    return result;
+}
+inline std::optional<AccountCollectionSnapshot> ReadDailyCrafting(Database::Connection& db,const std::string& account){
+    auto result=ReadAccountObservation(db,account,DailyCraftingPolicy.field,"account-dailycrafting",DailyCraftingPolicy.maximum);
+    if(result)ValidateAccountCollection(DailyCraftingPolicy,result->members);
     return result;
 }
 // Future authenticated callers must hold NativeAccounts::CommitIfCurrent for

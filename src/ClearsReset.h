@@ -25,6 +25,14 @@ inline std::string FreshPath(std::string path,int64_t token){
 }
 
 inline bool GracePassed(int64_t reset,int64_t now){return now>=reset+kResetBufferSeconds;}
+// UTC daily reset evidence. Timestamps are epoch seconds; callers with
+// microsecond source stamps must preserve those stamps independently.
+inline constexpr int64_t DailySeconds=86400;
+inline int64_t DailyEpoch(int64_t now){return now>0?now-now%DailySeconds:0;}
+inline bool DailyWindow(int64_t epoch,int64_t started,int64_t finished){
+    return epoch>0&&DailyEpoch(started)==epoch&&DailyEpoch(finished)==epoch&&
+        finished>=started&&GracePassed(epoch,started);
+}
 inline bool Due(int64_t lastHandledReset, int64_t currentReset, int64_t now) {
     return currentReset > lastHandledReset &&
            GracePassed(currentReset,now);

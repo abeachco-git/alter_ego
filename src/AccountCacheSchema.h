@@ -190,12 +190,17 @@ CREATE TABLE private_observation_snapshots(
     field TEXT NOT NULL, observed_us INTEGER NOT NULL CHECK(observed_us>0),
     binding_id INTEGER NOT NULL CHECK(binding_id>=0), binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),
     source TEXT NOT NULL,
+    reset_epoch INTEGER,
+    CHECK((source='account-dailycrafting' AND reset_epoch IS NOT NULL AND reset_epoch>0 AND reset_epoch%86400=0
+        AND observed_us/1000000>=reset_epoch+60 AND observed_us/1000000-reset_epoch<86400)
+        OR (source<>'account-dailycrafting' AND reset_epoch IS NULL)),
     CHECK((character='' AND binding_id=0 AND binding_revision=0 AND source='account' AND field IN
       ('name','created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
       OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-collection' AND field IN
       ('mount_types','mount_skins','gliders','minis','outfits','dyes','titles','novelties','jadebots','skiffs','mailcarriers','emotes','home_nodes','home_cats','account_recipes','homestead_glyphs','skin_ownership'))
       OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-progression' AND field IN
       ('finishers','homestead_decorations','masteries','mastery_points','account_progression'))
+      OR (character='' AND binding_id=0 AND binding_revision=0 AND source='account-dailycrafting' AND field='dailycrafting')
       OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting','character-equipment','character-equipmenttabs','character-buildtabs') AND field IN
       ('guild','title','last_modified','gender','level','age','deaths','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','active_build_tab','active_equipment_tab','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_physical_summary','equipment_tabs','equipment_tabs_summary','build_tabs','build_tabs_summary','bags_discovery','pvp_summary'))),
     PRIMARY KEY(account,character,field)

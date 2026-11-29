@@ -23,6 +23,7 @@
 #include "../src/CacheMaintenance.h"
 #include "../src/CharacterCache.h"
 #include "../src/PrivateObservations.h"
+#include "../src/PrivateAccountAcquisition.h"
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
 #include "../src/NativeLibraryStore.h"
@@ -1878,6 +1879,100 @@ int case_database_core(int, char**) {
             const auto snapshot=readProgress("A",field);
             assert(snapshot&&snapshot->observedUs==304&&snapshot->members.empty());
         }
+        // Inject the same acquisition worker used by NativeAccounts; no
+        // real credentials, HTTP, or live endpoint qualification.
+        namespace A=AlterEgo::PrivateAccountAcquisition;
+        constexpr int64_t epoch=1795219200, us=1000000;
+        const auto* daily=A::Find("dailycrafting");
+        assert(daily&&A::Find("home_cats")&&std::string(A::Find("home_cats")->path).find("?v=")!=std::string::npos);
+        assert(!A::Find("luck")&&!A::Find("heropoints")&&!A::Find("skin_ownership"));
+        const std::set<std::string> scopes{"account","unlocks","progression"};
+        assert(!A::Permitted(*A::Find("home_nodes"),{"account","unlocks"}));
+        assert(A::Permitted(*A::Find("emotes"),{"account"}));
+        struct Reply{int status=200;J data;bool malformed=false;int64_t observedUs=0;};
+        int64_t timeUs=(epoch+120)*us,latency=10;
+        bool alive=true,visible=true,changeAfterFetch=false,failCommit=false,staleReply=false;
+        int calls=0,writes=0;
+        auto invoke=[&](const std::string& account,const A::Endpoint& endpoint,const J& payload,
+                bool manual=false,bool qualified=true,int status=200,int64_t failed=0,
+                std::set<std::string> permissions={"account","unlocks","progression"}){
+            return A::Execute(endpoint,qualified,account,permissions,manual,failed,
+                [&]{return P::ReadAccountObservationStamp(db,account,endpoint.field,A::Source(endpoint));},
+                [&](const A::Endpoint& e){
+                    assert(std::string(e.field)==endpoint.field);++calls;
+                    const auto stamp=timeUs+1;timeUs+=latency;
+                    if(changeAfterFetch)alive=false;
+                    return Reply{status,payload,false,staleReply?stamp-us:stamp};
+                },
+                [&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> evidence){
+                    if(!alive||failCommit)return false;++writes;
+                    DB::Transaction tx(db);if(!P::Store(db,account,"",0,0,A::Source(endpoint),stamp,fields,evidence))return false;
+                    tx.Commit();return true;
+                },[&]{return alive;},[&]{return visible;},[&]{return timeUs;});
+        };
+        using O=A::Outcome;
+        for(const auto& endpoint:A::Endpoints){
+            assert(!endpoint.liveQualified);
+            assert(invoke("C",endpoint,J::array(),true,endpoint.liveQualified)==O::Skipped);
+        }
+        assert(calls==0&&writes==0);
+        const auto* recipes=A::Find("account_recipes");assert(recipes);
+        assert(invoke("C",*recipes,J::array(),false,true,200,0,{"account"})==O::Skipped);
+        visible=false;assert(invoke("C",*recipes,J::array())==O::Cancelled);visible=true;
+        assert(calls==0&&writes==0);
+        assert(invoke("C",*recipes,J::array({19}))==O::Committed);
+        assert(invoke("C",*recipes,J::array({20}))==O::Skipped);
+        assert(invoke("C",*recipes,J::array(),true)==O::Committed);
+        assert(P::ReadAccountCollection(db,"C","account_recipes")->members.empty());
+        assert(!P::ReadAccountCollection(db,"D","account_recipes"));
+        assert(invoke("D",*recipes,J::array({24}),false,true,403)==O::Failed);
+        assert(!P::ReadAccountCollection(db,"D","account_recipes"));
+        const auto failed=timeUs/us;
+        assert(invoke("D",*recipes,J::array({24}),false,true,200,failed)==O::Skipped);
+        assert(invoke("D",*recipes,J::array({24}),true,true,200,failed)==O::Committed);
+        const auto verified=P::ReadAccountCollection(db,"D","account_recipes")->observedUs;
+        assert(invoke("D",*recipes,J::array({0}),true)==O::Failed);
+        staleReply=true;assert(invoke("D",*recipes,J::array({25}),true)==O::Failed);staleReply=false;
+        failCommit=true;assert(invoke("D",*recipes,J::array({25}),true)==O::Failed);failCommit=false;
+        changeAfterFetch=true;assert(invoke("D",*recipes,J::array({25}),true)==O::Cancelled);
+        changeAfterFetch=false;alive=true;
+        assert(P::ReadAccountCollection(db,"D","account_recipes")->observedUs==verified);
+        assert(invoke("C",*A::Find("finishers"),J::parse(R"([{"id":7,"permanent":false,"quantity":0}])"))==O::Committed);
+        assert(P::ReadAccountProgress(db,"C","finishers")->members[0].rank==0);
+        // Grace cannot be bypassed manually; an interval that crosses UTC
+        // reset is ambiguous even when transport reports a valid array.
+        timeUs=(epoch+30)*us;
+        assert(invoke("C",*daily,J::array(),true)==O::Skipped);
+        timeUs=(epoch+120)*us;
+        assert(invoke("C",*daily,J::array({"cooldown-A"}))==O::Committed);
+        assert(invoke("C",*daily,J::array())==O::Skipped);
+        assert(invoke("C",*daily,J::array(),true)==O::Committed);
+        auto dailySnap=P::ReadDailyCrafting(db,"C");
+        assert(dailySnap&&dailySnap->resetEpoch==epoch&&dailySnap->members.empty());
+        const auto dailyStamp=dailySnap->observedUs;
+        timeUs=(epoch+A::Day-1)*us;latency=2*us;
+        assert(invoke("C",*daily,J::array({"old"}),true)==O::Failed);
+        assert(P::ReadDailyCrafting(db,"C")->observedUs==dailyStamp);
+        timeUs=(epoch+A::Day+120)*us;latency=10;
+        assert(invoke("C",*daily,J::array({"cooldown-B"}))==O::Committed);
+        assert(P::ReadDailyCrafting(db,"C")->resetEpoch==epoch+A::Day);
+        assert(!P::ReadDailyCrafting(db,"D"));
+        {DB::Transaction tx(db);
+            assert(!P::Store(db,"C","",0,0,"account-dailycrafting",timeUs,P::ProjectDailyCrafting(J::array())));
+            assert(!P::Store(db,"C","",0,0,"account-dailycrafting",timeUs,P::ProjectDailyCrafting(J::array()),P::DailyCraftingEvidence{epoch,timeUs}));
+            tx.Commit();}
+        // Single flight isolates exact account, credential generation and
+        // endpoint, and cancellation does not manufacture a failure clock.
+        A::Admission admission;
+        const A::Key key{"C",1,"dailycrafting"};
+        auto ticket=admission.Claim(key,epoch);assert(ticket&&!admission.Claim(key,epoch));
+        auto other=admission.Claim({"D",1,"dailycrafting"},epoch);assert(other);
+        auto relink=admission.Claim({"C",2,"dailycrafting"},epoch);assert(relink);
+        auto otherEndpoint=admission.Claim({"C",1,"account_recipes"},epoch);assert(otherEndpoint);
+        ticket->Finish(O::Failed,epoch);ticket=admission.Claim(key,epoch+1);assert(ticket&&ticket->failure==epoch);
+        ticket.reset();ticket=admission.Claim(key,epoch+2);assert(ticket&&ticket->failure==epoch);
+        ticket->Finish(O::Committed,epoch+3);ticket=admission.Claim(key,epoch+4);assert(ticket&&ticket->failure==0);
+        ticket.reset();other.reset();relink.reset();otherEndpoint.reset();admission.Reset();
         J physical=J::array({{{"id",88},{"location","EquippedFromLegendaryArmory"},{"slot","Helm"},{"tabs",{1,2}},
                               {"upgrades",{31}},{"infusions",J::array()},{"dyes",J::array({0,nullptr})},
                               {"stats",{{"id",0},{"attributes",{{"Power",123}}}}}},
@@ -1966,6 +2061,7 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
         assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);
         assert(readProgress("A","finishers")->observedUs==304);
+        assert(P::ReadDailyCrafting(db,"C")->resetEpoch==epoch+A::Day);
         assert(readProgress("B","account_progression")->members[0].number==17);
         assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
         assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='recipes'")==2);
@@ -1996,6 +2092,7 @@ int case_database_core(int, char**) {
         assert(P::ReadAccountCollection(db,"A","homestead_glyphs")->members.size()==1);
         assert(P::ReadAccountCollection(db,"B","account_recipes")->members[0].number==44);
         for(const auto& [field,payload]:rich)assert(readProgress("A",field)->observedUs==304);
+        assert(P::ReadDailyCrafting(db,"C")->resetEpoch==epoch+A::Day);
         assert(readProgress("B","account_progression")->members[0].number==17);
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::AccountProgress);
         assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
@@ -2007,6 +2104,7 @@ int case_database_core(int, char**) {
         assert(!AlterEgo::Cache::ReadOwnership(root,"A"));
         for(const auto& [field,payload]:rich)assert(!readProgress("A",field));
         assert(!readProgress("B","account_progression"));
+        assert(!P::ReadDailyCrafting(db,"C"));
         assert(db.Scalar("SELECT count(*) FROM private_observation_values")==0);
         db.Verify();
     }

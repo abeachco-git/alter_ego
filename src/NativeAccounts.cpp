@@ -1,6 +1,7 @@
 #include "CharacterIdentityStore.h"
 #include "CharacterIdentityCache.h"
 #include "PrivateObservations.h"
+#include "PrivateAccountAcquisition.h"
 #include "CharacterBatchCore.h"
 #include "NativeAccounts.h"
 #include "UntrustedInput.h"
@@ -58,6 +59,7 @@ std::mutex viewMutex,publishMutex,credentialMutex;
 std::vector<CharacterIdentity::RenameNotice> renameNotices; // viewMutex; consumed outside locks on render thread
 std::atomic<uint64_t> registryGeneration{1};
 std::atomic<bool> registryReady{false};
+PrivateAccountAcquisition::Admission privateAccountAdmission;
 std::shared_ptr<const View> view=std::make_shared<View>();
 std::shared_ptr<const CharacterLoadout::Projection> loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();
 std::shared_ptr<const PetOwnership::Projection> petOwnership=std::make_shared<PetOwnership::Projection>();
@@ -1375,6 +1377,44 @@ Result Request(const std::string& id,const std::string& path,const std::vector<s
     for(const auto& a:Linked())if(a.id==id)return Request(a,path,permissions);
     return {401,{},"No linked account"};
 }
+bool RequestPrivateAccountData(const std::string& account,const std::string& field,bool manual,
+        std::shared_ptr<const std::atomic<bool>> visibleDemand){
+    namespace A=PrivateAccountAcquisition;
+    namespace P=Cache::PrivateObservations;
+    const auto* endpoint=A::Find(field);
+    if(!endpoint||!endpoint->liveQualified||!Ready()||!visibleDemand||!visibleDemand->load()||
+        !AutoRefreshPolicy::AllowRequest(manual)||Background::Workers().Stopping())return false;
+    const auto credential=FindLinked(account);
+    if(credential.id!=account||!Current(credential)||!A::Permitted(*endpoint,credential.permissions))return false;
+    const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,field},Now());
+    if(!claim)return false;
+    return Background::Workers().Launch([credential,endpoint,claim,manual,visibleDemand]{
+        ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
+        const auto alive=[&]{return !Background::Workers().Stopping()&&Current(credential);};
+        const auto demand=[&]{return visibleDemand->load()&&AutoRefreshPolicy::AllowRequest(manual);};
+        const auto read=[&]{
+            std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
+            const auto path=Storage::Paths(root).AccountCache();
+            if(!std::filesystem::exists(path))return P::AccountObservationStamp{};
+            return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+                return P::ReadAccountObservationStamp(db,credential.id,endpoint->field,A::Source(*endpoint));
+            });
+        };
+        const auto fetch=[&](const A::Endpoint& e){
+            const auto path=std::string("/v2/account/")+e.path;
+            return Request(credential,path,A::Permissions(e),
+                e.kind==A::Kind::Daily?ClearsReset::NoCacheHeaders:"");
+        };
+        const auto commit=[&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> daily){
+            return CommitIfCurrent(credential,[&]{
+                return P::Write(root,credential.id,"",0,0,A::Source(*endpoint),stamp,fields,daily);
+            });
+        };
+        const auto outcome=A::Execute(*endpoint,endpoint->liveQualified,credential.id,credential.permissions,
+            manual,claim->failure,read,fetch,commit,alive,demand,Cache::ObservationTime);
+        claim->Finish(outcome,Now());
+    });
+}
 // Shared storage publication: caller holds physicalMutex. Both targeted
 // and combined responses go through the identical parsers and durable owner.
 static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
@@ -1701,7 +1741,7 @@ void Initialize(const std::string& directory){
 }
 void Shutdown(){
     // Called only after managed workers join.
-    registryReady=false;++registryGeneration;physicalCache.clear();bagCache.clear();rosterCache.clear();
+    registryReady=false;++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
     std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();message.clear();root.clear();
 }

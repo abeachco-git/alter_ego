@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <chrono>
 #include <functional>
+#include <atomic>
+#include <memory>
 #include <map>
 #include <optional>
 #include <nlohmann/json.hpp>
@@ -78,6 +80,11 @@ Result Request(const LinkedAccount& account,const std::string& path,
                const std::vector<std::string>& permissions,const std::string& headers={},bool allowPartial=false);
 Result Request(const std::string& accountId,const std::string& path,
                const std::vector<std::string>& permissions);
+// One explicit account/dataset demand, not a polling API. The consumer owns
+// a thread-safe demand token and clears it on view closure. No endpoints are
+// enabled until authenticated contract evidence is reviewed.
+bool RequestPrivateAccountData(const std::string& account,const std::string& field,bool manual,
+    std::shared_ptr<const std::atomic<bool>> visibleDemand);
 bool RefreshRoster(const LinkedAccount& account,std::set<std::string>& names,bool verifyAll=false);
 struct PhysicalEquipmentResult {Result response;int64_t started=0,success=0;bool inventoryCommitted=false;bool persistenceFailed=false;};
 PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& account,const CharacterIdentity::Address& address,bool manual);

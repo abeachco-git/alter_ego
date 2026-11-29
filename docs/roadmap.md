@@ -98,8 +98,8 @@ Each batch includes V1 schema, shared runtime/seed codec/writer, manifest/row ve
 
 ### Work package 3 — Additional private unlocks/progression (17I.3, private)
 
-- [ ] Verify whether daily crafting completion reports meaningful current-reset data; if so retain reset-qualified completion separately from static definitions, without continual polling. Record a concrete unsupported/unreliable result if it does not.
-- [ ] Integrate approved collections into existing account permission/credential/identity, visible-demand and stale/missing admission; choose documented opportunistic or infrequent cadence for each dataset, coalesce/stagger/retry/cancel and preserve manual override. Exercise stale, denied, cancelled, empty, cross-account and reset cases offline; actual authenticated payload verification and live acceptance remain explicit evidence gates. No new UI, broad periodic polling or unapproved endpoints.
+- [ ] Verify conditional daily crafting storage/admission through exact-commit CI; live qualification remains required: controlled known completion and subsequent reset/propagation/empty evidence. Leave disabled if unsupported/unreliable.
+- [ ] Verify shared additional private demand admission through exact-commit CI; all new endpoint flags remain disabled. Qualify actual authenticated contracts before enabling each endpoint and connecting a concrete eligible demand producer; exercise live account/permission/reset behavior. No new UI, broad periodic polling or unapproved endpoints.
 
 **Out of scope for new requests:** geography/map floors/POIs/waypoints, map completion, story/quest definitions, hero points (unreliable and excluded from retention), SAB, competitive matches/statistics/leaderboards, guild logs/ranks/member rosters, full TP orders/history, exchange rates, boss/chest completion, full account build-storage content and bulk artwork. Already-returned meaningful fields remain in scope except explicit exclusions.
 
