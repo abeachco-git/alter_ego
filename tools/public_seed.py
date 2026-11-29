@@ -10,12 +10,14 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+import urllib.error
+import socket
 
 BASE = "https://api.guildwars2.com"
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ITEMS = 250_000
 MAX_STAGE = 256 * 1024 * 1024
-BATCH = 200
+MAX_ATTEMPTS = 3
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -27,11 +29,32 @@ def get(path):
     # Fixed caller-owned endpoint paths; no credentials or environment proxy.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     req = urllib.request.Request(BASE + path, headers={"User-Agent": "AlterEgo-PublicSeed/1.0", "Accept": "application/json"})
-    stamp = time.time_ns() // 1000
-    with opener.open(req, timeout=30) as response:
-        data = response.read(MAX_BYTES + 1)
-        if response.status != 200 or len(data) > MAX_BYTES:
-            raise ValueError("Invalid public API response")
+    for attempt in range(MAX_ATTEMPTS):
+        stamp = time.time_ns() // 1000
+        try:
+            with opener.open(req, timeout=30) as response:
+                data = response.read(MAX_BYTES + 1)
+                if response.status != 200 or len(data) > MAX_BYTES:
+                    raise ValueError("Invalid public API response")
+            break
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                transient = exc.code in (429, 500, 502, 503, 504)
+                retry_after = exc.headers.get("Retry-After")
+            else:
+                reason = getattr(exc, "reason", exc)
+                transient = isinstance(reason, (TimeoutError, ConnectionError)) or (
+                    isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
+                retry_after = None
+            if not transient or attempt + 1 == MAX_ATTEMPTS:
+                raise
+            delay = 2 ** (attempt + 1)
+            if retry_after is not None:
+                if not retry_after.isdecimal() or len(retry_after) > 2 or int(retry_after) > 30:
+                    raise
+                delay = max(delay, int(retry_after))
+            print(f"Transient public API failure; retrying {path.split('?')[0]} ({attempt + 2}/{MAX_ATTEMPTS})", flush=True)
+            time.sleep(delay)
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -52,7 +75,31 @@ def index(value, allow_zero=False):
     return sorted(value)
 
 
-def acquire(path):
+def acquisition_plan(tool):
+    # Endpoint/version/batch policy is emitted by the same C++ descriptors
+    # used by runtime fallback; Python owns only transport and orchestration.
+    return json.loads(subprocess.check_output([str(tool.absolute()), "--acquisition-plan"], timeout=30))
+
+
+def acquire_numeric_catalog(path, version, expected, batch_limit, fetch=get):
+    expected = index(expected)
+    rows, stamp, staged_bytes = [], None, 0
+    for start in range(0, len(expected), batch_limit):
+        batch_ids = expected[start:start+batch_limit]
+        batch_stamp, batch = fetch(path + "&ids=" + ",".join(map(str, batch_ids)) + version)
+        if not isinstance(batch, list) or index([row["id"] for row in batch]) != batch_ids:
+            raise ValueError("Incomplete or unexpected numeric catalog batch")
+        staged_bytes += len(json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode())
+        if staged_bytes > MAX_BYTES:
+            raise ValueError("Numeric catalog snapshot exceeds bound")
+        if stamp is None:
+            stamp = batch_stamp
+        rows.extend(batch)
+    return stamp, rows
+
+
+def acquire(path, plan):
+    batch_limit = plan["batch_limit"]
     stamp, items = get("/v2/items?lang=en")
     items = index(items)
     _, market = get("/v2/commerce/prices")
@@ -64,54 +111,37 @@ def acquire(path):
                 raise ValueError("Staging limit exceeded")
             out.write(encoded)
         write({"kind": "begin", "request_us": stamp, "index": items, "market": market})
-        for start in range(0, len(items), BATCH):
-            ids = items[start:start+BATCH]
+        print(f"Acquiring {len(items)} item definitions", flush=True)
+        for start in range(0, len(items), batch_limit):
+            ids = items[start:start+batch_limit]
             stamp, rows = get("/v2/items?lang=en&ids=" + ",".join(map(str, ids)))
             write({"kind": "batch", "request_us": stamp, "ids": ids, "rows": rows})
+            if (start // batch_limit + 1) % 50 == 0:
+                print(f"Items acquired: {min(start+batch_limit, len(items))}/{len(items)}", flush=True)
         stamp, final = get("/v2/items?lang=en")
         if index(final) != items:
             raise ValueError("Item index changed during scan")
         write({"kind": "finish", "request_us": stamp, "index": items})
-        schema = "&v=2019-12-19T00:00:00.000Z"
-        for kind, endpoint, version in (
-            ("pets", "pets", ""), ("legends", "legends", schema),
-            ("professions", "professions", schema), ("currencies", "currencies", ""),
-            ("vault", "wizardsvault/objectives", ""),
-            ("mount_types", "mounts/types", ""), ("mount_skins", "mounts/skins", ""),
-            ("gliders", "gliders", ""), ("minis", "minis", ""),
-            ("outfits", "outfits", ""), ("titles", "titles", ""),
-            ("novelties", "novelties", ""), ("jadebots", "jadebots", ""),
-            ("skiffs", "skiffs", ""), ("finishers", "finishers", ""),
-            ("mailcarriers", "mailcarriers", ""), ("emotes", "emotes", ""),
-            ("home_nodes", "home/nodes", ""), ("home_cats", "home/cats", ""),
-            ("homestead_glyphs", "homestead/glyphs", ""), ("dailycrafting", "dailycrafting", ""),
-            ("homestead_decorations", "homestead/decorations", ""), ("materials", "materials", ""),
-            ("masteries", "masteries", ""), ("recipes", "recipes", "&v=2022-03-09T02:00:00.000Z"),
-        ):
+        base_catalogs = [
+            {"kind": "pets", "endpoint": "pets", "version": "", "numeric_batches": False},
+            {"kind": "legends", "endpoint": "legends", "version": "&v=" + plan["legend_schema"], "numeric_batches": False},
+            {"kind": "professions", "endpoint": "professions", "version": "&v=" + plan["profession_schema"], "numeric_batches": False},
+            {"kind": "currencies", "endpoint": "currencies", "version": "", "numeric_batches": False},
+            {"kind": "vault", "endpoint": "wizardsvault/objectives", "version": "", "numeric_batches": False},
+        ]
+        for spec in base_catalogs + plan["additional"]:
+            kind, endpoint, version = spec["kind"], spec["endpoint"], spec["version"]
             path = "/v2/" + endpoint + "?lang=en"
             _, expected = get(path + version)
-            if kind == "recipes":
-                # The old recipe schema omits currency-bearing recipes. A single
-                # source-qualified snapshot uses the earliest batch start.
-                expected = index(expected)
-                rows, stamp, staged_bytes = [], None, 0
-                for start in range(0, len(expected), BATCH):
-                    batch_ids = expected[start:start+BATCH]
-                    batch_stamp, batch = get(path + "&ids=" + ",".join(map(str, batch_ids)) + version)
-                    if not isinstance(batch, list) or len(batch) != len(batch_ids):
-                        raise ValueError("Incomplete recipe batch")
-                    staged_bytes += len(json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode())
-                    if staged_bytes > MAX_BYTES:
-                        raise ValueError("Recipe snapshot exceeds bound")
-                    if stamp is None:
-                        stamp = batch_stamp
-                    rows.extend(batch)
+            print(f"Acquiring {kind}", flush=True)
+            if spec["numeric_batches"]:
+                stamp, rows = acquire_numeric_catalog(path, version, expected, batch_limit)
             else:
                 stamp, rows = get(path + "&ids=all" + version)
             record = {"kind": kind, "request_us": stamp, "index": expected, "rows": rows}
             if kind == "legends":
                 swaps = index(sorted({row["swap"] for row in rows}))
-                if len(swaps) > BATCH:
+                if len(swaps) > batch_limit:
                     raise ValueError("Too many legend swap skills")
                 skill_stamp, skills = get("/v2/skills?lang=en&ids=" + ",".join(map(str, swaps)))
                 record.update(skills_request_us=skill_stamp, skills=skills)
@@ -125,8 +155,9 @@ def acquire(path):
             stamp, initial = get(path)
             initial = index(initial, allow_zero)
             write({"kind": "reference_begin", "dataset": dataset, "request_us": stamp, "index": initial})
-            for start in range(0, len(initial), BATCH):
-                ids = initial[start:start+BATCH]
+            print(f"Acquiring {len(initial)} {dataset} definitions", flush=True)
+            for start in range(0, len(initial), batch_limit):
+                ids = initial[start:start+batch_limit]
                 stamp, rows = get(path + "&ids=" + ",".join(map(str, ids)))
                 write({"kind": "reference_batch", "dataset": dataset, "request_us": stamp, "ids": ids, "rows": rows})
             stamp, final = get(path)
@@ -162,7 +193,7 @@ def verify_candidate(tool, directory):
     subprocess.run([str(tool.absolute()), "--verify", str(db), str(manifest)], check=True, timeout=120)
 
 
-def build(tool, destination, fetch=acquire):
+def build(tool, destination, fetch=None):
     # Publish only a new candidate directory, after native verification and
     # complete checksum manifest. Prior candidates are never overwritten.
     destination = destination.absolute()
@@ -171,7 +202,12 @@ def build(tool, destination, fetch=acquire):
     with tempfile.TemporaryDirectory(prefix=".public-seed-", dir=destination.parent) as work:
         work = Path(work)
         staged = work / "observations.ndjson"
-        fetch(staged)
+        plan = acquisition_plan(tool)
+        if fetch is None:
+            acquire(staged, plan)
+        else:
+            fetch(staged)
+        print("Acquisition complete; running native projection and validation", flush=True)
         candidate = work / "candidate"
         candidate.mkdir()
         db = candidate / "public.db"
@@ -182,7 +218,7 @@ def build(tool, destination, fetch=acquire):
         manifest = {"format": 1, "scope": "public-reference-catalogs", "release_eligible": False,
                     "source": BASE, "language": "en", "sha256": digest(db),
                     "bytes": db.stat().st_size, "observations_sha256": digest(staged),
-                    "coverage": coverage, "profession_schema": "2019-12-19T00:00:00.000Z"}
+                    "coverage": coverage, "profession_schema": plan["profession_schema"]}
         (candidate / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         verify_candidate(tool, candidate)
         candidate.rename(destination)

@@ -6,6 +6,16 @@
 namespace fs=std::filesystem;
 int main(int argc,char** argv){
     try{
+        if(argc==2&&std::string(argv[1])=="--acquisition-plan"){
+            using namespace AlterEgo;
+            PublicSeed::Json additional=PublicSeed::Json::array();
+            for(const auto& spec:AdditionalCatalog::AcquisitionSpecs)
+                additional.push_back({{"kind",spec.dataset},{"endpoint",spec.endpoint},{"version",spec.version},{"numeric_batches",spec.numericBatches}});
+            std::cout<<PublicSeed::Json({{"batch_limit",RefreshEngine::PublicBulkIdLimit},
+                {"profession_schema",ProfessionMetadata::Schema},{"legend_schema",PublicCatalog::LegendSchema},
+                {"additional",additional}}).dump()<<"\n";
+            return 0;
+        }
         if((argc==4||argc==5)&&std::string(argv[1])=="--verify"){
             AlterEgo::PublicSeed::AdmissionEvidence evidence;
             if(argc==5){evidence.remote=true;evidence.trustedManifestDigest=argv[4];}

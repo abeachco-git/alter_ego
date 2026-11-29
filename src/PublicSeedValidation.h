@@ -380,7 +380,7 @@ inline void VerifyCandidateFile(const std::filesystem::path& file,const std::fil
     ExactKeys(m,{"format","scope","release_eligible","source","language","sha256","bytes","observations_sha256","coverage","profession_schema"});
     RequireSeed(m.at("format").is_number_integer()&&m.at("format")==1&&m.at("scope")=="public-reference-catalogs"&&
         m.at("release_eligible")==false&&m.at("source")=="https://api.guildwars2.com"&&m.at("language")=="en"&&
-        m.at("profession_schema")=="2019-12-19T00:00:00.000Z"&&m.at("bytes").is_number_unsigned()&&m.at("bytes")==fs::file_size(file)&&
+        m.at("profession_schema")==ProfessionMetadata::Schema&&m.at("bytes").is_number_unsigned()&&m.at("bytes")==fs::file_size(file)&&
         HexDigest(m.at("sha256"))&&HexDigest(m.at("observations_sha256")),"Invalid seed manifest envelope");
     const auto bytes=m.at("bytes").get<uintmax_t>();
     const auto expectedDigest=m.at("sha256").get<std::string>();

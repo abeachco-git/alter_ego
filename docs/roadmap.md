@@ -1,6 +1,6 @@
 # Roadmap — outstanding work
 
-Storage Rev 1 is the current verified offline baseline, not yet the final schema freeze. Keep schema version 1 pending explicit owner approval of finalization. No live seed scan, publication or additional unqualified endpoint activation is authorized. Preserve the existing six-owner architecture, durability, compatibility and retrieval policies. [Architecture](architecture.md) owns established behavior, [development status](development-status.md) owns acceptance and optional measurements, and the [release checklist](release-checklist.md) owns release gates.
+Storage Rev 1 is the current verified offline baseline, not yet the final schema freeze. Keep schema version 1 pending explicit owner approval of finalization. One non-publishing development live seed scan is authorized; no publication or additional unqualified endpoint activation is authorized. Preserve the existing six-owner architecture, durability, compatibility and retrieval policies. [Architecture](architecture.md) owns established behavior, [development status](development-status.md) owns acceptance and optional measurements, and the [release checklist](release-checklist.md) owns release gates.
 
 ## Remaining work
 

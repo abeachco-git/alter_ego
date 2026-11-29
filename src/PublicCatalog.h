@@ -136,7 +136,7 @@ inline void RefreshLegends(const std::string& root,bool manual=false,bool initia
     Background::Workers().Launch([root,manual]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_legends");
-        auto raw=Fetch("/v2/legends?ids=all&v=2019-12-19T00:00:00.000Z");
+        auto raw=Fetch(std::string("/v2/legends?ids=all&v=")+LegendSchema);
         if(!raw.is_array()||raw.empty())throw std::runtime_error("Empty legend API");
         std::set<uint32_t> swaps;
         for(const auto& row:raw)swaps.insert(Id(row.at("swap")));

@@ -6,9 +6,31 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from public_seed import build, verify_candidate
+from public_seed import build, verify_candidate, acquisition_plan, acquire_numeric_catalog
 
 tool = Path(sys.argv[1])
+plan = acquisition_plan(tool)
+assert plan["batch_limit"] == 200
+specs = {s["kind"]: s for s in plan["additional"]}
+assert len(specs) == 20
+assert {k for k, v in specs.items() if v["numeric_batches"]} == {"recipes", "homestead_decorations"}
+assert specs["recipes"]["version"] == "&v=2022-03-09T02:00:00.000Z"
+assert specs["homestead_decorations"]["endpoint"] == "homestead/decorations"
+calls = []
+def fake_fetch(path):
+    calls.append(path)
+    ids = [int(s) for s in path.split("&ids=")[1].split("&")[0].split(",")]
+    return 100 + len(calls), [{"id": i} for i in reversed(ids)]
+first, observed = acquire_numeric_catalog("/v2/homestead/decorations?lang=en", "", list(range(1, 202)), plan["batch_limit"], fake_fetch)
+assert first == 101 and len(calls) == 2 and len(observed) == 201
+assert calls[1].endswith("&ids=201")
+try:
+    acquire_numeric_catalog("/v2/recipes?lang=en", specs["recipes"]["version"], [1, 2], 200,
+                            lambda _: (101, [{"id": 1}, {"id": 3}]))
+except ValueError:
+    pass
+else:
+    raise AssertionError("Wrong numeric batch identities accepted")
 stamp = 1700000000000000
 ids = list(range(1, 8))
 rows = [{"id": i, "name": "Item " + str(i), "flags": [], "type": "UpgradeComponent",

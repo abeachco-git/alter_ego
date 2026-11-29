@@ -7,7 +7,7 @@
 #include "UntrustedInput.h"
 namespace AlterEgo::PublicSeed {
 using Json=nlohmann::json;
-inline constexpr size_t MaxItems=250000, BatchLimit=200;
+inline constexpr size_t MaxItems=250000, BatchLimit=RefreshEngine::PublicBulkIdLimit;
 class Items {
     Database::Connection& db_;
     std::set<uint32_t> index_,remaining_,tradeable_;

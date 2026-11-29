@@ -7,6 +7,7 @@
 
 namespace AlterEgo::PublicCatalog {
 using Json = nlohmann::json;
+inline constexpr const char* LegendSchema="2019-12-19T00:00:00.000Z";
 inline constexpr int64_t Week = 7 * 86400, Month = 30 * 86400, Retry = 86400;
 // Shared successful-observation lifetime for balance-sensitive public metadata.
 inline constexpr int64_t BalanceMetadataAge = Week;

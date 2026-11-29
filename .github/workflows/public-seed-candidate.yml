@@ -43,6 +43,7 @@ jobs:
           from pathlib import Path
           m = json.loads(Path('live-candidate/manifest.json').read_text())
           assert not m['release_eligible']
+          print('Verified candidate SHA-256:', m['sha256'])
           print('Verified standalone candidate bytes:', m['bytes'])
           for key, row in sorted(m['coverage'].items()):
               print(key, len(row.get('ids', row.get('group_ids', []))))
