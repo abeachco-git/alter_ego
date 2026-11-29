@@ -216,12 +216,14 @@ inline void BindPortable(Database::Statement& q,const PortablePet& p){
 }
 inline PortablePets ReadPending(Database::Connection& db){
     PortablePets out;auto q=db.Prepare("SELECT account,name,created,profession,race,pet_id,observed,manual FROM character_pet_pending");
-    while(q.Step())out.insert(ReadPortable(q));return out;
+    while(q.Step())out.insert(ReadPortable(q));
+    return out;
 }
 inline PortablePets ExportPortable(Database::Connection& db){
     auto out=ReadPending(db);
     auto q=db.Prepare("SELECT p.account,i.name,i.created,i.profession,i.race,p.pet_id,p.observed,p.manual FROM character_pet_ownership p JOIN character_identities i ON i.account=p.account AND i.local_id=p.local_id");
-    while(q.Step())out.insert(ReadPortable(q));return out;
+    while(q.Step())out.insert(ReadPortable(q));
+    return out;
 }
 inline void Stage(Database::Connection& db,const PortablePets& pets){
     auto q=db.Prepare("INSERT OR IGNORE INTO character_pet_pending VALUES(?,?,?,?,?,?,?,?)");

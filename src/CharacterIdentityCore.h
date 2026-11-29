@@ -89,7 +89,8 @@ inline const Record* UniqueCurrentEvidence(const State& state,const Evidence& ev
     if(!state.initialized)return nullptr;
     const Record* match=nullptr;
     for(const auto& [id,row]:state.records)if(row.evidence==evidence){
-        if(match)return nullptr;match=&row;
+        if(match)return nullptr;
+        match=&row;
     }
     return match&&match->present&&state.Current(match->name)==match?match:nullptr;
 }
