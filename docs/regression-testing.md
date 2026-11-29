@@ -1,7 +1,7 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
-Public reference seed fixtures exercise exact opening/closing indexes, full skill/trait/spec/stat/dye batches, unnamed exclusions, zero dye ID, shared color fallback, stat formulas, duplicate/missing rows and invalid RGB. Verification pending.
+Public reference seed fixtures exercise exact opening/closing indexes, full skill/trait/spec/stat/dye batches, unnamed exclusions, zero dye ID, shared color fallback, stat formulas, duplicate/missing rows and invalid RGB. Exact-commit verification passed in #995; live reference scans remain outstanding.
 
 Public seed catalog expansion fixture covers all nine professions, exact companion and invocation identity, sparse legend fields, currency and Vault rows, independent skill watermarks, missing/duplicate catalogs, incomplete profession membership and missing swap skill evidence. Exact-commit verification passed in #994; live catalog scans remain outstanding.
 
