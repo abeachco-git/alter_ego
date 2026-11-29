@@ -12,6 +12,21 @@ int main(int argc,char** argv){
             AlterEgo::PublicSeed::VerifyCandidateFile(fs::u8path(argv[2]),fs::u8path(argv[3]),evidence);
             return 0;
         }
+        if(argc==5&&(std::string(argv[1])=="--stage-verify"||std::string(argv[1])=="--stage-cancel")){
+            using namespace AlterEgo::PublicSeed;
+            AdmissionEvidence evidence;
+            unsigned checks=0;
+            if(std::string(argv[1])=="--stage-cancel"){
+                evidence.cancellation={[](void* ctx) noexcept{return ++*static_cast<unsigned*>(ctx)>=3;},&checks};
+            }
+            WithValidatedCandidate(fs::u8path(argv[4]),fs::u8path(argv[2]),fs::u8path(argv[3]),evidence,
+                [](const fs::path& db,const fs::path& manifest){
+                    if(!fs::is_regular_file(db)||!fs::is_regular_file(manifest))
+                        throw std::runtime_error("Missing verified stage");
+                    std::cout<<"Verified stage admitted\n";
+                });
+            return 0;
+        }
         if(argc==2&&std::string(argv[1])=="--checksum-selftest"){
             using namespace AlterEgo::PublicSeed;
             if(Digest("")!="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"||

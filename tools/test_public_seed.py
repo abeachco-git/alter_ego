@@ -286,6 +286,27 @@ with tempfile.TemporaryDirectory() as d:
             pass
         else:
             raise AssertionError("Hostile candidate accepted: " + sql)
+    # Stage from explicit paths before invoking any consumer. Preserve the
+    # original files and clean the private stage on success or rejection.
+    staging = root / "private-stage"
+    staging.mkdir()
+    source_db = output / "public.db"
+    source_manifest = output / "manifest.json"
+    original_hash = hashlib.sha256(source_db.read_bytes()).hexdigest()
+    original_manifest = source_manifest.read_bytes()
+    def stage(mode, db_path=source_db, manifest_path=source_manifest):
+        return subprocess.run([str(tool.absolute()), mode, str(db_path), str(manifest_path), str(staging)], capture_output=True)
+    good_stage = stage("--stage-verify")
+    assert good_stage.returncode == 0 and b"Verified stage admitted" in good_stage.stdout
+    assert not list(staging.iterdir())
+    bad_stage = stage("--stage-verify", root / "hostile0" / "public.db", root / "hostile0" / "manifest.json")
+    assert bad_stage.returncode != 0 and b"Verified stage admitted" not in bad_stage.stdout
+    assert not list(staging.iterdir())
+    stopped_stage = stage("--stage-cancel")
+    assert stopped_stage.returncode != 0 and b"Verified stage admitted" not in stopped_stage.stdout
+    assert not list(staging.iterdir())
+    assert hashlib.sha256(source_db.read_bytes()).hexdigest() == original_hash
+    assert source_manifest.read_bytes() == original_manifest
     # Bypass Python's digest precheck to exercise the native verifier itself.
     subprocess.run([str(tool.absolute()), "--checksum-selftest"], check=True)
     trusted = hashlib.sha256((output / "manifest.json").read_bytes()).hexdigest()

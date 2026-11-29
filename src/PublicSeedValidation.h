@@ -5,6 +5,7 @@
 #include "PublicSeedGroups.h"
 #include "SeedChecksum.h"
 #include <fstream>
+#include <atomic>
 namespace AlterEgo::PublicSeed {
 inline void RequireSeed(bool ok,const char* reason){
     if(!ok)throw std::runtime_error(reason);
@@ -245,20 +246,27 @@ struct AdmissionEvidence{
     std::string trustedManifestDigest;
     SeedCancellation cancellation;
 };
+inline constexpr uintmax_t MaxSeedDatabaseBytes=256ull*1024*1024,MaxSeedManifestBytes=32ull*1024*1024;
+inline bool RegularSeedFile(const std::filesystem::path& p,uintmax_t max){
+    namespace fs=std::filesystem;
+    return fs::is_regular_file(fs::symlink_status(p))&&fs::file_size(p)>0&&fs::file_size(p)<=max;
+}
+inline void RequireStandaloneSeedFile(const std::filesystem::path& file){
+    namespace fs=std::filesystem;
+    for(const auto* suffix:{"-wal","-shm","-journal"}){
+        auto side=file;side+=suffix;
+        const auto status=fs::symlink_status(side);
+        RequireSeed(!fs::exists(status)&&!fs::is_symlink(status),"Unexpected seed sidecar");
+    }
+}
 inline void VerifyCandidateFile(const std::filesystem::path& file,const std::filesystem::path& manifest,
                                 const AdmissionEvidence& evidence={}){
     const auto& cancel=evidence.cancellation;cancel.Checkpoint();
     RequireSeed(!evidence.remote||!evidence.trustedManifestDigest.empty(),"Remote seed has no trusted manifest evidence");
     namespace fs=std::filesystem;
-    constexpr uintmax_t maxDb=256ull*1024*1024,maxManifest=32ull*1024*1024;
-    auto regular=[](const fs::path& p,uintmax_t max){
-        return fs::is_regular_file(fs::symlink_status(p))&&fs::file_size(p)>0&&fs::file_size(p)<=max;
-    };
-    RequireSeed(regular(file,maxDb)&&regular(manifest,maxManifest),"Invalid seed file size or path");
-    for(const auto* suffix:{"-wal","-shm","-journal"}){
-        auto side=file;side+=suffix;
-        RequireSeed(!fs::exists(fs::symlink_status(side))&&!fs::is_symlink(fs::symlink_status(side)),"Unexpected seed sidecar");
-    }
+    constexpr auto maxDb=MaxSeedDatabaseBytes,maxManifest=MaxSeedManifestBytes;
+    RequireSeed(RegularSeedFile(file,maxDb)&&RegularSeedFile(manifest,maxManifest),"Invalid seed file size or path");
+    RequireStandaloneSeedFile(file);
     std::ifstream in(manifest,std::ios::binary);
     std::string body(static_cast<size_t>(fs::file_size(manifest)),'\0');
     RequireSeed(static_cast<bool>(in.read(body.data(),static_cast<std::streamsize>(body.size())))&&in.peek()==std::char_traits<char>::eof(),"Cannot read seed manifest");
@@ -288,11 +296,86 @@ inline void VerifyCandidateFile(const std::filesystem::path& file,const std::fil
     cancel.Checkpoint();VerifySeedCoverage(db,m.at("coverage"));
     cancel.Checkpoint();
     // Detect unexpected modification while validating the staged input.
-    RequireSeed(regular(file,maxDb)&&DigestFile(file,bytes,maxDb,cancel)==expectedDigest,"Seed changed during validation");
-    for(const auto* suffix:{"-wal","-shm","-journal"}){
-        auto side=file;side+=suffix;
-        RequireSeed(!fs::exists(fs::symlink_status(side))&&!fs::is_symlink(fs::symlink_status(side)),"Unexpected seed sidecar");
-    }
+    RequireSeed(RegularSeedFile(file,maxDb)&&DigestFile(file,bytes,maxDb,cancel)==expectedDigest,"Seed changed during validation");
+    RequireStandaloneSeedFile(file);
     cancel.Checkpoint();tx.Commit();
+}
+
+// Copy untrusted explicit candidates into a unique directory under an
+// existing caller-owned, access-controlled root. Windows inherits that
+// root's ACL; POSIX further restricts the directory. Neither a supplied path
+// nor a failed/abandoned stage becomes the active public database.
+class CandidateStage {
+    std::filesystem::path directory_;
+    static void Copy(const std::filesystem::path& source,const std::filesystem::path& target,
+                     uintmax_t maximum,const SeedCancellation& cancel){
+        namespace fs=std::filesystem;
+        cancel.Checkpoint();
+        RequireSeed(RegularSeedFile(source,maximum),"Invalid source seed path or size");
+        const auto size=fs::file_size(source);
+        RequireSeed(size>0&&size<=maximum,"Invalid source seed size");
+        std::ifstream in(source,std::ios::binary);
+        std::ofstream out(target,std::ios::binary|std::ios::trunc);
+        RequireSeed(bool(in)&&bool(out),"Cannot open seed staging files");
+        std::array<char,64*1024> buffer{};
+        uintmax_t remaining=size;
+        while(remaining){
+            cancel.Checkpoint();
+            const auto count=static_cast<std::streamsize>(std::min<uintmax_t>(remaining,buffer.size()));
+            RequireSeed(bool(in.read(buffer.data(),count))&&bool(out.write(buffer.data(),count)),"Incomplete seed staging copy");
+            remaining-=static_cast<uintmax_t>(count);
+        }
+        RequireSeed(in.peek()==std::char_traits<char>::eof()&&!in.bad(),"Source seed size changed");
+        out.flush();out.close();
+        RequireSeed(bool(out)&&fs::file_size(target)==size,"Cannot close staged seed file");
+        cancel.Checkpoint();
+    }
+    void Clean() noexcept {
+        if(directory_.empty())return;
+        std::error_code ec;
+        std::filesystem::remove(directory_/"public.db",ec);
+        std::filesystem::remove(directory_/"manifest.json",ec);
+        std::filesystem::remove(directory_,ec);
+    }
+public:
+    CandidateStage(const CandidateStage&)=delete;
+    CandidateStage& operator=(const CandidateStage&)=delete;
+    CandidateStage(const std::filesystem::path& trustedRoot,const SeedCancellation& cancel){
+        namespace fs=std::filesystem;
+        cancel.Checkpoint();
+        RequireSeed(fs::is_directory(fs::symlink_status(trustedRoot)),"Missing trusted seed staging root");
+        static std::atomic<uint64_t> sequence{0};
+        for(unsigned i=0;i<100;++i){
+            auto dir=trustedRoot/(".ae-seed-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(++sequence));
+            if(fs::create_directory(dir)){directory_=std::move(dir);break;}
+        }
+        RequireSeed(!directory_.empty(),"Cannot reserve private seed stage");
+#ifndef _WIN32
+        try{fs::permissions(directory_,fs::perms::owner_all,fs::perm_options::replace);}
+        catch(...){Clean();throw;}
+#endif
+    }
+    ~CandidateStage(){Clean();}
+    // The consumer receives only a verified private copy and must use it
+    // read-only and synchronously; it may not retain paths past this call.
+    template<class Consumer>
+    void VerifyAndUse(const std::filesystem::path& sourceDb,const std::filesystem::path& sourceManifest,
+                      const AdmissionEvidence& evidence,Consumer use){
+        const auto& cancel=evidence.cancellation;
+        RequireStandaloneSeedFile(sourceDb);
+        const auto db=directory_/"public.db",manifest=directory_/"manifest.json";
+        Copy(sourceDb,db,MaxSeedDatabaseBytes,cancel);
+        Copy(sourceManifest,manifest,MaxSeedManifestBytes,cancel);
+        RequireStandaloneSeedFile(sourceDb);
+        VerifyCandidateFile(db,manifest,evidence);
+        cancel.Checkpoint();
+        use(db,manifest);
+    }
+};
+template<class Consumer>
+void WithValidatedCandidate(const std::filesystem::path& trustedRoot,const std::filesystem::path& sourceDb,
+                            const std::filesystem::path& sourceManifest,const AdmissionEvidence& evidence,Consumer use){
+    CandidateStage stage(trustedRoot,evidence.cancellation);
+    stage.VerifyAndUse(sourceDb,sourceManifest,evidence,std::move(use));
 }
 }
