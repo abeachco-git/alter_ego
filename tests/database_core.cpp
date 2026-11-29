@@ -1905,7 +1905,8 @@ int case_database_core(int, char**) {
                     return Reply{status,payload,false,staleReply?stamp-us:stamp};
                 },
                 [&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> evidence){
-                    if(!alive||failCommit)return false;++writes;
+                    if(!alive||failCommit)return false;
+                    ++writes;
                     DB::Transaction tx(db);if(!P::Store(db,account,"",0,0,A::Source(endpoint),stamp,fields,evidence))return false;
                     tx.Commit();return true;
                 },[&]{return alive;},[&]{return visible;},[&]{return timeUs;});
