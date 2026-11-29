@@ -32,6 +32,22 @@ inline std::vector<CharacterActivity::Key> OpportunisticTargets(
     }
     return result;
 }
+// Called at actual broker admission, not when the job is queued. Original
+// demand cannot be manufactured from opportunistic cache candidates.
+template<class Admit>
+inline std::vector<std::string> AdmitDispatch(const std::vector<std::string>& candidates,
+        const std::set<std::string>& original,bool requireOriginal,Admit&& admit){
+    std::vector<std::string> names;
+    for(const auto& name:candidates)if(admit(name))names.push_back(name);
+    if(requireOriginal&&std::none_of(names.begin(),names.end(),[&](const auto& name){return original.count(name)!=0;}))
+        names.clear();
+    return names;
+}
+// An actual partial response may need narrow repair. Skipped automatic
+// candidates may not turn into a second independent request.
+inline bool NarrowRepairAllowed(bool restrictedAutomatic,bool original,bool attempted,bool repairable){
+    return !restrictedAutomatic||repairable||(original&&!attempted);
+}
 inline constexpr const char* Schema="2024-04-01T00:00:00.000Z";
 template<class Encode>
 inline std::string Path(const std::vector<std::string>& names,Encode encode){

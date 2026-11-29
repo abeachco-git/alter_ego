@@ -29,6 +29,22 @@ int case_character_request(int,char**) {
         auto both=B::OpportunisticTargets(twoAccounts,eligible,{"A","B"});
         assert(both.size()==B::Limit+1&&both[0]==twoAccounts[0]&&both[1]==twoAccounts[1]);
         assert(B::OpportunisticTargets({seeds[0],seeds[0]}, {}, {"A"}).size()==1);
+        // The original can become fresh or lose its binding while the shared
+        // broker is busy. A still-due opportunistic row cannot start a batch.
+        const std::vector<std::string> candidates{"Selected","Active","Extra","Skipped"};
+        const std::set<std::string> originals{"Selected","Active"};
+        assert(B::AdmitDispatch(candidates,originals,true,[](const auto& n){return n=="Extra";}).empty());
+        assert((B::AdmitDispatch(candidates,originals,true,[](const auto& n){return n=="Active"||n=="Extra";})==
+            std::vector<std::string>{"Active","Extra"}));
+        assert(B::AdmitDispatch({"Extra"},originals,true,[](const auto&){return true;}).empty());
+        assert((B::AdmitDispatch({"Extra"},originals,false,[](const auto&){return true;})==std::vector<std::string>{"Extra"}));
+        assert(!B::NarrowRepairAllowed(true,false,true,false)); // skipped extra
+        assert(!B::NarrowRepairAllowed(true,true,true,false)); // skipped original
+        assert(!B::NarrowRepairAllowed(true,false,false,false)); // no independent extra
+        assert(B::NarrowRepairAllowed(true,false,true,true)); // actual partial response
+        assert(B::NarrowRepairAllowed(true,true,true,true)); // original fallback
+        assert(B::NarrowRepairAllowed(true,true,false,false)); // original narrow demand
+        assert(B::NarrowRepairAllowed(false,false,true,false)); // manual behavior
         assert(B::Path(std::vector<std::string>(B::Limit+1,"Other"),encode).empty());
         assert(B::SplitRequired(413)&&B::SplitRequired(414)&&!B::SplitRequired(429));
         assert(B::NarrowFallback(403)&&B::NarrowFallback(404)&&B::NarrowFallback(501)&&!B::NarrowFallback(500)&&!B::NarrowFallback(0));

@@ -1546,7 +1546,9 @@ PhysicalEquipmentResult RequestPhysicalEquipment(const LinkedAccount& a,const Ch
 PhysicalEquipmentResult RequestCharacterBags(const LinkedAccount& a,const CharacterIdentity::Address& address,bool manual){
     return RequestCharacterStorage(a,address,manual,true);
 }
-CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const std::vector<CharacterIdentity::Address>& addresses){
+CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const std::vector<CharacterIdentity::Address>& addresses,
+        const std::set<std::string>& originalDemand,bool requireOriginal,
+        const std::function<bool(const CharacterIdentity::Address&)>& admitDetails){
     CharacterSummaryResult out;
     using Clock=std::chrono::steady_clock;
     struct Admission {
@@ -1571,17 +1573,26 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
     std::unique_lock<std::mutex> lock(physicalMutex,std::defer_lock);
     while(!lock.try_lock()){if(Background::Workers().Stopping())return out;std::this_thread::sleep_for(std::chrono::milliseconds(25));}
     if(!Current(a)||Background::Workers().Stopping())return out;
-    std::vector<std::string> names;
-    for(auto& [name,row]:admitted){
-        if(!CommitIfCharacterCurrent(a,row->address,[&]{
+    std::vector<std::string> candidates;
+    for(const auto& address:addresses)
+        if(admitted.count(address.name)&&std::find(candidates.begin(),candidates.end(),address.name)==candidates.end())
+            candidates.push_back(address.name);
+    // Recheck exact identity and original demand AFTER acquiring the shared
+    // broker. The callback is memory-only and issues the detail tickets at
+    // admission, so their own attempt clocks do not mask original demand.
+    const auto names=CharacterBatch::AdmitDispatch(candidates,originalDemand,requireOriginal,[&](const auto& name){
+        auto& row=*admitted.at(name);
+        return CommitIfCharacterCurrent(a,row.address,[&]{
+            if(!admitDetails(row.address))return false;
             const CharacterActivity::Key key{a.id,name};
-            row->bags=CharacterActivity::Begin(key,"Bags");
-            row->physical=CharacterActivity::Begin(key,"Equipment");return true;
-        }))continue;
-        row->bagWork->Start();row->physicalWork->Start();names.push_back(name);
-    }
+            row.bags=CharacterActivity::Begin(key,"Bags");
+            row.physical=CharacterActivity::Begin(key,"Equipment");return true;
+        });
+    });
     const auto path=CharacterBatch::Path(names,Encode);
     if(path.empty())return out;
+    for(const auto& name:names){auto& row=*admitted.at(name);row.bagWork->Start();row.physicalWork->Start();}
+    out.dispatched.insert(names.begin(),names.end());
     auto response=Request(a,path,{"characters","builds","inventories"},"Cache-Control: no-cache\r\n",true);
     out.status=response.status;out.error=response.error;out.stamp=Now();out.observedUs=response.observedUs;out.received=Clock::now();
     if(Background::Workers().Stopping())return out;

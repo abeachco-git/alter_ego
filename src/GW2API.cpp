@@ -389,7 +389,8 @@ namespace AlterEgo {
             if(!selected.empty())for(const auto& n:selected)if(!counts.count(n))partial=true;
             if(!expected.empty()&&targets.size()!=expected.size())partial=true;
             if(!priority.empty())std::stable_partition(targets.begin(),targets.end(),[&](const auto& x){return x.second==priority;});
-            const auto automaticDue=[&](const NativeAccounts::LinkedAccount& owner,const std::string& name){
+            const auto automaticDue=[&](const NativeAccounts::LinkedAccount& owner,const std::string& name,
+                    std::array<CharacterActivity::Ticket,5>* tickets=nullptr){
                 namespace S=CharacterScopes;
                 const CharacterActivity::Key key{owner.id,name};
                 const auto address=NativeAccounts::ResolveCharacterAddress(owner.id,name);
@@ -405,10 +406,14 @@ namespace AlterEgo {
                     }
                 }
                 std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
-                return S::Due(CharacterActivity::State(),key,stamps,
+                const auto now=CharacterActivity::Now();
+                auto& tracker=CharacterActivity::State();
+                const bool due=S::Due(tracker,key,stamps,
                     S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
                         owner.permissions.count("inventories")),
-                    CharacterActivity::Now(),CharacterActivity::SpecSignal().load())!=0;
+                    now,CharacterActivity::SpecSignal().load())!=0;
+                if(due&&tickets)for(auto s:S::Ordered)(*tickets)[S::Index(s)]=tracker.Begin(key,S::Name(s),now);
+                return due;
             };
             if(!manual&&!automaticSeeds.empty()){
                 std::map<CharacterActivity::Key,size_t> rank;
@@ -461,8 +466,9 @@ namespace AlterEgo {
                 }
             };
             std::map<CharacterActivity::Key,std::unique_ptr<CombinedRow>> combinedRows;
-            std::set<CharacterActivity::Key> combinedAttempted;
-            std::set<std::string> combinedUnavailable,automaticStarted;
+            std::set<CharacterActivity::Key> combinedAttempted,narrowRepair;
+            std::set<std::string> combinedUnavailable;
+            const bool restrictedAutomatic=!manual&&!automaticSeeds.empty();
             std::set<uint32_t> metadataIds;
             const auto prepareCombined=[&](size_t start){
                 const auto& account=targets[start].first;
@@ -470,17 +476,6 @@ namespace AlterEgo {
                    !account.permissions.count("inventories")||combinedUnavailable.count(account.id))return;
                 const CharacterActivity::Key first{account.id,targets[start].second};
                 if(combinedAttempted.count(first))return;
-                if(!manual&&!automaticSeeds.empty()&&!automaticStarted.count(account.id)){
-                    bool triggered=false;
-                    for(const auto& [owner,name]:targets)
-                        if(owner.id==account.id&&automaticSeeds.count({owner.id,name})&&automaticDue(owner,name)){
-                            triggered=true;break;
-                        }
-                    // If demand ceased while queued, an opportunistic row
-                    // cannot become a new independent automatic trigger.
-                    if(!triggered){combinedUnavailable.insert(account.id);return;}
-                    automaticStarted.insert(account.id);
-                }
                 std::vector<std::string> names;
                 std::map<std::string,std::unique_ptr<CombinedRow>> admitted;
                 for(size_t i=start;i<targets.size()&&names.size()<CharacterBatch::Limit;++i){
@@ -494,11 +489,6 @@ namespace AlterEgo {
                     if(!manual&&!automaticDue(owner,name))continue;
                     auto row=std::make_unique<CombinedRow>();
                     row->key=key;row->address=*address;
-                    if(!NativeAccounts::CommitIfCharacterCurrent(owner,*address,[&]{
-                        for(auto s:BS::Ordered)
-                            row->tickets[BS::Index(s)]=CharacterActivity::Begin(key,BS::Name(s));
-                        return true;
-                    }))continue;
                     names.push_back(name);admitted.emplace(name,std::move(row));
                 }
                 if(names.empty())return;
@@ -513,25 +503,51 @@ namespace AlterEgo {
                             s_character_work.Activate(key,BS::All);
                         }
                         s_fetch_message="Retrieving combined character data ("+std::to_string(batch.size())+")";}
-                    auto response=NativeAccounts::RequestCharacterSummaries(account,addresses);
+                    std::set<std::string> original;
+                    for(const auto& name:batch)if(automaticSeeds.count({account.id,name}))original.insert(name);
+                    auto response=NativeAccounts::RequestCharacterSummaries(account,addresses,original,restrictedAutomatic,
+                        [&](const auto& address){
+                            auto& row=*admitted.at(address.name);
+                            if(!manual)return automaticDue(account,address.name,&row.tickets);
+                            for(auto s:BS::Ordered)row.tickets[BS::Index(s)]=CharacterActivity::Begin(row.key,BS::Name(s));
+                            return true;
+                        });
                     Background::Checkpoint();
-                    if(CharacterBatch::SplitRequired(response.status)&&batch.size()>1){
-                        const auto mid=batch.begin()+batch.size()/2;
-                        send(std::vector<std::string>(batch.begin(),mid));
-                        send(std::vector<std::string>(mid,batch.end()));
+                    std::vector<std::string> dispatched;
+                    for(const auto& name:batch)if(response.dispatched.count(name))dispatched.push_back(name);
+                    if(dispatched.empty())return;
+                    if(CharacterBatch::SplitRequired(response.status)&&dispatched.size()>1){
+                        // Size rejection yielded no usable observations.
+                        // Retire only our own unused tickets before rechecking
+                        // demand in each actual child admission.
+                        for(const auto& name:dispatched){
+                            auto& row=*admitted.at(name);
+                            for(auto s:BS::Ordered){auto& ticket=row.tickets[BS::Index(s)];
+                                if(ticket.serial)CharacterActivity::Cancel(row.key,BS::Name(s),ticket);
+                                ticket={};
+                            }
+                        }
+                        const auto mid=dispatched.begin()+dispatched.size()/2;
+                        send(std::vector<std::string>(dispatched.begin(),mid));
+                        send(std::vector<std::string>(mid,dispatched.end()));
                         return;
                     }
                     if(CharacterBatch::NarrowFallback(response.status)){
-                        combinedUnavailable.insert(account.id);return;
+                        combinedUnavailable.insert(account.id);
+                        for(const auto& name:dispatched)if(original.count(name))narrowRepair.insert({account.id,name});
+                        return;
                     }
                     if(response.status!=200){
-                        for(const auto& name:batch){
+                        for(const auto& name:dispatched){
                             auto& row=admitted.at(name);
                             row->failure=response.error.empty()?"Combined character request failed":response.error;
                             combinedRows.emplace(row->key,std::move(row));
                         }
                         return;
                     }
+                    // Missing rows in an actual successful/partial response
+                    // may be repaired. Unsent candidates never inherit this.
+                    for(const auto& name:dispatched)narrowRepair.insert({account.id,name});
                     metadataIds.insert(response.itemIds.begin(),response.itemIds.end());
                     for(auto& [name,data]:response.rows){
                         auto& row=admitted.at(name);
@@ -560,9 +576,10 @@ namespace AlterEgo {
                 if(auto it=combinedRows.find(key);it!=combinedRows.end()){
                     combined=std::move(it->second);combinedRows.erase(it);
                 }
-                // Unsupported combined requests may fall back for original
-                // demand, not fan out into unrelated opportunistic requests.
-                if(!manual&&!automaticSeeds.empty()&&!automaticSeeds.count(key)&&!combined&&combinedUnavailable.count(a.id)){
+                // Only original narrow demand or a dispatched repair may
+                // use targeted requests. A skipped candidate has no such right.
+                if(!combined&&!CharacterBatch::NarrowRepairAllowed(restrictedAutomatic,automaticSeeds.count(key)!=0,
+                    combinedAttempted.count(key)!=0,narrowRepair.count(key)!=0)){
                     std::lock_guard<std::mutex> lock(s_mutex);
                     s_character_work.Start(key,a.generation,0);continue;
                 }

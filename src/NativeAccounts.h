@@ -96,13 +96,15 @@ struct CharacterSummaryResult {
     std::chrono::steady_clock::time_point received{};
     std::map<std::string,nlohmann::json> rows;
     std::map<std::string,PhysicalEquipmentResult> physical;
-    std::set<std::string> bags,bagPersistenceFailures;
+    std::set<std::string> bags,bagPersistenceFailures,dispatched;
     std::set<uint32_t> itemIds;
 };
 // Holds the same storage owner as targeted bags/equipment until publication.
 // Only exact admitted rows can satisfy Inventory; no credential lock spans HTTP.
 CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& account,
-    const std::vector<CharacterIdentity::Address>& addresses);
+    const std::vector<CharacterIdentity::Address>& addresses,
+    const std::set<std::string>& originalDemand,bool requireOriginal,
+    const std::function<bool(const CharacterIdentity::Address&)>& admitDetails);
 void PollItemDemand(const std::string& selectedAccount);
 struct Location {std::string account,scope,character,position,binding;int64_t count=0;};
 std::vector<Location> Locations(uint32_t id);

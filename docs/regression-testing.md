@@ -404,6 +404,8 @@ Achievement group/category catalog regression (`achievement_names`): exact full-
 
 ### Character summary and opportunistic batching
 
+Offline admission fixtures reject extras-only dispatch after the original becomes ineligible, preserve original-first ordering and manual admission, and reject narrow fallback for skipped candidates while allowing repair of actually dispatched partial rows. In live testing, hold the shared storage broker while an original becomes current or its binding changes; verify that no extras-only summary or skipped-candidate narrow request occurs.
+
 Offline coverage: `character_request` checks encoded exact names, 20-character capacity, unordered/partial replies, duplicate/unrequested identity rejection, identity evidence, template count/active consistency, absent fields, permission masks, status-specific split/fallback classification, bulk-only HTTP 206, original target order, per-account deduplication and no expansion without a seed. `native_inventory` checks bag summary/targeted slot equivalence, explicit empty bags and malformed-field rejection. Existing scope activity, persistence and identity fixtures retain independent coverage.
 
 Live acceptance matrix (use API Activity counts, not merely footer timestamps):
