@@ -55,7 +55,7 @@ std::vector<uint32_t> Plan(const std::vector<uint32_t>& ids, const NameMap& know
     std::vector<uint32_t> result;
     for (auto id : ids) {
         const auto it = known.find(id);
-        if (full || it == known.end() || it->second.empty()) result.push_back(id);
+        if (full || it == known.end()) result.push_back(id);
     }
     return result;
 }
@@ -67,7 +67,7 @@ inline void ValidateBatch(const std::vector<uint32_t>& requested, const Json& re
     if (expected.size() != requested.size()) throw std::runtime_error("Duplicate request ID");
     for (const auto& row : response) {
         if (!row.is_object() || !expected.erase(Id(row.at("id"))) ||
-            !row.at("name").is_string() || row.at("name").get<std::string>().empty())
+            !row.at("name").is_string())
             throw std::runtime_error("Invalid achievement definition");
     }
     if (!expected.empty()) throw std::runtime_error("Missing achievement IDs");
@@ -81,7 +81,7 @@ inline void ValidateGroupCatalog(const Json& groups, const Json& categories) {
     std::set<uint32_t> categoryIds;
     for (const auto& category : categories) {
         if (!category.is_object() || !categoryIds.insert(Id(category.at("id"))).second ||
-            !category.at("name").is_string() || category.at("name").get<std::string>().empty() ||
+            !category.at("name").is_string() ||
             !category.at("achievements").is_array())
             throw std::runtime_error("Invalid achievement category");
         std::set<uint32_t> members;
@@ -92,7 +92,7 @@ inline void ValidateGroupCatalog(const Json& groups, const Json& categories) {
     for (const auto& group : groups) {
         const auto id = group.at("id").get<std::string>();
         if (id.empty() || !groupIds.insert(id).second ||
-            !group.at("name").is_string() || group.at("name").get<std::string>().empty() ||
+            !group.at("name").is_string() ||
             !group.at("categories").is_array())
             throw std::runtime_error("Invalid achievement group");
         std::set<uint32_t> members;

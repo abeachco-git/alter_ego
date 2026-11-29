@@ -25,7 +25,7 @@ records = [{"kind": "begin", "request_us": stamp, "index": ids, "market": [6, 7]
            {"kind": "finish", "request_us": stamp+2, "index": ids}]
 professions = ["Guardian", "Warrior", "Engineer", "Ranger", "Thief", "Elementalist", "Mesmer", "Necromancer", "Revenant"]
 records += [
-    {"kind": "pets", "request_us": stamp+3, "index": [1], "rows": [{"id": 1, "name": "Pet", "skills": [{"id": 99}]}]},
+    {"kind": "pets", "request_us": stamp+3, "index": [1], "rows": [{"id": 1, "name": "", "skills": [{"id": 99}]}]},
     {"kind": "legends", "request_us": stamp+4, "index": ["Legend1"], "rows": [{"id": "Legend1", "code": 1, "swap": 100, "utilities": []}],
      "skills_request_us": stamp+5, "skills": [{"id": 100, "name": "Invoke", "professions": ["Revenant"], "description": "<c>Invocation</c>"}]},
     {"kind": "professions", "request_us": stamp+6, "index": professions,
@@ -35,7 +35,7 @@ records += [
                "skills_by_palette": [[1, 100]], "weapons": {"Sword": {"flags": ["Mainhand"], "skills": [{"id": 100, "slot": "Weapon_1"}]}}}
               for i, name in enumerate(professions)]},
     {"kind": "currencies", "request_us": stamp+7, "index": [1, 2], "rows": [{"id": 1, "name": "Currency", "order": 1}, {"id": 2, "name": "", "order": 2}]},
-    {"kind": "vault", "request_us": stamp+8, "index": [1], "rows": [{"id": 1, "title": "Objective", "track": "PvE", "acclaim": 10}]},
+    {"kind": "vault", "request_us": stamp+8, "index": [1], "rows": [{"id": 1, "title": "", "track": "PvE", "acclaim": 10}]},
 ]
 reference_rows = {
     "skills": [{"id": 100, "name": "Invoke", "professions": ["Revenant"], "description": "<c>Invocation</c>"},
@@ -51,7 +51,7 @@ reference_rows = {
                     "overrides": {"HumanMale": [None, {"material": "metal", "color_id": 42}], "AsuraFemale": []}}}},
               {"id": 43, "name": "", "type": "Weapon", "description": "", "flags": [], "restrictions": [],
                "details": {"type": "Shortbow", "damage_type": "Physical"}}],
-    "achievements": [{"id": 1, "name": "Achievement", "description": "", "requirement": "Do it", "type": "Default",
+    "achievements": [{"id": 1, "name": "", "description": "", "requirement": "Do it", "type": "Default",
                       "flags": [], "tiers": [{"count": 1, "points": 2}, {"count": 2, "points": 3}],
                       "point_cap": 0, "locked_text": "", "rewards": [{"type": "Mastery", "id": 42, "region": "Tyria"}],
                       "bits": [{}, {"type": "Text", "text": "One"}, {"type": None, "id": None}, {"type": "Item", "id": 42}]}],
@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT description FROM reference_skills WHERE id=100").fetchone() == ("Invocation",)
         assert db.execute("SELECT id FROM native_currencies ORDER BY id").fetchall() == [(1,), (2,)]
         assert db.execute("SELECT id FROM reference_record_watermarks WHERE dataset='native_currencies' ORDER BY id").fetchall() == [(1,), (2,)]
-        assert db.execute("SELECT title FROM public_vault_objectives").fetchone() == ("Objective",)
+        assert db.execute("SELECT title FROM public_vault_objectives").fetchone() == ("",)
         assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
         assert db.execute("SELECT count(*) FROM reference_skills").fetchone() == (3,)
         assert db.execute("SELECT count(*) FROM reference_itemstats").fetchone() == (51,)

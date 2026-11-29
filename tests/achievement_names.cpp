@@ -10,7 +10,7 @@ int case_achievement_names(int,char**) {
     const auto ids=ParseIds(Json::array({3,1,2}));
     assert(ids==std::vector<uint32_t>({1,2,3}));
     const std::map<uint32_t,std::string> names{{1,"Known"},{2,""},{4,"Historical"}};
-    assert(Plan(ids,names,false)==std::vector<uint32_t>({2,3}));
+    assert(Plan(ids,names,false)==std::vector<uint32_t>({3}));
     assert(Plan(ids,names,true)==ids);
     assert(rejects([]{ParseIds(Json::array());}));
     assert(rejects([]{ParseIds(Json::array({1,1}));}));
@@ -22,7 +22,8 @@ int case_achievement_names(int,char**) {
     assert(rejects([&]{ValidateBatch({1,2,3},good);}));
     assert(rejects([&]{ValidateBatch({1,3},good);}));
     auto bad=good;bad[1]["id"]=2;assert(rejects([&]{ValidateBatch({1,2},bad);}));
-    bad=good;bad[1]["name"]="";assert(rejects([&]{ValidateBatch({1,2},bad);}));
+    bad=good;bad[1]["name"]="";ValidateBatch({1,2},bad);
+    bad[1]["name"]=nullptr;assert(rejects([&]{ValidateBatch({1,2},bad);}));
     const auto categories=Json::array({{{"id",1},{"name","Category"},{"achievements",Json::array({5,6})}},
         {{"id",2},{"name","Ungrouped"},{"achievements",Json::array()}}});
     const auto groups=Json::array({{{"id","g"},{"name","Group"},{"categories",Json::array({1})}}});

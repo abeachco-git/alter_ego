@@ -77,7 +77,7 @@ struct Record{
     std::set<std::tuple<std::string,std::string,std::string,int>> ambiguousWeaponSlots;
 };
 inline void Project(Record& r){
-    if(!Code(r.id)||r.code!=Code(r.id)||r.info.name.empty()||r.info.specialization_ids.empty()||
+    if(!Code(r.id)||r.code!=Code(r.id)||r.info.specialization_ids.empty()||
        r.palettes.empty()||r.weaponRows.empty())throw std::runtime_error("Incomplete profession");
     std::set<uint32_t> specs;
     for(auto id:r.info.specialization_ids)if(!id||!specs.insert(id).second)throw std::runtime_error("Invalid specialization membership");

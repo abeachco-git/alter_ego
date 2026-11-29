@@ -31,7 +31,7 @@ inline void WriteCatalogRows(Database::Connection& db, AchievementDataset d,cons
         auto q=db.Prepare("INSERT INTO achievement_names VALUES(?,?)");
         for(const auto& [key,v]:data.items()) {
             const auto id=CatalogId(key);const auto name=v.get<std::string>();
-            if(!id || name.empty()) throw std::runtime_error("Invalid achievement name");
+            if(!id) throw std::runtime_error("Invalid achievement name");
             q.Bind(1,id);q.Bind(2,name);q.Execute();q.Reset();
         }
     } else if(d==AchievementDataset::Definitions) {
@@ -224,7 +224,7 @@ inline Json StoreAchievementObservations(Database::Connection& db,const Json& ro
     for(const auto& [key,row]:rows.items()){
         const auto id=CatalogId(key);
         const auto name=row.at("name").get<std::string>();
-        if(!id||row.at("id").get<uint32_t>()!=id||name.empty())throw std::runtime_error("Invalid achievement observation");
+        if(!id||row.at("id").get<uint32_t>()!=id)throw std::runtime_error("Invalid achievement observation");
         if(ClaimRecordWatermark(watermark,AchievementDefinitionWatermark,id,stamp)){
             accepted[key]=row;
             names.Bind(1,id);names.Bind(2,name);names.Execute();names.Reset();
