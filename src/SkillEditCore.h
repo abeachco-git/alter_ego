@@ -909,6 +909,90 @@ template<class Json> bool ReplayNewStanceBars(Json& expected,const Json& edited,
     }
     expected=std::move(working);return true;
 }
+// Reconstruct a changed archived environment from the durable source.
+// Only the existing transition/configuration/permutation operations may
+// produce the desired row. Native bytes must come from that source, never
+// from the proposed archive; an intermediate manual bar has no wire evidence.
+using StanceArchiveEliteLookup=std::function<EliteContext(uint32_t)>;
+template<class Json> bool ReplayArchivedStanceRow(const Json& source,const Json& row,uint32_t oldThird,
+    const StanceArchiveEliteLookup& eliteLookup,const StanceUtilityResolver& resolve,
+    const StanceCanonical& canonical,const StanceUtilityReverse& reverse){
+    if(!eliteLookup||!resolve||!canonical||!reverse||!oldThird)return false;
+    const auto env=JsonDisplaySlot(row.at("environment"),1).id;
+    const auto& key=row.at("context");
+    const LegendPaletteContext ctx={JsonDisplaySlot(key[0],255).id,JsonDisplaySlot(key[1],255).id,
+        JsonDisplaySlot(key[2],255).id};
+    const auto elite=eliteLookup(ctx[2]);
+    if(!ctx[2]||!KnownLegendPaletteContext(ctx)||!elite||
+       !LegendChoiceAllowed(canonical(ctx[0]),{elite})||!LegendChoiceAllowed(canonical(ctx[1]),{elite})||
+       canonical(ctx[0])==canonical(ctx[1]))return false;
+    auto pairs=source.value("legend_codes",Json::array());
+    for(size_t i=0;i<2;++i)SetCompanionPayloadSlot(pairs,env*2+i,ctx[i]);
+    auto working=source;
+    if(!TransitionStanceContext(working,pairs,oldThird,ctx[2]))return false;
+    auto desired=working;
+    for(size_t position=0;position<2;++position){
+        const auto* field=position?"second_bar":"bar";
+        const auto* bar=StanceBarKey(env,position);
+        if(row.contains(field))desired[bar]=row.at(field);else desired.erase(bar);
+    }
+    // Presence as well as contents are exact. In particular do not create
+    // source arrays merely because an edited archive row contains them.
+    for(const auto* field:{"active","inactive","inactive_context"}){
+        const std::string name=field;
+        const auto* storage=name=="active"?"rev_active_palettes":name=="inactive"?"inactive_rev_skills":"rev_inactive_context";
+        if(row.contains(field)!=working.contains(storage))return false;
+        if(!row.contains(field))continue;
+        if(name=="inactive_context")desired[storage][env]=row.at(field);
+        else{
+            const size_t count=name=="active"?5:3;
+            for(size_t i=0;i<count;++i)desired[storage][env*count+i]=row.at(field)[i];
+        }
+    }
+    // A real configured row leaves the environment resolved. The ordinary
+    // replay must independently prove that the mask change is warranted.
+    const auto mask=UnresolvedStanceEnvironments(desired)&~(1u<<env);
+    if(mask)desired["rev_unresolved"]=mask;else desired.erase("rev_unresolved");
+    if(working!=desired&&!ReplayNewStanceBars(working,desired,resolve,canonical,reverse,ctx[2],true))return false;
+    if(UnresolvedStanceEnvironments(working)&(1u<<env))return false;
+    SetCompanionPayloadSlot(pairs,env*2,0);
+    if(!TransitionStanceContext(working,pairs,ctx[2],ctx[2]))return false;
+    const auto archive=working.value("rev_stance_archive",Json::array());
+    return std::find(archive.begin(),archive.end(),row)!=archive.end();
+}
+// A final draft can include configurations made in contexts that were
+// visited and left before Save. Keep the direct replay as the fast path;
+// independently prove each new/modified archived row and preserve all
+// remaining rows that a direct transition would retain. Then replay the
+// final bar using the same positive qualification as a single transition.
+template<class Json> bool ReplayStanceDraftTransitions(Json& expected,const Json& source,const Json& edited,
+    const StanceUtilityResolver& resolve,const StanceCanonical& canonical,const StanceUtilityReverse& reverse,
+    uint32_t oldThird,uint32_t newThird,bool contextChanged,const StanceArchiveEliteLookup& eliteLookup){
+    auto direct=expected;
+    if(direct==edited||ReplayNewStanceBars(direct,edited,resolve,canonical,reverse,newThird,contextChanged)){
+        expected=std::move(direct);return true;
+    }
+    if(!oldThird||!ValidStanceArchive(source)||!ValidStanceArchive(edited))return false;
+    const auto before=expected.value("rev_stance_archive",Json::array());
+    const auto after=edited.value("rev_stance_archive",Json::array());
+    if(before==after||after.empty())return false;
+    const auto key=[](const Json& row){return row.at("environment").dump()+":"+row.at("context").dump();};
+    for(const auto& row:before)
+        if(std::none_of(after.begin(),after.end(),[&](const auto& target){return key(target)==key(row);}))return false;
+    if(!std::is_sorted(after.begin(),after.end(),[&](const auto& a,const auto& b){return key(a)<key(b);}))return false;
+    const auto finalPairs=edited.value("legend_codes",Json::array());
+    for(const auto& row:after){
+        const auto found=std::find_if(before.begin(),before.end(),[&](const auto& old){return key(old)==key(row);});
+        if(found!=before.end()&&*found==row)continue;
+        const auto env=JsonDisplaySlot(row.at("environment"),1).id;
+        if(row.at("context")==StancePairContext(finalPairs,env,newThird)||
+           !ReplayArchivedStanceRow(source,row,oldThird,eliteLookup,resolve,canonical,reverse))return false;
+    }
+    auto qualified=expected;
+    qualified["rev_stance_archive"]=after;
+    if(qualified!=edited&&!ReplayNewStanceBars(qualified,edited,resolve,canonical,reverse,newThird,true))return false;
+    expected=std::move(qualified);return true;
+}
 // Use exact native context, not display aliases or inferred legend order.
 // The same verdict is consumed by warnings and assignment admission.
 struct RecordedPaletteContextIssue {

@@ -747,7 +747,8 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
             const auto* oldOwner=FindLoadout(before,owner.id);
             if(oldOwner&&DirectComponent(before,*oldOwner,"legends")!=&prior)return false;
         }
-        auto expected=permutationPayload(prior.data);
+        const auto source=permutationPayload(prior.data);
+        auto expected=source;
         const auto pairs=part.data.value("legend_codes",Json::array());
         const auto edited=permutationPayload(part.data);
         if(expected==edited&&oldThird==newThird)return false;
@@ -757,7 +758,27 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
                 if(!SkillEdit::TransitionStanceContext(expected,pairs,*oldThird,*newThird))return false;
             }else expected["legend_codes"]=pairs;
         }
-        if(expected!=edited&&!SkillEdit::ReplayNewStanceBars(expected,edited,resolve,canonical,reverse,*newThird,contextChanged))return false;
+        const auto archiveElite=[&](uint32_t third)->SkillEdit::EliteContext{
+            SkillEdit::EliteContext agreed;
+            if(!context||!third)return std::nullopt;
+            for(const auto& owner:after.loadouts){
+                if(DirectComponent(after,owner,"legends")!=&part)continue;
+                const auto* base=DirectComponent(after,owner,"base_build");
+                if(!base)return std::nullopt;
+                auto specs=SkillEdit::ContextSpecializations(base->data);specs[2]=third;
+                auto qualified=context(specs);
+                if(!qualified){
+                    const auto* oldOwner=FindLoadout(before,owner.id);
+                    const auto* oldBase=oldOwner?DirectComponent(before,*oldOwner,"base_build"):nullptr;
+                    if(oldBase){specs=SkillEdit::ContextSpecializations(oldBase->data);specs[2]=third;qualified=context(specs);}
+                }
+                if(!qualified||(agreed&&*agreed!=*qualified))return std::nullopt;
+                agreed=qualified;
+            }
+            return agreed;
+        };
+        if(expected!=edited&&!SkillEdit::ReplayStanceDraftTransitions(expected,source,edited,resolve,canonical,reverse,
+            oldThird.value_or(0),*newThird,contextChanged,archiveElite))return false;
         transitioned.insert(part.id);return true;
     };
     const auto group=after.components.find("legends");
