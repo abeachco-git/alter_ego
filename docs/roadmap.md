@@ -4,7 +4,7 @@ Storage Rev 1 is the current verified offline baseline, not yet the final schema
 
 ## Remaining work
 
-Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove implemented items even while verification or DLL delivery is pending (track those in Development Status), and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
+Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove resolved items, and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
 
 **Recommended next — bounded approved corrections**
 
