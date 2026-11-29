@@ -127,6 +127,11 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 datasets.push_back(std::move(row));
             }
         }
+        if(identity==Rev1::AccountsApplicationId){
+            datasets.push_back({"Activity history",db.Scalar("SELECT count(*) FROM activity_history WHERE detached=0"),0});
+            datasets.push_back({"Detached activity history",db.Scalar("SELECT count(*) FROM activity_history WHERE detached=1"),0});
+            datasets.push_back({"Pending portable login history",db.Scalar("SELECT count(*) FROM activity_pending_logins"),0});
+        }
         if(identity==Rev1::AccountCacheApplicationId){
             struct Entry{const char* label;const char* count;const char* stamp;};
             const Entry entries[]={
@@ -136,6 +141,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Characters","SELECT count(*) FROM character_rows","SELECT COALESCE(MAX(last_updated),0) FROM character_snapshot"},
                 {"Native roster characters","SELECT count(*) FROM native_rosters",nullptr},
                 {"Inventory scopes","SELECT count(*) FROM native_inventory_scopes",nullptr},
+                {"Activity verification scopes","SELECT count(*) FROM activity_scopes","SELECT COALESCE(MAX(success),0) FROM activity_scopes"},
                 {"Inventory item locations","SELECT count(*) FROM native_inventory_slots",nullptr},
                 {"Equipped bag containers","SELECT count(*) FROM native_character_bags WHERE item_id IS NOT NULL",nullptr},
                 {"Empty bag positions","SELECT count(*) FROM native_character_bags WHERE item_id IS NULL",nullptr},

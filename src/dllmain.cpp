@@ -847,6 +847,8 @@ static std::map<AlterEgo::CharacterActivity::Key,int64_t> g_LoginHistory;
 static std::map<std::string,int64_t> g_LegacyLoginHistory;
 static bool g_LegacyLoginArchivePending=false;
 static bool g_ActivityLoadValid=true;
+enum class ActivityPersistence {Current,PrivateIncomplete,DurableFailed};
+static std::atomic<ActivityPersistence> g_ActivityPersistence{ActivityPersistence::Current};
 static uint64_t g_LoginProjectionRevision=0;
 static void LoadLegacyLoginHistory();
 static void ImportPortableLoginHistory();
@@ -13219,7 +13221,10 @@ void AddonUnload() {
     if (g_AchProgressDirty && !g_AchCachedAccount.empty())
         SaveAchProgress(g_AchCachedAccount);
 
-    SaveCharacterActivity(true);
+    if(!SaveCharacterActivity(true)&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity history save incomplete; previously committed history retained.");
+    else if(g_ActivityPersistence.load()==ActivityPersistence::PrivateIncomplete&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity verification unavailable; durable login history retained.");
     AlterEgo::NativeProgress::Reset();
     AlterEgo::RefreshEngine::ResetMetadata();
     ResetClearsPublicEpochCache();
@@ -13252,9 +13257,13 @@ void AddonUnload() {
 static void LoadCharacterActivity(){
     namespace A=AlterEgo::CharacterActivity;
     g_ActivityLoadValid=true;
+    g_ActivityPersistence=ActivityPersistence::Current;
     A::Tracker restored;
-    try{restored=A::RestoreFromDisk(AlterEgo::GW2API::GetDataDirectory());}
-    catch(...){g_ActivityLoadValid=false;}
+    try{
+        bool matched=false;
+        restored=A::RestoreFromDisk(AlterEgo::GW2API::GetDataDirectory(),&matched);
+        if(!matched)g_ActivityPersistence=ActivityPersistence::PrivateIncomplete;
+    }catch(...){g_ActivityLoadValid=false;g_ActivityPersistence=ActivityPersistence::DurableFailed;}
     {
         std::lock_guard<std::mutex> lock(A::Mutex());
         A::State()=std::move(restored);
@@ -13273,6 +13282,8 @@ static bool FlushCharacterActivity(){
         snapshot=A::State().Capture();revision=A::State().Revision();
     }
     const auto result=A::Persist(AlterEgo::GW2API::GetDataDirectory(),snapshot);
+    g_ActivityPersistence=result.complete?ActivityPersistence::Current:
+        result.durable?ActivityPersistence::PrivateIncomplete:ActivityPersistence::DurableFailed;
     if(result.complete){
         std::lock_guard<std::mutex> lock(A::Mutex());A::State().Saved(revision);
     }
@@ -18157,6 +18168,10 @@ static void RenderStorageDiagnostics() {
     }
     if(!g_ActivityLoadValid)
         ImGui::TextWrapped("Login history could not be loaded from the account registry. The existing database is preserved; recover it with the addon unloaded.");
+    else if(g_ActivityPersistence.load()==ActivityPersistence::DurableFailed)
+        ImGui::TextWrapped("Activity history save failed. Previously committed history is retained; unsaved activity will be retried.");
+    else if(g_ActivityPersistence.load()==ActivityPersistence::PrivateIncomplete)
+        ImGui::TextWrapped("Private activity verification is unavailable or incomplete. Durable login history is retained; unverified scopes will reconcile as required.");
     if(g_StorageMaintenanceResult.attempted)
         ImGui::TextWrapped("%s",g_StorageMaintenanceResult.message.c_str());
     if(!g_StorageMaintenanceMessage.empty())

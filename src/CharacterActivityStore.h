@@ -133,19 +133,21 @@ inline SaveResult Persist(const std::string& root,const Snapshot& snapshot){
     }catch(...){/* existing owner retained */}
     return result;
 }
-inline Tracker RestoreFromDisk(const std::string& root){
+inline Tracker RestoreFromDisk(const std::string& root,bool* privateMatched=nullptr){
     if(root.empty())throw std::runtime_error("Missing activity root");
     const Storage::Paths paths(root);
     DurableSnapshot snapshot;
     if(std::filesystem::exists(paths.Accounts()))
         snapshot=CharacterIdentity::WithRegistry(paths.Accounts(),Database::Connection::OpenMode::Existing,
             [](Database::Connection& db){return ReadDurable(db);});
+    bool matched=snapshot.generation.empty();
     try{
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         if(!snapshot.generation.empty()&&std::filesystem::exists(paths.AccountCache()))
-            Cache::WithAccountCache(paths.AccountCache(),Database::Connection::OpenMode::Existing,
+            matched=Cache::WithAccountCache(paths.AccountCache(),Database::Connection::OpenMode::Existing,
                 [&](Database::Connection& db){return ReadPrivate(db,snapshot);});
     }catch(...){/* disposable owner unavailable; retain durable evidence */}
+    if(privateMatched)*privateMatched=matched;
     Tracker tracker;tracker.Restore(std::move(snapshot.data));return tracker;
 }
 inline PortableLogins ExportDurableHistory(const std::string& root){

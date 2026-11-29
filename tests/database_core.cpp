@@ -1201,6 +1201,9 @@ int case_database_core(int, char**) {
                 "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',100,100),('A','Bags','Hero','Ready',100,100),('A','Bank','','Ready',100,100),('A','Wallet','','Ready',100,100);"
                 "INSERT INTO native_wallet VALUES('A',1,100); INSERT INTO native_guild_access VALUES('A','guild');"
                 "INSERT INTO native_guilds VALUES('guild','Guild','G','Ready',100,100); INSERT INTO native_guild_coins VALUES('guild','one',10);");
+            db.Exec("INSERT INTO activity_scopes VALUES('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Core',100,0,0,0),"
+                "('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Bags',100,0,0,0),"
+                "('A','',0,0,'','','','Bank',100,0,0,0)");
         }
         using WikiKind=Cache::Wiki::Kind;
         const auto wikiLegacy=paths.CacheDirectory()/"wiki_images"/"legacy_metadata.json";
@@ -1239,6 +1242,10 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Bags'")==0);
             assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Bank'")==1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==1);
+            assert(db.Scalar("SELECT count(*) FROM activity_scopes WHERE character<>''")==0);
+            assert(db.Scalar("SELECT count(*) FROM activity_scopes WHERE scope='Bank'")==1);
+            db.Exec("INSERT INTO activity_scopes VALUES('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Core',101,0,0,0),"
+                "('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Bags',101,0,0,0)");
             db.Exec("INSERT INTO native_roster_state VALUES('A',101); INSERT INTO native_rosters VALUES('A','Hero');"
                 "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',101,101)");
         }
@@ -1251,9 +1258,15 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_access")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_coins")==0);
+            assert(db.Scalar("SELECT count(*) FROM activity_scopes")==1);
+            assert(db.Scalar("SELECT count(*) FROM activity_scopes WHERE scope='Core'")==1);
         }
         assert(Cache::ReadAchievements(root,"A").has_value());
-        assert(Storage::InspectStorage(root).accountCache.healthy);
+        const auto inspected=Storage::InspectStorage(root);
+        assert(inspected.accountCache.healthy);
+        assert(std::any_of(inspected.datasets.begin(),inspected.datasets.end(),[](const auto& item){
+            return item.label=="Activity verification scopes"&&item.records==1&&item.refreshedAt==101;
+        }));
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::PublicCatalog,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(Cache::ReadAchievements(root,"A").has_value());

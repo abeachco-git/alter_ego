@@ -729,16 +729,78 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(CA::ReadPrivate(disposable,mismatched));
             CA::Tracker fenced;fenced.Restore(std::move(mismatched.data));
             assert(!fenced.Fresh(key,"Bags",1611,2000)&&fenced.Fresh(account,"Bank",1611,2000));
+            // A failed durable transaction must not publish a new generation.
+            durable.Exec("CREATE TEMP TRIGGER reject_activity BEFORE INSERT ON activity_history BEGIN SELECT RAISE(ABORT,'injected failure'); END;");
+            bool failed=false;
+            try{CA::WriteDurable(durable,newer);}catch(...){failed=true;}
+            assert(failed&&CA::ReadDurable(durable).generation==next);
+            durable.Exec("DROP TRIGGER reject_activity");
+            CA::WritePrivate(disposable,next,newer);
+            auto beforeRename=CA::ReadDurable(durable);
+            assert(CA::ReadPrivate(disposable,beforeRename));
+            CA::Tracker history;history.Restore(std::move(beforeRename.data));
+            history.FenceBindings("A",{{"Renamed",CI::Binding{1,e,2}}});
+            const CA::Key renamed{"A","Renamed"};
+            auto renameSnapshot=history.Capture();
+            auto renameGeneration=CA::WriteDurable(durable,renameSnapshot);
+            CA::WritePrivate(disposable,renameGeneration,renameSnapshot);
+            auto renamedDisk=CA::ReadDurable(durable);
+            assert(CA::ReadPrivate(disposable,renamedDisk));
+            history.Restore(std::move(renamedDisk.data));
+            assert(history.LastLogin(renamed)==1700&&history.LastSeen(renamed)==1010);
+            assert(!history.Fresh(renamed,"Bags",1611,2000)&&history.Fresh(account,"Bank",1611,2000));
+            history.FenceBindings("A",{});
+            const auto detachedSnapshot=history.Capture();
+            const auto detachedGeneration=CA::WriteDurable(durable,detachedSnapshot);
+            CA::WritePrivate(disposable,detachedGeneration,detachedSnapshot);
+            auto detachedDisk=CA::ReadDurable(durable);
+            assert(detachedDisk.data.detached.count(CI::Ref{"A",1})==1);
+            assert(CA::ReadPrivate(disposable,detachedDisk));
+            history.Restore(std::move(detachedDisk.data));
+            assert(history.PortableHistory().at({renamed,e})==1700);
+            history.FenceBindings("A",{{"Renamed",CI::Binding{1,e,3}}});
+            assert(history.LastLogin(renamed)==1700&&!history.Fresh(renamed,"Bags",1611,2000));
+            CI::State initial;initial.account="B";
+            const auto plan=CI::Reconcile(initial,{"Other"},{{"Other",e}});
+            assert(plan.FullyResolved());
+            history.FenceBindings("B",CI::CurrentBindings(plan.next));
+            history.AdoptPortableHistory(plan.next);
+            auto adopted=history.Capture();
+            assert(adopted.pending.empty());
+            const auto adoptedGeneration=CA::WriteDurable(durable,adopted);
+            CA::WritePrivate(disposable,adoptedGeneration,adopted);
+            auto adoptedDisk=CA::ReadDurable(durable);
+            assert(CA::ReadPrivate(disposable,adoptedDisk));
+            history.Restore(std::move(adoptedDisk.data));
+            assert(history.LastLogin({"B","Other"})==200&&history.LastSeen({"B","Other"})==0);
+            // Restore the original fixture for independent missing/damaged owner tests.
+            CA::WritePrivate(disposable,CA::WriteDurable(durable,newer),newer);
         }
+        bool matched=false;
+        auto recovered=CA::RestoreFromDisk(activityRoot.u8string(),&matched);
+        assert(matched&&recovered.Fresh(key,"Bags",1611,2000));
         std::filesystem::remove(paths.AccountCache());
-        auto recovered=CA::RestoreFromDisk(activityRoot.u8string());
+        recovered=CA::RestoreFromDisk(activityRoot.u8string(),&matched);
+        assert(!matched);
         assert(recovered.LastLogin(key)==1700&&!recovered.Fresh(key,"Bags",1611,2000));
         {std::ofstream foreign(paths.AccountCache());foreign<<"foreign cache";}
         const auto failure=CA::Persist(activityRoot.u8string(),tracker.Capture());
         assert(failure.durable&&!failure.complete);
-        recovered=CA::RestoreFromDisk(activityRoot.u8string());
-        assert(recovered.LastLogin(key)==1700&&!recovered.Fresh(key,"Bags",1611,2000));
+        recovered=CA::RestoreFromDisk(activityRoot.u8string(),&matched);
+        assert(!matched&&recovered.LastLogin(key)==1700&&!recovered.Fresh(key,"Bags",1611,2000));
         {std::ifstream foreign(paths.AccountCache());std::string contents;std::getline(foreign,contents);assert(contents=="foreign cache");}
+        std::filesystem::remove(paths.Accounts());
+        {std::ofstream foreign(paths.Accounts());foreign<<"foreign registry";}
+        bool rejected=false;
+        try{CA::RestoreFromDisk(activityRoot.u8string());}catch(...){rejected=true;}
+        assert(rejected);
+        rejected=false;
+        try{CA::ExportDurableHistory(activityRoot.u8string());}catch(...){rejected=true;}
+        assert(rejected);
+        const auto durableFailure=CA::Persist(activityRoot.u8string(),tracker.Capture());
+        assert(!durableFailure.durable&&!durableFailure.complete);
+        assert(Storage::ReadMigrationBytes(paths.Accounts())=="foreign registry");
+        assert(Storage::ReadMigrationBytes(paths.AccountCache())=="foreign cache");
         std::filesystem::remove_all(activityRoot);
     }
     // Distinct group keys, hierarchy, selected leaf reveal and transient search expansion.
