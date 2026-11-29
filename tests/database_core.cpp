@@ -420,15 +420,22 @@ int case_database_core(int, char**) {
         auto send=[&](const std::string& path){
             assert(path=="/v2/currencies?ids=all");++requests;entered=true;
             while(!release.load())std::this_thread::yield();
-            return Skinventory::HttpResponse{200,R"([{"id":1,"name":"Coin","order":1,"icon":"coin"},{"id":2,"name":"Empty icon","order":2,"icon":""}])",true};
+            return Skinventory::HttpResponse{200,R"([{"id":1,"name":"Coin","order":1,"icon":"coin"},{"id":74,"name":"","description":"","order":114,"icon":"https://render.guildwars2.com/file/1856A01E331452E4C14E4C9CF4F818E3FAEF9B79/3124964.png"}])",true};
         };
         std::thread first([&]{N::RefreshCurrencyDefinitionsWith(root.string(),{1},send);++completed;});
         while(!entered.load())std::this_thread::yield();
-        std::thread second([&]{N::RefreshCurrencyDefinitionsWith(root.string(),{2},send);++completed;});
+        std::thread second([&]{N::RefreshCurrencyDefinitionsWith(root.string(),{74},send);++completed;});
         release=true;first.join();second.join();
-        assert(requests==1&&completed==2&&!N::MissingCurrencyDefinitions(root.string(),{1,2}));
+        assert(requests==1&&completed==2&&!N::MissingCurrencyDefinitions(root.string(),{1,74}));
         assert(N::MissingCurrencyDefinitions(root.string(),{3}));
-        N::RefreshCurrencyDefinitionsWith(root.string(),{2},send);assert(requests==1);
+        N::RefreshCurrencyDefinitionsWith(root.string(),{74},send);assert(requests==1);
+        const auto before=AlterEgo::Cache::ReferenceSnapshotTime();
+        N::StoreCurrencies(root.string(),N::Json::parse(R"([{"id":74,"name":"Named","order":114,"icon":"named"}])"),before);
+        N::StoreCurrencies(root.string(),N::Json::parse(R"([{"id":74,"name":"","order":114,"icon":"actual"}])"),before+2);
+        N::StoreCurrencies(root.string(),N::Json::parse(R"([{"id":74,"name":"Stale","order":114,"icon":"stale"}])"),before+1);
+        { AlterEgo::Cache::PublicCacheConnection db(AlterEgo::Storage::Paths(root.string()).PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+          assert(db.Scalar("SELECT count(*) FROM native_currencies WHERE id=74 AND name='' AND icon='actual' AND sort_order=114")==1); }
+        assert(!N::MissingCurrencyDefinitions(root.string(),{74}));
         R::ResetMetadata();B::Workers().RequestStop();B::Workers().JoinAll();
         std::filesystem::remove_all(root);
     }
@@ -579,8 +586,8 @@ int case_database_core(int, char**) {
             assert(P::Read(emptyNames).entries.size()==6);
             P::Json accepted=P::Json::array();
             {DB::Transaction tx(emptyNames);P::StoreIncrementalItems(emptyNames,index,withUnnamed,false,true,300,nullptr,&accepted);tx.Commit();}
-            assert(P::Read(emptyNames).entries.size()==6&&P::Read(emptyNames).upgradeIds.count(63366));
-            bool retained=false;for(const auto& row:accepted)if(row.at("id")==63366){assert(row.at("name")=="Named rune");retained=true;}assert(retained);
+            assert(P::Read(emptyNames).entries.size()==5&&P::Read(emptyNames).upgradeIds.count(63366));
+            bool retained=false;for(const auto& row:accepted)if(row.at("id")==63366){assert(row.at("name")=="");retained=true;}assert(retained);
         }
     }
     {
@@ -958,6 +965,11 @@ int case_database_core(int, char**) {
         auto invalid=newest;invalid.push_back(newest[0]);
         assert(!Cache::WriteSkins(orderedRoot,P::Catalog,invalid,&latest,&committed));
         assert(Cache::ReadSkins(orderedRoot,P::Fashion)->at(0).at("name")=="Latest");
+        auto blankSkin=newest;blankSkin[0]["name"]="";Cache::SkinRequestStamps blankStamp{{42,400}};
+        assert(Cache::WriteSkins(orderedRoot,P::Fashion,blankSkin,&blankStamp,&committed));
+        assert(committed.at(0).at("name")=="");
+        assert(Cache::WriteSkins(orderedRoot,P::Catalog,newest,&latest,&committed));
+        assert(committed.at(0).at("name")=="");
         // Live public API returns unnamed but otherwise valid identities (e.g. 5353).
         const auto coldRoot=(temp.dir/"skin-cold-unnamed").u8string();
         const auto coldLegacy=AlterEgo::Storage::Paths(coldRoot).base/"skin_cache.json";

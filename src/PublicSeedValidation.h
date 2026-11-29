@@ -101,8 +101,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     FreshAt(db,"public_legends",legendAt,legendAt);
     for(const auto* kind:{"pets","vault","currencies","professions"}){
         const std::string key(kind);const auto& row=coverage.at(key);
-        if(key=="currencies")ExactKeys(row,{"ids","request_us","excluded_unnamed"});
-        else ExactKeys(row,{"ids","request_us"});
+        ExactKeys(row,{"ids","request_us"});
         const auto stamp=RequestStamp(row);
         if(key=="professions"){
             const auto& names=ProfessionMetadata::Names();
@@ -117,9 +116,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
         }
         auto ids=SeedIds(row.at("ids"));
         if(key=="currencies"){
-            for(auto id:SeedIds(row.at("excluded_unnamed"),false,true))RequireSeed(ids.erase(id)==1,"Unknown excluded currency ID");
-            RequireSeed(!ids.empty(),"No named currencies");
-            MatchIds(db,"SELECT id FROM native_currencies WHERE name<>'' AND icon_known=1",ids);
+            MatchIds(db,"SELECT id FROM native_currencies WHERE icon_known=1",ids);
             RequireSeed(db.Scalar("SELECT count(*) FROM native_currencies")==static_cast<int64_t>(ids.size()),"Unexpected currency rows");
             VerifyWatermarks(db,"native_currencies",ids,stamp,stamp);
         }else{

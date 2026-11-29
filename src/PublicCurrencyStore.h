@@ -9,7 +9,7 @@ inline void StoreCurrencyRows(Database::Connection& db,const Json& j,int64_t sta
     auto watermark=db.Prepare(Cache::RecordWatermarkSql);std::set<uint32_t> seen;
     for(const auto& r:j){
         const auto id=ItemId(r.at("id"));const auto name=r.at("name").get<std::string>();
-        if(name.empty()||!seen.insert(id).second)throw std::runtime_error("Invalid currency definition");
+        if(!seen.insert(id).second)throw std::runtime_error("Invalid currency definition");
         if(!Cache::ClaimRecordWatermark(watermark,"native_currencies",id,stamp))continue;
         q.Bind(1,id);q.Bind(2,name);q.Bind(3,r.value("description",std::string{}));
         q.Bind(4,Cache::ReferenceInteger(r,"order"));q.Bind(5,r.value("icon",std::string{}));q.Execute();q.Reset();

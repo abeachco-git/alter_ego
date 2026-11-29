@@ -94,7 +94,6 @@ with tempfile.TemporaryDirectory() as d:
     assert hashlib.sha256((output / "public.db").read_bytes()).hexdigest() == manifest["sha256"]
     assert manifest["coverage"]["skills"]["excluded_unnamed"] == [102]
     assert manifest["coverage"]["currencies"]["ids"] == [1, 2]
-    assert manifest["coverage"]["currencies"]["excluded_unnamed"] == [2]
     assert manifest["coverage"]["legends"]["skill_ids"] == [100]
     assert manifest["coverage"]["legends"]["skills_request_us"] == stamp+5
     assert manifest["coverage"]["skills"]["retained_independent_ids"] == [100]
@@ -120,8 +119,8 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT skill_id FROM public_pet_skills WHERE pet_id=1").fetchone() == (99,)
         assert db.execute("SELECT swap_skill,heal,utilities_known FROM public_legends WHERE code=1").fetchone() == (100, None, 1)
         assert db.execute("SELECT description FROM reference_skills WHERE id=100").fetchone() == ("Invocation",)
-        assert db.execute("SELECT id FROM native_currencies").fetchall() == [(1,)]
-        assert db.execute("SELECT id FROM reference_record_watermarks WHERE dataset='native_currencies'").fetchall() == [(1,)]
+        assert db.execute("SELECT id FROM native_currencies ORDER BY id").fetchall() == [(1,), (2,)]
+        assert db.execute("SELECT id FROM reference_record_watermarks WHERE dataset='native_currencies' ORDER BY id").fetchall() == [(1,), (2,)]
         assert db.execute("SELECT title FROM public_vault_objectives").fetchone() == ("Objective",)
         assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
         assert db.execute("SELECT count(*) FROM reference_skills").fetchone() == (2,)
@@ -166,7 +165,7 @@ with tempfile.TemporaryDirectory() as d:
     for i, invalid in enumerate([records[:-1],
           records[:6] + [dict(records[6], rows=[{"id":1,"order":1},{"id":2,"name":"","order":2}])] + records[7:],
           records[:6] + [dict(records[6], rows=[{"id":1,"name":"Currency","order":1}])] + records[7:],
-          records[:6] + [dict(records[6], rows=[{"id":1,"name":"","order":1},{"id":2,"name":"","order":2}])] + records[7:], [records[0], dict(records[1], rows=rows[:-1]), records[2]],
+          [records[0], dict(records[1], rows=rows[:-1]), records[2]],
           [records[0], records[1], records[1], records[2]],
           [records[0], records[1], dict(records[2], index=ids[:-1])],
           records + [records[-1]],

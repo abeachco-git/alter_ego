@@ -37,7 +37,7 @@ inline void StoreItemSnapshot(Database::Connection& db,ItemDataset d,const Refer
 INSERT INTO reference_items(id,name,icon,rarity,type,description,chat_link,default_skin,details,complete,verified_at,optional_metadata)
 VALUES(?,?,?,?,?,?,?,?,?,1,?,?)
 ON CONFLICT(id) DO UPDATE SET
- name=COALESCE(NULLIF(excluded.name,''),reference_items.name),
+ name=excluded.name,
  icon=excluded.icon,rarity=excluded.rarity,type=excluded.type,description=excluded.description,
  chat_link=excluded.chat_link,default_skin=excluded.default_skin,details=excluded.details,complete=1,
  verified_at=excluded.verified_at,optional_metadata=excluded.optional_metadata
@@ -51,7 +51,7 @@ RETURNING id,name
         for(const auto& row:data) {
             const auto id=ReferenceId(row.at("id"));
             if(!id||!seen.insert(id).second)throw std::runtime_error("Invalid or duplicate item ID");
-            q.Bind(1,id);q.Bind(2,row.value("name",std::string()));q.Bind(3,row.value("icon",std::string()));
+            q.Bind(1,id);q.Bind(2,row.at("name").get<std::string>());q.Bind(3,row.value("icon",std::string()));
             q.Bind(4,row.value("rarity",std::string()));q.Bind(5,row.value("type",std::string()));
             q.Bind(6,row.value("description",std::string()));q.Bind(7,row.value("chat_link",std::string()));
             q.Bind(8,row.contains("default_skin")?ReferenceId(row.at("default_skin")):0);

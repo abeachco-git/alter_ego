@@ -153,7 +153,7 @@ inline bool StoreRoster(const std::string& root,const std::string& account,const
 // direct item lookup and Commerce; caller holds ItemPublicationMutex through adoption.
 inline Json StoreNames(const std::string& root,const Json& rows,int64_t stamp=Cache::ReferenceSnapshotTime()){
     if(!rows.is_array()||rows.empty())throw std::runtime_error("Invalid item metadata");
-    for(const auto& row:rows)if(row.at("name").get<std::string>().empty())throw std::runtime_error("Missing item name");
+    for(const auto& row:rows)(void)row.at("name").get<std::string>();
     auto accepted=Json::array();
     if(!Cache::WriteItemObservations(root,rows,stamp,accepted))throw std::runtime_error("Item metadata persistence failed");
     return accepted;
@@ -175,16 +175,15 @@ inline void RecordWallet(const std::string& root,const ScopeState& state,const s
         }tx.Commit();
     });
 }
-// Only the requested wallet currency IDs are tested; known-empty icons
-// are verified metadata, not a reason to repeat the public catalog call.
+// Known-empty names and icons are verified metadata, not missing definitions.
 inline bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids){
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return !ids.empty();
     return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->bool{
     
-        auto q=db.Prepare("SELECT name,icon_known FROM native_currencies WHERE id=?");
-        for(auto id:ids){q.Bind(1,id);if(!q.Step()||q.Text(0).empty()||!q.Integer(1))return true;q.Reset();}
+        auto q=db.Prepare("SELECT icon_known FROM native_currencies WHERE id=?");
+        for(auto id:ids){q.Bind(1,id);if(!q.Step()||!q.Integer(0))return true;q.Reset();}
         return false;
     });
 }

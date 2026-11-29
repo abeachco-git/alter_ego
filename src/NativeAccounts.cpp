@@ -917,7 +917,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
         
         if(currencyMetadataNeeded){
             std::set<uint32_t> currencies;
-            for(const auto& w:cached.wallet)if(w.name.empty()||!w.iconKnown)currencies.insert(w.id);
+            for(const auto& w:cached.wallet)if(!w.iconKnown)currencies.insert(w.id);
             if(!currencies.empty())try{
                 RefreshCurrencyDefinitions(root,currencies);
             }catch(const Background::Cancelled&){throw;}catch(...){Background::Checkpoint();}

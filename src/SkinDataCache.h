@@ -167,7 +167,7 @@ inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,con
               common_verified_at,catalog_verified_at,dye_verified_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET
-     name=CASE WHEN excluded.name<>'' AND (excluded.common_verified_at>skins.common_verified_at OR skins.name='' OR skins.common_verified_at=0) THEN excluded.name ELSE skins.name END,
+     name=CASE WHEN excluded.common_verified_at>skins.common_verified_at OR skins.common_verified_at=0 THEN excluded.name ELSE skins.name END,
      type=CASE WHEN excluded.type<>'' AND (excluded.common_verified_at>skins.common_verified_at OR skins.type='' OR skins.common_verified_at=0) THEN excluded.type ELSE skins.type END,
      subtype=CASE WHEN excluded.subtype<>'' AND (excluded.common_verified_at>skins.common_verified_at OR skins.subtype='' OR skins.common_verified_at=0) THEN excluded.subtype ELSE skins.subtype END,
      weight_class=CASE WHEN excluded.weight_class<>'' AND (excluded.common_verified_at>skins.common_verified_at OR skins.weight_class='' OR skins.common_verified_at=0) THEN excluded.weight_class ELSE skins.weight_class END,
