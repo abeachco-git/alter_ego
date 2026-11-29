@@ -36,7 +36,7 @@ jobs:
       - name: Validate synthetic seed
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
       - name: Generate and verify live candidate (no upload)
-        if: github.event_name == 'workflow_dispatch' && inputs.live_scan
+        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]'))
         run: |
           /usr/bin/time -v python3 tools/public_seed.py --tool seed-build/ae_public_seed_items --output live-candidate
           python3 - <<'PY'
