@@ -101,7 +101,6 @@ Each batch includes V1 schema, shared runtime/seed codec/writer, manifest/row ve
 
 ### Work package 3 — Additional private unlocks/progression (17I.3, private)
 
-- [ ] Verify the implemented 16 simple account collection snapshot/member codecs and repository through exact-commit CI; implement remaining admission and live qualification per the integration task below. Finishers and placed homestead decorations require rich quantity-bearing records.
 - [ ] Add richer private finishers, placed homestead decorations, mastery progression/mastery points, luck and fractal account augmentations. Confirm actual endpoint/schema/permission support and meaningful payloads before enabling; no speculative derived values.
 - [ ] Verify whether daily crafting completion reports meaningful current-reset data; if so retain reset-qualified completion separately from static definitions, without continual polling. Record a concrete unsupported/unreliable result if it does not.
 - [ ] Integrate approved collections into existing account permission/credential/identity, visible-demand and stale/missing admission; choose documented opportunistic or infrequent cadence for each dataset, coalesce/stagger/retry/cancel and preserve manual override. Exercise stale, denied, cancelled, empty, cross-account and reset cases offline; actual authenticated payload verification and live acceptance remain explicit evidence gates. No new UI, broad periodic polling or unapproved endpoints.
