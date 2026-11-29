@@ -1,7 +1,7 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
-Repository worker cleanup tests cover move-only callables/results, void commands, non-standard exception transport, concurrent callers, continued service and resource destruction on the owning thread. Existing connection-owner rollback/reopen, path isolation, close and restart tests remain unchanged. Exact-commit verification pending.
+Repository worker cleanup tests cover move-only callables/results, void commands, non-standard exception transport, concurrent callers, continued service and resource destruction on the owning thread. Existing connection-owner rollback/reopen, path isolation, close and restart tests remain unchanged. Exact-commit verification passed in #991.
 
 Wiki preview storage tests exercise typed source validation, older revision rejection, reopen, retention on invalid write, independence from catalog reset, artwork reset and rejection of obsolete flat failure input without dropping existing rows. Exact-commit verification passed in #990; live preview texture and refresh acceptance remain required.
 
