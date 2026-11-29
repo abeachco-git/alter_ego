@@ -19,6 +19,8 @@ Alter Ego runs locally inside Guild Wars 2 through Raidcore Nexus. Its account f
 
 The legacy one-time build-sharing relay is disabled in this build. Its import and upload actions are unavailable; the addon does not contact that service for sharing. Clipboard build codes and portable library exports work locally. If a future build restores the relay, its privacy implications must be reviewed and disclosed.
 
+An explicitly supplied local public seed is validated and merged into the public reference cache at startup. Its retained verified copy and bounded failure/retry markers are local rebuildable data; no credentials, account data, Trading Post quotes, local aliases or retry records are permitted in the candidate. No seed download destination, automatic remote acquisition or publication is enabled.
+
 Remote services may receive normal request metadata such as IP addresses and requested URLs or identifiers. Opening wiki or source links in your browser is subject to that site's policies.
 
 ## Your controls
