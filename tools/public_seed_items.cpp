@@ -1,6 +1,6 @@
 // Standalone native host tool. No addon, credential manager, HTTP or user
 // database input. NDJSON from the isolated public fetcher only.
-#include "../src/PublicSeedMerge.h"
+#include "../src/PublicSeedBootstrap.h"
 #include <fstream>
 #include <iostream>
 namespace fs=std::filesystem;
@@ -75,6 +75,71 @@ int main(int argc,char** argv){
                     }
                     local.Verify();
                 });
+            return 0;
+        }
+        if(argc==5&&std::string(argv[1])=="--bootstrap-selftest"){
+            using namespace AlterEgo;
+            using namespace AlterEgo::PublicSeed;
+            const auto temp=fs::u8path(argv[4])/"bootstrap-test";
+            fs::create_directory(temp);
+            const auto retention=temp/"retained";
+            const auto live=temp/"local.db";
+            const SeedInput supplied{fs::u8path(argv[2]),fs::u8path(argv[3]),{}};
+            const std::set<std::string> required{"skills","pets","gliders"};
+            const int64_t now=1700000000;
+            auto owner=[&](auto command){
+                Database::Connection db(live.u8string(),Database::Connection::OpenMode::Create);
+                Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+                command(db);
+            };
+            Bootstrapper bootstrap;
+            int calls=0;
+            SeedTransport unused=[&](const SeedCancellation&)->std::optional<SeedInput>{++calls;return std::nullopt;};
+            auto cold=bootstrap.Run(retention,required,owner,supplied,unused,false,{},now);
+            RequireSeed(cold.missing.empty()&&cold.attempted&&cold.retained&&cold.failure==BootstrapFailure::None&&calls==0,"Cold supplied bootstrap failed");
+            const auto retained=RetainedSeed(retention).Current();
+            RequireSeed(retained.has_value(),"Verified candidate not retained");
+            const auto pointer=Storage::ReadMigrationBytes(retention/"current");
+            const auto skip=bootstrap.Run(retention,required,owner,{},unused,true,{},now+1);
+            RequireSeed(skip.missing.empty()&&!skip.attempted&&calls==0,"Complete local coverage retrieved again");
+            // Simulate a later selective reset and restart. A failed retrieval
+            // must not remove the prior candidate; it can still fill missing rows.
+            owner([](auto& db){db.Exec("DELETE FROM reference_skills; DELETE FROM reference_record_watermarks WHERE dataset='skill_cache'; DELETE FROM reference_freshness WHERE dataset='seed_complete_skills'");});
+            Bootstrapper restarted;
+            SeedTransport failed=[&](const SeedCancellation& cancel)->std::optional<SeedInput>{
+                ++calls;cancel.Checkpoint();
+                const auto duplicate=restarted.Run(retention,required,owner,{},unused,true,{},now+2);
+                RequireSeed(duplicate.coalesced,"Concurrent retrieval not coalesced");
+                throw std::runtime_error("Injected retrieval failure");
+            };
+            const auto recovered=restarted.Run(retention,required,owner,{},failed,true,{},now+2);
+            RequireSeed(recovered.missing.empty()&&recovered.retained&&recovered.failure==BootstrapFailure::Retrieval&&calls==1,"Failed retrieval did not reuse retained candidate");
+            RequireSeed(Storage::ReadMigrationBytes(retention/"current")==pointer,"Failed retrieval changed active candidate");
+            owner([](auto& db){
+                RequireSeed(ReadBootstrapFailure(db)==BootstrapFailure::Retrieval,"Missing durable seed failure");
+                db.Exec("DELETE FROM public_pets; DELETE FROM reference_freshness WHERE dataset='public_pets'");
+            });
+            const auto cooldown=restarted.Run(retention,required,owner,{},unused,false,{},now+3);
+            RequireSeed(cooldown.missing.empty()&&cooldown.deferred&&calls==1,"Cooldown bypassed or retained data unavailable");
+            // No retained candidate: direct fallback receives exactly the
+            // missing catalog plan. A cancelled attempt does not persist retry.
+            const auto emptyRoot=temp/"empty-retention";
+            const std::set<std::string> partial{"traits","pets"};
+            owner([](auto& db){ScheduleBootstrapRetry(db);});
+            bool stopped=false;
+            SeedTransport cancelTransport=[&](const SeedCancellation&)->std::optional<SeedInput>{++calls;stopped=true;return std::nullopt;};
+            const SeedCancellation cancel{[](void* p)noexcept{return *static_cast<bool*>(p);},&stopped};
+            const auto interrupted=restarted.Run(emptyRoot,partial,owner,{},cancelTransport,false,cancel,now+4);
+            RequireSeed(interrupted.cancelled&&calls==2,"Injected retrieval not cancelled");
+            owner([](auto& db){
+                RequireSeed(PublicCatalog::Fresh(db,"public_seed_attempt")==1700000002&&PublicCatalog::Fresh(db,"public_seed_manual")==1,"Cancelled retry consumed");
+            });
+            stopped=false;
+            SeedTransport invalid=[&](const SeedCancellation&)->std::optional<SeedInput>{++calls;return supplied;};
+            const auto rejected=restarted.Run(emptyRoot,partial,owner,{},invalid,false,{},now+5);
+            RequireSeed(rejected.failure==BootstrapFailure::Admission&&rejected.missing==std::set<std::string>{"traits"}&&calls==3,"Untrusted remote seed admitted or fallback plan wrong");
+            owner([](auto& db){RequireSeed(PublicCatalog::Fresh(db,"public_seed_manual")==0,"Manual retry not consumed");});
+            fs::remove_all(temp); // Test-owned temporary tree only.
             return 0;
         }
         if(argc==5&&std::string(argv[1])=="--merge-base-selftest"){
