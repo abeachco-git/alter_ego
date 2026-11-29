@@ -1,6 +1,6 @@
 // Standalone native host tool. No addon, credential manager, HTTP or user
 // database input. NDJSON from the isolated public fetcher only.
-#include "../src/PublicSeedValidation.h"
+#include "../src/PublicSeedMerge.h"
 #include <fstream>
 #include <iostream>
 namespace fs=std::filesystem;
@@ -24,6 +24,56 @@ int main(int argc,char** argv){
                     if(!fs::is_regular_file(db)||!fs::is_regular_file(manifest))
                         throw std::runtime_error("Missing verified stage");
                     std::cout<<"Verified stage admitted\n";
+                });
+            return 0;
+        }
+        if(argc==5&&std::string(argv[1])=="--merge-additional-selftest"){
+            using namespace AlterEgo;
+            using namespace AlterEgo::PublicSeed;
+            WithValidatedCandidate(fs::u8path(argv[4]),fs::u8path(argv[2]),fs::u8path(argv[3]),{},
+                [](const fs::path& path,const fs::path&){
+                    Database::Connection source(path.u8string(),Database::Connection::OpenMode::ReadOnly);
+                    source.BoundUntrustedRead(std::chrono::seconds(90));
+                    Database::Connection local(":memory:",Database::Connection::OpenMode::Create);
+                    Database::Migrate(local,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+                    std::set<std::string> required{"minis","gliders","recipes"};
+                    RequireSeed(MissingAdditionalCatalogs(local,required)==required,"Missing initial coverage");
+                    auto mini=ReadAdditionalCandidate(source,"minis");
+                    auto glider=ReadAdditionalCandidate(source,"gliders");
+                    auto recipe=ReadAdditionalCandidate(source,"recipes");
+                    {
+                        Database::Transaction tx(local);
+                        RequireSeed(AdditionalCatalog::Store(local,"minis",Json::array({9001}),
+                            Json::array({{{"id",9001},{"name","Local older mini"}}}),mini.stamp-1),"Local older fixture");
+                        tx.Commit();
+                    }
+                    RequireSeed(!CommitMissingAdditionalCatalog(local,mini),"Older complete local snapshot must win");
+                    RequireSeed(AdditionalCatalog::Read(local,"minis").definitions.at(0).id=="9001","Local mini replaced");
+                    RequireSeed(CommitMissingAdditionalCatalog(local,glider),"Missing glider not installed");
+                    AdditionalCatalog::Verify(local,"gliders",glider.index,glider.stamp);
+                    RequireSeed(MissingAdditionalCatalogs(local,required)==std::set<std::string>{"recipes"},"Wrong per-dataset coverage");
+                    unsigned checks=0;
+                    const SeedCancellation stop{[](void* p) noexcept{return ++*static_cast<unsigned*>(p)>=2;},&checks};
+                    bool cancelled=false;
+                    try{(void)CommitMissingAdditionalCatalog(local,recipe,stop);}catch(...){cancelled=true;}
+                    RequireSeed(cancelled&&!HasLocalAdditionalCatalog(local,"recipes"),"Cancelled merge not rolled back");
+                    {
+                        Database::Transaction tx(local);
+                        RequireSeed(AdditionalCatalog::Store(local,"recipes",recipe.index,recipe.rows,recipe.stamp+1),"Local newer fixture");
+                        tx.Commit();
+                    }
+                    RequireSeed(!CommitMissingAdditionalCatalog(local,recipe),"Newer local snapshot replaced");
+                    RequireSeed(AdditionalCatalog::Stamp(local,"recipes")==recipe.stamp+1,"Newer timestamp replaced");
+                    RequireSeed(MissingAdditionalCatalogs(local,required).empty(),"Complete local plan not empty");
+                    RequireSeed(!HasLocalAdditionalCatalog(local,"outfits"),"Undemanded catalog installed");
+                    // Every supported codec round-trips through the shared writer.
+                    for(const auto* dataset:AdditionalCatalog::Datasets){
+                        if(HasLocalAdditionalCatalog(local,dataset))continue;
+                        const auto observation=ReadAdditionalCandidate(source,dataset);
+                        RequireSeed(CommitMissingAdditionalCatalog(local,observation),"Missing catalog merge failed");
+                        AdditionalCatalog::Verify(local,dataset,observation.index,observation.stamp);
+                    }
+                    local.Verify();
                 });
             return 0;
         }

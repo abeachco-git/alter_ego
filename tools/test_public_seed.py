@@ -307,6 +307,11 @@ with tempfile.TemporaryDirectory() as d:
     assert not list(staging.iterdir())
     assert hashlib.sha256(source_db.read_bytes()).hexdigest() == original_hash
     assert source_manifest.read_bytes() == original_manifest
+    merged = stage("--merge-additional-selftest")
+    if merged.returncode != 0:
+        raise AssertionError(merged.stderr.decode(errors="replace"))
+    assert not list(staging.iterdir())
+    assert hashlib.sha256(source_db.read_bytes()).hexdigest() == original_hash
     # Bypass Python's digest precheck to exercise the native verifier itself.
     subprocess.run([str(tool.absolute()), "--checksum-selftest"], check=True)
     trusted = hashlib.sha256((output / "manifest.json").read_bytes()).hexdigest()
