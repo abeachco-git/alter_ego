@@ -34,9 +34,8 @@ inline Json Normalize(Kind kind,const Json& input) {
         }
     } else {
         result["skins"]=Json::object();result["currencies"]=Json::object();
-        const bool wrapped=input.contains("skins") || input.contains("currencies");
-        const auto skins=wrapped ? input.value("skins",Json::object()) : input;
-        const auto currencies=wrapped ? input.value("currencies",Json::object()) : Json::object();
+        const auto& skins=input.at("skins");
+        const auto& currencies=input.at("currencies");
         if(!skins.is_object() || !currencies.is_object()) throw std::runtime_error("Invalid wiki failures");
         for(const auto& [key,value]:skins.items()) {
             SkinId(key);
@@ -131,14 +130,6 @@ inline std::optional<Json> Read(const std::string& root,Kind kind) {
         if(Present(db,kind))value=ProjectRows(db,kind);
         tx.Commit();return value;
     });
-}
-inline void ResetUnclassifiedArtworkFailures(Database::Connection& db){
-    Database::Transaction tx(db);
-    auto q=db.Prepare("SELECT 1 FROM reference_freshness WHERE dataset='wiki_skin_artwork_failure_policy_v3'");
-    if(!q.Step()){
-        db.Exec("DELETE FROM wiki_skin_failures; INSERT INTO reference_freshness VALUES('wiki_skin_artwork_failure_policy_v3',1)");
-    }
-    tx.Commit();
 }
 inline std::map<uint32_t,WikiFreshness::Stamp> ReadFreshness(Database::Connection& db) {
     std::map<uint32_t,WikiFreshness::Stamp> out;

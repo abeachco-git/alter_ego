@@ -29,6 +29,7 @@ on:
       - 'lib/**'
       - 'assets/**'
       - 'CMakeLists.txt'
+      - 'cmake/**'
       - 'AlterEgo.def'
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.txt'
@@ -265,6 +266,9 @@ jobs:
           cmake -S . -B build -DAE_WIKI_STATE="$PWD/.wiki-reference-state/rotations.json" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
       - name: Compile Windows DLL
         run: cmake --build build --parallel "$AE_BUILD_JOBS"
+      - name: Report DLL size and sections
+        run: |
+          python3 tools/report_dll_size.py build/AlterEgo.dll --output dll-size.json
       - name: Verify embedded fixed UI assets
         run: |
           python3 tools/verify_embedded_icons.py build/AlterEgo.dll
@@ -307,6 +311,7 @@ jobs:
             build/AlterEgo.dll
             build/AlterEgo.map
             sqlite-benchmark.json
+            dll-size.json
             .wiki-reference-state/rotations.json
             LICENSE
             THIRD_PARTY_NOTICES.txt

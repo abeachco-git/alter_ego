@@ -1,6 +1,6 @@
 #include "../src/PublicCatalogCache.h"
 #include "../src/WikiEventCache.h"
-#include "../src/WikiMetadataCache.h"
+#include "../src/WikiPreviewStore.h"
 #include "../src/Database.h"
 #include "../src/SettingsStore.h"
 #include "../src/ExternalResourceSafety.h"
@@ -774,7 +774,7 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==54);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==55);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
     }
@@ -1216,15 +1216,26 @@ int case_database_core(int, char**) {
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         const J wikiFailures={{"skins",{{"42",100}}},{"currencies",{{"Karma",200}}}};
         assert(Cache::Wiki::Write(root,WikiKind::Failures,wikiFailures));
-        Cache::Wiki::WithDb(root,[](auto& db){
-            Cache::Wiki::ResetUnclassifiedArtworkFailures(db);
-            assert(db.Scalar("SELECT count(*) FROM wiki_skin_failures")==0);
-            assert(db.Scalar("SELECT count(*) FROM wiki_currency_failures")>0);
+        // Rev 1 retains confirmed failures and rejects the obsolete flat
+        // experimental input without changing the current rows.
+        assert(!Cache::Wiki::Write(root,WikiKind::Failures,J{{"42",300}}));
+        assert(Cache::Wiki::Read(root,WikiKind::Failures)==wikiFailures);
+        const AlterEgo::WikiArtwork::Source preview{"File:Hero.jpg","https://wiki.guildwars2.com/images/a/ab/Hero.jpg","Hero","abc123",100,3};
+        Cache::Wiki::WithDb(root,[&](auto& db){
+            assert(Cache::Wiki::ReadPreviewSources(db).empty());
+            assert(Cache::Wiki::StorePreviewSource(db,42,preview));
+            auto invalid=preview;invalid.revision="../bad";
+            assert(!Cache::Wiki::StorePreviewSource(db,42,invalid));
+            auto older=preview;older.verified=99;older.revision="old";
+            assert(!Cache::Wiki::StorePreviewSource(db,42,older));
+            auto rows=Cache::Wiki::ReadPreviewSources(db);
+            assert(rows.size()==1&&rows.at(42).revision==preview.revision&&rows.at(42).verified==100);
+            auto newer=preview;newer.verified=101;newer.revision="new";
+            assert(Cache::Wiki::StorePreviewSource(db,42,newer));
         });
-        assert(Cache::Wiki::Write(root,WikiKind::Failures,wikiFailures));
         Cache::Wiki::WithDb(root,[](auto& db){
-            Cache::Wiki::ResetUnclassifiedArtworkFailures(db);
-            assert(db.Scalar("SELECT count(*) FROM wiki_skin_failures")>0);
+            const auto rows=Cache::Wiki::ReadPreviewSources(db);
+            assert(rows.size()==1&&rows.at(42).revision=="new"&&rows.at(42).verified==101);
         });
         assert(!Cache::Wiki::Write(root,WikiKind::Metadata,J{{"bad",{{"vendor","Bad"}}}}));
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
@@ -1270,6 +1281,7 @@ int case_database_core(int, char**) {
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::PublicCatalog,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(Cache::ReadAchievements(root,"A").has_value());
+        Cache::Wiki::WithDb(root,[](auto& db){assert(Cache::Wiki::ReadPreviewSources(db).count(42)==1);});
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::AccountProgress,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!Cache::ReadAchievements(root,"A").has_value());
@@ -1278,6 +1290,7 @@ int case_database_core(int, char**) {
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!std::filesystem::exists(paths.CacheDirectory()/"wiki_images"/"42.jpg"));
         assert(!std::filesystem::exists(paths.WikiImages()/"42.preview.json"));
+        Cache::Wiki::WithDb(root,[](auto& db){assert(Cache::Wiki::ReadPreviewSources(db).empty());});
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         assert(Cache::Wiki::Read(root,WikiKind::Failures)==
             (J{{"skins",J::object()},{"currencies",J::object()}}));

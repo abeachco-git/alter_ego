@@ -8,6 +8,7 @@ These utilities are retained for active build use, dataset maintenance, or usefu
 | `generate_embedded_icons.py` | Offline fixed icon resource generation from checked-in assets |
 | `update_embedded_icons.py` | Manual acquisition into a new staging directory; review before updating Git assets |
 | `verify_embedded_icons.py` | Verify linked DLL resources against the checked-in assets |
+| `report_dll_size.py` | Report actual PE32+ file and section sizes; CI includes `dll-size.json` with each build |
 | `audit_skill_icons.py` | Manual skill-icon size research workflow |
 | `probe_snowcrows.py` | Opt-in real guide structure/native parser diagnostic; requires built native `ae_imports`; no retained source |
 | `gen_ae_icon.py` | Regenerate Quick Access icon arrays from the source `ae.png`; manual tool, not a build step |

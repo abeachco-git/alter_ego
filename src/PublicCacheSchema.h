@@ -117,6 +117,10 @@ CREATE TABLE wiki_skin_metadata(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEE
     acquisition TEXT NOT NULL, collection TEXT NOT NULL, set_name TEXT NOT NULL,
     vendor_name TEXT NOT NULL, vendor_location TEXT NOT NULL, vendor_waypoint TEXT NOT NULL,
     vendor_cost TEXT NOT NULL, vendor_cost_keys TEXT NOT NULL) STRICT;
+-- Local-only validated image provenance; never include in public seeds.
+CREATE TABLE wiki_preview_sources(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),
+    file TEXT NOT NULL, url TEXT NOT NULL, page TEXT NOT NULL, revision TEXT NOT NULL,
+    verified_at INTEGER NOT NULL CHECK(verified_at>0), selection_version INTEGER NOT NULL CHECK(selection_version BETWEEN 1 AND 2147483647)) STRICT;
 CREATE TABLE wiki_skin_failures(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),
     failed_at INTEGER NOT NULL CHECK(failed_at>=0)) STRICT;
 CREATE TABLE wiki_currency_failures(currency TEXT PRIMARY KEY CHECK(length(currency)>0),

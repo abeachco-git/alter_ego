@@ -120,7 +120,7 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     Database::Transaction tx(db);
     switch(op) {
     case CacheOperation::Artwork:
-        db.Exec("DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; UPDATE wiki_skin_freshness SET attempt=0; INSERT OR IGNORE INTO wiki_cache_state VALUES('failures');");break;
+        db.Exec("DELETE FROM wiki_preview_sources; DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; UPDATE wiki_skin_freshness SET attempt=0; INSERT OR IGNORE INTO wiki_cache_state VALUES('failures');");break;
     case CacheOperation::AchievementCatalog:
         db.Exec("DELETE FROM achievement_names;"
                 "DELETE FROM achievement_definitions; DELETE FROM achievement_groups; DELETE FROM achievement_categories;"

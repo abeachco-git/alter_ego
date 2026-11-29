@@ -69,7 +69,6 @@ namespace Skinventory {
         static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
-        static void LoadPreviewSource(uint32_t skinId);
         static bool LoadFromDisk(uint32_t skinId);
         static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
@@ -92,7 +91,6 @@ namespace Skinventory {
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
         static std::unordered_map<uint32_t,AlterEgo::WikiArtwork::Source> s_sources;
-        static std::unordered_set<uint32_t> s_sourceChecked;
         static std::unordered_map<uint32_t,std::string> s_textureRevision;
         static std::unordered_map<uint32_t, WikiSkinData> s_wikiDataCache;
         static std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> s_metadataFreshness;

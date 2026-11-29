@@ -135,6 +135,11 @@ set(SOURCES
 # Create shared library (DLL)
 add_library(AlterEgo SHARED ${SOURCES})
 
+# Retain the existing ABI/exports and exception/unwind information. Give the
+# linker individual sections so unused code and constant data can be removed.
+target_compile_options(AlterEgo PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffunction-sections;-fdata-sections>)
+target_link_options(AlterEgo PRIVATE -Wl,--gc-sections)
+
 # Force Windows DLL extension
 set_target_properties(AlterEgo PROPERTIES
     SUFFIX ".dll"

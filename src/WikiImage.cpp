@@ -6,7 +6,7 @@
 #include "WikiMetadataCache.h"
 #include "GW2API.h"
 #include "HttpClient.h"
-#include "AtomicFile.h"
+#include "WikiPreviewStore.h"
 
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -27,7 +27,6 @@ namespace Skinventory {
     std::string WikiImage::s_cacheDir;
     std::unordered_map<uint32_t, Texture_t*> WikiImage::s_imageCache;
     std::unordered_map<uint32_t,AlterEgo::WikiArtwork::Source> WikiImage::s_sources;
-    std::unordered_set<uint32_t> WikiImage::s_sourceChecked;
     std::unordered_map<uint32_t,std::string> WikiImage::s_textureRevision;
     std::unordered_map<uint32_t, WikiSkinData> WikiImage::s_wikiDataCache;
     std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> WikiImage::s_metadataFreshness;
@@ -58,6 +57,10 @@ namespace Skinventory {
         LoadWikiDataCache();
         try {s_metadataFreshness=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),[](auto& db){return AlterEgo::Cache::Wiki::ReadFreshness(db);});}catch(...){}
         LoadFailedCache();
+        try{
+            s_sources=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),
+                [](auto& db){return AlterEgo::Cache::Wiki::ReadPreviewSources(db);});
+        }catch(...){s_sources.clear();}
 
         try {
             s_stopWorker = false;
@@ -83,7 +86,7 @@ namespace Skinventory {
         }
 
         std::lock_guard<std::mutex> lock(s_mutex);
-        s_imageCache.clear();s_sources.clear();s_sourceChecked.clear();s_textureRevision.clear();
+        s_imageCache.clear();s_sources.clear();s_textureRevision.clear();
         s_loading.clear();s_imageErrors.clear();s_texturePending.clear();
         s_requestQueue.clear();
         s_readyQueue.clear();
@@ -108,25 +111,6 @@ namespace Skinventory {
         const DWORD attrs=GetFileAttributesA(path.c_str());
         return attrs!=INVALID_FILE_ATTRIBUTES&&!(attrs&FILE_ATTRIBUTE_DIRECTORY);
     }
-    void WikiImage::LoadPreviewSource(uint32_t id){
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            if(!s_sourceChecked.insert(id).second)return;
-        }
-        try{
-            const auto path=std::filesystem::u8path(s_cacheDir+"\\"+std::to_string(id)+".preview.json");
-            std::error_code ec;const auto size=std::filesystem::file_size(path,ec);
-            if(ec||size==0||size>32768)return;
-            std::ifstream in(path,std::ios::binary);
-            std::string bytes(static_cast<size_t>(size),'\0');
-            if(!in.read(bytes.data(),static_cast<std::streamsize>(size)))return;
-            auto source=AlterEgo::WikiArtwork::ReadSource(AlterEgo::Untrusted::Parse(bytes,{32768,1000,16384,8}));
-            if(!PreviewFileExists(GetCacheFilePath(id,source.revision)))return;
-            std::lock_guard<std::mutex> lock(s_mutex);
-            s_sources.emplace(id,std::move(source));
-        }catch(...){}
-    }
-
     WikiSkinData WikiImage::GetWikiData(uint32_t skinId) {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_wikiDataCache.find(skinId);
@@ -196,37 +180,16 @@ namespace Skinventory {
 
     void WikiImage::LoadFailedCache() {
         try {
-            // Older failures included timeouts/403s. Clear only those old
-            // skin negatives once; preserve positive files and currencies.
+            // Rev 1 stores only confirmed missing artwork as persistent
+            // failures. No experimental policy migration or flat JSON path.
             auto j=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),[](auto& db){
-                AlterEgo::Cache::Wiki::ResetUnclassifiedArtworkFailures(db);
                 return AlterEgo::Cache::Wiki::Project(db,AlterEgo::Cache::Wiki::Kind::Failures);
             });
-            if (!j.is_object()) return;
             std::lock_guard<std::mutex> lock(s_mutex);
-            // New format: { "skins": {...}, "currencies": {...} }
-            if (j.contains("skins") && j["skins"].is_object()) {
-                for (auto& [key, val] : j["skins"].items()) {
-                    if (!val.is_number_integer()) continue;
-                    uint32_t id = (uint32_t)std::stoul(key);
-                    s_failedPersistent[id] = val.get<int64_t>();
-                }
-            } else {
-                // Legacy flat format: {"<id>": ts}
-                for (auto& [key, val] : j.items()) {
-                    if (!val.is_number_integer()) continue;
-                    try {
-                        uint32_t id = (uint32_t)std::stoul(key);
-                        s_failedPersistent[id] = val.get<int64_t>();
-                    } catch (...) {}
-                }
-            }
-            if (j.contains("currencies") && j["currencies"].is_object()) {
-                for (auto& [key, val] : j["currencies"].items()) {
-                    if (!val.is_number_integer()) continue;
-                    s_currencyFailedPersistent[key] = val.get<int64_t>();
-                }
-            }
+            for(const auto& [key,val]:j.at("skins").items())
+                s_failedPersistent[static_cast<uint32_t>(std::stoul(key))]=val.get<int64_t>();
+            for(const auto& [key,val]:j.at("currencies").items())
+                s_currencyFailedPersistent[key]=val.get<int64_t>();
         } catch (...) {}
     }
 
@@ -656,7 +619,6 @@ namespace Skinventory {
     }
     void WikiImage::RequestImage(uint32_t id,const std::string& name,const std::string& weight,bool manual){
         if(!s_API||s_stopWorker||name.empty()||!id)return;
-        LoadPreviewSource(id);
         bool load=false;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -1206,8 +1168,13 @@ namespace Skinventory {
             // The image is atomically written by the existing HTTP handler.
             // Commit its pointer only after successful download; previous
             // files/texture identities are retained, including on failure.
-            std::string error;
-            if(!AlterEgo::Storage::ReplaceFile(std::filesystem::u8path(s_cacheDir+"\\"+std::to_string(req.skinId)+".preview.json"),Artwork::SourceJson(*source).dump(),error)){
+            bool saved=false;
+            try{
+                saved=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),[&](auto& db){
+                    return AlterEgo::Cache::Wiki::StorePreviewSource(db,req.skinId,*source);
+                });
+            }catch(...){}
+            if(!saved){
                 RecordFailure(req.skinId,false,"Preview metadata could not be saved");continue;
             }
             bool persist=false;
