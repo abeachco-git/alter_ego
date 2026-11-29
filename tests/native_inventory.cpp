@@ -1028,9 +1028,34 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(evidence.size()==4&&evidence[0].id==0&&evidence[1].id==777&&evidence[1].count==0&&evidence[3].id==0);
         std::set<uint32_t> ids;CollectItemIds(ids,evidence);assert((ids==std::set<uint32_t>{10}));
         assert(Record(root+"-zero",{"zero-test",scope,"","Ready",200,200},&evidence,nullptr,nullptr,0,nullptr,nullptr,200000002));
+        {
+            Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(root+"-zero").AccountCache().u8string(),Database::Connection::OpenMode::Existing);
+            auto q=db.Prepare("SELECT count(*) FROM native_inventory_slots WHERE account='zero-test' AND scope=? AND quantity=0");
+            q.Bind(1,scope);assert(q.Step()&&q.Integer(0)==3);
+        }
+        assert(Read(root+"-zero").rows.size()==1);
         std::vector<Slot> emptyEvidence;
         assert(!Record(root+"-zero",{"zero-test",scope,"","Ready",200,200},&emptyEvidence,nullptr,nullptr,0,nullptr,nullptr,200000001));
         assert(Record(root+"-zero",{"zero-test",scope,"","Ready",201,201},&emptyEvidence,nullptr,nullptr,0,nullptr,nullptr,201000001));
+    }
+    {
+        const auto r=root+"-zero";
+        auto bagEvidence=ParseBags(Json::parse(R"({"bags":[{"id":999,"size":3,"inventory":[null,{"id":777,"count":0,"upgrades":[456],"infusions":[],"binding":"Account","charges":0},null]}]})"),"zero-test","Hero");
+        std::set<uint32_t> ids;CollectItemIds(ids,bagEvidence);
+        assert((ids==std::set<uint32_t>{999})&&bagEvidence.slots.size()==3);
+        assert(Record(r,{"zero-test","Bags","Hero","Ready",202,202},&bagEvidence.slots,&bagEvidence.containers,nullptr,0,nullptr,nullptr,202000001));
+        assert(Read(r).rows.size()==1); // equipped container only, not a zero item or its sockets
+        Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(r).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE scope='Bags' AND item_id IS NULL")==2);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE scope='Bags' AND key='infusions' AND kind='array'")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE scope='Bags' AND key='charges' AND number_value=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_sockets WHERE scope='Bags'")==1);
+        assert(db.Scalar("SELECT observed_us FROM native_inventory_slot_stamps WHERE scope='Bags'")==202000001);
+        db.Exec("DELETE FROM native_inventory_scopes WHERE account='zero-test'");
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_slots")==0);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_slot_stamps")==0);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_sockets")==0);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values")==0);
     }
     std::filesystem::remove_all(root+"-zero");
     auto material=ParseArray(Json::parse(R"([{"id":10,"count":1}])"),"account-a","Materials",{}, {},false);
@@ -1174,8 +1199,22 @@ INSERT INTO character_identity_pending VALUES('A',1);
         for(const auto& row:observed.rows)if(row.slot.account=="socket-account"&&row.slot.id==30)total+=row.slot.count;
         assert(total==6);
     }
-    const auto progress=NativeProgress::ParseAchievements(Json::parse(R"([{"id":1,"current":2,"max":3,"done":false,"bits":[0,70]},{"id":2,"done":true,"repeated":4}])"),500);
-    assert(progress.entries.size()==2&&progress.entries.at(1).completed_bits.count(70)&&progress.entries.at(2).repeated==4);
+    const auto progress=NativeProgress::ParseAchievements(Json::parse(R"([{"id":1,"current":2,"max":3,"done":false,"bits":[0,70]},{"id":2,"done":true,"repeated":4},{"id":3,"current":0,"max":0,"done":false,"repeated":0,"unlocked":false,"bits":[]}])"),500,500000001);
+    assert(progress.entries.size()==3&&progress.entries.at(1).completed_bits.count(70)&&progress.entries.at(2).repeated==4);
+    assert(progress.entries.at(1).sourceFields==19&&progress.entries.at(2).sourceFields==4&&progress.entries.at(3).sourceFields==31);
+    {
+        const auto r=root+"-achievement-source";const auto verified=Cache::AchievementSnapshotKind::Verified;
+        assert(Cache::WriteAchievements(r,"source-account",progress,verified));
+        auto raw=Cache::ReadAchievements(r,"source-account",verified);
+        assert(raw&&raw->observedUs==500000001&&raw->entries.at(2).sourceFields==4&&raw->entries.at(3).sourceFields==31);
+        assert(!raw->entries.at(3).unlocked&&raw->entries.at(3).completed_bits.empty());
+        auto older=progress;older.observedUs=500000000;older.entries.clear();
+        assert(!Cache::WriteAchievements(r,"source-account",older,verified));
+        assert(!Cache::ReadAchievements(r,"source-account"));
+        assert(Cache::WriteAchievements(r,"source-account",progress));
+        assert(!Cache::ReadAchievements(r,"source-account")->entries.at(1).sourceFields);
+        std::filesystem::remove_all(r);
+    }
     rejected=false;try{NativeProgress::ParseAchievements(Json::parse(R"([{"id":1,"done":false},{"id":1,"done":true}])"),500);}catch(...){rejected=true;}assert(rejected);
     const auto special=NativeProgress::ParseVault(Json::parse(R"({"objectives":[{"id":9,"title":"Objective","track":"PvE","acclaim":100,"progress_current":1,"progress_complete":2,"claimed":false}]})"),true);
     assert(special.objectives.size()==1&&!special.objectives[0].isDone());
@@ -1246,6 +1285,20 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values WHERE account='account-b' AND field='name' AND text_value='Other'")==1);
             assert(db.Scalar("SELECT success FROM native_guilds WHERE guild_id='guild-a'")==0);
         }
+        const auto stock=ParseGuild(Json::parse(R"([{"upgrade_id":1,"size":4,"coins":0,"inventory":[null,{"id":777,"count":0},{"id":10,"count":1},null]}])"),"guild-a");
+        std::set<uint32_t> requested;CollectItemIds(requested,stock.slots);
+        assert((requested==std::set<uint32_t>{10})&&stock.slots.size()==4);
+        unavailable.status="Ready";unavailable.success=202;unavailable.attempted=202;
+        RecordGuild(r,unavailable,&stock,202000002);
+        const GuildStock emptyStock;
+        RecordGuild(r,unavailable,&emptyStock,202000001);
+        assert(Read(r).guilds.at("guild-a").rows.size()==1);
+        {
+            Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_slots WHERE item_id IS NULL")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_slots WHERE item_id=777 AND quantity=0")==1);
+            assert(db.Scalar("SELECT observed_us FROM native_guild_stash_stamps")==202000002);
+        }
         StoreGuildAccess(r,"account-a",{},202);
         assert(!CaptureGuild(r,"account-a","guild-a",meta,202000001));
         {
@@ -1256,6 +1309,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
             db.Exec("DELETE FROM native_guild_access; DELETE FROM native_guilds;");
             assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_snapshots")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_metadata_values")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_slots")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_guild_stash_stamps")==0);
         }
         std::filesystem::remove_all(r);
     }

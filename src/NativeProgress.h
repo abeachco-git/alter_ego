@@ -95,7 +95,7 @@ inline AchievementResult FetchAchievements(const std::string& root,const NativeA
     if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
     if(!r)return fail(r.status,r.error);
     try{
-        auto snapshot=std::make_shared<const Cache::AchievementSnapshot>(ParseAchievements(r.data,std::time(nullptr)));
+        auto snapshot=std::make_shared<const Cache::AchievementSnapshot>(ParseAchievements(r.data,std::time(nullptr),r.observedUs));
         bool entered=false;
         const bool committed=NativeAccounts::CommitIfCurrent(a,[&]{
             entered=true;

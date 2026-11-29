@@ -167,15 +167,25 @@ inline Slot ParseSlot(const Json& row,const std::string& account,const std::stri
     s.binding=ParseBinding(row,reportsBinding);
     s.boundTo=row.value("bound_to",std::string{});
     if(row.contains("stats")&&!row.at("stats").is_null())s.stat=ItemId(row.at("stats").at("id"));
-    if(row.contains("charges"))s.charges=row.at("charges").get<int64_t>();
+    if(row.contains("charges"))s.charges=Cache::PrivateObservations::Number(row.at("charges"));
     for(const auto* kind:{"upgrades","infusions"})if(row.contains(kind)){
         const auto& values=row.at(kind);
         if(!values.is_array())throw std::runtime_error("Invalid socket list");
         auto& dest=std::string(kind)=="upgrades"?s.upgrades:s.infusions;
         for(const auto& id:values)dest.push_back(ItemId(id));
     }
-    if(scope=="Bank"||scope=="Shared inventory"||scope=="Bags")
-        Cache::PrivateObservations::ItemAppearance(s.sourceDetails,0,0,row);
+    if(scope=="Bank"||scope=="Shared inventory"||scope=="Bags"){
+        namespace Source=Cache::PrivateObservations;
+        Source::ItemAppearance(s.sourceDetails,0,0,row);
+        // The UI projection normalizes these fields; retain exact optional
+        // binding strings, explicit empty socket lists and reported charges.
+        if(row.contains("binding")&&(row.at("binding").is_string()||row.at("binding").is_null()))
+            Source::EquipmentField(s.sourceDetails,0,0,row,"binding","text");
+        Source::EquipmentField(s.sourceDetails,0,0,row,"bound_to","text");
+        Source::EquipmentField(s.sourceDetails,0,0,row,"charges","number");
+        Source::EquipmentList(s.sourceDetails,0,0,row,"upgrades");
+        Source::EquipmentList(s.sourceDetails,0,0,row,"infusions");
+    }
     if(scope=="Materials")Cache::PrivateObservations::EquipmentField(s.sourceDetails,0,0,row,"category","id");
     return s;
 }

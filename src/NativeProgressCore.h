@@ -6,13 +6,13 @@ namespace AlterEgo::NativeProgress {
 using Json=nlohmann::json;
 inline int Number(const Json& row,const char* key){
     const auto& j=row.at(key);
-    if(!j.is_number_integer())throw std::runtime_error("Invalid progress number");
-    const auto n=j.get<int64_t>();if(n<0||n>(std::numeric_limits<int>::max)())throw std::runtime_error("Progress number outside range");
+    const auto n=Cache::PrivateObservations::Number(j);
+    if(n>(std::numeric_limits<int>::max)())throw std::runtime_error("Progress number outside range");
     return static_cast<int>(n);
 }
-inline Cache::AchievementSnapshot ParseAchievements(const Json& j,int64_t time){
+inline Cache::AchievementSnapshot ParseAchievements(const Json& j,int64_t time,int64_t observedUs=0){
     if(!j.is_array())throw std::runtime_error("Invalid achievements response");
-    Cache::AchievementSnapshot out;out.fetchedAt=time;
+    Cache::AchievementSnapshot out;out.fetchedAt=time;out.observedUs=observedUs;
     for(const auto& row:j){
         Cache::AchievementProgress p;p.id=NativeInventory::ItemId(row.at("id"));
         p.done=row.at("done").get<bool>();
@@ -20,6 +20,13 @@ inline Cache::AchievementSnapshot ParseAchievements(const Json& j,int64_t time){
         p.max=row.contains("max")?Number(row,"max"):0;
         p.repeated=row.contains("repeated")?Number(row,"repeated"):0;
         p.unlocked=row.value("unlocked",true);
+        using P=Cache::AchievementProgress;
+        p.sourceFields=0;
+        if(row.contains("current"))*p.sourceFields|=P::Current;
+        if(row.contains("max"))*p.sourceFields|=P::Max;
+        if(row.contains("repeated"))*p.sourceFields|=P::Repeated;
+        if(row.contains("unlocked"))*p.sourceFields|=P::Unlocked;
+        if(row.contains("bits"))*p.sourceFields|=P::Bits;
         if(row.contains("bits")){
             if(!row.at("bits").is_array())throw std::runtime_error("Invalid achievement bits");
             for(const auto& b:row.at("bits")){

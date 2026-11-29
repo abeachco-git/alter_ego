@@ -41,7 +41,7 @@ template<class Fn> inline void List(Fields& out,const Json& raw,const char* key,
 inline Fields Account(const std::string& account,const Json& raw){
     if(!raw.is_object()||raw.value("id",std::string{})!=account)throw std::runtime_error("Account observation mismatch");
     Fields out;
-    for(auto key:{"created","last_modified"})Single(out,raw,key,key,"text");
+    for(auto key:{"name","created","last_modified"})Single(out,raw,key,key,"text");
     for(auto key:{"age","world","fractal_level","daily_ap","monthly_ap","wvw_rank","build_storage_slots"})Single(out,raw,key,key,"number");
     Single(out,raw,"commander","commander","boolean");
     for(auto key:{"access","guilds","guild_leader"})List(out,raw,key,key,4096,[](const Json& j){return Scalar(j,"text");});
@@ -66,13 +66,14 @@ inline Fields Character(const CharacterIdentity::Address& address,const Json& ra
     if(!evidence||!(*evidence==address.binding.evidence))throw std::runtime_error("Character observation identity changed");
     Fields out;
     Single(out,raw,"guild","guild","text",true);Single(out,raw,"title","title","id",true);
+    Single(out,raw,"last_modified","last_modified","text",true);
     List(out,raw,"flags","flags",256,[](const Json& j){return Scalar(j,"text");});
     if(!combined)return out;
     List(out,raw,"backstory","backstory",4096,[](const Json& j){return Scalar(j,"text");});
     List(out,raw,"recipes","recipes",100000,[](const Json& j){return Scalar(j,"id");});
     List(out,raw,"training","training",4096,[](const Json& j){return Value{"training",Id(j.at("id")),Number(j.at("spent")),Bool(j.at("done"))};});
     List(out,raw,"wvw_abilities","wvw_abilities",4096,[](const Json& j){return Value{"rank",Id(j.at("id")),Number(j.at("rank"))};});
-    for(auto key:{"build_tabs_unlocked","equipment_tabs_unlocked"})Single(out,raw,key,key,"number");
+    for(auto key:{"build_tabs_unlocked","equipment_tabs_unlocked","active_build_tab","active_equipment_tab"})Single(out,raw,key,key,"number");
     if(raw.contains("equipment_pvp")&&raw.at("equipment_pvp").is_object()){
         const auto& p=raw.at("equipment_pvp");
         Single(out,p,"amulet","pvp_amulet","id",true);Single(out,p,"rune","pvp_rune","id",true);

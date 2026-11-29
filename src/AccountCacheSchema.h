@@ -163,7 +163,8 @@ CREATE TABLE native_guild_sections(guild_id TEXT NOT NULL REFERENCES native_guil
     coins INTEGER NOT NULL CHECK(coins>=0),PRIMARY KEY(guild_id,section),UNIQUE(guild_id,ordinal)) STRICT;
 CREATE TABLE verified_achievement_snapshots(
     account TEXT PRIMARY KEY CHECK(length(account)>0),
-    fetched_at INTEGER NOT NULL CHECK(fetched_at>0)
+    fetched_at INTEGER NOT NULL CHECK(fetched_at>0),
+    observed_us INTEGER CHECK(observed_us>0)
 ) STRICT;
 CREATE TABLE verified_achievement_progress(
     account TEXT NOT NULL REFERENCES verified_achievement_snapshots(account) ON DELETE CASCADE,
@@ -171,6 +172,7 @@ CREATE TABLE verified_achievement_progress(
     current_count INTEGER NOT NULL, max_count INTEGER NOT NULL,
     done INTEGER NOT NULL CHECK(done IN (0,1)), repeated INTEGER NOT NULL,
     unlocked INTEGER NOT NULL CHECK(unlocked IN (0,1)),
+    source_fields INTEGER CHECK(source_fields BETWEEN 0 AND 31),
     PRIMARY KEY(account,id)
 ) STRICT;
 CREATE TABLE verified_achievement_bits(
@@ -189,9 +191,9 @@ CREATE TABLE private_observation_snapshots(
     binding_id INTEGER NOT NULL CHECK(binding_id>=0), binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),
     source TEXT NOT NULL,
     CHECK((character='' AND binding_id=0 AND binding_revision=0 AND source='account' AND field IN
-      ('created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
+      ('name','created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
       OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting','character-equipment','character-equipmenttabs') AND field IN
-      ('guild','title','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_tabs'))),
+      ('guild','title','last_modified','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','active_build_tab','active_equipment_tab','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting','equipment_physical','equipment_tabs'))),
     PRIMARY KEY(account,character,field)
 ) STRICT;
 CREATE TABLE private_observation_values(

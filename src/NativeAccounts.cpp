@@ -855,7 +855,12 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     auto identity=fetchAccount("/v2/account");
                     if(identity.at("id").get<std::string>()!=a.id)throw std::runtime_error("Account mismatch");
                     std::set<std::string> guilds;
-                    for(const auto& raw:identity.at("guild_leader")){auto id=raw.get<std::string>();if(!ValidGuid(id))throw std::runtime_error("Invalid guild ID");guilds.insert(id);}
+                    const auto& leaders=identity.at("guild_leader");
+                    if(!leaders.is_array()||leaders.size()>4096)throw std::runtime_error("Invalid guild access list");
+                    for(const auto& raw:leaders){
+                        auto id=raw.get<std::string>();
+                        if(!ValidGuid(id)||!guilds.insert(id).second)throw std::runtime_error("Invalid guild ID");
+                    }
                     commit([&]{StoreGuildAccess(root,a.id,guilds,Now());(void)Cache::PrivateObservations::CaptureAccount(root,a.id,identity,accountStamp);});
                     for(const auto& id:guilds){
                         checkCurrent();
@@ -1465,7 +1470,7 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
             if(!RecordIdentityObservation(a,row.address,evidence->created,evidence->profession,evidence->race,out.received,&data,response.observedUs,true))continue;
             // Only the relevant endpoint-shaped payload lives in each cache.
             auto bags=PublishCharacterStorage(a,row.address,"Bags",
-                {200,Json{{"bags",data.value("bags",Json{})}},{}},row.bags,out.stamp,false,&out.itemIds,false);
+                {200,Json{{"bags",data.value("bags",Json{})}},{},false,response.observedUs},row.bags,out.stamp,false,&out.itemIds,false);
             auto physical=PublishCharacterStorage(a,row.address,"Equipment",
                 {200,Json{{"equipment",data.value("equipment",Json{})}},{},false,response.observedUs},row.physical,out.stamp,false,&out.itemIds,false);
             if(bags.inventoryCommitted){out.bags.insert(name);row.keepBags=true;changed=true;}
