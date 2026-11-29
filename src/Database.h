@@ -63,6 +63,10 @@ public:
         Check(db_, sqlite3_bind_text(stmt_, index, value.data(),
             static_cast<int>(value.size()), SQLITE_TRANSIENT), "bind text");Mark(index);
     }
+    void BindReal(int index,double value) {
+        Check(db_, sqlite3_bind_double(stmt_,index,value), "bind real");Mark(index);
+    }
+    double Real(int column) const {return sqlite3_column_double(stmt_,column);}
     void BindNull(int index) {
         Check(db_, sqlite3_bind_null(stmt_, index), "bind null");Mark(index);
     }
