@@ -2,7 +2,7 @@
 
 ### Storage Rev 1 — required regression coverage
 
-The provisional baseline is verified by Windows build #1062 and the independent offline seed workflow #38 on the same implementation commit (see [development status](development-status.md)). The following matrix consolidates the required invariants from the existing native suites and portable seed fixture; exact coverage is determined by the tests themselves. Historical build-by-build corrections are in [Git history](https://github.com/abeachco-git/alter_ego/blob/41d7246cd9f6eeb0dc59712b850670f6f165ef52/docs/regression-testing.md), not ongoing test tasks.
+The provisional baseline is verified by Windows build #1075 and the independent offline seed workflow #41 on the same implementation commit (see [development status](development-status.md)). The following matrix consolidates the required invariants from the existing native suites and portable seed fixture; exact coverage is determined by the tests themselves. Historical build-by-build corrections are in [Git history](https://github.com/abeachco-git/alter_ego/blob/41d7246cd9f6eeb0dc59712b850670f6f165ef52/docs/regression-testing.md), not ongoing test tasks.
 
 | Area | Required cases |
 | --- | --- |
