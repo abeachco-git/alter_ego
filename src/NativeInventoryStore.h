@@ -209,7 +209,7 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
     auto roster=db.Prepare("SELECT account,character FROM native_rosters");
     while(roster.Step())out.rosters[roster.Text(0)].insert(roster.Text(1));
     auto wallet=db.Prepare("SELECT account,currency_id,value FROM native_wallet ORDER BY currency_id,account");
-    while(wallet.Step())out.wallet.push_back({wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2)});
+    while(wallet.Step())out.wallet.push_back({wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2),0,"",false});
     auto access=db.Prepare("SELECT account,guild_id FROM native_guild_access");while(access.Step())out.guildAccess[access.Text(0)].insert(access.Text(1));
     auto guilds=db.Prepare("SELECT guild_id,name,tag,status,attempted,success FROM native_guilds");while(guilds.Step()){GuildRow g;g.id=guilds.Text(0);g.name=guilds.Text(1);g.tag=guilds.Text(2);g.status=guilds.Text(3);g.attempted=guilds.Integer(4);g.success=guilds.Integer(5);out.guilds.emplace(g.id,std::move(g));}
     auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity FROM native_guild_slots g");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.captured=g.success;g.rows.push_back(std::move(row));}
@@ -242,7 +242,7 @@ inline PublicProjection ReadPublicProjection(Database::Connection& db,const Proj
     for(auto id:ids){
         item.Bind(1,id);
         if(item.Step()){
-            PublicItemProjection p{item.Text(0),item.Text(1),item.Text(2),item.Text(3)};
+            PublicItemProjection p{item.Text(0),item.Text(1),item.Text(2),item.Text(3),{}};
             p.presentation.icon=item.Text(4);p.presentation.description=item.Text(5);
             p.presentation.complete=item.Integer(7)!=0;
             if(!item.IsNull(6)){p.presentation.details=Json::parse(item.Text(6),nullptr,false);

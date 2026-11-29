@@ -118,20 +118,8 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                     fresh.Bind(1,std::string(e.freshness));
                     if(fresh.Step())row.refreshedAt=fresh.Integer(0);
                     fresh.Reset();
-                } else if(row.label=="Achievement progress") {
-                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(fetched_at),0) FROM achievement_snapshots");
-                } else if(row.label=="Verified achievement progress") {
-                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(fetched_at),0) FROM verified_achievement_snapshots");
                 } else if(row.label=="Public Vault season") {
                     row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(verified_at),0) FROM public_vault_season");
-                } else if(row.label=="Clears entries") {
-                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(fetch_time),0) FROM clears_snapshots");
-                } else if(row.label=="Vault objectives") {
-                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(fetch_time),0) FROM vault_snapshots");
-                } else if(row.label=="Characters") {
-                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(last_updated),0) FROM character_snapshot");
-                } else if(row.label=="Owned skin records") {
-                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(fetched_at),0) FROM ownership_snapshots");
                 }
                 datasets.push_back(std::move(row));
             }

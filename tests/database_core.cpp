@@ -496,6 +496,37 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='unrelated'") == 1);
     }
     {
+        // A clean private owner never opens a foreign/older/future schema for
+        // migration, even when a writer asks to create it.
+        namespace Cache=AlterEgo::Cache;
+        namespace Storage=AlterEgo::Storage;
+        for(const auto& v:std::vector<std::pair<int,int>>{{Cache::kApplicationId,Cache::kSchemaVersion},
+            {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,2},{0,0}}){
+            const auto root=(temp.dir/("private-reject-"+std::to_string(v.first)+"-"+std::to_string(v.second))).u8string();
+            const auto path=Storage::Paths(root).AccountCache();
+            std::filesystem::create_directories(path.parent_path());
+            {
+                DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+                db.Exec("CREATE TABLE retained(value TEXT);INSERT INTO retained VALUES('retain')");
+                db.Exec(("PRAGMA application_id="+std::to_string(v.first)).c_str());
+                db.Exec(("PRAGMA user_version="+std::to_string(v.second)).c_str());
+            }
+            const auto original=Storage::ReadMigrationBytes(path);
+            bool rejected=false;
+            try{Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Create);}
+            catch(const DB::Error&){rejected=true;}
+            assert(rejected&&Storage::ReadMigrationBytes(path)==original);
+        }
+        const auto orphan=Storage::Paths((temp.dir/"private-orphan").u8string()).AccountCache();
+        std::filesystem::create_directories(orphan.parent_path());
+        Storage::WriteMigrationBytes(orphan.u8string()+"-wal","retain");
+        bool rejected=false;
+        try{Cache::AccountCacheConnection db(orphan.u8string(),DB::Connection::OpenMode::Create);}
+        catch(const DB::Error&){rejected=true;}
+        assert(rejected&&!std::filesystem::exists(orphan));
+        assert(Storage::ReadMigrationBytes(orphan.u8string()+"-wal")=="retain");
+    }
+    {
         namespace Cache = AlterEgo::Cache;
         const auto root = temp.dir.u8string();
         assert(!Cache::ReadAchievements(root, "Account.1234"));
