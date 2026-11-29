@@ -184,7 +184,9 @@ inline void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const
     case ReferenceDataset::Dyes: {
         if(replaceAll)db.Exec("DELETE FROM reference_dyes");
         auto erase=db.Prepare("DELETE FROM reference_dyes WHERE id=?");
-        auto q=db.Prepare("INSERT INTO reference_dyes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        auto q=db.Prepare("INSERT INTO reference_dyes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        auto categories=db.Prepare("INSERT INTO reference_dye_categories VALUES(?,?,?)");
+        auto materials=db.Prepare("INSERT INTO reference_dye_materials VALUES(?,?,?,?,?,?,?,?,?,?)");
         for(const auto& row:rows) {
             if(!row.is_object())throw std::runtime_error("Invalid metadata row");
             const auto id=ReferenceId(row.at("id"));
@@ -203,7 +205,22 @@ inline void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const
             q.Bind(12,ReferenceChannel(row,"metal",0));
             q.Bind(13,ReferenceChannel(row,"metal",1));
             q.Bind(14,ReferenceChannel(row,"metal",2));
+            const auto extras=ReferenceExtras::ProjectDye(row);
+            if(extras.contains("item"))q.Bind(15,extras.at("item").get<uint32_t>());else q.BindNull(15);
+            q.Bind(16,int(extras.contains("categories")));q.Bind(17,int(extras.contains("material_properties")));
             q.Execute();q.Reset();
+            int ordinal=0;
+            for(const auto& c:extras.value("categories",ReferenceJson::array())){
+                categories.Bind(1,id);categories.Bind(2,ordinal++);categories.Bind(3,c.get<std::string>());categories.Execute();categories.Reset();
+            }
+            if(extras.contains("material_properties"))for(const auto& [name,m]:extras.at("material_properties").items()){
+                materials.Bind(1,id);materials.Bind(2,name);int col=3;
+                for(const char* key:{"brightness","contrast","hue","saturation","lightness"}){
+                    if(m.contains(key))materials.BindReal(col,m.at(key).get<double>());else materials.BindNull(col);++col;
+                }
+                for(int i=0;i<3;++i){if(m.contains("rgb"))materials.Bind(col,m.at("rgb").at(i).get<int>());else materials.BindNull(col);++col;}
+                materials.Execute();materials.Reset();
+            }
         }
         if(db.Scalar("SELECT count(*) FROM reference_dyes")==0)throw std::runtime_error("No usable metadata rows");
         break;
@@ -299,15 +316,30 @@ inline ReferenceJson ReadReferenceRows(Database::Connection& db,ReferenceDataset
     }
     case ReferenceDataset::Dyes: {
         auto q=db.Prepare("SELECT * FROM reference_dyes ORDER BY id");
+        std::map<int64_t,size_t> indexes;
         while(q.Step()) {
+            indexes.emplace(q.Integer(0),out.size());
             ReferenceJson row={{"id",q.Integer(0)}};
             row["name"]=q.Text(1);
             row["base"]=ReferenceJson::array({q.Integer(2),q.Integer(3),q.Integer(4)});
             row["cloth"]=ReferenceJson::array({q.Integer(5),q.Integer(6),q.Integer(7)});
             row["leather"]=ReferenceJson::array({q.Integer(8),q.Integer(9),q.Integer(10)});
             row["metal"]=ReferenceJson::array({q.Integer(11),q.Integer(12),q.Integer(13)});
+            if(!q.IsNull(14))row["item"]=q.Integer(14);
+            if(q.Integer(15))row["categories"]=ReferenceJson::array();
+            if(q.Integer(16))row["material_properties"]=ReferenceJson::object();
             out.push_back(std::move(row));
         }
+        auto c=db.Prepare("SELECT id,value FROM reference_dye_categories ORDER BY id,ordinal");
+        while(c.Step())out.at(indexes.at(c.Integer(0))).at("categories").push_back(c.Text(1));
+        auto m=db.Prepare("SELECT id,material,brightness,contrast,hue,saturation,lightness,r,g,b FROM reference_dye_materials ORDER BY id,material");
+        while(m.Step()){
+            ReferenceJson v=ReferenceJson::object();int col=2;
+            for(const char* key:{"brightness","contrast","hue","saturation","lightness"}){if(!m.IsNull(col))v[key]=m.Real(col);++col;}
+            if(!m.IsNull(7))v["rgb"]=ReferenceJson::array({m.Integer(7),m.Integer(8),m.Integer(9)});
+            out.at(indexes.at(m.Integer(0))).at("material_properties")[m.Text(1)]=std::move(v);
+        }
+        for(auto& row:out)ReferenceExtras::Merge(row,ReferenceExtras::ProjectDye(row));
         break;
     }
     }

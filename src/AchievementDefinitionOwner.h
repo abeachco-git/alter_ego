@@ -89,7 +89,7 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
             std::unordered_map<uint32_t,Ptr> parsed;
             for(const auto& row:raw){
                 auto d=std::make_shared<const Definition>(ParseApi(row));
-                rows[std::to_string(d->id)]=Encode(*d);parsed.emplace(d->id,d);
+                rows[std::to_string(d->id)]=EncodeObservation(*d,row);parsed.emplace(d->id,d);
             }
             std::lock_guard<std::mutex> publication(s.publication);
             Background::Checkpoint();

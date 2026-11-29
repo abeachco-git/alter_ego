@@ -6,6 +6,7 @@
 #include "../src/ExternalResourceSafety.h"
 #include "../src/CacheDatabase.h"
 #include "../src/AchievementCatalogCache.h"
+#include "../src/ReferenceObservation.h"
 #include "../src/ProfessionMetadataCore.h"
 #include "../src/ItemMetadataOwner.h"
 #include "../src/PublicCurrencyOwner.h"
@@ -755,6 +756,17 @@ int case_database_core(int, char**) {
         J malformed=defs;malformed["1"]["id"]=2;
         assert(!Cache::WriteCatalog(root,D::Definitions,malformed));
         assert(Cache::ReadCatalog(root,D::Definitions)==defs);
+        const J raw={{"id",1},{"name","Collection"},{"description","d"},{"requirement","r"},{"type","Default"},
+            {"flags",J::array()},{"tiers",J::array({{{"count",1},{"points",1}},{{"count",2},{"points",2}}})},
+            {"rewards",J::array({{{"type","Mastery"},{"id",5},{"region","Tyria"}},{{"type","Item"},{"id",42},{"count",2}}})},
+            {"point_cap",0},{"locked_text",""}};
+        const auto expanded=AlterEgo::AchievementDefinitions::EncodeObservation(AlterEgo::AchievementDefinitions::ParseApi(raw),raw);
+        J observations={{"1",expanded}};
+        assert(Cache::WriteCatalog(root,D::Definitions,observations));
+        assert(Cache::ReadCatalog(root,D::Definitions)==observations);
+        auto inconsistent=observations;inconsistent["1"]["total_ap"]=4;
+        assert(!Cache::WriteCatalog(root,D::Definitions,inconsistent));
+        assert(Cache::ReadCatalog(root,D::Definitions)==observations);
         J groups={{"fetch_time",100},{"groups",J::array({{{"id","g"},{"name","Group"},
             {"description","d"},{"order",0},{"categories",J::array({2,1})}}})},
             {"categories",{{"1",{{"id",1},{"name","Category"},{"description","d"},
@@ -1074,6 +1086,15 @@ int case_database_core(int, char**) {
         auto badDye=dyes;badDye[0]["cloth"][1]=256;
         assert(!Cache::WriteReference(root,D::Dyes,badDye,101));
         assert(Cache::ReadReference(root,D::Dyes)==dyes);
+        auto observed=AlterEgo::DyeObservation(J{{"id",0},{"name","Dye"},{"base_rgb",{1,2,3}},{"item",42},
+            {"categories",J::array()},{"cloth",{{"rgb",{4,5,6}},{"brightness",-10},{"contrast",1.25}}},
+            {"fur",{{"rgb",{7,8,9}},{"hue",0}}}});
+        J expanded=J::array({observed});
+        assert(Cache::WriteReference(root,D::Dyes,expanded,102));
+        assert(Cache::ReadReference(root,D::Dyes)==expanded);
+        auto badExtra=expanded;badExtra[0]["material_properties"]["cloth"]["contrast"]="bad";
+        assert(!Cache::WriteReference(root,D::Dyes,badExtra,103));
+        assert(Cache::ReadReference(root,D::Dyes)==expanded);
         DB::Connection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion);
         assert(db.Scalar("SELECT count(*) FROM reference_skills_professions")==2);

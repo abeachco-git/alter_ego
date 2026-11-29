@@ -77,7 +77,7 @@ public:
                     observed.push_back(Cache::SkinObservation(row));skinStamps.emplace(id,stamp);
                 }else if(achievements){
                     auto definition=AchievementDefinitions::ParseApi(row);
-                    definitions[std::to_string(id)]=AchievementDefinitions::Encode(definition);
+                    definitions[std::to_string(id)]=AchievementDefinitions::EncodeObservation(definition,row);
                 }else{
                     if(row.at("name").get<std::string>().empty()){
                         if(d==D::Dyes)throw std::runtime_error("Unnamed dye");

@@ -152,6 +152,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             RequireSeed(q.Step()&&q.Integer(0)==0,"Invalid skin evidence");
             FreshAt(db,"skin_catalog",opened,opened);FreshAt(db,"public_skins",opened,opened);
         }else if(key=="achievements"){
+            RequireSeed(db.Scalar("SELECT count(*) FROM achievement_definitions d WHERE tiers_known<>1 OR max_count<>coalesce((SELECT max(required_count) FROM achievement_tiers t WHERE t.id=d.id),0) OR total_ap<>coalesce((SELECT sum(points) FROM achievement_tiers t WHERE t.id=d.id),0) OR (rewards_known=0 AND EXISTS(SELECT 1 FROM achievement_rewards r WHERE r.id=d.id))")==0,"Invalid achievement tier/reward coverage");
             MatchIds(db,"SELECT id FROM achievement_names",ids);
             RequireSeed(db.Scalar("SELECT count(*) FROM achievement_names n JOIN achievement_definitions d USING(id) WHERE n.name<>d.name OR n.name=''")==0,"Mismatched achievement names");
             FreshAt(db,"ach_name_index",opened,closed);FreshAt(db,"ach_defs",opened,closed);
@@ -159,7 +160,9 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
         }else{
             FreshAt(db,ref.watermark,opened,closed);SnapshotAt(db,ref.watermark,opened,closed);
             if(key=="itemstats"){RequireSeed(ids.size()>=50,"Incomplete stat coverage");FreshAt(db,"public_stats",opened,opened);}
-            if(key=="colors"){RequireSeed(ids.size()>=100,"Incomplete dye coverage");FreshAt(db,"public_dyes",opened,opened);}
+            if(key=="colors"){RequireSeed(ids.size()>=100,"Incomplete dye coverage");
+                RequireSeed(db.Scalar("SELECT count(*) FROM reference_dyes d WHERE materials_known<>1 OR (categories_known=0 AND EXISTS(SELECT 1 FROM reference_dye_categories c WHERE c.id=d.id))")==0,"Invalid dye observation coverage");
+                FreshAt(db,"public_dyes",opened,opened);}
         }
     }
     const auto& groups=coverage.at("achievement_groups");

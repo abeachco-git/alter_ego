@@ -19,7 +19,17 @@ CREATE TABLE reference_freshness(dataset TEXT PRIMARY KEY, saved_at INTEGER NOT 
 CREATE TABLE achievement_names(id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
 CREATE TABLE achievement_definitions(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
     description TEXT NOT NULL, requirement TEXT NOT NULL, icon_url TEXT NOT NULL,
-    type TEXT NOT NULL, max_count INTEGER NOT NULL, total_ap INTEGER NOT NULL) STRICT;
+    type TEXT NOT NULL, max_count INTEGER NOT NULL, total_ap INTEGER NOT NULL,
+    locked_text TEXT, point_cap INTEGER CHECK(point_cap>=0),
+    tiers_known INTEGER NOT NULL DEFAULT 0 CHECK(tiers_known IN (0,1)),
+    rewards_known INTEGER NOT NULL DEFAULT 0 CHECK(rewards_known IN (0,1))) STRICT;
+CREATE TABLE achievement_tiers(id INTEGER NOT NULL REFERENCES achievement_definitions(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), required_count INTEGER NOT NULL CHECK(required_count>=0),
+    points INTEGER NOT NULL CHECK(points>=0), PRIMARY KEY(id,ordinal)) STRICT;
+CREATE TABLE achievement_rewards(id INTEGER NOT NULL REFERENCES achievement_definitions(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), type TEXT NOT NULL CHECK(length(type)>0),
+    reward_id INTEGER CHECK(reward_id BETWEEN 1 AND 4294967295), quantity INTEGER CHECK(quantity>=0),
+    region TEXT, PRIMARY KEY(id,ordinal)) STRICT;
 CREATE TABLE achievement_definition_flags(id INTEGER NOT NULL REFERENCES achievement_definitions(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL, flag TEXT NOT NULL, PRIMARY KEY(id,ordinal)) STRICT;
 CREATE TABLE achievement_prerequisites(id INTEGER NOT NULL REFERENCES achievement_definitions(id) ON DELETE CASCADE,
@@ -103,7 +113,18 @@ CREATE TABLE reference_dyes(id INTEGER PRIMARY KEY CHECK(id BETWEEN 0 AND 429496
     leather_b INTEGER NOT NULL,
     metal_r INTEGER NOT NULL,
     metal_g INTEGER NOT NULL,
-    metal_b INTEGER NOT NULL) STRICT;
+    metal_b INTEGER NOT NULL,
+    item_id INTEGER CHECK(item_id BETWEEN 0 AND 4294967295),
+    categories_known INTEGER NOT NULL DEFAULT 0 CHECK(categories_known IN (0,1)),
+    materials_known INTEGER NOT NULL DEFAULT 0 CHECK(materials_known IN (0,1))) STRICT;
+CREATE TABLE reference_dye_categories(id INTEGER NOT NULL REFERENCES reference_dyes(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), value TEXT NOT NULL, PRIMARY KEY(id,ordinal)) STRICT;
+CREATE TABLE reference_dye_materials(id INTEGER NOT NULL REFERENCES reference_dyes(id) ON DELETE CASCADE,
+    material TEXT NOT NULL CHECK(material IN ('cloth','leather','metal','fur')),
+    brightness REAL,contrast REAL,hue REAL,saturation REAL,lightness REAL,
+    r INTEGER CHECK(r BETWEEN 0 AND 255),g INTEGER CHECK(g BETWEEN 0 AND 255),b INTEGER CHECK(b BETWEEN 0 AND 255),
+    CHECK((r IS NULL AND g IS NULL AND b IS NULL) OR (r IS NOT NULL AND g IS NOT NULL AND b IS NOT NULL)),
+    PRIMARY KEY(id,material)) STRICT;
 CREATE TABLE reference_items(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 4294967295),
     name TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '', rarity TEXT NOT NULL DEFAULT '',
     type TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', chat_link TEXT NOT NULL DEFAULT '',

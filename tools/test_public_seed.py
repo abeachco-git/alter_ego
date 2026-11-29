@@ -41,12 +41,15 @@ reference_rows = {
     "traits": [{"id": 1, "name": "Trait", "tier": 1, "order": 0}],
     "specializations": [{"id": 1, "name": "Spec", "profession": "Guardian", "minor_traits": [1]}],
     "itemstats": [{"id": i, "name": "Stat " + str(i), "attributes": [{"attribute": "Power", "multiplier": 0.1, "value": 2}]} for i in range(1, 51)] + [{"id": 51, "name": ""}],
-    "colors": [{"id": i, "name": "Dye " + str(i), "base_rgb": [1, 2, 3]} for i in range(100)],
+    "colors": [{"id": i, "name": "Dye " + str(i), "base_rgb": [1, 2, 3], "item": 42, "categories": [],
+                "fur": {"brightness": -5, "contrast": 1.25, "rgb": [4, 5, 6]}} for i in range(100)],
     "skins": [{"id": 42, "name": "Armor", "type": "Armor", "flags": ["ShowInWardrobe"], "restrictions": [],
                "details": {"type": "Coat", "weight_class": "Light", "dye_slots": {"default": [{"material": "cloth"}, None]}}},
               {"id": 43, "name": "", "type": "Weapon", "flags": [], "restrictions": []}],
     "achievements": [{"id": 1, "name": "Achievement", "description": "", "requirement": "Do it", "type": "Default",
-                      "flags": [], "tiers": [{"count": 2, "points": 5}], "bits": [{"type": "Text", "text": "One"}]}],
+                      "flags": [], "tiers": [{"count": 1, "points": 2}, {"count": 2, "points": 3}],
+                      "point_cap": 0, "locked_text": "", "rewards": [{"type": "Mastery", "id": 42, "region": "Tyria"}],
+                      "bits": [{"type": "Text", "text": "One"}]}],
 }
 for n, (dataset, entries) in enumerate(reference_rows.items()):
     first = stamp + 10 + n * 3
@@ -112,6 +115,11 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT name,catalog,fashion FROM skins WHERE id=43").fetchone() == ("",1,0)
         assert db.execute("SELECT count(*) FROM achievement_names").fetchone() == (1,)
         assert db.execute("SELECT max_count,total_ap FROM achievement_definitions WHERE id=1").fetchone() == (2,5)
+        assert db.execute("SELECT locked_text,point_cap,tiers_known,rewards_known FROM achievement_definitions WHERE id=1").fetchone() == ("",0,1,1)
+        assert db.execute("SELECT required_count,points FROM achievement_tiers WHERE id=1 ORDER BY ordinal").fetchall() == [(1,2),(2,3)]
+        assert db.execute("SELECT type,reward_id,region FROM achievement_rewards WHERE id=1").fetchone() == ("Mastery",42,"Tyria")
+        assert db.execute("SELECT item_id,categories_known,materials_known FROM reference_dyes WHERE id=0").fetchone() == (42,1,1)
+        assert db.execute("SELECT brightness,contrast,r,g,b FROM reference_dye_materials WHERE id=0 AND material='fur'").fetchone() == (-5,1.25,4,5,6)
         assert db.execute("SELECT value FROM skin_dye_materials WHERE skin_id=42 ORDER BY ordinal").fetchall() == [("cloth",),("",)]
         assert db.execute("SELECT achievement_id FROM achievement_category_members WHERE category_id=1").fetchone() == (1,)
         assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'").fetchone() == (stamp//1000000,)

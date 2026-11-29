@@ -2,6 +2,7 @@
 #include "AchievementNamesCore.h"
 #include <memory>
 #include <limits>
+#include "ReferenceExtras.h"
 namespace AlterEgo::AchievementDefinitions {
 using Json=nlohmann::json;
 struct Bit {
@@ -54,11 +55,54 @@ inline Definition ParseApi(const Json& row){
     }
     return d;
 }
+// Preserve the source definition's additional known fields without adding
+// unused data to the long-lived presentation Definition.
+inline Json ExtraFields(const Json& row){
+    Json out=Json::object();
+    if(row.contains("locked_text")){
+        const auto& v=row.at("locked_text");
+        if(!v.is_string()||v.get_ref<const std::string&>().size()>8192)throw std::runtime_error("Invalid locked text");
+        out["locked_text"]=v;
+    }
+    if(row.contains("point_cap"))out["point_cap"]=Nonnegative(row.at("point_cap"));
+    if(row.contains("tiers")){
+        const auto& tiers=row.at("tiers");
+        if(!tiers.is_array()||tiers.size()>4096)throw std::runtime_error("Invalid achievement tiers");
+        out["tiers"]=Json::array();
+        int previous=0,total=0;
+        for(const auto& t:tiers){
+            const int count=Nonnegative(t.at("count")),points=Nonnegative(t.at("points"));
+            if(count<previous||points>(std::numeric_limits<int>::max)()-total)throw std::runtime_error("Invalid achievement tiers");
+            previous=count;total+=points;
+            out["tiers"].push_back({{"count",count},{"points",points}});
+        }
+    }
+    if(row.contains("rewards")){
+        const auto& rewards=row.at("rewards");
+        if(!rewards.is_array()||rewards.size()>4096)throw std::runtime_error("Invalid achievement rewards");
+        out["rewards"]=Json::array();
+        for(const auto& reward:rewards){
+            auto type=ReferenceExtras::Text(reward.at("type"));
+            if(type.empty())throw std::runtime_error("Empty achievement reward type");
+            Json v={{"type",type}};
+            if(reward.contains("id"))v["id"]=AchievementNames::Id(reward.at("id"));
+            if(reward.contains("count"))v["count"]=Nonnegative(reward.at("count"));
+            if(reward.contains("region"))v["region"]=ReferenceExtras::Text(reward.at("region"));
+            out["rewards"].push_back(std::move(v));
+        }
+    }
+    return out;
+}
 inline Json Encode(const Definition& d){
     Json bits=Json::array();
     for(const auto& bit:d.bits)bits.push_back({{"type",bit.type},{"item_id",bit.item_id},{"text",bit.text}});
     return {{"id",d.id},{"name",d.name},{"description",d.description},{"requirement",d.requirement},
         {"icon_url",d.icon_url},{"type",d.type},{"flags",d.flags},{"max_count",d.max_count},
         {"total_ap",d.total_ap},{"prerequisites",d.prerequisites},{"bits",std::move(bits)}};
+}
+inline Json EncodeObservation(const Definition& d,const Json& raw){
+    auto row=Encode(d);
+    ReferenceExtras::Merge(row,ExtraFields(raw));
+    return row;
 }
 }

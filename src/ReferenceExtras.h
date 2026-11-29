@@ -79,6 +79,40 @@ inline Json ProjectItem(const Json& row){
 }
 // The /v2/itemstats response carries names, multipliers and offsets.
 // Legacy name-only rows intentionally have no formula projection.
+inline Json ProjectDye(const Json& row){
+    Json out=Json::object();
+    if(row.contains("item"))out["item"]=Unsigned(row.at("item"));
+    if(row.contains("categories")){
+        const auto& a=row.at("categories");
+        if(!a.is_array()||a.size()>256)throw std::runtime_error("Invalid dye categories");
+        out["categories"]=Json::array();
+        for(const auto& v:a)out["categories"].push_back(Text(v));
+    }
+    if(row.contains("material_properties")){
+        const auto& materials=row.at("material_properties");
+        if(!materials.is_object()||materials.size()>4)throw std::runtime_error("Invalid dye material properties");
+        out["material_properties"]=Json::object();
+        for(const auto& [name,material]:materials.items()){
+            if(name!="cloth"&&name!="leather"&&name!="metal"&&name!="fur")throw std::runtime_error("Unknown dye material");
+            if(!material.is_object())throw std::runtime_error("Invalid dye material");
+            Json m=Json::object();
+            for(const auto* key:{"brightness","contrast","hue","saturation","lightness"}){
+                if(!material.contains(key))continue;
+                const auto& v=material.at(key);
+                if(!v.is_number()||!std::isfinite(v.get<double>())||std::abs(v.get<double>())>1e9)throw std::runtime_error("Invalid dye adjustment");
+                m[key]=v;
+            }
+            if(material.contains("rgb")){
+                const auto& rgb=material.at("rgb");
+                if(!rgb.is_array()||rgb.size()!=3)throw std::runtime_error("Invalid material RGB");
+                m["rgb"]=Json::array();
+                for(const auto& c:rgb){auto channel=Unsigned(c);if(channel>255)throw std::runtime_error("Invalid material RGB");m["rgb"].push_back(channel);}
+            }
+            out["material_properties"][name]=std::move(m);
+        }
+    }
+    return out;
+}
 inline double StatNumber(const Json& v){
     if(!v.is_number())throw std::runtime_error("Invalid stat coefficient");
     const double n=v.get<double>();

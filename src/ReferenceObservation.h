@@ -89,6 +89,11 @@ inline json DyeObservation(const json& raw){
     json row={{"id",id},{"name",name},{"base",base}};
     for(const char* key:{"cloth","leather","metal"})
         row[key]=raw.contains(key)&&raw.at(key).contains("rgb")?rgb(raw.at(key).at("rgb")):base;
+    json extras=raw;
+    extras["material_properties"]=json::object();
+    for(const char* key:{"cloth","leather","metal","fur"})if(raw.contains(key))
+        extras["material_properties"][key]=raw.at(key);
+    ReferenceExtras::Merge(row,ReferenceExtras::ProjectDye(extras));
     return row;
 }
 }
