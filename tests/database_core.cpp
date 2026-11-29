@@ -451,6 +451,20 @@ int case_database_core(int, char**) {
         const auto legends=P::ParseLegends(P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500,"heal":600,"elite":900,"utilities":[800,700,701]}])"),
             P::Json::parse(R"([{"id":500,"name":"Legendary Entity Stance","icon":"url"}])"));
         {DB::Transaction tx(db);P::StorePets(db,pets,100);P::StoreLegends(db,legends,100);tx.Commit();}
+        {
+            DB::Transaction tx(db);
+            P::StoreItemCatalogFailure(db,"public_item_discovery",{200,P::ItemFailureStage::Batch,42});
+            P::StoreItemCatalogFailure(db,"public_item_discovery",{100,P::ItemFailureStage::Index,{}});
+            P::StoreItemCatalogFailure(db,"public_upgrades",{300,P::ItemFailureStage::CatalogWrite,{}});
+            P::ClearItemCatalogFailure(db,"public_item_discovery",199);
+            tx.Commit();
+        }
+        auto failed=P::Read(db);
+        assert(failed.itemFailures.size()==2&&failed.itemFailures.at("public_item_discovery").firstId==42);
+        assert(P::DescribeItemCatalogFailure(failed.itemFailures.at("public_item_discovery")).find("ID 42")!=std::string::npos);
+        assert(failed.upgrades==100&&failed.index.size()==6);
+        {DB::Transaction tx(db);P::ClearItemCatalogFailure(db,"public_item_discovery",200);tx.Commit();}
+        assert(P::Read(db).itemFailures.count("public_item_discovery")==0&&P::Read(db).itemFailures.count("public_upgrades")==1);
         auto saved=P::Read(db);
         assert(saved.pets.size()==1&&saved.pets[0].id==4&&saved.pets[0].icon=="url");
         assert(saved.legends.size()==1&&saved.legends[0].swap==500&&saved.legends[0].icon=="url");
@@ -859,7 +873,7 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==67);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==68);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
     }
@@ -969,6 +983,13 @@ int case_database_core(int, char**) {
             {"names",{{"11","Item"},{"12","Alternate"}}},{"vendors",{{"3",4200}}}};
         assert(Cache::WriteCommerceMapping(root,mapping));
         assert(Cache::ReadCommerceMapping(root)==mapping);
+        {
+            namespace P=AlterEgo::PublicCatalog;
+            Cache::PublicCacheConnection db(AlterEgo::Storage::Paths(root).PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+            DB::Transaction tx(db);P::StoreItemCatalogFailure(db,"public_item_discovery",{101,P::ItemFailureStage::MappingWrite,{}});
+            tx.Commit();
+        }
+        assert(Cache::ReadCommerceMapping(root)==mapping);
         const auto pathsMarket=AlterEgo::Storage::Paths(root);
         M::Store store;M::Prices latest;
         assert(store.Open(root,latest)&&latest.empty()&&!std::filesystem::exists(pathsMarket.MarketCache()));
@@ -1024,6 +1045,8 @@ int case_database_core(int, char**) {
         std::string error;
         assert(AlterEgo::Storage::ScheduleMaintenance(root,AlterEgo::Storage::CacheOperation::PublicCatalog,error));
         assert(AlterEgo::Storage::RunStartupMaintenance(root).success);
+        {Cache::PublicCacheConnection db(pathsMarket.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+         assert(AlterEgo::PublicCatalog::Read(db).itemFailures.empty());}
         assert(store.Open(root,latest)&&latest.size()==4&&store.Close());
         assert(Cache::WriteCommerceMapping(root,mapping));
         assert(AlterEgo::Storage::ScheduleMaintenance(root,AlterEgo::Storage::CacheOperation::Market,error));

@@ -1,6 +1,7 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
+Commerce failure diagnostics fixtures cover newer/older attempts, independent discovery/upgrade clearing, retained mapping/success, selective reset and rejection of local diagnostics in a hostile seed with a recomputed checksum.
 Character persistence failure fixtures cover retained attempt, prior scope success/coverage, cancellation after terminal failure, obsolete tickets, restart and manual retry across all detail and physical storage scopes, plus a SQLite trigger fault during character row replacement.
 Specialization weapon-trait source presence (including null/zero/absent) and malformed rollback, and canonical achievement group/category projection are covered in native and offline seed fixtures. Exact Windows #1010 and offline candidate #11 passed; live scan skipped.
 Sparse achievement collection-bit fixtures cover blank objects, exact ordinal and field presence, null/empty/omitted arrays, strict definition type, malformed rollback and native/offline seed SQL parity. Exact Windows #1009 and offline candidate #10 passed; live scan skipped.

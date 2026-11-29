@@ -349,7 +349,39 @@ inline const Legend* FindLegend(const std::vector<Legend>& rows,uint32_t code){
     for(const auto& row:rows)if(row.code==canonical)return &row;
     return nullptr;
 }
+// Only fixed operational stages and a public item ID may be persisted;
+// exception text, response bodies, paths and credentials are never stored.
+enum class ItemFailureStage:int {Index=1,MarketIndex=2,Batch=3,Projection=4,MappingWrite=5,CatalogWrite=6,Other=7};
+struct ItemCatalogFailure {int64_t attemptedUs=0;ItemFailureStage stage=ItemFailureStage::Other;std::optional<uint32_t> firstId;};
+inline bool ItemCatalogDataset(const std::string& dataset){
+    return dataset=="public_item_discovery"||dataset=="public_upgrades";
+}
+inline void StoreItemCatalogFailure(Database::Connection& db,const std::string& dataset,const ItemCatalogFailure& f){
+    if(!ItemCatalogDataset(dataset)||f.attemptedUs<=0)throw std::runtime_error("Invalid item diagnostic identity");
+    auto q=db.Prepare("INSERT INTO public_catalog_failures VALUES(?,?,?,?) ON CONFLICT(dataset) DO UPDATE SET attempted_us=excluded.attempted_us,stage=excluded.stage,batch_first_id=excluded.batch_first_id WHERE excluded.attempted_us>=public_catalog_failures.attempted_us");
+    q.Bind(1,dataset);q.Bind(2,f.attemptedUs);q.Bind(3,static_cast<int>(f.stage));
+    if(f.firstId)q.Bind(4,*f.firstId);else q.BindNull(4);q.Execute();
+}
+inline void ClearItemCatalogFailure(Database::Connection& db,const std::string& dataset,int64_t attemptedUs){
+    if(!ItemCatalogDataset(dataset)||attemptedUs<=0)throw std::runtime_error("Invalid item diagnostic clear");
+    auto q=db.Prepare("DELETE FROM public_catalog_failures WHERE dataset=? AND attempted_us<=?");
+    q.Bind(1,dataset);q.Bind(2,attemptedUs);q.Execute();
+}
+inline std::string DescribeItemCatalogFailure(const ItemCatalogFailure& f){
+    const char* reason="item catalog operation";
+    switch(f.stage){
+        case ItemFailureStage::Index:reason="item index retrieval or validation";break;
+        case ItemFailureStage::MarketIndex:reason="tradeable item index retrieval or validation";break;
+        case ItemFailureStage::Batch:reason="item batch retrieval or validation";break;
+        case ItemFailureStage::Projection:reason="item mapping projection";break;
+        case ItemFailureStage::MappingWrite:reason="item mapping persistence";break;
+        case ItemFailureStage::CatalogWrite:reason="item catalog persistence";break;
+        case ItemFailureStage::Other:break;
+    }
+    return std::string("Last item catalog failure: ")+reason+(f.firstId?" (batch starting at ID "+std::to_string(*f.firstId)+")":"");
+}
 struct Snapshot {
+    std::map<std::string,ItemCatalogFailure> itemFailures;
     int64_t upgrades=0,upgradeAttempt=0,vault=0,vaultAttempt=0;
     std::set<uint32_t> index,upgradeIds;
     std::vector<Entry> entries;
@@ -364,6 +396,12 @@ inline int64_t ItemMapAttempt(const Snapshot& s){
 }
 inline Snapshot Read(Database::Connection& db) {
     Snapshot out;
+    auto failures=db.Prepare("SELECT dataset,attempted_us,stage,batch_first_id FROM public_catalog_failures");
+    while(failures.Step()){
+        ItemCatalogFailure f{failures.Integer(1),static_cast<ItemFailureStage>(failures.Integer(2)),{}};
+        if(!failures.IsNull(3))f.firstId=static_cast<uint32_t>(failures.Integer(3));
+        out.itemFailures.emplace(failures.Text(0),std::move(f));
+    }
     out.upgrades=Fresh(db,"public_upgrades");out.upgradeAttempt=Fresh(db,"public_upgrades_attempt");
     out.vault=Fresh(db,"public_vault");out.vaultAttempt=Fresh(db,"public_vault_attempt");
     auto ids=db.Prepare("SELECT id FROM public_item_index");while(ids.Step())out.index.insert(static_cast<uint32_t>(ids.Integer(0)));

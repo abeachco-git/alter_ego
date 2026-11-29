@@ -175,9 +175,14 @@ namespace Skinventory {
         const auto catalog=AlterEgo::PublicCatalog::Get();
         const auto retry=AlterEgo::PublicCatalog::MissingCatalogRetrySeconds(AlterEgo::PublicCatalog::ItemMapAttempt(*catalog),AlterEgo::PublicCatalog::Now());
         std::lock_guard<std::mutex> lock(s_mutex);
-        if(s_item_map_ready)return {ItemMapState::Ready,s_fetch_status.empty()?"Item map available":s_fetch_status};
         if(s_item_map_building)return {ItemMapState::Building,s_fetch_status.empty()?"Building item map...":s_fetch_status};
-        const std::string detail=s_fetch_status.empty()?"Item map not available":s_fetch_status;
+        std::string prior;
+        for(const auto& [dataset,failure]:catalog->itemFailures){
+            if(!prior.empty())prior+="; ";
+            prior+=(dataset=="public_upgrades"?"Upgrades: ":"Discovery: ")+AlterEgo::PublicCatalog::DescribeItemCatalogFailure(failure);
+        }
+        const auto detail=s_fetch_status.empty()?(prior.empty()?(s_item_map_ready?"Item map available":"Item map not available"):prior):s_fetch_status;
+        if(s_item_map_ready)return {ItemMapState::Ready,detail+(prior.empty()||detail==prior?"":"; "+prior)};
         if(retry>0)return {ItemMapState::Waiting,detail+"; automatic retry in "+std::to_string((retry+59)/60)+"m. Click Refresh to retry now."};
         return {ItemMapState::Missing,detail+"; click Refresh to build."};
     }
@@ -339,8 +344,24 @@ namespace Skinventory {
 
     void Commerce::ItemMapWorker(bool incremental,bool discover,bool refresh) {
         using namespace AlterEgo;
+        const auto root=Cache::RootFromLegacySkinDirectory(s_data_dir);
+        PublicCatalog::ItemCatalogFailure diagnostic{Cache::ReferenceSnapshotTime(),PublicCatalog::ItemFailureStage::Index,{}};
+        const auto publishDiagnostic=[&](bool failed){
+            if(Background::Workers().Stopping())return;
+            try{
+                PublicCatalog::WithDb(root,[&](auto& db){
+                    if(Background::Workers().Stopping())return;
+                    Database::Transaction tx(db);
+                    for(const auto& dataset:{std::make_pair("public_item_discovery",discover),std::make_pair("public_upgrades",refresh)}){
+                        if(!dataset.second)continue;
+                        if(failed)PublicCatalog::StoreItemCatalogFailure(db,dataset.first,diagnostic);
+                        else PublicCatalog::ClearItemCatalogFailure(db,dataset.first,diagnostic.attemptedUs);
+                    }
+                    tx.Commit();PublicCatalog::Publish(db);
+                });
+            }catch(...){}
+        };
         try {
-            const auto root=Cache::RootFromLegacySkinDirectory(s_data_dir);
             const auto old=PublicCatalog::Get();
             PublicCatalog::DatasetAttempt discovery(root,"public_item_discovery",discover);
             PublicCatalog::DatasetAttempt upgradesAttempt(root,"public_upgrades",refresh);
@@ -363,6 +384,7 @@ namespace Skinventory {
             std::unordered_set<uint32_t> tradeable;
             const bool newItems=discover&&(!incremental||std::any_of(ids.begin(),ids.end(),[&](uint32_t id){return !old->index.count(id);}));
             if(newItems){
+                diagnostic.stage=PublicCatalog::ItemFailureStage::MarketIndex;
                 const auto market=PublicCatalog::Index(PublicCatalog::Fetch("/v2/commerce/prices"));
                 tradeable.insert(market.begin(),market.end());
             }
@@ -380,11 +402,13 @@ namespace Skinventory {
                 // Full raw observations preserve cultural/vendor and skin
                 // mapping fields that are not part of the tooltip projection.
                 const std::vector<uint32_t> requested(ids.begin()+i,ids.begin()+end);
+                diagnostic.stage=PublicCatalog::ItemFailureStage::Batch;diagnostic.firstId=ids[i];
                 Cache::ItemRequestStamps batchStamps;
                 json batch;
                 try{batch=GW2API::AcquireCatalogItemBatch(requested,incremental,batchStamps);}
                 catch(const Background::Cancelled&){throw;}
                 catch(const std::exception& e){throw std::runtime_error("Item batch starting at ID "+std::to_string(ids[i])+": "+e.what());}
+                diagnostic.stage=PublicCatalog::ItemFailureStage::Projection;
                 try {
                     for (const auto& item : batch) {
                         const uint32_t item_id=item.value("id",uint32_t(0));
@@ -407,16 +431,20 @@ namespace Skinventory {
             AlterEgo::Background::Checkpoint();
             // Persist derived mappings before marking the ID check complete.
             // Repeating a failed discovery is idempotent.
+            diagnostic.firstId.reset();
             if(newItems){
+                diagnostic.stage=PublicCatalog::ItemFailureStage::MappingWrite;
                 if(skin_map.empty())throw std::runtime_error("Empty item-to-skin map");
                 if(!Cache::WriteCommerceMapping(root,CommerceMapping::Encode(skin_map,item_names,vendor_map)))
                     throw std::runtime_error("Item mapping persistence failed");
                 AdoptMapping(std::move(skin_map),std::move(item_names),std::move(vendor_map));
                 s_item_map_ready=true;
             }
+            diagnostic.stage=PublicCatalog::ItemFailureStage::CatalogWrite;
             if(incremental)PublicCatalog::CommitIncrementalItems(root,index,observations,discover,refresh,itemStamps);
             else PublicCatalog::CommitUpgrades(root,index,upgrades,itemStamps);
             discovery.Finish();upgradesAttempt.Finish();
+            publishDiagnostic(false);
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 s_fetch_status="Public item catalogs up to date";
@@ -427,8 +455,10 @@ namespace Skinventory {
         } catch (const Background::Cancelled&) {
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog retrieval cancelled";s_item_map_building=false;
         } catch (const std::exception& e) {
+            publishDiagnostic(true);
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=std::string("Item catalog failed: ")+e.what()+(s_item_map_ready?"; cached mapping retained":"; no mapping available");s_item_map_building=false;
         } catch (...) {
+            publishDiagnostic(true);
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item catalog failed: unknown error";s_item_map_building=false;
         }
     }

@@ -16,6 +16,11 @@ inline void CreatePublicCacheSchema(Database::Connection& db,int version){
     if(version!=kPublicSchemaVersion)throw Database::Error(SQLITE_ERROR,"Unknown public cache schema");
     db.Exec(R"SQL(
 CREATE TABLE reference_freshness(dataset TEXT PRIMARY KEY, saved_at INTEGER NOT NULL) STRICT;
+-- Local operational diagnostics, never part of distributable reference data.
+CREATE TABLE public_catalog_failures(dataset TEXT PRIMARY KEY CHECK(dataset IN ('public_item_discovery','public_upgrades')),
+    attempted_us INTEGER NOT NULL CHECK(attempted_us>0), stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 7),
+    batch_first_id INTEGER CHECK(batch_first_id BETWEEN 1 AND 4294967295),
+    CHECK((stage IN (3,4))=(batch_first_id IS NOT NULL))) STRICT;
 CREATE TABLE achievement_names(id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
 CREATE TABLE achievement_definitions(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
     description TEXT NOT NULL, requirement TEXT NOT NULL, icon_url TEXT NOT NULL,
