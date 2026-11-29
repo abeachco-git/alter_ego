@@ -110,6 +110,40 @@ Each batch includes V1 schema, shared runtime/seed codec/writer, manifest/row ve
 
 **Out of scope for new requests:** geography/map floors/POIs/waypoints, map completion, story/quest definitions, hero points (unreliable and excluded from retention), SAB, competitive matches/statistics/leaderboards, guild logs/ranks/member rosters, full TP orders/history, exchange rates, boss/chest completion, full account build-storage content and bulk artwork. Already-returned meaningful fields remain in scope except explicit exclusions.
 
+#### Helper agent 2 audit findings
+
+Read-only endpoint/source qualification; documented contracts, not authenticated payload evidence. Do not repeat the completed source audit without a concrete discrepancy. Confirm current HEAD and meaningful live responses before enabling new requests. [API endpoint reference](https://wiki.guildwars2.com/wiki/API:2) and [API key scopes](https://wiki.guildwars2.com/wiki/API:API_key). All suffixes below are authenticated GETs under `/v2/account/`; A=account, U=unlocks, P=progression. Cadences are proposed minimum demand-driven refresh intervals, not polling timers.
+
+| Endpoint suffix | Documented scopes | Expected typed response | Proposed cadence |
+| --- | --- | --- | --- |
+| mounts/types | A+U | string ID array (verify contract) | 24h |
+| mounts/skins, outfits | A+U | integer ID arrays (verify contracts) | 24h |
+| gliders, minis, dyes, titles, novelties, jadebots, skiffs, mailcarriers | A+U | integer ID arrays | 24h |
+| emotes | A | string ID array | 24h |
+| home/nodes | A+P+U | string ID array | 24h |
+| home/cats | A+P+U | integer ID array, schema >= 2019-03-22T00:00:00Z | 24h |
+| recipes | A+U | integer ID array | 24h |
+| homestead/glyphs | A+U | string ID array, current stored glyphs | 24h |
+| finishers | A+U | object array: id, permanent, optional quantity | 24h |
+| homestead/decorations | A+U | object array: id, count (placed copies) | 24h |
+| masteries | A+P | object array: id, optional zero-based level | 6h |
+| mastery/points | A+P | object: totals (region, spent, earned), unlocked integer IDs | 6h |
+| progression | A+P+U | object array: string id, integer value | 24h |
+| luck | A+P+U | object array: string id, integer value; redundant with progression | defer |
+| dailycrafting | A+P | string ID array, current-reset completions | once per reset on demand |
+
+**Contract and implementation cautions:**
+
+- Use complete independently stamped endpoint snapshots, not union-only unlock accumulation. Empty verified arrays differ from missing or failed retrieval. Reject malformed/duplicate identities and bound collections; preserve exact numeric/string keys, zero counts and omitted optional fields. No public catalog dependency for private admission.
+- [Finishers](https://wiki.guildwars2.com/wiki/API:2/account/finishers) are quantity-bearing records (temporary uses vs permanent status); [decorations](https://wiki.guildwars2.com/wiki/API:2/account/homestead/decorations) are placed counts, not available stock or recipe ownership; [glyphs](https://wiki.guildwars2.com/wiki/API:2/account/homestead/glyphs) are current stored membership, not permanent unlock history. Direct glyph path may be missing from parent discovery. Basic glider ownership is not fully represented by the glider endpoint.
+- [Home cats](https://wiki.guildwars2.com/wiki/API:2/account/home/cats): explicitly use the modern integer-array schema. Older schema documents id/hint objects; a reported bug returns integers regardless of schema.
+- Account recipes are distinct from character recipes already captured by `PrivateObservations::Character()` in combined character responses. No new character recipe requests. [Masteries](https://wiki.guildwars2.com/wiki/API:2/account/masteries) use zero-based levels; omitted level is not level zero. Mastery point totals have known omissions; retain reported region strings and unlocked IDs, not inferred complete game progression.
+- [Account progression](https://wiki.guildwars2.com/wiki/API:2/account/progression) provides `luck`, `fractal_agony_impedance`, `fractal_empowerment`, `fractal_karmic_retribution`. Preserve reported string identities and 64-bit nonnegative values (luck beyond magic-find cap); missing IDs are not invented zeroes. Prefer this single source, not redundant `/account/luck`, unless live evidence warrants it. Existing account-core fractal_level is separate.
+- [Daily crafting](https://wiki.guildwars2.com/wiki/API:2/account/dailycrafting) is documented, but meaningful completion/reset behavior is unverified. Confirm a known completed cooldown appears and clears after UTC reset/propagation; verify empty success. Keep reset epoch distinct from source timestamp and static `/v2/dailycrafting` string definitions. Reject ambiguous reset-crossing observations. One automatic demand-qualified observation per reset, explicit manual refresh for subsequent changes; no continuous polling. If unreliable, document concrete evidence and leave disabled.
+- Reuse `PrivateObservationCore.h` typed validators, `PrivateObservations.h::Store/Write` (explicit empty snapshots, ordered children, stale stamp rejection), `AccountCacheSchema.h`/ `WithAccountCache` and `CacheMaintenance.h` Account Progress reset. Existing strict field/source/type SQL allowlists need deliberate extension; Id() permits zero, so validate per dataset. Dedicated rich typed records where needed. Keep Rev 1.
+- Reuse `NativeAccounts::FindLinked/Request/CommitIfCurrent`, `OwnedSkins.cpp` ownership refresh pattern, existing transport/admission and `RefreshEngine::TimedEligibility/Offset`. `SectionRefresh::VerifiedPeriod` and `ClearsReset.h` provide reset grace/retry primitives. `Request` currently captures its observation stamp before transport admission; this alone cannot establish post-reset evidence. Do not redesign existing request lifecycles. Unlink fences credential generation but does not explicitly delete private observation rows; verify reset/unlink isolation and preserve approved unlink behavior.
+- Suggested implementation order: (1) reusable simple numeric/string snapshots incl. account recipes and glyphs; (2) rich finishers/decorations/mastery/points/progression; (3) reset-qualified daily crafting with conditional activation; (4) integrate demand/permissions/coalescing/stagger/retry/cancellation/manual recovery and cross-account/reset regression. Confirm exact mount/outfit contracts and all live payloads before activation. No seed changes, hero-point retention, new UI or broad polling.
+
 ### Work package 4 — Ownership, lifecycle, recovery and safety (17A / 17C / 17D / 17H / 17J.4)
 
 Audit existing six owners, typed settings, selective resets, diagnostics and portable recovery for concrete integration defects; do not recreate them.
