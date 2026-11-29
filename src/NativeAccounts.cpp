@@ -233,6 +233,8 @@ void FilterIdentityView(View& next){
     rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
         return (r.slot.scope=="Bags"||r.slot.scope=="Equipment")&&!safe(r.slot.account,r.slot.character);
     }),rows.end());
+    auto& bags=next.inventory.bags;
+    bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());
     auto& states=next.inventory.states;
     states.erase(std::remove_if(states.begin(),states.end(),[&](const auto& s){
         return (s.scope=="Bags"||s.scope=="Equipment")&&!safe(s.account,s.character);
@@ -780,7 +782,11 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         state.attempted=physical.started;
                         if(physical.response&&physical.inventoryCommitted){
                             state.success=physical.success;
-                            auto slots=bags?ParseBags(physical.response.data,a.id,character):ParseEquipment(physical.response.data,a.id,character);
+                            std::vector<Slot> slots;
+                            if(bags){auto snapshot=ParseBags(physical.response.data,a.id,character);
+                                for(const auto& bag:snapshot.containers)if(bag.item)ids.insert(*bag.item);
+                                slots=std::move(snapshot.slots);
+                            }else slots=ParseEquipment(physical.response.data,a.id,character);
                             for(const auto& slot:slots){ids.insert(slot.id);ids.insert(slot.upgrades.begin(),slot.upgrades.end());ids.insert(slot.infusions.begin(),slot.infusions.end());}
                         }else state.status=physical.response?"Invalid or incomplete response":physical.response.error;
                         if(!CommitIfCharacterCurrent(linked,*address,[&]{EndScope(state);return true;}))
@@ -1268,10 +1274,11 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
     const CharacterActivity::Key k{a.id,address.name};
     auto& cache=scope=="Bags"?bagCache:physicalCache;
     PhysicalEquipmentResult result{std::move(response),ticket.started,success};
-    std::vector<Slot> slots;bool complete=false;
+    std::vector<Slot> slots;std::vector<BagContainer> bags;bool complete=false;
     if(result.response)try{
-        slots=scope=="Bags"?ParseBags(result.response.data,a.id,address.name):
-            ParseEquipment(result.response.data,a.id,address.name);complete=true;
+        if(scope=="Bags"){auto snapshot=ParseBags(result.response.data,a.id,address.name);slots=std::move(snapshot.slots);bags=std::move(snapshot.containers);}
+        else slots=ParseEquipment(result.response.data,a.id,address.name);
+        complete=true;
     }catch(...){}
     const auto cancel=[&](const char* reason){
         CharacterActivity::Cancel(k,scope,ticket);
@@ -1286,10 +1293,11 @@ static PhysicalEquipmentResult PublishCharacterStorage(const LinkedAccount& a,
         const bool accepted=CommitIfCharacterCurrent(a,address,[&]{
             ScopeState state{a.id,scope,address.name,complete?"Ready":
                 (result.response?"Invalid or incomplete response":result.response.error),ticket.started,complete?result.success:0};
-            if(!Record(root,state,complete?&slots:nullptr))return false;
+            if(!Record(root,state,complete?&slots:nullptr,complete&&scope=="Bags"?&bags:nullptr))return false;
             if(complete){
                 CharacterActivity::Success(k,scope,ticket,result.success);
                 result.inventoryCommitted=true;
+                if(itemIds)for(const auto& bag:bags)if(bag.item)itemIds->insert(*bag.item);
                 if(itemIds)for(const auto& slot:slots){
                     itemIds->insert(slot.id);itemIds->insert(slot.upgrades.begin(),slot.upgrades.end());
                     itemIds->insert(slot.infusions.begin(),slot.infusions.end());
@@ -1509,6 +1517,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
         std::string status;
         if(!Fresh(*v,r))status="Stale or failed";
         else if(UsableLoose(s,account,character,f,true,stat))status="In loose stock";
+        else if(EquippedBagObservation(s))status="Equipped bag / verify reuse";
         else if(s.account!=account&&s.binding==Binding::Unbound&&f.known&&!f.accountBound&&!f.soulbound&&s.scope!="Equipment"&&s.scope!="Delivery box")status="Potentially transferable";
         else if(s.scope=="Legendary Armory")status="Armory ownership; check eligibility";
         else if(InstalledObservation(s))status="Installed observation; verify reuse";
@@ -1978,7 +1987,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(!selectedCharacters.Matches(s.account,s.character))continue;
             const bool fresh=Fresh(*v,row);
             if((freshness==1&&!fresh)||(freshness==2&&fresh))continue;
-            if(transfer){auto f=v->inventory.flags.find(s.id);if(!fresh||s.binding!=Binding::Unbound||f==v->inventory.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
+            if(transfer){auto f=v->inventory.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==v->inventory.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
             const SearchIdentity key{false,s.id};auto it=index.find(key);if(it==index.end()){index.emplace(key,groups.size());groups.push_back({s.id,0,row.name,{}});it=index.find(key);}
             auto& group=groups[it->second];group.count+=s.count;group.locations.push_back(&row);
         }

@@ -7,6 +7,7 @@
 namespace AlterEgo::NativeInventory {
 struct ScopeState {std::string account,scope,character,status;int64_t attempted=0,success=0;};
 struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;};
+struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
 struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;};
 struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows;};
@@ -16,6 +17,7 @@ struct Projection {
     std::map<std::string,std::set<std::string>> guildAccess;
     std::map<uint32_t,ItemFlags> flags;
     std::vector<Row> rows;
+    std::vector<BagRow> bags;
     std::map<uint32_t,ItemPresentation> metadata;
     std::vector<ScopeState> states;
     std::map<std::string,std::set<std::string>> rosters;
@@ -39,7 +41,7 @@ inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,c
         auto names=ReadRoster(db,account);tx.Commit();return names;
     });
 }
-inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr){
+inline bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr,const std::vector<BagContainer>* bags=nullptr){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
@@ -54,14 +56,28 @@ inline bool Record(const std::string& root,const ScopeState& state,const std::ve
         auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,?,?,?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
         mark.Bind(1,state.account);mark.Bind(2,state.scope);mark.Bind(3,state.character);mark.Bind(4,state.status);
         mark.Bind(5,state.attempted);mark.Bind(6,state.success);mark.Execute();
+        if(bags&&(!rows||state.scope!="Bags"))throw std::runtime_error("Bag scope mismatch");
         if(rows){
             if(state.status!="Ready")throw std::runtime_error("Cannot publish incomplete inventory");
+            if(state.scope=="Bags"){
+                if(!bags)throw std::runtime_error("Missing bag container snapshot");
+                auto delBags=db.Prepare("DELETE FROM native_character_bags WHERE account=? AND character=?");
+                delBags.Bind(1,state.account);delBags.Bind(2,state.character);delBags.Execute();
+                auto putBag=db.Prepare("INSERT INTO native_character_bags(account,character,position,item_id,capacity) VALUES(?,?,?,?,?)");
+                for(size_t i=0;i<bags->size();++i){
+                    const auto& bag=(*bags)[i];if(bag.position!=i)throw std::runtime_error("Invalid bag position");
+                    putBag.Bind(1,state.account);putBag.Bind(2,state.character);putBag.Bind(3,bag.position);
+                    if(bag.item)putBag.Bind(4,*bag.item);else putBag.BindNull(4);
+                    if(bag.capacity)putBag.Bind(5,*bag.capacity);else putBag.BindNull(5);
+                    putBag.Execute();putBag.Reset();
+                }
+            }
             auto del=db.Prepare("DELETE FROM native_inventory_slots WHERE account=? AND scope=? AND character=?");
             del.Bind(1,state.account);del.Bind(2,state.scope);del.Bind(3,state.character);del.Execute();
             auto put=db.Prepare("INSERT INTO native_inventory_slots VALUES(?,?,?,?,?,?,?,?,?,?)");
             auto socket=db.Prepare("INSERT INTO native_inventory_sockets VALUES(?,?,?,?,?,?,?)");
             for(const auto& s:*rows){
-                if(s.account!=state.account||s.scope!=state.scope||s.character!=state.character)
+                if(EquippedBagObservation(s)||s.account!=state.account||s.scope!=state.scope||s.character!=state.character)
                     throw std::runtime_error("Inventory scope mismatch");
                 put.Bind(1,s.account);put.Bind(2,s.scope);put.Bind(3,s.character);put.Bind(4,s.position);
                 put.Bind(5,s.id);put.Bind(6,s.count);put.Bind(7,static_cast<int>(s.binding));put.Bind(8,s.boundTo);
@@ -214,6 +230,19 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
         if(it==slotIndex.end())throw std::runtime_error("Orphan inventory socket");
         auto& s=out.rows[it->second].slot;
         (sockets.Integer(4)?s.infusions:s.upgrades).push_back(static_cast<uint32_t>(sockets.Integer(5)));
+    }
+    auto bags=db.Prepare("SELECT b.account,b.character,b.position,b.item_id,b.capacity,m.success FROM native_character_bags b JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY b.account,b.character,b.position");
+    while(bags.Step()){
+        BagRow row;row.account=bags.Text(0);row.character=bags.Text(1);
+        row.container.position=static_cast<uint32_t>(bags.Integer(2));
+        if(!bags.IsNull(3))row.container.item=static_cast<uint32_t>(bags.Integer(3));
+        if(!bags.IsNull(4))row.container.capacity=static_cast<uint32_t>(bags.Integer(4));
+        row.captured=bags.Integer(5);
+        if(row.container.item){
+            Row equipped;equipped.slot=EquippedBagSlot(row.account,row.character,row.container);equipped.captured=row.captured;
+            out.rows.push_back(std::move(equipped));
+        }
+        out.bags.push_back(std::move(row));
     }
     auto rosterState=db.Prepare("SELECT account FROM native_roster_state");
     while(rosterState.Step())out.rosters[rosterState.Text(0)];

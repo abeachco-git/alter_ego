@@ -27,7 +27,23 @@ struct Slot {
     Binding binding=Binding::Unknown;
     int64_t stat=-1, charges=-1;
     std::vector<uint32_t> upgrades, infusions;
+    std::optional<uint32_t> bagCapacity; // only equipped bag projection
 };
+struct BagContainer {
+    uint32_t position=0;
+    std::optional<uint32_t> item,capacity;
+};
+struct BagSnapshot {std::vector<Slot> slots;std::vector<BagContainer> containers;};
+inline constexpr std::string_view EquippedBagPrefix="@bag/";
+inline bool EquippedBagObservation(const Slot& s){
+    return s.scope=="Bags"&&std::string_view(s.position).substr(0,EquippedBagPrefix.size())==EquippedBagPrefix;
+}
+inline Slot EquippedBagSlot(const std::string& account,const std::string& character,const BagContainer& bag){
+    if(!bag.item)throw std::runtime_error("Cannot project an empty bag slot");
+    Slot s;s.account=account;s.character=character;s.scope="Bags";
+    s.position=std::string(EquippedBagPrefix)+std::to_string(bag.position);
+    s.id=*bag.item;s.count=1;s.bagCapacity=bag.capacity;return s;
+}
 // Installed observations use a reserved position namespace, never an API
 // position. They share the parent scope's verification stamp but are not loose
 // stock and do not establish exact ownership (legendary effects can reuse IDs).
@@ -76,6 +92,12 @@ inline std::optional<PhysicalPosition> DecodePhysicalPosition(const Slot& s){
 inline std::string LocationLabel(const Slot& s){
     std::string label=s.scope;
     if(!s.character.empty())label+=" / "+s.character;
+    if(EquippedBagObservation(s)){
+        const auto index=PositionIndex(std::string_view(s.position).substr(EquippedBagPrefix.size()));
+        if(index)label+=" / Bag "+std::to_string(*index+1);
+        label+=" / Equipped";if(s.bagCapacity)label+=" ("+std::to_string(*s.bagCapacity)+" slots)";
+        return label;
+    }
     if(const auto p=DecodePhysicalPosition(s)){
         if(s.scope=="Bank")label+=" / Tab "+std::to_string(p->first);
         else if(s.scope=="Bags")label+=" / Bag "+std::to_string(p->first);
@@ -113,7 +135,7 @@ inline Binding ParseBinding(const Json& j,bool reportsBinding) {
 }
 inline Access Accessibility(const Slot& s,const std::string& account,const std::string& character,
                             bool transferVerified) {
-    if(InstalledObservation(s)||account.empty()||s.account.empty()||s.binding==Binding::Unknown)return Access::Unknown;
+    if(EquippedBagObservation(s)||InstalledObservation(s)||account.empty()||s.account.empty()||s.binding==Binding::Unknown)return Access::Unknown;
     if(s.binding==Binding::Character) {
         if(s.account!=account)return Access::Restricted;
         if(s.boundTo.empty()||character.empty())return Access::Unknown;
@@ -171,15 +193,26 @@ inline std::vector<Slot> ParseArray(const Json& j,const std::string& account,con
     }
     return out;
 }
-inline std::vector<Slot> ParseBags(const Json& j,const std::string& account,const std::string& character){
-    const auto& bags=j.at("bags");if(!bags.is_array())throw std::runtime_error("Invalid bags");
-    std::vector<Slot> slots;size_t i=0;
+inline BagSnapshot ParseBags(const Json& j,const std::string& account,const std::string& character){
+    const auto& bags=j.at("bags");if(!bags.is_array()||bags.size()>UINT32_MAX||account.empty()||character.empty())throw std::runtime_error("Invalid bags");
+    BagSnapshot out;
     for(const auto& bag:bags){
-        auto prefix=std::to_string(i++)+"/";if(bag.is_null())continue;
-        auto rows=ParseArray(bag.at("inventory"),account,"Bags",character,prefix);
-        slots.insert(slots.end(),rows.begin(),rows.end());
+        BagContainer container;container.position=static_cast<uint32_t>(out.containers.size());
+        if(!bag.is_null()){
+            if(!bag.is_object())throw std::runtime_error("Invalid bag container");
+            container.item=ItemId(bag.at("id"));
+            const auto& inventory=bag.at("inventory");
+            if(!inventory.is_array())throw std::runtime_error("Invalid bag contents");
+            if(bag.contains("size")&&!bag.at("size").is_null()){
+                container.capacity=ItemId(bag.at("size"));
+                if(*container.capacity!=inventory.size())throw std::runtime_error("Incomplete bag contents");
+            }
+            auto rows=ParseArray(inventory,account,"Bags",character,std::to_string(container.position)+"/");
+            out.slots.insert(out.slots.end(),rows.begin(),rows.end());
+        }
+        out.containers.push_back(container);
     }
-    return slots;
+    return out;
 }
 // One ordinary physical equipment record may refer to several templates.
 // Legendary parent references are not stock, but their sockets are evidence.
@@ -317,7 +350,7 @@ inline ItemFlags ParseFlags(const Json& flags){
 }
 inline bool UsableLoose(const Slot& s,const std::string& account,const std::string& character,
                        const ItemFlags& f,bool fresh,int64_t requestedStat=-1){
-    if(InstalledObservation(s)||!fresh||account.empty()||s.account!=account)return false;
+    if(EquippedBagObservation(s)||InstalledObservation(s)||!fresh||account.empty()||s.account!=account)return false;
     if(s.scope!="Bank"&&s.scope!="Shared inventory"&&s.scope!="Bags"&&s.scope!="Materials")return false;
     if(requestedStat>0&&requestedStat!=s.stat)return false;
     if(s.binding==Binding::Character)return !character.empty()&&s.boundTo==character;

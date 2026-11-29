@@ -137,6 +137,8 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Native roster characters","SELECT count(*) FROM native_rosters",nullptr},
                 {"Inventory scopes","SELECT count(*) FROM native_inventory_scopes",nullptr},
                 {"Inventory item locations","SELECT count(*) FROM native_inventory_slots",nullptr},
+                {"Equipped bag containers","SELECT count(*) FROM native_character_bags WHERE item_id IS NOT NULL",nullptr},
+                {"Empty bag positions","SELECT count(*) FROM native_character_bags WHERE item_id IS NULL",nullptr},
                 {"Inventory sockets","SELECT count(*) FROM native_inventory_sockets",nullptr},
                 {"Wallet balances","SELECT count(*) FROM native_wallet",nullptr},
                 {"Guild banks","SELECT count(*) FROM native_guilds",nullptr},
