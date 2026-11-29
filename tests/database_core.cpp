@@ -679,6 +679,7 @@ int case_database_core(int, char**) {
         }
         const auto root=(temp.dir/"mixed-retained").u8string();
         const Storage::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
         Storage::WriteMigrationBytes(paths.LegacyMixedCache(),"old database");
         assert(Cache::WriteCatalog(root,Cache::AchievementDataset::Names,Cache::Json{{"1","Retain"}},100));
         assert(Storage::ReadMigrationBytes(paths.LegacyMixedCache())=="old database");
