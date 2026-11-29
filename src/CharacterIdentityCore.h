@@ -83,6 +83,16 @@ struct State {
         return blocked.count(name)?nullptr:Bound(name);
     }
 };
+// Portable adoption may use a renamed character only when its exact
+// fingerprint is unique across all retained (including retired) identities.
+inline const Record* UniqueCurrentEvidence(const State& state,const Evidence& evidence){
+    if(!state.initialized)return nullptr;
+    const Record* match=nullptr;
+    for(const auto& [id,row]:state.records)if(row.evidence==evidence){
+        if(match)return nullptr;match=&row;
+    }
+    return match&&match->present&&state.Current(match->name)==match?match:nullptr;
+}
 inline bool Valid(const State& s){
     if(!Text(s.account)||s.revision<0||s.nextId<1||s.records.size()>MaxRecords)return false;
     if(s.blocked.size()>MaxRecords+MaxRoster||s.pendingAbsence.size()>MaxRoster)return false;

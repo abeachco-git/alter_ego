@@ -55,14 +55,20 @@ int case_library_backup(int, char**) {
     assert(CharacterActivity::Persist(src,history.Capture()).complete);
     const CharacterIdentity::Evidence creation{"2015-02-03T04:05:06Z","Warrior","Human"};
     const CharacterLoadout::PortableChoice preference{hero.first,hero.second,creation,{CharacterLoadout::Mode::Explicit,"build-a"}};
+    const CharacterIdentity::Evidence rangerCreation{"2016-02-03T04:05:06Z","Ranger","Human"};
+    const PetOwnership::PortablePet observed{hero.first,"Ranger",rangerCreation,22,{true,PetOwnership::Manual::Unknown}};
+    const PetOwnership::PortablePet manual{hero.first,"Ranger",rangerCreation,23,{false,PetOwnership::Manual::Owned}};
     {
         const auto path=Storage::Paths(src).Accounts();
         fs::create_directories(path.parent_path());
         CharacterIdentity::RegistryConnection db(path.u8string(),Database::Connection::OpenMode::Create);
-        const auto registry=CharacterIdentity::Commit(db,hero.first,0,{hero.second},{{hero.second,creation}});
+        const auto registry=CharacterIdentity::Commit(db,hero.first,0,{hero.second,"Ranger"},{{hero.second,creation},{"Ranger",rangerCreation}});
         assert(registry&&*registry);
         Database::Transaction tx(db);
         assert(CharacterLoadout::SaveChoice(db,{hero.first,registry->next.Current(hero.second)->id},preference.choice));
+        const CharacterIdentity::Ref ranger{hero.first,registry->next.Current("Ranger")->id};
+        assert(PetOwnership::Observe(db,ranger,{22}));
+        assert(PetOwnership::SetManual(db,ranger,23,PetOwnership::Manual::Owned));
         tx.Commit();
     }
     const std::string portrait("\x89PNG\r\n\0test", 11);
@@ -87,6 +93,31 @@ int case_library_backup(int, char**) {
     assert(!full.files.count("accounts.db"));
     const auto choices=CharacterLoadout::DecodePortable(nlohmann::json::parse(full.files.at("character_loadouts.json")));
     assert(choices.size()==1&&choices.count(preference));
+    const auto petBackup=nlohmann::json::parse(full.files.at("character_pets.json"));
+    const auto pets=PetOwnership::DecodePortable(petBackup);
+    assert(pets.size()==2&&pets.count(observed)&&pets.count(manual));
+    assert(!petBackup.at("entries")[0].contains("local_id"));
+    {
+        const auto path=Storage::Paths((base/"pet-restore").u8string()).Accounts();
+        fs::create_directories(path.parent_path());
+        CharacterIdentity::RegistryConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        const auto registry=CharacterIdentity::Commit(db,hero.first,0,{"Renamed Ranger"},{{"Renamed Ranger",rangerCreation}});
+        assert(registry&&*registry);
+        const CharacterIdentity::Ref ranger{hero.first,registry->next.Current("Renamed Ranger")->id};
+        Database::Transaction tx(db);
+        auto conflicting=manual;conflicting.ownership.manual=PetOwnership::Manual::NotOwned;
+        auto negative=observed;negative.ownership={false,PetOwnership::Manual::NotOwned};
+        PetOwnership::Stage(db,{observed,manual,negative,conflicting});
+        PetOwnership::AdoptPortable(db,registry->next);
+        const auto adopted=PetOwnership::Read(db).at(ranger);
+        assert(adopted.at(22).observed&&adopted.at(22).manual==PetOwnership::Manual::Unknown);
+        assert(!adopted.count(23)&&PetOwnership::ReadPending(db).size()==3);
+        assert(PetOwnership::SetManual(db,ranger,23,PetOwnership::Manual::Owned));
+        PetOwnership::AdoptPortable(db,registry->next);
+        assert(PetOwnership::ReadPending(db).size()==2);
+        assert(PetOwnership::ExportPortable(db).size()==4);
+        tx.Commit();
+    }
     assert(!nlohmann::json::parse(full.files.at("character_loadouts.json")).at("entries")[0].contains("local_id"));
     assert(!Export(src,Builds,Storage::Paths(src).Library().u8string(),false,err));
     assert(!Export(src,Builds,(Storage::Paths(src).ConfigDirectory()/"settings.json").u8string(),false,err));
@@ -143,6 +174,7 @@ int case_library_backup(int, char**) {
     assert(Get(FilePath(dst,"portraits/a.png")) == portrait);
     assert(!Exists(FilePath(dst,"character_activity.json")));
     assert(CharacterLoadout::DecodePortable(nlohmann::json::parse(Get(FilePath(dst,"character_loadouts.json")))).count(preference));
+    assert(PetOwnership::DecodePortable(nlohmann::json::parse(Get(FilePath(dst,"character_pets.json")))).size()==2);
     assert(CharacterActivity::DecodePortableLogins(nlohmann::json::parse(Get(FilePath(dst,"character_logins.json")))).at({hero,{}})==2000);
     Put(FilePath(dst,"character_logins.json"),CharacterActivity::EncodeLoginHistory({{hero,3000}}).dump());
 

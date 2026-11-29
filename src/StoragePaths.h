@@ -61,7 +61,7 @@ inline std::string PortraitStem(const std::string& name) {
 }
 inline bool ConfigName(const std::string& name) {
     return name=="settings.json" || name=="session.json" ||
-           name=="char_sort.json" || name=="clears_ui.json" || name=="character_activity.json" || name=="character_loadouts.json";
+           name=="char_sort.json" || name=="clears_ui.json" || name=="character_activity.json" || name=="character_loadouts.json" || name=="character_pets.json";
 }
 inline bool DurableName(const std::string& name) {
     return name=="ach_tracked.json" || name=="login_times.json" || name=="character_logins.json";

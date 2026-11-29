@@ -51,6 +51,7 @@ bool SetCharacterPetOwnership(const CharacterIdentity::Address& address,uint32_t
 // Worker-only: caller already holds the verified character commit gate.
 // Do not reacquire credentialMutex or issue HTTP from this helper.
 bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::set<uint32_t>& pets);
+bool StagePetOwnership(const PetOwnership::PortablePets& records);
 bool StageLoadoutPreferences(const CharacterLoadout::PortableChoices& records);
 CharacterLoadout::PortableChoices RecoverableLoadoutPreferences(const CharacterIdentity::Address& address);
 bool RecoverLoadoutPreference(const CharacterIdentity::Address& address,const CharacterLoadout::PortableChoice& record);

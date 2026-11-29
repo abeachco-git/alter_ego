@@ -14,6 +14,7 @@
 #include "CharacterActivityStore.h"
 #include "CharacterPreferenceStore.h"
 #include "CharacterOrderStore.h"
+#include "PetOwnership.h"
 #include <nlohmann/json.hpp>
 #include <ctime>
 #include <filesystem>
@@ -33,7 +34,7 @@ using FileMap = BackupZip::Entries;
 inline bool IsOtherJson(const std::string& name) {
     static const std::set<std::string> names = {
         "settings.json", "session.json", "char_sort.json",
-        "ach_tracked.json", "login_times.json", "character_logins.json", "character_loadouts.json", "clears_ui.json"};
+        "ach_tracked.json", "login_times.json", "character_logins.json", "character_loadouts.json", "character_pets.json", "clears_ui.json"};
     return names.count(name) != 0;
 }
 inline bool EndsWithIgnoreCase(std::string value, std::string suffix) {
@@ -109,6 +110,10 @@ inline bool ValidateCollection(const std::string& name, const std::string& bytes
     if (!j.is_object()) { error = name + ": expected a JSON object."; return false; }
     if(Settings::IsGroup(name)){
         try{Settings::Validate(name,j);return true;}
+        catch(const std::exception& e){error=name+": "+e.what();return false;}
+    }
+    if(name=="character_pets.json"){
+        try{count=PetOwnership::DecodePortable(j).size();return true;}
         catch(const std::exception& e){error=name+": "+e.what();return false;}
     }
     if(name=="character_loadouts.json"){
@@ -224,12 +229,14 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
         try{
             CharacterLoadout::PortableChoices preferences;
             CharacterOrder::PortableRanks order;
+            PetOwnership::PortablePets pets;
             const auto accountDb=Storage::Paths(dir).Accounts();
             if(std::filesystem::exists(accountDb)){
                 CharacterIdentity::RegistryConnection db(accountDb.u8string(),Database::Connection::OpenMode::ReadOnly);
                 db.Exec("BEGIN");
                 preferences=CharacterLoadout::ExportPortable(db);
                 order=CharacterOrder::ExportRanks(db);
+                pets=PetOwnership::ExportPortable(db);
                 db.Exec("COMMIT");
             }
             std::string pending;
@@ -239,6 +246,12 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
                 preferences.insert(records.begin(),records.end());
             }
             if(!preferences.empty())files["character_loadouts.json"]=CharacterLoadout::EncodePortable(preferences).dump(2);
+            if(!ReadExisting(dir,"character_pets.json",pending,error))return false;
+            if(!pending.empty()){
+                const auto records=PetOwnership::DecodePortable(Untrusted::Parse(pending,Untrusted::Library));
+                pets.insert(records.begin(),records.end());
+            }
+            if(!pets.empty())files["character_pets.json"]=PetOwnership::EncodePortable(pets).dump(2);
             nlohmann::json sort={{"sort_mode",0},{"sort_ascending",true}};
             if(const auto it=files.find("char_sort.json");it!=files.end())sort=Untrusted::Parse(it->second,Untrusted::Library);
             if(sort.contains("custom_order_refs")){
@@ -324,6 +337,7 @@ inline std::string DetectOtherJsonType(const nlohmann::json& j) {
     // structural markers before falling back to the historical filename.
     if(j.value("format",std::string())=="alter_ego_character_logins")return "character_logins.json";
     if(j.value("format",std::string())=="alter_ego_character_loadouts")return "character_loadouts.json";
+    if(j.value("format",std::string())=="alter_ego_character_pets")return "character_pets.json";
     if (j.contains("show_qa_icon") || j.contains("auto_refresh_enabled") ||
         j.contains("font")) return "settings.json";
     if (j.contains("pinned") && j["pinned"].is_array()) return "ach_tracked.json";
@@ -448,6 +462,18 @@ inline bool Prepare(const std::string& dir, const Package& package,
     }
     for(const auto& [name,bytes]:package.files) {
         if(!(selected&Other)||GroupForName(name)!=Other)continue;
+        if(name=="character_pets.json"){
+            try{
+                auto pets=PetOwnership::DecodePortable(Untrusted::Parse(bytes,Untrusted::Library));
+                std::string pending;if(!ReadExisting(dir,name,pending,error))return false;
+                if(!pending.empty()){
+                    const auto records=PetOwnership::DecodePortable(Untrusted::Parse(pending,Untrusted::Library));
+                    pets.insert(records.begin(),records.end());
+                }
+                plan.writeFiles[name]=PetOwnership::EncodePortable(pets).dump(2);++plan.otherWritten;
+            }catch(const std::exception& e){error=std::string("Cannot import pet ownership: ")+e.what();return false;}
+            continue;
+        }
         if(name=="character_loadouts.json"){
             try{
                 auto preferences=CharacterLoadout::DecodePortable(Untrusted::Parse(bytes,Untrusted::Library));

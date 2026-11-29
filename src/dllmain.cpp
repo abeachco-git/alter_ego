@@ -1828,16 +1828,20 @@ static void LoadSettings() {
 
 // Portable restores are staged separately from ordinary settings saves. The
 // registry is authoritative; a stale settings file cannot reapply a choice.
-static void ImportPortableLoadoutPreferences(){
-    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_loadouts.json");
-    try{
-        std::ifstream file(std::filesystem::u8path(path),std::ios::binary);if(!file)return;
-        const std::string bytes((std::istreambuf_iterator<char>(file)),{});file.close();
-        const auto records=AlterEgo::CharacterLoadout::DecodePortable(AlterEgo::Untrusted::Parse(bytes,AlterEgo::Untrusted::Library));
-        if(AlterEgo::NativeAccounts::StageLoadoutPreferences(records)){
-            std::error_code ec;std::filesystem::remove(std::filesystem::u8path(path),ec);
-        }
-    }catch(...){/* preserve pending file */}
+static void ImportPortableRegistryPreferences(){
+    auto import=[](const char* name,auto decode,auto stage){
+        const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),name);
+        try{
+            std::string bytes,error;
+            if(!AlterEgo::BackupZip::ReadBytes(path,bytes,error,AlterEgo::BackupZip::kMaxEntryBytes))return;
+            const auto records=decode(AlterEgo::Untrusted::Parse(bytes,AlterEgo::Untrusted::Library));
+            if(stage(records)){
+                std::error_code ec;std::filesystem::remove(std::filesystem::u8path(path),ec);
+            }
+        }catch(...){/* preserve pending file */}
+    };
+    import("character_loadouts.json",AlterEgo::CharacterLoadout::DecodePortable,AlterEgo::NativeAccounts::StageLoadoutPreferences);
+    import("character_pets.json",AlterEgo::PetOwnership::DecodePortable,AlterEgo::NativeAccounts::StagePetOwnership);
 }
 
 // Character sort persistence
@@ -13027,7 +13031,7 @@ void AddonLoad(AddonAPI_t* aApi) {
 
     // Load settings, session, and cached data
     LoadSettings();
-    ImportPortableLoadoutPreferences();
+    ImportPortableRegistryPreferences();
     AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
     LoadSession();
     ReloadClearUiSettings();

@@ -64,9 +64,8 @@ inline void AdoptRanks(Database::Connection& db,const CharacterIdentity::State& 
     const auto view=ReadOrder(db);std::map<Ref,PortableRanks> groups;
     for(const auto& p:view.pending){
         if(p.account!=state.account)continue;
-        const CharacterIdentity::Record* match=nullptr;bool ambiguous=false;
-        for(const auto& [id,r]:state.records)if(r.evidence==p.evidence){if(match){ambiguous=true;break;}match=&r;}
-        if(ambiguous||!match||state.Current(match->name)!=match)continue;
+        const auto* match=CharacterIdentity::UniqueCurrentEvidence(state,p.evidence);
+        if(!match)continue;
         groups[{state.account,match->id}].insert(p);
     }
     for(const auto& [ref,records]:groups){

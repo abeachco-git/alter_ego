@@ -185,7 +185,7 @@ void RefreshCharacterPreferences(){
     auto next=CharacterIdentity::EditRegistryProjection(AccountPath(),Database::Connection::OpenMode::Existing,
         [&](Database::Connection& db){
             for(const auto& [account,state]:identityStates)
-                if(!identityRosterBlocked.count(account)){CharacterLoadout::AdoptPortable(db,state);CharacterOrder::AdoptRanks(db,state);}
+                if(!identityRosterBlocked.count(account)){CharacterLoadout::AdoptPortable(db,state);CharacterOrder::AdoptRanks(db,state);PetOwnership::AdoptPortable(db,state);}
             return true;
         },[](Database::Connection& db){
             return std::make_tuple(std::make_shared<CharacterLoadout::Projection>(CharacterLoadout::ReadProjection(db)),
@@ -1057,6 +1057,23 @@ bool SaveCustomOrder(const std::string& account,const std::vector<CharacterIdent
 PetOwnership::Collection CharacterPets(const CharacterIdentity::Ref& ref){
     const auto snapshot=PetSnapshot();const auto found=snapshot->find(ref);
     return found==snapshot->end()?PetOwnership::Collection{}:found->second;
+}
+bool StagePetOwnership(const PetOwnership::PortablePets& records){
+    if(records.empty())return true;
+    try{
+        std::lock_guard<std::mutex> gate(credentialMutex);
+        if(root.empty())return false;
+        std::filesystem::create_directories(AccountPath().parent_path());
+        auto next=CharacterIdentity::EditRegistryProjection(AccountPath(),Database::Connection::OpenMode::Create,
+            [&](Database::Connection& db){
+                PetOwnership::Stage(db,records);
+                for(const auto& [account,state]:identityStates)
+                    if(!identityRosterBlocked.count(account))PetOwnership::AdoptPortable(db,state);
+                return true;
+            },[](Database::Connection& db){return std::make_shared<PetOwnership::Projection>(PetOwnership::Read(db));});
+        if(!next)return false;
+        PublishPets(std::move(*next));return true;
+    }catch(...){return false;}
 }
 bool SetCharacterPetOwnership(const CharacterIdentity::Address& address,uint32_t pet,PetOwnership::Manual manual){
     try{return CommitIfCharacterCurrent(FindLinked(address.account),address,[&]{

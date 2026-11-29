@@ -106,11 +106,8 @@ inline void AdoptPortable(Database::Connection& db,const CharacterIdentity::Stat
     std::map<CharacterIdentity::Ref,PortableChoices> proposals;
     for(const auto& p:projection.pending){
         if(p.account!=state.account||!p.HasEvidence())continue;
-        const CharacterIdentity::Record* match=nullptr;bool ambiguous=false;
-        for(const auto& [id,r]:state.records)if(r.evidence==p.evidence){
-            if(match){ambiguous=true;break;}match=&r;
-        }
-        if(ambiguous||!match||!match->present||state.Current(match->name)!=match)continue;
+        const auto* match=CharacterIdentity::UniqueCurrentEvidence(state,p.evidence);
+        if(!match)continue;
         proposals[{state.account,match->id}].insert(p);
     }
     for(const auto& [ref,records]:proposals){

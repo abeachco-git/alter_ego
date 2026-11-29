@@ -38,6 +38,11 @@ CREATE TABLE character_pet_ownership(account TEXT NOT NULL,local_id INTEGER NOT 
     CHECK(observed=0 OR manual<>2), CHECK(observed=1 OR manual<>0),
     PRIMARY KEY(account,local_id,pet_id),
     FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
+CREATE TABLE character_pet_pending(account TEXT NOT NULL,name TEXT NOT NULL,created TEXT NOT NULL,profession TEXT NOT NULL CHECK(profession='Ranger'),race TEXT NOT NULL,
+    pet_id INTEGER NOT NULL CHECK(pet_id BETWEEN 1 AND 4294967295), observed INTEGER NOT NULL CHECK(observed IN (0,1)),
+    manual INTEGER NOT NULL CHECK(manual IN (0,1,2)),
+    CHECK(observed=0 OR manual<>2), CHECK(observed=1 OR manual<>0),
+    PRIMARY KEY(account,name,created,profession,race,pet_id,observed,manual)) STRICT;
 CREATE TABLE activity_generation(id INTEGER PRIMARY KEY CHECK(id=1),generation TEXT NOT NULL CHECK(length(generation)=32)) STRICT;
 CREATE TABLE activity_history(
     account TEXT NOT NULL CHECK(length(account)>0),character TEXT NOT NULL,
