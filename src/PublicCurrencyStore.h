@@ -10,9 +10,11 @@ inline void StoreCurrencyRows(Database::Connection& db,const Json& j,int64_t sta
     for(const auto& r:j){
         const auto id=ItemId(r.at("id"));const auto name=r.at("name").get<std::string>();
         if(!seen.insert(id).second)throw std::runtime_error("Invalid currency definition");
+        const auto description=r.value("description",std::string{}),icon=r.value("icon",std::string{});
+        const auto order=Cache::ReferenceInteger(r,"order");
         if(!Cache::ClaimRecordWatermark(watermark,"native_currencies",id,stamp))continue;
-        q.Bind(1,id);q.Bind(2,name);q.Bind(3,r.value("description",std::string{}));
-        q.Bind(4,Cache::ReferenceInteger(r,"order"));q.Bind(5,r.value("icon",std::string{}));q.Execute();q.Reset();
+        q.Bind(1,id);q.Bind(2,name);q.Bind(3,description);
+        q.Bind(4,order);q.Bind(5,icon);q.Execute();q.Reset();
     }
 }
 }

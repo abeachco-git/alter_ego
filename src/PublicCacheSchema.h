@@ -190,14 +190,14 @@ CREATE TABLE public_item_index(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 429
 CREATE TABLE public_upgrade_items(id INTEGER PRIMARY KEY REFERENCES reference_items(id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK(kind IN ('Rune','Sigil','Relic','Infusion','Enrichment'))) STRICT;
 CREATE TABLE public_vault_objectives(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 4294967295),
-    title TEXT NOT NULL CHECK(length(title)>0), track TEXT NOT NULL, acclaim INTEGER NOT NULL CHECK(acclaim>=0)) STRICT;
+    title TEXT NOT NULL, track TEXT NOT NULL, acclaim INTEGER NOT NULL CHECK(acclaim>=0)) STRICT;
 CREATE TABLE public_pets(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 255),
-    name TEXT NOT NULL CHECK(length(name)>0), icon TEXT NOT NULL,
+    name TEXT NOT NULL, icon TEXT NOT NULL,
     description TEXT,
     skills_known INTEGER NOT NULL DEFAULT 0 CHECK(skills_known IN (0,1))) STRICT;
 CREATE TABLE public_legends(code INTEGER PRIMARY KEY CHECK(code BETWEEN 1 AND 255),
     api_id TEXT NOT NULL UNIQUE CHECK(length(api_id)>0), swap_skill INTEGER NOT NULL CHECK(swap_skill>0),
-    name TEXT NOT NULL CHECK(length(name)>0), icon TEXT NOT NULL,
+    name TEXT NOT NULL, icon TEXT NOT NULL,
     heal INTEGER CHECK(heal BETWEEN 0 AND 4294967295),
     elite INTEGER CHECK(elite BETWEEN 0 AND 4294967295),
     utilities_known INTEGER NOT NULL DEFAULT 0 CHECK(utilities_known IN (0,1))) STRICT;

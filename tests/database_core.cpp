@@ -861,11 +861,13 @@ int case_database_core(int, char**) {
         auto more=names;more["3"]="New";
         assert(Cache::WriteCatalog(root,D::Names,more));
         assert(Cache::ReadNameIndexVerification(root)==100);
-        auto invalid=more;invalid["1"]="";
+        auto invalid=more;invalid["1"]=nullptr;
         assert(!Cache::WriteCatalog(root,D::Names,invalid,200));
         assert(Cache::ReadCatalog(root,D::Names)==more);
         assert(Cache::ReadNameIndexVerification(root)==100);
-        assert(Cache::WriteCatalog(root,D::Names,more,200));
+        auto blankNames=more;blankNames["1"]="";
+        assert(Cache::WriteCatalog(root,D::Names,blankNames,200));
+        assert(Cache::ReadCatalog(root,D::Names)==blankNames);
         assert(Cache::ReadNameIndexVerification(root)==200);
         // Retired reference tables are absent after a fresh migration.
         DB::Connection db(AlterEgo::Storage::Paths(root).PublicCache().u8string(),DB::Connection::OpenMode::Existing);

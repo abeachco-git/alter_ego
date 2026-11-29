@@ -50,14 +50,13 @@ inline void MatchStrings(Database::Connection& db,const char* sql,std::set<std::
     while(q.Step())RequireSeed(ids.erase(q.Text(0))==1,"Unexpected stored string ID");
     RequireSeed(ids.empty(),"Missing stored string ID");
 }
-inline void VerifyWatermarks(Database::Connection& db,const char* key,std::set<uint32_t> ids,int64_t first,int64_t last,
-                             const std::set<uint32_t>& independent={},int64_t independentAt=0){
+inline void VerifyWatermarks(Database::Connection& db,const char* key,std::set<uint32_t> ids,int64_t first,int64_t last){
     auto q=db.Prepare("SELECT id,request_at FROM reference_record_watermarks WHERE dataset=?");
     q.Bind(1,std::string(key));
     while(q.Step()){
         const auto id=q.Integer(0),stamp=q.Integer(1);
         RequireSeed(id>=0&&id<=UINT32_MAX&&ids.erase(static_cast<uint32_t>(id))==1,"Unexpected seed watermark ID");
-        RequireSeed((stamp>=first&&stamp<=last)||(independent.count(static_cast<uint32_t>(id))&&stamp==independentAt),"Seed watermark outside observation window");
+        RequireSeed(stamp>=first&&stamp<=last,"Seed watermark outside observation window");
     }
     RequireSeed(ids.empty(),"Missing seed watermark");
 }

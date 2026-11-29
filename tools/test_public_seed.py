@@ -115,9 +115,10 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT min(verified_at) FROM reference_items").fetchone() == (stamp+1,)
         assert db.execute("SELECT count(*) FROM public_professions").fetchone() == (9,)
         assert db.execute("SELECT skill_id FROM public_pet_skills WHERE pet_id=1").fetchone() == (99,)
+        assert db.execute("SELECT name FROM public_pets WHERE id=1").fetchone() == ("",)
         assert db.execute("SELECT swap_skill,heal,utilities_known FROM public_legends WHERE code=1").fetchone() == (100, None, 1)
         assert db.execute("SELECT description FROM reference_skills WHERE id=100").fetchone() == ("Invocation",)
-        assert db.execute("SELECT id FROM native_currencies ORDER BY id").fetchall() == [(1,), (2,)]
+        assert db.execute("SELECT id,name FROM native_currencies ORDER BY id").fetchall() == [(1,"Currency"), (2,"")]
         assert db.execute("SELECT id FROM reference_record_watermarks WHERE dataset='native_currencies' ORDER BY id").fetchall() == [(1,), (2,)]
         assert db.execute("SELECT title FROM public_vault_objectives").fetchone() == ("",)
         assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
@@ -133,7 +134,7 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT formula_kind FROM reference_itemstats WHERE id=2").fetchone() == (2,)
         assert db.execute("SELECT name,catalog,fashion,dye_slot_count FROM skins WHERE id=42").fetchone() == ("Armor",1,0,1)
         assert db.execute("SELECT name,catalog,fashion FROM skins WHERE id=43").fetchone() == ("",1,0)
-        assert db.execute("SELECT count(*) FROM achievement_names").fetchone() == (1,)
+        assert db.execute("SELECT id,name FROM achievement_names").fetchall() == [(1,"")]
         assert db.execute("SELECT max_count,total_ap FROM achievement_definitions WHERE id=1").fetchone() == (2,5)
         assert db.execute("SELECT locked_text,point_cap,tiers_known,rewards_known FROM achievement_definitions WHERE id=1").fetchone() == ("",0,1,1)
         assert db.execute("SELECT required_count,points FROM achievement_tiers WHERE id=1 ORDER BY ordinal").fetchall() == [(1,2),(2,3)]
@@ -154,7 +155,7 @@ with tempfile.TemporaryDirectory() as d:
     overlap = root / "independent"
     later = dict(records[9], rows=[dict(reference_rows["skills"][0], name="")] + reference_rows["skills"][1:])
     build(tool, overlap, lambda p: write(p, records[:9] + [later] + records[10:]))
-    overlap_manifest = json.loads((overlap / "manifest.json").read_text())
+    assert json.loads((overlap / "manifest.json").read_text())["coverage"]["skills"]["ids"] == [100, 101, 102]
     with sqlite3.connect("file:" + str(overlap / "public.db") + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT id FROM reference_skills ORDER BY id").fetchall() == [(100,), (101,), (102,)]
         assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
