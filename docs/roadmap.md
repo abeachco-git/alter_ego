@@ -99,7 +99,6 @@ Each batch includes V1 schema, shared runtime/seed codec/writer, manifest/row ve
 
 ### Work package 3 — Additional private unlocks/progression (17I.3, private)
 
-- [ ] Verify implemented rich private finishers, placed homestead decorations, masteries/mastery points and account progression storage via exact-commit CI; confirm meaningful live payloads before acquisition activation under the integration task.
 - [ ] Verify whether daily crafting completion reports meaningful current-reset data; if so retain reset-qualified completion separately from static definitions, without continual polling. Record a concrete unsupported/unreliable result if it does not.
 - [ ] Integrate approved collections into existing account permission/credential/identity, visible-demand and stale/missing admission; choose documented opportunistic or infrequent cadence for each dataset, coalesce/stagger/retry/cancel and preserve manual override. Exercise stale, denied, cancelled, empty, cross-account and reset cases offline; actual authenticated payload verification and live acceptance remain explicit evidence gates. No new UI, broad periodic polling or unapproved endpoints.
 
