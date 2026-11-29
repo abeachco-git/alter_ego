@@ -18,7 +18,23 @@ Old banner and Janus icon generators and their generated artifacts have been ret
 
 ## Public seed candidate (development only)
 
-Build the native host tool with `cmake -S tests -B build-tests && cmake --build build-tests --target ae_public_seed_items`. `python3 tools/public_seed.py --tool build-tests/ae_public_seed_items --output /new/candidate-directory` explicitly scans public item and market-ID endpoints without credentials. The destination parent must exist; an existing output is never replaced. The result is a standalone SQLite candidate covering items, companions, professions, currencies, Vault objectives, full reference scans (skills, traits, specializations, stats, dyes), skins, achievements, mount types/skins, gliders, minis, outfits, titles, novelties, jade bots, skiffs, finishers, mail carriers, emotes, home nodes/cats, homestead glyphs, daily crafting definitions, homestead decorations, material categories, masteries and recipes, with a SHA-256 manifest, explicitly not release eligible. Normal DLL builds use only synthetic fixtures, not the live scan. The manifest includes exact ID coverage, complete blank-name coverage, independently acquired legend invocation IDs and scan timestamps; no live catalog data is published by the independent `public-seed-candidate.yml` workflow. Its manual live-scan input runs the complete generator, validates the candidate, and reports aggregate metrics only. On the experimental branch an explicit `[public-seed-live]` marker on a push that changes a watched workflow/source path provides the same one-shot opt-in without requiring the new workflow on main; ordinary pushes stay offline. The native verifier checks the SHA-256 file digest itself before and after read-only validation; an optional independently trusted manifest digest can qualify remote admission, which otherwise fails closed. No distribution trust root is configured. The portable verifier reopens the standalone candidate read-only, compares exact canonical schema objects, checks integrity, local-only rows, exact manifest coverage and timestamp/key linkage before publication; Python checks file size and SHA-256 before invoking it. Remaining native hash/authentication, typed field validation, runtime bootstrap and publication gates are tracked in Part 17.
+Build the portable native tool and run the synthetic regression without network access:
+
+```sh
+cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release
+cmake --build build-tests --target ae_public_seed_items --parallel 2
+ctest --test-dir build-tests -R '^persistence.public_seed_items$' --output-on-failure
+```
+
+Only with explicit owner approval, run the credential-free non-publishing live scan:
+
+```sh
+python3 tools/public_seed.py --tool build-tests/ae_public_seed_items --output /new/candidate-directory
+```
+
+The destination parent must exist; existing output is never replaced. The candidate is a standalone public database and SHA-256 manifest with exact coverage and source timestamps across the 14 original and 20 additional catalog groups, including authoritative blank names and independently verified legend invocation evidence. It is marked non-release-eligible. The native verifier checks exact schema, typed rows, exclusions, timestamps, integrity and digest before admission. The independent workflow normally runs only synthetic fixtures; its explicit manual live-scan input or authorized `[public-seed-live]` commit marker on a watched branch change runs a controlled scan without publishing data. Do not use either live opt-in without approval.
+
+For local acceptance only, supply the candidate database as `public-seed/public.db` and its `public-seed/manifest.json` beneath the addon data directory, with the addon unloaded. Never replace `cache/public.db` with a candidate. Startup validates and merges missing coverage, preserves complete local datasets and newer individual observations, and retains the last verified candidate. **Storage & Cache → Retry supplied public seed at restart** requests a manual retry; existing ArenaNet fallback is unchanged. No default network transport or trust root is configured. Actual live candidate acceptance and release/distribution remain gated by [development status](../docs/development-status.md) and [release checklist](../docs/release-checklist.md).
 
 ## SQLite benchmark
 

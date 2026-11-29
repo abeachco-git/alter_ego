@@ -133,7 +133,7 @@ Alter Ego stores data in an `AlterEgo/` folder beside the DLL, normally `<GW2>/a
 
 - Use **Library → Export** to back up selected library records, preferences and custom assets; use **Library → Import** to restore them or import supported original Alter Ego exports.
 - Portable backups exclude credentials, linked account registry records and rebuildable caches. Relink accounts after moving to a new installation.
-- Use **Storage & Cache** in Nexus options for cache maintenance. Rebuilding the cache preserves saved libraries and preferences.
+- Use **Storage & Cache** in Nexus options for cache maintenance. Rebuilding the cache preserves saved libraries and preferences. The six classified SQLite databases use Storage Rev 1; incompatible existing files are preserved rather than overwritten. Experimental database migration is unsupported; original v2 import and current portable backups remain supported.
 - For a full local backup, unload the addon and copy the entire data folder. Credentials remain separate in Windows Credential Manager.
 
 See [Privacy](PRIVACY.md) for data handling and [Architecture](docs/architecture.md#storage-ownership-and-recovery) for detailed storage information.
