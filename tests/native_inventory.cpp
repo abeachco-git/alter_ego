@@ -1020,6 +1020,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(Record(r,{"extra","Materials","","Ready",100,100},&mats));
         auto armory=ParseArmory(Json::parse(R"([{"id":20,"count":0},{"id":21,"count":2}])"),"extra");
         assert(armory.size()==2&&armory[0].count==0);
+        std::set<uint32_t> requested;CollectItemIds(requested,mats);CollectItemIds(requested,armory);
+        assert((requested==std::set<uint32_t>{10,12,13,21}));
         bool duplicate=false;try{ParseArmory(Json::parse(R"([{"id":20,"count":0},{"id":20,"count":1}])"),"extra");}catch(...){duplicate=true;}assert(duplicate);
         assert(Record(r,{"extra","Legendary Armory","","Ready",100,100},&armory));
         auto delivery=Json::parse(R"({"coins":0,"items":[{"id":90,"count":1}]})");

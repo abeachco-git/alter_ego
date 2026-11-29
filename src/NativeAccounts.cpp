@@ -817,7 +817,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         if(!Record(root,state,&slots,nullptr,nullptr,0,nullptr,deliveryCoins?&*deliveryCoins:nullptr))throw Background::Cancelled{};
                         if(ActivityScope(name))CharacterActivity::Success({a.id,character},name,ticket,state.success);
                     });
-                    for(const auto& s:slots){ids.insert(s.id);ids.insert(s.upgrades.begin(),s.upgrades.end());ids.insert(s.infusions.begin(),s.infusions.end());}
+                    CollectItemIds(ids,slots);
                 }catch(const Background::Cancelled&){
                     if(ticket.serial)CharacterActivity::Cancel({a.id,character},name,ticket);
                     throw;

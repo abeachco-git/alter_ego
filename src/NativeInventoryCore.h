@@ -39,7 +39,7 @@ struct BagContainer {
 struct BagSnapshot {std::vector<Slot> slots;std::vector<BagContainer> containers;};
 inline void CollectItemIds(std::set<uint32_t>& ids,const std::vector<Slot>& slots,const std::vector<BagContainer>& bags={}){
     for(const auto& bag:bags)if(bag.item)ids.insert(*bag.item);
-    for(const auto& slot:slots){ids.insert(slot.id);ids.insert(slot.upgrades.begin(),slot.upgrades.end());ids.insert(slot.infusions.begin(),slot.infusions.end());}
+    for(const auto& slot:slots)if(slot.count>0){ids.insert(slot.id);ids.insert(slot.upgrades.begin(),slot.upgrades.end());ids.insert(slot.infusions.begin(),slot.infusions.end());}
 }
 inline void CollectItemIds(std::set<uint32_t>& ids,const BagSnapshot& snapshot){CollectItemIds(ids,snapshot.slots,snapshot.containers);}
 inline constexpr std::string_view EquippedBagPrefix="@bag/";
