@@ -295,7 +295,7 @@ inline std::optional<Json> ReadCatalog(const std::string& root,AchievementDatase
         if(std::filesystem::exists(path)) {
             auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
             
-                Database::Transaction tx(db);
+                Database::Transaction tx(db,Database::Transaction::Mode::Read);
                 auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
                 q.Bind(1,std::string(DatasetName(d)));
                 if(q.Step()) {

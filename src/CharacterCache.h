@@ -329,7 +329,7 @@ inline std::optional<CharacterRows::Json> ReadCharacters(const std::string& root
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return std::nullopt;
         return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-            Database::Transaction tx(db);
+            Database::Transaction tx(db,Database::Transaction::Mode::Read);
             auto value=CharacterRows::Read(db);tx.Commit();return value;
         });
     }catch(...){return std::nullopt;}

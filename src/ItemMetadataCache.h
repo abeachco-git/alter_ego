@@ -169,7 +169,7 @@ inline std::optional<ReferenceJson> ReadItems(const std::string& root,ItemDatase
         const auto path=Storage::Paths(root).PublicCache();
         if(std::filesystem::exists(path)) {
             auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<ReferenceJson>{
-                Database::Transaction tx(db);
+                Database::Transaction tx(db,Database::Transaction::Mode::Read);
                 // Commerce can populate canonical names before a dedicated alias save.
                 if(ItemSnapshotExists(db,d)||d==ItemDataset::Aliases) {
                     auto out=ReadItemRows(db,d,withWatermarks);tx.Commit();return out;

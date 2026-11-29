@@ -47,7 +47,7 @@ inline std::optional<AchievementSnapshot> ReadAchievements(
     if (!std::filesystem::exists(path)) return std::nullopt;
     return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<AchievementSnapshot>{
     
-        Database::Transaction tx(db);
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
         AchievementSnapshot result;
         {
             auto q = db.Prepare((std::string(verified?"SELECT fetched_at,observed_us FROM ":"SELECT fetched_at FROM ")+tables.snapshots+" WHERE account=?").c_str());

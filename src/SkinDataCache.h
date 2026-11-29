@@ -261,7 +261,7 @@ inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection 
         if(std::filesystem::exists(path)) {
             auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<SkinJson>{
             
-                Database::Transaction tx(db);
+                Database::Transaction tx(db,Database::Transaction::Mode::Read);
                 auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
                 fresh.Bind(1,SkinDataset(projection));
                 if(fresh.Step()) {
@@ -330,7 +330,7 @@ inline std::optional<OwnershipSnapshot> ReadOwnership(const std::string& root,co
     if(!std::filesystem::exists(path))return std::nullopt;
     return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<OwnershipSnapshot>{
     
-        Database::Transaction tx(db);
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
         OwnershipSnapshot snapshot;
         auto q=db.Prepare("SELECT fetched_at FROM ownership_snapshots WHERE account=?");
         q.Bind(1,account);if(!q.Step())return std::nullopt;

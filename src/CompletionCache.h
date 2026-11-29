@@ -258,7 +258,7 @@ inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& roo
         const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return std::nullopt;
         return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-            Database::Transaction tx(db);auto value=Read(db,d,account);tx.Commit();return value;
+            Database::Transaction tx(db,Database::Transaction::Mode::Read);auto value=Read(db,d,account);tx.Commit();return value;
         });
     }catch(...){return std::nullopt;}
 }

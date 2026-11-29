@@ -10,7 +10,7 @@ struct HistoricalCore {
     std::vector<Observation> observations;
 };
 inline HistoricalCore ReadHistoricalCore(Database::Connection& db,const std::string& account){
-    Database::Transaction tx(db);
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
     HistoricalCore result;
     auto roster=db.Prepare("SELECT character FROM native_rosters WHERE account=?");
     roster.Bind(1,account);

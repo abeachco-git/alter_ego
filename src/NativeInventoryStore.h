@@ -48,7 +48,7 @@ inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,c
     auto path=Storage::Paths(root).AccountCache();
     if(!std::filesystem::exists(path))return std::nullopt;
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<std::set<std::string>>{
-        Database::Transaction tx(db);
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
         if(requiredStamp){
             auto q=db.Prepare("SELECT fetched_at FROM native_roster_state WHERE account=?");
             q.Bind(1,account);if(!q.Step()||q.Integer(0)!=*requiredStamp)return std::nullopt;

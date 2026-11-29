@@ -481,7 +481,7 @@ inline std::optional<ReferenceJson> ReadReference(const std::string& root,Refere
         if(std::filesystem::exists(path)) {
             auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<ReferenceJson>{
             
-                Database::Transaction tx(db);
+                Database::Transaction tx(db,Database::Transaction::Mode::Read);
                 if(HasReferenceSnapshot(db,d)) {
                     auto out=ReadReferenceRows(db,d);
                     if(withWatermarks)AttachReferenceWatermarks(db,d,out);

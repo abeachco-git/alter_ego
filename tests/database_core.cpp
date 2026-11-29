@@ -2383,6 +2383,29 @@ int case_database_core(int, char**) {
         });
         const auto privateThread=C::WithAccountCache(paths.AccountCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){assert(db.Scalar("PRAGMA synchronous")==1);return std::this_thread::get_id();});
         assert(publicThread!=privateThread&&publicThread!=std::this_thread::get_id());
+        // Simulate external SQLite writers: active runtime owners must
+        // continue reading their last committed WAL snapshots without
+        // contending for the writer reservation. Never publish uncommitted data.
+        {
+            DB::Connection writer(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing,
+                std::nullopt,DB::Connection::JournalMode::Wal);
+            DB::Transaction tx(writer);
+            writer.Exec("UPDATE achievement_snapshots SET fetched_at=999 WHERE account='A'; DELETE FROM owned_skins WHERE account='A'");
+            assert(C::ReadAchievements(root,"A")->fetchedAt==100);
+            assert(C::ReadOwnership(root,"A")->ids==owned.ids);
+            assert(N::ReadRoster(root,"A")->count("Character")==1);
+        }
+        {
+            DB::Connection writer(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing,
+                std::nullopt,DB::Connection::JournalMode::Wal);
+            DB::Transaction tx(writer);
+            writer.Exec("UPDATE reference_items SET name='Uncommitted' WHERE id=7");
+            const auto rows=C::ReadItems(root,C::ItemDataset::Details);
+            assert(rows&&rows->is_array());
+            const auto found=std::find_if(rows->begin(),rows->end(),[](const auto& row){return row.at("id")==7;});
+            assert(found!=rows->end()&&found->at("name")=="New item name");
+            assert(N::Read(root).rows.front().name=="New item name");
+        }
         std::thread publicCaller([&]{
             assert(C::ReadVaultSeason(root)->end==201);
             assert(C::MissingInventoryItemMetadata(root,{7}).empty());
