@@ -25,11 +25,13 @@ inline Snapshot Read(Database::Connection& db,const std::string& d){
     bool has=v.Step();while(q.Step()){
         Definition def{q.Text(0),{}};
         while(has&&v.Text(0)==def.id){Value field{v.Text(1),v.Integer(2),v.Text(3),{},{},v.Integer(6)};
-            if(!v.IsNull(4))field.number=v.Integer(4);if(!v.IsNull(5))field.text=v.Text(5);
+            if(!v.IsNull(4))field.number=v.Integer(4);
+            if(!v.IsNull(5))field.text=v.Text(5);
             def.values.push_back(std::move(field));has=v.Step();if(def.values.size()>20000)throw std::runtime_error("Stored catalog row too large");}
         (void)Decode(d,def);out.definitions.push_back(std::move(def));if(out.definitions.size()>250000)throw std::runtime_error("Stored catalog too large");
     }
-    if(has||(!out.stamp&&!out.definitions.empty())||(out.stamp&&out.definitions.empty()))throw std::runtime_error("Invalid stored catalog coverage");return out;
+    if(has||(!out.stamp&&!out.definitions.empty())||(out.stamp&&out.definitions.empty()))throw std::runtime_error("Invalid stored catalog coverage");
+    return out;
 }
 inline void Verify(Database::Connection& db,const std::string& d,const Json& index,int64_t stamp){
     auto expected=Index(d,index);auto observed=Read(db,d);

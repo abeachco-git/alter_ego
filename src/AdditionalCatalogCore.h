@@ -16,7 +16,10 @@ inline const Rules& Fields(const std::string& d){
     static const Rules skins{{"name",Shape::Text},{"mount",Shape::Text},{"icon",Shape::Text},{"dye_slots",Shape::Dyes}};
     static const Rules gliders{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"unlock_items",Shape::Numbers},{"default_dyes",Shape::Numbers}};
     static const Rules minis{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"item_id",Shape::Number}};
-    if(d=="mount_types")return types;if(d=="mount_skins")return skins;if(d=="gliders")return gliders;if(d=="minis")return minis;
+    if(d=="mount_types")return types;
+    if(d=="mount_skins")return skins;
+    if(d=="gliders")return gliders;
+    if(d=="minis")return minis;
     throw std::runtime_error("Unknown additional public catalog");
 }
 inline std::string Text(const Json& v){
@@ -61,7 +64,9 @@ inline Definition Project(const std::string& d,const Json& row){
     if(!row.is_object()||!row.contains("name")||!row.at("name").is_string())throw std::runtime_error("Invalid catalog definition");
     Definition out{Id(d,row.at("id")),{}};const auto& rules=Fields(d);
     for(const auto& [field,j]:row.items()){
-        if(field=="id")continue;auto rule=rules.find(field);if(rule==rules.end())throw std::runtime_error("Unknown catalog field");
+        if(field=="id")continue;
+        auto rule=rules.find(field);
+        if(rule==rules.end())throw std::runtime_error("Unknown catalog field");
         auto shape=rule->second;
         if(shape==Shape::Number||shape==Shape::Text||j.is_null()){out.values.push_back(Scalar(field,-1,shape,j));continue;}
         if(!j.is_array()||j.size()>4096)throw std::runtime_error("Invalid catalog list");
