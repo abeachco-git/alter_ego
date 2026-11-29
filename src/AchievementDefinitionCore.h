@@ -25,6 +25,39 @@ inline int Nonnegative(const Json& value){
         throw std::runtime_error("Invalid achievement tier");
     return value.get<int>();
 }
+// Keep source collection-bit ordinals even for blank recipe-unlock records.
+// Only the source id spelling differs from the transient SQL projection.
+inline Json ProjectBits(const Json& bits,bool api){
+    if(bits.is_null())return nullptr;
+    if(!bits.is_array()||bits.size()>65536)throw std::runtime_error("Invalid achievement bits");
+    Json out=Json::array();
+    for(const auto& bit:bits){
+        if(!bit.is_object())throw std::runtime_error("Invalid achievement bit");
+        Json value=Json::object();
+        for(const char* key:{"type","text"}){
+            if(!bit.contains(key))continue;
+            const auto& v=bit.at(key);
+            if(!v.is_null()&&(!v.is_string()||v.get_ref<const std::string&>().size()>8192||
+                (std::string(key)=="type"&&v.get_ref<const std::string&>().empty())))
+                throw std::runtime_error("Invalid achievement bit text");
+            value[key]=v;
+        }
+        const char* idKey=api?"id":"item_id";
+        if(bit.contains(idKey)){
+            const auto& id=bit.at(idKey);
+            value["item_id"]=id.is_null()?Json(nullptr):Json(api?AchievementNames::Id(id):ReferenceExtras::Unsigned(id));
+        }
+        out.push_back(std::move(value));
+    }
+    return out;
+}
+inline Bit DisplayBit(const Json& row){
+    Bit b;
+    if(row.contains("type")&&!row.at("type").is_null())b.type=row.at("type").get<std::string>();
+    if(row.contains("item_id")&&!row.at("item_id").is_null())b.item_id=row.at("item_id").get<uint32_t>();
+    if(row.contains("text")&&!row.at("text").is_null())b.text=row.at("text").get<std::string>();
+    return b;
+}
 inline Definition ParseApi(const Json& row){
     Definition d;
     d.id=AchievementNames::Id(row.at("id"));d.name=row.at("name").get<std::string>();
@@ -39,13 +72,8 @@ inline Definition ParseApi(const Json& row){
         for(const auto& id:row.at("prerequisites"))d.prerequisites.push_back(AchievementNames::Id(id));
     }
     if(row.contains("bits")){
-        if(!row.at("bits").is_array())throw std::runtime_error("Invalid achievement bits");
-        for(const auto& bit:row.at("bits")){
-            Bit b;b.type=bit.at("type").get<std::string>();
-            if(b.type.empty())throw std::runtime_error("Invalid achievement bit");
-            if(bit.contains("id"))b.item_id=AchievementNames::Id(bit.at("id"));
-            b.text=bit.value("text","");d.bits.push_back(std::move(b));
-        }
+        const auto bits=ProjectBits(row.at("bits"),true);
+        if(bits.is_array())for(const auto& bit:bits)d.bits.push_back(DisplayBit(bit));
     }
     for(const auto& tier:row.at("tiers")){
         const auto count=Nonnegative(tier.at("count")),points=Nonnegative(tier.at("points"));
@@ -103,6 +131,8 @@ inline Json Encode(const Definition& d){
 inline Json EncodeObservation(const Definition& d,const Json& raw){
     auto row=Encode(d);
     ReferenceExtras::Merge(row,ExtraFields(raw));
+    if(raw.contains("bits"))row["bits"]=ProjectBits(raw.at("bits"),true);
+    else row.erase("bits");
     return row;
 }
 }

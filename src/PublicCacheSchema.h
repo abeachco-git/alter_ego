@@ -22,7 +22,8 @@ CREATE TABLE achievement_definitions(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
     type TEXT NOT NULL, max_count INTEGER NOT NULL, total_ap INTEGER NOT NULL,
     locked_text TEXT, point_cap INTEGER CHECK(point_cap>=0),
     tiers_known INTEGER NOT NULL DEFAULT 0 CHECK(tiers_known IN (0,1)),
-    rewards_known INTEGER NOT NULL DEFAULT 0 CHECK(rewards_known IN (0,1))) STRICT;
+    rewards_known INTEGER NOT NULL DEFAULT 0 CHECK(rewards_known IN (0,1)),
+    bits_state INTEGER NOT NULL DEFAULT 0 CHECK(bits_state IN (0,1,2))) STRICT;
 CREATE TABLE achievement_tiers(id INTEGER NOT NULL REFERENCES achievement_definitions(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL CHECK(ordinal>=0), required_count INTEGER NOT NULL CHECK(required_count>=0),
     points INTEGER NOT NULL CHECK(points>=0), PRIMARY KEY(id,ordinal)) STRICT;
@@ -35,8 +36,11 @@ CREATE TABLE achievement_definition_flags(id INTEGER NOT NULL REFERENCES achieve
 CREATE TABLE achievement_prerequisites(id INTEGER NOT NULL REFERENCES achievement_definitions(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL, prerequisite INTEGER NOT NULL, PRIMARY KEY(id,ordinal)) STRICT;
 CREATE TABLE achievement_bits(id INTEGER NOT NULL REFERENCES achievement_definitions(id) ON DELETE CASCADE,
-    ordinal INTEGER NOT NULL, type TEXT NOT NULL, item_id INTEGER NOT NULL,
-    text TEXT NOT NULL, PRIMARY KEY(id,ordinal)) STRICT;
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), type TEXT CHECK(length(type)>0), item_id INTEGER CHECK(item_id BETWEEN 0 AND 4294967295),
+    text TEXT, present_mask INTEGER NOT NULL CHECK(present_mask BETWEEN 0 AND 7),
+    CHECK(type IS NULL OR (present_mask & 1)<>0),
+    CHECK(item_id IS NULL OR (present_mask & 2)<>0),
+    CHECK(text IS NULL OR (present_mask & 4)<>0), PRIMARY KEY(id,ordinal)) STRICT;
 CREATE TABLE achievement_groups(id TEXT PRIMARY KEY, ordinal INTEGER NOT NULL,
     name TEXT NOT NULL, description TEXT NOT NULL, display_order INTEGER NOT NULL) STRICT;
 CREATE TABLE achievement_categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,

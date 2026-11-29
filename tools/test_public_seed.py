@@ -53,7 +53,7 @@ reference_rows = {
     "achievements": [{"id": 1, "name": "Achievement", "description": "", "requirement": "Do it", "type": "Default",
                       "flags": [], "tiers": [{"count": 1, "points": 2}, {"count": 2, "points": 3}],
                       "point_cap": 0, "locked_text": "", "rewards": [{"type": "Mastery", "id": 42, "region": "Tyria"}],
-                      "bits": [{"type": "Text", "text": "One"}]}],
+                      "bits": [{}, {"type": "Text", "text": "One"}, {"type": None, "id": None}, {"type": "Item", "id": 42}]}],
 }
 for n, (dataset, entries) in enumerate(reference_rows.items()):
     first = stamp + 10 + n * 3
@@ -122,6 +122,8 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT locked_text,point_cap,tiers_known,rewards_known FROM achievement_definitions WHERE id=1").fetchone() == ("",0,1,1)
         assert db.execute("SELECT required_count,points FROM achievement_tiers WHERE id=1 ORDER BY ordinal").fetchall() == [(1,2),(2,3)]
         assert db.execute("SELECT type,reward_id,region FROM achievement_rewards WHERE id=1").fetchone() == ("Mastery",42,"Tyria")
+        assert db.execute("SELECT ordinal,type,item_id,text,present_mask FROM achievement_bits WHERE id=1 ORDER BY ordinal").fetchall() == [(0,None,None,None,0),(1,"Text",None,"One",5),(2,None,None,None,3),(3,"Item",42,None,3)]
+        assert db.execute("SELECT bits_state FROM achievement_definitions WHERE id=1").fetchone() == (1,)
         assert db.execute("SELECT item_id,categories_known,materials_known FROM reference_dyes WHERE id=0").fetchone() == (42,1,1)
         assert db.execute("SELECT brightness,contrast,r,g,b FROM reference_dye_materials WHERE id=0 AND material='fur'").fetchone() == (-5,1.25,4,5,6)
         assert db.execute("SELECT value FROM skin_dye_materials WHERE skin_id=42 ORDER BY ordinal").fetchall() == [("cloth",),("",)]

@@ -2181,11 +2181,7 @@ static void LoadAchDefCache() {
             }
             if (dj.contains("bits") && dj["bits"].is_array()) {
                 for (const auto& bj : dj["bits"]) {
-                    AchBitDef b;
-                    b.type = bj.value("type", "");
-                    b.item_id = bj.value("item_id", 0u);
-                    b.text = bj.value("text", "");
-                    d.bits.push_back(std::move(b));
+                    d.bits.push_back(AlterEgo::AchievementDefinitions::DisplayBit(bj));
                 }
             }
             if (d.id > 0) g_AchDefs[d.id] = std::make_shared<const AchDef>(std::move(d));

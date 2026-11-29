@@ -158,6 +158,9 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             FreshAt(db,"skin_catalog",opened,opened);FreshAt(db,"public_skins",opened,opened);
         }else if(key=="achievements"){
             RequireSeed(db.Scalar("SELECT count(*) FROM achievement_definitions d WHERE tiers_known<>1 OR max_count<>coalesce((SELECT max(required_count) FROM achievement_tiers t WHERE t.id=d.id),0) OR total_ap<>coalesce((SELECT sum(points) FROM achievement_tiers t WHERE t.id=d.id),0) OR (rewards_known=0 AND EXISTS(SELECT 1 FROM achievement_rewards r WHERE r.id=d.id))")==0,"Invalid achievement tier/reward coverage");
+            RequireSeed(db.Scalar("SELECT count(*) FROM achievement_definitions d WHERE bits_state<>1 AND EXISTS(SELECT 1 FROM achievement_bits b WHERE b.id=d.id)")==0,"Invalid achievement bit coverage");
+            RequireSeed(db.Scalar("SELECT count(*) FROM achievement_bits WHERE item_id=0 OR length(type)>8192 OR length(text)>8192")==0,"Invalid achievement bit field");
+            RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT id FROM achievement_bits GROUP BY id HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>65536)")==0,"Invalid achievement bit ordinals");
             MatchIds(db,"SELECT id FROM achievement_names",ids);
             RequireSeed(db.Scalar("SELECT count(*) FROM achievement_names n JOIN achievement_definitions d USING(id) WHERE n.name<>d.name OR n.name=''")==0,"Mismatched achievement names");
             FreshAt(db,"ach_name_index",opened,closed);FreshAt(db,"ach_defs",opened,closed);

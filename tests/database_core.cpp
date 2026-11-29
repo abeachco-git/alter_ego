@@ -771,11 +771,32 @@ int case_database_core(int, char**) {
         const J raw={{"id",1},{"name","Collection"},{"description","d"},{"requirement","r"},{"type","Default"},
             {"flags",J::array()},{"tiers",J::array({{{"count",1},{"points",1}},{{"count",2},{"points",2}}})},
             {"rewards",J::array({{{"type","Mastery"},{"id",5},{"region","Tyria"}},{{"type","Item"},{"id",42},{"count",2}}})},
-            {"point_cap",0},{"locked_text",""}};
+            {"point_cap",0},{"locked_text",""},
+            {"bits",J::array({J::object(),{{"type","Text"},{"text",""}},{{"type",nullptr},{"id",nullptr}},{{"type","Item"},{"id",42}}})}};
+        const auto parsed=AlterEgo::AchievementDefinitions::ParseApi(raw);
+        assert(parsed.bits.size()==4&&parsed.bits[0].type.empty()&&parsed.bits[3].item_id==42);
         const auto expanded=AlterEgo::AchievementDefinitions::EncodeObservation(AlterEgo::AchievementDefinitions::ParseApi(raw),raw);
         J observations={{"1",expanded}};
         assert(Cache::WriteCatalog(root,D::Definitions,observations));
         assert(Cache::ReadCatalog(root,D::Definitions)==observations);
+        assert(expanded.at("bits").at(0)==J::object()&&expanded.at("bits").at(2).at("item_id").is_null());
+        auto badBit=observations;badBit["1"]["bits"][0]["type"]=17;
+        assert(!Cache::WriteCatalog(root,D::Definitions,badBit));
+        assert(Cache::ReadCatalog(root,D::Definitions)==observations);
+        auto absent=raw;absent.erase("bits");
+        auto absentRow=AlterEgo::AchievementDefinitions::EncodeObservation(AlterEgo::AchievementDefinitions::ParseApi(absent),absent);
+        assert(!absentRow.contains("bits"));
+        for(const auto& value:{J(nullptr),J::array()}){
+            auto variant=raw;variant["bits"]=value;
+            auto row=AlterEgo::AchievementDefinitions::EncodeObservation(AlterEgo::AchievementDefinitions::ParseApi(variant),variant);
+            J snapshot={{"1",row}};
+            assert(Cache::WriteCatalog(root,D::Definitions,snapshot)&&Cache::ReadCatalog(root,D::Definitions)==snapshot);
+        }
+        assert(Cache::WriteCatalog(root,D::Definitions,J{{"1",absentRow}}));
+        assert(!Cache::ReadCatalog(root,D::Definitions)->at("1").contains("bits"));
+        assert(Cache::WriteCatalog(root,D::Definitions,observations));
+        auto noType=raw;noType.erase("type");bool rejected=false;
+        try{(void)AlterEgo::AchievementDefinitions::ParseApi(noType);}catch(...){rejected=true;}assert(rejected);
         auto inconsistent=observations;inconsistent["1"]["total_ap"]=4;
         assert(!Cache::WriteCatalog(root,D::Definitions,inconsistent));
         assert(Cache::ReadCatalog(root,D::Definitions)==observations);

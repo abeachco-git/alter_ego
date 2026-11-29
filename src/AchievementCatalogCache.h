@@ -37,12 +37,12 @@ inline void WriteCatalogRows(Database::Connection& db, AchievementDataset d,cons
     } else if(d==AchievementDataset::Definitions) {
         if(replaceAll) db.Exec("DELETE FROM achievement_definitions");
         auto remove=db.Prepare("DELETE FROM achievement_definitions WHERE id=?");
-        auto q=db.Prepare("INSERT INTO achievement_definitions(id,name,description,requirement,icon_url,type,max_count,total_ap,locked_text,point_cap,tiers_known,rewards_known) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+        auto q=db.Prepare("INSERT INTO achievement_definitions(id,name,description,requirement,icon_url,type,max_count,total_ap,locked_text,point_cap,tiers_known,rewards_known,bits_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
         auto tier=db.Prepare("INSERT INTO achievement_tiers VALUES(?,?,?,?)");
         auto reward=db.Prepare("INSERT INTO achievement_rewards VALUES(?,?,?,?,?,?)");
         auto flag=db.Prepare("INSERT INTO achievement_definition_flags VALUES(?,?,?)");
         auto pre=db.Prepare("INSERT INTO achievement_prerequisites VALUES(?,?,?)");
-        auto bit=db.Prepare("INSERT INTO achievement_bits VALUES(?,?,?,?,?)");
+        auto bit=db.Prepare("INSERT INTO achievement_bits VALUES(?,?,?,?,?,?)");
         for(const auto& [key,v]:data.items()) {
             const auto id=CatalogId(key);
             if(id==0 || v.at("id").get<uint32_t>()!=id) throw std::runtime_error("Invalid definition identity");
@@ -59,7 +59,9 @@ inline void WriteCatalogRows(Database::Connection& db, AchievementDataset d,cons
             q.Bind(7,maxCount);q.Bind(8,totalAp);
             if(extras.contains("locked_text"))q.Bind(9,extras.at("locked_text").get<std::string>());else q.BindNull(9);
             if(extras.contains("point_cap"))q.Bind(10,extras.at("point_cap").get<int>());else q.BindNull(10);
-            q.Bind(11,int(extras.contains("tiers")));q.Bind(12,int(extras.contains("rewards")));q.Execute();q.Reset();
+            const auto bits=v.contains("bits")?AchievementDefinitions::ProjectBits(v.at("bits"),false):Json(nullptr);
+            q.Bind(11,int(extras.contains("tiers")));q.Bind(12,int(extras.contains("rewards")));
+            q.Bind(13,bits.is_array()?1:(v.contains("bits")?2:0));q.Execute();q.Reset();
             int ordinal=0;
             for(const auto& t:extras.value("tiers",Json::array())){
                 tier.Bind(1,id);tier.Bind(2,ordinal++);tier.Bind(3,t.at("count").get<int>());tier.Bind(4,t.at("points").get<int>());tier.Execute();tier.Reset();
@@ -83,9 +85,12 @@ inline void WriteCatalogRows(Database::Connection& db, AchievementDataset d,cons
                 pre.Execute();pre.Reset();
             }
             ordinal=0;
-            for(const auto& b:v.value("bits",Json::array())) {
-                bit.Bind(1,id);bit.Bind(2,ordinal++);bit.Bind(3,b.value("type",""));
-                bit.Bind(4,b.value("item_id",0u));bit.Bind(5,b.value("text",""));
+            if(bits.is_array())for(const auto& b:bits) {
+                bit.Bind(1,id);bit.Bind(2,ordinal++);
+                if(b.contains("type")&&!b.at("type").is_null())bit.Bind(3,b.at("type").get<std::string>());else bit.BindNull(3);
+                if(b.contains("item_id")&&!b.at("item_id").is_null())bit.Bind(4,b.at("item_id").get<uint32_t>());else bit.BindNull(4);
+                if(b.contains("text")&&!b.at("text").is_null())bit.Bind(5,b.at("text").get<std::string>());else bit.BindNull(5);
+                bit.Bind(6,int(b.contains("type"))+2*int(b.contains("item_id"))+4*int(b.contains("text")));
                 bit.Execute();bit.Reset();
             }
         }
@@ -125,13 +130,15 @@ inline Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_
         auto q=db.Prepare("SELECT id,name FROM achievement_names");
         while(q.Step()) out[std::to_string(q.Integer(0))]=q.Text(1);
     } else if(d==AchievementDataset::Definitions) {
-        auto q=db.Prepare("SELECT id,name,description,requirement,icon_url,type,max_count,total_ap,locked_text,point_cap,tiers_known,rewards_known FROM achievement_definitions");
+        auto q=db.Prepare("SELECT id,name,description,requirement,icon_url,type,max_count,total_ap,locked_text,point_cap,tiers_known,rewards_known,bits_state FROM achievement_definitions");
         while(q.Step()){
             auto& row=out[std::to_string(q.Integer(0))];
             row={{"id",q.Integer(0)},{"name",q.Text(1)},
                 {"description",q.Text(2)},{"requirement",q.Text(3)},{"icon_url",q.Text(4)},{"type",q.Text(5)},
                 {"max_count",q.Integer(6)},{"total_ap",q.Integer(7)},{"flags",Json::array()},
-                {"prerequisites",Json::array()},{"bits",Json::array()}};
+                {"prerequisites",Json::array()}};
+            if(q.Integer(12)==1)row["bits"]=Json::array();
+            else if(q.Integer(12)==2)row["bits"]=nullptr;
             if(!q.IsNull(8))row["locked_text"]=q.Text(8);
             if(!q.IsNull(9))row["point_cap"]=q.Integer(9);
             if(q.Integer(10))row["tiers"]=Json::array();
@@ -151,9 +158,14 @@ inline Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_
         while(flags.Step()) out.at(std::to_string(flags.Integer(0)))["flags"].push_back(flags.Text(1));
         auto pre=db.Prepare("SELECT id,prerequisite FROM achievement_prerequisites ORDER BY id,ordinal");
         while(pre.Step()) out.at(std::to_string(pre.Integer(0)))["prerequisites"].push_back(pre.Integer(1));
-        auto bits=db.Prepare("SELECT id,type,item_id,text FROM achievement_bits ORDER BY id,ordinal");
-        while(bits.Step()) out.at(std::to_string(bits.Integer(0)))["bits"].push_back(
-            {{"type",bits.Text(1)},{"item_id",bits.Integer(2)},{"text",bits.Text(3)}});
+        auto bits=db.Prepare("SELECT id,type,item_id,text,present_mask FROM achievement_bits ORDER BY id,ordinal");
+        while(bits.Step()){
+            Json row=Json::object();const auto mask=bits.Integer(4);
+            if(mask&1)row["type"]=bits.IsNull(1)?Json(nullptr):Json(bits.Text(1));
+            if(mask&2)row["item_id"]=bits.IsNull(2)?Json(nullptr):Json(bits.Integer(2));
+            if(mask&4)row["text"]=bits.IsNull(3)?Json(nullptr):Json(bits.Text(3));
+            out.at(std::to_string(bits.Integer(0))).at("bits").push_back(std::move(row));
+        }
     } else if(d==AchievementDataset::Groups) {
         out["fetch_time"]=stamp;out["groups"]=Json::array();out["categories"]=Json::object();
         std::map<std::string,size_t> groupIndex;
