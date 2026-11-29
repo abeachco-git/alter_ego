@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a staged item-only seed candidate. Never reads a local player cache.
+"""Build a staged public catalog seed candidate. Never reads a local player cache.
 No publication, credentials, API keys, redirects, or configurable remote hosts.
 """
 import argparse
@@ -72,6 +72,26 @@ def acquire(path):
         if index(final) != items:
             raise ValueError("Item index changed during scan")
         write({"kind": "finish", "request_us": stamp, "index": items})
+        schema = "&v=2019-12-19T00:00:00.000Z"
+        for kind, endpoint, version in (
+            ("pets", "pets", ""), ("legends", "legends", schema),
+            ("professions", "professions", schema), ("currencies", "currencies", ""),
+            ("vault", "wizardsvault/objectives", ""),
+        ):
+            path = "/v2/" + endpoint + "?lang=en"
+            _, expected = get(path + version)
+            stamp, rows = get(path + "&ids=all" + version)
+            record = {"kind": kind, "request_us": stamp, "index": expected, "rows": rows}
+            if kind == "legends":
+                swaps = index(sorted({row["swap"] for row in rows}))
+                if len(swaps) > BATCH:
+                    raise ValueError("Too many legend swap skills")
+                skill_stamp, skills = get("/v2/skills?lang=en&ids=" + ",".join(map(str, swaps)))
+                record.update(skills_request_us=skill_stamp, skills=skills)
+            _, final = get(path + version)
+            if not isinstance(expected, list) or not isinstance(final, list) or sorted(expected) != sorted(final):
+                raise ValueError("Public catalog index changed: " + kind)
+            write(record)
 
 
 def digest(path):
@@ -95,7 +115,7 @@ def build(tool, destination, fetch=acquire):
         subprocess.run([str(tool.absolute()), str(staged), str(db)], check=True)
         if not 0 < db.stat().st_size <= MAX_STAGE or any((candidate / ("public.db" + suffix)).exists() for suffix in ("-wal", "-shm", "-journal")):
             raise ValueError("Invalid standalone seed candidate")
-        manifest = {"format": 1, "scope": "items-only", "release_eligible": False,
+        manifest = {"format": 1, "scope": "items-companions-professions-currencies-vault", "release_eligible": False,
                     "source": BASE, "language": "en", "sha256": digest(db),
                     "bytes": db.stat().st_size, "observations_sha256": digest(staged)}
         (candidate / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
