@@ -424,6 +424,44 @@ int case_skill_edit_core(int,char**) {
         assert(!HasDifferentRecordedPaletteContext(recorded,J::array({1,nullptr,3,4}),34));
         assert(RecordedPaletteContextIssues(recorded,J::array({1,nullptr,3,4}),34).size()==2);
         assert(RecordedPaletteContextIssues(recorded,J::array({1,2,4,3}),34).size()==1);
+        // Saved viewer/editor share a position-specific provenance projection.
+        using State=SavedStanceBarState;
+        auto saved=recorded;saved["legend_codes"]=J::array({1,2,3,4});
+        saved["skills"]=J{{"heal",100},{"utilities",J::array({nullptr,0,103})}};
+        auto projection=ProjectSavedStanceBar(saved,34,0,0);
+        assert(projection.state==State::Current&&projection.nativeEvidence);
+        assert(projection.slots[1].evidence==SlotEvidence::Unrecorded);
+        assert(projection.slots[2].evidence==SlotEvidence::Empty);
+        assert(ProjectSavedStanceBar(saved,0,0,0).state==State::Retained);
+        assert(ProjectSavedStanceBar(saved,60,0,0).state==State::Retained);
+        assert(ProjectSavedStanceBar(saved,34,0,1).state==State::InactiveEvidence);
+        assert(ProjectSavedStanceBar(saved,34,1,0).slots[0].evidence==SlotEvidence::Unresolved);
+        saved["legend_codes"]=J::array({1,2,4,3});
+        assert(ProjectSavedStanceBar(saved,34,0,0).state==State::Current);
+        assert(ProjectSavedStanceBar(saved,34,1,0).state==State::Retained);
+        J sparse={{"legend_codes",J::array({2,3})},{"skills",J{{"heal",0}}}};
+        const auto terrestrial=JsonCompanionSlots(sparse.at("legend_codes"),255);
+        assert(ProjectSavedStanceBar(sparse,34,0,0).state==State::Current);
+        assert(!ProjectSavedStanceBar(sparse,34,0,0).nativeEvidence);
+        assert(ProjectSavedStanceBar(sparse,34,1,0).state==State::Missing);
+        assert(!SavedStanceEnvironmentVisible(sparse,terrestrial,1));
+        sparse["aquatic_skills"]=J{{"heal",0}};
+        assert(SavedStanceEnvironmentVisible(sparse,terrestrial,1));
+        sparse.erase("aquatic_skills");sparse["rev_unresolved"]=2;
+        assert(ProjectSavedStanceBar(sparse,34,1,0).state==State::Unresolved);
+        assert(SavedStanceEnvironmentVisible(sparse,terrestrial,1));
+        sparse.erase("rev_unresolved");sparse["rev_stance_archive"]=J::array({J{{"environment",1},{"context",J::array({3,4,34})},{"bar",J{{"heal",10}}}}});
+        assert(SavedStanceEnvironmentVisible(sparse,terrestrial,1));
+        sparse.erase("rev_stance_archive");sparse["inactive_rev_skills"]=J::array({0,0,0,1,2,3});
+        assert(SavedStanceEnvironmentVisible(sparse,terrestrial,1));
+        sparse.erase("inactive_rev_skills");
+        assert(SavedStanceEnvironmentVisible(sparse,JsonCompanionSlots(J::array({2,3,0,0}),255),1));
+        sparse["rev_active_palettes"]=J::array({1});
+        assert(ProjectSavedStanceBar(sparse,34,1,0).state==State::Malformed);
+        auto typed=J{{"legend_codes",J::array({2,3})},{"rev_second_skills",
+            J{{"heal",10},{"utilities",J::array({11,12,13})},{"elite",14},{"context",J::array({2,3,34})}}}};
+        assert(ProjectSavedStanceBar(typed,34,0,1).state==State::Current);
+        assert(ProjectSavedStanceBar(typed,60,0,1).state==State::Retained);
         // Entity's other equipped stance is part of the context even when
         // Entity stays in the same physical slot. No assumption of alternate IDs.
         auto entity=recorded;

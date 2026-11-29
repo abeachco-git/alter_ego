@@ -35,6 +35,7 @@
 #include "BuildCompareCore.h"
 #include "CharacterLoadoutExpectation.h"
 #include "ComposableSemantics.h"
+#include "NativeLibraryEditing.h"
 #include "InfusionMatchCore.h"
 #include "InfusionTotalsCore.h"
 #include "SnowCrowsImport.h"
@@ -7951,10 +7952,7 @@ static nlohmann::json RevenantTypedContext(const AlterEgo::SavedBuild& build,con
             continue;
         }
         const auto& raw=build.rev_stance_source.at(key);
-        if(!raw.is_object()){result[key]=raw;continue;}
-        const auto original=AlterEgo::SkillEdit::JsonDisplayBar(raw);
-        const nlohmann::json baseline={{"heal",original[0].id},{"utilities",{original[1].id,original[2].id,original[3].id}},{"elite",original[4].id}};
-        result[key]=AlterEgo::NativeLibrary::PatchDraft(raw,baseline,result.at(key));
+        result[key]=AlterEgo::NativeLibrary::OverlayRecordedStanceBar(raw,result.at(key));
     }
     return result;
 }

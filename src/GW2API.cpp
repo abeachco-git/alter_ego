@@ -2555,9 +2555,7 @@ namespace AlterEgo {
                 }
                 const auto& raw=b.rev_stance_source.at(key);
                 if(!raw.is_object())continue;
-                const auto slots=SkillEdit::JsonDisplayBar(raw);
-                const json baseline={{"heal",slots[0].id},{"utilities",{slots[1].id,slots[2].id,slots[3].id}},{"elite",slots[4].id}};
-                bj[key]=NativeLibrary::PatchDraft(raw,baseline,bj.at(key));
+                bj[key]=NativeLibrary::OverlayRecordedStanceBar(raw,bj.at(key));
             }
             for(const auto* key:{"rev_stance_archive","rev_unresolved","rev_second_skills","rev_second_aquatic_skills"})
                 if(b.rev_stance_source.contains(key))bj[key]=b.rev_stance_source.at(key);

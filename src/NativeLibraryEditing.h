@@ -599,6 +599,15 @@ inline bool DiscardAutomaticStanceReplacement(Json& edited,const Json& before,
     }
     return true;
 }
+// The typed bar may change only selected positions. Keep the exact raw
+// null/omission/zero distinction and unrelated extension fields in both
+// persistence and saved graphical projections.
+inline Json OverlayRecordedStanceBar(const Json& raw,const Json& typed){
+    if(!raw.is_object())return raw;
+    const auto slots=SkillEdit::JsonDisplayBar(raw);
+    const Json baseline={{"heal",slots[0].id},{"utilities",{slots[1].id,slots[2].id,slots[3].id}},{"elite",slots[4].id}};
+    return PatchDraft(raw,baseline,typed);
+}
 // A recorded source is evidence for its own staged skill context only.
 // Manual context changes or shared propagation require ordinary admission.
 // Equipment and metadata-only edits do not invalidate the source evidence.
