@@ -9,6 +9,7 @@ namespace AlterEgo::PublicSeed {
 class References {
     using D=Cache::ReferenceDataset;
     Database::Connection& db_;
+    const std::set<uint32_t>& legendSkills_;
     std::set<std::string> completed_;
     Json coverage_=Json::object();
     std::string active_;
@@ -47,7 +48,7 @@ class References {
         throw std::runtime_error("Unexpected reference table");
     }
 public:
-    explicit References(Database::Connection& db):db_(db){}
+    explicit References(Database::Connection& db,const std::set<uint32_t>& legendSkills):db_(db),legendSkills_(legendSkills){}
     void Store(const Json& record){
         const auto key=record.at("dataset").get<std::string>();
         const bool skins=key=="skins",achievements=key=="achievements";
@@ -103,10 +104,15 @@ public:
         // and every stored ID to belong to the enumerated index.
         auto q=db_.Prepare((std::string("SELECT id FROM ")+(skins?"skins":achievements?"achievement_definitions":Table(d))).c_str());
         auto missing=named_;
+        if(key=="skills"){
+            for(auto id:legendSkills_){
+                if(!expected_.count(id))throw std::runtime_error("Legend skill outside catalog index");
+                missing.insert(id);
+            }
+        }
         while(q.Step()){
             auto id=static_cast<uint32_t>(q.Integer(0));
-            if(!expected_.count(id))throw std::runtime_error("Reference outside catalog index");
-            missing.erase(id);
+            if(!missing.erase(id))throw std::runtime_error("Unexpected durable reference");
         }
         if(!missing.empty())throw std::runtime_error("Missing durable reference");
         Database::Transaction tx(db_);
@@ -128,6 +134,7 @@ public:
         std::vector<uint32_t> excluded;
         for(auto id:expected_)if(!named_.count(id))excluded.push_back(id);
         coverage_[key]={{"ids",expected_},{"excluded_unnamed",excluded},{"opened_us",first_},{"closed_us",stamp}};
+        if(key=="skills")coverage_[key]["retained_independent_ids"]=legendSkills_;
         completed_.insert(key);active_.clear();
     }
     bool Finished() const{return active_.empty()&&completed_.size()==7;}

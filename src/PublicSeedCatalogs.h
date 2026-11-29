@@ -36,6 +36,7 @@ class Catalogs {
     Database::Connection& db_;
     std::set<std::string> completed_;
     Json coverage_=Json::object();
+    std::set<uint32_t> legendSkills_;
 public:
     explicit Catalogs(Database::Connection& db):db_(db){}
     void Store(const Json& record){
@@ -43,6 +44,7 @@ public:
         if(completed_.count(kind))throw std::runtime_error("Duplicate public catalog");
         const auto stamp=RequestStamp(record);
         const auto& index=record.at("index");const auto& rows=record.at("rows");
+        Json additional=Json::object();
         Database::Transaction tx(db_);
         if(kind=="pets"){
             NumericCoverage(index,rows);
@@ -59,6 +61,8 @@ public:
                 observed.push_back(ReferenceObservation(Cache::ReferenceDataset::Skills,row));
             Cache::StoreReferenceObservations(db_,Cache::ReferenceDataset::Skills,observed,skillStamp);
             PublicCatalog::StoreLegends(db_,PublicCatalog::ParseLegends(rows,observed),stamp/1000000);
+            legendSkills_=swaps;
+            additional={{"skill_ids",swaps},{"skills_request_us",skillStamp}};
         }else if(kind=="professions"){
             StringCoverage(index,rows);
             const auto& names=ProfessionMetadata::Names();
@@ -67,14 +71,37 @@ public:
             for(const auto& row:rows)ProfessionMetadata::Store(db_,ProfessionMetadata::Parse(row.at("id").get<std::string>(),row),stamp/1000000);
         }else if(kind=="currencies"){
             NumericCoverage(index,rows);
-            NativeInventory::StoreCurrencyRows(db_,rows,stamp);
+            // Exact enumeration may include unpublished unnamed currencies.
+            // Do not synthesize a name, store a false named observation, or
+            // weaken the runtime currency writer. Keep exclusions explicit.
+            Json named=Json::array();std::set<uint32_t> excluded;
+            for(const auto& row:rows){
+                const auto id=PublicCatalog::Id(row.at("id"));
+                const auto name=row.at("name").get<std::string>();
+                (void)row.value("description",std::string{});
+                (void)row.value("icon",std::string{});
+                (void)Cache::ReferenceInteger(row,"order");
+                if(name.empty())excluded.insert(id);
+                else named.push_back(row);
+            }
+            if(named.empty())throw std::runtime_error("No named currency definitions");
+            NativeInventory::StoreCurrencyRows(db_,named,stamp);
+            auto q=db_.Prepare("SELECT id FROM native_currencies");
+            auto expected=PublicCatalog::Index(index);
+            for(auto id:excluded)expected.erase(id);
+            while(q.Step())if(!expected.erase(static_cast<uint32_t>(q.Integer(0))))
+                throw std::runtime_error("Unexpected durable currency");
+            if(!expected.empty())throw std::runtime_error("Missing durable currency");
+            additional={{"excluded_unnamed",excluded}};
         }else if(kind=="vault"){
             NumericCoverage(index,rows);
             PublicCatalog::StoreObjectives(db_,PublicCatalog::ParseObjectives(rows),stamp/1000000);
         }else throw std::runtime_error("Unexpected seed catalog");
         tx.Commit();completed_.insert(kind);
         coverage_[kind]={{"ids",index},{"request_us",stamp}};
+        coverage_[kind].update(additional);
     }
+    const std::set<uint32_t>& LegendSkills() const{return legendSkills_;}
     bool Finished() const{return completed_.size()==5;}
     const Json& Coverage() const{return coverage_;}
 };

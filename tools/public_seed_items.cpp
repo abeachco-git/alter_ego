@@ -20,7 +20,7 @@ int main(int argc,char** argv){
         Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
         PublicSeed::Items builder(db);
         PublicSeed::Catalogs catalogs(db);
-        PublicSeed::References references(db);
+        PublicSeed::References references(db,catalogs.LegendSkills());
         PublicSeed::Json groups;
         std::string line;size_t count=0;
         while(std::getline(in,line)){

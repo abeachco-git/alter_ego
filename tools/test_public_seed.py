@@ -31,7 +31,7 @@ records += [
      "rows": [{"id": name, "code": i+1, "name": name, "specializations": [i+1],
                "skills_by_palette": [[1, 100]], "weapons": {"Sword": {"flags": ["Mainhand"], "skills": [{"id": 100, "slot": "Weapon_1"}]}}}
               for i, name in enumerate(professions)]},
-    {"kind": "currencies", "request_us": stamp+7, "index": [1], "rows": [{"id": 1, "name": "Currency", "order": 1}]},
+    {"kind": "currencies", "request_us": stamp+7, "index": [1, 2], "rows": [{"id": 1, "name": "Currency", "order": 1}, {"id": 2, "name": "", "order": 2}]},
     {"kind": "vault", "request_us": stamp+8, "index": [1], "rows": [{"id": 1, "title": "Objective", "track": "PvE", "acclaim": 10}]},
 ]
 reference_rows = {
@@ -73,6 +73,11 @@ with tempfile.TemporaryDirectory() as d:
     assert not manifest["release_eligible"] and manifest["scope"] == "public-reference-catalogs"
     assert hashlib.sha256((output / "public.db").read_bytes()).hexdigest() == manifest["sha256"]
     assert manifest["coverage"]["skills"]["excluded_unnamed"] == [102]
+    assert manifest["coverage"]["currencies"]["ids"] == [1, 2]
+    assert manifest["coverage"]["currencies"]["excluded_unnamed"] == [2]
+    assert manifest["coverage"]["legends"]["skill_ids"] == [100]
+    assert manifest["coverage"]["legends"]["skills_request_us"] == stamp+5
+    assert manifest["coverage"]["skills"]["retained_independent_ids"] == [100]
     assert manifest["coverage"]["skins"]["ids"] == [42,43]
     assert manifest["coverage"]["achievement_groups"]["category_ids"] == [1]
     assert manifest["coverage"]["items"]["closed_us"] == stamp+2
@@ -89,7 +94,8 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT skill_id FROM public_pet_skills WHERE pet_id=1").fetchone() == (99,)
         assert db.execute("SELECT swap_skill,heal,utilities_known FROM public_legends WHERE code=1").fetchone() == (100, None, 1)
         assert db.execute("SELECT description FROM reference_skills WHERE id=100").fetchone() == ("Invocation",)
-        assert db.execute("SELECT count(*) FROM native_currencies").fetchone() == (1,)
+        assert db.execute("SELECT id FROM native_currencies").fetchall() == [(1,)]
+        assert db.execute("SELECT id FROM reference_record_watermarks WHERE dataset='native_currencies'").fetchall() == [(1,)]
         assert db.execute("SELECT title FROM public_vault_objectives").fetchone() == ("Objective",)
         assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
         assert db.execute("SELECT count(*) FROM reference_skills").fetchone() == (2,)
@@ -106,7 +112,20 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT value FROM skin_dye_materials WHERE skin_id=42 ORDER BY ordinal").fetchall() == [("cloth",),("",)]
         assert db.execute("SELECT achievement_id FROM achievement_category_members WHERE category_id=1").fetchone() == (1,)
         assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'").fetchone() == (stamp//1000000,)
-    for i, invalid in enumerate([records[:-1], [records[0], dict(records[1], rows=rows[:-1]), records[2]],
+    # Independent invocation evidence survives an unnamed later enumeration.
+    overlap = root / "independent"
+    later = dict(records[9], rows=[dict(reference_rows["skills"][0], name="")] + reference_rows["skills"][1:])
+    build(tool, overlap, lambda p: write(p, records[:9] + [later] + records[10:]))
+    overlap_manifest = json.loads((overlap / "manifest.json").read_text())
+    assert overlap_manifest["coverage"]["skills"]["excluded_unnamed"] == [100,102]
+    assert overlap_manifest["coverage"]["skills"]["retained_independent_ids"] == [100]
+    with sqlite3.connect("file:" + str(overlap / "public.db") + "?mode=ro", uri=True) as db:
+        assert db.execute("SELECT id FROM reference_skills ORDER BY id").fetchall() == [(100,), (101,)]
+        assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+5,)
+    for i, invalid in enumerate([records[:-1],
+          records[:6] + [dict(records[6], rows=[{"id":1,"order":1},{"id":2,"name":"","order":2}])] + records[7:],
+          records[:6] + [dict(records[6], rows=[{"id":1,"name":"Currency","order":1}])] + records[7:],
+          records[:6] + [dict(records[6], rows=[{"id":1,"name":"","order":1},{"id":2,"name":"","order":2}])] + records[7:], [records[0], dict(records[1], rows=rows[:-1]), records[2]],
           [records[0], records[1], records[1], records[2]],
           [records[0], records[1], dict(records[2], index=ids[:-1])],
           records + [records[-1]],
