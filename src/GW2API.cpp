@@ -3015,25 +3015,11 @@ namespace AlterEgo {
             const auto newId=now==afterRefs.end()?std::string{}:now->second;
             if(oldId!=newId&&!NativeLibrary::ExactContent(oldParts.at(kind),data)){
                 if(kind=="legends"&&draft.profession=="Revenant"){
-                    // Discard only an exact automatic specialization
-                    // transition, never an explicitly configured/reordered
-                    // bar or a newly configured intermediate archive.
-                    auto automatic=baseline;
-                    const auto sourceThird=draft.staged_stance_selection?
-                        draft.staged_stance_selection->specs[2]:baseline.specializations[2].spec_id;
-                    for(size_t i=0;i<3;++i)automatic.specializations[i]=draft.specializations[i];
-                    if(ReconcileDraftStanceSpecialization(automatic,sourceThird)){
-                        const auto expected=Composable::Split(NativeLibrary::PatchDraft(before,
-                            SerializeSavedBuild(baseline),SerializeSavedBuild(automatic)));
-                        if(NativeLibrary::ExactContent(expected.at(kind),data)){
-                            for(const auto& [field,owner]:Composable::RootOwnership()){
-                                if(owner!="legends")continue;
-                                if(before.contains(field))edited[field]=before.at(field);
-                                else edited.erase(field);
-                            }
-                            continue;
-                        }
-                    }
+                    const auto sourceSpecs=draft.staged_stance_selection?
+                        draft.staged_stance_selection->specs:SkillEdit::ContextSpecializations(oldParts.at("base_build"));
+                    if(NativeLibrary::DiscardAutomaticStanceReplacement(edited,before,sourceSpecs,GW2API::RevenantEliteContext,
+                        [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;}))
+                        continue;
                 }
                 if(kind=="skills"){
                     // Use actual transient slot-removal evidence, not a

@@ -163,13 +163,13 @@ static ComponentJson ComponentUIRevenantContext(const ComponentJson& doc,const C
     }
     return raw;
 }
-static std::vector<std::array<uint32_t,3>> ComponentUIStanceOwnerSpecs(const std::string& kind,const std::string& id){
+static std::vector<std::array<uint32_t,3>> ComponentUIStanceOwnerSpecs(const std::string& kind,const std::string& id,bool forEditor=true){
     std::vector<std::array<uint32_t,3>> out;
-    if(kind!="legends"||id.empty()||(g_ComponentEditorMode!="edit"&&g_ComponentEditorMode!="copy_for_loadout"))return out;
+    if(kind!="legends"||id.empty()||(forEditor&&g_ComponentEditorMode!="edit"&&g_ComponentEditorMode!="copy_for_loadout"))return out;
     const auto& doc=ComponentUISnapshot();
     if(!doc.contains("loadouts"))return out;
     for(const auto& owner:doc.at("loadouts")){
-        if(g_ComponentEditorMode=="copy_for_loadout"&&owner.value("id",std::string())!=g_ComponentEditorPrivateLoadoutId)continue;
+        if(forEditor&&g_ComponentEditorMode=="copy_for_loadout"&&owner.value("id",std::string())!=g_ComponentEditorPrivateLoadoutId)continue;
         const auto refs=owner.value("refs",ComponentJson::object());
         if(refs.value(kind,std::string())!=id)continue;
         const auto* base=ComponentUIFind(doc,"base_build",refs.value("base_build",std::string()));
@@ -557,7 +557,7 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
     });
 }
 
-static void RenderComponentInventory(const std::string& kind, const ComponentJson& data) {
+static void RenderComponentInventory(const std::string& kind, const ComponentJson& data,const std::string& id) {
     if (!data.is_object()) return;
     DemandComponentItemMetadata(kind,data);
     if(kind=="infusions"){
@@ -586,26 +586,12 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
         const auto payload=field==data.end()?nlohmann::json():*field;
         auto slots=AlterEgo::SkillEdit::JsonCompanionSlots(payload,legend?255u:UINT32_MAX);
         RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
+        std::vector<std::optional<uint32_t>> ownerThirds;
+        if(legend)for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id,false))ownerThirds.push_back(QualifiedStanceOwnerThird(specs,slots));
+        const auto third=CommonStanceOwnerThird(ownerThirds);
         RenderProfessionPairSection(legend,slots,false,{},[&](size_t env,size_t position){
-            namespace SE=AlterEgo::SkillEdit;
-            if(SE::UnresolvedStanceEnvironments(data)&(1u<<env)){
-                ImGui::TextDisabled("Configuration unresolved; previous context retained.");return;
-            }
-            if(position==0){
-                const auto* key=env?"aquatic_skills":"skills";
-                const bool malformed=data.contains(key)&&!data.at(key).is_object();
-                const auto bar=SE::JsonPaletteDisplayBar(malformed?ComponentJson::object():data.value(key,ComponentJson::object()),
-                    SE::ReadPaletteEvidence(data),env!=0);
-                if(env&&!slots.values[env*2]&&!malformed&&!SE::HasSkillSelection(bar))return;
-                ImGui::TextDisabled("Recorded template skills");
-                if(malformed)ImGui::TextDisabled("Unrecognized skill data");
-                else RenderSkillBarPreview(bar,ICON_SIZE,env!=0);
-            }else if(RenderManualSecondStanceBar(data,env,ICON_SIZE)){
-                // The shared typed preview is complete.
-            }else if(const auto inactive=SE::ReadInactivePalettes(data);inactive&&AlterEgo::HasInactivePaletteGroup(*inactive,env)){
-                RenderInactiveRevenantOrder(*inactive,SE::ReadInactiveLegendContext(data),ICON_SIZE,std::nullopt,env);
-            }else if(slots.values[env*2+1])ImGui::TextDisabled("Utility order not recorded");
-        });
+            RenderSavedStancePosition(data,env,position,ICON_SIZE,third);
+        },false,!legend||AlterEgo::SkillEdit::SavedStanceEnvironmentVisible(data,slots,1));
         if(legend&&data.contains("rev_active_palettes"))ImGui::TextDisabled("Original Revenant palette evidence retained");
         if(legend&&data.contains("inactive_rev_skills")&&!AlterEgo::SkillEdit::ReadInactivePalettes(data))
             ImGui::TextDisabled("Unrecognized inactive utility order; retained");
@@ -1995,7 +1981,7 @@ static void RenderComponentLibrary() {
             }
         }
         ImGui::Spacing();
-        RenderComponentInventory(kind, item->at("data"));
+        RenderComponentInventory(kind, item->at("data"),id);
         ImGui::Spacing();
         ImGui::TextDisabled("Used by (select to open):");
         bool anyUsage=false;

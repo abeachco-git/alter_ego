@@ -849,6 +849,76 @@ int case_native_editing(int,char**) {
         assert(Composable::Find(sharedReferenceAfter,"legends",stance)->data==original);
         assert(Composable::Find(sharedReferenceAfter,"legends",selectedStance.id)->data==selectedConfig);
         assert(Composable::FindLoadout(sharedReferenceAfter,"unaffected-order")->refs.at("legends")==stance);
+        // The final Base Build reference is not the selected Stances'
+        // original source context. Capture at selection, then rebase.
+        auto rebaseGraph=sourceGraph;
+        auto finalBase=*Composable::Find(rebaseGraph,"base_build",baseId);
+        finalBase.id="final-reference-base";finalBase.data=targetBase;
+        rebaseGraph.components["base_build"].push_back(finalBase);
+        auto finalRefs=refs;finalRefs["base_build"]=finalBase.id;
+        SkillEdit::StanceReferenceContext selectedContext{baseId,selectedStance.id,{2,1,34}};
+        const auto retained=Composable::StagedRevenantSource(rebaseGraph,"order",finalRefs,selectedContext);
+        assert((retained.base==baseId&&retained.specs==std::optional<std::array<uint32_t,3>>({2,1,34})));
+        assert(retained.Token().at("specs")==Json::array({2,1,34}));
+        const auto durableSnapshot=Composable::ToJson(rebaseGraph);
+        Composable::Document qualifiedSource;
+        assert(Composable::QualifyStagedRevenantReference(rebaseGraph,retained,qualifiedSource,context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::ToJson(rebaseGraph)==durableSnapshot);
+        const auto* qualifiedOwner=Composable::FindLoadout(qualifiedSource,"order");
+        assert(qualifiedOwner->refs.at("base_build")!=baseId);
+        assert(SkillEdit::ContextSpecializations(Composable::DirectComponent(qualifiedSource,*qualifiedOwner,"base_build")->data)==*retained.specs);
+        auto finalReferenceGraph=rebaseGraph;
+        assert(SaveParentReferenceDraft(finalReferenceGraph,"order","","",finalRefs,{}, {},error));
+        Json finalReferenceRaw;
+        assert(Composable::Resolve(finalReferenceGraph,*Composable::FindLoadout(finalReferenceGraph,"order"),finalReferenceRaw,error));
+        auto finalReferenceEdited=finalReferenceRaw;
+        for(auto it=selectedStance.data.begin();it!=selectedStance.data.end();++it)finalReferenceEdited.erase(it.key());
+        for(auto it=selectedConfig.begin();it!=selectedConfig.end();++it)finalReferenceEdited[it.key()]=it.value();
+        const auto finalReferenceChanges=UnifiedChanges(finalReferenceGraph,*Composable::FindLoadout(finalReferenceGraph,"order"),finalReferenceRaw,finalReferenceEdited);
+        const auto finalReferenceReview=UnifiedSkillReviewPlan(finalReferenceGraph,finalReferenceChanges,finalReferenceEdited,{},context,canonical,fullResolve,fullReverse,&qualifiedSource,retained.Token());
+        assert(finalReferenceReview.at("stance_source")==retained.Token());
+        auto staleToken=retained.Token();staleToken["specs"][0]=1;
+        const auto finalReferenceSnapshot=Composable::ToJson(finalReferenceGraph);
+        assert(!PutUnifiedLoadout(finalReferenceGraph,finalReferenceEdited,{},error,{}, {},true,&finalReferenceReview,{},context,canonical,fullResolve,fullReverse,&qualifiedSource,staleToken));
+        assert(Composable::ToJson(finalReferenceGraph)==finalReferenceSnapshot);
+        assert(PutUnifiedLoadout(finalReferenceGraph,finalReferenceEdited,{},error,{}, {},true,&finalReferenceReview,{},context,canonical,fullResolve,fullReverse,&qualifiedSource,retained.Token()));
+        assert(Composable::ValidateEditedRevenantWithStagedReference(rebaseGraph,finalReferenceGraph,retained,context,canonical,error,fullResolve,fullReverse));
+        assert(!Composable::ValidateEditedRevenantWithStagedReference(rebaseGraph,finalReferenceGraph,Composable::StagedRevenantSource(rebaseGraph,"order",finalRefs),context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::Find(finalReferenceGraph,"legends",selectedStance.id)->data==selectedStance.data);
+        assert(Composable::FindLoadout(finalReferenceGraph,"order")->refs.at("base_build")==finalBase.id);
+        auto invalidSelection=selectedContext;invalidSelection.stances="other";
+        assert(!Composable::QualifyStagedRevenantReference(rebaseGraph,Composable::StagedRevenantSource(rebaseGraph,"order",finalRefs,invalidSelection),qualifiedSource,context,canonical,error,fullResolve,fullReverse));
+        // Select a source under a different unsaved elite specialization.
+        // The persisted Base Build remains unchanged in both other owners.
+        auto eliteGraph=sourceGraph;
+        eliteGraph.components["base_build"].push_back(finalBase);
+        auto eliteStance=selectedStance;eliteStance.id="elite-selected";eliteStance.data=selectedConfig;
+        eliteGraph.components["legends"].push_back(eliteStance);
+        auto* peer=Composable::FindLoadout(eliteGraph,"peer-order");
+        peer->refs["base_build"]=finalBase.id;peer->refs["legends"]=eliteStance.id;
+        auto eliteRefs=refs;eliteRefs["legends"]=eliteStance.id;
+        SkillEdit::StanceReferenceContext unsavedElite{baseId,eliteStance.id,{1,2,60}};
+        const auto eliteSource=Composable::StagedRevenantSource(eliteGraph,"order",eliteRefs,unsavedElite);
+        Composable::Document qualifiedEliteSource;
+        assert(Composable::QualifyStagedRevenantReference(eliteGraph,eliteSource,qualifiedEliteSource,context,canonical,error,fullResolve,fullReverse));
+        auto eliteAfter=eliteGraph;
+        assert(SaveParentReferenceDraft(eliteAfter,"order","","",eliteRefs,{}, {},error));
+        auto returned=eliteStance.data;
+        assert(SkillEdit::TransitionStanceContext(returned,selectedStance.data.at("legend_codes"),60,34));
+        assert(Composable::CopyEditedForLoadout(eliteAfter,"order","legends","returned-private","Returned",returned,error));
+        assert(Composable::ValidateEditedRevenantWithStagedReference(eliteGraph,eliteAfter,eliteSource,context,canonical,error,fullResolve,fullReverse));
+        assert(!Composable::ValidateEditedRevenantWithStagedReference(eliteGraph,eliteAfter,Composable::StagedRevenantSource(eliteGraph,"order",eliteRefs),context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::Find(eliteAfter,"legends",eliteStance.id)->data==selectedConfig);
+        // An automatically retired old bar can be dropped on explicit
+        // replacement, not a manual configuration or permutation.
+        auto automaticDraft=aggregate;
+        assert(DiscardAutomaticStanceReplacement(automaticDraft,baseline,{1,2,34},context,canonical));
+        assert(Composable::Split(automaticDraft).at("legends")==Composable::Split(baseline).at("legends"));
+        assert(automaticDraft.at("specializations")==targetBase.at("specializations"));
+        auto manualDraft=both;
+        const auto manualSnapshot=manualDraft;
+        assert(!DiscardAutomaticStanceReplacement(manualDraft,baseline,{1,2,34},context,canonical));
+        assert(manualDraft==manualSnapshot);
         auto invalidReference=referenceAfter;
         Composable::Find(invalidReference,"legends","reference-config")->data["skills"]["heal"]=999;
         assert(!Composable::ValidateEditedRevenantWithStagedReference(sourceGraph,invalidReference,source,context,canonical,error,fullResolve,fullReverse));

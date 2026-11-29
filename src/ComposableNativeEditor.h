@@ -1028,29 +1028,15 @@ static void RenderComponentNativeEditor(const std::string& kind,
             std::vector<std::optional<uint32_t>> ownerThirds;
             const auto ownerSlots=AlterEgo::SkillEdit::JsonCompanionSlots(data.value("legend_codes",ComponentJson::array()),255);
             for(const auto& specs:ComponentUIStanceOwnerSpecs(kind,id))ownerThirds.push_back(QualifiedStanceOwnerThird(specs,ownerSlots));
+            const auto third=CommonStanceOwnerThird(ownerThirds);
             const auto configuration=[&](size_t env,size_t position){
-                if(AlterEgo::SkillEdit::UnresolvedStanceEnvironments(data)&(1u<<env)){
-                    ImGui::TextDisabled("Configuration unresolved; previous context retained.");
+                using State=AlterEgo::SkillEdit::SavedStanceBarState;
+                const auto state=RenderSavedStancePosition(data,env,position,ICON_SIZE,third);
+                if(state==State::Missing||state==State::Unresolved||state==State::Current)
                     RenderConfigureStanceBar(data,env,position,ownerThirds);
-                    return;
-                }
-                if(position==0){
-                    ImGui::TextDisabled("Recorded template skills");
-                    ComponentNativeSkillBar(data,env?"aquatic_skills":"skills","Revenant",{},false,false);
-                    RenderConfigureStanceBar(data,env,0,ownerThirds);
-                    RenderRecordedStanceUtilityActions(data,env,false,ownerThirds);
-                }else if(RenderManualSecondStanceBar(data,env,ICON_SIZE)){
-                    RenderRecordedStanceUtilityActions(data,env,true,ownerThirds);
-                }else if(const auto inactive=AlterEgo::SkillEdit::ReadInactivePalettes(data);inactive&&AlterEgo::HasInactivePaletteGroup(*inactive,env)){
-                    RenderInactiveRevenantOrder(*inactive,AlterEgo::SkillEdit::ReadInactiveLegendContext(data),ICON_SIZE,std::nullopt,env);
-                    RenderRecordedStanceUtilityActions(data,env,true,ownerThirds);
-                }else{
-                    ImGui::TextDisabled("Skill configuration not recorded");
-                    RenderConfigureStanceBar(data,env,1,ownerThirds);
-                }
+                if(state==State::Current||state==State::InactiveEvidence)
+                    RenderRecordedStanceUtilityActions(data,env,position!=0,ownerThirds);
             };
-            const auto third=!ownerThirds.empty()&&ownerThirds.front()&&std::all_of(ownerThirds.begin(),ownerThirds.end(),
-                [&](const auto& value){return value==ownerThirds.front();})?ownerThirds.front():std::nullopt;
             if(third){
                 auto slots=ownerSlots;
                 if(const auto changed=RenderProfessionPairSection(true,slots,true,ComponentUIEliteContexts(kind,id),configuration)){

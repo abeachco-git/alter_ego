@@ -1053,6 +1053,61 @@ template<class Json> bool SavedStancePositionContextMatches(const Json& data,con
         return issue.aquatic==(env!=0)&&issue.inactive==(position!=0);
     });
 }
+enum class SavedStanceBarState { Missing, Unresolved, Malformed, Current, Retained, InactiveEvidence };
+struct SavedStanceBarProjection {
+    SavedStanceBarState state=SavedStanceBarState::Missing;
+    std::array<DisplaySlot,5> slots{};
+    bool nativeEvidence=false;
+};
+template<class Json> SavedStanceBarProjection ProjectSavedStanceBar(const Json& data,uint32_t third,size_t env,size_t position){
+    SavedStanceBarProjection out;
+    if(env>1||position>1||!data.is_object())return out;
+    if(UnresolvedStanceEnvironments(data)&(1u<<env)){
+        out.state=SavedStanceBarState::Unresolved;return out;
+    }
+    const auto* key=StanceBarKey(env,position);
+    if(position&&!data.contains(key)){
+        const auto inactive=ReadInactivePalettes(data);
+        if(data.contains("inactive_rev_skills")&&!inactive)out.state=SavedStanceBarState::Malformed;
+        else if(inactive&&HasInactivePaletteGroup(*inactive,env))out.state=SavedStanceBarState::InactiveEvidence;
+        return out;
+    }
+    const auto active=ReadPaletteEvidence(data);
+    if((data.contains(key)&&!data.at(key).is_object())||
+       (!position&&data.contains("rev_active_palettes")&&!active)||
+       (position&&data.contains(key)&&!ManualSecondStanceContext(data.at(key)))){
+        out.state=SavedStanceBarState::Malformed;return out;
+    }
+    out.nativeEvidence=!position&&HasPaletteBarEvidence(active,env!=0);
+    out.slots=position?JsonDisplayBar(data.value(key,Json::object())):
+        JsonPaletteDisplayBar(data.value(key,Json::object()),active,env!=0);
+    const bool observed=std::any_of(out.slots.begin(),out.slots.end(),[](const auto& slot){
+        return slot.evidence!=SlotEvidence::Unrecorded;
+    });
+    if(!observed&&!out.nativeEvidence)return out;
+    out.state=SavedStancePositionContextMatches(data,data.value("legend_codes",Json::array()),third,env,position)?
+        SavedStanceBarState::Current:SavedStanceBarState::Retained;
+    return out;
+}
+// Optional saved environments remain visible for explicit empty slots,
+// unresolved selections and archived evidence. Editing and authenticated
+// live rendering retain their separate unconditional environment policy.
+template<class Json> bool SavedStanceEnvironmentVisible(const Json& data,const CompanionProjection& slots,size_t env){
+    if(env>1)return false;
+    for(size_t i=env*2;i<env*2+2;++i)if(slots.Known(i)||slots.Unresolved(i)||slots.values[i])return true;
+    if(ProjectSavedStanceBar(data,0,env,0).state!=SavedStanceBarState::Missing||
+       ProjectSavedStanceBar(data,0,env,1).state!=SavedStanceBarState::Missing)return true;
+    if(data.contains("rev_stance_archive")){
+        const auto& archive=data.at("rev_stance_archive");
+        if(!archive.is_array())return true;
+        for(const auto& row:archive){
+            if(!row.is_object()||!row.contains("environment"))return true;
+            const auto slot=JsonDisplaySlot(row.at("environment"),1);
+            if(slot.evidence==SlotEvidence::Unrecorded||slot.id==env)return true;
+        }
+    }
+    return false;
+}
 template<class Json> bool HasDifferentRecordedPaletteContext(const Json& skills,const Json& legends,uint32_t third){
     const auto issues=RecordedPaletteContextIssues(skills,legends,third);
     return std::any_of(issues.begin(),issues.end(),[](const auto& issue){

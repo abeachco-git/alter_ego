@@ -574,6 +574,31 @@ inline bool SaveParentReferenceDraft(Composable::Document& doc,const std::string
         return true;
     },error);
 }
+// Replacing a Stances reference may discard only the exact automatic
+// Base Build transition, never independently edited configuration. Use the
+// same transition planner as shared/private Base Build edits and the dynamic
+// root ownership map (ordinary Skills fields belong to Revenant Stances).
+inline bool DiscardAutomaticStanceReplacement(Json& edited,const Json& before,
+    const std::array<uint32_t,3>& sourceSpecs,const Composable::LegendEliteContextLookup& context,
+    const Composable::LegendCanonical& canonical){
+    const auto prior=Composable::Split(before),target=Composable::Split(edited);
+    auto sourceBase=prior.at("base_build");
+    if(sourceSpecs!=SkillEdit::ContextSpecializations(sourceBase)){
+        sourceBase["specializations"]=Json::array();
+        for(auto spec:sourceSpecs)sourceBase["specializations"].push_back({{"id",spec}});
+    }
+    Json plan=Json::array();std::string error;
+    if(!AppendBaseStanceTransition(plan,"draft","source",sourceBase,target.at("base_build"),prior.at("legends"),context,canonical,error))
+        return false;
+    const auto& expected=plan.empty()?prior.at("legends"):plan.front().at("after");
+    if(!ExactContent(expected,target.at("legends")))return false;
+    for(const auto& [field,kind]:Composable::RootOwnership()){
+        if(Composable::RootFieldOwner(field,before)!="legends")continue;
+        if(before.contains(field))edited[field]=before.at(field);
+        else edited.erase(field);
+    }
+    return true;
+}
 // A recorded source is evidence for its own staged skill context only.
 // Manual context changes or shared propagation require ordinary admission.
 // Equipment and metadata-only edits do not invalidate the source evidence.
