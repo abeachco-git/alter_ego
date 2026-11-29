@@ -517,6 +517,14 @@ int case_native_editing(int,char**) {
                 if(fullResolve(palette,legend,env,slot)==id)return palette;
             return 0;
         };
+        // Both positions share positive five-role qualification; no
+        // original native evidence is required for a manual candidate.
+        assert(SkillEdit::QualifiedStanceBar(transition,0,0,{1100,1101,1102,1103,1104},fullResolve,canonical,fullReverse,34));
+        assert(SkillEdit::QualifiedStanceBar(transition,0,1,{6100,6103,6101,6102,6104},fullResolve,canonical,fullReverse,34));
+        assert(SkillEdit::QualifiedStanceBar(transition,1,1,{4200,4202,4201,4203,4204},fullResolve,canonical,fullReverse,34));
+        assert(!SkillEdit::QualifiedStanceBar(transition,0,1,{1100,1101,1102,1103,1104},fullResolve,canonical,fullReverse,34));
+        assert(!SkillEdit::QualifiedStanceBar(transition,0,1,{6104,6101,6102,6103,6100},fullResolve,canonical,fullReverse,34));
+        assert(!SkillEdit::QualifiedStanceBar(transition,0,2,{6100,6101,6102,6103,6104},fullResolve,canonical,fullReverse,34));
         auto configured=transition;
         assert(!SkillEdit::ConfigureActiveStanceBar(configured,0,{1100,1101,1101,1103,1104},fullResolve,canonical,fullReverse,34));
         assert(!SkillEdit::ConfigureActiveStanceBar(configured,0,{1100,2101,1102,1103,1104},fullResolve,canonical,fullReverse,34));
@@ -531,6 +539,16 @@ int case_native_editing(int,char**) {
         assert(!Composable::ValidateEditedRevenantContext(graph,configuredGraph,context,canonical,error,fullResolve));
         auto configuredFromTransition=graph;Composable::Find(configuredFromTransition,"legends",stance)->data=transition;
         assert(Composable::ValidateEditedRevenantContext(configuredFromTransition,configuredGraph,context,canonical,error,fullResolve,fullReverse));
+        // Configure a new bar and reorder other recorded groups in one draft.
+        auto combined=configured;
+        assert(SkillEdit::ReorderRecordedStanceUtilities(combined,1,false,{1,0,2},fullResolve,canonical,fullReverse,34));
+        assert(SkillEdit::ReorderRecordedStanceUtilities(combined,1,true,{2,0,1},fullResolve,canonical,fullReverse,34));
+        auto combinedGraph=graph;Composable::Find(combinedGraph,"legends",stance)->data=combined;
+        assert(Composable::ValidateEditedRevenantContext(graph,combinedGraph,context,canonical,error,fullResolve,fullReverse));
+        assert(Composable::ValidateEditedRevenantContext(configuredFromTransition,combinedGraph,context,canonical,error,fullResolve,fullReverse));
+        auto forgedCombined=combined;forgedCombined["aquatic_skills"]["heal"]=999;
+        Composable::Find(combinedGraph,"legends",stance)->data=forgedCombined;
+        assert(!Composable::ValidateEditedRevenantContext(graph,combinedGraph,context,canonical,error,fullResolve,fullReverse));
         auto fabricated=configured;fabricated["rev_active_palettes"][0]={100,1100,1,6,34};
         Composable::Find(configuredGraph,"legends",stance)->data=fabricated;
         assert(!Composable::ValidateEditedRevenantContext(graph,configuredGraph,context,canonical,error,fullResolve,fullReverse));
