@@ -20,10 +20,10 @@ std::string ExactFingerprint(const Json& data) {
 bool ExactContent(const Json& a,const Json& b) {return a.dump()==b.dump();}
 
 namespace {
-void ValidateSnapshot(const Snapshot& snapshot,bool current=true) {
+void ValidateSnapshot(const Snapshot& snapshot) {
     std::string error;
     if(!Composable::Validate(snapshot.loadouts,error)||
-       (current&&!Composable::ValidateCurrentCompanionOwnership(snapshot.loadouts,error)))
+       !Composable::ValidateCurrentCompanionOwnership(snapshot.loadouts,error))
         throw Database::Error(SQLITE_CONSTRAINT,error);
     std::set<std::string> fashion;
     for(const auto& look:snapshot.fashion) {
@@ -47,37 +47,19 @@ bool SameLoadout(const Loadout& a,const Loadout& b) {
 }
 }
 
-Repository::Repository(const std::string& path,Database::Connection::OpenMode mode,Fingerprint fingerprint,bool verify,std::int64_t backedUpV4Revision)
-    :db_(path,mode),fingerprint_(std::move(fingerprint)) {
-    const auto id=db_.Scalar("PRAGMA application_id");
-    const auto version=db_.Scalar("PRAGMA user_version");
-    if(mode==Database::Connection::OpenMode::Existing && (id!=kApplicationId||version<=0))
-        throw Database::Error(SQLITE_NOTADB,"Existing library is not an initialized Alter Ego database");
-    if(id==kApplicationId&&version>=4&&version<kSchemaVersion&&
-        (version!=4||backedUpV4Revision>=0)){
-        UpgradeBackedUpLibrary(static_cast<int>(version),backedUpV4Revision);return;
-    }
-    if(id==kApplicationId&&version>0&&version!=kSchemaVersion)
-        throw Database::Error(SQLITE_NOTADB,"Archive experimental library.db and migrate the original v2 library; schema is not supported.");
-    if(id==kApplicationId&&version==kSchemaVersion) {
-        if(verify) db_.Verify();
-    } else Database::Migrate(db_,kApplicationId,kSchemaVersion,[&](Database::Connection& db,int v){
-        if(v==7&&backedUpV4Revision>=0&&db.Scalar("SELECT revision FROM library_state WHERE singleton=1")!=backedUpV4Revision)
-            throw Database::Error(SQLITE_BUSY,"Library changed after schema backup; reopen.");
-        UpgradeSchema(db,v);
-    });
+Repository::Repository(const std::string& path,Database::Connection::OpenMode mode,Fingerprint fingerprint,bool verify)
+    :db_(path,mode,Database::Connection::ExpectedSchema{kApplicationId,kSchemaVersion,verify}),
+     fingerprint_(std::move(fingerprint)) {
+    if(db_.Scalar("PRAGMA application_id")==0)
+        Database::Migrate(db_,kApplicationId,kSchemaVersion,CreateSchema);
 }
 Snapshot Repository::ReadUnlocked() {
     Snapshot snapshot;
-    const auto schema=db_.Scalar("PRAGMA user_version");
-    const bool provenance=schema>=6;
     snapshot.revision=db_.Scalar("SELECT revision FROM library_state WHERE singleton=1");
     {
-        auto q=db_.Prepare(schema>=7?
-            "SELECT kind,id,name,fingerprint,name_origin FROM components ORDER BY kind,ordinal,id":
-            "SELECT kind,id,name,fingerprint,0 FROM components ORDER BY kind,ordinal,id");
+        auto q=db_.Prepare("SELECT kind,id,name,fingerprint,name_origin FROM components ORDER BY kind,ordinal,id");
         while(q.Step()) {
-            const auto kind=q.Text(0); Component c{q.Text(1),q.Text(2),ReadPayload(db_,kind,q.Text(1),schema>=9,schema>=11)};
+            const auto kind=q.Text(0); Component c{q.Text(1),q.Text(2),ReadPayload(db_,kind,q.Text(1))};
             const auto nameOrigin=q.Integer(4);
             if(nameOrigin<0||nameOrigin>3)throw Database::Error(SQLITE_CORRUPT,"Invalid component name provenance");
             c.nameOrigin=static_cast<Composable::NameOrigin>(nameOrigin);
@@ -90,12 +72,12 @@ Snapshot Repository::ReadUnlocked() {
     }
     {
         auto q=db_.Prepare("SELECT id,name,notes,weight,origin,source_character,source_tab,complete,created,visibility_flags,extension_json FROM fashion ORDER BY ordinal,id");
-        while(q.Step()) snapshot.fashion.push_back(ReadFashion(db_,q,provenance));
+        while(q.Step()) snapshot.fashion.push_back(ReadFashion(db_,q));
     }
     {
         auto q=db_.Prepare(("SELECT id,fashion_id,modes_present,equipment_set_id,"+Select(metadataFields)+
             " FROM loadouts ORDER BY ordinal,id").c_str());
-        while(q.Step()) snapshot.loadouts.loadouts.push_back(ReadLoadout(db_,q,provenance));
+        while(q.Step()) snapshot.loadouts.loadouts.push_back(ReadLoadout(db_,q));
     }
     {
         auto q=db_.Prepare("SELECT id,name FROM equipment_sets ORDER BY ordinal,id");
@@ -107,19 +89,7 @@ Snapshot Repository::ReadUnlocked() {
             snapshot.loadouts.equipment_sets.push_back(std::move(set));
         }
     }
-    if(schema<10){
-        // Historical Revenant conversion was explicitly retired. Detect even
-        // unused records before a protected rebuild can touch existing tables.
-        for(const auto& [kind,parts]:snapshot.loadouts.components)for(const auto& part:parts){
-            const auto profession=Composable::StoredSkillsProfession(part.data);
-            const bool unresolvedRevEvidence=kind=="skills"&&profession.empty()&&
-                (part.data.contains("rev_active_palettes")||part.data.contains("rev_inactive_context")||
-                 part.data.contains("inactive_rev_skills"));
-            if(kind=="legends"||((kind=="base_build"||kind=="skills")&&profession=="Revenant")||unresolvedRevEvidence)
-                throw Database::Error(SQLITE_CONSTRAINT,"Historical Revenant record '"+part.name+"' requires review before the Stances schema upgrade; original library retained.");
-        }
-    }
-    ValidateSnapshot(snapshot,schema>=8);
+    ValidateSnapshot(snapshot);
     return snapshot;
 }
 Snapshot Repository::Read() {
@@ -210,74 +180,6 @@ std::int64_t Repository::CommitUnlocked(const Snapshot& before,const Snapshot& a
     if(changed) db_.Exec("UPDATE library_state SET revision=revision+1 WHERE singleton=1");
     auto revision=db_.Scalar("SELECT revision FROM library_state WHERE singleton=1");
     return revision;
-}
-// Rebuild old kind CHECK constraints and graph in one rollback-journal
-// transaction. Foreign keys are disabled for the rebuild only, explicitly
-// verified before commit, and re-enabled before returning.
-void Repository::UpgradeBackedUpLibrary(int version,std::int64_t expectedRevision) {
-    db_.Verify();db_.Exec("PRAGMA foreign_keys=OFF");
-    try {
-        Database::Transaction tx(db_);
-        const auto before=ReadUnlocked();
-        if(expectedRevision>=0&&before.revision!=expectedRevision)
-            throw Database::Error(SQLITE_BUSY,"Library changed after schema backup; reopen.");
-        auto after=before;std::string error;
-        if((version==4&&!Composable::NormalizeAquatic(after.loadouts,error))||
-           !Composable::NormalizeCompanions(after.loadouts,error))
-            throw Database::Error(SQLITE_CONSTRAINT,error);
-        const bool graphChanged=version==4||
-            !ExactContent(Composable::ToJson(before.loadouts),Composable::ToJson(after.loadouts));
-        if(version>=6)db_.Exec("DROP TABLE loadout_source_identity;DROP TABLE fashion_character_identity;");
-        db_.Exec(R"SQL(
-DROP TABLE loadout_components;
-DROP TABLE loadout_game_modes;
-DROP TABLE loadouts;
-DROP TABLE equipment_set_components;
-DROP TABLE equipment_sets;
-DROP TABLE fashion_characters;
-DROP TABLE fashion_dyes;
-DROP TABLE fashion_skins;
-DROP TABLE fashion;
-DROP TABLE infusion_stats;
-DROP TABLE infusion_requirements;
-DROP TABLE gear_infusion_attributes;
-DROP TABLE gear_infusion_ids;
-DROP TABLE gear_slots;
-DROP TABLE IF EXISTS stance_context_archive;
-DROP TABLE IF EXISTS stance_context_state;
-DROP TABLE utility_skills;
-DROP TABLE skill_bars;
-DROP TABLE build_choices;
-DROP TABLE build_traits;
-DROP TABLE build_specializations;
-DROP TABLE component_payloads;
-DROP TABLE components;
-DROP TABLE library_state;
-)SQL");
-        UpgradeSchema(db_,5);
-        UpgradeSchema(db_,6);
-        UpgradeSchema(db_,7);
-        UpgradeSchema(db_,8);
-        UpgradeSchema(db_,9);
-        UpgradeSchema(db_,10);
-        UpgradeSchema(db_,11);
-        UpgradeSchema(db_,12);
-        db_.Exec("PRAGMA user_version=12");
-        Snapshot empty;
-        CommitUnlocked(empty,after);
-        Run(db_,"UPDATE library_state SET revision=? WHERE singleton=1",{before.revision+(graphChanged?1:0)});
-        const auto actual=ReadUnlocked();
-        if(!ExactContent(Composable::ToJson(actual.loadouts),Composable::ToJson(after.loadouts))||
-           actual.fashion.size()!=after.fashion.size())
-            throw Database::Error(SQLITE_CONSTRAINT,"Library schema round-trip failed");
-        for(size_t i=0;i<after.fashion.size();++i)
-            if(!ExactContent(Fashion::ToJson(actual.fashion[i]),Fashion::ToJson(after.fashion[i])))
-                throw Database::Error(SQLITE_CONSTRAINT,"Fashion schema round-trip failed");
-        db_.Verify();tx.Commit();
-    } catch(...) {db_.Exec("PRAGMA foreign_keys=ON");throw;}
-    db_.Exec("PRAGMA foreign_keys=ON");
-    if(db_.Scalar("PRAGMA foreign_keys")!=1)
-        throw Database::Error(SQLITE_ERROR,"Foreign key enforcement unavailable");
 }
 std::vector<Match> Repository::ExactMatches(const std::string& kind,const Json& data) {
     if(!Composable::IsKind(kind)||!data.is_object())

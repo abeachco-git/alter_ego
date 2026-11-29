@@ -16,17 +16,13 @@ enum class Type { Integer, Text, Boolean };
 struct Field { const char* key; const char* column; Type type; };
 using Fields = std::vector<Field>;
 
-inline const Fields rootFieldsV8 = {
+inline const Fields rootFields = {
     {"profession","profession",Type::Text},
     {"rune_name","rune_name",Type::Text},{"rune_id","rune_id",Type::Integer},
     {"relic_name","relic_name",Type::Text},{"relic_id","relic_id",Type::Integer},
     {"infusion_summary_present","infusion_summary_present",Type::Boolean},
-    {"infusion_ar_total","infusion_ar_total",Type::Integer}};
-inline const Fields rootFields=[]{
-    auto fields=rootFieldsV8;
-    fields.push_back({"skills_elite_id","skills_elite_id",Type::Integer});
-    return fields;
-}();
+    {"infusion_ar_total","infusion_ar_total",Type::Integer},
+    {"skills_elite_id","skills_elite_id",Type::Integer}};
 inline const Fields specFields = {{"id","spec_id",Type::Integer}};
 inline const Fields barFields = {{"heal","heal",Type::Integer},{"elite","elite",Type::Integer}};
 inline const Fields gearFields = {
@@ -263,16 +259,16 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
             {kind,c.id,it.key(),it.value().get<std::int64_t>()});
 }
 
-inline Json ReadPayload(Connection& db,const std::string& kind,const std::string& id,bool qualified=true,bool contextual=true) {
+inline Json ReadPayload(Connection& db,const std::string& kind,const std::string& id) {
     const Keys key={kind,id};
-    const auto& fields=qualified?rootFields:rootFieldsV8;
+    const auto& fields=rootFields;
     auto q=db.Prepare(("SELECT flags,"+Select(fields)+
         " FROM component_payloads WHERE kind=? AND component_id=?").c_str());
     BindKeys(q,key);
     if(!q.Step()) throw Database::Error(SQLITE_CORRUPT,"Component payload missing");
     const auto flags=q.Integer(0); Json root=DecodeFields(q,1,fields);
     if(q.Step()) throw Database::Error(SQLITE_CORRUPT,"Duplicate component payload");
-    if(contextual&&kind=="legends"){
+    if(kind=="legends"){
         if(root.contains("rev_unresolved")||root.contains("rev_stance_archive"))
             throw Database::Error(SQLITE_CORRUPT,"Conflicting contextual Stances storage");
         auto state=db.Prepare("SELECT unresolved_mask FROM stance_context_state WHERE kind=? AND component_id=?");
@@ -393,11 +389,11 @@ inline void WriteLoadout(Connection& db,const Composable::Loadout& l,size_t ordi
         Run(db,"INSERT INTO loadout_components VALUES(?,?,?)",{l.id,ref.first,ref.second});
 }
 
-inline Composable::Loadout ReadLoadout(Connection& db,Statement& q,bool provenance=true) {
+inline Composable::Loadout ReadLoadout(Connection& db,Statement& q) {
     Composable::Loadout l; l.id=q.Text(0); l.fashion_id=q.Text(1);
     l.equipment_set_id=q.Text(3);
     l.metadata=DecodeFields(q,4,metadataFields); l.metadata["id"]=l.id;
-    if(provenance){
+    {
         auto p=db.Prepare("SELECT account,character,created,profession,race FROM loadout_source_identity WHERE loadout_id=?");
         BindKeys(p,{l.id});
         if(p.Step()){
@@ -462,7 +458,7 @@ inline void WriteFashion(Connection& db,const Fashion::Look& l,size_t ordinal) {
     }
     WriteStrings(db,"INSERT INTO fashion_characters VALUES(?,?,?)",{l.id},Json(l.characters));
 }
-inline Fashion::Look ReadFashion(Connection& db,Statement& q,bool provenance=true) {
+inline Fashion::Look ReadFashion(Connection& db,Statement& q) {
     Fashion::Look l; l.id=q.Text(0);l.name=q.Text(1);l.notes=q.Text(2);
     l.weight=q.Text(3);l.origin=q.Text(4);l.source_character=q.Text(5);
     l.source_tab=static_cast<int>(q.Integer(6));l.complete=q.Integer(7)!=0;
@@ -487,7 +483,7 @@ inline Fashion::Look ReadFashion(Connection& db,Statement& q,bool provenance=tru
     l.wardrobe_link=ChatLink::EncodeWardrobe(w);
     l.characters=ReadList(db,"SELECT ordinal,character FROM fashion_characters WHERE fashion_id=? ORDER BY ordinal",
                           {l.id},Type::Text).get<std::vector<std::string>>();
-    if(provenance){
+    {
         auto p=db.Prepare("SELECT role,ordinal,account,character,created,profession,race FROM fashion_character_identity WHERE fashion_id=? ORDER BY role,ordinal");
         BindKeys(p,{l.id});
         while(p.Step()){

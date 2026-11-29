@@ -10,6 +10,17 @@
 namespace AlterEgo::Storage {
 inline constexpr int kAccountRegistryApplicationId=0x41454143;
 inline constexpr int kAccountRegistrySchemaVersion=8;
+// Reserved independent Storage Rev 1 identities. Experimental owners keep
+// their existing IDs until converted; never reinterpret those files.
+namespace Rev1 {
+inline constexpr int AccountsApplicationId=0x41453141; // AE1A
+inline constexpr int SettingsApplicationId=0x41453153; // AE1S
+inline constexpr int LibraryApplicationId=0x4145314c; // AE1L
+inline constexpr int PublicApplicationId=0x41453150; // AE1P
+inline constexpr int AccountCacheApplicationId=0x41453143; // AE1C
+inline constexpr int MarketApplicationId=0x4145314d; // AE1M
+inline constexpr int SchemaVersion=1;
+}
 struct Paths {
     explicit Paths(const std::string& root) : base(std::filesystem::u8path(root)) {}
     std::filesystem::path base;
@@ -18,7 +29,11 @@ struct Paths {
     std::filesystem::path CacheDirectory() const { return base/"cache"; }
     std::filesystem::path Accounts() const { return ConfigDirectory()/"accounts.db"; }
     std::filesystem::path Library() const { return LibraryDirectory()/"library.db"; }
-    std::filesystem::path Cache() const { return CacheDirectory()/"cache.db"; }
+    std::filesystem::path Cache() const { return CacheDirectory()/"cache.db"; } // experimental mixed owner
+    std::filesystem::path Settings() const { return ConfigDirectory()/"settings.db"; }
+    std::filesystem::path PublicCache() const { return CacheDirectory()/"public.db"; }
+    std::filesystem::path AccountCache() const { return CacheDirectory()/"account.db"; }
+    std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }
     std::filesystem::path Migration() const { return base/"backups"/"migration"; }
     std::filesystem::path Recovery() const { return base/"backups"/"recovery"; }
     std::filesystem::path CacheQuarantine() const { return base/"backups"/"cache-quarantine"; }

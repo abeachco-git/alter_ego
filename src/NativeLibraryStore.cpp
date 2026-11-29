@@ -101,18 +101,7 @@ void VerifySnapshot(const Snapshot& actual,const Snapshot& expected) {
 Snapshot OpenOrMigrate(const Paths& paths) {
     const auto target=paths.Library();
     if(Exists(target)) {
-        std::int64_t backupRevision=-1;
-        {
-            Database::Connection source(target.u8string(),Mode::ReadOnly);
-            const auto version=source.Scalar("PRAGMA user_version");
-            if(source.Scalar("PRAGMA application_id")==kApplicationId&&(version>=4&&version<kSchemaVersion)) {
-                const auto backup=CreateUniqueDirectory(paths.Migration(),"sqlite-v"+std::to_string(version)+"-")/"library.db";
-                Database::Connection out(backup.u8string(),Mode::Create);
-                source.BackupTo(out);
-                backupRevision=out.Scalar("SELECT revision FROM library_state WHERE singleton=1");
-            }
-        }
-        Repository db(target.u8string(),Mode::Existing,ExactFingerprint,true,backupRevision);
+        Repository db(target.u8string(),Mode::Existing);
         return db.Read();
     }
     // Experimental storage cannot be mistaken for the user's original library.
@@ -259,9 +248,8 @@ bool Store::Backup(const std::string& destination,std::string& error) {
         Scratch stage(target.has_parent_path()?target.parent_path():fs::current_path());
         const auto candidate=stage.path/"backup.db";
         {
-            Database::Connection src(Paths(directory_).Library().u8string(),Mode::Existing);
-            if(src.Scalar("PRAGMA application_id")!=kApplicationId)
-                throw std::runtime_error("Invalid source database");
+            Database::Connection src(Paths(directory_).Library().u8string(),Mode::ReadOnly,
+                Database::Connection::ExpectedSchema{kApplicationId,kSchemaVersion});
             Database::Connection out(candidate.u8string(),Mode::Create);
             src.BackupTo(out);
         }

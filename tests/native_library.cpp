@@ -19,36 +19,6 @@ struct Scratch {
     ~Scratch(){std::error_code ec;std::filesystem::remove_all(dir,ec);}
     std::string db() const {return (dir/"library.db").u8string();}
 };
-// Build the actual v9 CHECK constraint, not just a downgraded version flag.
-void RestoreV9SkillTables(DB::Connection& db){
-    DB::Transaction tx(db);
-    db.Exec(R"SQL(
-CREATE TEMP TABLE old_bars AS SELECT * FROM skill_bars;
-CREATE TEMP TABLE old_utilities AS SELECT * FROM utility_skills;
-DROP TABLE utility_skills;
-DROP TABLE skill_bars;
-CREATE TABLE skill_bars(
-    kind TEXT NOT NULL CHECK(kind='skills'), component_id TEXT NOT NULL,
-    bar TEXT NOT NULL CHECK(bar IN ('skills','aquatic_skills')),
-    utilities_present INTEGER NOT NULL, heal INTEGER, elite INTEGER,
-    extension_json TEXT NOT NULL,
-    PRIMARY KEY(kind,component_id,bar),
-    FOREIGN KEY(kind,component_id) REFERENCES component_payloads(kind,component_id) ON DELETE CASCADE
-) STRICT;
-CREATE TABLE utility_skills(
-    kind TEXT NOT NULL, component_id TEXT NOT NULL, bar TEXT NOT NULL,
-    ordinal INTEGER NOT NULL CHECK(ordinal>=0), skill_id INTEGER NOT NULL,
-    PRIMARY KEY(kind,component_id,bar,ordinal),
-    FOREIGN KEY(kind,component_id,bar) REFERENCES skill_bars(kind,component_id,bar) ON DELETE CASCADE
-) STRICT;
-INSERT INTO skill_bars SELECT * FROM old_bars;
-INSERT INTO utility_skills SELECT * FROM old_utilities;
-DROP TABLE old_bars;
-DROP TABLE old_utilities;
-PRAGMA user_version=9;
-)SQL");
-    db.Verify();tx.Commit();
-}
 }
 int case_native_library(int,char**) {
     Scratch tmp;
@@ -105,119 +75,36 @@ int case_native_library(int,char**) {
         assert(!C::StoredSkillsElite(C::Find(restored.loadouts,"skills","unknown")->data));
         assert(!C::SkillSelectionPayload(C::Find(restored.loadouts,"skills","standalone")->data).contains("skills_elite_id"));
     }
-    // Real v9 schema: preserve non-Revenant graph, shared/unused records,
-    // exact names, extensions, Fashion and revision; reject stale backup.
+    // Clean Rev 1: shared and unused identities, exact manual names, unknown
+    // extensions, Fashion, revision and stale-edit rejection survive reopen.
     {
-        Scratch old;auto prior=expected;
-        assert(C::DuplicateLoadout(prior.loadouts,"first","shared-v9","Shared",100,error));
+        Scratch fresh;auto prior=expected;
+        assert(C::DuplicateLoadout(prior.loadouts,"first","shared-rev1","Shared",100,error));
         auto unused=prior.loadouts.components.at("skills").front();
-        unused.id="unused-v9";unused.name="Manual unused";unused.nameOrigin=C::NameOrigin::Manual;
+        unused.id="unused-rev1";unused.name="Manual unused";unused.nameOrigin=C::NameOrigin::Manual;
         unused.data["future"]=Json::array({3,1,2});
         prior.loadouts.components["skills"].push_back(unused);
+        Native::Snapshot empty;
         {
-            Native::Repository repo(old.db(),DB::Connection::OpenMode::Create);
-            assert(repo.Commit(repo.Read(),prior)==1);
+            Native::Repository repo(fresh.db(),DB::Connection::OpenMode::Create);
+            empty=repo.Read();assert(empty.revision==0);
+            assert(repo.Commit(empty,prior)==1);
         }
         {
-            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-            RestoreV9SkillTables(db);
+            DB::Connection db(fresh.db(),DB::Connection::OpenMode::ReadOnly);
+            assert(db.Scalar("PRAGMA application_id")==Native::kApplicationId);
+            assert(db.Scalar("PRAGMA user_version")==1);
+            assert(db.Scalar("SELECT count(*) FROM pragma_table_info('components') WHERE name='name_origin'")==1);
+            assert(db.Scalar("SELECT count(*) FROM pragma_table_info('component_payloads') WHERE name='skills_elite_id'")==1);
+            db.Verify();
         }
+        Native::Repository reopened(fresh.db(),DB::Connection::OpenMode::Existing);
+        const auto actual=reopened.Read();
+        assert(actual.revision==1&&C::ToJson(actual.loadouts)==C::ToJson(prior.loadouts));
+        assert(AlterEgo::Fashion::ToJson(actual.fashion.front())==AlterEgo::Fashion::ToJson(prior.fashion.front()));
         bool stale=false;
-        try{Native::Repository invalid(old.db(),DB::Connection::OpenMode::Existing,Native::ExactFingerprint,true,999);}
-        catch(const DB::Error&){stale=true;}
-        assert(stale);
-        {
-            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-            assert(db.Scalar("PRAGMA user_version")==9);
-            assert(db.Scalar("SELECT revision FROM library_state WHERE singleton=1")==1);
-        }
-        {
-            Native::Repository migrated(old.db(),DB::Connection::OpenMode::Existing,Native::ExactFingerprint,true,1);
-            const auto actual=migrated.Read();
-            assert(actual.revision==1&&C::ToJson(actual.loadouts)==C::ToJson(prior.loadouts));
-            assert(AlterEgo::Fashion::ToJson(actual.fashion.front())==AlterEgo::Fashion::ToJson(prior.fashion.front()));
-        }
-        Native::Repository reopened(old.db(),DB::Connection::OpenMode::Existing);
-        assert(C::ToJson(reopened.Read().loadouts)==C::ToJson(prior.loadouts));
-    }
-    // Unexpected historical Revenant records are never converted or removed.
-    {
-        Scratch old;auto prior=expected;
-        {
-            Native::Repository repo(old.db(),DB::Connection::OpenMode::Create);
-            assert(repo.Commit(repo.Read(),prior)==1);
-        }
-        {
-            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-            RestoreV9SkillTables(db);
-            for(const auto* kind:{"base_build","skills"}){
-                auto* part=C::Find(prior.loadouts,kind,prior.loadouts.loadouts.front().refs.at(kind));
-                part->data["profession"]="Revenant";
-                auto payload=db.Prepare("UPDATE component_payloads SET profession='Revenant' WHERE kind=? AND component_id=?");
-                payload.Bind(1,std::string(kind));payload.Bind(2,part->id);payload.Execute();
-                auto fingerprint=db.Prepare("UPDATE components SET fingerprint=? WHERE kind=? AND id=?");
-                fingerprint.Bind(1,Native::ExactFingerprint(part->data));fingerprint.Bind(2,std::string(kind));fingerprint.Bind(3,part->id);fingerprint.Execute();
-            }
-        }
-        bool rejected=false;
-        try{Native::Repository invalid(old.db(),DB::Connection::OpenMode::Existing,Native::ExactFingerprint,true,1);}
-        catch(const DB::Error& e){rejected=std::string(e.what()).find("Historical Revenant record")!=std::string::npos;}
-        assert(rejected);
-        DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==9);
-        assert(db.Scalar("SELECT revision FROM library_state WHERE singleton=1")==1);
-        assert(db.Scalar("SELECT count(*) FROM component_payloads WHERE profession='Revenant'")==2);
-        db.Verify();
-    }
-    // Exercise a populated v7 companion migration. Use the old ownership
-    // representation via direct relational rows and exact old fingerprint,
-    // then check backed-up migration, shared identities and flat round-trip.
-    {
-        Scratch old;
-        auto prior=expected;
-        // Schema v7 predates independent Skills profession ownership.
-        for(auto& skill:prior.loadouts.components["skills"])skill.data.erase("profession");
-        const auto baseId=prior.loadouts.loadouts[0].refs.at("base_build");
-        auto* base=C::Find(prior.loadouts,"base_build",baseId);
-        base->data["profession"]="Ranger";base->data.erase("pets");
-        prior.loadouts.loadouts[0].metadata.erase("source_identity");
-        prior.loadouts.loadouts[0].metadata.erase("source_character");
-        {
-            Native::Repository repo(old.db(),DB::Connection::OpenMode::Create);
-            assert(repo.Commit(repo.Read(),prior)==1);
-        }
-        base->data["pets"]={1,2,3,4};
-        {
-            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-            db.Exec("PRAGMA user_version=7");
-            auto q=db.Prepare("UPDATE components SET fingerprint=? WHERE kind='base_build' AND id=?");
-            q.Bind(1,Native::ExactFingerprint(base->data));q.Bind(2,baseId);q.Step();
-            auto flags=db.Prepare("UPDATE component_payloads SET flags=flags|2 WHERE kind='base_build' AND component_id=?");
-            flags.Bind(1,baseId);flags.Step();
-            for(int i=0;i<4;++i){
-                auto row=db.Prepare("INSERT INTO build_choices VALUES('base_build',?,'pets',?,?)");
-                row.Bind(1,baseId);row.Bind(2,static_cast<std::int64_t>(i));row.Bind(3,static_cast<std::int64_t>(i+1));row.Step();
-            }
-        }
-        Json before;assert(C::ToLegacy(prior.loadouts,before,error));
-        // Stale recovery evidence must reject the migration without altering
-        // old schema, revision or raw companion records.
-        bool staleBackup=false;
-        try{Native::Repository stale(old.db(),DB::Connection::OpenMode::Existing,Native::ExactFingerprint,true,999);}
-        catch(const DB::Error&){staleBackup=true;}
-        assert(staleBackup);
-        {
-            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-            assert(db.Scalar("PRAGMA user_version")==7);
-            assert(db.Scalar("SELECT revision FROM library_state WHERE singleton=1")==1);
-            assert(db.Scalar("SELECT count(*) FROM build_choices WHERE kind='base_build' AND field='pets'")==4);
-        }
-        Native::Repository migrated(old.db(),DB::Connection::OpenMode::Existing);
-        const auto actual=migrated.Read();
-        assert(actual.revision==2&&actual.loadouts.loadouts[0].refs.count("pets"));
-        assert(C::Find(actual.loadouts,"base_build",baseId));
-        Json after;assert(C::ToLegacy(actual.loadouts,after,error)&&before==after);
-        assert(C::ValidateCurrentCompanionOwnership(actual.loadouts,error));
+        try{reopened.Commit(empty,prior);}catch(const DB::Error&){stale=true;}
+        assert(stale&&reopened.Read().revision==1);
     }
     // Both companion types retain typed ordering, optional presence, unknown
     // fields and independent identities through native persistence and the
@@ -484,8 +371,8 @@ int case_native_library(int,char**) {
         assert(AlterEgo::ChatLink::DecodeBuild("[&DQk=]",partial));
         assert(!partial.companion_choices_known&&!AlterEgo::RecordedInactiveLegendPalettes(partial));
     }
-    // A populated v5 library migrates without losing legacy labels, content
-    // or revision. The two new typed tables are additive.
+    // Absent optional provenance round-trips in Rev 1; an explicit later edit
+    // adds verified identity without changing unrelated payloads.
     {
         Scratch old;
         Native::Snapshot prior=expected;
@@ -494,10 +381,6 @@ int case_native_library(int,char**) {
         {
             Native::Repository repo(old.db(),DB::Connection::OpenMode::Create);
             assert(repo.Commit(repo.Read(),prior)==1);
-        }
-        {
-            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-            db.Exec("DROP TABLE loadout_source_identity;DROP TABLE fashion_character_identity;ALTER TABLE components DROP COLUMN name_origin;PRAGMA user_version=5;");
         }
         {
             Native::Repository migrated(old.db(),DB::Connection::OpenMode::Existing);
@@ -510,7 +393,7 @@ int case_native_library(int,char**) {
             assert(AlterEgo::Fashion::ToJson(actual.fashion[0])==AlterEgo::Fashion::ToJson(look));
         }
     }
-    // v6 names are protected regardless of their spelling. New provenance
+    // Unknown names are protected regardless of their spelling. Name provenance
     // is persisted independently of exact payload/fingerprint and survives
     // repository reopen, including a name-origin-only revision.
     {
@@ -519,10 +402,6 @@ int case_native_library(int,char**) {
         {
             Native::Repository repo(old.db(),DB::Connection::OpenMode::Create);
             assert(repo.Commit(repo.Read(),prior)==1);
-        }
-        {
-            DB::Connection db(old.db(),DB::Connection::OpenMode::Existing);
-            db.Exec("ALTER TABLE components DROP COLUMN name_origin;PRAGMA user_version=6;");
         }
         {
             Native::Repository migrated(old.db(),DB::Connection::OpenMode::Existing);

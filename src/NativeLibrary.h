@@ -29,8 +29,7 @@ class Repository {
 public:
     using Fingerprint = std::function<std::string(const Composable::Json&)>;
     explicit Repository(const std::string& utf8Path, Database::Connection::OpenMode mode,
-                        Fingerprint fingerprint = ExactFingerprint, bool verify = true,
-                        std::int64_t backedUpV4Revision = -1);
+                        Fingerprint fingerprint = ExactFingerprint, bool verify = true);
     Repository(const Repository&) = delete;
     Repository& operator=(const Repository&) = delete;
 
@@ -46,7 +45,6 @@ private:
     Fingerprint fingerprint_;
     Snapshot ReadUnlocked();
     std::int64_t CommitUnlocked(const Snapshot& before,const Snapshot& after);
-    void UpgradeBackedUpLibrary(int version,std::int64_t expectedRevision);
 };
 
 } // namespace AlterEgo::NativeLibrary

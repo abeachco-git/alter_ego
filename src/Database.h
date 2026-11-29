@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 #include <algorithm>
+#include <filesystem>
+#include <optional>
 
 namespace AlterEgo::Database {
 
@@ -102,7 +104,13 @@ class Connection {
     sqlite3* db_ = nullptr;
 public:
     enum class OpenMode { Existing, Create, ReadOnly };
-    explicit Connection(const std::string& utf8Path, OpenMode mode) {
+    // Opt-in exact schema preflight for clean baseline owners. Check before
+    // configuring a writable journal; never adopt an existing blank file.
+    struct ExpectedSchema { int applicationId; int version; bool verify = true; };
+    explicit Connection(const std::string& utf8Path, OpenMode mode,
+                        std::optional<ExpectedSchema> expected = std::nullopt) {
+        const bool mayInitialize = expected && mode == OpenMode::Create &&
+            !std::filesystem::exists(std::filesystem::u8path(utf8Path));
         const int flags = SQLITE_OPEN_NOMUTEX |
             (mode == OpenMode::ReadOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
             (mode == OpenMode::Create ? SQLITE_OPEN_CREATE : 0);
@@ -116,6 +124,19 @@ public:
             Exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
             if (Scalar("PRAGMA foreign_keys") != 1)
                 throw Error(SQLITE_ERROR, "Foreign key enforcement unavailable");
+            if (expected) {
+                if (expected->applicationId <= 0 || expected->version <= 0)
+                    throw Error(SQLITE_MISUSE, "Invalid expected database schema");
+                const auto id = Scalar("PRAGMA application_id");
+                const auto version = Scalar("PRAGMA user_version");
+                if (id == expected->applicationId && version == expected->version) {
+                    if (expected->verify) Verify();
+                } else if (!(mayInitialize && id == 0 && version == 0 &&
+                             Scalar("SELECT count(*) FROM sqlite_schema") == 0)) {
+                    throw Error(SQLITE_NOTADB,
+                        "Unexpected database identity or schema version; archive/reset manually. Existing database retained.");
+                }
+            }
             if (mode == OpenMode::ReadOnly) {
                 Exec("PRAGMA query_only=ON");
                 return;

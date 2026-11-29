@@ -76,9 +76,10 @@ int case_native_migration(int,char**) {
     Native::Repository recovery(backup.u8string(),DB::Connection::OpenMode::Existing);
     assert(recovery.Read().loadouts.loadouts.empty());store.Close();
 
-    // Existing v4 graph split aquatic fields across physical and upgrade components.
-    const auto v4root=scratch.dir/"v4";Native::Paths v4paths(v4root.u8string());
-    fs::create_directories(v4paths.Library().parent_path());
+    // Keep exact flat aquatic conversion coverage independently of discarded
+    // experimental SQLite migrations; persist the resulting current graph.
+    const auto waterRoot=scratch.dir/"water";Native::Paths waterPaths(waterRoot.u8string());
+    fs::create_directories(waterPaths.Library().parent_path());
     Native::Snapshot old;assert(Native::SplitLegacyExact(legacy,old.loadouts,error));
     const auto refs=old.loadouts.loadouts.front().refs;
     C::Find(old.loadouts,"trinkets",refs.at("trinkets"))->data["gear"]["HelmAquatic"]={{"stat_id",1},{"future","retain"}};
@@ -90,59 +91,46 @@ int case_native_migration(int,char**) {
     for(auto& l:old.loadouts.loadouts){l.equipment_set_id="mixed";l.refs.erase("trinkets");l.refs.erase("runes");}
     old.loadouts.components["armor"].push_back({"unused","Unused",Json{{"gear",Json{{"HelmAquatic",Json{{"item_id",99}}}}}}});
     Json beforeWater;assert(C::ToLegacy(old.loadouts,beforeWater,error));
+    auto normalized=old;
+    assert(C::NormalizeAquatic(normalized.loadouts,error));
+    Json afterWater;assert(C::ToLegacy(normalized.loadouts,afterWater,error)&&beforeWater==afterWater);
+    assert(normalized.loadouts.loadouts[0].refs.at("aquatic")==normalized.loadouts.loadouts[1].refs.at("aquatic"));
+    assert(!normalized.loadouts.equipment_sets.front().refs.count("aquatic"));
+    assert(normalized.loadouts.components.at("aquatic").size()==3);
+    assert(normalized.loadouts.loadouts[0].refs.at("weapons")==refs.at("weapons"));
+    assert(!C::Find(normalized.loadouts,"weapons",refs.at("weapons"))->data.contains("gear"));
     {
-        Native::Repository repo(v4paths.Library().u8string(),DB::Connection::OpenMode::Create);
-        old.revision=repo.Commit(repo.Read(),old);
+        Native::Repository repo(waterPaths.Library().u8string(),DB::Connection::OpenMode::Create);
+        normalized.revision=repo.Commit(repo.Read(),normalized);
     }
-    {DB::Connection db(v4paths.Library().u8string(),DB::Connection::OpenMode::Existing);db.Exec("DROP TABLE loadout_source_identity;DROP TABLE fashion_character_identity;ALTER TABLE components DROP COLUMN name_origin;PRAGMA user_version=4");}
-    assert(store.Open(v4root.u8string(),error));Native::Snapshot migrated;assert(store.Read(migrated,error));
-    Json afterWater;assert(C::ToLegacy(migrated.loadouts,afterWater,error)&&beforeWater==afterWater);
-    assert(migrated.revision==old.revision+1);
-    assert(migrated.loadouts.loadouts[0].refs.at("aquatic")==migrated.loadouts.loadouts[1].refs.at("aquatic"));
-    assert(!migrated.loadouts.equipment_sets.front().refs.count("aquatic"));
-    assert(migrated.loadouts.components.at("aquatic").size()==3);
-    assert(migrated.loadouts.loadouts[0].refs.at("weapons")==refs.at("weapons"));
-    assert(!C::Find(migrated.loadouts,"weapons",refs.at("weapons"))->data.contains("gear"));
-    bool backupFound=false;for(const auto& entry:fs::directory_iterator(v4paths.Migration())){
-        DB::Connection backup((entry.path()/"library.db").u8string(),DB::Connection::OpenMode::ReadOnly);
-        assert(backup.Scalar("PRAGMA user_version")==4);backupFound=true;
-    }
-    assert(backupFound);store.Close();
-    assert(store.Open(v4root.u8string(),error));assert(store.Read(snapshot,error));
-    assert(snapshot.revision==migrated.revision);store.Close();
-    // Reopen a populated v6 library through the real Store path: the backup
-    // must precede the additive provenance migration and preserve its graph.
-    {
-        DB::Connection db(v4paths.Library().u8string(),DB::Connection::OpenMode::Existing);
-        db.Exec("ALTER TABLE components DROP COLUMN name_origin;PRAGMA user_version=6;");
-    }
-    assert(store.Open(v4root.u8string(),error));assert(store.Read(snapshot,error));
-    assert(snapshot.revision==migrated.revision);
-    assert(C::ToJson(snapshot.loadouts)==C::ToJson(migrated.loadouts));
-    bool v6Backup=false;
-    for(const auto& entry:fs::directory_iterator(v4paths.Migration())){
-        DB::Connection backup((entry.path()/"library.db").u8string(),DB::Connection::OpenMode::ReadOnly);
-        if(backup.Scalar("PRAGMA user_version")==6)v6Backup=true;
-    }
-    assert(v6Backup);store.Close();
-    // Real v8 shape lacks the typed ownership column. Backup must preserve
-    // exact prior rows and revision, with no invented specialization.
-    {
-        DB::Connection db(v4paths.Library().u8string(),DB::Connection::OpenMode::Existing);
-        db.Exec("ALTER TABLE component_payloads DROP COLUMN skills_elite_id;PRAGMA user_version=8;");
-    }
-    assert(store.Open(v4root.u8string(),error));assert(store.Read(snapshot,error));
-    assert(snapshot.revision==migrated.revision);
-    assert(C::ToJson(snapshot.loadouts)==C::ToJson(migrated.loadouts));
-    bool v8Backup=false;
-    for(const auto& entry:fs::directory_iterator(v4paths.Migration())){
-        DB::Connection backup((entry.path()/"library.db").u8string(),DB::Connection::OpenMode::ReadOnly);
-        if(backup.Scalar("PRAGMA user_version")==8){
-            assert(backup.Scalar("SELECT count(*) FROM pragma_table_info('component_payloads') WHERE name='skills_elite_id'")==0);
-            v8Backup=true;
+    assert(store.Open(waterRoot.u8string(),error));assert(store.Read(snapshot,error));
+    assert(snapshot.revision==normalized.revision&&C::ToJson(snapshot.loadouts)==C::ToJson(normalized.loadouts));
+    store.Close();
+
+    // An old, foreign, newer or empty database must never be initialized,
+    // rebuilt or used as an excuse to import over the user's existing file.
+    for(const auto& idVersion:std::vector<std::pair<int,int>>{
+        {0x41454c42,4},{0x41454c42,7},{0x41454c42,12},{0x4145314c,2},{0x41453141,1},{0,0}}) {
+        const auto rejectedRoot=scratch.dir/("rejected-"+std::to_string(idVersion.first)+"-"+std::to_string(idVersion.second));
+        Native::Paths rejectedPaths(rejectedRoot.u8string());
+        fs::create_directories(rejectedPaths.Library().parent_path());
+        {
+            DB::Connection db(rejectedPaths.Library().u8string(),DB::Connection::OpenMode::Create);
+            db.Exec("CREATE TABLE marker(value TEXT);INSERT INTO marker VALUES('retain');");
+            db.Exec(("PRAGMA application_id="+std::to_string(idVersion.first)).c_str());
+            db.Exec(("PRAGMA user_version="+std::to_string(idVersion.second)).c_str());
         }
+        const auto original=Read(rejectedPaths.Library());
+        Write(rejectedRoot/"build_library.json",legacyBytes);
+        assert(!store.Open(rejectedRoot.u8string(),error));
+        assert(Read(rejectedPaths.Library())==original);
+        assert(Read(rejectedRoot/"build_library.json")==legacyBytes);
+        assert(!fs::exists(rejectedPaths.Migration()));
+        bool rejected=false;
+        try{Native::Repository repo(rejectedPaths.Library().u8string(),DB::Connection::OpenMode::Create);}
+        catch(const DB::Error&){rejected=true;}
+        assert(rejected&&Read(rejectedPaths.Library())==original);
     }
-    assert(v8Backup);store.Close();
     const auto freshParts=C::Split(beforeWater.at("builds")[0]);
     assert(freshParts.at("aquatic").at("gear").at("HelmAquatic").at("rune_id")==9);
     assert(freshParts.at("aquatic").at("gear").at("WeaponAquaticA").at("infusion_ids")==Json::array({42,43}));
@@ -152,6 +140,10 @@ int case_native_migration(int,char**) {
     Write(corruptPaths.Library(),"");Write(corrupt/"build_library.json",legacyBytes);
     assert(!store.Open(corrupt.u8string(),error));
     assert(Read(corruptPaths.Library()).empty()&&Read(corrupt/"build_library.json")==legacyBytes);
+    bool emptyRejected=false;
+    try{Native::Repository repo(corruptPaths.Library().u8string(),DB::Connection::OpenMode::Create);}
+    catch(const DB::Error&){emptyRejected=true;}
+    assert(emptyRejected&&Read(corruptPaths.Library()).empty());
     const auto malformed=scratch.dir/"malformed";Write(malformed/"build_library.json","invalid");
     assert(!store.Open(malformed.u8string(),error));
     assert(!fs::exists(Native::Paths(malformed.u8string()).Library()));
