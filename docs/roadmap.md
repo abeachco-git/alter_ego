@@ -6,10 +6,7 @@ Storage Rev 1 is the current verified offline baseline, not yet the final schema
 
 Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove resolved items, and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
 
-**Recommended next — bounded approved corrections**
-
-
-**Approved follow-up — presentation and compatibility**
+**Approved remaining work — presentation and compatibility**
 
 - [ ] **Editor forms and layout:** convert Import from Link/URL, New Fashion wardrobe-link entry and Save as/Create Separate Equipment Set to protected modeless forms. Preserve stable draft targets, shared close/dirty guards, submitted URL/name/palette-retry inputs, cancellation, late-result fencing and input on failed writes. Keep destructive/discard/review confirmations modal and selectors transient. Address concrete clipped warnings, variable owner/match lists, compact Pets sections and useful content-driven initial sizes in the same work; keep display-bounded defaults and resizing. Only the main Alter Ego window may collapse. Preserve current Revenant presentation and typed draft ownership.
 - [ ] **Legacy Base Build profession recovery (low priority):** retain the approved deliberate recovery of unqualified imported Base Builds only when verified compatible specialization evidence exists. Check the supported original v2/current interchange paths first; close if the existing recovery or explicit rejection already meets the requirement. Never guess, overwrite known profession identity, relax shared-owner guards or alter raw imported fields. No intermediate experimental migration.
