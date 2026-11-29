@@ -2,6 +2,7 @@
 #include "AccountCacheSchema.h"
 #include "PrivateObservationCore.h"
 #include "CharacterIdentityRuntime.h"
+#include "CharacterBatchCore.h"
 #include "ObservationTime.h"
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -173,6 +174,8 @@ inline Fields Character(const CharacterIdentity::Address& address,const Json& ra
     Fields out;
     Single(out,raw,"guild","guild","text",true);Single(out,raw,"title","title","id",true);
     Single(out,raw,"last_modified","last_modified","text",true);
+    Single(out,raw,"gender","gender","text");
+    for(auto key:{"level","age","deaths"})Single(out,raw,key,key,"number");
     List(out,raw,"flags","flags",256,[](const Json& j){return Scalar(j,"text");});
     if(!combined)return out;
     List(out,raw,"backstory","backstory",4096,[](const Json& j){return Scalar(j,"text");});
@@ -300,8 +303,13 @@ inline bool CaptureAccountProgress(const std::string& root,const std::string& ac
     try{return Write(root,account,"",0,0,"account-progression",stamp,ProjectAccountProgress(field,raw));}
     catch(const std::exception&){return false;}
 }
-inline bool StoreEquipment(Database::Connection& db,const CharacterIdentity::Address& address,bool tabs,int64_t stamp,const EquipmentValues& values){
-    const std::string field=tabs?"equipment_tabs":"equipment_physical";
+inline bool StoreStructured(Database::Connection& db,const CharacterIdentity::Address& address,const std::string& field,
+                            const std::string& source,int64_t stamp,const EquipmentValues& values){
+    if(stamp<=0||address.account.empty()||address.name.empty())return false;
+    auto binding=db.Prepare("SELECT 1 FROM cache_character_bindings WHERE account=? AND name=? AND local_id=? AND binding_revision=?");
+    binding.Bind(1,address.account);binding.Bind(2,address.name);binding.Bind(3,address.binding.id);binding.Bind(4,address.binding.revision);
+    if(!binding.Step())return false;
+    binding.Reset();
     auto prior=db.Prepare("SELECT observed_us,binding_id,binding_revision FROM private_observation_snapshots WHERE account=? AND character=? AND field=?");
     prior.Bind(1,address.account);prior.Bind(2,address.name);prior.Bind(3,field);
     if(prior.Step()){
@@ -310,7 +318,7 @@ inline bool StoreEquipment(Database::Connection& db,const CharacterIdentity::Add
     }
     prior.Reset();
     if(!Store(db,address.account,address.name,address.binding.id,address.binding.revision,
-              tabs?"character-equipmenttabs":"character-equipment",stamp,Fields{{field,{}}}))return false;
+              source,stamp,Fields{{field,{}}}))return false;
     auto put=db.Prepare("INSERT INTO private_equipment_values VALUES(?,?,?,?,?,?,?,?,?,?)");
     for(const auto& v:values){
         put.Bind(1,address.account);put.Bind(2,address.name);put.Bind(3,field);put.Bind(4,v.tab);put.Bind(5,v.row);
@@ -319,17 +327,54 @@ inline bool StoreEquipment(Database::Connection& db,const CharacterIdentity::Add
     }
     return true;
 }
-inline bool CaptureEquipment(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,bool tabs,int64_t stamp){
+inline bool StoreEquipment(Database::Connection& db,const CharacterIdentity::Address& address,bool tabs,int64_t stamp,const EquipmentValues& values){
+    return StoreStructured(db,address,tabs?"equipment_tabs":"equipment_physical",
+                           tabs?"character-equipmenttabs":"character-equipment",stamp,values);
+}
+template<class Project> inline bool CaptureStructured(const std::string& root,const CharacterIdentity::Address& address,
+        const Json& raw,const std::string& field,const std::string& source,int64_t stamp,Project project){
     try{
         if(root.empty()||stamp<=0)return false;
-        const auto values=ProjectEquipment(raw,tabs);
+        const auto values=project(raw);
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
         return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
-            Database::Transaction tx(db);if(!StoreEquipment(db,address,tabs,stamp,values))return false;
+            Database::Transaction tx(db);if(!StoreStructured(db,address,field,source,stamp,values))return false;
             tx.Commit();return true;
         });
     }catch(...){return false;}
+}
+inline bool CaptureEquipment(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,bool tabs,int64_t stamp){
+    return CaptureStructured(root,address,raw,tabs?"equipment_tabs":"equipment_physical",
+        tabs?"character-equipmenttabs":"character-equipment",stamp,[&](const Json& j){return ProjectEquipment(j,tabs);});
+}
+inline bool CaptureBuildTabs(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,int64_t stamp){
+    return CaptureStructured(root,address,raw,"build_tabs","character-buildtabs",stamp,ProjectBuildTabs);
+}
+// Partial combined lists are observations of the summary, not authoritative
+// replacements for complete independently fetched tab sets. The existing
+// completeness policy classifies them without changing admission/freshness.
+inline bool CaptureSummaryStructures(const std::string& root,const CharacterIdentity::Address& address,
+        const Json& raw,int64_t stamp,bool discovery){
+    bool ok=true;
+    if(raw.contains("build_tabs")){
+        const bool complete=CharacterBatch::Field(raw,CharacterScopes::Builds)!=nullptr;
+        ok=CaptureStructured(root,address,raw.at("build_tabs"),complete?"build_tabs":"build_tabs_summary",
+            "character-summary",stamp,ProjectBuildTabs)&&ok;
+    }
+    if(raw.contains("equipment_tabs")){
+        const bool complete=CharacterBatch::Field(raw,CharacterScopes::Tabs)!=nullptr;
+        ok=CaptureStructured(root,address,raw.at("equipment_tabs"),complete?"equipment_tabs":"equipment_tabs_summary",
+            "character-summary",stamp,[](const Json& j){return ProjectEquipment(j,true);})&&ok;
+    }
+    // Normal summary storage uses the broker's existing atomic inventory
+    // publisher; discovery never enters that broker or advances its scopes.
+    if(discovery&&raw.contains("equipment"))
+        ok=CaptureStructured(root,address,raw.at("equipment"),"equipment_physical","character-summary",stamp,
+            [](const Json& j){return ProjectEquipment(j,false);})&&ok;
+    if(discovery&&raw.contains("bags"))
+        ok=CaptureStructured(root,address,raw.at("bags"),"bags_discovery","character-summary",stamp,ProjectDiscoveredBags)&&ok;
+    return ok;
 }
 // Guild metadata belongs to the account's verified guild access, not the
 // guild-wide stash success. No stash row or success timestamp is required.
@@ -364,8 +409,14 @@ inline bool CaptureGuild(const std::string& root,const std::string& account,cons
 inline bool CaptureAccount(const std::string& root,const std::string& account,const Json& raw,int64_t stamp){
     try{return Write(root,account,"",0,0,"account",stamp,Account(account,raw));}catch(...){return false;}
 }
-inline bool CaptureCharacter(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,int64_t stamp,bool combined){
-    try{return Write(root,address.account,address.name,address.binding.id,address.binding.revision,combined?"character-summary":"character-core",stamp,Character(address,raw,combined));}catch(...){return false;}
+inline bool CaptureCharacter(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,int64_t stamp,bool combined,bool discovery=false){
+    try{
+        const auto fields=Character(address,raw,combined); // verifies the full exact source identity first
+        const bool scalar=Write(root,address.account,address.name,address.binding.id,address.binding.revision,
+            combined?"character-summary":"character-core",stamp,fields);
+        const bool structured=!combined||CaptureSummaryStructures(root,address,raw,stamp,discovery);
+        return scalar&&structured;
+    }catch(...){return false;}
 }
 inline bool CaptureCrafting(const std::string& root,const CharacterIdentity::Address& address,const Json& rows,int64_t stamp){
     try{Fields fields;Crafting(fields,Json{{"crafting",rows}});return Write(root,address.account,address.name,address.binding.id,address.binding.revision,"character-crafting",stamp,fields);}catch(...){return false;}

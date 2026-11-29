@@ -48,13 +48,13 @@ inline void EquipmentScalar(EquipmentValues& out,int64_t tab,int64_t row,const s
 inline void EquipmentField(EquipmentValues& out,int64_t tab,int64_t row,const Json& raw,const char* key,const char* type,const std::string& prefix={}){
     if(raw.contains(key))EquipmentScalar(out,tab,row,prefix+key,raw.at(key),type);
 }
-inline void EquipmentList(EquipmentValues& out,int64_t tab,int64_t row,const Json& raw,const char* key,const std::string& prefix={}){
+inline void EquipmentList(EquipmentValues& out,int64_t tab,int64_t row,const Json& raw,const char* key,const std::string& prefix={},const std::string& type="id"){
     if(!raw.contains(key))return;
     const auto& j=raw.at(key);const auto name=prefix+key;
-    if(j.is_null()){EquipmentScalar(out,tab,row,name,j,"id");return;}
-    if(!j.is_array()||j.size()>256)throw std::runtime_error("Invalid equipment list");
+    if(j.is_null()){EquipmentScalar(out,tab,row,name,j,type);return;}
+    if(!j.is_array()||j.size()>256)throw std::runtime_error("Invalid observation list");
     out.push_back({tab,row,-1,name,"array",{},{}});
-    int64_t ordinal=0;for(const auto& value:j)EquipmentScalar(out,tab,row,name,value,"id",ordinal++);
+    int64_t ordinal=0;for(const auto& value:j)EquipmentScalar(out,tab,row,name,value,type,ordinal++);
 }
 // Independent fields of the existing guild detail response. The guild ID
 // qualifies the source rather than becoming a redundant value row.
@@ -129,30 +129,125 @@ inline void ItemAppearance(EquipmentValues& out,int64_t tab,int64_t row,const Js
         }
     }
 }
+// The structure is allowlisted, never a generic JSON flattening archive.
+inline bool ObjectMarker(EquipmentValues& out,int64_t tab,int64_t row,const std::string& key,const Json& value){
+    if(value.is_null()){EquipmentScalar(out,tab,row,key,value,"id");return false;}
+    if(!value.is_object())throw std::runtime_error("Invalid observation object");
+    out.push_back({tab,row,-1,key,"object",{},{}});
+    return true;
+}
+inline bool ArrayMarker(EquipmentValues& out,int64_t tab,int64_t row,const std::string& key,const Json& value,size_t limit){
+    if(value.is_null()){EquipmentScalar(out,tab,row,key,value,"id");return false;}
+    if(!value.is_array()||value.size()>limit)throw std::runtime_error("Invalid observation array");
+    out.push_back({tab,row,-1,key,"array",{},{}});
+    return true;
+}
+inline EquipmentValues ProjectBuildTabs(const Json& raw){
+    EquipmentValues out;
+    if(!ArrayMarker(out,0,-1,"build_tabs",raw,256))return out;
+    std::set<int64_t> seen;
+    int64_t ordinal=0;
+    for(const auto& tab:raw){
+        if(!tab.is_object())throw std::runtime_error("Invalid build tab");
+        const auto id=Id(tab.at("tab"));
+        if(!id||!seen.insert(id).second)throw std::runtime_error("Invalid build tab identity");
+        EquipmentScalar(out,id,-1,"source_ordinal",ordinal++,"number");
+        EquipmentField(out,id,-1,tab,"is_active","boolean");
+        if(!tab.contains("build"))continue;
+        const auto& build=tab.at("build");
+        if(!ObjectMarker(out,id,-1,"build",build))continue;
+        for(auto key:{"name","profession"})EquipmentField(out,id,-1,build,key,"text");
+        if(build.contains("specializations")){
+            const auto& specs=build.at("specializations");
+            if(ArrayMarker(out,id,-1,"specializations",specs,16)){
+                int64_t row=0;
+                for(const auto& spec:specs){
+                    if(ObjectMarker(out,id,row,"specialization",spec)){
+                        EquipmentField(out,id,row,spec,"id","id");
+                        EquipmentList(out,id,row,spec,"traits");
+                    }
+                    ++row;
+                }
+            }
+        }
+        for(auto key:{"skills","aquatic_skills"})if(build.contains(key)){
+            const auto& bar=build.at(key);
+            if(ObjectMarker(out,id,-1,key,bar)){
+                const auto prefix=std::string(key)+".";
+                for(auto slot:{"heal","elite"})EquipmentField(out,id,-1,bar,slot,"id",prefix);
+                EquipmentList(out,id,-1,bar,"utilities",prefix);
+            }
+        }
+        if(build.contains("pets")){
+            const auto& pets=build.at("pets");
+            if(ObjectMarker(out,id,-1,"pets",pets))
+                for(auto key:{"terrestrial","aquatic"})EquipmentList(out,id,-1,pets,key,"pets.");
+        }
+        for(auto key:{"legends","aquatic_legends"})EquipmentList(out,id,-1,build,key,{},"text");
+        EquipmentList(out,id,-1,build,"weapons");
+    }
+    return out;
+}
+inline void ItemSourceFields(EquipmentValues& out,int64_t tab,int64_t row,const Json& item){
+    for(auto key:{"id","tab"})EquipmentField(out,tab,row,item,key,"id");
+    for(auto key:{"count","charges"})EquipmentField(out,tab,row,item,key,"number");
+    for(auto key:{"slot","location","binding","bound_to"})EquipmentField(out,tab,row,item,key,"text");
+    for(auto key:{"upgrades","infusions","tabs"})EquipmentList(out,tab,row,item,key);
+    ItemAppearance(out,tab,row,item);
+}
+// Discovery-only bag evidence: same item codec, no derived sockets or stock.
+// The bag index is the tab coordinate; the inventory ordinal is the row.
+inline EquipmentValues ProjectDiscoveredBags(const Json& raw){
+    EquipmentValues out;
+    if(!ArrayMarker(out,0,-1,"bags",raw,256))return out;
+    int64_t bagIndex=0;size_t total=0;
+    for(const auto& bag:raw){
+        const auto index=++bagIndex;
+        if(!ObjectMarker(out,index,-1,"bag",bag))continue;
+        if(!Id(bag.at("id")))throw std::runtime_error("Invalid bag identity");
+        EquipmentField(out,index,-1,bag,"id","id");
+        EquipmentField(out,index,-1,bag,"size","id");
+        if(!bag.contains("inventory"))continue;
+        const auto& inventory=bag.at("inventory");
+        if(!ArrayMarker(out,index,-1,"inventory",inventory,4096))continue;
+        if(inventory.size()>16384-total)throw std::runtime_error("Bag observation bound exceeded");
+        total+=inventory.size();
+        if(bag.contains("size")&&!bag.at("size").is_null()&&Id(bag.at("size"))!=static_cast<int64_t>(inventory.size()))
+            throw std::runtime_error("Incomplete bag observation");
+        int64_t row=0;
+        for(const auto& item:inventory){
+            if(ObjectMarker(out,index,row,"item",item)){
+                if(!Id(item.at("id")))throw std::runtime_error("Invalid bag item identity");
+                Number(item.at("count"));
+                ItemSourceFields(out,index,row,item);
+            }
+            ++row;
+        }
+    }
+    return out;
+}
 inline void EquipmentRows(EquipmentValues& out,int64_t tab,const Json& items){
     if(!items.is_array()||items.size()>4096)throw std::runtime_error("Invalid equipment rows");
     int64_t row=0;
     for(const auto& item:items){
         if(!item.is_object()||!Id(item.at("id")))throw std::runtime_error("Invalid equipment identity");
-        for(auto key:{"id","tab"})EquipmentField(out,tab,row,item,key,"id");
-        for(auto key:{"count","charges"})EquipmentField(out,tab,row,item,key,"number");
-        for(auto key:{"slot","location","binding","bound_to"})EquipmentField(out,tab,row,item,key,"text");
-        for(auto key:{"upgrades","infusions","tabs"})EquipmentList(out,tab,row,item,key);
-        ItemAppearance(out,tab,row,item);
+        ItemSourceFields(out,tab,row,item);
         ++row;
     }
 }
 inline EquipmentValues ProjectEquipment(const Json& raw,bool tabs){
     EquipmentValues out;
     if(!tabs){EquipmentRows(out,0,raw);return out;}
-    if(!raw.is_array()||raw.size()>256)throw std::runtime_error("Invalid equipment tabs");
+    if(!ArrayMarker(out,0,-1,"equipment_tabs",raw,256))return out;
     std::set<int64_t> seen;
+    int64_t ordinal=0;
     for(const auto& tab:raw){
         const auto id=Id(tab.at("tab"));
         if(!id||!seen.insert(id).second)throw std::runtime_error("Invalid equipment tab identity");
-        out.push_back({id,-1,-1,"equipment","array",{},{}});
+        EquipmentScalar(out,id,-1,"source_ordinal",ordinal++,"number");
         EquipmentField(out,id,-1,tab,"name","text");EquipmentField(out,id,-1,tab,"is_active","boolean");
-        EquipmentRows(out,id,tab.at("equipment"));
+        if(tab.contains("equipment")&&ArrayMarker(out,id,-1,"equipment",tab.at("equipment"),4096))
+            EquipmentRows(out,id,tab.at("equipment"));
         if(tab.contains("equipment_pvp")){
             const auto& p=tab.at("equipment_pvp");
             if(p.is_null())EquipmentScalar(out,id,-1,"equipment_pvp",p,"id");

@@ -1764,6 +1764,56 @@ int case_database_core(int, char**) {
                              {{"id",89},{"location","Armory"},{"upgrades",nullptr}}});
         J tabRows=J::array({{{"tab",2},{"is_active",true},{"name","Gear"},{"equipment",physical},
                             {"equipment_pvp",{{"amulet",nullptr},{"sigils",J::array({10,nullptr})}}}}});
+        // Narrow and combined build source evidence must not change the UI
+        // projection or derive stock from a discovery-only response.
+        const J build=J::array({{{"tab",2},{"is_active",true},{"build",{
+            {"name",""},{"profession","Warrior"},
+            {"specializations",J::array({nullptr,{{"id",0},{"traits",J::array({nullptr,0})}},J::object()})},
+            {"skills",{{"heal",nullptr},{"utilities",J::array({0,nullptr})}}},
+            {"aquatic_skills",nullptr},{"pets",{{"terrestrial",J::array()},{"aquatic",nullptr}}},
+            {"legends",J::array({"",nullptr,"Legend1"})},{"aquatic_legends",J::array()},{"weapons",J::array({0})}}}}});
+        assert(P::CaptureBuildTabs(root,address,build,90));
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='name' AND text_value=''")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='specialization' AND row_ordinal=0 AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='traits' AND row_ordinal=1 AND ordinal=1 AND number_value=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='skills.elite'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='skills.heal' AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='pets.terrestrial' AND kind='array'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='pets.aquatic' AND kind='null'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='legends' AND ordinal=0 AND text_value=''")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs' AND key='legends' AND ordinal=1 AND kind='null'")==1);
+        auto badBuild=build;badBuild.push_back(build[0]);
+        assert(!P::CaptureBuildTabs(root,address,badBuild,91));
+        badBuild=build;badBuild[0]["build"]["skills"]["heal"]=-1;
+        assert(!P::CaptureBuildTabs(root,address,badBuild,91));
+        assert(P::CaptureBuildTabs(root,address,J::array(),89));
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs'")==90);
+        auto combined=raw;combined["build_tabs"]=build;combined["build_tabs_unlocked"]=2;combined["active_build_tab"]=2;
+        combined["equipment_tabs"]=tabRows;combined["equipment_tabs_unlocked"]=2;combined["active_equipment_tab"]=2;
+        combined["equipment"]=physical;
+        combined["bags"]=J::array({nullptr,{{"id",99},{"size",3},{"inventory",J::array({nullptr,{{"id",10},{"count",0},{"upgrades",J::array()}},nullptr})}}});
+        combined["level"]=80;combined["age"]=0;combined["deaths"]=0;combined["gender"]="Female";
+        assert(P::CaptureCharacter(root,address,combined,95,true,true));
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs'")==90);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs_summary'")==95);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='equipment_tabs_summary'")==95);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='bags_discovery' AND key='item' AND kind='null'")==2);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='bags_discovery' AND key='count' AND number_value=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==0);
+        assert(db.Scalar("SELECT count(*) FROM character_rows")==0);
+        assert(db.Scalar("SELECT number_value FROM private_observation_values WHERE field='deaths'")==0);
+        auto wrong=address;wrong.binding.revision=2;
+        assert(!P::CaptureBuildTabs(root,wrong,build,96));
+        auto wrongRaw=combined;wrongRaw["name"]="Other";
+        assert(!P::CaptureCharacter(root,address,wrongRaw,96,true,true));
+        combined["build_tabs_unlocked"]=1;combined["equipment_tabs_unlocked"]=1;
+        assert(P::CaptureCharacter(root,address,combined,96,true,false));
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs'")==96);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='equipment_tabs'")==96);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='bags_discovery'")==95);
+        assert(P::CaptureBuildTabs(root,address,J::array(),97));
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs'")==1);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='build_tabs'")==97);
         assert(P::CaptureEquipment(root,address,physical,false,100));
         assert(P::CaptureEquipment(root,address,tabRows,true,101));
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical' AND key='location' AND text_value='EquippedFromLegendaryArmory'")==1);
@@ -1777,6 +1827,8 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='equipment_physical'")==100);
         AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Inventory);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_physical'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='bags_discovery'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='build_tabs'")==1);
         assert(db.Scalar("SELECT count(*) FROM private_equipment_values WHERE field='equipment_tabs'")>0);
         assert(P::ReadAccountCollection(db,"A","account_recipes")->observedUs==204);
         assert(readProgress("A","finishers")->observedUs==304);

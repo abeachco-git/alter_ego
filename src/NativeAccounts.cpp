@@ -531,7 +531,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
                         if(core!=coreResponses.end()){
                             identityProofs[{a.id,row.name}]={{bound->id,bound->evidence,bound->bindingRevision},a.generation,core->second.retrieved};
                             if(auto address=CharacterIdentity::Capture(updated->next,row.name,a.generation))
-                                (void)Cache::PrivateObservations::CaptureCharacter(root,*address,core->second.data,core->second.observedUs,core->second.combined);
+                                (void)Cache::PrivateObservations::CaptureCharacter(root,*address,core->second.data,core->second.observedUs,core->second.combined,true);
                             (void)GW2API::PublishDiscoveredCore(a.id,row.name,core->second.data,core->second.stamp);
                         }
                     }

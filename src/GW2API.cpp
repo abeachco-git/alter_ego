@@ -721,6 +721,10 @@ namespace AlterEgo {
                             }
                             if(!active)throw std::runtime_error("Missing active build tab");
                             next.active_build_tab=active;
+                            NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                                (void)Cache::PrivateObservations::CaptureBuildTabs(GetDataDirectory(),*address,builds,
+                                    combinedField?combined->observedUs:narrowObservationUs);return true;
+                            });
                             if(ticket.active&&ticket.specChanged){
                                 for(const auto& b:next.build_tabs)if(b.is_active){
                                     std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
