@@ -23,11 +23,17 @@ Reassess once Storage Rev 1 and the hybrid public seed bootstrap are implemented
 
 ## Part 10 — Security and lifecycle
 
-- [ ] **10A — Remaining trust boundaries:** settings and legacy-import fields/schema, imported/on-disk assets and decoder safety beyond image header checks, residual raw SQL execution guard and expanded adversarial cases. Retain existing bounded parsing, prepared bindings, deterministic sanitizer corpus and supported interchange.
-- [ ] **10B — Remaining concurrency boundaries:** audit render/event globals, immutable getters and selection/order revisions, cross-domain lock ordering and credential/request/completion publication not already covered by 9A–9B, the remaining 9B.3 broker audit or the character identity work. Only fix demonstrated gaps; preserve canonical owners.
-- [ ] **10C — Host contract investigation:** Nexus post-deregistration callback quiescence, raw Escape pointer lifetime, texture/atlas ownership and shutdown ordering. Local admission/drain and worker joining exist; host guarantees require evidence beyond local tests.
-- [ ] **10D — Transport design decision:** synchronous WinINet is cooperatively bounded but not strictly interruptible. Review a single-owner asynchronous cancellation/drain state machine, including final callback quiescence, before approving transport changes.
-- [ ] **10E — Deferred decision:** optional full native TSan CI integration. Existing required sanitizer coverage and focused TSan configuration remain; see development status for execution gaps.
+- [ ] **10A — Imported and local asset validation (approved):** `LibraryBackup::ValidateCollection` currently accepts portrait/font entries based on their allowed filename/extension; the character portrait loader checks byte size but passes the image to Nexus without the existing remote-image header/dimension validation, and `FontManager::RequestTtf` checks regular-file existence without equivalent bounded font-content validation. Reuse canonical asset/path and image validation at import/restore and local host-loading boundaries, add appropriately bounded structural validation for supported TTF/OTF fonts, and reject invalid assets before replacing previously valid files or submitting them to Nexus. Audit equivalent on-disk artwork consumers for the same concrete gap. Preserve supported portable interchange, local assets and host ABI/decoder ownership; do not introduce a new decoder, renderer or broad security subsystem. Header/structural validation is not a guarantee of decoder safety. Extend existing regression cases and the adversarial corpus with invalid/truncated/oversized assets, valid supported formats and failed-restore preservation. Source-level validation gap, not a demonstrated decoder exploit.
+
+### 10F — Review after Part 17 completion (not implementation approval)
+
+Reassess the final Storage Rev 1 implementation once verified. Remove anything resolved by Part 17; retain or propose only specific evidenced residual gaps. Do not repeat completed validation work or start a blanket security/concurrency refactor.
+
+- Review residual semantic constraints at typed settings and supported original Pie or Cake v2 import/restore boundaries; retain bounded parsing, unknown-field preservation and supported interchange. Intermediate experimental migration is waived.
+- Review final repository SQL execution callers for any untrusted value reaching executable SQL rather than bound parameters. Trusted schema/transaction execution is legitimate; do not remove the raw execution helper merely because it exists.
+- Review final cross-owner lock ordering, publication and shutdown boundaries for demonstrated residual concurrency defects, using existing ownership and regression evidence. Avoid duplicating Part 17, Part 9 admission or Part 11 persistence-failure work.
+
+Host callback/resource quiescence and actual unload latency remain live acceptance in development status. Existing cooperative WinINet limits, local callback admission/draining, worker joining and required sanitizers remain in force; no asynchronous transport redesign or mandatory full TSan CI expansion is authorized. Reconsider transport changes only if measured behavior demonstrates a material problem.
 
 ## Part 11 — Storage resilience
 
