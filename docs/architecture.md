@@ -209,7 +209,7 @@ The direct Rev 1 DDL is authoritative. All rows outside the reviewed public seed
 
 #### Public seed generation, admission and bootstrap
 
-The independent credential-free generator and portable verifier share canonical runtime codecs and transaction-level writers. All 14 base groups and 20 additional groups are covered by the offline fixture. A local candidate establishes integrity and typed validity, not provenance authentication or distribution rights. No remote download destination, trust root or publisher is configured.
+The independent credential-free generator and portable verifier use the same canonical runtime C++ codecs, payload validators, classification, direct schemas and transaction-level writers. Acquisition orchestration and candidate packaging are distinct; equivalent game-data rules must not be reimplemented in Python or in a seed-only C++ path. Durable upgrade classification uses the shared prepared-query reader in both runtime and generator, decoding item details only for upgrade components. All 14 base groups and 20 additional groups are covered by the offline fixture. A local candidate establishes integrity and typed validity, not provenance authentication or distribution rights. No remote download destination, trust root or publisher is configured.
 
 **Seed table and timestamp classification.** The current public schema has the following ownership groups, which must match `PublicCacheSchema.h`. A generator must create a fresh artifact using validated credential-free public inputs, never copy a player's cache. The loader must enforce a positive schema/row/field allowlist, explicit coverage and provenance; the runtime's public database schema alone is not sufficient evidence of eligibility.
 

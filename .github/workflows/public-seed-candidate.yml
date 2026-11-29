@@ -20,6 +20,7 @@ on:
       - 'src/ObservationTime.h'
       - 'src/ItemMetadataCache.h'
       - 'src/PublicCacheSchema.h'
+      - 'src/PublicCatalogCache.h'
       - 'src/SkinDataCache.h'
       - 'src/ProfessionMetadataCore.h'
       - 'src/AchievementDefinitionCore.h'

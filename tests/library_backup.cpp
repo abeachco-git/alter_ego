@@ -141,6 +141,13 @@ int case_library_backup(int, char**) {
     const auto normal=(Storage::Paths(src).base/"backups"/"portable.zip").u8string();
     assert(Export(src,Builds,normal,true,err));
     Package portableBackup;assert(ReadPackage(normal,portableBackup,err));
+    // Backup APIs consume UTF-8 paths; exercise a non-ASCII directory and filename.
+    const auto unicodeDir=base/fs::u8path(u8"\u00e9-\u65e5\u672c");
+    fs::create_directories(unicodeDir);
+    const auto unicodePath=(unicodeDir/fs::u8path(u8"\u4fdd\u5b58.zip")).u8string();
+    assert(Export(src,Builds,unicodePath,true,err));
+    Package unicodeBackup;assert(ReadPackage(unicodePath,unicodeBackup,err));
+    assert(unicodeBackup.available==Builds);
     const auto atomicPath=base/"atomic.json";
     assert(Storage::ReplaceFile(atomicPath,"old",err));
     assert(Storage::ReplaceFile(atomicPath,"new",err));
