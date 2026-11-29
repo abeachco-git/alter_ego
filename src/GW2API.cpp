@@ -3014,6 +3014,27 @@ namespace AlterEgo {
             const auto oldId=old==previousRefs.end()?std::string{}:old->second;
             const auto newId=now==afterRefs.end()?std::string{}:now->second;
             if(oldId!=newId&&!NativeLibrary::ExactContent(oldParts.at(kind),data)){
+                if(kind=="legends"&&draft.profession=="Revenant"){
+                    // Discard only an exact automatic specialization
+                    // transition, never an explicitly configured/reordered
+                    // bar or a newly configured intermediate archive.
+                    auto automatic=baseline;
+                    const auto sourceThird=draft.staged_stance_selection?
+                        draft.staged_stance_selection->specs[2]:baseline.specializations[2].spec_id;
+                    for(size_t i=0;i<3;++i)automatic.specializations[i]=draft.specializations[i];
+                    if(ReconcileDraftStanceSpecialization(automatic,sourceThird)){
+                        const auto expected=Composable::Split(NativeLibrary::PatchDraft(before,
+                            SerializeSavedBuild(baseline),SerializeSavedBuild(automatic)));
+                        if(NativeLibrary::ExactContent(expected.at(kind),data)){
+                            for(const auto& [field,owner]:Composable::RootOwnership()){
+                                if(owner!="legends")continue;
+                                if(before.contains(field))edited[field]=before.at(field);
+                                else edited.erase(field);
+                            }
+                            continue;
+                        }
+                    }
+                }
                 if(kind=="skills"){
                     // Use actual transient slot-removal evidence, not a
                     // reconstruction from the final elite. Preserve raw
@@ -3049,6 +3070,26 @@ namespace AlterEgo {
         const auto selectionKind=draft.profession=="Revenant"?"legends":"skills";
         const bool skillsChanged=previousRefs.at(selectionKind)!=afterRefs.at(selectionKind);
         if(skillsChanged)pruning={};
+        if(rebased.profession=="Revenant"){
+            // A reference rebase materializes a new projection, so carry the
+            // editor-only selection context explicitly. Capture it only
+            // after the new reference is qualified against the durable graph.
+            rebased.staged_stance_selection=draft.staged_stance_selection;
+            if(skillsChanged){
+                SkillEdit::StanceReferenceContext selected{afterRefs.at("base_build"),afterRefs.at("legends"),
+                    {rebased.specializations[0].spec_id,rebased.specializations[1].spec_id,rebased.specializations[2].spec_id}};
+                const auto* owner=Composable::FindLoadout(originalGraph,draft.id);
+                const auto* original=owner?Composable::DirectComponent(originalGraph,*owner,"legends"):nullptr;
+                if(!original)return Composable::Fail(error,"Original Stances reference is unavailable.");
+                Composable::StagedRevenantReference source{draft.id,selected.base,selected.stances,selected.specs};
+                Composable::Document qualified;
+                if(!Composable::QualifyStagedRevenantReference(originalGraph,source,qualified,GW2API::RevenantEliteContext,
+                    [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error,
+                    GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette))return false;
+                if(original->id==selected.stances)rebased.staged_stance_selection.reset();
+                else rebased.staged_stance_selection=std::move(selected);
+            }
+        }
         if(rebased.profession=="Revenant"&&baseChanged&&!skillsChanged&&
            !ReconcileDraftStanceSpecialization(rebased,draft.specializations[2].spec_id))
             return Composable::Fail(error,"The new Base Build stance context could not be qualified.");
@@ -3185,9 +3226,9 @@ namespace AlterEgo {
             }
         }
         const bool baseReferenceChanged=original&&refs.count("base_build")&&original->refs.at("base_build")!=refs.at("base_build");
-        const auto source=Composable::StagedRevenantSource(doc,draft.id,refs);
+        const auto source=Composable::StagedRevenantSource(doc,draft.id,refs,draft.staged_stance_selection);
+        Composable::Document qualified;
         if(!source.owner.empty()){
-            Composable::Document qualified;
             if(!Composable::QualifyStagedRevenantReference(doc,source,qualified,GW2API::RevenantEliteContext,
                 [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error,
                 GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette))return false;
@@ -3199,7 +3240,8 @@ namespace AlterEgo {
         const auto edited=NativeLibrary::PatchDraft(raw,SerializeSavedBuild(baseline),SerializeSavedBuild(draft));
         const auto changes=NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged);
         const auto skillPlan=NativeLibrary::UnifiedSkillReviewPlan(doc,changes,edited,GW2API::RevenantContextWarnings,
-            GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette);
+            GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette,
+            source.owner.empty()?nullptr:&qualified,source.Token());
         if(skillPlan.is_null())return Composable::Fail(error,"Could not review the affected skill contexts.");
         if(reviewedSkillPlan)*reviewedSkillPlan=skillPlan;
         const auto& warnings=skillPlan.at("warnings");
@@ -3257,7 +3299,11 @@ namespace AlterEgo {
             if(revision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed while editing.");
             const auto* original=Composable::FindLoadout(doc,draft.id);
             const bool baseReferenceChanged=original&&refs.count("base_build")&&original->refs.at("base_build")!=refs.at("base_build");
-            stagedStances=Composable::StagedRevenantSource(doc,draft.id,refs);
+            stagedStances=Composable::StagedRevenantSource(doc,draft.id,refs,draft.staged_stance_selection);
+            Composable::Document qualified;
+            if(!stagedStances.owner.empty()&&!Composable::QualifyStagedRevenantReference(doc,stagedStances,qualified,GW2API::RevenantEliteContext,
+                [](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},error,
+                GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette))return false;
             if(!NativeLibrary::SaveParentReferenceDraft(doc,draft.id,setId,fashionId,refs,inherited,sharedReferences,error))return false;
             auto* l=Composable::FindLoadout(doc,draft.id);
             json raw;SavedBuild baseline;
@@ -3266,7 +3312,8 @@ namespace AlterEgo {
             for(const auto& change:NativeLibrary::UnifiedChanges(doc,*l,raw,edited,GW2API::QualifiedEliteId,baseReferenceChanged))
                 if(inherited.count(change.kind))return Composable::Fail(error,"Save the selected "+change.kind+" reference before editing its contents.");
             return NativeLibrary::PutUnifiedLoadout(doc,edited,sharedKinds,error,LookupComponentDisplayName,GW2API::QualifiedEliteId,baseReferenceChanged,reviewedSkillPlan,GW2API::RevenantContextWarnings,
-                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette);
+                GW2API::RevenantEliteContext,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},GW2API::ResolveEditableRevenantPalette,GW2API::ResolveRevenantSkillPalette,
+                stagedStances.owner.empty()?nullptr:&qualified,stagedStances.Token());
         },!recordedEvidence,retainedSourceSlots?&recordedSource:nullptr,editError,&stagedStances);
     }
 

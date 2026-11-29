@@ -665,7 +665,8 @@ inline bool QualifyCombinedBaseStanceTransitions(const Composable::Document& doc
     const UnifiedChange& base,const UnifiedChange& stance,const std::string& selected,
     const Json& automatic,const Composable::LegendEliteContextLookup& context,
     const Composable::LegendCanonical& canonical,const SkillEdit::StanceUtilityResolver& resolve,
-    const SkillEdit::StanceUtilityReverse& reverse,Json& combined,Composable::Document& projected,std::string& error){
+    const SkillEdit::StanceUtilityReverse& reverse,Json& combined,Composable::Document& projected,std::string& error,
+    const Composable::Document* stanceAdmission=nullptr){
     combined=automatic;
     std::set<std::string> participating{selected};
     for(auto& row:combined){
@@ -683,7 +684,7 @@ inline bool QualifyCombinedBaseStanceTransitions(const Composable::Document& doc
     basePart->data=base.data;
     stancePart->data=stance.data;
     if(!ApplyBaseStanceTransitions(projected,combined,error))return false;
-    return Composable::ValidateEditedRevenantContext(doc,projected,context,canonical,error,resolve,reverse);
+    return Composable::ValidateEditedRevenantContext(stanceAdmission?*stanceAdmission:doc,projected,context,canonical,error,resolve,reverse);
 }
 
 // Capture the metadata-sensitive component decision, independently of
@@ -693,8 +694,10 @@ using ContextWarningLookup=std::function<std::vector<std::string>(const Json&)>;
 inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::vector<UnifiedChange>& changes,
     const Json& raw=Json::object(),const ContextWarningLookup& warnings={},
     const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={},
-    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={}){
+    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={},
+    const Composable::Document* stanceAdmission=nullptr,const Json& sourceToken=Json()){
     Json plan={{"changes",Json::array()},{"warnings",warnings?Json(warnings(raw)):Json::array()}};
+    if(!sourceToken.is_null())plan["stance_source"]=sourceToken;
     const auto selected=raw.value("id",std::string());
     for(const auto& change:changes){
         if(!Composable::IsRevenantContextKind(change.kind))continue;
@@ -747,7 +750,7 @@ inline Json UnifiedSkillReviewPlan(const Composable::Document& doc,const std::ve
             if(divergent){
                 Json combined;std::string error;Composable::Document projected;
                 const bool qualified=QualifyCombinedBaseStanceTransitions(doc,*base,*stance,selected,automatic,
-                    stanceContext,canonical,resolve,reverse,combined,projected,error);
+                    stanceContext,canonical,resolve,reverse,combined,projected,error,stanceAdmission);
                 (*baseRow)["combined_stance_transitions"]=qualified?combined:Json();
                 (*baseRow)["combined_stance_error"]=error;
                 for(const auto& row:automatic){
@@ -784,7 +787,8 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
     const Composable::ComponentNameLookup& lookup={},const Composable::SkillEliteContextLookup& context={},bool baseReferenceChanged=false,
     const Json* reviewedSkillPlan=nullptr,const ContextWarningLookup& warnings={},
     const Composable::LegendEliteContextLookup& stanceContext={},const Composable::LegendCanonical& canonical={},
-    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={}){
+    const SkillEdit::StanceUtilityResolver& resolve={},const SkillEdit::StanceUtilityReverse& reverse={},
+    const Composable::Document* stanceAdmission=nullptr,const Json& sourceToken=Json()){
     return Composable::Transaction(doc,[&](Composable::Document& next,std::string& err){
         const auto id=raw.value("id",std::string());
         auto* l=Composable::FindLoadout(next,id);
@@ -795,7 +799,7 @@ inline bool PutUnifiedLoadout(Composable::Document& doc,const Json& raw,
         const auto changes=UnifiedChanges(next,*l,before,raw,context,baseReferenceChanged);
         Json stancePlan=Json::array();
         if(reviewedSkillPlan||stanceContext){
-            const auto current=UnifiedSkillReviewPlan(next,changes,raw,warnings,stanceContext,canonical,resolve,reverse);
+            const auto current=UnifiedSkillReviewPlan(next,changes,raw,warnings,stanceContext,canonical,resolve,reverse,stanceAdmission,sourceToken);
             if(current.is_null()||(reviewedSkillPlan&&current!=*reviewedSkillPlan))
                 return Composable::Fail(err,"Skill eligibility, reuse or context warnings changed since review. Review the draft again.");
             if(sharedKinds.count("base_build"))for(const auto& row:current.at("changes")){

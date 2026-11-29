@@ -200,6 +200,12 @@ inline bool RetirePaletteEdits(std::optional<RevenantActivePaletteEvidence>& evi
 template<class Bar> bool SetSlotWithPaletteEvidence(Bar& bar,
     std::optional<RevenantActivePaletteEvidence>& evidence,bool aquatic,int slot,uint32_t next);
 // A present but unrepresentable selection is neither empty nor omitted.
+// Transient reference selection evidence. Not serialized into a build,
+// component, or share packet. Only a successful draft rebase records it.
+struct StanceReferenceContext {
+    std::string base,stances;
+    std::array<uint32_t,3> specs{};
+};
 struct CompanionProjection {
     std::array<uint32_t,4> values{};
     uint8_t recorded=0, unresolved=0;

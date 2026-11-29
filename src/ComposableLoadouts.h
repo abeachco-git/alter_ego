@@ -894,14 +894,27 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
 // baseline; all components and other owners remain the durable originals.
 struct StagedRevenantReference {
     std::string owner,base,stances;
+    std::optional<std::array<uint32_t,3>> specs;
+    Json Token()const{
+        if(owner.empty())return Json();
+        Json token={{"owner",owner},{"base",base},{"stances",stances}};
+        if(specs)token["specs"]=*specs;
+        return token;
+    }
 };
 inline StagedRevenantReference StagedRevenantSource(const Document& doc,const std::string& ownerId,
-    const std::map<std::string,std::string>& refs){
+    const std::map<std::string,std::string>& refs,const std::optional<SkillEdit::StanceReferenceContext>& selection=std::nullopt){
     const auto* owner=FindLoadout(doc,ownerId);
     const auto* old=owner?DirectComponent(doc,*owner,"legends"):nullptr;
     const auto base=refs.find("base_build"),stance=refs.find("legends");
     if(!old||base==refs.end()||stance==refs.end()||stance->second==old->id)return {};
-    return {ownerId,base->second,stance->second};
+    if(selection){
+        // A different selected identity cannot inherit another source's
+        // specialization evidence. Force qualification to fail.
+        if(selection->stances!=stance->second)return {ownerId,{},stance->second,selection->specs};
+        return {ownerId,selection->base,selection->stances,selection->specs};
+    }
+    return {ownerId,base->second,stance->second,std::nullopt};
 }
 inline bool QualifyStagedRevenantReference(const Document& before,const StagedRevenantReference& source,
     Document& staged,const LegendEliteContextLookup& context,const LegendCanonical& canonical,std::string& error,
@@ -914,9 +927,23 @@ inline bool QualifyStagedRevenantReference(const Document& before,const StagedRe
     const auto* oldStance=owner?DirectComponent(staged,*owner,"legends"):nullptr;
     if(!owner||!base||!stance||!oldBase||!oldStance||oldStance->id==source.stances||
        oldBase->data.value("profession",std::string())!="Revenant"||base->data.value("profession",std::string())!="Revenant"||
-       !context||!context(SkillEdit::ContextSpecializations(base->data)))
+       !context)
         return Fail(error,"The selected Stances reference source or specialization is unverified.");
-    owner->refs["base_build"]=source.base;
+    const auto sourceSpecs=source.specs.value_or(SkillEdit::ContextSpecializations(base->data));
+    if(!context(sourceSpecs))return Fail(error,"The selected Stances specialization is unverified.");
+    // Only a private, disposable projection may represent an unsaved
+    // specialization. Never edit the shared durable Base Build here.
+    auto baseId=source.base;
+    if(sourceSpecs!=SkillEdit::ContextSpecializations(base->data)){
+        auto copy=*base;
+        baseId="base_build:staged-stance-source:"+source.owner;
+        while(Find(staged,"base_build",baseId))baseId+=":";
+        copy.id=baseId;
+        copy.data["specializations"]=Json::array();
+        for(auto spec:sourceSpecs)copy.data["specializations"].push_back({{"id",spec}});
+        staged.components["base_build"].push_back(std::move(copy));
+    }
+    owner->refs["base_build"]=baseId;
     owner->refs["legends"]=source.stances;
     return ValidateEditedRevenantContext(before,staged,context,canonical,error,resolve,reverse);
 }

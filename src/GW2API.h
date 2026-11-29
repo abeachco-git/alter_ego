@@ -345,6 +345,7 @@ namespace AlterEgo {
         std::optional<RevenantActivePaletteEvidence> rev_active_palettes; // conditional imported wire evidence
         // Exact transient Stances projection including archived source contexts.
         nlohmann::json rev_stance_source;
+        std::optional<SkillEdit::StanceReferenceContext> staged_stance_selection; // editor only; never serialized
         std::vector<uint32_t> weapons;
         // Gear (user-entered)
         std::map<std::string, BuildGearSlot> gear; // slot name -> gear data
