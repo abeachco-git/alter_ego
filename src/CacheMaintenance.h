@@ -239,7 +239,7 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                 MaintenanceDetail::Legacy(archive,*op);
             } else if(MaintenanceDetail::PrivateOperation(*op)){
                 MaintenanceDetail::Legacy(archive,*op);
-                CheckMaintenancePath(base,"cache/account.db");
+                CheckMaintenancePath(base,paths.AccountCache().lexically_relative(paths.base));
                 MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),*op);
             } else if(*op==CacheOperation::Artwork) {
                 MaintenanceDetail::Artwork(archive);

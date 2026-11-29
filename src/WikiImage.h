@@ -70,8 +70,6 @@ namespace Skinventory {
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
         static void LoadPreviewSource(uint32_t skinId);
-        static std::string GetWikiDataCachePath();
-        static std::string GetFailedCachePath();
         static bool LoadFromDisk(uint32_t skinId);
         static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);

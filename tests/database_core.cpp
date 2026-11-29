@@ -1198,10 +1198,11 @@ int case_database_core(int, char**) {
         const auto wikiLegacy=paths.CacheDirectory()/"wiki_images"/"legacy_metadata.json";
         const J wikiData={{"42",{{"acquisition","Dungeon"},{"vendor","Vendor"}}}};
         Storage::WriteMigrationBytes(wikiLegacy,wikiData.dump());
-        assert(Cache::Wiki::Read(root,WikiKind::Metadata,wikiLegacy)==wikiData);
-        assert(!std::filesystem::exists(wikiLegacy));
+        assert(!Cache::Wiki::Read(root,WikiKind::Metadata));
+        assert(AlterEgo::Storage::ReadMigrationBytes(wikiLegacy)==wikiData.dump());
+        assert(Cache::Wiki::Write(root,WikiKind::Metadata,wikiData));
         Storage::WriteMigrationBytes(wikiLegacy,"{}");
-        assert(Cache::Wiki::Read(root,WikiKind::Metadata,wikiLegacy)==wikiData);
+        assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         const J wikiFailures={{"skins",{{"42",100}}},{"currencies",{{"Karma",200}}}};
         assert(Cache::Wiki::Write(root,WikiKind::Failures,wikiFailures));
         Cache::Wiki::WithDb(root,[](auto& db){
@@ -1215,7 +1216,7 @@ int case_database_core(int, char**) {
             assert(db.Scalar("SELECT count(*) FROM wiki_skin_failures")>0);
         });
         assert(!Cache::Wiki::Write(root,WikiKind::Metadata,J{{"bad",{{"vendor","Bad"}}}}));
-        assert(Cache::Wiki::Read(root,WikiKind::Metadata,wikiLegacy)==wikiData);
+        assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         Storage::WriteMigrationBytes(paths.base/"characters.json","stale legacy");
         std::string error;
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Characters,error));
@@ -1252,15 +1253,15 @@ int case_database_core(int, char**) {
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::AccountProgress,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!Cache::ReadAchievements(root,"A").has_value());
-        assert(Cache::Wiki::Read(root,WikiKind::Metadata,wikiLegacy)==wikiData);
+        assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         assert(!std::filesystem::exists(paths.base/"characters.json"));
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Artwork,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!std::filesystem::exists(paths.CacheDirectory()/"wiki_images"/"42.jpg"));
         assert(!std::filesystem::exists(paths.CacheDirectory()/"wiki_images"/"wiki_failed.json"));
         assert(Storage::ReadMigrationBytes(paths.CacheDirectory()/"wiki_images"/"wiki_data.json")=="metadata");
-        assert(Cache::Wiki::Read(root,WikiKind::Metadata,wikiLegacy)==wikiData);
-        assert(Cache::Wiki::Read(root,WikiKind::Failures,paths.base/"missing.json")==
+        assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
+        assert(Cache::Wiki::Read(root,WikiKind::Failures)==
             (J{{"skins",J::object()},{"currencies",J::object()}}));
         // Replace the disposable DB with corrupt bytes: full recovery never
         // opens it or silently discards it.
@@ -1307,6 +1308,14 @@ int case_database_core(int, char**) {
         std::filesystem::create_directories(paths.base);
         auto legacyData=data;legacyData["characters"][0]["heropoints"]={"0-29","0-10"};
         AlterEgo::Storage::WriteMigrationBytes(paths.base/"characters.json",legacyData.dump());
+        assert(!Cache::ReadCharacters(root));
+        assert(paths.AccountCache().filename()=="private.db");
+        AlterEgo::Storage::WriteMigrationBytes(paths.CacheDirectory()/"account.db","previous cache");
+        assert(AlterEgo::Storage::InspectStorage(root).legacyAccountCachePresent);
+        assert(AlterEgo::Storage::ReadMigrationBytes(paths.CacheDirectory()/"account.db")=="previous cache");
+        assert(!Cache::ReadCharacters(root));
+        assert(AlterEgo::Storage::ReadMigrationBytes(paths.base/"characters.json")==legacyData.dump());
+        assert(Cache::WriteCharacters(root,legacyData));
         auto read=Cache::ReadCharacters(root);assert(read&&read->at("characters").size()==3);
         assert(!read->at("characters")[0].contains("heropoints"));
         assert(read->at("characters")[0]==ch);
@@ -1395,6 +1404,9 @@ int case_database_core(int, char**) {
         AlterEgo::Storage::WriteMigrationBytes(paths.base/"clears_cache_A_B.json",clears.dump());
         assert(!Cache::ReadCompletion(root,D::Clears,"A_B"));
         assert(!Cache::HasCompletion(root,D::Clears,"A_B"));
+        assert(!Cache::ReadCompletion(root,D::Clears,"A.B"));
+        assert(AlterEgo::Storage::ReadMigrationBytes(paths.base/"clears_cache_A_B.json")==clears.dump());
+        assert(Cache::WriteCompletion(root,D::Clears,"A.B",clears));
         assert(Cache::ReadCompletion(root,D::Clears,"A.B")==clears);
         auto other=clears;other["account"]="A_B";other["weeklyStrikes"]["bitDone"]={0,1,0};
         assert(Cache::WriteCompletion(root,D::Clears,"A_B",other));
@@ -1410,10 +1422,12 @@ int case_database_core(int, char**) {
                 {"acclaim",50},{"progress_current",1},{"progress_complete",1},{"claimed",true}}})}};
         J vault={{"fetch_time",200},{"season_end",300},{"daily",period},{"weekly",period},{"special",period}};
         AlterEgo::Storage::WriteMigrationBytes(paths.base/"vault_cache.json",vault.dump());
-        assert(!Cache::ReadCompletion(root,D::Vault,"A.B",false));
+        assert(!Cache::ReadCompletion(root,D::Vault,"A.B"));
+        assert(AlterEgo::Storage::ReadMigrationBytes(paths.base/"vault_cache.json")==vault.dump());
         vault["account"]="A.B";
         for(const char* section:{"daily","weekly","special"})vault[section]["fetched_at"]=200;
-        assert(Cache::ReadCompletion(root,D::Vault,"A.B",true)==vault);
+        assert(Cache::WriteCompletion(root,D::Vault,"A.B",vault));
+        assert(Cache::ReadCompletion(root,D::Vault,"A.B")==vault);
         assert(Cache::HasCompletion(root,D::Vault,"A.B"));
         assert(!Cache::HasCompletion(root,D::Vault,"A_B"));
         auto reset=vault;reset["fetch_time"]=201;reset["weekly"]["fetched_at"]=201;reset["weekly"]["objectives"][0]["claimed"]=false;

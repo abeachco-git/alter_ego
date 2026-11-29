@@ -1014,8 +1014,7 @@ void LoadClearsCache() {
         g_ClearsCacheAccount=account;
     }
     const auto snapshot=AlterEgo::Cache::ReadCompletion(AlterEgo::GW2API::GetDataDirectory(),
-        AlterEgo::Cache::CompletionDataset::Clears,account,
-        false);
+        AlterEgo::Cache::CompletionDataset::Clears,account);
     if(!snapshot)return;
 
     auto deserializeEntry = [](const nlohmann::json& ej) -> ClearEntry {
@@ -1161,8 +1160,7 @@ void LoadVaultCache() {
         g_VaultCacheAccount=account;
     }
     const auto snapshot=AlterEgo::Cache::ReadCompletion(AlterEgo::GW2API::GetDataDirectory(),
-        AlterEgo::Cache::CompletionDataset::Vault,account,
-        false);
+        AlterEgo::Cache::CompletionDataset::Vault,account);
     if(!snapshot)return;
 
     auto deserializePeriod = [](const nlohmann::json& j) -> VaultPeriod {

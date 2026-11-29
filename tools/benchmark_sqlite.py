@@ -140,7 +140,7 @@ def sizes(path):
 
 def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
     durable_sync = durable_sync or sync
-    cache, public, market, library = (directory/name for name in ("account.db","public.db","market.db","library.db"))
+    cache, public, market, library = (directory/name for name in ("private.db","public.db","market.db","library.db"))
     directory.mkdir()
     seed(cache, public, market, library, mode, sync, scale, durable_sync)
 

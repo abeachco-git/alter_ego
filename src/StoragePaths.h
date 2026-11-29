@@ -32,7 +32,7 @@ struct Paths {
     std::filesystem::path LegacyMixedCache() const { return CacheDirectory()/"cache.db"; } // never opened by runtime
     std::filesystem::path Settings() const { return ConfigDirectory()/"settings.db"; }
     std::filesystem::path PublicCache() const { return CacheDirectory()/"public.db"; }
-    std::filesystem::path AccountCache() const { return CacheDirectory()/"account.db"; }
+    std::filesystem::path AccountCache() const { return CacheDirectory()/"private.db"; }
     std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }
     std::filesystem::path Migration() const { return base/"backups"/"migration"; }
     std::filesystem::path Recovery() const { return base/"backups"/"recovery"; }

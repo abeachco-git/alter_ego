@@ -1,6 +1,6 @@
 #pragma once
 // Rebuildable Clears and Wizard's Vault snapshots. Exact account identity is
-// authoritative; legacy filename slugs are migration candidates only.
+// authoritative; only typed native snapshots are read.
 #include "CacheDatabase.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -10,9 +10,6 @@ namespace AlterEgo::Cache {
 enum class CompletionDataset { Clears, Vault };
 namespace CompletionRows {
 using Json=nlohmann::json;
-inline const char* Stem(CompletionDataset d) {
-    return d==CompletionDataset::Clears?"clears_cache":"vault_cache";
-}
 inline const char* MarkerSql(CompletionDataset d) {
     return d==CompletionDataset::Clears?
         "SELECT fetch_time FROM clears_snapshots WHERE account=?":
@@ -160,11 +157,6 @@ inline std::optional<Json> Read(Database::Connection& db,CompletionDataset d,con
     }
     return out;
 }
-inline std::string LegacyName(CompletionDataset d,const std::string& account) {
-    std::string slug;
-    for(unsigned char ch:account)slug.push_back(std::isalnum(ch)||ch=='-'||ch=='_'?static_cast<char>(ch):'_');
-    return std::string(Stem(d))+"_"+slug+".json";
-}
 } // namespace CompletionRows
 inline bool HasCompletion(const std::string& root,CompletionDataset d,const std::string& account) {
     if(root.empty()||account.empty())return false;
@@ -258,39 +250,16 @@ inline bool WriteVaultPeriods(const std::string& root,const std::string& account
         });
     }catch(...){return false;}
 }
-inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& root,CompletionDataset d,const std::string& account,bool singleAccount=false) {
+inline std::optional<CompletionRows::Json> ReadCompletion(const std::string& root,CompletionDataset d,const std::string& account) {
     using namespace CompletionRows;
     if(root.empty()||account.empty())return std::nullopt;
     try {
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
-        if(std::filesystem::exists(path)) {
-            auto out=WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-                Database::Transaction tx(db);auto value=Read(db,d,account);tx.Commit();return value;
-            });
-            if(out)return out;
-        }
-        std::string legacy=Storage::ResolveCache(root,LegacyName(d,account));
-        Json data;
-        bool verified=false;
-        // A slug collision must never establish identity; the embedded account
-        // is mandatory for a scoped file. An old unscoped file may be imported
-        // only once H&S confirms there is exactly one configured account.
-        {std::ifstream in(legacy);if(in){in>>data;verified=data.is_object()&&data.contains("account")&&Text(data,"account")==account;}}
-        if(!verified&&singleAccount) {
-            legacy=Storage::ResolveCache(root,std::string(Stem(d))+".json");
-            std::ifstream in(legacy);
-            if(in){in>>data;verified=data.is_object()&&(!data.contains("account")||Text(data,"account")==account);}
-        }
-        if(!verified)return std::nullopt;
-        data["account"]=account;
-        std::filesystem::create_directories(path.parent_path());
-        auto out=WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
-            Database::Transaction tx(db);
-            Store(db,d,account,data);auto value=Read(db,d,account);tx.Commit();return value;
+        if(!std::filesystem::exists(path))return std::nullopt;
+        return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+            Database::Transaction tx(db);auto value=Read(db,d,account);tx.Commit();return value;
         });
-        std::error_code ec;std::filesystem::remove(std::filesystem::u8path(legacy),ec);
-        return out;
     }catch(...){return std::nullopt;}
 }
 } // namespace AlterEgo::Cache

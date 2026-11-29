@@ -127,10 +127,6 @@ namespace Skinventory {
         }catch(...){}
     }
 
-    std::string WikiImage::GetWikiDataCachePath() {
-        return s_cacheDir + "\\wiki_data.json";
-    }
-
     WikiSkinData WikiImage::GetWikiData(uint32_t skinId) {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_wikiDataCache.find(skinId);
@@ -154,7 +150,7 @@ namespace Skinventory {
     void WikiImage::LoadWikiDataCache() {
         try {
             auto snapshot=AlterEgo::Cache::Wiki::Read(AlterEgo::GW2API::GetDataDirectory(),
-                AlterEgo::Cache::Wiki::Kind::Metadata,std::filesystem::u8path(GetWikiDataCachePath()));
+                AlterEgo::Cache::Wiki::Kind::Metadata);
             if(!snapshot)return;
             const auto& j=*snapshot;
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -172,10 +168,6 @@ namespace Skinventory {
                 s_wikiDataCache[id] = std::move(data);
             }
         } catch (...) {}
-    }
-
-    std::string WikiImage::GetFailedCachePath() {
-        return s_cacheDir + "\\wiki_failed.json";
     }
 
     void WikiImage::SaveFailedCache() {
@@ -204,8 +196,6 @@ namespace Skinventory {
 
     void WikiImage::LoadFailedCache() {
         try {
-            auto snapshot=AlterEgo::Cache::Wiki::Read(AlterEgo::GW2API::GetDataDirectory(),
-                AlterEgo::Cache::Wiki::Kind::Failures,std::filesystem::u8path(GetFailedCachePath()));
             // Older failures included timeouts/403s. Clear only those old
             // skin negatives once; preserve positive files and currencies.
             auto j=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),[](auto& db){

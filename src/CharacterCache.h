@@ -1,5 +1,5 @@
 #pragma once
-// Typed character cache. JSON is the legacy/runtime codec, never a database payload.
+// Typed character cache. JSON is the runtime codec, never a database payload.
 #include "CacheDatabase.h"
 #include "CharacterRequest.h"
 #include <nlohmann/json.hpp>
@@ -322,26 +322,11 @@ inline std::optional<CharacterRows::Json> ReadCharacters(const std::string& root
     try {
         std::lock_guard<std::mutex> lock(AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
-        if(std::filesystem::exists(path)) {
-            auto out=WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-                Database::Transaction tx(db);
-                auto value=CharacterRows::Read(db);tx.Commit();return value;
-            });
-            if(out)return out;
-        }
-        const auto legacy=Storage::ResolveCache(root,"characters.json");
-        CharacterRows::Json data;
-        {std::ifstream in(legacy);if(!in)return std::nullopt;in>>data;}
-        std::filesystem::create_directories(path.parent_path());
-        auto out=WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+        if(!std::filesystem::exists(path))return std::nullopt;
+        return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
             Database::Transaction tx(db);
-            CharacterRows::Store(db,data);
             auto value=CharacterRows::Read(db);tx.Commit();return value;
         });
-        // Native presence wins, including an empty roster. Retain the legacy
-        // file on failed migration; remove only after the transaction commits.
-        std::error_code ec;std::filesystem::remove(std::filesystem::u8path(legacy),ec);
-        return out;
     }catch(...){return std::nullopt;}
 }
 } // namespace AlterEgo::Cache

@@ -21,6 +21,7 @@ struct DatabaseDiagnostic {
 struct CacheDiagnostics {
     DatabaseDiagnostic library,publicCache,accounts,settings,market,accountCache;
     bool legacyMixedPresent=false;
+    bool legacyAccountCachePresent=false;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
     uintmax_t artworkBytes=0;
@@ -174,7 +175,7 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::SchemaVersion,false,out.datasets);
     }
-    {std::error_code ec;out.legacyMixedPresent=std::filesystem::exists(paths.LegacyMixedCache(),ec);}
+    {std::error_code ec;out.legacyMixedPresent=std::filesystem::exists(paths.LegacyMixedCache(),ec);ec.clear();out.legacyAccountCachePresent=std::filesystem::exists(paths.CacheDirectory()/"account.db",ec);}
     out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);
     out.artworkBytes=ArtworkSize(paths.CacheDirectory()/"textures",out.artworkComplete)+
         ArtworkSize(paths.CacheDirectory()/"wiki_images",out.artworkComplete);

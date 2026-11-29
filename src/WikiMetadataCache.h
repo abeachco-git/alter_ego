@@ -113,30 +113,19 @@ inline bool Write(const std::string& root,Kind kind,const Json& input) {
         });
     } catch(...) {return false;}
 }
-// Native presence wins, including a deliberately empty snapshot. Never
-// overwrite a corrupt/foreign database with legacy input. Only remove a
-// rebuildable legacy file after its committed native projection is verified.
-inline std::optional<Json> Read(const std::string& root,Kind kind,const std::filesystem::path& legacy) {
+// Native presence wins, including a deliberately empty snapshot. Missing
+// observations are rebuilt by existing retrieval; old experimental files are untouched.
+inline std::optional<Json> Read(const std::string& root,Kind kind) {
+    if(root.empty())return std::nullopt;
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-    auto path=Storage::Paths(root).PublicCache();
-    const bool hasLegacy=std::filesystem::exists(legacy);
-    if(!hasLegacy && !std::filesystem::exists(path))return std::nullopt;
-    std::filesystem::create_directories(path.parent_path());
-    auto current=Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->std::optional<Json>{
-        if(Present(db,kind))return Project(db,kind);
-        return std::nullopt;
+    const auto path=Storage::Paths(root).PublicCache();
+    if(!std::filesystem::exists(path))return std::nullopt;
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
+        Database::Transaction tx(db);
+        std::optional<Json> value;
+        if(Present(db,kind))value=Project(db,kind);
+        tx.Commit();return value;
     });
-    if(current)return current;
-    if(!hasLegacy)return std::nullopt;
-    const auto bytes=Storage::ReadMigrationBytes(legacy);
-    const auto data=Normalize(kind,Json::parse(bytes));
-    auto verified=Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
-        Replace(db,kind,data);return Project(db,kind);
-    });
-    if(verified!=data)throw std::runtime_error("Wiki migration verification failed");
-    std::error_code ec;
-    if(Storage::ReadMigrationBytes(legacy)==bytes)std::filesystem::remove(legacy,ec);
-    return verified;
 }
 inline void ResetUnclassifiedArtworkFailures(Database::Connection& db){
     Database::Transaction tx(db);
