@@ -19,35 +19,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def rev1_constant(name):
+    source = (ROOT / "src/StoragePaths.h").read_text(encoding="utf-8")
+    match = re.search(r"\b" + re.escape(name) + r"\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*;", source)
+    if not match:
+        raise RuntimeError(f"Missing Storage Rev 1 constant: {name}")
+    return int(match[1], 0)
+
+
 def schema(path):
     source = (ROOT / path).read_text(encoding="utf-8")
-    version = int(re.search(r"kSchemaVersion\s*=\s*(\d+)", source)[1])
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    # The native library starts at the v5 baseline and applies v6 provenance
-    # tables afterward. The backed-up v4 graph rebuild is tested separately.
-    # Cache migrations remain ordered one block per version.
     if path == "src/NativeLibrarySchema.h":
-        if version == 5 and len(blocks) == 1:
-            return version, blocks
-        if version in (6, 7) and len(blocks) == version - 4:
-            return version, list(reversed(blocks))
-        # v8 expands the v5 baseline CHECK constraints and uses the same
-        # two additive SQL blocks; the populated rebuild is a native test.
-        if version == 8 and len(blocks) == 3:
-            return version, list(reversed(blocks))
-        # v9 adds typed nullable Skills specialization ownership.
-        # v10 widens the baseline skill-bar owner CHECK for Stances;
-        # the backed-up v9 rebuild is exercised by native regression tests.
-        if version in (9, 10) and len(blocks) == 4:
-            return version, list(reversed(blocks))
-        # v11 adds relational contextual Stances state and archive keys.
-        if version in (11, 12) and len(blocks) == 5:
-            return version, list(reversed(blocks))
-        raise RuntimeError("Native library schema layout changed; update benchmark")
+        version = rev1_constant("SchemaVersion")
+        if version != 1 or len(blocks) != 1:
+            raise RuntimeError("Rev 1 library schema layout changed; update benchmark")
+        return version, blocks
+    version = int(re.search(r"kSchemaVersion\s*=\s*(\d+)", source)[1])
+    # The mixed cache still uses experimental migrations until Part 17C.
     if len(blocks) != version:
         raise RuntimeError("Schema migration layout changed; update benchmark")
     return version, list(reversed(blocks))
-
 
 def connect(path, synchronous):
     db = sqlite3.connect(path, timeout=1.5, isolation_level=None)
@@ -69,7 +61,7 @@ def initialize(path, mode, sync, source, application_id):
 
 def seed(cache, library, mode, sync, scale):
     initialize(cache, mode, sync, "src/CacheDatabase.h", 0x41454348)
-    initialize(library, mode, sync, "src/NativeLibrarySchema.h", 0x41454C42)
+    initialize(library, mode, sync, "src/NativeLibrarySchema.h", rev1_constant("LibraryApplicationId"))
     with closing(connect(cache, sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         for account in ("Fixture.1001", "Fixture.1002"):
