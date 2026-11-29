@@ -53,11 +53,11 @@ def initialize(path, mode, sync, source, application_id):
         db.execute(f"PRAGMA user_version={version}")
 
 
-def seed(cache, public, market, library, mode, sync, scale):
+def seed(cache, public, market, library, mode, sync, scale, durable_sync):
     initialize(cache, mode, sync, "src/AccountCacheSchema.h", rev1_constant("AccountCacheApplicationId"))
     initialize(public, mode, sync, "src/PublicCacheSchema.h", rev1_constant("PublicApplicationId"))
     initialize(market, mode, sync, "src/MarketStore.h", rev1_constant("MarketApplicationId"))
-    initialize(library, mode, sync, "src/NativeLibrarySchema.h", rev1_constant("LibraryApplicationId"))
+    initialize(library, mode, durable_sync, "src/NativeLibrarySchema.h", rev1_constant("LibraryApplicationId"))
     with closing(connect(cache, sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         for account in ("Fixture.1001", "Fixture.1002"):
@@ -90,7 +90,7 @@ def seed(cache, public, market, library, mode, sync, scale):
         db.execute("BEGIN IMMEDIATE")
         db.executemany("INSERT INTO commerce_latest_prices VALUES(?,1,10,20,1,1,1)", ((10000+n,) for n in range(500*scale)))
         db.execute("COMMIT")
-    with closing(connect(library, sync)) as db:
+    with closing(connect(library, durable_sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         # Shared membership fixtures model linked and independent Loadouts.
         gear_kinds = ("weapons", "armor", "trinkets", "runes", "sigils", "infusions", "relic")
@@ -138,13 +138,14 @@ def sizes(path):
     return {"db": size(""), "wal": size("-wal"), "shm": size("-shm"), "journal": size("-journal")}
 
 
-def exercise(directory, mode, sync, scale, repeats):
+def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
+    durable_sync = durable_sync or sync
     cache, public, market, library = (directory/name for name in ("account.db","public.db","market.db","library.db"))
     directory.mkdir()
-    seed(cache, public, market, library, mode, sync, scale)
+    seed(cache, public, market, library, mode, sync, scale, durable_sync)
 
     def startup():
-        with closing(connect(cache, sync)) as c, closing(connect(library, sync)) as l:
+        with closing(connect(cache, sync)) as c, closing(connect(library, durable_sync)) as l:
             # Bulk projection cost includes SQLite-to-Python conversion.
             c.execute("SELECT * FROM character_rows ORDER BY character_id").fetchall()
             c.execute("SELECT * FROM character_equipment ORDER BY character_id,ordinal").fetchall()
@@ -201,15 +202,28 @@ def exercise(directory, mode, sync, scale, repeats):
         with closing(connect(cache,sync)) as db:
             char_write(db,n)
 
-    result = {"journal": mode, "synchronous": sync,
+    def public_write(db,n):
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany("UPDATE reference_items SET verified_at=? WHERE id=?", ((n+2,10000+i) for i in range(100)))
+        db.execute("COMMIT")
+
+    def market_write(db,n):
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany("UPDATE commerce_latest_prices SET fetched_at=?,sell=? WHERE item_id=?", ((n+2,20+n,10000+i) for i in range(100)))
+        db.execute("COMMIT")
+
+    result = {"journal": mode, "synchronous": sync if sync==durable_sync else "HYBRID",
+              "cache_synchronous": sync, "library_synchronous": durable_sync,
               "warm_startup": stats([elapsed(startup) for _ in range(repeats)]),
               "short_connection_character_write": stats([elapsed(lambda: reopen_write(n)) for n in range(repeats)])}
-    with closing(connect(cache,sync)) as c, closing(connect(library,sync)) as l, closing(connect(public,sync)) as p, closing(connect(market,sync)) as m:
+    with closing(connect(cache,sync)) as c, closing(connect(library,durable_sync)) as l, closing(connect(public,sync)) as p, closing(connect(market,sync)) as m:
         result["inventory_two_phase_projection"] = stats([elapsed(lambda: inventory_projection(c,p)) for _ in range(repeats)])
         result["market_read"] = stats([elapsed(lambda: m.execute("SELECT * FROM commerce_latest_prices").fetchall()) for _ in range(repeats)])
         result["account_read"] = stats([elapsed(lambda: account_read(c)) for _ in range(repeats)])
         result["persistent_character_write"] = stats([elapsed(lambda: char_write(c,n)) for n in range(repeats)])
         result["library_edit"] = stats([elapsed(lambda: library_write(l,n)) for n in range(repeats)])
+        result["public_batch_write"] = stats([elapsed(lambda: public_write(p,n)) for n in range(repeats)])
+        result["market_batch_write"] = stats([elapsed(lambda: market_write(m,n)) for n in range(repeats)])
         # A reader pins a snapshot for 40ms while a different connection writes.
         # This intentionally removes the current application-wide cache mutex.
         # It measures potential concurrency, not current addon thread behavior.
@@ -261,6 +275,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ae-sqlite-bench-") as temp:
         results = [exercise(Path(temp)/f"{mode}-{sync}",mode,sync,args.scale,args.repeats)
                    for mode,sync in (("DELETE","FULL"),("WAL","FULL"),("WAL","NORMAL"))]
+        results.append(exercise(Path(temp)/"WAL-HYBRID","WAL","NORMAL",args.scale,args.repeats,"FULL"))
     report = {"platform": platform.platform(), "python": platform.python_version(),
               "sqlite": sqlite3.sqlite_version, "scale": args.scale, "repeats": args.repeats,
               "fixture": {"accounts": 2, "characters": 40*args.scale, "equipment_rows": 1600*args.scale,

@@ -58,6 +58,29 @@ void Upgrade(DB::Connection& db, int version) {
 
 int case_database_core(int, char**) {
     {
+        Scratch scratch;
+        const auto path=scratch.path("sync.db");
+        using M=DB::Connection::OpenMode;
+        using J=DB::Connection::JournalMode;
+        using S=DB::Connection::SyncMode;
+        bool rejected=false;
+        try{DB::Connection db(path,M::Create,std::nullopt,J::Delete,S::Normal);}
+        catch(const DB::Error&){rejected=true;}
+        assert(rejected&&!std::filesystem::exists(path));
+        {DB::Connection db(path,M::Create,std::nullopt,J::Wal);
+         assert(db.Scalar("PRAGMA synchronous")==2);
+         db.Exec("CREATE TABLE marker(id INTEGER PRIMARY KEY);INSERT INTO marker VALUES(1)");}
+        {DB::Connection db(path,M::Existing,std::nullopt,J::Wal,S::Normal);
+         assert(db.Scalar("PRAGMA synchronous")==1&&db.Scalar("SELECT count(*) FROM marker")==1);
+         {DB::Transaction tx(db);db.Exec("INSERT INTO marker VALUES(2)");}
+         assert(db.Scalar("SELECT count(*) FROM marker")==1);
+         db.Exec("INSERT INTO marker VALUES(3)");assert(db.Checkpoint());}
+        {DB::Connection db(path,M::Existing,std::nullopt,J::Wal);
+         assert(db.Scalar("PRAGMA synchronous")==2&&db.Scalar("SELECT count(*) FROM marker")==2);}
+        {DB::Connection staging(scratch.path("recovery.db"),M::Create);
+         assert(staging.Scalar("PRAGMA synchronous")==2);}
+    }
+    {
         namespace C=AlterEgo::Cache;
         Scratch scratch;
         const auto path=AlterEgo::Storage::Paths(scratch.dir.u8string()).AccountCache();
@@ -66,7 +89,7 @@ int case_database_core(int, char**) {
         assert(!std::filesystem::exists(path));
         std::filesystem::create_directories(path.parent_path());
         const auto id=owner.Call(path,DB::Connection::OpenMode::Create,[](DB::Connection& db){
-            assert(db.Scalar("PRAGMA synchronous")==2);
+            assert(db.Scalar("PRAGMA synchronous")==1);
             db.Exec("INSERT INTO achievement_snapshots VALUES('account',10)");
             return std::this_thread::get_id();
         });
@@ -585,7 +608,7 @@ int case_database_core(int, char**) {
             const auto path=AlterEgo::Storage::Paths(root).AccountCache();
             Cache::AccountCacheConnection db(path.u8string(),DB::Connection::OpenMode::Existing);
             assert(db.Scalar("PRAGMA application_id")==AlterEgo::Storage::Rev1::AccountCacheApplicationId);
-            assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==2);
+            assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
             assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('reference_items','commerce_latest_prices','accounts','public_vault_season')")==0);
             auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
         }
@@ -734,7 +757,7 @@ int case_database_core(int, char**) {
         assert(Storage::InspectStorage(root).legacyMixedPresent);
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
-        assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==2);
+        assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==53);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
@@ -852,6 +875,11 @@ int case_database_core(int, char**) {
         assert(Cache::WriteCommerceMapping(root,changed));
         assert(Skinventory::SelectSkinPrice({12},latest)->item_id==12);
         assert(store.Close());
+        {
+            M::Repository repo(pathsMarket.MarketCache().u8string(),M::Mode::Existing);
+            assert(repo.Synchronization()==1&&repo.Read().size()==4);
+            assert(repo.Checkpoint());
+        }
         {
             DB::Connection db(pathsMarket.MarketCache().u8string(),DB::Connection::OpenMode::ReadOnly);
             assert(db.Scalar("PRAGMA application_id")==AlterEgo::Storage::Rev1::MarketApplicationId);
@@ -1434,10 +1462,10 @@ int case_database_core(int, char**) {
         assert(C::WriteItemObservations(root,nlohmann::json::array({{{"id",7},{"name","Test item"},{"type","CraftingMaterial"},{"flags",nlohmann::json::array()}}}),stamp,accepted));
         N::StoreCurrencies(root,nlohmann::json::array({{{"id",1},{"name","Test currency"},{"order",1}}}),stamp);
         const auto publicThread=C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){
-            assert(db.Scalar("PRAGMA synchronous")==2);
+            assert(db.Scalar("PRAGMA synchronous")==1);
             return std::this_thread::get_id();
         });
-        const auto privateThread=C::WithAccountCache(paths.AccountCache(),DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();});
+        const auto privateThread=C::WithAccountCache(paths.AccountCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){assert(db.Scalar("PRAGMA synchronous")==1);return std::this_thread::get_id();});
         assert(publicThread!=privateThread&&publicThread!=std::this_thread::get_id());
         std::thread publicCaller([&]{
             assert(C::ReadVaultSeason(root)->end==200);

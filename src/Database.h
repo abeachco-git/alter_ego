@@ -109,12 +109,18 @@ class Connection {
 public:
     enum class OpenMode { Existing, Create, ReadOnly };
     enum class JournalMode { Delete, Wal };
+    // FULL is the durable default. NORMAL is explicitly selected only for
+    // rebuildable WAL caches; standalone staging and recovery stay FULL.
+    enum class SyncMode { Normal=1, Full=2 };
     // Opt-in exact schema preflight for clean baseline owners. Check before
     // configuring a writable journal; never adopt an existing blank file.
     struct ExpectedSchema { int applicationId; int version; bool verify = true; };
     explicit Connection(const std::string& utf8Path, OpenMode mode,
                         std::optional<ExpectedSchema> expected = std::nullopt,
-                        JournalMode journalMode = JournalMode::Delete) {
+                        JournalMode journalMode = JournalMode::Delete,
+                        SyncMode syncMode = SyncMode::Full) {
+        if(syncMode==SyncMode::Normal&&journalMode!=JournalMode::Wal)
+            throw Error(SQLITE_MISUSE,"NORMAL synchronization requires WAL");
         const bool mayInitialize = expected && mode == OpenMode::Create &&
             !std::filesystem::exists(std::filesystem::u8path(utf8Path));
         if(mayInitialize){
@@ -165,9 +171,9 @@ public:
                 if (!journal.Step() || journal.Text(0) != wanted)
                     throw Error(SQLITE_ERROR, "Requested journal mode unavailable");
             }
-            Exec("PRAGMA synchronous=FULL");
-            if (Scalar("PRAGMA synchronous") != 2)
-                throw Error(SQLITE_ERROR, "FULL synchronization unavailable");
+            Exec(syncMode==SyncMode::Normal?"PRAGMA synchronous=NORMAL":"PRAGMA synchronous=FULL");
+            if (Scalar("PRAGMA synchronous") != static_cast<int>(syncMode))
+                throw Error(SQLITE_ERROR, "Requested synchronization unavailable");
         } catch (...) {
             sqlite3_close_v2(db_);
             db_ = nullptr;

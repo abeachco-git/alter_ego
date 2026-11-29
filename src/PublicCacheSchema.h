@@ -177,7 +177,7 @@ inline std::mutex& PublicCacheMutex(){static std::mutex mutex;return mutex;}
 class PublicCacheConnection final : public Database::Connection {
 public:
     explicit PublicCacheConnection(const std::string& path,OpenMode mode)
-        :Database::Connection(path,mode,ExpectedSchema{kPublicApplicationId,kPublicSchemaVersion},JournalMode::Wal){
+        :Database::Connection(path,mode,ExpectedSchema{kPublicApplicationId,kPublicSchemaVersion},JournalMode::Wal,SyncMode::Normal){
         if(Scalar("PRAGMA application_id")==0)
             Database::Migrate(*this,kPublicApplicationId,kPublicSchemaVersion,CreatePublicCacheSchema);
     }

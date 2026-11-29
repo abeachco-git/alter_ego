@@ -148,7 +148,7 @@ class AccountCacheConnection final : public Database::Connection {
 public:
     explicit AccountCacheConnection(const std::string& path,OpenMode mode)
         :Database::Connection(path,mode,ExpectedSchema{Storage::Rev1::AccountCacheApplicationId,
-            Storage::Rev1::SchemaVersion},JournalMode::Wal){
+            Storage::Rev1::SchemaVersion},JournalMode::Wal,SyncMode::Normal){
         if(Scalar("PRAGMA application_id")==0)
             Database::Migrate(*this,Storage::Rev1::AccountCacheApplicationId,
                 Storage::Rev1::SchemaVersion,CreateAccountCacheSchema);

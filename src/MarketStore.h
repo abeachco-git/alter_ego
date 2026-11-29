@@ -31,7 +31,8 @@ class Repository {
 public:
     explicit Repository(const std::string& path,Mode mode)
         :db_(path,mode,Database::Connection::ExpectedSchema{
-            Storage::Rev1::MarketApplicationId,Storage::Rev1::SchemaVersion},Database::Connection::JournalMode::Wal){
+            Storage::Rev1::MarketApplicationId,Storage::Rev1::SchemaVersion},Database::Connection::JournalMode::Wal,
+            Database::Connection::SyncMode::Normal){
         if(db_.Scalar("PRAGMA application_id")==0)
             Database::Migrate(db_,Storage::Rev1::MarketApplicationId,Storage::Rev1::SchemaVersion,CreateSchema);
     }
@@ -57,6 +58,7 @@ public:
         }
         tx.Commit();
     }
+    int64_t Synchronization(){return db_.Scalar("PRAGMA synchronous");}
     bool Checkpoint(){return db_.Checkpoint();}
 };
 // Independent market lifetime; no public/account connection, SQL join,
