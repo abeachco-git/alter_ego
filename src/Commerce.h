@@ -43,7 +43,8 @@ namespace Skinventory {
         // Batch fetch prices for multiple skins (for shopping list)
         static void FetchPricesForSkins(const std::vector<uint32_t>& skin_ids,bool manual=false);
 
-        // Thread-safe cached price snapshot. Empty if not fetched yet.
+        // Thread-safe derived quote; incomplete candidate coverage is unknown.
+        // verifiedOnly retained for existing callers; every quote is verified.
         static std::optional<PriceInfo> GetPrice(uint32_t skin_id,bool verifiedOnly=false);
 
         // Get vendor price for a skin (0 if not a vendor skin). In copper.
@@ -72,6 +73,7 @@ namespace Skinventory {
 
         // Persistence for cached prices
         static bool LoadPriceCache();
+        static bool Shutdown();
 
     private:
         static void RequestPrices(const std::vector<uint32_t>& ids,bool manual,bool explicitDemand);
@@ -82,9 +84,6 @@ namespace Skinventory {
         // Serialize durable mapping/price publication; never acquire from getters.
         static std::mutex s_publication_mutex;
         static void AdoptMapping(CommerceCandidates skins,std::unordered_map<uint32_t,std::string> names,std::unordered_map<uint32_t,int> vendors);
-
-        // skin_id -> PriceInfo
-        static std::unordered_map<uint32_t, PriceInfo> s_prices;
 
         // skin_id -> all known Trading Post item candidates
         static std::unordered_map<uint32_t, std::vector<uint32_t>> s_skin_to_item;

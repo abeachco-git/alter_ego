@@ -5,6 +5,7 @@
 #include "HttpClient.h"
 #include "SkinCache.h"
 #include "CommerceCache.h"
+#include "MarketStore.h"
 #include "PublicCatalog.h"
 #include "SkinDataCache.h"
 
@@ -29,25 +30,26 @@ namespace Skinventory {
     namespace {
     constexpr const char* PriceDataset="commerce_item_prices";
     // All price observations share the existing Commerce state mutex. Skin
-    // projections derive from this map; legacy choices are fallback only.
+    // projections derive only from complete exact-item coverage.
     std::unordered_map<uint32_t,PriceInfo> itemPrices;
+    AlterEgo::Market::Store market;
     std::string priceStatus;
     unsigned priceTotal=0,priceDone=0,priceFailed=0;
     std::unordered_map<uint32_t,PriceInfo> FetchItemBatch(const std::vector<uint32_t>& ids,bool& attempted){
         if(ids.empty())return {};
         std::string query;
         for(auto id:ids){if(!query.empty())query+=",";query+=std::to_string(id);}
+        const auto stamp=NowUnix();
         const auto response=HttpClient::GetEx("https://api.guildwars2.com/v2/commerce/prices?ids="+query);
         attempted=response.attempted;
         AlterEgo::Background::Checkpoint();
-        return ParseCommercePrices(response.status_code,response.body,ids,NowUnix());
+        return ParseCommercePrices(response.status_code,response.body,ids,stamp);
     }
     }
 
     std::string Commerce::s_data_dir;
     std::mutex Commerce::s_mutex;
     std::mutex Commerce::s_publication_mutex;
-    std::unordered_map<uint32_t, PriceInfo> Commerce::s_prices;
     std::unordered_map<uint32_t, std::vector<uint32_t>> Commerce::s_skin_to_item;
     std::unordered_map<uint32_t, std::string> Commerce::s_item_names;
     std::atomic<uint64_t> Commerce::s_price_generation{0};
@@ -121,7 +123,7 @@ namespace Skinventory {
                 }
                 bool attempted=false;auto rows=FetchItemBatch(needed,attempted);
                 Background::Checkpoint();
-                const bool saved=Cache::WriteItemPrices(Cache::RootFromLegacySkinDirectory(s_data_dir),rows);
+                const bool saved=market.Write(rows);
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
                     // IDs satisfied by the cache during the ownership race are
@@ -149,15 +151,12 @@ namespace Skinventory {
         },[finish]{finish(true);});
     }
 
-    std::optional<PriceInfo> Commerce::GetPrice(uint32_t skin_id,bool verifiedOnly) {
+    std::optional<PriceInfo> Commerce::GetPrice(uint32_t skin_id,bool) {
         std::lock_guard<std::mutex> lock(s_mutex);
         const auto mapping=s_skin_to_item.find(skin_id);
-        const auto old=s_prices.find(skin_id);
-        if(mapping==s_skin_to_item.end()||mapping->second.empty()){
-            if(s_item_map_ready)return PriceInfo{};
-            return verifiedOnly||old==s_prices.end()?std::nullopt:std::optional<PriceInfo>(old->second);
-        }
-        return SelectSkinPrice(mapping->second,itemPrices,verifiedOnly||old==s_prices.end()?std::nullopt:std::optional<PriceInfo>(old->second));
+        if(mapping==s_skin_to_item.end()||mapping->second.empty())
+            return s_item_map_ready?std::optional<PriceInfo>(PriceInfo{}):std::nullopt;
+        return SelectSkinPrice(mapping->second,itemPrices);
     }
 
     int Commerce::GetVendorPrice(uint32_t skin_id) {
@@ -260,13 +259,12 @@ namespace Skinventory {
         std::vector<uint32_t> candidates;
         {std::lock_guard<std::mutex> lock(s_mutex);const auto it=s_skin_to_item.find(skin_id);if(it!=s_skin_to_item.end())candidates=it->second;}
         const auto verified=GetPrice(skin_id,true);
-        out.price=verified?verified:GetPrice(skin_id);out.mapped=!candidates.empty();
+        out.price=verified;out.mapped=!candidates.empty();
         if(!out.mapped){out.detail="No known Trading Post item";return out;}
         const auto now=NowUnix();
         out.coverage=ClassifySkinQuote(verified,now,PriceTTL);
         for(auto id:candidates){const auto s=GetItemPriceStatus(id);out.pending|=s.pending;out.retry_at=std::max(out.retry_at,s.retry_at);}
         out.detail=DescribePriceStatus(verified,out.pending,out.retry_at,now,PriceTTL);
-        if(!verified&&out.price)out.detail+="; showing retained quote";
         if(!out.pending&&out.retry_at<=now&&out.price&&out.price->fetched_at_unix>0){
             if(!out.price->tradeable)out.detail="No tradeable listing; "+out.detail;
             else if(!out.price->sell_price||!out.price->sell_quantity)out.detail="No sell listings; "+out.detail;
@@ -278,10 +276,7 @@ namespace Skinventory {
     void Commerce::AdoptMapping(CommerceCandidates skins,std::unordered_map<uint32_t,std::string> names,std::unordered_map<uint32_t,int> vendors) {
         std::lock_guard<std::mutex> lock(s_mutex);
         const auto changed=ChangedCommerceCandidates(s_skin_to_item,skins);
-        if(!changed.empty()){
-            for(auto skin:changed)s_prices.erase(skin);
-            ++s_price_generation;
-        }
+        if(!changed.empty())++s_price_generation;
         s_skin_to_item=std::move(skins);s_item_names=std::move(names);s_vendor_prices=std::move(vendors);
         ++s_mapping_generation;
     }
@@ -301,23 +296,17 @@ namespace Skinventory {
 
     bool Commerce::LoadPriceCache() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
-        if(s_data_dir.empty())return false;
-        try{
-            const auto root=AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir);
-            auto legacy=AlterEgo::Cache::ReadCommerce(root,AlterEgo::Cache::CommerceDataset::Prices,std::filesystem::u8path(s_data_dir)/"price_cache_v2.json");
-            std::unordered_map<uint32_t,PriceInfo> fallback;
-            if(legacy&&legacy->is_object())for(const auto& [key,e]:legacy->items()){
-                if(!e.is_object())continue;
-                PriceInfo p;p.item_id=e.value("item_id",0u);p.fetched_at_unix=e.value("ts",int64_t(0));
-                p.buy_price=e.value("buy",0);p.sell_price=e.value("sell",0);
-                p.buy_quantity=e.value("buy_q",0);p.sell_quantity=e.value("sell_q",0);p.tradeable=e.value("tradeable",false);
-                fallback.emplace(static_cast<uint32_t>(std::stoul(key)),p);
-            }
-            auto rows=AlterEgo::Cache::ReadItemPrices(root);
-            std::lock_guard<std::mutex> lock(s_mutex);
-            itemPrices=std::move(rows);s_prices=std::move(fallback);++s_price_generation;
-            return true;
-        }catch(...){return false;}
+        AlterEgo::Market::Prices rows;
+        const bool ok=!s_data_dir.empty()&&market.Open(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),rows);
+        std::lock_guard<std::mutex> lock(s_mutex);
+        itemPrices=std::move(rows);++s_price_generation;return ok;
+    }
+    bool Commerce::Shutdown(){
+        const bool ok=market.Close();
+        std::lock_guard<std::mutex> lock(s_mutex);
+        itemPrices.clear();s_skin_to_item.clear();s_item_names.clear();s_vendor_prices.clear();
+        s_item_map_ready=false;++s_price_generation;++s_mapping_generation;
+        return ok;
     }
 
     // Versioned derived cache: legacy one-item/rarity maps must be rebuilt.
@@ -332,15 +321,13 @@ namespace Skinventory {
             for(const auto& kv:s_item_names) names[std::to_string(kv.first)]=kv.second;
             for(const auto& kv:s_vendor_prices) vendors[std::to_string(kv.first)]=kv.second;
         }
-        return AlterEgo::Cache::WriteCommerce(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),
-            AlterEgo::Cache::CommerceDataset::Mapping,json{{"version",2},{"skins",skins},{"names",names},{"vendors",vendors}});
+        return AlterEgo::Cache::WriteCommerceMapping(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),json{{"version",2},{"skins",skins},{"names",names},{"vendors",vendors}});
     }
 
     bool Commerce::LoadItemMap() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
         try {
-            auto snapshot=AlterEgo::Cache::ReadCommerce(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),
-                AlterEgo::Cache::CommerceDataset::Mapping,std::filesystem::u8path(s_data_dir)/"item_map_v2.json");
+            auto snapshot=AlterEgo::Cache::ReadCommerceMapping(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir));
             if(!snapshot)return false;
             auto& j=*snapshot;
             if(j.value("version",0)!=2 || !j.at("skins").is_object() || j.at("skins").empty()) return false;
@@ -508,7 +495,7 @@ namespace Skinventory {
                 for(const auto& kv:skin_map)skins[std::to_string(kv.first)]=kv.second;
                 for(const auto& kv:item_names)names[std::to_string(kv.first)]=kv.second;
                 for(const auto& kv:vendor_map)vendors[std::to_string(kv.first)]=kv.second;
-                if(!Cache::WriteCommerce(root,Cache::CommerceDataset::Mapping,
+                if(!Cache::WriteCommerceMapping(root,
                     json{{"version",2},{"skins",skins},{"names",names},{"vendors",vendors}}))
                     throw std::runtime_error("Item mapping persistence failed");
                 AdoptMapping(std::move(skin_map),std::move(item_names),std::move(vendor_map));

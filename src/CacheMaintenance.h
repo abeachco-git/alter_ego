@@ -6,7 +6,7 @@
 #include <algorithm>
 
 namespace AlterEgo::Storage {
-enum class CacheOperation { All, Artwork, Characters, AccountProgress, AchievementCatalog, PublicCatalog, Inventory };
+enum class CacheOperation { All, Artwork, Characters, AccountProgress, AchievementCatalog, PublicCatalog, Inventory, Market };
 inline const char* OperationName(CacheOperation op) {
     switch(op) {
     case CacheOperation::All: return "all";
@@ -16,12 +16,13 @@ inline const char* OperationName(CacheOperation op) {
     case CacheOperation::AchievementCatalog: return "achievement-catalog";
     case CacheOperation::PublicCatalog: return "public-catalog";
     case CacheOperation::Inventory: return "inventory";
+    case CacheOperation::Market: return "market";
     }
     throw std::runtime_error("Unknown cache operation");
 }
-inline constexpr std::array<CacheOperation,7> kCacheOperations={
+inline constexpr std::array<CacheOperation,8> kCacheOperations={
     CacheOperation::All,CacheOperation::Artwork,CacheOperation::Characters,
-    CacheOperation::AccountProgress,CacheOperation::AchievementCatalog,CacheOperation::PublicCatalog,CacheOperation::Inventory
+    CacheOperation::AccountProgress,CacheOperation::AchievementCatalog,CacheOperation::PublicCatalog,CacheOperation::Inventory,CacheOperation::Market
 };
 inline std::optional<CacheOperation> ParseCacheOperation(const std::string& name) {
     for(auto op:kCacheOperations)if(name==OperationName(op))return op;
@@ -125,9 +126,10 @@ inline void Legacy(Archive& a,CacheOperation op) {
         for(const char* name:{"spec_cache.json","trait_cache.json","skill_cache.json","itemstat_cache.json",
                              "dye_cache.json","item_cache.json","item_name_cache.json","skin_cache.json",
                              "wiki_special_event.json"})both(name);
-        for(const char* name:{"Skinventory/skin_cache.json","Skinventory/item_map_v2.json","Skinventory/price_cache_v2.json",
-                             "Skinventory/item_map.json","Skinventory/price_cache.json"})a.Move(name);
+        for(const char* name:{"Skinventory/skin_cache.json","Skinventory/item_map_v2.json",
+                             "Skinventory/item_map.json"})a.Move(name);
     }
+    if(all||op==CacheOperation::Market){a.Move("Skinventory/price_cache_v2.json");a.Move("Skinventory/price_cache.json");}
     if(all) {a.Move("icons");a.Move("Skinventory/wiki_cache");}
 }
 inline void Artwork(Archive& a) {
@@ -222,6 +224,14 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                 // Atomic rename of the canonical cache, including any SQLite
                 // rollback/WAL sidecars. Never open a corrupt DB to clear it.
                 archive.Move("cache");
+                MaintenanceDetail::Legacy(archive,*op);
+            } else if(*op==CacheOperation::Market) {
+                // Startup only: quarantine the classified file and its recovery
+                // sidecars; no public/private DB is opened or changed.
+                for(const auto* name:{"cache/market.db","cache/market.db-wal","cache/market.db-shm","cache/market.db-journal"})
+                    CheckMaintenancePath(base,name);
+                for(const auto* name:{"cache/market.db","cache/market.db-wal","cache/market.db-shm","cache/market.db-journal"})
+                    archive.Move(name);
                 MaintenanceDetail::Legacy(archive,*op);
             } else if(*op==CacheOperation::Artwork) {
                 MaintenanceDetail::Artwork(archive);

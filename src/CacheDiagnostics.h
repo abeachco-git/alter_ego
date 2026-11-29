@@ -19,7 +19,7 @@ struct DatabaseDiagnostic {
     bool healthy=false;
 };
 struct CacheDiagnostics {
-    DatabaseDiagnostic library,cache,accounts;
+    DatabaseDiagnostic library,cache,accounts,market;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
     uintmax_t artworkBytes=0;
@@ -57,6 +57,10 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
     try {
         if(!std::filesystem::exists(path)){result.status="Not created";return result;}
         result.bytes=std::filesystem::file_size(path);
+        for(const auto* suffix:{"-wal","-shm","-journal"}){
+            auto sidecar=path;sidecar+=suffix;std::error_code ec;
+            if(std::filesystem::is_regular_file(sidecar,ec))result.bytes+=std::filesystem::file_size(sidecar);
+        }
         // Explicit read-only diagnostics must not create, migrate, recover,
         // or change journaling on either database.
         Database::Connection db(path.u8string(),Database::Connection::OpenMode::ReadOnly);
@@ -87,7 +91,6 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Fashion skins","SELECT count(*) FROM skins WHERE fashion=1","skin_fashion"},
                 {"Owned skin records","SELECT count(*) FROM owned_skins",nullptr},
                 {"Commerce mappings","SELECT count(*) FROM commerce_skin_items","commerce_item_map"},
-                {"Trading Post item prices","SELECT count(*) FROM commerce_latest_prices","commerce_latest_prices"},
                 {"Items","SELECT count(*) FROM reference_items WHERE complete=1","item_cache"},
                 {"Item aliases","SELECT count(*) FROM item_name_aliases","item_name_cache"},
                 {"Equipment catalog","SELECT count(*) FROM public_upgrade_items","public_upgrades"},
@@ -146,6 +149,10 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 datasets.push_back(std::move(row));
             }
         }
+        if(identity==Rev1::MarketApplicationId){
+            datasets.push_back({"Trading Post item prices",db.Scalar("SELECT count(*) FROM commerce_latest_prices"),
+                db.Scalar("SELECT COALESCE(MAX(fetched_at),0) FROM commerce_latest_prices")});
+        }
         db.Exec("COMMIT");
         result.status="Quick check passed";result.healthy=true;
     }catch(const std::exception& e){result.status=e.what();}
@@ -167,6 +174,7 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
         std::lock_guard<std::mutex> lock(Cache::Mutex());
         out.cache=InspectDatabase(paths.Cache(),Cache::kApplicationId,Cache::kSchemaVersion,true,out.datasets);
     }
+    out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);
     out.artworkBytes=ArtworkSize(paths.CacheDirectory()/"textures",out.artworkComplete)+
         ArtworkSize(paths.CacheDirectory()/"wiki_images",out.artworkComplete);
     out.inspectedAt=std::chrono::duration_cast<std::chrono::seconds>(

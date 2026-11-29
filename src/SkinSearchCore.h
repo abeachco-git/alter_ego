@@ -55,13 +55,13 @@ inline bool BetterPrice(const PriceInfo& candidate, const PriceInfo& current) {
 // All candidates must have an observation before a cheapest choice is
 // verified. Its freshness is the oldest candidate, not the winning price.
 inline std::optional<PriceInfo> SelectSkinPrice(const std::vector<uint32_t>& candidates,
-        const std::unordered_map<uint32_t,PriceInfo>& prices,std::optional<PriceInfo> fallback={}){
+        const std::unordered_map<uint32_t,PriceInfo>& prices){
     if(candidates.empty())return PriceInfo{};
     PriceInfo best;int64_t oldest=0;
     for(auto id:candidates){
-        auto it=prices.find(id);if(it==prices.end())return fallback;
+        auto it=prices.find(id);if(it==prices.end())return std::nullopt;
         const auto& p=it->second;
-        if(p.fetched_at_unix<=0)return fallback;
+        if(p.fetched_at_unix<=0)return std::nullopt;
         if(!oldest||p.fetched_at_unix<oldest)oldest=p.fetched_at_unix;
         if(BetterPrice(p,best))best=p;
     }

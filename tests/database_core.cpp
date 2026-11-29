@@ -12,6 +12,7 @@
 #include <atomic>
 #include "../src/SkinDataCache.h"
 #include "../src/CommerceCache.h"
+#include "../src/MarketStore.h"
 #include "../src/ReferenceMetadataCache.h"
 #include "../src/ItemMetadataCache.h"
 #include "../src/CacheDiagnostics.h"
@@ -713,49 +714,90 @@ int case_database_core(int, char**) {
     {
         namespace Cache=AlterEgo::Cache;
         using J=Cache::Json;
-        using D=Cache::CommerceDataset;
-        const auto root=temp.dir.u8string();
+        namespace M=AlterEgo::Market;
+        const auto root=(temp.dir/"market-regression").u8string();
         const auto absent=temp.dir/"absent.json";
         J mapping={{"version",2},{"skins",{{"1",J::array({11,12})},{"2",J::array({11})}}},
             {"names",{{"11","Item"},{"12","Alternate"}}},{"vendors",{{"3",4200}}}};
-        assert(Cache::WriteCommerce(root,D::Mapping,mapping));
-        assert(Cache::ReadCommerce(root,D::Mapping,absent)==mapping);
-        J observation={{"item_id",11},{"ts",100},{"buy",25},{"sell",50},{"buy_q",2},{"sell_q",3},{"tradeable",true}};
-        J prices={{"1",observation},{"2",observation}};
-        assert(Cache::WriteCommerce(root,D::Prices,prices));
-        assert(Cache::ReadCommerce(root,D::Prices,absent)==prices);
+        assert(Cache::WriteCommerceMapping(root,mapping));
+        assert(Cache::ReadCommerceMapping(root)==mapping);
+        const auto pathsMarket=AlterEgo::Storage::Paths(root);
+        M::Store store;M::Prices latest;
+        assert(store.Open(root,latest)&&latest.empty()&&!std::filesystem::exists(pathsMarket.MarketCache()));
         Skinventory::PriceInfo p;p.item_id=11;p.fetched_at_unix=101;p.tradeable=true;p.sell_price=75;p.sell_quantity=2;
         auto q=p;q.item_id=12;q.sell_price=40;q.fetched_at_unix=102;
-        assert(Cache::WriteItemPrices(root,{{11,p},{12,q}}));
-        auto latest=Cache::ReadItemPrices(root);assert(latest.at(11).sell_price==75&&latest.at(12).sell_price==40);
+        assert(store.Write({{11,p}}));
+        assert(store.Close()&&store.Open(root,latest));
+        assert(!Skinventory::SelectSkinPrice({11,12},latest)); // never claim a partial winner
+        assert(store.Write({{12,q}}));
         auto malformed=p;malformed.buy_price=-1;
-        assert(!Cache::WriteItemPrices(root,{{11,malformed}}));
-        assert(Cache::ReadItemPrices(root).at(11).sell_price==75);
+        assert(!store.Write({{11,malformed},{12,q}}));
         auto older=p;older.fetched_at_unix=100;older.sell_price=1;
-        assert(Cache::WriteItemPrices(root,{{11,older}}));
-        latest=Cache::ReadItemPrices(root);assert(latest.at(11).sell_price==75);
+        assert(store.Write({{11,older}}));
+        Skinventory::PriceInfo nontrade;nontrade.item_id=13;nontrade.fetched_at_unix=103;
+        auto noListing=p;noListing.item_id=14;noListing.fetched_at_unix=104;noListing.sell_quantity=0;noListing.buy_price=25;
+        assert(store.Write({{13,nontrade},{14,noListing}}));
+        assert(store.Close()&&store.Open(root,latest));
+        assert(latest.at(11).sell_price==75&&latest.at(12).sell_price==40);
         auto choice=Skinventory::SelectSkinPrice({11,12},latest);
         assert(choice&&choice->item_id==12&&choice->fetched_at_unix==101);
         assert(!Skinventory::SelectSkinPrice({11,999},latest));
+        auto unavailable=Skinventory::SelectSkinPrice({13},latest);
+        assert(unavailable&&!unavailable->tradeable&&unavailable->fetched_at_unix==103);
+        assert(Skinventory::SelectSkinPrice({13,14},latest)->item_id==14);
+        assert(Skinventory::SelectSkinPrice({11,14},latest)->item_id==11);
+        assert(Skinventory::SelectSkinPrice({},latest)->fetched_at_unix==0);
+        auto changed=mapping;changed["skins"]["1"]=J::array({12,11,999});
+        assert(Cache::WriteCommerceMapping(root,changed));
+        assert(!Skinventory::SelectSkinPrice({12,11,999},latest));
+        changed["skins"]["1"]=J::array({12});
+        assert(Cache::WriteCommerceMapping(root,changed));
+        assert(Skinventory::SelectSkinPrice({12},latest)->item_id==12);
+        assert(store.Close());
         {
-            DB::Connection db(AlterEgo::Storage::Paths(root).Cache().u8string(),DB::Connection::OpenMode::Existing);
-            assert(db.Scalar("SELECT count(*) FROM commerce_item_prices")==1);
+            DB::Connection db(pathsMarket.MarketCache().u8string(),DB::Connection::OpenMode::ReadOnly);
+            assert(db.Scalar("PRAGMA application_id")==AlterEgo::Storage::Rev1::MarketApplicationId);
+            assert(db.Scalar("PRAGMA user_version")==1);
+            assert(db.Scalar("SELECT count(*) FROM commerce_latest_prices")==4);
+            assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==1);
+            auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
         }
-        J stale=observation;stale["ts"]=99;stale["sell"]=1;
-        assert(Cache::WriteCommerce(root,D::Prices,J{{"1",stale}}));
-        assert(Cache::ReadCommerce(root,D::Prices,absent)==prices);
-        // Reordering is not a new candidate set; adding/removing candidates
-        // invalidates only affected choices, including formerly empty choices.
-        auto reordered=mapping;reordered["skins"]["1"]=J::array({12,11});
-        assert(Cache::WriteCommerce(root,D::Mapping,reordered));
-        assert(Cache::ReadCommerce(root,D::Prices,absent)==prices);
-        auto changed=reordered;changed["skins"]["1"]=J::array({12});
-        assert(Cache::WriteCommerce(root,D::Mapping,changed));
-        assert(Cache::ReadCommerce(root,D::Prices,absent)==J({{"2",observation}}));
-        changed["skins"].erase("2");
-        assert(Cache::WriteCommerce(root,D::Mapping,changed));
-        assert(Cache::ReadCommerce(root,D::Prices,absent)->empty());
-        assert(Cache::ReadItemPrices(root).at(11).sell_price==75);
+        {
+            DB::Connection db(pathsMarket.Cache().u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM commerce_latest_prices")==0);
+            assert(db.Scalar("SELECT count(*) FROM commerce_skin_price_choices")==0);
+        }
+        auto inspection=AlterEgo::Storage::InspectStorage(root);
+        assert(inspection.market.healthy&&inspection.market.schema==1);
+        std::string error;
+        assert(AlterEgo::Storage::ScheduleMaintenance(root,AlterEgo::Storage::CacheOperation::PublicCatalog,error));
+        assert(AlterEgo::Storage::RunStartupMaintenance(root).success);
+        assert(store.Open(root,latest)&&latest.size()==4&&store.Close());
+        assert(Cache::WriteCommerceMapping(root,mapping));
+        assert(AlterEgo::Storage::ScheduleMaintenance(root,AlterEgo::Storage::CacheOperation::Market,error));
+        assert(AlterEgo::Storage::RunStartupMaintenance(root).success);
+        assert(!std::filesystem::exists(pathsMarket.MarketCache()));
+        assert(Cache::ReadCommerceMapping(root)==mapping);
+        assert(store.Open(root,latest)&&latest.empty()&&store.Close());
+        // No reinterpretation of foreign or orphaned files.
+        for(const auto& idVersion:std::vector<std::pair<int,int>>{{0x41454348,34},{0x4145314d,2},{0,0}}){
+            const auto badRoot=root+"-"+std::to_string(idVersion.first)+"-"+std::to_string(idVersion.second);
+            const auto bad=AlterEgo::Storage::Paths(badRoot).MarketCache();
+            std::filesystem::create_directories(bad.parent_path());
+            {DB::Connection db(bad.u8string(),DB::Connection::OpenMode::Create);
+             db.Exec("CREATE TABLE marker(value TEXT);INSERT INTO marker VALUES('retain')");
+             db.Exec(("PRAGMA application_id="+std::to_string(idVersion.first)).c_str());
+             db.Exec(("PRAGMA user_version="+std::to_string(idVersion.second)).c_str());}
+            const auto before=AlterEgo::Storage::ReadMigrationBytes(bad);
+            assert(!store.Open(badRoot,latest)&&!store.Write({{11,p}}));
+            assert(AlterEgo::Storage::ReadMigrationBytes(bad)==before);
+        }
+        const auto orphanRoot=root+"-orphan";
+        const auto orphan=AlterEgo::Storage::Paths(orphanRoot).MarketCache();
+        std::filesystem::create_directories(orphan.parent_path());
+        AlterEgo::Storage::WriteMigrationBytes(orphan.u8string()+"-wal","retain");
+        assert(!store.Open(orphanRoot,latest)&&!std::filesystem::exists(orphan));
+        assert(AlterEgo::Storage::ReadMigrationBytes(orphan.u8string()+"-wal")=="retain");
         auto paths=AlterEgo::Storage::Paths(root);
         AlterEgo::Storage::WriteMigrationBytes(paths.base/"item_cache.json","[]");
         auto moved=AlterEgo::Storage::ResolveCache(root,"item_cache.json");

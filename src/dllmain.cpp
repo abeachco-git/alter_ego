@@ -13253,6 +13253,8 @@ void AddonUnload() {
 
     // Shutdown Skinventory subsystems
     Skinventory::OwnedSkins::Shutdown();
+    if(!Skinventory::Commerce::Shutdown()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Market checkpoint incomplete; committed cache/WAL retained.");
     AlterEgo::NativeAccounts::Shutdown();
     AlterEgo::GW2API::Shutdown();
 
@@ -18227,7 +18229,7 @@ static void RenderStorageDiagnostics() {
         static int selected=0;
         const char* labels[]={"Rebuild all cache (quarantine)","Clear downloaded artwork",
             "Rebuild characters","Rebuild account progress","Rebuild achievement catalog",
-            "Rebuild public catalogs and prices","Rebuild inventory, wallet and guild bank"};
+            "Rebuild public catalogs","Rebuild inventory, wallet and guild bank","Rebuild Trading Post prices"};
         const char* rebuildLabel="Rebuild##ae_cache_operation";
         const float avail=std::max(1.0f,ImGui::GetContentRegionAvail().x);
         const float reserve=UI::CompactButtonWidth(rebuildLabel)+ImGui::GetStyle().ItemSpacing.x;
@@ -18323,7 +18325,8 @@ static void RenderStorageDiagnostics() {
     };
     database("Saved library",snapshot.library);
     database("Account registry",snapshot.accounts);
-    database("Cache database",snapshot.cache);
+    database("Mixed cache database",snapshot.cache);
+    database("Trading Post cache",snapshot.market);
     ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",
         static_cast<double>(snapshot.durableFileBytes)/(1024.0*1024.0),snapshot.durableFilesComplete?"":" (partial)");
     ImGui::Text("Migration, recovery and other backups: %.2f MiB%s",

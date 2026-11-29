@@ -2,6 +2,8 @@
 
 ### Storage Rev 1 transition (in progress)
 
+Market regression (`database_core`): direct AE1M schema and independent WAL owner, lazy creation, monotonic exact observations, rejection of malformed batch/foreign/future/blank/orphan paths, reopen, incomplete candidate coverage, oldest-observation freshness, nontradeable/no-listing evidence, mapping changes without erasing observations, public/market reset isolation and diagnostics. Historical price-winner fixtures are replaced with exact candidate derivation; mixed price DDL stays inert until the remaining mixed schema is removed. Live Skinventory/Shopping/Inventory/tooltip pricing and shutdown remain release checks.
+
 Library runtime lifecycle regression (`native_migration`): persistent owner, WAL snapshot read concurrent with a separate caller's edit, stale revision rejection, SQLite backup with uncheckpointed committed frames and no published sidecars, pinned-reader checkpoint refusal with committed recovery on reopen, orphan sidecar rejection, original v2 archive, and explicit shutdown. Library edit commands remain synchronous to preserve existing UI contracts; render-time snapshot reads perform no SQL.
 
 Registry tests now exercise direct AE1A schema creation, rejection of old/foreign/future/blank databases without replacement, qualified identity and portable preference/order round-trips, ambiguity/absence/replay and rollback, WAL reader snapshot isolation and FULL durability. Existing credential, roster and cache-adoption gates remain covered. Registry connections remain short-lived; persistent ownership and remaining database conversion are still outstanding.
