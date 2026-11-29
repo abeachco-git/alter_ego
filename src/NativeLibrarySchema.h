@@ -4,7 +4,7 @@
 namespace AlterEgo::NativeLibrary {
 
 constexpr int kApplicationId = 0x41454c42; // AELB
-constexpr int kSchemaVersion = 11;
+constexpr int kSchemaVersion = 12;
 
 inline void UpgradeSchema(Database::Connection& db, int version) {
     // Existing v4 is rebuilt transactionally after a verified backup.
@@ -14,6 +14,7 @@ inline void UpgradeSchema(Database::Connection& db, int version) {
     // Existing versions are rebuilt by Repository after snapshot validation.
     // All existing versions are rebuilt from their verified snapshots. The
     // fresh schema below admits typed Stances bars as well as ordinary Skills.
+    if(version==12)return; // widened skill-bar keys in the rebuilt baseline
     if(version==11){
         // Context keys and current unresolved state are typed. The archived
         // source evidence is intentionally retained exactly, not interpreted
@@ -127,7 +128,7 @@ CREATE TABLE build_choices(
 ) STRICT;
 CREATE TABLE skill_bars(
     kind TEXT NOT NULL CHECK(kind IN ('skills','legends')), component_id TEXT NOT NULL,
-    bar TEXT NOT NULL CHECK(bar IN ('skills','aquatic_skills')),
+    bar TEXT NOT NULL CHECK(bar IN ('skills','aquatic_skills') OR (kind='legends' AND bar IN ('rev_second_skills','rev_second_aquatic_skills'))),
     utilities_present INTEGER NOT NULL, heal INTEGER, elite INTEGER,
     extension_json TEXT NOT NULL,
     PRIMARY KEY(kind,component_id,bar),

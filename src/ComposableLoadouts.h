@@ -322,7 +322,7 @@ inline bool Validate(const Document& doc, std::string& error) {
                 return Fail(error, "Invalid or duplicate component: " + kind);
             if(kind=="skills"&&(!ValidSkillsIdentity(item.data)||StoredSkillsProfession(item.data)=="Revenant"))return Fail(error,"Invalid Skills identity; Revenant uses Stances.");
             if(kind!="skills"&&item.data.contains("skills_elite_id"))return Fail(error,"Skills identity belongs to another component.");
-            if((item.data.contains("rev_stance_archive")||item.data.contains("rev_unresolved"))&&
+            if((item.data.contains("rev_stance_archive")||item.data.contains("rev_unresolved")||SkillEdit::HasManualSecondStance(item.data))&&
                (kind!="legends"||!SkillEdit::ValidStanceArchive(item.data)))return Fail(error,"Invalid contextual Stances evidence.");
         }
     }
@@ -459,6 +459,12 @@ inline bool RecordedRevenantContextsMatch(const Json& skills,const Json& aBase,c
         bool positive=std::any_of(bar.begin(),bar.end(),[](const auto& slot){return slot.id!=0;});
         if(active)for(size_t i=0;i<5;++i)positive=positive||(*active)[env*5+i][0]!=0;
         positive=positive||(inactive&&HasInactivePaletteGroup(*inactive,env));
+        if(skills.contains(SkillEdit::StanceBarKey(env,1))){
+            const auto typed=SkillEdit::ManualSecondStanceContext(skills.at(SkillEdit::StanceBarKey(env,1)));
+            if(!typed||*typed!=LegendPaletteContext{a.values[env*2],a.values[env*2+1],aThird}||
+               *typed!=LegendPaletteContext{b.values[env*2],b.values[env*2+1],bThird})return false;
+            positive=true;
+        }
         if(!positive)continue;
         const LegendPaletteContext left={a.values[env*2],a.values[env*2+1],aThird};
         const LegendPaletteContext right={b.values[env*2],b.values[env*2+1],bThird};
@@ -495,7 +501,7 @@ inline bool RecordedRevenantOwnerGraphsMatch(const Document& left,const Document
     return compared;
 }
 inline bool HasRecordedStanceSkills(const Json& data){
-    for(const auto* key:{"skills","aquatic_skills"}){
+    for(const auto* key:{"skills","aquatic_skills","rev_second_skills","rev_second_aquatic_skills"}){
         const auto bar=SkillEdit::JsonDisplayBar(data.value(key,Json::object()));
         if(std::any_of(bar.begin(),bar.end(),[](const auto& slot){return slot.id!=0;}))return true;
     }
@@ -707,7 +713,7 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
     std::map<std::string,std::vector<LegendPaletteContext>> reordered;
     const auto recorded=[](const Json& data){
         Json result=Json::object();
-        for(const auto* field:{"skills","aquatic_skills","inactive_rev_skills","rev_inactive_context","rev_active_palettes","rev_stance_archive","rev_unresolved"})
+        for(const auto* field:{"skills","aquatic_skills","rev_second_skills","rev_second_aquatic_skills","inactive_rev_skills","rev_inactive_context","rev_active_palettes","rev_stance_archive","rev_unresolved"})
             if(data.contains(field))result[field]=data.at(field);
         return result;
     };
@@ -745,12 +751,13 @@ inline bool ValidateEditedRevenantContext(const Document& before,const Document&
         const auto pairs=part.data.value("legend_codes",Json::array());
         const auto edited=permutationPayload(part.data);
         if(expected==edited&&oldThird==newThird)return false;
-        if(expected.value("legend_codes",Json::array())!=pairs||oldThird!=newThird){
+        const bool contextChanged=expected.value("legend_codes",Json::array())!=pairs||oldThird!=newThird;
+        if(contextChanged){
             if(oldThird){
                 if(!SkillEdit::TransitionStanceContext(expected,pairs,*oldThird,*newThird))return false;
             }else expected["legend_codes"]=pairs;
         }
-        if(expected!=edited&&!SkillEdit::ReplayNewStanceBars(expected,edited,resolve,canonical,reverse,*newThird))return false;
+        if(expected!=edited&&!SkillEdit::ReplayNewStanceBars(expected,edited,resolve,canonical,reverse,*newThird,contextChanged))return false;
         transitioned.insert(part.id);return true;
     };
     const auto group=after.components.find("legends");
@@ -884,7 +891,7 @@ inline const std::map<std::string, std::string>& RootOwnership() {
         {"profession","base_build"}, {"specializations","base_build"},
         {"pets","pets"}, {"legend_codes","legends"},
         {"weapons","base_build"}, // In-game Build Template weapon skills, NOT equipped items.
-        {"skills","skills"}, {"aquatic_skills","skills"}, {"inactive_rev_skills","skills"}, {"rev_inactive_context","skills"}, {"rev_active_palettes","skills"}, {"rev_stance_archive","legends"}, {"rev_unresolved","legends"},
+        {"skills","skills"}, {"aquatic_skills","skills"}, {"inactive_rev_skills","skills"}, {"rev_inactive_context","skills"}, {"rev_active_palettes","skills"}, {"rev_stance_archive","legends"}, {"rev_unresolved","legends"}, {"rev_second_skills","legends"}, {"rev_second_aquatic_skills","legends"},
         {"rune_name","runes"}, {"rune_id","runes"},
         {"relic_name","relic"}, {"relic_id","relic"},
         {"infusion_totals","infusions"},
@@ -1544,6 +1551,18 @@ inline bool ValidateCurrentCompanionOwnership(const Document& doc,std::string& e
             if(KindApplies(kind,base.data.value("profession",std::string()))&&
                base.data.contains(CompanionField(kind)))
                 return Fail(error,"Applicable companion fields belong to their independent component.");
+    for(const auto& owner:doc.loadouts){
+        const auto* base=DirectComponent(doc,owner,"base_build");
+        const auto* stances=DirectComponent(doc,owner,"legends");
+        if(!stances)continue;
+        for(size_t env=0;env<2;++env){
+            const auto key=SkillEdit::StanceBarKey(env,1);
+            if(!stances->data.contains(key))continue;
+            const auto context=SkillEdit::ManualSecondStanceContext(stances->data.at(key));
+            if(!base||!context||(*context)[2]!=SkillEdit::ContextSpecializations(base->data)[2])
+                return Fail(error,"Configured second stance requires its exact Base Build context.");
+        }
+    }
     return true;
 }
 inline bool ToLegacy(const Document& doc, Json& legacy, std::string& error) {
@@ -1767,7 +1786,7 @@ inline bool ValidatePortablePayload(const std::string& kind,
                             return Fail(error, "Invalid trait selection.");
                 }
             }
-        } else if (field == "rev_stance_archive" || field == "rev_unresolved") {
+        } else if (field == "rev_stance_archive" || field == "rev_unresolved" || field == "rev_second_skills" || field == "rev_second_aquatic_skills") {
             if(kind!="legends"||!SkillEdit::ValidStanceArchive(data))return Fail(error,"Invalid contextual Stances evidence.");
         } else if (field == "rev_active_palettes") {
             if(!value.is_array()||value.size()!=10)return Fail(error,"Invalid active legend palette evidence.");
@@ -2360,7 +2379,7 @@ inline const std::set<std::string>& KnownLegacyKeys() {
         "id", "name", "source_character", "source_identity", "source_url", "import_warning",
         "chat_link", "ae2_code", "profession", "game_mode", "game_modes",
         "notes", "created", "specializations", "skills", "aquatic_skills",
-        "pets", "legend_codes", "inactive_rev_skills", "rev_inactive_context", "rev_active_palettes", "rev_stance_archive", "rev_unresolved", "weapons", "gear", "infusion_totals",
+        "pets", "legend_codes", "inactive_rev_skills", "rev_inactive_context", "rev_active_palettes", "rev_stance_archive", "rev_unresolved", "rev_second_skills", "rev_second_aquatic_skills", "weapons", "gear", "infusion_totals",
         "infusion_summary_present", "infusion_ar_total", "infusion_stat_totals",
         "rune_name", "rune_id", "relic_name", "relic_id"
     };

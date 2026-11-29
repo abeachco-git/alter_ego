@@ -2369,6 +2369,17 @@ namespace AlterEgo {
         if(b.profession=="Revenant"&&SkillEdit::UnresolvedStanceEnvironments(b.rev_stance_source))return {};
         if((b.profession=="Ranger"&&(!SkillEdit::CompanionPairsRepresentable(b.CompanionSlots(false))||b.CompanionPayload(false).size()>4))||
            (b.profession=="Revenant"&&(!SkillEdit::CompanionPairsRepresentable(b.CompanionSlots(true))||b.CompanionPayload(true).size()>4)))return {};
+        auto inactive=b.inactive_rev_skills;
+        auto inactiveContext=b.rev_inactive_context;
+        if(b.profession=="Revenant"&&SkillEdit::HasManualSecondStance(b.rev_stance_source)){
+            auto stance=SkillEdit::StancePayload(SerializeSavedBuild(b));
+            for(size_t env=0;env<2;++env)if(stance.contains(SkillEdit::StanceBarKey(env,1))&&
+                !SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(stance.value(SkillEdit::StanceBarKey(env,0),json::object())))&&
+                !SkillEdit::HasPaletteBarEvidence(SkillEdit::ReadPaletteEvidence(stance),env!=0))return {};
+            if(!SkillEdit::ProjectManualSecondStancePalettes(stance,b.specializations[2].spec_id,
+                ResolveEditableRevenantPalette,[](uint32_t id){return id<=255?uint32_t(PublicCatalog::CanonicalLegendCode(static_cast<uint8_t>(id))):id;},
+                ResolveRevenantSkillPalette,inactive,inactiveContext))return {};
+        }
         const auto link=ProjectDerivedBuildLink(b,
             [](uint32_t specId,int tier,int traitId)->std::optional<int>{
                 if(!traitId)return 0;
@@ -2388,7 +2399,7 @@ namespace AlterEgo {
                 return value?std::optional<uint32_t>(value):std::nullopt;
             },
             [&](int i)->std::optional<uint32_t>{return b.legend_codes[i];},
-            b.inactive_rev_skills,b.rev_inactive_context);
+            inactive,inactiveContext);
         return link?ChatLink::EncodeBuild(*link):std::string{};
     }
 
@@ -2546,7 +2557,7 @@ namespace AlterEgo {
                 const json baseline={{"heal",slots[0].id},{"utilities",{slots[1].id,slots[2].id,slots[3].id}},{"elite",slots[4].id}};
                 bj[key]=NativeLibrary::PatchDraft(raw,baseline,bj.at(key));
             }
-            for(const auto* key:{"rev_stance_archive","rev_unresolved"})
+            for(const auto* key:{"rev_stance_archive","rev_unresolved","rev_second_skills","rev_second_aquatic_skills"})
                 if(b.rev_stance_source.contains(key))bj[key]=b.rev_stance_source.at(key);
         }
         if (!b.weapons.empty()) bj["weapons"] = b.weapons;
@@ -3064,7 +3075,7 @@ namespace AlterEgo {
         if(draft.rev_stance_source.is_object())for(const auto* key:{"skills","aquatic_skills"})
             if(!draft.rev_stance_source.contains(key)&&!SkillEdit::HasSkillSelection(SkillEdit::JsonDisplayBar(stance.value(key,json::object()))))stance.erase(key);
         if(!SkillEdit::TransitionStanceContext(stance,pairs,previousThird,draft.specializations[2].spec_id))return false;
-        for(const auto* key:{"legend_codes","skills","aquatic_skills","rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved"}){
+        for(const auto* key:{"legend_codes","skills","aquatic_skills","rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved","rev_second_skills","rev_second_aquatic_skills"}){
             if(stance.contains(key))raw[key]=stance.at(key);else raw.erase(key);
         }
         SavedBuild projected;
@@ -3670,7 +3681,7 @@ namespace AlterEgo {
             if(kind=="legends"){
                 // Replace known source fields as one authoritative snapshot.
                 // Do not relabel old inactive/active evidence as newly retrieved.
-                for(const auto* field:{"rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved"})
+                for(const auto* field:{"rev_active_palettes","inactive_rev_skills","rev_inactive_context","rev_stance_archive","rev_unresolved","rev_second_skills","rev_second_aquatic_skills"})
                     if(!selected->second.contains(field))replacement.erase(field);
                 if(!Composable::ValidateCapturedStancesReplacement(doc,componentId,selected->second,replacement,
                     parts.at("base_build"),error))return false;

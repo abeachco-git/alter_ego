@@ -563,6 +563,8 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
                 ImGui::TextDisabled("Recorded template skills");
                 if(malformed)ImGui::TextDisabled("Unrecognized skill data");
                 else RenderSkillBarPreview(bar,ICON_SIZE,env!=0);
+            }else if(RenderManualSecondStanceBar(data,env,ICON_SIZE)){
+                // The shared typed preview is complete.
             }else if(const auto inactive=SE::ReadInactivePalettes(data);inactive&&AlterEgo::HasInactivePaletteGroup(*inactive,env)){
                 RenderInactiveRevenantOrder(*inactive,SE::ReadInactiveLegendContext(data),ICON_SIZE,std::nullopt,env);
             }else if(slots.values[env*2+1])ImGui::TextDisabled("Utility order not recorded");

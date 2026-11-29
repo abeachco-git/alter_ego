@@ -369,6 +369,30 @@ int case_native_library(int,char**) {
         assert(C::Find(restored.loadouts,"legends",id)->data==original);
         assert(repo.Commit(saved,restored)==2);
         assert(C::Find(repo.Read().loadouts,"legends",id)->data==original);
+        // The second bar persists as relational heal/elite/utility rows,
+        // including exact context, without manufacturing a wire palette block.
+        auto manual=repo.Read();auto* typed=C::Find(manual.loadouts,"legends",id);
+        typed->data["rev_second_skills"]=Json{{"heal",2100},{"utilities",{2103,2101,2102}},{"elite",2104},{"context",{1,2,34}}};
+        typed->data["rev_second_aquatic_skills"]=Json{{"heal",4200},{"utilities",{4201,4203,4202}},{"elite",4204},{"context",{3,4,34}}};
+        assert(AlterEgo::SkillEdit::ValidStanceArchive(typed->data));
+        assert(repo.Commit(repo.Read(),manual)==3);
+        const auto reopenedManual=reopened.Read();
+        assert(C::Find(reopenedManual.loadouts,"legends",id)->data==typed->data);
+        {
+            DB::Connection db(contextDb.db(),DB::Connection::OpenMode::ReadOnly);
+            assert(db.Scalar("SELECT count(*) FROM skill_bars WHERE bar IN ('rev_second_skills','rev_second_aquatic_skills')")==2);
+            assert(db.Scalar("SELECT count(*) FROM utility_skills WHERE bar IN ('rev_second_skills','rev_second_aquatic_skills')")==6);
+        }
+        const auto manualPacket=Native::ExportPortableLibrary(reopenedManual,true,false);
+        Native::PortableLibrary parsedManual;
+        assert(Native::ParsePortableLibrary(manualPacket,parsedManual,error));
+        Native::Snapshot restoredManual;Native::ImportCounts manualCounts;
+        assert(Native::MergePortableLibrary(Native::Snapshot{},parsedManual,true,false,true,restoredManual,manualCounts,error));
+        assert(C::Find(restoredManual.loadouts,"legends",id)->data==typed->data);
+        const auto manualComponent=C::ExportComponent("legends",*typed);
+        assert(C::ImportComponent(manualComponent,kind,imported,error)&&imported.data==typed->data);
+        auto wrong=manualComponent;wrong["data"]["rev_second_skills"]["context"][1]=6;
+        assert(!C::ImportComponent(wrong,kind,imported,error));
     }
     // The external build-link protocol must preserve both pairs and the six
     // inactive utility palette IDs independently of the active skill bars.

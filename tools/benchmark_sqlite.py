@@ -41,7 +41,7 @@ def schema(path):
         if version in (9, 10) and len(blocks) == 4:
             return version, list(reversed(blocks))
         # v11 adds relational contextual Stances state and archive keys.
-        if version == 11 and len(blocks) == 5:
+        if version in (11, 12) and len(blocks) == 5:
             return version, list(reversed(blocks))
         raise RuntimeError("Native library schema layout changed; update benchmark")
     if len(blocks) != version:

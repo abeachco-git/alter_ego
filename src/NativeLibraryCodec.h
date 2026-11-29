@@ -202,6 +202,7 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
     auto pets=Integers(root,"pets"), legends=Integers(root,"legend_codes"),
          weapons=Integers(root,"weapons");
     auto terrestrial=PullObject(root,"skills"), aquatic=PullObject(root,"aquatic_skills");
+    auto secondLand=PullObject(root,"rev_second_skills"), secondWater=PullObject(root,"rev_second_aquatic_skills");
     auto gear=PullObject(root,"gear");
     auto req=Objects(root,"infusion_totals");
     auto stats=Pull(root,"infusion_stat_totals",[](const Json& v) {
@@ -232,7 +233,8 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
         {"pets",pets},{"legend_codes",legends},{"weapons",weapons}})
         WriteIntegers(db,"INSERT INTO build_choices VALUES(?,?,?,?,?)",Append(key,entry.first),entry.second);
     for(auto& entry:std::vector<std::pair<std::string,Json>>{
-        {"skills",std::move(terrestrial)},{"aquatic_skills",std::move(aquatic)}}) {
+        {"skills",std::move(terrestrial)},{"aquatic_skills",std::move(aquatic)},
+        {"rev_second_skills",std::move(secondLand)},{"rev_second_aquatic_skills",std::move(secondWater)}}) {
         if(entry.second.is_null()) continue;
         auto utilities=Integers(entry.second,"utilities"); auto bk=Append(key,entry.first);
         InsertRecord(db,"skill_bars","kind,component_id,bar,utilities_present",
@@ -317,6 +319,7 @@ inline Json ReadPayload(Connection& db,const std::string& kind,const std::string
             if(s.Integer(1)) value["utilities"]=ReadList(db,
                 "SELECT ordinal,skill_id FROM utility_skills WHERE kind=? AND component_id=? AND bar=? ORDER BY ordinal",
                 Append(key,bar),Type::Integer);
+            if(root.contains(bar))throw Database::Error(SQLITE_CORRUPT,"Conflicting skill bar storage");
             root[bar]=std::move(value);
         }
     }
