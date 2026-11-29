@@ -172,7 +172,7 @@ int case_library_backup(int, char**) {
     // An invalid incoming profession must not reach restore or alter the local graph.
     {
         auto bad=full;
-        auto packet=Json::parse(bad.files.at("library.json"));
+        auto packet=nlohmann::json::parse(bad.files.at("library.json"));
         packet["loadouts"]["components"]["base_build"][0]["data"].erase("profession");
         bad.files["library.json"]=packet.dump();
         Plan rejected;
