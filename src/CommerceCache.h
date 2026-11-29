@@ -9,11 +9,11 @@ namespace AlterEgo::Cache {
 inline bool WriteCommerceMapping(const std::string& root,const Json& data) {
     if(root.empty()||!data.is_object())return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        
         Database::Transaction tx(db);
         if(data.value("version",0)!=2||!data.at("skins").is_object()||data.at("skins").empty()||
            !data.at("names").is_object()||!data.at("vendors").is_object())return false;
@@ -48,11 +48,11 @@ inline bool WriteCommerceMapping(const std::string& root,const Json& data) {
 }
 inline std::optional<Json> ReadCommerceMapping(const std::string& root) {
     if(root.empty())return std::nullopt;
-    std::lock_guard<std::mutex> lock(Mutex());
-    const auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return std::nullopt;
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Initialize(db);
+    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset='commerce_item_map'");
     if(!fresh.Step())return std::nullopt;

@@ -130,21 +130,21 @@ inline void RecordWallet(const std::string& root,const ScopeState& state,const s
 // Only the requested wallet currency IDs are tested; known-empty icons
 // are verified metadata, not a reason to repeat the public catalog call.
 inline bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids){
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    const auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return !ids.empty();
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Cache::Initialize(db);
+    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    
     auto q=db.Prepare("SELECT name,icon_known FROM native_currencies WHERE id=?");
     for(auto id:ids){q.Bind(1,id);if(!q.Step()||q.Text(0).empty()||!q.Integer(1))return true;q.Reset();}
     return false;
 }
 inline void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime()){
     if(!j.is_array()||j.empty()||stamp<=0)throw std::runtime_error("Invalid currency definitions");
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    const auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Cache::Initialize(db);Database::Transaction tx(db);
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();std::filesystem::create_directories(path.parent_path());
+    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+    Database::Transaction tx(db);
     auto q=db.Prepare("INSERT INTO native_currencies(id,name,description,sort_order,icon,icon_known) VALUES(?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,sort_order=excluded.sort_order,icon=CASE WHEN excluded.icon<>'' THEN excluded.icon ELSE native_currencies.icon END,icon_known=1");
     auto watermark=db.Prepare(Cache::RecordWatermarkSql);std::set<uint32_t> seen;
     for(const auto& r:j){
@@ -306,11 +306,11 @@ inline Projection Read(const std::string& root){
     }
     PublicProjection definitions;
     try{
-        std::lock_guard<std::mutex> lock(Cache::Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         if(std::filesystem::exists(path)){
-            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Cache::Initialize(db);definitions=ReadPublicProjection(db,out);
+            Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            definitions=ReadPublicProjection(db,out);
         }
     }catch(const std::exception& e){out.metadataError=e.what();}
     EnrichProjection(out,std::move(definitions));return out;

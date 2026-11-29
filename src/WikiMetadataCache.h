@@ -104,11 +104,11 @@ inline Json Project(Database::Connection& db,Kind kind) {
 inline bool Write(const std::string& root,Kind kind,const Json& input) {
     try {
         auto data=Normalize(kind,input);
-        std::lock_guard<std::mutex> lock(Cache::Mutex());
-        auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+        auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Cache::Initialize(db);Replace(db,kind,data);
+        Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Replace(db,kind,data);
         return true;
     } catch(...) {return false;}
 }
@@ -116,13 +116,13 @@ inline bool Write(const std::string& root,Kind kind,const Json& input) {
 // overwrite a corrupt/foreign database with legacy input. Only remove a
 // rebuildable legacy file after its committed native projection is verified.
 inline std::optional<Json> Read(const std::string& root,Kind kind,const std::filesystem::path& legacy) {
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    auto path=Storage::Paths(root).PublicCache();
     const bool hasLegacy=std::filesystem::exists(legacy);
     if(!hasLegacy && !std::filesystem::exists(path))return std::nullopt;
     std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Cache::Initialize(db);
+    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+    
     if(Present(db,kind))return Project(db,kind);
     if(!hasLegacy)return std::nullopt;
     const auto bytes=Storage::ReadMigrationBytes(legacy);
@@ -169,11 +169,11 @@ inline void StoreVerified(Database::Connection& db,uint32_t id,const Json& row,i
     tx.Commit();
 }
 template<class Fn> inline auto WithDb(const std::string& root,Fn fn) {
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    auto path=Storage::Paths(root).PublicCache();
     std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Cache::Initialize(db);
+    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+    
     return fn(db);
 }
 

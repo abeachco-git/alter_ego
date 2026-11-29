@@ -73,11 +73,11 @@ inline bool WriteSkins(const std::string& root,SkinProjection projection,const S
                        const SkinRequestStamps* stamps=nullptr,SkinJson* committed=nullptr) {
     if(root.empty() || !rows.is_array() || rows.empty()) return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        
         Database::Transaction tx(db);
         const bool catalog=projection==SkinProjection::Catalog;
         auto old=db.Prepare("SELECT common_verified_at,catalog_verified_at,dye_verified_at FROM skins WHERE id=?");
@@ -158,11 +158,11 @@ inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection 
                                         const std::filesystem::path& legacy) {
     if(root.empty()) return std::nullopt;
     {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         if(std::filesystem::exists(path)) {
-            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Initialize(db);
+            PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            
             Database::Transaction tx(db);
             auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
             fresh.Bind(1,SkinDataset(projection));

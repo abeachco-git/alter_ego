@@ -29,7 +29,7 @@ struct Paths {
     std::filesystem::path CacheDirectory() const { return base/"cache"; }
     std::filesystem::path Accounts() const { return ConfigDirectory()/"accounts.db"; }
     std::filesystem::path Library() const { return LibraryDirectory()/"library.db"; }
-    std::filesystem::path Cache() const { return CacheDirectory()/"cache.db"; } // experimental mixed owner
+    std::filesystem::path LegacyMixedCache() const { return CacheDirectory()/"cache.db"; } // never opened by runtime
     std::filesystem::path Settings() const { return ConfigDirectory()/"settings.db"; }
     std::filesystem::path PublicCache() const { return CacheDirectory()/"public.db"; }
     std::filesystem::path AccountCache() const { return CacheDirectory()/"account.db"; }

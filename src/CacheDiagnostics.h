@@ -19,7 +19,8 @@ struct DatabaseDiagnostic {
     bool healthy=false;
 };
 struct CacheDiagnostics {
-    DatabaseDiagnostic library,cache,accounts,market,accountCache;
+    DatabaseDiagnostic library,publicCache,accounts,market,accountCache;
+    bool legacyMixedPresent=false;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
     uintmax_t artworkBytes=0;
@@ -165,13 +166,14 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
     else out.durableFilesComplete=false;
     out.backupBytes=ArtworkSize(paths.base/"backups",out.backupsComplete);
     {
-        std::lock_guard<std::mutex> lock(Cache::Mutex());
-        out.cache=InspectDatabase(paths.Cache(),Cache::kApplicationId,Cache::kSchemaVersion,true,out.datasets);
+        std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+        out.publicCache=InspectDatabase(paths.PublicCache(),Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,true,out.datasets);
     }
     {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::SchemaVersion,false,out.datasets);
     }
+    {std::error_code ec;out.legacyMixedPresent=std::filesystem::exists(paths.LegacyMixedCache(),ec);}
     out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);
     out.artworkBytes=ArtworkSize(paths.CacheDirectory()/"textures",out.artworkComplete)+
         ArtworkSize(paths.CacheDirectory()/"wiki_images",out.artworkComplete);

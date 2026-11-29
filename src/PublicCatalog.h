@@ -23,9 +23,9 @@ inline void Publish(Database::Connection& db) {
     std::lock_guard<std::mutex> lock(stateMutex);state=std::move(next);
 }
 template<class F> inline void WithDb(const std::string& root,F action) {
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    auto path=Storage::Paths(root).Cache();std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);Cache::Initialize(db);
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    auto path=Storage::Paths(root).PublicCache();std::filesystem::create_directories(path.parent_path());
+    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
     action(db);
 }
 inline void Load(const std::string& root) {

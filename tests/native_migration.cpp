@@ -185,7 +185,8 @@ int case_native_migration(int,char**) {
     const auto fresh=scratch.dir/"fresh";
     assert(store.Open(fresh.u8string(),error));assert(store.Read(snapshot,error));
     assert(snapshot.revision==0&&snapshot.loadouts.loadouts.empty());
-    assert(!fs::exists(Native::Paths(fresh.u8string()).Cache()));
+    assert(!fs::exists(Native::Paths(fresh.u8string()).PublicCache()));
+    assert(!fs::exists(Native::Paths(fresh.u8string()).AccountCache()));
     assert(store.Close());
     return 0;
 }

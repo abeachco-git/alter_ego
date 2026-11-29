@@ -18325,7 +18325,8 @@ static void RenderStorageDiagnostics() {
     };
     database("Saved library",snapshot.library);
     database("Account registry",snapshot.accounts);
-    database("Mixed cache database",snapshot.cache);
+    database("Public reference cache",snapshot.publicCache);
+    if(snapshot.legacyMixedPresent)ImGui::TextDisabled("Legacy mixed cache retained; not used. Archive manually.");
     database("Private account cache",snapshot.accountCache);
     database("Trading Post cache",snapshot.market);
     ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",

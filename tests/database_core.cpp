@@ -136,8 +136,7 @@ int case_database_core(int, char**) {
         const auto root=std::filesystem::temp_directory_path()/("ae-profession-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root);
         {
-            AlterEgo::Database::Connection db((root/"cache.db").string(),AlterEgo::Database::Connection::OpenMode::Create);
-            AlterEgo::Cache::Initialize(db);
+            AlterEgo::Cache::PublicCacheConnection db((root/"cache.db").string(),AlterEgo::Database::Connection::OpenMode::Create);
             auto raw=P::Json::parse(R"({"id":"Elementalist","code":6,"name":"Elementalist","icon":"small","icon_big":"big","specializations":[1,2],"skills_by_palette":[[100,10],[100,11],[101,11]],"weapons":{"Dagger":{"flags":["Mainhand","Offhand"],"skills":[{"id":1001,"slot":"Weapon_1","attunement":"Fire"},{"id":1002,"slot":"Weapon_1","attunement":"Water"},{"id":1003,"slot":"Weapon_3","offhand":"Pistol"}]}}})");
             const auto r=P::Parse("Elementalist",raw);
             assert(r.paletteToSkill.at(100)==11&&r.skillToPalette.at(11)==101&&r.ambiguousPalettes.count(100)&&r.ambiguousSkills.count(11));
@@ -196,10 +195,8 @@ int case_database_core(int, char**) {
         assert(F::DateMatches(20261101,20261125,20261125));
         assert(!F::DateMatches(20261101,20261124,20261125));
         Scratch scratch;
-        DB::Connection db(scratch.path("wiki-freshness.db"),DB::Connection::OpenMode::Create);
-        DB::Migrate(db,Cache::kApplicationId,18,Cache::Upgrade);
+        Cache::PublicCacheConnection db(scratch.path("wiki-freshness.db"),DB::Connection::OpenMode::Create);
         W::Replace(db,W::Kind::Metadata,{{"42",{{"vendor","Old"}}}});
-        Cache::Initialize(db);
         assert(W::ReadFreshness(db).empty());
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="Old");
         W::MarkAttempt(db,42,now);
@@ -218,8 +215,7 @@ int case_database_core(int, char**) {
     {
         namespace W=AlterEgo::WikiEvents;
         Scratch scratch;
-        DB::Connection db(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Create);
-        AlterEgo::Cache::Initialize(db);
+        AlterEgo::Cache::PublicCacheConnection db(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Create);
         auto first=W::LoadBest(db);
         assert(first.embedded&&first.verified==W::EmbeddedVerifiedAt&&first.timers==W::Embedded().timers);
         auto older=first;older.verified--;older.embedded=false;
@@ -278,9 +274,9 @@ int case_database_core(int, char**) {
         namespace R=AlterEgo::RefreshEngine;
         const auto root=std::filesystem::temp_directory_path()/("ae-currency-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root);
-        const auto path=AlterEgo::Storage::Paths(root.string()).Cache();
+        const auto path=AlterEgo::Storage::Paths(root.string()).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        {AlterEgo::Database::Connection db(path.string(),AlterEgo::Database::Connection::OpenMode::Create);AlterEgo::Cache::Initialize(db);}
+        {AlterEgo::Cache::PublicCacheConnection db(path.string(),AlterEgo::Database::Connection::OpenMode::Create);}
         assert(B::Workers().Open());R::ResetMetadata();
         std::atomic<int> requests{0},completed{0};std::atomic<bool> entered{false},release{false};
         auto send=[&](const std::string& path){
@@ -300,8 +296,7 @@ int case_database_core(int, char**) {
     }
     {
         namespace P=AlterEgo::PublicCatalog;
-        DB::Connection db(temp.path("public-catalog.db"),DB::Connection::OpenMode::Create);
-        AlterEgo::Cache::Initialize(db);
+        AlterEgo::Cache::PublicCacheConnection db(temp.path("public-catalog.db"),DB::Connection::OpenMode::Create);
         const auto rows=P::Json::parse(R"([
             {"id":1,"name":"Rune","type":"UpgradeComponent","rarity":"Exotic","details":{"type":"Rune","bonuses":["+25 Power"]}},
             {"id":2,"name":"Sigil","type":"UpgradeComponent","rarity":"Exotic","details":{"type":"Sigil","infix_upgrade":{"buff":{"description":"+5% Damage"}}}},
@@ -401,8 +396,7 @@ int case_database_core(int, char**) {
         assert(failed&&P::Read(db).objectives.size()==1);
         // Separate database exercises initial and incremental membership without changing other fixture counts.
         {
-            DB::Connection emptyNames(temp.path("public-catalog-unnamed.db"),DB::Connection::OpenMode::Create);
-            AlterEgo::Cache::Initialize(emptyNames);
+            AlterEgo::Cache::PublicCacheConnection emptyNames(temp.path("public-catalog-unnamed.db"),DB::Connection::OpenMode::Create);
             auto withUnnamed=rows;withUnnamed.push_back(P::Json{{"id",63366},{"name",""},{"type","UpgradeComponent"},{"details",{{"type","Rune"}}}});
             const std::set<uint32_t> index={1,2,3,4,5,6,63366};
             {DB::Transaction tx(emptyNames);P::StoreUpgrades(emptyNames,index,withUnnamed,100);tx.Commit();}
@@ -500,7 +494,7 @@ int case_database_core(int, char**) {
         // migration, even when a writer asks to create it.
         namespace Cache=AlterEgo::Cache;
         namespace Storage=AlterEgo::Storage;
-        for(const auto& v:std::vector<std::pair<int,int>>{{Cache::kApplicationId,Cache::kSchemaVersion},
+        for(const auto& v:std::vector<std::pair<int,int>>{{0x41454348,34},
             {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,2},{0,0}}){
             const auto root=(temp.dir/("private-reject-"+std::to_string(v.first)+"-"+std::to_string(v.second))).u8string();
             const auto path=Storage::Paths(root).AccountCache();
@@ -585,7 +579,7 @@ int case_database_core(int, char**) {
         assert(rejected);
         read = Cache::ReadAchievements(root, "Account.1234");
         assert(read && read->fetchedAt == 100 && read->entries.size() == 5000);
-        std::filesystem::remove_all(AlterEgo::NativeLibrary::Paths(root).Cache().parent_path());
+        std::filesystem::remove_all(AlterEgo::NativeLibrary::Paths(root).PublicCache().parent_path());
         assert(!Cache::ReadAchievements(root, "Account.1234"));
         assert(!Cache::ReadAchievements(root,"Account.1234",verified));
         assert(!Cache::ReadVaultSeason(root));
@@ -656,29 +650,45 @@ int case_database_core(int, char**) {
         assert(Cache::WriteCatalog(root,D::Names,more,200));
         assert(Cache::ReadNameIndexVerification(root)==200);
         // Retired reference tables are absent after a fresh migration.
-        DB::Connection db(AlterEgo::Storage::Paths(root).Cache().u8string(),DB::Connection::OpenMode::Existing);
+        DB::Connection db(AlterEgo::Storage::Paths(root).PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('hero_challenges','character_hero_points','achievement_waypoints')")==0);
     }
     {
-        // A real v13 database upgrades without losing other reference or character records.
+        // Former mixed schemas, foreign owners, newer schemas and blank
+        // files are rejected byte-for-byte, not upgraded or overwritten.
         namespace Cache=AlterEgo::Cache;
-        const auto path=temp.dir/"hero-retirement-v13.db";
-        DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
-        DB::Migrate(db,Cache::kApplicationId,13,Cache::Upgrade);
-        db.Exec("INSERT INTO character_rows(character_id,account_name,name) VALUES(1,'A.B','Hero');"
-                "INSERT INTO character_hero_points VALUES(1,0,'0-29');"
-                "INSERT INTO hero_challenges VALUES('0-29','Map','Core');"
-                "INSERT INTO achievement_names VALUES(1,'Retain');"
-                "INSERT INTO achievement_waypoints VALUES(1,0,'[&ABC=]');"
-                "INSERT INTO reference_freshness VALUES('hero_challenges',100),('ach_name_index',100),('ach_waypoints',100),('ach_name_index_verified',200);");
-        Cache::Initialize(db);
-        assert(db.Scalar("PRAGMA user_version")==Cache::kSchemaVersion);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('hero_challenges','character_hero_points','achievement_waypoints')")==0);
-        assert(db.Scalar("SELECT count(*) FROM reference_freshness WHERE dataset IN ('hero_challenges','ach_waypoints')")==0);
-        assert(db.Scalar("SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'")==200);
-        assert(db.Scalar("SELECT count(*) FROM reference_freshness WHERE dataset='ach_name_index'")==1);
-        assert(db.Scalar("SELECT count(*) FROM character_rows WHERE name='Hero'")==1);
-        assert(db.Scalar("SELECT count(*) FROM achievement_names WHERE name='Retain'")==1);
+        namespace Storage=AlterEgo::Storage;
+        for(const auto& v:std::vector<std::pair<int,int>>{{0x41454348,13},{0x41454348,34},
+            {Storage::Rev1::AccountCacheApplicationId,1},{Storage::Rev1::PublicApplicationId,2},{0,0}}){
+            const auto root=(temp.dir/("public-reject-"+std::to_string(v.first)+"-"+std::to_string(v.second))).u8string();
+            const auto path=Storage::Paths(root).PublicCache();
+            std::filesystem::create_directories(path.parent_path());
+            {DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
+             db.Exec("CREATE TABLE retained(value TEXT);INSERT INTO retained VALUES('retain')");
+             db.Exec(("PRAGMA application_id="+std::to_string(v.first)).c_str());
+             db.Exec(("PRAGMA user_version="+std::to_string(v.second)).c_str());}
+            const auto bytes=Storage::ReadMigrationBytes(path);
+            bool rejected=false;
+            try{Cache::PublicCacheConnection db(path.u8string(),DB::Connection::OpenMode::Create);}
+            catch(const DB::Error&){rejected=true;}
+            assert(rejected&&Storage::ReadMigrationBytes(path)==bytes);
+            rejected=false;
+            try{Storage::MaintenanceDetail::InvalidateDatabase(path,Storage::CacheOperation::Artwork);}
+            catch(const DB::Error&){rejected=true;}
+            assert(rejected&&Storage::ReadMigrationBytes(path)==bytes);
+        }
+        const auto root=(temp.dir/"mixed-retained").u8string();
+        const Storage::Paths paths(root);
+        Storage::WriteMigrationBytes(paths.LegacyMixedCache(),"old database");
+        assert(Cache::WriteCatalog(root,Cache::AchievementDataset::Names,Cache::Json{{"1","Retain"}},100));
+        assert(Storage::ReadMigrationBytes(paths.LegacyMixedCache())=="old database");
+        assert(Storage::InspectStorage(root).legacyMixedPresent);
+        Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
+        assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==2);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==53);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
+        auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
     }
     {
         namespace Cache=AlterEgo::Cache;
@@ -802,9 +812,8 @@ int case_database_core(int, char**) {
             auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
         }
         {
-            DB::Connection db(pathsMarket.Cache().u8string(),DB::Connection::OpenMode::Existing);
-            assert(db.Scalar("SELECT count(*) FROM commerce_latest_prices")==0);
-            assert(db.Scalar("SELECT count(*) FROM commerce_skin_price_choices")==0);
+            DB::Connection db(pathsMarket.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('commerce_latest_prices','commerce_item_prices','commerce_skin_price_choices')")==0);
         }
         auto inspection=AlterEgo::Storage::InspectStorage(root);
         assert(inspection.market.healthy&&inspection.market.schema==1);
@@ -930,8 +939,8 @@ int case_database_core(int, char**) {
         auto badDye=dyes;badDye[0]["cloth"][1]=256;
         assert(!Cache::WriteReference(root,D::Dyes,badDye,101));
         assert(Cache::ReadReference(root,D::Dyes)==dyes);
-        DB::Connection db(paths.Cache().u8string(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==Cache::kSchemaVersion);
+        DB::Connection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+        assert(db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion);
         assert(db.Scalar("SELECT count(*) FROM reference_skills_professions")==2);
     }
     {
@@ -1009,42 +1018,36 @@ int case_database_core(int, char**) {
         assert(Cache::ReadItems(orderRoot,D::Details)->at(0)["restrictions"].empty());
     }
     {
-        // Migration preserves a complete v32 item, timestamp and unknown fields.
+        // Direct schema preserves a complete item, timestamp and missing optional fields.
         namespace Cache=AlterEgo::Cache;
-        const auto path=temp.dir/"item-extras-v32.db";
-        DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
-        DB::Migrate(db,Cache::kApplicationId,32,Cache::Upgrade);
+        const auto path=temp.dir/"item-extras-rev1.db";
+        Cache::PublicCacheConnection db(path.u8string(),DB::Connection::OpenMode::Create);
         db.Exec("INSERT INTO reference_items(id,name,complete,verified_at) VALUES(77,'Prior',1,12345)");
-        Cache::Initialize(db);
-        assert(db.Scalar("PRAGMA user_version")==Cache::kSchemaVersion);
+        assert(db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion);
         assert(db.Scalar("SELECT count(*) FROM reference_items WHERE id=77 AND name='Prior' AND complete=1 AND verified_at=12345 AND optional_metadata IS NULL")==1);
         const auto rows=Cache::ReadItemRows(db,Cache::ItemDataset::Details,true);
         assert(rows.size()==1&&!rows[0].contains("level")&&!rows[0].contains("vendor_value")&&!rows[0].contains("restrictions"));
     }
     {
         namespace Cache=AlterEgo::Cache;
-        const auto path=temp.dir/"stat-formulas-v33.db";
-        DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
-        DB::Migrate(db,Cache::kApplicationId,33,Cache::Upgrade);
+        const auto path=temp.dir/"stat-formulas-rev1.db";
+        Cache::PublicCacheConnection db(path.u8string(),DB::Connection::OpenMode::Create);
         db.Exec("INSERT INTO reference_itemstats(id,name) VALUES(7,'Old stat'); INSERT INTO reference_itemstats_attributes VALUES(7,0,'Power')");
-        Cache::Initialize(db);
         auto rows=Cache::ReadReferenceRows(db,Cache::ReferenceDataset::ItemStats);
         assert(rows.size()==1&&rows[0]["attributes"]==Cache::ReferenceJson::array({"Power"})&&!rows[0].contains("formulas"));
     }
     {
-        // Selective startup maintenance must still accept the immediately
-        // preceding supported schema after a cache version bump.
+        // Selective artwork maintenance must retain verified current public rows.
         namespace Cache=AlterEgo::Cache;
         namespace Storage=AlterEgo::Storage;
-        const auto path=temp.dir/"maintenance-v32.db";
+        const auto path=temp.dir/"maintenance-public-rev1.db";
         {
-            DB::Connection db(path.u8string(),DB::Connection::OpenMode::Create);
-            DB::Migrate(db,Cache::kApplicationId,32,Cache::Upgrade);
+            Cache::PublicCacheConnection db(path.u8string(),DB::Connection::OpenMode::Create);
             db.Exec("INSERT INTO reference_items(id,name,complete,verified_at) VALUES(78,'Retain',1,12345)");
         }
         Storage::MaintenanceDetail::InvalidateDatabase(path,Storage::CacheOperation::Artwork);
         DB::Connection db(path.u8string(),DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==Cache::kSchemaVersion);
+        assert(db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion);
         assert(db.Scalar("SELECT count(*) FROM reference_items WHERE id=78 AND verified_at=12345")==1);
     }
     {
@@ -1053,12 +1056,12 @@ int case_database_core(int, char**) {
         const Storage::Paths paths(root);
         const auto missingRoot=(temp.dir/"missing-root").u8string();
         auto missing=Storage::InspectStorage(missingRoot);
-        assert(missing.cache.status=="Not created");
+        assert(missing.publicCache.status=="Not created");
         assert(!std::filesystem::exists(missingRoot));
         std::filesystem::create_directories(paths.CacheDirectory()/"textures");
         Storage::WriteMigrationBytes(paths.CacheDirectory()/"textures"/"test.dat","1234");
         const auto result=Storage::InspectStorage(root);
-        assert(result.cache.healthy&&result.cache.schema==AlterEgo::Cache::kSchemaVersion&&result.artworkBytes==4);
+        assert(result.publicCache.healthy&&result.publicCache.schema==AlterEgo::Cache::kPublicSchemaVersion&&result.artworkBytes==4);
         assert(!result.datasets.empty());
         auto items=std::find_if(result.datasets.begin(),result.datasets.end(),
             [](const auto& d){return d.label=="Items";});
@@ -1069,9 +1072,9 @@ int case_database_core(int, char**) {
             db.Exec("PRAGMA application_id=1234");
         }
         std::vector<Storage::DatasetDiagnostic> rows;
-        auto rejected=Storage::InspectDatabase(foreign,AlterEgo::Cache::kApplicationId,AlterEgo::Cache::kSchemaVersion,true,rows);
+        auto rejected=Storage::InspectDatabase(foreign,AlterEgo::Cache::kPublicApplicationId,AlterEgo::Cache::kPublicSchemaVersion,true,rows);
         assert(!rejected.healthy&&rows.empty());
-        DB::Connection readOnly(paths.Cache().u8string(),DB::Connection::OpenMode::ReadOnly);
+        DB::Connection readOnly(paths.PublicCache().u8string(),DB::Connection::OpenMode::ReadOnly);
         bool failed=false;
         try{readOnly.Exec("DELETE FROM reference_items");}catch(const DB::Error&){failed=true;}
         assert(failed);
@@ -1171,18 +1174,18 @@ int case_database_core(int, char**) {
             (J{{"skins",J::object()},{"currencies",J::object()}}));
         // Replace the disposable DB with corrupt bytes: full recovery never
         // opens it or silently discards it.
-        std::filesystem::remove(paths.Cache());
-        Storage::WriteMigrationBytes(paths.Cache(),"damaged database");
-        Storage::WriteMigrationBytes(paths.CacheDirectory()/"cache.db-wal","sidecar");
+        std::filesystem::remove(paths.PublicCache());
+        Storage::WriteMigrationBytes(paths.PublicCache(),"damaged database");
+        Storage::WriteMigrationBytes(paths.CacheDirectory()/"public.db-wal","sidecar");
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::All,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!std::filesystem::exists(paths.CacheDirectory()));
         bool quarantined=false;
         for(const auto& entry:std::filesystem::directory_iterator(paths.CacheQuarantine())) {
-            const auto candidate=entry.path()/"cache"/"cache.db";
+            const auto candidate=entry.path()/"cache"/"public.db";
             if(std::filesystem::exists(candidate)) {
                 assert(Storage::ReadMigrationBytes(candidate)=="damaged database");
-                assert(Storage::ReadMigrationBytes(candidate.parent_path()/"cache.db-wal")=="sidecar");
+                assert(Storage::ReadMigrationBytes(candidate.parent_path()/"public.db-wal")=="sidecar");
                 quarantined=true;
             }
         }

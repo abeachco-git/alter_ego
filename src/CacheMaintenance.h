@@ -146,16 +146,8 @@ inline void Artwork(Archive& a) {
 }
 inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     if(!fs::exists(path))return;
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    // Do not migrate or edit a foreign, damaged or unsupported database.
-    const auto version=db.Scalar("PRAGMA user_version");
-    if(db.Scalar("PRAGMA application_id")!=Cache::kApplicationId ||
-       (version!=8 && (version<13 || version>Cache::kSchemaVersion)))
-        throw std::runtime_error("Unsupported cache database; use Rebuild all cache to quarantine it");
-    // Upgrade known older schemas before selective operations.
-    Cache::Initialize(db);
-    db.Verify();
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
     Database::Transaction tx(db);
     switch(op) {
     case CacheOperation::Artwork:
@@ -171,13 +163,12 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
         db.Exec("DELETE FROM wiki_event_starts; DELETE FROM wiki_event_snapshot; DELETE FROM reference_freshness WHERE dataset IN ('wiki_event_timers','wiki_event_timers_attempt');"
                 "DELETE FROM public_vault_season; DELETE FROM public_item_index; DELETE FROM public_upgrade_items; DELETE FROM public_vault_objectives; DELETE FROM public_pets; DELETE FROM public_legends; DELETE FROM public_professions; DELETE FROM reference_freshness WHERE dataset GLOB 'public_profession_*';"
                 "DELETE FROM reference_freshness WHERE dataset IN ('public_upgrades','public_upgrades_attempt','public_vault','public_vault_attempt','public_pets','public_pets_attempt','public_legends','public_legends_attempt','public_stats','public_stats_attempt','public_dyes','public_dyes_attempt','public_item_discovery','public_item_discovery_attempt','public_skins','public_skins_attempt');"
-                "DELETE FROM commerce_skin_price_choices; DELETE FROM commerce_item_prices; DELETE FROM commerce_latest_prices;"
                 "DELETE FROM commerce_skin_items; DELETE FROM commerce_item_name_ids; DELETE FROM commerce_vendor_prices;"
                 "DELETE FROM item_name_aliases; DELETE FROM reference_items; DELETE FROM skins; DELETE FROM native_item_flags; DELETE FROM native_currencies;"
                 "DELETE FROM reference_specializations; DELETE FROM reference_traits; DELETE FROM reference_skills;"
                 "DELETE FROM reference_itemstats; DELETE FROM reference_dyes; DELETE FROM reference_metadata_snapshots; DELETE FROM reference_record_watermarks WHERE dataset<>'achievement-definitions';"
                 "DELETE FROM reference_freshness WHERE dataset IN ('spec_cache','trait_cache','skill_cache','itemstat_cache','dye_cache',"
-                "'item_cache','item_name_cache','skin_catalog','skin_fashion','commerce_item_map','commerce_prices','commerce_latest_prices');");break;
+                "'item_cache','item_name_cache','skin_catalog','skin_fashion','commerce_item_map');");break;
     default: throw std::runtime_error("Invalid selective operation");
     }
     db.Verify();tx.Commit();
@@ -252,12 +243,12 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                 MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),*op);
             } else if(*op==CacheOperation::Artwork) {
                 MaintenanceDetail::Artwork(archive);
-                CheckMaintenancePath(base,"cache/cache.db");
-                MaintenanceDetail::InvalidateDatabase(paths.Cache(),*op);
+                CheckMaintenancePath(base,"cache/public.db");
+                MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
             } else {
                 MaintenanceDetail::Legacy(archive,*op);
-                CheckMaintenancePath(base,"cache/cache.db");
-                MaintenanceDetail::InvalidateDatabase(paths.Cache(),*op);
+                CheckMaintenancePath(base,"cache/public.db");
+                MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
             }
             result.success=true;
             result.message="Cache maintenance completed. Normal fetches will rebuild missing data. ";

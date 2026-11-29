@@ -121,11 +121,11 @@ inline ReferenceJson ReadItemRows(Database::Connection& db,ItemDataset d,bool wi
 inline bool WriteItems(const std::string& root,ItemDataset d,const ReferenceJson& data,int64_t stamp) {
     if(root.empty()||stamp<0)return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         int64_t previous=0;
         if(ItemSnapshotExists(db,d,&previous)&&stamp<previous)return false;
         StoreItemSnapshot(db,d,data,stamp);tx.Commit();return true;
@@ -135,11 +135,11 @@ inline bool WriteItems(const std::string& root,ItemDataset d,const ReferenceJson
 inline bool WriteItemObservations(const std::string& root,const ReferenceJson& rows,int64_t requestStamp,ReferenceJson& accepted) {
     if(root.empty()||requestStamp<=0||rows.empty())return false;
     try{
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         auto committed=ReferenceJson::array();
         StoreItemSnapshot(db,ItemDataset::Details,rows,requestStamp,nullptr,&committed);
         tx.Commit();accepted=std::move(committed);return true;
@@ -148,9 +148,9 @@ inline bool WriteItemObservations(const std::string& root,const ReferenceJson& r
 // Worker-only check: a verified detail row alone is not enough for
 // Inventory's binding/transfer semantics. Missing flags remain unknown.
 inline std::vector<uint32_t> MissingInventoryItemMetadata(const std::string& root,const std::vector<uint32_t>& ids){
-    std::lock_guard<std::mutex> lock(Mutex());
-    Database::Connection db(Storage::Paths(root).Cache().u8string(),Database::Connection::OpenMode::Existing);
-    Initialize(db);
+    std::lock_guard<std::mutex> lock(PublicCacheMutex());
+    PublicCacheConnection db(Storage::Paths(root).PublicCache().u8string(),Database::Connection::OpenMode::Existing);
+    
     auto q=db.Prepare("SELECT i.complete,f.item_id FROM reference_items i LEFT JOIN native_item_flags f ON f.item_id=i.id WHERE i.id=?");
     std::vector<uint32_t> missing;
     for(auto id:ids)if(id){q.Bind(1,id);if(!q.Step()||!q.Integer(0)||q.IsNull(1))missing.push_back(id);q.Reset();}
@@ -159,11 +159,11 @@ inline std::vector<uint32_t> MissingInventoryItemMetadata(const std::string& roo
 inline std::optional<ReferenceJson> ReadItems(const std::string& root,ItemDataset d,bool withWatermarks=false) {
     if(root.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         if(std::filesystem::exists(path)) {
-            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Initialize(db);Database::Transaction tx(db);
+            PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            Database::Transaction tx(db);
             if(ItemSnapshotExists(db,d)) {
                 auto out=ReadItemRows(db,d,withWatermarks);tx.Commit();return out;
             }
@@ -176,8 +176,8 @@ inline std::optional<ReferenceJson> ReadItems(const std::string& root,ItemDatase
                 // Commerce may have populated canonical names before the
                 // GW2API name projection has ever been persisted.
                 if(d==ItemDataset::Aliases&&std::filesystem::exists(path)) {
-                    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-                    Initialize(db);Database::Transaction tx(db);
+                    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+                    Database::Transaction tx(db);
                     auto out=ReadItemRows(db,d,withWatermarks);tx.Commit();return out;
                 }
                 return std::nullopt;
@@ -185,8 +185,8 @@ inline std::optional<ReferenceJson> ReadItems(const std::string& root,ItemDatase
             f>>data;
         }
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         if(!ItemSnapshotExists(db,d))StoreItemSnapshot(db,d,data,0);
         auto out=ReadItemRows(db,d,withWatermarks);tx.Commit();
         std::error_code ec;std::filesystem::remove(std::filesystem::u8path(legacy),ec);

@@ -372,11 +372,11 @@ inline bool WriteReferenceObservations(const std::string& root,ReferenceDataset 
                                       const ReferenceJson& rows,int64_t stamp,ReferenceJson& accepted){
     if(root.empty())return false;
     try{
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         auto committed=StoreReferenceObservations(db,d,rows,stamp);
         tx.Commit();accepted=std::move(committed);return true;
     }catch(...){return false;}
@@ -385,11 +385,11 @@ inline bool WriteReference(const std::string& root,ReferenceDataset d,
                            const ReferenceJson& rows,int64_t captured) {
     if(root.empty()||captured<0)return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        
         Database::Transaction tx(db);
         int64_t previous=0;
         if(HasReferenceSnapshot(db,d,&previous)&&captured<previous)return false;
@@ -410,12 +410,12 @@ inline void AttachReferenceWatermarks(Database::Connection& db,ReferenceDataset 
 inline std::optional<ReferenceJson> ReadReference(const std::string& root,ReferenceDataset d,bool withWatermarks=false) {
     if(root.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         const auto mode=Database::Connection::OpenMode::Existing;
         if(std::filesystem::exists(path)) {
-            Database::Connection db(path.u8string(),mode);
-            Initialize(db);
+            PublicCacheConnection db(path.u8string(),mode);
+            
             Database::Transaction tx(db);
             if(HasReferenceSnapshot(db,d)) {
                 auto out=ReadReferenceRows(db,d);
@@ -431,8 +431,8 @@ inline std::optional<ReferenceJson> ReadReference(const std::string& root,Refere
             f>>rows;
         }
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        
         Database::Transaction tx(db);
         if(!HasReferenceSnapshot(db,d))StoreReferenceSnapshot(db,d,rows,0);
         auto out=ReadReferenceRows(db,d);

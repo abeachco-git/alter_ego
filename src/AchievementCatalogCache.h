@@ -136,11 +136,11 @@ inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json
     if(!data.is_object() || data.empty() || nameIndexVerifiedAt<0 ||
        (nameIndexVerifiedAt>0 && d!=AchievementDataset::Names)) return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        
         Database::Transaction tx(db);
         const int64_t stamp=d==AchievementDataset::Groups ? data.value("fetch_time",int64_t(0)) :
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -187,22 +187,22 @@ inline Json StoreAchievementObservations(Database::Connection& db,const Json& ro
 inline bool WriteAchievementObservations(const std::string& root,const Json& rows,int64_t stamp,Json& accepted){
     if(root.empty())return false;
     try{
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         auto committed=StoreAchievementObservations(db,rows,stamp);
         tx.Commit();accepted=std::move(committed);return true;
     }catch(...){return false;}
 }
 inline std::map<uint32_t,int64_t> ReadAchievementWatermarks(const std::string& root){
     std::map<uint32_t,int64_t> out;
-    std::lock_guard<std::mutex> lock(Mutex());
-    const auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return out;
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Initialize(db);
+    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    
     auto q=db.Prepare("SELECT id,request_at FROM reference_record_watermarks WHERE dataset=?");
     q.Bind(1,std::string(AchievementDefinitionWatermark));
     while(q.Step())out.emplace(static_cast<uint32_t>(q.Integer(0)),q.Integer(1));
@@ -211,31 +211,31 @@ inline std::map<uint32_t,int64_t> ReadAchievementWatermarks(const std::string& r
 inline bool VerifyAchievementIdIndex(const std::string& root,int64_t stamp){
     if(root.empty()||stamp<=0)return false;
     try{
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
+        PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Create);
+        Database::Transaction tx(db);
         auto q=db.Prepare("INSERT INTO reference_freshness VALUES('ach_name_index_verified',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=max(saved_at,excluded.saved_at)");
         q.Bind(1,stamp);q.Execute();tx.Commit();return true;
     }catch(...){return false;}
 }
 // The ordinary names save time is not proof of a complete ArenaNet ID check.
 inline int64_t ReadNameIndexVerification(const std::string& root) {
-    std::lock_guard<std::mutex> lock(Mutex());
-    const auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path)) return 0;
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-    Initialize(db);
+    PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+    
     return db.Scalar("SELECT coalesce((SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'),0)");
 }
 inline std::optional<Json> ReadCatalog(const std::string& root,AchievementDataset d) {
     {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
         if(std::filesystem::exists(path)) {
-            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Initialize(db);
+            PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
+            
             Database::Transaction tx(db);
             auto q=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
             q.Bind(1,std::string(DatasetName(d)));
