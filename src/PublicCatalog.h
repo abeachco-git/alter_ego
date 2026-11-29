@@ -4,6 +4,7 @@
 #include "ArenaNetTransport.h"
 #include "BackgroundWorkers.h"
 #include "AutoRefreshPolicy.h"
+#include "RefreshEngine.h"
 #include "GW2API.h"
 #include <memory>
 #include <atomic>
@@ -29,7 +30,12 @@ template<class F> inline void WithDb(const std::string& root,F action) {
 }
 inline void Load(const std::string& root) {
     {std::lock_guard<std::mutex> lock(stateMutex);state=std::make_shared<const Snapshot>();vaultStatus.clear();status.clear();busy.clear();}
-    try{WithDb(root,[](auto& db){Publish(db);});}catch(...){}
+    try{WithDb(root,[](auto& db){
+        Publish(db);
+        const auto now=Cache::ReferenceSnapshotTime();
+        for(const auto& failure:Cache::PublicRetry::Read(db))
+            RefreshEngine::RestoreMetadataFailure(failure.dataset,failure.id,Cache::PublicRetry::Remaining(failure.stamp,now,Retry));
+    });}catch(...){}
 }
 // Busy ownership already suppresses duplicate work while a request runs.
 // Persist the original attempt time only after a non-cancelled outcome.

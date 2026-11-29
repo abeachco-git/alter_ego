@@ -2,6 +2,7 @@
 #include "CacheDatabase.h"
 #include "ReferenceExtras.h"
 #include "ObservationTime.h"
+#include "PublicRetry.h"
 #include <chrono>
 #include <atomic>
 #include <fstream>
@@ -396,6 +397,11 @@ inline ReferenceJson StoreReferenceObservations(Database::Connection& db,Referen
         if(ClaimRecordWatermark(watermark,dataset,id,stamp))accepted.push_back(row);
     }
     if(!accepted.empty())WriteReferenceRows(db,d,accepted,false);
+    if(d==ReferenceDataset::Skills||d==ReferenceDataset::Traits||d==ReferenceDataset::Specializations){
+        const std::string endpoint=d==ReferenceDataset::Skills?"skills":d==ReferenceDataset::Traits?"traits":"specializations";
+        auto clear=db.Prepare(PublicRetry::ClearSql);
+        for(const auto& row:rows)PublicRetry::Clear(clear,endpoint,ReferenceId(row.at("id")),stamp);
+    }
     MarkReferenceSnapshot(db,d,stamp);
     return accepted;
 }

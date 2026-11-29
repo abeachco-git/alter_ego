@@ -469,6 +469,7 @@ namespace AlterEgo {
         static void EnrichInventoryItems(const std::vector<uint32_t>& ids,bool manual);
         static nlohmann::json AcquireCatalogItemBatch(const std::vector<uint32_t>& ids,bool incremental,std::map<uint32_t,int64_t>& stamps);
         static void FetchSkinDetailsAsync(const std::vector<uint32_t>& skin_ids);
+        static void RetryFailedPublicMetadataAsync();
         static void FetchSpecDetailsAsync(const std::vector<uint32_t>& spec_ids);
         static void FetchTraitDetailsAsync(const std::vector<uint32_t>& trait_ids);
         static void FetchSkillDetailsAsync(const std::vector<uint32_t>& skill_ids, bool requireEnvironmentMetadata=false);
@@ -721,7 +722,7 @@ namespace AlterEgo {
         // Batch fetch helpers (public endpoints, synchronous)
         static void FetchSkinDetails(RefreshEngine::IdBatch& claim);
         static void FetchClaimedReferenceDetails(RefreshEngine::IdBatch& claim,const std::vector<uint32_t>& ids,int dataset);
-        static void FetchBalanceReferenceAsync(const std::vector<uint32_t>& ids,int dataset,bool requireEnvironmentMetadata=false);
+        static void FetchBalanceReferenceAsync(const std::vector<uint32_t>& ids,int dataset,bool requireEnvironmentMetadata=false,bool manual=false);
         static std::vector<uint32_t> BalanceReferenceDemand(const std::vector<uint32_t>& ids,int dataset,bool requireEnvironmentMetadata);
         static void DemandSpecializationTraits(const std::vector<uint32_t>& ids);
 

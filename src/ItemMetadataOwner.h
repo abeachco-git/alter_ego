@@ -113,7 +113,8 @@ inline Result Await(const Work& job,std::chrono::milliseconds timeout=std::chron
 // adopt receives only the durable winning rows. Both run under the existing
 // item publication gate. No exchange or publication lock spans HTTP.
 template<class Send,class Persist,class Adopt>
-inline void Fetch(Work& job,Send&& send,Persist&& persist,Adopt&& adopt){
+inline void Fetch(Work& job,Send&& send,Persist&& persist,Adopt&& adopt,
+                  const std::function<void(const std::vector<uint32_t>&,const std::set<uint32_t>&,int64_t)>& outcome={}){
     if(!job.claim)return;
     const auto& ids=job.claim->ids;
     auto& state=State();
@@ -169,8 +170,13 @@ inline void Fetch(Work& job,Send&& send,Persist&& persist,Adopt&& adopt){
                 }
                 if(!aliases.empty())adopt(aliases,true);
             }
+            if(attempted&&outcome&&!Background::Workers().Stopping()){
+                std::set<uint32_t> successful;for(const auto& [id,row]:rows){(void)row;successful.insert(id);}
+                outcome(batch,successful,stamp);
+            }
         }catch(const Background::Cancelled&){throw;}catch(const std::exception& e){
             Background::Checkpoint();
+            if(attempted&&outcome)outcome(batch,{},stamp);
             std::lock_guard<std::mutex> lock(state.mutex);
             const auto reason=std::string(e.what()).substr(0,256);
             for(auto id:batch)job.owned.at(id)->failure=reason;
@@ -178,6 +184,7 @@ inline void Fetch(Work& job,Send&& send,Persist&& persist,Adopt&& adopt){
             job.FinishLocked(batch);
         }catch(...){
             Background::Checkpoint();
+            if(attempted&&outcome)outcome(batch,{},stamp);
             std::lock_guard<std::mutex> lock(state.mutex);
             if(attempted)job.claim->MarkAttempted(batch.begin(),batch.end());
             job.FinishLocked(batch);

@@ -63,6 +63,13 @@ struct MetadataRegistry {
 inline MetadataRegistry& Metadata(){static MetadataRegistry r;return r;}
 // Called only after callback drain and worker join; no live claim owners.
 inline void ResetMetadata(){auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);r.records.clear();r.pruneAt={};r.changed.notify_all();}
+// Startup-only reconstruction; live admission remains steady-clock based.
+inline void RestoreMetadataFailure(const std::string& dataset,uint32_t id,int64_t remaining){
+    if(!id||remaining<=0)return;
+    auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
+    auto& entry=r.records[{dataset,id}];
+    entry.retry=std::max(entry.retry,MetadataRegistry::Clock::now()+std::chrono::seconds(remaining));
+}
 struct IdBatch {
     std::string dataset;
     std::vector<uint32_t> ids;

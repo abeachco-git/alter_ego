@@ -45,6 +45,7 @@ WHERE reference_items.complete=0 OR excluded.verified_at>reference_items.verifie
 RETURNING id,name
 )SQL");
         auto flagWatermark=db.Prepare(RecordWatermarkSql);
+        auto clearRetry=db.Prepare(PublicRetry::ClearSql);
         auto flags=db.Prepare("INSERT INTO native_item_flags VALUES(?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET account_bound=excluded.account_bound,soulbound=excluded.soulbound,bind_on_use=excluded.bind_on_use");
         std::set<uint32_t> seen;
         for(const auto& row:data) {
@@ -67,6 +68,7 @@ RETURNING id,name
                 if(q.Step())throw std::runtime_error("Unexpected duplicate item result");
             }
             q.Reset();
+            PublicRetry::Clear(clearRetry,"items",id,verified);
             // Binding metadata has its own watermark: an older response may
             // fill previously absent flags but cannot regress verified flags.
             if(verified>0&&row.contains("flags")){

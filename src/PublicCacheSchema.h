@@ -211,6 +211,9 @@ CREATE TABLE public_vault_season(
     verified_at INTEGER NOT NULL CHECK(verified_at>0),
     season_end INTEGER NOT NULL CHECK(season_end>verified_at)
 ) STRICT;
+CREATE TABLE public_reference_failures(dataset TEXT NOT NULL CHECK(dataset IN ('items','skills','traits','specializations')),
+    id INTEGER NOT NULL CHECK(id BETWEEN 1 AND 4294967295), failed_us INTEGER NOT NULL CHECK(failed_us>0),
+    PRIMARY KEY(dataset,id)) STRICT;
 CREATE TABLE reference_record_watermarks(dataset TEXT NOT NULL,
     id INTEGER NOT NULL CHECK(id BETWEEN 0 AND 4294967295),
     request_at INTEGER NOT NULL CHECK(request_at>0), PRIMARY KEY(dataset,id)) STRICT;

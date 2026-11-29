@@ -1553,7 +1553,10 @@ namespace AlterEgo {
         ItemMetadata::Fetch(job,
             [](const std::string& path){return ArenaNet::Get(path);},
             [&](const json& rows,int64_t stamp,json& accepted){return Cache::WriteItemObservations(root,rows,stamp,accepted);},
-            [](const json& rows,bool aliases){GW2API::AdoptPublicItems(rows,aliases);});
+            [](const json& rows,bool aliases){GW2API::AdoptPublicItems(rows,aliases);},
+            [&](const auto& requested,const auto& successful,int64_t stamp){
+                if(!Background::Workers().Stopping())(void)Cache::PublicRetry::WriteOutcome(root,"items",requested,successful,stamp);
+            });
     }
     static bool ItemDefinitionDue(uint32_t id,bool force,bool allowStale){
         if(!id)return false;
@@ -1729,33 +1732,55 @@ namespace AlterEgo {
             const auto response=HttpGet("https://api.guildwars2.com/v2/"+claim.dataset+"?ids="+query,&attempted);
             Background::Checkpoint();
             if(attempted)claim.MarkAttempted(ids.begin()+i,ids.begin()+end);
-            if(response.empty())continue;
-            try{
+            std::set<uint32_t> successful;
+            if(!response.empty())try{
                 auto rows=ReferenceBatch(kind,response,ids.begin()+i,ids.begin()+end);
                 if(!rows.empty()){
                     std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
                     Background::Checkpoint();
                     auto accepted=json::array();
-                    if(Cache::WriteReferenceObservations(GetDataDirectory(),kind,rows,requestStamp,accepted))
+                    if(Cache::WriteReferenceObservations(GetDataDirectory(),kind,rows,requestStamp,accepted)){
+                        for(const auto& row:rows)successful.insert(Cache::ReferenceId(row.at("id")));
                         AdoptReferenceObservations(dataset,accepted,requestStamp);
+                    }
                 }
             }catch(const Background::Cancelled&){throw;}catch(...){}
-            Background::Pause(std::chrono::milliseconds(200));
+            if(attempted&&!Background::Workers().Stopping())
+                (void)Cache::PublicRetry::WriteOutcome(GetDataDirectory(),claim.dataset,
+                    std::vector<uint32_t>(ids.begin()+i,ids.begin()+end),successful,requestStamp);
+            if(!response.empty())Background::Pause(std::chrono::milliseconds(200));
         }
     }
-    void GW2API::FetchBalanceReferenceAsync(const std::vector<uint32_t>& ids,int dataset,bool environment){
+    void GW2API::FetchBalanceReferenceAsync(const std::vector<uint32_t>& ids,int dataset,bool environment,bool manual){
         using D=Cache::ReferenceDataset;
         const auto kind=static_cast<D>(dataset);
         const char* endpoint=kind==D::Skills?"skills":kind==D::Traits?"traits":"specializations";
-        auto due=BalanceReferenceDemand(ids,dataset,environment);
+        auto due=manual?ids:BalanceReferenceDemand(ids,dataset,environment);
         if(due.empty())return;
-        auto claim=RefreshEngine::ClaimIds(endpoint,due,false,PublicCatalog::Retry);
+        auto claim=RefreshEngine::ClaimIds(endpoint,due,manual,PublicCatalog::Retry);
         if(claim->ids.empty())return;
-        Background::Workers().Launch([claim,dataset,environment,kind]{
-            ApiActivity::ReasonScope reason(ApiActivity::Reason::Visible);
-            auto toFetch=BalanceReferenceDemand(claim->ids,dataset,environment);
+        Background::Workers().Launch([claim,dataset,environment,kind,manual]{
+            ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
+            auto toFetch=manual?claim->ids:BalanceReferenceDemand(claim->ids,dataset,environment);
             FetchClaimedReferenceDetails(*claim,toFetch,dataset);
             if(kind==D::Specializations&&!Background::Workers().Stopping())DemandSpecializationTraits(claim->ids);
+        });
+    }
+    void GW2API::RetryFailedPublicMetadataAsync(){
+        Background::Workers().Launch([]{
+            std::map<std::string,std::vector<uint32_t>> targets;
+            try{PublicCatalog::WithDb(GetDataDirectory(),[&](auto& db){
+                for(const auto& failure:Cache::PublicRetry::Read(db)){
+                    auto& ids=targets[failure.dataset];
+                    if(ids.size()<RefreshEngine::PublicBulkIdLimit)ids.push_back(failure.id);
+                }
+            });}catch(...){return;}
+            Background::Checkpoint();
+            using D=Cache::ReferenceDataset;
+            FetchItemDetailsAsync(targets["items"],true);
+            FetchBalanceReferenceAsync(targets["skills"],static_cast<int>(D::Skills),false,true);
+            FetchBalanceReferenceAsync(targets["traits"],static_cast<int>(D::Traits),false,true);
+            FetchBalanceReferenceAsync(targets["specializations"],static_cast<int>(D::Specializations),false,true);
         });
     }
     void GW2API::FetchSpecDetailsAsync(const std::vector<uint32_t>& ids){
