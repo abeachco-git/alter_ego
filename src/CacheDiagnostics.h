@@ -19,7 +19,7 @@ struct DatabaseDiagnostic {
     bool healthy=false;
 };
 struct CacheDiagnostics {
-    DatabaseDiagnostic library,publicCache,accounts,market,accountCache;
+    DatabaseDiagnostic library,publicCache,accounts,settings,market,accountCache;
     bool legacyMixedPresent=false;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
@@ -159,9 +159,10 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
     const Paths paths(root);
     out.library=InspectDatabase(paths.Library(),NativeLibrary::kApplicationId,NativeLibrary::kSchemaVersion,false,out.datasets);
     out.accounts=InspectDatabase(paths.Accounts(),kAccountRegistryApplicationId,kAccountRegistrySchemaVersion,false,out.datasets);
+    out.settings=InspectDatabase(paths.Settings(),Rev1::SettingsApplicationId,Rev1::SchemaVersion,false,out.datasets);
     for(const auto& dir:{paths.ConfigDirectory(),paths.LibraryDirectory(),paths.Portraits(),paths.Fonts()})
         out.durableFileBytes+=ArtworkSize(dir,out.durableFilesComplete);
-    const auto primaryBytes=out.library.bytes+out.accounts.bytes;
+    const auto primaryBytes=out.library.bytes+out.accounts.bytes+out.settings.bytes;
     if(out.durableFileBytes>=primaryBytes)out.durableFileBytes-=primaryBytes;
     else out.durableFilesComplete=false;
     out.backupBytes=ArtworkSize(paths.base/"backups",out.backupsComplete);

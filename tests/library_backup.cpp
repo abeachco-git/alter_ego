@@ -43,9 +43,9 @@ int case_library_backup(int, char**) {
     })}};
     Put(FilePath(src,"build_library.json"),builds.dump());
     Put(FilePath(src,"fashion_library.json"),fashion.dump());
-    Put(FilePath(src,"settings.json"),R"({"show_age":true})");
-    Put(FilePath(src,"session.json"),R"({"main_tab":0,"selected_character_ref":{"account":"A","local_id":42,"name":"Alice"},"compare_character_ref":{"account":"B","local_id":3}})");
-    Put(FilePath(src,"ach_tracked.json"),R"({"pinned":[1,3,5]})");
+    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true})"));
+    Settings::Save(src,"session.json",nlohmann::json::parse(R"({"main_tab":0,"selected_character_ref":{"account":"A","local_id":42,"name":"Alice"},"compare_character_ref":{"account":"B","local_id":3}})"));
+    Settings::Save(src,"ach_tracked.json",nlohmann::json::parse(R"({"pinned":[1,3,5]})"));
     CharacterActivity::Tracker history;
     const CharacterActivity::Key hero{"account-a","Hero"};
     history.Observe(hero.first,hero.second,34,true,2000);
@@ -116,7 +116,7 @@ int case_library_backup(int, char**) {
     // Merge skips matching IDs, preserves existing values, and adds new entries.
     Put(FilePath(dst,"build_library.json"),R"({"builds":[{"id":"build-a","name":"Local version"},{"id":"build-b","name":"Local B"}]})");
     Put(FilePath(dst,"fashion_library.json"),R"({"version":1,"looks":[]})");
-    Put(FilePath(dst,"settings.json"),R"({"show_age":false})");
+    Settings::Save(dst,"settings.json",nlohmann::json{{"show_age",false}});
     Plan plan;
     assert(Prepare(dst, full, Builds|AlterEgo::Backup::Fashion|Other, false, plan, err));
     assert(plan.buildAdded == 0 && plan.buildSkipped == 1);
@@ -136,7 +136,7 @@ int case_library_backup(int, char**) {
     // Merge must preserve the existing local Loadout, including its absent
     // provenance. The replacement test below verifies incoming provenance.
     assert(!Composable::FindLoadout(native.loadouts,"build-a")->metadata.contains("source_identity"));
-    assert(Get(FilePath(dst,"settings.json")) == R"({"show_age":false})");
+    assert(Settings::Load(dst,"settings.json")->at("show_age")==false);
     assert(Get(FilePath(dst,"portraits/a.png")) == portrait);
     assert(!Exists(FilePath(dst,"character_activity.json")));
     assert(CharacterLoadout::DecodePortable(nlohmann::json::parse(Get(FilePath(dst,"character_loadouts.json")))).count(preference));
@@ -152,7 +152,8 @@ int case_library_backup(int, char**) {
     // Restore "Other" only, preserving builds and fashion.
     assert(Prepare(dst, full, Other, true, plan, err));
     assert(Apply(dst, plan, recovery, err));
-    assert(Get(FilePath(dst,"settings.json")) == R"({"show_age":true})");
+    assert(Settings::Load(dst,"settings.json")->at("show_age")==true);
+    assert(!Exists(FilePath(dst,"settings.json"))&&!Exists(FilePath(dst,"session.json"))&&!Exists(FilePath(dst,"ach_tracked.json")));
     assert(CharacterActivity::DecodePortableLogins(nlohmann::json::parse(Get(FilePath(dst,"character_logins.json")))).at({hero,{}})==3000);
 
     assert(Prepare(dst,full,Builds,true,plan,err));
@@ -229,7 +230,12 @@ int case_library_backup(int, char**) {
         assert(Prepare(dst,companionPackage,Builds,true,plan,err));
         auto newer=restored;C::FindLoadout(newer.loadouts,"ranger")->metadata["name"]="Newer local name";
         assert(store.Commit(restored,newer,err));
+        plan.writeFiles["settings.json"]=R"({"show_age":false})";
+        plan.writeFiles["clears_ui.json"]=R"({"expanded":[true,false,true,false]})";
+        const auto beforeSettings=Settings::Load(dst,"settings.json");
+        assert(!Settings::Load(dst,"clears_ui.json"));
         assert(!Apply(dst,plan,recovery,err));
+        assert(Settings::Load(dst,"settings.json")==beforeSettings&&!Settings::Load(dst,"clears_ui.json"));
         assert(store.Read(restored,err)&&C::ToJson(restored.loadouts)==C::ToJson(newer.loadouts));
     }
     NativeLibrary::RuntimeStore().Close();

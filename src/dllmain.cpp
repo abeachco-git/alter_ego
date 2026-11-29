@@ -87,6 +87,7 @@
 #include "RevisionSnapshot.h"
 #include "WikiFreshness.h"
 #include "StoragePaths.h"
+#include "SettingsStore.h"
 #include "GameMemory.h"
 #include "FastLoadUIState.h"
 #include "NativeAccounts.h"
@@ -1454,11 +1455,9 @@ bool WriteFileAtomic(const std::string& finalPath,const std::string& content) {
     std::string error;
     return AlterEgo::Storage::ReplaceFile(std::filesystem::u8path(finalPath),content,error);
 }
-static bool SavePreferenceFile(const std::string& path,const nlohmann::json& data) {
-    std::string error;
-    if(AlterEgo::Storage::ReplaceFile(std::filesystem::u8path(path),data.dump(2),error))return true;
-    if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Could not save preferences; previous file retained.");
-    return false;
+static bool SavePreferenceFile(const std::string& group,const nlohmann::json& data) {
+    try{AlterEgo::Settings::Save(AlterEgo::GW2API::GetDataDirectory(),group,data);return true;}
+    catch(...){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Could not save preferences; previous database state retained.");return false;}
 }
 
 // Gear customization dialog state
@@ -1703,7 +1702,7 @@ void CopyToClipboard(const std::string& text) {
 
 // Settings persistence
 static bool SaveSettings() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "settings.json");
+    const std::string path = "settings.json";
     nlohmann::json j;
     if(!g_LegacyLoadoutExpectations.empty())j["character_loadout_expectations"]=g_LegacyLoadoutExpectations;
     j["window_transparency"] = AlterEgo::UI::WindowTransparencyPercent;
@@ -1745,11 +1744,9 @@ static bool SaveSettings() {
 }
 
 static void LoadSettings() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "settings.json");
-    std::ifstream file(path);
-    if (!file.is_open()) return;
+    const std::string path = "settings.json";
     nlohmann::json j;
-    try { j = nlohmann::json::parse(file); }
+    try { auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;j=std::move(*doc); }
     catch (...) { return; }
     auto getBool = [&](const char* k, bool& dst) {
         if (j.contains(k) && j[k].is_boolean()) dst = j[k].get<bool>();
@@ -1854,7 +1851,7 @@ static void ImportPortableLoadoutPreferences(){
 
 // Character sort persistence
 static bool SaveCharSortConfig() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "char_sort.json");
+    const std::string path = "char_sort.json";
     nlohmann::json j;
     j["sort_mode"] = g_CharSortMode;
     j["sort_ascending"] = g_CharSortAscending;
@@ -1864,11 +1861,10 @@ static bool SaveCharSortConfig() {
 }
 
 static void LoadCharSortConfig() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "char_sort.json");
-    std::ifstream file(path);
-    if (!file.is_open()) return;
+    const std::string path = "char_sort.json";
     try {
-        auto j = nlohmann::json::parse(file);
+        auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;
+        auto j=std::move(*doc);
         if (j.contains("sort_mode")) g_CharSortMode = j["sort_mode"].get<int>();
         if (j.contains("sort_ascending")) g_CharSortAscending = j["sort_ascending"].get<bool>();
         g_LegacyCustomOrder=j.value("legacy_custom_order",nlohmann::json::array());
@@ -1884,7 +1880,7 @@ static void LoadCharSortConfig() {
 static nlohmann::json g_LegacySessionSelection=nullptr;
 
 static bool SaveSession() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "session.json");
+    const std::string path = "session.json";
 
     nlohmann::json j;
     j["main_tab"] = g_MainTab;
@@ -1926,11 +1922,10 @@ static bool SaveSession() {
 }
 
 static void LoadSession() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "session.json");
-    std::ifstream file(path);
-    if (!file.is_open()) return;
+    const std::string path = "session.json";
     try {
-        auto j = nlohmann::json::parse(file);
+        auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;
+        auto j=std::move(*doc);
 
         // g_WindowVisible intentionally not restored — always start closed
         if (j.contains("main_tab")) {
@@ -2011,7 +2006,7 @@ static void LoadSession() {
 // =========================================================================
 
 static bool SaveAchTrackerState() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "ach_tracked.json");
+    const std::string path = "ach_tracked.json";
 
     nlohmann::json j;
     {
@@ -2039,11 +2034,10 @@ static bool SaveAchTrackerState() {
 }
 
 static void LoadAchTrackerState() {
-    std::string path = AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "ach_tracked.json");
-    std::ifstream file(path);
-    if (!file.is_open()) return;
+    const std::string path = "ach_tracked.json";
     try {
-        auto j = nlohmann::json::parse(file);
+        auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;
+        auto j=std::move(*doc);
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
         if (j.contains("pinned") && j["pinned"].is_array()) {
             g_AchPinned.clear();
@@ -13053,6 +13047,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_AchActiveEventNextCheck=0;
     g_AchActiveEventFetching=false;
     APIDefs = aApi;
+    if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
     if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
@@ -13099,6 +13095,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     ImportPortableLoadoutPreferences();
     AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
     LoadSession();
+    ReloadClearUiSettings();
     // Restore the selected account's achievement progress during addon startup.
     // If native API has not revealed the single-account name yet, the global render
     // poll loads it as soon as that identity becomes available.
@@ -13269,6 +13266,8 @@ void AddonUnload() {
     SaveAchTrackerState();
     AlterEgo::GW2API::SaveItemNameCache();
     AlterEgo::FontManager::Shutdown();
+    if(!AlterEgo::Settings::Owner().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings checkpoint incomplete; committed database/WAL retained.");
     if(!AlterEgo::CharacterIdentity::RegistryOwner().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry checkpoint incomplete; committed database/WAL retained.");
     if(!AlterEgo::Cache::PublicCacheOwner().Close()&&APIDefs)
@@ -18337,6 +18336,7 @@ static void RenderStorageDiagnostics() {
     };
     database("Saved library",snapshot.library);
     database("Account registry",snapshot.accounts);
+    database("Settings",snapshot.settings);
     database("Public reference cache",snapshot.publicCache);
     if(snapshot.legacyMixedPresent)ImGui::TextDisabled("Legacy mixed cache retained; not used. Archive manually.");
     database("Private account cache",snapshot.accountCache);

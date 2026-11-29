@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterIdentityStore.h"
+#include "SettingsStore.h"
 // Validated, selective Alter Ego backup/restore; no UI dependencies.
 // Existing build IDs are the only build merge identity. Fashion uses its IDs.
 // Merge preserves existing preferences and adds absent files; Replace overwrites
@@ -73,6 +74,10 @@ inline std::string FilePath(const std::string& dir, const std::string& name) {
 }
 inline bool ReadExisting(const std::string& dir, const std::string& name,
                          std::string& content, std::string& error) {
+    if(Settings::IsGroup(name)){
+        try{auto doc=Settings::Load(dir,name);content=doc?doc->dump(2):std::string{};return true;}
+        catch(const std::exception& e){error=std::string("Cannot read preferences: ")+e.what();return false;}
+    }
     if (!Exists(FilePath(dir, name))) { content.clear(); return true; }
     return BackupZip::ReadBytes(FilePath(dir, name), content, error, BackupZip::kMaxEntryBytes);
 }
@@ -102,6 +107,10 @@ inline bool ValidateCollection(const std::string& name, const std::string& bytes
         error = name + ": invalid JSON: " + e.what(); return false;
     }
     if (!j.is_object()) { error = name + ": expected a JSON object."; return false; }
+    if(Settings::IsGroup(name)){
+        try{Settings::Validate(name,j);return true;}
+        catch(const std::exception& e){error=name+": "+e.what();return false;}
+    }
     if(name=="character_loadouts.json"){
         try{count=CharacterLoadout::DecodePortable(j).size();return true;}
         catch(const std::exception& e){error=name+": "+e.what();return false;}
@@ -467,7 +476,12 @@ inline bool Prepare(const std::string& dir, const Package& package,
             }catch(const std::exception& e){error=std::string("Cannot import login history: ")+e.what();return false;}
             continue;
         }
-        if(!replace&&Exists(FilePath(dir,name))){++plan.otherSkipped;continue;}
+        if(!replace){
+            if(Settings::IsGroup(name)){
+                std::string current;if(!ReadExisting(dir,name,current,error))return false;
+                if(!current.empty()){++plan.otherSkipped;continue;}
+            }else if(Exists(FilePath(dir,name))){++plan.otherSkipped;continue;}
+        }
         try{plan.writeFiles[name]=name=="session.json"?PortableSession(bytes):name=="settings.json"?PortableSettings(bytes):bytes;++plan.otherWritten;}
         catch(const std::exception& e){error=std::string("Cannot import settings: ")+e.what();return false;}
     }
@@ -483,12 +497,20 @@ inline bool Apply(const std::string& dir, const Plan& plan,
     recoveryFile.clear();
     if (plan.writeFiles.empty() && !plan.libraryChanged) return true;
     FileMap before;
+    Settings::Documents settingsBefore,settingsAfter;
     std::set<std::string> absent;
     for (const auto& [name, data] : plan.writeFiles) {
         (void)data;
         std::string current;
         if (!ReadExisting(dir, name, current, error)) return false;
-        if (Exists(FilePath(dir, name))) before.emplace(name, std::move(current));
+        if(Settings::IsGroup(name)){
+            try{
+                settingsBefore[name]=current.empty()?std::optional<Settings::Json>{}:std::optional<Settings::Json>{Untrusted::Parse(current,Settings::Limits)};
+                settingsAfter[name]=Untrusted::Parse(data,Settings::Limits);
+                Settings::Validate(name,*settingsAfter[name]);
+            }catch(const std::exception& e){error=std::string("Invalid preference restore: ")+e.what();return false;}
+            if(current.empty())absent.insert(name);else before.emplace(name,std::move(current));
+        }else if (Exists(FilePath(dir, name))) before.emplace(name, std::move(current));
         else absent.insert(name);
     }
     FileMap snapshot = before;
@@ -516,6 +538,7 @@ inline bool Apply(const std::string& dir, const Plan& plan,
     if(plan.libraryChanged && !NativeLibrary::RuntimeStore().Backup((dest.u8string()+".db"),error))return false;
     std::vector<std::string> committed;
     for (const auto& [name, bytes] : plan.writeFiles) {
+        if(Settings::IsGroup(name))continue;
         if (!WriteAtomic(FilePath(dir, name), bytes, error)) {
             bool rollbackFailed = false;
             for (auto it = committed.rbegin(); it != committed.rend(); ++it) {
@@ -533,13 +556,19 @@ inline bool Apply(const std::string& dir, const Plan& plan,
         }
         committed.push_back(name);
     }
-    if(plan.libraryChanged && !NativeLibrary::RuntimeStore().Commit(plan.before,plan.after,error)) {
-        for(auto it=committed.rbegin();it!=committed.rend();++it) {
+    auto rollbackFiles=[&]{
+        for(auto it=committed.rbegin();it!=committed.rend();++it){
             std::string ignored;
             if(absent.count(*it)){std::filesystem::remove(std::filesystem::u8path(FilePath(dir,*it)),ec);if(ec)error+="; restore original files from recovery ZIP";}
             else if(!WriteAtomic(FilePath(dir,*it),before.at(*it),ignored))error+="; restore original file from recovery ZIP";
         }
-        return false;
+    };
+    try{Settings::Replace(dir,settingsAfter);}
+    catch(const std::exception& e){error=std::string("Cannot restore preferences: ")+e.what();rollbackFiles();return false;}
+    if(plan.libraryChanged && !NativeLibrary::RuntimeStore().Commit(plan.before,plan.after,error)) {
+        try{Settings::Replace(dir,settingsBefore);}
+        catch(...){error+="; restore original preferences from recovery ZIP";}
+        rollbackFiles();return false;
     }
     return true;
 }

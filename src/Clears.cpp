@@ -1,3 +1,4 @@
+#include "SettingsStore.h"
 #include "UntrustedInput.h"
 #include "AchievementDefinitionOwner.h"
 #include "AccountIdentity.h"
@@ -2308,9 +2309,7 @@ static nlohmann::json WriteSectionLayouts(const std::array<SL::Mode,N>& modes,co
     for(size_t i=0;i<N;++i)j[keys[i]]=SL::Name(modes[i]);
     return j;
 }
-static std::string ClearUiSettingsPath() {
-    return AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(), "clears_ui.json");
-}
+
 static void LoadClearUiSettings() {
     if (g_ClearUiLoaded) return;
     g_ClearUiLoaded = true;
@@ -2321,9 +2320,8 @@ static void LoadClearUiSettings() {
     g_ClearLayouts.fill(SL::Mode::Wide);g_VaultLayouts.fill(SL::Mode::Wide);
     g_ShowVaultAssistance = true;
     try {
-        std::ifstream f(ClearUiSettingsPath());
-        if (!f.good()) return;
-        nlohmann::json j; f >> j;
+        auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json");
+        if(!doc)return;const auto& j=*doc;
         if (!j.is_object()) return;
         ReadSectionLayouts(j,"clears_layouts",g_ClearLayouts,kClearLayoutKeys);
         ReadSectionLayouts(j,"vault_layouts",g_VaultLayouts,kVaultLayoutKeys);
@@ -2354,8 +2352,6 @@ void ReloadClearUiSettings() {
 
 static void SaveClearUiSettings() {
     try {
-        auto path = ClearUiSettingsPath();
-        std::filesystem::create_directories(std::filesystem::path(path).parent_path());
         nlohmann::json j;
         j["expanded"] = {g_ClearOpen[0], g_ClearOpen[1], g_ClearOpen[2], g_ClearOpen[3]};
         j["vault_expanded"] = {g_VaultOpen[0], g_VaultOpen[1], g_VaultOpen[2]};
@@ -2368,8 +2364,7 @@ static void SaveClearUiSettings() {
         j["bounty_forecast_expanded"]=g_BountyForecastOpen;
         j["clears_layouts"]=WriteSectionLayouts(g_ClearLayouts,kClearLayoutKeys);
         j["vault_layouts"]=WriteSectionLayouts(g_VaultLayouts,kVaultLayoutKeys);
-        std::string error;
-        AlterEgo::Storage::ReplaceFile(std::filesystem::u8path(path),j.dump(2),error);
+        AlterEgo::Settings::Save(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json",std::move(j));
     } catch (...) {}
 }
 // Shared native heading target: collapse and context menu remain independent.

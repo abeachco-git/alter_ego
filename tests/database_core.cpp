@@ -2,6 +2,7 @@
 #include "../src/WikiEventCache.h"
 #include "../src/WikiMetadataCache.h"
 #include "../src/Database.h"
+#include "../src/SettingsStore.h"
 #include "../src/ExternalResourceSafety.h"
 #include "../src/CacheDatabase.h"
 #include "../src/AchievementCatalogCache.h"
@@ -1518,6 +1519,40 @@ int case_database_core(int, char**) {
         assert(closed&&owner.Start(path));
         assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){return db.Scalar("SELECT count(*) FROM accounts WHERE label='updated'");})==1);
         assert(owner.Close());
+    }
+    {
+        namespace S=AlterEgo::Settings;
+        Scratch scratch;const auto root=scratch.dir.u8string();const auto path=AlterEgo::Storage::Paths(root).Settings();
+        assert(S::Owner().Start(path));
+        assert(!S::Load(root,"settings.json")&&!std::filesystem::exists(path));
+        const nlohmann::json prefs={{"show_age",true},{"auto_refresh_datasets",uint32_t(7)},{"wallet_pins",{7,9}},
+            {"font",{{"px",17.25},{"path","font.ttf"},{"future","opaque"}}},{"future_field",{{"a",1}}}};
+        S::Save(root,"settings.json",prefs);
+        assert(S::Load(root,"settings.json")==prefs);
+        assert(S::Load(root,"settings.json")->at("auto_refresh_datasets").is_number_unsigned());
+        S::Save(root,"settings.json",{{"show_age",false},{"font",{{"px",19.5}}}});
+        const auto saved=S::Load(root,"settings.json");
+        assert(saved->at("future_field")==prefs.at("future_field")&&saved->at("font").at("future")=="opaque");
+        assert(!saved->contains("wallet_pins")&&!saved->at("font").contains("path"));
+        const nlohmann::json session={{"selected_character_ref",{{"account","A"},{"local_id",int64_t(123)},{"character","Hero"}}},
+            {"skin_filters",{{"category",nlohmann::json::array()},{"rarity",{"Rare"}}}}};
+        S::Replace(root,{{"session.json",session},{"ach_tracked.json",nlohmann::json{{"pinned",{3,1,5}}}}});
+        assert(S::Load(root,"session.json")==session);
+        assert(S::Load(root,"ach_tracked.json")->at("pinned")==nlohmann::json::array({3,1,5}));
+        bool rejected=false;
+        try{S::Replace(root,{{"settings.json",nlohmann::json{{"show_age",true}}},{"session.json",nlohmann::json{{"main_tab","bad"}}}});}
+        catch(...){rejected=true;}
+        assert(rejected&&S::Load(root,"settings.json")==saved&&S::Load(root,"session.json")==session);
+        const auto thread=S::Owner().Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+            assert(db.Scalar("PRAGMA synchronous")==2);
+            assert(db.Scalar("SELECT count(*) FROM preference_extensions")==2);
+            return std::this_thread::get_id();
+        });
+        std::thread caller([&]{assert(S::Load(root,"session.json")==session);assert(S::Owner().Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();})==thread);});caller.join();
+        assert(thread!=std::this_thread::get_id()&&S::Owner().Close());
+        assert(S::Owner().Start(path)&&S::Load(root,"settings.json")==saved);
+        S::Replace(root,{{"session.json",std::nullopt}});
+        assert(!S::Load(root,"session.json")&&S::Owner().Close());
     }
     return 0;
 }
