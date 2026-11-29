@@ -602,10 +602,11 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(unchanged&&unchanged->next.revision==oldState.revision);
             assert(CI::ReadVerifiedRoster(db,"A")->success==21);
             const auto proof=CI::ReadVerifiedRoster(db,"A");
-            assert(CI::RosterMatches(proof,proof->names));
-            assert(!CI::RosterMatches(proof,std::set<std::string>{"Wrong"}));
-            assert(!CI::RosterMatches(std::nullopt,proof->names));
-            assert(!CI::RosterMatches(proof,std::nullopt));
+            assert(CI::RosterMatches(proof,proof->names,21));
+            assert(!CI::RosterMatches(proof,proof->names,20));
+            assert(!CI::RosterMatches(proof,std::set<std::string>{"Wrong"},21));
+            assert(!CI::RosterMatches(std::nullopt,proof->names,21));
+            assert(!CI::RosterMatches(proof,std::nullopt,21));
             assert(!CI::Commit(db,"A",oldState.revision,{"Alice","Bob"},{},false,
                 CI::RosterEvidence{{"Alice","Bob"},10,11}));
             Cache::AccountCacheConnection cached(cache,Database::Connection::OpenMode::Create);

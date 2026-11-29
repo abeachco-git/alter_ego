@@ -24,8 +24,13 @@ struct Projection {
     std::map<uint32_t,ItemPresentation> metadata;
     std::vector<ScopeState> states;
     std::map<std::string,std::set<std::string>> rosters;
+    std::map<std::string,int64_t> rosterStamps;
     std::string metadataError; // private rows are still usable if public metadata cannot be read
     uint64_t publicGeneration=0; // exact in-process public invalidation token
+    bool publicReadFailed=false,privateReadFailed=false;
+    bool NeedsLocalProjection(uint64_t generation)const{
+        return publicReadFailed||privateReadFailed||publicGeneration!=generation;
+    }
 };
 // Unknown ownership differs from a verified empty roster.
 inline std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,const std::string& account){
@@ -36,12 +41,18 @@ inline std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,
     q.Bind(1,account);while(q.Step())names.insert(q.Text(0));
     return names;
 }
-inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,const std::string& account){
+// Names and source stamp are checked together inside one private read.
+inline std::optional<std::set<std::string>> ReadRoster(const std::string& root,const std::string& account,
+        const std::optional<int64_t>& requiredStamp=std::nullopt){
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     auto path=Storage::Paths(root).AccountCache();
     if(!std::filesystem::exists(path))return std::nullopt;
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<std::set<std::string>>{
         Database::Transaction tx(db);
+        if(requiredStamp){
+            auto q=db.Prepare("SELECT fetched_at FROM native_roster_state WHERE account=?");
+            q.Bind(1,account);if(!q.Step()||q.Integer(0)!=*requiredStamp)return std::nullopt;
+        }
         auto names=ReadRoster(db,account);tx.Commit();return names;
     });
 }
@@ -299,8 +310,10 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
         }
         out.bags.push_back(std::move(row));
     }
-    auto rosterState=db.Prepare("SELECT account FROM native_roster_state");
-    while(rosterState.Step())out.rosters[rosterState.Text(0)];
+    auto rosterState=db.Prepare("SELECT account,fetched_at FROM native_roster_state");
+    while(rosterState.Step()){
+        const auto account=rosterState.Text(0);out.rosters[account];out.rosterStamps[account]=rosterState.Integer(1);
+    }
     auto roster=db.Prepare("SELECT account,character FROM native_rosters");
     while(roster.Step())out.rosters[roster.Text(0)].insert(roster.Text(1));
     auto wallet=db.Prepare("SELECT account,currency_id,value FROM native_wallet ORDER BY currency_id,account");
@@ -415,7 +428,7 @@ template<class Publish> inline void ReadForPublication(const std::string& root,P
             definitions=Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,
                 [&](Database::Connection& db){return ReadPublicProjection(db,out);});
         }
-    }catch(...){out.metadataError="Public item or currency metadata unavailable";}
+    }catch(...){out.metadataError="Public item or currency metadata unavailable";out.publicReadFailed=true;}
     EnrichProjection(out,std::move(definitions));
     out.publicGeneration=Cache::InventoryPublicGeneration();
     publish(std::move(out));

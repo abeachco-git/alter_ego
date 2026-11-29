@@ -259,7 +259,7 @@ void FilterIdentityView(View& next){
     }),states.end());
     ReindexView(next);
 }
-void InvalidateIdentityProjection(const std::string& account,const std::set<std::string>& affected,bool all=false){
+void InvalidateIdentityProjection(const std::string& account,const std::set<std::string>& affected,bool all=false,bool rosterChanged=false){
     GW2API::DiscardIdentityCache(account,affected,all);
     for(auto it=identityProofs.begin();it!=identityProofs.end();){
         if(it->first.first==account&&(all||affected.count(it->first.second)))it=identityProofs.erase(it);
@@ -267,7 +267,7 @@ void InvalidateIdentityProjection(const std::string& account,const std::set<std:
     }
     std::lock_guard<std::mutex> lock(viewMutex);
     // Fail closed even if the subsequent disk reread fails.
-    if(all||!affected.empty()){
+    if(all||!affected.empty()||rosterChanged){
         auto next=std::make_shared<View>(*view);
         auto binding=next->bindings.find(account);
         if(binding!=next->bindings.end()){
@@ -276,7 +276,7 @@ void InvalidateIdentityProjection(const std::string& account,const std::set<std:
         }
         // Until the next successful join, the old roster cannot prove a
         // current gameplay name after identity change or failed adoption.
-        next->inventory.rosters.erase(account);
+        next->inventory.rosters.erase(account);next->inventory.rosterStamps.erase(account);
         FilterIdentityView(*next);view=std::move(next);++inventoryGeneration;
     }
     for(auto it=liveScopes.begin();it!=liveScopes.end();){
@@ -289,11 +289,14 @@ bool AdoptIdentity(const CharacterIdentity::State& state,
     const std::optional<CharacterIdentity::RosterEvidence>& roster=std::nullopt){
     const auto account=state.account;
     identityRosterBlocked.insert(account);
+    const auto previousProof=verifiedRosters.find(account);
+    const bool rosterChanged=previousProof==verifiedRosters.end()?roster.has_value():
+        !roster||previousProof->second.names!=roster->names||previousProof->second.success!=roster->success;
     verifiedRosters.erase(account);
     try{
         const auto affected=CharacterIdentity::AdoptCache(root,state,roster);
         if(!affected)throw std::runtime_error("Character identity cache recovery failed");
-        InvalidateIdentityProjection(account,*affected);
+        InvalidateIdentityProjection(account,*affected,false,rosterChanged);
         {
             std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
             CharacterActivity::State().FenceBindings(account,CharacterIdentity::CurrentBindings(state));
@@ -328,29 +331,35 @@ bool AdoptIdentity(const CharacterIdentity::State& state,
         return false;
     }
 }
-std::vector<Account> Accounts(){
+std::vector<Account> Accounts(std::set<std::string>* pending=nullptr){
     std::vector<Account> out;const auto p=AccountPath();if(!std::filesystem::exists(p))return out;
     return CharacterIdentity::WithRegistry(p,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+        if(pending)*pending=CharacterIdentity::PendingCredentialLinks(db);
         auto q=db.Prepare("SELECT id,name,label,permissions FROM accounts ORDER BY name");
         while(q.Step()){
             Account a;a.id=q.Text(0);a.name=q.Text(1);a.label=q.Text(2);
             if(!ValidGuid(a.id)||a.name.empty())throw std::runtime_error("Invalid account registry");
             a.permissions=Json::parse(q.Text(3)).get<std::set<std::string>>();out.push_back(std::move(a));
         }
-        return out;
+        tx.Commit();return out;
     });
 }
 void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State state=RefreshUI::State::Ready){
     std::lock_guard<std::mutex> serial(publishMutex);
     auto next=std::make_shared<View>();next->credentialEpoch=registryGeneration.load();next->blockedCredentials=credentialBlocked;
-    try{next->accounts=Accounts();}
+    try{
+        std::set<std::string> pending;
+        next->accounts=Accounts(&pending);
+        next->blockedCredentials.insert(pending.begin(),pending.end());
+    }
     catch(...){
         // No registry proof: do not expose the old account/credential view.
         std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;registryReady=false;
         throw;
     }
     for(const auto& [account,state]:identityStates)
-        if(!identityRosterBlocked.count(account)&&!credentialBlocked.count(account)){
+        if(!identityRosterBlocked.count(account)&&!next->blockedCredentials.count(account)){
             next->bindings.emplace(account,CharacterIdentity::CurrentBindings(state));
             for(const auto& [id,r]:state.records){
                 const CharacterIdentity::Ref ref{account,id};
@@ -368,27 +377,41 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
             auto& rosters=next->inventory.rosters;
             for(auto it=rosters.begin();it!=rosters.end();){
                 const auto proof=verifiedRosters.find(it->first);
-                if(credentialBlocked.count(it->first)||identityRosterBlocked.count(it->first)||
-                    proof==verifiedRosters.end()||proof->second.names!=it->second)it=rosters.erase(it);
-                else ++it;
+                const auto stamp=next->inventory.rosterStamps.find(it->first);
+                if(next->blockedCredentials.count(it->first)||identityRosterBlocked.count(it->first)||
+                    proof==verifiedRosters.end()||stamp==next->inventory.rosterStamps.end()||
+                    !CharacterIdentity::RosterMatches(proof->second,it->second,stamp->second)){
+                    next->inventory.rosterStamps.erase(it->first);it=rosters.erase(it);
+                }else ++it;
             }
             FilterIdentityView(*next);
-            std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;if(replaceMessage){message=msg;messageState=state;}registryReady=true;
+            std::lock_guard<std::mutex> lock(viewMutex);
+            if(replaceMessage){message=msg;messageState=state;}
+            view=std::move(next);++inventoryGeneration;registryReady=true;
         });
     }catch(...){
         // A successful link/unlink changes the credential epoch even if the
         // private owner is unreadable. Never retain the old accounts in that
         // case. Keep the verified registry available for manual repair.
         std::lock_guard<std::mutex> lock(viewMutex);
-        if(view->credentialEpoch!=next->credentialEpoch||!registryReady){
+        if(next&&(view->credentialEpoch!=next->credentialEpoch||!registryReady)){
             next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
-            next->inventory=Projection{};next->inventory.metadataError="Private account cache unavailable";
+            next->inventory=Projection{};next->inventory.privateReadFailed=true;
             view=std::move(next);++inventoryGeneration;registryReady=true;
+        }else if(next){
+            auto retained=std::make_shared<View>(*view);
+            retained->inventory.privateReadFailed=true;view=std::move(retained);++inventoryGeneration;
         }
         throw;
     }
 }
-std::shared_ptr<const View> Snapshot(){std::lock_guard<std::mutex> lock(viewMutex);return view;}
+std::shared_ptr<const View> Snapshot(){
+    std::lock_guard<std::mutex> lock(viewMutex);
+    // A registry mutation can complete before its replacement projection.
+    // No caller may treat the outgoing generation as current during that gap.
+    static const auto unavailable=std::make_shared<const View>();
+    return view->credentialEpoch==registryGeneration.load()?view:unavailable;
+}
 GroupPath IdentityGroupPath(const View& v,const std::string& account,const std::string& name,const std::string& scope){
     GroupPath path{account,name,scope};
     if(name.empty())return path;
@@ -619,14 +642,15 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
                 });
             }catch(const CharacterIdentity::CredentialCompensationFailed&){
                 credentialBlocked.insert(a.id);++registryGeneration;
-                // Best-effort removal prevents a mismatched key being reused
-                // after restart. If Windows rejects removal, explicit repair
-                // is required; this session remains fenced regardless.
-                const bool removed=DeleteKey(a.id);
                 InvalidateIdentityProjection(a.id,{},true);
                 try{Publish("",false);}catch(...){}
-                Message(removed?"Credential rollback failed; replace the removed key in Account Management.":
-                    "Credential rollback and removal failed; remove the key in Windows Credential Manager before restarting.");
+                Message("Credential rollback failed; account blocked until its key is replaced or unlinked.");
+                return;
+            }catch(const CharacterIdentity::CredentialIntentRetained&){
+                credentialBlocked.insert(a.id);++registryGeneration;
+                InvalidateIdentityProjection(a.id,{},true);
+                try{Publish("",false);}catch(...){}
+                Message("Credential update could not be finalized; replace or unlink the blocked account.");
                 return;
             }
             if(!linked){Message("Windows Credential Manager rejected the key.");return;}
@@ -656,7 +680,8 @@ void Remove(const std::string& id){
     Launch([id]{
         std::lock_guard<std::mutex> credentialLock(credentialMutex);
         CharacterIdentity::WithRegistry(AccountPath(),Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
-            Database::Transaction tx(db);auto q=db.Prepare("DELETE FROM accounts WHERE id=?");q.Bind(1,id);q.Execute();tx.Commit();
+            Database::Transaction tx(db);auto q=db.Prepare("DELETE FROM accounts WHERE id=?");q.Bind(1,id);q.Execute();
+            CharacterIdentity::ClearCredentialLink(db,id);tx.Commit();
         });
         ++registryGeneration;
         identityStates.erase(id);identityRosterBlocked.erase(id);identityConfirmation.erase(id);verifiedRosters.erase(id);credentialBlocked.erase(id);
@@ -783,6 +808,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
             }
         };
         for(const auto& a:accounts){
+            if(admitted->blockedCredentials.count(a.id))continue;
             const auto accountPlan=accountBatch?AccountStoragePlan(*previous,a,onlyScope,includeWallet,Now()):std::set<std::string>{};
             if(accountBatch&&accountPlan.empty())continue;
             // Account selection and permissions came from the same immutable
@@ -1252,8 +1278,8 @@ bool CommitIfCurrent(const std::vector<LinkedAccount>& accounts,const std::funct
 std::optional<std::set<std::string>> QualifiedRoster(const std::string& account){
     const auto proof=verifiedRosters.find(account);
     if(proof==verifiedRosters.end()||identityRosterBlocked.count(account))return std::nullopt;
-    const auto names=ReadRoster(root,account);
-    return CharacterIdentity::RosterMatches(proof->second,names)?names:std::nullopt;
+    const auto names=ReadRoster(root,account,proof->second.success);
+    return CharacterIdentity::RosterMatches(proof->second,names,proof->second.success)?names:std::nullopt;
 }
 bool CommitIfCharacterCurrent(const LinkedAccount& a,const CharacterIdentity::Address& address,const std::function<bool()>& commit){
     return CommitIfCurrent(a,[&]{
@@ -1900,7 +1926,7 @@ std::string RevealAccount(uint32_t id,const std::string& selectedAccount){
 static void PollPublicProjection(){
     if(!Ready()||busy.load())return;
     const auto current=Snapshot();
-    if(current->accounts.empty()||current->inventory.publicGeneration==Cache::InventoryPublicGeneration())return;
+    if(current->accounts.empty()||!current->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))return;
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
     if(now-last<std::chrono::seconds(5)||metadataPublicationPending.exchange(true))return;
@@ -1908,7 +1934,7 @@ static void PollPublicProjection(){
     Background::Workers().Launch([]{
         std::lock_guard<std::mutex> gate(credentialMutex);
         Background::Checkpoint();
-        if(Ready()&&Snapshot()->inventory.publicGeneration!=Cache::InventoryPublicGeneration())
+        if(Ready()&&Snapshot()->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))
             Publish("",false);
         metadataPublicationPending=false;
     },[]{metadataPublicationPending=false;});
@@ -2673,8 +2699,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     if(!aggregate.count&&characterFiltered)detail="No verified storage scopes match the selected characters and storage filter.";
     else if(!aggregate.count&&!accounts.empty())detail+="\nNo storage scopes in the current selection.";
     if(characterFiltered&&aggregate.count)detail+="\n\nTimestamp and manual Refresh cover matching character storage only.";
-    if(!v->inventory.metadataError.empty())detail+="\n\n"+v->inventory.metadataError+". Private storage observations retained.";
-    else if(v->inventory.publicGeneration!=Cache::InventoryPublicGeneration())detail+="\n\nLocal public definitions changed; Inventory metadata will reconcile without an API request.";
+    if(v->inventory.privateReadFailed)detail+="\n\nPrivate cache read failed; displayed observations may be incomplete. Committed database retained.";
+    else if(!v->inventory.metadataError.empty())detail+="\n\n"+v->inventory.metadataError+". Private storage observations retained.";
+    else if(v->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))detail+="\n\nLocal public definitions changed; Inventory metadata will reconcile without an API request.";
     if(itemView&&nav.item&&!nav.currency){
         const auto p=Skinventory::Commerce::GetItemPriceStatus(nav.item);
         detail+="\n\nTrading Post price (selected item): ";

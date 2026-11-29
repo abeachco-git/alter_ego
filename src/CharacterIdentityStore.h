@@ -11,6 +11,8 @@ inline void CreateAccountRegistry(Database::Connection& db,int version){
     if(version!=1)throw Database::Error(SQLITE_ERROR,"Unknown account registry schema");
     db.Exec(R"SQL(
 CREATE TABLE accounts(id TEXT PRIMARY KEY,name TEXT NOT NULL,label TEXT NOT NULL,permissions TEXT NOT NULL) STRICT;
+-- Durable, secret-free intent fence for the non-transactional Credential Manager.
+CREATE TABLE credential_link_pending(account TEXT PRIMARY KEY CHECK(length(account)>0)) STRICT;
 CREATE TABLE character_identity_state(account TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=0),next_id INTEGER NOT NULL CHECK(next_id>0)) STRICT;
 CREATE TABLE character_identities(account TEXT NOT NULL REFERENCES character_identity_state(account) ON DELETE CASCADE,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,name TEXT NOT NULL,present INTEGER NOT NULL CHECK(present IN (0,1)),binding_revision INTEGER NOT NULL DEFAULT 0 CHECK(binding_revision>=0),PRIMARY KEY(account,local_id)) STRICT;
 CREATE TABLE character_identity_names(account TEXT NOT NULL,local_id INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(account,local_id,name),FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
@@ -95,27 +97,65 @@ template<class Edit,class Project> auto EditRegistryProjection(const std::filesy
         auto next=project(db);tx.Commit();return next;
     });
 }
-// Local Credential Manager operations deliberately retain the existing
-// write-before-commit compensation contract under the credential gate.
-// No credential bytes enter SQL; no HTTP or host callbacks occur here.
+// Credential Manager is not part of SQLite's transaction. Commit a
+// secret-free intent before touching it; remove the intent atomically with
+// the verified registry row or after confirmed compensation. An interrupted
+// operation is never authorization to use an unknown key with old permissions.
 struct CredentialCompensationFailed : std::runtime_error {
     CredentialCompensationFailed():std::runtime_error("Credential rollback failed"){}
 };
+struct CredentialIntentRetained : std::runtime_error {
+    CredentialIntentRetained():std::runtime_error("Credential link intent retained"){}
+};
+inline std::set<std::string> PendingCredentialLinks(Database::Connection& db){
+    std::set<std::string> out;auto q=db.Prepare("SELECT account FROM credential_link_pending");
+    while(q.Step()){
+        const auto id=q.Text(0);
+        if(!Text(id)||out.size()>=MaxRecords)throw std::runtime_error("Invalid credential intent");
+        out.insert(id);
+    }
+    return out;
+}
+inline void ClearCredentialLink(Database::Connection& db,const std::string& id){
+    auto q=db.Prepare("DELETE FROM credential_link_pending WHERE account=?");q.Bind(1,id);q.Execute();
+}
 template<class SaveCredential,class RestoreCredential> bool CommitAccountLink(
     Database::Connection& db,const std::string& id,const std::string& name,
     const std::string& label,const std::string& permissions,SaveCredential save,RestoreCredential restore){
-    Database::Transaction tx(db);
-    auto q=db.Prepare("INSERT INTO accounts VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,label=excluded.label,permissions=excluded.permissions");
-    q.Bind(1,id);q.Bind(2,name);q.Bind(3,label);q.Bind(4,permissions);q.Execute();
-    if(!save())return false;
-    try{tx.Commit();}catch(...){
-        // A failed compensating write is not a successful rollback. The
-        // caller must fence the affected credential rather than re-admit it.
-        try{if(!restore())throw CredentialCompensationFailed{};}
-        catch(...){throw CredentialCompensationFailed{};}
-        throw;
+    bool wasPending=false;
+    {
+        Database::Transaction tx(db);
+        auto prior=db.Prepare("SELECT 1 FROM credential_link_pending WHERE account=?");
+        prior.Bind(1,id);wasPending=prior.Step();prior.Reset();
+        auto mark=db.Prepare("INSERT OR IGNORE INTO credential_link_pending VALUES(?)");
+        mark.Bind(1,id);mark.Execute();tx.Commit();
     }
-    return true;
+    const auto clearNewIntent=[&]{
+        if(wasPending)return; // failed repair must not re-authorize a questionable key
+        try{Database::Transaction tx(db);ClearCredentialLink(db,id);tx.Commit();}
+        catch(...){throw CredentialIntentRetained{};}
+    };
+    bool credentialMayHaveChanged=false,linked=false;
+    try{
+        Database::Transaction tx(db);
+        auto q=db.Prepare("INSERT INTO accounts VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,label=excluded.label,permissions=excluded.permissions");
+        q.Bind(1,id);q.Bind(2,name);q.Bind(3,label);q.Bind(4,permissions);q.Execute();
+        credentialMayHaveChanged=true;
+        linked=save();
+        if(linked){
+            ClearCredentialLink(db,id);tx.Commit();
+        }else credentialMayHaveChanged=false;
+    }catch(...){
+        // The SQL transaction has unwound before compensation. Failure
+        // retains the durable intent and requires an explicit validated repair.
+        if(credentialMayHaveChanged){
+            try{if(!restore())throw CredentialCompensationFailed{};}
+            catch(...){throw CredentialCompensationFailed{};}
+        }
+        clearNewIntent();throw;
+    }
+    if(!linked)clearNewIntent();
+    return linked;
 }
 // Caller owns a consistent transaction or serial account-registry access.
 // A missing registry is not equivalent to verified empty character evidence.

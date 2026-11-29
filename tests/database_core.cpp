@@ -2325,6 +2325,7 @@ int case_database_core(int, char**) {
         auto before=N::Read(root);
         assert(before.rows.size()==1&&before.rows.front().name=="Test item"&&before.rows.front().slot.count==3);
         assert(before.publicGeneration==C::InventoryPublicGeneration());
+        assert(!before.NeedsLocalProjection(C::InventoryPublicGeneration()));
         // Unrelated public writes do not invalidate Inventory definitions.
         assert(C::WriteVaultSeason(root,{101,201}));
         assert(before.publicGeneration==C::InventoryPublicGeneration());
@@ -2379,11 +2380,16 @@ int case_database_core(int, char**) {
         assert(publicClosed);
         const auto privateOnly=N::Read(root);
         assert(!privateOnly.metadataError.empty()&&privateOnly.rosters.at("A").count("Character")==1);
+        // A transient read failure must not acknowledge the current token.
+        assert(privateOnly.publicReadFailed&&privateOnly.NeedsLocalProjection(C::InventoryPublicGeneration()));
+        assert(!N::ReadRoster(root,"A",privateOnly.rosterStamps.at("A")+1));
+        assert(N::ReadRoster(root,"A",privateOnly.rosterStamps.at("A"))->count("Character")==1);
         assert(privateOnly.rows.front().slot.count==3&&privateOnly.rows.front().name.empty()&&privateOnly.metadata.empty());
         assert(publicOwner.Start(paths.PublicCache()));
         assert(C::ReadVaultSeason(root)->end==201);
         auto recovered=N::Read(root);
         assert(recovered.metadataError.empty()&&recovered.rows.front().name=="New item name"&&recovered.rows.front().captured==103);
+        assert(!recovered.NeedsLocalProjection(C::InventoryPublicGeneration()));
         assert(C::MissingInventoryItemMetadata(root,{7}).empty());
         assert(publicOwner.Close());
         assert(owner.Close());
@@ -2425,6 +2431,7 @@ int case_database_core(int, char**) {
             },[&]{credential="first";compensated=true;return true;});
         });}catch(...){failed=true;}
         assert(failed&&compensated&&credential=="first");
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){return I::PendingCredentialLinks(db).empty();}));
         bool compensationFailed=false;
         try{I::WithRegistry(path,M::Existing,[&](DB::Connection& db){
             I::CommitAccountLink(db,"A","Changed","Label","[]",[&]{
@@ -2435,7 +2442,25 @@ int case_database_core(int, char**) {
         assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){
             return db.Scalar("SELECT count(*) FROM accounts WHERE name='Account'")==1&&db.Scalar("SELECT count(*) FROM test_fault")==0;
         }));
-        credential="first"; // explicit repair fixture
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){return I::PendingCredentialLinks(db)==std::set<std::string>{"A"};}));
+        assert(owner.Close()&&owner.Start(path));
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){return I::PendingCredentialLinks(db)==std::set<std::string>{"A"};}));
+        // A failed repair must not clear the pre-existing durable intent.
+        assert(!I::WithRegistry(path,M::Existing,[&](DB::Connection& db){
+            return I::CommitAccountLink(db,"A","Account","Label","[]",[]{return false;},[]{assert(false);return false;});
+        }));
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){return I::PendingCredentialLinks(db).count("A")==1;}));
+        assert(I::WithRegistry(path,M::Existing,[&](DB::Connection& db){
+            return I::CommitAccountLink(db,"A","Account","Label","[]",[&]{credential="first";return true;},[]{assert(false);return false;});
+        }));
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){return I::PendingCredentialLinks(db).empty();}));
+        // Simulate interruption after writing intent and before SQL registry publication.
+        I::WithRegistry(path,M::Existing,[](DB::Connection& db){db.Exec("INSERT INTO credential_link_pending VALUES('A')");});
+        assert(owner.Close()&&owner.Start(path));
+        assert(I::WithRegistry(path,M::Existing,[](DB::Connection& db){
+            return I::PendingCredentialLinks(db).count("A")==1&&db.Scalar("SELECT count(*) FROM accounts WHERE name='Account'")==1;
+        }));
+        thread=I::WithRegistry(path,M::Existing,[](DB::Connection& db){I::ClearCredentialLink(db,"A");return std::this_thread::get_id();});
         std::thread caller([&]{
             const auto next=I::EditRegistryProjection(path,M::Existing,
                 [](DB::Connection& db){db.Exec("UPDATE accounts SET label='updated' WHERE id='A'");return true;},
