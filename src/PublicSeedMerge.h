@@ -239,8 +239,9 @@ inline void MergeBaseItems(Database::Connection& local,const BaseCandidateObserv
         if(coversLocalIndex){
             local.Exec("DELETE FROM public_upgrade_items");
             auto put=local.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
+            PublicCatalog::StoredKindReader storedKind(local);
             for(auto id:ids){
-                cancel.Checkpoint();const auto kind=PublicCatalog::StoredKind(local,id);
+                cancel.Checkpoint();const auto kind=storedKind.Read(id);
                 if(kind.empty())continue;
                 put.Bind(1,id);put.Bind(2,kind);put.Execute();put.Reset();
             }

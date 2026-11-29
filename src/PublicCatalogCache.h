@@ -82,14 +82,22 @@ inline void Mark(Database::Connection& db,const std::string& dataset,int64_t sta
     auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
     q.Bind(1,dataset);q.Bind(2,stamp);q.Execute();
 }
-inline std::string StoredKind(Database::Connection& db,uint32_t id) {
-    auto q=db.Prepare("SELECT type,details FROM reference_items WHERE id=? AND complete=1");
-    q.Bind(1,id);
-    if(!q.Step())throw std::runtime_error("Missing durable item observation");
-    Json row={{"type",q.Text(0)}};
-    if(!q.IsNull(1))row["details"]=Json::parse(q.Text(1));
-    return Kind(row);
-}
+// Classify the committed observation, not a possibly superseded incoming row.
+// One prepared query per batch; only UpgradeComponent needs details decoding.
+class StoredKindReader {
+    Database::Statement q_;
+public:
+    explicit StoredKindReader(Database::Connection& db):q_(db.Prepare("SELECT type,details FROM reference_items WHERE id=? AND complete=1")){}
+    std::string Read(uint32_t id){
+        q_.Bind(1,id);
+        if(!q_.Step())throw std::runtime_error("Missing durable item observation");
+        const auto type=q_.Text(0);
+        Json row={{"type",type}};
+        if(type=="UpgradeComponent"&&!q_.IsNull(1))row["details"]=Json::parse(q_.Text(1));
+        q_.Reset();
+        return Kind(row);
+    }
+};
 inline void StoreUpgrades(Database::Connection& db,const std::set<uint32_t>& ids,const Json& rows,int64_t stamp,
                           const Cache::ItemRequestStamps* requestStamps=nullptr,Json* accepted=nullptr) {
     if(ids.empty()||!rows.is_array()||rows.empty())throw std::runtime_error("Empty upgrade catalog");
@@ -108,7 +116,8 @@ inline void StoreUpgrades(Database::Connection& db,const std::set<uint32_t>& ids
     Cache::StoreItemSnapshot(db,Cache::ItemDataset::Details,rows,requestStamps?Cache::ReferenceSnapshotTime():stamp*1000000,requestStamps,accepted);
     db.Exec("DELETE FROM public_upgrade_items; DELETE FROM public_item_index;");
     auto item=db.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
-    for(const auto& row:rows){const auto id=Id(row.at("id"));const auto kind=StoredKind(db,id);if(kind.empty())continue;item.Bind(1,id);item.Bind(2,kind);item.Execute();item.Reset();}
+    StoredKindReader storedKind(db);
+    for(const auto& row:rows){const auto id=Id(row.at("id"));const auto kind=storedKind.Read(id);if(kind.empty())continue;item.Bind(1,id);item.Bind(2,kind);item.Execute();item.Reset();}
     if(db.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")!=5)throw std::runtime_error("Incomplete durable upgrade categories");
     auto index=db.Prepare("INSERT INTO public_item_index VALUES(?)");
     for(auto id:ids){index.Bind(1,id);index.Execute();index.Reset();}
@@ -137,8 +146,9 @@ inline void StoreIncrementalItems(Database::Connection& db,const std::set<uint32
     if(!rows.empty())Cache::StoreItemSnapshot(db,Cache::ItemDataset::Details,rows,Cache::ReferenceSnapshotTime(),requestStamps,accepted);
     auto put=db.Prepare("INSERT INTO public_upgrade_items VALUES(?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind");
     auto remove=db.Prepare("DELETE FROM public_upgrade_items WHERE id=?");
+    StoredKindReader storedKind(db);
     for(const auto& row:rows){
-        const auto id=Id(row.at("id"));const auto kind=StoredKind(db,id);
+        const auto id=Id(row.at("id"));const auto kind=storedKind.Read(id);
         if(kind.empty()){remove.Bind(1,id);remove.Execute();remove.Reset();}
         else{put.Bind(1,id);put.Bind(2,kind);put.Execute();put.Reset();}
     }

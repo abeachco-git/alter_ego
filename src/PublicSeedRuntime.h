@@ -15,14 +15,8 @@ inline void BootstrapSeed(const std::string& root){
         const Storage::Paths paths(root);
         std::filesystem::create_directories(paths.base);
         const auto base=std::filesystem::canonical(paths.base);
-        Storage::CheckMaintenancePath(base,"public-seed");
         Storage::CheckMaintenancePath(base,"cache/public-seed-retained");
-        std::optional<SeedInput> supplied;
-        const auto input=paths.PublicSeedInput();
-        if(SeedPathPresent(input)){
-            RequireSeed(std::filesystem::is_directory(std::filesystem::symlink_status(input)),"Invalid supplied seed directory");
-            supplied=SeedInput{input/"public.db",input/"manifest.json",{}};
-        }
+        const auto supplied=InspectSuppliedSeed(base);
         const SeedCancellation cancel{[](void*)noexcept{return Background::Workers().Stopping();},nullptr};
         // All base definitions are supported; additional endpoint activation
         // remains deferred. The ordinary startup and visible-demand loaders

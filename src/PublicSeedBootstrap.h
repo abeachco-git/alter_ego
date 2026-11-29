@@ -9,6 +9,7 @@ namespace AlterEgo::PublicSeed {
 struct SeedInput {
     std::filesystem::path db,manifest;
     std::string trustedManifestDigest;
+    bool rejectedPath=false;
 };
 enum class BootstrapFailure { None, Retrieval, Admission, Merge, Retention, Owner };
 inline const char* FailureKey(BootstrapFailure failure){
@@ -47,6 +48,19 @@ inline bool SeedPathPresent(const std::filesystem::path& p){
     if(ec==std::errc::no_such_file_or_directory)return false;
     if(ec)throw std::runtime_error("Cannot inspect seed path");
     return status.type()!=std::filesystem::file_type::not_found;
+}
+// Inspect explicit input separately from the retained root. An unsafe
+// supplied path is an admission failure, not a reason to skip retained data.
+inline std::optional<SeedInput> InspectSuppliedSeed(const std::filesystem::path& base){
+    try{
+        Storage::CheckMaintenancePath(base,"public-seed");
+        const auto input=base/"public-seed";
+        if(!SeedPathPresent(input))return std::nullopt;
+        RequireSeed(std::filesystem::is_directory(std::filesystem::symlink_status(input)),"Invalid supplied seed directory");
+        return SeedInput{input/"public.db",input/"manifest.json",{}};
+    }catch(...){
+        return SeedInput{{},{},{},true};
+    }
 }
 // The two fixed slots are private, rebuildable candidate artifacts, not
 // active repositories. Publish only the small pointer atomically after the
@@ -178,6 +192,7 @@ public:
             auto apply=[&](const SeedInput& input,bool remote,bool retain){
                 BootstrapFailure stage=BootstrapFailure::Admission;
                 try{
+                    RequireSeed(!input.rejectedPath,"Invalid supplied seed path");
                     AdmissionEvidence evidence{remote,input.trustedManifestDigest,cancel};
                     WithValidatedCandidate(retained.Root(),input.db,input.manifest,evidence,
                         [&](const fs::path& dbPath,const fs::path& manifestPath){

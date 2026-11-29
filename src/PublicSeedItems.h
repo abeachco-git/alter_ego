@@ -51,9 +51,10 @@ public:
         Database::Transaction tx(db_);
         Cache::StoreItemSnapshot(db_,Cache::ItemDataset::Details,rows,stamp);
         auto upgrade=db_.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
+        PublicCatalog::StoredKindReader storedKind(db_);
         for(const auto& row:rows){
             auto id=PublicCatalog::ItemIdentity(row);
-            auto kind=PublicCatalog::Kind(row);
+            auto kind=storedKind.Read(id);
             if(!kind.empty()){upgrade.Bind(1,id);upgrade.Bind(2,kind);upgrade.Execute();upgrade.Reset();}
             CommerceMapping::Observe(row,tradeable_,skins_,names_,vendors_);
         }

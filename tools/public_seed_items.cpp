@@ -121,6 +121,17 @@ int main(int argc,char** argv){
             });
             const auto cooldown=restarted.Run(retention,required,owner,{},unused,false,{},now+3);
             RequireSeed(cooldown.missing.empty()&&cooldown.deferred&&calls==1,"Cooldown bypassed or retained data unavailable");
+            // A malformed explicit runtime input must not bypass an independent retained candidate.
+            owner([](auto& db){db.Exec("DELETE FROM reference_skills; DELETE FROM reference_record_watermarks WHERE dataset='skill_cache'; DELETE FROM reference_freshness WHERE dataset='seed_complete_skills'");});
+            RequireSeed(!InspectSuppliedSeed(fs::canonical(temp)), "Absent supplied path treated as invalid");
+            Storage::WriteMigrationBytes(temp/"public-seed","not a directory");
+            const auto badPath=InspectSuppliedSeed(fs::canonical(temp));
+            RequireSeed(badPath&&badPath->rejectedPath,"Malformed supplied path not rejected");
+            const auto pathRecovered=restarted.Run(retention,required,owner,badPath,{},true,{},now+4);
+            RequireSeed(pathRecovered.missing.empty()&&pathRecovered.retained&&pathRecovered.failure==BootstrapFailure::Admission,"Malformed supplied path bypassed retained fallback");
+            RequireSeed(Storage::ReadMigrationBytes(retention/"current")==pointer,"Malformed supplied path changed retained candidate");
+            RequireSeed(Storage::ReadMigrationBytes(temp/"public-seed")=="not a directory","Malformed supplied path was modified");
+            fs::remove(temp/"public-seed");
             // No retained candidate: direct fallback receives exactly the
             // missing catalog plan. A cancelled attempt does not persist retry.
             const auto emptyRoot=temp/"empty-retention";
