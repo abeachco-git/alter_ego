@@ -1,7 +1,7 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
-Activity ledger regression expansion: durable transaction rollback, damaged registry rejection without overwriting either owner, SQL-backed detach/reattach, rename scope fencing, pending portable identity adoption, matched/missing private generations, selective character and Inventory verification reset, and aggregate verification counts. Exact-commit verification pending; live Nexus save-failure diagnostics remain a manual check.
+Activity ledger regression expansion: durable transaction rollback, damaged registry rejection without overwriting either owner, SQL-backed detach/reattach, rename scope fencing, pending portable identity adoption, matched/missing private generations, selective character and Inventory verification reset, and aggregate verification counts. Exact-commit verification passed in build #989; live Nexus save-failure diagnostics remain a manual check.
 
 Private account connection-owner regression (`persistence.database_core`): lazy open, same thread across callers, NORMAL synchronization, rollback and reopen after a failed command, path isolation, closed admission and committed restart. A final session fixture exercises the actual achievement, ownership, roster and Inventory read adapters together under the persistent owner, including missing public definitions, closed admission and restart. Startup maintenance and isolated offline fixtures retain direct connection access. Exact-commit offline and binary verification passed; live Windows/Nexus shutdown and recovery remain pending.
 
