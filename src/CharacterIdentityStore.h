@@ -6,45 +6,30 @@
 namespace AlterEgo::CharacterIdentity {
 // The durable identity registry belongs with accounts, not the disposable
 // cache. Unlinking credentials must not delete historical identity records.
-inline void UpgradeAccountRegistry(Database::Connection& c,int version){
-        if(version==1)c.Exec("CREATE TABLE accounts(id TEXT PRIMARY KEY,name TEXT NOT NULL,label TEXT NOT NULL,permissions TEXT NOT NULL) STRICT");
-        else if(version==2)c.Exec(R"SQL(
+inline void CreateAccountRegistry(Database::Connection& db,int version){
+    if(version!=1)throw Database::Error(SQLITE_ERROR,"Unknown account registry schema");
+    db.Exec(R"SQL(
+CREATE TABLE accounts(id TEXT PRIMARY KEY,name TEXT NOT NULL,label TEXT NOT NULL,permissions TEXT NOT NULL) STRICT;
 CREATE TABLE character_identity_state(account TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=0),next_id INTEGER NOT NULL CHECK(next_id>0)) STRICT;
-CREATE TABLE character_identities(account TEXT NOT NULL REFERENCES character_identity_state(account) ON DELETE CASCADE,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,name TEXT NOT NULL,present INTEGER NOT NULL CHECK(present IN (0,1)),PRIMARY KEY(account,local_id),UNIQUE(account,created,profession,race)) STRICT;
-CREATE UNIQUE INDEX character_identity_current_name ON character_identities(account,name) WHERE present=1;
+CREATE TABLE character_identities(account TEXT NOT NULL REFERENCES character_identity_state(account) ON DELETE CASCADE,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,name TEXT NOT NULL,present INTEGER NOT NULL CHECK(present IN (0,1)),binding_revision INTEGER NOT NULL DEFAULT 0 CHECK(binding_revision>=0),PRIMARY KEY(account,local_id)) STRICT;
 CREATE TABLE character_identity_names(account TEXT NOT NULL,local_id INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(account,local_id,name),FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
-)SQL");
-        else if(version==3)c.Exec(R"SQL(
-CREATE TABLE character_identities_v3(account TEXT NOT NULL REFERENCES character_identity_state(account) ON DELETE CASCADE,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,name TEXT NOT NULL,present INTEGER NOT NULL CHECK(present IN (0,1)),PRIMARY KEY(account,local_id)) STRICT;
-CREATE TABLE character_identity_names_v3(account TEXT NOT NULL,local_id INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(account,local_id,name),FOREIGN KEY(account,local_id) REFERENCES character_identities_v3(account,local_id) ON DELETE CASCADE) STRICT;
-INSERT INTO character_identities_v3 SELECT * FROM character_identities;
-INSERT INTO character_identity_names_v3 SELECT * FROM character_identity_names;
-DROP TABLE character_identity_names;
-DROP TABLE character_identities;
-ALTER TABLE character_identities_v3 RENAME TO character_identities;
-ALTER TABLE character_identity_names_v3 RENAME TO character_identity_names;
 CREATE UNIQUE INDEX character_identity_current_name ON character_identities(account,name) WHERE present=1;
 CREATE INDEX character_identity_fingerprint ON character_identities(account,created,profession,race);
 CREATE TABLE character_identity_blocked(account TEXT NOT NULL REFERENCES character_identity_state(account) ON DELETE CASCADE,name TEXT NOT NULL,PRIMARY KEY(account,name)) STRICT;
 CREATE TABLE character_identity_pending(account TEXT NOT NULL,local_id INTEGER NOT NULL,PRIMARY KEY(account,local_id),FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
-)SQL");
-        else if(version==4)c.Exec(R"SQL(
-ALTER TABLE character_identities ADD COLUMN binding_revision INTEGER NOT NULL DEFAULT 0 CHECK(binding_revision>=0);
-UPDATE character_identities SET binding_revision=(SELECT revision FROM character_identity_state WHERE account=character_identities.account);
-)SQL");
-        else if(version==5)c.Exec(R"SQL(
+
 CREATE TABLE character_identity_roster_state(account TEXT PRIMARY KEY REFERENCES character_identity_state(account) ON DELETE CASCADE,attempted INTEGER NOT NULL CHECK(attempted>0),success INTEGER NOT NULL CHECK(success>=attempted)) STRICT;
 CREATE TABLE character_identity_roster(account TEXT NOT NULL REFERENCES character_identity_roster_state(account) ON DELETE CASCADE,name TEXT NOT NULL,PRIMARY KEY(account,name)) STRICT;
-)SQL");
-        else if(version==6)c.Exec(R"SQL(
+
+
 CREATE TABLE character_loadout_preferences(account TEXT NOT NULL,local_id INTEGER NOT NULL,mode INTEGER NOT NULL CHECK(mode IN (1,2)),loadout_id TEXT NOT NULL,CHECK((mode=1 AND loadout_id='') OR (mode=2 AND length(loadout_id)>0)),PRIMARY KEY(account,local_id),FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
 CREATE TABLE character_loadout_pending(account TEXT NOT NULL,name TEXT NOT NULL,created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,mode INTEGER NOT NULL CHECK(mode IN (1,2)),loadout_id TEXT NOT NULL,resolved INTEGER NOT NULL DEFAULT 0 CHECK(resolved IN (0,1)),CHECK((mode=1 AND loadout_id='') OR (mode=2 AND length(loadout_id)>0)),PRIMARY KEY(account,name,created,profession,race,mode,loadout_id)) STRICT;
-)SQL");
-        else if(version==7)c.Exec(R"SQL(
+
+
 CREATE TABLE character_custom_order(account TEXT NOT NULL,local_id INTEGER NOT NULL,rank INTEGER NOT NULL CHECK(rank>=0),PRIMARY KEY(account,local_id),FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
 CREATE TABLE character_order_pending(account TEXT NOT NULL,name TEXT NOT NULL,created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,rank INTEGER NOT NULL CHECK(rank>=0),resolved INTEGER NOT NULL DEFAULT 0 CHECK(resolved IN (0,1)),PRIMARY KEY(account,name,created,profession,race,rank)) STRICT;
-)SQL");
-        else if(version==8)c.Exec(R"SQL(
+
+
 CREATE TABLE character_pet_ownership(account TEXT NOT NULL,local_id INTEGER NOT NULL,
     pet_id INTEGER NOT NULL CHECK(pet_id BETWEEN 1 AND 4294967295),
     observed INTEGER NOT NULL CHECK(observed IN (0,1)),
@@ -53,11 +38,20 @@ CREATE TABLE character_pet_ownership(account TEXT NOT NULL,local_id INTEGER NOT 
     PRIMARY KEY(account,local_id,pet_id),
     FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
 )SQL");
-        else throw Database::Error(SQLITE_ERROR,"Unknown account registry schema");
 }
-inline void InitializeAccountRegistry(Database::Connection& db){
-    Database::Migrate(db,Storage::kAccountRegistryApplicationId,Storage::kAccountRegistrySchemaVersion,UpgradeAccountRegistry);
-}
+// Canonical open path for registry reads, writes and portable exports.
+// WAL/FULL is safe here: export reads SQLite, never a live database file.
+class RegistryConnection final : public Database::Connection {
+public:
+    explicit RegistryConnection(const std::string& path,OpenMode mode)
+        : Database::Connection(path,mode,
+            ExpectedSchema{Storage::kAccountRegistryApplicationId,Storage::kAccountRegistrySchemaVersion},
+            JournalMode::Wal) {
+        if(Scalar("PRAGMA application_id")==0)
+            Database::Migrate(*this,Storage::kAccountRegistryApplicationId,
+                Storage::kAccountRegistrySchemaVersion,CreateAccountRegistry);
+    }
+};
 // Caller owns a consistent transaction or serial account-registry access.
 // A missing registry is not equivalent to verified empty character evidence.
 inline State Read(Database::Connection& db,const std::string& account){

@@ -1,3 +1,4 @@
+#include <fstream>
 #include "../src/CharacterIdentityStore.h"
 #include "../src/StoragePaths.h"
 #include "../src/CharacterSelectionCore.h"
@@ -87,8 +88,7 @@ int case_native_inventory(int,char**){
         const auto path=(root/"accounts.db").string();
         CI::Ref saved;
         {
-        Database::Connection db(path,Database::Connection::OpenMode::Create);
-        CI::InitializeAccountRegistry(db);
+        CI::RegistryConnection db(path,Database::Connection::OpenMode::Create);
         const CI::Evidence ranger{"2020-01-01T01:02:03Z","Ranger","Human"};
         const CI::Evidence ranger2{"2020-01-02T01:02:03Z","Ranger","Human"};
         const CI::Evidence rev{"2020-01-03T01:02:03Z","Revenant","Human"};
@@ -160,15 +160,14 @@ int case_native_inventory(int,char**){
         saved=one;
         }
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Existing);
-            CI::InitializeAccountRegistry(db);
+            CI::RegistryConnection db(path,Database::Connection::OpenMode::Existing);
             assert(PO::Get(PO::Read(db).at(saved),4).State()==PO::Status::Observed);
             assert(PO::Get(PO::Read(db).at(saved),5).State()==PO::Status::Unknown);
         }
         std::filesystem::remove_all(root);
     }
     // Durable local character identity: rename, same-name reuse, swaps,
-    // account isolation, complete observation, v1 migration and rollback.
+    // account isolation, complete observation, clean Rev 1 and rollback.
     {
         namespace CI=AlterEgo::CharacterIdentity;
         const auto root=std::filesystem::temp_directory_path()/("ae-identity-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -179,13 +178,12 @@ int case_native_inventory(int,char**){
             c{"2026-01-02T03:04:05Z","Necromancer","Asura"};
         CI::Id alice=0,bob=0;
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Create);
-            Database::Migrate(db,Storage::kAccountRegistryApplicationId,1,[](Database::Connection& conn,int){
-                conn.Exec("CREATE TABLE accounts(id TEXT PRIMARY KEY,name TEXT NOT NULL,label TEXT NOT NULL,permissions TEXT NOT NULL) STRICT");
-                conn.Exec("INSERT INTO accounts VALUES('A','Example.1234','','[]')");
-            });
-            CI::InitializeAccountRegistry(db);
-            assert(db.Scalar("PRAGMA user_version")==Storage::kAccountRegistrySchemaVersion&&db.Scalar("SELECT count(*) FROM accounts")==1);
+            CI::RegistryConnection db(path,Database::Connection::OpenMode::Create);
+            db.Exec("INSERT INTO accounts VALUES('A','Example.1234','','[]')");
+            assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::AccountsApplicationId);
+            assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("SELECT count(*) FROM accounts")==1);
+            assert(db.Scalar("PRAGMA synchronous")==2);
+            {auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");assert(!mode.Step());}
             auto initial=CI::Commit(db,"A",0,{"Alice","Bob"},{{"Alice",a},{"Bob",b}});
             assert(initial&&*initial&&initial->changes.size()==2);
             alice=initial->next.Current("Alice")->id;bob=initial->next.Current("Bob")->id;
@@ -242,8 +240,7 @@ int case_native_inventory(int,char**){
             db.Exec("DELETE FROM accounts WHERE id='A'");
         }
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Existing);
-            CI::InitializeAccountRegistry(db);
+            CI::RegistryConnection db(path,Database::Connection::OpenMode::Existing);
             auto s=CI::Read(db,"A");assert(s.initialized&&s.Current("Renamed")->id==alice&&s.blocked.count("Old"));
             assert(!s.records.at(bob).present&&s.records.at(alice).names.size()==3);
             assert(CI::Read(db,"B").Current("Alice"));
@@ -269,7 +266,7 @@ int case_native_inventory(int,char**){
         assert(!CI::Creation("2015-02-03")&&!CI::Creation("2015-02-03T24:00:00Z"));
         std::filesystem::remove_all(root);
     }
-    // A populated v2 identity registry must survive v3-v6 migrations.
+    // Qualified preferences, aliases and pending portable recovery survive Rev 1 reopen.
     {
         namespace CI=AlterEgo::CharacterIdentity;
         namespace CL=AlterEgo::CharacterLoadout;
@@ -279,21 +276,13 @@ int case_native_inventory(int,char**){
         const CI::Evidence a{"2015-02-03T04:05:06Z","Necromancer","Asura"},
             b{"2020-01-02T03:04:05Z","Engineer","Human"},c{"2026-01-02T03:04:05Z","Necromancer","Asura"};
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Create);
-            Database::Migrate(db,Storage::kAccountRegistryApplicationId,2,[](Database::Connection& conn,int version){
-                if(version==1)conn.Exec("CREATE TABLE accounts(id TEXT PRIMARY KEY,name TEXT NOT NULL,label TEXT NOT NULL,permissions TEXT NOT NULL) STRICT");
-                else conn.Exec(R"SQL(
-CREATE TABLE character_identity_state(account TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=0),next_id INTEGER NOT NULL CHECK(next_id>0)) STRICT;
-CREATE TABLE character_identities(account TEXT NOT NULL REFERENCES character_identity_state(account) ON DELETE CASCADE,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,name TEXT NOT NULL,present INTEGER NOT NULL CHECK(present IN (0,1)),PRIMARY KEY(account,local_id),UNIQUE(account,created,profession,race)) STRICT;
-CREATE UNIQUE INDEX character_identity_current_name ON character_identities(account,name) WHERE present=1;
-CREATE TABLE character_identity_names(account TEXT NOT NULL,local_id INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(account,local_id,name),FOREIGN KEY(account,local_id) REFERENCES character_identities(account,local_id) ON DELETE CASCADE) STRICT;
+            CI::RegistryConnection db(path,Database::Connection::OpenMode::Create);
+            db.Exec(R"SQL(
 INSERT INTO accounts VALUES('A','Account.1234','','[]');
 INSERT INTO character_identity_state VALUES('A',7,2);
-INSERT INTO character_identities VALUES('A',1,'2015-02-03T04:05:06Z','Necromancer','Asura','Alice',1);
+INSERT INTO character_identities VALUES('A',1,'2015-02-03T04:05:06Z','Necromancer','Asura','Alice',1,7);
 INSERT INTO character_identity_names VALUES('A',1,'Alice'),('A',1,'Former Alice');
 )SQL");
-            });
-            CI::InitializeAccountRegistry(db);
             const auto migrated=CI::Read(db,"A");
             assert(migrated.revision==7&&migrated.Current("Alice")->id==1&&migrated.Current("Alice")->bindingRevision==7);
             assert(migrated.Current("Alice")->names.count("Former Alice"));
@@ -346,8 +335,7 @@ INSERT INTO character_identity_names VALUES('A',1,'Alice'),('A',1,'Former Alice'
             db.Exec("DELETE FROM accounts WHERE id='A'");
         }
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Existing);
-            CI::InitializeAccountRegistry(db);
+            CI::RegistryConnection db(path,Database::Connection::OpenMode::Existing);
             assert(CL::ReadProjection(db).Get({"A",1}).mode==CL::Mode::None);
         }
         // Three-way swap and bounded history must preserve stable IDs.
@@ -371,30 +359,27 @@ INSERT INTO character_identity_names VALUES('A',1,'Alice'),('A',1,'Former Alice'
         assert(bounded&&bounded.next.Current("Renamed")->id==1&&!bounded.next.Current("New")&&bounded.next.records.at(1).names.size()==CI::MaxAliases);
         std::filesystem::remove_all(root);
     }
-    // Populated ambiguity and pending absence survive both intermediate
-    // schemas. No retired/ambiguous fingerprint can inherit a preference.
-    for(int version:{3,4}){
+    // Populated ambiguity and pending absence survive a clean Rev 1 reopen.
+    // No retired/ambiguous fingerprint can inherit a preference.
+    {
         namespace CI=AlterEgo::CharacterIdentity;
         const auto root=std::filesystem::temp_directory_path()/("ae-ambiguity-migration-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root);const auto path=(root/"accounts.db").string();
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Create);
-            Database::Migrate(db,Storage::kAccountRegistryApplicationId,3,CI::UpgradeAccountRegistry);
+            CI::RegistryConnection db(path,Database::Connection::OpenMode::Create);
             db.Exec(R"SQL(
 INSERT INTO character_identity_state VALUES('A',9,4);
 INSERT INTO character_identities VALUES
-('A',1,'2020-01-02T03:04:05Z','Warrior','Human','Alice',1),
-('A',2,'2020-01-02T03:04:05Z','Warrior','Human','Bob',0),
-('A',3,'2021-01-02T03:04:05Z','Engineer','Asura','Other',1);
+('A',1,'2020-01-02T03:04:05Z','Warrior','Human','Alice',1,9),
+('A',2,'2020-01-02T03:04:05Z','Warrior','Human','Bob',0,9),
+('A',3,'2021-01-02T03:04:05Z','Engineer','Asura','Other',1,9);
 INSERT INTO character_identity_names VALUES('A',1,'Alice'),('A',2,'Bob'),('A',3,'Other');
 INSERT INTO character_identity_blocked VALUES('A','Alice');
 INSERT INTO character_identity_pending VALUES('A',1);
 )SQL");
-            if(version==4)Database::Migrate(db,Storage::kAccountRegistryApplicationId,4,CI::UpgradeAccountRegistry);
         }
         {
-            Database::Connection db(path,Database::Connection::OpenMode::Existing);
-            CI::InitializeAccountRegistry(db);const auto state=CI::Read(db,"A");
+            CI::RegistryConnection db(path,Database::Connection::OpenMode::Existing);const auto state=CI::Read(db,"A");
             assert(state.revision==9&&state.records.size()==3&&state.pendingAbsence.count(1));
             assert(!state.Current("Alice")&&state.Current("Other")->bindingRevision==9);
             assert(state.records.at(1).evidence==state.records.at(2).evidence);
@@ -403,6 +388,54 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(next&&*next&&!next->next.Current("Alice")&&next->next.Current("Other"));
             assert(db.Scalar("PRAGMA user_version")==Storage::kAccountRegistrySchemaVersion);
         }
+        std::filesystem::remove_all(root);
+    }
+    // Exact opening rejects experimental, wrong-owner, newer and blank
+    // registries in both Create and Existing modes without changing bytes.
+    {
+        namespace CI=AlterEgo::CharacterIdentity;
+        const auto root=std::filesystem::temp_directory_path()/("ae-registry-reject-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(root);
+        const auto bytes=[](const std::filesystem::path& p){
+            std::ifstream f(p,std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>());
+        };
+        for(const auto& pair:std::vector<std::pair<int,int>>{{0x41454143,1},{0x41454143,8},{0x4145314c,1},{0x41453141,2},{0,0}}){
+            const auto path=root/(std::to_string(pair.first)+"-"+std::to_string(pair.second)+".db");
+            {
+                Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
+                db.Exec("CREATE TABLE marker(value TEXT);INSERT INTO marker VALUES('retain')");
+                db.Exec(("PRAGMA application_id="+std::to_string(pair.first)).c_str());
+                db.Exec(("PRAGMA user_version="+std::to_string(pair.second)).c_str());
+            }
+            const auto before=bytes(path);
+            for(auto mode:{Database::Connection::OpenMode::Create,Database::Connection::OpenMode::Existing}){
+                bool rejected=false;
+                try{CI::RegistryConnection db(path.u8string(),mode);}catch(const Database::Error&){rejected=true;}
+                assert(rejected&&bytes(path)==before);
+                assert(!std::filesystem::exists(path.u8string()+"-wal"));
+            }
+        }
+        const auto blank=root/"blank.db";
+        {std::ofstream f(blank,std::ios::binary);}
+        bool rejected=false;try{CI::RegistryConnection db(blank.u8string(),Database::Connection::OpenMode::Create);}catch(const Database::Error&){rejected=true;}
+        assert(rejected&&std::filesystem::file_size(blank)==0);
+        // Independent WAL reader retains its old snapshot while a writer
+        // commits; rollback cannot leak into a reopened registry.
+        const auto fresh=(root/"fresh.db").u8string();
+        {
+            CI::RegistryConnection writer(fresh,Database::Connection::OpenMode::Create);
+            CI::RegistryConnection reader(fresh,Database::Connection::OpenMode::ReadOnly);
+            reader.Exec("BEGIN");
+            assert(reader.Scalar("SELECT count(*) FROM accounts")==0);
+            {Database::Transaction tx(writer);writer.Exec("INSERT INTO accounts VALUES('A','Account.1234','','[]')");tx.Commit();}
+            assert(reader.Scalar("SELECT count(*) FROM accounts")==0);
+            reader.Exec("COMMIT");
+            assert(reader.Scalar("SELECT count(*) FROM accounts")==1);
+            {Database::Transaction tx(writer);writer.Exec("DELETE FROM accounts");}
+            assert(reader.Scalar("SELECT count(*) FROM accounts")==1);
+        }
+        {CI::RegistryConnection db(fresh,Database::Connection::OpenMode::Existing);assert(db.Scalar("SELECT count(*) FROM accounts")==1);db.Verify();}
         std::filesystem::remove_all(root);
     }
     // Five-way cycle with partial evidence, complete recovery and repeated
@@ -560,7 +593,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(discovery.Admit("New",false,2002));
         assert(!discovery.Admit("Different",false,2003)&&discovery.Admit("Different",false,2032));
         {
-            Database::Connection db(accounts,Database::Connection::OpenMode::Create);CI::InitializeAccountRegistry(db);
+            CI::RegistryConnection db(accounts,Database::Connection::OpenMode::Create);
             auto initial=CI::Commit(db,"A",0,{"Alice","Bob"},{{"Alice",a},{"Bob",b}},false,
                 CI::RosterEvidence{{"Alice","Bob"},10,11});
             assert(initial&&initial->FullyResolved());oldState=initial->next;
@@ -589,7 +622,7 @@ INSERT INTO character_identity_pending VALUES('A',1);
             cached.Exec("DROP TRIGGER fail_roster");
         }
         {
-            Database::Connection db(accounts,Database::Connection::OpenMode::Existing);CI::InitializeAccountRegistry(db);
+            CI::RegistryConnection db(accounts,Database::Connection::OpenMode::Existing);
             Database::Connection cached(cache,Database::Connection::OpenMode::Existing);Cache::Initialize(cached);
             const auto recovered=CI::AdoptCache(cached,CI::Read(db,"A"),CI::ReadVerifiedRoster(db,"A"));
             assert(recovered&&recovered->count("Alice")&&recovered->count("Renamed"));

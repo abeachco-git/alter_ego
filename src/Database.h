@@ -104,11 +104,13 @@ class Connection {
     sqlite3* db_ = nullptr;
 public:
     enum class OpenMode { Existing, Create, ReadOnly };
+    enum class JournalMode { Delete, Wal };
     // Opt-in exact schema preflight for clean baseline owners. Check before
     // configuring a writable journal; never adopt an existing blank file.
     struct ExpectedSchema { int applicationId; int version; bool verify = true; };
     explicit Connection(const std::string& utf8Path, OpenMode mode,
-                        std::optional<ExpectedSchema> expected = std::nullopt) {
+                        std::optional<ExpectedSchema> expected = std::nullopt,
+                        JournalMode journalMode = JournalMode::Delete) {
         const bool mayInitialize = expected && mode == OpenMode::Create &&
             !std::filesystem::exists(std::filesystem::u8path(utf8Path));
         const int flags = SQLITE_OPEN_NOMUTEX |
@@ -141,14 +143,19 @@ public:
                 Exec("PRAGMA query_only=ON");
                 return;
             }
-            // Durable user data: rollback journal avoids a persistent WAL
-            // sidecar; FULL synchronization favors recovery over throughput.
+            // Configure only after exact identity preflight. Unconverted
+            // owners retain DELETE; Rev 1 owners opt into WAL independently.
+            Exec("PRAGMA locking_mode=NORMAL");
             {
-                auto journal = Prepare("PRAGMA journal_mode=DELETE");
-                if (!journal.Step() || journal.Text(0) != "delete")
-                    throw Error(SQLITE_ERROR, "Rollback journal unavailable");
+                auto journal = Prepare(journalMode == JournalMode::Wal ?
+                    "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
+                const char* wanted = journalMode == JournalMode::Wal ? "wal" : "delete";
+                if (!journal.Step() || journal.Text(0) != wanted)
+                    throw Error(SQLITE_ERROR, "Requested journal mode unavailable");
             }
             Exec("PRAGMA synchronous=FULL");
+            if (Scalar("PRAGMA synchronous") != 2)
+                throw Error(SQLITE_ERROR, "FULL synchronization unavailable");
         } catch (...) {
             sqlite3_close_v2(db_);
             db_ = nullptr;

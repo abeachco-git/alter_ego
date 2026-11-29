@@ -56,8 +56,7 @@ int case_library_backup(int, char**) {
     {
         const auto path=Storage::Paths(src).Accounts();
         fs::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        CharacterIdentity::InitializeAccountRegistry(db);
+        CharacterIdentity::RegistryConnection db(path.u8string(),Database::Connection::OpenMode::Create);
         const auto registry=CharacterIdentity::Commit(db,hero.first,0,{hero.second},{{hero.second,creation}});
         assert(registry&&*registry);
         Database::Transaction tx(db);

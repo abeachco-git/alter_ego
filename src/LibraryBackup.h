@@ -1,4 +1,5 @@
 #pragma once
+#include "CharacterIdentityStore.h"
 // Validated, selective Alter Ego backup/restore; no UI dependencies.
 // Existing build IDs are the only build merge identity. Fashion uses its IDs.
 // Merge preserves existing preferences and adds absent files; Replace overwrites
@@ -221,17 +222,11 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
             CharacterOrder::PortableRanks order;
             const auto accountDb=Storage::Paths(dir).Accounts();
             if(std::filesystem::exists(accountDb)){
-                Database::Connection db(accountDb.u8string(),Database::Connection::OpenMode::ReadOnly);
-                const auto version=db.Scalar("PRAGMA user_version");
-                if(db.Scalar("PRAGMA application_id")!=Storage::kAccountRegistryApplicationId||
-                    version<1||version>Storage::kAccountRegistrySchemaVersion)
-                    throw std::runtime_error("Invalid account registry");
-                if(version>=6){
-                    db.Exec("BEGIN");
-                    preferences=CharacterLoadout::ExportPortable(db);
-                    if(version>=7)order=CharacterOrder::ExportRanks(db);
-                    db.Exec("COMMIT");
-                }
+                CharacterIdentity::RegistryConnection db(accountDb.u8string(),Database::Connection::OpenMode::ReadOnly);
+                db.Exec("BEGIN");
+                preferences=CharacterLoadout::ExportPortable(db);
+                order=CharacterOrder::ExportRanks(db);
+                db.Exec("COMMIT");
             }
             std::string pending;
             if(!ReadExisting(dir,"character_loadouts.json",pending,error))return false;

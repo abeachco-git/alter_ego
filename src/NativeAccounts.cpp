@@ -158,7 +158,6 @@ bool SaveKey(const std::string& id,const std::string& key){
     cred.Persist=CRED_PERSIST_LOCAL_MACHINE;return CredWriteA(&cred,0)!=FALSE;
 }
 std::filesystem::path AccountPath(){return Storage::Paths(root).Accounts();}
-void InitAccounts(Database::Connection& db){CharacterIdentity::InitializeAccountRegistry(db);}
 std::shared_ptr<const CharacterLoadout::Projection> PreferenceSnapshot(){
     std::lock_guard<std::mutex> lock(viewMutex);return loadoutPreferences;
 }
@@ -181,7 +180,7 @@ void PublishPets(std::shared_ptr<const PetOwnership::Projection> next){
 }
 void RefreshCharacterPreferences(){
     if(!std::filesystem::exists(AccountPath()))return;
-    Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+    CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
     Database::Transaction tx(db);
     for(const auto& [account,state]:identityStates)
         if(!identityRosterBlocked.count(account)){CharacterLoadout::AdoptPortable(db,state);CharacterOrder::AdoptRanks(db,state);}
@@ -293,7 +292,7 @@ bool AdoptIdentity(const CharacterIdentity::State& state,
 }
 std::vector<Account> Accounts(){
     std::vector<Account> out;const auto p=AccountPath();if(!std::filesystem::exists(p))return out;
-    Database::Connection db(p.u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+    CharacterIdentity::RegistryConnection db(p.u8string(),Database::Connection::OpenMode::Existing);
     auto q=db.Prepare("SELECT id,name,label,permissions FROM accounts ORDER BY name");
     while(q.Step()){
         Account a;a.id=q.Text(0);a.name=q.Text(1);a.label=q.Text(2);
@@ -405,7 +404,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
     CharacterIdentity::State before;
     try{
         if(!CommitIfCurrent(a,[&]{
-            Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+            CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
             before=BootstrapIdentity(db,a.id);return true;
         }))return result;
         const auto response=Request(a,"/v2/characters",{"characters"},"Cache-Control: no-cache\r\n");
@@ -487,7 +486,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
             result.full=evidence.size()==result.names.size()&&
                 std::all_of(evidence.begin(),evidence.end(),[](const auto& row){return CharacterIdentity::Normalize(row.evidence).has_value();});
             result.accepted=CommitIfCurrent(a,[&]{
-                Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+                CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
                 const auto now=Clock::now();
                 const auto prior=identityConfirmation.find(a.id);
                 // Full scans must be separated by the existing propagation
@@ -539,7 +538,7 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
             // Lock order: credential gate before registry database transaction.
             std::unique_lock<std::mutex> credentialLock(credentialMutex);
             std::filesystem::create_directories(AccountPath().parent_path());
-            Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Create);InitAccounts(db);
+            CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Create);
             Database::Transaction tx(db);
             auto q=db.Prepare("INSERT INTO accounts VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,label=excluded.label,permissions=excluded.permissions");
             q.Bind(1,a.id);q.Bind(2,a.name);q.Bind(3,a.label);q.Bind(4,Json(a.permissions).dump());q.Execute();
@@ -570,7 +569,7 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
 void Remove(const std::string& id){
     Launch([id]{
         std::lock_guard<std::mutex> credentialLock(credentialMutex);
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
         Database::Transaction tx(db);auto q=db.Prepare("DELETE FROM accounts WHERE id=?");q.Bind(1,id);q.Execute();
         tx.Commit();++registryGeneration;
         identityStates.erase(id);identityRosterBlocked.erase(id);identityConfirmation.erase(id);
@@ -998,7 +997,7 @@ bool StageCustomOrder(const CharacterOrder::PortableRanks& records){
         std::lock_guard<std::mutex> gate(credentialMutex);
         if(root.empty())return false;
         std::filesystem::create_directories(AccountPath().parent_path());
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Create);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Create);
         Database::Transaction tx(db);CharacterOrder::StageRanks(db,records);
         for(const auto& [account,state]:identityStates)
             if(!identityRosterBlocked.count(account))CharacterOrder::AdoptRanks(db,state);
@@ -1017,7 +1016,7 @@ bool SaveCustomOrder(const std::string& account,const std::vector<CharacterIdent
             if(address.account!=account||!CharacterIdentity::Matches(state->second,address,epoch))return false;
             refs.push_back(address.Reference());
         }
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
         Database::Transaction tx(db);if(!CharacterOrder::Reorder(db,account,refs))return false;
         auto next=std::make_shared<CharacterOrder::OrderProjection>(CharacterOrder::ReadOrder(db));
         tx.Commit();PublishOrder(std::move(next));return true;
@@ -1029,7 +1028,7 @@ PetOwnership::Collection CharacterPets(const CharacterIdentity::Ref& ref){
 }
 bool SetCharacterPetOwnership(const CharacterIdentity::Address& address,uint32_t pet,PetOwnership::Manual manual){
     try{return CommitIfCharacterCurrent(FindLinked(address.account),address,[&]{
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
         Database::Transaction tx(db);
         if(!PetOwnership::SetManual(db,address.Reference(),pet,manual))return false;
         auto next=std::make_shared<PetOwnership::Projection>(PetOwnership::Read(db));
@@ -1041,7 +1040,7 @@ bool RecordCommittedPets(const CharacterIdentity::Address& address,const std::se
     const auto existing=CharacterPets(address.Reference());
     if(std::all_of(pets.begin(),pets.end(),[&](uint32_t id){return PetOwnership::Get(existing,id).observed;}))return true;
     try{
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
         Database::Transaction tx(db);
         if(!PetOwnership::Observe(db,address.Reference(),pets))return false;
         auto next=std::make_shared<PetOwnership::Projection>(PetOwnership::Read(db));
@@ -1056,7 +1055,7 @@ bool StageLoadoutPreferences(const CharacterLoadout::PortableChoices& records){
         std::lock_guard<std::mutex> gate(credentialMutex);
         if(root.empty())return false;
         std::filesystem::create_directories(AccountPath().parent_path());
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Create);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Create);
         Database::Transaction tx(db);CharacterLoadout::Stage(db,records);
         for(const auto& [account,state]:identityStates)
             if(!identityRosterBlocked.count(account))CharacterLoadout::AdoptPortable(db,state);
@@ -1066,7 +1065,7 @@ bool StageLoadoutPreferences(const CharacterLoadout::PortableChoices& records){
 }
 bool SetExpectedLoadout(const CharacterIdentity::Address& address,const CharacterLoadout::Choice& choice){
     try{return CommitIfCharacterCurrent(FindLinked(address.account),address,[&]{
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
         Database::Transaction tx(db);
         if(!CharacterLoadout::SaveChoice(db,address.Reference(),choice))return false;
         auto next=std::make_shared<CharacterLoadout::Projection>(CharacterLoadout::ReadProjection(db));
@@ -1088,7 +1087,7 @@ CharacterLoadout::PortableChoices RecoverableLoadoutPreferences(const CharacterI
 }
 bool RecoverLoadoutPreference(const CharacterIdentity::Address& address,const CharacterLoadout::PortableChoice& record){
     try{return CommitIfCharacterCurrent(FindLinked(address.account),address,[&]{
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
         Database::Transaction tx(db);
         const auto it=identityStates.find(address.account);
         if(it==identityStates.end()||!CharacterLoadout::Recover(db,it->second,address.Reference(),record))return false;
@@ -1149,7 +1148,7 @@ static bool IsolateCharacterAddress(const LinkedAccount& a,const CharacterIdenti
     try{return CommitIfCharacterCurrent(a,address,[&]{
         const auto names=ReadRoster(root,a.id);
         if(!names)return false;
-        Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+        CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
         const auto& state=identityStates.at(a.id);
         const auto updated=CharacterIdentity::Commit(db,a.id,state.revision,*names,{{address.name,observed}});
         if(!updated||!*updated)return false;
@@ -1502,7 +1501,7 @@ void Initialize(const std::string& directory){
     try{
         for(const auto& account:Accounts()){
             try{
-                Database::Connection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);InitAccounts(db);
+                CharacterIdentity::RegistryConnection db(AccountPath().u8string(),Database::Connection::OpenMode::Existing);
                 const auto state=BootstrapIdentity(db,account.id);
                 if(state.initialized){
                     const auto historical=GW2API::GetCharacters();
