@@ -1,6 +1,8 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
+Inventory public-generation tests cover actual public item commits, unrelated Vault writes, aborted item writes, malformed details, missing public owner and reopen without changing authenticated quantities or scope timestamps. The runtime publication fence holds the public gate through its local join; live cache-only demand/diagnostic acceptance remains outstanding. Exact-commit verification pending.
+
 Repository worker cleanup tests cover move-only callables/results, void commands, non-standard exception transport, concurrent callers, continued service and resource destruction on the owning thread. Existing connection-owner rollback/reopen, path isolation, close and restart tests remain unchanged. Exact-commit verification passed in #991.
 
 Wiki preview storage tests exercise typed source validation, older revision rejection, reopen, retention on invalid write, independence from catalog reset, artwork reset and rejection of obsolete flat failure input without dropping existing rows. Exact-commit verification passed in #990; live preview texture and refresh acceptance remain required.

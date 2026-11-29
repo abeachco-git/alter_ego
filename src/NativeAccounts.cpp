@@ -63,6 +63,7 @@ std::atomic<uint64_t> loadoutPreferenceRevision{0};
 std::shared_ptr<const CharacterOrder::OrderProjection> customOrder=std::make_shared<CharacterOrder::OrderProjection>();
 std::atomic<uint64_t> customOrderRevision{0};
 std::atomic<bool> busy{false};
+std::atomic<bool> metadataPublicationPending{false};
 std::mutex physicalMutex,rosterMutex;
 struct PhysicalEntry {uint64_t epoch=0;PhysicalEquipmentResult value;std::chrono::steady_clock::time_point finished{};CharacterIdentity::Binding binding;};
 std::map<std::pair<std::string,std::string>,PhysicalEntry> physicalCache,bagCache;
@@ -319,7 +320,7 @@ std::vector<Account> Accounts(){
 }
 void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State state=RefreshUI::State::Ready){
     std::lock_guard<std::mutex> serial(publishMutex);
-    auto next=std::make_shared<View>();next->credentialEpoch=registryGeneration.load();next->accounts=Accounts();next->inventory=Read(root);
+    auto next=std::make_shared<View>();next->credentialEpoch=registryGeneration.load();next->accounts=Accounts();
     for(const auto& [account,state]:identityStates)
         if(!identityRosterBlocked.count(account)){
             next->bindings.emplace(account,CharacterIdentity::CurrentBindings(state));
@@ -331,9 +332,12 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
                 }
             }
         }
-    // Preserve the raw roster for native Fast Load. Filter only cache rows.
-    FilterIdentityView(*next);
-    std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;if(replaceMessage){message=msg;messageState=state;}registryReady=true;
+    ReadForPublication(root,[&](Projection inventory){
+        next->inventory=std::move(inventory);
+        // Preserve the raw roster for native Fast Load. Filter only cache rows.
+        FilterIdentityView(*next);
+        std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;if(replaceMessage){message=msg;messageState=state;}registryReady=true;
+    });
 }
 std::shared_ptr<const View> Snapshot(){std::lock_guard<std::mutex> lock(viewMutex);return view;}
 GroupPath IdentityGroupPath(const View& v,const std::string& account,const std::string& name,const std::string& scope){
@@ -1717,7 +1721,27 @@ std::string RevealAccount(uint32_t id,const std::string& selectedAccount){
     }
     return !selectedHas&&otherHas?std::string{}:selectedAccount;
 }
+// Metadata may be committed by a different public consumer. Reconcile
+// from the existing local stores on visible demand, even with API refresh
+// disabled. This is not a retrieval request and never changes scope stamps.
+static void PollPublicProjection(){
+    if(!Ready()||busy.load())return;
+    const auto current=Snapshot();
+    if(current->accounts.empty()||current->inventory.publicGeneration==Cache::InventoryPublicGeneration())return;
+    static auto last=std::chrono::steady_clock::time_point{};
+    const auto now=std::chrono::steady_clock::now();
+    if(now-last<std::chrono::seconds(5)||metadataPublicationPending.exchange(true))return;
+    last=now;
+    Background::Workers().Launch([]{
+        std::lock_guard<std::mutex> gate(credentialMutex);
+        Background::Checkpoint();
+        if(Ready()&&Snapshot()->inventory.publicGeneration!=Cache::InventoryPublicGeneration())
+            Publish("",false);
+        metadataPublicationPending=false;
+    },[]{metadataPublicationPending=false;});
+}
 static void PollDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet=false){
+    PollPublicProjection();
     if(!AutoRefreshPolicy::Enabled()||!Ready()||busy.load())return;
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
@@ -2476,6 +2500,8 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     if(!aggregate.count&&characterFiltered)detail="No verified storage scopes match the selected characters and storage filter.";
     else if(!aggregate.count&&!accounts.empty())detail+="\nNo storage scopes in the current selection.";
     if(characterFiltered&&aggregate.count)detail+="\n\nTimestamp and manual Refresh cover matching character storage only.";
+    if(!v->inventory.metadataError.empty())detail+="\n\n"+v->inventory.metadataError+". Private storage observations retained.";
+    else if(v->inventory.publicGeneration!=Cache::InventoryPublicGeneration())detail+="\n\nLocal public definitions changed; Inventory metadata will reconcile without an API request.";
     if(itemView&&nav.item&&!nav.currency){
         const auto p=Skinventory::Commerce::GetItemPriceStatus(nav.item);
         detail+="\n\nTrading Post price (selected item): ";

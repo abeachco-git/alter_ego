@@ -1,6 +1,7 @@
 #pragma once
 #include "ItemMetadataCache.h"
 #include "NativeInventoryCore.h"
+#include "UntrustedInput.h"
 #include <map>
 #include <tuple>
 #include <optional>
@@ -22,6 +23,7 @@ struct Projection {
     std::vector<ScopeState> states;
     std::map<std::string,std::set<std::string>> rosters;
     std::string metadataError; // private rows are still usable if public metadata cannot be read
+    uint64_t publicGeneration=0; // exact in-process public invalidation token
 };
 // Unknown ownership differs from a verified empty roster.
 inline std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,const std::string& account){
@@ -262,6 +264,7 @@ struct PublicProjection {
     std::map<uint32_t,PublicItemProjection> items;
     std::map<uint32_t,PublicCurrencyProjection> currencies;
     std::map<uint32_t,ItemFlags> flags;
+    bool invalidDetails=false;
 };
 // Capture exact IDs from all locations including installed sockets and guild
 // rows. Prepared point lookups keep SQL length bounded and avoid a full catalog
@@ -285,8 +288,13 @@ inline PublicProjection ReadPublicProjection(Database::Connection& db,const Proj
             PublicItemProjection p{item.Text(0),item.Text(1),item.Text(2),item.Text(3),{}};
             p.presentation.icon=item.Text(4);p.presentation.description=item.Text(5);
             p.presentation.complete=item.Integer(7)!=0;
-            if(!item.IsNull(6)){p.presentation.details=Json::parse(item.Text(6),nullptr,false);
-                if(!p.presentation.details.is_object())p.presentation.details=Json::object();}
+            if(!item.IsNull(6)){
+                try{
+                    auto details=Untrusted::Parse(item.Text(6),Untrusted::PublicApi);
+                    if(!details.is_object())throw std::runtime_error("Invalid item details");
+                    p.presentation.details=std::move(details);
+                }catch(...){p.presentation.complete=false;out.invalidDetails=true;}
+            }
             out.items.emplace(id,std::move(p));
         }item.Reset();
         flags.Bind(1,id);if(flags.Step())out.flags[id]={true,flags.Integer(0)!=0,flags.Integer(1)!=0,flags.Integer(2)!=0};flags.Reset();
@@ -303,6 +311,7 @@ inline PublicProjection ReadPublicProjection(Database::Connection& db,const Proj
 // Pure qualified-ID join. Missing definitions do not alter authenticated
 // amounts, binding evidence, location or freshness.
 inline void EnrichProjection(Projection& out,PublicProjection definitions){
+    if(definitions.invalidDetails)out.metadataError="Some cached item details are invalid";
     auto apply=[&](Row& r){
         auto i=definitions.items.find(r.slot.id);
         if(i==definitions.items.end())return;
@@ -333,26 +342,34 @@ inline void EnrichProjection(Projection& out,PublicProjection definitions){
             (row.rarity=="Legendary"||unlocks.count({row.slot.account,row.slot.id})!=0);
     }),out.rows.end());
 }
-// The caller's credential/publication gate fences the private identity
-// generation until the complete enriched projection is published.
-inline Projection Read(const std::string& root){
+// The credential gate fences private identity; the public gate remains held
+// through the final in-memory join and publication. Never hold both database
+// locks, and the publisher must not call SQL, HTTP, or host callbacks.
+template<class Publish> inline void ReadForPublication(const std::string& root,Publish publish){
     Projection out;
     {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         const auto path=Storage::Paths(root).AccountCache();
-        if(!std::filesystem::exists(path))return out;
-        out=Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,
-            [&](Database::Connection& db){return ReadPrivateProjection(db);});
+        if(std::filesystem::exists(path))
+            out=Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,
+                [&](Database::Connection& db){return ReadPrivateProjection(db);});
     }
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     PublicProjection definitions;
     try{
-        std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
         const auto path=Storage::Paths(root).PublicCache();
         if(std::filesystem::exists(path)){
             definitions=Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,
                 [&](Database::Connection& db){return ReadPublicProjection(db,out);});
         }
-    }catch(const std::exception& e){out.metadataError=e.what();}
-    EnrichProjection(out,std::move(definitions));return out;
+    }catch(...){out.metadataError="Public item or currency metadata unavailable";}
+    EnrichProjection(out,std::move(definitions));
+    out.publicGeneration=Cache::InventoryPublicGeneration();
+    publish(std::move(out));
+}
+inline Projection Read(const std::string& root){
+    Projection result;
+    ReadForPublication(root,[&](Projection out){result=std::move(out);});
+    return result;
 }
 }

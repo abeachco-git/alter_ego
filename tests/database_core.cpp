@@ -1558,6 +1558,47 @@ int case_database_core(int, char**) {
         nlohmann::json accepted;
         assert(C::WriteItemObservations(root,nlohmann::json::array({{{"id",7},{"name","Test item"},{"type","CraftingMaterial"},{"flags",nlohmann::json::array()}}}),stamp,accepted));
         N::StoreCurrencies(root,nlohmann::json::array({{{"id",1},{"name","Test currency"},{"order",1}}}),stamp);
+        N::Slot slot;slot.account="A";slot.scope="Bank";slot.position="0";slot.id=7;slot.count=3;
+        const std::vector<N::Slot> stock{slot};
+        assert(N::Record(root,{"A","Bank","","Ready",103,103},&stock));
+        auto before=N::Read(root);
+        assert(before.rows.size()==1&&before.rows.front().name=="Test item"&&before.rows.front().slot.count==3);
+        assert(before.publicGeneration==C::InventoryPublicGeneration());
+        // Unrelated public writes do not invalidate Inventory definitions.
+        assert(C::WriteVaultSeason(root,{101,201}));
+        assert(before.publicGeneration==C::InventoryPublicGeneration());
+        // A real metadata writer (not an authenticated refresh) advances
+        // generation; re-enrichment preserves exact private quantities/stamps.
+        assert(C::WriteItemObservations(root,nlohmann::json::array({{{"id",7},{"name","New item name"},{"type","CraftingMaterial"},{"flags",nlohmann::json::array()}}}),C::ReferenceSnapshotTime(),accepted));
+        assert(before.publicGeneration!=C::InventoryPublicGeneration());
+        N::ReadForPublication(root,[&](N::Projection current){
+            assert(current.publicGeneration==C::InventoryPublicGeneration());
+            assert(current.rows.size()==1&&current.rows.front().name=="New item name");
+            assert(current.rows.front().slot.count==3&&current.rows.front().captured==103);
+        });
+        // An interrupted write may invalidate, but never publish uncommitted metadata.
+        {
+            std::lock_guard<std::mutex> lock(C::PublicCacheMutex());
+            C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+                DB::Transaction tx(db);db.Exec("UPDATE reference_items SET name='Not committed' WHERE id=7");
+            });
+        }
+        assert(N::Read(root).rows.front().name=="New item name");
+        {
+            std::lock_guard<std::mutex> lock(C::PublicCacheMutex());
+            C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+                db.Exec("UPDATE reference_items SET details='invalid JSON' WHERE id=7");
+            });
+        }
+        auto malformed=N::Read(root);
+        assert(!malformed.metadataError.empty()&&malformed.rows.front().slot.count==3&&!malformed.metadata.at(7).complete);
+        {
+            std::lock_guard<std::mutex> lock(C::PublicCacheMutex());
+            C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){
+                db.Exec("UPDATE reference_items SET details=NULL WHERE id=7");
+            });
+        }
+        assert(N::Read(root).metadataError.empty());
         const auto publicThread=C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){
             assert(db.Scalar("PRAGMA synchronous")==1);
             return std::this_thread::get_id();
@@ -1565,7 +1606,7 @@ int case_database_core(int, char**) {
         const auto privateThread=C::WithAccountCache(paths.AccountCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){assert(db.Scalar("PRAGMA synchronous")==1);return std::this_thread::get_id();});
         assert(publicThread!=privateThread&&publicThread!=std::this_thread::get_id());
         std::thread publicCaller([&]{
-            assert(C::ReadVaultSeason(root)->end==200);
+            assert(C::ReadVaultSeason(root)->end==201);
             assert(C::MissingInventoryItemMetadata(root,{7}).empty());
             assert(!N::MissingCurrencyDefinitions(root,{1}));
             assert(C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();})==publicThread);
@@ -1577,8 +1618,11 @@ int case_database_core(int, char**) {
         assert(publicClosed);
         const auto privateOnly=N::Read(root);
         assert(!privateOnly.metadataError.empty()&&privateOnly.rosters.at("A").count("Character")==1);
+        assert(privateOnly.rows.front().slot.count==3&&privateOnly.rows.front().name.empty()&&privateOnly.metadata.empty());
         assert(publicOwner.Start(paths.PublicCache()));
-        assert(C::ReadVaultSeason(root)->end==200);
+        assert(C::ReadVaultSeason(root)->end==201);
+        auto recovered=N::Read(root);
+        assert(recovered.metadataError.empty()&&recovered.rows.front().name=="New item name"&&recovered.rows.front().captured==103);
         assert(C::MissingInventoryItemMetadata(root,{7}).empty());
         assert(publicOwner.Close());
         assert(owner.Close());

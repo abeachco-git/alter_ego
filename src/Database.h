@@ -186,6 +186,12 @@ public:
     Connection(Connection&&) = delete;
     Connection& operator=(Connection&&) = delete;
 
+    // Optional connection-local observation hook. Callbacks must be noexcept,
+    // must not reenter SQLite, and are invalidation signals, not commit proof.
+    using RowChangeHook=void(*)(void*,int,const char*,const char*,sqlite3_int64);
+    void ObserveRowChanges(RowChangeHook callback,void* context=nullptr) {
+        sqlite3_update_hook(db_,callback,context);
+    }
     Statement Prepare(const char* sql) { return Statement(db_, sql); }
     void Exec(const char* sql) {
         char* error = nullptr;
