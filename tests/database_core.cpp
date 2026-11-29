@@ -19,6 +19,7 @@
 #include "../src/CacheDiagnostics.h"
 #include "../src/CacheMaintenance.h"
 #include "../src/CharacterCache.h"
+#include "../src/PrivateObservations.h"
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
 #include "../src/NativeLibraryStore.h"
@@ -1363,6 +1364,53 @@ int case_database_core(int, char**) {
         assert(Storage::ReadMigrationBytes(paths.LibraryDirectory()/"ach_tracked.json")=="pins");
         assert(Storage::ReadMigrationBytes(paths.ConfigDirectory()/"settings.json")=="settings");
         assert(!Storage::RunStartupMaintenance(root).attempted);
+    }
+    {
+        namespace P=AlterEgo::Cache::PrivateObservations;
+        namespace I=AlterEgo::CharacterIdentity;
+        using J=P::Json;
+        const auto root=(temp.dir/"private-observations").u8string();
+        const AlterEgo::Storage::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        AlterEgo::Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Create);
+        db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1); INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Warrior','Human',1)");
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Warrior","Human"});assert(evidence);
+        I::Address address{"A","Hero",{1,*evidence,1},1};
+        J raw={{"name","Hero"},{"created",evidence->created},{"profession","Warrior"},{"race","Human"},
+            {"title",0},{"guild",nullptr},{"flags",J::array()},{"recipes",{11,22}},{"backstory",{"2-1"}},
+            {"training",J::array({{{"id",2},{"spent",0},{"done",false}}})},{"wvw_abilities",J::array({{{"id",3},{"rank",0}}})},
+            {"equipment_pvp",{{"amulet",nullptr},{"sigils",J::array({1,nullptr})}}},
+            {"crafting",J::array({{{"discipline","Chef"},{"rating",0},{"active",false}}})},{"heropoints",{"0-29"}}};
+        auto store=[&](const J& j,int64_t stamp,bool combined){DB::Transaction tx(db);
+            const auto ok=P::Store(db,"A","Hero",1,1,combined?"character-summary":"character-core",stamp,P::Character(address,j,combined));assert(ok);tx.Commit();};
+        store(raw,100,true);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='recipes'")==2);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE field='heropoints'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE field='flags'")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='flags'")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='crafting' AND rank_value=0 AND done_value=0")==1);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='pvp_sigils' AND value_type='null'")==1);
+        auto narrow=raw;narrow.erase("recipes");narrow["title"]=9;store(narrow,102,false);
+        auto stale=raw;stale["title"]=3;stale["recipes"]=J::array();store(stale,99,true);
+        assert(db.Scalar("SELECT number_value FROM private_observation_values WHERE field='title'")==9);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='recipes'")==2);
+        auto invalid=raw;invalid["recipes"]=J::array({-1});store(invalid,103,true);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='recipes'")==100);
+        raw["recipes"]=J::array();store(raw,104,true);
+        assert(db.Scalar("SELECT observed_us FROM private_observation_snapshots WHERE field='recipes'")==104);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_values WHERE field='recipes'")==0);
+        {DB::Transaction tx(db);assert(!P::Store(db,"A","Hero",1,0,"character-summary",105,P::Character(address,raw,true)));tx.Commit();}
+        {DB::Transaction tx(db);auto account=P::Account("A",J{{"id","A"},{"commander",false},{"access",{"GuildWars2"}},{"wvw",{{"rank",0},{"team_id",123}}}});
+            assert(P::Store(db,"A","",0,0,"account",105,account));tx.Commit();}
+        assert(db.Scalar("SELECT number_value FROM private_observation_values WHERE character='' AND field='commander'")==0);
+        assert(db.Scalar("SELECT number_value FROM private_observation_values WHERE character='' AND field='wvw_team_id'")==123);
+        db.Verify();
+        AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::Characters);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character<>''")==0);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots WHERE character=''")>0);
+        AlterEgo::Storage::MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),AlterEgo::Storage::CacheOperation::AccountProgress);
+        assert(db.Scalar("SELECT count(*) FROM private_observation_snapshots")==0);
+        db.Verify();
     }
     {
         namespace Cache=AlterEgo::Cache;

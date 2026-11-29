@@ -141,6 +141,34 @@ CREATE TABLE verified_achievement_bits(
 ) STRICT;
 CREATE TABLE cache_character_identity_state(account TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=0)) STRICT;
 CREATE TABLE cache_character_bindings(account TEXT NOT NULL REFERENCES cache_character_identity_state(account) ON DELETE CASCADE,name TEXT NOT NULL,local_id INTEGER NOT NULL CHECK(local_id>0),created TEXT NOT NULL,profession TEXT NOT NULL,race TEXT NOT NULL,binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),PRIMARY KEY(account,name),UNIQUE(account,local_id)) STRICT;
+-- Independent response fields (not a raw response archive). A stamped
+-- collection with zero members is distinct from an absent observation.
+CREATE TABLE private_observation_snapshots(
+    account TEXT NOT NULL CHECK(length(account)>0), character TEXT NOT NULL,
+    field TEXT NOT NULL, observed_us INTEGER NOT NULL CHECK(observed_us>0),
+    binding_id INTEGER NOT NULL CHECK(binding_id>=0), binding_revision INTEGER NOT NULL CHECK(binding_revision>=0),
+    source TEXT NOT NULL,
+    CHECK((character='' AND binding_id=0 AND binding_revision=0 AND source='account' AND field IN
+      ('created','age','world','last_modified','commander','fractal_level','daily_ap','monthly_ap','wvw_rank','wvw_team_id','build_storage_slots','access','guilds','guild_leader'))
+      OR (character<>'' AND binding_id>0 AND source IN ('character-core','character-summary','character-crafting') AND field IN
+      ('guild','title','flags','backstory','recipes','training','wvw_abilities','build_tabs_unlocked','equipment_tabs_unlocked','pvp_amulet','pvp_rune','pvp_sigils','pvp_relic','crafting'))),
+    PRIMARY KEY(account,character,field)
+) STRICT;
+CREATE TABLE private_observation_values(
+    account TEXT NOT NULL, character TEXT NOT NULL, field TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), value_type TEXT NOT NULL,
+    number_value INTEGER CHECK(number_value>=0), text_value TEXT,
+    rank_value INTEGER CHECK(rank_value>=0), done_value INTEGER CHECK(done_value IN (0,1)),
+    CHECK((value_type='null' AND number_value IS NULL AND text_value IS NULL AND rank_value IS NULL AND done_value IS NULL)
+      OR (value_type='number' AND number_value IS NOT NULL AND text_value IS NULL AND rank_value IS NULL AND done_value IS NULL)
+      OR (value_type='boolean' AND number_value IN (0,1) AND number_value IS NOT NULL AND text_value IS NULL AND rank_value IS NULL AND done_value IS NULL)
+      OR (value_type='text' AND number_value IS NULL AND text_value IS NOT NULL AND rank_value IS NULL AND done_value IS NULL)
+      OR (value_type='rank' AND number_value IS NOT NULL AND text_value IS NULL AND rank_value IS NOT NULL AND done_value IS NULL)
+      OR (value_type='training' AND number_value IS NOT NULL AND text_value IS NULL AND rank_value IS NOT NULL AND done_value IS NOT NULL)
+      OR (value_type='crafting' AND number_value IS NULL AND text_value IS NOT NULL AND rank_value IS NOT NULL AND done_value IS NOT NULL)),
+    PRIMARY KEY(account,character,field,ordinal),
+    FOREIGN KEY(account,character,field) REFERENCES private_observation_snapshots(account,character,field) ON DELETE CASCADE
+) STRICT;
 CREATE TABLE activity_cache_generation(id INTEGER PRIMARY KEY CHECK(id=1),generation TEXT NOT NULL CHECK(length(generation)=32)) STRICT;
 CREATE TABLE activity_scopes(
     account TEXT NOT NULL CHECK(length(account)>0),character TEXT NOT NULL,

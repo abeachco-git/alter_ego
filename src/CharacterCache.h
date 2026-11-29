@@ -289,12 +289,17 @@ inline bool DeleteAbsentCharacters(const std::string& root,const CharacterReques
             if(db.Scalar("SELECT count(*) FROM character_snapshot")==0)return false;
             auto read=db.Prepare("SELECT character_id,name FROM character_rows WHERE account_name=?");
             auto remove=db.Prepare("DELETE FROM character_rows WHERE character_id=? AND account_name=?");
+            auto observed=db.Prepare("SELECT DISTINCT character FROM private_observation_snapshots WHERE account=? AND character<>''");
+            auto eraseObserved=db.Prepare("DELETE FROM private_observation_snapshots WHERE account=? AND character=?");
             for(const auto& [account,names]:roster) {
                 if(account.empty())continue;
                 std::vector<int64_t> absent;
                 read.Bind(1,account);
                 while(read.Step())if(!names.count(read.Text(1)))absent.push_back(read.Integer(0));
                 read.Reset();
+                std::vector<std::string> absentObserved;
+                observed.Bind(1,account);while(observed.Step())if(!names.count(observed.Text(0)))absentObserved.push_back(observed.Text(0));observed.Reset();
+                for(const auto& name:absentObserved){eraseObserved.Bind(1,account);eraseObserved.Bind(2,name);eraseObserved.Execute();eraseObserved.Reset();}
                 for(const auto id:absent) {
                     remove.Bind(1,id);remove.Bind(2,account);remove.Execute();remove.Reset();
                 }

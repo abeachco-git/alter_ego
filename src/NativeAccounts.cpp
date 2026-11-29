@@ -1,5 +1,6 @@
 #include "CharacterIdentityStore.h"
 #include "CharacterIdentityCache.h"
+#include "PrivateObservations.h"
 #include "CharacterBatchCore.h"
 #include "NativeAccounts.h"
 #include "UntrustedInput.h"
@@ -441,7 +442,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
     try{
         if(result.state.status=="Ready"){
             std::vector<CharacterIdentity::Observation> evidence;
-            struct CoreObservation {Json data;int64_t stamp;Clock::time_point retrieved;};
+            struct CoreObservation {Json data;int64_t stamp;Clock::time_point retrieved;int64_t observedUs;bool combined;};
             std::map<std::string,CoreObservation> coreResponses;
             std::set<std::string> attempted;
             auto readCore=[&](const std::string& name){
@@ -456,7 +457,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
                             response.data.at("profession").get<std::string>(),response.data.at("race").get<std::string>()});
                 }catch(...){}
                 evidence.push_back({name,observed.value_or(CharacterIdentity::Evidence{})});
-                if(observed)coreResponses.emplace(name,CoreObservation{response.data,Now(),Clock::now()});
+                if(observed)coreResponses.emplace(name,CoreObservation{response.data,Now(),Clock::now(),response.observedUs,false});
             };
             // The name-only roster remains the sole presence/absence authority.
             // Bulk summaries supply identity evidence, never new roster names.
@@ -481,7 +482,7 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
                                 if(!observed)continue; // targeted core preserves existing conflict/failure semantics
                                 attempted.insert(name);
                                 evidence.push_back({name,*observed});
-                                coreResponses.emplace(name,CoreObservation{std::move(row),stamp,received});
+                                coreResponses.emplace(name,CoreObservation{std::move(row),stamp,received,response.observedUs,true});
                             }
                         }
                     }
@@ -529,6 +530,8 @@ RosterResult FetchRoster(const LinkedAccount& a,bool verifyAll=false,bool recove
                         const auto core=coreResponses.find(row.name);
                         if(core!=coreResponses.end()){
                             identityProofs[{a.id,row.name}]={{bound->id,bound->evidence,bound->bindingRevision},a.generation,core->second.retrieved};
+                            if(auto address=CharacterIdentity::Capture(updated->next,row.name,a.generation))
+                                (void)Cache::PrivateObservations::CaptureCharacter(root,*address,core->second.data,core->second.observedUs,core->second.combined);
                             (void)GW2API::PublishDiscoveredCore(a.id,row.name,core->second.data,core->second.stamp);
                         }
                     }
@@ -548,6 +551,7 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
     Launch([key,label,expected]{
         try{
             const auto token=Fetch("/v2/tokeninfo",key->value);
+            const auto accountStamp=Cache::ObservationTime();
             const auto identity=Fetch("/v2/account",key->value);
             Account a;a.id=identity.at("id").get<std::string>();a.name=identity.at("name").get<std::string>();a.label=label;
             a.permissions=token.at("permissions").get<std::set<std::string>>();
@@ -565,6 +569,7 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
             });
             if(!linked){Message("Windows Credential Manager rejected the key.");return;}
             ++registryGeneration;
+            (void)Cache::PrivateObservations::CaptureAccount(root,a.id,identity,accountStamp);
             try{
                 const auto state=BootstrapIdentity(a.id);
                 if(state.initialized)(void)AdoptIdentity(state,VerifiedRegistryRoster(a.id));
@@ -842,11 +847,12 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 SetActiveScope("Guild access",ScopeKey{a.id,"Guild access",{}});
                 try{
                     if(!a.permissions.count("guilds"))throw std::runtime_error("Missing guilds permission");
+                    const auto accountStamp=Cache::ObservationTime();
                     auto identity=fetchAccount("/v2/account");
                     if(identity.at("id").get<std::string>()!=a.id)throw std::runtime_error("Account mismatch");
                     std::set<std::string> guilds;
                     for(const auto& raw:identity.at("guild_leader")){auto id=raw.get<std::string>();if(!ValidGuid(id))throw std::runtime_error("Invalid guild ID");guilds.insert(id);}
-                    commit([&]{StoreGuildAccess(root,a.id,guilds,Now());});
+                    commit([&]{StoreGuildAccess(root,a.id,guilds,Now());(void)Cache::PrivateObservations::CaptureAccount(root,a.id,identity,accountStamp);});
                     for(const auto& id:guilds){
                         checkCurrent();
                         if(fetchedGuilds.count(id))continue;
@@ -1195,12 +1201,14 @@ static bool IsolateCharacterAddress(const LinkedAccount& a,const CharacterIdenti
 }
 bool RecordIdentityObservation(const LinkedAccount& a,const CharacterIdentity::Address& address,
     const std::string& created,const std::string& profession,const std::string& race,
-    std::chrono::steady_clock::time_point retrieved){
+    std::chrono::steady_clock::time_point retrieved,const Json* observation,int64_t observedUs,bool combined){
     if(retrieved==std::chrono::steady_clock::time_point{})retrieved=std::chrono::steady_clock::now();
     const auto evidence=CharacterIdentity::Normalize({created,profession,race});
     if(evidence&&*evidence==address.binding.evidence)
         return CommitIfCharacterCurrent(a,address,[&]{
-            identityProofs[{a.id,address.name}]={address.binding,a.generation,retrieved};return true;
+            identityProofs[{a.id,address.name}]={address.binding,a.generation,retrieved};
+            if(observation)(void)Cache::PrivateObservations::CaptureCharacter(root,address,*observation,observedUs,combined);
+            return true;
         });
     if(IsolateCharacterAddress(a,address,evidence.value_or(CharacterIdentity::Evidence{})))
         (void)FetchRoster(a,true,false);
@@ -1239,7 +1247,7 @@ bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Addr
             if(!response.data.is_object()||response.data.at("name").get<std::string>()!=address.name)
                 return RecordIdentityObservation(a,address,{},{},{});
             return RecordIdentityObservation(a,address,response.data.at("created").get<std::string>(),
-                response.data.at("profession").get<std::string>(),response.data.at("race").get<std::string>());
+                response.data.at("profession").get<std::string>(),response.data.at("race").get<std::string>(),{},&response.data,response.observedUs);
         }catch(...){return RecordIdentityObservation(a,address,{},{},{});}
     }catch(...){return false;}
 }
@@ -1250,6 +1258,7 @@ Result Request(const LinkedAccount& a,const std::string& path,const std::vector<
     if(!Current(a))return {0,{},"Account changed"};
     Secret key(Key(a.id));lock.unlock();
     if(key.value.empty())return {401,{},"API key unavailable"};
+    const auto observedUs=Cache::ObservationTime();
     auto r=ArenaNet::Get(path,key.value,headers);
     if(Background::Workers().Stopping())return {0,{},"Cancelled"};
     if(!Current(a))return {0,{},"Account changed"};
@@ -1258,7 +1267,7 @@ Result Request(const LinkedAccount& a,const std::string& path,const std::vector<
         auto parsed=Untrusted::Parse(r.body,Untrusted::PublicApi);
         if(Background::Workers().Stopping())return {0,{},"Cancelled"};
         if(!Current(a))return {0,{},"Account changed"};
-        return {200,std::move(parsed),{}};
+        return {200,std::move(parsed),{},false,observedUs};
     }catch(...){return {0,{},"Invalid API response",true};}
 }
 Result Request(const std::string& id,const std::string& path,const std::vector<std::string>& permissions){
@@ -1406,7 +1415,7 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& a,const st
             if(!evidence||!(*evidence==row.address.binding.evidence))continue;
             // Exact matching evidence only; conflicts use ordinary core
             // reconciliation outside the storage lock.
-            if(!RecordIdentityObservation(a,row.address,evidence->created,evidence->profession,evidence->race,out.received))continue;
+            if(!RecordIdentityObservation(a,row.address,evidence->created,evidence->profession,evidence->race,out.received,&data,response.observedUs,true))continue;
             // Only the relevant endpoint-shaped payload lives in each cache.
             auto bags=PublishCharacterStorage(a,row.address,"Bags",
                 {200,Json{{"bags",data.value("bags",Json{})}},{}},row.bags,out.stamp,false,&out.itemIds,false);

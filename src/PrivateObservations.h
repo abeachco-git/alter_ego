@@ -1,0 +1,153 @@
+#pragma once
+#include "AccountCacheSchema.h"
+#include "CharacterIdentityRuntime.h"
+#include "ObservationTime.h"
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <limits>
+#include <vector>
+#include <map>
+namespace AlterEgo::Cache::PrivateObservations {
+using Json=nlohmann::json;
+struct Value {
+    std::string type;
+    std::optional<int64_t> number,rank,done;
+    std::optional<std::string> text;
+};
+using Fields=std::map<std::string,std::vector<Value>>;
+inline int64_t Number(const Json& j){
+    if(!j.is_number_integer()||(j.is_number_unsigned()&&j.get<uint64_t>()>uint64_t((std::numeric_limits<int64_t>::max)())))
+        throw std::runtime_error("Invalid observation number");
+    auto n=j.get<int64_t>();if(n<0)throw std::runtime_error("Negative observation number");return n;
+}
+inline int64_t Id(const Json& j){auto n=Number(j);if(n>UINT32_MAX)throw std::runtime_error("Invalid observation ID");return n;}
+inline std::string Text(const Json& j){
+    if(!j.is_string()||j.get_ref<const std::string&>().size()>1024)throw std::runtime_error("Invalid observation text");
+    return j.get<std::string>();
+}
+inline int64_t Bool(const Json& j){if(!j.is_boolean())throw std::runtime_error("Invalid observation boolean");return j.get<bool>()?1:0;}
+inline Value Scalar(const Json& j,const std::string& type,bool nullable=false){
+    if(j.is_null()&&nullable)return {"null"};
+    if(type=="text"){Value v{"text"};v.text=Text(j);return v;}
+    if(type=="boolean")return {"boolean",Bool(j)};
+    return {"number",type=="id"?Id(j):Number(j)};
+}
+// Each independent field is all-or-nothing. A malformed optional field
+// does not invalidate a different field or erase the previously saved value.
+template<class Fn> inline void Field(Fields& out,const Json& raw,const char* key,const char* name,Fn parse){
+    if(!raw.is_object()||!raw.contains(key))return;
+    try{out.emplace(name,parse(raw.at(key)));}catch(const std::exception&){}
+}
+inline void Single(Fields& out,const Json& raw,const char* key,const char* name,const std::string& type,bool nullable=false){
+    Field(out,raw,key,name,[&](const Json& j){return std::vector<Value>{Scalar(j,type,nullable)};});
+}
+template<class Fn> inline void List(Fields& out,const Json& raw,const char* key,const char* name,size_t maximum,Fn parse){
+    Field(out,raw,key,name,[&](const Json& j){
+        if(!j.is_array()||j.size()>maximum)throw std::runtime_error("Invalid observation array");
+        std::vector<Value> rows;rows.reserve(j.size());for(const auto& row:j)rows.push_back(parse(row));return rows;
+    });
+}
+inline Fields Account(const std::string& account,const Json& raw){
+    if(!raw.is_object()||raw.value("id",std::string{})!=account)throw std::runtime_error("Account observation mismatch");
+    Fields out;
+    for(auto key:{"created","last_modified"})Single(out,raw,key,key,"text");
+    for(auto key:{"age","world","fractal_level","daily_ap","monthly_ap","wvw_rank","build_storage_slots"})Single(out,raw,key,key,"number");
+    Single(out,raw,"commander","commander","boolean");
+    for(auto key:{"access","guilds","guild_leader"})List(out,raw,key,key,4096,[](const Json& j){return Scalar(j,"text");});
+    if(raw.contains("wvw")&&raw.at("wvw").is_object()){
+        // Modern nested rank wins when present and valid.
+        Fields wvw;Single(wvw,raw.at("wvw"),"rank","wvw_rank","number");
+        Single(wvw,raw.at("wvw"),"team_id","wvw_team_id","number",true);
+        for(auto& [name,rows]:wvw)out[name]=std::move(rows);
+    }
+    return out;
+}
+inline void Crafting(Fields& out,const Json& raw){
+    List(out,raw,"crafting","crafting",256,[](const Json& j){
+        Value v{"crafting"};v.text=Text(j.at("discipline"));if(v.text->empty())throw std::runtime_error("Missing crafting discipline");
+        v.rank=Number(j.at("rating"));v.done=Bool(j.at("active"));return v;
+    });
+}
+inline Fields Character(const CharacterIdentity::Address& address,const Json& raw,bool combined){
+    if(!raw.is_object()||raw.value("name",std::string{})!=address.name)
+        throw std::runtime_error("Character observation mismatch");
+    const auto evidence=CharacterIdentity::Normalize({raw.at("created").get<std::string>(),raw.at("profession").get<std::string>(),raw.at("race").get<std::string>()});
+    if(!evidence||!(*evidence==address.binding.evidence))throw std::runtime_error("Character observation identity changed");
+    Fields out;
+    Single(out,raw,"guild","guild","text",true);Single(out,raw,"title","title","id",true);
+    List(out,raw,"flags","flags",256,[](const Json& j){return Scalar(j,"text");});
+    if(!combined)return out;
+    List(out,raw,"backstory","backstory",4096,[](const Json& j){return Scalar(j,"text");});
+    List(out,raw,"recipes","recipes",100000,[](const Json& j){return Scalar(j,"id");});
+    List(out,raw,"training","training",4096,[](const Json& j){return Value{"training",Id(j.at("id")),Number(j.at("spent")),Bool(j.at("done"))};});
+    List(out,raw,"wvw_abilities","wvw_abilities",4096,[](const Json& j){return Value{"rank",Id(j.at("id")),Number(j.at("rank"))};});
+    for(auto key:{"build_tabs_unlocked","equipment_tabs_unlocked"})Single(out,raw,key,key,"number");
+    if(raw.contains("equipment_pvp")&&raw.at("equipment_pvp").is_object()){
+        const auto& p=raw.at("equipment_pvp");
+        Single(out,p,"amulet","pvp_amulet","id",true);Single(out,p,"rune","pvp_rune","id",true);
+        Single(out,p,"relic","pvp_relic","id",true);
+        List(out,p,"sigils","pvp_sigils",16,[](const Json& j){return Scalar(j,"id",true);});
+    }
+    Crafting(out,raw);
+    // No hero-point list or unrecognized/raw/private extension is retained.
+    return out;
+}
+template<class T> inline void BindOptional(Database::Statement& q,int index,const std::optional<T>& value){
+    if(value)q.Bind(index,*value);else q.BindNull(index);
+}
+// Caller owns transaction and (in runtime) credential/identity commit gate.
+// Separate fields from replace-all CharacterRows to preserve narrow captures.
+inline bool Store(Database::Connection& db,const std::string& account,const std::string& character,
+                  int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields){
+    if(account.empty()||stamp<=0)return false;
+    if(!character.empty()){
+        auto match=db.Prepare("SELECT 1 FROM cache_character_bindings WHERE account=? AND name=? AND local_id=? AND binding_revision=?");
+        match.Bind(1,account);match.Bind(2,character);match.Bind(3,binding);match.Bind(4,revision);
+        if(!match.Step())return false;
+    }else if(binding||revision)return false;
+    auto prior=db.Prepare("SELECT observed_us,binding_id,binding_revision FROM private_observation_snapshots WHERE account=? AND character=? AND field=?");
+    auto erase=db.Prepare("DELETE FROM private_observation_snapshots WHERE account=? AND character=? AND field=?");
+    auto head=db.Prepare("INSERT INTO private_observation_snapshots(account,character,field,observed_us,binding_id,binding_revision,source) VALUES(?,?,?,?,?,?,?)");
+    auto child=db.Prepare("INSERT INTO private_observation_values(account,character,field,ordinal,value_type,number_value,text_value,rank_value,done_value) VALUES(?,?,?,?,?,?,?,?,?)");
+    auto key=[&](Database::Statement& q,const std::string& field){q.Bind(1,account);q.Bind(2,character);q.Bind(3,field);};
+    for(const auto& [name,rows]:fields){
+        key(prior,name);
+        bool skip=false;
+        if(prior.Step()){
+            if(prior.Integer(1)!=binding||prior.Integer(2)!=revision)throw std::runtime_error("Unfenced observation binding");
+            skip=prior.Integer(0)>=stamp;
+        }
+        prior.Reset();if(skip)continue;
+        key(erase,name);erase.Execute();erase.Reset();
+        key(head,name);head.Bind(4,stamp);head.Bind(5,binding);head.Bind(6,revision);head.Bind(7,source);head.Execute();head.Reset();
+        int64_t ordinal=0;
+        for(const auto& v:rows){
+            key(child,name);child.Bind(4,ordinal++);child.Bind(5,v.type);BindOptional(child,6,v.number);BindOptional(child,7,v.text);BindOptional(child,8,v.rank);BindOptional(child,9,v.done);
+            child.Execute();child.Reset();
+        }
+    }
+    return true;
+}
+inline bool Write(const std::string& root,const std::string& account,const std::string& character,
+                  int64_t binding,int64_t revision,const std::string& source,int64_t stamp,const Fields& fields){
+    if(fields.empty())return true;
+    if(root.empty())return false;
+    try{
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+            Database::Transaction tx(db);if(!Store(db,account,character,binding,revision,source,stamp,fields))return false;
+            tx.Commit();return true;
+        });
+    }catch(...){return false;}
+}
+inline bool CaptureAccount(const std::string& root,const std::string& account,const Json& raw,int64_t stamp){
+    try{return Write(root,account,"",0,0,"account",stamp,Account(account,raw));}catch(...){return false;}
+}
+inline bool CaptureCharacter(const std::string& root,const CharacterIdentity::Address& address,const Json& raw,int64_t stamp,bool combined){
+    try{return Write(root,address.account,address.name,address.binding.id,address.binding.revision,combined?"character-summary":"character-core",stamp,Character(address,raw,combined));}catch(...){return false;}
+}
+inline bool CaptureCrafting(const std::string& root,const CharacterIdentity::Address& address,const Json& rows,int64_t stamp){
+    try{Fields fields;Crafting(fields,Json{{"crafting",rows}});return Write(root,address.account,address.name,address.binding.id,address.binding.revision,"character-crafting",stamp,fields);}catch(...){return false;}
+}
+}

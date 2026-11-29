@@ -16,6 +16,7 @@
 #include "PublicCatalog.h"
 #include "ProfessionMetadataCore.h"
 #include "CharacterCache.h"
+#include "PrivateObservations.h"
 #include "AutoRefreshPolicy.h"
 #include "RefreshEngine.h"
 #include "CharacterActivity.h"
@@ -620,6 +621,7 @@ namespace AlterEgo {
                 };
                 std::string scopeError;
                 const json* combinedField=nullptr;
+                int64_t narrowObservationUs=0;
                 const auto require=[&](const std::string& endpoint,const std::vector<std::string>& perms,const char* label){
                     stage(label);
                     if(combinedField)return *combinedField;
@@ -631,7 +633,7 @@ namespace AlterEgo {
                             else if(r.malformed)(void)NativeAccounts::RecordIdentityObservation(a,*address,{},{},{});
                         }
                         scopeError=r.error;throw std::runtime_error("Character endpoint failed");
-                    }return std::move(r.data);
+                    }narrowObservationUs=r.observedUs;return std::move(r.data);
                 };
                 bool identityVerified=!needsIdentity;
                 if(!(requested&S::Core)&&!NativeAccounts::VerifyCharacterAddress(a,*address)){
@@ -689,7 +691,7 @@ namespace AlterEgo {
                                 throw;
                             }
                             if(!NativeAccounts::RecordIdentityObservation(a,*address,c.created,c.profession,c.race,
-                                combinedField?combined->received:std::chrono::steady_clock::time_point{}))
+                                combinedField?combined->received:std::chrono::steady_clock::time_point{},combinedField?nullptr:&core,narrowObservationUs))
                                 throw std::runtime_error("Character identity evidence changed");
                             next.race=c.race;next.gender=c.gender;next.profession=c.profession;
                             next.level=c.level;next.age=c.age;next.created=c.created;next.deaths=c.deaths;
@@ -788,6 +790,9 @@ namespace AlterEgo {
                             if(!craft.is_array())throw std::runtime_error("Invalid crafting");
                             for(const auto& row:craft)if(!row.is_object()||!row.contains("discipline")||!row.contains("rating")||!row.contains("active"))
                                 throw std::runtime_error("Incomplete crafting row");
+                            if(!combinedField)NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
+                                (void)Cache::PrivateObservations::CaptureCrafting(GetDataDirectory(),*address,craft,narrowObservationUs);return true;
+                            });
                             auto c=ParseCharacterJson(json{{"crafting",craft}});
                             next.crafting=std::move(c.crafting);next.crafting_levels=std::move(c.crafting_levels);
                             next.crafting_active=std::move(c.crafting_active);next.crafting_cached=true;break;

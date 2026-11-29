@@ -26,6 +26,7 @@ struct Result {
     nlohmann::json data;
     std::string error;
     bool malformed=false; // successful HTTP response rejected by bounded parser
+    int64_t observedUs=0; // actual admitted request-start watermark
     explicit operator bool() const {return status==200;}
 };
 std::vector<LinkedAccount> Linked();
@@ -71,7 +72,7 @@ bool StageCustomOrder(const CharacterOrder::PortableRanks& records);
 bool SaveCustomOrder(const std::string& account,const std::vector<CharacterIdentity::Address>& ordered);
 bool RecordIdentityObservation(const LinkedAccount& account,const CharacterIdentity::Address& address,
     const std::string& created,const std::string& profession,const std::string& race,
-    std::chrono::steady_clock::time_point retrieved={});
+    std::chrono::steady_clock::time_point retrieved={},const nlohmann::json* observation=nullptr,int64_t observedUs=0,bool combined=false);
 Result Request(const LinkedAccount& account,const std::string& path,
                const std::vector<std::string>& permissions,const std::string& headers={},bool allowPartial=false);
 Result Request(const std::string& accountId,const std::string& path,
