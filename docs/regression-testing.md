@@ -1,6 +1,8 @@
 # Regression testing
 
 ### Storage Rev 1 transition (in progress)
+Complete public seed fixture includes skin common/catalog/dye evidence (including unnamed skin IDs and absent Fashion membership), achievement definitions and exact group/category membership, coverage manifest IDs and exclusions, malformed group/coverage rejection and generator local-only row exclusion. Independent candidate workflow runs the same offline fixture, with optional non-publishing live acquisition. Exact-commit verification pending.
+
 Public reference seed fixtures exercise exact opening/closing indexes, full skill/trait/spec/stat/dye batches, unnamed exclusions, zero dye ID, shared color fallback, stat formulas, duplicate/missing rows and invalid RGB. Exact-commit verification passed in #995; live reference scans remain outstanding.
 
 Public seed catalog expansion fixture covers all nine professions, exact companion and invocation identity, sparse legend fields, currency and Vault rows, independent skill watermarks, missing/duplicate catalogs, incomplete profession membership and missing swap skill evidence. Exact-commit verification passed in #994; live catalog scans remain outstanding.

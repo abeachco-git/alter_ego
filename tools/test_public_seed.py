@@ -41,6 +41,11 @@ reference_rows = {
     "specializations": [{"id": 1, "name": "Spec", "profession": "Guardian", "minor_traits": [1]}],
     "itemstats": [{"id": i, "name": "Stat " + str(i), "attributes": [{"attribute": "Power", "multiplier": 0.1, "value": 2}]} for i in range(1, 51)] + [{"id": 51, "name": ""}],
     "colors": [{"id": i, "name": "Dye " + str(i), "base_rgb": [1, 2, 3]} for i in range(100)],
+    "skins": [{"id": 42, "name": "Armor", "type": "Armor", "flags": ["ShowInWardrobe"], "restrictions": [],
+               "details": {"type": "Coat", "weight_class": "Light", "dye_slots": {"default": [{"material": "cloth"}, None]}}},
+              {"id": 43, "name": "", "type": "Weapon", "flags": [], "restrictions": []}],
+    "achievements": [{"id": 1, "name": "Achievement", "description": "", "requirement": "Do it", "type": "Default",
+                      "flags": [], "tiers": [{"count": 2, "points": 5}], "bits": [{"type": "Text", "text": "One"}]}],
 }
 for n, (dataset, entries) in enumerate(reference_rows.items()):
     first = stamp + 10 + n * 3
@@ -50,6 +55,10 @@ for n, (dataset, entries) in enumerate(reference_rows.items()):
         {"kind": "reference_batch", "dataset": dataset, "request_us": first + 1, "ids": expected, "rows": entries},
         {"kind": "reference_finish", "dataset": dataset, "request_us": first + 2, "index": expected},
     ])
+records.append({"kind": "achievement_groups", "request_us": stamp+40, "category_request_us": stamp+41,
+    "group_ids": ["group"], "category_ids": [1],
+    "groups": [{"id": "group", "name": "Group", "categories": [1]}],
+    "categories": [{"id": 1, "name": "Category", "icon": "icon", "achievements": [1]}]})
 
 
 def write(path, data):
@@ -61,8 +70,12 @@ with tempfile.TemporaryDirectory() as d:
     output = root / "valid"
     build(tool, output, lambda p: write(p, records))
     manifest = json.loads((output / "manifest.json").read_text())
-    assert not manifest["release_eligible"] and manifest["scope"] == "items-companions-professions-currencies-vault-references"
+    assert not manifest["release_eligible"] and manifest["scope"] == "public-reference-catalogs"
     assert hashlib.sha256((output / "public.db").read_bytes()).hexdigest() == manifest["sha256"]
+    assert manifest["coverage"]["skills"]["excluded_unnamed"] == [102]
+    assert manifest["coverage"]["skins"]["ids"] == [42,43]
+    assert manifest["coverage"]["achievement_groups"]["category_ids"] == [1]
+    assert manifest["coverage"]["items"]["closed_us"] == stamp+2
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT count(*) FROM public_item_index").fetchone() == (7,)
         assert db.execute("SELECT count(*) FROM native_item_flags").fetchone() == (7,)
@@ -86,16 +99,24 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT value FROM reference_specializations_minor_traits WHERE id=1").fetchone() == (1,)
         assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='public_stats'").fetchone() == (stamp//1000000,)
         assert json.loads(db.execute("SELECT formulas FROM reference_itemstats WHERE id=1").fetchone()[0])[0]["multiplier"] == 0.1
+        assert db.execute("SELECT name,catalog,fashion,dye_slot_count FROM skins WHERE id=42").fetchone() == ("Armor",1,0,1)
+        assert db.execute("SELECT name,catalog,fashion FROM skins WHERE id=43").fetchone() == ("",1,0)
+        assert db.execute("SELECT count(*) FROM achievement_names").fetchone() == (1,)
+        assert db.execute("SELECT max_count,total_ap FROM achievement_definitions WHERE id=1").fetchone() == (2,5)
+        assert db.execute("SELECT value FROM skin_dye_materials WHERE skin_id=42 ORDER BY ordinal").fetchall() == [("cloth",),("",)]
+        assert db.execute("SELECT achievement_id FROM achievement_category_members WHERE category_id=1").fetchone() == (1,)
+        assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'").fetchone() == (stamp//1000000,)
     for i, invalid in enumerate([records[:-1], [records[0], dict(records[1], rows=rows[:-1]), records[2]],
           [records[0], records[1], records[1], records[2]],
           [records[0], records[1], dict(records[2], index=ids[:-1])],
           records + [records[-1]],
           records[:4] + [dict(records[4], skills=[])] + records[5:],
           records[:5] + [dict(records[5], index=professions[:-1], rows=records[5]["rows"][:-1])] + records[6:],
-          records[:-1] + [dict(records[-1], index=[1, 2])],
+          records[:-1] + [dict(records[-1], category_ids=[1,2])],
+          records[:-1] + [dict(records[-1], groups=[{"id":"group","name":"Group","categories":[2]}])],
           records[:9] + [dict(records[9], rows=reference_rows["skills"][:-1])] + records[10:],
           records[:10] + [records[9]] + records[10:],
-          records[:-2] + [dict(records[-2], rows=[dict(reference_rows["colors"][0], base_rgb=[1, 2, 999])] + reference_rows["colors"][1:])] + records[-1:]]):
+          records[:21] + [dict(records[21], rows=[dict(reference_rows["colors"][0], base_rgb=[1, 2, 999])] + reference_rows["colors"][1:])] + records[22:]]):
         target = root / ("invalid" + str(i))
         try:
             build(tool, target, lambda p: write(p, invalid))

@@ -35,6 +35,7 @@ inline void StringCoverage(const Json& index,const Json& rows){
 class Catalogs {
     Database::Connection& db_;
     std::set<std::string> completed_;
+    Json coverage_=Json::object();
 public:
     explicit Catalogs(Database::Connection& db):db_(db){}
     void Store(const Json& record){
@@ -72,7 +73,9 @@ public:
             PublicCatalog::StoreObjectives(db_,PublicCatalog::ParseObjectives(rows),stamp/1000000);
         }else throw std::runtime_error("Unexpected seed catalog");
         tx.Commit();completed_.insert(kind);
+        coverage_[kind]={{"ids",index},{"request_us",stamp}};
     }
     bool Finished() const{return completed_.size()==5;}
+    const Json& Coverage() const{return coverage_;}
 };
 }

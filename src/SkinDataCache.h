@@ -69,21 +69,15 @@ inline std::string RootFromLegacySkinDirectory(const std::string& dir) {
 // Common metadata is stored once. Catalog and Fashion own their distinct
 // completeness flags and child fields. Missing values from a narrower
 // projection never erase known details from the other projection.
-inline bool WriteSkins(const std::string& root,SkinProjection projection,const SkinJson& rows,
-                       const SkinRequestStamps* stamps=nullptr,SkinJson* committed=nullptr) {
-    if(root.empty() || !rows.is_array() || rows.empty()) return false;
-    try {
-        std::lock_guard<std::mutex> lock(PublicCacheMutex());
-        const auto path=Storage::Paths(root).PublicCache();
-        std::filesystem::create_directories(path.parent_path());
-        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
-        
-            Database::Transaction tx(db);
-            const bool catalog=projection==SkinProjection::Catalog;
-            auto old=db.Prepare("SELECT common_verified_at,catalog_verified_at,dye_verified_at FROM skins WHERE id=?");
-            auto upsert=db.Prepare(R"SQL(
+// Shared transaction-level observation writer; readiness belongs to the caller.
+inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,const SkinJson& rows,
+                          const SkinRequestStamps* stamps=nullptr,SkinJson* committed=nullptr){
+    if(!rows.is_array()||rows.empty())throw std::runtime_error("Empty skin observations");
+    const bool catalog=projection==SkinProjection::Catalog;
+    auto old=db.Prepare("SELECT common_verified_at,catalog_verified_at,dye_verified_at FROM skins WHERE id=?");
+    auto upsert=db.Prepare(R"SQL(
     INSERT INTO skins(id,name,type,subtype,weight_class,rarity,icon,dye_slot_count,catalog,fashion,
-                      common_verified_at,catalog_verified_at,dye_verified_at)
+              common_verified_at,catalog_verified_at,dye_verified_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET
      name=CASE WHEN excluded.name<>'' AND (excluded.common_verified_at>skins.common_verified_at OR skins.name='' OR skins.common_verified_at=0) THEN excluded.name ELSE skins.name END,
@@ -99,54 +93,69 @@ inline bool WriteSkins(const std::string& root,SkinProjection projection,const S
      catalog_verified_at=MAX(skins.catalog_verified_at,excluded.catalog_verified_at),
      dye_verified_at=MAX(skins.dye_verified_at,excluded.dye_verified_at)
     )SQL");
-            auto flagsDelete=db.Prepare("DELETE FROM skin_flags WHERE skin_id=?");
-            auto flagsInsert=db.Prepare("INSERT INTO skin_flags VALUES(?,?,?)");
-            auto restrictionsDelete=db.Prepare("DELETE FROM skin_restrictions WHERE skin_id=?");
-            auto restrictionsInsert=db.Prepare("INSERT INTO skin_restrictions VALUES(?,?,?)");
-            auto dyesDelete=db.Prepare("DELETE FROM skin_dye_materials WHERE skin_id=?");
-            auto dyesInsert=db.Prepare("INSERT INTO skin_dye_materials VALUES(?,?,?)");
-            auto children=[](uint32_t id,const SkinJson& row,const char* key,
-                             Database::Statement& del,Database::Statement& put) {
-                if(!row.contains(key)) return;
-                const auto& values=row.at(key);
-                if(!values.is_array()) throw std::runtime_error("Invalid skin child list");
-                del.Bind(1,id);del.Execute();del.Reset();
-                int n=0;
-                for(const auto& value:values) {
-                    put.Bind(1,id);put.Bind(2,n++);put.Bind(3,value.get<std::string>());
-                    put.Execute();put.Reset();
-                }
-            };
-            auto merged=SkinJson::array();std::set<uint32_t> seen;
-            for(const auto& r:rows) {
-                const auto id=ReferenceId(r.at("id"));
-                if(!id||!seen.insert(id).second)throw std::runtime_error("Invalid or duplicate skin identity");
-                const int64_t stamp=stamps?stamps->at(id):0;
-                if(stamps&&stamp<=0)throw std::runtime_error("Invalid skin request stamp");
-                old.Bind(1,id);
-                const bool exists=old.Step();
-                const int64_t catalogStamp=exists?old.Integer(1):0,dyeStamp=exists?old.Integer(2):0;
-                if(exists)(void)old.Step();
-                old.Reset();
-                const bool catalogFields=catalog&&(!exists||catalogStamp==0||stamp>catalogStamp);
-                const bool knownDyes=r.contains("dye_slot_count")&&r.at("dye_slot_count").get<int>()>=0;
-                const bool dyeFields=knownDyes&&(!exists||dyeStamp==0||stamp>dyeStamp);
-                upsert.Bind(1,id);upsert.Bind(2,r.value("name",""));upsert.Bind(3,r.value("type",""));
-                upsert.Bind(4,r.value("subtype",""));upsert.Bind(5,r.value("weight_class",""));
-                upsert.Bind(6,r.value("rarity",""));upsert.Bind(7,r.value("icon",""));
-                const int dyes=r.value("dye_slot_count",-1);
-                if(dyes>=0&&dyes<=4&&dyeFields)upsert.Bind(8,dyes);else upsert.BindNull(8);
-                if(dyes>4||dyes< -1)throw std::runtime_error("Invalid skin dye count");
-                upsert.Bind(9,catalog);upsert.Bind(10,!catalog);
-                upsert.Bind(11,stamp);upsert.Bind(12,catalogFields?stamp:0);upsert.Bind(13,dyeFields?stamp:0);
-                upsert.Execute();upsert.Reset();
-                if(catalogFields) {
-                    children(id,r,"flags",flagsDelete,flagsInsert);
-                    children(id,r,"restrictions",restrictionsDelete,restrictionsInsert);
-                }
-                if(dyeFields)children(id,r,"dye_slot_materials",dyesDelete,dyesInsert);
-                if(committed)merged.push_back(CommittedSkin(db,id));
-            }
+    auto flagsDelete=db.Prepare("DELETE FROM skin_flags WHERE skin_id=?");
+    auto flagsInsert=db.Prepare("INSERT INTO skin_flags VALUES(?,?,?)");
+    auto restrictionsDelete=db.Prepare("DELETE FROM skin_restrictions WHERE skin_id=?");
+    auto restrictionsInsert=db.Prepare("INSERT INTO skin_restrictions VALUES(?,?,?)");
+    auto dyesDelete=db.Prepare("DELETE FROM skin_dye_materials WHERE skin_id=?");
+    auto dyesInsert=db.Prepare("INSERT INTO skin_dye_materials VALUES(?,?,?)");
+    auto children=[](uint32_t id,const SkinJson& row,const char* key,
+                     Database::Statement& del,Database::Statement& put) {
+        if(!row.contains(key)) return;
+        const auto& values=row.at(key);
+        if(!values.is_array()) throw std::runtime_error("Invalid skin child list");
+        del.Bind(1,id);del.Execute();del.Reset();
+        int n=0;
+        for(const auto& value:values) {
+            put.Bind(1,id);put.Bind(2,n++);put.Bind(3,value.get<std::string>());
+            put.Execute();put.Reset();
+        }
+    };
+    auto merged=SkinJson::array();std::set<uint32_t> seen;
+    for(const auto& r:rows) {
+        const auto id=ReferenceId(r.at("id"));
+        if(!id||!seen.insert(id).second)throw std::runtime_error("Invalid or duplicate skin identity");
+        const int64_t stamp=stamps?stamps->at(id):0;
+        if(stamps&&stamp<=0)throw std::runtime_error("Invalid skin request stamp");
+        old.Bind(1,id);
+        const bool exists=old.Step();
+        const int64_t catalogStamp=exists?old.Integer(1):0,dyeStamp=exists?old.Integer(2):0;
+        if(exists)(void)old.Step();
+        old.Reset();
+        const bool catalogFields=catalog&&(!exists||catalogStamp==0||stamp>catalogStamp);
+        const bool knownDyes=r.contains("dye_slot_count")&&r.at("dye_slot_count").get<int>()>=0;
+        const bool dyeFields=knownDyes&&(!exists||dyeStamp==0||stamp>dyeStamp);
+        upsert.Bind(1,id);upsert.Bind(2,r.value("name",""));upsert.Bind(3,r.value("type",""));
+        upsert.Bind(4,r.value("subtype",""));upsert.Bind(5,r.value("weight_class",""));
+        upsert.Bind(6,r.value("rarity",""));upsert.Bind(7,r.value("icon",""));
+        const int dyes=r.value("dye_slot_count",-1);
+        if(dyes>=0&&dyes<=4&&dyeFields)upsert.Bind(8,dyes);else upsert.BindNull(8);
+        if(dyes>4||dyes< -1)throw std::runtime_error("Invalid skin dye count");
+        upsert.Bind(9,catalog);upsert.Bind(10,!catalog);
+        upsert.Bind(11,stamp);upsert.Bind(12,catalogFields?stamp:0);upsert.Bind(13,dyeFields?stamp:0);
+        upsert.Execute();upsert.Reset();
+        if(catalogFields) {
+            children(id,r,"flags",flagsDelete,flagsInsert);
+            children(id,r,"restrictions",restrictionsDelete,restrictionsInsert);
+        }
+        if(dyeFields)children(id,r,"dye_slot_materials",dyesDelete,dyesInsert);
+        if(committed)merged.push_back(CommittedSkin(db,id));
+    }
+
+    if(committed)*committed=std::move(merged);
+}
+inline bool WriteSkins(const std::string& root,SkinProjection projection,const SkinJson& rows,
+                       const SkinRequestStamps* stamps=nullptr,SkinJson* committed=nullptr) {
+    if(root.empty() || !rows.is_array() || rows.empty()) return false;
+    try {
+        std::lock_guard<std::mutex> lock(PublicCacheMutex());
+        const auto path=Storage::Paths(root).PublicCache();
+        std::filesystem::create_directories(path.parent_path());
+        return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+        
+            Database::Transaction tx(db);
+            SkinJson merged;
+            StoreSkinRows(db,projection,rows,stamps,committed?&merged:nullptr);
             auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
             fresh.Bind(1,SkinDataset(projection));
             fresh.Bind(2,std::chrono::duration_cast<std::chrono::seconds>(

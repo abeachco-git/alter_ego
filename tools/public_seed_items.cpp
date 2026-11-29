@@ -1,6 +1,6 @@
 // Standalone native host tool. No addon, credential manager, HTTP or user
 // database input. NDJSON from the isolated public fetcher only.
-#include "../src/PublicSeedReferences.h"
+#include "../src/PublicSeedGroups.h"
 #include <fstream>
 #include <iostream>
 namespace fs=std::filesystem;
@@ -21,9 +21,10 @@ int main(int argc,char** argv){
         PublicSeed::Items builder(db);
         PublicSeed::Catalogs catalogs(db);
         PublicSeed::References references(db);
+        PublicSeed::Json groups;
         std::string line;size_t count=0;
         while(std::getline(in,line)){
-            if(++count>PublicSeed::MaxItems*6+17)throw std::runtime_error("Too many staged batches");
+            if(++count>PublicSeed::MaxItems*8+24)throw std::runtime_error("Too many staged batches");
             auto row=Untrusted::Parse(line,Untrusted::PublicApi);
             const auto kind=row.at("kind").get<std::string>();
             if(kind=="begin"&&count==1)builder.Begin(row.at("index"),row.at("market"),row.at("request_us").get<int64_t>());
@@ -31,11 +32,17 @@ int main(int argc,char** argv){
             else if(kind=="finish"&&!builder.Finished())builder.Finish(row);
             else if(builder.Finished()&&catalogs.Finished()&&kind.compare(0,10,"reference_")==0)references.Store(row);
             else if(builder.Finished()&&!catalogs.Finished())catalogs.Store(row);
+            else if(references.Finished()&&groups.is_null()&&kind=="achievement_groups")groups=PublicSeed::StoreGroups(db,row);
             else throw std::runtime_error("Unexpected staged observation");
         }
-        if(!in.eof()||(!builder.Finished()||!catalogs.Finished()||!references.Finished()))throw std::runtime_error("Incomplete observation stream");
+        if(!in.eof()||(!builder.Finished()||!catalogs.Finished()||!references.Finished()||groups.is_null()))throw std::runtime_error("Incomplete observation stream");
+        PublicSeed::VerifyLocalExclusions(db);
         db.Verify();
-        std::cout<<"Verified item rows: "<<db.Scalar("SELECT count(*) FROM public_item_index")<<"\n";
+        PublicSeed::Json coverage=references.Coverage();
+        coverage["items"]=builder.Coverage();
+        for(const auto& [key,value]:catalogs.Coverage().items())coverage[key]=value;
+        coverage["achievement_groups"]=groups;
+        std::cout<<coverage.dump()<<"\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<"Seed generation rejected: "<<e.what()<<"\n";return 1;}
 }

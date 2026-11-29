@@ -1,5 +1,7 @@
 #pragma once
 #include "PublicSeedCatalogs.h"
+#include "SkinDataCache.h"
+#include "AchievementDefinitionCore.h"
 namespace AlterEgo::PublicSeed {
 // One sequential catalog at a time: a complete opening/closing index,
 // bounded exact batches, and real observation watermarks. An unnamed
@@ -8,6 +10,7 @@ class References {
     using D=Cache::ReferenceDataset;
     Database::Connection& db_;
     std::set<std::string> completed_;
+    Json coverage_=Json::object();
     std::string active_;
     std::set<uint32_t> expected_,remaining_;
     std::set<uint32_t> named_;
@@ -47,7 +50,8 @@ public:
     explicit References(Database::Connection& db):db_(db){}
     void Store(const Json& record){
         const auto key=record.at("dataset").get<std::string>();
-        const auto d=Dataset(key);
+        const bool skins=key=="skins",achievements=key=="achievements";
+        const auto d=skins||achievements?D::Skills:Dataset(key);
         const auto kind=record.at("kind").get<std::string>();
         const auto stamp=RequestStamp(record);
         if(kind=="reference_begin"){
@@ -62,21 +66,31 @@ public:
             if(ids.size()>BatchLimit||!rows.is_array()||rows.size()!=ids.size())
                 throw std::runtime_error("Incomplete reference batch");
             auto pending=ids;auto observed=Json::array();
+            Json definitions=Json::object();Cache::SkinRequestStamps skinStamps;
             for(auto id:ids)if(!remaining_.count(id))throw std::runtime_error("Duplicate or unexpected reference batch");
             for(const auto& row:rows){
                 const auto id=Id(d,row.at("id"));
                 if(!pending.erase(id))throw std::runtime_error("Unexpected reference row");
-                if(row.at("name").get<std::string>().empty()){
-                    if(d==D::Dyes)throw std::runtime_error("Unnamed dye");
-                    continue;
+                if(skins){
+                    observed.push_back(Cache::SkinObservation(row));skinStamps.emplace(id,stamp);
+                }else if(achievements){
+                    auto definition=AchievementDefinitions::ParseApi(row);
+                    definitions[std::to_string(id)]=AchievementDefinitions::Encode(definition);
+                }else{
+                    if(row.at("name").get<std::string>().empty()){
+                        if(d==D::Dyes)throw std::runtime_error("Unnamed dye");
+                        continue;
+                    }
+                    observed.push_back(d==D::Dyes?DyeObservation(row):ReferenceObservation(d,row));
                 }
-                observed.push_back(d==D::Dyes?DyeObservation(row):ReferenceObservation(d,row));
                 named_.insert(id);
             }
             if(!pending.empty())throw std::runtime_error("Missing reference row");
-            if(!observed.empty()){
+            if(!observed.empty()||!definitions.empty()){
                 Database::Transaction tx(db_);
-                Cache::StoreReferenceObservations(db_,d,observed,stamp);
+                if(skins)Cache::StoreSkinRows(db_,Cache::SkinProjection::Catalog,observed,&skinStamps);
+                else if(achievements)Cache::StoreAchievementObservations(db_,definitions,stamp);
+                else Cache::StoreReferenceObservations(db_,d,observed,stamp);
                 tx.Commit();
             }
             for(auto id:ids)remaining_.erase(id);
@@ -87,7 +101,7 @@ public:
         // Runtime's separately fetched legend invocation records may
         // already exist. Require every named observation to be durable
         // and every stored ID to belong to the enumerated index.
-        auto q=db_.Prepare((std::string("SELECT id FROM ")+Table(d)).c_str());
+        auto q=db_.Prepare((std::string("SELECT id FROM ")+(skins?"skins":achievements?"achievement_definitions":Table(d))).c_str());
         auto missing=named_;
         while(q.Step()){
             auto id=static_cast<uint32_t>(q.Integer(0));
@@ -96,15 +110,27 @@ public:
         }
         if(!missing.empty())throw std::runtime_error("Missing durable reference");
         Database::Transaction tx(db_);
-        if(d==D::ItemStats){
+        if(skins){
+            PublicCatalog::Mark(db_,"skin_catalog",first_/1000000);
+            PublicCatalog::Mark(db_,"public_skins",first_/1000000);
+        }else if(achievements){
+            if(db_.Scalar("SELECT count(*) FROM achievement_names")!=static_cast<int64_t>(expected_.size()))
+                throw std::runtime_error("Incomplete achievement names");
+            PublicCatalog::Mark(db_,"ach_name_index_verified",stamp/1000000);
+        }else if(d==D::ItemStats){
             if(named_.size()<50)throw std::runtime_error("Incomplete named stat catalog");
             PublicCatalog::Mark(db_,"public_stats",first_/1000000);
         }else if(d==D::Dyes){
             if(named_.size()<100)throw std::runtime_error("Incomplete dye catalog");
             PublicCatalog::Mark(db_,"public_dyes",first_/1000000);
         }
-        tx.Commit();completed_.insert(key);active_.clear();
+        tx.Commit();
+        std::vector<uint32_t> excluded;
+        for(auto id:expected_)if(!named_.count(id))excluded.push_back(id);
+        coverage_[key]={{"ids",expected_},{"excluded_unnamed",excluded},{"opened_us",first_},{"closed_us",stamp}};
+        completed_.insert(key);active_.clear();
     }
-    bool Finished() const{return active_.empty()&&completed_.size()==5;}
+    bool Finished() const{return active_.empty()&&completed_.size()==7;}
+    const Json& Coverage() const{return coverage_;}
 };
 }

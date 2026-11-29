@@ -78,8 +78,9 @@ public:
         Cache::StoreCommerceMapping(db_,CommerceMapping::Encode(skins_,names_,vendors_),first_/1000000);
         PublicCatalog::Mark(db_,"public_item_discovery",stamp/1000000);
         PublicCatalog::Mark(db_,"public_upgrades",first_/1000000);
-        tx.Commit();finished_=true;
+        tx.Commit();last_=stamp;finished_=true;
     }
     bool Finished() const{return finished_;}
+    Json Coverage() const{return {{"ids",index_},{"opened_us",first_},{"closed_us",last_}};}
 };
 }

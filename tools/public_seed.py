@@ -92,7 +92,7 @@ def acquire(path):
             if not isinstance(expected, list) or not isinstance(final, list) or sorted(expected) != sorted(final):
                 raise ValueError("Public catalog index changed: " + kind)
             write(record)
-        for dataset in ("skills", "traits", "specializations", "itemstats", "colors"):
+        for dataset in ("skills", "traits", "specializations", "itemstats", "colors", "skins", "achievements"):
             path = "/v2/" + dataset + "?lang=en"
             allow_zero = dataset == "colors"
             stamp, initial = get(path)
@@ -106,6 +106,18 @@ def acquire(path):
             if index(final, allow_zero) != initial:
                 raise ValueError("Reference catalog index changed: " + dataset)
             write({"kind": "reference_finish", "dataset": dataset, "request_us": stamp, "index": initial})
+        group_path = "/v2/achievements/groups?lang=en"
+        category_path = "/v2/achievements/categories?lang=en"
+        _, group_ids = get(group_path)
+        group_stamp, groups = get(group_path + "&ids=all")
+        _, category_ids = get(category_path)
+        category_stamp, categories = get(category_path + "&ids=all")
+        _, group_final = get(group_path)
+        _, category_final = get(category_path)
+        if sorted(group_ids) != sorted(group_final) or sorted(category_ids) != sorted(category_final):
+            raise ValueError("Achievement group/category index changed")
+        write({"kind": "achievement_groups", "request_us": group_stamp, "category_request_us": category_stamp,
+               "group_ids": group_ids, "category_ids": category_ids, "groups": groups, "categories": categories})
 
 
 def digest(path):
@@ -126,12 +138,14 @@ def build(tool, destination, fetch=acquire):
         candidate = work / "candidate"
         candidate.mkdir()
         db = candidate / "public.db"
-        subprocess.run([str(tool.absolute()), str(staged), str(db)], check=True)
+        result = subprocess.run([str(tool.absolute()), str(staged), str(db)], check=True, stdout=subprocess.PIPE, text=True)
+        coverage = json.loads(result.stdout)
         if not 0 < db.stat().st_size <= MAX_STAGE or any((candidate / ("public.db" + suffix)).exists() for suffix in ("-wal", "-shm", "-journal")):
             raise ValueError("Invalid standalone seed candidate")
-        manifest = {"format": 1, "scope": "items-companions-professions-currencies-vault-references", "release_eligible": False,
+        manifest = {"format": 1, "scope": "public-reference-catalogs", "release_eligible": False,
                     "source": BASE, "language": "en", "sha256": digest(db),
-                    "bytes": db.stat().st_size, "observations_sha256": digest(staged)}
+                    "bytes": db.stat().st_size, "observations_sha256": digest(staged),
+                    "coverage": coverage, "profession_schema": "2019-12-19T00:00:00.000Z"}
         (candidate / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         candidate.rename(destination)
 
