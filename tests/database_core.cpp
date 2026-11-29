@@ -1416,13 +1416,19 @@ int case_database_core(int, char**) {
         assert(Cache::ReadItems(root,D::Aliases)->at("Old item spelling")==12);
         // Name-only Commerce records must never look like fetched details.
         assert(Cache::ReadItems(root,D::Details)->size()==1);
+        // Use a separate store for promotion so the shared diagnostics
+        // fixture below still exercises one full and one partial item.
+        const auto promotionRoot=(temp.dir/"commerce-name-promotion").u8string();
+        assert(Cache::WriteItems(promotionRoot,D::Details,details,100));
+        assert(Cache::WriteCommerceMapping(promotionRoot,map));
+        assert(Cache::WriteCommerceMapping(promotionRoot,blankMap,&newestName,&canonicalNames));
         auto full=details;full[0]["id"]=12;full[0]["name"]="";
-        assert(Cache::WriteItems(root,D::Details,full,400));
+        assert(Cache::WriteItems(promotionRoot,D::Details,full,400));
         Cache::ItemRequestStamps newerPartial{{12,500}};
-        assert(Cache::WriteCommerceMapping(root,map,&newerPartial,&canonicalNames));
-        assert(canonicalNames.at("12")==""&&Cache::ReadItems(root,D::Details)->size()==2);
+        assert(Cache::WriteCommerceMapping(promotionRoot,map,&newerPartial,&canonicalNames));
+        assert(canonicalNames.at("12")==""&&Cache::ReadItems(promotionRoot,D::Details)->size()==2);
         {
-            Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+            Cache::PublicCacheConnection db(AlterEgo::Storage::Paths(promotionRoot).PublicCache().u8string(),DB::Connection::OpenMode::Existing);
             auto q=db.Prepare("SELECT partial_name_us,verified_at,complete FROM reference_items WHERE id=12");
             assert(q.Step()&&q.IsNull(0)&&q.Integer(1)==400&&q.Integer(2)==1);
         }
