@@ -94,7 +94,7 @@ Retain meaningful fields already received, including unused fields, with exact p
 
 ### Work package 2 — Additional public definitions (17I.3, public)
 
-- [ ] Extend the same bounded typed repository for home instance nodes/cats, homestead decorations/glyphs, material categories and daily crafting cooldown definitions; support numeric/string identities and ordered typed collections without imposing a universal name field on endpoints that do not report one.
+- [ ] Extend the same bounded typed repository for the remaining homestead decoration and material category definitions.
 - [ ] Implement richer typed mastery definitions/levels and recipes (disciplines, flags, typed ingredients, guild ingredients and other reported fields). Use specialized typed records where the generic repository is insufficient; do not invent field values or conflate account and character recipe unlocks.
 - [ ] Design/test demand-qualified runtime acquisition for all approved additional public definitions, including mount types/skins, gliders and minis (their codecs/storage/offline seed parity already exist). Use existing public repository, exact coverage, request-start stamps, coalescing, stagger, retries, cancellation and manual override. Explicit infrequent cadence per dataset; no separate polling scheduler. Confirm endpoint/schema evidence before activation; use the existing public endpoint samples in Architecture and do not start a live seed scan.
 

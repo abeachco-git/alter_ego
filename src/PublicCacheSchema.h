@@ -250,17 +250,18 @@ CREATE TABLE public_pet_skills(pet_id INTEGER NOT NULL REFERENCES public_pets(id
 CREATE TABLE public_legend_utilities(code INTEGER NOT NULL REFERENCES public_legends(code) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL CHECK(ordinal>=0),skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 1 AND 4294967295),
     PRIMARY KEY(code,ordinal)) STRICT;
-CREATE TABLE public_additional_snapshots(dataset TEXT PRIMARY KEY CHECK(dataset IN ('mount_types','mount_skins','gliders','minis','outfits','titles','novelties','jadebots','skiffs','finishers','mailcarriers','emotes','home_nodes','home_cats','homestead_glyphs','dailycrafting')),observed_us INTEGER NOT NULL CHECK(observed_us>0)) STRICT;
+CREATE TABLE public_additional_snapshots(dataset TEXT PRIMARY KEY CHECK(dataset IN ('mount_types','mount_skins','gliders','minis','outfits','titles','novelties','jadebots','skiffs','finishers','mailcarriers','emotes','home_nodes','home_cats','homestead_glyphs','dailycrafting','homestead_decorations','materials','masteries','recipes')),observed_us INTEGER NOT NULL CHECK(observed_us>0)) STRICT;
 CREATE TABLE public_additional_definitions(dataset TEXT NOT NULL REFERENCES public_additional_snapshots ON DELETE CASCADE,id TEXT NOT NULL CHECK(length(id) BETWEEN 1 AND 128),PRIMARY KEY(dataset,id)) STRICT;
 CREATE TABLE public_additional_values(dataset TEXT NOT NULL,id TEXT NOT NULL,
-    field TEXT NOT NULL CHECK(field IN ('name','description','icon','order','mount','default_skin','item_id','skills','skins','dye_slots','unlock_items','default_dyes','achievement','achievements','slot','unlock_item','unlock_details','flags','commands','hint')),
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN -1 AND 4095),kind TEXT NOT NULL CHECK(kind IN ('null','text','number','array','pair')),
+    field TEXT NOT NULL CHECK(field IN ('name','description','icon','order','mount','default_skin','item_id','skills','skins','dye_slots','unlock_items','default_dyes','achievement','achievements','slot','unlock_item','unlock_details','flags','commands','hint','max_count','categories','items','region','requirement','background','levels','levels.name','levels.description','levels.instruction','levels.icon','levels.point_cost','levels.exp_cost','type','output_item_id','output_item_count','output_upgrade_id','time_to_craft_ms','disciplines','min_rating','ingredients','ingredients.type','ingredients.id','ingredients.count','guild_ingredients','guild_ingredients.upgrade_id','guild_ingredients.count','chat_link')),
+    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN -1 AND 4095),kind TEXT NOT NULL CHECK(kind IN ('null','text','number','array','pair','object')),
     number_value INTEGER CHECK(number_value BETWEEN 0 AND 4294967295),text_value TEXT CHECK(length(text_value)<=8192),present_mask INTEGER NOT NULL CHECK(present_mask BETWEEN 0 AND 3),
     CHECK((kind='null' AND number_value IS NULL AND text_value IS NULL AND present_mask=0)
        OR (kind='text' AND number_value IS NULL AND text_value IS NOT NULL AND present_mask=0)
        OR (kind='number' AND number_value IS NOT NULL AND text_value IS NULL AND present_mask=0)
        OR (kind='array' AND ordinal=-1 AND number_value BETWEEN 0 AND 4096 AND number_value IS NOT NULL AND text_value IS NULL AND present_mask=0)
-       OR (kind='pair' AND ordinal>=0 AND ((present_mask&1)<>0 OR number_value IS NULL) AND ((present_mask&2)<>0 OR text_value IS NULL))),
+       OR (kind='pair' AND ordinal>=0 AND ((present_mask&1)<>0 OR number_value IS NULL) AND ((present_mask&2)<>0 OR text_value IS NULL))
+       OR (kind='object' AND ordinal>=0 AND number_value IS NULL AND text_value IS NULL AND present_mask=0)),
     PRIMARY KEY(dataset,id,field,ordinal),FOREIGN KEY(dataset,id) REFERENCES public_additional_definitions ON DELETE CASCADE) STRICT;
 CREATE INDEX achievement_name_search ON achievement_names(name COLLATE NOCASE);
 CREATE INDEX achievement_member_lookup ON achievement_category_members(achievement_id);

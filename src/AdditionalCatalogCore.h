@@ -7,9 +7,9 @@
 #include <algorithm>
 namespace AlterEgo::AdditionalCatalog {
 using Json=nlohmann::json;
-inline constexpr std::array<const char*,16> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots","skiffs","finishers","mailcarriers","emotes","home_nodes","home_cats","homestead_glyphs","dailycrafting"}};
+inline constexpr std::array<const char*,20> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots","skiffs","finishers","mailcarriers","emotes","home_nodes","home_cats","homestead_glyphs","dailycrafting","homestead_decorations","materials","masteries","recipes"}};
 inline bool Supported(const std::string& d){return std::find(Datasets.begin(),Datasets.end(),d)!=Datasets.end();}
-enum class Shape {Number,Text,Numbers,Texts,Skills,Dyes};
+enum class Shape {Number,Text,Numbers,Texts,Skills,Dyes,Levels,Ingredients,GuildIngredients};
 using Rules=std::map<std::string,Shape>;
 inline const Rules& Fields(const std::string& d){
     static const Rules types{{"name",Shape::Text},{"default_skin",Shape::Number},{"skills",Shape::Skills},{"skins",Shape::Numbers}};
@@ -28,6 +28,14 @@ inline const Rules& Fields(const std::string& d){
     static const Rules homeCats{{"hint",Shape::Text}};
     static const Rules homesteadGlyphs{{"item_id",Shape::Number},{"slot",Shape::Text}};
     static const Rules dailyCrafting{};
+    static const Rules decorations{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"max_count",Shape::Number},{"categories",Shape::Numbers}};
+    static const Rules materials{{"name",Shape::Text},{"order",Shape::Number},{"items",Shape::Numbers}};
+    static const Rules masteries{{"name",Shape::Text},{"region",Shape::Text},{"requirement",Shape::Text},{"order",Shape::Number},{"background",Shape::Text},{"levels",Shape::Levels}};
+    static const Rules recipes{{"type",Shape::Text},{"output_item_id",Shape::Number},{"output_item_count",Shape::Number},{"output_upgrade_id",Shape::Number},{"time_to_craft_ms",Shape::Number},{"disciplines",Shape::Texts},{"min_rating",Shape::Number},{"flags",Shape::Texts},{"ingredients",Shape::Ingredients},{"guild_ingredients",Shape::GuildIngredients},{"chat_link",Shape::Text}};
+    if(d=="homestead_decorations")return decorations;
+    if(d=="materials")return materials;
+    if(d=="masteries")return masteries;
+    if(d=="recipes")return recipes;
     if(d=="home_nodes")return homeNodes;
     if(d=="home_cats")return homeCats;
     if(d=="homestead_glyphs")return homesteadGlyphs;
@@ -45,6 +53,16 @@ inline const Rules& Fields(const std::string& d){
     if(d=="gliders")return gliders;
     if(d=="minis")return minis;
     throw std::runtime_error("Unknown additional public catalog");
+}
+inline bool Structured(Shape shape){return shape==Shape::Levels||shape==Shape::Ingredients||shape==Shape::GuildIngredients;}
+inline const Rules& MemberFields(Shape shape){
+    static const Rules levels{{"name",Shape::Text},{"description",Shape::Text},{"instruction",Shape::Text},{"icon",Shape::Text},{"point_cost",Shape::Number},{"exp_cost",Shape::Number}};
+    static const Rules ingredients{{"type",Shape::Text},{"id",Shape::Number},{"count",Shape::Number}};
+    static const Rules guildIngredients{{"upgrade_id",Shape::Number},{"count",Shape::Number}};
+    if(shape==Shape::Levels)return levels;
+    if(shape==Shape::Ingredients)return ingredients;
+    if(shape==Shape::GuildIngredients)return guildIngredients;
+    throw std::runtime_error("Invalid structured catalog field");
 }
 inline std::string Text(const Json& v){
     if(!v.is_string()||v.get_ref<const std::string&>().size()>8192||v.get_ref<const std::string&>().find('\0')!=std::string::npos)throw std::runtime_error("Invalid catalog text");
@@ -85,9 +103,26 @@ inline Value Pair(const std::string& field,int64_t ordinal,Shape shape,const Jso
     if(j.contains(n)){v.mask|=1;if(!j.at(n).is_null())v.number=Number(j.at(n));}
     if(j.contains(t)){v.mask|=2;if(!j.at(t).is_null())v.text=Text(j.at(t));}return v;
 }
+inline void ObjectMember(std::vector<Value>& out,const std::string& field,int64_t ordinal,Shape shape,const Json& j){
+    if(j.is_null()){out.push_back(Scalar(field,ordinal,Shape::Number,j));return;}
+    if(!j.is_object())throw std::runtime_error("Invalid structured catalog member");
+    const auto& rules=MemberFields(shape);
+    if(shape==Shape::Levels&&(!j.contains("name")||!j.at("name").is_string()))throw std::runtime_error("Invalid mastery level name");
+    if(shape==Shape::Ingredients&&(!j.contains("type")||Text(j.at("type")).empty()||!j.contains("id")||!Number(j.at("id"))||!j.contains("count")||!Number(j.at("count"))))
+        throw std::runtime_error("Invalid typed recipe ingredient");
+    if(shape==Shape::GuildIngredients&&(!j.contains("upgrade_id")||!Number(j.at("upgrade_id"))||!j.contains("count")||!Number(j.at("count"))))
+        throw std::runtime_error("Invalid guild recipe ingredient");
+    out.push_back({field,ordinal,"object",{},{},0});
+    for(const auto& [key,value]:j.items()){
+        const auto it=rules.find(key);
+        if(it==rules.end())throw std::runtime_error("Unknown structured catalog member field");
+        out.push_back(Scalar(field+"."+key,ordinal,it->second,value));
+    }
+}
 inline Definition Project(const std::string& d,const Json& row){
     const auto& rules=Fields(d);
     if(!row.is_object()||(rules.count("name")&&(!row.contains("name")||!row.at("name").is_string())))throw std::runtime_error("Invalid catalog definition");
+    if(d=="recipes"&&(!row.contains("type")||Text(row.at("type")).empty()))throw std::runtime_error("Invalid recipe type");
     Definition out{Id(d,row.at("id")),{}};
     for(const auto& [field,j]:row.items()){
         if(field=="id")continue;
@@ -99,9 +134,14 @@ inline Definition Project(const std::string& d,const Json& row){
         out.values.push_back({field,-1,"array",static_cast<int64_t>(j.size()),{},0});
         int64_t ordinal=0;for(const auto& m:j){
             if(shape==Shape::Numbers||shape==Shape::Texts)out.values.push_back(Scalar(field,ordinal++,shape==Shape::Texts?Shape::Text:Shape::Number,m));
+            else if(Structured(shape))ObjectMember(out.values,field,ordinal++,shape,m);
             else out.values.push_back(Pair(field,ordinal++,shape,m));
         }
-    }return out;
+        if(out.values.size()>20000)throw std::runtime_error("Catalog definition too large");
+    }
+    // Nested members share a stable field/ordinal order with the SQLite reader.
+    std::sort(out.values.begin(),out.values.end(),[](const Value& a,const Value& b){return a.field==b.field?a.ordinal<b.ordinal:a.field<b.field;});
+    return out;
 }
 inline std::vector<Definition> ProjectCatalog(const std::string& d,const Json& index,const Json& rows){
     auto remaining=Index(d,index);if(!rows.is_array()||rows.size()!=remaining.size())throw std::runtime_error("Incomplete catalog coverage");
@@ -116,6 +156,17 @@ inline Json Decode(const std::string& d,const Definition& def){
         throw std::runtime_error("Invalid stored scalar");
     };
     for(const auto& v:def.values){
+        const auto split=v.field.find('.');
+        if(split!=std::string::npos){
+            const auto parent=v.field.substr(0,split),member=v.field.substr(split+1);
+            const auto rule=rules.find(parent);
+            if(rule==rules.end()||!Structured(rule->second)||!MemberFields(rule->second).count(member)||!counts.count(parent)||v.ordinal<0||v.ordinal>=counts.at(parent)||v.ordinal>=static_cast<int64_t>(row.at(parent).size()))
+                throw std::runtime_error("Invalid stored structured field");
+            auto& object=row.at(parent).at(static_cast<size_t>(v.ordinal));
+            if(!object.is_object()||object.contains(member))throw std::runtime_error("Invalid stored structured member");
+            object[member]=scalar(v);
+            continue;
+        }
         auto rule=rules.find(v.field);if(rule==rules.end())throw std::runtime_error("Unknown stored field");
         if(v.ordinal==-1){
             if(row.contains(v.field))throw std::runtime_error("Duplicate stored field");
@@ -129,6 +180,9 @@ inline Json Decode(const std::string& d,const Definition& def){
                 if(v.mask&1)m[rule->second==Shape::Skills?"id":"color_id"]=v.number?Json(*v.number):Json(nullptr);
                 if(v.mask&2)m[rule->second==Shape::Skills?"slot":"material"]=v.text?Json(*v.text):Json(nullptr);
                 row[v.field].push_back(std::move(m));
+            }else if(v.kind=="object"){
+                if(!Structured(rule->second)||v.number||v.text||v.mask)throw std::runtime_error("Invalid stored object marker");
+                row[v.field].push_back(Json::object());
             }else row[v.field].push_back(scalar(v));
         }
     }

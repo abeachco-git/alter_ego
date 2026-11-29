@@ -85,10 +85,29 @@ def acquire(path):
             ("mailcarriers", "mailcarriers", ""), ("emotes", "emotes", ""),
             ("home_nodes", "home/nodes", ""), ("home_cats", "home/cats", ""),
             ("homestead_glyphs", "homestead/glyphs", ""), ("dailycrafting", "dailycrafting", ""),
+            ("homestead_decorations", "homestead/decorations", ""), ("materials", "materials", ""),
+            ("masteries", "masteries", ""), ("recipes", "recipes", "&v=2022-03-09T02:00:00.000Z"),
         ):
             path = "/v2/" + endpoint + "?lang=en"
             _, expected = get(path + version)
-            stamp, rows = get(path + "&ids=all" + version)
+            if kind == "recipes":
+                # The old recipe schema omits currency-bearing recipes. A single
+                # source-qualified snapshot uses the earliest batch start.
+                expected = index(expected)
+                rows, stamp, staged_bytes = [], None, 0
+                for start in range(0, len(expected), BATCH):
+                    batch_ids = expected[start:start+BATCH]
+                    batch_stamp, batch = get(path + "&ids=" + ",".join(map(str, batch_ids)) + version)
+                    if not isinstance(batch, list) or len(batch) != len(batch_ids):
+                        raise ValueError("Incomplete recipe batch")
+                    staged_bytes += len(json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode())
+                    if staged_bytes > MAX_BYTES:
+                        raise ValueError("Recipe snapshot exceeds bound")
+                    if stamp is None:
+                        stamp = batch_stamp
+                    rows.extend(batch)
+            else:
+                stamp, rows = get(path + "&ids=all" + version)
             record = {"kind": kind, "request_us": stamp, "index": expected, "rows": rows}
             if kind == "legends":
                 swaps = index(sorted({row["swap"] for row in rows}))

@@ -970,6 +970,25 @@ int case_database_core(int, char**) {
         assert(db.Scalar("SELECT count(*) FROM public_additional_values WHERE dataset IN ('home_nodes','dailycrafting')")==0);
         auto invented=sparse.at("dailycrafting");invented[0]["name"]="fake";
         bad=false;try{(void)A::Project("dailycrafting",invented[0]);}catch(...){bad=true;}assert(bad);
+        const std::map<std::string,A::Json> rich{
+            {"homestead_decorations",A::Json::parse(R"([{"id":22,"name":"Decoration","max_count":0,"categories":[5,2]}])")},
+            {"materials",A::Json::parse(R"([{"id":23,"name":"","order":0,"items":[15,16]}])")},
+            {"masteries",A::Json::parse(R"([{"id":24,"name":"Mastery","region":"Tyria","levels":[{"name":"","point_cost":0,"description":null},{"name":"Second","exp_cost":1000,"instruction":""}]}])")},
+            {"recipes",A::Json::parse(R"([{"id":25,"type":"Component","output_item_id":42,"output_item_count":1,"output_upgrade_id":0,"disciplines":["Chef","Scribe"],"flags":[],"ingredients":[{"type":"Item","id":42,"count":2},{"type":"Currency","id":42,"count":3},{"type":"GuildUpgrade","id":42,"count":4}],"guild_ingredients":[{"upgrade_id":5,"count":2}]}])")}
+        };
+        for(const auto& [dataset,definitions]:rich){
+            const auto ids=A::Json::array({definitions.at(0).at("id")});
+            {DB::Transaction tx(db);assert(A::Store(db,dataset,ids,definitions,106));tx.Commit();}
+            A::Verify(db,dataset,ids,106);
+            assert(A::Decode(dataset,A::Read(db,dataset).definitions.at(0))==definitions.at(0));
+            {DB::Transaction tx(db);assert(!A::Store(db,dataset,ids,definitions,105));tx.Commit();}
+        }
+        const auto recipeIds=A::Json::array({25});
+        auto wrongRecipe=rich.at("recipes");wrongRecipe[0]["ingredients"][1].erase("type");
+        bad=false;try{DB::Transaction tx(db);A::Store(db,"recipes",recipeIds,wrongRecipe,107);tx.Commit();}catch(...){bad=true;}assert(bad);
+        A::Verify(db,"recipes",recipeIds,106);
+        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.type' AND ordinal=1");bad=false;try{A::Verify(db,"recipes",recipeIds,106);}catch(...){bad=true;}assert(bad);}
+        A::Verify(db,"recipes",recipeIds,106);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
         assert(A::Read(db,"gliders").stamp==0&&db.Scalar("SELECT count(*) FROM public_additional_values")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");

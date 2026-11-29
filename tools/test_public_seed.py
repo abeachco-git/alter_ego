@@ -87,6 +87,10 @@ additional_records = [
     {"kind": "home_cats", "request_us": stamp+9, "index": [20, 21], "rows": [{"id": 20, "hint": ""}, {"id": 21, "hint": None}]},
     {"kind": "homestead_glyphs", "request_us": stamp+9, "index": ["glyph-a"], "rows": [{"id": "glyph-a", "item_id": 18, "slot": "logging"}]},
     {"kind": "dailycrafting", "request_us": stamp+9, "index": ["recipe-cooldown"], "rows": [{"id": "recipe-cooldown"}]},
+    {"kind": "homestead_decorations", "request_us": stamp+9, "index": [22], "rows": [{"id": 22, "name": "Decoration", "description": "", "max_count": 0, "categories": [5, 2]}]},
+    {"kind": "materials", "request_us": stamp+9, "index": [23], "rows": [{"id": 23, "name": "", "order": 0, "items": [15, 16]}]},
+    {"kind": "masteries", "request_us": stamp+9, "index": [24], "rows": [{"id": 24, "name": "Mastery", "region": "Tyria", "levels": [{"name": "", "point_cost": 0, "description": None}, {"name": "Second", "exp_cost": 1000, "instruction": ""}]}]},
+    {"kind": "recipes", "request_us": stamp+9, "index": [25], "rows": [{"id": 25, "type": "Component", "output_item_id": 42, "output_item_count": 1, "output_upgrade_id": 0, "time_to_craft_ms": 1000, "disciplines": ["Chef", "Scribe"], "min_rating": 0, "flags": ["AutoLearned"], "ingredients": [{"type": "Item", "id": 42, "count": 2}, {"type": "Currency", "id": 42, "count": 3}, {"type": "GuildUpgrade", "id": 42, "count": 4}], "guild_ingredients": [{"upgrade_id": 5, "count": 2}], "chat_link": ""}]},
 ]
 def write(path, data, additional=additional_records):
     data = list(data)
@@ -111,7 +115,7 @@ with tempfile.TemporaryDirectory() as d:
     assert manifest["coverage"]["achievement_groups"]["category_ids"] == [1]
     assert manifest["coverage"]["items"]["closed_us"] == stamp+2
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
-        assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (20,)
+        assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (24,)
         assert db.execute("SELECT number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=0").fetchone() == (7,"MountAbility1",3)
         assert db.execute("SELECT kind,number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_skins' AND field='dye_slots' AND ordinal=1").fetchone() == ("pair",0,"cloth",3)
         assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='gliders' AND field='unlock_items' ORDER BY id").fetchall() == [("array",0),("null",None)]
@@ -131,6 +135,13 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='homestead_glyphs' AND field='item_id'").fetchone() == (18,)
         assert db.execute("SELECT id FROM public_additional_definitions WHERE dataset='dailycrafting'").fetchone() == ("recipe-cooldown",)
         assert db.execute("SELECT count(*) FROM public_additional_values WHERE dataset IN ('home_nodes','dailycrafting')").fetchone() == (0,)
+        assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='homestead_decorations' AND field='categories' AND ordinal>=0 ORDER BY ordinal").fetchall() == [(5,), (2,)]
+        assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='materials' AND field='items' AND ordinal>=0 ORDER BY ordinal").fetchall() == [(15,), (16,)]
+        assert db.execute("SELECT kind,text_value FROM public_additional_values WHERE dataset='masteries' AND field='levels.name' ORDER BY ordinal").fetchall() == [("text",""),("text","Second")]
+        assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='masteries' AND field='levels.point_cost'").fetchone() == (0,)
+        assert db.execute("SELECT text_value FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.type' ORDER BY ordinal").fetchall() == [("Item",),("Currency",),("GuildUpgrade",)]
+        assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.id' ORDER BY ordinal").fetchall() == [(42,), (42,), (42,)]
+        assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='recipes' AND field='guild_ingredients.upgrade_id'").fetchone() == (5,)
         assert db.execute("SELECT count(*) FROM public_item_index").fetchone() == (7,)
         assert db.execute("SELECT count(*) FROM native_item_flags").fetchone() == (7,)
         item_metadata = json.loads(db.execute("SELECT optional_metadata FROM reference_items WHERE id=6").fetchone()[0])
@@ -227,6 +238,10 @@ with tempfile.TemporaryDirectory() as d:
         "DELETE FROM public_additional_values WHERE dataset='emotes' AND id='dance' AND field='commands' AND ordinal=0",
         "DELETE FROM public_additional_definitions WHERE dataset='home_nodes' AND id='node-b'",
         "INSERT INTO public_additional_values VALUES('dailycrafting','recipe-cooldown','name',-1,'text',NULL,'fake',0)",
+        "DELETE FROM public_additional_values WHERE dataset='masteries' AND field='levels.name' AND ordinal=0",
+        "DELETE FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.type' AND ordinal=1",
+        "UPDATE public_additional_values SET ordinal=3 WHERE dataset='recipes' AND field='ingredients.count' AND ordinal=1",
+        "UPDATE public_additional_values SET kind='null' WHERE dataset='recipes' AND field='ingredients' AND ordinal=0",
         "UPDATE public_additional_values SET field='mount' WHERE dataset='gliders' AND field='description'",
         "CREATE TABLE hidden_private(id INTEGER PRIMARY KEY)",
         "CREATE TRIGGER injected AFTER INSERT ON native_currencies BEGIN SELECT 1; END",
