@@ -673,24 +673,29 @@ int case_database_core(int, char**) {
         namespace Storage = AlterEgo::Storage;
         const auto root = temp.dir.u8string();
         const Storage::Paths paths(root);
-        const auto legacy = paths.base/"settings.json";
-        const std::string original = R"({"show_age":true})";
+        const auto experimental=paths.base/"character_activity.json";
+        Storage::WriteMigrationBytes(experimental,"{}");
+        const auto canonical=Storage::CanonicalFile(root,"character_activity.json");
+        assert(canonical==(paths.ConfigDirectory()/"character_activity.json").u8string());
+        assert(!std::filesystem::exists(std::filesystem::u8path(canonical))&&Storage::ReadMigrationBytes(experimental)=="{}");
+        const auto legacy = paths.base/"login_times.json";
+        const std::string original = R"({"Hero":123})";
         Storage::WriteMigrationBytes(legacy,original);
-        const auto moved = Storage::Resolve(root,"settings.json");
-        assert(moved == (paths.ConfigDirectory()/"settings.json").u8string());
+        const auto moved = Storage::OriginalLoginHistoryPath(root);
+        assert(moved == (paths.LibraryDirectory()/"login_times.json").u8string());
         assert(Storage::ReadMigrationBytes(std::filesystem::u8path(moved)) == original);
         assert(!std::filesystem::exists(legacy));
-        Storage::WriteMigrationBytes(std::filesystem::u8path(moved),R"({"show_age":false})");
+        Storage::WriteMigrationBytes(std::filesystem::u8path(moved),R"({"Hero":456})");
         Storage::WriteMigrationBytes(legacy,original);
-        assert(Storage::Resolve(root,"settings.json") == moved);
-        assert(Storage::ReadMigrationBytes(std::filesystem::u8path(moved)) == R"({"show_age":false})");
+        assert(Storage::OriginalLoginHistoryPath(root) == moved);
+        assert(Storage::ReadMigrationBytes(std::filesystem::u8path(moved)) == R"({"Hero":456})");
         assert(Storage::ReadMigrationBytes(legacy) == original);
         bool archived=false;
         for (const auto& entry:std::filesystem::directory_iterator(paths.Migration()))
-            if (std::filesystem::exists(entry.path()/"settings.json"))
-                archived |= Storage::ReadMigrationBytes(entry.path()/"settings.json")==original;
+            if (std::filesystem::exists(entry.path()/"login_times.json"))
+                archived |= Storage::ReadMigrationBytes(entry.path()/"login_times.json")==original;
         assert(archived);
-        const auto pinned=Storage::Resolve(root,"ach_tracked.json");
+        const auto pinned=Storage::CanonicalFile(root,"ach_tracked.json");
         assert(pinned==(paths.LibraryDirectory()/"ach_tracked.json").u8string());
         Storage::WriteMigrationBytes(std::filesystem::u8path(pinned),R"({"pinned":[7]})");
         std::filesystem::remove_all(paths.CacheDirectory());

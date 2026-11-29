@@ -177,7 +177,9 @@ int case_native_migration(int,char**) {
     assert(!store.Open(malformed.u8string(),error));
     assert(!fs::exists(Native::Paths(malformed.u8string()).Library()));
     const auto v3=scratch.dir/"experimental";Write(v3/"loadouts_v3.json","{}");
-    assert(!store.Open(v3.u8string(),error));assert(error.find("Experimental v3")!=std::string::npos);
+    assert(store.Open(v3.u8string(),error));assert(store.Read(snapshot,error));
+    assert(snapshot.loadouts.loadouts.empty()&&Read(v3/"loadouts_v3.json")=="{}");
+    assert(store.Close());
     const auto orphan=scratch.dir/"orphan";Native::Paths orphanPaths(orphan.u8string());
     Write(orphanPaths.Library().u8string()+"-wal","recoverable");
     assert(!store.Open(orphan.u8string(),error));

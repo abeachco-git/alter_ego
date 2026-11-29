@@ -27,7 +27,6 @@ inline const std::map<std::string,Fields>& Schema(){
         add(g,'s',{"fast_load_mode"});add(g,'U',{"wallet_pins","wallet_favorites"});
         add(g,'S',{"inventory_expanded_groups","guild_expanded_groups"});
         add(g,'o',{"font"});add(g,'i',{"font.face"});add(g,'s',{"font.path"});add(g,'r',{"font.px"});
-        add(g,'x',{"character_loadout_expectations"});
         g="session.json";
         add(g,'i',{"main_tab","detail_tab","equip_tab","build_tab","compare_build_tab","compare_equip_tab","skin_active_tab","skin_view_mode","lib_filter"});
         add(g,'u',{"skin_selected_id"});add(g,'b',{"compare_manual","skin_show_owned","skin_show_unowned"});
@@ -41,7 +40,9 @@ inline const std::map<std::string,Fields>& Schema(){
         add(g,'S',{"skin_filters.category","skin_filters.weight","skin_filters.slot","skin_filters.weapon","skin_filters.rarity"});
         add(g,'x',{"legacy_selected_character"});
         g="char_sort.json";add(g,'i',{"sort_mode"});add(g,'b',{"sort_ascending"});
-        add(g,'x',{"legacy_custom_order","custom_order","custom_order_refs"});
+        // Original name-only order is an inert extension; only qualified
+        // current portable ranks are consumed by runtime staging.
+        add(g,'x',{"custom_order_refs"});
         g="ach_tracked.json";add(g,'U',{"pinned","expanded_in_popout"});
         add(g,'b',{"popout_visible","show_completed_steps","show_remaining","hide_empty_cats","hide_completed_cats"});
         add(g,'s',{"selected_group"});add(g,'u',{"selected_category"});

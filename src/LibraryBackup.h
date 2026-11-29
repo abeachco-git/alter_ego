@@ -70,7 +70,7 @@ inline bool Exists(const std::string& path) {
     return std::filesystem::is_regular_file(std::filesystem::u8path(path), ec);
 }
 inline std::string FilePath(const std::string& dir, const std::string& name) {
-    return Storage::Resolve(dir, name);
+    return Storage::CanonicalFile(dir, name);
 }
 inline bool ReadExisting(const std::string& dir, const std::string& name,
                          std::string& content, std::string& error) {
@@ -218,7 +218,7 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
                !ReadExisting(dir,"character_logins.json",pending,error))return false;
             if(!ledger.empty()){
                 CharacterActivity::Tracker tracker;
-                tracker.Load(nlohmann::json::parse(ledger),true);logins=tracker.PortableHistory();
+                tracker.Load(Untrusted::Parse(ledger,Untrusted::Library));logins=tracker.PortableHistory();
             }
             if(!pending.empty())CharacterActivity::MergePortableLogins(logins,
                 CharacterActivity::DecodePortableLogins(nlohmann::json::parse(pending)));

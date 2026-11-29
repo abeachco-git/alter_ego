@@ -115,10 +115,6 @@ std::unique_ptr<Repository> OpenOrMigrate(const Paths& paths,Snapshot& verified)
         auto sidecar=target;sidecar+=suffix;
         if(Exists(sidecar))throw std::runtime_error("Existing database recovery sidecar retained; archive manually");
     }
-    // Experimental storage cannot be mistaken for the user's original library.
-    for(const char* name:{"loadouts_v3.json","loadouts_v3.previous.json"})
-        if(Exists(paths.base/name))
-            throw std::runtime_error("Experimental v3 files remain. Archive or remove them before native migration; no data changed.");
     std::map<std::string,std::string> originals;
     for(const char* name:{"build_library.json","fashion_library.json"})
         if(Exists(paths.base/name)) originals.emplace(name,ReadBytes(paths.base/name));

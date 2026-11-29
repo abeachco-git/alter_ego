@@ -672,10 +672,9 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(!pending.Fresh({"A","Renamed"},"Bags",0,500));
             assert(pending.PortableHistory().count({{"A","Renamed"},replacement.at("Renamed").evidence}));
             CA::Tracker legacy;auto old=activity.Save();old["version"]=1;
-            legacy.Load(old,true);
-            legacy.FenceBindings("A",CI::CurrentBindings(newState));
-            assert(legacy.LastLogin({"A","Renamed"})==0);
-            assert(legacy.HistoricalLogins().at({"A","Renamed"})==21);
+            bool rejected=false;try{legacy.Load(old);}catch(...){rejected=true;}
+            assert(rejected&&legacy.LastLogin({"A","Renamed"})==0);
+            assert(!activity.Save().contains("legacy_entries"));
         }
         std::filesystem::remove_all(root);
     }

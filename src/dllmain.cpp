@@ -1212,7 +1212,6 @@ enum CharSortMode { Sort_Custom = AlterEgo::CharacterOrder::Custom, Sort_Name, S
 static int g_CharSortMode = Sort_Custom;
 static bool g_CharSortAscending = true;            // true = default direction, false = reversed
 static std::vector<int> g_CharDisplayOrder;        // indices into GetCharacters()
-static nlohmann::json g_LegacyCustomOrder=nlohmann::json::array();
 static nlohmann::json g_PendingCustomOrder=nlohmann::json::array();
 static uint64_t g_CharOrderPreferenceRevision=0;
 static AlterEgo::CharacterIdentity::Selection g_CharDragSelection;
@@ -1534,7 +1533,6 @@ static nlohmann::json CaptureFormSnapshot(){
 static std::string g_LibCompareBuildId;
 static AlterEgo::CharacterIdentity::Selection g_LibCompareSelection; // empty = active (auto)
 // Retained only until legacy settings have been transactionally staged.
-static nlohmann::json g_LegacyLoadoutExpectations=nlohmann::json::array();
 static bool g_LibCompareSavedManual = false;
 static AlterEgo::CharacterIdentity::Selection g_LibComparePreviousSelection;
 static int g_LibCompareBuildTab = -1;    // -1 follows active build tab
@@ -1705,7 +1703,6 @@ void CopyToClipboard(const std::string& text) {
 static bool SaveSettings() {
     const std::string path = "settings.json";
     nlohmann::json j;
-    if(!g_LegacyLoadoutExpectations.empty())j["character_loadout_expectations"]=g_LegacyLoadoutExpectations;
     j["window_transparency"] = AlterEgo::UI::WindowTransparencyPercent;
     j["show_qa_icon"] = g_ShowQAIcon;
     j["compact_char_list"] = g_CompactCharList;
@@ -1758,14 +1755,6 @@ static void LoadSettings() {
     auto getFloat = [&](const char* k, float& dst) {
         if (j.contains(k) && j[k].is_number()) dst = j[k].get<float>();
     };
-    g_LegacyLoadoutExpectations=nlohmann::json::array();
-    if(j.contains("character_loadout_expectations")){
-        g_LegacyLoadoutExpectations=j["character_loadout_expectations"];
-        try{
-            if(AlterEgo::NativeAccounts::StageLoadoutPreferences(AlterEgo::CharacterLoadout::LegacyChoices(g_LegacyLoadoutExpectations)))
-                g_LegacyLoadoutExpectations=nlohmann::json::array();
-        }catch(...){/* keep original input for recovery */}
-    }
     AlterEgo::UI::WindowTransparencyPercent=0;
     if(j.contains("window_transparency")&&j["window_transparency"].is_number())
         AlterEgo::UI::WindowTransparencyPercent=AlterEgo::UI::ClampWindowTransparency(j["window_transparency"].get<double>());
@@ -1839,7 +1828,7 @@ static void LoadSettings() {
 // Portable restores are staged separately from ordinary settings saves. The
 // registry is authoritative; a stale settings file cannot reapply a choice.
 static void ImportPortableLoadoutPreferences(){
-    const auto path=AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(),"character_loadouts.json");
+    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_loadouts.json");
     try{
         std::ifstream file(std::filesystem::u8path(path),std::ios::binary);if(!file)return;
         const std::string bytes((std::istreambuf_iterator<char>(file)),{});file.close();
@@ -1856,7 +1845,6 @@ static bool SaveCharSortConfig() {
     nlohmann::json j;
     j["sort_mode"] = g_CharSortMode;
     j["sort_ascending"] = g_CharSortAscending;
-    if(!g_LegacyCustomOrder.empty())j["legacy_custom_order"]=g_LegacyCustomOrder;
     if(!g_PendingCustomOrder.empty())j["custom_order_refs"]=g_PendingCustomOrder;
     return SavePreferenceFile(path,j);
 }
@@ -1868,8 +1856,6 @@ static void LoadCharSortConfig() {
         auto j=std::move(*doc);
         if (j.contains("sort_mode")) g_CharSortMode = j["sort_mode"].get<int>();
         if (j.contains("sort_ascending")) g_CharSortAscending = j["sort_ascending"].get<bool>();
-        g_LegacyCustomOrder=j.value("legacy_custom_order",nlohmann::json::array());
-        if(j.contains("custom_order")&&g_LegacyCustomOrder.empty())g_LegacyCustomOrder=j["custom_order"];
         g_PendingCustomOrder=j.value("custom_order_refs",nlohmann::json::array());
         if(!g_PendingCustomOrder.empty()&&AlterEgo::NativeAccounts::StageCustomOrder(AlterEgo::CharacterOrder::DecodeRanks(g_PendingCustomOrder))){
             g_PendingCustomOrder=nlohmann::json::array();SaveCharSortConfig();
@@ -13271,7 +13257,7 @@ void AddonUnload() {
 static void LoadCharacterActivity(){
     namespace A=AlterEgo::CharacterActivity;
     std::lock_guard<std::mutex> lock(A::Mutex());A::State()=A::Tracker{};
-    const auto path=AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(),"character_activity.json");
+    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_activity.json");
     g_ActivityLoadValid=true;
     try{
         std::error_code ec;
@@ -13279,7 +13265,7 @@ static void LoadCharacterActivity(){
         if(ec)throw std::runtime_error("Cannot inspect login history");
         if(exists){
             const auto bytes=AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path));
-            A::State().Load(AlterEgo::Untrusted::Parse(bytes,AlterEgo::Untrusted::Library),true);
+            A::State().Load(AlterEgo::Untrusted::Parse(bytes,AlterEgo::Untrusted::Library));
         }
     }catch(...){g_ActivityLoadValid=false;}
     g_LoginProjectionRevision=~uint64_t(0);
@@ -13297,7 +13283,7 @@ static bool SaveCharacterActivity(bool force){
     nlohmann::json data;uint64_t revision=0;
     {std::lock_guard<std::mutex> lock(A::Mutex());if(!A::State().DirtyState())return true;
         data=A::State().Save();revision=A::State().Revision();}
-    const auto path=AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(),"character_activity.json");
+    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_activity.json");
     if(WriteFileAtomic(path,data.dump())){
         std::lock_guard<std::mutex> lock(A::Mutex());A::State().Saved(revision);return true;
     }
@@ -13305,10 +13291,10 @@ static bool SaveCharacterActivity(bool force){
 }
 static void LoadLegacyLoginHistory(){
     g_LegacyLoginHistory.clear();g_LegacyLoginArchivePending=false;
-    const auto path=AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(),"login_times.json");
+    const auto path=AlterEgo::Storage::OriginalLoginHistoryPath(AlterEgo::GW2API::GetDataDirectory());
     try{
-        std::ifstream f(path);if(!f)return;
-        const auto j=nlohmann::json::parse(f);if(!j.is_object())return;
+        if(!std::filesystem::exists(std::filesystem::u8path(path)))return;
+        const auto j=AlterEgo::Untrusted::Parse(AlterEgo::Storage::ReadMigrationBytes(std::filesystem::u8path(path)),AlterEgo::Untrusted::Library);if(!j.is_object())return;
         bool valid=true;
         for(auto it=j.begin();it!=j.end();++it){
             if(!it.key().empty()&&it.value().is_number_integer()&&it.value().get<int64_t>()>0)
@@ -13330,7 +13316,7 @@ static void MigrateLegacyLoginHistory(){
         it=g_LegacyLoginHistory.erase(it);
     }
     if(g_LegacyLoginArchivePending&&g_LegacyLoginHistory.empty()&&SaveCharacterActivity(true)){
-        const auto path=AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(),"login_times.json");
+        const auto path=AlterEgo::Storage::OriginalLoginHistoryPath(AlterEgo::GW2API::GetDataDirectory());
         std::error_code ec;
         const auto archive=path+".migrated";
         if(!std::filesystem::exists(archive,ec)&&!ec)std::filesystem::rename(path,archive,ec);
@@ -13341,7 +13327,7 @@ static void MigrateLegacyLoginHistory(){
 static void ImportPortableLoginHistory(){
     namespace A=AlterEgo::CharacterActivity;
     if(!g_ActivityLoadValid)return;
-    const auto path=AlterEgo::Storage::Resolve(AlterEgo::GW2API::GetDataDirectory(),"character_logins.json");
+    const auto path=AlterEgo::Storage::CanonicalFile(AlterEgo::GW2API::GetDataDirectory(),"character_logins.json");
     try{
         A::PortableLogins logins;
         {std::ifstream f(path);if(!f)return;logins=A::DecodePortableLogins(nlohmann::json::parse(f));}

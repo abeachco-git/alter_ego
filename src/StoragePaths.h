@@ -90,14 +90,17 @@ inline void WriteMigrationBytes(const std::filesystem::path& path, const std::st
     if (!f || ReadMigrationBytes(path)!=bytes)
         throw std::runtime_error("Migration verification failed");
 }
-// Existing canonical files always win. A valid legacy document is archived
-// and published without replacing a destination. If staging fails, keep the
-// old path active for this attempt instead of silently discarding preferences.
-// Only explicitly classified configuration and durable filenames are migrated.
-inline std::string Resolve(const std::string& root, const std::string& name) {
+// Active and portable staging paths never probe experimental root files.
+inline std::string CanonicalFile(const std::string& root,const std::string& name){
+    return Destination(Paths(root),name).u8string();
+}
+// The original Pie or Cake v2 login_times.json is the one remaining root
+// JSON staging compatibility path. Preserve verified archive/publication
+// safeguards and never replace a canonical pending import.
+inline std::string OriginalLoginHistoryPath(const std::string& root) {
     const Paths paths(root);
+    const std::string name="login_times.json";
     const auto dest=Destination(paths,name);
-    if (!ConfigName(name) && !DurableName(name)) return dest.u8string();
     static std::mutex mutex;
     std::lock_guard<std::mutex> lock(mutex);
     const auto old=paths.base/name;

@@ -77,7 +77,6 @@ class Tracker {
     std::map<CharacterIdentity::Ref,Detached> detached_;
     std::map<Key,int64_t> unresolvedLogins_;
     PortableLogins pendingPortable_;
-    Json legacyEntries_=Json::array();
     Key active_;
     // Session continuity during a live rename is local, not persisted. While
     // a gameplay identity is unresolved, no name receives active coverage.
@@ -378,12 +377,12 @@ public:
             {"created",d.entry.evidence.created},{"profession",d.entry.evidence.profession},{"race",d.entry.evidence.race},
             {"historical_login",d.entry.historicalLogin}});
         for(const auto& [k,stamp]:unresolvedLogins_)unresolved.push_back({{"account",k.first},{"character",k.second},{"login",stamp}});
-        return {{"version",2},{"entries",out},{"detached",detached},{"unresolved_logins",unresolved},{"legacy_entries",legacyEntries_},{"pending_portable",EncodePortableLogins(pendingPortable_)}};
+        return {{"version",2},{"entries",out},{"detached",detached},{"unresolved_logins",unresolved},{"pending_portable",EncodePortableLogins(pendingPortable_)}};
     }
-    void Load(const Json& j,bool isolateLegacy=false){
+    void Load(const Json& j){
         Tracker next;
         const auto version=j.at("version").get<int>();
-        if((version!=1&&version!=2)||!j.at("entries").is_array())throw std::runtime_error("Invalid activity data");
+        if(version!=2||!j.at("entries").is_array())throw std::runtime_error("Invalid activity data");
         for(const auto& row:j.at("entries")){
             Key k{row.at("account").get<std::string>(),row.at("character").get<std::string>()};
             if(k.first.empty()||next.rows_.count(k))throw std::runtime_error("Invalid activity identity");
@@ -393,7 +392,7 @@ public:
             e.historicalLogin=row.value("historical_login",int64_t(0));
             e.evidence={row.value("created",std::string{}),row.value("profession",std::string{}),row.value("race",std::string{})};
             if(e.bindingId<0||e.bindingRevision<0||e.historicalLogin<0||
-               (version==2&&e.bindingId>0&&!CharacterIdentity::Normalize(e.evidence)))
+               (e.bindingId>0&&!CharacterIdentity::Normalize(e.evidence)))
                 throw std::runtime_error("Invalid activity identity binding");
             if(e.lastSeen<0||e.login<0||e.specChanged<0)throw std::runtime_error("Invalid activity timestamp");
             for(auto it=row.at("scopes").begin();it!=row.at("scopes").end();++it){
@@ -402,16 +401,10 @@ public:
                 if(s.success<0||s.attempt<0||s.covered<0||s.specCovered<0)throw std::runtime_error("Invalid activity scope");
                 e.scopes[it.key()]=s;
             }
-            // v1 binding IDs were overwritten without fencing activity.
-            // Keep the original row, not just the historical login.
-            if(version==1&&isolateLegacy&&!k.second.empty()){
-                next.legacyEntries_.push_back(row);
-                next.RetainUnresolvedLogin(k,e.login);next.Dirty();
-            }else next.rows_[k]=std::move(e);
+            next.rows_[k]=std::move(e);
         }
-        if(version==2){
-            next.legacyEntries_=j.at("legacy_entries");
-            if(!next.legacyEntries_.is_array()||!j.at("detached").is_array()||!j.at("unresolved_logins").is_array())
+        {
+            if(!j.at("detached").is_array()||!j.at("unresolved_logins").is_array())
                 throw std::runtime_error("Invalid activity archives");
             for(const auto& row:j.at("detached")){
                 CharacterIdentity::Ref ref{row.at("account").get<std::string>(),row.at("binding_id").get<int64_t>()};
