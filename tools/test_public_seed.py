@@ -79,6 +79,10 @@ additional_records = [
     {"kind": "titles", "request_us": stamp+9, "index": [8], "rows": [{"id": 8, "name": "Title", "achievement": None, "achievements": [11, 12]}]},
     {"kind": "novelties", "request_us": stamp+9, "index": [9], "rows": [{"id": 9, "name": "Novelty", "description": "", "icon": "icon", "slot": "Toy", "unlock_item": [13]}]},
     {"kind": "jadebots", "request_us": stamp+9, "index": [10], "rows": [{"id": 10, "name": "Jade bot", "description": None, "unlock_item": 14}]},
+    {"kind": "skiffs", "request_us": stamp+9, "index": [11], "rows": [{"id": 11, "name": "", "icon": "icon", "dye_slots": [{"color_id": 0, "material": None}, None]}]},
+    {"kind": "finishers", "request_us": stamp+9, "index": [12], "rows": [{"id": 12, "name": "Finisher", "icon": "icon", "order": 0, "unlock_details": "", "unlock_items": []}]},
+    {"kind": "mailcarriers", "request_us": stamp+9, "index": [13], "rows": [{"id": 13, "name": "Carrier", "order": 0, "flags": ["Permanent", "", None], "unlock_items": [15]}]},
+    {"kind": "emotes", "request_us": stamp+9, "index": ["dance", "wave"], "rows": [{"id": "dance", "commands": ["/dance", "/d"], "unlock_items": [16]}, {"id": "wave", "commands": []}]},
 ]
 def write(path, data, additional=additional_records):
     data = list(data)
@@ -103,7 +107,7 @@ with tempfile.TemporaryDirectory() as d:
     assert manifest["coverage"]["achievement_groups"]["category_ids"] == [1]
     assert manifest["coverage"]["items"]["closed_us"] == stamp+2
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
-        assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (9,)
+        assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (14,)
         assert db.execute("SELECT number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=0").fetchone() == (7,"MountAbility1",3)
         assert db.execute("SELECT kind,number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_skins' AND field='dye_slots' AND ordinal=1").fetchone() == ("pair",0,"cloth",3)
         assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='gliders' AND field='unlock_items' ORDER BY id").fetchall() == [("array",0),("null",None)]
@@ -112,6 +116,12 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT number_value FROM public_additional_values WHERE dataset='titles' AND field='achievements' AND ordinal>=0 ORDER BY ordinal").fetchall() == [(11,), (12,)]
         assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='novelties' AND field='unlock_item' ORDER BY ordinal").fetchall() == [("array",1),("number",13)]
         assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='jadebots' AND field='unlock_item'").fetchone() == ("number",14)
+        assert db.execute("SELECT number_value,text_value,present_mask FROM public_additional_values WHERE dataset='skiffs' AND field='dye_slots' AND ordinal=0").fetchone() == (0,None,3)
+        assert db.execute("SELECT text_value FROM public_additional_values WHERE dataset='finishers' AND field='unlock_details'").fetchone() == ("",)
+        assert db.execute("SELECT kind,text_value FROM public_additional_values WHERE dataset='mailcarriers' AND field='flags' AND ordinal>=0 ORDER BY ordinal").fetchall() == [("text","Permanent"),("text",""),("null",None)]
+        assert db.execute("SELECT id FROM public_additional_definitions WHERE dataset='emotes' ORDER BY id").fetchall() == [("dance",),("wave",)]
+        assert db.execute("SELECT text_value FROM public_additional_values WHERE dataset='emotes' AND id='dance' AND field='commands' AND ordinal>=0 ORDER BY ordinal").fetchall() == [("/dance",),("/d",)]
+        assert db.execute("SELECT count(*) FROM public_additional_values WHERE dataset='emotes' AND field='name'").fetchone() == (0,)
         assert db.execute("SELECT count(*) FROM public_item_index").fetchone() == (7,)
         assert db.execute("SELECT count(*) FROM native_item_flags").fetchone() == (7,)
         item_metadata = json.loads(db.execute("SELECT optional_metadata FROM reference_items WHERE id=6").fetchone()[0])
@@ -204,6 +214,8 @@ with tempfile.TemporaryDirectory() as d:
         "UPDATE public_additional_snapshots SET observed_us=1 WHERE dataset='minis'",
         "UPDATE public_additional_values SET kind='number',number_value=1 WHERE dataset='novelties' AND field='unlock_item' AND ordinal=-1",
         "DELETE FROM public_additional_values WHERE dataset='titles' AND field='achievements' AND ordinal=0",
+        "UPDATE public_additional_values SET kind='number',number_value=1,text_value=NULL WHERE dataset='mailcarriers' AND field='flags' AND ordinal=0",
+        "DELETE FROM public_additional_values WHERE dataset='emotes' AND id='dance' AND field='commands' AND ordinal=0",
         "UPDATE public_additional_values SET field='mount' WHERE dataset='gliders' AND field='description'",
         "CREATE TABLE hidden_private(id INTEGER PRIMARY KEY)",
         "CREATE TRIGGER injected AFTER INSERT ON native_currencies BEGIN SELECT 1; END",

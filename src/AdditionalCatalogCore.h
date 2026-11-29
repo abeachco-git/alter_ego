@@ -7,9 +7,9 @@
 #include <algorithm>
 namespace AlterEgo::AdditionalCatalog {
 using Json=nlohmann::json;
-inline constexpr std::array<const char*,8> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots"}};
+inline constexpr std::array<const char*,12> Datasets{{"mount_types","mount_skins","gliders","minis","outfits","titles","novelties","jadebots","skiffs","finishers","mailcarriers","emotes"}};
 inline bool Supported(const std::string& d){return std::find(Datasets.begin(),Datasets.end(),d)!=Datasets.end();}
-enum class Shape {Number,Text,Numbers,Skills,Dyes};
+enum class Shape {Number,Text,Numbers,Texts,Skills,Dyes};
 using Rules=std::map<std::string,Shape>;
 inline const Rules& Fields(const std::string& d){
     static const Rules types{{"name",Shape::Text},{"default_skin",Shape::Number},{"skills",Shape::Skills},{"skins",Shape::Numbers}};
@@ -20,6 +20,14 @@ inline const Rules& Fields(const std::string& d){
     static const Rules titles{{"name",Shape::Text},{"achievement",Shape::Number},{"achievements",Shape::Numbers}};
     static const Rules novelties{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"slot",Shape::Text},{"unlock_item",Shape::Numbers}};
     static const Rules jadebots{{"name",Shape::Text},{"description",Shape::Text},{"unlock_item",Shape::Number}};
+    static const Rules skiffs{{"name",Shape::Text},{"icon",Shape::Text},{"dye_slots",Shape::Dyes}};
+    static const Rules finishers{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"unlock_details",Shape::Text},{"unlock_items",Shape::Numbers}};
+    static const Rules mailcarriers{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"flags",Shape::Texts},{"unlock_items",Shape::Numbers}};
+    static const Rules emotes{{"commands",Shape::Texts},{"unlock_items",Shape::Numbers}};
+    if(d=="skiffs")return skiffs;
+    if(d=="finishers")return finishers;
+    if(d=="mailcarriers")return mailcarriers;
+    if(d=="emotes")return emotes;
     if(d=="outfits")return outfits;
     if(d=="titles")return titles;
     if(d=="novelties")return novelties;
@@ -35,13 +43,14 @@ inline std::string Text(const Json& v){
     return v.get<std::string>();
 }
 inline uint32_t Number(const Json& v){return ReferenceExtras::Unsigned(v);}
+inline bool StringIdentity(const std::string& d){return d=="mount_types"||d=="emotes";}
 inline std::string Id(const std::string& d,const Json& v){
     (void)Fields(d);
-    if(d=="mount_types"){auto id=Text(v);if(id.empty()||id.size()>128)throw std::runtime_error("Invalid mount type ID");return id;}
+    if(StringIdentity(d)){auto id=Text(v);if(id.empty()||id.size()>128)throw std::runtime_error("Invalid string catalog ID");return id;}
     auto n=Number(v);if(!n)throw std::runtime_error("Invalid catalog ID");return std::to_string(n);
 }
 inline Json SourceId(const std::string& d,const std::string& id){
-    if(d=="mount_types"){(void)Id(d,id);return id;}
+    if(StringIdentity(d)){(void)Id(d,id);return id;}
     if(id.empty()||id.size()>10||id.front()=='0'||!std::all_of(id.begin(),id.end(),[](char c){return c>='0'&&c<='9';}))throw std::runtime_error("Invalid stored catalog ID");
     auto n=std::stoull(id);if(n>UINT32_MAX||!n)throw std::runtime_error("Invalid stored catalog ID");return static_cast<uint32_t>(n);
 }
@@ -69,8 +78,9 @@ inline Value Pair(const std::string& field,int64_t ordinal,Shape shape,const Jso
     if(j.contains(t)){v.mask|=2;if(!j.at(t).is_null())v.text=Text(j.at(t));}return v;
 }
 inline Definition Project(const std::string& d,const Json& row){
-    if(!row.is_object()||!row.contains("name")||!row.at("name").is_string())throw std::runtime_error("Invalid catalog definition");
-    Definition out{Id(d,row.at("id")),{}};const auto& rules=Fields(d);
+    const auto& rules=Fields(d);
+    if(!row.is_object()||(rules.count("name")&&(!row.contains("name")||!row.at("name").is_string())))throw std::runtime_error("Invalid catalog definition");
+    Definition out{Id(d,row.at("id")),{}};
     for(const auto& [field,j]:row.items()){
         if(field=="id")continue;
         auto rule=rules.find(field);
@@ -79,7 +89,10 @@ inline Definition Project(const std::string& d,const Json& row){
         if(shape==Shape::Number||shape==Shape::Text||j.is_null()){out.values.push_back(Scalar(field,-1,shape,j));continue;}
         if(!j.is_array()||j.size()>4096)throw std::runtime_error("Invalid catalog list");
         out.values.push_back({field,-1,"array",static_cast<int64_t>(j.size()),{},0});
-        int64_t ordinal=0;for(const auto& m:j)out.values.push_back(shape==Shape::Numbers?Scalar(field,ordinal++,Shape::Number,m):Pair(field,ordinal++,shape,m));
+        int64_t ordinal=0;for(const auto& m:j){
+            if(shape==Shape::Numbers||shape==Shape::Texts)out.values.push_back(Scalar(field,ordinal++,shape==Shape::Texts?Shape::Text:Shape::Number,m));
+            else out.values.push_back(Pair(field,ordinal++,shape,m));
+        }
     }return out;
 }
 inline std::vector<Definition> ProjectCatalog(const std::string& d,const Json& index,const Json& rows){

@@ -925,7 +925,10 @@ int case_database_core(int, char**) {
             {"outfits",A::Json::parse(R"([{"id":7,"name":"","icon":"icon","unlock_items":[]}])")},
             {"titles",A::Json::parse(R"([{"id":7,"name":"Title","achievement":null,"achievements":[11,12]}])")},
             {"novelties",A::Json::parse(R"([{"id":7,"name":"Novelty","slot":"Toy","unlock_item":[13]}])")},
-            {"jadebots",A::Json::parse(R"([{"id":7,"name":"Bot","description":null,"unlock_item":14}])")}
+            {"jadebots",A::Json::parse(R"([{"id":7,"name":"Bot","description":null,"unlock_item":14}])")},
+            {"skiffs",A::Json::parse(R"([{"id":7,"name":"","dye_slots":[null,{"color_id":0,"material":null}]}])")},
+            {"finishers",A::Json::parse(R"([{"id":7,"name":"Finisher","order":0,"unlock_details":"","unlock_items":[]}])")},
+            {"mailcarriers",A::Json::parse(R"([{"id":7,"name":"Carrier","flags":["Permanent","",null],"unlock_items":[13]}])")}
         };
         for(const auto& [dataset,definitions]:extras){
             {DB::Transaction tx(db);assert(A::Store(db,dataset,single,definitions,101));tx.Commit();}
@@ -938,6 +941,18 @@ int case_database_core(int, char**) {
             bad=false;try{DB::Transaction tx(db);A::Store(db,dataset,single,wrong,102);tx.Commit();}catch(...){bad=true;}assert(bad);
             A::Verify(db,dataset,single,101);
         }
+        const auto emoteIndex=A::Json::array({"dance","wave"});
+        const auto emotes=A::Json::parse(R"([{"id":"dance","commands":["/dance","/d"],"unlock_items":[13]},{"id":"wave","commands":[]}])");
+        {DB::Transaction tx(db);assert(A::Store(db,"emotes",emoteIndex,emotes,103));tx.Commit();}
+        A::Verify(db,"emotes",emoteIndex,103);
+        assert(A::Decode("emotes",A::Read(db,"emotes").definitions.at(0))==emotes.at(0));
+        for(const auto& wrong:{A::Json(7),A::Json(""),A::Json(std::string(129,'x'))}){
+            auto malformed=emotes;malformed[0]["id"]=wrong;
+            bad=false;try{(void)A::Project("emotes",malformed[0]);}catch(...){bad=true;}assert(bad);
+        }
+        auto malformed=emotes;malformed[0]["commands"]=A::Json::array({1});
+        bad=false;try{DB::Transaction tx(db);A::Store(db,"emotes",emoteIndex,malformed,104);tx.Commit();}catch(...){bad=true;}assert(bad);
+        A::Verify(db,"emotes",emoteIndex,103);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
         assert(A::Read(db,"gliders").stamp==0&&db.Scalar("SELECT count(*) FROM public_additional_values")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");
