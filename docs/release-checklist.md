@@ -6,7 +6,7 @@ This is a release gate, not an implementation plan. Track feature work in the [r
 
 - [ ] Confirm Wayfinder name, Nexus registration and independent addon signature with Raidcore.
 - [ ] Choose final DLL/display names, versioning, repository and update URLs; replace original branding and audit remaining source identifiers.
-- [ ] Define and test migration from the original Alter Ego library and this experimental branch, including paths, credential targets, backups and rollback; prevent simultaneous conflicting addon instances.
+- [ ] Test original Pie or Cake v2 import/migration, clean Storage Rev 1 installation, supported portable interchange, explicit rejection of incompatible experimental files, paths, credential targets, backups and rollback; prevent simultaneous conflicting addon instances. Intermediate experimental database migration is explicitly waived for the one-time owner-performed reset; future durable Rev 1 upgrades must preserve data.
 - [ ] Review existing external dependencies: replace original-project dataset URLs with maintained independent sources; keep the legacy relay disabled via `BuildRelay::Enabled` unless explicitly approved and its privacy implications reviewed. Keep clipboard/portable sharing available.
 - [ ] Audit obsolete integration headers and unused resources without removing required compatibility or license notices.
 
@@ -15,7 +15,7 @@ This is a release gate, not an implementation plan. Track feature work in the [r
 - [ ] Discuss Fast Load and memory access with Raidcore before catalog submission; confirm applicable disclosure labels, including AI-assisted development.
 - [ ] Provide About & Licenses access in the addon, including embedded or otherwise accessible complete license notices for standalone DLL distribution.
 - [ ] Review final icon, artwork and dataset provenance under applicable rights and terms, including Wiki source pages/revisions where available, factual versus expressive material, compilation rights, and any required permissions or GFDL obligations. Verify Wiki source attribution in the packaged third-party notices and standalone DLL license access; do not treat attribution as permission.
-- [ ] Re-audit outbound network destinations after the rename; update [privacy](../PRIVACY.md) to match actual behavior.
+- [ ] Re-audit outbound network destinations after the rename; update [privacy](../PRIVACY.md) to match actual behavior. Before enabling downloadable public seed, verify redistribution rights/notices, isolated allowlist-only generation, manifest/schema/integrity/coverage validation, absence of private data/credentials, standalone checkpointed artifact, independent publication and local-first/API fallback. Verify Rev 1 WAL/FULL lifecycle, backup/checkpoint and recovery on Windows.
 - [ ] Enable repository Issues and private vulnerability reporting on the public release repository; verify [security policy](../SECURITY.md) and both issue forms are reachable on its default branch.
 - [ ] Replace README screenshots and install instructions, confirm final release name and update the [changelog](../CHANGELOG.md).
 

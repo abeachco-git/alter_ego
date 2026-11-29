@@ -1,5 +1,9 @@
 # Regression testing
 
+### Storage Rev 1 transition (approved target, not yet implemented)
+
+Retain current tests until each affected repository is converted. Replace only experimental migration-specific fixtures with direct Rev 1 schema assertions, fresh create/reopen, exact application ID/schema rejection without replacement, original Pie or Cake v2 import/migration/backup and current interchange coverage. Test independent public/account/market/durable ownership, no cross-account leakage, exact nullable/unknown values, durable pins/manual progress/history, shared publication and rollback on interrupted multi-file operations. Verify WAL/FULL on each connection, foreign keys, normal locks, busy bounds, idle/read/write concurrency, uncommitted rollback, committed restart recovery, interrupted checkpoint, SQLite-aware backup/restore, orderly worker drain and unload, no SQL/network under render or host callbacks. Measure comparable cold/warm startup, transaction sizes/latency, contention, working set and artifact size versus existing baseline; CI synthetic benchmark remains mandatory. Public bootstrap fixtures must cover valid manually supplied local data with no network, stale valid local data, missing/partial datasets, unavailable/bad checksum/foreign/oversized/invalid-schema seed, newer local observations, cancellation/restart, direct API fallback, independent failure diagnostics and pricing after map publication. Verify seed contains only allowlisted public data and standalone checkpointed artifact opens with no sidecars. Record unperformed live Windows crash/recovery and Nexus acceptance in development status, not as passed tests. See Part 17 for implementation scope.
+
 Run the platform-independent suites using the native compiler:
 
 ```sh
