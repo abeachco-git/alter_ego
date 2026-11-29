@@ -165,7 +165,8 @@ CREATE TABLE reference_items(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 42949
     default_skin INTEGER NOT NULL DEFAULT 0, details TEXT,
     complete INTEGER NOT NULL DEFAULT 0 CHECK(complete IN (0,1)),
     verified_at INTEGER NOT NULL DEFAULT 0 CHECK(verified_at>=0),
-    optional_metadata TEXT) STRICT;
+    optional_metadata TEXT,
+    partial_name_us INTEGER CHECK(partial_name_us IS NULL OR (partial_name_us>=0 AND complete=0))) STRICT;
 CREATE TABLE item_name_aliases(name TEXT PRIMARY KEY CHECK(length(name)>0),
     item_id INTEGER NOT NULL REFERENCES reference_items(id)) STRICT;
 CREATE TABLE commerce_item_name_ids(item_id INTEGER PRIMARY KEY REFERENCES reference_items(id)) STRICT;

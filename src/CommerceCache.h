@@ -7,7 +7,8 @@ namespace AlterEgo::Cache {
 // Public candidate definitions only. Market observations are owned by
 // Market::Store and never read/written in this transaction.
 // Caller owns the transaction and verified source timestamp.
-inline void StoreCommerceMapping(Database::Connection& db,const Json& data,int64_t stamp){
+inline void StoreCommerceMapping(Database::Connection& db,const Json& data,int64_t stamp,
+                                 const ItemRequestStamps* nameStamps=nullptr,Json* canonicalNames=nullptr){
     if(stamp<=0)throw std::runtime_error("Invalid mapping stamp");
     if(data.value("version",0)!=2||!data.at("skins").is_object()||data.at("skins").empty()||
        !data.at("names").is_object()||!data.at("vendors").is_object())throw std::runtime_error("Invalid Commerce mapping");
@@ -27,17 +28,25 @@ inline void StoreCommerceMapping(Database::Connection& db,const Json& data,int64
     }
     for(const auto& [key,v]:data.at("names").items()) {
         const auto id=CatalogId(key);
-        PutCanonicalItemName(canonical,id,v.get<std::string>());
+        int64_t observedUs=0;
+        if(nameStamps){const auto observed=nameStamps->find(id);if(observed!=nameStamps->end()){observedUs=observed->second;if(observedUs<=0)throw std::runtime_error("Invalid Commerce name request stamp");}}
+        PutCanonicalItemName(canonical,id,v.get<std::string>(),observedUs);
         name.Bind(1,id);name.Execute();name.Reset();
     }
     for(const auto& [key,v]:data.at("vendors").items()) {
         vendor.Bind(1,CatalogId(key));vendor.Bind(2,v.get<int>());vendor.Execute();vendor.Reset();
     }
 
+    if(canonicalNames){
+        *canonicalNames=Json::object();
+        auto committed=db.Prepare("SELECT i.id,i.name FROM commerce_item_name_ids m JOIN reference_items i ON i.id=m.item_id");
+        while(committed.Step())(*canonicalNames)[std::to_string(committed.Integer(0))]=committed.Text(1);
+    }
     auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
     fresh.Bind(1,std::string("commerce_item_map"));fresh.Bind(2,stamp);fresh.Execute();
 }
-inline bool WriteCommerceMapping(const std::string& root,const Json& data) {
+inline bool WriteCommerceMapping(const std::string& root,const Json& data,
+                                 const ItemRequestStamps* nameStamps=nullptr,Json* canonicalNames=nullptr) {
     if(root.empty()||!data.is_object())return false;
     try {
         std::lock_guard<std::mutex> lock(PublicCacheMutex());
@@ -45,9 +54,10 @@ inline bool WriteCommerceMapping(const std::string& root,const Json& data) {
         std::filesystem::create_directories(path.parent_path());
         return WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
             Database::Transaction tx(db);
+            Json committed;
             StoreCommerceMapping(db,data,std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count());
-            tx.Commit();return true;
+                std::chrono::system_clock::now().time_since_epoch()).count(),nameStamps,canonicalNames?&committed:nullptr);
+            tx.Commit();if(canonicalNames)*canonicalNames=std::move(committed);return true;
         });
     } catch(...) {return false;}
 }

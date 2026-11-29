@@ -210,6 +210,9 @@ namespace Skinventory {
         return out;
     }
     std::string Commerce::GetItemName(uint32_t item_id) {
+        // Full item metadata is authoritative, even with an explicit blank.
+        // Cache-only lookup; release the item mutex before Commerce state.
+        if(auto info=AlterEgo::GW2API::GetItemInfo(item_id))return info->name;
         std::lock_guard<std::mutex> lock(s_mutex);
         const auto it=s_item_names.find(item_id);
         return it==s_item_names.end()?std::string():it->second;
@@ -371,7 +374,7 @@ namespace Skinventory {
             const auto planned=incremental?PublicCatalog::PlanItems(index,old->index,old->upgradeIds,discover,refresh):index;
             std::vector<uint32_t> ids(planned.begin(),planned.end());
             json upgrades=json::array(),observations=json::array();
-            Cache::ItemRequestStamps itemStamps;
+            Cache::ItemRequestStamps itemStamps,nameStamps;
             const size_t BATCH_SIZE=RefreshEngine::PublicBulkIdLimit,total=ids.size();
             const auto started=std::chrono::steady_clock::now();
             std::unordered_map<uint32_t,std::vector<uint32_t>> skin_map;
@@ -417,6 +420,7 @@ namespace Skinventory {
                         else if(!PublicCatalog::Kind(item).empty()){upgrades.push_back(item);itemStamps.emplace(item_id,batchStamps.at(item_id));}
                         if(incremental&&(!discover||old->index.count(item_id)))continue;
                         CommerceMapping::Observe(item,tradeable,skin_map,item_names,vendor_map);
+                        if(item_names.count(item_id))nameStamps.emplace(item_id,batchStamps.at(item_id));
                     }
                 } catch (...) {
                     throw;
@@ -435,8 +439,11 @@ namespace Skinventory {
             if(newItems){
                 diagnostic.stage=PublicCatalog::ItemFailureStage::MappingWrite;
                 if(skin_map.empty())throw std::runtime_error("Empty item-to-skin map");
-                if(!Cache::WriteCommerceMapping(root,CommerceMapping::Encode(skin_map,item_names,vendor_map)))
+                json canonicalNames;
+                if(!Cache::WriteCommerceMapping(root,CommerceMapping::Encode(skin_map,item_names,vendor_map),&nameStamps,&canonicalNames))
                     throw std::runtime_error("Item mapping persistence failed");
+                item_names.clear();
+                for(const auto& [id,name]:canonicalNames.items())item_names.emplace(static_cast<uint32_t>(std::stoul(id)),name.get<std::string>());
                 AdoptMapping(std::move(skin_map),std::move(item_names),std::move(vendor_map));
                 s_item_map_ready=true;
             }

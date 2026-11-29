@@ -93,7 +93,7 @@ Retain meaningful fields already received, including unused fields, with exact p
 
 ### Work package 2 — Additional public definitions (17I.3, public)
 
-- [ ] Design/test demand-qualified runtime acquisition for all approved additional public definitions, (all 20 codecs/storage/offline seed fixtures now verified; full live payload review remains outstanding). Use existing public repository, exact coverage, request-start stamps, coalescing, stagger, retries, cancellation and manual override. Explicit infrequent cadence per dataset; no separate polling scheduler. The fixed acquisition adapter is under implementation; qualification, consumer integration and exact-commit CI remain open. Confirm endpoint/schema evidence before activation; use the existing public endpoint samples in Architecture and do not start a live seed scan.
+- [ ] Design/test demand-qualified runtime acquisition for all approved additional public definitions, (all 20 codecs/storage/offline seed fixtures now verified; full live payload review remains outstanding). Use existing public repository, exact coverage, request-start stamps, coalescing, stagger, retries, cancellation and manual override. Explicit infrequent cadence per dataset; no separate polling scheduler. The fixed acquisition adapter passed Windows #1042 and offline seed #27; actual consumer integration and full payload qualification remain open. Confirm endpoint/schema evidence before activation; use the existing public endpoint samples in Architecture and do not start a live seed scan.
 
 Each batch includes V1 schema, shared runtime/seed codec/writer, manifest/row verification, reset/cascade and hostile/offline fixtures. No parallel generator codec; preserve exact source presence and bounded public-only data.
 

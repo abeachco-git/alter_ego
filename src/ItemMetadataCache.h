@@ -10,16 +10,18 @@ inline std::mutex& ItemPublicationMutex(){static std::mutex mutex;return mutex;}
 inline const char* ItemDatasetName(ItemDataset d) {
     return d==ItemDataset::Details?"item_cache":"item_name_cache";
 }
-// Commerce may supply names for IDs without detail records. It must never
-// erase the richer public item projection or replace a verified full name.
+// Commerce supplies partial names independently of detail freshness. Full
+// detail observations retain their existing priority. A carried mapping
+// has no new name observation; it may fill only an unobserved partial row.
 inline constexpr const char* kUpsertItemName=R"SQL(
-INSERT INTO reference_items(id,name) VALUES(?,?)
-ON CONFLICT(id) DO UPDATE SET name=excluded.name
-WHERE reference_items.complete=0 AND excluded.name<>''
+INSERT INTO reference_items(id,name,partial_name_us) VALUES(?,?,?)
+ON CONFLICT(id) DO UPDATE SET name=excluded.name,partial_name_us=excluded.partial_name_us
+WHERE reference_items.complete=0 AND
+ (reference_items.partial_name_us IS NULL OR excluded.partial_name_us>reference_items.partial_name_us)
 )SQL";
-inline void PutCanonicalItemName(Database::Statement& q,uint32_t id,const std::string& name) {
-    if(!id)throw std::runtime_error("Invalid item ID");
-    q.Bind(1,id);q.Bind(2,name);q.Execute();q.Reset();
+inline void PutCanonicalItemName(Database::Statement& q,uint32_t id,const std::string& name,int64_t observedUs=0) {
+    if(!id||observedUs<0)throw std::runtime_error("Invalid item name observation");
+    q.Bind(1,id);q.Bind(2,name);q.Bind(3,observedUs);q.Execute();q.Reset();
 }
 inline bool ItemSnapshotExists(Database::Connection& db,ItemDataset d,int64_t* stamp=nullptr) {
     auto q=db.Prepare("SELECT captured_at FROM reference_metadata_snapshots WHERE dataset=?");
@@ -40,7 +42,7 @@ ON CONFLICT(id) DO UPDATE SET
  name=excluded.name,
  icon=excluded.icon,rarity=excluded.rarity,type=excluded.type,description=excluded.description,
  chat_link=excluded.chat_link,default_skin=excluded.default_skin,details=excluded.details,complete=1,
- verified_at=excluded.verified_at,optional_metadata=excluded.optional_metadata
+ verified_at=excluded.verified_at,optional_metadata=excluded.optional_metadata,partial_name_us=NULL
 WHERE reference_items.complete=0 OR excluded.verified_at>reference_items.verified_at
 RETURNING id,name
 )SQL");

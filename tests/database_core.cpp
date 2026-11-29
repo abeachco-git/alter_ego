@@ -1389,6 +1389,23 @@ int case_database_core(int, char**) {
         auto commerce=Cache::ReadCommerceMapping(root);
         assert(commerce&&commerce->at("names").at("11")=="Verified item");
         assert(commerce->at("names").at("12")=="Commerce item");
+        // Request-qualified partial names accept blank observations and do
+        // not regress from old batches or carried unqualified mappings.
+        J canonicalNames;
+        auto blankMap=map;blankMap["names"]["12"]="";
+        Cache::ItemRequestStamps newestName{{12,300}};
+        assert(Cache::WriteCommerceMapping(root,blankMap,&newestName,&canonicalNames));
+        assert(canonicalNames.at("12")==""&&canonicalNames.at("11")=="Verified item");
+        Cache::ItemRequestStamps oldName{{12,299}};
+        assert(Cache::WriteCommerceMapping(root,map,&oldName,&canonicalNames));
+        assert(canonicalNames.at("12")=="");
+        assert(Cache::WriteCommerceMapping(root,map,nullptr,&canonicalNames)&&canonicalNames.at("12")=="");
+        assert(Cache::ReadCommerceMapping(root)->at("names").at("12")=="");
+        {
+            Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+            auto q=db.Prepare("SELECT partial_name_us,verified_at,complete FROM reference_items WHERE id=12");
+            assert(q.Step()&&q.Integer(0)==300&&q.Integer(1)==0&&q.Integer(2)==0);
+        }
         assert(Cache::ReadItems(root,D::Details)==details);
         auto bad=details;bad.push_back(details.at(0));
         assert(!Cache::WriteItems(root,D::Details,bad,101));
@@ -1399,6 +1416,16 @@ int case_database_core(int, char**) {
         assert(Cache::ReadItems(root,D::Aliases)->at("Old item spelling")==12);
         // Name-only Commerce records must never look like fetched details.
         assert(Cache::ReadItems(root,D::Details)->size()==1);
+        auto full=details;full[0]["id"]=12;full[0]["name"]="";
+        assert(Cache::WriteItems(root,D::Details,full,400));
+        Cache::ItemRequestStamps newerPartial{{12,500}};
+        assert(Cache::WriteCommerceMapping(root,map,&newerPartial,&canonicalNames));
+        assert(canonicalNames.at("12")==""&&Cache::ReadItems(root,D::Details)->size()==2);
+        {
+            Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
+            auto q=db.Prepare("SELECT partial_name_us,verified_at,complete FROM reference_items WHERE id=12");
+            assert(q.Step()&&q.IsNull(0)&&q.Integer(1)==400&&q.Integer(2)==1);
+        }
         const auto orderRoot=(temp.dir/"item-order-regression").u8string();
         // Delayed same-second responses cannot regress a newer record. Older
         // requests for disjoint IDs are still accepted.
