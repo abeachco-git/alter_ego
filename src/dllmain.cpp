@@ -3161,6 +3161,15 @@ static void NavigateToLibraryCollection(int collection) {
 
 #include "FashionUI.h"
 
+static bool SelectProfessionCharacterEntry(const char*,bool,const std::string&,const std::string&,
+    const char*,ImGuiSelectableFlags,const std::string&);
+using FashionAction=AlterEgo::FashionView::FashionAction;
+static AlterEgo::FashionView::Controller g_FashionView({
+    g_FashionListWidth,[]{return g_LibEditMode;},OtherLibraryEditorOpen,LibraryDraftOpen,
+    BuildWardrobeLink,CharacterAddressFor,ResolveSourceIdentity,NavigateToLibraryCollection,
+    SelectProfessionCharacterEntry,PieUI_PreviewChatLink,CanPreviewInGame,MarkNavigation,SaveSettings
+});
+
 static void RenderSaveLiveBuildAction(const AlterEgo::Character& ch, int preferredEquipTab = 0,
     bool stacked = false, float buttonWidth = 0.0f);
 // Shared by Characters, Save, and Compare. Saved library data is irrelevant.
@@ -8692,11 +8701,11 @@ static void RenderSaveToLibraryDialog() {
     const bool saveClicked=captureAction==UI::EditAction::Save;
     if(saveClicked&&ready&&fashion) {
         g_SaveLibFashionError.clear();
-        if(!CaptureLiveFashion(*sourceChar,g_SaveLibEquipTab,g_SaveLibName,g_SaveLibPendingFashion))
+        if(!g_FashionView.CaptureLiveFashion(*sourceChar,g_SaveLibEquipTab,g_SaveLibName,g_SaveLibPendingFashion))
             g_SaveLibFashionError="No loaded equipment skins for that tab. Refresh character data and try again.";
-        else if(g_FashionLibrary.FindExact(g_SaveLibPendingFashion.wardrobe_link)>=0)
+        else if(g_FashionView.FindExact(g_SaveLibPendingFashion.wardrobe_link)>=0)
             ImGui::OpenPopup("Existing Fashion##save_library");
-        else if(SaveNewFashion(g_SaveLibPendingFashion))g_SaveLibDialogOpen=false;
+        else if(g_FashionView.SaveNewFashion(g_SaveLibPendingFashion))g_SaveLibDialogOpen=false;
         else g_SaveLibFashionError="Could not save Fashion. Original library data is preserved.";
     }
     if(saveClicked&&ready&&!fashion) {
@@ -8777,18 +8786,18 @@ static void RenderSaveToLibraryDialog() {
         ImGui::EndPopup();
     }
     if(ImGui::BeginPopupModal("Existing Fashion##save_library",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-        const int duplicate=g_FashionLibrary.FindExact(g_SaveLibPendingFashion.wardrobe_link);
+        const int duplicate=g_FashionView.FindExact(g_SaveLibPendingFashion.wardrobe_link);
         if(duplicate>=0) {
-            ImGui::TextWrapped("Same appearance saved as '%s'.",g_FashionLibrary.looks[duplicate].name.c_str());
+            ImGui::TextWrapped("Same appearance saved as '%s'.",g_FashionView.Looks()[duplicate].name.c_str());
             if(UI::AvailableActionButton("Select Existing",UI::ButtonRole::Standard,sourceChar.has_value(),"Character source changed; reopen capture.")) {
-                if(SelectExistingFashion(duplicate,g_SaveLibPendingFashion))g_SaveLibDialogOpen=false;
+                if(g_FashionView.SelectExistingFashion(duplicate,g_SaveLibPendingFashion))g_SaveLibDialogOpen=false;
                 else g_SaveLibFashionError="Could not save character association.";
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
         }
         if(UI::AvailableActionButton("Save Separate Copy",UI::ButtonRole::Standard,sourceChar.has_value(),"Character source changed; reopen capture.")) {
-            if(SaveNewFashion(g_SaveLibPendingFashion))g_SaveLibDialogOpen=false;
+            if(g_FashionView.SaveNewFashion(g_SaveLibPendingFashion))g_SaveLibDialogOpen=false;
             else g_SaveLibFashionError="Could not save Fashion.";
             ImGui::CloseCurrentPopup();
         }
@@ -10295,9 +10304,9 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
         g_LibDetailsFetched = false;
     }
     if (librarySelected) {
-        g_FashionLibrary.Load(AlterEgo::GW2API::GetDataDirectory());
-        if(AlterEgo::RecordSelection::ById(g_FashionLibrary.looks,g_FashionSelectedId)<0)g_FashionSelectedId.clear();
-        g_FashionDialog = false;
+        g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());
+        if(AlterEgo::RecordSelection::ById(g_FashionView.Looks(),g_FashionView.view.selectedId)<0)g_FashionView.view.selectedId.clear();
+        g_FashionView.view.dialog = false;
     }
     if (otherSelected) {
         LoadSettings();
@@ -10344,7 +10353,7 @@ static void RenderLoadoutNameEditor(){
     }
 }
 static bool OtherLibraryEditorOpen(){
-    return g_FashionDialog||g_ComponentEditorOpen||g_ComponentEditorSaveQueued||
+    return g_FashionView.view.dialog||g_ComponentEditorOpen||g_ComponentEditorSaveQueued||
         !g_ComponentNameTarget.id.empty()||!g_LibNameTarget.id.empty()||!g_SetNameTarget.id.empty()||
         g_ReferenceEditor.open||g_ReferenceEditor.queued||g_SaveLibDialogOpen||g_NewBuildDialogOpen;
 }
@@ -10424,7 +10433,7 @@ static void RenderLibraryImportDialog() {
                     g_LibImportError.clear();
                 }
             } else if (AlterEgo::ChatLink::DetectType(input) == AlterEgo::LINK_WARDROBE_TMPL) {
-                if (StartFashionImport(input, name)) {
+                if (g_FashionView.StartFashionImport(input, name)) {
                     g_LibShowImport = false;
                     ImGui::CloseCurrentPopup();
                     NavigateToLibraryCollection(1);
@@ -11375,7 +11384,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Load cached character data and build library from disk
     AlterEgo::GW2API::LoadCharacterData();
     AlterEgo::GW2API::LoadBuildLibrary();
-    g_FashionLibrary.Load(AlterEgo::GW2API::GetDataDirectory());
+    g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());
     AlterEgo::GW2API::LoadItemNameCache();
     AlterEgo::GW2API::LoadReferenceCaches();
     AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());
@@ -12720,8 +12729,8 @@ static NavigationSnapshot CaptureNavigation() {
                 s.id=g_LibSelectedId;
                 s.search=g_LibSearchBuf;s.modes=g_LibFilterModes;
             }else if(s.collection==1){
-                s.id=g_FashionSelectedId;
-                s.search=g_FashionSearch;s.category=g_FashionFilter;
+                s.id=g_FashionView.view.selectedId;
+                s.search=g_FashionView.view.search;s.category=g_FashionView.view.filter;
             }else if(s.collection==2){
                 s.id=g_ComponentSelectedId;s.kind=g_ComponentSelectedKind;s.search=g_ComponentSearch;
                 s.componentKinds=g_ComponentKindFilters;s.sort=g_ComponentSort;s.first=g_ComponentUnusedOnly;s.other=g_ComponentSortAscending;
@@ -12761,7 +12770,7 @@ static bool NavigationDraftDirty(){
     return LoadoutDraftDirty()||GearDraftDirty()||
         (g_ComponentEditorOpen&&ComponentEditorDirty())||
         (g_ReferenceEditor.open&&ReferenceEditorDirty(g_ReferenceEditor))||
-        (g_FashionDialog&&FashionFormSnapshot()!=g_FashionFormBaseline)||
+        (g_FashionView.view.dialog&&g_FashionView.Dirty())||
         (g_SaveLibDialogOpen&&CaptureFormSnapshot()!=g_SaveLibBaseline)||
         NewBuildFormDirty()||
         (g_LibNameAction.open&&g_LibNameAction.Dirty())||
@@ -12776,7 +12785,7 @@ static bool DiscardNavigationDrafts(){
     }
     g_ComponentEditorOpen=false;g_ComponentSlotOpen=false;g_ComponentGearOpenRequested=false;
     g_ComponentCloseRequested=false;g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
-    g_ReferenceEditor={};g_FashionDialog=false;g_SaveLibDialogOpen=false;
+    g_ReferenceEditor={};g_FashionView.view.dialog=false;g_SaveLibDialogOpen=false;
     g_NewBuildDialogOpen=false;g_NewBuildError.clear();
     g_LibNameTarget={};g_LibNameAction={};
     g_ComponentNameTarget={};g_ComponentNameAction={};
@@ -12808,8 +12817,8 @@ static void RestoreNavigation(const NavigationSnapshot& s){
                 g_LibDetailsFetched=false;g_LibFilterModes=s.modes;
                 snprintf(g_LibSearchBuf,sizeof(g_LibSearchBuf),"%s",s.search.c_str());
             }else if(s.collection==1){
-                g_FashionSelectedId=s.id;
-                g_FashionFilter=s.category;snprintf(g_FashionSearch,sizeof(g_FashionSearch),"%s",s.search.c_str());
+                g_FashionView.view.selectedId=s.id;
+                g_FashionView.view.filter=s.category;snprintf(g_FashionView.view.search,sizeof(g_FashionView.view.search),"%s",s.search.c_str());
             }else if(s.collection==2){
                 g_ComponentSelectedId=s.id;g_ComponentRevealId.clear();g_ComponentSelectedKind=s.kind;g_ComponentKindFilters=s.componentKinds;
                 g_ComponentSearch=s.search;g_ComponentSort=s.sort;g_ComponentUnusedOnly=s.first;g_ComponentSortAscending=s.other;
@@ -12870,7 +12879,7 @@ static bool NavigationTargetAvailable(const AlterEgo::EditorLifecycle::Navigatio
     }
     if(intent.target==Target::LibraryRecord){
         if(intent.collection==0)return NavigationSavedBuild(intent.id)!=nullptr;
-        if(intent.collection==1)return std::any_of(g_FashionLibrary.looks.begin(),g_FashionLibrary.looks.end(),[&](const auto& look){return look.id==intent.id;});
+        if(intent.collection==1)return std::any_of(g_FashionView.Looks().begin(),g_FashionView.Looks().end(),[&](const auto& look){return look.id==intent.id;});
         const auto& doc=ComponentUISnapshot();
         if(intent.collection==2)return ComponentUIFind(doc,intent.kind,intent.id)!=nullptr;
         const auto sets=doc.find("equipment_sets");
@@ -12910,7 +12919,7 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
         ApplyAchievementNavigation(CaptureAchFrame(),intent.record);return;
     case Target::LibraryRecord:
         if(intent.collection==0){g_LibSelectedId=intent.id;g_LibRevealId=intent.id;g_LibDetailsFetched=false;}
-        else if(intent.collection==1){g_FashionSelectedId=intent.id;g_FashionSearch[0]=0;}
+        else if(intent.collection==1){g_FashionView.view.selectedId=intent.id;g_FashionView.view.search[0]=0;}
         else if(intent.collection==2)ComponentUIOpenLibrary(intent.kind,intent.id);
         else if(intent.collection==3)g_EquipmentSetSelectedId=intent.id;
         NavigateToLibraryCollection(intent.collection);return;
@@ -13055,7 +13064,7 @@ void AddonRender() {
     RenderComponentNameEditor();
     RenderEquipmentSetNameEditor();
     RenderSaveToLibraryDialog();
-    RenderFashionDialog();
+    g_FashionView.RenderFashionDialog();
 
     // Render chat build detection toast (always visible, even when main window is hidden)
     RenderBuildToast();
@@ -14044,7 +14053,7 @@ void AddonRender() {
         if (libraryVisible) {
             g_MainTab = 1;
             if (g_LibraryCollection == 0) RenderBuildLibrary();
-            else if (g_LibraryCollection == 1) RenderFashionLibrary();
+            else if (g_LibraryCollection == 1) g_FashionView.RenderFashionLibrary();
             else if(g_LibraryCollection==2) { RenderComponentLibrary(); ProcessComponentUICommand(); }
             else { RenderEquipmentSetLibrary(); ProcessComponentUICommand(); }
             ImGui::EndTabItem();

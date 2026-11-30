@@ -115,6 +115,7 @@ set(SOURCES
     src/SettingsView.cpp
     src/ComparisonRuntime.cpp
     src/CompareView.cpp
+    src/FashionUI.cpp
     "${CMAKE_BINARY_DIR}/BuildInfo.cpp"
     "${CMAKE_BINARY_DIR}/BuildVersion.rc"
     "${EMBEDDED_ICONS_RC}"

@@ -1255,7 +1255,7 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
 }
 static std::string ComponentUIFashionName(const std::string& id){
     if(id.empty())return "None";
-    for(const auto& look:g_FashionLibrary.looks)if(look.id==id)return look.name;
+    for(const auto& look:g_FashionView.Looks())if(look.id==id)return look.name;
     return "(missing saved appearance)";
 }
 static constexpr int kEquipmentReferenceOrder[]={2,4,6,5,3,8,7,9};
@@ -1325,14 +1325,14 @@ static void RenderFashionReferencePicker(ReferenceEditorDraft& e){
     ImGui::SetNextItemWidth(-1);
     if(AlterEgo::UI::BeginCombo("##draft_fashion",ComponentUIFashionName(e.fashionId).c_str())){
         if(AlterEgo::UI::SelectableOption("None",e.fashionId.empty()))e.fashionId.clear();
-        for(const auto& look:g_FashionLibrary.looks){
+        for(const auto& look:g_FashionView.Looks()){
             ImGui::PushID(look.id.c_str());
-            if(AlterEgo::UI::EntityOption((look.name+"##"+look.id).c_str(),look.id==e.fashionId,[&]{RenderFashionClipboardActions(look);}))e.fashionId=look.id;
+            if(AlterEgo::UI::EntityOption((look.name+"##"+look.id).c_str(),look.id==e.fashionId,[&]{g_FashionView.RenderFashionClipboardActions(look);}))e.fashionId=look.id;
             ImGui::PopID();
         }
         ImGui::EndCombo();
     }else if(!e.fashionId.empty()){
-        ImGui::PushID(e.fashionId.c_str());AlterEgo::UI::EntityContext("##fashion_ref_copy",[&]{for(const auto& look:g_FashionLibrary.looks)if(look.id==e.fashionId){RenderFashionClipboardActions(look);break;}ImGui::Separator();if(AlterEgo::UI::MenuAction("None",AlterEgo::UI::MenuIcon::Detach))e.fashionId.clear();});ImGui::PopID();
+        ImGui::PushID(e.fashionId.c_str());AlterEgo::UI::EntityContext("##fashion_ref_copy",[&]{for(const auto& look:g_FashionView.Looks())if(look.id==e.fashionId){g_FashionView.RenderFashionClipboardActions(look);break;}ImGui::Separator();if(AlterEgo::UI::MenuAction("None",AlterEgo::UI::MenuIcon::Detach))e.fashionId.clear();});ImGui::PopID();
     }
 }
 static void RenderEditableReferences(const ComponentJson& doc,const ComponentJson* owner,ReferenceEditorDraft& e,bool locked=false){
@@ -1520,15 +1520,15 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         ImGui::PushID("fashion_ref");
         const auto fashionId=editing?g_EditFashionId:l->value("fashion_id",std::string());
         int index=-1;
-        for(int i=0;i<(int)g_FashionLibrary.looks.size();++i)if(g_FashionLibrary.looks[i].id==fashionId){index=i;break;}
+        for(int i=0;i<(int)g_FashionView.Looks().size();++i)if(g_FashionView.Looks()[i].id==fashionId){index=i;break;}
         if(index<0)UI::ReferencePreviewRow("##reference","Fashion",ComponentUIFashionName(fashionId),false,nullptr,false);
         else{
-            const auto& look=g_FashionLibrary.looks[index];
+            const auto& look=g_FashionView.Looks()[index];
             if(UI::ReferencePreviewRow("##reference","Fashion",look.name,false,"Right-click for Fashion actions.")&&actions){RequestLibraryRecord(1,look.id);}
             if(ImGui::BeginPopupContextItem("##fashion_actions")){
                 if(actions&&AlterEgo::UI::MenuAction("Open in Fashion",AlterEgo::UI::MenuIcon::Open)){RequestLibraryRecord(1,look.id);}
-                if(actions&&AlterEgo::UI::MenuAction("Edit Fashion",AlterEgo::UI::MenuIcon::Edit,!g_FashionDialog,"Save or cancel the current Fashion draft first."))RunFashionAction(FashionAction::Edit,look);
-                RenderFashionClipboardActions(look);ImGui::EndPopup();
+                if(actions&&AlterEgo::UI::MenuAction("Edit Fashion",AlterEgo::UI::MenuIcon::Edit,!g_FashionView.view.dialog,"Save or cancel the current Fashion draft first."))g_FashionView.RunFashionAction(FashionAction::Edit,look);
+                g_FashionView.RenderFashionClipboardActions(look);ImGui::EndPopup();
             }
         }
         ImGui::PopID();ImGui::EndTable();
