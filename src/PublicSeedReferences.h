@@ -48,6 +48,9 @@ class References {
         throw std::runtime_error("Unexpected reference table");
     }
 public:
+    static std::set<uint32_t> IndexFor(const std::string& key,const Json& values){
+        return Index(key=="skins"||key=="achievements"?D::Skills:Dataset(key),values);
+    }
     explicit References(Database::Connection& db,const std::set<uint32_t>& legendSkills):db_(db),legendSkills_(legendSkills){}
     void Store(const Json& record){
         const auto key=record.at("dataset").get<std::string>();

@@ -6,32 +6,26 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from public_seed import build, verify_candidate, acquisition_plan, acquire_numeric_catalog
+
 
 tool = Path(sys.argv[1])
-plan = acquisition_plan(tool)
+plan = json.loads(subprocess.check_output([str(tool.absolute()), "--acquisition-plan"]))
 assert plan["batch_limit"] == 200
 specs = {s["kind"]: s for s in plan["additional"]}
 assert len(specs) == 20
 assert {k for k, v in specs.items() if v["numeric_batches"]} == {"recipes", "homestead_decorations"}
 assert specs["recipes"]["version"] == "&v=2022-03-09T02:00:00.000Z"
 assert specs["mount_types"]["version"] == specs["mount_skins"]["version"] == "&v=2025-08-29T01:00:00.000Z"
-assert specs["homestead_decorations"]["endpoint"] == "homestead/decorations"
-calls = []
-def fake_fetch(path):
-    calls.append(path)
-    ids = [int(s) for s in path.split("&ids=")[1].split("&")[0].split(",")]
-    return 100 + len(calls), [{"id": i} for i in reversed(ids)]
-first, observed = acquire_numeric_catalog("/v2/homestead/decorations?lang=en", "", list(range(1, 202)), plan["batch_limit"], fake_fetch)
-assert first == 101 and len(calls) == 2 and len(observed) == 201
-assert calls[1].endswith("&ids=201")
-try:
-    acquire_numeric_catalog("/v2/recipes?lang=en", specs["recipes"]["version"], [1, 2], 200,
-                            lambda _: (101, [{"id": 1}, {"id": 3}]))
-except ValueError:
-    pass
-else:
-    raise AssertionError("Wrong numeric batch identities accepted")
+
+def build(tool, destination, fixture):
+    with tempfile.TemporaryDirectory(dir=destination.parent) as work:
+        observations = Path(work) / "observations.ndjson"
+        fixture(observations)
+        subprocess.run([str(tool.absolute()), "--from-observations", str(observations), str(destination)], check=True)
+
+def verify_candidate(tool, destination):
+    subprocess.run([str(tool.absolute()), "--verify", str(destination / "public.db"), str(destination / "manifest.json")], check=True)
+
 stamp = 1700000000000000
 ids = list(range(1, 8))
 rows = [{"id": i, "name": "Item " + str(i), "flags": [], "type": "UpgradeComponent",
@@ -220,6 +214,42 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT count(*) FROM public_profession_extra_snapshots WHERE field='flags'").fetchone() == (9,)
         assert db.execute("SELECT achievement_id FROM achievement_category_members WHERE category_id=1").fetchone() == (1,)
         assert db.execute("SELECT saved_at FROM reference_freshness WHERE dataset='ach_name_index_verified'").fetchone() == (stamp//1000000,)
+    # Run the actual acquisition orchestration with injected HTTP responses.
+    responses = {}
+    def bulk(path, index, rows, version="", numeric=False):
+        responses[path + version] = index
+        if numeric:
+            for start in range(0, len(index), plan["batch_limit"]):
+                batch = sorted(index)[start:start+plan["batch_limit"]]
+                responses[path + "&ids=" + ",".join(map(str, batch)) + version] = [r for r in rows if r["id"] in batch]
+        else:
+            responses[path + "&ids=all" + version] = rows
+    bulk("/v2/items?lang=en", ids, rows, numeric=True)
+    responses["/v2/commerce/prices"] = records[0]["market"]
+    for r in records[3:8]:
+        key = r["kind"]
+        endpoint = "wizardsvault/objectives" if key == "vault" else key
+        version = "&v=" + plan["legend_schema"] if key == "legends" else "&v=" + plan["profession_schema"] if key == "professions" else ""
+        bulk("/v2/" + endpoint + "?lang=en", r["index"], r["rows"], version)
+        if key == "legends":
+            responses["/v2/skills?lang=en&ids=100"] = r["skills"]
+    for r in additional_records:
+        spec = specs[r["kind"]]
+        bulk("/v2/" + spec["endpoint"] + "?lang=en", r["index"], r["rows"], spec["version"], spec["numeric_batches"])
+    for key, definitions in reference_rows.items():
+        bulk("/v2/" + key + "?lang=en", [r["id"] for r in definitions], definitions, numeric=True)
+    group = records[-1]
+    bulk("/v2/achievements/groups?lang=en", group["group_ids"], group["groups"])
+    bulk("/v2/achievements/categories?lang=en", group["category_ids"], group["categories"])
+    replay_input = root / "responses.json"
+    replay_input.write_text(json.dumps(responses), encoding="utf-8")
+    replay = root / "native-replay"
+    subprocess.run([str(tool.absolute()), "--replay", str(replay_input), str(replay)], check=True)
+    replay_coverage = json.loads((replay / "manifest.json").read_text())["coverage"]
+    for key, value in manifest["coverage"].items():
+        for field in ("ids", "skill_ids", "group_ids", "category_ids"):
+            if field in value:
+                assert replay_coverage[key][field] == value[field]
     # A later authoritative blank name replaces an earlier invocation name.
     overlap = root / "independent"
     later = dict(records[9], rows=[dict(reference_rows["skills"][0], name="")] + reference_rows["skills"][1:])
@@ -373,7 +403,7 @@ with tempfile.TemporaryDirectory() as d:
         raise AssertionError(merged.stderr.decode(errors="replace"))
     assert not list(staging.iterdir())
     assert hashlib.sha256(source_db.read_bytes()).hexdigest() == original_hash
-    # Bypass Python's digest precheck to exercise the native verifier itself.
+    # Check the native verifier with independently calculated digests.
     subprocess.run([str(tool.absolute()), "--checksum-selftest"], check=True)
     trusted = hashlib.sha256((output / "manifest.json").read_bytes()).hexdigest()
     subprocess.run([str(tool.absolute()), "--verify", str(output / "public.db"), str(output / "manifest.json"), trusted], check=True)
@@ -386,7 +416,7 @@ with tempfile.TemporaryDirectory() as d:
     (target / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
     try:
         verify_candidate(tool, target)
-    except ValueError:
+    except subprocess.CalledProcessError:
         pass
     else:
         raise AssertionError("Bad checksum accepted")
@@ -394,7 +424,7 @@ with tempfile.TemporaryDirectory() as d:
     assert bad.returncode != 0 and b"checksum mismatch" in bad.stderr
     try:
         build(tool, output, lambda p: write(p, records))
-    except ValueError:
+    except subprocess.CalledProcessError:
         assert (output / "public.db").exists()
     else:
         raise AssertionError("Existing seed replaced")

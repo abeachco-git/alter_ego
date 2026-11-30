@@ -21,7 +21,7 @@ Old banner and Janus icon generators and their generated artifacts have been ret
 Build the portable native tool and run the synthetic regression without network access:
 
 ```sh
-cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release
+cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release -DAE_SEED_LIVE_HTTP=ON
 cmake --build build-tests --target ae_public_seed_items --parallel 2
 ctest --test-dir build-tests -R '^persistence.public_seed_items$' --output-on-failure
 ```
@@ -29,10 +29,10 @@ ctest --test-dir build-tests -R '^persistence.public_seed_items$' --output-on-fa
 Only with explicit owner approval, run the credential-free non-publishing live scan:
 
 ```sh
-python3 tools/public_seed.py --tool build-tests/ae_public_seed_items --output /new/candidate-directory
+build-tests/ae_public_seed_items --live /new/candidate-directory
 ```
 
-The destination parent must exist; existing output is never replaced. The native tool exports the runtime additional-catalog endpoint, version and batching descriptors for Python acquisition, plus the shared bulk limit and profession/legend schema pins. Only transient transport failures are retried (at most three attempts per request); structural failures abort rather than silently dropping rows. The candidate is a standalone public database and SHA-256 manifest with exact coverage and source timestamps across the 14 original and 20 additional catalog groups, including authoritative blank names and independently verified legend invocation evidence. It is marked non-release-eligible. The generator and in-game runtime use the same canonical C++ codecs, classification, validation, schema and writers for equivalent game-data behavior. The native verifier checks exact schema, typed rows, exclusions, timestamps, integrity and digest before admission. The independent workflow normally runs only synthetic fixtures; its explicit manual live-scan input or authorized `[public-seed-live]` commit marker on a watched branch change runs a controlled scan without publishing data. Do not use either live opt-in without approval.
+The destination parent must exist; existing output is never replaced. The native executable acquires and projects directly into its private candidate database, using shared runtime additional-catalog acquisition, bulk limits, schema pins and writers. The optional host-only libcurl transport requires pkg-config and libcurl development headers; ordinary offline builds need neither. Python is only an independent synthetic fixture/verification harness. Only transient transport failures are retried (at most three attempts per request); structural failures abort rather than silently dropping rows. The candidate is a standalone public database and SHA-256 manifest with exact coverage and source timestamps across the 14 original and 20 additional catalog groups, including authoritative blank names and independently verified legend invocation evidence. It is marked non-release-eligible. The generator and in-game runtime use the same canonical C++ codecs, classification, validation, schema and writers for equivalent game-data behavior. The native verifier checks exact schema, typed rows, exclusions, timestamps, integrity and digest before admission. The independent workflow normally runs only synthetic fixtures; its explicit manual live-scan input or authorized `[public-seed-live]` commit marker on a watched branch change runs a controlled scan without publishing data. Do not use either live opt-in without approval.
 
 For local acceptance only, supply the candidate database as `public-seed/public.db` and its `public-seed/manifest.json` beneath the addon data directory, with the addon unloaded. Never replace `cache/public.db` with a candidate. Startup validates and merges missing coverage, preserves complete local datasets and newer individual observations, and retains the last verified candidate. **Storage & Cache → Retry supplied public seed at restart** requests a manual retry; existing ArenaNet fallback is unchanged. No default network transport or trust root is configured. Actual live candidate acceptance and release/distribution remain gated by [development status](../docs/development-status.md) and [release checklist](../docs/release-checklist.md).
 

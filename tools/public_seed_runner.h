@@ -1,0 +1,167 @@
+#pragma once
+// Standalone generator orchestration. Uses the runtime's native catalog
+// acquisition, projection and persistence primitives. No player databases.
+#include "../src/PublicSeedBootstrap.h"
+#include <fstream>
+#include <iostream>
+namespace AlterEgo::PublicSeed {
+namespace fs=std::filesystem;
+class SeedBuilder {
+    Database::Connection db_;
+    Items items_;
+    Catalogs catalogs_;
+    References references_;
+    Json groups_;
+    Sha256 observations_;
+    size_t count_=0;
+    uintmax_t bytes_=0;
+public:
+    explicit SeedBuilder(const fs::path& path):db_(path.u8string(),Database::Connection::OpenMode::Create),
+        items_(db_),catalogs_(db_),references_(db_,catalogs_.LegendSkills()){
+        Database::Migrate(db_,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+    }
+    void Store(const Json& row){
+        const auto kind=row.at("kind").get<std::string>();
+        try{
+            if(++count_>MaxItems*8+24)throw std::runtime_error("Too many observations");
+            const auto line=row.dump()+"\n";
+            if(line.size()>MaxSeedDatabaseBytes-bytes_)throw std::runtime_error("Observation budget exceeded");
+            bytes_+=line.size();observations_.Update(line.data(),line.size());
+            if(!groups_.is_null())throw std::runtime_error("Unexpected trailing observation");
+            if(kind=="begin")items_.Begin(row.at("index"),row.at("market"),row.at("request_us").get<int64_t>());
+            else if(kind=="batch")items_.Batch(row);
+            else if(kind=="finish")items_.Finish(row);
+            else if(kind.compare(0,10,"reference_")==0&&items_.Finished()&&catalogs_.Finished())references_.Store(row);
+            else if(kind=="achievement_groups"&&items_.Finished()&&catalogs_.Finished()&&references_.Finished())groups_=StoreGroups(db_,row);
+            else if(!catalogs_.Finished()&&kind!="achievement_groups"&&kind.compare(0,10,"reference_")!=0)catalogs_.Store(row);
+            else throw std::runtime_error("Unexpected observation sequence");
+        }catch(const std::exception& e){
+            throw std::runtime_error("Observation "+std::to_string(count_)+" ("+kind+"): "+e.what());
+        }
+    }
+    Json Finish(){
+        if(!items_.Finished()||!catalogs_.Finished()||!references_.Finished()||groups_.is_null())
+            throw std::runtime_error("Incomplete observation stream");
+        VerifyLocalExclusions(db_);db_.Verify();
+        Json coverage=references_.Coverage();coverage["items"]=items_.Coverage();
+        for(const auto& [key,value]:catalogs_.Coverage().items())coverage[key]=value;
+        coverage["achievement_groups"]=groups_;
+        return {{"coverage",coverage},{"observations_sha256",observations_.Finish()}};
+    }
+};
+struct SeedResponse {int64_t stamp;Json body;};
+template<class Fetch,class Consume>
+void NumericBatches(const std::string& path,const std::set<uint32_t>& ids,Fetch& get,Consume consume){
+    auto it=ids.begin();
+    while(it!=ids.end()){
+        Json batch=Json::array();std::string query;
+        while(it!=ids.end()&&batch.size()<BatchLimit){
+            if(!query.empty())query+=",";
+            query+=std::to_string(*it);batch.push_back(*it++);
+        }
+        auto response=get(path+"&ids="+query);
+        consume(batch,std::move(response));
+    }
+}
+template<class Fetch,class Clock>
+void AcquireSeed(SeedBuilder& sink,Fetch& get,Clock clock){
+    const auto numeric=[](const Json& index){auto ids=PublicCatalog::Index(index);if(ids.size()>MaxItems)throw std::runtime_error("Index too large");return ids;};
+    // Small catalogs first. The additional-catalog owner already implements
+    // opening/closing index checks, schema pins, batch validation and limits.
+    for(const auto& spec:AdditionalCatalog::AcquisitionSpecs){
+        const std::string key=spec.dataset;
+        std::cerr<<"Acquiring "<<key<<"\n";
+        auto acquired=AdditionalCatalog::Acquire(key,[&](const std::string& path){return get(path).body;},clock,[]{});
+        sink.Store({{"kind",key},{"request_us",acquired.stamp},{"index",std::move(acquired.index)},{"rows",std::move(acquired.rows)}});
+    }
+    struct Base {const char* kind;const char* endpoint;std::string version;bool stringIds;};
+    const std::array<Base,5> base{{{"pets","pets","",false},
+        {"legends","legends",std::string("&v=")+PublicCatalog::LegendSchema,true},
+        {"professions","professions",std::string("&v=")+ProfessionMetadata::Schema,true},
+        {"currencies","currencies","",false},{"vault","wizardsvault/objectives","",false}}};
+    for(const auto& spec:base){
+        const auto key=std::string(spec.kind),path=std::string("/v2/")+spec.endpoint+"?lang=en";
+        std::cerr<<"Acquiring "<<key<<"\n";
+        auto opened=get(path+spec.version);
+        auto rows=get(path+"&ids=all"+spec.version);
+        Json record={{"kind",key},{"request_us",rows.stamp},{"index",opened.body},{"rows",rows.body}};
+        if(key=="legends"){
+            StringCoverage(opened.body,rows.body);
+            std::set<uint32_t> swaps;
+            for(const auto& row:rows.body)swaps.insert(PublicCatalog::Id(row.at("swap")));
+            if(swaps.size()>BatchLimit)throw std::runtime_error("Too many legend swap skills");
+            NumericBatches("/v2/skills?lang=en",swaps,get,[&](const Json&,SeedResponse skills){
+                record["skills_request_us"]=skills.stamp;record["skills"]=std::move(skills.body);
+            });
+        }
+        const auto closed=get(path+spec.version);
+        if(spec.stringIds?StringIndex(opened.body)!=StringIndex(closed.body):numeric(opened.body)!=numeric(closed.body))
+            throw std::runtime_error("Changed index: "+key);
+        sink.Store(record);
+    }
+    auto opened=get("/v2/items?lang=en");
+    auto market=get("/v2/commerce/prices");
+    auto ids=numeric(opened.body);
+    sink.Store({{"kind","begin"},{"request_us",opened.stamp},{"index",opened.body},{"market",market.body}});
+    std::cerr<<"Acquiring "<<ids.size()<<" item definitions\n";
+    size_t processed=0;
+    NumericBatches("/v2/items?lang=en",ids,get,[&](const Json& batch,SeedResponse rows){
+        sink.Store({{"kind","batch"},{"request_us",rows.stamp},{"ids",batch},{"rows",std::move(rows.body)}});
+        processed+=batch.size();if(processed%(BatchLimit*50)==0)std::cerr<<"Items acquired: "<<processed<<"/"<<ids.size()<<"\n";
+    });
+    auto closed=get("/v2/items?lang=en");
+    sink.Store({{"kind","finish"},{"request_us",closed.stamp},{"index",closed.body}});
+    for(const auto* key:{"skills","traits","specializations","itemstats","colors","skins","achievements"}){
+        const auto path=std::string("/v2/")+key+"?lang=en";
+        auto index=get(path);
+        const auto expected=References::IndexFor(key,index.body);
+        std::cerr<<"Acquiring "<<expected.size()<<" "<<key<<" definitions\n";
+        sink.Store({{"kind","reference_begin"},{"dataset",key},{"request_us",index.stamp},{"index",index.body}});
+        NumericBatches(path,expected,get,[&](const Json& batch,SeedResponse rows){
+            sink.Store({{"kind","reference_batch"},{"dataset",key},{"request_us",rows.stamp},{"ids",batch},{"rows",std::move(rows.body)}});
+        });
+        auto end=get(path);
+        sink.Store({{"kind","reference_finish"},{"dataset",key},{"request_us",end.stamp},{"index",std::move(end.body)}});
+    }
+    const std::string gp="/v2/achievements/groups?lang=en",cp="/v2/achievements/categories?lang=en";
+    auto gi=get(gp),g=get(gp+"&ids=all"),ci=get(cp),c=get(cp+"&ids=all");
+    if(StringIndex(gi.body)!=StringIndex(get(gp).body)||numeric(ci.body)!=numeric(get(cp).body))
+        throw std::runtime_error("Changed achievement group/category index");
+    sink.Store({{"kind","achievement_groups"},{"request_us",g.stamp},{"category_request_us",c.stamp},
+        {"group_ids",gi.body},{"category_ids",ci.body},{"groups",std::move(g.body)},{"categories",std::move(c.body)}});
+}
+inline void ReadSeedObservations(const fs::path& input,SeedBuilder& sink){
+    RequireSeed(RegularSeedFile(input,MaxSeedDatabaseBytes),"Invalid seed observation input");
+    std::ifstream in(input,std::ios::binary);
+    std::string line;
+    while(std::getline(in,line))sink.Store(Untrusted::Parse(line,Untrusted::PublicApi));
+    RequireSeed(in.eof()&&!in.bad(),"Cannot read seed observations");
+}
+template<class Generate>
+void BuildCandidate(const fs::path& output,Generate generate){
+    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
+    const auto parent=fs::absolute(output).parent_path();
+    fs::path stage;
+    for(unsigned i=0;i<100;++i){
+        const auto attempt=parent/(".public-seed-"+std::to_string(Cache::ReferenceSnapshotTime())+"-"+std::to_string(i));
+        if(fs::create_directory(attempt)){stage=attempt;break;}
+    }
+    RequireSeed(!stage.empty(),"Cannot create private seed stage");
+    struct Cleanup{fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{stage};
+    const auto db=stage/"public.db",manifest=stage/"manifest.json";
+    Json evidence;
+    {SeedBuilder sink(db);generate(sink);evidence=sink.Finish();}
+    RequireSeed(RegularSeedFile(db,MaxSeedDatabaseBytes),"Invalid standalone seed size");
+    RequireStandaloneSeedFile(db);
+    const auto bytes=fs::file_size(db);
+    Json m={{"format",1},{"scope","public-reference-catalogs"},{"release_eligible",false},
+        {"source","https://api.guildwars2.com"},{"language","en"},{"sha256",DigestFile(db,bytes,MaxSeedDatabaseBytes)},
+        {"bytes",bytes},{"observations_sha256",evidence.at("observations_sha256")},
+        {"coverage",evidence.at("coverage")},{"profession_schema",ProfessionMetadata::Schema}};
+    {std::ofstream out(manifest,std::ios::binary);out<<m.dump(2)<<"\n";out.close();RequireSeed(bool(out),"Cannot write manifest");}
+    VerifyCandidateFile(db,manifest);
+    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
+    fs::rename(stage,output);
+    std::cerr<<"Verified candidate SHA-256: "<<m.at("sha256")<<"\nVerified standalone bytes: "<<bytes<<"\n";
+}
+}
