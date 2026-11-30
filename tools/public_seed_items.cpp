@@ -127,7 +127,7 @@ int main(int argc,char** argv){
             RequireSeed(Storage::ReadMigrationBytes(retention/"current")==pointer,"Failed retrieval changed active candidate");
             owner([](auto& db){
                 RequireSeed(ReadBootstrapFailure(db)==BootstrapFailure::Retrieval,"Missing durable seed failure");
-                db.Exec("DELETE FROM public_pets; DELETE FROM reference_freshness WHERE dataset='public_pets'");
+                db.Exec("DELETE FROM public_pets; DELETE FROM reference_record_watermarks WHERE dataset='public_pets'; DELETE FROM reference_freshness WHERE dataset='public_pets'");
             });
             const auto cooldown=restarted.Run(retention,required,owner,{},unused,false,{},now+3);
             RequireSeed(cooldown.missing.empty()&&cooldown.deferred&&calls==1,"Cooldown bypassed or retained data unavailable");
