@@ -148,6 +148,7 @@ int case_achievement_names(int,char**) {
     assert(AP::ObjectiveState(true,false)==AP::BitState::Complete);
     using namespace AlterEgo::ArtworkRequest;
     assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));
+    assert(AchievementKey(42)!=(0x40000000u|42)&&MiniatureKey(42)!=(0x40000000u|42));
     assert(AchievementKey(0)==0&&MiniatureKey(0x1000000u)==0);
     return 0;
 }

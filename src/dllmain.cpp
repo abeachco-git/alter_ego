@@ -14820,9 +14820,10 @@ static void AchievementNameContextMenu(const std::string& name){
 static void AchievementInlineArtwork(uint32_t key,const std::string& url){
     if(!key||url.empty())return;
     const float size=ImGui::GetTextLineHeight()+2.f;
-    if(!ImGui::IsRectVisible(ImVec2(size,size)))return;
-    const auto texture=AlterEgo::IconManager::GetOrRequestIcon(key,url);
-    if(texture&&texture->Resource){ImGui::Image(texture->Resource,ImVec2(size,size));ImGui::SameLine();}
+    const auto texture=ImGui::IsRectVisible(ImVec2(size,size))?AlterEgo::IconManager::GetOrRequestIcon(key,url):nullptr;
+    if(texture&&texture->Resource)ImGui::Image(texture->Resource,ImVec2(size,size));
+    else ImGui::Dummy(ImVec2(size,size)); // keep the label stable while artwork loads
+    ImGui::SameLine();
 }
 static std::string AchievementCachedItemName(uint32_t id){
     if(const auto item=AlterEgo::GW2API::GetItemInfo(id);item&&!item->name.empty())return item->name;

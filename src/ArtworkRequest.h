@@ -20,7 +20,8 @@ inline constexpr uint32_t SkinKey(uint32_t id){
 }
 // Independent bounded artwork namespaces; never truncate source IDs.
 inline constexpr uint32_t AchievementKey(uint32_t id){return id&&id<=0xFFFFFFu?0x30000000u|id:0u;}
-inline constexpr uint32_t MiniatureKey(uint32_t id){return id&&id<=0xFFFFFFu?0x40000000u|id:0u;}
+// 0x40000000 is reserved by Wallet currency artwork.
+inline constexpr uint32_t MiniatureKey(uint32_t id){return id&&id<=0xFFFFFFu?0x50000000u|id:0u;}
 inline bool DigestValid(std::string_view digest){
     if(digest.size()!=64)return false;
     for(char c:digest)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
