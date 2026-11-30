@@ -1,6 +1,6 @@
 # Regression testing
 
-Native regression suites link the same `ae_data_core` static target used by the runtime and seed tool. The independent `persistence.public_seed_items` CTest case runs `ae_public_seed_regression`, which links the same seed command implementation as `ae_public_seed_items` without including tests in the production executable. For seed-only verification build both targets; default native builds still verify all suites pending dependency-aware CI separation. No live acquisition is needed for synthetic verification.
+Native regression suites link the same `ae_data_core` static target used by the runtime and seed tool. The independent `persistence.public_seed_items` CTest case runs `ae_public_seed_regression`, which links the same seed command implementation as `ae_public_seed_items` without including tests in the production executable. For seed-only verification build both targets; default native builds still verify all suites. Push-triggered Windows CI configures `AE_RUNTIME_ONLY=ON`; explicit dispatch retains full offline verification. No live acquisition is needed for synthetic verification.
 
 ### Storage Rev 1 — required regression coverage
 
@@ -86,7 +86,7 @@ Sigil position regression: `equipment.gear_edit_core` covers possible unknown ma
 
 ## CI maintenance
 
-Required CTest cases have a 120-second timeout; concurrency fixtures bound synchronization waits and reserve independent scratch directories. The independent offline seed workflow watches the shared native source tree, build inputs and seed tools; live scans remain explicitly opt-in. Original-v2 flat aquatic imports and native editing are exercised through the current admission/edit paths, while obsolete experimental component ownership is rejected rather than converted.
+Required CTest cases have a 120-second timeout; concurrency fixtures bound synchronization waits and reserve independent scratch directories. The independent offline seed workflow classifies every experimental push using both base and head native seed-only compiler dependency graphs (including Data Core, regression and SQLite, with both offline and HTTP-enabled compile configurations). Runtime-only compiler inputs outside both closures skip seed compilation; shared, seed, non-compiler/build-definition and uncertain changes verify conservatively. Renames are compared as additions/deletions; missing or invalid baselines and preprocessor/configuration errors require verification. Explicit dispatch and authorized live opt-in always verify; ordinary runtime CI excludes the seed targets on pushes. The classifier regression uses real temporary Git/CMake/compiler dependency graphs. Live scans remain explicitly opt-in. Original-v2 flat aquatic imports and native editing are exercised through the current admission/edit paths, while obsolete experimental component ownership is rejected rather than converted.
 
 The Windows workflow uses ccache for both native regression compilation and
 UCRT C/C++ compilation. GitHub Actions restores the previous compiler cache

@@ -264,7 +264,9 @@ jobs:
           ccache --zero-stats
       - name: Run required offline regression tests
         run: |
-          cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          # Pushes have an independent seed gate. Explicit dispatch retains full
+          # verification because there may be no corresponding seed workflow.
+          cmake -S tests -B build-tests -DAE_RUNTIME_ONLY=${{ github.event_name == 'workflow_dispatch' && 'OFF' || 'ON' }} -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build-tests --parallel "$AE_BUILD_JOBS"
           ctest --test-dir build-tests --output-on-failure
       - name: Probe real Snow Crows markup (optional, no retained source)

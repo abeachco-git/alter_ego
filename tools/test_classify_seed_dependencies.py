@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Exercise real compiler dependency graphs with local Git/CMake fixtures."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from classify_seed_dependencies import classify
+
+
+class ClassifierTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.git('init', '-q')
+        self.git('config', 'user.email', 'test@example.invalid')
+        self.git('config', 'user.name', 'Fixture')
+        files = {
+            'tests/CMakeLists.txt': '''cmake_minimum_required(VERSION 3.20)
+project(Fixture LANGUAGES C CXX)
+option(AE_SEED_ONLY "" OFF)
+option(AE_SEED_LIVE_HTTP "" OFF)
+add_library(ae_sqlite STATIC ../lib/sqlite/sqlite3.c)
+add_library(ae_data_core STATIC ../src/data.cpp)
+target_link_libraries(ae_data_core PUBLIC ae_sqlite)
+add_library(ae_public_seed_cli STATIC ../tools/public_seed_cli.cpp)
+target_link_libraries(ae_public_seed_cli PUBLIC ae_data_core)
+if(AE_SEED_LIVE_HTTP)
+  target_compile_definitions(ae_public_seed_cli PRIVATE AE_SEED_LIVE_HTTP)
+endif()
+add_executable(ae_public_seed_items ../tools/public_seed_items.cpp)
+target_link_libraries(ae_public_seed_items PRIVATE ae_public_seed_cli)
+add_executable(ae_public_seed_regression public_seed_regression.cpp)
+target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
+''',
+            'tools/public_seed_items.cpp': 'int main(){return 0;}\n',
+            'tools/public_seed_cli.cpp': '#include "../src/shared.h"\n#ifdef AE_SEED_LIVE_HTTP\n#include "../src/live.h"\n#endif\nint seed(){return 0;}\n',
+            'tests/public_seed_regression.cpp': '#include "seed_test.h"\nint main(){return 0;}\n',
+            'tests/seed_test.h': '#pragma once\n',
+            'tests/runtime.cpp': 'int runtime_test(){return 0;}\n',
+            'src/data.cpp': '#include "core_only.h"\nint core(){return 0;}\n',
+            'src/core_only.h': '#pragma once\n',
+            'src/shared.h': '#include "transitive.h"\n',
+            'src/transitive.h': '#pragma once\n',
+            'src/live.h': '#pragma once\n',
+            'src/presentation.cpp': 'int ui(){return 0;}\n',
+            'lib/sqlite/sqlite3.c': 'int sqlite_fixture(void){return 0;}\n',
+            'tests/fixtures/public_seed.json': '{}\n',
+            'docs/roadmap.md': 'Initial\n',
+        }
+        for path, data in files.items():
+            self.write(path, data)
+        self.base = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.PIPE).decode().strip()
+
+    def write(self, path, data):
+        p = self.root / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(data)
+
+    def append(self, path, data='// edited\n'):
+        with (self.root / path).open('a') as f:
+            f.write(data)
+
+    def commit(self):
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'Fixture revision')
+        return self.git('rev-parse', 'HEAD')
+
+    def result(self, expected, base=None):
+        head = self.commit()
+        required, reason = classify(self.root, base or self.base, head)
+        self.assertEqual(required, expected, reason)
+        self.assertNotIn('evidence unavailable', reason)
+
+    def test_runtime_presentation(self):
+        self.append('src/presentation.cpp')
+        self.result(False)
+
+    def test_runtime_regression(self):
+        self.append('tests/runtime.cpp')
+        self.result(False)
+
+    def test_runtime_extraction_and_rename(self):
+        self.git('mv', 'src/presentation.cpp', 'src/extracted.cpp')
+        self.write('src/new_ui.h', '#pragma once\n')
+        self.result(False)
+
+    def test_transitive_shared_and_mixed_commit(self):
+        self.append('src/presentation.cpp')
+        self.append('src/transitive.h')
+        self.result(True)
+
+    def test_core_archive_dependency(self):
+        self.append('src/core_only.h')
+        self.result(True)
+
+    def test_seed_orchestration(self):
+        self.append('tools/public_seed_cli.cpp')
+        self.result(True)
+
+    def test_live_only_dependency(self):
+        self.append('src/live.h')
+        self.result(True)
+
+    def test_seed_regression_dependency(self):
+        self.append('tests/seed_test.h')
+        self.result(True)
+
+    def test_seed_fixture(self):
+        self.write('tests/fixtures/public_seed.json', '{"new": true}\n')
+        self.result(True)
+
+    def test_deleted_dependency_removed_from_head(self):
+        self.write('src/shared.h', '#pragma once\n')
+        (self.root / 'src/transitive.h').unlink()
+        self.result(True)
+
+    def test_new_dependency(self):
+        self.append('src/shared.h', '#include "new.h"\n')
+        self.write('src/new.h', '#pragma once\n')
+        self.result(True)
+
+    def test_build_definition_change(self):
+        self.append('tests/CMakeLists.txt', '# edited\n')
+        self.result(True)
+
+    def test_docs_only(self):
+        self.write('docs/roadmap.md', 'Edited\n')
+        self.result(False)
+
+    def test_missing_baseline(self):
+        self.append('src/presentation.cpp')
+        head = self.commit()
+        required, reason = classify(self.root, 'f' * 40, head)
+        self.assertTrue(required)
+        self.assertIn('evidence unavailable', reason)
+
+    def test_broken_preprocessor(self):
+        self.append('src/shared.h', '#include "does_not_exist.h"\n')
+        head = self.commit()
+        required, reason = classify(self.root, self.base, head)
+        self.assertTrue(required)
+        self.assertIn('evidence unavailable', reason)
+
+    def test_dispatch(self):
+        self.assertTrue(classify(self.root, '', '', force=True)[0])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
