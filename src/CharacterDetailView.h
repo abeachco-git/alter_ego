@@ -1,5 +1,6 @@
 #pragma once
 #include "GW2API.h"
+#include "CharacterIdentityRuntime.h"
 #include <array>
 namespace AlterEgo::CharacterDetailView {
 // Render-thread selection only. Authoritative character acquisition and
@@ -7,6 +8,9 @@ namespace AlterEgo::CharacterDetailView {
 struct State {
     int equipmentTab=0,buildTab=0,fashionMenuTab=0,buildMenuTab=-1;
     float equipmentScroll=0.f,buildScroll=0.f;
+    std::string petSearch;
+    int petFilter=0,petMode=0;
+    uint32_t selectedPet=0;
 };
 struct Actions {
     void (*openInventory)(uint32_t);
@@ -27,4 +31,5 @@ void DemandVisibleEquipmentMetadata(const Character& ch,int tab,bool tools);
 void RenderEquipmentPanel(const Character& ch,State& state,const Actions& actions);
 void RenderCharacterToolsPanel(const Character& ch,const Actions& actions);
 void RenderBuildPanel(const Character& ch,State& state,const Actions& actions);
+void RenderCharacterPetsPanel(const Character& ch,State& state,const std::optional<CharacterIdentity::Address>& address,void (*requestView)(const CharacterIdentity::Ref&,int));
 }

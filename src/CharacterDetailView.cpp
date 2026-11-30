@@ -12,6 +12,9 @@
 #include "CharacterToolsCore.h"
 #include "InfusionTotalsView.h"
 #include "NativeAccounts.h"
+#include "LibraryView.h"
+#include "PublicCatalog.h"
+#include "PetOwnership.h"
 namespace AlterEgo::CharacterDetailView {
 static constexpr float ICON_SIZE=40.f;
 static const char* SlotDisplayName(const std::string& slot) {
@@ -890,4 +893,177 @@ void RenderBuildPanel(const AlterEgo::Character& ch,State& state,const Actions& 
     }
     ImGui::Unindent(4.0f);
 }
+// Ranger collection consumes the same immutable public catalog and
+// identity-qualified durable projection. Filters never modify ownership.
+void RenderCharacterPetsPanel(const Character& ch,State& state,const std::optional<CharacterIdentity::Address>& address,void (*requestView)(const CharacterIdentity::Ref&,int)){
+    using namespace AlterEgo;
+    using namespace AlterEgo::LibraryView;
+    namespace PO=PetOwnership;
+    const bool buildsVerified=address.has_value()&&ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Builds)]>0;
+    const auto membership=buildsVerified?PO::BuildMemberships(ch.build_tabs):PO::Memberships{};
+    const auto ownership=PO::WithVerifiedMembership(
+        address?NativeAccounts::CharacterPets(address->Reference()):PO::Collection{},membership);
+    const auto active=[&](uint32_t id){return PO::InTab(membership,id,ch.active_build_tab);};
+    const int viewedTab=state.buildTab>=0&&state.buildTab<static_cast<int>(ch.build_tabs.size())
+        ?ch.build_tabs[state.buildTab].tab:0;
+    auto viewBuild=[&](int tab){
+        if(address&&buildsVerified&&PO::TabIndex(ch.build_tabs,tab)>=0)
+            requestView(address->Reference(),tab);
+    };
+    auto membershipText=[](const PO::Membership& m){
+        return std::string(m.aquatic?"Aquatic":"Terrestrial")+" "+std::to_string(m.slot);
+    };
+    auto tabName=[&](int tab){
+        const int index=PO::TabIndex(ch.build_tabs,tab);
+        if(index<0)return "Tab "+std::to_string(tab);
+        const auto& bt=ch.build_tabs[index];
+        return "Tab "+std::to_string(tab)+(bt.name.empty()?"":" - "+bt.name);
+    };
+    GW2API::FetchPetsAsync();
+    const auto catalog=PublicCatalog::Get();
+    if(catalog->pets.empty()){RenderSpinner("Loading pet catalog...");return;}
+    auto& search=state.petSearch;
+    auto& filter=state.petFilter;
+    auto& mode=state.petMode;
+    auto& selected=state.selectedPet;
+    const char* filters[]={"All","Confirmed / observed","Observed","Manually owned","Not owned","Unknown","Active build","Any build"};
+    UI::SearchToolbar("ranger_pet_search","Search pets...",search,[&]{
+        UI::FilterChips chips;
+        if(filter)chips.push_back({"ownership",filters[filter],[&state]{state.petFilter=0;}});
+        return chips;
+    },[&]{UI::FilterChoice("Ownership",filter,filters,IM_ARRAYSIZE(filters));},[&state]{state.petFilter=0;});
+    const char* views[]={"List","Grid"};
+    UI::FilterChoice("View",mode,views,IM_ARRAYSIZE(views));
+    ImGui::TextDisabled("Ownership is manual or observed in retrieved builds; not a game unlock list.");
+    if(!buildsVerified)ImGui::TextDisabled("Build membership unavailable until verified character data is retrieved.");
+    if(!address)ImGui::TextDisabled("Verified character identity unavailable; ownership edits disabled.");
+    const auto words=Search::Words(search);
+    std::vector<const PublicCatalog::Pet*> visible;
+    PO::Counts counts;
+    for(const auto& pet:catalog->pets){
+        const auto evidence=PO::Get(ownership,pet.id);
+        counts.Add(evidence);
+        if(!PO::Matches(static_cast<PO::Filter>(filter),evidence,active(pet.id),membership.count(pet.id)!=0))continue;
+        if(!Search::Matches(pet.name,words))continue;
+        visible.push_back(&pet);
+    }
+    ImGui::TextDisabled("%zu / %zu confirmed or observed | %zu shown",counts.confirmed,catalog->pets.size(),visible.size());
+    const float progress=catalog->pets.empty()?0.f:static_cast<float>(counts.confirmed)/catalog->pets.size();
+    ImGui::ProgressBar(progress,ImVec2(-1,6),"");
+    if(ImGui::IsItemHovered()){
+        const std::string details=std::to_string(counts.observed)+" observed; "+std::to_string(counts.manualOwned)+
+            " manually owned (may overlap). "+std::to_string(counts.notOwned)+" marked not owned; "+
+            std::to_string(counts.unknown)+" unknown. Progress is not an API unlock total.";
+        UI::DetailTooltip("Collection evidence",details.c_str());
+    }
+    if(const auto* pet=PublicCatalog::FindPet(catalog->pets,selected)){
+        ImGui::Separator();
+        const auto choice=ResolveProfessionChoice(false,pet->id);
+        ImGui::TextUnformatted(choice.name.c_str());
+        UI::EntityContext("##selected_pet_name",[&]{ProfessionChoiceActions(false,choice);});
+        if(!choice.description.empty())ImGui::TextWrapped("%s",choice.description.c_str());
+        std::vector<uint32_t> missing;
+        for(const auto& skill:choice.skills)if(skill.id)missing.push_back(skill.id);
+        if(!missing.empty())GW2API::FetchSkillDetailsAsync(missing);
+        RenderCompanionAssociatedSkills(choice,30.f);
+        const auto evidence=PO::Get(ownership,pet->id);
+        ImGui::TextDisabled("Ownership: %s%s",PO::Label(evidence.State()),evidence.observed&&evidence.manual==PO::Manual::Owned?" (also observed)":"");
+        const auto found=membership.find(pet->id);
+        if(found!=membership.end()){
+            ImGui::TextDisabled("Recorded build membership");
+            for(size_t i=0;i<found->second.size();){
+                const int tab=found->second[i].tab;
+                std::string label=tabName(tab);
+                if(tab==ch.active_build_tab)label+=" [Active build]";
+                if(tab==viewedTab)label+=" [Viewed]";
+                label+=": ";
+                size_t end=i;
+                for(;end<found->second.size()&&found->second[end].tab==tab;++end){
+                    if(end>i)label+=", ";
+                    label+=membershipText(found->second[end]);
+                }
+                ImGui::PushID(tab);
+                if(UI::SelectableOption((label+"###pet_build_membership").c_str(),false))viewBuild(tab);
+                if(ImGui::IsItemHovered())UI::Hint("View this retrieved build tab in Alter Ego. Does not change the in-game build or summoned pet.");
+                UI::EntityContext("##pet_membership_actions",[&]{
+                    const int index=PO::TabIndex(ch.build_tabs,tab);
+                    if(index>=0){
+                        const auto& bt=ch.build_tabs[index];
+                        CopyNameMenuItem(bt.name.empty()?"Tab "+std::to_string(tab):bt.name);
+                        CopyNativeLinkMenuItem(EncodeBuildTabChatLink(bt),"Copy Build Chat Link");
+                        if(UI::MenuAction("View Build Tab",UI::MenuIcon::Open))viewBuild(tab);
+                    }
+                });
+                ImGui::PopID();
+                i=end;
+            }
+        }else ImGui::TextDisabled("%s",buildsVerified?"No recorded build membership":"Build membership unavailable");
+        ImGui::Separator();
+    }
+    auto actions=[&](const PublicCatalog::Pet& pet,const PO::Evidence& evidence){
+        ProfessionChoiceActions(false,ResolveProfessionChoice(false,pet.id));
+        ImGui::Separator();
+        auto save=[&](PO::Manual value){
+            if(address&&!NativeAccounts::SetCharacterPetOwnership(*address,pet.id,value)&&APIDefs)
+                APIDefs->GUI_SendAlert("Pet ownership could not be saved; refresh the character identity.");
+        };
+        if(UI::MenuAction("Mark owned",UI::MenuIcon::Edit,address.has_value()&&evidence.manual!=PO::Manual::Owned))save(PO::Manual::Owned);
+        if(UI::MenuAction("Mark not owned",UI::MenuIcon::Edit,address.has_value()&&!evidence.observed&&evidence.manual!=PO::Manual::NotOwned,
+                evidence.observed?"A verified build has selected this pet.":nullptr))save(PO::Manual::NotOwned);
+        if(UI::MenuAction("Clear manual status",UI::MenuIcon::Detach,address.has_value()&&evidence.manual!=PO::Manual::Unknown))save(PO::Manual::Unknown);
+    };
+    auto hover=[&](const PublicCatalog::Pet& pet,const PO::Evidence& evidence){
+        if(!ImGui::IsItemHovered())return;
+        std::string body=PO::Label(evidence.State());
+        if(evidence.observed&&evidence.manual==PO::Manual::Owned)body+=" (also observed)";
+        if(active(pet.id))body+=" | Selected in active build";
+        if(const auto found=membership.find(pet.id);found!=membership.end()){
+            for(const auto& m:found->second)body+="\n"+tabName(m.tab)+" - "+membershipText(m);
+        }
+        if(active(pet.id))body+="\nSummoned pet is not reported.";
+        RenderCompanionTooltip(ResolveProfessionChoice(false,pet.id),body);
+    };
+    AlterEgo::UI::BeginChild("##ranger_pet_catalog",ImVec2(0,0),false);
+    if(mode==1){
+        const float size=40.f,gap=4.f;
+        const float pitch=UI::CatalogGridPitch(size,gap);
+        const int cols=UI::CatalogGridColumns(ImGui::GetContentRegionAvail().x,size,gap);
+        const int rows=(static_cast<int>(visible.size())+cols-1)/cols;
+        UI::CatalogLines(rows,pitch,gap,[&](int r){
+            for(int c=0;c<cols;++c){
+                const size_t index=static_cast<size_t>(r*cols+c);if(index>=visible.size())break;
+                const auto& pet=*visible[index];const auto evidence=PO::Get(ownership,pet.id);
+                if(c)ImGui::SameLine(0,gap);
+                ImGui::PushID(static_cast<int>(pet.id));
+                const auto pos=ImGui::GetCursorScreenPos();const ImVec2 end(pos.x+size,pos.y+size);
+                auto* draw=ImGui::GetWindowDrawList();
+                const auto choice=ResolveProfessionChoice(false,pet.id);
+                const auto hit=UI::CatalogTile("##pet_tile",size,choice.key,choice.icon,selected==pet.id,IM_COL32(40,40,60,200));
+                if(hit.clicked)selected=pet.id;
+                const auto state=evidence.State();
+                const char* marker=state==PO::Status::Owned?"O":state==PO::Status::Observed?"V":state==PO::Status::NotOwned?"N":"?";
+                draw->AddRectFilled(ImVec2(pos.x,pos.y+size-14),ImVec2(pos.x+14,end.y),IM_COL32(20,20,20,220));
+                draw->AddText(ImVec2(pos.x+3,pos.y+size-14),IM_COL32(240,240,240,255),marker);
+                if(active(pet.id))draw->AddCircleFilled(ImVec2(end.x-5,pos.y+5),4,IM_COL32(111,204,122,255));
+                hover(pet,evidence);UI::EntityContext("##pet_actions",[&]{actions(pet,evidence);});
+                ImGui::PopID();
+            }
+        });
+    }else{
+        const float iconSize=30.f;
+        UI::CatalogLines(static_cast<int>(visible.size()),UI::CatalogRowHeight(iconSize),0.f,[&](int index){
+            const auto& pet=*visible[index];const auto evidence=PO::Get(ownership,pet.id);
+            ImGui::PushID(static_cast<int>(pet.id));
+            const auto choice=ResolveProfessionChoice(false,pet.id);
+            const auto tail=std::string(PO::Label(evidence.State()))+(active(pet.id)?" | Active build":"");
+            const auto hit=UI::CatalogRow(index,selected==pet.id,choice.key,choice.icon,pet.name,"",tail,false,-1,
+                [&]{hover(pet,evidence);},iconSize,true);
+            if(hit.clicked)selected=pet.id;
+            UI::EntityContext("##pet_actions",[&]{actions(pet,evidence);});ImGui::PopID();
+        });
+    }
+    ImGui::EndChild();
+}
+
+
 }
