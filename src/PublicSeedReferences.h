@@ -74,11 +74,11 @@ public:
             if(ids.size()>BatchLimit)throw std::runtime_error("Oversized reference batch");
             auto observed=Json::array();Json definitions=Json::object();Cache::SkinRequestStamps skinStamps;
             for(auto id:ids)if(!remaining_.count(id))throw std::runtime_error("Duplicate or unexpected reference batch");
-            auto normalized=PublicSource::Normalize(key,&ids,rows,[&](const Json& id){return Id(d,id);},[&](const Json& row){
-                if(skins)return Cache::SkinObservation(row);
-                if(achievements)return AchievementDefinitions::EncodeObservation(AchievementDefinitions::ParseApi(row),row);
-                return d==D::Dyes?DyeObservation(row):ReferenceObservation(d,row);
-            });
+            auto normalized=achievements?AchievementDefinitions::NormalizeApiBatch(ids,rows):
+                PublicSource::Normalize(key,&ids,rows,[&](const Json& id){return Id(d,id);},[&](const Json& row){
+                    if(skins)return Cache::SkinObservation(row);
+                    return d==D::Dyes?DyeObservation(row):ReferenceObservation(d,row);
+                });
             complete_=complete_&&normalized.complete;
             for(const auto& issue:normalized.issues)std::cerr<<issue<<"\n";
             for(auto& row:normalized.rows){

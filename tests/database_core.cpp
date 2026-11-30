@@ -909,6 +909,23 @@ int case_database_core(int, char**) {
             assert(rejected);
         }
         assert(Cache::WriteCatalog(root,D::Definitions,observations));
+        // Live repeatable achievements can explicitly report point_cap=-1.
+        namespace AD=AlterEgo::AchievementDefinitions;
+        auto unlimited=raw;unlimited["id"]=2;unlimited["point_cap"]=-1;
+        auto invalid=raw;invalid["id"]=3;invalid["point_cap"]=-2;
+        std::map<uint32_t,AD::Ptr> qualified;
+        const auto batch=AD::NormalizeApiBatch({1,2,3},J::array({raw,unlimited,invalid}),&qualified);
+        assert(!batch.complete&&batch.rows.size()==2&&qualified.size()==2&&!qualified.count(3));
+        J partial=J::object();
+        for(const auto& row:batch.rows)partial[std::to_string(row.at("id").get<uint32_t>())]=row;
+        assert(partial.at("2").at("point_cap")==-1);
+        assert(Cache::WriteCatalog(root,D::Definitions,partial)&&Cache::ReadCatalog(root,D::Definitions)==partial);
+        for(const auto& bad:{J(-2),J(nullptr),J("-1"),J(2147483648ULL)}){
+            auto malformed=unlimited;malformed["point_cap"]=bad;
+            assert(AD::NormalizeApiBatch({2},J::array({malformed})).rows.empty());
+        }
+        assert(AD::NormalizeApiBatch({1,2},J::array({raw,unlimited})).complete);
+        assert(Cache::WriteCatalog(root,D::Definitions,observations));
         auto inconsistent=observations;inconsistent["1"]["total_ap"]=4;
         assert(!Cache::WriteCatalog(root,D::Definitions,inconsistent));
         assert(Cache::ReadCatalog(root,D::Definitions)==observations);

@@ -25,6 +25,11 @@ inline int Nonnegative(const Json& value){
         throw std::runtime_error("Invalid achievement tier");
     return value.get<int>();
 }
+// ArenaNet reports -1 as an explicit point-cap sentinel, not a negative tier.
+inline int PointCap(const Json& value){
+    if(value.is_number_integer()&&!value.is_number_unsigned()&&value.get<int64_t>()==-1)return -1;
+    return Nonnegative(value);
+}
 // Keep source collection-bit ordinals even for blank recipe-unlock records.
 // Only the source id spelling differs from the transient SQL projection.
 inline Json ProjectBits(const Json& bits,bool api){
@@ -93,7 +98,7 @@ inline Json ExtraFields(const Json& row){
         if(!v.is_string()||v.get_ref<const std::string&>().size()>8192)throw std::runtime_error("Invalid locked text");
         out["locked_text"]=v;
     }
-    if(row.contains("point_cap"))out["point_cap"]=Nonnegative(row.at("point_cap"));
+    if(row.contains("point_cap"))out["point_cap"]=PointCap(row.at("point_cap"));
     if(row.contains("tiers")){
         const auto& tiers=row.at("tiers");
         if(!tiers.is_array()||tiers.size()>4096)throw std::runtime_error("Invalid achievement tiers");
@@ -135,5 +140,15 @@ inline Json EncodeObservation(const Definition& d,const Json& raw){
     if(raw.contains("bits"))row["bits"]=ProjectBits(raw.at("bits"),true);
     else row.erase("bits");
     return row;
+}
+// Qualify all retained fields within the per-ID isolation boundary.
+inline PublicSource::Normalized NormalizeApiBatch(const std::set<uint32_t>& expected,const Json& raw,
+        std::map<uint32_t,Ptr>* definitions=nullptr){
+    return PublicSource::Normalize("achievements",&expected,raw,AchievementNames::Id,[&](const Json& row){
+        auto d=ParseApi(row);
+        auto projected=EncodeObservation(d,row);
+        if(definitions)definitions->emplace(d.id,std::make_shared<const Definition>(std::move(d)));
+        return projected;
+    });
 }
 }

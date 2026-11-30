@@ -22,14 +22,15 @@ struct State{
     std::string root;
     std::unordered_map<uint32_t,Record> records;
     std::function<void(const Ptr&)> publish;
+    std::function<void(const std::string&)> warn;
 };
 inline State& Owner(){static State s;return s;}
 inline void Configure(const std::string& root,const std::unordered_map<uint32_t,Ptr>& initial,
-                      std::function<void(const Ptr&)> publish){
+                      std::function<void(const Ptr&)> publish,std::function<void(const std::string&)> warn={}){
     auto& s=Owner();std::map<uint32_t,int64_t> stamps;
     try{stamps=Cache::ReadAchievementWatermarks(root);}catch(...){}
     std::lock_guard<std::mutex> lock(s.mutex);
-    s.root=root;s.publish=std::move(publish);s.records.clear();
+    s.root=root;s.publish=std::move(publish);s.warn=std::move(warn);s.records.clear();
     for(const auto& [id,def]:initial)if(id&&def)s.records.emplace(id,Record{def,stamps.count(id)?stamps.at(id):0});
 }
 inline Plan MakePlan(const std::vector<uint32_t>& ids,bool force,bool revalidateStale){
@@ -83,16 +84,18 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
         const auto reply=send("https://api.guildwars2.com/v2/achievements?ids="+idStr);
         Background::Checkpoint();
         std::set<uint32_t> committed;
+        std::vector<std::string> issues;
         try{
-            if(reply.status_code!=200)throw std::runtime_error("Achievement HTTP failure");
+            if(reply.status_code!=200&&reply.status_code!=206)throw std::runtime_error("Achievement HTTP or admission failure");
             const auto raw=Untrusted::Parse(reply.body,Untrusted::PublicApi);
             const std::set<uint32_t> expected(batch.begin(),batch.end());
-            auto normalized=PublicSource::Normalize("achievements",&expected,raw,AchievementNames::Id,[](const Json& row){(void)ParseApi(row);return row;});
+            std::map<uint32_t,Ptr> parsed;
+            auto normalized=NormalizeApiBatch(expected,raw,&parsed);
+            issues=std::move(normalized.issues);
             Json rows=Json::object();
-            std::unordered_map<uint32_t,Ptr> parsed;
-            for(const auto& row:normalized.rows){
-                auto d=std::make_shared<const Definition>(ParseApi(row));
-                rows[std::to_string(d->id)]=EncodeObservation(*d,row);parsed.emplace(d->id,d);
+            for(auto& row:normalized.rows){
+                const auto id=AchievementNames::Id(row.at("id"));
+                rows[std::to_string(id)]=std::move(row);
             }
             std::lock_guard<std::mutex> publication(s.publication);
             Background::Checkpoint();
@@ -104,11 +107,27 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
                     if(s.publish)s.publish(def);
                 }
                 for(const auto& [id,def]:parsed){(void)def;committed.insert(id);}
-            }
-        }catch(const Background::Cancelled&){throw;}catch(...){}
+            }else if(!rows.empty())issues.push_back("Achievement database publication failed");
+        }catch(const Background::Cancelled&){throw;}
+        catch(const nlohmann::json::exception&){issues.push_back("Invalid achievement response JSON");}
+        catch(const std::exception& e){issues.push_back(e.what());}
+        catch(...){issues.push_back("Unknown achievement definition failure");}
         Background::Checkpoint();
         // Only an actual failed transport attempt imposes ordinary cooldown.
         std::vector<uint32_t> failed;for(auto id:batch)if(!committed.count(id))failed.push_back(id);
+        // Log only failed observations, after releasing publication/owner locks.
+        if(s.warn&&(reply.attempted||reply.status_code)&&(!failed.empty()||!issues.empty())){
+            std::string message="Achievement definitions: HTTP "+std::to_string(reply.status_code)+
+                ", requested "+std::to_string(batch.size())+", failed "+std::to_string(failed.size());
+            if(!failed.empty()){
+                message+="; IDs:";
+                for(auto id:failed)message+=" "+std::to_string(id);
+            }
+            try{
+                s.warn(message);
+                for(const auto& issue:issues)s.warn(issue.substr(0,256));
+            }catch(...){}
+        }
         if(reply.attempted)claim->MarkAttempted(failed.begin(),failed.end());
         claim->ReleaseIds(committed.begin(),committed.end(),true);
         claim->ReleaseIds(failed.begin(),failed.end(),false);

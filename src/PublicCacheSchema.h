@@ -25,7 +25,7 @@ CREATE TABLE achievement_names(id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRIC
 CREATE TABLE achievement_definitions(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
     description TEXT NOT NULL, requirement TEXT NOT NULL, icon_url TEXT NOT NULL,
     type TEXT NOT NULL, max_count INTEGER NOT NULL, total_ap INTEGER NOT NULL,
-    locked_text TEXT, point_cap INTEGER CHECK(point_cap>=0),
+    locked_text TEXT, point_cap INTEGER CHECK(point_cap>=-1),
     tiers_known INTEGER NOT NULL DEFAULT 0 CHECK(tiers_known IN (0,1)),
     rewards_known INTEGER NOT NULL DEFAULT 0 CHECK(rewards_known IN (0,1)),
     bits_state INTEGER NOT NULL DEFAULT 0 CHECK(bits_state IN (0,1,2))) STRICT;

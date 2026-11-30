@@ -70,7 +70,7 @@ reference_rows = {
                "details": {"type": "Shortbow", "damage_type": "Physical"}}],
     "achievements": [{"id": 1, "name": "", "description": "", "requirement": "Do it", "type": "Default",
                       "flags": [], "tiers": [{"count": 1, "points": 2}, {"count": 2, "points": 3}],
-                      "point_cap": 0, "locked_text": "", "rewards": [{"type": "Mastery", "id": 42, "region": "Tyria"}],
+                      "point_cap": -1, "locked_text": "", "rewards": [{"type": "Mastery", "id": 42, "region": "Tyria"}],
                       "bits": [{}, {"type": "Text", "text": "One"}, {"type": None, "id": None}, {"type": "Item", "id": 42}]},
                      {"id": 2, "name": "Untyped achievement", "description": "", "requirement": "",
                       "flags": [], "tiers": [{"count": 1, "points": 1}]}],
@@ -199,7 +199,7 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT id,type FROM achievement_definitions ORDER BY id").fetchall() == [(1,"Default"),(2,"")]
         assert manifest["coverage"]["achievements"]["ids"] == [1,2]
         assert db.execute("SELECT max_count,total_ap FROM achievement_definitions WHERE id=1").fetchone() == (2,5)
-        assert db.execute("SELECT locked_text,point_cap,tiers_known,rewards_known FROM achievement_definitions WHERE id=1").fetchone() == ("",0,1,1)
+        assert db.execute("SELECT locked_text,point_cap,tiers_known,rewards_known FROM achievement_definitions WHERE id=1").fetchone() == ("",-1,1,1)
         assert db.execute("SELECT required_count,points FROM achievement_tiers WHERE id=1 ORDER BY ordinal").fetchall() == [(1,2),(2,3)]
         assert db.execute("SELECT type,reward_id,region FROM achievement_rewards WHERE id=1").fetchone() == ("Mastery",42,"Tyria")
         assert db.execute("SELECT ordinal,type,item_id,text,present_mask FROM achievement_bits WHERE id=1 ORDER BY ordinal").fetchall() == [(0,None,None,None,0),(1,"Text",None,"One",5),(2,None,None,None,3),(3,"Item",42,None,3)]

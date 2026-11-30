@@ -2492,14 +2492,17 @@ static void FetchAchNameIndex(bool full = false) {
         AlterEgo::ApiActivity::ReasonScope reason(full?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
         bool complete=false;
         std::string error;
+        size_t planned=0,incompleteBatches=0;
         try {
-            const auto ids=Names::ParseIds(AlterEgo::Untrusted::Parse(Skinventory::HttpClient::Get(
-                "https://api.guildwars2.com/v2/achievements"),AlterEgo::Untrusted::PublicApi));
+            const auto reply=Skinventory::HttpClient::GetEx("https://api.guildwars2.com/v2/achievements");
+            if(reply.status_code!=200)throw std::runtime_error("Achievement index HTTP "+std::to_string(reply.status_code));
+            const auto ids=Names::ParseIds(AlterEgo::Untrusted::Parse(reply.body,AlterEgo::Untrusted::PublicApi));
             AlterEgo::Background::Checkpoint();
             std::vector<uint32_t> pending;
             {
                 std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
                 pending=Names::Plan(ids,g_AchNameIndex,full);
+                planned=pending.size();
                 g_AchNameIndexStatus="Retrieving achievement definitions (0/"+std::to_string(pending.size())+")...";
             }
             Definitions::Plan fullPlan;
@@ -2513,7 +2516,9 @@ static void FetchAchNameIndex(bool full = false) {
                     std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
                     batch=Names::Plan(batch,g_AchNameIndex,false);
                 }
-                if(!batch.empty()&&(full?Definitions::AcquirePlanned(batch,fullPlan,true):Definitions::Acquire(batch,false,false)).size()!=batch.size())complete=false;
+                if(!batch.empty()&&(full?Definitions::AcquirePlanned(batch,fullPlan,true):Definitions::Acquire(batch,false,false)).size()!=batch.size()){
+                    complete=false;++incompleteBatches;
+                }
                 {
                     std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
                     g_AchNameIndexStatus="Retrieving achievement definitions ("+std::to_string(end)+"/"+std::to_string(pending.size())+")...";
@@ -2521,6 +2526,8 @@ static void FetchAchNameIndex(bool full = false) {
                 if(end<pending.size())AlterEgo::Background::Pause(std::chrono::milliseconds(200));
             }
         }catch(const AlterEgo::Background::Cancelled&){throw;}
+        catch(const nlohmann::json::exception&){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Invalid achievement index JSON");}
+        catch(const std::exception& e){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo",std::string(e.what()).substr(0,256).c_str());}
         catch(...){complete=false;}
         AlterEgo::Background::Checkpoint();
         if(complete){
@@ -2530,6 +2537,10 @@ static void FetchAchNameIndex(bool full = false) {
             else error="Could not save achievement catalog verification; retry from the Achievements menu.";
         }else error="Achievement definition check incomplete; cached definitions retained. Retry from the Achievements menu.";
         const bool paused=!complete&&!AlterEgo::AutoRefreshPolicy::AllowRequest(full,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
+        if(!paused&&!error.empty()&&APIDefs){
+            const auto message=error+" Planned IDs: "+std::to_string(planned)+", incomplete batches: "+std::to_string(incompleteBatches);
+            APIDefs->Log(LOGL_WARNING,"AlterEgo",message.c_str());
+        }
         FinishAchNameIndex(paused?"Achievement definition check paused; cached definitions retained.":error,paused);
     }, [] { FinishAchNameIndex("Achievement definition check cancelled; cached definitions retained.",true); });
 }
@@ -12889,7 +12900,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     LoadAchGroupCache();
     LoadAchDefCache();
     LoadAchNameIndex();
-    AlterEgo::AchievementDefinitions::Configure(AlterEgo::GW2API::GetDataDirectory(),g_AchDefs,PublishAchDefinition);
+    AlterEgo::AchievementDefinitions::Configure(AlterEgo::GW2API::GetDataDirectory(),g_AchDefs,PublishAchDefinition,
+        [](const std::string& message){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo",message.c_str());});
 
     // Dye data loads independently. Profession metadata is now fetched lazily
     // when a relevant view needs it: avoid a burst of nine background HTTP
@@ -14761,15 +14773,14 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
     auto defIt = frame.catalog->defs.find(achId);
     auto progIt = (*frame.progress).find(achId);
 
-    // If no definition yet, show ID and loading indicator
+    // Missing data is not proof of an active request.
     if (defIt == frame.catalog->defs.end()) {
-        // Check name index for at least a name
-        auto nameIt = frame.catalog->names.find(achId);
-        if (nameIt != frame.catalog->names.end() && AlterEgo::AchievementNames::SearchableName(nameIt->second)) {
-            ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s (loading...)", nameIt->second.c_str());
-        } else {
-            ImGui::TextColored(ImVec4(0.4f, 0.4f, 0.4f, 1.0f), "Achievement %u (loading...)", achId);
-        }
+        const auto nameIt = frame.catalog->names.find(achId);
+        const auto name=AlterEgo::AchievementNames::DisplayName(achId,
+            nameIt==frame.catalog->names.end()?std::string{}:nameIt->second);
+        const auto status=AlterEgo::RefreshEngine::InspectId(AlterEgo::Cache::AchievementDefinitionWatermark,achId);
+        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s (%s)",name.c_str(),
+            status.pending?"loading...":status.retrySeconds>0?"definition unavailable":"definition not retrieved");
         return;
     }
 

@@ -192,7 +192,7 @@ All native tab strips use the same ordinary `ItemInnerSpacing.x` (including main
 
 Achievements tree groups (including active events) and categories share the bounded row-label renderer with a right-aligned `done/total` count and no parentheses. A known total without any progress evidence uses `?/total`; an empty or unknown total has no count. Names ellipsize before the count, with full-name hover when clipped. Preserve native tree IDs, selection highlighting and existing completion/filter semantics; active-event totals aggregate the same visible categories as their child rows.
 
-The Achievements dropdown offers Refresh Achievement Definitions as a separate public-catalog full revalidation action. Keep the regular Refresh footer scoped to account progress. The shared footer reports catalog work/failure; its timestamp remains the last successful account progress retrieval. Search remains a local operation and invalidates when catalog/category generations change.
+The Achievements dropdown offers Refresh Achievement Definitions as a separate public-catalog full revalidation action. Missing definition rows show loading only while the per-ID claim is pending; otherwise they identify unavailable or not-yet-retrieved definitions. Keep the regular Refresh footer scoped to account progress. The shared footer reports catalog work/failure; its timestamp remains the last successful account progress retrieval. Search remains a local operation and invalidates when catalog/category generations change.
 
 Legacy achievement-specific WP buttons have been retired from rows and the popout. Preserve pin actions, name copying, normal achievement/Skinventory navigation and Wiki access. Vault objective assistance and vendor waypoint actions are independent features.
 
