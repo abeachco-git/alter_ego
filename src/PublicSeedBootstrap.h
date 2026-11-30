@@ -204,6 +204,7 @@ public:
                                 for(const auto& key:missing){
                                     cancel.Checkpoint();
                                     if(AdditionalCatalog::Supported(key)){
+                                        if(!AdditionalCatalog::Read(source,key).observed)continue;
                                         const auto observation=ReadAdditionalCandidate(source,key,cancel);
                                         withLocal([&](auto& db){(void)CommitMissingAdditionalCatalog(db,observation,cancel);});
                                     }else{

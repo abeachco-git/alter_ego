@@ -306,6 +306,13 @@ with tempfile.TemporaryDirectory() as d:
     with sqlite3.connect(partial / "public.db") as db:
         assert db.execute("SELECT id FROM public_additional_definitions WHERE dataset='mount_skins'").fetchall() == [("3",)]
         assert db.execute("SELECT complete FROM public_additional_snapshots WHERE dataset='mount_skins'").fetchone() == (0,)
+    unavailable = root / "unavailable-additional"
+    skipped = list(additional_records)
+    skipped[0] = {"kind": "mount_types", "unavailable": True}
+    build(tool, unavailable, lambda p: write(p, records, skipped))
+    assert json.loads((unavailable / "manifest.json").read_text())["coverage"]["mount_types"] is None
+    with sqlite3.connect(unavailable / "public.db") as db:
+        assert db.execute("SELECT count(*) FROM public_additional_snapshots WHERE dataset='mount_types'").fetchone() == (0,)
     # Recompute checksum for hostile fixtures: integrity alone is not trust.
     for i, sql in enumerate([
         "DELETE FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=1",

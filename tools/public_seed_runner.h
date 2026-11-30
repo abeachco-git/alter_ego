@@ -71,7 +71,12 @@ void AcquireSeed(SeedBuilder& sink,Fetch& get,Clock clock){
     for(const auto& spec:AdditionalCatalog::AcquisitionSpecs){
         const std::string key=spec.dataset;
         std::cerr<<"Acquiring "<<key<<"\n";
-        auto acquired=AdditionalCatalog::Acquire(key,[&](const std::string& path){return get(path).body;},clock,[]{});
+        AdditionalCatalog::Acquired acquired;
+        try{acquired=AdditionalCatalog::Acquire(key,[&](const std::string& path){return get(path).body;},clock,[]{});}
+        catch(const std::runtime_error& e){
+            std::cerr<<"Unavailable catalog "<<key<<": "<<e.what()<<"\n";
+            sink.Store({{"kind",key},{"unavailable",true}});continue;
+        }
         for(const auto& issue:acquired.issues)std::cerr<<issue<<"\n";
         sink.Store({{"kind",key},{"request_us",acquired.stamp},{"index",std::move(acquired.index)},{"rows",std::move(acquired.rows)},{"complete",acquired.complete}});
     }

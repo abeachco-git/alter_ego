@@ -173,7 +173,8 @@ inline Normalized Normalize(const std::string& d,const Json& index,const Json& r
     return out;
 }
 inline Json CanonicalIndex(const std::string& d,const Json& index){
-    Json result=Json::array();for(const auto& id:Index(d,index))result.push_back(SourceId(d,id));return result;
+    Json result=Json::array();for(const auto& id:Index(d,index))result.push_back(SourceId(d,id));
+    std::sort(result.begin(),result.end());return result;
 }
 inline Json Decode(const std::string& d,const Definition& def){
     Json row={{"id",SourceId(d,def.id)}};const auto& rules=Fields(d);std::map<std::string,int64_t> counts;

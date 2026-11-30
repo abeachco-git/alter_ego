@@ -283,7 +283,8 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     }
     std::set<std::string> additional;
     for(const auto* dataset:AdditionalCatalog::Datasets){
-        const auto& row=coverage.at(dataset);ExactKeys(row,{"ids","observed_ids","complete","request_us"});
+        const auto& row=coverage.at(dataset);if(row.is_null())continue;
+        ExactKeys(row,{"ids","observed_ids","complete","request_us"});
         const auto expected=AdditionalCatalog::Index(dataset,row.at("ids"));const auto& ids=row.at("observed_ids");
         RequireSeed(ids.is_array()&&row.at("complete").is_boolean(),"Invalid additional coverage");
         std::set<std::string> observed;for(const auto& id:ids)RequireSeed(observed.insert(AdditionalCatalog::Id(dataset,id)).second,"Duplicate manifest observation");

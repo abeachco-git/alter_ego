@@ -43,6 +43,9 @@ public:
     void Store(const Json& record){
         auto kind=record.at("kind").get<std::string>();
         if(completed_.count(kind))throw std::runtime_error("Duplicate public catalog");
+        if(AdditionalCatalog::Supported(kind)&&record.value("unavailable",false)){
+            coverage_[kind]=nullptr;completed_.insert(kind);return;
+        }
         const auto stamp=RequestStamp(record);
         const auto& index=record.at("index");const auto& rows=record.at("rows");
         Json additional=Json::object();
@@ -81,8 +84,8 @@ public:
             const bool complete=record.value("complete",true)&&normalized.complete;
             if(!AdditionalCatalog::Store(db_,kind,index,rows,stamp,complete))throw std::runtime_error("Stale additional catalog");
             Json stored=Json::array();for(const auto& row:normalized.rows)stored.push_back(row.at("id"));
-            additional={{"ids",AdditionalCatalog::CanonicalIndex(kind,index)},{"observed_ids",AdditionalCatalog::CanonicalIndex(kind,index)},{"complete",complete}};
-            additional["observed_ids"]=stored;
+            std::sort(stored.begin(),stored.end());
+            additional={{"ids",AdditionalCatalog::CanonicalIndex(kind,index)},{"observed_ids",stored},{"complete",complete}};
         }else throw std::runtime_error("Unexpected seed catalog");
         tx.Commit();completed_.insert(kind);
         coverage_[kind]={{"ids",index},{"request_us",stamp}};
