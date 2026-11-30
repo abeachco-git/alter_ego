@@ -44,7 +44,7 @@
 #include "RaidChipWidths.h"
 #include "RefreshUI.h"
 #include "IconManager.h"
-#include "VaultAssistance.h"
+#include "VaultAssistanceUI.h"
 #include "WikiEventRuntime.h"
 #include "PublicCatalog.h"
 #include "StoragePaths.h"
@@ -1848,89 +1848,6 @@ static AlterEgo::VaultAssist::Options VaultOptions(const VaultObjective& obj) {
         return AlterEgo::VaultAssist::Match(it->second.title,it->second.track);
     return AlterEgo::VaultAssist::Match(obj.title,obj.track);
 }
-static void RenderVaultAssistance(AlterEgo::VaultAssist::Options options, float width, int64_t utc) {
-    using namespace AlterEgo::VaultAssist;
-    if (options.empty()) return;
-    Sort(options,utc);
-    const auto& first = options.front();
-    const int next = NextSeconds(first,utc);
-    const ImU32 color = next >= 0 && next <= 300 ? IM_COL32(125,210,150,255) :
-        next >= 0 && next <= 1800 ? IM_COL32(224,190,119,255) : IM_COL32(157,175,194,255);
-    const std::string hint = next >= 0 ? first.label + " - " + Countdown(next) : first.label;
-    const float lineH = ImGui::GetTextLineHeight() + 8.0f;
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    auto* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p,ImVec2(p.x+width,p.y+lineH),IM_COL32(35,38,44,175),2.0f);
-    const float actionW = 23.0f;
-    const bool hasLink = !first.link.empty() && width >= 90.0f;
-    const float hintW = ImMax(1.0f,width - actionW * (hasLink ? 2 : 1));
-    ImGui::SetCursorScreenPos(p);
-    const bool open = ImGui::InvisibleButton("##assist_hint",ImVec2(hintW,lineH));
-    const bool hintHovered = ImGui::IsItemHovered();
-    dl->PushClipRect(ImVec2(p.x+6,p.y),ImVec2(p.x+hintW-2,p.y+lineH),true);
-    dl->AddText(ImVec2(p.x+8,p.y+4),color,hint.c_str());
-    dl->PopClipRect();
-    if (hintHovered) {
-        ImGui::BeginTooltip();
-        ImGui::TextUnformatted(first.label.c_str());
-        if (!first.map.empty()) ImGui::TextDisabled("%s",first.map.c_str());
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+AlterEgo::UI::TooltipWrapWidth(340.f));
-        ImGui::TextUnformatted(first.note.c_str());
-        ImGui::PopTextWrapPos();
-        if (next >= 0) ImGui::TextDisabled("Scheduled start; actual map progress can vary.");
-        ImGui::TextDisabled("Click for all suggested locations.");
-        ImGui::EndTooltip();
-    }
-    if (hasLink) {
-        ImGui::SetCursorScreenPos(ImVec2(p.x+width-actionW*2,p.y));
-        if (ImGui::InvisibleButton("##assist_copy",ImVec2(actionW,lineH))) {
-            CopyToClipboard(first.link);
-            if (APIDefs) APIDefs->GUI_SendAlert("Location chat link copied.");
-        }
-        const ImVec2 q(p.x+width-actionW*1.5f,p.y+lineH*0.5f);
-        const ImU32 icon = IM_COL32(161,184,208,255);
-        dl->AddRect(ImVec2(q.x-5,q.y-3),ImVec2(q.x+1,q.y+5),icon,1.0f);
-        dl->AddRect(ImVec2(q.x-2,q.y-6),ImVec2(q.x+4,q.y+2),icon,1.0f);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copy location chat link: %s",first.link.c_str());
-    }
-    ImGui::SetCursorScreenPos(ImVec2(p.x+width-actionW,p.y));
-    const bool arrow = ImGui::InvisibleButton("##assist_more",ImVec2(actionW,lineH));
-    const ImVec2 center(p.x+width-actionW*0.5f,p.y+lineH*0.5f);
-    dl->AddTriangleFilled(ImVec2(center.x-4,center.y-2),ImVec2(center.x+4,center.y-2),
-        ImVec2(center.x,center.y+3),IM_COL32(175,175,185,255));
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Objective assistance");
-    if (open || arrow) ImGui::OpenPopup("##vault_assist_options");
-    if (ImGui::BeginPopup("##vault_assist_options")) {
-        ImGui::TextColored(ImVec4(0.91f,0.77f,0.48f,1.0f),"Objective Assistance");
-        ImGui::TextDisabled("Suggested locations / scheduled starts");
-        ImGui::Separator();
-        for (size_t i = 0; i < options.size(); ++i) {
-            const auto& option = options[i];
-            ImGui::PushID(static_cast<int>(i));
-            const int time = NextSeconds(option,utc);
-            if (!option.link.empty()) {
-                if (ImGui::Selectable(option.label.c_str())) {
-                    CopyToClipboard(option.link);
-                    if (APIDefs) APIDefs->GUI_SendAlert("Location chat link copied.");
-                }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copy %s",option.link.c_str());
-            } else ImGui::TextUnformatted(option.label.c_str());
-            if (!option.map.empty()) ImGui::TextDisabled("%s",option.map.c_str());
-            if (time >= 0) ImGui::TextColored(ImVec4(0.86f,0.74f,0.46f,1.0f),
-                "%s%s",time == 0 ? "" : "Scheduled ",Countdown(time).c_str());
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+320.0f);
-            ImGui::TextWrapped("%s",option.note.c_str());
-            ImGui::PopTextWrapPos();
-            if (i+1 < options.size()) ImGui::Separator();
-            ImGui::PopID();
-        }
-        ImGui::Separator();
-        ImGui::TextDisabled("Copy a location, paste into in-game chat.");
-        ImGui::EndPopup();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(p.x,p.y+lineH+ImGui::GetStyle().ItemSpacing.y));
-}
-
 // All three Vault periods share the same compact row geometry. Only the
 // fixed metadata and a useful title budget constrain grid column count.
 struct VaultRowMetrics {
@@ -2121,16 +2038,18 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
             const size_t index = visible[i+column];
             const auto& obj = period.objectives[index];
             ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),origin.y));
-            ImGui::PushID(static_cast<int>(index));
+            AlterEgo::VaultAssistUI::ObjectiveScope objectiveScope(sectionIndex,obj.id);
             RenderVaultObjectiveRow(obj,cellW,metrics[i+column]);
             auto options = VaultOptions(obj);
             if (!options.empty()) {
                 ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
                     ImGui::GetCursorScreenPos().y));
-                RenderVaultAssistance(std::move(options),cellW,utc);
+                AlterEgo::VaultAssistUI::Render(std::move(options),cellW,utc,[](const std::string& link){
+                    CopyToClipboard(link);
+                    if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
+                });
             }
             bottom = ImMax(bottom,ImGui::GetCursorScreenPos().y);
-            ImGui::PopID();
         }
         ImGui::SetCursorScreenPos(ImVec2(origin.x,bottom));
     }

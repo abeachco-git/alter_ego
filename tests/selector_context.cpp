@@ -3,6 +3,7 @@
 #include "../src/RefreshUI.h"
 #include "../src/CompletionTheme.h"
 #include "../src/Clears.h"
+#include "../src/VaultAssistanceUI.h"
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
 #include <cassert>
@@ -697,6 +698,56 @@ int case_selector_context(int, char**) {
     ImGui::InvisibleButton("##two",ImVec2(160,26));
     ImGui::PopStyleVar();
     ImGui::End();ImGui::Render();
+    // Use the production assistance renderer and identity scope in a shared
+    // window, including identical source IDs across different periods.
+    namespace V=AlterEgo::VaultAssistUI;
+    namespace A=AlterEgo::VaultAssist;
+    ImGuiID vaultIds[3][5]{};
+    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3];
+    bool vaultOpen[3]{};
+    std::vector<std::string> copied;
+    auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false){
+        io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=false;io.MouseWheel=0;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(450,350));
+        ImGui::Begin("Vault assistance test");
+        if(dismiss&&!GImGui->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+        for(int row=0;row<3;++row){
+            const int period=reverse?2-row:row;
+            V::ObjectiveScope scope(period,4294967295u);
+            const char* labels[]={"##vobj","##assist_hint","##assist_copy","##assist_more",V::PopupId};
+            for(int k=0;k<5;++k){
+                auto id=ImGui::GetID(labels[k]);
+                if(vaultIds[period][k])assert(vaultIds[period][k]==id);
+                vaultIds[period][k]=id;
+            }
+            const auto p=ImGui::GetCursorScreenPos();
+            const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
+            vaultHint[period]=ImVec2(p.x+30,y);
+            vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
+            vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
+            A::Options options={{"Destination "+std::to_string(period),"Map","link"+std::to_string(period),"Note"}};
+            V::Render(options,w,0,[&](const std::string& link){copied.push_back(link);});
+            vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
+        }
+        ImGui::End();ImGui::Render();
+    };
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    for(int i=0;i<3;++i)for(int j=0;j<i;++j)for(int k=0;k<5;++k)assert(vaultIds[i][k]!=vaultIds[j][k]);
+    auto targetVault=vaultHint[1];
+    vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
+    assert(vaultOpen[1]&&!vaultOpen[0]&&!vaultOpen[2]&&copied.empty());
+    vaultFrame(outside,false,true);
+    assert(vaultOpen[1]&&!vaultOpen[0]&&!vaultOpen[2]);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    targetVault=vaultCopy[1];
+    vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
+    assert(copied.size()==1&&copied[0]=="link1");
+    assert(!vaultOpen[0]&&!vaultOpen[1]&&!vaultOpen[2]);
+    targetVault=vaultMore[2];
+    vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
+    assert(vaultOpen[2]&&!vaultOpen[0]&&!vaultOpen[1]&&copied.size()==1);
+    vaultFrame(outside,false,false,true);
     ImGui::DestroyContext();
     return 0;
 }
