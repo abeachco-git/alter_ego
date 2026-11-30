@@ -911,10 +911,14 @@ int case_database_core(int, char**) {
         assert(Cache::WriteCatalog(root,D::Definitions,observations));
         // Live repeatable achievements can explicitly report point_cap=-1.
         namespace AD=AlterEgo::AchievementDefinitions;
+        static_assert(AlterEgo::PublicSource::ResponseStatus(200,false));
+        static_assert(AlterEgo::PublicSource::ResponseStatus(206,true));
+        static_assert(!AlterEgo::PublicSource::ResponseStatus(206,false));
+        static_assert(!AlterEgo::PublicSource::ResponseStatus(429,true));
         auto unlimited=raw;unlimited["id"]=2;unlimited["point_cap"]=-1;
-        auto invalid=raw;invalid["id"]=3;invalid["point_cap"]=-2;
+        auto invalidCap=raw;invalidCap["id"]=3;invalidCap["point_cap"]=-2;
         std::map<uint32_t,AD::Ptr> qualified;
-        const auto batch=AD::NormalizeApiBatch({1,2,3},J::array({raw,unlimited,invalid}),&qualified);
+        const auto batch=AD::NormalizeApiBatch({1,2,3},J::array({raw,unlimited,invalidCap}),&qualified);
         assert(!batch.complete&&batch.rows.size()==2&&qualified.size()==2&&!qualified.count(3));
         J partial=J::object();
         for(const auto& row:batch.rows)partial[std::to_string(row.at("id").get<uint32_t>())]=row;

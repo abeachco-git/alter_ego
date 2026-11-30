@@ -8,6 +8,11 @@
 #include <type_traits>
 namespace AlterEgo::PublicSource {
 using Json=nlohmann::json;
+// A bulk definition response may carry independently qualified records even
+// when the server reports partial content. Index responses must be complete.
+inline constexpr bool ResponseStatus(int status,bool definitionBatch){
+    return status==200||(definitionBatch&&status==206);
+}
 struct Normalized {Json rows=Json::array();bool complete=false;std::vector<std::string> issues;};
 // Compare full source objects before any lossy projection. A conflict
 // contributes no record; independent records remain usable.

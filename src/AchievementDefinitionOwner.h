@@ -86,7 +86,7 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
         std::set<uint32_t> committed;
         std::vector<std::string> issues;
         try{
-            if(reply.status_code!=200&&reply.status_code!=206)throw std::runtime_error("Achievement HTTP or admission failure");
+            if(!PublicSource::ResponseStatus(reply.status_code,true))throw std::runtime_error("Achievement HTTP or admission failure");
             const auto raw=Untrusted::Parse(reply.body,Untrusted::PublicApi);
             const std::set<uint32_t> expected(batch.begin(),batch.end());
             std::map<uint32_t,Ptr> parsed;
