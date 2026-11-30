@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from classify_seed_dependencies import classify
+from classify_seed_dependencies import classify, dependency_paths
 
 
 class ClassifierTests(unittest.TestCase):
@@ -142,6 +142,49 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
         self.append('src/shared.h', '#include "does_not_exist.h"\n')
         head = self.commit()
         required, reason = classify(self.root, self.base, head)
+        self.assertTrue(required)
+        self.assertIn('evidence unavailable', reason)
+
+    def runtime_fixture_graph(self, root, scratch):
+        # A real native fixture compiler command stands in for the UCRT
+        # and native graphs; both revisions must exclude the candidate.
+        return dependency_paths({'directory': str(root),
+                                 'file': 'src/presentation.cpp',
+                                 'arguments': ['g++', '-c', 'src/presentation.cpp',
+                                               '-o', 'unused.o']}, root)
+
+    def runtime_result(self, expected):
+        head = self.commit()
+        required, reason = classify(self.root, self.base, head, consumer='runtime',
+                                    graph=self.runtime_fixture_graph)
+        self.assertEqual(required, expected, reason)
+        self.assertNotIn('evidence unavailable', reason)
+
+    def test_runtime_gate_seed_exclusive(self):
+        self.append('tools/public_seed_cli.cpp')
+        self.runtime_result(False)
+
+    def test_runtime_gate_shared_change(self):
+        self.append('tools/public_seed_cli.cpp')
+        self.append('src/core_only.h')
+        self.runtime_result(True)
+
+    def test_runtime_gate_unknown_seed_named_file(self):
+        self.write('tools/public_seed_extra.cpp', 'int extra(){return 0;}')
+        self.runtime_result(True)
+
+    def test_runtime_gate_existing_dependency(self):
+        self.write('tools/public_seed_cli.h', '#pragma once\\n')
+        self.write('src/presentation.cpp', '#include "../tools/public_seed_cli.h"\\n')
+        self.base = self.commit()
+        self.append('tools/public_seed_cli.h')
+        self.runtime_result(True)
+
+    def test_runtime_gate_missing_baseline(self):
+        self.append('tools/public_seed_cli.cpp')
+        head = self.commit()
+        required, reason = classify(self.root, 'f' * 40, head, consumer='runtime',
+                                    graph=self.runtime_fixture_graph)
         self.assertTrue(required)
         self.assertIn('evidence unavailable', reason)
 

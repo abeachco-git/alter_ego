@@ -56,11 +56,12 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install matching UCRT cross-compiler (stock fallback)
         if: github.ref_name != 'experiment/composable-loadouts' || inputs.stock_toolchain
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             cmake make file python3 python3-pil ca-certificates ccache g++ g++-mingw-w64-ucrt64             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             cmake make file python3 python3-pil ca-certificates ccache g++ g++-mingw-w64-ucrt64             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 git
       - name: Verify toolchain and choose safe build parallelism
         run: |
           x86_64-w64-mingw32ucrt-g++ --version
@@ -94,8 +95,18 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write(f'AE_BUILD_JOBS={jobs}\n')
           PY
+      - name: Classify host-seed-only change against runtime dependency graphs
+        id: runtime_impact
+        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[public-api-probe]')
+        env:
+          AE_BEFORE: ${{ github.event.before }}
+          AE_HEAD: ${{ github.sha }}
+        run: |
+          if ! python3 tools/classify_seed_dependencies.py --runtime --base "$AE_BEFORE" --head "$AE_HEAD"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Diagnose GW2 Wiki connectivity
-        if: github.event_name == 'workflow_dispatch' && inputs.wiki_diagnostic
+        if: steps.runtime_impact.outputs.required != 'false' && (github.event_name == 'workflow_dispatch' && inputs.wiki_diagnostic)
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -136,7 +147,7 @@ jobs:
                   print(f"FAILED: {type(exc).__name__}: {exc}")
           PY
       - name: Verify public catalog API payloads
-        if: (github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]')
+        if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -232,6 +243,7 @@ jobs:
           print("Dye sample:",dyes[0]["id"],dyes[0]["name"],dyes[0]["base_rgb"])
           PY
       - name: Restore Wiki reference state
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
         with:
           path: .wiki-reference-state
@@ -239,12 +251,14 @@ jobs:
           restore-keys: |
             ae-wiki-v2-${{ github.ref_name }}-
       - name: Refresh daily-eligible Wiki build resources
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           mkdir -p .wiki-reference-state
           args=""
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.wiki_refresh }}" = "true" ]; then args="--force"; fi
           python3 tools/wiki_resources.py --state .wiki-reference-state/rotations.json --refresh $args
       - name: Save Wiki reference state
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -252,6 +266,7 @@ jobs:
           key: ae-wiki-v2-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Cache compiler outputs, never final executables or test results.
       - name: Restore compiler cache
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
         with:
           path: /tmp/alter-ego-ccache
@@ -259,10 +274,12 @@ jobs:
           restore-keys: |
             ae-ccache-v1-${{ runner.os }}-${{ runner.arch }}-trixie-
       - name: Initialize compiler cache statistics
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           ccache --version
           ccache --zero-stats
       - name: Run required offline regression tests
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           # Pushes have an independent seed gate. Explicit dispatch retains full
           # verification because there may be no corresponding seed workflow.
@@ -270,10 +287,11 @@ jobs:
           cmake --build build-tests --parallel "$AE_BUILD_JOBS"
           ctest --test-dir build-tests --output-on-failure
       - name: Probe real Snow Crows markup (optional, no retained source)
-        if: (github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]')
+        if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true
         run: python3 tools/probe_snowcrows.py build-tests/ae_imports
       - name: Exercise untrusted parsers under ASan and UBSan
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           flags="-std=c++17 -O1 -g -fno-omit-frame-pointer -fno-pie -fsanitize=address,undefined -fno-sanitize-recover=all -Ilib"
           # Cache compilation units, not the linked executable or test result.
@@ -282,17 +300,22 @@ jobs:
           g++ -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all build-tests/untrusted_fuzz.o build-tests/untrusted_ChatLink.o -o build-tests/untrusted-fuzz
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build-tests/untrusted-fuzz
       - name: Run reproducible SQLite benchmark
+        if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/benchmark_sqlite.py --output sqlite-benchmark.json
       - name: Report native test and sanitizer compiler cache statistics
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           ccache --show-stats
           ccache --zero-stats
       - name: Configure Windows release build
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           cmake -S . -B build -DAE_WIKI_STATE="$PWD/.wiki-reference-state/rotations.json" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
       - name: Compile Windows DLL
+        if: steps.runtime_impact.outputs.required != 'false'
         run: cmake --build build --parallel "$AE_BUILD_JOBS"
       - name: Verify embedded fixed UI assets
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           python3 tools/verify_embedded_icons.py build/AlterEgo.dll
           test -s build/embedded_icons.rc
@@ -304,8 +327,10 @@ jobs:
           test "$(grep -c '^AE_15' build/embedded_icons.rc)" -ge 27
           test "$(grep -c '^AE_20' build/embedded_icons.rc)" -ge 27
       - name: Verify embedded Windows build version
+        if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/verify_build_version.py build/AlterEgo.dll
       - name: Verify Windows x64 UCRT DLL
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           test -s build/AlterEgo.dll
           file build/AlterEgo.dll
@@ -316,9 +341,10 @@ jobs:
             exit 1
           fi
       - name: Report Windows compiler cache statistics
-        if: always()
+        if: steps.runtime_impact.outputs.required != 'false' && (always())
         run: ccache --show-stats
       - name: Verify distribution notices
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           test -s LICENSE
           test -s THIRD_PARTY_NOTICES.txt
@@ -327,6 +353,7 @@ jobs:
           test ! -e assets/OFL.txt
           test ! -e src/AlterEgoResources.rc.in
       - name: Upload DLL
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-UCRT-Windows-x64
@@ -340,6 +367,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
       - name: Save compiler cache
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/save@v5
         continue-on-error: true
         with:

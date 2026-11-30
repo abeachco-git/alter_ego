@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservative seed verification admission; preprocess, never build a seed."""
+"""Conservative consumer verification admission; preprocess, never compile."""
 import argparse
 import json
 import os
@@ -11,6 +11,15 @@ import tempfile
 
 CODE_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inc', '.inl', '.ipp'}
 CODE_ROOTS = {'src', 'include', 'lib', 'tests', 'tools'}
+# Only host seed orchestration and its independent regression driver are
+# eligible for reverse isolation. Build scripts, generated resources, fixture
+# data and all shared/unknown inputs still require Windows verification.
+SEED_EXCLUSIVE_CANDIDATES = {
+    'tools/public_seed_items.cpp', 'tools/public_seed_cli.cpp',
+    'tools/public_seed_cli.h', 'tools/public_seed_runner.h',
+    'tools/public_seed_http.h', 'tests/public_seed_regression.cpp',
+    'tests/public_seed_regression.h',
+}
 
 
 def run(args, cwd):
@@ -51,7 +60,7 @@ def docs_only(path):
     return p.parts[0] == 'docs' and p.suffix == '.md'
 
 
-def dependency_paths(entry, root):
+def dependency_paths(entry, root, generated_root=None):
     cwd = Path(entry['directory'])
     args = entry.get('arguments') or shlex.split(entry['command'])
     # Fresh native GCC/Clang CMake commands; never execute shell commands.
@@ -71,6 +80,11 @@ def dependency_paths(entry, root):
     if '$' in body or '\\#' in body or '\\:' in body or '\\' in body:
         raise ValueError('complex make dependency escaping')
     deps = set()
+    source = Path(entry['file'])
+    if not source.is_absolute():
+        source = cwd / source
+    source = source.resolve(strict=True)
+    source_seen = False
     for value in body.split():
         if ':' in value:
             raise ValueError('unexpected make rule')
@@ -79,15 +93,13 @@ def dependency_paths(entry, root):
             p = cwd / p
         lexical = Path(os.path.abspath(p))
         resolved = lexical.resolve(strict=True)
+        source_seen |= resolved == source
         for candidate in (lexical, resolved):
             if candidate.is_relative_to(root):
                 deps.add(candidate.relative_to(root).as_posix())
-    source = Path(entry['file'])
-    if not source.is_absolute():
-        source = cwd / source
-    source = source.resolve(strict=True)
-    if not source.is_relative_to(root) or source.relative_to(root).as_posix() not in deps:
-        raise ValueError('dependency scan omitted translation unit')
+    if not source_seen or not (source.is_relative_to(root) or
+                              (generated_root is not None and source.is_relative_to(generated_root))):
+        raise ValueError('dependency scan omitted or unexpected translation unit')
     return deps
 
 
@@ -112,14 +124,64 @@ def seed_graph(root, scratch):
     return deps
 
 
-def classify(root, base, head, *, force=False):
-    """Return (seed_required, reason); uncertainty requires verification."""
+def runtime_graph(root, scratch):
+    """Windows DLL and native runtime regression compiler closures, plus ASan."""
+    deps = set()
+    for name, source, options, expected in (
+        ('windows', root, ['-DCMAKE_BUILD_TYPE=Release',
+                           '-DCMAKE_CXX_FLAGS=-mcrtdll=ucrtbase',
+                           '-DCMAKE_C_FLAGS=-mcrtdll=ucrtbase'],
+         {'src/dllmain.cpp', 'lib/sqlite/sqlite3.c'}),
+        ('native', root / 'tests', ['-DCMAKE_BUILD_TYPE=Debug',
+                                   '-DAE_RUNTIME_ONLY=ON'],
+         {'tests/library_backup.cpp', 'lib/sqlite/sqlite3.c'}),
+    ):
+        build = scratch / name
+        run(['cmake', '-S', str(source), '-B', str(build),
+             '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *options], root)
+        entries = json.loads((build / 'compile_commands.json').read_text())
+        if not isinstance(entries, list) or not entries:
+            raise ValueError('missing runtime compiler commands')
+        mode_deps = set()
+        for entry in entries:
+            # Generated RC commands have no C/C++ dependency protocol; all
+            # resource inputs are outside the narrow seed-only candidate set.
+            source_file = Path(entry['file'])
+            if not source_file.is_absolute():
+                source_file = Path(entry['directory']) / source_file
+            if name == 'windows' and source_file.resolve().parent == build and source_file.name in {
+                    'embedded_icons.rc', 'BuildVersion.rc'}:
+                continue
+            mode_deps.update(dependency_paths(entry, root, generated_root=build))
+        if not expected <= mode_deps:
+            raise ValueError('runtime graph missing required build targets')
+        deps.update(mode_deps)
+    # These two standalone compilation units are not in the native CMake
+    # graph. Match the sanitizer workflow's compile options.
+    flags = shlex.split('-std=c++17 -O1 -g -fno-omit-frame-pointer -fno-pie '
+                        '-fsanitize=address,undefined -fno-sanitize-recover=all -Ilib')
+    for unit in ('tests/untrusted_fuzz.cpp', 'src/ChatLink.cpp'):
+        deps.update(dependency_paths({'directory': str(root), 'file': unit,
+                                      'arguments': ['g++', *flags, '-c', unit,
+                                                    '-o', 'unused.o']}, root))
+    return deps
+
+
+def classify(root, base, head, *, force=False, consumer='seed', graph=None):
+    """Return (verification_required, reason); uncertainty requires verification."""
+    if consumer not in {'seed', 'runtime'}:
+        raise ValueError('unknown consumer')
+    if graph is None:
+        graph = seed_graph if consumer == 'seed' else runtime_graph
     if force:
         return True, 'explicit verification'
     try:
         changes = changed_paths(root, base, head)
         if not changes or all(docs_only(p) for p in changes):
             return False, 'no build inputs changed'
+        if consumer == 'runtime' and any(p not in SEED_EXCLUSIVE_CANDIDATES
+                                         and not docs_only(p) for p in changes):
+            return True, 'not exclusively known host-seed compiler inputs'
         # Fixtures, build definitions, scripts and other non-compiler inputs
         # are conservative; compiler dependency output cannot qualify them.
         unknown = sorted(p for p in changes if not ordinary_code(p) and not docs_only(p))
@@ -130,13 +192,13 @@ def classify(root, base, head, *, force=False):
             old = scratch / 'base'
             run(['git', 'worktree', 'add', '--detach', str(old), base], root)
             try:
-                deps = seed_graph(root, scratch / 'head-build') | seed_graph(old, scratch / 'base-build')
+                deps = graph(root, scratch / 'head-build') | graph(old, scratch / 'base-build')
             finally:
                 run(['git', 'worktree', 'remove', '--force', str(old)], root)
         affected = sorted(changes & deps)
         if affected:
             return True, 'compiler dependency changed: ' + ', '.join(affected)
-        return False, 'both seed graphs exclude all changed compiler inputs'
+        return False, f'both {consumer} graphs exclude all changed compiler inputs'
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         return True, f'dependency evidence unavailable: {exc}'
 
@@ -146,10 +208,13 @@ def main():
     parser.add_argument('--base', default='')
     parser.add_argument('--head', default='')
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--runtime', action='store_true')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     args = parser.parse_args()
-    required, reason = classify(args.root.resolve(), args.base, args.head, force=args.force)
-    print(f'Seed verification required: {str(required).lower()} ({reason})')
+    consumer = 'runtime' if args.runtime else 'seed'
+    required, reason = classify(args.root.resolve(), args.base, args.head,
+                                force=args.force, consumer=consumer)
+    print(f'{consumer.capitalize()} verification required: {str(required).lower()} ({reason})')
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a', encoding='utf-8') as f:
             f.write(f'required={str(required).lower()}\n')
