@@ -63,6 +63,7 @@
 #include "SkinSearchCore.h"
 #include "SkinFilters.h"
 #include "SkinventoryView.h"
+#include "NavigationUI.h"
 #include "LibraryModeFilter.h"
 #include "WikiImage.h"
 #include "HttpClient.h"
@@ -456,8 +457,8 @@ static int g_BirthdayMode = 1;         // 0 = Always, 1 = A week out, 2 = Never
 static float g_CharListWidth = 200.0f; // Resizable character list column width
 static bool g_DetailsFetched = false;  // Track if we've requested details for current character
 // Render-thread navigation intent. Ordinary filter/refresh changes do not branch history.
-static int g_NavIntentFrames=0;
-static void MarkNavigation(){g_NavIntentFrames=3;}
+static NavigationUIState g_NavigationView;
+static void MarkNavigation(){g_NavigationView.intentFrames=3;}
 void MarkInventoryNavigation(){MarkNavigation();}
 static int g_MainTab = 0;             // Stable session IDs: 0=Characters, 1=Build Library, 2=Skinventory, 3=Vault, 4=Achievements, 5=Compare
 
@@ -2525,7 +2526,6 @@ void AddonLoad(AddonAPI_t* aApi);
 void AddonUnload();
 void ProcessKeybind(const char* aIdentifier, bool aIsRelease);
 void AddonRender();
-static UINT NavigationWndProc(HWND,UINT,WPARAM,LPARAM);
 void AddonOptions();
 void OnMumbleIdentityUpdated(void* eventArgs);
 
@@ -14052,7 +14052,275 @@ using AlterEgo::UI::TabDropdownMenuHovered;
 using AlterEgo::UI::FinishTabDropdown;
 using AlterEgo::UI::SyncTabDropdownOpen;
 
-#include "NavigationUI.h"
+// Runtime navigation adapters. Each capture/restore and action continues
+// to use the existing page owners; the history and input module sees only
+// typed snapshots and scoped synchronous callbacks.
+static AlterEgo::EditorLifecycle::PendingNavigation g_EditorNavigation;
+static bool g_AccountFallbackNavigation=false;
+static NavigationSnapshot CaptureNavigation() {
+    NavigationSnapshot s;
+    s.page=g_MainTab;s.account=g_SelectedAccountFilter;
+    switch(s.page) {
+        case 0: {
+            s.character=g_SelectedCharacter;
+            s.sub=g_SelectedTab;s.buildTab=g_SelectedBuildTab;s.equipTab=g_SelectedEquipTab;
+            s.search=g_CharSearchBuf;break; // Character ordering is a global preference, not history.
+        }
+        case 1: {
+            s.collection=g_LibraryCollection;
+            if(s.collection==0){
+                s.id=g_LibSelectedId;
+                s.search=g_LibSearchBuf;s.modes=g_LibFilterModes;
+            }else if(s.collection==1){
+                s.id=g_FashionSelectedId;
+                s.search=g_FashionSearch;s.category=g_FashionFilter;
+            }else if(s.collection==2){
+                s.id=g_ComponentSelectedId;s.kind=g_ComponentSelectedKind;s.search=g_ComponentSearch;
+                s.componentKinds=g_ComponentKindFilters;s.sort=g_ComponentSort;s.first=g_ComponentUnusedOnly;s.other=g_ComponentSortAscending;
+            }else{s.id=g_EquipmentSetSelectedId;s.search=g_EquipmentSetSearch;}
+            break;
+        }
+        case 2:s.sub=g_SkinView.activeTab;s.record=g_SkinView.selectedId;
+            if(s.sub==0){
+                s.search=g_SkinView.search;s.skins=g_SkinView.browserFilters;
+                s.first=g_SkinView.showOwned;s.other=g_SkinView.showUnowned;s.view=g_SkinView.viewMode;
+            }else{
+                s.search=g_SkinView.shopQuery;s.skins=g_SkinView.shopFilters;
+                s.category=g_SkinView.shopSource;s.sort=g_SkinView.shopMaxGold;
+            }
+            break;
+        case 4:s.id=g_AchView.selectedGroupId;s.record=g_AchView.selectedCatId;s.achievement=g_NavAchievementId;
+            s.search=g_AchView.search;s.first=g_AchView.hideEmptyCats;s.other=g_AchView.hideCompletedCats;s.sort=int(g_AchView.detailFilters);break;
+        case 7:s.inventory=AlterEgo::NativeAccounts::CaptureInventoryNavigation();s.record=s.inventory.item;s.kind=s.inventory.currency?"currency":"item";s.second=s.inventory.group;break;
+        case 5:s.character=g_LibCompareSelection;s.manual=g_LibCompareSavedManual;
+            if(s.manual)s.second=g_LibCompareBuildId;
+            s.comparePrevious=g_LibComparePreviousSelection;s.buildTab=g_LibCompareBuildTab;s.equipTab=g_LibCompareEquipTab;
+            s.first=g_LibCompareShowMatches;s.other=g_LibCompareExactItems;break;
+    }
+    return s;
+}
+static bool EditorNavigationSaving(){
+    return g_EditSavePending||g_EditReviewPending||g_ComponentEditorSaveQueued||g_ReferenceEditor.queued||
+        g_LibShowImport; // import remains modal until its async ownership audit is complete
+}
+static bool NavigationBlocked(){
+    return EditorNavigationSaving()||
+        g_EditorNavigation.destination.Valid()||
+        ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel)||
+        ImGui::GetIO().WantTextInput;
+}
+static bool NavigationDraftDirty(){
+    return LoadoutDraftDirty()||GearDraftDirty()||
+        (g_ComponentEditorOpen&&ComponentEditorDirty())||
+        (g_ReferenceEditor.open&&ReferenceEditorDirty(g_ReferenceEditor))||
+        (g_FashionDialog&&FashionFormSnapshot()!=g_FashionFormBaseline)||
+        (g_SaveLibDialogOpen&&CaptureFormSnapshot()!=g_SaveLibBaseline)||
+        NewBuildFormDirty()||
+        (g_LibNameAction.open&&g_LibNameAction.Dirty())||
+        (g_ComponentNameAction.open&&g_ComponentNameAction.Dirty())||
+        (g_SetNameAction.open&&g_SetNameAction.Dirty());
+}
+static bool DiscardNavigationDrafts(){
+    // Commit/removal is deferred until the page has finished rendering.
+    if(g_LibEditMode){
+        if(g_EditIsNewBuild&&!DiscardProvisionalLoadout(g_EditDraftId,g_EditDraftRevision))return false;
+        CloseLoadoutDraft();
+    }
+    g_ComponentEditorOpen=false;g_ComponentSlotOpen=false;g_ComponentGearOpenRequested=false;
+    g_ComponentCloseRequested=false;g_ComponentGearSelectedSlot.clear();g_ComponentGearRemovalPending.clear();
+    g_ReferenceEditor={};g_FashionDialog=false;g_SaveLibDialogOpen=false;
+    g_NewBuildDialogOpen=false;g_NewBuildError.clear();
+    g_LibNameTarget={};g_LibNameAction={};
+    g_ComponentNameTarget={};g_ComponentNameAction={};
+    g_SetNameTarget={};g_SetNameAction={};
+    return true;
+}
+static void ApplyAccountScope(const std::string& account){
+    if(g_SelectedAccountFilter==account)return;
+    g_SelectedAccountFilter=account;
+    if(!account.empty()){
+        Skinventory::OwnedSkins::SetAccountName(account);
+        g_ClearsNeedRequery=true;g_VaultNeedRequery=true;g_AchNeedRequery=true;
+    }
+}
+static void RestoreNavigation(const NavigationSnapshot& s){
+    ApplyAccountScope(s.account);
+    switch(s.page){
+        case 0:{
+            // Preserve the current global sort and direction, including Custom.
+            g_SelectedCharacter=s.character;ResolveSelection(g_SelectedCharacter);RebuildCharDisplayOrder();
+            g_DetailsFetched=false;
+            g_SelectedBuildTab=s.buildTab;g_SelectedEquipTab=s.equipTab;
+            snprintf(g_CharSearchBuf,sizeof(g_CharSearchBuf),"%s",s.search.c_str());break;
+        }
+        case 1:{
+            g_LibraryCollection=s.collection;
+            if(s.collection==0){
+                g_LibSelectedId=s.id;g_LibRevealId.clear();
+                g_LibDetailsFetched=false;g_LibFilterModes=s.modes;
+                snprintf(g_LibSearchBuf,sizeof(g_LibSearchBuf),"%s",s.search.c_str());
+            }else if(s.collection==1){
+                g_FashionSelectedId=s.id;
+                g_FashionFilter=s.category;snprintf(g_FashionSearch,sizeof(g_FashionSearch),"%s",s.search.c_str());
+            }else if(s.collection==2){
+                g_ComponentSelectedId=s.id;g_ComponentRevealId.clear();g_ComponentSelectedKind=s.kind;g_ComponentKindFilters=s.componentKinds;
+                g_ComponentSearch=s.search;g_ComponentSort=s.sort;g_ComponentUnusedOnly=s.first;g_ComponentSortAscending=s.other;
+                g_ComponentSelectIdPending.clear();g_ComponentSelectNamePending.clear();g_ComponentPendingKind=-1;
+            }else{g_EquipmentSetSelectedId=s.id;g_EquipmentSetSearch=s.search;}
+            break;
+        }
+        case 2:g_SkinView.selectedId=s.record;
+            if(s.sub==0){
+                g_SkinView.browserFilters=s.skins;g_SkinView.showOwned=s.first;g_SkinView.showUnowned=s.other;g_SkinView.viewMode=s.view;
+                snprintf(g_SkinView.search,sizeof(g_SkinView.search),"%s",s.search.c_str());
+            }else{
+                g_SkinView.shopQuery=s.search;g_SkinView.shopFilters=s.skins;
+                g_SkinView.shopSource=s.category;g_SkinView.shopMaxGold=s.sort;
+                g_SkinView.shopFilterDirty=true;
+            }
+            g_SkinView.scrollToSkin=false;break;
+        case 4:{
+            const bool changed=g_AchView.selectedCatId!=s.record;
+            g_AchView.selectedCatId=s.record;g_AchView.selectedGroupId=s.id;g_NavAchievementId=s.achievement;
+            g_AchView.hideEmptyCats=s.first;g_AchView.hideCompletedCats=s.other;
+            g_AchView.detailFilters=unsigned(s.sort)&AlterEgo::AchievementPresentation::AllFilters;
+            snprintf(g_AchView.search,sizeof(g_AchView.search),"%s",s.search.c_str());
+            if(s.achievement){g_AchView.expandedInList.insert(s.achievement);g_AchView.navigateToId=s.achievement;}
+            else g_AchView.navigateToId=0;
+            if(changed&&s.record)FetchAchCategoryDefs(s.record,true);
+            break;
+        }
+        case 7:AlterEgo::NativeAccounts::RestoreInventoryNavigation(s.inventory);break;
+        case 5:g_LibCompareSelection=s.character;ResolveSelection(g_LibCompareSelection);g_LibCompareBuildId=s.second;
+            g_LibCompareSavedManual=s.manual;g_LibComparePreviousSelection=s.comparePrevious;ResolveSelection(g_LibComparePreviousSelection);
+            g_LibCompareBuildTab=s.buildTab;g_LibCompareEquipTab=s.equipTab;
+            g_LibCompareShowMatches=s.first;g_LibCompareExactItems=s.other;break;
+    }
+}
+static void BeginNavigationFrame(){
+    if(g_NavigationView.restore&&g_NavigationView.restore->page==2){
+        g_SkinView.switchToBrowser=g_NavigationView.restore->sub==0;
+        g_SkinView.switchToShopping=g_NavigationView.restore->sub==1;
+    }
+}
+static void MoveNavigation(int direction){
+    if(MoveNavigationHistory(g_NavigationView,direction,RestoreNavigation)){
+        g_SwitchToLibrary=false;g_SwitchToCompare=false;g_SwitchToSkinventory=false;g_SwitchToInventory=false;
+    }
+}
+static const AlterEgo::SavedBuild* NavigationSavedBuild(const std::string& id){
+    for(const auto& build:AlterEgo::GW2API::GetSavedBuilds())if(build.id==id)return &build;
+    return nullptr;
+}
+static bool NavigationTargetAvailable(const AlterEgo::EditorLifecycle::NavigationIntent& intent){
+    using Target=AlterEgo::EditorLifecycle::NavigationTarget;
+    if(!intent.Valid())return false;
+    if(intent.target==Target::Account){
+        if(intent.id.empty())return true;
+        const auto& accounts=AlterEgo::GW2API::GetAccounts();
+        return std::any_of(accounts.begin(),accounts.end(),[&](const auto& a){return a.name==intent.id;});
+    }
+    if(intent.target==Target::LibraryRecord){
+        if(intent.collection==0)return NavigationSavedBuild(intent.id)!=nullptr;
+        if(intent.collection==1)return std::any_of(g_FashionLibrary.looks.begin(),g_FashionLibrary.looks.end(),[&](const auto& look){return look.id==intent.id;});
+        const auto& doc=ComponentUISnapshot();
+        if(intent.collection==2)return ComponentUIFind(doc,intent.kind,intent.id)!=nullptr;
+        const auto sets=doc.find("equipment_sets");
+        return sets!=doc.end()&&sets->is_array()&&std::any_of(sets->begin(),sets->end(),[&](const auto& set){return set.value("id",std::string{})==intent.id;});
+    }
+    if(intent.target==Target::Compare&&!intent.id.empty()&&!NavigationSavedBuild(intent.id))return false;
+    if(intent.target==Target::Character||intent.target==Target::Compare){
+        if(intent.character.Empty())return intent.target==Target::Compare;
+        auto selected=intent.character;
+        if(ResolveSelection(selected))return true;
+        const auto roster=AlterEgo::GW2API::GetCharacters();
+        return std::any_of(roster->begin(),roster->end(),[&](const auto& ch){return MatchesSelection(selected,ch);});
+    }
+    if(intent.target==Target::Skin||intent.target==Target::Achievement)
+        return !AlterEgo::GW2API::IsMultiAccount()||!g_SelectedAccountFilter.empty();
+    return true;
+}
+static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationIntent& intent){
+    using Target=AlterEgo::EditorLifecycle::NavigationTarget;
+    switch(intent.target){
+    case Target::Account:
+        ApplyAccountScope(intent.id);
+        if(intent.id.empty()&&((g_MainTab>=2&&g_MainTab<=4)||g_MainTab==6)){
+            g_ForceCharactersTab=true;g_AccountFallbackNavigation=true;
+        }
+        return;
+    case Target::InventoryItem:
+        MarkNavigation();ApplyAccountScope(AlterEgo::NativeAccounts::RevealAccount(intent.record,g_SelectedAccountFilter));
+        AlterEgo::NativeAccounts::RevealItem(intent.record);g_SwitchToInventory=true;return;
+    case Target::Skin:
+        MarkNavigation();g_SkinView.selectedId=intent.record;RevealSkinInBrowser(g_SkinView,intent.record);
+        g_SkinView.switchToBrowser=true;g_SkinView.scrollToSkin=true;g_SwitchToSkinventory=true;
+        if(const auto skin=Skinventory::SkinCache::GetSkin(intent.record))
+            Skinventory::WikiImage::RequestImage(intent.record,skin->name,skin->weight_class);
+        Skinventory::Commerce::FetchPriceForSkin(intent.record);return;
+    case Target::Achievement:
+        ApplyAchievementNavigation(CaptureAchFrame(),intent.record);return;
+    case Target::LibraryRecord:
+        if(intent.collection==0){g_LibSelectedId=intent.id;g_LibRevealId=intent.id;g_LibDetailsFetched=false;}
+        else if(intent.collection==1){g_FashionSelectedId=intent.id;g_FashionSearch[0]=0;}
+        else if(intent.collection==2)ComponentUIOpenLibrary(intent.kind,intent.id);
+        else if(intent.collection==3)g_EquipmentSetSelectedId=intent.id;
+        NavigateToLibraryCollection(intent.collection);return;
+    case Target::Character:
+        g_SelectedCharacter=intent.character;ResolveSelection(g_SelectedCharacter);
+        g_CharSearchBuf[0]=0;g_DetailsFetched=false;g_SelectedBuildTab=-1;g_SelectedEquipTab=0;
+        MarkNavigation();g_ForceCharactersTab=true;return;
+    case Target::Compare:
+        if(const auto* build=NavigationSavedBuild(intent.id)){
+            g_LibSelectedId=build->id;ActivateSavedBuildCompare(*build);
+        }else{
+            g_LibCompareSavedManual=false;g_LibCompareBuildId.clear();g_LibCompareBuildTab=-1;g_LibCompareEquipTab=0;
+            MarkNavigation();g_SwitchToCompare=true;
+        }
+        if(!intent.character.Empty()){
+            g_LibCompareSelection=intent.character;ResolveSelection(g_LibCompareSelection);
+            g_LibComparePreviousSelection=g_LibCompareSelection;
+        }
+        return;
+    default:break;
+    }
+    if(intent.history){MoveNavigation(intent.history);return;}
+    if(intent.page<0)return;
+    if(intent.page==1&&intent.collection>=0)NavigateToLibraryCollection(intent.collection);
+    else{
+        if(intent.page==7&&intent.inventoryPresentation>=0){
+            auto prefs=AlterEgo::NativeAccounts::GetInventoryPreferences();prefs.presentation=intent.inventoryPresentation;
+            AlterEgo::NativeAccounts::SetInventoryPreferences(prefs);SaveSettings();
+        }
+        MarkNavigation();g_NavigationView.pageRequest=intent.page;
+    }
+}
+static bool RequestUserNavigation(AlterEgo::EditorLifecycle::NavigationIntent intent){
+    using Target=AlterEgo::EditorLifecycle::NavigationTarget;
+    if(intent.target==Target::Account&&intent.id==g_SelectedAccountFilter)return false;
+    if(intent.target==Target::Page&&intent.page==g_MainTab&&(!intent.history)&&
+        (intent.collection<0||intent.collection==g_LibraryCollection)&&
+        (intent.inventoryPresentation<0||intent.inventoryPresentation==AlterEgo::NativeAccounts::GetInventoryPreferences().presentation))return false;
+    if(EditorNavigationSaving()||ImGui::GetTopMostPopupModal()||g_EditorNavigation.destination.Valid()||!NavigationTargetAvailable(intent))return false;
+    if(LibraryDraftOpen()){
+        if(!g_EditorNavigation.Queue(intent,false))return false;
+        g_WindowVisible=true;return true;
+    }
+    ApplyUserNavigation(intent);return true;
+}
+static void RenderEditorNavigationConfirmation(){
+    if(!g_EditorNavigation.destination.Valid())return;
+    bool keepEditing=false;
+    const bool requested=g_EditorNavigation.TakeRequest();
+    if(AlterEgo::UI::DiscardRequested("Leave editor?##ae_navigation",requested,NavigationDraftDirty(),EditorNavigationSaving(),
+        "Unsaved changes in the current editor and its nested drafts will be lost.",&keepEditing)){
+        if(!NavigationTargetAvailable(g_EditorNavigation.destination)){
+            g_EditorNavigation.Clear();
+            if(APIDefs)APIDefs->GUI_SendAlert("Navigation target is no longer available. Draft retained.");
+        }else if(DiscardNavigationDrafts())ApplyUserNavigation(g_EditorNavigation.TakeDestination());
+        else g_EditorNavigation.Clear();
+    }else if(keepEditing||EditorNavigationSaving())g_EditorNavigation.Clear();
+}
 
 void AddonRender() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
@@ -14147,8 +14415,8 @@ void AddonRender() {
     // Achievement tracker popout (independent of main window)
     RenderAchPopout();
 
-    g_NavInputMask.store(0);
-    if (!g_WindowVisible) { CancelFastLoadUI();g_NavRequest.store(0); return; }
+    ResetNavigationInputScope();
+    if (!g_WindowVisible) { CancelFastLoadUI();ClearNavigationInputRequest(); return; }
 
     if(g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(FLT_MAX, FLT_MAX));
@@ -14170,7 +14438,8 @@ void AddonRender() {
         ImGui::TextWrapped("Link your GW2 API key in Nexus > Alter Ego options. Saved Library data remains available.");
 
     // Global account scope, shown only for multiple linked accounts.
-    RenderNavigationControls();
+    RenderNavigationControls(g_NavigationView,NavigationBlocked(),
+        [](int direction){RequestUserNavigation({-1,-1,direction});});
     BeginNavigationFrame();
         // Account selector shares the navigation header, never overlays main tabs.
         if (AlterEgo::GW2API::IsMultiAccount()) {
@@ -14211,7 +14480,7 @@ void AddonRender() {
             ImGui::GetID("Wizard's Vault")});
         static TabDropdownState libraryMenu, vaultMenu, clearsMenu, achievementsMenu, skinMenu, inventoryMenu;
 
-        ImGuiTabItemFlags charTabFlags = NavigationTabFlags(0);
+        ImGuiTabItemFlags charTabFlags = NavigationTabFlags(g_NavigationView,0);
         if (g_ForceCharactersTab) {
             charTabFlags = ImGuiTabItemFlags_SetSelected;
             g_ForceCharactersTab = false;
@@ -14888,14 +15157,14 @@ void AddonRender() {
                     }
                     // Tab bar: Equipment | Build | Tools | Ranger Pets
                     if (ImGui::BeginTabBar("##detail_tabs")) {
-                        if (ImGui::BeginTabItem("Equipment",nullptr,NavigationDetailFlags(0))) {
+                        if (ImGui::BeginTabItem("Equipment",nullptr,NavigationDetailFlags(g_NavigationView,0))) {
                             if(g_SelectedTab!=0)MarkNavigation();g_SelectedTab = 0;
                             AlterEgo::UI::BeginChild("EquipScroll", ImVec2(0, 0), false);
                             RenderEquipmentPanel(ch);
                             ImGui::EndChild();
                             ImGui::EndTabItem();
                         }
-                        if (ImGui::BeginTabItem("Build",nullptr,NavigationDetailFlags(1)|(petBuildIndex>=0?ImGuiTabItemFlags_SetSelected:0))) {
+                        if (ImGui::BeginTabItem("Build",nullptr,NavigationDetailFlags(g_NavigationView,1)|(petBuildIndex>=0?ImGuiTabItemFlags_SetSelected:0))) {
                             if(petBuildIndex>=0){
                                 MarkNavigation();g_SelectedBuildTab=petBuildIndex;g_PetBuildNavigation.reset();
                             }
@@ -14905,14 +15174,14 @@ void AddonRender() {
                             ImGui::EndChild();
                             ImGui::EndTabItem();
                         }
-                        if (ImGui::BeginTabItem("Tools",nullptr,NavigationDetailFlags(2))) {
+                        if (ImGui::BeginTabItem("Tools",nullptr,NavigationDetailFlags(g_NavigationView,2))) {
                             if(g_SelectedTab!=2)MarkNavigation();g_SelectedTab=2;
                             AlterEgo::UI::BeginChild("ToolsScroll", ImVec2(0, 0), false);
                             RenderCharacterToolsPanel(ch);
                             ImGui::EndChild();
                             ImGui::EndTabItem();
                         }
-                        if(ch.profession=="Ranger"&&ImGui::BeginTabItem("Pets",nullptr,NavigationDetailFlags(3))){
+                        if(ch.profession=="Ranger"&&ImGui::BeginTabItem("Pets",nullptr,NavigationDetailFlags(g_NavigationView,3))){
                             if(g_SelectedTab!=3)MarkNavigation();g_SelectedTab=3;
                             AlterEgo::UI::BeginChild("PetsScroll",ImVec2(0,0),false);
                             RenderCharacterPetsPanel(ch);
@@ -15103,7 +15372,7 @@ void AddonRender() {
         // Library, Vault, Clears and Achievements share the same tab dropdown.
         ImGuiTabBar* libraryTabBar = GImGui->CurrentTabBar;
         const ImGuiID previousSelectedTab = libraryTabBar ? libraryTabBar->SelectedTabId : 0;
-        ImGuiTabItemFlags libraryFlags = NavigationTabFlags(1);
+        ImGuiTabItemFlags libraryFlags = NavigationTabFlags(g_NavigationView,1);
         if(g_LibEditMode)g_LibraryCollection=0;
         if (g_SwitchToLibrary) {
             libraryFlags |= ImGuiTabItemFlags_SetSelected;
@@ -15132,7 +15401,7 @@ void AddonRender() {
             else { RenderEquipmentSetLibrary(); ProcessComponentUICommand(); }
             ImGui::EndTabItem();
         }
-        ImGuiTabItemFlags compareTabFlags = NavigationTabFlags(5);
+        ImGuiTabItemFlags compareTabFlags = NavigationTabFlags(g_NavigationView,5);
         if (g_SwitchToCompare) {
             compareTabFlags = ImGuiTabItemFlags_SetSelected;
             g_SwitchToCompare = false;
@@ -15148,7 +15417,7 @@ void AddonRender() {
             ProcessCharacterLoad();
         }
 
-        auto inventoryFlags=NavigationTabFlags(7);
+        auto inventoryFlags=NavigationTabFlags(g_NavigationView,7);
         if(g_SwitchToInventory){inventoryFlags|=ImGuiTabItemFlags_SetSelected;g_SwitchToInventory=false;}
         ImGuiTabBar* inventoryBar=GImGui->CurrentTabBar;
         const ImGuiID beforeInventory=inventoryBar?inventoryBar->SelectedTabId:0;
@@ -15176,7 +15445,7 @@ void AddonRender() {
         bool acctTabsDisabled = AlterEgo::GW2API::IsMultiAccount() && g_SelectedAccountFilter.empty();
         const char* acctTabTooltip = "Select a specific account to use this tab.";
 
-        ImGuiTabItemFlags skinTabFlags = NavigationTabFlags(2);
+        ImGuiTabItemFlags skinTabFlags = NavigationTabFlags(g_NavigationView,2);
         if (g_SwitchToSkinventory && !acctTabsDisabled) {
             skinTabFlags = ImGuiTabItemFlags_SetSelected;
             g_SwitchToSkinventory = false;
@@ -15213,7 +15482,7 @@ void AddonRender() {
         } else {
             ImGuiTabBar* accountTabBar = GImGui->CurrentTabBar;
             ImGuiID beforeVault = accountTabBar ? accountTabBar->SelectedTabId : 0;
-            const bool vaultVisible = ImGui::BeginTabItem("Wizard's Vault    ##ae_vault_dropdown",nullptr,NavigationTabFlags(3));
+            const bool vaultVisible = ImGui::BeginTabItem("Wizard's Vault    ##ae_vault_dropdown",nullptr,NavigationTabFlags(g_NavigationView,3));
             const ImGuiID vaultId = accountTabBar && accountTabBar->LastTabItemIdx >= 0
                 ? accountTabBar->Tabs[accountTabBar->LastTabItemIdx].ID : 0;
             HandleTabDropdown(vaultMenu, accountTabBar, beforeVault, vaultId,
@@ -15226,7 +15495,7 @@ void AddonRender() {
                 ImGui::EndTabItem();
             }
             ImGuiID beforeClears = accountTabBar ? accountTabBar->SelectedTabId : 0;
-            const bool clearsVisible = ImGui::BeginTabItem(AlterEgo::CompletionUIIds::ClearsTab,nullptr,NavigationTabFlags(6));
+            const bool clearsVisible = ImGui::BeginTabItem(AlterEgo::CompletionUIIds::ClearsTab,nullptr,NavigationTabFlags(g_NavigationView,6));
             const ImGuiID clearsId = accountTabBar && accountTabBar->LastTabItemIdx >= 0
                 ? accountTabBar->Tabs[accountTabBar->LastTabItemIdx].ID : 0;
             HandleTabDropdown(clearsMenu, accountTabBar, beforeClears, clearsId,
@@ -15248,7 +15517,7 @@ void AddonRender() {
         } else {
             ImGuiTabBar* achTabBar = GImGui->CurrentTabBar;
             const ImGuiID beforeAchievements = achTabBar ? achTabBar->SelectedTabId : 0;
-            const bool achievementsVisible = ImGui::BeginTabItem("Achievements    ##ae_achievements_dropdown",nullptr,NavigationTabFlags(4));
+            const bool achievementsVisible = ImGui::BeginTabItem("Achievements    ##ae_achievements_dropdown",nullptr,NavigationTabFlags(g_NavigationView,4));
             const ImGuiID achievementsId = achTabBar && achTabBar->LastTabItemIdx >= 0
                 ? achTabBar->Tabs[achTabBar->LastTabItemIdx].ID : 0;
             HandleTabDropdown(achievementsMenu, achTabBar, beforeAchievements,
@@ -15294,7 +15563,7 @@ void AddonRender() {
         // Trigger after rendering so reset and account-switch checks run first.
         static int s_previousVisibleMainTab = -1;
         if (g_MainTab != s_previousVisibleMainTab) {
-            if(s_previousVisibleMainTab>=0&&!g_NavRestore&&!g_AccountFallbackNavigation)MarkNavigation();
+            if(s_previousVisibleMainTab>=0&&!g_NavigationView.restore&&!g_AccountFallbackNavigation)MarkNavigation();
             if(g_MainTab==0)g_AccountFallbackNavigation=false;
             if (g_MainTab == 3) RefreshVaultOnEntry();
             else if (g_MainTab == 6) RefreshClearsOnEntry();
@@ -15540,7 +15809,9 @@ void AddonRender() {
     RenderLoadoutSaveReview();
     ProcessComponentUICommand();
     RenderEditorNavigationConfirmation();
-    EndNavigationFrame();
+    EndNavigationFrame(g_NavigationView,g_MainTab,g_SkinView.activeTab,g_SelectedTab,
+        g_SwitchToLibrary||g_SwitchToCompare||g_SwitchToSkinventory||g_SwitchToInventory,
+        NavigationBlocked,CaptureNavigation);
     if(g_WindowVisible)RenderFastLoadConfirmation();else CancelFastLoadUI();
 
     ImGui::End();
