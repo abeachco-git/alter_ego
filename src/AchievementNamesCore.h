@@ -8,6 +8,8 @@
 #include <type_traits>
 #include <vector>
 #include <nlohmann/json.hpp>
+#include "PublicSourceRows.h"
+#include <optional>
 
 namespace AlterEgo::AchievementNames {
 using Json = nlohmann::json;
@@ -86,8 +88,8 @@ inline void ValidateBatch(const std::vector<uint32_t>& requested, const Json& re
 
 // Validate both complete public catalogs before replacing a working projection.
 // Categories can legitimately be ungrouped and membership can overlap.
-inline void ValidateGroupCatalog(const Json& groups, const Json& categories) {
-    if (!groups.is_array() || groups.empty() || !categories.is_array() || categories.empty())
+inline void ValidateGroupCatalog(const Json& groups, const Json& categories,bool complete=true) {
+    if (!groups.is_array() || !categories.is_array() || (complete&&(groups.empty()||categories.empty())))
         throw std::runtime_error("Incomplete achievement group/category catalog");
     std::set<uint32_t> categoryIds;
     for (const auto& category : categories) {
@@ -109,15 +111,15 @@ inline void ValidateGroupCatalog(const Json& groups, const Json& categories) {
         std::set<uint32_t> members;
         for (const auto& value : group.at("categories")) {
             const auto categoryId = Id(value);
-            if (!categoryIds.count(categoryId) || !members.insert(categoryId).second)
+            if ((complete&&!categoryIds.count(categoryId)) || !members.insert(categoryId).second)
                 throw std::runtime_error("Missing or duplicate group membership");
         }
     }
 }
 // Canonical durable projection of the currently requested (unversioned)
 // API group/category schemas. Keep presentation overrides out of persistence.
-inline Json ProjectGroupCatalog(const Json& groups,const Json& categories){
-    ValidateGroupCatalog(groups,categories);
+inline Json ProjectGroupCatalog(const Json& groups,const Json& categories,bool complete=true){
+    ValidateGroupCatalog(groups,categories,complete);
     Json groupRows=Json::array(),categoryRows=Json::object();
     for(const auto& row:groups)
         groupRows.push_back({{"id",row.at("id")},{"name",row.at("name")},
@@ -131,6 +133,46 @@ inline Json ProjectGroupCatalog(const Json& groups,const Json& categories){
             {"icon_url",row.value("icon",std::string{})},{"achievements",row.at("achievements")}};
     }
     return {{"groups",std::move(groupRows)},{"categories",std::move(categoryRows)}};
+}
+// A missing category definition is not evidence that its source membership
+// was removed. Keep the exact reported IDs; readers can ignore unknown targets.
+inline std::string GroupId(const Json& value){auto id=value.get<std::string>();if(id.empty()||id.size()>128)throw std::runtime_error("Invalid group ID");return id;}
+template<class T,class Identify>
+std::optional<std::set<T>> GroupIndex(const Json& raw,Identify identify){
+    if(!raw.is_array()||raw.empty()||raw.size()>250000)return std::nullopt;
+    try{std::set<T> ids;for(const auto& v:raw)ids.insert(identify(v));return ids;}catch(const std::exception&){return std::nullopt;}
+}
+struct GroupObservation{Json projection,groupIds,categoryIds,observedGroups,observedCategories;bool complete=false;};
+inline GroupObservation NormalizeGroupCatalog(const Json& groupIndex,const Json& groups,const Json& categoryIndex,const Json& categories,bool stable=true){
+    const auto gi=GroupIndex<std::string>(groupIndex,GroupId);
+    const auto ci=GroupIndex<uint32_t>(categoryIndex,Id);
+    auto g=PublicSource::Normalize("achievement groups",gi?&*gi:nullptr,groups.is_array()?groups:Json::array(),GroupId,[](const Json& row){
+        (void)ProjectGroupCatalog(Json::array({row}),Json::array(),false);return row;});
+    auto c=PublicSource::Normalize("achievement categories",ci?&*ci:nullptr,categories.is_array()?categories:Json::array(),Id,[](const Json& row){
+        (void)ProjectGroupCatalog(Json::array(),Json::array({row}),false);return row;});
+    GroupObservation out;
+    out.groupIds=gi?Json(*gi):Json(nullptr);out.categoryIds=ci?Json(*ci):Json(nullptr);
+    out.observedGroups=Json::array();out.observedCategories=Json::array();
+    for(const auto& row:g.rows)out.observedGroups.push_back(row.at("id"));
+    for(const auto& row:c.rows)out.observedCategories.push_back(row.at("id"));
+    out.complete=stable&&gi&&ci&&g.complete&&c.complete;
+    if(out.complete)try{ValidateGroupCatalog(g.rows,c.rows);}catch(const std::exception&){out.complete=false;}
+    out.projection=ProjectGroupCatalog(g.rows,c.rows,out.complete);
+    return out;
+}
+// Canonical merge for incomplete observations. Seed admission keeps already
+// present local records; a runtime observation replaces only its valid rows.
+inline Json MergeGroupProjection(const Json& prior,const Json& incoming,bool localWins){
+    auto out=prior;
+    auto& groups=out.at("groups");auto& categories=out.at("categories");
+    for(const auto& row:incoming.at("groups")){
+        auto it=std::find_if(groups.begin(),groups.end(),[&](const Json& old){return old.at("id")==row.at("id");});
+        if(it==groups.end())groups.push_back(row);else if(!localWins)*it=row;
+    }
+    for(const auto& [id,row]:incoming.at("categories").items())
+        if(!localWins||!categories.contains(id))categories[id]=row;
+    std::stable_sort(groups.begin(),groups.end(),[](const Json& a,const Json& b){return a.at("order").get<int>()<b.at("order").get<int>();});
+    return out;
 }
 // Compare ids=all against the independently returned public ID list.
 template<class IdType>

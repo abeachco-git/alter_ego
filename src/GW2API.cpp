@@ -1835,13 +1835,13 @@ namespace AlterEgo {
             FetchClaimedReferenceDetails(*claim,toFetch,static_cast<int>(Cache::ReferenceDataset::Skills));
         }
         claim.reset();
-        if(!RefreshEngine::WaitForIds("skills",needed,[]{return Background::Workers().Stopping();}))return json::array();
+        (void)RefreshEngine::WaitForIds("skills",needed,[]{return Background::Workers().Stopping();});
         Background::Checkpoint();
         const auto final=capture();
         auto rows=json::array();
         for(const auto& [id,e]:final){
             const bool requested=std::find(needed.begin(),needed.end(),id)!=needed.end();
-            if(!complete(e)||(requested&&!PublicCatalog::LegendSkillCovered(before.at(id).stamp,e.stamp,true)))return json::array();
+            if(!complete(e)||(requested&&!PublicCatalog::LegendSkillCovered(before.at(id).stamp,e.stamp,true)))continue;
             rows.push_back({{"id",id},{"name",e.skill->name},{"icon",e.skill->icon_url}});
         }
         return rows;

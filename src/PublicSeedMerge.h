@@ -188,7 +188,7 @@ inline BaseCandidateObservation ReadBaseCandidate(Database::Connection& source,c
         }
         if(complete){mark("skin_catalog");mark("public_skins");}
     }else if(key=="achievement_groups"){
-        out.mapping=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Groups,0);mark("ach_groups");
+        out.mapping=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Groups,0);if(complete)mark("ach_groups");
     }else if(key=="achievements"){
         auto definitions=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Definitions,0);
         for(auto& row:definitions)out.rows.push_back(std::move(row));
@@ -304,7 +304,7 @@ inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandi
         if(!batch.empty())Cache::StoreSkinRows(local,Cache::SkinProjection::Catalog,batch,&stamps);
         if(o.complete){mark("skin_catalog");mark("public_skins");}
     }else if(key=="achievement_groups"){
-        Cache::WriteCatalogRows(local,Cache::AchievementDataset::Groups,o.mapping);mark("ach_groups");
+        Cache::StoreGroupObservation(local,o.mapping,o.complete?o.marks.at("ach_groups"):0,o.complete,true);
     }else if(key=="achievements"){
         // A verified local name index is independent of definition coverage.
         const auto localIndex=PublicCatalog::Fresh(local,"ach_name_index_verified");

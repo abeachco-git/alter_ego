@@ -17,7 +17,7 @@ class Items {
     std::unordered_map<uint32_t,std::string> names_;
     std::unordered_map<uint32_t,int> vendors_;
     int64_t first_=0,last_=0;
-    bool finished_=false;
+    bool finished_=false,unavailable_=false;
     int64_t Stamp(const Json& record){
         const auto& value=record.at("request_us");
         if(!value.is_number_integer())throw std::runtime_error("Invalid request timestamp");
@@ -28,10 +28,12 @@ class Items {
     }
 public:
     explicit Items(Database::Connection& db):db_(db){}
+    void Skip(){if(first_||finished_)throw std::runtime_error("Unexpected unavailable items");unavailable_=finished_=true;}
     void Begin(const Json& index,const Json& market,int64_t stamp){
-        if(first_||stamp<=0||stamp>Cache::ReferenceSnapshotTime()+60000000)
+        if(first_||finished_||stamp<=0||stamp>Cache::ReferenceSnapshotTime()+60000000)
             throw std::runtime_error("Invalid item seed start");
-        index_=PublicCatalog::Index(index);tradeable_=PublicCatalog::Index(market);
+        index_=PublicCatalog::Index(index);
+        if(market.is_null())complete_=false;else tradeable_=PublicCatalog::Index(market);
         if(index_.size()>MaxItems||tradeable_.size()>MaxItems)throw std::runtime_error("Item index too large");
         remaining_=index_;first_=last_=stamp;
     }
@@ -78,6 +80,6 @@ public:
         tx.Commit();last_=stamp;finished_=true;
     }
     bool Finished() const{return finished_;}
-    Json Coverage() const{return {{"ids",index_},{"observed_ids",observed_},{"complete",complete_},{"opened_us",first_},{"closed_us",last_}};}
+    Json Coverage() const{if(unavailable_)return nullptr;return {{"ids",index_},{"observed_ids",observed_},{"complete",complete_},{"opened_us",first_},{"closed_us",last_}};}
 };
 }

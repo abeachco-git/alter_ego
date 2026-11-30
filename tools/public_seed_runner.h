@@ -28,7 +28,8 @@ public:
             if(line.size()>MaxSeedDatabaseBytes-bytes_)throw std::runtime_error("Observation budget exceeded");
             bytes_+=line.size();observations_.Update(line.data(),line.size());
             if(!groups_.is_null())throw std::runtime_error("Unexpected trailing observation");
-            if(kind=="begin")items_.Begin(row.at("index"),row.at("market"),row.at("request_us").get<int64_t>());
+            if(kind=="items_unavailable")items_.Skip();
+            else if(kind=="begin")items_.Begin(row.at("index"),row.at("market"),row.at("request_us").get<int64_t>());
             else if(kind=="batch")items_.Batch(row);
             else if(kind=="finish")items_.Finish(row);
             else if(kind.compare(0,10,"reference_")==0&&items_.Finished()&&catalogs_.Finished())references_.Store(row);
@@ -107,39 +108,50 @@ void AcquireSeed(SeedBuilder& sink,Fetch& get,Clock clock){
         record["complete"]=stable;
         sink.Store(record);
     }
-    auto opened=get("/v2/items?lang=en");
-    auto market=get("/v2/commerce/prices");
-    auto ids=numeric(opened.body);
-    sink.Store({{"kind","begin"},{"request_us",opened.stamp},{"index",opened.body},{"market",market.body}});
-    std::cerr<<"Acquiring "<<ids.size()<<" item definitions\n";
+
     auto partialGet=[&](const std::string& path)->SeedResponse{
         const auto stamp=clock();try{auto r=get(path);if(r.body.is_array())return r;throw std::runtime_error("Invalid response envelope");}catch(const std::exception& e){std::cerr<<path<<": "<<e.what()<<"\n";return {stamp,Json::array()};}
     };
+    auto opened=partialGet("/v2/items?lang=en");
+    std::set<uint32_t> ids;
+    try{ids=numeric(opened.body);}catch(const std::exception& e){std::cerr<<"Items unavailable: "<<e.what()<<"\n";}
+    if(ids.empty())sink.Store({{"kind","items_unavailable"}});
+    else{
+    auto market=partialGet("/v2/commerce/prices");
+    Json marketIndex;
+    try{(void)numeric(market.body);marketIndex=std::move(market.body);}catch(const std::exception& e){std::cerr<<"Commerce index unavailable: "<<e.what()<<"\n";}
+    sink.Store({{"kind","begin"},{"request_us",opened.stamp},{"index",opened.body},{"market",marketIndex}});
+    std::cerr<<"Acquiring "<<ids.size()<<" item definitions\n";
     size_t processed=0;
     NumericBatches("/v2/items?lang=en",ids,partialGet,[&](const Json& batch,SeedResponse rows){
         sink.Store({{"kind","batch"},{"request_us",rows.stamp},{"ids",batch},{"rows",std::move(rows.body)}});
         processed+=batch.size();if(processed%(BatchLimit*50)==0)std::cerr<<"Items acquired: "<<processed<<"/"<<ids.size()<<"\n";
     });
-    auto closed=partialGet("/v2/items?lang=en");
-    sink.Store({{"kind","finish"},{"request_us",closed.stamp},{"index",closed.body.empty()?opened.body:closed.body},{"stable",!closed.body.empty()}});
+    auto closed=partialGet("/v2/items?lang=en");bool stable=false;
+    try{stable=numeric(closed.body)==ids;}catch(const std::exception&){}
+    sink.Store({{"kind","finish"},{"request_us",closed.stamp},{"index",opened.body},{"stable",stable}});
+    }
     for(const auto* key:{"skills","traits","specializations","itemstats","colors","skins","achievements"}){
         const auto path=std::string("/v2/")+key+"?lang=en";
-        auto index=get(path);
-        const auto expected=References::IndexFor(key,index.body);
+        auto index=partialGet(path);std::set<uint32_t> expected;
+        try{expected=References::IndexFor(key,index.body);}catch(const std::exception& e){std::cerr<<key<<": "<<e.what()<<"\n";}
+        if(expected.empty()){sink.Store({{"kind","reference_unavailable"},{"dataset",key}});continue;}
         std::cerr<<"Acquiring "<<expected.size()<<" "<<key<<" definitions\n";
         sink.Store({{"kind","reference_begin"},{"dataset",key},{"request_us",index.stamp},{"index",index.body}});
         NumericBatches(path,expected,partialGet,[&](const Json& batch,SeedResponse rows){
             sink.Store({{"kind","reference_batch"},{"dataset",key},{"request_us",rows.stamp},{"ids",batch},{"rows",std::move(rows.body)}});
         });
-        auto end=partialGet(path);
-        sink.Store({{"kind","reference_finish"},{"dataset",key},{"request_us",end.stamp},{"index",end.body.empty()?index.body:end.body},{"stable",!end.body.empty()}});
+        auto end=partialGet(path);bool stable=false;
+        try{stable=References::IndexFor(key,end.body)==expected;}catch(const std::exception&){}
+        sink.Store({{"kind","reference_finish"},{"dataset",key},{"request_us",end.stamp},{"index",index.body},{"stable",stable}});
     }
     const std::string gp="/v2/achievements/groups?lang=en",cp="/v2/achievements/categories?lang=en";
-    auto gi=get(gp),g=get(gp+"&ids=all"),ci=get(cp),c=get(cp+"&ids=all");
-    if(StringIndex(gi.body)!=StringIndex(get(gp).body)||numeric(ci.body)!=numeric(get(cp).body))
-        throw std::runtime_error("Changed achievement group/category index");
+    auto gi=partialGet(gp),g=partialGet(gp+"&ids=all"),ci=partialGet(cp),c=partialGet(cp+"&ids=all");
+    bool stable=false;
+    try{stable=SourceStringIndex(gi.body)==SourceStringIndex(partialGet(gp).body)&&numeric(ci.body)==numeric(partialGet(cp).body);}catch(const std::exception&){}
     sink.Store({{"kind","achievement_groups"},{"request_us",g.stamp},{"category_request_us",c.stamp},
-        {"group_ids",gi.body},{"category_ids",ci.body},{"groups",std::move(g.body)},{"categories",std::move(c.body)}});
+        {"group_ids",gi.body},{"category_ids",ci.body},{"groups",std::move(g.body)},{"categories",std::move(c.body)},{"stable",stable}});
+
 }
 inline void ReadSeedObservations(const fs::path& input,SeedBuilder& sink){
     RequireSeed(RegularSeedFile(input,MaxSeedDatabaseBytes),"Invalid seed observation input");

@@ -254,6 +254,33 @@ with tempfile.TemporaryDirectory() as d:
         for field in ("ids", "skill_ids", "group_ids", "category_ids"):
             if field in value:
                 assert replay_coverage[key][field] == (list(range(1, 202)) if key == "homestead_decorations" and field == "ids" else value[field])
+    # The production replay path must not abandon unrelated datasets.
+    for suffix, absent in (("bulk",["/v2/items?lang=en","/v2/skills?lang=en","/v2/colors?lang=en"]),
+                           ("market",["/v2/commerce/prices"])):
+        failed = dict(responses)
+        for path in absent: del failed[path]
+        replay_input.write_text(json.dumps(failed), encoding="utf-8")
+        dest = root / ("unavailable-" + suffix)
+        subprocess.run([str(tool.absolute()), "--replay", str(replay_input), str(dest)], check=True)
+        cov = json.loads((dest / "manifest.json").read_text())["coverage"]
+        assert cov["pets"]["complete"] and cov["traits"]["complete"]
+        if suffix == "bulk":
+            assert cov["items"] is None and cov["skills"] is None and cov["colors"] is None
+            with sqlite3.connect(dest / "public.db") as db:
+                assert db.execute("SELECT id FROM reference_skills").fetchall() == [(100,)]
+        else:
+            assert not cov["items"]["complete"] and cov["items"]["observed_ids"] == manifest["coverage"]["items"]["observed_ids"]
+            with sqlite3.connect(dest / "public.db") as db:
+                assert db.execute("SELECT count(*) FROM commerce_skin_items").fetchone() == (0,)
+    partial_groups = list(records)
+    partial_groups[-1] = dict(records[-1], category_ids=[1,2], categories=[{"id":2,"name":"Independent","achievements":[]}])
+    group_dest = root / "partial-groups"
+    build(tool, group_dest, lambda p: write(p, partial_groups))
+    group_cov = json.loads((group_dest / "manifest.json").read_text())["coverage"]["achievement_groups"]
+    assert not group_cov["complete"] and group_cov["observed_group_ids"] == ["group"] and group_cov["observed_category_ids"] == [2]
+    with sqlite3.connect(group_dest / "public.db") as db:
+        assert db.execute("SELECT category_id FROM achievement_group_categories").fetchall() == [(1,)]
+        assert db.execute("SELECT count(*) FROM reference_freshness WHERE dataset='ach_groups'").fetchone() == (0,)
     # A later authoritative blank name replaces an earlier invocation name.
     overlap = root / "independent"
     later = dict(records[9], rows=[dict(reference_rows["skills"][0], name="")] + reference_rows["skills"][1:])

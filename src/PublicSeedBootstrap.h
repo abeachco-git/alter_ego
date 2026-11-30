@@ -211,8 +211,9 @@ public:
                                         const auto observation=ReadAdditionalCandidate(source,key,cancel);
                                         withLocal([&](auto& db){(void)CommitMissingAdditionalCatalog(db,observation,cancel);});
                                     }else{
-                                        if(coverage.at(key).is_null())continue;
-                                        const auto observation=ReadBaseCandidate(source,key,cancel,coverage.at(key).value("complete",true));
+                                        const auto& entry=coverage.at(key);
+                                        if(entry.is_null()&&key!="skills")continue;
+                                        const auto observation=ReadBaseCandidate(source,key,cancel,!entry.is_null()&&entry.value("complete",true));
                                         withLocal([&](auto& db){(void)CommitMissingBaseCatalog(db,observation,cancel);});
                                     }
                                 }

@@ -57,6 +57,10 @@ public:
         const bool skins=key=="skins",achievements=key=="achievements";
         const auto d=skins||achievements?D::Skills:Dataset(key);
         const auto kind=record.at("kind").get<std::string>();
+        if(kind=="reference_unavailable"){
+            if(!active_.empty()||completed_.count(key))throw std::runtime_error("Duplicate or overlapping reference catalog");
+            coverage_[key]=nullptr;completed_.insert(key);return;
+        }
         const auto stamp=RequestStamp(record);
         if(kind=="reference_begin"){
             if(!active_.empty()||completed_.count(key))throw std::runtime_error("Duplicate or overlapping reference catalog");

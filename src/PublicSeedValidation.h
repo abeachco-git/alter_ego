@@ -210,7 +210,7 @@ inline void VerifyStoredAchievementRows(Database::Connection& db){
         for(const auto& id:row.at("prerequisites"))(void)AchievementNames::Id(id);
     }
 }
-inline void VerifyStoredGroupRows(Database::Connection& db){
+inline void VerifyStoredGroupRows(Database::Connection& db,bool complete){
     RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT count(*) n,min(ordinal) first,max(ordinal) last,count(DISTINCT ordinal) distinct_count FROM achievement_groups) WHERE first<>0 OR last<>n-1 OR distinct_count<>n")==0,"Invalid stored group ordinals");
     VerifyChildOrdinals(db,"achievement_group_categories","group_id",65536);
     VerifyChildOrdinals(db,"achievement_category_members","category_id",65536);
@@ -220,7 +220,7 @@ inline void VerifyStoredGroupRows(Database::Connection& db){
         RequireSeed(AchievementNames::Id(row.at("id"))==Cache::CatalogId(key),"Invalid stored category identity");
         auto api=row;api["icon"]=api.at("icon_url");api.erase("icon_url");categories.push_back(std::move(api));
     }
-    const auto projected=AchievementNames::ProjectGroupCatalog(stored.at("groups"),categories);
+    const auto projected=AchievementNames::ProjectGroupCatalog(stored.at("groups"),categories,complete);
     RequireSeed(projected.at("groups")==stored.at("groups")&&projected.at("categories")==stored.at("categories"),"Invalid stored achievement group/category projection");
 }
 inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
@@ -228,9 +228,10 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
     for(const auto* key:baseKeys)RequireSeed(coverage.contains(key),"Missing manifest coverage field");
     for(const auto* key:AdditionalCatalog::Datasets)RequireSeed(coverage.contains(key),"Missing additional manifest coverage field");
-    std::set<std::string> fresh={"ach_groups"};
+    std::set<std::string> fresh;
     std::set<std::string> snapshots,watermarks;
     auto item=coverage.at("items");
+    if(!item.is_null()){
     ExactKeys(item,{"ids","observed_ids","complete","opened_us","closed_us"});
     RequireSeed(item.at("complete").is_boolean(),"Invalid item completeness");
     const bool itemsComplete=item.at("complete").get<bool>();
@@ -256,8 +257,12 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     }else RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items")==0&&db.Scalar("SELECT count(*) FROM commerce_vendor_prices")==0,"Unexpected incomplete Commerce mapping");
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items c WHERE c.ordinal<0 OR c.skin_id NOT BETWEEN 1 AND 4294967295 OR NOT EXISTS(SELECT 1 FROM public_item_index i WHERE i.id=c.item_id)")==0,"Invalid commerce mapping");
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper<0")==0,"Invalid vendor mapping");
+    }else{
+        for(const char* table:{"public_item_index","reference_items","native_item_flags","public_upgrade_items","commerce_skin_items","commerce_vendor_prices"})
+            RequireSeed(db.Scalar((std::string("SELECT count(*) FROM ")+table).c_str())==0,"Rows in unavailable item catalog");
+    }
     VerifyStoredItems(db);VerifyStoredCommerce(db);VerifyStoredCompanions(db);
-    VerifyStoredReferenceRows(db);VerifyStoredProfessionRows(db);VerifyStoredSkinRows(db);VerifyStoredAchievementRows(db);VerifyStoredGroupRows(db);
+    VerifyStoredReferenceRows(db);VerifyStoredProfessionRows(db);VerifyStoredSkinRows(db);VerifyStoredAchievementRows(db);
     const auto& legends=coverage.at("legends");
     std::set<uint32_t> swaps;int64_t swapAt=0;
     auto strings=[](const Json& rows){if(rows.is_array()&&rows.empty())return std::set<std::string>{};return StringIndex(rows);};
@@ -329,6 +334,15 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     struct Ref {const char* kind;const char* table;const char* watermark;};
     for(const auto& ref:std::initializer_list<Ref>{{"skills","reference_skills","skill_cache"},{"traits","reference_traits","trait_cache"},{"specializations","reference_specializations","spec_cache"},{"itemstats","reference_itemstats","itemstat_cache"},{"colors","reference_dyes","dye_cache"},{"skins","skins",nullptr},{"achievements","achievement_definitions","achievement-definitions"}}){
         const std::string key(ref.kind);const auto& row=coverage.at(key);
+        if(row.is_null()){
+            const auto sql=std::string("SELECT id FROM ")+ref.table;
+            const auto ids=key=="skills"?swaps:std::set<uint32_t>{};
+            MatchIds(db,sql.c_str(),ids);
+            if(ref.watermark)VerifyWatermarks(db,ref.watermark,ids,swapAt,swapAt);
+            if(key=="skills"&&!swaps.empty()){FreshAt(db,"skill_cache",swapAt,swapAt);SnapshotAt(db,"skill_cache",swapAt,swapAt);fresh.insert("skill_cache");snapshots.insert("skill_cache");watermarks.insert("skill_cache");}
+            if(key=="achievements")MatchIds(db,"SELECT id FROM achievement_names",{});
+            continue;
+        }
         ExactKeys(row,{"ids","observed_ids","complete","opened_us","closed_us"});
         RequireSeed(row.at("complete").is_boolean(),"Invalid reference completeness");const bool complete=row.at("complete").get<bool>();
         const auto opened=RequestStamp(row,"opened_us"),closed=RequestStamp(row,"closed_us");
@@ -370,13 +384,25 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
         }
     }
     const auto& groups=coverage.at("achievement_groups");
-    ExactKeys(groups,{"group_ids","category_ids","request_us","category_request_us"});
+    ExactKeys(groups,{"group_ids","category_ids","observed_group_ids","observed_category_ids","complete","request_us","category_request_us"});
     const auto groupAt=RequestStamp(groups),categoryAt=RequestStamp(groups,"category_request_us");
-    RequireSeed(groupAt<=categoryAt,"Invalid group observation window");
-    MatchStrings(db,"SELECT id FROM achievement_groups",StringIndex(groups.at("group_ids")));
-    MatchIds(db,"SELECT id FROM achievement_categories",SeedIds(groups.at("category_ids")));
-    FreshAt(db,"ach_groups",groupAt,groupAt);
-    RequireSeed(db.Scalar("SELECT count(*) FROM achievement_group_categories g WHERE NOT EXISTS(SELECT 1 FROM achievement_categories c WHERE c.id=g.category_id)")==0,"Unknown category membership");
+    RequireSeed(groupAt<=categoryAt&&groups.at("complete").is_boolean(),"Invalid group observation window");
+    const bool groupsComplete=groups.at("complete").get<bool>();
+    const auto observedGroups=strings(groups.at("observed_group_ids"));
+    const auto observedCategories=SeedIds(groups.at("observed_category_ids"),false,true);
+    if(!groups.at("group_ids").is_null()){
+        const auto expected=StringIndex(groups.at("group_ids"));
+        RequireSeed(std::includes(expected.begin(),expected.end(),observedGroups.begin(),observedGroups.end())&&(!groupsComplete||expected==observedGroups),"Invalid group coverage");
+    }else RequireSeed(!groupsComplete,"Missing complete group index");
+    if(!groups.at("category_ids").is_null()){
+        const auto expected=SeedIds(groups.at("category_ids"));
+        RequireSeed(std::includes(expected.begin(),expected.end(),observedCategories.begin(),observedCategories.end())&&(!groupsComplete||expected==observedCategories),"Invalid category coverage");
+    }else RequireSeed(!groupsComplete,"Missing complete category index");
+    MatchStrings(db,"SELECT id FROM achievement_groups",observedGroups);
+    MatchIds(db,"SELECT id FROM achievement_categories",observedCategories);
+    VerifyStoredGroupRows(db,groupsComplete);
+    if(groupsComplete){FreshAt(db,"ach_groups",groupAt,groupAt);fresh.insert("ach_groups");}
+
     // Exact positive metadata-key sets, never permit local retry or alias keys.
     MatchStrings(db,"SELECT dataset FROM reference_freshness",fresh);
     MatchStrings(db,"SELECT dataset FROM reference_metadata_snapshots",snapshots);

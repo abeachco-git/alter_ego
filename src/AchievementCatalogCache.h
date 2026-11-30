@@ -186,7 +186,19 @@ inline Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_
     }
     return out;
 }
-inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json& data,int64_t nameIndexVerifiedAt=0) {
+// Caller owns the transaction. A partial source observation never removes
+// unrelated rows; complete local data is protected by seed admission.
+inline Json StoreGroupObservation(Database::Connection& db,const Json& incoming,int64_t stamp,bool complete,bool localWins=false){
+    auto prior=ReadCatalogRows(db,AchievementDataset::Groups,0);
+    auto projected=complete&&!localWins?incoming:AchievementNames::MergeGroupProjection(prior,incoming,localWins);
+    WriteCatalogRows(db,AchievementDataset::Groups,projected);
+    if(complete){
+        auto q=db.Prepare("INSERT INTO reference_freshness VALUES('ach_groups',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
+        q.Bind(1,stamp);q.Execute();
+    }else db.Exec("DELETE FROM reference_freshness WHERE dataset='ach_groups'");
+    projected["fetch_time"]=complete?stamp:0;return projected;
+}
+inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json& data,int64_t nameIndexVerifiedAt=0,bool complete=true,Json* committed=nullptr) {
     if(!data.is_object() || data.empty() || nameIndexVerifiedAt<0 ||
        (nameIndexVerifiedAt>0 && d!=AchievementDataset::Names)) return false;
     try {
@@ -203,6 +215,7 @@ inline bool WriteCatalog(const std::string& root,AchievementDataset d,const Json
                 q.Bind(1,std::string(DatasetName(d)));
                 if(q.Step() && q.Integer(0)>stamp) return false;
             }
+            if(d==AchievementDataset::Groups){auto projected=StoreGroupObservation(db,data,stamp,complete);tx.Commit();if(committed)*committed=std::move(projected);return true;}
             WriteCatalogRows(db,d,data);
             auto q=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");
             q.Bind(1,std::string(DatasetName(d)));q.Bind(2,stamp);q.Execute();
@@ -302,6 +315,7 @@ inline std::optional<Json> ReadCatalog(const std::string& root,AchievementDatase
                     auto result=ReadCatalogRows(db,d,q.Integer(0));
                     tx.Commit();return result;
                 }
+                if(d==AchievementDataset::Groups){auto rows=ReadCatalogRows(db,d,0);tx.Commit();if(!rows.at("groups").empty()||!rows.at("categories").empty())return rows;}
                 return std::nullopt;
             });
             if(result)return result;

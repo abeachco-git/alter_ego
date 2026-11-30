@@ -2042,11 +2042,11 @@ static void LoadAchTrackerState() {
 }
 
 // Persist the validated candidate, never a projection already published to readers.
-static bool SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs) {
+static bool SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs,bool complete,nlohmann::json& committed) {
     std::lock_guard<std::mutex> persist(g_AchGroupPersistMutex);
     snapshot["fetch_time"]=epochSecs;
     return AlterEgo::Cache::WriteCatalog(AlterEgo::GW2API::GetDataDirectory(),
-        AlterEgo::Cache::AchievementDataset::Groups, snapshot);
+        AlterEgo::Cache::AchievementDataset::Groups, snapshot,0,complete,&committed);
 }
 
 static void LoadAchGroupCache() {
@@ -2212,17 +2212,20 @@ static void FetchAchGroups(bool manual) {
                 AlterEgo::Background::Checkpoint();
                 return AlterEgo::Untrusted::Parse(body,AlterEgo::Untrusted::PublicApi);
             };
-            const auto groupIds=get("groups");
-            const auto groupRows=get("groups?ids=all");
-            Names::ValidateCatalogIdentities<std::string>(groupIds,groupRows);
+            auto tryGet=[&](const std::string& path){try{return get(path);}catch(const AlterEgo::Background::Cancelled&){throw;}catch(const std::exception&){return nlohmann::json(nullptr);}};
+            const auto groupIds=tryGet("groups");
+            const auto groupRows=tryGet("groups?ids=all");
             {
                 std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
                 g_AchStatusMsg = "Fetching achievement categories...";
             }
-            const auto categoryIds=get("categories");
-            const auto categoryRows=get("categories?ids=all");
-            Names::ValidateCatalogIdentities<uint32_t>(categoryIds,categoryRows);
-            const auto projected=Names::ProjectGroupCatalog(groupRows,categoryRows);
+            const auto categoryIds=tryGet("categories");
+            const auto categoryRows=tryGet("categories?ids=all");
+            const auto normalized=Names::NormalizeGroupCatalog(groupIds,groupRows,categoryIds,categoryRows);
+            nlohmann::json projected;
+            AlterEgo::Background::Checkpoint();
+            if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected))
+                throw std::runtime_error("Could not save achievement group/category cache");
             std::vector<AchGroupDef> groups;
             for(const auto& row:projected.at("groups")) {
                 AchGroupDef g;
@@ -2250,9 +2253,7 @@ static void FetchAchGroups(bool manual) {
                 cats.emplace(c.id,std::move(c));
             }
             AlterEgo::Background::Checkpoint();
-            if(!SaveAchGroupCache(projected,started))
-                throw std::runtime_error("Could not save achievement group/category cache");
-            AlterEgo::Background::Checkpoint();
+
             {
                 std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
                 g_AchGroups=std::move(groups);
@@ -2263,11 +2264,11 @@ static void FetchAchGroups(bool manual) {
                 for(const auto& g:g_AchGroups)
                     if(g.name=="Character Adventure Guide")
                         for(uint32_t cid:g.categories) g_AchHiddenCatIds.insert(cid);
-                g_AchGroupsCacheFetchedAt=started;
-                g_AchGroupsFetched=true;
+                g_AchGroupsCacheFetchedAt=normalized.complete?started:0;
+                g_AchGroupsFetched=!g_AchGroups.empty()&&!g_AchCategories.empty();
                 ++g_AchGroupsGeneration;
                 g_AchGroupsFetching=false;
-                g_AchStatusMsg.clear();
+                g_AchStatusMsg=normalized.complete?"":"Achievement group/category refresh incomplete; valid records retained";
             }
             FetchActiveSpecialEvent();
         } catch(const AlterEgo::Background::Cancelled&) {

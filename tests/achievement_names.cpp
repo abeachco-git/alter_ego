@@ -59,6 +59,14 @@ int case_achievement_names(int,char**) {
     assert(rejects([&]{ValidateGroupCatalog(groups,brokenCategories);}));
     brokenCategories=categories;brokenCategories[0]["achievements"]=Json::array({5,5});
     assert(rejects([&]{ValidateGroupCatalog(groups,brokenCategories);}));
+    auto partial=NormalizeGroupCatalog(Json::array({"g","g"}),groups,Json::array({1,2}),Json::array({categories[1]}));
+    assert(!partial.complete&&partial.observedGroups==Json::array({"g"})&&partial.observedCategories==Json::array({2}));
+    assert(partial.projection.at("groups")[0].at("categories")==Json::array({1}));
+    auto merged=MergeGroupProjection(projected,partial.projection,false);
+    assert(merged.at("categories").size()==2&&merged.at("groups").size()==1);
+    auto conflict=groups;auto altered=groups[0];altered["name"]="Conflicting";conflict.push_back(altered);
+    auto isolated=NormalizeGroupCatalog(Json::array({"g"}),conflict,Json::array({1,2}),categories);
+    assert(!isolated.complete&&isolated.observedGroups.empty()&&isolated.observedCategories.size()==2);
     assert(!DefinitionFresh(0,100));
     assert(DefinitionFresh(100000000,100+DefinitionFreshness-1));
     assert(!DefinitionFresh(100000000,100+DefinitionFreshness));
