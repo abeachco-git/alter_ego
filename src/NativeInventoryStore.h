@@ -9,17 +9,20 @@
 #include <optional>
 namespace AlterEgo::NativeInventory {
 struct ScopeState {std::string account,scope,character,status;int64_t attempted=0,success=0;};
-struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;};
+struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;};
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
 struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;};
-struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows;};
+struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows,nonStock;std::vector<GuildSection> sections;};
 struct Projection {
     std::vector<WalletRow> wallet;
     std::map<std::string,GuildRow> guilds;
     std::map<std::string,std::set<std::string>> guildAccess;
     std::map<uint32_t,ItemFlags> flags;
     std::vector<Row> rows;
+    // Reported null slots (id == 0) and zero-count item observations. Never stock,
+    // never indexed for ownership, and never a reason for public metadata demand.
+    std::vector<Row> nonStock;
     std::vector<BagRow> bags;
     std::map<uint32_t,ItemPresentation> metadata;
     std::vector<ScopeState> states;
@@ -280,13 +283,14 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
     while(q.Step())out.states.push_back({q.Text(0),q.Text(1),q.Text(2),q.Text(3),q.Integer(4),q.Integer(5)});
-    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) WHERE s.quantity>0 ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
+    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials') FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){
         Row row;auto& s=row.slot;s.account=r.Text(0);s.scope=r.Text(1);s.character=r.Text(2);s.position=r.Text(3);
         s.id=static_cast<uint32_t>(r.Integer(4));s.count=r.Integer(5);s.binding=static_cast<Binding>(r.Integer(6));
         s.boundTo=r.Text(7);s.stat=r.Integer(8);s.charges=r.Integer(9);
         row.captured=r.Integer(10);
-        out.rows.push_back(std::move(row));
+        if(!r.IsNull(11))row.materialCategory=r.Integer(11);
+        (s.count>0?out.rows:out.nonStock).push_back(std::move(row));
     }
     auto sockets=db.Prepare("SELECT x.account,x.scope,x.character,x.position,x.kind,x.item_id FROM native_inventory_sockets x JOIN native_inventory_slots s USING(account,scope,character,position) WHERE s.quantity>0 ORDER BY x.account,x.scope,x.character,x.position,x.kind,x.ordinal");
     std::map<std::tuple<std::string,std::string,std::string,std::string>,size_t> slotIndex;
@@ -320,8 +324,19 @@ inline Projection ReadPrivateProjection(Database::Connection& db){
     while(wallet.Step())out.wallet.push_back({wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2),0,"",false});
     auto access=db.Prepare("SELECT account,guild_id FROM native_guild_access");while(access.Step())out.guildAccess[access.Text(0)].insert(access.Text(1));
     auto guilds=db.Prepare("SELECT guild_id,name,tag,status,attempted,success FROM native_guilds");while(guilds.Step()){GuildRow g;g.id=guilds.Text(0);g.name=guilds.Text(1);g.tag=guilds.Text(2);g.status=guilds.Text(3);g.attempted=guilds.Integer(4);g.success=guilds.Integer(5);out.guilds.emplace(g.id,std::move(g));}
-    auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity FROM native_guild_slots g WHERE g.quantity>0");while(guildItems.Step()){auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));row.slot.count=guildItems.Integer(3);row.captured=g.success;g.rows.push_back(std::move(row));}
-    auto coins=db.Prepare("SELECT guild_id,coins FROM native_guild_sections");while(coins.Step())out.guilds.at(coins.Text(0)).coins+=coins.Integer(1);
+    auto guildItems=db.Prepare("SELECT g.guild_id,g.position,g.item_id,g.quantity FROM native_guild_slots g");
+    while(guildItems.Step()){
+        auto& g=out.guilds.at(guildItems.Text(0));Row row;row.slot.account=g.id;row.slot.scope="Guild bank";
+        row.slot.position=guildItems.Text(1);row.slot.id=static_cast<uint32_t>(guildItems.Integer(2));
+        row.slot.count=guildItems.Integer(3);row.captured=g.success;
+        (row.slot.count>0?g.rows:g.nonStock).push_back(std::move(row));
+    }
+    auto sections=db.Prepare("SELECT guild_id,section,capacity,coins FROM native_guild_sections ORDER BY guild_id,ordinal");
+    while(sections.Step()){
+        auto& g=out.guilds.at(sections.Text(0));
+        g.sections.push_back({sections.Text(1),sections.Integer(2),sections.Integer(3)});
+        g.coins+=sections.Integer(3);
+    }
     tx.Commit();return out;
 }
 struct PublicItemProjection {std::string name,rarity,type,chat;ItemPresentation presentation;};

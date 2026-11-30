@@ -934,7 +934,10 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(LocationLabel(stacks[8])=="Bank / Tab 11 / Slot 1");
     const auto locationRoot=root+"-positions";
     Record(locationRoot,{"location-test","Bank","","Ready",100,100},&sparseEvidence,nullptr,nullptr,0,nullptr,nullptr,100000001);
-    auto cached=Read(locationRoot).rows;
+    auto positionProjection=Read(locationRoot);
+    assert(positionProjection.nonStock.size()==292);
+    for(const auto& row:positionProjection.nonStock)assert(row.slot.id==0&&row.slot.count==0&&row.captured==100);
+    auto cached=positionProjection.rows;
     std::sort(cached.begin(),cached.end(),[](const Row& a,const Row& b){return LocationLess(a.slot,b.slot);});
     assert(cached.size()==stacks.size());
     for(size_t i=0;i<stacks.size();++i){
@@ -1052,10 +1055,15 @@ INSERT INTO character_identity_pending VALUES('A',1);
             auto q=db.Prepare("SELECT count(*) FROM native_inventory_slots WHERE account='zero-test' AND scope=? AND quantity=0");
             q.Bind(1,scope);assert(q.Step()&&q.Integer(0)==3);
         }
-        assert(Read(root+"-zero").rows.size()==1);
+        const auto projected=Read(root+"-zero");
+        assert(projected.rows.size()==1&&projected.nonStock.size()==3);
+        assert(std::count_if(projected.nonStock.begin(),projected.nonStock.end(),[](const Row& row){return row.slot.id==777&&row.slot.count==0&&row.slot.position=="1";})==1);
+        assert(Record(root+"-zero",{"zero-test",scope,"","HTTP 503",200,0}));
+        assert(Read(root+"-zero").nonStock.size()==3); // failed retrieval preserves evidence
         std::vector<Slot> emptyEvidence;
         assert(!Record(root+"-zero",{"zero-test",scope,"","Ready",200,200},&emptyEvidence,nullptr,nullptr,0,nullptr,nullptr,200000001));
         assert(Record(root+"-zero",{"zero-test",scope,"","Ready",201,201},&emptyEvidence,nullptr,nullptr,0,nullptr,nullptr,201000001));
+        assert(Read(root+"-zero").nonStock.empty());
     }
     {
         const auto r=root+"-zero";
@@ -1063,7 +1071,10 @@ INSERT INTO character_identity_pending VALUES('A',1);
         std::set<uint32_t> ids;CollectItemIds(ids,bagEvidence);
         assert((ids==std::set<uint32_t>{999})&&bagEvidence.slots.size()==3);
         assert(Record(r,{"zero-test","Bags","Hero","Ready",202,202},&bagEvidence.slots,&bagEvidence.containers,nullptr,0,nullptr,nullptr,202000001));
-        assert(Read(r).rows.size()==1); // equipped container only, not a zero item or its sockets
+        const auto bagView=Read(r);
+        assert(bagView.rows.size()==1&&bagView.nonStock.size()==3); // equipped container only, not a zero item or its sockets
+        assert(bagView.bags.size()==1&&bagView.bags.front().container.capacity==3);
+        for(const auto& row:bagView.nonStock)assert(row.slot.character=="Hero"&&row.slot.position.rfind("0/",0)==0);
         Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(r).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE scope='Bags' AND item_id IS NULL")==2);
         assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE scope='Bags' AND key='infusions' AND kind='array'")==1);
@@ -1107,7 +1118,12 @@ INSERT INTO character_identity_pending VALUES('A',1);
             assert(db.Scalar("SELECT count(*) FROM native_delivery_coins WHERE observed_us=100000001 AND value=0")==1);
         }
         auto oldCoins=ParseDeliveryCoins(Json{{"coins",100}},100000000);assert(save(103,&*oldCoins));
-        auto view=Read(r);assert(view.rows.size()==5); // zero material and Armory evidence never appear as stock
+        auto view=Read(r);assert(view.rows.size()==5&&view.nonStock.size()==2); // zero material and Armory evidence never appear as stock
+        const auto mat=std::find_if(view.rows.begin(),view.rows.end(),[](const Row& row){return row.slot.scope=="Materials"&&row.slot.id==10;});
+        assert(mat!=view.rows.end()&&mat->materialCategory==5);
+        const auto zeroMat=std::find_if(view.nonStock.begin(),view.nonStock.end(),[](const Row& row){return row.slot.scope=="Materials"&&row.slot.id==11;});
+        assert(zeroMat!=view.nonStock.end()&&zeroMat->materialCategory==0);
+        for(const auto& row:view.rows)if(row.slot.scope=="Materials"&&row.slot.id!=10)assert(!row.materialCategory);
         auto latest=ParseDeliveryCoins(Json{{"coins",nullptr}},104000001);assert(save(104,&*latest));
         {
             Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
@@ -1261,6 +1277,9 @@ INSERT INTO character_identity_pending VALUES('A',1);
     RecordGuild(root,gr,&g);StoreGuildAccess(root,"account-a",{"guild-a"},200);StoreGuildAccess(root,"account-b",{"guild-a"},200);
     v=Read(root);assert(v.guilds.size()==1&&v.guilds.at("guild-a").rows.size()==1&&v.guilds.at("guild-a").coins==500);
     assert(v.wallet.size()==2&&v.wallet.front().id==2&&v.wallet.front().value==0);
+    const auto& projectedGuild=v.guilds.at("guild-a");
+    assert(projectedGuild.sections.size()==2&&projectedGuild.sections[0].id=="2"&&projectedGuild.sections[0].capacity==0&&projectedGuild.sections[1].id=="1"&&projectedGuild.sections[1].capacity==2);
+    assert(projectedGuild.nonStock.size()==1&&projectedGuild.nonStock.front().slot.id==0&&projectedGuild.nonStock.front().slot.position=="1/1");
     // Actual separate files: private snapshot contains no reference tables;
     // public-only metadata can be missing without losing private amounts.
     {
@@ -1311,7 +1330,10 @@ INSERT INTO character_identity_pending VALUES('A',1);
         RecordGuild(r,unavailable,&stock,202000002);
         const GuildStock emptyStock;
         RecordGuild(r,unavailable,&emptyStock,202000001);
-        assert(Read(r).guilds.at("guild-a").rows.size()==1);
+        const auto projected=Read(r);
+        const auto& projectedStash=projected.guilds.at("guild-a");
+        assert(projectedStash.rows.size()==1&&projectedStash.nonStock.size()==3&&projectedStash.sections.size()==1);
+        assert(std::count_if(projectedStash.nonStock.begin(),projectedStash.nonStock.end(),[](const Row& row){return row.slot.id==777&&row.slot.count==0;})==1);
         {
             Cache::AccountCacheConnection db(path,Database::Connection::OpenMode::Existing);
             assert(db.Scalar("SELECT count(*) FROM native_guild_slots WHERE item_id IS NULL")==2);

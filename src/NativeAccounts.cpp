@@ -247,10 +247,13 @@ void FilterIdentityView(View& next){
         const auto it=next.bindings.find(account);
         return it!=next.bindings.end()&&it->second.count(name);
     };
-    auto& rows=next.inventory.rows;
-    rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
-        return (r.slot.scope=="Bags"||r.slot.scope=="Equipment")&&!safe(r.slot.account,r.slot.character);
-    }),rows.end());
+    const auto filterRows=[&](auto& rows){
+        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
+            return (r.slot.scope=="Bags"||r.slot.scope=="Equipment")&&!safe(r.slot.account,r.slot.character);
+        }),rows.end());
+    };
+    filterRows(next.inventory.rows);
+    filterRows(next.inventory.nonStock);
     auto& bags=next.inventory.bags;
     bags.erase(std::remove_if(bags.begin(),bags.end(),[&](const auto& b){return !safe(b.account,b.character);}),bags.end());
     auto& states=next.inventory.states;
@@ -2013,7 +2016,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     auto& nav=navigation;
     auto& query=nav.query;auto& scope=nav.scope;auto& binding=nav.binding;
     auto& rarity=nav.rarity;auto& type=nav.type;auto& characterFilter=nav.characters;
-    auto& subview=nav.subview;auto& sort=nav.sort;auto& freshness=nav.freshness;
+    auto& subview=nav.subview;auto& freshness=nav.freshness;
     auto& minQuantity=nav.minQuantity;auto& transfer=nav.transfer;
     if(revealItem){
         nav.item=revealItem;nav.currency=false;nav.group.clear();groupRevealPending=nav.grouped;query=std::to_string(revealItem);revealItem=0;
@@ -2048,8 +2051,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         }else{
             // Plain searchable list, no filter popup: same SearchField used by Characters.
             UI::SearchField("guild_search","Search items or ID",q);
-            const char* guildSorts[]={"Name","Quantity"};
-            ImGui::SetNextItemWidth(120.f);UI::Combo("##guild_sort",&nav.guildSort,guildSorts,2);
         }
         const auto searchWords=AlterEgo::Search::Words(q);
         ImGui::Separator();
@@ -2125,7 +2126,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                     for(const auto& [item,x]:groups)ordered.push_back(item);
                     std::sort(ordered.begin(),ordered.end(),[&](uint32_t a,uint32_t b){
                         const auto& x=groups.at(a);const auto& y=groups.at(b);
-                        if(nav.guildSort==1&&x.second!=y.second)return x.second>y.second;
                         const auto xn=x.first->name.empty()?"Item #"+std::to_string(a):x.first->name;
                         const auto yn=y.first->name.empty()?"Item #"+std::to_string(b):y.first->name;
                         return xn!=yn?xn<yn:a<b;
@@ -2192,7 +2192,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();freshness=minQuantity=transfer=0;});
     // Preserve typed selection while it still matches the rebuilt projection.
     if(query!=previousQuery)groupRevealPending=false;
-    const char* sorts[]={"Name","Quantity"};ImGui::SetNextItemWidth(120);UI::Combo("##inventory_sort",&sort,sorts,2);
     auto tokens=Skinventory::Search::Words(query);
     // Explicit Find in Inventory navigation can reveal even an unusually short ID.
     const bool canSearch=Skinventory::Search::HasMinimumQuery(tokens)||
@@ -2216,7 +2215,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     static uint64_t projectionRevision=0;
     Json selectionKey=Json::array();
     for(const auto& [ref,selection]:characterFilter)selectionKey.push_back(CharacterIdentity::EncodeSelection(selection));
-    const auto filterKey=Json::array({showResults,selectedAccount,tokens,scope,binding,rarity,type,sort,selectionKey,freshness,minQuantity,transfer,(freshness||transfer)?Now()/10:0}).dump();
+    const auto filterKey=Json::array({showResults,selectedAccount,tokens,scope,binding,rarity,type,selectionKey,freshness,minQuantity,transfer,(freshness||transfer)?Now()/10:0}).dump();
     if(previous!=v||prevKey!=filterKey){
         previous=v;prevKey=filterKey;groups.clear();++projectionRevision;std::map<SearchIdentity,size_t> index;
         if(showResults)for(const auto& row:v->inventory.rows){
@@ -2237,7 +2236,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             auto& group=groups[it->second];group.count+=w.value;group.balances.push_back(&w);
         }
         groups.erase(std::remove_if(groups.begin(),groups.end(),[&](const Group& g){return g.count<minQuantity;}),groups.end());
-        std::sort(groups.begin(),groups.end(),[&](const Group& a,const Group& b){if(sort==1&&a.count!=b.count)return a.count>b.count;return a.name==b.name?SearchIdentity{a.currency,a.id}<SearchIdentity{b.currency,b.id}:a.name<b.name;});
+        std::sort(groups.begin(),groups.end(),[&](const Group& a,const Group& b){return a.name==b.name?SearchIdentity{a.currency,a.id}<SearchIdentity{b.currency,b.id}:a.name<b.name;});
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
         const auto it=v->inventory.metadata.find(id);return it==v->inventory.metadata.end()?nullptr:&it->second;
@@ -2310,7 +2309,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             for(const auto& path:paths){
                 auto& leaves=buckets.at(path);
                 std::sort(leaves.begin(),leaves.end(),[&](const GroupLeaf& a,const GroupLeaf& b){
-                    if(sort==1&&a.count!=b.count)return a.count>b.count;
                     const auto& x=groups[a.item];const auto& y=groups[b.item];
                     return x.name!=y.name?x.name<y.name:SearchIdentity{x.currency,x.id}<SearchIdentity{y.currency,y.id};
                 });
