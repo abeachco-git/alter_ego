@@ -112,6 +112,7 @@ set(SOURCES
     src/SkinventoryView.cpp
     src/NavigationUI.cpp
     src/SettingsView.cpp
+    src/ComparisonRuntime.cpp
     "${CMAKE_BINARY_DIR}/BuildInfo.cpp"
     "${CMAKE_BINARY_DIR}/BuildVersion.rc"
     "${EMBEDDED_ICONS_RC}"

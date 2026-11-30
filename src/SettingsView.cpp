@@ -14,6 +14,11 @@
 #include "PublicCatalog.h"
 #include "WikiEventRuntime.h"
 #include "BuildInfo.h"
+#include "CacheDiagnostics.h"
+#include "CacheMaintenance.h"
+#include "ApiActivity.h"
+#include "ArenaNetTransport.h"
+#include "HttpClient.h"
 
 namespace AlterEgo::SettingsView {
 // List *.ttf filenames in <data>/fonts (created if missing). Returns bare filenames.
@@ -32,6 +37,152 @@ static std::vector<std::string> ScanFontFolder(std::string& outDir) {
     }
     std::sort(out.begin(), out.end());
     return out;
+}
+
+static void RenderStorageDiagnostics(const StorageContext& storage) {
+    using namespace AlterEgo;
+    static Storage::CacheDiagnostics snapshot;
+    static bool inspected=false;
+    RenderSectionHeader("Storage & Cache", UI::SectionGold);
+    if (RenderActionButton("Inspect Storage##ae_cache_diagnostics")) {
+        snapshot=Storage::InspectStorage(GW2API::GetDataDirectory());
+        inspected=true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        UI::TooltipText("Inspect Storage",
+            "Inspect local storage without making API requests. Saved Loadouts and preferences are separate from rebuildable cache data.");
+        ImGui::EndTooltip();
+    }
+    if(const auto* warning=storage.activityWarning()) ImGui::TextWrapped("%s",warning);
+    if(storage.result.attempted)
+        ImGui::TextWrapped("%s",storage.result.message.c_str());
+    if(!storage.message.empty())
+        ImGui::TextWrapped("%s",storage.message.c_str());
+    if(storage.pending) {
+        ImGui::TextDisabled("Cache maintenance scheduled for next addon startup.");
+    } else {
+        static int selected=0;
+        const char* labels[]={"Rebuild all cache (quarantine)","Clear downloaded artwork",
+            "Rebuild characters","Rebuild account progress","Rebuild achievement catalog",
+            "Rebuild public catalogs","Rebuild inventory, wallet and guild bank","Rebuild Trading Post prices"};
+        const char* rebuildLabel="Rebuild##ae_cache_operation";
+        const float avail=std::max(1.0f,ImGui::GetContentRegionAvail().x);
+        const float reserve=UI::CompactButtonWidth(rebuildLabel)+ImGui::GetStyle().ItemSpacing.x;
+        const bool sameRow=avail>=reserve+ImGui::GetFontSize()*6.0f;
+        ImVec2 pad=ImGui::GetStyle().FramePadding;
+        pad.y=std::max(pad.y,(UI::ActionButtonHeight()-ImGui::GetFontSize())*0.5f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,pad);
+        const bool comboOpen=UI::BeginCombo("##ae_cache_operation",labels[selected],0,
+            sameRow?avail-reserve:avail);
+        ImGui::PopStyleVar();
+        if(comboOpen) {
+            for(size_t i=0;i<Storage::kCacheOperations.size();++i)
+                if(UI::SelectableOption(labels[i],selected==static_cast<int>(i)))selected=static_cast<int>(i);
+            ImGui::EndCombo();
+        }
+        if(sameRow)ImGui::SameLine();
+        if(RenderActionButton(rebuildLabel))
+            ImGui::OpenPopup("Confirm cache maintenance##ae_cache_confirm");
+        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Rebuild the selected cache at next addon startup.");
+        if(UI::BeginConfirmationModal("Confirm cache maintenance##ae_cache_confirm","Schedule")) {
+            ImGui::Text("%s",labels[selected]);
+            ImGui::TextWrapped("Runs at next addon startup, before cache readers and workers. Saved library, settings, pins, login history and backups are untouched.");
+            ImGui::TextWrapped("Moved files are quarantined, not deleted. Missing data is rebuilt by normal refreshes.");
+            const auto action=UI::ConfirmCancel("cache_maintenance",true,"Schedule");
+            if(action==UI::EditAction::Save) {
+                storage.scheduleMaintenance(Storage::kCacheOperations[static_cast<size_t>(selected)]);
+                ImGui::CloseCurrentPopup();
+            }
+            if(action==UI::EditAction::Cancel)ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+    if(ImGui::TreeNode("API Activity##ae_api_activity")) {
+        using namespace ApiActivity;
+        static Snapshot activity;
+        static int64_t sampled=-1;
+        static size_t apiWaiting=0,wikiWaiting=0;
+        const auto now=Now();
+        if(sampled!=now){
+            activity=Session().Read(now);sampled=now;
+            apiWaiting=ArenaNet::Waiting();wikiWaiting=Skinventory::HttpClient::WikiWaiting();
+        }
+        const char* sources[]={"ArenaNet API","Wiki","ArenaNet artwork"};
+        for(size_t source=0;source<SourceCount;++source){
+            Totals totals;
+            for(size_t i=0;i<Count;++i)if(Source(static_cast<Endpoint>(i))==source){
+                const auto& t=activity.endpoints[i];
+                totals.started+=t.started;totals.success+=t.success;totals.failed+=t.failed;
+                totals.limited+=t.limited;totals.active+=t.active;totals.cancelled+=t.cancelled;
+            }
+            ImGui::Text("%s: %llu / %llu / %llu",sources[source],
+                (unsigned long long)activity.last10[source],(unsigned long long)activity.last60[source],
+                (unsigned long long)totals.started);
+            ImGui::TextWrapped("  OK %llu | failed %llu (429: %llu) | cancelled %llu | active %llu | waiting %llu | peak %llu/s",
+                (unsigned long long)totals.success,(unsigned long long)totals.failed,
+                (unsigned long long)totals.limited,(unsigned long long)totals.cancelled,(unsigned long long)totals.active,
+                (unsigned long long)(source==0?apiWaiting:source==1?wikiWaiting:0),(unsigned long long)activity.peak[source]);
+            const auto& reasons=activity.reasons[source];
+            ImGui::TextDisabled("  Manual %llu | objective %llu | visible %llu | background %llu | other %llu",
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Manual)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Objective)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Visible)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Background)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Unclassified)]);
+        }
+        ImGui::TextDisabled("Requests: last 10 min / hour / session");
+        ImGui::Text("Achievement broker: %llu cache hits, %llu coalesced",
+            (unsigned long long)activity.sharedHits,(unsigned long long)activity.sharedCoalesced);
+        ImGui::TextWrapped("Metadata IDs: %llu claimed (%llu manual), %llu coalesced, %llu cooldown suppressed",
+            (unsigned long long)activity.metadataOwned,(unsigned long long)activity.metadataManual,
+            (unsigned long long)activity.metadataCoalesced,(unsigned long long)activity.metadataCooldown);
+        if(ImGui::TreeNode("Endpoint groups##ae_api_endpoints")){
+            for(size_t i=0;i<Count;++i){
+                const auto& t=activity.endpoints[i];if(!t.started)continue;
+                ImGui::TextWrapped("%s: %llu requests, %llu OK, %llu failed (%llu 429), %llu cancelled",
+                    Labels[i],(unsigned long long)t.started,(unsigned long long)t.success,
+                    (unsigned long long)t.failed,(unsigned long long)t.limited,(unsigned long long)t.cancelled);
+            }
+            ImGui::TreePop();
+        }
+        ImGui::TextDisabled("Local session only; HTTP success is not dataset validation.");
+        ImGui::TreePop();
+    }
+    if(!inspected)return;
+    auto database=[](const char* label,const Storage::DatabaseDiagnostic& info) {
+        ImGui::Text("%s: %.2f MiB | schema %lld",label,
+            static_cast<double>(info.bytes)/(1024.0*1024.0),static_cast<long long>(info.schema));
+        ImGui::TextWrapped("%s",info.status.c_str());
+    };
+    database("Saved library",snapshot.library);
+    database("Account registry",snapshot.accounts);
+    database("Settings",snapshot.settings);
+    database("Public reference cache",snapshot.publicCache);
+    database("Private account cache",snapshot.accountCache);
+    database("Trading Post cache",snapshot.market);
+    ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",
+        static_cast<double>(snapshot.durableFileBytes)/(1024.0*1024.0),snapshot.durableFilesComplete?"":" (partial)");
+    ImGui::Text("Migration, recovery and other backups: %.2f MiB%s",
+        static_cast<double>(snapshot.backupBytes)/(1024.0*1024.0),snapshot.backupsComplete?"":" (partial)");
+    ImGui::Text("Downloaded artwork: %.2f MiB%s",
+        static_cast<double>(snapshot.artworkBytes)/(1024.0*1024.0),
+        snapshot.artworkComplete?"":" (partial)");
+    if(ImGui::TreeNode("Dataset details##ae_cache_datasets")) {
+        for(const auto& data:snapshot.datasets) {
+            ImGui::Text("%s: %lld",data.label.c_str(),static_cast<long long>(data.records));
+            if(data.refreshedAt>0) {
+                const auto age=std::max<int64_t>(0,snapshot.inspectedAt-data.refreshedAt);
+                ImGui::SameLine();
+                if(age<3600)ImGui::TextDisabled("%lldm ago",static_cast<long long>(age/60));
+                else if(age<86400)ImGui::TextDisabled("%lldh ago",static_cast<long long>(age/3600));
+                else ImGui::TextDisabled("%lldd ago",static_cast<long long>(age/86400));
+            }
+        }
+        ImGui::TreePop();
+    }
+    ImGui::TextDisabled("Snapshot as of last inspection; counts cover all cached accounts.");
+    ImGui::TextDisabled("Quarantined files remain under backups/cache-quarantine until removed manually.");
 }
 
 void Render(const Context& view) {
@@ -281,6 +432,6 @@ void Render(const Context& view) {
     ImGui::TextColored(ImVec4(0.55f, 0.53f, 0.45f, 1.0f),
                        "Drop your own .ttf files in: %s", fontsDir.c_str());
     ImGui::Spacing();
-    view.renderStorageDiagnostics();
+    RenderStorageDiagnostics(view.storage);
 }
 }
