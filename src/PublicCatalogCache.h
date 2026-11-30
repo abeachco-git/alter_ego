@@ -34,7 +34,7 @@ inline uint32_t Id(const Json& v) {
 inline std::set<uint32_t> Index(const Json& rows) {
     if(!rows.is_array()||rows.empty())throw std::runtime_error("Empty public index");
     std::set<uint32_t> out;
-    for(const auto& v:rows)if(!out.insert(Id(v)).second)throw std::runtime_error("Duplicate public ID");
+    for(const auto& v:rows)out.insert(Id(v));
     return out;
 }
 inline std::string Kind(const Json& row) {
@@ -59,6 +59,19 @@ inline uint32_t ItemIdentity(const Json& row){
     if(!row.contains("name")||!row.at("name").is_string())
         throw std::runtime_error("Invalid item name field ID "+std::to_string(id));
     return id;
+}
+inline PublicSource::Normalized NormalizeItems(const Json& rows,const std::set<uint32_t>& expected,bool requireFlags=false){
+    return PublicSource::Normalize("items",&expected,rows,[](const Json& id){return Id(id);},[&](const Json& row){
+        (void)ItemIdentity(row);
+        for(const auto* key:{"icon","rarity","type","description","chat_link"})if(row.contains(key))(void)row.at(key).get<std::string>();
+        if(row.contains("default_skin"))(void)Cache::ReferenceId(row.at("default_skin"));
+        if(row.contains("details")&&!row.at("details").is_null()&&!row.at("details").is_object())
+            throw std::runtime_error("Invalid item details");
+        (void)ReferenceExtras::ProjectItem(row);
+        if(requireFlags||row.contains("flags"))(void)NativeInventory::ParseFlags(row.at("flags"));
+        if(requireFlags||row.contains("type"))(void)Kind(row);
+        return row;
+    });
 }
 inline void ValidateBatch(const Json& rows,const std::set<uint32_t>& expected) {
     if(!rows.is_array())throw std::runtime_error("Invalid item batch");

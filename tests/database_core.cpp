@@ -260,8 +260,13 @@ int case_database_core(int, char**) {
         const auto unknown=I::Await(*unnamed);assert(unknown.failure.empty()&&unknown.rows.size()==2&&persisted.count(63366)&&!persisted.count(63367));
         AlterEgo::PublicCatalog::ValidateBatch(unknown.rows,{63366,63367});unnamed.reset();
         for(const auto& bad:{J{{"id",63366}},J{{"id",63366},{"name",nullptr}},J{{"id",63366},{"name",7}}}){
-            bool invalidName=false;try{I::Validate({63366},J::array({bad}));}catch(...){invalidName=true;}assert(invalidName);
+            assert(I::Validate({63366},J::array({bad})).empty());
         }
+        const auto sample=J{{"id",63366},{"name",""},{"type","CraftingMaterial"}};
+        auto good=J{{"id",63367},{"name","Good"},{"type","CraftingMaterial"}};
+        assert(I::Validate({63366,63367},J::array({sample,sample,good})).size()==2);
+        auto conflicting=sample;conflicting["name"]="Different";
+        assert(I::Validate({63366,63367},J::array({sample,conflicting,good}))==J::array({good}));
         auto abandoned=I::Admit({8},I::Demand::Details,true);
         auto joined=I::Admit({8},I::Demand::Discovery,true);
         abandoned.reset();assert(I::Await(*joined).rows.empty()&&!R::InspectId(I::Dataset,8).pending);

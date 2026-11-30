@@ -1,6 +1,7 @@
 #pragma once
 // Allowlisted typed public source fields; JSON is only a boundary codec.
 #include "ReferenceExtras.h"
+#include "PublicSourceRows.h"
 #include <array>
 #include <map>
 #include <optional>
@@ -149,28 +150,11 @@ inline std::vector<Definition> ProjectCatalog(const std::string& d,const Json& i
 }
 // Normalize source records independently. Compare complete source objects
 // before projection so conflicting duplicates cannot be silently chosen.
-struct Normalized {Json rows=Json::array();bool complete=false;std::vector<std::string> issues;};
+using Normalized=PublicSource::Normalized;
 inline Normalized Normalize(const std::string& d,const Json& index,const Json& rows){
     const auto expected=Index(d,index);
-    if(!rows.is_array()||rows.size()>250000)throw std::runtime_error("Invalid catalog response envelope");
-    Normalized out;std::map<std::string,Json> unique;std::set<std::string> conflicts;
-    auto issue=[&](const std::string& id,const std::string& reason){if(out.issues.size()<32)out.issues.push_back(d+" ID "+id+": "+reason);};
-    bool invalid=false;
-    for(const auto& row:rows){
-        std::string id;
-        try{id=Id(d,row.at("id"));}catch(const std::exception& e){invalid=true;issue("unknown",e.what());continue;}
-        if(!expected.count(id)){invalid=true;issue(id,"Unexpected identity");continue;}
-        auto [it,inserted]=unique.emplace(id,row);
-        if(!inserted&&it->second!=row){conflicts.insert(id);invalid=true;issue(id,"Conflicting duplicate definitions");}
-    }
-    for(const auto& [id,row]:unique){
-        if(conflicts.count(id))continue;
-        try{(void)Project(d,row);out.rows.push_back(row);}
-        catch(const std::exception& e){invalid=true;issue(id,e.what());}
-    }
-    out.complete=!invalid&&out.rows.size()==expected.size();
-    if(out.rows.size()!=expected.size())issue("*","Incomplete definition coverage");
-    return out;
+    return PublicSource::Normalize(d,&expected,rows,[&](const Json& id){return Id(d,id);},
+        [&](const Json& row){(void)Project(d,row);return row;});
 }
 inline Json CanonicalIndex(const std::string& d,const Json& index){
     Json result=Json::array();for(const auto& id:Index(d,index))result.push_back(SourceId(d,id));

@@ -76,14 +76,9 @@ namespace AlterEgo {
     template<class Iterator>
     static json ReferenceBatch(Cache::ReferenceDataset dataset,const std::string& response,Iterator first,Iterator last){
         auto raw=Untrusted::Parse(response,Untrusted::PublicApi);
-        if(!raw.is_array())throw std::runtime_error("Invalid reference batch");
-        std::set<uint32_t> expected(first,last),seen;auto rows=json::array();
-        for(const auto& entry:raw){
-            const auto id=Cache::ReferenceId(entry.at("id"));
-            if(!expected.count(id)||!seen.insert(id).second)throw std::runtime_error("Unexpected reference ID");
-            rows.push_back(ReferenceObservation(dataset,entry));
-        }
-        return rows;
+        const std::set<uint32_t> expected(first,last);
+        return PublicSource::Normalize("reference",&expected,raw,[](const json& id){return Cache::ReferenceId(id);},
+            [&](const json& row){return ReferenceObservation(dataset,row);}).rows;
     }
 
     // URL-encode helper

@@ -79,15 +79,8 @@ inline std::shared_ptr<Work> Admit(const std::vector<uint32_t>& ids,Demand deman
     return job;
 }
 inline Json Validate(const std::vector<uint32_t>& ids,const Json& raw){
-    if(!raw.is_array())throw std::runtime_error("Invalid item batch");
     const std::set<uint32_t> expected(ids.begin(),ids.end());
-    std::set<uint32_t> seen;
-    for(const auto& row:raw){
-        const auto id=PublicCatalog::ItemIdentity(row);
-        if(!expected.count(id)||!seen.insert(id).second)
-            throw std::runtime_error("Invalid item response identity ID "+std::to_string(id));
-    }
-    return raw;
+    return PublicCatalog::NormalizeItems(raw,expected).rows;
 }
 struct Result {Json rows=Json::array();Cache::ItemRequestStamps stamps;std::string failure;};
 inline Result Await(const Work& job,std::chrono::milliseconds timeout=std::chrono::seconds(30)){
