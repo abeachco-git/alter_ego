@@ -174,8 +174,8 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
         self.runtime_result(True)
 
     def test_runtime_gate_existing_dependency(self):
-        self.write('tools/public_seed_cli.h', '#pragma once\\n')
-        self.write('src/presentation.cpp', '#include "../tools/public_seed_cli.h"\\n')
+        self.write('tools/public_seed_cli.h', '#pragma once\n')
+        self.write('src/presentation.cpp', '#include "../tools/public_seed_cli.h"\n')
         self.base = self.commit()
         self.append('tools/public_seed_cli.h')
         self.runtime_result(True)

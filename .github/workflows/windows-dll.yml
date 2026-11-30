@@ -105,6 +105,15 @@ jobs:
           if ! python3 tools/classify_seed_dependencies.py --runtime --base "$AE_BEFORE" --head "$AE_HEAD"; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify actual UCRT and native dependency closure when classifier changes
+        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && steps.runtime_impact.outputs.required != 'false'
+        env:
+          AE_BEFORE: ${{ github.event.before }}
+          AE_HEAD: ${{ github.sha }}
+        run: |
+          if ! git diff --quiet "$AE_BEFORE" "$AE_HEAD" -- tools/classify_seed_dependencies.py; then
+            python3 tools/classify_seed_dependencies.py --verify-runtime-graph
+          fi
       - name: Diagnose GW2 Wiki connectivity
         if: steps.runtime_impact.outputs.required != 'false' && (github.event_name == 'workflow_dispatch' && inputs.wiki_diagnostic)
         continue-on-error: true

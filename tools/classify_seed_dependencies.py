@@ -209,8 +209,17 @@ def main():
     parser.add_argument('--head', default='')
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--runtime', action='store_true')
+    parser.add_argument('--verify-runtime-graph', action='store_true')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     args = parser.parse_args()
+    if args.verify_runtime_graph:
+        with tempfile.TemporaryDirectory(prefix='ae-runtime-graph-') as tmp:
+            deps = runtime_graph(args.root.resolve(), Path(tmp))
+        unexpected = SEED_EXCLUSIVE_CANDIDATES & deps
+        if unexpected:
+            raise ValueError('host seed inputs in runtime graph: ' + ', '.join(sorted(unexpected)))
+        print(f'Runtime dependency graph verified: {len(deps)} repository inputs; no host seed inputs')
+        return
     consumer = 'runtime' if args.runtime else 'seed'
     required, reason = classify(args.root.resolve(), args.base, args.head,
                                 force=args.force, consumer=consumer)
