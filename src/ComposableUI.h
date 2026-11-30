@@ -613,7 +613,7 @@ static bool ComponentUIStartEditor(const std::string& mode,
                                    const std::string& kind,
                                    const std::string& id,
                                    const ComponentJson* component) {
-    if(g_LibEditMode||OtherLibraryEditorOpen()){
+    if(AlterEgo::LibraryRuntime::Draft().mode||OtherLibraryEditorOpen()){
         if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");
         return false;
     }
@@ -1030,8 +1030,8 @@ static bool ComponentUICompatible(const ComponentJson& doc,
         auto projected=ComponentUIRevenantContext(doc,refs,kind,&candidate.at("data"));
         if(draft){
             projected["specializations"]=AlterEgo::GW2API::EditorBuildSnapshot(*draft).value("specializations",ComponentJson::array());
-            const auto currentLegend=g_EditRefs.find("legends");
-            if(refs.value("legends",std::string())==(currentLegend==g_EditRefs.end()?std::string{}:currentLegend->second))
+            const auto currentLegend=AlterEgo::LibraryRuntime::Draft().refs.find("legends");
+            if(refs.value("legends",std::string())==(currentLegend==AlterEgo::LibraryRuntime::Draft().refs.end()?std::string{}:currentLegend->second))
                 projected["legend_codes"]=draft->CompanionPayload(true);
         }
         if(AlterEgo::SkillEdit::HasDifferentRecordedPaletteContext(candidate.at("data"),
@@ -1042,7 +1042,7 @@ static bool ComponentUICompatible(const ComponentJson& doc,
 }
 
 static void ComponentUIOpenLibrary(const std::string& kind, const std::string& id) {
-    if(g_LibEditMode){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Loadout edit first.");return;}
+    if(AlterEgo::LibraryRuntime::Draft().mode){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Loadout edit first.");return;}
     MarkNavigation();
     g_ComponentKindFilters.clear();
     if(AlterEgo::GroupBrowse::Reveal(g_ComponentCollapsedKinds,kind,true))SaveSession();
@@ -1112,8 +1112,8 @@ static std::string ComponentUIRefName(const ComponentJson& doc,const std::string
     return part?ComponentUIProfessionName(kind,*part):"(missing)";
 }
 static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet) {
-    const bool parent=g_LibEditMode&&!isSet&&g_EditRefsReady&&owner.value("id",std::string())==g_EditDraftId;
-    if(OtherLibraryEditorOpen()||(g_LibEditMode&&!parent)||g_GearDialogOpen){
+    const bool parent=AlterEgo::LibraryRuntime::Draft().mode&&!isSet&&AlterEgo::LibraryRuntime::Draft().refsReady&&owner.value("id",std::string())==AlterEgo::LibraryRuntime::Draft().draftId;
+    if(OtherLibraryEditorOpen()||(AlterEgo::LibraryRuntime::Draft().mode&&!parent)||AlterEgo::LibraryRuntime::Draft().gearDialogOpen){
         if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");
         return false;
     }
@@ -1125,11 +1125,11 @@ static bool BeginReferenceEditor(const ComponentJson& owner,bool isSet) {
         e.name=owner.at("metadata").value("name",e.id);
         e.setId=e.originalSet=owner.value("equipment_set_id",std::string());
         e.fashionId=e.originalFashion=owner.value("fashion_id",std::string());
-        if(g_LibEditMode&&g_EditRefsReady&&e.id==g_EditDraftId){
-            e.parentDraft=true;e.revision=g_EditDraftRevision;
-            e.refs=e.originalRefs=g_EditRefs;e.inherited=e.originalInherited=g_EditInheritedRefs;
-            e.setId=e.originalSet=g_EditSetId;
-            e.fashionId=e.originalFashion=g_EditFashionId;
+        if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().refsReady&&e.id==AlterEgo::LibraryRuntime::Draft().draftId){
+            e.parentDraft=true;e.revision=AlterEgo::LibraryRuntime::Draft().draftRevision;
+            e.refs=e.originalRefs=AlterEgo::LibraryRuntime::Draft().refs;e.inherited=e.originalInherited=AlterEgo::LibraryRuntime::Draft().inheritedRefs;
+            e.setId=e.originalSet=AlterEgo::LibraryRuntime::Draft().setId;
+            e.fashionId=e.originalFashion=AlterEgo::LibraryRuntime::Draft().fashionId;
         }
     }
     return true;
@@ -1183,23 +1183,23 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
     const auto ref=ComponentUIRef(refs,kind);
     auto label=(inherited?std::string("[Linked] "):std::string{})+ComponentUIRefName(doc,kind,ref,allowOmit?"Not included":"Not set");
     const auto* previewDraft=parentDraft&&loadout&&loadout->at("refs").value("base_build",std::string())==
-        ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
+        ComponentUIRef(AlterEgo::LibraryRuntime::Draft().refs,"base_build")?&AlterEgo::LibraryRuntime::Draft().draft:nullptr;
     bool showDraftIdentity=false;
     if((kind=="skills"||kind=="legends")&&loadout&&!ref.empty()){
         const auto* selected=ComponentUIFind(doc,kind,ref);
         const auto* draft=parentDraft&&loadout->at("refs").value("base_build",std::string())==
-            ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
+            ComponentUIRef(AlterEgo::LibraryRuntime::Draft().refs,"base_build")?&AlterEgo::LibraryRuntime::Draft().draft:nullptr;
         if(selected&&!ComponentUICompatible(doc,*loadout,kind,*selected,draft)){
             const auto elite=draft?AlterEgo::GW2API::QualifiedEliteId(draft->profession,
                 {draft->specializations[0].spec_id,draft->specializations[1].spec_id,draft->specializations[2].spec_id}):std::nullopt;
             if(kind=="skills"&&draft&&draft->profession!="Revenant"&&elite&&
-                ref==ComponentUIRef(g_EditRefs,"skills")){
+                ref==ComponentUIRef(AlterEgo::LibraryRuntime::Draft().refs,"skills")){
                 // The selected source remains intact; the aggregate draft
                 // already contains the pruned bar that will be requalified.
                 const auto spec=*elite?AlterEgo::GW2API::GetSpecInfo(*elite):nullptr;
                 label="Draft Skills ["+(spec?spec->name:draft->profession+" / Core")+"] (private on Save)";
                 showDraftIdentity=true;
-            }else if(kind=="legends"&&draft&&draft->profession=="Revenant"&&elite&&ref==ComponentUIRef(g_EditRefs,"legends")&&
+            }else if(kind=="legends"&&draft&&draft->profession=="Revenant"&&elite&&ref==ComponentUIRef(AlterEgo::LibraryRuntime::Draft().refs,"legends")&&
                 !AlterEgo::NativeLibrary::ExactContent(AlterEgo::SkillEdit::StancePayload(AlterEgo::GW2API::EditorBuildSnapshot(*draft)),selected->at("data"))){
                 label="Draft Stances (review on Save)";
                 showDraftIdentity=true;
@@ -1219,7 +1219,7 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
         const auto group=doc.at("components").find(kind);
         if(group!=doc.at("components").end())for(const auto& part:*group){
             const auto* draft=parentDraft&&loadout&&loadout->at("refs").value("base_build",std::string())==
-                ComponentUIRef(g_EditRefs,"base_build")?&g_EditDraft:nullptr;
+                ComponentUIRef(AlterEgo::LibraryRuntime::Draft().refs,"base_build")?&AlterEgo::LibraryRuntime::Draft().draft:nullptr;
             if(loadout&&!ComponentUICompatible(doc,*loadout,kind,part,draft))continue;
             const auto id=part.value("id",std::string());
             ImGui::PushID(id.c_str());
@@ -1231,7 +1231,7 @@ static bool RenderReferencePicker(const ComponentJson& doc,const ComponentJson* 
             if(loadout&&AlterEgo::Composable::IsRevenantContextKind(kind)&&part.contains("data")&&ImGui::IsItemHovered()){
                 auto projected=ComponentUIRevenantContext(doc,loadout->at("refs"),kind,&part.at("data"));
                 if(draft&&kind!="base_build")projected["specializations"]=AlterEgo::GW2API::EditorBuildSnapshot(*draft).value("specializations",ComponentJson::array());
-                if(draft&&kind!="legends"&&loadout->at("refs").value("legends",std::string())==ComponentUIRef(g_EditRefs,"legends")){
+                if(draft&&kind!="legends"&&loadout->at("refs").value("legends",std::string())==ComponentUIRef(AlterEgo::LibraryRuntime::Draft().refs,"legends")){
                     const auto current=RevenantTypedContext(*draft,draft->CompanionSlots(true));
                     for(auto it=current.begin();it!=current.end();++it)
                         if(AlterEgo::Composable::RootFieldOwner(it.key(),current)=="legends")projected[it.key()]=it.value();
@@ -1360,15 +1360,15 @@ static void RenderEditableReferences(const ComponentJson& doc,const ComponentJso
     }
 }
 static bool ApplyParentReferenceDraft(ReferenceEditorDraft& e){
-    if(!g_LibEditMode||!g_EditRefsReady||e.id!=g_EditDraftId||g_GearDialogOpen){
+    if(!AlterEgo::LibraryRuntime::Draft().mode||!AlterEgo::LibraryRuntime::Draft().refsReady||e.id!=AlterEgo::LibraryRuntime::Draft().draftId||AlterEgo::LibraryRuntime::Draft().gearDialogOpen){
         e.error="Parent Loadout draft is unavailable. Close gear editing first.";return false;
     }
     unsigned cleared=0;
-    if(!AlterEgo::GW2API::RebaseLoadoutDraft(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,e.setId,e.fashionId,e.refs,e.revision,e.error,g_EditInheritedRefs,e.inherited,&cleared,&g_EditAutomaticSkillPruning))return false;
+    if(!AlterEgo::GW2API::RebaseLoadoutDraft(AlterEgo::LibraryRuntime::Draft().draft,AlterEgo::LibraryRuntime::Draft().setId,AlterEgo::LibraryRuntime::Draft().fashionId,AlterEgo::LibraryRuntime::Draft().refs,e.setId,e.fashionId,e.refs,e.revision,e.error,AlterEgo::LibraryRuntime::Draft().inheritedRefs,e.inherited,&cleared,&AlterEgo::LibraryRuntime::Draft().automaticSkillPruning))return false;
     if(cleared&&APIDefs)APIDefs->GUI_SendAlert("Incompatible skills cleared from the Loadout draft. Choose replacements.");
-    g_EditRefs=e.refs;g_EditInheritedRefs=e.inherited;g_EditSetId=e.setId;g_EditFashionId=e.fashionId;
-    g_InfusionSlotDraft.reset();g_InfusionTotalsDraft.reset();
-    g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear();g_LibDetailsFetched=false;MarkEditDirty();return true;
+    AlterEgo::LibraryRuntime::Draft().refs=e.refs;AlterEgo::LibraryRuntime::Draft().inheritedRefs=e.inherited;AlterEgo::LibraryRuntime::Draft().setId=e.setId;AlterEgo::LibraryRuntime::Draft().fashionId=e.fashionId;
+    AlterEgo::LibraryRuntime::Draft().infusionSlotDraft.reset();AlterEgo::LibraryRuntime::Draft().infusionTotalsDraft.reset();
+    AlterEgo::LibraryRuntime::Draft().sharedKinds.clear();AlterEgo::LibraryRuntime::Draft().sharedReferenceKinds.clear();g_LibDetailsFetched=false;MarkEditDirty();return true;
 }
 static bool ReferenceEditorDirty(const ReferenceEditorDraft& e){
     return e.refs!=e.originalRefs||e.inherited!=e.originalInherited||(e.isSet?e.name!=e.originalName:e.setId!=e.originalSet||e.fashionId!=e.originalFashion);
@@ -1434,7 +1434,7 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
     const auto* l=ComponentUIFindLoadout(doc,loadoutId);if(!l)return;
     static bool wasEditing=false;
     static std::string lastId,inlineError;
-    const bool editing=g_LibEditMode&&g_EditRefsReady&&loadoutId==g_EditDraftId;
+    const bool editing=AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().refsReady&&loadoutId==AlterEgo::LibraryRuntime::Draft().draftId;
     if(editing&&(!wasEditing||lastId!=loadoutId))inlineError.clear();
     if(lastId!=loadoutId)inlineError.clear();
     lastId=loadoutId;wasEditing=editing;
@@ -1453,24 +1453,24 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
     }
     if(!expanded){ImGui::PopID();return;}
     if(editing){
-        const bool locked=g_GearDialogOpen;
-        ReferenceEditorDraft e;e.parentDraft=true;e.id=loadoutId;e.revision=g_EditDraftRevision;e.refs=g_EditRefs;e.inherited=g_EditInheritedRefs;e.setId=g_EditSetId;e.fashionId=g_EditFashionId;
+        const bool locked=AlterEgo::LibraryRuntime::Draft().gearDialogOpen;
+        ReferenceEditorDraft e;e.parentDraft=true;e.id=loadoutId;e.revision=AlterEgo::LibraryRuntime::Draft().draftRevision;e.refs=AlterEgo::LibraryRuntime::Draft().refs;e.inherited=AlterEgo::LibraryRuntime::Draft().inheritedRefs;e.setId=AlterEgo::LibraryRuntime::Draft().setId;e.fashionId=AlterEgo::LibraryRuntime::Draft().fashionId;
         RenderEditableReferences(doc,l,e,locked);
-        if(!locked&&(e.refs!=g_EditRefs||e.inherited!=g_EditInheritedRefs||e.setId!=g_EditSetId||e.fashionId!=g_EditFashionId)){
+        if(!locked&&(e.refs!=AlterEgo::LibraryRuntime::Draft().refs||e.inherited!=AlterEgo::LibraryRuntime::Draft().inheritedRefs||e.setId!=AlterEgo::LibraryRuntime::Draft().setId||e.fashionId!=AlterEgo::LibraryRuntime::Draft().fashionId)){
             if(ApplyParentReferenceDraft(e))inlineError.clear();
             else inlineError=e.error.empty()?"Cannot apply reference change; review the selected component.":e.error;
         }
-        if(g_EditDraft.profession=="Revenant")RenderRevenantContextWarnings(RevenantTypedContext(g_EditDraft,g_EditDraft.CompanionSlots(true)));
+        if(AlterEgo::LibraryRuntime::Draft().draft.profession=="Revenant")RenderRevenantContextWarnings(RevenantTypedContext(AlterEgo::LibraryRuntime::Draft().draft,AlterEgo::LibraryRuntime::Draft().draft.CompanionSlots(true)));
         if(!inlineError.empty())ImGui::TextWrapped("%s",inlineError.c_str());
         ImGui::PopID();return;
     }
-    const auto direct=editing?g_EditRefs:ComponentUIRefs(*l);
-    const auto linkedId=editing?g_EditSetId:l->value("equipment_set_id",std::string());
+    const auto direct=editing?AlterEgo::LibraryRuntime::Draft().refs:ComponentUIRefs(*l);
+    const auto linkedId=editing?AlterEgo::LibraryRuntime::Draft().setId:l->value("equipment_set_id",std::string());
     const auto* linked=ComponentUIFindSet(doc,linkedId);
     auto inherited=linked?ComponentUIRefs(*linked):ReferenceMap{};
-    if(editing)for(const auto& [kind,id]:g_EditInheritedRefs)inherited[kind]=id;
-    const bool actions=!g_LibEditMode;
-    if(g_LibEditMode)ImGui::TextDisabled("Close gear editing or reopen the Loadout draft to change references.");
+    if(editing)for(const auto& [kind,id]:AlterEgo::LibraryRuntime::Draft().inheritedRefs)inherited[kind]=id;
+    const bool actions=!AlterEgo::LibraryRuntime::Draft().mode;
+    if(AlterEgo::LibraryRuntime::Draft().mode)ImGui::TextDisabled("Close gear editing or reopen the Loadout draft to change references.");
     RenderReferenceGroupLabel("Build");
     if(ImGui::BeginTable("##loadout_build_refs",2,ImGuiTableFlags_SizingStretchProp)){
         ReferenceTableColumns();
@@ -1518,7 +1518,7 @@ static void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
             RenderReferencePreviewRow(doc,kind,ComponentUIRef(shared?inherited:direct,kind),loadoutId,shared,actions);
         }
         ImGui::PushID("fashion_ref");
-        const auto fashionId=editing?g_EditFashionId:l->value("fashion_id",std::string());
+        const auto fashionId=editing?AlterEgo::LibraryRuntime::Draft().fashionId:l->value("fashion_id",std::string());
         int index=-1;
         for(int i=0;i<(int)g_FashionView.Looks().size();++i)if(g_FashionView.Looks()[i].id==fashionId){index=i;break;}
         if(index<0)UI::ReferencePreviewRow("##reference","Fashion",ComponentUIFashionName(fashionId),false,nullptr,false);
@@ -1573,31 +1573,31 @@ static void RenderLoadoutSaveReview(){
     static ComponentJson review=ComponentJson::array();
     static std::string error;
     static std::vector<std::array<std::string,3>> sourceChanges;
-    if(g_EditReviewPending){
-        g_EditReviewPending=false;
-        error.clear();sourceChanges.clear();g_EditReviewedSkillPlan.clear();
-        g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear(); // no implicit consent from an earlier attempt
-        if(!g_LibEditMode||!g_EditRefsReady||g_GearDialogOpen)return;
+    if(AlterEgo::LibraryRuntime::Draft().reviewPending){
+        AlterEgo::LibraryRuntime::Draft().reviewPending=false;
+        error.clear();sourceChanges.clear();AlterEgo::LibraryRuntime::Draft().reviewedSkillPlan.clear();
+        AlterEgo::LibraryRuntime::Draft().sharedKinds.clear();AlterEgo::LibraryRuntime::Draft().sharedReferenceKinds.clear(); // no implicit consent from an earlier attempt
+        if(!AlterEgo::LibraryRuntime::Draft().mode||!AlterEgo::LibraryRuntime::Draft().refsReady||AlterEgo::LibraryRuntime::Draft().gearDialogOpen)return;
         // Resolve late-arriving metadata once at the review boundary, not
         // during the modal or after explicit shared-owner consent.
-        if(GW2API::ResolvePendingDraftSkillPruning(g_EditDraft,g_EditAutomaticSkillPruning)){
+        if(GW2API::ResolvePendingDraftSkillPruning(AlterEgo::LibraryRuntime::Draft().draft,AlterEgo::LibraryRuntime::Draft().automaticSkillPruning)){
             MarkEditDirty();
             if(APIDefs)APIDefs->GUI_SendAlert("Newly verified incompatible skills cleared before review.");
         }
-        if(g_SourceRefreshDraft)SourceReviewChanges(g_EditBaseline,GW2API::EditorBuildSnapshot(g_EditDraft),"",sourceChanges);
-        if(!GW2API::ReviewUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditDraftRevision,review,error,g_SourceRefreshDraft,g_EditInheritedRefs,&g_EditReviewedSkillPlan)){
+        if(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft)SourceReviewChanges(AlterEgo::LibraryRuntime::Draft().baseline,GW2API::EditorBuildSnapshot(AlterEgo::LibraryRuntime::Draft().draft),"",sourceChanges);
+        if(!GW2API::ReviewUnifiedLoadout(AlterEgo::LibraryRuntime::Draft().draft,AlterEgo::LibraryRuntime::Draft().setId,AlterEgo::LibraryRuntime::Draft().fashionId,AlterEgo::LibraryRuntime::Draft().refs,AlterEgo::LibraryRuntime::Draft().draftRevision,review,error,AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft,AlterEgo::LibraryRuntime::Draft().inheritedRefs,&AlterEgo::LibraryRuntime::Draft().reviewedSkillPlan)){
             if(error.empty())error="Could not review the Loadout draft.";
             ImGui::OpenPopup("Review Loadout changes##ae_unified_review");
-        }else if(review.empty()&&!g_SourceRefreshDraft)g_EditSavePending=true;
+        }else if(review.empty()&&!AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft)AlterEgo::LibraryRuntime::Draft().savePending=true;
         else ImGui::OpenPopup("Review Loadout changes##ae_unified_review");
     }
     if(!ImGui::BeginPopupModal("Review Loadout changes##ae_unified_review",nullptr,ImGuiWindowFlags_AlwaysAutoResize))return;
-    const bool valid=g_LibEditMode&&g_EditRefsReady&&!g_GearDialogOpen&&
-        g_EditDraftRevision==GW2API::GetBuildLibraryRevision()&&error.empty();
+    const bool valid=AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().refsReady&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&
+        AlterEgo::LibraryRuntime::Draft().draftRevision==GW2API::GetBuildLibraryRevision()&&error.empty();
     if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
     else if(!valid)ImGui::TextWrapped("Library changed. Cancel this review and reopen the Loadout editor.");
     else{
-        if(g_SourceRefreshDraft){
+        if(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft){
             ImGui::TextWrapped("Confirm the staged source refresh. Omitted fields are retained; no data has been saved yet.");
             ImGui::Text("%zu changed fields",sourceChanges.size());
             if(AlterEgo::UI::BeginChild("##source_review_diff",ImVec2(520,180),true)){
@@ -1606,7 +1606,7 @@ static void RenderLoadoutSaveReview(){
                     ImGui::TextDisabled("Before: %s",row[1].c_str());ImGui::TextWrapped("After: %s",row[2].c_str());
                     ImGui::Separator();
                 }
-                for(const auto& note:g_SourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
+                for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
             }
             ImGui::EndChild();
         }
@@ -1626,7 +1626,7 @@ static void RenderLoadoutSaveReview(){
             RenderSectionHeader(ComponentLabel(kind),UI::SectionGold);
             if(!name.empty())ImGui::TextWrapped("%s",name.c_str());
             const bool reference=row.value("reference",false);
-            auto& sharedChoices=reference?g_EditSharedReferenceKinds:g_EditSharedKinds;
+            auto& sharedChoices=reference?AlterEgo::LibraryRuntime::Draft().sharedReferenceKinds:AlterEgo::LibraryRuntime::Draft().sharedKinds;
             const bool useShared=sharedChoices.count(kind)!=0;
             const std::string privateLabel=reference||reuse.empty()?"Only this Loadout":"Reuse "+reuse;
             if(!row.value("shared_blocked",std::string()).empty()){
@@ -1652,8 +1652,8 @@ static void RenderLoadoutSaveReview(){
         }
     }
     const auto action=UI::SaveCancel("unified_review",valid,"Save","Resolve the review before saving.");
-    if(action==UI::EditAction::Save){g_EditSavePending=true;ImGui::CloseCurrentPopup();}
-    else if(action==UI::EditAction::Cancel||UI::EditorEscape()){g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear();ImGui::CloseCurrentPopup();}
+    if(action==UI::EditAction::Save){AlterEgo::LibraryRuntime::Draft().savePending=true;ImGui::CloseCurrentPopup();}
+    else if(action==UI::EditAction::Cancel||UI::EditorEscape()){AlterEgo::LibraryRuntime::Draft().sharedKinds.clear();AlterEgo::LibraryRuntime::Draft().sharedReferenceKinds.clear();ImGui::CloseCurrentPopup();}
     ImGui::EndPopup();
 }
 
@@ -2355,7 +2355,7 @@ static void ProcessComponentUICommand() {
     if (success) {
         if(fromReferenceEditor)g_ReferenceEditor={};
         g_LibDetailsFetched = false;
-        g_EditDraftId.clear();
+        AlterEgo::LibraryRuntime::Draft().draftId.clear();
         g_ComponentStatus.clear();
     } else {
         g_ComponentStatus = "Could not apply component change. Check component compatibility or data fields.";

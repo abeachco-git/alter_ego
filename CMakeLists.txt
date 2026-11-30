@@ -128,6 +128,7 @@ set(SOURCES
     src/NativeAccounts.cpp
     src/InventoryView.cpp
     src/CharacterDetailView.cpp
+    src/LibraryDraft.cpp
     src/SkinCache.cpp
     src/OwnedSkins.cpp
     src/Commerce.cpp

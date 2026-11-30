@@ -67,6 +67,7 @@
 #include "SettingsView.h"
 #include "ComparisonRuntime.h"
 #include "CharacterDetailView.h"
+#include "LibraryDraft.h"
 using AlterEgo::CharacterDetailView::FindEquipment;
 using AlterEgo::CharacterDetailView::BuildWardrobeLink;
 using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
@@ -578,21 +579,6 @@ static std::string g_NewBuildError;
 static std::string g_NewBuildProfessionPending;
 static std::vector<AlterEgo::GameMode> g_NewBuildModes{AlterEgo::GameMode::PvE};
 // Build editor: working draft + spec picker state
-static AlterEgo::SavedBuild g_EditDraft;   // working copy while editing a build's definition
-static AlterEgo::SkillEdit::DraftSkillPruning g_EditAutomaticSkillPruning;
-static uint64_t g_EditDraftRevision = 0;
-static bool g_EditRefsReady=false;
-static std::string g_EditSetId,g_EditFashionId;
-static std::map<std::string,std::string> g_EditRefs,g_EditInheritedRefs;
-static std::set<std::string> g_EditSharedKinds,g_EditSharedReferenceKinds;
-static std::string g_EditDraftId;          // id the draft currently mirrors
-static bool g_EditDirty = false;           // edit activity; reconciled against exact baseline
-static nlohmann::json g_EditBaseline;
-static std::map<std::string,std::string> g_EditBaselineRefs;
-static std::string g_EditBaselineSet,g_EditBaselineFashion,g_EditError;
-static uint64_t g_DiscardNewBuildRevision=0;
-static bool g_EditIsNewBuild = false;      // true while editing a freshly-created build (cancel discards it)
-static std::string g_DiscardNewBuildId;    // deferred: id of a new build to delete after the render pass
 static std::set<std::string> g_LibFilterModes; // empty = All; selected modes are ORed
 static char g_LibSearchBuf[128] = "";
 static char g_LibImportBuf[4096] = "";
@@ -602,9 +588,8 @@ static bool g_LibImportPending = false;
 static std::string g_LibImportPendingProfession;
 // Right-pane edit mode: by default the Name/Mode/Notes inputs are hidden
 // behind an Edit button to keep the preview clean.
-static bool g_LibEditMode = false;
 static void SelectLoadoutAt(int index){
-    if(g_LibEditMode)return;
+    if(AlterEgo::LibraryRuntime::Draft().mode)return;
     const auto& builds=AlterEgo::GW2API::GetSavedBuilds();
     g_LibSelectedId=index>=0&&index<(int)builds.size()?builds[index].id:std::string{};
     g_LibRevealId=g_LibSelectedId;
@@ -626,10 +611,6 @@ static bool g_BuildSourceBusy = false; // Main thread only
 static std::mutex g_BuildSourceResultMutex;
 static BuildSourceFetchResult g_BuildSourceResult;
 static std::string g_BuildSourceRefreshError;
-static bool g_SourceRefreshDraft=false;
-static nlohmann::json g_SourceRefreshSkillEvidence;
-static std::vector<std::string> g_SourceRefreshNotes;
-static std::optional<std::vector<AlterEgo::SnowCrows::InfusionTotal>> g_SourceInfusionOffer;
 static bool g_LibDetailsFetched = false;
 static std::unordered_set<std::string> g_LibCollapsedProfessions; // session-persisted
 static std::set<std::string> g_ComponentCollapsedKinds;
@@ -637,55 +618,19 @@ static std::set<std::string> g_ComponentCollapsedKinds;
 static std::set<std::string> g_LibDetailSectionOverrides;
 // Inline edit buffers — std::string + ImGui resize callback so long names
 // or notes are never silently truncated by a fixed buffer size.
-static std::string g_LibEditName;
-static std::string g_LibEditNotes;
 
 // Seed the editing draft + name/notes buffers from a build and clear the dirty flag.
 // The on-disk build is itself the pre-edit snapshot (nothing persists until Save), so
 // Cancel just discards the draft. Defined here (before the pickers/New-Build call sites).
 // Alternate infusion mode values are session-only and reset with the owner draft.
-static std::optional<AlterEgo::SavedBuild> g_InfusionSlotDraft, g_InfusionTotalsDraft;
-static void EnterBuildEditMode(const AlterEgo::SavedBuild& build) {
-    g_InfusionSlotDraft.reset();g_InfusionTotalsDraft.reset();
-    g_SourceRefreshDraft=false;g_SourceRefreshSkillEvidence.clear();g_SourceRefreshNotes.clear();g_SourceInfusionOffer.reset();
-    g_EditDraft = build;
-    g_EditAutomaticSkillPruning={};
-    g_EditDraftId = build.id;
-    g_EditDraftRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
-    g_EditRefsReady=false;g_EditRefs.clear();g_EditInheritedRefs.clear();g_EditSetId.clear();g_EditFashionId.clear();g_EditSharedKinds.clear();g_EditSharedReferenceKinds.clear();
-    nlohmann::json graph;
-    if(AlterEgo::GW2API::GetComposableLoadouts(graph)&&graph.contains("loadouts")){
-        for(const auto& owner:graph.at("loadouts"))if(owner.value("id",std::string())==build.id){
-            g_EditRefs=owner.at("refs").get<std::map<std::string,std::string>>();
-            g_EditSetId=owner.value("equipment_set_id",std::string());
-            g_EditFashionId=owner.value("fashion_id",std::string());
-            g_EditRefsReady=true;break;
-        }
-    }
-    g_LibEditName = build.name;
-    g_LibEditNotes = build.notes;
-    g_EditBaseline=AlterEgo::GW2API::EditorBuildSnapshot(build);
-    g_EditBaselineRefs=g_EditRefs;g_EditBaselineSet=g_EditSetId;g_EditBaselineFashion=g_EditFashionId;
-    g_EditError.clear();g_EditDirty = false;
-    g_LibEditMode = true;
-}
-static inline void MarkEditDirty() { g_EditDirty = true;g_EditError.clear(); }
-static bool LoadoutDraftDirty(){
-    if(!g_LibEditMode)return false;
-    auto current=AlterEgo::GW2API::EditorBuildSnapshot(g_EditDraft);
-    current["name"]=g_LibEditName;current["notes"]=g_LibEditNotes;
-    return current!=g_EditBaseline||g_EditRefs!=g_EditBaselineRefs||!g_EditInheritedRefs.empty()||
-        g_EditSetId!=g_EditBaselineSet||g_EditFashionId!=g_EditBaselineFashion;
-}
+static void EnterBuildEditMode(const AlterEgo::SavedBuild& build){AlterEgo::LibraryRuntime::Draft().Begin(build);}
+static void MarkEditDirty(){AlterEgo::LibraryRuntime::Draft().MarkDirty();}
+static bool LoadoutDraftDirty(){return AlterEgo::LibraryRuntime::Draft().Dirty();}
 // Defined after the editor headers; use the same protection in launchers,
 // backup/restore and navigation without introducing a global draft owner.
 static bool OtherLibraryEditorOpen();
 static bool LibraryDraftOpen();
-static bool g_EditSavePending = false;
-static bool g_EditReviewPending=false;
-static nlohmann::json g_EditReviewedSkillPlan;
 
-static std::string g_LibEditBuildId;   // which build is being edited
 static AlterEgo::RecordSelection::RevisionTarget g_LibDeleteTarget;
 static bool g_LibDeletePending=false;
 static std::string g_LibDeleteError;
@@ -1116,34 +1061,12 @@ static bool SavePreferenceFile(const std::string& group,const nlohmann::json& da
 }
 
 // Gear customization dialog state
-static bool g_GearDialogOpen = false;
-static AlterEgo::SavedBuild g_GearDialogDraft;
-static bool g_GearDialogDirty=false;
-static nlohmann::json g_GearDialogBaseline;
-static bool GearDraftDirty(){
-    return g_GearDialogOpen&&g_GearDialogDirty&&AlterEgo::GW2API::EditorBuildSnapshot(g_GearDialogDraft)!=g_GearDialogBaseline;
-}
-static void CloseLoadoutDraft(){
-    g_LibEditMode=false;g_EditDirty=false;g_EditIsNewBuild=false;g_EditDraftId.clear();g_EditError.clear();
-    g_GearDialogOpen=false;
-}
+static bool GearDraftDirty(){return AlterEgo::LibraryRuntime::Draft().GearDirty();}
+static void CloseLoadoutDraft(){AlterEgo::LibraryRuntime::Draft().Close();}
 static bool DiscardProvisionalLoadout(const std::string& id,uint64_t revision){
-    if(!AlterEgo::GW2API::RemoveSavedBuild(id,revision)){
-        g_EditError="Could not discard the provisional Loadout. Library changed; draft retained.";
-        return false;
-    }
-    g_LibSelectedId.clear();CloseLoadoutDraft();return true;
+    if(!AlterEgo::LibraryRuntime::Draft().DiscardProvisional(id,revision))return false;
+    g_LibSelectedId.clear();return true;
 }
-static AddonWindowFocusRequest g_GearDialogFocus;
-static std::string g_GearDialogSlot;          // Which slot is being edited
-static uint32_t g_GearExactItemCandidate=0;
-static std::string g_GearDialogBuildId;       // Which saved build
-static char g_GearStatSearch[128] = "";       // Search filter for stat combos
-static uint32_t g_GearSelectedStatId = 0;     // Currently selected stat in dialog
-static int g_GearSelectorTab = 0;             // 0 = Stats, 1 = Rune/Sigil, 2 = Weapon Type
-static bool g_GearEditingSigil2 = false;      // true = editing second sigil slot (two-handed)
-static int g_GearEditingInfusionIndex = 0;
-static uint32_t g_GearExactInfusionId = 0;
 
 // Save to Library dialog state
 static bool g_SaveLibDialogOpen = false;
@@ -1922,7 +1845,7 @@ static std::string TruncateToWidth(const std::string& s, float maxW) {
 // One navigation path for the Library menu, saved Fashion and imported builds.
 static void NavigateToLibraryCollection(int collection) {
     // Inline editing owns the selected Loadout until Save/Discard.
-    if(g_LibEditMode&&collection!=0){if(APIDefs)APIDefs->GUI_SendAlert("Save or cancel the current Loadout edit first.");return;}
+    if(AlterEgo::LibraryRuntime::Draft().mode&&collection!=0){if(APIDefs)APIDefs->GUI_SendAlert("Save or cancel the current Loadout edit first.");return;}
     MarkNavigation();
     g_LibraryCollection = (collection >= 0 && collection <= 3) ? collection : 0;
     g_SwitchToLibrary = true;
@@ -1936,7 +1859,7 @@ static bool SelectProfessionCharacterEntry(const char*,bool,const std::string&,c
     const char*,ImGuiSelectableFlags,const std::string&);
 using FashionAction=AlterEgo::FashionView::FashionAction;
 static AlterEgo::FashionView::Controller g_FashionView({
-    g_FashionListWidth,[]{return g_LibEditMode;},OtherLibraryEditorOpen,LibraryDraftOpen,
+    g_FashionListWidth,[]{return AlterEgo::LibraryRuntime::Draft().mode;},OtherLibraryEditorOpen,LibraryDraftOpen,
     BuildWardrobeLink,CharacterAddressFor,ResolveSourceIdentity,NavigateToLibraryCollection,
     SelectProfessionCharacterEntry,PieUI_PreviewChatLink,CanPreviewInGame,MarkNavigation,SaveSettings
 });
@@ -2233,7 +2156,7 @@ static void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch,
             g_SaveLibError="Save or cancel the current capture before starting another.";
         return;
     }
-    if(g_LibEditMode||OtherLibraryEditorOpen()){
+    if(AlterEgo::LibraryRuntime::Draft().mode||OtherLibraryEditorOpen()){
         if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");
         return;
     }
@@ -4885,24 +4808,24 @@ static uint32_t GetGearSlotIconItemId(const AlterEgo::SavedBuild& build, const s
 static bool GearSlotBlocked(const AlterEgo::SavedBuild& b,const std::string& slot);
 static void OpenGearDialog(const std::string& buildId, const std::string& slot,
                            const AlterEgo::BuildGearSlot& current) {
-    if(!g_LibEditMode||g_EditDraft.id!=buildId||GearSlotBlocked(g_EditDraft,slot))return;
-    g_GearDialogFocus.Request();
-    if(g_GearDialogOpen)return; // Focus the existing draft; never silently replace it.
-    g_GearDialogDraft=g_EditDraft;
-    g_GearDialogBaseline=AlterEgo::GW2API::EditorBuildSnapshot(g_GearDialogDraft);
-    g_GearDialogDirty=false;
-    g_GearDialogOpen = true;
-    g_GearDialogSlot = slot;
-    g_GearExactItemCandidate=current.item_id;
-    g_GearDialogBuildId = buildId;
-    g_GearSelectedStatId = current.stat_id;
+    if(!AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::LibraryRuntime::Draft().draft.id!=buildId||GearSlotBlocked(AlterEgo::LibraryRuntime::Draft().draft,slot))return;
+    AlterEgo::LibraryRuntime::Draft().gearDialogFocus.Request();
+    if(AlterEgo::LibraryRuntime::Draft().gearDialogOpen)return; // Focus the existing draft; never silently replace it.
+    AlterEgo::LibraryRuntime::Draft().gearDialogDraft=AlterEgo::LibraryRuntime::Draft().draft;
+    AlterEgo::LibraryRuntime::Draft().gearDialogBaseline=AlterEgo::GW2API::EditorBuildSnapshot(AlterEgo::LibraryRuntime::Draft().gearDialogDraft);
+    AlterEgo::LibraryRuntime::Draft().gearDialogDirty=false;
+    AlterEgo::LibraryRuntime::Draft().gearDialogOpen = true;
+    AlterEgo::LibraryRuntime::Draft().gearDialogSlot = slot;
+    AlterEgo::LibraryRuntime::Draft().gearExactItemCandidate=current.item_id;
+    AlterEgo::LibraryRuntime::Draft().gearDialogBuildId = buildId;
+    AlterEgo::LibraryRuntime::Draft().gearSelectedStatId = current.stat_id;
     bool isWeaponSlot = (slot.find("Weapon") == 0);
-    g_GearSelectorTab = isWeaponSlot ? 2 : 0;
-    g_GearEditingSigil2 = false;
-    g_GearEditingInfusionIndex = 0;
-    g_GearExactInfusionId = current.infusion_ids.empty()
+    AlterEgo::LibraryRuntime::Draft().gearSelectorTab = isWeaponSlot ? 2 : 0;
+    AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 = false;
+    AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex = 0;
+    AlterEgo::LibraryRuntime::Draft().gearExactInfusionId = current.infusion_ids.empty()
         ? 0 : current.infusion_ids.front();
-    memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+    memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
 }
 
 // Build a sorted list of stat combos for the selection panel
@@ -5297,9 +5220,9 @@ static void RenderNewBuildDialog() {
                         const auto& builds = AlterEgo::GW2API::GetSavedBuilds();
                         SelectLoadoutAt(idx);
                         NavigateToLibraryCollection(0);
-                        g_LibEditBuildId = builds[idx].id;
+                        AlterEgo::LibraryRuntime::Draft().buildId = builds[idx].id;
                         EnterBuildEditMode(builds[idx]);
-                        g_EditIsNewBuild = true;
+                        AlterEgo::LibraryRuntime::Draft().isNewBuild = true;
                         AlterEgo::GW2API::FetchProfessionInfoAsync(profession);
                         AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
                         g_NewBuildDialogOpen=false;
@@ -6247,7 +6170,7 @@ static void ExpandSharedRune(AlterEgo::SavedBuild& b) {
     b.rune_id = 0; b.rune_name.clear();
 }
 static void MarkGearEditDirty(const AlterEgo::SavedBuild& b) {
-    if(&b==&g_GearDialogDraft)g_GearDialogDirty=true;
+    if(&b==&AlterEgo::LibraryRuntime::Draft().gearDialogDraft)AlterEgo::LibraryRuntime::Draft().gearDialogDirty=true;
     else MarkEditDirty();
 }
 static void ApplyGearClipboard(AlterEgo::SavedBuild& b,const std::string& slot,const GearClipboard& c,bool groupCopy=false) {
@@ -6294,7 +6217,7 @@ static void ClearGearSlot(AlterEgo::SavedBuild& b,const std::string& slot,GearCo
     if (it == b.gear.end()) return;
     if (field == GearCopyField::All) {
         // Do not invalidate a pending child draft through an outside clear.
-        if (&b!=&g_GearDialogDraft && g_GearDialogOpen && g_GearDialogBuildId == b.id)return;
+        if (&b!=&AlterEgo::LibraryRuntime::Draft().gearDialogDraft && AlterEgo::LibraryRuntime::Draft().gearDialogOpen && AlterEgo::LibraryRuntime::Draft().gearDialogBuildId == b.id)return;
         b.gear.erase(it);
     } else {
         auto& item = it->second;
@@ -6597,14 +6520,14 @@ template<class Draw> static void RenderGearPickerList(const char* id,Draw draw,I
     ImGui::EndChild();
 }
 static void RenderGearCustomizeDialog() {
-    if (!g_GearDialogOpen) return;
-    if (!g_LibEditMode || g_GearDialogBuildId != g_EditDraft.id) {
-        g_GearDialogOpen = false;
+    if (!AlterEgo::LibraryRuntime::Draft().gearDialogOpen) return;
+    if (!AlterEgo::LibraryRuntime::Draft().mode || AlterEgo::LibraryRuntime::Draft().gearDialogBuildId != AlterEgo::LibraryRuntime::Draft().draft.id) {
+        AlterEgo::LibraryRuntime::Draft().gearDialogOpen = false;
         return;
     }
 
     ImGui::SetNextWindowSize(ImVec2(540, 440), ImGuiCond_FirstUseEver);
-    g_GearDialogFocus.ApplyBeforeBegin();
+    AlterEgo::LibraryRuntime::Draft().gearDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Customize##GearDialog", &windowOpen)) {
         ImGui::End();
@@ -6613,14 +6536,14 @@ static void RenderGearCustomizeDialog() {
 
     // The child owns a separate equipment draft; Cancel or the window close
     // button cannot modify the parent Loadout draft.
-    AlterEgo::SavedBuild* editBuild=&g_GearDialogDraft;
+    AlterEgo::SavedBuild* editBuild=&AlterEgo::LibraryRuntime::Draft().gearDialogDraft;
     auto commitGear = [&]() { MarkGearEditDirty(*editBuild); };
 
-    auto& gs = editBuild->gear[g_GearDialogSlot];
-    gs.slot = g_GearDialogSlot;
-    bool isArmor = IsArmorSlot(g_GearDialogSlot);
-    bool isWeapon = IsWeaponSlot(g_GearDialogSlot);
-    bool isRelic = (g_GearDialogSlot == "Relic");
+    auto& gs = editBuild->gear[AlterEgo::LibraryRuntime::Draft().gearDialogSlot];
+    gs.slot = AlterEgo::LibraryRuntime::Draft().gearDialogSlot;
+    bool isArmor = IsArmorSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
+    bool isWeapon = IsWeaponSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
+    bool isRelic = (AlterEgo::LibraryRuntime::Draft().gearDialogSlot == "Relic");
 
     ImGui::TextDisabled("Save applies to the Loadout draft; save the Loadout to persist.");
     AlterEgo::UI::BeginChild("##gear_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
@@ -6628,11 +6551,11 @@ static void RenderGearCustomizeDialog() {
     float columnsHeight=0.f;
     if (BeginGearCustomizeColumns(columnsHeight)) {
         // === LEFT: Current slot info ===
-        ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", GearSlotDisplayName(g_GearDialogSlot));
+        ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", GearSlotDisplayName(AlterEgo::LibraryRuntime::Draft().gearDialogSlot));
         ImGui::Separator();
 
         const auto changeWeapon=[&](const std::string& next,bool twoHanded){
-            const auto plan=AlterEgo::EquipmentChoice::PlanWeaponChange(g_GearDialogSlot,gs.weapon_type,next,twoHanded);
+            const auto plan=AlterEgo::EquipmentChoice::PlanWeaponChange(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type,next,twoHanded);
             if(!plan.changed)return;
             AlterEgo::GearEdit::ApplyWeaponChange(gs,next,plan);
             if(!plan.displacedOffhand.empty())editBuild->gear.erase(plan.displacedOffhand);
@@ -6641,58 +6564,58 @@ static void RenderGearCustomizeDialog() {
             commitGear();
         };
         if(isWeapon){
-            if(RenderGearIdentityCard("##weaponTypeArea",GearWeaponLabel(gs.weapon_type),GetLegendaryWeaponId(gs.weapon_type),g_GearSelectorTab==2,true,true)){
-                g_GearSelectorTab=2;memset(g_GearStatSearch,0,sizeof(g_GearStatSearch));
+            if(RenderGearIdentityCard("##weaponTypeArea",GearWeaponLabel(gs.weapon_type),GetLegendaryWeaponId(gs.weapon_type),AlterEgo::LibraryRuntime::Draft().gearSelectorTab==2,true,true)){
+                AlterEgo::LibraryRuntime::Draft().gearSelectorTab=2;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
             }
-            RenderGearWeaponContext(editBuild->profession,g_GearDialogSlot,gs.weapon_type,changeWeapon);
+            RenderGearWeaponContext(editBuild->profession,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type,changeWeapon);
         }
-        if(!isRelic)RenderExactGearField(g_GearDialogSlot,editBuild->profession,gs.weapon_type,
-            gs.item_id,gs.stat_id,{},g_GearExactItemCandidate,[&](uint32_t next){
+        if(!isRelic)RenderExactGearField(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,editBuild->profession,gs.weapon_type,
+            gs.item_id,gs.stat_id,{},AlterEgo::LibraryRuntime::Draft().gearExactItemCandidate,[&](uint32_t next){
                 if(gs.item_id!=next){gs.item_id=next;commitGear();}
             });
 
         if (isRelic) {
             if(RenderGearIdentityCard("##relicArea",GearCatalogFieldLabel("Relic",editBuild->relic_id,editBuild->relic_name),
-                    editBuild->relic_id,g_GearSelectorTab==0,true,true)){
-                g_GearSelectorTab=0;memset(g_GearStatSearch,0,sizeof(g_GearStatSearch));
+                    editBuild->relic_id,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==0,true,true)){
+                AlterEgo::LibraryRuntime::Draft().gearSelectorTab=0;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
             }
             const bool relicHovered=ImGui::IsItemHovered();
             if(ImGui::BeginPopupContextItem("##relic_name")){
                 const auto entity=ItemMenuEntity("Relic",editBuild->relic_id,editBuild->relic_name);
                 const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
-                auto snapshot=CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Relic);
+                auto snapshot=CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Relic);
                 const bool recorded=snapshot.relicId||!snapshot.relicName.empty();
                 const bool compatible=g_GearClipboard.field==GearCopyField::Relic&&
-                    GearCanPaste(*editBuild,g_GearDialogSlot,g_GearClipboard);
+                    GearCanPaste(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,g_GearClipboard);
                 AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded,compatible,recorded,
                     [&]{g_GearClipboard=snapshot;},
-                    [&]{ApplyGearClipboard(*editBuild,g_GearDialogSlot,g_GearClipboard);},[]{},[&]{
+                    [&]{ApplyGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,g_GearClipboard);},[]{},[&]{
                         // Keep the child slot reference alive while clearing.
                         GearClipboard empty;empty.valid=true;empty.field=GearCopyField::Relic;empty.slot="Relic";
-                        ApplyGearClipboard(*editBuild,g_GearDialogSlot,empty);
+                        ApplyGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,empty);
                     });
                 ImGui::EndPopup();
             }
             if(relicHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(editBuild->relic_id))RenderItemDefinitionTooltip(*info);
         } else {
-            if(RenderGearIdentityCard("##statArea",GearStatFieldLabel(gs.stat_id,gs.stat_name),0,g_GearSelectorTab==0)){
-                g_GearSelectorTab=0;memset(g_GearStatSearch,0,sizeof(g_GearStatSearch));
+            if(RenderGearIdentityCard("##statArea",GearStatFieldLabel(gs.stat_id,gs.stat_name),0,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==0)){
+                AlterEgo::LibraryRuntime::Draft().gearSelectorTab=0;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
             }
             if(ImGui::BeginPopupContextItem("##stat_configuration")){
                 const auto info=AlterEgo::GW2API::GetItemStatInfo(gs.stat_id);
                 const MenuEntity entity{"Stats",info&&!info->name.empty()?info->name:gs.stat_name,{}};
                 const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
-                const auto snapshot=CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats);
+                const auto snapshot=CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats);
                 const bool recorded=gs.stat_id||!gs.stat_name.empty();
                 const bool compatible=g_GearClipboard.field==GearCopyField::Stats&&
-                    GearCanPaste(*editBuild,g_GearDialogSlot,g_GearClipboard);
-                const bool editable=!GearSlotBlocked(*editBuild,g_GearDialogSlot);
+                    GearCanPaste(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,g_GearClipboard);
+                const bool editable=!GearSlotBlocked(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
                 AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded&&editable,compatible,recorded&&editable,
                     [&]{g_GearClipboard=snapshot;},
-                    [&]{ApplyGearClipboard(*editBuild,g_GearDialogSlot,g_GearClipboard);g_GearSelectedStatId=gs.stat_id;},
+                    [&]{ApplyGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,g_GearClipboard);AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=gs.stat_id;},
                     [&]{if(AlterEgo::UI::MenuAction("Copy to All Compatible Slots",AlterEgo::UI::MenuIcon::Copy,recorded&&editable))
                         CopyGearToGroup(*editBuild,snapshot,isArmor?"Armor":isWeapon?"Weapons":"Trinkets");},
-                    [&]{ClearGearSlot(*editBuild,g_GearDialogSlot,GearCopyField::Stats);g_GearSelectedStatId=0;});
+                    [&]{ClearGearSlot(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats);AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=0;});
                 ImGui::EndPopup();
             }
 
@@ -6702,9 +6625,9 @@ static void RenderGearCustomizeDialog() {
         // Rune/Sigil area (clickable to switch to rune/sigil tab)
         if (isArmor || isWeapon) {
             const bool known=isWeapon&&AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(gs.weapon_type)&&
-                AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(g_GearDialogSlot,gs.weapon_type);
+                AlterEgo::EquipmentChoice::WeaponEnvironmentAllowed(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type);
             const bool two=known&&IsWeaponTwoHanded(editBuild->profession,gs.weapon_type);
-            const int sigilCount=isWeapon?AlterEgo::GearEdit::PlanSigilPositions(g_GearDialogSlot,known,two,
+            const int sigilCount=isWeapon?AlterEgo::GearEdit::PlanSigilPositions(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,known,two,
                 gs.sigil_id||!gs.sigil.empty(),gs.sigil2_id||!gs.sigil2.empty()).possible:1;
             if(isWeapon&&sigilCount<2&&(gs.sigil2_id||!gs.sigil2.empty())){
                 ImGui::TextWrapped("Recorded second sigil exceeds known capacity; retained.");
@@ -6725,15 +6648,15 @@ static void RenderGearCustomizeDialog() {
                     upgradeName = &gs.sigil2;
                 }
 
-                bool isActiveCard = (g_GearSelectorTab == 1) &&
-                    (isArmor || (!g_GearEditingSigil2 && sigilIdx == 0) || (g_GearEditingSigil2 && sigilIdx == 1));
+                bool isActiveCard = (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 1) &&
+                    (isArmor || (!AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 && sigilIdx == 0) || (AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 && sigilIdx == 1));
 
                 const uint32_t upgradeId=isArmor?gs.rune_id:sigilIdx==1?gs.sigil2_id:gs.sigil_id;
                 ImGui::PushID(sigilIdx);
                 if(RenderGearIdentityCard("##upgradeArea",GearCatalogFieldLabel(upgradeLabel,upgradeId,*upgradeName),upgradeId,isActiveCard,true,true)){
-                    g_GearSelectorTab = 1;
-                    g_GearEditingSigil2 = (sigilIdx == 1);
-                    memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+                    AlterEgo::LibraryRuntime::Draft().gearSelectorTab = 1;
+                    AlterEgo::LibraryRuntime::Draft().gearEditingSigil2 = (sigilIdx == 1);
+                    memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
                 }
 
                 const bool upgradeHovered=ImGui::IsItemHovered();
@@ -6742,17 +6665,17 @@ static void RenderGearCustomizeDialog() {
                     const auto entity=ItemMenuEntity(upgradeLabel,isArmor?gs.rune_id:sigilIdx==1?gs.sigil2_id:gs.sigil_id,
                         upgradeName?*upgradeName:std::string{});
                     const bool entities=RenderGearEntityMenu(entity,{}, {},{}, {},true);
-                    auto snapshot=CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Upgrade);
+                    auto snapshot=CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Upgrade);
                     if(isWeapon){
                         if(sigilIdx==1){snapshot.data.sigil=gs.sigil2;snapshot.data.sigil_id=gs.sigil2_id;}
                         snapshot.data.sigil2.clear();snapshot.data.sigil2_id=0;
                     }
                     const bool recorded=isArmor?(snapshot.data.rune_id||!snapshot.data.rune.empty()):
                         (snapshot.data.sigil_id||!snapshot.data.sigil.empty());
-                    const bool editable=!GearSlotBlocked(*editBuild,g_GearDialogSlot);
+                    const bool editable=!GearSlotBlocked(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
                     const bool compatible=editable&&g_GearClipboard.valid&&
                         g_GearClipboard.field==GearCopyField::Upgrade&&
-                        GearSameGroup(g_GearClipboard.slot,g_GearDialogSlot);
+                        GearSameGroup(g_GearClipboard.slot,AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
                     AlterEgo::UI::RenderFieldConfigurationMenu(entities,recorded&&editable,compatible,recorded&&editable,
                         [&]{g_GearClipboard=snapshot;},[&]{
                             if(isArmor){
@@ -6783,7 +6706,7 @@ static void RenderGearCustomizeDialog() {
         // Infusion requirements are per physical equipment slot. Captured
         // infusions remain exact by default; newly added requirements default
         // to a stat and leave the exact ID empty.
-        if (!isRelic && g_GearDialogSlot != "Amulet" &&
+        if (!isRelic && AlterEgo::LibraryRuntime::Draft().gearDialogSlot != "Amulet" &&
             AlterEgo::GetInfusionMode(*editBuild)==AlterEgo::InfusionMode::Slots) {
             ImGui::Spacing();
             ImGui::TextUnformatted("Infusions");
@@ -6793,17 +6716,17 @@ static void RenderGearCustomizeDialog() {
                 const auto item=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
                 const auto label="Slot "+std::to_string(i+1)+": "+InfusionPositionLabel(req);
                 ImGui::PushID(static_cast<int>(i));
-                if(RenderInfusionPositionSelect(label,g_GearSelectorTab==3&&g_GearEditingInfusionIndex==static_cast<int>(i))){
-                    g_GearSelectorTab = 3;
-                    g_GearEditingInfusionIndex = static_cast<int>(i);
-                    g_GearExactInfusionId = id;
-                    memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+                if(RenderInfusionPositionSelect(label,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3&&AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex==static_cast<int>(i))){
+                    AlterEgo::LibraryRuntime::Draft().gearSelectorTab = 3;
+                    AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex = static_cast<int>(i);
+                    AlterEgo::LibraryRuntime::Draft().gearExactInfusionId = id;
+                    memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
                 }
                 bool removeInfusion = false;
                 if (ImGui::BeginPopupContextItem("##single_infusion_edit")) {
                     bool verified=false;
-                    const int limit=GearInfusionCapacity(*editBuild,g_GearDialogSlot,&verified);
-                    removeInfusion=RenderInfusionPositionMenu(gs,i,g_GearDialogSlot,{limit,verified},commitGear,
+                    const int limit=GearInfusionCapacity(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,&verified);
+                    removeInfusion=RenderInfusionPositionMenu(gs,i,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,{limit,verified},commitGear,
                         [&](const auto& snapshot,const auto& group){return GearInfusionGroupAvailable(*editBuild,snapshot,group);},
                         [&](const auto& snapshot,const auto& group){CopyGearToGroup(*editBuild,snapshot,group);});
                     ImGui::EndPopup();
@@ -6811,11 +6734,11 @@ static void RenderGearCustomizeDialog() {
                 const bool clickedRemove=RenderInfusionRemoveButton();
                 if (clickedRemove || removeInfusion) {
                     if(AlterEgo::GearEdit::RemoveInfusion(gs,i)){
-                        g_GearEditingInfusionIndex=AlterEgo::GearEdit::InfusionSelectionAfterRemoval(
-                            g_GearEditingInfusionIndex,i,AlterEgo::GearEdit::InfusionPositionCount(gs));
-                        g_GearExactInfusionId=g_GearEditingInfusionIndex>=0
-                            ?AlterEgo::GearEdit::InfusionPositionAt(gs,g_GearEditingInfusionIndex).exactId:0;
-                        if(g_GearEditingInfusionIndex<0&&g_GearSelectorTab==3)g_GearSelectorTab=0;
+                        AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex=AlterEgo::GearEdit::InfusionSelectionAfterRemoval(
+                            AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex,i,AlterEgo::GearEdit::InfusionPositionCount(gs));
+                        AlterEgo::LibraryRuntime::Draft().gearExactInfusionId=AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex>=0
+                            ?AlterEgo::GearEdit::InfusionPositionAt(gs,AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex).exactId:0;
+                        if(AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex<0&&AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3)AlterEgo::LibraryRuntime::Draft().gearSelectorTab=0;
                         commitGear();
                     }
                     ImGui::PopID();
@@ -6824,15 +6747,15 @@ static void RenderGearCustomizeDialog() {
                 ImGui::PopID();
             }
             bool socketCountVerified=false;
-            const int maxSlots = GearInfusionCapacity(*editBuild,g_GearDialogSlot,&socketCountVerified);
+            const int maxSlots = GearInfusionCapacity(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,&socketCountVerified);
             if(maxSlots>0&&!socketCountVerified)ImGui::TextDisabled("Socket capacity unverified (maximum %d).",maxSlots);
             if(AlterEgo::GearEdit::InfusionPositionCount(gs)>static_cast<size_t>(maxSlots))ImGui::TextDisabled("Recorded requirements exceed capacity; retained.");
             if (AlterEgo::GearEdit::InfusionPositionCount(gs)<static_cast<size_t>(maxSlots)&&
                 RenderActionButton("+ Add infusion")&&AlterEgo::GearEdit::AddInfusionPosition(gs,maxSlots)) {
-                g_GearEditingInfusionIndex=static_cast<int>(AlterEgo::GearEdit::InfusionPositionCount(gs)-1);
-                g_GearExactInfusionId = 0;
-                g_GearSelectorTab = 3;
-                memset(g_GearStatSearch, 0, sizeof(g_GearStatSearch));
+                AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex=static_cast<int>(AlterEgo::GearEdit::InfusionPositionCount(gs)-1);
+                AlterEgo::LibraryRuntime::Draft().gearExactInfusionId = 0;
+                AlterEgo::LibraryRuntime::Draft().gearSelectorTab = 3;
+                memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch, 0, sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
                 commitGear();
             }
         }
@@ -6842,60 +6765,60 @@ static void RenderGearCustomizeDialog() {
         ImGui::Spacing();
 
         // Visible bulk buttons and context menus share the same operations.
-        if (gs.stat_id != 0 && IsArmorSlot(g_GearDialogSlot) &&
+        if (gs.stat_id != 0 && IsArmorSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot) &&
             RenderActionButton("Apply Stat to All Armor"))
-            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats),"Armor");
-        if (IsArmorSlot(g_GearDialogSlot) && (!gs.rune.empty()||gs.rune_id) &&
+            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats),"Armor");
+        if (IsArmorSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot) && (!gs.rune.empty()||gs.rune_id) &&
             RenderActionButton("Apply Rune to All Armor"))
-            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Upgrade),"Armor");
+            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Upgrade),"Armor");
         if ((gs.stat_id||!gs.stat_name.empty())&&isWeapon&&RenderActionButton("Apply Stat to All Weapons"))
-            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats),"Weapons");
-        if ((gs.stat_id||!gs.stat_name.empty()) && IsTrinketSlot(g_GearDialogSlot) &&
+            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats),"Weapons");
+        if ((gs.stat_id||!gs.stat_name.empty()) && IsTrinketSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot) &&
             RenderActionButton("Apply Stat to All Trinkets"))
-            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,g_GearDialogSlot,GearCopyField::Stats),"Trinkets");
+            CopyGearToGroup(*editBuild,CaptureGearClipboard(*editBuild,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,GearCopyField::Stats),"Trinkets");
 
         // === RIGHT: Selector panel ===
         NextGearCustomizeColumn(columnsHeight);
 
         // Search bar (shared between tabs)
-        RenderGearPickerSearch(g_GearStatSearch);
+        RenderGearPickerSearch(AlterEgo::LibraryRuntime::Draft().gearStatSearch);
 
-        if (g_GearSelectorTab == 0 && isRelic) {
+        if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 0 && isRelic) {
             RenderGearPickerList("##relicList",[&]{
             if(ImGui::Selectable("(none)")){editBuild->relic_id=0;editBuild->relic_name.clear();gs.item_id=0;commitGear();}
-            RenderGearCatalogChoices("Relic",g_GearStatSearch,editBuild->relic_id,editBuild->relic_name,true,
+            RenderGearCatalogChoices("Relic",AlterEgo::LibraryRuntime::Draft().gearStatSearch,editBuild->relic_id,editBuild->relic_name,true,
                 [&](uint32_t id,const std::string& name){editBuild->relic_id=id;editBuild->relic_name=name;commitGear();});
             },ImVec2(0,-30));
-        } else if (g_GearSelectorTab == 0) {
+        } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 0) {
             RenderGearPickerList("##statList",[&]{
-            if(ImGui::Selectable("(none)")){gs.stat_id=0;gs.stat_name.clear();g_GearSelectedStatId=0;commitGear();}
-            RenderGearStatChoices(g_GearStatSearch,g_GearSelectedStatId,true,[&](uint32_t id,const std::string& name){
-                g_GearSelectedStatId=id;gs.stat_id=id;gs.stat_name=name;commitGear();
+            if(ImGui::Selectable("(none)")){gs.stat_id=0;gs.stat_name.clear();AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=0;commitGear();}
+            RenderGearStatChoices(AlterEgo::LibraryRuntime::Draft().gearStatSearch,AlterEgo::LibraryRuntime::Draft().gearSelectedStatId,true,[&](uint32_t id,const std::string& name){
+                AlterEgo::LibraryRuntime::Draft().gearSelectedStatId=id;gs.stat_id=id;gs.stat_name=name;commitGear();
             });
             },ImVec2(0,-30));
-        } else if (g_GearSelectorTab == 1) {
+        } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 1) {
             RenderGearPickerList("##upgradeList",[&]{
             if(ImGui::Selectable("(none)")){
                 if(isArmor){ExpandSharedRune(*editBuild);gs.rune_id=0;gs.rune.clear();}
-                else if(g_GearEditingSigil2){gs.sigil2_id=0;gs.sigil2.clear();}
+                else if(AlterEgo::LibraryRuntime::Draft().gearEditingSigil2){gs.sigil2_id=0;gs.sigil2.clear();}
                 else {gs.sigil_id=0;gs.sigil.clear();}
                 commitGear();
             }
-            if(isArmor)RenderGearCatalogChoices("Rune",g_GearStatSearch,gs.rune_id,gs.rune,true,
+            if(isArmor)RenderGearCatalogChoices("Rune",AlterEgo::LibraryRuntime::Draft().gearStatSearch,gs.rune_id,gs.rune,true,
                 [&](uint32_t id,const std::string& name){ExpandSharedRune(*editBuild);gs.rune_id=id;gs.rune=name;commitGear();});
-            else if(isWeapon&&(!g_GearEditingSigil2||
-                AlterEgo::GearEdit::PlanSigilPositions(g_GearDialogSlot,
+            else if(isWeapon&&(!AlterEgo::LibraryRuntime::Draft().gearEditingSigil2||
+                AlterEgo::GearEdit::PlanSigilPositions(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,
                     AlterEgo::EquipmentChoice::KnownPhysicalWeaponType(gs.weapon_type),
                     IsWeaponTwoHanded(editBuild->profession,gs.weapon_type),false,false).possible>=2))
-                RenderGearCatalogChoices("Sigil",g_GearStatSearch,
-                g_GearEditingSigil2?gs.sigil2_id:gs.sigil_id,g_GearEditingSigil2?gs.sigil2:gs.sigil,true,
+                RenderGearCatalogChoices("Sigil",AlterEgo::LibraryRuntime::Draft().gearStatSearch,
+                AlterEgo::LibraryRuntime::Draft().gearEditingSigil2?gs.sigil2_id:gs.sigil_id,AlterEgo::LibraryRuntime::Draft().gearEditingSigil2?gs.sigil2:gs.sigil,true,
                 [&](uint32_t id,const std::string& name){
-                    if(g_GearEditingSigil2){gs.sigil2_id=id;gs.sigil2=name;}
+                    if(AlterEgo::LibraryRuntime::Draft().gearEditingSigil2){gs.sigil2_id=id;gs.sigil2=name;}
                     else{gs.sigil_id=id;gs.sigil=name;}
                     commitGear();
                 });
             },ImVec2(0,-30));
-        } else if (g_GearSelectorTab == 2 && isWeapon) {
+        } else if (AlterEgo::LibraryRuntime::Draft().gearSelectorTab == 2 && isWeapon) {
             // --- Weapon type selector ---
             AlterEgo::GW2API::FetchProfessionPaletteAsync(editBuild->profession);
             const auto profWeapons = AlterEgo::GW2API::GetProfessionWeapons(editBuild->profession);
@@ -6904,7 +6827,7 @@ static void RenderGearCustomizeDialog() {
             } else {
                 RenderGearPickerList("##weaponTypeList",[&]{
                 if(ImGui::Selectable("(none)",gs.weapon_type.empty()))changeWeapon("",false);
-                RenderWeaponTypeChoices(editBuild->profession,g_GearDialogSlot,gs.weapon_type,g_GearStatSearch,true,
+                RenderWeaponTypeChoices(editBuild->profession,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type,AlterEgo::LibraryRuntime::Draft().gearStatSearch,true,
                     [&](const std::string& name,const auto& wd){
                         changeWeapon(name,wd.two_handed);FetchChosenWeaponMetadata(wd);
                     });
@@ -6912,12 +6835,12 @@ static void RenderGearCustomizeDialog() {
             }
         }
 
-        else if(g_GearSelectorTab==3&&!isRelic&&g_GearEditingInfusionIndex>=0&&
-                static_cast<size_t>(g_GearEditingInfusionIndex)<AlterEgo::GearEdit::InfusionPositionCount(gs)){
-            const auto index=static_cast<size_t>(g_GearEditingInfusionIndex);
-            ImGui::Text("Infusion slot %d",g_GearEditingInfusionIndex+1);
+        else if(AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3&&!isRelic&&AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex>=0&&
+                static_cast<size_t>(AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex)<AlterEgo::GearEdit::InfusionPositionCount(gs)){
+            const auto index=static_cast<size_t>(AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex);
+            ImGui::Text("Infusion slot %d",AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex+1);
             RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPositionAt(gs,index),
-                g_GearExactInfusionId,g_GearStatSearch,-30,[&](const auto& req){
+                AlterEgo::LibraryRuntime::Draft().gearExactInfusionId,AlterEgo::LibraryRuntime::Draft().gearStatSearch,-30,[&](const auto& req){
                     if(AlterEgo::GearEdit::SetInfusionPosition(gs,index,req))commitGear();
                 });
         }
@@ -6928,11 +6851,11 @@ static void RenderGearCustomizeDialog() {
     const bool dirty=GearDraftDirty();
     const auto action=AlterEgo::UI::SaveCancel("gear_customize",dirty,"Apply","No equipment changes to apply.");
     if(action==AlterEgo::UI::EditAction::Save){
-        AlterEgo::GearEdit::ApplyEquipmentDraft(g_EditDraft,g_GearDialogDraft);
+        AlterEgo::GearEdit::ApplyEquipmentDraft(AlterEgo::LibraryRuntime::Draft().draft,AlterEgo::LibraryRuntime::Draft().gearDialogDraft);
         MarkEditDirty();
-        g_GearDialogOpen=false;
+        AlterEgo::LibraryRuntime::Draft().gearDialogOpen=false;
     }else if(AlterEgo::UI::DiscardRequested("Discard gear changes?",!windowOpen||action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape(),dirty)){
-        g_GearDialogOpen=false;
+        AlterEgo::LibraryRuntime::Draft().gearDialogOpen=false;
     }
     ImGui::End();
 }
@@ -7703,7 +7626,7 @@ static void RenderWeaponSkillSection(const std::string& profession,
 
 // Render the full gear section for a saved build
 static void RenderBuildGearPanel(AlterEgo::SavedBuild& build,bool editable) {
-    AlterEgo::UI::EquipmentLayout("##saved_gear",g_LibEditMode||AlterEgo::GearEdit::HasRecordedAquaticGear(build.gear),
+    AlterEgo::UI::EquipmentLayout("##saved_gear",AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::GearEdit::HasRecordedAquaticGear(build.gear),
         [&](const char* slot){
             // Keep exact historical slot keys until a deliberate data edit.
             if(!build.gear.count(slot)&&std::strcmp(slot,"WeaponAquaticA")==0&&build.gear.count("AquaticA"))
@@ -7871,10 +7794,10 @@ static void RenderBuildSkillRow(const AlterEgo::SavedBuild& src,float sz,bool ed
         const auto specs=SE::EligibleEliteIds(AlterEgo::GW2API::QualifiedEliteId(src.profession,
             {src.specializations[0].spec_id,src.specializations[1].spec_id,src.specializations[2].spec_id}));
         RenderSkillEditorBar(slots,sz,src.profession,specs,false,aquatic,false,[&](int slot,uint32_t next){
-            auto& draft=aquatic?g_EditDraft.aquatic_skills:g_EditDraft.terrestrial_skills;
+            auto& draft=aquatic?AlterEgo::LibraryRuntime::Draft().draft.aquatic_skills:AlterEgo::LibraryRuntime::Draft().draft.terrestrial_skills;
             const auto before=SE::DisplayBar(draft);
-            if(SE::SetSlotWithPaletteEvidence(draft,g_EditDraft.rev_active_palettes,aquatic,slot,next)){
-                g_EditAutomaticSkillPruning.RecordManual(aquatic,before,SE::DisplayBar(draft));
+            if(SE::SetSlotWithPaletteEvidence(draft,AlterEgo::LibraryRuntime::Draft().draft.rev_active_palettes,aquatic,slot,next)){
+                AlterEgo::LibraryRuntime::Draft().automaticSkillPruning.RecordManual(aquatic,before,SE::DisplayBar(draft));
                 MarkEditDirty();
             }
         });
@@ -8064,14 +7987,14 @@ static void PollBuildSource() {
         if(GW2API::EditorBuildSnapshot(old)==GW2API::EditorBuildSnapshot(merged)&&!report.offerInfusions){
             if(APIDefs)APIDefs->GUI_SendAlert("No supplied source fields changed this Loadout.");return;
         }
-        g_LibSelectedId=old.id;g_LibEditBuildId=old.id;g_EditIsNewBuild=false;
+        g_LibSelectedId=old.id;AlterEgo::LibraryRuntime::Draft().buildId=old.id;AlterEgo::LibraryRuntime::Draft().isNewBuild=false;
         EnterBuildEditMode(old);
-        if(!g_EditRefsReady||g_EditDraftRevision!=received.revision){
-            g_LibEditMode=false;g_EditDraftId.clear();reject("Source review could not open at the original revision.");return;
+        if(!AlterEgo::LibraryRuntime::Draft().refsReady||AlterEgo::LibraryRuntime::Draft().draftRevision!=received.revision){
+            AlterEgo::LibraryRuntime::Draft().mode=false;AlterEgo::LibraryRuntime::Draft().draftId.clear();reject("Source review could not open at the original revision.");return;
         }
-        g_EditDraft=std::move(merged);g_SourceRefreshDraft=true;g_SourceRefreshNotes=std::move(report.notes);
-        g_SourceRefreshSkillEvidence=GW2API::EditorBuildSnapshot(g_EditDraft);
-        if(report.offerInfusions)g_SourceInfusionOffer=patch.infusions;
+        AlterEgo::LibraryRuntime::Draft().draft=std::move(merged);AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft=true;AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes=std::move(report.notes);
+        AlterEgo::LibraryRuntime::Draft().sourceRefreshSkillEvidence=GW2API::EditorBuildSnapshot(AlterEgo::LibraryRuntime::Draft().draft);
+        if(report.offerInfusions)AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer=patch.infusions;
         MarkEditDirty();g_LibDetailsFetched=false;NavigateToLibraryCollection(0);
         if(APIDefs)APIDefs->GUI_SendAlert("Source changes staged. Review the Loadout and Save or Cancel.");
     } else {
@@ -8124,7 +8047,7 @@ static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
     case SavedLoadoutAction::Edit:
         if(OtherLibraryEditorOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");break;}
         g_LibSelectedId=build.id;
-        g_LibEditBuildId = build.id;
+        AlterEgo::LibraryRuntime::Draft().buildId = build.id;
         EnterBuildEditMode(build);
         break;
     case SavedLoadoutAction::Rename:
@@ -8140,7 +8063,7 @@ static void ExecuteSavedLoadoutAction(SavedLoadoutAction action,
     }
 }
 static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showEditButton = true) {
-    const auto& display=g_LibEditMode&&g_EditDraftId==build.id?g_EditDraft:build;
+    const auto& display=AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().draftId==build.id?AlterEgo::LibraryRuntime::Draft().draft:build;
     ImVec4 profColor = GetProfessionColor(display.profession);
     {
         // Use the same qualified current context as component selectors;
@@ -8155,7 +8078,7 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         float lineH = ImGui::GetTextLineHeightWithSpacing();
         const float headerIconSz = 44.0f;
         float h = std::max(lineH * 2.0f + 6.0f,
-            g_LibEditMode ? 68.0f : headerIconSz + 10.0f);
+            AlterEgo::LibraryRuntime::Draft().mode ? 68.0f : headerIconSz + 10.0f);
         // Gradient bg using profession color
         ImU32 left = ImGui::ColorConvertFloat4ToU32(
             ImVec4(profColor.x * 0.24f, profColor.y * 0.24f, profColor.z * 0.24f, 0.55f));
@@ -8202,9 +8125,9 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         // An editable name is an input frame (taller than a text line).
         // Calculate both row heights explicitly so its bottom never overlaps
         // the game-mode chips when action controls gain vertical padding.
-        const float titleRowH = g_LibEditMode ? ImGui::GetFrameHeight()
+        const float titleRowH = AlterEgo::LibraryRuntime::Draft().mode ? ImGui::GetFrameHeight()
                                                : ImGui::GetTextLineHeight();
-        const float modeRowH = g_LibEditMode
+        const float modeRowH = AlterEgo::LibraryRuntime::Draft().mode
             ? ImMax(22.0f, ImGui::GetTextLineHeight() + 4.0f)
             : ImGui::GetTextLineHeight();
         const float headerTextGap = 3.0f;
@@ -8213,11 +8136,11 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         // Title: build name (editable input while editing). Subtitle: elite spec +
         // profession + mode (mode becomes clickable chips bound to the draft).
         ImGui::SetCursorScreenPos(ImVec2(textX, textTop));
-        if (g_LibEditMode) {
+        if (AlterEgo::LibraryRuntime::Draft().mode) {
             const float nameWidth=std::max(1.f,std::min(220.f,ImGui::GetContentRegionAvail().x));
             ImGui::SetNextItemWidth(nameWidth);
             ImGui::PushStyleColor(ImGuiCol_Text, profColor);
-            if (AlterEgo::UI::InputText("##edit_name", g_LibEditName)) MarkEditDirty();
+            if (AlterEgo::UI::InputText("##edit_name", AlterEgo::LibraryRuntime::Draft().name)) MarkEditDirty();
             ImGui::PopStyleColor();
 
             // "EDITING" badge with a drawn dot (Nexus's font atlas has no ● glyph).
@@ -8249,40 +8172,40 @@ static void RenderSavedBuildHeader(const AlterEgo::SavedBuild& build, bool showE
         ImGui::TextColored(ImVec4(0.87f, 0.86f, 0.79f, 1.0f),
             "%s", sub.c_str());
         ImGui::SetCursorScreenPos(ImVec2(pos.x,pos.y+h+4));
-        if(!g_LibEditMode){
+        if(!AlterEgo::LibraryRuntime::Draft().mode){
             const auto displayModes=build.game_modes.empty()?std::vector<AlterEgo::GameMode>{build.game_mode}:build.game_modes;
             for(size_t m=0;m<displayModes.size();++m){
                 if(m)AlterEgo::UI::SameLineIfActionFits(GameModeLabel(displayModes[m]));
                 RenderBuildModeBadge(GameModeLabel(displayModes[m]));
             }
         }else{
-            if(g_EditDraft.game_modes.empty())g_EditDraft.game_modes={g_EditDraft.game_mode};
-            if(RenderGameModeSelector("saved-build-edit",g_EditDraft.game_modes,true)){
-                g_EditDraft.game_mode=g_EditDraft.game_modes.front();MarkEditDirty();
+            if(AlterEgo::LibraryRuntime::Draft().draft.game_modes.empty())AlterEgo::LibraryRuntime::Draft().draft.game_modes={AlterEgo::LibraryRuntime::Draft().draft.game_mode};
+            if(RenderGameModeSelector("saved-build-edit",AlterEgo::LibraryRuntime::Draft().draft.game_modes,true)){
+                AlterEgo::LibraryRuntime::Draft().draft.game_mode=AlterEgo::LibraryRuntime::Draft().draft.game_modes.front();MarkEditDirty();
             }
         }
 
         // Top-right header buttons. Editing: Save / Cancel. Otherwise: Share / Edit / Delete.
         if (showEditButton) {
-            if (g_LibEditMode) {
+            if (AlterEgo::LibraryRuntime::Draft().mode) {
                 // Compare the actual editable fields and reference IDs, not sticky activity flags.
-                g_EditDirty=LoadoutDraftDirty();
-                const bool stale=g_EditDraftRevision!=AlterEgo::GW2API::GetBuildLibraryRevision();
-                const bool valid=g_EditRefsReady&&!stale&&!g_GearDialogOpen&&!g_LibEditName.empty();
-                const bool canSave=AlterEgo::EditorLifecycle::CanSave(valid,g_EditDirty,g_EditIsNewBuild,g_EditSavePending);
-                const char* why=stale?"Library changed. Reopen the Loadout before saving.":g_GearDialogOpen?"Apply or cancel gear customization first.":!g_EditRefsReady?"References unavailable.":g_LibEditName.empty()?"Enter a name.":"No changes to save.";
-                const auto action=AlterEgo::UI::SaveCancel("loadout_header",canSave,"Save",why,g_EditSavePending,g_EditError.c_str());
+                AlterEgo::LibraryRuntime::Draft().dirty=LoadoutDraftDirty();
+                const bool stale=AlterEgo::LibraryRuntime::Draft().draftRevision!=AlterEgo::GW2API::GetBuildLibraryRevision();
+                const bool valid=AlterEgo::LibraryRuntime::Draft().refsReady&&!stale&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&!AlterEgo::LibraryRuntime::Draft().name.empty();
+                const bool canSave=AlterEgo::EditorLifecycle::CanSave(valid,AlterEgo::LibraryRuntime::Draft().dirty,AlterEgo::LibraryRuntime::Draft().isNewBuild,AlterEgo::LibraryRuntime::Draft().savePending);
+                const char* why=stale?"Library changed. Reopen the Loadout before saving.":AlterEgo::LibraryRuntime::Draft().gearDialogOpen?"Apply or cancel gear customization first.":!AlterEgo::LibraryRuntime::Draft().refsReady?"References unavailable.":AlterEgo::LibraryRuntime::Draft().name.empty()?"Enter a name.":"No changes to save.";
+                const auto action=AlterEgo::UI::SaveCancel("loadout_header",canSave,"Save",why,AlterEgo::LibraryRuntime::Draft().savePending,AlterEgo::LibraryRuntime::Draft().error.c_str());
                 if(action==AlterEgo::UI::EditAction::Save){
-                    g_EditDraft.name=g_LibEditName;g_EditDraft.notes=g_LibEditNotes;
-                    if(g_EditDraft.game_modes.empty())g_EditDraft.game_modes={g_EditDraft.game_mode};
-                    g_EditDraft.game_mode=g_EditDraft.game_modes.front();
-                    g_EditReviewPending=true;
+                    AlterEgo::LibraryRuntime::Draft().draft.name=AlterEgo::LibraryRuntime::Draft().name;AlterEgo::LibraryRuntime::Draft().draft.notes=AlterEgo::LibraryRuntime::Draft().notes;
+                    if(AlterEgo::LibraryRuntime::Draft().draft.game_modes.empty())AlterEgo::LibraryRuntime::Draft().draft.game_modes={AlterEgo::LibraryRuntime::Draft().draft.game_mode};
+                    AlterEgo::LibraryRuntime::Draft().draft.game_mode=AlterEgo::LibraryRuntime::Draft().draft.game_modes.front();
+                    AlterEgo::LibraryRuntime::Draft().reviewPending=true;
                 }
                 if(AlterEgo::UI::DiscardRequested("Discard changes?##editcancel",
-                    action==AlterEgo::UI::EditAction::Cancel,g_EditDirty||GearDraftDirty(),g_EditSavePending,
+                    action==AlterEgo::UI::EditAction::Cancel,AlterEgo::LibraryRuntime::Draft().dirty||GearDraftDirty(),AlterEgo::LibraryRuntime::Draft().savePending,
                     "Unsaved Loadout and gear changes will be lost.")){
-                    if(g_EditIsNewBuild){
-                        g_DiscardNewBuildId=build.id;g_DiscardNewBuildRevision=g_EditDraftRevision;
+                    if(AlterEgo::LibraryRuntime::Draft().isNewBuild){
+                        AlterEgo::LibraryRuntime::Draft().discardNewBuildId=build.id;AlterEgo::LibraryRuntime::Draft().discardNewBuildRevision=AlterEgo::LibraryRuntime::Draft().draftRevision;
                     }else{
                         CloseLoadoutDraft();
                     }
@@ -8346,47 +8269,47 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     // Re-resolve any item/stat names that weren't available at import time
     // (e.g. API rate-limited or offline). Queues async fetches for missing IDs.
     ResolveBuildItemNames(build);
-    const auto& metadataSource=g_LibEditMode?g_EditDraft:build;
+    const auto& metadataSource=AlterEgo::LibraryRuntime::Draft().mode?AlterEgo::LibraryRuntime::Draft().draft:build;
     DemandSavedGearMetadata(metadataSource);
     AlterEgo::GW2API::FetchSpecDetailsAsync({metadataSource.specializations[0].spec_id,metadataSource.specializations[1].spec_id,metadataSource.specializations[2].spec_id});
     AlterEgo::GW2API::FetchProfessionInfoAsync(metadataSource.profession);
     ImGui::Spacing();
 
-    const auto& specSource=g_LibEditMode?g_EditDraft:build;
-    RenderSpecializationGrid(specSource.specializations,specSource.profession,g_LibEditMode,
+    const auto& specSource=AlterEgo::LibraryRuntime::Draft().mode?AlterEgo::LibraryRuntime::Draft().draft:build;
+    RenderSpecializationGrid(specSource.specializations,specSource.profession,AlterEgo::LibraryRuntime::Draft().mode,
         [&](int slot,uint32_t next){
-            const auto previous=AlterEgo::GW2API::QualifiedEliteId(g_EditDraft.profession,
-                {g_EditDraft.specializations[0].spec_id,g_EditDraft.specializations[1].spec_id,g_EditDraft.specializations[2].spec_id});
-            if(g_EditDraft.profession=="Revenant"){
-                auto candidate=g_EditDraft;
+            const auto previous=AlterEgo::GW2API::QualifiedEliteId(AlterEgo::LibraryRuntime::Draft().draft.profession,
+                {AlterEgo::LibraryRuntime::Draft().draft.specializations[0].spec_id,AlterEgo::LibraryRuntime::Draft().draft.specializations[1].spec_id,AlterEgo::LibraryRuntime::Draft().draft.specializations[2].spec_id});
+            if(AlterEgo::LibraryRuntime::Draft().draft.profession=="Revenant"){
+                auto candidate=AlterEgo::LibraryRuntime::Draft().draft;
                 const auto priorThird=candidate.specializations[2].spec_id;
                 if(AlterEgo::SkillEdit::SetSpecialization(candidate.specializations,slot,next,
                     [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;})){
                     if(AlterEgo::GW2API::ReconcileDraftStanceSpecialization(candidate,priorThird)){
-                        g_EditDraft=std::move(candidate);MarkEditDirty();
+                        AlterEgo::LibraryRuntime::Draft().draft=std::move(candidate);MarkEditDirty();
                     }else if(APIDefs)APIDefs->GUI_SendAlert("Stance context could not be qualified; specialization unchanged.");
                 }
                 return;
             }
-            if(AlterEgo::SkillEdit::SetSpecialization(g_EditDraft.specializations,slot,next,
+            if(AlterEgo::SkillEdit::SetSpecialization(AlterEgo::LibraryRuntime::Draft().draft.specializations,slot,next,
                 [](uint32_t id){const auto info=AlterEgo::GW2API::GetSpecInfo(id);return info&&info->elite;})){
-                const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(g_EditDraft,previous,!previous,&g_EditAutomaticSkillPruning);
+                const auto cleared=AlterEgo::GW2API::ReconcileDraftSkillSpecialization(AlterEgo::LibraryRuntime::Draft().draft,previous,!previous,&AlterEgo::LibraryRuntime::Draft().automaticSkillPruning);
                 if(cleared&&APIDefs)APIDefs->GUI_SendAlert("Incompatible skills cleared from the Loadout draft. Choose replacements.");
                 MarkEditDirty();
             }
         },[&](int slot,int tier,int next){
-            auto& prior=g_EditDraft.specializations[slot].traits[tier];
+            auto& prior=AlterEgo::LibraryRuntime::Draft().draft.specializations[slot].traits[tier];
             if(prior!=next){prior=next;MarkEditDirty();}
         });
-    if(g_LibEditMode&&g_EditAutomaticSkillPruning.HasPending())
+    if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().automaticSkillPruning.HasPending())
         ImGui::TextDisabled("Some recorded skills have unverified eligibility; rechecked before Save.");
 
     ImGui::Spacing();
     ImGui::Separator();
 
     const float skillSz=ICON_SIZE;
-    const AlterEgo::SavedBuild& skillSrc=g_LibEditMode?g_EditDraft:build;
-    const bool skillEditable=g_LibEditMode&&skillSrc.profession!="Revenant";
+    const AlterEgo::SavedBuild& skillSrc=AlterEgo::LibraryRuntime::Draft().mode?AlterEgo::LibraryRuntime::Draft().draft:build;
+    const bool skillEditable=AlterEgo::LibraryRuntime::Draft().mode&&skillSrc.profession!="Revenant";
     if(skillSrc.profession=="Ranger"||skillSrc.profession=="Revenant"){
         const bool legend=skillSrc.profession=="Revenant";
         ImGui::Spacing();RenderSectionHeader(legend?AlterEgo::Composable::kStancesLabel:"Pets",AlterEgo::UI::SectionGold);
@@ -8404,26 +8327,26 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
                 ImGui::TextDisabled("Requalifying configuration");return;
             }
             const auto state=RenderSavedStancePosition(stanceData,env,position,skillSz,ownerThird);
-            if(!g_LibEditMode)return;
+            if(!AlterEgo::LibraryRuntime::Draft().mode)return;
             using State=AlterEgo::SkillEdit::SavedStanceBarState;
             if(state==State::Missing||state==State::Unresolved||state==State::Current)
-                RenderLoadoutConfigureStance(g_EditDraft,env,position);
+                RenderLoadoutConfigureStance(AlterEgo::LibraryRuntime::Draft().draft,env,position);
             if(state==State::Current||state==State::InactiveEvidence)
-                RenderLoadoutStanceUtilityActions(g_EditDraft,env,position!=0);
+                RenderLoadoutStanceUtilityActions(AlterEgo::LibraryRuntime::Draft().draft,env,position!=0);
         };
-        const bool aquatic=g_LibEditMode||!legend||AlterEgo::SkillEdit::SavedStanceEnvironmentVisible(stanceData,slots,1);
-        if(const auto changed=RenderProfessionPairSection(legend,slots,g_LibEditMode&&stanceContextKnown,contexts,renderConfiguration,false,aquatic)){
+        const bool aquatic=AlterEgo::LibraryRuntime::Draft().mode||!legend||AlterEgo::SkillEdit::SavedStanceEnvironmentVisible(stanceData,slots,1);
+        if(const auto changed=RenderProfessionPairSection(legend,slots,AlterEgo::LibraryRuntime::Draft().mode&&stanceContextKnown,contexts,renderConfiguration,false,aquatic)){
             auto payload=skillSrc.CompanionPayload(legend);
             for(int i=0;i<4;++i)if(changed&(1u<<i)){
                 const auto id=slots.values[i];
                 AlterEgo::SkillEdit::SetCompanionPayloadSlot(payload,i,id);
-                if(!legend&&i<2)g_EditDraft.pets.terrestrial[i]=id;
-                else if(!legend)g_EditDraft.pets.aquatic[i-2]=id;
+                if(!legend&&i<2)AlterEgo::LibraryRuntime::Draft().draft.pets.terrestrial[i]=id;
+                else if(!legend)AlterEgo::LibraryRuntime::Draft().draft.pets.aquatic[i-2]=id;
             }
             if(legend){
-                if(AlterEgo::GW2API::TransitionDraftStances(g_EditDraft,payload,g_EditDraft.specializations[2].spec_id))MarkEditDirty();
+                if(AlterEgo::GW2API::TransitionDraftStances(AlterEgo::LibraryRuntime::Draft().draft,payload,AlterEgo::LibraryRuntime::Draft().draft.specializations[2].spec_id))MarkEditDirty();
                 else if(APIDefs)APIDefs->GUI_SendAlert("Stance context could not be preserved; draft unchanged.");
-            }else{g_EditDraft.pets_recorded=true;g_EditDraft.pets_source_slots=std::move(payload);MarkEditDirty();}
+            }else{AlterEgo::LibraryRuntime::Draft().draft.pets_recorded=true;AlterEgo::LibraryRuntime::Draft().draft.pets_source_slots=std::move(payload);MarkEditDirty();}
         }
         if(legend)RenderRevenantContextWarnings(RevenantTypedContext(skillSrc,slots));
     }
@@ -8434,7 +8357,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
         const bool recordedAquatic=AlterEgo::SkillEdit::HasSkillSelection(
             AlterEgo::SkillEdit::WithPaletteBar(AlterEgo::SkillEdit::DisplayBar(skillSrc.aquatic_skills),
                 skillSrc.rev_active_palettes,true,false));
-        if(g_LibEditMode||recordedAquatic){
+        if(AlterEgo::LibraryRuntime::Draft().mode||recordedAquatic){
             RenderSkillSectionHeader(true);
             RenderBuildSkillRow(skillSrc,skillSz,skillEditable,true);
         }
@@ -8444,24 +8367,24 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     ImGui::Spacing();
 
     // Shared equipment layout begins with Weapons and their derived reference.
-    if(g_GearDialogOpen)ImGui::TextDisabled("Save or cancel the gear customization draft first.");
-    RenderBuildGearPanel(g_LibEditMode ? g_EditDraft : build,g_LibEditMode&&g_EditRefsReady&&!g_GearDialogOpen&&
-        AlterEgo::GetInfusionMode(g_EditDraft)!=AlterEgo::InfusionMode::Conflict);
+    if(AlterEgo::LibraryRuntime::Draft().gearDialogOpen)ImGui::TextDisabled("Save or cancel the gear customization draft first.");
+    RenderBuildGearPanel(AlterEgo::LibraryRuntime::Draft().mode ? AlterEgo::LibraryRuntime::Draft().draft : build,AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().refsReady&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&
+        AlterEgo::GetInfusionMode(AlterEgo::LibraryRuntime::Draft().draft)!=AlterEgo::InfusionMode::Conflict);
 
     // One shared footer for Saved and Edit; notes always follow infusion totals.
-    const auto& snapshot = g_LibEditMode ? g_EditDraft : build;
+    const auto& snapshot = AlterEgo::LibraryRuntime::Draft().mode ? AlterEgo::LibraryRuntime::Draft().draft : build;
     RenderSavedInfusionMode(snapshot,
-        g_LibEditMode&&g_EditRefsReady&&!g_GearDialogOpen ? &g_EditDraft : nullptr,
-        {g_InfusionSlotDraft,g_InfusionTotalsDraft,MarkEditDirty});
+        AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().refsReady&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen ? &AlterEgo::LibraryRuntime::Draft().draft : nullptr,
+        {AlterEgo::LibraryRuntime::Draft().infusionSlotDraft,AlterEgo::LibraryRuntime::Draft().infusionTotalsDraft,MarkEditDirty});
     ImGui::Spacing();
     // Use the standard white, regular-size section label in both modes.
     // Editing previously used muted brown and the read-only view compressed
     // the heading into the notes body.
-    if (g_LibEditMode || !build.notes.empty()) {
+    if (AlterEgo::LibraryRuntime::Draft().mode || !build.notes.empty()) {
         ImGui::TextUnformatted("Notes");
-        if (g_LibEditMode) {
+        if (AlterEgo::LibraryRuntime::Draft().mode) {
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-            if (AlterEgo::UI::InputTextMultiline("##edit_notes", g_LibEditNotes, ImVec2(0, 50)))
+            if (AlterEgo::UI::InputTextMultiline("##edit_notes", AlterEgo::LibraryRuntime::Draft().notes, ImVec2(0, 50)))
                 MarkEditDirty();
             if (ImGui::IsItemDeactivatedAfterEdit()) MarkEditDirty();
         } else {
@@ -8804,7 +8727,7 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
     if (librarySelected) {
         AlterEgo::GW2API::LoadBuildLibrary();
         if(AlterEgo::RecordSelection::ById(AlterEgo::GW2API::GetSavedBuilds(),g_LibSelectedId)<0)g_LibSelectedId.clear();
-        g_EditDraftId.clear();
+        AlterEgo::LibraryRuntime::Draft().draftId.clear();
         g_LibDetailsFetched = false;
     }
     if (librarySelected) {
@@ -8849,7 +8772,7 @@ static void RenderLoadoutNameEditor(){
                     API::RenameSavedLoadout(g_LibNameTarget.id,name,g_LibNameTarget.revision);
                 if(ok){
                     if(duplicate){g_LibSelectedId=savedId;g_LibRevealId=savedId;NavigateToLibraryCollection(0);}
-                    g_LibDetailsFetched=false;g_EditDraftId.clear();g_LibNameTarget={};
+                    g_LibDetailsFetched=false;AlterEgo::LibraryRuntime::Draft().draftId.clear();g_LibNameTarget={};
                 }
                 return ok;
             });
@@ -8862,7 +8785,7 @@ static bool OtherLibraryEditorOpen(){
         g_ReferenceEditor.open||g_ReferenceEditor.queued||g_SaveLibDialogOpen||g_NewBuildDialogOpen;
 }
 static bool LibraryDraftOpen(){
-    return g_LibEditMode||g_GearDialogOpen||OtherLibraryEditorOpen()||g_LibShowImport;
+    return AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::LibraryRuntime::Draft().gearDialogOpen||OtherLibraryEditorOpen()||g_LibShowImport;
 }
 
 static void RenderLibraryImportDialog() {
@@ -9174,17 +9097,17 @@ static void RenderBuildLibrary() {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Drag to reorder %s and all its builds. Right-click to create a build.",
                     profession.c_str());
-            if (!g_LibEditMode && ImGui::BeginPopupContextItem("##profession_actions")) {
+            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##profession_actions")) {
                 if (AlterEgo::UI::MenuAction("New",AlterEgo::UI::MenuIcon::New,!OtherLibraryEditorOpen(),"Finish the current Library editor first.")) g_NewBuildProfessionPending = profession;
                 ImGui::EndPopup();
             }
-            if (!g_LibEditMode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
+            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
                 ImGui::SetDragDropPayload("AE_BUILD_GROUP",
                     profession.c_str(), profession.size()+1);
                 ImGui::Text("Move %s (%d builds)", profession.c_str(), group.total);
                 ImGui::EndDragDropSource();
             }
-            if (!g_LibEditMode && ImGui::BeginDragDropTarget()) {
+            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropTarget()) {
                 const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                     "AE_BUILD_GROUP", ImGuiDragDropFlags_AcceptBeforeDelivery |
                                       ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
@@ -9365,11 +9288,11 @@ static void RenderBuildLibrary() {
                 }
             }
 
-            if (clicked && !g_LibEditMode) {
+            if (clicked && !AlterEgo::LibraryRuntime::Draft().mode) {
                 MarkNavigation();g_LibSelectedId=b.id;selectedMatches=true;
                 g_LibDetailsFetched = false;
             }
-            if (!g_LibEditMode && ImGui::BeginPopupContextItem("##build_actions")) {
+            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##build_actions")) {
                 using namespace AlterEgo::UI;
                 LoadoutCreationMenu();ImGui::Separator();
                 if(MenuAction("Edit",MenuIcon::Edit))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,b);
@@ -9385,12 +9308,12 @@ static void RenderBuildLibrary() {
 
             // Drag an item within its own profession only. A completed drop
             // is applied after the preview pane finishes drawing.
-            if (!g_LibEditMode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
+            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
                 ImGui::SetDragDropPayload("AE_BUILD_ITEM", b.id.c_str(), b.id.size() + 1);
                 ImGui::Text("%s", b.name.c_str());
                 ImGui::EndDragDropSource();
             }
-            if (!g_LibEditMode && ImGui::BeginDragDropTarget()) {
+            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropTarget()) {
                 const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                     "AE_BUILD_ITEM", ImGuiDragDropFlags_AcceptBeforeDelivery |
                                      ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
@@ -9420,7 +9343,7 @@ static void RenderBuildLibrary() {
             ImGui::PopID();
         } // profession groups
         if(g_LibRevealId==revealId)g_LibRevealId.clear();
-        if (!g_LibEditMode&&ImGui::BeginPopupContextWindow("##loadout_empty_actions",
+        if (!AlterEgo::LibraryRuntime::Draft().mode&&ImGui::BeginPopupContextWindow("##loadout_empty_actions",
                 ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
             LoadoutCreationMenu();ImGui::EndPopup();
         }
@@ -9467,48 +9390,48 @@ static void RenderBuildLibrary() {
         }
 
         // Inline rename + notes editing
-        if (g_LibEditBuildId != build.id) {
-            g_LibEditBuildId = build.id;
-            g_LibEditName = build.name;
-            g_LibEditNotes = build.notes;
+        if (AlterEgo::LibraryRuntime::Draft().buildId != build.id) {
+            AlterEgo::LibraryRuntime::Draft().buildId = build.id;
+            AlterEgo::LibraryRuntime::Draft().name = build.name;
+            AlterEgo::LibraryRuntime::Draft().notes = build.notes;
             // Exit edit mode when switching to a different build
-            g_LibEditMode = false;
+            AlterEgo::LibraryRuntime::Draft().mode = false;
         }
         // Keep the editor draft in sync with the selected build, but never re-seed
         // while actively editing (that would clobber unsaved changes).
-        if (!g_LibEditMode && g_EditDraftId != build.id) { g_EditDraft = build; g_EditDraftId = build.id; }
+        if (!AlterEgo::LibraryRuntime::Draft().mode && AlterEgo::LibraryRuntime::Draft().draftId != build.id) { AlterEgo::LibraryRuntime::Draft().draft = build; AlterEgo::LibraryRuntime::Draft().draftId = build.id; }
 
         // Build identity and actions never scroll away. Only the detail
         // section below has a scroll bar.
         if(!selectedMatches)ImGui::TextDisabled("Selected Loadout is outside current filters.");
         RenderSavedBuildHeader(build, /*showEditButton=*/true);
-        if(g_LibEditMode&&g_SourceRefreshDraft){
+        if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft){
             ImGui::TextWrapped("Source refresh: proposed changes only. Review this draft before Save.");
-            if(ImGui::CollapsingHeader("Source refresh details"))for(const auto& note:g_SourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
-            if(g_SourceInfusionOffer&&!g_GearDialogOpen&&RenderActionButton("Use guide infusion totals..."))ImGui::OpenPopup("##source_infusion_offer");
+            if(ImGui::CollapsingHeader("Source refresh details"))for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
+            if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&RenderActionButton("Use guide infusion totals..."))ImGui::OpenPopup("##source_infusion_offer");
             if(ImGui::BeginPopup("##source_infusion_offer")){
                 ImGui::TextWrapped("Replace local infusion requirements with these guide-wide terrestrial targets? Slot placement, including aquatic infusions, is removed only on Save.");
-                if(g_SourceInfusionOffer)for(const auto& inf:*g_SourceInfusionOffer){
+                if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer)for(const auto& inf:*AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer){
                     const auto item=AlterEgo::GW2API::GetItemInfo(inf.itemId);
                     ImGui::BulletText("%d x %s (#%u)",inf.count,item?item->name.c_str():"Metadata pending",inf.itemId);
                 }
-                if(g_SourceInfusionOffer&&RenderActionButton("Adopt guide totals")){
-                    if(AlterEgo::SourceRefresh::HasLocalInfusions(g_EditDraft)&&AlterEgo::GetInfusionMode(g_EditDraft)!=AlterEgo::InfusionMode::Totals)
-                        g_InfusionSlotDraft=g_EditDraft;
-                    AlterEgo::SourceRefresh::AdoptInfusions(g_EditDraft,*g_SourceInfusionOffer);
-                    g_InfusionTotalsDraft=g_EditDraft;
-                    g_SourceInfusionOffer.reset();g_SourceRefreshNotes.push_back("Guide infusion targets explicitly selected.");MarkEditDirty();ImGui::CloseCurrentPopup();
+                if(AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer&&RenderActionButton("Adopt guide totals")){
+                    if(AlterEgo::SourceRefresh::HasLocalInfusions(AlterEgo::LibraryRuntime::Draft().draft)&&AlterEgo::GetInfusionMode(AlterEgo::LibraryRuntime::Draft().draft)!=AlterEgo::InfusionMode::Totals)
+                        AlterEgo::LibraryRuntime::Draft().infusionSlotDraft=AlterEgo::LibraryRuntime::Draft().draft;
+                    AlterEgo::SourceRefresh::AdoptInfusions(AlterEgo::LibraryRuntime::Draft().draft,*AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer);
+                    AlterEgo::LibraryRuntime::Draft().infusionTotalsDraft=AlterEgo::LibraryRuntime::Draft().draft;
+                    AlterEgo::LibraryRuntime::Draft().sourceInfusionOffer.reset();AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes.push_back("Guide infusion targets explicitly selected.");MarkEditDirty();ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
             }
         }
-        if (!g_LibEditMode && !build.import_warning.empty()) {
+        if (!AlterEgo::LibraryRuntime::Draft().mode && !build.import_warning.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.76f, 0.38f, 1.0f));
             ImGui::TextWrapped("Import needs review: %s", build.import_warning.c_str());
             ImGui::PopStyleColor();
         }
         ImGui::Separator();
-        if (!g_LibEditMode && !build.source_url.empty()) {
+        if (!AlterEgo::LibraryRuntime::Draft().mode && !build.source_url.empty()) {
             // Fixed-width adjacent actions. Only the URL consumes flexible
             // space; if the pair cannot physically fit beside it, move the
             // entire pair down together rather than resizing either button.
@@ -9551,16 +9474,16 @@ static void RenderBuildLibrary() {
                           ImGuiWindowFlags_AlwaysUseWindowPadding);
         ImGui::PopStyleVar();
 
-        if (g_LibEditMode) {
+        if (AlterEgo::LibraryRuntime::Draft().mode) {
             // Resolve draft reference data for the in-place editors.
-            if (AlterEgo::GW2API::GetProfessionSpecIds(g_EditDraft.profession).empty())
-                AlterEgo::GW2API::FetchProfessionInfoAsync(g_EditDraft.profession);
+            if (AlterEgo::GW2API::GetProfessionSpecIds(AlterEgo::LibraryRuntime::Draft().draft.profession).empty())
+                AlterEgo::GW2API::FetchProfessionInfoAsync(AlterEgo::LibraryRuntime::Draft().draft.profession);
             std::vector<uint32_t> cur = {
-                g_EditDraft.terrestrial_skills.heal,
-                g_EditDraft.terrestrial_skills.utilities[0],
-                g_EditDraft.terrestrial_skills.utilities[1],
-                g_EditDraft.terrestrial_skills.utilities[2],
-                g_EditDraft.terrestrial_skills.elite,
+                AlterEgo::LibraryRuntime::Draft().draft.terrestrial_skills.heal,
+                AlterEgo::LibraryRuntime::Draft().draft.terrestrial_skills.utilities[0],
+                AlterEgo::LibraryRuntime::Draft().draft.terrestrial_skills.utilities[1],
+                AlterEgo::LibraryRuntime::Draft().draft.terrestrial_skills.utilities[2],
+                AlterEgo::LibraryRuntime::Draft().draft.terrestrial_skills.elite,
             };
             std::vector<uint32_t> need;
             for (uint32_t id : cur)
@@ -9574,7 +9497,7 @@ static void RenderBuildLibrary() {
         // Paint the edit-state outline around the fixed viewport instead of
         // inside its scrolling contents. The 12px inner padding above reserves
         // space, so the dashes cannot overlap section labels or input text.
-        if (g_LibEditMode) {
+        if (AlterEgo::LibraryRuntime::Draft().mode) {
             ImVec2 a = ImGui::GetItemRectMin();
             ImVec2 b = ImGui::GetItemRectMax();
             a.x += 2.0f; a.y += 2.0f;
@@ -9590,9 +9513,9 @@ static void RenderBuildLibrary() {
 
         // Deferred: a cancelled brand-new build is removed here, after the preview
         // has finished using `build` (removing it mid-draw would dangle the ref).
-        if (!g_DiscardNewBuildId.empty()) {
-            DiscardProvisionalLoadout(g_DiscardNewBuildId,g_DiscardNewBuildRevision);
-            g_DiscardNewBuildId.clear();
+        if (!AlterEgo::LibraryRuntime::Draft().discardNewBuildId.empty()) {
+            DiscardProvisionalLoadout(AlterEgo::LibraryRuntime::Draft().discardNewBuildId,AlterEgo::LibraryRuntime::Draft().discardNewBuildRevision);
+            AlterEgo::LibraryRuntime::Draft().discardNewBuildId.clear();
         }
     } else {
         g_LibSelectedId.clear();
@@ -9618,7 +9541,7 @@ static void RenderBuildLibrary() {
         ImGui::EndPopup();
     }
     // Post-render insertion avoids invalidating the list's references.
-    if (!g_NewBuildProfessionPending.empty()&&!OtherLibraryEditorOpen()&&!g_LibEditMode) {
+    if (!g_NewBuildProfessionPending.empty()&&!OtherLibraryEditorOpen()&&!AlterEgo::LibraryRuntime::Draft().mode) {
         const std::string profession = g_NewBuildProfessionPending;
         g_NewBuildProfessionPending.clear();
         auto blank = AlterEgo::GW2API::CreateBlankBuild(profession, AlterEgo::GameMode::PvE);
@@ -9626,9 +9549,9 @@ static void RenderBuildLibrary() {
         if (idx >= 0) {
             const auto& updated = AlterEgo::GW2API::GetSavedBuilds();
             SelectLoadoutAt(idx);
-            g_LibEditBuildId = updated[idx].id;
+            AlterEgo::LibraryRuntime::Draft().buildId = updated[idx].id;
             EnterBuildEditMode(updated[idx]);
-            g_EditIsNewBuild = true;
+            AlterEgo::LibraryRuntime::Draft().isNewBuild = true;
             g_LibDetailsFetched = false;
             AlterEgo::GW2API::FetchProfessionInfoAsync(profession);
             AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
@@ -10917,7 +10840,7 @@ static NavigationSnapshot CaptureNavigation() {
     return s;
 }
 static bool EditorNavigationSaving(){
-    return g_EditSavePending||g_EditReviewPending||g_ComponentEditorSaveQueued||g_ReferenceEditor.queued||
+    return AlterEgo::LibraryRuntime::Draft().savePending||AlterEgo::LibraryRuntime::Draft().reviewPending||g_ComponentEditorSaveQueued||g_ReferenceEditor.queued||
         g_LibShowImport; // import remains modal until its async ownership audit is complete
 }
 static bool NavigationBlocked(){
@@ -10939,8 +10862,8 @@ static bool NavigationDraftDirty(){
 }
 static bool DiscardNavigationDrafts(){
     // Commit/removal is deferred until the page has finished rendering.
-    if(g_LibEditMode){
-        if(g_EditIsNewBuild&&!DiscardProvisionalLoadout(g_EditDraftId,g_EditDraftRevision))return false;
+    if(AlterEgo::LibraryRuntime::Draft().mode){
+        if(AlterEgo::LibraryRuntime::Draft().isNewBuild&&!DiscardProvisionalLoadout(AlterEgo::LibraryRuntime::Draft().draftId,AlterEgo::LibraryRuntime::Draft().draftRevision))return false;
         CloseLoadoutDraft();
     }
     g_ComponentEditorOpen=false;g_ComponentSlotOpen=false;g_ComponentGearOpenRequested=false;
@@ -12176,7 +12099,7 @@ void AddonRender() {
         ImGuiTabBar* libraryTabBar = GImGui->CurrentTabBar;
         const ImGuiID previousSelectedTab = libraryTabBar ? libraryTabBar->SelectedTabId : 0;
         ImGuiTabItemFlags libraryFlags = NavigationTabFlags(g_NavigationView,1);
-        if(g_LibEditMode)g_LibraryCollection=0;
+        if(AlterEgo::LibraryRuntime::Draft().mode)g_LibraryCollection=0;
         if (g_SwitchToLibrary) {
             libraryFlags |= ImGuiTabItemFlags_SetSelected;
             g_SwitchToLibrary = false;
@@ -12347,7 +12270,7 @@ void AddonRender() {
                 for(int page=0;page<8;++page)if(next==ImGui::GetID(names[page])){
                     // Creation/import may intentionally enter the new inline
                     // draft from another page; do not cancel its launch.
-                    if(!(page==1&&g_LibEditMode&&g_MainTab!=1&&!ImGui::IsMouseClicked(ImGuiMouseButton_Left))){
+                    if(!(page==1&&AlterEgo::LibraryRuntime::Draft().mode&&g_MainTab!=1&&!ImGui::IsMouseClicked(ImGuiMouseButton_Left))){
                         RequestUserNavigation({page,page==1?0:-1});
                         bar->NextSelectedTabId=bar->SelectedTabId;
                     }
@@ -12618,19 +12541,7 @@ void AddonRender() {
     if(g_WindowVisible)RenderFastLoadConfirmation();else CancelFastLoadUI();
 
     ImGui::End();
-    if (g_EditSavePending) {
-        g_EditSavePending = false;
-        std::string saveError;
-        if (g_LibEditMode && g_EditRefsReady && AlterEgo::GW2API::SaveUnifiedLoadout(g_EditDraft,g_EditSetId,g_EditFashionId,g_EditRefs,g_EditSharedKinds,g_EditDraftRevision,g_EditInheritedRefs,g_EditSharedReferenceKinds,g_SourceRefreshSkillEvidence,g_EditBaselineRefs,&saveError,&g_EditReviewedSkillPlan)) {
-            g_EditDraftId.clear();
-            g_LibEditMode = false; g_EditDirty = false;
-            g_EditIsNewBuild = false;
-            g_GearDialogOpen = false;
-        } else {
-            g_EditError=saveError.empty()?"Could not save Loadout. Check the library revision or component compatibility. Draft retained.":saveError+" Draft retained.";
-            if(APIDefs)APIDefs->GUI_SendAlert(g_EditError.c_str());
-        }
-    }
+    AlterEgo::LibraryRuntime::Draft().CommitPending();
 }
 
 // --- Options/Settings Render ---
