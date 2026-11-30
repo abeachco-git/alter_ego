@@ -94,8 +94,7 @@ Invocation Invoke(Tool tool,std::vector<std::string> args){
     const auto code=tool(static_cast<int>(argv.size()),argv.data());
     return {code,out.str(),err.str()};
 }
-template<class Tool>
-void Run(const fs::path& fixturePath,const std::string& cmake,Tool tool){
+inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(int,char**)){
     TestSupport::ScratchDirectory scratch("ae-native-seed");
     const auto root=scratch.dir;
     const auto fixture=Read(fixturePath);

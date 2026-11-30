@@ -78,7 +78,7 @@ inline Json Fetch(const std::string& path) {
     auto r=ArenaNet::Get(path);
     Background::Checkpoint();
     if(!r.attempted&&!RetrievalAllowed())throw Background::Cancelled{};
-    if(r.status_code!=200)throw std::runtime_error("Public API HTTP "+std::to_string(r.status_code));
+    if(!PublicSource::ResponseStatusForRequest(r.status_code,path))throw std::runtime_error("Public API HTTP "+std::to_string(r.status_code));
     return Untrusted::Parse(r.body,Untrusted::PublicApi);
 }
 inline void CommitUpgrades(const std::string& root,const std::set<uint32_t>& ids,const Json& rows,const Cache::ItemRequestStamps& stamps) {
@@ -212,7 +212,7 @@ inline bool RefreshAdditionalCatalog(const std::string& root,const std::string& 
             auto r=ArenaNet::Get(path);
             attempted=attempted||r.attempted;
             Background::Checkpoint();
-            if(r.status_code!=200)throw std::runtime_error("Additional public API HTTP "+std::to_string(r.status_code));
+            if(!PublicSource::ResponseStatusForRequest(r.status_code,path))throw std::runtime_error("Additional public API HTTP "+std::to_string(r.status_code));
             if(r.body.size()>16u*1024u*1024u)throw std::runtime_error("Additional public response exceeds limit");
             return Untrusted::Parse(r.body,Untrusted::PublicApi);
         },[]{return Cache::ObservationTime();},[]{Background::Checkpoint();});

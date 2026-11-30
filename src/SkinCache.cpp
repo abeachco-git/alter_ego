@@ -241,7 +241,7 @@ namespace Skinventory {
     static std::vector<uint32_t> FetchSkinIdList() {
         const auto response = HttpClient::GetEx("https://api.guildwars2.com/v2/skins");
         AlterEgo::Background::Checkpoint();
-        if(response.status_code<200||response.status_code>=300)
+        if(!AlterEgo::PublicSource::ResponseStatus(response.status_code,false))
             throw std::runtime_error("Skin index HTTP status "+std::to_string(response.status_code));
         try {
             json j = AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::PublicApi);
@@ -260,7 +260,7 @@ namespace Skinventory {
         auto response=HttpClient::GetEx("https://api.guildwars2.com/v2/skins?ids="+query);
         Background::Checkpoint();
         const auto batchLabel="skin batch starting at ID "+std::to_string(ids[start]);
-        if(response.status_code<200||response.status_code>=300)
+        if(!PublicSource::ResponseStatus(response.status_code,true))
             throw std::runtime_error(batchLabel+": HTTP status "+std::to_string(response.status_code));
         json batch;
         try{batch=Untrusted::Parse(response.body,Untrusted::PublicApi);}

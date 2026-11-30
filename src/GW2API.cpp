@@ -1521,9 +1521,8 @@ namespace AlterEgo {
     // =========================================================================
 
     std::string GW2API::HttpGet(const std::string& url,bool* attempted) {
-        if(!attempted)return Skinventory::HttpClient::Get(url);
-        auto response=Skinventory::HttpClient::GetEx(url);*attempted=response.attempted;
-        return response.status_code>=200&&response.status_code<300?std::move(response.body):std::string{};
+        auto response=Skinventory::HttpClient::GetEx(url);if(attempted)*attempted=response.attempted;
+        return PublicSource::ResponseStatusForRequest(response.status_code,url)?std::move(response.body):std::string{};
     }
 
     // --- Batch fetch: items ---

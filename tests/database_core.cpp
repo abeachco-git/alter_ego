@@ -915,6 +915,9 @@ int case_database_core(int, char**) {
         static_assert(AlterEgo::PublicSource::ResponseStatus(206,true));
         static_assert(!AlterEgo::PublicSource::ResponseStatus(206,false));
         static_assert(!AlterEgo::PublicSource::ResponseStatus(429,true));
+        assert(AlterEgo::PublicSource::ResponseStatusForRequest(206,"/v2/achievements?ids=1,2"));
+        assert(AlterEgo::PublicSource::ResponseStatusForRequest(206,"/v2/items?lang=en&ids=all"));
+        assert(!AlterEgo::PublicSource::ResponseStatusForRequest(206,"/v2/achievements?lang=en"));
         auto unlimited=raw;unlimited["id"]=2;unlimited["point_cap"]=-1;
         auto invalidCap=raw;invalidCap["id"]=3;invalidCap["point_cap"]=-2;
         std::map<uint32_t,AD::Ptr> qualified;

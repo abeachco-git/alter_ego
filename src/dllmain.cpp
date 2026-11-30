@@ -2495,7 +2495,7 @@ static void FetchAchNameIndex(bool full = false) {
         size_t planned=0,incompleteBatches=0;
         try {
             const auto reply=Skinventory::HttpClient::GetEx("https://api.guildwars2.com/v2/achievements");
-            if(reply.status_code!=200)throw std::runtime_error("Achievement index HTTP "+std::to_string(reply.status_code));
+            if(!AlterEgo::PublicSource::ResponseStatus(reply.status_code,false))throw std::runtime_error("Achievement index HTTP "+std::to_string(reply.status_code));
             const auto ids=Names::ParseIds(AlterEgo::Untrusted::Parse(reply.body,AlterEgo::Untrusted::PublicApi));
             AlterEgo::Background::Checkpoint();
             std::vector<uint32_t> pending;

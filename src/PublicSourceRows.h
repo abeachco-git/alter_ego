@@ -4,6 +4,7 @@
 #include <set>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <stdexcept>
 #include <type_traits>
 namespace AlterEgo::PublicSource {
@@ -12,6 +13,10 @@ using Json=nlohmann::json;
 // when the server reports partial content. Index responses must be complete.
 inline constexpr bool ResponseStatus(int status,bool definitionBatch){
     return status==200||(definitionBatch&&status==206);
+}
+inline bool ResponseStatusForRequest(int status,std::string_view path){
+    const bool batch=path.find("?ids=")!=std::string_view::npos||path.find("&ids=")!=std::string_view::npos;
+    return ResponseStatus(status,batch);
 }
 struct Normalized {Json rows=Json::array();bool complete=false;std::vector<std::string> issues;};
 // Compare full source objects before any lossy projection. A conflict

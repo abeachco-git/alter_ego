@@ -53,8 +53,7 @@ public:
             const auto stamp=Cache::ReferenceSnapshotTime();
             const auto code=curl_easy_perform(handle_);
             long status=0;curl_easy_getinfo(handle_,CURLINFO_RESPONSE_CODE,&status);
-            if(code==CURLE_OK&&PublicSource::ResponseStatus(static_cast<int>(status),
-                    path.find("&ids=")!=std::string::npos||path.find("?ids=")!=std::string::npos)){
+            if(code==CURLE_OK&&PublicSource::ResponseStatusForRequest(static_cast<int>(status),path)){
                 auto body=Untrusted::Parse(response.body,Untrusted::PublicApi);
                 std::this_thread::sleep_for(std::chrono::milliseconds(350));
                 return {stamp,std::move(body)};

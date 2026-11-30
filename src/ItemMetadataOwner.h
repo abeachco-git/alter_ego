@@ -123,7 +123,7 @@ inline void Fetch(Work& job,Send&& send,Persist&& persist,Adopt&& adopt,
         try{
             auto response=send("/v2/items?ids="+query);
             Background::Checkpoint();attempted=response.attempted;
-            if(response.status_code<200||response.status_code>=300)throw std::runtime_error("Item HTTP status "+std::to_string(response.status_code));
+            if(!PublicSource::ResponseStatus(response.status_code,true))throw std::runtime_error("Item HTTP status "+std::to_string(response.status_code));
             auto raw=Validate(batch,Untrusted::Parse(response.body,Untrusted::PublicApi));
             std::map<uint32_t,std::shared_ptr<const Json>> rows;
             for(auto& row:raw){const auto id=Cache::ReferenceId(row.at("id"));rows.emplace(id,std::make_shared<const Json>(std::move(row)));}
