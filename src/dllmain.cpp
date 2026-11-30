@@ -85,6 +85,7 @@
 #include "AchievementCatalogCache.h"
 #include "AchievementNamesCore.h"
 #include "AchievementDefinitionOwner.h"
+#include "AchievementPresentationCore.h"
 #include "UntrustedInput.h"
 #include "RevisionSnapshot.h"
 #include "WikiFreshness.h"
@@ -541,6 +542,8 @@ static std::vector<AchGroupDef> g_AchGroups;
 static std::unordered_map<uint32_t, AchCategoryDef> g_AchCategories;
 static std::unordered_map<uint32_t, std::shared_ptr<const AchDef>> g_AchDefs;           // cached definitions
 static std::unordered_map<uint32_t, AchProgress> g_AchProgress;  // account progress
+// Share the authenticated owner's immutable snapshot; optimistic browser alerts never mutate it.
+static std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> g_AchVerifiedProgress;
 static std::vector<uint32_t> g_AchPinned;                        // pinned achievement IDs
 static std::unordered_map<uint32_t, std::string> g_AchNameIndex; // id -> name (for search)
 static std::unordered_map<uint32_t, uint32_t> g_AchIdToCategory; // ach id -> category id
@@ -596,6 +599,7 @@ static char g_AchSearchBuf[128] = "";
 static bool g_AchPopoutVisible = false;    // popout tracker window visibility
 static bool g_AchHideEmptyCats = false;    // rail filter: hide categories with no progress data
 static bool g_AchHideCompletedCats = false; // rail filter: hide categories where all achievements are done
+static unsigned g_AchDetailFilters=0; // contextual browser filters, not tracker filters
 static std::unordered_map<uint32_t, bool> g_AchExpandedInPopout; // expanded state per pinned ach
 static bool g_AchShowCompletedSteps = false; // popout: show completed bits/steps
 static std::unordered_set<uint32_t> g_AchExpandedInList; // expanded state per achievement in main list
@@ -1996,6 +2000,7 @@ static bool SaveAchTrackerState() {
         j["show_completed_steps"] = g_AchShowCompletedSteps;
         j["hide_empty_cats"] = g_AchHideEmptyCats;
         j["hide_completed_cats"] = g_AchHideCompletedCats;
+        j["detail_filters"] = g_AchDetailFilters;
         j["selected_group"] = g_AchSelectedGroupId;
         j["selected_category"] = g_AchSelectedCatId;
         j["tree_width"] = g_AchTreeWidth;
@@ -2027,6 +2032,7 @@ static void LoadAchTrackerState() {
         g_AchShowCompletedSteps = j.value("show_completed_steps", !j.value("show_remaining", true));
         g_AchHideEmptyCats = j.value("hide_empty_cats", false);
         g_AchHideCompletedCats = j.value("hide_completed_cats", false);
+        g_AchDetailFilters=j.value("detail_filters",0u)&AlterEgo::AchievementPresentation::AllFilters;
         g_AchSelectedGroupId = j.value("selected_group", "");
         g_AchSelectedCatId = j.value("selected_category", 0u);
         g_AchTreeWidth = j.value("tree_width", 220.0f);
@@ -2439,6 +2445,7 @@ static void SendAchProgressQuery(const std::vector<uint32_t>& ids,bool automatic
         for(auto id:ids)zero(id);
         for(const auto& [catId,cat]:g_AchCategories){(void)catId;for(auto id:cat.achievements)zero(id);}
         for(auto id:g_AchPinned)zero(id);
+        g_AchVerifiedProgress=result.snapshot;
         g_AchProgress=std::move(next);g_AchNeedsInitialFullLoad=false;g_AchManualInitialScan=false;
         g_AchProgressCacheSavedAt=result.snapshot->fetchedAt;g_AchProgressLoadedSnapshotAt=result.snapshot->fetchedAt;
         g_LastAchProgressQuery=std::chrono::steady_clock::now();
@@ -13218,9 +13225,18 @@ static void LoadAchProgress(const std::string& account) {
                          "Achievement progress cache is unreadable; retaining data for recovery");
     }
 
+    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verified;
+    try{
+        auto raw=AlterEgo::Cache::ReadAchievements(root,account,AlterEgo::Cache::AchievementSnapshotKind::Verified);
+        if(raw)verified=std::make_shared<const AlterEgo::Cache::AchievementSnapshot>(std::move(*raw));
+    }catch(...){
+        if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Verified achievement details are unreadable");
+    }
+
     {
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
         g_AchProgress = std::move(restored);
+        g_AchVerifiedProgress=std::move(verified);
         g_AchOptimisticTime.clear();
         g_AchCachedAccount = account;
         g_AchProgressCacheSavedAt = valid ? fetchedAt : 0;
@@ -14642,6 +14658,7 @@ struct AchFrame {
     std::shared_ptr<const AchCatalogFrame> catalog;
     std::shared_ptr<const AchGroupsFrame> groups;
     std::shared_ptr<const decltype(g_AchProgress)> progress;
+    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verifiedProgress;
     uint64_t catalogRevision=0,groupsRevision=0,progressRevision=0;
     std::vector<uint32_t> pinned,activeMain,activeDaily;
     std::string activeEvent;
@@ -14667,6 +14684,7 @@ static AchFrame CaptureAchFrame() {
         return AchGroupsFrame{g_AchGroups,g_AchCategories,g_AchIdToCategory,g_AchHiddenCatIds};
     });
     frame.progress=progress.Acquire(frame.progressRevision,[]{return g_AchProgress;});
+    frame.verifiedProgress=g_AchVerifiedProgress;
     frame.pinned=g_AchPinned;
     frame.activeMain=g_AchActiveMainCatIds;
     frame.activeDaily=g_AchActiveDailyCatIds;
@@ -14674,6 +14692,28 @@ static AchFrame CaptureAchFrame() {
     return frame;
 }
 
+static AlterEgo::AchievementPresentation::Progress VerifiedAchievementDetails(const AchFrame& frame,uint32_t id){
+    using P=AlterEgo::Cache::AchievementProgress;
+    AlterEgo::AchievementPresentation::Progress out;
+    if(!frame.verifiedProgress)return out;
+    const auto it=frame.verifiedProgress->entries.find(id);
+    if(it==frame.verifiedProgress->entries.end())return out;
+    const auto& p=it->second;
+    out.done=p.done;
+    if(p.sourceFields){
+        if(*p.sourceFields&P::Current)out.current=p.current;
+        if(*p.sourceFields&P::Repeated)out.repeated=p.repeated;
+        if(*p.sourceFields&P::Unlocked)out.unlocked=p.unlocked;
+    }
+    return out;
+}
+static bool AchievementMatchesFilters(const AchFrame& frame,uint32_t id){
+    const auto d=frame.catalog->defs.find(id);
+    const auto p=frame.progress->find(id);
+    return AlterEgo::AchievementPresentation::Matches(g_AchDetailFilters,
+        d==frame.catalog->defs.end()?nullptr:d->second.get(),VerifiedAchievementDetails(frame,id),
+        p!=frame.progress->end()&&p->second.done,p!=frame.progress->end());
+}
 static uint32_t FindAchIdByName(const AchFrame& frame,const std::string& name,const std::string& parentName = "") {
     const auto& names=frame.catalog->reverseNames;
     auto it=names.find(name);
@@ -14689,6 +14729,11 @@ static uint32_t FindAchIdByName(const AchFrame& frame,const std::string& name,co
 static uint32_t g_NavAchievementId=0;
 static void ApplyAchievementNavigation(const AchFrame& frame,uint32_t achId) {
     MarkNavigation();g_NavAchievementId=achId;
+    g_AchSearchBuf[0]='\0';
+    // A deliberate exact reveal may clear incompatible filters only.
+    if(!AchievementMatchesFilters(frame,achId))g_AchDetailFilters=0;
+    const auto selectedProgress=frame.progress->find(achId);
+    if(selectedProgress!=frame.progress->end()&&selectedProgress->second.done)g_AchHideCompletedCats=false;
     // Find which category contains this achievement
     auto catIt = frame.groups->idToCategory.find(achId);
     if (catIt != frame.groups->idToCategory.end()) {
@@ -14912,13 +14957,11 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
         if(!description.empty())ImGui::TextWrapped("%s",description.c_str());
         if(!requirement.empty()&&requirement!=description)ImGui::TextWrapped("%s",requirement.c_str());
         using namespace AlterEgo;
-        if(progIt!=frame.progress->end()&&progIt->second.sourceFields&&
-           (*progIt->second.sourceFields&Cache::AchievementProgress::Unlocked)&&!progIt->second.unlocked){
+        const auto evidence=VerifiedAchievementDetails(frame,achId);
+        if(evidence.unlocked&&!*evidence.unlocked){
             ImGui::TextColored(UI::TooltipTitle,"Locked");
             if(def.locked_text&&!def.locked_text->empty())ImGui::TextWrapped("%s",StripGW2Markup(*def.locked_text).c_str());
-        }else if(def.locked_text&&!def.locked_text->empty()&&
-                 (progIt==frame.progress->end()||!progIt->second.sourceFields||
-                  !(*progIt->second.sourceFields&Cache::AchievementProgress::Unlocked))){
+        }else if(def.locked_text&&!def.locked_text->empty()&&!evidence.unlocked){
             ImGui::TextDisabled("Unlock condition");
             ImGui::TextWrapped("%s",StripGW2Markup(*def.locked_text).c_str());
         }
@@ -14939,17 +14982,24 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
         }
         if(def.tiers&&!def.tiers->empty()){
             ImGui::TextDisabled("Achievement tiers");
+            const bool repeatable=AchievementDefinitions::HasFlag(def,"Repeatable");
             for(const auto& tier:*def.tiers){
-                const bool known=progIt!=frame.progress->end();
-                const bool reached=done||(known&&current>=tier.count);
+                const bool completedOnce=!repeatable&&evidence.done.value_or(false);
+                const bool known=completedOnce||evidence.current.has_value();
+                const bool reached=completedOnce||(evidence.current&&*evidence.current>=tier.count);
                 ImGui::TextColored(CompletionTheme::TextColor(reached),"%s %d  /  %d AP",reached?"[x]":known?"[ ]":"[?]",tier.count,tier.points);
+            }
+            const auto points=AchievementPresentation::Calculate(def,evidence);
+            if(points.applicable&&points.total&&*points.total>0){
+                if(points.earned&&points.remaining)
+                    ImGui::TextDisabled("%lld earned  /  %lld remaining  /  %lld AP total",
+                        (long long)*points.earned,(long long)*points.remaining,(long long)*points.total);
+                else ImGui::TextDisabled("%lld AP total; earned/remaining unknown",(long long)*points.total);
             }
         }
         if(AchievementDefinitions::HasFlag(def,"Repeatable")){
             ImGui::TextDisabled("Repeatable");
-            if(progIt!=frame.progress->end()&&progIt->second.sourceFields&&
-               (*progIt->second.sourceFields&Cache::AchievementProgress::Repeated))
-                ImGui::Text("Repetitions: %d",progIt->second.repeated);
+            if(evidence.repeated)ImGui::Text("Repetitions: %d",*evidence.repeated);
             if(def.point_cap&&*def.point_cap>=0)ImGui::Text("Point cap: %d AP",*def.point_cap);
         }
         if(def.rewards&&!def.rewards->empty()){
@@ -15187,13 +15237,17 @@ static void RenderAchievements() {
         }
 
         // Refresh local search results when names or category visibility change.
-        static uint64_t s_achSearchCatalogGen = 0, s_achSearchGroupsGen = 0;
+        static uint64_t s_achSearchCatalogGen = 0, s_achSearchGroupsGen = 0,s_achSearchProgressGen=0;
+        static unsigned s_achSearchFilters=0;
         static std::string s_achSearchCache;
         static std::vector<uint32_t> s_achSearchResults;
         static bool s_achSearchTruncated = false;
 
         {
-            if (s_achSearchCache != query || s_achSearchCatalogGen != frame.catalogRevision || s_achSearchGroupsGen != frame.groupsRevision) {
+            if (s_achSearchCache != query || s_achSearchCatalogGen != frame.catalogRevision ||
+                s_achSearchGroupsGen != frame.groupsRevision||s_achSearchFilters!=g_AchDetailFilters||
+                (g_AchDetailFilters&&s_achSearchProgressGen!=frame.progressRevision)) {
+            s_achSearchFilters=g_AchDetailFilters;s_achSearchProgressGen=frame.progressRevision;
             s_achSearchCache = query;
             s_achSearchCatalogGen = frame.catalogRevision;
             s_achSearchGroupsGen = frame.groupsRevision;
@@ -15205,6 +15259,7 @@ static void RenderAchievements() {
                     // Skip achievements from hidden groups (e.g. Character Adventure Guide)
                     auto catIt = frame.groups->idToCategory.find(id);
                     if (catIt != frame.groups->idToCategory.end() && frame.groups->hiddenCats.count(catIt->second)) continue;
+                    if(!AchievementMatchesFilters(frame,id))continue;
                     s_achSearchResults.push_back(id);
                     if (s_achSearchResults.size() >= 50) {
                         s_achSearchTruncated = true;
@@ -15215,6 +15270,7 @@ static void RenderAchievements() {
             }
         }
 
+        if(g_AchDetailFilters)ImGui::TextDisabled("Filtered results (known data only)");
         AlterEgo::UI::BeginChild("AchSearchResults", ImVec2(0, 0), true);
         for (uint32_t id : s_achSearchResults) {
             // Show category hint
@@ -15538,6 +15594,26 @@ static void RenderAchievements() {
                         std::string cleanDesc = StripGW2Markup(catIt->second.description);
                         ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s", cleanDesc.c_str());
                     }
+                    // Recompute selected-category AP totals only on snapshot/selection changes.
+                    static uint32_t lastCategory=0;
+                    static uint64_t lastCatalog=0,lastProgress=0,lastGroups=0;
+                    static AlterEgo::AchievementPresentation::CategoryPoints summary;
+                    if(lastCategory!=g_AchSelectedCatId||lastCatalog!=frame.catalogRevision||
+                       lastProgress!=frame.progressRevision||lastGroups!=frame.groupsRevision){
+                        lastCategory=g_AchSelectedCatId;lastCatalog=frame.catalogRevision;
+                        lastProgress=frame.progressRevision;lastGroups=frame.groupsRevision;
+                        summary={};
+                        for(auto id:catIt->second.achievements){
+                            const auto def=frame.catalog->defs.find(id);
+                            summary.Add(def==frame.catalog->defs.end()?nullptr:def->second.get(),VerifiedAchievementDetails(frame,id));
+                        }
+                    }
+                    if(summary.total>0||summary.unknown){
+                        if(summary.unknown)ImGui::TextDisabled("Known remaining AP: %lld  (%zu unresolved)",(long long)summary.remaining,summary.unknown);
+                        else ImGui::TextDisabled("Remaining AP: %lld / %lld",(long long)summary.remaining,(long long)summary.total);
+                        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Definition-based lifetime AP for this category. Unresolved and daily/weekly/monthly entries are excluded; this is not a guarantee of availability.");
+                    }
+                    if(g_AchDetailFilters)ImGui::TextDisabled("Filtered results (known data only)");
                     ImGui::Separator();
                     catHeaderH = ImGui::GetCursorPosY() - startY;
                 }
@@ -15564,10 +15640,12 @@ static void RenderAchievements() {
                             auto pit = (*frame.progress).find(achId);
                             if (pit != (*frame.progress).end() && pit->second.done) continue;
                         }
+                        if(!AchievementMatchesFilters(frame,achId))continue;
                         ++visibleAchievements;
                         RenderAchEntry(frame,achId,true);
                     }
-                    if (g_AchHideCompletedCats && visibleAchievements == 0)
+                    if(visibleAchievements==0&&g_AchDetailFilters)ImGui::TextDisabled("No matching achievements.");
+                    else if (g_AchHideCompletedCats && visibleAchievements == 0)
                         ImGui::TextDisabled("All achievements in this category completed.");
                 }
             } else {
@@ -16458,7 +16536,7 @@ static void PollAchievementCachePersistence() {
         if (g_AchProgressDirty && !g_AchCachedAccount.empty())
             SaveAchProgress(g_AchCachedAccount);
         if(!account.empty())LoadAchProgress(account);
-        else {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);g_AchProgress.clear();g_AchOptimisticTime.clear();g_AchCachedAccount.clear();g_AchProgressCacheSavedAt=0;g_AchProgressLoadedSnapshotAt=0;g_AchProgressDirty=false;++g_AchProgressGen;}
+        else {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);g_AchProgress.clear();g_AchVerifiedProgress.reset();g_AchOptimisticTime.clear();g_AchCachedAccount.clear();g_AchProgressCacheSavedAt=0;g_AchProgressLoadedSnapshotAt=0;g_AchProgressDirty=false;++g_AchProgressGen;}
         {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);g_AchSwitchingAccount=false;}
 
         // Responses/retries issued for the old account must not update the new
@@ -17998,6 +18076,21 @@ void AddonRender() {
                     g_AchHideCompletedCats = !g_AchHideCompletedCats;
                     SaveAchTrackerState();
                     chosen = true;
+                }
+                ImGui::Separator();
+                using namespace AlterEgo::AchievementPresentation;
+                const std::pair<unsigned,const char*> filters[]={
+                    {Incomplete,"Incomplete"},{InProgress,"In progress"},{Mastery,"Awards mastery points"},
+                    {Title,"Awards a title"},{Item,"Awards items"},{Repeatable,"Repeatable"},
+                    {Locked,"Locked"},{RemainingAP,"Has remaining AP"}
+                };
+                for(const auto& [flag,label]:filters){
+                    if(ImGui::MenuItem(label,nullptr,(g_AchDetailFilters&flag)!=0)){
+                        g_AchDetailFilters^=flag;SaveAchTrackerState();chosen=true;
+                    }
+                }
+                if(g_AchDetailFilters&&ImGui::MenuItem("Clear achievement filters")){
+                    g_AchDetailFilters=0;SaveAchTrackerState();chosen=true;
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Refresh Achievement Definitions", nullptr, false, !g_AchNameIndexFetching.load())) {

@@ -1,5 +1,6 @@
 #include "../src/AchievementNamesCore.h"
 #include "../src/AchievementDefinitionCore.h"
+#include "../src/AchievementPresentationCore.h"
 #include <cassert>
 #include <map>
 using namespace AlterEgo::AchievementNames;
@@ -101,5 +102,28 @@ int case_achievement_names(int,char**) {
     auto sparse=source;sparse.erase("rewards");sparse.erase("point_cap");sparse.erase("locked_text");
     auto missing=DecodeStored(EncodeObservation(ParseApi(sparse),sparse));
     assert(!missing.rewards&&!missing.point_cap&&!missing.locked_text);
+    namespace AP=AlterEgo::AchievementPresentation;
+    auto ordinary=disk;ordinary.flags.clear();
+    AP::Progress evidence;evidence.done=false;evidence.current=1;
+    auto points=AP::Calculate(ordinary,evidence);
+    assert(points.earned==2&&points.remaining==3&&points.total==5);
+    assert(AP::Calculate(ordinary,{}).remaining==std::nullopt);
+    evidence.done=true;evidence.current.reset();
+    assert(AP::Calculate(ordinary,evidence).earned==5);
+    evidence.done=false;evidence.current=1;evidence.repeated=2;
+    auto repeat=disk;repeat.point_cap=12;
+    points=AP::Calculate(repeat,evidence);
+    assert(points.earned==12&&points.remaining==0&&points.total==12);
+    repeat.point_cap=-1;
+    assert(!AP::Calculate(repeat,evidence).remaining);
+    repeat.flags.push_back("Weekly");
+    assert(!AP::Calculate(repeat,evidence).applicable);
+    evidence.unlocked=false;
+    assert(AP::Matches(AP::Mastery|AP::Item|AP::Locked|AP::RemainingAP,&ordinary,evidence,false,true));
+    assert(!AP::Matches(AP::Locked,&ordinary,{},false,true));
+    assert(!AP::Matches(AP::Title,&ordinary,evidence,false,true));
+    assert(!AP::Matches(AP::RemainingAP,nullptr,evidence,false,true));
+    AP::CategoryPoints category;category.Add(&ordinary,evidence);category.Add(nullptr,{});category.Add(&repeat,evidence);
+    assert(category.known==1&&category.unknown==1&&category.recurring==1&&category.remaining==3);
     return 0;
 }

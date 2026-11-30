@@ -63,7 +63,7 @@ static NavigationSnapshot CaptureNavigation(bool withScroll=true) {
             }
             break;
         case 4:s.id=g_AchSelectedGroupId;s.record=g_AchSelectedCatId;s.achievement=g_NavAchievementId;
-            s.search=g_AchSearchBuf;s.first=g_AchHideEmptyCats;s.other=g_AchHideCompletedCats;break;
+            s.search=g_AchSearchBuf;s.first=g_AchHideEmptyCats;s.other=g_AchHideCompletedCats;s.sort=int(g_AchDetailFilters);break;
         case 7:s.inventory=AlterEgo::NativeAccounts::CaptureInventoryNavigation();s.record=s.inventory.item;s.kind=s.inventory.currency?"currency":"item";s.second=s.inventory.group;break;
         case 5:s.character=g_LibCompareSelection;s.manual=g_LibCompareSavedManual;
             if(s.manual)s.second=g_LibCompareBuildId;
@@ -162,6 +162,7 @@ static void RestoreNavigation(const NavigationSnapshot& s){
             const bool changed=g_AchSelectedCatId!=s.record;
             g_AchSelectedCatId=s.record;g_AchSelectedGroupId=s.id;g_NavAchievementId=s.achievement;
             g_AchHideEmptyCats=s.first;g_AchHideCompletedCats=s.other;
+            g_AchDetailFilters=unsigned(s.sort)&AlterEgo::AchievementPresentation::AllFilters;
             snprintf(g_AchSearchBuf,sizeof(g_AchSearchBuf),"%s",s.search.c_str());
             if(s.achievement){g_AchExpandedInList.insert(s.achievement);g_AchNavigateToId=s.achievement;}
             else g_AchNavigateToId=0;
