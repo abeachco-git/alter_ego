@@ -340,11 +340,11 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     }
     const auto empty=root/"no-seed";
     Check(InstallSuppliedSeed(empty)==InstallResult::Absent&&!fs::exists(empty/"cache"/"public.db"),"Absent seed must allow owner creation");
-    const auto invalid=root/"invalid-install";
-    fs::create_directories(invalid/"public-seed");
-    Write(invalid/"public-seed"/"public.db","not sqlite");
-    Check(InstallSuppliedSeed(invalid)==InstallResult::Rejected&&!fs::exists(invalid/"cache"/"public.db"),"Invalid seed installed");
-    Check(fs::is_empty(invalid/"cache"),"Failed stage retained");
+    const auto invalidInstall=root/"invalid-install";
+    fs::create_directories(invalidInstall/"public-seed");
+    Write(invalidInstall/"public-seed"/"public.db","not sqlite");
+    Check(InstallSuppliedSeed(invalidInstall)==InstallResult::Rejected&&!fs::exists(invalidInstall/"cache"/"public.db"),"Invalid seed installed");
+    Check(fs::is_empty(invalidInstall/"cache"),"Failed stage retained");
     const auto interrupted=root/"cancel-install";
     fs::create_directories(interrupted/"public-seed");
     fs::copy_file(full/"public.db",interrupted/"public-seed"/"public.db");
@@ -361,7 +361,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     const auto source=output/"public.db",sourceManifest=output/"manifest.json";
     const auto manifestHash=IndependentHash(cmake,sourceManifest,root);
     Check(Invoke(tool,{"--verify-db",source.u8string()}).code==0,"Standalone verification failed");
-    Check(Invoke(tool,{"--verify-db",(invalid/"public-seed"/"public.db").u8string()}).code!=0,"Invalid SQLite admitted");
+    Check(Invoke(tool,{"--verify-db",(invalidInstall/"public-seed"/"public.db").u8string()}).code!=0,"Invalid SQLite admitted");
     const auto foreign=root/"foreign.db";fs::copy_file(source,foreign);
     {Sql db(foreign,true);db.Exec("PRAGMA application_id=0");}
     Check(Invoke(tool,{"--verify-db",foreign.u8string()}).code!=0,"Foreign SQLite admitted");
