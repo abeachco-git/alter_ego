@@ -574,6 +574,12 @@ int case_database_core(int, char**) {
         assert(P::ReferenceNeedsRefresh(skillStamp,true,101,true,false));
         assert(!P::LegendSkillCovered(skillStamp,skillStamp,true));
         assert(!P::LegendSkillCovered(skillStamp,skillStamp+1,false));
+        assert(P::LegendSkillUsable(skillStamp,skillStamp,true,false));
+        assert(P::LegendSkillUsable(skillStamp,skillStamp+1,true,true));
+        assert(!P::LegendSkillUsable(skillStamp,skillStamp,true,true));
+        assert(!P::LegendSkillUsable(0,0,false,true));
+        auto partialLegends=P::NormalizeLegends(P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500},{"id":"Legend9","code":9,"swap":501}])"),P::Json::parse(R"([{"id":500,"name":"Invocation"}])"));
+        assert(!partialLegends.complete&&partialLegends.rows.size()==1&&partialLegends.rows[0]["id"]=="Legend8");
         assert(P::LegendSkillCovered(skillStamp,skillStamp+1,true));
         bool missingSwap=false;
         try{(void)P::ParseLegends(P::Json::parse(R"([{"id":"Legend8","code":8,"swap":500}])"),P::Json::array());}

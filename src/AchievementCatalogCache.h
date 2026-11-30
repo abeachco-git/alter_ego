@@ -191,6 +191,10 @@ inline Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_
 inline Json StoreGroupObservation(Database::Connection& db,const Json& incoming,int64_t stamp,bool complete,bool localWins=false){
     auto prior=ReadCatalogRows(db,AchievementDataset::Groups,0);
     auto projected=complete&&!localWins?incoming:AchievementNames::MergeGroupProjection(prior,incoming,localWins);
+    if(complete&&localWins){
+        for(const auto& group:projected.at("groups"))for(const auto& category:group.at("categories"))
+            if(!projected.at("categories").contains(std::to_string(AchievementNames::Id(category))))complete=false;
+    }
     WriteCatalogRows(db,AchievementDataset::Groups,projected);
     if(complete){
         auto q=db.Prepare("INSERT INTO reference_freshness VALUES('ach_groups',?) ON CONFLICT(dataset) DO UPDATE SET saved_at=excluded.saved_at");

@@ -284,6 +284,9 @@ inline bool LegendSkillNeedsRefresh(int64_t stamp,bool complete,int64_t now,bool
 inline bool LegendSkillCovered(int64_t baseline,int64_t observed,bool complete){
     return complete&&observed>baseline&&observed>0;
 }
+inline bool LegendSkillUsable(int64_t baseline,int64_t observed,bool complete,bool requested){
+    return complete&&observed>0&&(!requested||LegendSkillCovered(baseline,observed,complete));
+}
 inline std::vector<Pet> ParsePets(const Json& rows) {
     if(!rows.is_array()||rows.empty())throw std::runtime_error("Empty pet catalog");
     std::set<uint32_t> seen;std::vector<Pet> out;

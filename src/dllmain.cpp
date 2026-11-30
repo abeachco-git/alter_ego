@@ -2223,7 +2223,10 @@ static void FetchAchGroups(bool manual) {
             }
             const auto categoryIds=tryGet("categories");
             const auto categoryRows=tryGet("categories?ids=all");
-            const auto normalized=Names::NormalizeGroupCatalog(groupIds,groupRows,categoryIds,categoryRows);
+            const auto gi=Names::GroupIndex<std::string>(groupIds,Names::GroupId);
+            const auto ci=Names::GroupIndex<uint32_t>(categoryIds,Names::Id);
+            const bool stable=gi&&ci&&gi==Names::GroupIndex<std::string>(tryGet("groups"),Names::GroupId)&&ci==Names::GroupIndex<uint32_t>(tryGet("categories"),Names::Id);
+            const auto normalized=Names::NormalizeGroupCatalog(groupIds,groupRows,categoryIds,categoryRows,stable);
             nlohmann::json projected;
             AlterEgo::Background::Checkpoint();
             if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected))

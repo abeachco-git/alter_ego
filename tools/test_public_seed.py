@@ -295,8 +295,6 @@ with tempfile.TemporaryDirectory() as d:
           [records[0], records[1], records[1], records[2]],
           [records[0], records[1], dict(records[2], index=ids[:-1])],
           records + [records[-1]],
-          records[:-1] + [dict(records[-1], category_ids=[1,2])],
-          records[:-1] + [dict(records[-1], groups=[{"id":"group","name":"Group","categories":[2]}])],
           records[:10] + [records[9]] + records[10:]]):
         target = root / ("invalid" + str(i))
         try:

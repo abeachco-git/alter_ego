@@ -1841,7 +1841,7 @@ namespace AlterEgo {
         auto rows=json::array();
         for(const auto& [id,e]:final){
             const bool requested=std::find(needed.begin(),needed.end(),id)!=needed.end();
-            if(!complete(e)||(requested&&!PublicCatalog::LegendSkillCovered(before.at(id).stamp,e.stamp,true)))continue;
+            if(!PublicCatalog::LegendSkillUsable(before.at(id).stamp,e.stamp,complete(e),requested))continue;
             rows.push_back({{"id",id},{"name",e.skill->name},{"icon",e.skill->icon_url}});
         }
         return rows;
