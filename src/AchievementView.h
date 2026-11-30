@@ -2,6 +2,7 @@
 // Runtime-only achievement presentation. No acquisition or storage ownership.
 #include "AchievementPresentationCore.h"
 #include "CacheDatabase.h"
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -63,6 +64,14 @@ struct State {
     bool showCompletedSteps=false;
     std::unordered_set<uint32_t> expandedInList;
     uint32_t navigateToId=0;
+    std::string selectedGroupId;
+    uint32_t selectedCatId=0;
+    char search[128]="";
+    bool popoutVisible=false,hideEmptyCats=false,hideCompletedCats=false;
+    unsigned detailFilters=0;
+    std::unordered_map<uint32_t,bool> expandedInPopout;
+    float treeWidth=220.0f,pinnedHeight=200.0f,treeScrollY=0.0f,listScrollY=0.0f;
+    bool restoreScroll=false;
 };
 struct Context {
     State& state;
@@ -73,8 +82,20 @@ struct Context {
     void (*openInventory)(uint32_t);
     void (*openSkin)(uint32_t);
     std::string (*account)();
+    const std::atomic<bool>& nameIndexReady;
+    const std::atomic<bool>& nameIndexFetching;
+    const std::atomic<bool>& categoryFetching;
+    const std::atomic<bool>& progressFetching;
+    bool (*savePreferences)();
+    void (*selectCategory)(uint32_t,const std::string&);
+    void (*movePin)(uint32_t,uint32_t);
+    void (*popoutDemand)(bool);
+    void (*refreshPinned)();
 };
 AchievementPresentation::Progress VerifiedAchievementDetails(const AchFrame& frame,uint32_t id);
+bool MatchesFilters(unsigned filters,const AchFrame& frame,uint32_t id);
+void RenderBrowser(const Context& view,const AchFrame& frame);
+void RenderPopout(const Context& view,const AchFrame& frame);
 void AchievementNameContextMenu(const std::string& name);
 void RenderAchievementObjective(const Context& view,const AchFrame& frame,const AchDef& def,size_t ordinal,bool compact);
 void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId,bool showPinButton);

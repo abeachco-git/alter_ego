@@ -556,8 +556,7 @@ static std::string g_AchNameIndexStatus, g_AchNameIndexError; // guarded by g_Ac
 static std::atomic<bool> g_AchNameIndexFetching{false};
 static std::string g_AchStatusMsg;
 
-static std::string g_AchSelectedGroupId;   // currently selected group UUID
-static uint32_t g_AchSelectedCatId = 0;    // currently selected category ID
+static AlterEgo::AchievementView::State g_AchView;
 static std::atomic<bool> g_AchCatFetching{false};      // fetching defs for selected category
 static std::atomic<bool> g_AchProgressFetching{false}; // fetching account progress
 static std::atomic<uint64_t> g_AchRequestGeneration{0};
@@ -589,18 +588,6 @@ static long long NowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 static std::atomic<uint64_t> g_AchProgressGen{0};      // incremented when progress updates, triggers popout cache rebuild
-static char g_AchSearchBuf[128] = "";
-static bool g_AchPopoutVisible = false;    // popout tracker window visibility
-static bool g_AchHideEmptyCats = false;    // rail filter: hide categories with no progress data
-static bool g_AchHideCompletedCats = false; // rail filter: hide categories where all achievements are done
-static unsigned g_AchDetailFilters=0; // contextual browser filters, not tracker filters
-static std::unordered_map<uint32_t, bool> g_AchExpandedInPopout; // expanded state per pinned ach
-static AlterEgo::AchievementView::State g_AchView;
-static float g_AchTreeWidth = 220.0f;      // resizable left tree panel width
-static float g_AchPinnedHeight = 200.0f;   // resizable pinned section height
-static float g_AchTreeScrollY = 0.0f;      // saved scroll position of left tree panel
-static float g_AchListScrollY = 0.0f;      // saved scroll position of right list panel
-static bool g_AchRestoreScroll = false;     // flag to restore scroll positions on next frame
 
 // Active special event detection (from /v2/achievements/daily "special" array)
 static std::vector<uint32_t> g_AchActiveMainCatIds;   // main/Historical categories for top of tree
@@ -1978,20 +1965,20 @@ static bool SaveAchTrackerState() {
     {
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
         j["pinned"] = g_AchPinned;
-        j["popout_visible"] = g_AchPopoutVisible;
+        j["popout_visible"] = g_AchView.popoutVisible;
         j["show_completed_steps"] = g_AchView.showCompletedSteps;
-        j["hide_empty_cats"] = g_AchHideEmptyCats;
-        j["hide_completed_cats"] = g_AchHideCompletedCats;
-        j["detail_filters"] = g_AchDetailFilters;
-        j["selected_group"] = g_AchSelectedGroupId;
-        j["selected_category"] = g_AchSelectedCatId;
-        j["tree_width"] = g_AchTreeWidth;
-        j["pinned_height"] = g_AchPinnedHeight;
-        j["tree_scroll_y"] = g_AchTreeScrollY;
-        j["list_scroll_y"] = g_AchListScrollY;
+        j["hide_empty_cats"] = g_AchView.hideEmptyCats;
+        j["hide_completed_cats"] = g_AchView.hideCompletedCats;
+        j["detail_filters"] = g_AchView.detailFilters;
+        j["selected_group"] = g_AchView.selectedGroupId;
+        j["selected_category"] = g_AchView.selectedCatId;
+        j["tree_width"] = g_AchView.treeWidth;
+        j["pinned_height"] = g_AchView.pinnedHeight;
+        j["tree_scroll_y"] = g_AchView.treeScrollY;
+        j["list_scroll_y"] = g_AchView.listScrollY;
 
         nlohmann::json expanded = nlohmann::json::array();
-        for (const auto& [id, exp] : g_AchExpandedInPopout) {
+        for (const auto& [id, exp] : g_AchView.expandedInPopout) {
             if (exp) expanded.push_back(id);
         }
         j["expanded_in_popout"] = expanded;
@@ -2010,24 +1997,24 @@ static void LoadAchTrackerState() {
             g_AchPinned.clear();
             for (const auto& id : j["pinned"]) g_AchPinned.push_back(id.get<uint32_t>());
         }
-        g_AchPopoutVisible = j.value("popout_visible", false);
+        g_AchView.popoutVisible = j.value("popout_visible", false);
         g_AchView.showCompletedSteps = j.value("show_completed_steps", !j.value("show_remaining", true));
-        g_AchHideEmptyCats = j.value("hide_empty_cats", false);
-        g_AchHideCompletedCats = j.value("hide_completed_cats", false);
-        g_AchDetailFilters=j.value("detail_filters",0u)&AlterEgo::AchievementPresentation::AllFilters;
-        g_AchSelectedGroupId = j.value("selected_group", "");
-        g_AchSelectedCatId = j.value("selected_category", 0u);
-        g_AchTreeWidth = j.value("tree_width", 220.0f);
-        g_AchPinnedHeight = j.value("pinned_height", 200.0f);
-        g_AchTreeScrollY = j.value("tree_scroll_y", 0.0f);
-        g_AchListScrollY = j.value("list_scroll_y", 0.0f);
+        g_AchView.hideEmptyCats = j.value("hide_empty_cats", false);
+        g_AchView.hideCompletedCats = j.value("hide_completed_cats", false);
+        g_AchView.detailFilters=j.value("detail_filters",0u)&AlterEgo::AchievementPresentation::AllFilters;
+        g_AchView.selectedGroupId = j.value("selected_group", "");
+        g_AchView.selectedCatId = j.value("selected_category", 0u);
+        g_AchView.treeWidth = j.value("tree_width", 220.0f);
+        g_AchView.pinnedHeight = j.value("pinned_height", 200.0f);
+        g_AchView.treeScrollY = j.value("tree_scroll_y", 0.0f);
+        g_AchView.listScrollY = j.value("list_scroll_y", 0.0f);
         if (j.contains("expanded_in_popout") && j["expanded_in_popout"].is_array()) {
-            g_AchExpandedInPopout.clear();
+            g_AchView.expandedInPopout.clear();
             for (const auto& id : j["expanded_in_popout"]) {
-                g_AchExpandedInPopout[id.get<uint32_t>()] = true;
+                g_AchView.expandedInPopout[id.get<uint32_t>()] = true;
             }
         }
-        if (g_AchSelectedCatId > 0) g_AchRestoreScroll = true;
+        if (g_AchView.selectedCatId > 0) g_AchView.restoreScroll = true;
     } catch (...) {}
 }
 
@@ -2404,7 +2391,7 @@ static void SendAchProgressQuery(const std::vector<uint32_t>& ids,bool automatic
     {
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
         if(account!=g_AchCachedAccount||g_AchProgressFetching)return;
-        if(demand&&!demand->Matches(account,credential.generation,g_AchDemandRevision,g_AchGroupsGeneration,g_AchSelectedCatId))return;
+        if(demand&&!demand->Matches(account,credential.generation,g_AchDemandRevision,g_AchGroupsGeneration,g_AchView.selectedCatId))return;
         if(automatic&&!AlterEgo::NativeProgress::AchievementDue(account,g_AchProgressCacheSavedAt,AchievementRefreshInterval()))return;
         generation=++g_AchRequestGeneration;g_AchProgressFetching=true;g_AchProgressQueryStartMs=NowMs();
         if(categoryId)g_AchCategoryRefreshAt[categoryId]=std::chrono::steady_clock::now();
@@ -12816,7 +12803,7 @@ void AddonUnload() {
     // Do not hold a subsystem lock while waiting (events may reenter synchronously).
     AlterEgo::Callbacks::Runtime().Drain();
     // Preserve a final tracker toggle in settings; do not import or notify during unload.
-    if(g_UiToggles.Take()&2)g_AchPopoutVisible=!g_AchPopoutVisible;
+    if(g_UiToggles.Take()&2)g_AchView.popoutVisible=!g_AchView.popoutVisible;
     (void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();
     // End observation at shutdown, not after a slow HTTP worker joins.
     {std::lock_guard<std::mutex> lock(AlterEgo::CharacterActivity::Mutex());
@@ -14178,34 +14165,27 @@ static AchFrame CaptureAchFrame() {
     return frame;
 }
 
-static bool AchievementMatchesFilters(const AchFrame& frame,uint32_t id){
-    const auto d=frame.catalog->defs.find(id);
-    const auto p=frame.progress->find(id);
-    return AlterEgo::AchievementPresentation::Matches(g_AchDetailFilters,
-        d==frame.catalog->defs.end()?nullptr:d->second.get(),VerifiedAchievementDetails(frame,id),
-        p!=frame.progress->end()&&p->second.done,p!=frame.progress->end());
-}
 
 // Navigate to a specific achievement: find its category, select it, fetch defs, expand it
 static uint32_t g_NavAchievementId=0;
 static void ApplyAchievementNavigation(const AchFrame& frame,uint32_t achId) {
     MarkNavigation();g_NavAchievementId=achId;
-    g_AchSearchBuf[0]='\0';
+    g_AchView.search[0]='\0';
     // A deliberate exact reveal may clear incompatible filters only.
-    if(!AchievementMatchesFilters(frame,achId))g_AchDetailFilters=0;
+    if(!AlterEgo::AchievementView::MatchesFilters(g_AchView.detailFilters,frame,achId))g_AchView.detailFilters=0;
     const auto selectedProgress=frame.progress->find(achId);
-    if(selectedProgress!=frame.progress->end()&&selectedProgress->second.done)g_AchHideCompletedCats=false;
+    if(selectedProgress!=frame.progress->end()&&selectedProgress->second.done)g_AchView.hideCompletedCats=false;
     // Find which category contains this achievement
     auto catIt = frame.groups->idToCategory.find(achId);
     if (catIt != frame.groups->idToCategory.end()) {
         uint32_t catId = catIt->second;
-        if (g_AchSelectedCatId != catId) {
-            g_AchSelectedCatId = catId;
+        if (g_AchView.selectedCatId != catId) {
+            g_AchView.selectedCatId = catId;
             // Find which group owns this category
             for (const auto& group : frame.groups->groups) {
                 for (uint32_t gCatId : group.categories) {
                     if (gCatId == catId) {
-                        g_AchSelectedGroupId = group.id;
+                        g_AchView.selectedGroupId = group.id;
                         break;
                     }
                 }
@@ -14248,12 +14228,42 @@ static void MoveAchPin(uint32_t from,uint32_t to) {
 }
 
 
+// Keep selection, navigation history and refresh admission in the runtime coordinator.
+static void SelectAchievementCategory(uint32_t category,const std::string& group){
+    MarkNavigation();g_NavAchievementId=0;
+    g_AchView.selectedCatId=category;
+    g_AchView.selectedGroupId=group;
+    FetchAchCategoryDefs(category,true);
+}
+static void PollAchievementDemand();
+static void ObserveAchievementPopoutDemand(bool demand){
+    static bool hadDemand=false;
+    if(demand){
+        static auto lastDefinitionCheck=std::chrono::steady_clock::time_point{};
+        const auto now=std::chrono::steady_clock::now();
+        if(!hadDemand||now-lastDefinitionCheck>=std::chrono::seconds(2)){
+            lastDefinitionCheck=now;FetchPinnedAchDefs();
+        }
+        PollAchievementDemand();
+    }
+    hadDemand=demand;
+}
+static void RefreshPinnedAchievementProgress(){
+    std::vector<uint32_t> pinnedCopy;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        pinnedCopy=g_AchPinned;
+    }
+    if(!pinnedCopy.empty())SendAchProgressQuery(pinnedCopy);
+}
+
 // Borrow one render-thread view scope; callbacks keep navigation and pin
 // persistence with their existing coordinator and never escape the frame.
 static AlterEgo::AchievementView::Context MakeAchievementViewContext(){
     return {g_AchView,g_AchTitleNames,g_AchMiniNames,IsAchPinned,ToggleAchPin,
         OpenInventoryItem,[](uint32_t id){RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,id));},
-        GetAchievementCacheAccount};
+        GetAchievementCacheAccount,g_AchNameIndexReady,g_AchNameIndexFetching,g_AchCatFetching,g_AchProgressFetching,
+        SaveAchTrackerState,SelectAchievementCategory,MoveAchPin,ObserveAchievementPopoutDemand,RefreshPinnedAchievementProgress};
 }
 
 // One account-wide tick shared by actual rendered consumers. Never use
@@ -14265,7 +14275,7 @@ static void PollAchievementDemand() {
        !g_AchProgressFetching&&AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready&&
        now-lastCheck>=std::chrono::seconds(2)){
         lastCheck=now;
-        if(IsAchCategoryRefreshDue(g_AchSelectedCatId))SendAchProgressQuery({},true);
+        if(IsAchCategoryRefreshDue(g_AchView.selectedCatId))SendAchProgressQuery({},true);
     }
 }
 
@@ -14323,7 +14333,7 @@ static void RenderAchievements() {
         const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
         uint64_t catalogRevision;
         {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);catalogRevision=g_AchGroupsGeneration;}
-        if(!demand.Matches(account,credential.generation,g_AchDemandRevision,catalogRevision,g_AchSelectedCatId))
+        if(!demand.Matches(account,credential.generation,g_AchDemandRevision,catalogRevision,g_AchView.selectedCatId))
             g_AchCategoryDemand.reset();
         else{
             const auto ids=AchCategoryIds(demand.category);
@@ -14335,14 +14345,14 @@ static void RenderAchievements() {
         }
     }
 
-    AlterEgo::UI::SearchField("achievements", "Search achievements...", g_AchSearchBuf);
+    AlterEgo::UI::SearchField("achievements", "Search achievements...", g_AchView.search);
 
     if (!g_AchGroupsFetched) return;
-    if(AlterEgo::Search::Words(g_AchSearchBuf).empty()&&g_AchSelectedCatId){
+    if(AlterEgo::Search::Words(g_AchView.search).empty()&&g_AchView.selectedCatId){
         static auto lastDefinitionCheck=std::chrono::steady_clock::time_point{};
         const auto now=std::chrono::steady_clock::now();
         if(now-lastDefinitionCheck>=std::chrono::seconds(2)){
-            lastDefinitionCheck=now;RequestCategoryDefinitions(g_AchSelectedCatId,false);
+            lastDefinitionCheck=now;RequestCategoryDefinitions(g_AchView.selectedCatId,false);
         }
     }else g_AchCatFetching=false;
 
@@ -14362,786 +14372,16 @@ static void RenderAchievements() {
     const auto frame=CaptureAchFrame();
     const auto view=MakeAchievementViewContext();
 
-    // Search mode — cached results to avoid iterating 8000+ names every frame
-    const auto achievementSearchWords=AlterEgo::Search::Words(g_AchSearchBuf);
-    bool searchActive = !achievementSearchWords.empty();
-    if (searchActive) {
-        std::string query=AlterEgo::Search::Lower(g_AchSearchBuf);
-
-        if (!g_AchNameIndexReady) {
-            if (g_AchNameIndexFetching) RenderSpinner("Loading search index...");
-            else ImGui::TextDisabled("Achievement names unavailable. Retry from the Achievements menu.");
-            return;
-        }
-
-        // Refresh local search results when names or category visibility change.
-        static uint64_t s_achSearchCatalogGen = 0, s_achSearchGroupsGen = 0,s_achSearchProgressGen=0;
-        static unsigned s_achSearchFilters=0;
-        static std::string s_achSearchCache;
-        static std::vector<uint32_t> s_achSearchResults;
-        static bool s_achSearchTruncated = false;
-
-        {
-            if (s_achSearchCache != query || s_achSearchCatalogGen != frame.catalogRevision ||
-                s_achSearchGroupsGen != frame.groupsRevision||s_achSearchFilters!=g_AchDetailFilters||
-                (g_AchDetailFilters&&s_achSearchProgressGen!=frame.progressRevision)) {
-            s_achSearchFilters=g_AchDetailFilters;s_achSearchProgressGen=frame.progressRevision;
-            s_achSearchCache = query;
-            s_achSearchCatalogGen = frame.catalogRevision;
-            s_achSearchGroupsGen = frame.groupsRevision;
-            s_achSearchResults.clear();
-            s_achSearchTruncated = false;
-
-            for (const auto& [id, name] : frame.catalog->names) {
-                if (AlterEgo::AchievementNames::SearchableName(name) && AlterEgo::Search::Matches(name,achievementSearchWords)) {
-                    // Skip achievements from hidden groups (e.g. Character Adventure Guide)
-                    auto catIt = frame.groups->idToCategory.find(id);
-                    if (catIt != frame.groups->idToCategory.end() && frame.groups->hiddenCats.count(catIt->second)) continue;
-                    if(!AchievementMatchesFilters(frame,id))continue;
-                    s_achSearchResults.push_back(id);
-                    if (s_achSearchResults.size() >= 50) {
-                        s_achSearchTruncated = true;
-                        break;
-                    }
-                }
-            }
-            }
-        }
-
-        if(g_AchDetailFilters)ImGui::TextDisabled("Filtered results (known data only)");
-        AlterEgo::UI::BeginChild("AchSearchResults", ImVec2(0, 0), true);
-        for (uint32_t id : s_achSearchResults) {
-            // Show category hint
-            auto catIt = frame.groups->idToCategory.find(id);
-            if (catIt != frame.groups->idToCategory.end()) {
-                auto catDefIt = frame.groups->categories.find(catIt->second);
-                if (catDefIt != frame.groups->categories.end()) {
-                    ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "[%s]", catDefIt->second.name.c_str());
-                    ImGui::SameLine();
-                }
-            }
-
-            // If we have the full def, render it
-            if (frame.catalog->defs.count(id)) {
-                AlterEgo::AchievementView::RenderAchEntry(view,frame,id,true);
-            } else {
-                auto nameIt = frame.catalog->names.find(id);
-                const auto name=AlterEgo::AchievementNames::DisplayName(id,nameIt!=frame.catalog->names.end()?nameIt->second:std::string{});
-                ImGui::Text("%s",name.c_str());
-                ImGui::SameLine(ImGui::GetContentRegionAvail().x - 30.0f);
-                ImGui::PushID((int)id);
-                bool pinned = IsAchPinned(id);
-                if (pinned) {
-                    if (RenderActionButton("Unpin")) ToggleAchPin(id);
-                } else {
-                    if (RenderActionButton("Pin")) ToggleAchPin(id);
-                }
-                ImGui::PopID();
-                ImGui::Spacing();
-            }
-        }
-        if (s_achSearchTruncated) {
-            ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "... and more (refine your search)");
-        }
-        if (s_achSearchResults.empty()) {
-            ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "No results");
-        }
-        ImGui::EndChild();
+    AlterEgo::AchievementView::RenderBrowser(view,frame);
+}
+static void RenderAchPopout(){
+    if(!g_AchView.popoutVisible||g_CurrentCharName.empty()){
+        ObserveAchievementPopoutDemand(false);
         return;
     }
-
-    // Main layout: left tree + splitter + right list
-    const AlterEgo::UI::SplitPanel split(g_AchTreeWidth,220.f);
-    float availHeight=split.height;
-
-    // Left panel: Group/Category tree
-    AlterEgo::UI::BeginChild("AchTree", ImVec2(split.left, availHeight), true);
-
-    if (g_AchRestoreScroll) {
-        ImGui::SetScrollY(g_AchTreeScrollY);
-    }
-    {
-
-        // Compute (done, total, hasAny) for a category — cached per progress generation
-        struct CatStats { int done; int total; bool hasAny; };
-        static std::unordered_map<uint32_t, CatStats> s_catStats;
-        static uint64_t s_catStatsGen = (uint64_t)-1, s_catGroupsGen = (uint64_t)-1;
-        if (s_catStatsGen != frame.progressRevision || s_catGroupsGen != frame.groupsRevision) {
-            s_catStats.clear();
-            s_catStatsGen = frame.progressRevision;
-            s_catGroupsGen = frame.groupsRevision;
-        }
-        auto getCatStats = [&](uint32_t catId) -> CatStats {
-            auto it = s_catStats.find(catId);
-            if (it != s_catStats.end()) return it->second;
-            CatStats st{0, 0, false};
-            auto catIt = frame.groups->categories.find(catId);
-            if (catIt != frame.groups->categories.end()) {
-                st.total = (int)catIt->second.achievements.size();
-                for (uint32_t aid : catIt->second.achievements) {
-                    auto pit = (*frame.progress).find(aid);
-                    if (pit != (*frame.progress).end()) {
-                        st.hasAny = true;
-                        if (pit->second.done) st.done++;
-                    }
-                }
-            }
-            s_catStats[catId] = st;
-            return st;
-        };
-
-        // Hide fully completed categories only when every achievement's
-        // completion is known. Unknown/partially loaded categories stay visible.
-        auto hideCompletedCategory = [&](uint32_t catId) {
-            if (!g_AchHideCompletedCats) return false;
-            const CatStats stats = getCatStats(catId);
-            return stats.total > 0 && stats.done == stats.total;
-        };
-
-        // Both native tree nodes and native selectables retain their hit targets.
-        // The bounded label reserves the right edge for the same count column.
-        auto drawCountRow = [&](ImVec2 min, ImVec2 max, const std::string& name,
-                                CatStats st, bool selected, ImVec4 textCol) {
-            std::string count;
-            if (st.total > 0) {
-                count = (st.hasAny ? std::to_string(st.done) : "?") +
-                        "/" + std::to_string(st.total);
-            }
-            const bool complete = st.hasAny && st.total > 0 && st.done == st.total;
-            const ImU32 countCol = complete ? AlterEgo::CompletionTheme::kMetaText
-                                   : selected ? IM_COL32(232, 196, 122, 230)
-                                              : IM_COL32(140, 132, 110, 220);
-            if (ImGui::IsItemVisible() &&
-                AlterEgo::UI::DrawBoundedRowLabel(ImGui::GetWindowDrawList(), min, max,
-                    ImGui::ColorConvertFloat4ToU32(textCol), name, count, countCol) &&
-                ImGui::IsItemHovered())
-                AlterEgo::UI::Hint(name.c_str());
-        };
-
-        auto renderGroupRow = [&](const std::string& id, const std::string& name, CatStats st) {
-            const auto origin = ImGui::GetCursorScreenPos();
-            const float right = origin.x + ImGui::GetContentRegionAvail().x - 6.0f;
-            const bool complete = st.hasAny && st.total > 0 && st.done == st.total;
-            const ImVec4 textCol = complete ? AlterEgo::CompletionTheme::TextColor(true)
-                                           : AlterEgo::CompletionTheme::TextColor(false);
-            // Native arrow, keyboard navigation and stable tree ID; only the
-            // bounded text is custom drawn (before any children are submitted).
-            ImGui::PushStyleColor(ImGuiCol_Text, textCol);
-            const bool open = ImGui::TreeNodeEx(id.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "%s", "");
-            ImGui::PopStyleColor();
-            drawCountRow(ImVec2(origin.x + ImGui::GetTreeNodeToLabelSpacing(), origin.y),
-                         ImVec2(right, ImGui::GetItemRectMax().y), name, st, false, textCol);
-            return open;
-        };
-
-        // Render a category row with selection background and the shared count column
-        auto renderCatRow = [&](const AchCategoryDef* cat, const std::string& groupId,
-                                bool isSelected) -> bool {
-            CatStats st = getCatStats(cat->id);
-            bool complete = (st.done == st.total && st.total > 0 && st.hasAny);
-
-            ImGui::PushID((int)cat->id);
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            ImVec2 startPos = ImGui::GetCursorScreenPos();
-            float availW = ImGui::GetContentRegionAvail().x;
-            float rowH = ImGui::GetTextLineHeight() + 4.0f;
-
-            // Active background; keep the label clear of decorative bars.
-            if (isSelected) {
-                ImVec2 bgMin = startPos;
-                ImVec2 bgMax(startPos.x + availW, startPos.y + rowH);
-                dl->AddRectFilled(bgMin, bgMax, IM_COL32(80, 64, 28, 70), 2.0f);
-            }
-
-            ImVec4 textCol = complete
-                ? AlterEgo::CompletionTheme::TextColor(true)
-                : isSelected ? ImVec4(0.95f, 0.85f, 0.55f, 1.0f)
-                             : AlterEgo::CompletionTheme::TextColor(false);
-            // Keep the original native selectable identity and geometry;
-            // suppress its unbounded text in favor of the shared label renderer.
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 0));
-            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
-            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1, 1, 1, 0.04f));
-            bool clicked = ImGui::Selectable(cat->name.c_str(), isSelected, 0, ImVec2(availW, 0));
-            ImGui::PopStyleColor(3);
-
-            drawCountRow(startPos, ImVec2(startPos.x + availW - 6.0f,
-                         startPos.y + ImGui::GetTextLineHeight()),
-                         cat->name, st, isSelected, textCol);
-
-            if (clicked && g_AchSelectedCatId != cat->id) {
-                MarkNavigation();g_NavAchievementId=0;
-                g_AchSelectedCatId = cat->id;
-                g_AchSelectedGroupId = groupId;
-                FetchAchCategoryDefs(cat->id, true);
-            }
-            ImGui::PopID();
-            return true;
-        };
-
-        // Active event — shown at top of tree when a bonus event or festival is active
-        if (!frame.activeMain.empty() || !frame.activeEvent.empty()) {
-            static const std::string kEventGroupId = "__active_event__";
-            bool forceOpenEvent = g_AchRestoreScroll && (g_AchSelectedGroupId == kEventGroupId);
-            if (forceOpenEvent) ImGui::SetNextItemOpen(true);
-            else if (!g_AchRestoreScroll) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-
-            std::string eventLabel = frame.activeEvent.empty() ? "Current Event" : frame.activeEvent;
-            CatStats eventStats{0, 0, false};
-            for (uint32_t catId : frame.activeMain) {
-                auto it = frame.groups->categories.find(catId);
-                if (it == frame.groups->categories.end() || it->second.name.empty() ||
-                    hideCompletedCategory(catId)) continue;
-                const CatStats st = getCatStats(catId);
-                eventStats.done += st.done;
-                eventStats.total += st.total;
-                eventStats.hasAny = eventStats.hasAny || st.hasAny;
-            }
-            if (renderGroupRow(eventLabel, eventLabel, eventStats)) {
-                if (frame.activeMain.empty()) {
-                    // Recognised event with no tracked achievement category (e.g. a
-                    // pure reward-boost event, or one whose category isn't live yet).
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
-                    ImGui::TextWrapped("Bonus rewards event - no tracked achievements.");
-                    ImGui::PopStyleColor();
-                }
-                for (uint32_t catId : frame.activeMain) {
-                    auto it = frame.groups->categories.find(catId);
-                    if (it == frame.groups->categories.end() || it->second.name.empty() ||
-                        hideCompletedCategory(catId)) continue;
-                    renderCatRow(&it->second, kEventGroupId, g_AchSelectedCatId == catId);
-                }
-                ImGui::TreePop();
-            }
-        }
-
-        // Build set of active daily cat IDs for quick lookup
-        std::unordered_set<uint32_t> activeDailySet(frame.activeDaily.begin(), frame.activeDaily.end());
-
-        for (const auto& group : frame.groups->groups) {
-            if (group.name.empty()) continue;
-            if (group.name == "Character Adventure Guide") continue;
-
-            bool isDaily = (group.name == "Daily");
-
-            // Sort categories by order, skipping hidden categories — and aggregate group stats
-            std::vector<const AchCategoryDef*> sortedCats;
-            int grpDone = 0, grpTotal = 0;
-            bool grpHasAny = false;
-            for (uint32_t catId : group.categories) {
-                if (frame.groups->hiddenCats.count(catId)) continue;
-                auto it = frame.groups->categories.find(catId);
-                if (it != frame.groups->categories.end() && !it->second.name.empty() &&
-                    !hideCompletedCategory(catId)) {
-                    sortedCats.push_back(&it->second);
-                    CatStats st = getCatStats(catId);
-                    grpDone += st.done; grpTotal += st.total;
-                    if (st.hasAny) grpHasAny = true;
-                }
-            }
-            // A group with no remaining categories is not useful while the
-            // filter is enabled. Keep Daily active-event categories in mind.
-            bool hasVisibleActiveDaily = false;
-            if (isDaily) {
-                for (uint32_t activeId : frame.activeDaily) {
-                    auto activeIt = frame.groups->categories.find(activeId);
-                    if (activeIt != frame.groups->categories.end() &&
-                        !activeIt->second.name.empty() &&
-                        !hideCompletedCategory(activeId)) {
-                        hasVisibleActiveDaily = true;
-                        break;
-                    }
-                }
-            }
-            if (g_AchHideCompletedCats && sortedCats.empty() && !hasVisibleActiveDaily)
-                continue;
-
-            std::sort(sortedCats.begin(), sortedCats.end(),
-                [](const AchCategoryDef* a, const AchCategoryDef* b) { return a->order < b->order; });
-
-            // Auto-open the saved group using its stable native tree ID.
-            bool forceOpen = g_AchRestoreScroll && (group.id == g_AchSelectedGroupId);
-            if (forceOpen) ImGui::SetNextItemOpen(true);
-            const bool groupOpen = renderGroupRow(group.id, group.name, {grpDone, grpTotal, grpHasAny});
-            if (groupOpen) {
-                // For Daily group: show active event dailies first
-                if (isDaily && !frame.activeDaily.empty()) {
-                    for (uint32_t catId : frame.activeDaily) {
-                        auto it = frame.groups->categories.find(catId);
-                        if (it == frame.groups->categories.end() || it->second.name.empty() ||
-                            hideCompletedCategory(catId)) continue;
-                        renderCatRow(&it->second, group.id, g_AchSelectedCatId == catId);
-                    }
-                }
-
-                for (const auto* cat : sortedCats) {
-                    if (isDaily && activeDailySet.count(cat->id)) continue;
-                    renderCatRow(cat, group.id, g_AchSelectedCatId == cat->id);
-                }
-                ImGui::TreePop();
-            }
-        }
-    }
-    g_AchTreeScrollY = ImGui::GetScrollY();
-    ImGui::EndChild();
-
-    if(split.Divider("##achtree_splitter",g_AchTreeWidth))SaveAchTrackerState();
-
-    // Right panel: split into category list (top) + pinned section (bottom)
-    AlterEgo::UI::BeginChild("##AchRight", ImVec2(0, availHeight), false);
-    {
-        float rightWidth = ImGui::GetContentRegionAvail().x;
-        bool hasPinned = !frame.pinned.empty();
-        float splitterH = hasPinned ? 6.0f : 0.0f;
-
-        // Clamp pinned height
-        if (hasPinned) {
-            float minPinned = 60.0f;
-            float maxPinned = availHeight - 100.0f;
-            g_AchPinnedHeight = (g_AchPinnedHeight < minPinned) ? minPinned : (g_AchPinnedHeight > maxPinned) ? maxPinned : g_AchPinnedHeight;
-        }
-
-        float innerAvail = ImGui::GetContentRegionAvail().y;
-        float spacing = ImGui::GetStyle().ItemSpacing.y;
-        float topHeight = hasPinned ? (innerAvail - g_AchPinnedHeight - splitterH - 2 * spacing) : innerAvail;
-
-        // Top: Fixed category heading + scrollable list
-        float catHeaderH = 0.0f;
-        {
-            if (g_AchSelectedCatId > 0) {
-                auto catIt = frame.groups->categories.find(g_AchSelectedCatId);
-                if (catIt != frame.groups->categories.end()) {
-                    float startY = ImGui::GetCursorPosY();
-                    ImGui::AlignTextToFramePadding();
-                    ImGui::TextColored(ImVec4(0.9f, 0.75f, 0.25f, 1.0f), "%s", catIt->second.name.c_str());
-
-                    // Hide Complete chip — focuses the list on remaining work
-                    {
-                        bool active = g_AchHideCompletedCats;
-                        const char* filterLabel = active ? "Show Complete##list" : "Hide Complete##list";
-                        const float filterWidth = ImGui::CalcTextSize(filterLabel).x
-                            + ImGui::GetStyle().FramePadding.x * 2.0f + 4.0f;
-                        ImGui::SameLine(ImGui::GetContentRegionMax().x - filterWidth - 6.0f);
-                        if (RenderActionButton(filterLabel)) {
-                            g_AchHideCompletedCats = !g_AchHideCompletedCats;
-                            SaveAchTrackerState();
-                        }
-                    }
-
-                    if (!catIt->second.description.empty()) {
-                        std::string cleanDesc = StripGW2Markup(catIt->second.description);
-                        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s", cleanDesc.c_str());
-                    }
-                    // Recompute selected-category AP totals only on snapshot/selection changes.
-                    static uint32_t lastCategory=0;
-                    static uint64_t lastCatalog=0,lastProgress=0,lastGroups=0;
-                    static AlterEgo::AchievementPresentation::CategoryPoints summary;
-                    if(lastCategory!=g_AchSelectedCatId||lastCatalog!=frame.catalogRevision||
-                       lastProgress!=frame.progressRevision||lastGroups!=frame.groupsRevision){
-                        lastCategory=g_AchSelectedCatId;lastCatalog=frame.catalogRevision;
-                        lastProgress=frame.progressRevision;lastGroups=frame.groupsRevision;
-                        summary={};
-                        for(auto id:catIt->second.achievements){
-                            const auto def=frame.catalog->defs.find(id);
-                            summary.Add(def==frame.catalog->defs.end()?nullptr:def->second.get(),VerifiedAchievementDetails(frame,id));
-                        }
-                    }
-                    if(summary.total>0||summary.unknown){
-                        if(summary.unknown)ImGui::TextDisabled("Known remaining AP: %lld  (%zu unresolved)",(long long)summary.remaining,summary.unknown);
-                        else ImGui::TextDisabled("Remaining AP: %lld / %lld",(long long)summary.remaining,(long long)summary.total);
-                        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Definition-based lifetime AP for this category. Unresolved and daily/weekly/monthly entries are excluded; this is not a guarantee of availability.");
-                    }
-                    if(g_AchDetailFilters)ImGui::TextDisabled("Filtered results (known data only)");
-                    ImGui::Separator();
-                    catHeaderH = ImGui::GetCursorPosY() - startY;
-                }
-            }
-        }
-
-        AlterEgo::UI::BeginChild("AchList", ImVec2(rightWidth, topHeight - catHeaderH), true);
-        if (g_AchRestoreScroll) {
-            ImGui::SetScrollY(g_AchListScrollY);
-            g_AchRestoreScroll = false;
-        }
-        {
-
-            if (g_AchSelectedCatId > 0) {
-                auto catIt = frame.groups->categories.find(g_AchSelectedCatId);
-                if (catIt != frame.groups->categories.end()) {
-                    if (g_AchCatFetching) {
-                        RenderSpinner("Loading...", ImVec4(1.0f, 0.85f, 0.0f, 1.0f));
-                    }
-
-                    int visibleAchievements = 0;
-                    for (uint32_t achId : catIt->second.achievements) {
-                        if (g_AchHideCompletedCats) {
-                            auto pit = (*frame.progress).find(achId);
-                            if (pit != (*frame.progress).end() && pit->second.done) continue;
-                        }
-                        if(!AchievementMatchesFilters(frame,achId))continue;
-                        ++visibleAchievements;
-                        AlterEgo::AchievementView::RenderAchEntry(view,frame,achId,true);
-                    }
-                    if(visibleAchievements==0&&g_AchDetailFilters)ImGui::TextDisabled("No matching achievements.");
-                    else if (g_AchHideCompletedCats && visibleAchievements == 0)
-                        ImGui::TextDisabled("All achievements in this category completed.");
-                }
-            } else {
-                ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "Select a category from the left panel");
-            }
-        }
-        g_AchListScrollY = ImGui::GetScrollY();
-        ImGui::EndChild();
-
-        // Horizontal splitter + Pinned section
-        if (hasPinned) {
-            // Draggable horizontal splitter
-            {
-                ImVec2 pos = ImGui::GetCursorScreenPos();
-                ImGui::InvisibleButton("##achpinned_splitter", ImVec2(rightWidth, splitterH));
-                bool hovered = ImGui::IsItemHovered();
-                bool active = ImGui::IsItemActive();
-                if (hovered || active)
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-                if (active) {
-                    float delta = ImGui::GetIO().MouseDelta.y;
-                    if (delta != 0.0f) {
-                        g_AchPinnedHeight -= delta;
-                        float minPinned = 60.0f;
-                        float maxPinned = availHeight - 100.0f;
-                        g_AchPinnedHeight = (g_AchPinnedHeight < minPinned) ? minPinned : (g_AchPinnedHeight > maxPinned) ? maxPinned : g_AchPinnedHeight;
-                    }
-                }
-                if (ImGui::IsItemDeactivated()) {
-                    SaveAchTrackerState();
-                }
-                ImU32 lineCol = (hovered || active)
-                    ? IM_COL32(180, 160, 80, 180)
-                    : IM_COL32(80, 75, 60, 100);
-                float cy = pos.y + splitterH * 0.5f;
-                ImGui::GetWindowDrawList()->AddLine(
-                    ImVec2(pos.x, cy), ImVec2(pos.x + rightWidth, cy), lineCol, 2.0f);
-            }
-
-            // Bottom: Fixed pinned heading + scrollable pinned list
-            float pinnedHeaderH = 0.0f;
-            {
-                float startY = ImGui::GetCursorPosY();
-                ImGui::TextColored(ImVec4(0.9f, 0.75f, 0.25f, 1.0f), "Pinned (%d)", (int)frame.pinned.size());
-                ImGui::Separator();
-                pinnedHeaderH = ImGui::GetCursorPosY() - startY;
-            }
-            AlterEgo::UI::BeginChild("AchPinned", ImVec2(rightWidth, g_AchPinnedHeight - pinnedHeaderH), true);
-            {
-                int pinnedCount = (int)frame.pinned.size();
-                int moveFrom = -1, moveTo = -1;
-                for (int idx = 0; idx < pinnedCount; idx++) {
-                    uint32_t id = frame.pinned[idx];
-                    ImGui::PushID(idx + 90000);
-
-                    // Up/down arrow buttons (drawn triangles)
-                    float btnSize = ImGui::GetFrameHeight();
-                    ImVec4 dimCol(0.5f, 0.5f, 0.5f, 0.3f);
-                    ImVec4 normalCol(0.7f, 0.65f, 0.4f, 1.0f);
-
-                    // Up button
-                    bool canUp = idx > 0;
-                    if (!canUp) ImGui::PushStyleColor(ImGuiCol_Text, dimCol);
-                    if (ImGui::InvisibleButton("##up", ImVec2(btnSize, btnSize)) && canUp) {
-                        moveFrom = idx; moveTo = idx - 1;
-                    }
-                    {
-                        ImVec2 rmin = ImGui::GetItemRectMin();
-                        ImVec2 rmax = ImGui::GetItemRectMax();
-                        float cx = (rmin.x + rmax.x) * 0.5f;
-                        float cy = (rmin.y + rmax.y) * 0.5f;
-                        float hs = btnSize * 0.25f;
-                        ImU32 col = canUp ? (ImGui::IsItemHovered() ? IM_COL32(255, 230, 120, 255) : IM_COL32(180, 165, 100, 255))
-                                          : IM_COL32(128, 128, 128, 80);
-                        ImGui::GetWindowDrawList()->AddTriangleFilled(
-                            ImVec2(cx, cy - hs), ImVec2(cx - hs, cy + hs), ImVec2(cx + hs, cy + hs), col);
-                    }
-                    if (!canUp) ImGui::PopStyleColor();
-
-                    ImGui::SameLine(0, 1);
-
-                    // Down button
-                    bool canDown = idx < pinnedCount - 1;
-                    if (!canDown) ImGui::PushStyleColor(ImGuiCol_Text, dimCol);
-                    if (ImGui::InvisibleButton("##dn", ImVec2(btnSize, btnSize)) && canDown) {
-                        moveFrom = idx; moveTo = idx + 1;
-                    }
-                    {
-                        ImVec2 rmin = ImGui::GetItemRectMin();
-                        ImVec2 rmax = ImGui::GetItemRectMax();
-                        float cx = (rmin.x + rmax.x) * 0.5f;
-                        float cy = (rmin.y + rmax.y) * 0.5f;
-                        float hs = btnSize * 0.25f;
-                        ImU32 col = canDown ? (ImGui::IsItemHovered() ? IM_COL32(255, 230, 120, 255) : IM_COL32(180, 165, 100, 255))
-                                            : IM_COL32(128, 128, 128, 80);
-                        ImGui::GetWindowDrawList()->AddTriangleFilled(
-                            ImVec2(cx, cy + hs), ImVec2(cx - hs, cy - hs), ImVec2(cx + hs, cy - hs), col);
-                    }
-                    if (!canDown) ImGui::PopStyleColor();
-
-                    ImGui::SameLine(0, 4);
-
-                    AlterEgo::AchievementView::RenderAchEntry(view,frame,id,true);
-
-                    ImGui::PopID();
-                }
-                // Apply move after loop
-                if (moveFrom >= 0 && moveTo >= 0 && moveFrom != moveTo) {
-                    MoveAchPin(frame.pinned[moveFrom],frame.pinned[moveTo]);
-                }
-            }
-            ImGui::EndChild();
-        }
-    }
-    ImGui::EndChild(); // ##AchRight
-}
-
-// =========================================================================
-// Achievement Tracker — Popout Window
-// =========================================================================
-
-// Cached display data for the popout — rebuilt only when inputs change
-struct PopoutAchDisplay {
-    uint32_t achId = 0;
-    std::string name;
-    std::string requirement;
-    std::string loadingName;
-    bool hasDef = false;
-    bool done = false;
-    bool hasBits = false;
-    int current = 0;
-    int max = 0;
-    AlterEgo::AchievementDefinitions::Ptr definition;
-};
-
-static std::vector<PopoutAchDisplay> s_popoutCache;
-static std::vector<uint32_t> s_popoutLastPinned;
-static uint64_t s_popoutLastProgressGen = 0, s_popoutLastCatalogGen = 0;
-static bool s_popoutCacheDirty = true;
-
-
-
-static void RebuildPopoutCache(const AchFrame& frame) {
-    // Keep immutable definition references; the shared visible-row helper resolves metadata.
-    s_popoutCache.clear();
-    s_popoutCache.reserve(frame.pinned.size());
-
-    for (uint32_t achId : frame.pinned) {
-        PopoutAchDisplay disp;
-        disp.achId = achId;
-
-        auto defIt = frame.catalog->defs.find(achId);
-        auto progIt = (*frame.progress).find(achId);
-
-        disp.done = (progIt != (*frame.progress).end()) && progIt->second.done;
-        disp.current = (progIt != (*frame.progress).end()) ? progIt->second.current : 0;
-
-        if (defIt != frame.catalog->defs.end()) {
-            const AchDef& def = *defIt->second;
-            disp.hasDef = true;
-            disp.name = def.name;
-            disp.requirement = StripGW2Markup(def.requirement);
-            disp.max = def.max_count > 0 ? def.max_count : ((progIt != (*frame.progress).end()) ? progIt->second.max : 0);
-            disp.hasBits = !def.bits.empty() && !disp.done;
-
-            disp.definition=defIt->second;
-        } else {
-            disp.hasDef = false;
-            auto nameIt = frame.catalog->names.find(achId);
-            disp.loadingName = (nameIt != frame.catalog->names.end()) ? nameIt->second : "";
-        }
-
-        s_popoutCache.push_back(std::move(disp));
-    }
-
-    s_popoutLastPinned = frame.pinned;
-    s_popoutLastProgressGen = frame.progressRevision;
-    s_popoutLastCatalogGen = frame.catalogRevision;
-    s_popoutCacheDirty = false;
-}
-
-static void RenderAchPopout() {
-    static bool s_popoutHadDemand=false;
-    if (!g_AchPopoutVisible || g_CurrentCharName.empty()) {
-        s_popoutHadDemand=false;
-        return;
-    }
-
     const auto frame=CaptureAchFrame();
     const auto view=MakeAchievementViewContext();
-    if (s_popoutCacheDirty || frame.pinned != s_popoutLastPinned ||
-        frame.progressRevision != s_popoutLastProgressGen || s_popoutLastCatalogGen != frame.catalogRevision) {
-        RebuildPopoutCache(frame);
-    }
-
-    ImGui::SetNextWindowSizeConstraints(ImVec2(250, 100), ImVec2(500, 800));
-    const bool rendered=AlterEgo::UI::BeginWindow("Achievement Tracker", &g_AchPopoutVisible,
-                     ImGuiWindowFlags_NoCollapse);
-    const bool demand=rendered&&g_AchPopoutVisible&&!frame.pinned.empty();
-    if(demand){
-        static auto lastDefinitionCheck=std::chrono::steady_clock::time_point{};
-        const auto now=std::chrono::steady_clock::now();
-        if(!s_popoutHadDemand||now-lastDefinitionCheck>=std::chrono::seconds(2)){
-            lastDefinitionCheck=now;FetchPinnedAchDefs();
-        }
-        PollAchievementDemand();
-    }
-    s_popoutHadDemand=demand;
-    if (rendered) {
-
-        // Toolbar
-        ImGui::Checkbox("Show completed steps", &g_AchView.showCompletedSteps);
-        ImGui::SameLine();
-        if (g_AchProgressFetching) {
-            RenderSpinner("", ImVec4(0.95f, 0.85f, 0.55f, 1.0f));
-        } else if (RenderChipButton("Refresh##pop", false)) {
-            std::vector<uint32_t> pinnedCopy;
-            {
-                std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-                pinnedCopy = g_AchPinned;
-            }
-            if (!pinnedCopy.empty()) {
-                SendAchProgressQuery(pinnedCopy);
-            }
-        }
-        ImGui::Separator();
-
-        if (s_popoutCache.empty()) {
-            ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "No pinned achievements");
-            ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Pin achievements from the Achievements tab");
-        }
-
-        // Render from cache — no lock needed. Tighten vertical gap between rows.
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-            ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f));
-        for (int idx = 0; idx < (int)s_popoutCache.size(); idx++) {
-            const auto& disp = s_popoutCache[idx];
-            ImGui::PushID(idx + 80000);
-            ImGui::BeginGroup();
-
-            if (disp.hasDef) {
-                // ===== Compact row (matches main list) =====
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                float rowH = 28.0f;
-                float availRowW = ImGui::GetContentRegionAvail().x;
-                ImVec2 cmin = ImGui::GetCursorScreenPos();
-                ImVec2 cmax(cmin.x + availRowW, cmin.y + rowH);
-
-                bool inProgress = !disp.done && disp.current > 0 && disp.max > 0;
-                ImU32 stateCol = disp.done ? IM_COL32(111, 204, 122, 255)
-                              : inProgress ? IM_COL32(244, 196, 122, 230)
-                                           : IM_COL32(232, 196, 122, 230);
-
-                ImU32 bgCol = disp.done ? IM_COL32(28, 38, 28, 60) : IM_COL32(80, 64, 28, 50);
-                dl->AddRectFilled(cmin, cmax, bgCol, 3.0f);
-                dl->AddRect(cmin, cmax, IM_COL32(0, 0, 0, 130), 3.0f, 0, 1.0f);
-                dl->AddRectFilled(ImVec2(cmin.x, cmin.y + 3),
-                                  ImVec2(cmin.x + 3, cmax.y - 3), stateCol);
-
-                bool expanded = g_AchExpandedInPopout[disp.achId];
-
-                // Reserve right side for unpin button
-                const float unpinW = 18.0f;
-                float rowHitW = availRowW - unpinW - 6.0f;
-
-                ImGui::InvisibleButton("##poprow", ImVec2(rowHitW, rowH));
-                bool rowHovered = ImGui::IsItemHovered();
-                bool rowClicked = ImGui::IsItemClicked();
-                const auto displayName=AlterEgo::AchievementNames::DisplayName(disp.achId,disp.name);
-                if(rowHovered&&disp.hasDef)AlterEgo::UI::DetailTooltip(displayName.c_str(),disp.requirement.c_str());
-                AchievementNameContextMenu(disp.name);
-                if (rowHovered)
-                    dl->AddRect(cmin, cmax, IM_COL32(197, 161, 85, 130), 3.0f, 0, 1.0f);
-                if (rowClicked && disp.hasBits) {
-                    g_AchExpandedInPopout[disp.achId] = !expanded;
-                    SaveAchTrackerState();
-                }
-
-                float padX = 10.0f;
-                float midY = cmin.y + rowH * 0.5f;
-
-                // Progress badge on the right (before unpin)
-                float rightX = cmax.x - unpinW - 6.0f;
-                if (disp.max > 1) {
-                    char progBuf[24];
-                    snprintf(progBuf, sizeof(progBuf), "%d / %d",
-                        disp.done ? disp.max : disp.current, disp.max);
-                    ImVec2 sz = ImGui::CalcTextSize(progBuf);
-                    float bdW = sz.x + 10.0f;
-                    float bdH = 16.0f;
-                    ImVec2 bMin(rightX - bdW, midY - bdH * 0.5f);
-                    ImVec2 bMax(rightX, bMin.y + bdH);
-                    ImU32 bBg, bBorder, bText;
-                    if (disp.done) {
-                        bBg = IM_COL32(40, 60, 40, 180); bBorder = IM_COL32(120, 200, 130, 200);
-                        bText = IM_COL32(160, 220, 170, 255);
-                    } else {
-                        bBg = IM_COL32(0, 0, 0, 110); bBorder = IM_COL32(160, 145, 110, 170);
-                        bText = IM_COL32(220, 210, 180, 240);
-                    }
-                    dl->AddRectFilled(bMin, bMax, bBg, 3.0f);
-                    dl->AddRect(bMin, bMax, bBorder, 3.0f, 0, 1.0f);
-                    dl->AddText(ImVec2(bMin.x + 5.0f, bMin.y + (bdH - sz.y) * 0.5f), bText, progBuf);
-                    rightX = bMin.x - 6.0f;
-                }
-
-                // Title (clipped)
-                float titleX = cmin.x + padX + 4.0f;
-                float titleEndX = rightX - 6.0f;
-                ImU32 titleCol = disp.done
-                    ? IM_COL32(150, 200, 150, 255)
-                    : IM_COL32(245, 220, 150, 255);
-                ImVec2 tSz = ImGui::CalcTextSize(displayName.c_str());
-                dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleEndX, cmax.y), true);
-                dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, displayName.c_str());
-                dl->PopClipRect();
-
-                // 2px progress strip at bottom
-                if (disp.max > 0) {
-                    float frac = disp.done ? 1.0f : (float)disp.current / (float)disp.max;
-                    float stripY = cmax.y - 4.0f;
-                    ImVec2 sMin(cmin.x + 4.0f, stripY);
-                    ImVec2 sMax(cmax.x - 4.0f, stripY + 2.0f);
-                    dl->AddRectFilled(sMin, sMax, IM_COL32(255, 255, 255, 18), 1.0f);
-                    float fillEnd = sMin.x + (sMax.x - sMin.x) * frac;
-                    if (fillEnd > sMin.x)
-                        dl->AddRectFilled(sMin, ImVec2(fillEnd, sMax.y), stateCol, 1.0f);
-                }
-
-                // Shared tracker pin button
-                {
-                    float btnH = 18.0f;
-                    ImGui::SetCursorScreenPos(ImVec2(cmax.x - unpinW - 4.0f, midY - btnH * 0.5f));
-                    if(AlterEgo::UI::PinButton("##popunpin",true,"Pin to tracker","Unpin from tracker",btnH))
-                        ToggleAchPin(disp.achId);
-                }
-
-                ImGui::SetCursorScreenPos(ImVec2(cmin.x, cmax.y + 2.0f));
-
-                if(disp.hasBits&&disp.definition&&g_AchExpandedInPopout[disp.achId]){
-                    ImGui::Indent(12.f);
-                    for(size_t i=0;i<disp.definition->bits.size();++i)AlterEgo::AchievementView::RenderAchievementObjective(view,frame,*disp.definition,i,true);
-                    ImGui::Unindent(12.f);
-                }
-            } else {
-                if (!disp.loadingName.empty()) {
-                    ImGui::Text("%s (loading...)", disp.loadingName.c_str());
-                } else {
-                    ImGui::Text("Achievement %u (loading...)", disp.achId);
-                }
-            }
-            ImGui::EndGroup();
-
-            ImGui::PopID();
-        }
-        ImGui::PopStyleVar();
-    }
-    ImGui::End();
+    AlterEgo::AchievementView::RenderPopout(view,frame);
 }
 
 static void TickAutomaticPublicCatalogs(){
@@ -15571,8 +14811,8 @@ static void RenderAchievementsStatusRow() {
         // Only rebuild public group definitions if they have never been cached.
         if (!g_AchGroupsFetched) FetchAchGroups(true);
         if (g_AchNeedsInitialFullLoad) g_AchManualInitialScan = true;
-        if (g_AchSelectedCatId > 0) {
-            FetchAchCategoryDefs(g_AchSelectedCatId);
+        if (g_AchView.selectedCatId > 0) {
+            FetchAchCategoryDefs(g_AchView.selectedCatId);
         } else {
             std::vector<uint32_t> pinnedCopy;
             {
@@ -15715,7 +14955,7 @@ void AddonRender() {
         g_WindowVisible=!g_WindowVisible;
         if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",g_WindowVisible?"Window shown":"Window hidden");
     }
-    if(toggles&2){g_AchPopoutVisible=!g_AchPopoutVisible;SaveAchTrackerState();}
+    if(toggles&2){g_AchView.popoutVisible=!g_AchView.popoutVisible;SaveAchTrackerState();}
     DefaultFontScope _fontScope(g_FontConfig);
     TickAutomaticPublicCatalogs();
     // Process icon download queue every frame
@@ -17126,13 +16366,13 @@ void AddonRender() {
             if (ImGui::BeginPopup("Achievements menu##ae_main")) {
                 bool chosen = false;
                 const bool hovered = TabDropdownMenuHovered();
-                if (ImGui::MenuItem("Show Popout Tracker", nullptr, g_AchPopoutVisible)) {
-                    g_AchPopoutVisible = !g_AchPopoutVisible;
+                if (ImGui::MenuItem("Show Popout Tracker", nullptr, g_AchView.popoutVisible)) {
+                    g_AchView.popoutVisible = !g_AchView.popoutVisible;
                     SaveAchTrackerState();
                     chosen = true;
                 }
-                if (ImGui::MenuItem("Hide Complete", nullptr, g_AchHideCompletedCats)) {
-                    g_AchHideCompletedCats = !g_AchHideCompletedCats;
+                if (ImGui::MenuItem("Hide Complete", nullptr, g_AchView.hideCompletedCats)) {
+                    g_AchView.hideCompletedCats = !g_AchView.hideCompletedCats;
                     SaveAchTrackerState();
                     chosen = true;
                 }
@@ -17144,12 +16384,12 @@ void AddonRender() {
                     {Locked,"Locked"},{RemainingAP,"Has remaining AP"}
                 };
                 for(const auto& [flag,label]:filters){
-                    if(ImGui::MenuItem(label,nullptr,(g_AchDetailFilters&flag)!=0)){
-                        g_AchDetailFilters^=flag;SaveAchTrackerState();chosen=true;
+                    if(ImGui::MenuItem(label,nullptr,(g_AchView.detailFilters&flag)!=0)){
+                        g_AchView.detailFilters^=flag;SaveAchTrackerState();chosen=true;
                     }
                 }
-                if(g_AchDetailFilters&&ImGui::MenuItem("Clear achievement filters")){
-                    g_AchDetailFilters=0;SaveAchTrackerState();chosen=true;
+                if(g_AchView.detailFilters&&ImGui::MenuItem("Clear achievement filters")){
+                    g_AchView.detailFilters=0;SaveAchTrackerState();chosen=true;
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Refresh Achievement Definitions", nullptr, false, !g_AchNameIndexFetching.load())) {

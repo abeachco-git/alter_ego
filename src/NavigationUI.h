@@ -62,8 +62,8 @@ static NavigationSnapshot CaptureNavigation(bool withScroll=true) {
                 s.category=g_ShopNavigationSource;s.sort=g_ShopNavigationMaxGold;
             }
             break;
-        case 4:s.id=g_AchSelectedGroupId;s.record=g_AchSelectedCatId;s.achievement=g_NavAchievementId;
-            s.search=g_AchSearchBuf;s.first=g_AchHideEmptyCats;s.other=g_AchHideCompletedCats;s.sort=int(g_AchDetailFilters);break;
+        case 4:s.id=g_AchView.selectedGroupId;s.record=g_AchView.selectedCatId;s.achievement=g_NavAchievementId;
+            s.search=g_AchView.search;s.first=g_AchView.hideEmptyCats;s.other=g_AchView.hideCompletedCats;s.sort=int(g_AchView.detailFilters);break;
         case 7:s.inventory=AlterEgo::NativeAccounts::CaptureInventoryNavigation();s.record=s.inventory.item;s.kind=s.inventory.currency?"currency":"item";s.second=s.inventory.group;break;
         case 5:s.character=g_LibCompareSelection;s.manual=g_LibCompareSavedManual;
             if(s.manual)s.second=g_LibCompareBuildId;
@@ -159,11 +159,11 @@ static void RestoreNavigation(const NavigationSnapshot& s){
             }
             g_SkinScrollToSkin=false;break;
         case 4:{
-            const bool changed=g_AchSelectedCatId!=s.record;
-            g_AchSelectedCatId=s.record;g_AchSelectedGroupId=s.id;g_NavAchievementId=s.achievement;
-            g_AchHideEmptyCats=s.first;g_AchHideCompletedCats=s.other;
-            g_AchDetailFilters=unsigned(s.sort)&AlterEgo::AchievementPresentation::AllFilters;
-            snprintf(g_AchSearchBuf,sizeof(g_AchSearchBuf),"%s",s.search.c_str());
+            const bool changed=g_AchView.selectedCatId!=s.record;
+            g_AchView.selectedCatId=s.record;g_AchView.selectedGroupId=s.id;g_NavAchievementId=s.achievement;
+            g_AchView.hideEmptyCats=s.first;g_AchView.hideCompletedCats=s.other;
+            g_AchView.detailFilters=unsigned(s.sort)&AlterEgo::AchievementPresentation::AllFilters;
+            snprintf(g_AchView.search,sizeof(g_AchView.search),"%s",s.search.c_str());
             if(s.achievement){g_AchView.expandedInList.insert(s.achievement);g_AchView.navigateToId=s.achievement;}
             else g_AchView.navigateToId=0;
             if(changed&&s.record)FetchAchCategoryDefs(s.record,true);
