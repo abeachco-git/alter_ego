@@ -130,6 +130,7 @@ set(SOURCES
     src/CharacterDetailView.cpp
     src/LibraryDraft.cpp
     src/LibraryView.cpp
+    src/ComposableView.cpp
     src/SkinCache.cpp
     src/OwnedSkins.cpp
     src/Commerce.cpp
