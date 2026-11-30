@@ -3,6 +3,7 @@
 // their independent owners. Configure once after loading the existing cache.
 #include "AchievementCatalogCache.h"
 #include "AchievementNamesCore.h"
+#include "AutoRefreshPolicy.h"
 #include "AchievementDefinitionCore.h"
 #include "BackgroundWorkers.h"
 #include "HttpClient.h"
@@ -112,6 +113,7 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
 }
 inline Skinventory::HttpResponse SendApi(const std::string& url){return Skinventory::HttpClient::GetEx(url);}
 inline void Request(const std::vector<uint32_t>& ids,bool manual,bool revalidateStale,ApiActivity::Reason reason){
+    if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
     const auto plan=MakePlan(ids,false,revalidateStale);
     auto claim=RefreshEngine::ClaimIds(Cache::AchievementDefinitionWatermark,Ids(plan),manual);
     if(claim->ids.empty())return;

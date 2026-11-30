@@ -32,8 +32,8 @@ int case_section_refresh(int, char**) {
     assert(F::Offset("account/vault/0")<=45);
     {
         namespace P=AlterEgo::AutoRefreshPolicy;
-        const auto oldEnabled=P::Enabled();const auto oldMask=P::GetMask();
-        P::SetEnabled(true);P::SetMask(P::AllMask);
+        const auto oldEnabled=P::PreferenceEnabled();const auto oldAccount=P::AccountAvailable();const auto oldMask=P::GetMask();
+        P::SetAccountAvailable(true);P::SetEnabled(true);P::SetMask(P::AllMask);
         P::RetryIntent automatic,manual{true};
         assert(automatic.Allowed(true,P::Dataset::Vault));
         assert(!automatic.Allowed(false,P::Dataset::Vault));
@@ -48,7 +48,7 @@ int case_section_refresh(int, char**) {
         manual.manual=true;assert(manual.Allowed(true,P::Dataset::Vault));
         P::SetIncluded(P::Dataset::Vault,true);
         manual.EndDemand();assert(manual.Allowed(true,P::Dataset::Vault));
-        P::SetEnabled(oldEnabled);P::SetMask(oldMask);
+        P::SetEnabled(oldEnabled);P::SetAccountAvailable(oldAccount);P::SetMask(oldMask);
     }
     // Ordinary retry is independent of the eligibility predicate. A newer
     // confirmed success supersedes the failed attempt; equal seconds are

@@ -10,8 +10,14 @@ int case_auto_refresh_policy(int, char**) {
     assert(!Enabled());
     assert(!AllowRequest(false));
     assert(AllowRequest(true));
-    SetEnabled(true);
-    assert(Enabled());
+    assert(DefaultEnabled&&!AccountAvailable());
+    SetEnabled(DefaultEnabled);
+    assert(PreferenceEnabled()&&!Enabled()&&!AllowRequest(false)&&PublicNetworkAllowed(true));
+    for(uint32_t i=0;i<static_cast<uint32_t>(Dataset::Count);++i){
+        const auto d=static_cast<Dataset>(i);assert(!Enabled(d)&&!AllowRequest(false,d)&&AllowRequest(true,d));
+    }
+    SetAccountAvailable(true);
+    assert(Enabled()&&PublicNetworkAllowed(false));
     assert(AllowRequest(false));
     assert(AllowRequest(true));
     SetEnabled(false);
@@ -23,7 +29,11 @@ int case_auto_refresh_policy(int, char**) {
     assert(!Enabled(Dataset::Wallet)&&Enabled(Dataset::Bank));
     assert(AllowRequest(true,Dataset::Wallet)&&!AllowRequest(false,Dataset::Wallet));
     SetMask(0xffffffffu);assert(GetMask()==AllMask&&Enabled(Dataset::Wallet));
-    SetEnabled(false);assert(!Enabled(Dataset::Bank)&&Included(Dataset::Bank));
+    SetAccountAvailable(false);assert(PreferenceEnabled()&&!Enabled(Dataset::Bank)&&!PublicNetworkAllowed(false));
+    assert(PublicNetworkAllowed(true)&&AllowRequest(true,Dataset::PublicCatalog));
+    SetAccountAvailable(true);assert(Enabled(Dataset::Bank));
+    SetEnabled(false);assert(!Enabled(Dataset::Bank)&&Included(Dataset::Bank)&&!PublicNetworkAllowed(false));
+    SetAccountAvailable(false);
     {
         using namespace AlterEgo::RefreshEngine;
         auto first=ClaimIds("commerce_item_prices",{11,12,11});assert(first->ids.size()==2);

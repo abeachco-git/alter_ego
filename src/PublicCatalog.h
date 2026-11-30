@@ -106,7 +106,9 @@ inline void RefreshVault(const std::string& root,bool manual) {
 }
 inline bool BeginDataset(const std::string& name,bool manual,bool initialRequired=false) {
     std::lock_guard<std::mutex> lock(stateMutex);
-    if(!manual&&!initialRequired&&!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog))return false;
+    // Missing initial data is not consent to automatic network retrieval.
+    (void)initialRequired;
+    if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return false;
     if(!DatasetDue(*state,name,Now(),manual)||!busy.insert(name).second)return false;
     status[name]="Refreshing...";
     return true;

@@ -355,8 +355,15 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
     }
     catch(...){
         // No registry proof: do not expose the old account/credential view.
-        std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;registryReady=false;
+        std::lock_guard<std::mutex> lock(viewMutex);view=std::move(next);++inventoryGeneration;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
         throw;
+    }
+    // Registry entries are previously validated links. Check actual local key
+    // availability outside registry transactions; blocked links do not qualify.
+    bool usable=false;
+    for(const auto& a:next->accounts){
+        if(next->blockedCredentials.count(a.id)||!a.permissions.count("account"))continue;
+        Secret key(Key(a.id));if(!key.value.empty()){usable=true;break;}
     }
     for(const auto& [account,state]:identityStates)
         if(!identityRosterBlocked.count(account)&&!next->blockedCredentials.count(account)){
@@ -387,7 +394,7 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
             FilterIdentityView(*next);
             std::lock_guard<std::mutex> lock(viewMutex);
             if(replaceMessage){message=msg;messageState=state;}
-            view=std::move(next);++inventoryGeneration;registryReady=true;
+            view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
         });
     }catch(...){
         // A successful link/unlink changes the credential epoch even if the
@@ -397,10 +404,10 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
         if(next&&(view->credentialEpoch!=next->credentialEpoch||!registryReady)){
             next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
             next->inventory=Projection{};next->inventory.privateReadFailed=true;
-            view=std::move(next);++inventoryGeneration;registryReady=true;
+            view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
         }else if(next){
             auto retained=std::make_shared<View>(*view);
-            retained->inventory.privateReadFailed=true;view=std::move(retained);++inventoryGeneration;
+            retained->inventory.privateReadFailed=true;view=std::move(retained);++inventoryGeneration;AutoRefreshPolicy::SetAccountAvailable(usable);
         }
         throw;
     }
@@ -642,20 +649,20 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
                         [&]{return previous.value.empty()?DeleteKey(a.id):SaveKey(a.id,previous.value);});
                 });
             }catch(const CharacterIdentity::CredentialCompensationFailed&){
-                credentialBlocked.insert(a.id);++registryGeneration;
+                credentialBlocked.insert(a.id);AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;
                 InvalidateIdentityProjection(a.id,{},true);
                 try{Publish("",false);}catch(...){}
                 Message("Credential rollback failed; account blocked until its key is replaced or unlinked.");
                 return;
             }catch(const CharacterIdentity::CredentialIntentRetained&){
-                credentialBlocked.insert(a.id);++registryGeneration;
+                credentialBlocked.insert(a.id);AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;
                 InvalidateIdentityProjection(a.id,{},true);
                 try{Publish("",false);}catch(...){}
                 Message("Credential update could not be finalized; replace or unlink the blocked account.");
                 return;
             }
             if(!linked){Message("Windows Credential Manager rejected the key.");return;}
-            credentialBlocked.erase(a.id);++registryGeneration;
+            credentialBlocked.erase(a.id);AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;
             (void)Cache::PrivateObservations::CaptureAccount(root,a.id,identity,accountStamp);
             try{
                 const auto state=BootstrapIdentity(a.id);
@@ -665,7 +672,7 @@ void Link(const std::shared_ptr<Secret>& key,const std::string& label,const std:
             credentialLock.unlock();
             // Network admission never runs under the credential gate.
             // RefreshRoster rechecks the newly published epoch before committing.
-            if(a.permissions.count("characters")){
+            if(AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters)&&a.permissions.count("characters")){
                 for(const auto& linked:Linked())if(linked.id==a.id){
                     std::set<std::string> names;(void)RefreshRoster(linked,names);break;
                 }
@@ -685,7 +692,7 @@ void Remove(const std::string& id){
             Database::Transaction tx(db);auto q=db.Prepare("DELETE FROM accounts WHERE id=?");q.Bind(1,id);q.Execute();
             CharacterIdentity::ClearCredentialLink(db,id);tx.Commit();
         });
-        ++registryGeneration;
+        AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;
         identityStates.erase(id);identityRosterBlocked.erase(id);identityConfirmation.erase(id);verifiedRosters.erase(id);credentialBlocked.erase(id);
         {
             std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
@@ -1743,7 +1750,7 @@ void RenderItemAvailability(uint32_t id,const std::string& account,const std::st
     }
 }
 void Initialize(const std::string& directory){
-    root=directory;registryReady=false;
+    root=directory;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
     // Startup recovery runs before render callbacks or authenticated workers.
     std::lock_guard<std::mutex> gate(credentialMutex);
     try{
@@ -1775,12 +1782,12 @@ void Initialize(const std::string& directory){
         try{RefreshCharacterPreferences();}catch(...){}
         Publish("");
     }catch(...){
-        GW2API::DiscardIdentityCache("",{},true);registryReady=false;
+        GW2API::DiscardIdentityCache("",{},true);registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
     }
 }
 void Shutdown(){
     // Called only after managed workers join.
-    registryReady=false;++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
+    registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
     std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();message.clear();root.clear();
 }

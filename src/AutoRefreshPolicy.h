@@ -8,16 +8,23 @@
 #include <cstddef>
 #include "RefreshEngine.h"
 namespace AlterEgo::AutoRefreshPolicy {
+inline constexpr bool DefaultEnabled=true;
+// Preference and eligibility are independent; the account owner alone supplies
+// proof of a previously validated, locally available linked credential.
+inline std::atomic<bool>& AccountAvailableSwitch(){static std::atomic<bool> available{false};return available;}
+inline void SetAccountAvailable(bool available){AccountAvailableSwitch().store(available,std::memory_order_release);}
+inline bool AccountAvailable(){return AccountAvailableSwitch().load(std::memory_order_acquire);}
 inline std::atomic<bool>& Switch() {
-    static std::atomic<bool> enabled{false}; // opt-in, including before settings load
+    static std::atomic<bool> enabled{false}; // fail closed until saved preferences are loaded
     return enabled;
 }
 inline void SetEnabled(bool enabled) {
     Switch().store(enabled, std::memory_order_release);
 }
-inline bool Enabled() {
-    return Switch().load(std::memory_order_acquire);
-}
+inline bool PreferenceEnabled(){return Switch().load(std::memory_order_acquire);}
+inline bool Enabled(){return PreferenceEnabled()&&AccountAvailable();}
+// Explicit public actions require neither a key nor the automatic switch.
+inline bool PublicNetworkAllowed(bool manual){return manual||Enabled();}
 enum class Dataset : uint32_t { Characters, Achievements, SkinOwnership, PublicCatalog, Clears, Vault,
     Bank, SharedInventory, Materials, Bags, Equipment, Armory, Delivery, Wallet, Guild, TradingPrices, Count };
 inline constexpr std::array<const char*,static_cast<size_t>(Dataset::Count)> Labels{

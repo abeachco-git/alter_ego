@@ -1484,12 +1484,10 @@ namespace AlterEgo {
     }
     void GW2API::FetchProfessionInfoAsync(const std::string& profession,bool manual) {
         namespace P=ProfessionMetadata;
-        if(!P::Code(profession))return;
+        if(!P::Code(profession)||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            const bool cached=s_profession_cache.count(profession)!=0;
             auto& stamp=s_professionStamps[profession];
-            if(!manual&&cached&&!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog))return;
             if(!P::Due(stamp,PublicCatalog::Now(),manual)||!s_professionPending.insert(profession).second)return;
         }
         const auto prof=profession;
@@ -1680,6 +1678,7 @@ namespace AlterEgo {
     // --- Async wrappers ---
 
     void GW2API::FetchItemDetailsAsync(const std::vector<uint32_t>& item_ids, bool forceRefetch) {
+        if(!AutoRefreshPolicy::AllowRequest(forceRefetch,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         std::vector<uint32_t> due;
         for(auto id:item_ids)if(ItemDefinitionDue(id,forceRefetch,true))due.push_back(id);
         if(due.empty())return;
@@ -1695,6 +1694,7 @@ namespace AlterEgo {
     }
 
     void GW2API::FetchSkinDetailsAsync(const std::vector<uint32_t>& skin_ids) {
+        if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog))return;
         std::vector<uint32_t> missing;
         {std::lock_guard<std::mutex> lock(s_mutex);for(auto id:skin_ids){auto it=s_skin_cache.find(id);
             if(id&&(it==s_skin_cache.end()||(it->second->type=="Armor"&&it->second->weight_class.empty())))missing.push_back(id);}}
@@ -1770,6 +1770,7 @@ namespace AlterEgo {
         }
     }
     void GW2API::FetchBalanceReferenceAsync(const std::vector<uint32_t>& ids,int dataset,bool environment,bool manual){
+        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         using D=Cache::ReferenceDataset;
         const auto kind=static_cast<D>(dataset);
         const char* endpoint=kind==D::Skills?"skills":kind==D::Traits?"traits":"specializations";
@@ -1857,6 +1858,7 @@ namespace AlterEgo {
     }
 
     void GW2API::FetchItemStatDetailsAsync(const std::vector<uint32_t>& stat_ids) {
+        if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog))return;
         std::vector<uint32_t> missing;
         {std::lock_guard<std::mutex> lock(s_mutex);for(auto id:stat_ids)if(id&&!s_itemstat_cache.count(id))missing.push_back(id);}
         auto claim=RefreshEngine::ClaimIds("itemstats",missing);
@@ -4171,8 +4173,8 @@ namespace AlterEgo {
         return (it != pit->second.end()) ? it->second : 0;
     }
 
-    void GW2API::FetchProfessionPaletteAsync(const std::string& profession) {
-        FetchProfessionInfoAsync(profession);
+    void GW2API::FetchProfessionPaletteAsync(const std::string& profession,bool manual) {
+        FetchProfessionInfoAsync(profession,manual);
     }
 
 } // namespace AlterEgo

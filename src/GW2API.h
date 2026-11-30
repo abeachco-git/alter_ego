@@ -658,7 +658,7 @@ namespace AlterEgo {
         static void CaptureLiveSkills(const BuildTemplate& build,SavedBuild& saved);
         static uint16_t GetPaletteIdFromSkill(const std::string& profession, uint32_t skill_id);
         static bool HasPaletteData(const std::string& profession);
-        static void FetchProfessionPaletteAsync(const std::string& profession);
+        static void FetchProfessionPaletteAsync(const std::string& profession,bool manual=false);
 
     private:
         static bool CommitComposableEdit(

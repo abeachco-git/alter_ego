@@ -32,7 +32,9 @@ inline void Refresh(const std::string& root,bool manual=false) {
     if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog)||
        !Due(*Get(),PublicCatalog::Now(),manual)||busy.exchange(true))return;
     SetStatus("Refreshing event timers...");
-    Background::Workers().Launch([root]{
+    Background::Workers().Launch([root,manual]{
+        ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
+        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))throw Background::Cancelled{};
         const auto attempt=PublicCatalog::Now();
         Background::CompletedAttempt outcome([]{return Background::Workers().Stopping();},[&]{
             PublicCatalog::WithDb(root,[&](auto& db){

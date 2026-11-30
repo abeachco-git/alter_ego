@@ -7,6 +7,7 @@ User-facing changes are grouped by release. This file begins with the independen
 This is a draft for the experimental branch, not a published or fully validated release.
 
 ### Added
+- Automatic API refresh defaults on for new settings but waits for a usable linked account; manual public retrieval and offline Library use remain available without a key.
 - Nexus Appearance setting for adjustable Alter Ego window background transparency with reset and persistent preference; text, controls and popup backgrounds retain their theme opacity.
 - Development DLL file version, CI run/attempt and Git commit in Windows properties and Nexus addon options; upstream updater unchanged.
 - First-class Ranger Pets and Revenant Legends components, recorded terrestrial/aquatic selections, Ranger collection tracking with separate manual and observed ownership, and context-aware legend choices.

@@ -1,3 +1,4 @@
+#include "AutoRefreshPolicy.h"
 #include "HttpClient.h"
 #include "ExternalResourceSafety.h"
 #include "BackgroundWorkers.h"
@@ -313,7 +314,7 @@ void IconManager::RequestIcon(uint32_t id,const std::string& iconUrl,bool priori
     (void)GetOrRequestIcon(id,iconUrl,priority);
 }
 void IconManager::RequestKey(uint32_t id,const std::string& key,const std::string& url,bool priority){
-    if(!s_API||s_StopWorker||ArtworkRequest::VersionOwner(key)!=id||!id)return;
+    if(!s_API||s_StopWorker||ArtworkRequest::VersionOwner(key)!=id||!id||!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog))return;
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         if(s_StopWorker||s_IconCache.count(key))return;
@@ -350,6 +351,9 @@ void IconManager::ProcessRequestQueue(){
         request=std::move(s_RequestQueue.front());s_RequestQueue.erase(s_RequestQueue.begin());
     }
     const auto& key=request.key;
+    if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog)){
+        std::lock_guard<std::mutex> lock(s_Mutex);s_LoadingIcons.erase(key);return;
+    }
     try{
         if(DownloadToFile(request.iconUrl,GetIconFilePath(key))){
             {
@@ -368,7 +372,7 @@ void IconManager::ProcessRequestQueue(){
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         s_LoadingIcons.erase(key);
-        if(!s_StopWorker&&!Background::Workers().Stopping()){
+        if(!s_StopWorker&&!Background::Workers().Stopping()&&AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog)){
             s_NetworkFailures[key]=static_cast<int64_t>(std::time(nullptr));failed=true;
         }
     }

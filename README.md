@@ -18,7 +18,7 @@ Browse your characters without switching between them, organize reusable loadout
 2. Place `AlterEgo.dll` in your Guild Wars 2 `addons` directory and load it through Nexus. Do not load multiple copies simultaneously.
 3. Create an API key at the [Guild Wars 2 account website](https://account.guildwars2.com/applications).
 4. Open **Nexus → Alter Ego options**, enter your key and link your account.
-5. Open Alter Ego from its quick-access icon. Browse Characters, select a character, and use Refresh to retrieve its details. Enable Automatic API Refresh in Nexus options if desired.
+5. Open Alter Ego from its quick-access icon. Browse Characters, select a character, and use Refresh to retrieve its details. Automatic API Refresh is enabled by default once an account is linked; customize it in Nexus options.
 
 <details>
 <summary>API key permissions</summary>
@@ -117,7 +117,7 @@ Most game entities with supported chat links offer copy actions through their co
 
 ## Settings
 
-Open **Nexus → Alter Ego options** to manage linked accounts, enable automatic refresh (off by default), adjust window transparency and fonts, customize the character list, or configure Fast Load.
+Open **Nexus → Alter Ego options** to manage linked accounts, configure automatic refresh (on by default, dormant without a linked usable API key), adjust window transparency and fonts, customize the character list, or configure Fast Load.
 
 Manual Refresh remains available even when automatic refresh is disabled. Guild Wars 2 API data can lag behind in-game changes; cached information remains available while retrieval is underway.
 

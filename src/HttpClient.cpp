@@ -5,6 +5,7 @@
 #include "ArenaNetTransport.h"
 #include "ArenaNetAdmission.h"
 #include "ApiActivity.h"
+#include "AutoRefreshPolicy.h"
 #include <thread>
 #include <chrono>
 
@@ -22,18 +23,23 @@ namespace Skinventory {
     Clock::time_point wikiNext{};
     // One shared admission gate for all runtime Wiki GETs and artwork. Hold
     // until the response completes; do not hold a domain or UI mutex here.
+    bool PublicDownloadAllowed(const std::string& url){
+        using namespace AlterEgo;
+        return (!ApiActivity::WikiUrl(url)&&!ApiActivity::RenderUrl(url))||
+            AutoRefreshPolicy::PublicNetworkAllowed(ApiActivity::CurrentReason()==ApiActivity::Reason::Manual);
+    }
     struct WikiLease {
-        bool wiki=false,acquired=false;
-        explicit WikiLease(const std::string& url):wiki(AlterEgo::ApiActivity::WikiUrl(url)){
-            if(!wiki)return;
-            acquired=wikiGate.Acquire([]{return AlterEgo::Background::Workers().Stopping();},std::chrono::seconds(120),
+        bool wiki=false,acquired=false;std::string url;
+        explicit WikiLease(const std::string& source):wiki(AlterEgo::ApiActivity::WikiUrl(source)),url(source){
+            if(!wiki||!PublicDownloadAllowed(url))return;
+            acquired=wikiGate.Acquire([&]{return AlterEgo::Background::Workers().Stopping()||!PublicDownloadAllowed(url);},std::chrono::seconds(120),
                 AlterEgo::ApiActivity::Priority(AlterEgo::ApiActivity::CurrentReason()));
             if(!acquired)return;
             while(Clock::now()<wikiNext&&!AlterEgo::Background::Workers().Stopping())
                 if(!AlterEgo::Background::Workers().WaitFor(std::chrono::milliseconds(25)))break;
         }
         ~WikiLease(){if(acquired)wikiGate.Release();}
-        bool Ready()const{return !AlterEgo::Background::Workers().Stopping()&&(!wiki||acquired);}
+        bool Ready()const{return !AlterEgo::Background::Workers().Stopping()&&PublicDownloadAllowed(url)&&(!wiki||acquired);}
         void Starting(){if(wiki)wikiNext=Clock::now()+std::chrono::seconds(1);}
         void Status(int status){if(wiki&&status==429)wikiNext=std::max(wikiNext,Clock::now()+std::chrono::seconds(60));}
     };
@@ -56,7 +62,7 @@ namespace Skinventory {
         if(R::Classify(initial)==R::Origin::Unknown)return nullptr;
         auto url=initial;
         for(unsigned hop=0;hop<=4;++hop){
-            if(!AlterEgo::HttpSafety::Ready(deadline))return nullptr;
+            if(!AlterEgo::HttpSafety::Ready(deadline)||!PublicDownloadAllowed(url))return nullptr;
             AlterEgo::HttpSafety::Handle h(InternetOpenUrlA(session,url.c_str(),headers,headerSize,flags|INTERNET_FLAG_NO_AUTO_REDIRECT,0));
             if(!h||!AlterEgo::HttpSafety::Ready(deadline))return nullptr;
             const int status=StatusCode(h);

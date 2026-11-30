@@ -316,6 +316,7 @@ namespace Skinventory {
 
     void Commerce::BuildItemMapAsync(bool manual) {
         using namespace AlterEgo;
+        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             if(s_item_map_ready||s_item_map_building)return;

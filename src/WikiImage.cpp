@@ -1,3 +1,4 @@
+#include "AutoRefreshPolicy.h"
 #include "WikiImage.h"
 #include "WikiArtworkCore.h"
 #include "ApiActivity.h"
@@ -125,6 +126,7 @@ namespace Skinventory {
 
     void WikiImage::RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass) {
         namespace W=AlterEgo::WikiFreshness;
+        if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
         const auto now=static_cast<int64_t>(std::time(nullptr));
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -630,6 +632,7 @@ namespace Skinventory {
             load=!s_imageCache.count(id)&&!s_texturePending.count(id)&&!s_loading.count(id);
         }
         const bool missingFile=load&&!LoadFromDisk(id);
+        if(!AlterEgo::AutoRefreshPolicy::AllowRequest(manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             const auto now=static_cast<int64_t>(std::time(nullptr));
@@ -934,6 +937,7 @@ namespace Skinventory {
     }
 
     void WikiImage::DownloadCurrencyIcons(const std::string& keys) {
+        if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
         const auto now=static_cast<int64_t>(std::time(nullptr));
         std::istringstream iss(keys);
         std::string key;
@@ -1174,6 +1178,9 @@ namespace Skinventory {
             }
 
             if(!currencies.empty()){
+                if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
+                    std::lock_guard<std::mutex> lock(s_mutex);for(const auto& key:currencies)s_currencyPending.erase(key);continue;
+                }
                 AlterEgo::ApiActivity::ReasonScope reason(AlterEgo::ApiActivity::Reason::Visible);
                 try{FetchCurrencyIcons(currencies);}catch(...){}
                 std::unique_lock<std::mutex> lock(s_mutex);
@@ -1187,6 +1194,9 @@ namespace Skinventory {
                 continue;
             }
 
+            if(!AlterEgo::AutoRefreshPolicy::AllowRequest(req.manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
+                std::lock_guard<std::mutex> lock(s_mutex);s_metadataPending.erase(req.skinId);s_loading.erase(req.skinId);continue;
+            }
             AlterEgo::ApiActivity::ReasonScope reason(req.manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
             if(req.metadataOnly){
                 try{RefreshMetadata(req.skinId,req.skinName,req.weightClass);}catch(...){}

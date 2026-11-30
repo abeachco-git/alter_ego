@@ -1,6 +1,7 @@
 #include "ArenaNetTransport.h"
 #include "ArenaNetAdmission.h"
 #include "ApiActivity.h"
+#include "AutoRefreshPolicy.h"
 #include "HttpSafety.h"
 #include <chrono>
 #include <mutex>
@@ -28,16 +29,20 @@ size_t Waiting(){return gate.Waiting();}
 Skinventory::HttpResponse Get(const std::string& path,const std::string& key,const std::string& extraHeaders){
     if(path.rfind("/v2/",0)!=0||path.find_first_of("\r\n\\#")!=std::string::npos||
        key.find_first_of("\r\n")!=std::string::npos)return {};
+    // Credential validation and authenticated transport remain independently
+    // owned. Recheck queued unkeyed public work before network admission.
+    const auto allowed=[&]{return !key.empty()||AutoRefreshPolicy::PublicNetworkAllowed(ApiActivity::CurrentReason()==ApiActivity::Reason::Manual);};
+    if(!allowed())return {};
     // Interactive/objective work overtakes background discovery before
     // admission; FIFO within priority and aging prevent starvation.
-    if(!gate.Acquire([]{return Background::Workers().Stopping();},std::chrono::seconds(120),
+    if(!gate.Acquire([&]{return Background::Workers().Stopping()||!allowed();},std::chrono::seconds(120),
         ApiActivity::Priority(ApiActivity::CurrentReason())))return {};
     GateLease lease;
     while(Clock::now()<std::max(next,rateLimit)){
-        if(Background::Workers().Stopping())return {};
+        if(Background::Workers().Stopping()||!allowed())return {};
         if(!Background::Workers().WaitFor(std::chrono::milliseconds(25)))return {};
     }
-    if(Background::Workers().Stopping())return {};
+    if(Background::Workers().Stopping()||!allowed())return {};
     next=Clock::now()+std::chrono::milliseconds(250);
     const auto deadline=HttpSafety::BeginRequest();
     Handle session(InternetOpenA("AlterEgo/1.0",key.empty()?INTERNET_OPEN_TYPE_PRECONFIG:INTERNET_OPEN_TYPE_DIRECT,nullptr,nullptr,0));
@@ -52,6 +57,7 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
     if(!request.value||!HttpSafety::Ready(deadline))return {};
     std::string headers=extraHeaders;
     if(!key.empty())headers+="Authorization: Bearer "+key+"\r\n";
+    if(!allowed()){if(!headers.empty())SecureZeroMemory(&headers[0],headers.size());return {};}
     ApiActivity::Attempt activity(ApiActivity::ApiEndpoint(path));
     const Skinventory::HttpResponse attemptedFailure{0,{},true};
     const BOOL sent=HttpSendRequestA(request.value,headers.empty()?nullptr:headers.c_str(),

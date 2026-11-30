@@ -442,7 +442,8 @@ static bool g_ShowAge = false;
 static bool g_ShowPlaytime = false;
 static bool g_ShowLastLogin = false;
 // Explicit opt-in: no additional API requests unless enabled in Nexus options.
-static bool g_AutoRefreshEnabled = false;
+static bool g_AutoRefreshEnabled = AlterEgo::AutoRefreshPolicy::DefaultEnabled;
+static bool g_PublicAutoActive=false;
 // Login is observed locally; it never independently requests data.
 static bool g_AutoRefreshOnSpecialization = true;
 static bool g_WarnStaleSpecialization = true;
@@ -811,7 +812,8 @@ static bool SaveAchTrackerState();
 static void LoadAchTrackerState();
 static void LoadAchGroupCache();
 static void LoadAchDefCache();
-static void FetchAchGroups();
+static void FetchAchGroups(bool manual=false);
+static void TickAutomaticPublicCatalogs();
 static void FetchAchCategoryDefs(uint32_t catId, bool automatic = false);
 static void SendAchProgressQuery(const std::vector<uint32_t>& ids, bool automatic = false,
                                  uint32_t categoryId = 0, const AlterEgo::AchievementNames::CategoryDemand* demand = nullptr);
@@ -2192,13 +2194,15 @@ static void PublishAchDefinition(const std::shared_ptr<const AchDef>& def) {
 // Achievement Tracker — API Fetch
 // =========================================================================
 
-static void FetchAchGroups() {
+static void FetchAchGroups(bool manual) {
+    if(!AlterEgo::AutoRefreshPolicy::AllowRequest(manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
     if (g_AchGroupsFetching.exchange(true)) return;
     {
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
         g_AchStatusMsg = "Fetching achievement groups...";
     }
-    AlterEgo::Background::Workers().Launch([]() {
+    AlterEgo::Background::Workers().Launch([manual]() {
+        AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
         namespace Names = AlterEgo::AchievementNames;
         const int64_t started = std::time(nullptr);
         try {
@@ -2291,7 +2295,7 @@ static void FetchActiveSpecialEvent() {
             auto snapshot=WC::WithDb(root,[&](auto& db){return WC::ReadSpecialEvent(db,now);});
             stamp=snapshot.stamp;wikitext=std::move(snapshot.body);
         }catch(...){stamp={};wikitext.clear();}
-        if(W::Due(stamp,now,W::SpecialInterval,W::SpecialRetry)){
+        if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&W::Due(stamp,now,W::SpecialInterval,W::SpecialRetry)){
             stamp.attempt=now;
             try{WC::WithDb(root,[&](auto& db){WC::MarkSpecialEventAttempt(db,stamp.attempt);});}catch(...){}
             try{
@@ -2468,6 +2472,7 @@ static void FinishAchNameIndex(const std::string& error,bool cancelled=false) {
 }
 
 static void FetchAchNameIndex(bool full = false) {
+    if(!AlterEgo::AutoRefreshPolicy::AllowRequest(full,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
     if (g_AchNameIndexFetching.exchange(true)) return;
     {
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
@@ -3961,7 +3966,7 @@ static void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch,
     g_SaveLibBuildTab = bt.tab;
     const auto profession=bt.profession.empty()?ch.profession:bt.profession;
     if(bt.tab>0&&componentKind<2&&!AlterEgo::GW2API::HasPaletteData(profession))
-        AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
+        AlterEgo::GW2API::FetchProfessionPaletteAsync(profession,true);
     std::string defaultName = ch.name + " - " +
         (bt.name.empty() ? ("Tab " + std::to_string(bt.tab)) : bt.name);
     snprintf(g_SaveLibName, sizeof(g_SaveLibName), "%s", defaultName.c_str());
@@ -5043,7 +5048,7 @@ static bool ImportBuildFromAE2(const std::string& ae2code, AlterEgo::SavedBuild&
 
     // Ensure palette data is available
     if (!AlterEgo::GW2API::HasPaletteData(profession)) {
-        AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
+        AlterEgo::GW2API::FetchProfessionPaletteAsync(profession,true);
         error = "Loading " + profession + " skill data... try again in a moment.";
         return false;
     }
@@ -5259,7 +5264,7 @@ static bool ImportBuildFromRelay(const std::string& code, AlterEgo::SavedBuild& 
 
         // Need palette data to resolve skills — kick off async fetch and ask user to retry
         if (!profession.empty() && !AlterEgo::GW2API::HasPaletteData(profession)) {
-            AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
+            AlterEgo::GW2API::FetchProfessionPaletteAsync(profession,true);
             error = "Loading " + profession + " skill data... click Import again in a moment.";
             return false;
         }
@@ -5540,7 +5545,7 @@ static bool ImportSharedBuild(const std::string& input, AlterEgo::SavedBuild& ou
         if (AlterEgo::ChatLink::DecodeBuild(input, peek)) {
             std::string prof = ProfessionFromCode(peek.profession);
             if (!prof.empty() && prof != "Unknown" && !AlterEgo::GW2API::HasPaletteData(prof)) {
-                AlterEgo::GW2API::FetchProfessionPaletteAsync(prof);
+                AlterEgo::GW2API::FetchProfessionPaletteAsync(prof,true);
                 error = "Loading " + prof + " skill data... try again in a moment.";
                 return false;
             }
@@ -6005,7 +6010,7 @@ static void RenderBuildToast() {
                 // Plain chat link — traits & skills only
                 std::string profession = g_BuildToast.profession;
                 if (!profession.empty() && !AlterEgo::GW2API::HasPaletteData(profession)) {
-                    AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
+                    AlterEgo::GW2API::FetchProfessionPaletteAsync(profession,true);
                     if (APIDefs) APIDefs->GUI_SendAlert("Loading skill data... click Import again.");
                 } else if (DecodeBuildLink(g_BuildToast.chat_link, buildName, AlterEgo::GameMode::PvE, sb)) {
                     std::string error;
@@ -11951,7 +11956,7 @@ static void RenderLibraryImportDialog() {
                                 if (prof == "Unknown") {
                                     g_LibImportError = "Unknown profession in link.";
                                 } else if (!AlterEgo::GW2API::HasPaletteData(prof)) {
-                                    AlterEgo::GW2API::FetchProfessionPaletteAsync(prof);
+                                    AlterEgo::GW2API::FetchProfessionPaletteAsync(prof,true);
                                     g_LibImportError = "Loading " + prof + " skill data... try again in a moment.";
                                 } else {
                                     AlterEgo::SavedBuild build;
@@ -12882,8 +12887,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Dye data loads independently. Profession metadata is now fetched lazily
     // when a relevant view needs it: avoid a burst of nine background HTTP
     // workers immediately during addon startup.
-    AlterEgo::GW2API::FetchAllItemStatsAsync();
-    AlterEgo::GW2API::FetchDyeColorsAsync();
+    // Public network bootstrap is scheduled only after all caches are initialized.
 
     // Ping native API to check availability
 
@@ -12904,26 +12908,19 @@ void AddonLoad(AddonAPI_t* aApi) {
         Skinventory::OwnedSkins::Initialize(APIDefs);
         Skinventory::WikiImage::Initialize(APIDefs, wikiCacheDir);
 
-        if (Skinventory::SkinCache::LoadFromDisk()) {
-            // Refreshing cached API metadata obeys the global option;
-            // initial catalog creation is required to use Skinventory.
-            if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))
-                Skinventory::SkinCache::UpdateCacheAsync();
-        } else {
-            Skinventory::SkinCache::FetchAllSkinsAsync();
-        }
-
-        if (!Skinventory::Commerce::LoadItemMap()) Skinventory::Commerce::BuildItemMapAsync();
+        Skinventory::SkinCache::LoadFromDisk();
+        Skinventory::Commerce::LoadItemMap();
         Skinventory::Commerce::LoadPriceCache();
-        Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);
-        AlterEgo::PublicCatalog::RefreshVault(dataDir,false);
-        AlterEgo::WikiEvents::Refresh(dataDir);
 
         // Ping native API so Skinventory's OwnedSkins receives the pong
         // (must be after Initialize which subscribes to EV_HOARD_PONG)
 
         g_SkinInitialized = true;
     }
+
+    g_PublicAutoActive=false;
+    // Initial automatic work uses the same rising-edge path as first account link.
+    TickAutomaticPublicCatalogs();
 
     // Startup state, settings and subsystem caches are ready before exposing
     // callback-driven refresh scheduling or rendering to the host.
@@ -15015,7 +15012,7 @@ static void RenderAchievements() {
             g_AchGroupsCacheFetchedAt < resetEpoch;
         static auto s_lastGroupRefreshAttempt = std::chrono::steady_clock::time_point{};
         const auto now = std::chrono::steady_clock::now();
-        if (groupsStale && !g_AchGroupsFetching &&
+        if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&groupsStale && !g_AchGroupsFetching &&
             (s_lastGroupRefreshAttempt == std::chrono::steady_clock::time_point{} ||
              now - s_lastGroupRefreshAttempt > std::chrono::minutes(5))) {
             s_lastGroupRefreshAttempt = now;
@@ -15907,6 +15904,18 @@ static void RenderAchPopout() {
     ImGui::End();
 }
 
+static void TickAutomaticPublicCatalogs(){
+    using namespace AlterEgo;
+    const bool active=g_SkinInitialized&&AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog);
+    if(active==g_PublicAutoActive)return;
+    g_PublicAutoActive=active;
+    if(!active)return;
+    GW2API::FetchAllItemStatsAsync();GW2API::FetchDyeColorsAsync();
+    Skinventory::SkinCache::UpdateCacheAsync();
+    Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);
+    PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),false);
+    WikiEvents::Refresh(GW2API::GetDataDirectory());
+}
 static void RenderSkinventory() {
     // Keep OwnedSkins account in sync with dropdown selection
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
@@ -16320,7 +16329,7 @@ static void RenderAchievementsStatusRow() {
         }
         // A manual refresh targets the selected category, not every category.
         // Only rebuild public group definitions if they have never been cached.
-        if (!g_AchGroupsFetched) FetchAchGroups();
+        if (!g_AchGroupsFetched) FetchAchGroups(true);
         if (g_AchNeedsInitialFullLoad) g_AchManualInitialScan = true;
         if (g_AchSelectedCatId > 0) {
             FetchAchCategoryDefs(g_AchSelectedCatId);
@@ -16468,6 +16477,7 @@ void AddonRender() {
     }
     if(toggles&2){g_AchPopoutVisible=!g_AchPopoutVisible;SaveAchTrackerState();}
     DefaultFontScope _fontScope(g_FontConfig);
+    TickAutomaticPublicCatalogs();
     // Process icon download queue every frame
     AlterEgo::IconManager::Tick();
     Skinventory::WikiImage::Tick();
@@ -18122,17 +18132,7 @@ void AddonOptions() {
     RenderSectionHeader("Automatic API Refresh", AlterEgo::UI::SectionGold);
     if (ImGui::Checkbox("Automatically refresh API data##ae_auto", &g_AutoRefreshEnabled)) {
         AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
-        if (g_AutoRefreshEnabled) {
-            // Account data is refreshed by its visible consumer, not the
-            // remembered tab in settings. Keep existing public-catalog policy.
-            if (AlterEgo::AutoRefreshPolicy::Included(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog) && g_SkinInitialized && Skinventory::SkinCache::GetStatus() == Skinventory::CacheStatus::Ready)
-                Skinventory::SkinCache::UpdateCacheAsync();
-            AlterEgo::GW2API::FetchAllItemStatsAsync();
-            AlterEgo::GW2API::FetchDyeColorsAsync();
-            Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);
-            AlterEgo::PublicCatalog::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),false);
-            AlterEgo::WikiEvents::Refresh(AlterEgo::GW2API::GetDataDirectory());
-        }
+        TickAutomaticPublicCatalogs();
         SaveSettings();
     }
     ImGui::Indent(16.0f);
@@ -18167,14 +18167,7 @@ void AddonOptions() {
             bool included=Included(dataset);
             if(ImGui::Checkbox(Labels[i],&included)){
                 SetIncluded(dataset,included);
-                if(included&&dataset==Dataset::PublicCatalog){
-                    Skinventory::SkinCache::UpdateCacheAsync();
-                    AlterEgo::GW2API::FetchAllItemStatsAsync();
-                    AlterEgo::GW2API::FetchDyeColorsAsync();
-                    Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);
-                    AlterEgo::PublicCatalog::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),false);
-                    AlterEgo::WikiEvents::Refresh(AlterEgo::GW2API::GetDataDirectory());
-                }
+                if(dataset==Dataset::PublicCatalog)TickAutomaticPublicCatalogs();
                 SaveSettings();
             }
         }
@@ -18184,7 +18177,9 @@ void AddonOptions() {
                         &g_WarnStaleSpecialization))
         SaveSettings();
     ImGui::TextDisabled("Trading Post prices: 60 minutes, selected item demand only; manual refresh bypasses TTL.");
-    ImGui::TextDisabled("Applies to automatic API refreshes across all tabs.");
+    if(g_AutoRefreshEnabled&&!AlterEgo::AutoRefreshPolicy::AccountAvailable())
+        ImGui::TextDisabled("Automatic refresh paused until an account with a usable API key is linked.");
+    ImGui::TextDisabled("Applies to automatic API refreshes across all tabs. Manual public retrieval does not require a key.");
     ImGui::TextDisabled("Manual Refresh bypasses ordinary freshness/cooldown; offline automatic refresh waits 10 minutes.");
     ImGui::TextDisabled("The GW2 API may still return cached equipment/build data.");
     RenderSectionHeader("Public reference catalogs", AlterEgo::UI::SectionGold);
