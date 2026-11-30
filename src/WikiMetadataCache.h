@@ -34,9 +34,8 @@ inline Json Normalize(Kind kind,const Json& input) {
         }
     } else {
         result["skins"]=Json::object();result["currencies"]=Json::object();
-        const bool wrapped=input.contains("skins") || input.contains("currencies");
-        const auto skins=wrapped ? input.value("skins",Json::object()) : input;
-        const auto currencies=wrapped ? input.value("currencies",Json::object()) : Json::object();
+        const auto& skins=input.at("skins");
+        const auto& currencies=input.at("currencies");
         if(!skins.is_object() || !currencies.is_object()) throw std::runtime_error("Invalid wiki failures");
         for(const auto& [key,value]:skins.items()) {
             SkinId(key);
@@ -79,9 +78,9 @@ inline void Replace(Database::Connection& db,Kind kind,const Json& data) {
     state.Bind(1,std::string(Name(kind)));state.Execute();
     tx.Commit();
 }
-inline Json Project(Database::Connection& db,Kind kind) {
+// Caller owns the read transaction, including snapshot presence checks.
+inline Json ProjectRows(Database::Connection& db,Kind kind) {
     Json out=Json::object();
-    Database::Transaction tx(db);
     if(kind==Kind::Metadata) {
         auto q=db.Prepare("SELECT * FROM wiki_skin_metadata ORDER BY skin_id");
         while(q.Step()) {
@@ -99,40 +98,38 @@ inline Json Project(Database::Connection& db,Kind kind) {
         auto currency=db.Prepare("SELECT currency,failed_at FROM wiki_currency_failures");
         while(currency.Step()) out["currencies"][currency.Text(0)]=currency.Integer(1);
     }
+    return out;
+}
+inline Json Project(Database::Connection& db,Kind kind) {
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    auto out=ProjectRows(db,kind);
     tx.Commit();return out;
 }
 inline bool Write(const std::string& root,Kind kind,const Json& input) {
     try {
         auto data=Normalize(kind,input);
-        std::lock_guard<std::mutex> lock(Cache::Mutex());
-        auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+        auto path=Storage::Paths(root).PublicCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Cache::Initialize(db);Replace(db,kind,data);
-        return true;
+        return Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Replace(db,kind,data);
+            return true;
+        });
     } catch(...) {return false;}
 }
-// Native presence wins, including a deliberately empty snapshot. Never
-// overwrite a corrupt/foreign database with legacy input. Only remove a
-// rebuildable legacy file after its committed native projection is verified.
-inline std::optional<Json> Read(const std::string& root,Kind kind,const std::filesystem::path& legacy) {
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    auto path=Storage::Paths(root).Cache();
-    const bool hasLegacy=std::filesystem::exists(legacy);
-    if(!hasLegacy && !std::filesystem::exists(path))return std::nullopt;
-    std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Cache::Initialize(db);
-    if(Present(db,kind))return Project(db,kind);
-    if(!hasLegacy)return std::nullopt;
-    const auto bytes=Storage::ReadMigrationBytes(legacy);
-    const auto data=Normalize(kind,Json::parse(bytes));
-    Replace(db,kind,data);
-    auto verified=Project(db,kind);
-    if(verified!=data)throw std::runtime_error("Wiki migration verification failed");
-    std::error_code ec;
-    if(Storage::ReadMigrationBytes(legacy)==bytes)std::filesystem::remove(legacy,ec);
-    return verified;
+// Native presence wins, including a deliberately empty snapshot. Missing
+// observations are rebuilt by existing retrieval; old experimental files are untouched.
+inline std::optional<Json> Read(const std::string& root,Kind kind) {
+    if(root.empty())return std::nullopt;
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
+    if(!std::filesystem::exists(path))return std::nullopt;
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+        std::optional<Json> value;
+        if(Present(db,kind))value=ProjectRows(db,kind);
+        tx.Commit();return value;
+    });
 }
 inline std::map<uint32_t,WikiFreshness::Stamp> ReadFreshness(Database::Connection& db) {
     std::map<uint32_t,WikiFreshness::Stamp> out;
@@ -141,7 +138,7 @@ inline std::map<uint32_t,WikiFreshness::Stamp> ReadFreshness(Database::Connectio
     return out;
 }
 inline void MarkAttempt(Database::Connection& db,uint32_t id,int64_t now) {
-    auto q=db.Prepare("INSERT INTO wiki_skin_freshness VALUES(?,0,?) ON CONFLICT(skin_id) DO UPDATE SET attempt=excluded.attempt");
+    auto q=db.Prepare("INSERT INTO wiki_skin_freshness VALUES(?,0,?) ON CONFLICT(skin_id) DO UPDATE SET attempt=MAX(wiki_skin_freshness.attempt,excluded.attempt)");
     q.Bind(1,id);q.Bind(2,now);q.Execute();
 }
 inline void StoreVerified(Database::Connection& db,uint32_t id,const Json& row,int64_t now) {
@@ -160,13 +157,45 @@ inline void StoreVerified(Database::Connection& db,uint32_t id,const Json& row,i
     db.Exec("INSERT OR IGNORE INTO wiki_cache_state VALUES('metadata')");
     tx.Commit();
 }
+// Local-only Wiki source/retry evidence. Raw source is bounded, validated and
+// kept out of a distributable public seed until separately reviewed.
+struct SpecialEventSnapshot { WikiFreshness::Stamp stamp; std::string body; };
+inline SpecialEventSnapshot ReadSpecialEvent(Database::Connection& db,int64_t now) {
+    SpecialEventSnapshot out;
+    auto q=db.Prepare("SELECT success,attempt,body FROM wiki_special_event WHERE singleton=1");
+    if(!q.Step())return out;
+    const auto success=q.Integer(0),attempt=q.Integer(1);
+    auto body=q.Text(2);
+    if(attempt>0&&attempt<=now)out.stamp.attempt=attempt;
+    if(WikiFreshness::ValidSpecialBody(body)){
+        out.body=std::move(body);
+        if(success>0&&success<=now)out.stamp.success=success;
+    }
+    return out;
+}
+// Single-flight caller owns request admission. Never turn a failed attempt
+// into new successful evidence or erase a previously accepted source.
+inline void MarkSpecialEventAttempt(Database::Connection& db,int64_t attempt) {
+    if(attempt<=0)throw std::runtime_error("Invalid Wiki special-event attempt");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=excluded.attempt");
+    q.Bind(1,attempt);q.Execute();
+}
+inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEventSnapshot& value) {
+    if(value.stamp.success<=0||value.stamp.attempt<=0||value.stamp.success<value.stamp.attempt||
+       !WikiFreshness::ValidSpecialBody(value.body))
+        throw std::runtime_error("Invalid Wiki special-event observation");
+    Database::Transaction tx(db);
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=excluded.attempt,body=excluded.body");
+    // A failed attempt write must not prevent the successful response from
+    // being stored. The runtime admits only one special-event worker.
+    q.Bind(1,value.stamp.success);q.Bind(2,value.stamp.attempt);q.Bind(3,value.body);q.Execute();
+    tx.Commit();
+}
 template<class Fn> inline auto WithDb(const std::string& root,Fn fn) {
-    std::lock_guard<std::mutex> lock(Cache::Mutex());
-    auto path=Storage::Paths(root).Cache();
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    auto path=Storage::Paths(root).PublicCache();
     std::filesystem::create_directories(path.parent_path());
-    Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-    Cache::Initialize(db);
-    return fn(db);
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,std::move(fn));
 }
 
 }

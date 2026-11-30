@@ -4,10 +4,16 @@
 // Statements and transactions must be destroyed before their connection.
 #include <sqlite3.h>
 #include <cstdint>
+#include <cctype>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
+#include <algorithm>
+#include <filesystem>
+#include <optional>
+#include <chrono>
 
 namespace AlterEgo::Database {
 
@@ -27,14 +33,21 @@ inline void Check(sqlite3* db, int rc, const char* operation) {
 class Statement {
     sqlite3* db_;
     sqlite3_stmt* stmt_ = nullptr;
+    std::vector<bool> bound_;
+    void Mark(int index){bound_.at(static_cast<std::size_t>(index-1))=true;}
 public:
     Statement(sqlite3* db, const char* sql) : db_(db) {
-        const int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt_, nullptr);
+        const char* tail=nullptr;
+        const int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt_, &tail);
         if (rc != SQLITE_OK) {
             if (stmt_) sqlite3_finalize(stmt_);
             Check(db_, rc, "prepare");
         }
         if (!stmt_) throw Error(SQLITE_MISUSE, "Empty SQL statement");
+        while(tail && *tail && std::isspace(static_cast<unsigned char>(*tail)))++tail;
+        if(tail && *tail){sqlite3_finalize(stmt_);stmt_=nullptr;throw Error(SQLITE_MISUSE,"Unexpected trailing SQL");}
+        try{bound_.resize(static_cast<std::size_t>(sqlite3_bind_parameter_count(stmt_)),false);}
+        catch(...){sqlite3_finalize(stmt_);stmt_=nullptr;throw;}
     }
     ~Statement() { sqlite3_finalize(stmt_); }
     Statement(const Statement&) = delete;
@@ -43,18 +56,23 @@ public:
     Statement& operator=(Statement&&) = delete;
 
     void Bind(int index, std::int64_t value) {
-        Check(db_, sqlite3_bind_int64(stmt_, index, value), "bind integer");
+        Check(db_, sqlite3_bind_int64(stmt_, index, value), "bind integer");Mark(index);
     }
     void Bind(int index, const std::string& value) {
         if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
             throw Error(SQLITE_TOOBIG, "Text binding exceeds size limit");
         Check(db_, sqlite3_bind_text(stmt_, index, value.data(),
-            static_cast<int>(value.size()), SQLITE_TRANSIENT), "bind text");
+            static_cast<int>(value.size()), SQLITE_TRANSIENT), "bind text");Mark(index);
     }
+    void BindReal(int index,double value) {
+        Check(db_, sqlite3_bind_double(stmt_,index,value), "bind real");Mark(index);
+    }
+    double Real(int column) const {return sqlite3_column_double(stmt_,column);}
     void BindNull(int index) {
-        Check(db_, sqlite3_bind_null(stmt_, index), "bind null");
+        Check(db_, sqlite3_bind_null(stmt_, index), "bind null");Mark(index);
     }
     bool Step() {
+        if(std::find(bound_.begin(),bound_.end(),false)!=bound_.end())throw Error(SQLITE_MISUSE,"Missing SQL parameter binding");
         const int rc = sqlite3_step(stmt_);
         if (rc == SQLITE_ROW) return true;
         if (rc == SQLITE_DONE) return false;
@@ -67,6 +85,7 @@ public:
     void Reset() {
         Check(db_, sqlite3_reset(stmt_), "reset");
         Check(db_, sqlite3_clear_bindings(stmt_), "clear bindings");
+        std::fill(bound_.begin(),bound_.end(),false);
     }
     bool IsNull(int column) const {
         return sqlite3_column_type(stmt_, column) == SQLITE_NULL;
@@ -88,9 +107,52 @@ public:
 
 class Connection {
     sqlite3* db_ = nullptr;
+    std::chrono::steady_clock::time_point readDeadline_{};
+    bool (*readCancelled_)(void*) noexcept=nullptr;
+    void* readCancelContext_=nullptr;
+    static int ReadDeadline(void* context) noexcept {
+        auto* self=static_cast<Connection*>(context);
+        return (std::chrono::steady_clock::now()>=self->readDeadline_||
+                (self->readCancelled_&&self->readCancelled_(self->readCancelContext_)))?1:0;
+    }
 public:
     enum class OpenMode { Existing, Create, ReadOnly };
-    explicit Connection(const std::string& utf8Path, OpenMode mode) {
+    enum class JournalMode { Delete, Wal };
+    // FULL is the durable default. NORMAL is explicitly selected only for
+    // rebuildable WAL caches; standalone staging and recovery stay FULL.
+    enum class SyncMode { Normal=1, Full=2 };
+    // Opt-in exact schema preflight for clean baseline owners. Check before
+    // configuring a writable journal; never adopt an existing blank file.
+    struct ExpectedSchema { int applicationId; int version; bool verify = true; };
+    explicit Connection(const std::string& utf8Path, OpenMode mode,
+                        std::optional<ExpectedSchema> expected = std::nullopt,
+                        JournalMode journalMode = JournalMode::Delete,
+                        SyncMode syncMode = SyncMode::Full) {
+        if(syncMode==SyncMode::Normal&&journalMode!=JournalMode::Wal)
+            throw Error(SQLITE_MISUSE,"NORMAL synchronization requires WAL");
+        // Classified databases must be regular files (or genuinely absent).
+        // A dangling symlink is not absence; SQLite must not follow it and
+        // initialize an unintended target. Inspect recovery sidecars too.
+        bool mayInitialize=false;
+        if(expected){
+            const auto path=std::filesystem::u8path(utf8Path);
+            const auto regularOrMissing=[](const std::filesystem::path& p){
+                std::error_code ec;const auto status=std::filesystem::symlink_status(p,ec);
+                if(ec==std::errc::no_such_file_or_directory)return false;
+                if(ec)throw Error(SQLITE_CANTOPEN,"Cannot inspect classified database path");
+                if(status.type()==std::filesystem::file_type::not_found)return false;
+                if(!std::filesystem::is_regular_file(status))
+                    throw Error(SQLITE_CANTOPEN,"Classified database path is not a regular file");
+                return true;
+            };
+            const bool exists=regularOrMissing(path);
+            mayInitialize=mode==OpenMode::Create&&!exists;
+            for(const auto* suffix:{"-wal","-shm","-journal"}){
+                auto sidecar=path;sidecar+=suffix;
+                if(regularOrMissing(sidecar)&&!exists)
+                    throw Error(SQLITE_NOTADB,"Existing database recovery sidecar retained; archive manually");
+            }
+        }
         const int flags = SQLITE_OPEN_NOMUTEX |
             (mode == OpenMode::ReadOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
             (mode == OpenMode::Create ? SQLITE_OPEN_CREATE : 0);
@@ -104,18 +166,37 @@ public:
             Exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
             if (Scalar("PRAGMA foreign_keys") != 1)
                 throw Error(SQLITE_ERROR, "Foreign key enforcement unavailable");
+            if (expected) {
+                if (expected->applicationId <= 0 || expected->version <= 0)
+                    throw Error(SQLITE_MISUSE, "Invalid expected database schema");
+                const auto id = Scalar("PRAGMA application_id");
+                const auto version = Scalar("PRAGMA user_version");
+                if (id == expected->applicationId && version == expected->version) {
+                    if (expected->verify) Verify();
+                } else if (!(mayInitialize && id == 0 && version == 0 &&
+                             Scalar("SELECT count(*) FROM sqlite_schema") == 0)) {
+                    throw Error(SQLITE_NOTADB,
+                        "Unexpected database identity or schema version; archive/reset manually. Existing database retained.");
+                }
+            }
             if (mode == OpenMode::ReadOnly) {
                 Exec("PRAGMA query_only=ON");
                 return;
             }
-            // Durable user data: rollback journal avoids a persistent WAL
-            // sidecar; FULL synchronization favors recovery over throughput.
+            // Configure only after exact identity preflight. Unconverted
+            // owners retain DELETE; Rev 1 owners opt into WAL independently.
+            Exec("PRAGMA locking_mode=NORMAL");
             {
-                auto journal = Prepare("PRAGMA journal_mode=DELETE");
-                if (!journal.Step() || journal.Text(0) != "delete")
-                    throw Error(SQLITE_ERROR, "Rollback journal unavailable");
+                auto journal = Prepare(journalMode == JournalMode::Wal ?
+                    "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
+                const char* wanted = journalMode == JournalMode::Wal ? "wal" : "delete";
+                if (!journal.Step() || (journal.Text(0) != wanted &&
+                    !(utf8Path==":memory:" && journalMode==JournalMode::Delete && journal.Text(0)=="memory")))
+                    throw Error(SQLITE_ERROR, "Requested journal mode unavailable");
             }
-            Exec("PRAGMA synchronous=FULL");
+            Exec(syncMode==SyncMode::Normal?"PRAGMA synchronous=NORMAL":"PRAGMA synchronous=FULL");
+            if (Scalar("PRAGMA synchronous") != static_cast<int>(syncMode))
+                throw Error(SQLITE_ERROR, "Requested synchronization unavailable");
         } catch (...) {
             sqlite3_close_v2(db_);
             db_ = nullptr;
@@ -128,6 +209,27 @@ public:
     Connection(Connection&&) = delete;
     Connection& operator=(Connection&&) = delete;
 
+    // Optional connection-local observation hook. Callbacks must be noexcept,
+    // must not reenter SQLite, and are invalidation signals, not commit proof.
+    using RowChangeHook=void(*)(void*,int,const char*,const char*,sqlite3_int64);
+    void ObserveRowChanges(RowChangeHook callback,void* context=nullptr) {
+        sqlite3_update_hook(db_,callback,context);
+    }
+    // Only explicitly opted-in untrusted read-only connections use this budget.
+    // It is installed before schema inspection/integrity checks. The caller
+    // owns the private staged file; no write/attach operations are authorized.
+    void BoundUntrustedRead(std::chrono::seconds duration,bool (*cancelled)(void*) noexcept=nullptr,void* context=nullptr) {
+        if(sqlite3_db_readonly(db_,"main")!=1||duration.count()<=0)
+            throw Error(SQLITE_MISUSE,"Read-only validation budget required");
+        sqlite3_limit(db_,SQLITE_LIMIT_LENGTH,16*1024*1024);
+        sqlite3_limit(db_,SQLITE_LIMIT_SQL_LENGTH,128*1024);
+        sqlite3_limit(db_,SQLITE_LIMIT_COLUMN,128);
+        sqlite3_limit(db_,SQLITE_LIMIT_EXPR_DEPTH,64);
+        sqlite3_limit(db_,SQLITE_LIMIT_ATTACHED,0);
+        readDeadline_=std::chrono::steady_clock::now()+duration;
+        readCancelled_=cancelled;readCancelContext_=context;
+        sqlite3_progress_handler(db_,1000,ReadDeadline,this);
+    }
     Statement Prepare(const char* sql) { return Statement(db_, sql); }
     void Exec(const char* sql) {
         char* error = nullptr;
@@ -161,6 +263,26 @@ public:
         if (foreign.Step())
             throw Error(SQLITE_CONSTRAINT_FOREIGNKEY, "Database foreign key check failed");
     }
+    // Commands must finish their transaction and reset/finalize all active
+    // statements before publication or checkpoint. A swallowed rollback
+    // failure must not leave an apparently successful reusable connection.
+    void RequireIdle(){
+        if(!sqlite3_get_autocommit(db_))
+            throw Error(SQLITE_MISUSE,"Repository command left an open transaction");
+        for(auto* statement=sqlite3_next_stmt(db_,nullptr);statement;statement=sqlite3_next_stmt(db_,statement))
+            if(sqlite3_stmt_busy(statement))
+                throw Error(SQLITE_MISUSE,"Repository command left an active statement");
+    }
+    // Never delete or copy WAL sidecars by hand. A busy reader can pin
+    // committed frames; report incomplete checkpoint and keep them intact.
+    bool Checkpoint() {
+        RequireIdle();
+        int frames=0,done=0;
+        const int rc=sqlite3_wal_checkpoint_v2(db_,"main",SQLITE_CHECKPOINT_TRUNCATE,&frames,&done);
+        if((rc&0xff)==SQLITE_BUSY)return false;
+        Check(db_,rc,"WAL checkpoint");
+        return frames==done;
+    }
     // The caller owns an unpublished, fresh destination. Publish the backup
     // only after successful verification; never overwrite the active file.
     void BackupTo(Connection& destination) {
@@ -184,7 +306,10 @@ class Transaction {
     Connection& db_;
     bool active_ = true;
 public:
-    explicit Transaction(Connection& db) : db_(db) { db_.Exec("BEGIN IMMEDIATE"); }
+    enum class Mode { Write, Read };
+    explicit Transaction(Connection& db,Mode mode=Mode::Write) : db_(db) {
+        db_.Exec(mode==Mode::Write?"BEGIN IMMEDIATE":"BEGIN");
+    }
     ~Transaction() {
         if (active_) {
             try { db_.Exec("ROLLBACK"); } catch (...) {}

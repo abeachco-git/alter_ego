@@ -1,7 +1,9 @@
 #include "../src/SectionRefresh.h"
 #include "../src/CharacterActivity.h"
 #include "../src/CharacterScopes.h"
+#include "../src/RefreshStatusCore.h"
 #include "../src/ApiActivity.h"
+#include "../src/AutoRefreshPolicy.h"
 #include <cassert>
 #include <ctime>
 #include <vector>
@@ -28,10 +30,127 @@ int case_section_refresh(int, char**) {
     assert(!F::Due(now-900,0,now,900,false,0,30));
     assert(F::Due(now-930,0,now,900,false,0,30));
     assert(F::Offset("account/vault/0")<=45);
+    {
+        namespace P=AlterEgo::AutoRefreshPolicy;
+        const auto oldEnabled=P::PreferenceEnabled();const auto oldAccount=P::AccountAvailable();const auto oldMask=P::GetMask();
+        P::SetAccountAvailable(true);P::SetEnabled(true);P::SetMask(P::AllMask);
+        P::RetryIntent automatic,manual{true};
+        assert(automatic.Allowed(true,P::Dataset::Vault));
+        assert(!automatic.Allowed(false,P::Dataset::Vault));
+        assert(!manual.Allowed(false,P::Dataset::Vault));
+        P::SetEnabled(false);
+        assert(!automatic.Allowed(true,P::Dataset::Vault));
+        assert(manual.Allowed(true,P::Dataset::Vault));
+        manual.EndDemand();
+        assert(!manual.Allowed(true,P::Dataset::Vault)); // reopen is ordinary eligibility
+        P::SetEnabled(true);P::SetIncluded(P::Dataset::Vault,false);
+        assert(!automatic.Allowed(true,P::Dataset::Vault));
+        manual.manual=true;assert(manual.Allowed(true,P::Dataset::Vault));
+        P::SetIncluded(P::Dataset::Vault,true);
+        manual.EndDemand();assert(manual.Allowed(true,P::Dataset::Vault));
+        P::SetEnabled(oldEnabled);P::SetAccountAvailable(oldAccount);P::SetMask(oldMask);
+    }
+    // Ordinary retry is independent of the eligibility predicate. A newer
+    // confirmed success supersedes the failed attempt; equal seconds are
+    // conservative until the owner clears its attempt on success.
+    assert(F::RetryUntil(now-1000,now-899,now)==now+1);
+    assert(!F::RetryUntil(now-1000,now-900,now));
+    assert(!F::RetryUntil(now-10,now-11,now));
+    assert(F::RetryUntil(now-10,now-10,now)==now+890);
+    assert(!F::RetryUntil(0,now+1,now));
+    assert(!F::RetryUntil(0,now-1,now,F::FailureSeconds,true));
+    assert(F::Due(now-10,now-11,now,900,false,now-5));
+    assert(!F::Due(now-10,now-10,now,900,false,now-5));
+    assert(F::TimedEligibility(now-1800,0,now,1800).due);
+    assert(!F::TimedEligibility(now-1799,0,now,1800).due);
+    assert(F::TimedEligibility(now-1799,0,now,1800).at==now+1);
+    assert(F::TimedEligibility(now+1,0,now,1800).due);
+    assert(F::TimedEligibility(0,now-899,now,1800).reason==F::WaitReason::Retry);
+    for(const auto interval:{600,900,1800})for(const auto age:{0,599,600,900,1800,90000})
+        for(const auto offset:{0,30})for(const auto attempt:{int64_t(0),int64_t(now-10)}){
+            const auto success=now-age;
+            assert(F::Due(success,attempt,now,interval,false,0,offset)==
+                F::TimedEligibility(success,attempt,now,interval,false,0,offset).due);
+        }
+    assert(!F::TimedFresh(now+1,now,900)&&!F::TimedFresh(0,now,900));
+    assert(!F::TimedFresh(now-1800,now,1800));
+    assert(F::TimedEligibility(now-1800,0,now,1800,false,0,30).reason==F::WaitReason::Stagger);
+    assert(F::TimedEligibility(now-10,0,now,1800,false,now-5,30).due);
+    assert(F::TimedEligibility(now-900,now-10,now,F::SkinOwnershipSeconds,true).due);
+    assert(!F::TimedEligibility(now-900,now-10,now,F::SkinOwnershipSeconds).due);
+    assert(F::InventorySeconds("Wallet")==600&&F::InventorySeconds("Delivery box")==600);
+    for(const auto* scope:F::AccountStorageScopes){
+        const auto interval=std::string(scope)=="Legendary Armory"?1800:600;
+        assert(F::ActivitySeconds(true,scope)==interval&&F::InventorySeconds(scope)==interval);
+        assert(F::ActiveEligibility(now-interval,0,now,now,interval,45).due);
+        assert(!F::ActiveEligibility(now-interval,now-1,now,now,interval,45).due);
+    }
+    for(const auto* scope:{"Bags","Equipment"})
+        assert(F::InventorySeconds(scope)==F::ActivitySeconds(false,scope));
+    {
+        namespace R=AlterEgo::RefreshStatus;
+        R::Scope current;current.success=now-60;current.fresh=true;current.automatic=true;
+        R::Scope stale=current;stale.success=now-1800;stale.fresh=false;
+        stale.eligibility={F::WaitReason::Due,now,true};
+        assert(R::Project(stale,now)==R::Kind::Due);
+        stale.access=R::Access::Denied;
+        assert(R::Project(stale,now)==R::Kind::Denied);
+        assert(R::Describe(stale,now).find("Refresh due")==std::string::npos);
+        stale.access=R::Access::Unverified;assert(R::Project(stale,now)==R::Kind::Unverified);
+        stale.access=R::Access::NoAPI;assert(R::Project(stale,now)==R::Kind::NoAPI);
+        stale.access=R::Access::Allowed;stale.automatic=false;
+        assert(R::Project(stale,now)==R::Kind::Disabled);
+        stale.automatic=true;stale.demandAllowed=false;
+        assert(R::Project(stale,now)==R::Kind::Scheduled);
+        assert(R::Describe(stale,now).find("Refresh due")==std::string::npos);
+        stale.demandAllowed=true;stale.failed=true;stale.error="Invalid response";
+        stale.eligibility={F::WaitReason::Retry,now+30,false};
+        assert(R::Project(stale,now)==R::Kind::Failed);
+        stale.error="HTTP 503";assert(R::Project(stale,now)==R::Kind::Retry);
+        stale.phase=R::Phase::Queued;assert(R::Project(stale,now)==R::Kind::Queued);
+        stale.phase=R::Phase::Working;assert(R::Project(stale,now)==R::Kind::Working);
+        stale.phase=R::Phase::Idle;R::Aggregate all;all.Add(current,now);all.Add(stale,now);
+        assert(all.Timestamp()==now-1800&&all.Status()==R::Kind::Retry&&all.retryAt==now+30);
+        assert(all.newest==current.success&&all.oldest==stale.success);
+        assert(R::CoverageLabel(all,now)=="Oldest 30m ago");
+        assert(R::CoverageDetails(all,now).find("Oldest retained retrieval: 30m ago")!=std::string::npos);
+        R::Scope missing;all.Add(missing,now);assert(all.Timestamp()==0);
+        assert(R::CoverageLabel(all,now)=="Incomplete retrieval"&&all.newest==current.success);
+        assert(R::CoverageDetails(all,now).find("Complete retrieval not confirmed")!=std::string::npos);
+        assert(R::OldestGroupRetrieval(all,now)=="; oldest retained: 30m ago (incomplete)");
+        R::Aggregate ready;R::Scope offline=current;offline.success=now-38*60;
+        ready.Add(offline,now);ready.Add(current,now);
+        assert(ready.Timestamp()==offline.success&&ready.newest==current.success);
+        assert(R::CoverageLabel(ready,now)=="All scopes current");
+        assert(R::OldestGroupRetrieval(ready,now)=="; oldest retained: 38m ago");
+        R::Aggregate none;assert(none.Status()==R::Kind::NoScopes&&none.Timestamp()==0);
+        R::Scope future=current;future.success=now+1;future.fresh=false;
+        R::Aggregate invalid;invalid.Add(future,now);assert(!invalid.Timestamp()&&!invalid.newest&&!invalid.oldest);
+        assert(R::CoverageLabel(invalid,now)=="Not retrieved");
+        assert(R::CoverageLabel(none,now)=="No retrieval scopes"&&R::OldestGroupRetrieval(none,now).empty());
+        R::CharacterBatch batch;R::CharacterKey a{"account-a","Hero"},b{"account-b","Hero"};
+        batch.Queue(a,1,3);batch.Queue(b,2,3);
+        assert(batch.Get(a,1).phase==R::Phase::Queued&&batch.Get(a,2).phase==R::Phase::Idle);
+        batch.Start(a,1,3);batch.Activate(a,2);
+        assert(batch.Get(a,1).phase==R::Phase::Working&&batch.Get(a,1).active==2);
+        batch.Finish(a,1,now);assert(batch.Get(a,1).verified==1&&batch.Get(a,1).failed==2);
+        assert(batch.Get(a,1).phase==R::Phase::Idle&&batch.Get(a,1).active==0);
+        assert(batch.Get(b,2).phase==R::Phase::Queued);
+        batch.Stop(now,"Cancelled");assert(batch.Get(b,2).requested==0&&batch.Get(a,1).verified==1);
+        R::WorkPhases<std::pair<uint64_t,R::CharacterKey>> shared;
+        const auto epochA=std::make_pair(uint64_t(1),a),epochB=std::make_pair(uint64_t(2),a);
+        shared.Queue(epochA);shared.Queue(epochA);shared.Queue(epochB);
+        shared.Start(epochA);assert(shared.Get(epochA)==R::Phase::Working&&shared.Get(epochB)==R::Phase::Queued);
+        shared.Finish(epochA,R::Phase::Working);assert(shared.Get(epochA)==R::Phase::Queued);
+        shared.Finish(epochA,R::Phase::Queued);assert(shared.Get(epochA)==R::Phase::Idle&&shared.Get(epochB)==R::Phase::Queued);
+        shared.Start(epochB);shared.Finish(epochB,R::Phase::Working);assert(shared.Get(epochB)==R::Phase::Idle);
+        batch.Start(b,2,4);batch.Stop(now+1,"Cancelled");
+        assert(batch.Get(b,2).phase==R::Phase::Idle&&batch.Get(b,2).failed==4&&batch.Get(b,1).requested==0);
+    }
     assert(!F::CharacterDue(false,0,now-100000,now-90000,0,now));
-    assert(!F::CharacterDue(true,now-10,now,now-100000,0,now));
+    assert(F::CharacterDue(true,now-10,now,now-100000,0,now));
     static_assert(F::CharacterSeconds==600);
-    assert(!F::CharacterDue(true,now-599,now,0,0,now));
+    assert(F::CharacterDue(true,now-599,now,0,0,now));
     assert(F::CharacterDue(true,now-600,now,0,0,now));
     assert(F::CharacterDue(true,now-1,now,0,0,now,false,true));
     assert(F::CharacterDue(true,now-600,now,now-100000,0,now));
@@ -69,14 +188,62 @@ int case_section_refresh(int, char**) {
     assert(logins.LoginRevision()==revision);
     logins.Observe(key.first,key.second,35,true,now+15);
     assert(logins.LastLogin(key)==now+15&&logins.LoginRevision()!=revision);
-    A::Tracker loginReload;loginReload.Load(logins.Save());
+    A::Tracker loginReload;loginReload.Restore(logins.Capture());
     assert(loginReload.LastLogin(key)==now+15&&loginReload.ActiveKey().first.empty());
     tracker.Observe(key.first,key.second,34,true,now);
-    assert(!tracker.Due(key,"Bags",0,0,now+599));
+    assert(tracker.Due(key,"Bags",0,0,now+1));
     assert(tracker.Due(key,"Bags",0,0,now+600));
     assert(tracker.Due(key,"Bags",0,0,now+1,false,true));
-    assert(tracker.Due({key.first,{}},"Bank",0,0,now+1,false));
-    assert(!tracker.Due(key,"Bags",now-90000,0,now+10));
+    assert(tracker.Due({key.first,{}}, "Bank",0,0,now+1,false));
+    // The account-scoped policy drives both freshness labels and eligibility.
+    // Ordinary recurring requests retain their independent deterministic spread.
+    {
+        A::Tracker storage;
+        const A::Key account{key.first,{}};
+        storage.Observe(key.first,key.second,34,true,now);
+        std::set<int64_t> offsets;
+        for(const auto* scope:{"Bank","Shared inventory","Materials","Legendary Armory"}){
+            const auto interval=std::string(scope)=="Legendary Armory"?1800:600;
+            const auto offset=F::Offset(account.first+"//"+scope);
+            if(interval==600)offsets.insert(offset);
+            assert(F::ActivitySeconds(true,scope)==interval);
+            assert(storage.Due(account,scope,0,0,now+1,false)); // first retrieval unchanged
+            // Login must not renew yesterday's verified shared storage or
+            // postpone an already-due request; failure cooldown still wins.
+            const auto old=now-86400;
+            const auto stale=storage.Inspect(account,scope,old,now+1,false);
+            assert(!stale.fresh&&stale.eligibility.due&&stale.eligibility.reason==F::WaitReason::Due);
+            assert(!storage.Due(account,scope,old,now,now+1,false));
+            const auto recent=now-interval+100;
+            assert(storage.Fresh(account,scope,recent,now+1,false));
+            assert(storage.Eligible(account,scope,recent,0,now+1,false).at==recent+interval+offset);
+            assert(!storage.Fresh(account,scope,recent,now+100,false));
+            const A::Key otherAccount{"account-b",{}};
+            assert(storage.Fresh(otherAccount,scope,old,now+1,false));
+            assert(!storage.Due(otherAccount,scope,old,0,now+1,false));
+            assert(storage.Fresh(account,scope,now,now+interval-1,false));
+            assert(!storage.Fresh(account,scope,now,now+interval,false));
+            const auto eligible=storage.Eligible(account,scope,now,0,now+interval,false);
+            assert(eligible.at==now+interval+offset);
+            assert(!storage.Due(account,scope,now,0,now+interval+offset-1,false));
+            assert(storage.Due(account,scope,now,0,now+interval+offset,false));
+            assert(!storage.Due(account,scope,now,now+interval+offset,now+interval+offset+1,false));
+            assert(storage.Due(account,scope,now,now+interval+offset,now+interval+offset+1,false,true));
+        }
+        assert(offsets.size()>1); // sample account does not schedule all three together
+        storage.Observe(key.first,"Another",34,true,now+100);
+        assert(storage.Eligible(account,"Bank",now,0,now+101,false).at==now+600+F::Offset(account.first+"//Bank"));
+        storage.Finish(now+200);
+        for(const auto* scope:{"Bank","Shared inventory","Materials","Legendary Armory"}){
+            assert(!storage.Due(account,scope,now,0,now+799,false));
+            assert(storage.Due(account,scope,now,0,now+800,false));
+            const auto ticket=storage.Begin(account,scope,now+800);
+            storage.Success(account,scope,ticket,now+801);
+            assert(storage.Fresh(account,scope,now+801,now+99999,false));
+            assert(!storage.Due(account,scope,now+801,0,now+99999,false));
+        }
+    }
+    assert(tracker.Due(key,"Bags",now-90000,0,now+10));
     assert(tracker.Due(key,"Bags",now-90000,0,now+646));
     assert(tracker.Fresh(other,"Bags",now-90000,now+646));
     tracker.Observe(key.first,key.second,35,true,now+20);
@@ -98,13 +265,18 @@ int case_section_refresh(int, char**) {
     assert(tracker.Fresh(key,"Bags",now+661,now+999999));
     assert(!tracker.Due(key,"Bags",now+661,0,now+999999));
     assert(tracker.Due(key,"Equipment",now-100,0,now+999999));
-    A::Tracker restored;restored.Load(tracker.Save());
+    A::Tracker restored;restored.Restore(tracker.Capture());
     assert(restored.Fresh(key,"Bags",now+661,now+999999));
     assert(restored.Due(key,"Equipment",now-100,0,now+999999));
     // A snapshot timestamp that advanced without its matching verification
     // ledger must never be treated as a verified legacy snapshot.
     assert(!restored.Fresh(key,"Bags",now+900,now+1000));
     assert(restored.Due(key,"Bags",now+900,0,now+1000));
+    auto interrupted=tracker.Capture();
+    interrupted.rows.at(key).scopes.clear();
+    A::Tracker missingScope;missingScope.Restore(std::move(interrupted));
+    assert(!missingScope.Fresh(key,"Bags",now+661,now+1000));
+    assert(missingScope.Due(key,"Bags",now+661,0,now+1000));
     A::Tracker failed;
     failed.Observe(key.first,key.second,34,true,now);
     failed.Finish(now+10);
@@ -120,7 +292,7 @@ int case_section_refresh(int, char**) {
     assert(gaps.Due(key,"Character",now-100,0,now+646));
     gaps.Observe("",key.second,34,true,now+700);
     gaps.Observe(key.first,key.second,34,true,now+713);
-    assert(!gaps.Due(key,"Character",now-100,0,now+714));
+    assert(gaps.Due(key,"Character",now-100,0,now+714));
     // An offline response that overlaps a resumed session cannot cover it.
     gaps.Finish(now+720);
     auto pending=gaps.Begin(key,"Bags",now+1320);
@@ -161,9 +333,10 @@ int case_section_refresh(int, char**) {
         const A::Key hero{"account-explain","Hero"};
         explain.Observe(hero.first,hero.second,34,true,now);
         auto waiting=explain.Inspect(hero,"Core",0,now+1);
-        assert(waiting.active&&!waiting.fresh&&!waiting.eligibility.due);
-        assert(waiting.eligibility.reason==W::LoginGrace&&waiting.eligibility.at==now+600);
-        assert(explain.Due(hero,"Core",0,0,now+600));
+        assert(waiting.active&&!waiting.fresh&&waiting.eligibility.due);
+        assert(waiting.eligibility.reason==W::Due&&waiting.eligibility.at==now+1);
+        assert(explain.Due(hero,"Core",0,0,now+1));
+        assert(!explain.Due(hero,"Core",now-100,0,now+1)); // recent retrieval retains only remaining lifetime
         auto attempt=explain.Begin(hero,"Core",now+600);
         explain.Failure(hero,"Core",attempt,"HTTP 503");
         auto retry=explain.Inspect(hero,"Core",0,now+601);
@@ -174,7 +347,7 @@ int case_section_refresh(int, char**) {
         assert(explain.Inspect(hero,"Core",0,now+602).error.empty());
         explain.Success(hero,"Core",newer,now+603);
         auto current=explain.Inspect(hero,"Core",now+603,now+604);
-        assert(current.fresh&&current.error.empty()&&current.eligibility.reason==W::ActiveInterval);
+        assert(current.fresh&&current.error.empty()&&current.eligibility.reason==W::Current);
         explain.Observe(hero.first,hero.second,35,true,now+605);
         auto spec=explain.Inspect(hero,"BuildTabs",now+603,now+606);
         assert(spec.eligibility.reason==W::SpecDebounce&&spec.eligibility.at==now+613);
@@ -191,6 +364,8 @@ int case_section_refresh(int, char**) {
     assert(S::Visible(1)==(S::Core|S::Crafting|S::Builds));
     assert((S::Compare&S::Crafting)==0);
     scoped.Observe(key.first,key.second,34,true,now);
+    assert(S::Due(scoped,key,stamps,S::Visible(1),now+1,false)==S::Visible(1));
+    assert(S::Due(scoped,key,stamps,S::All,now+1,false)==S::All);
     stamps.fill(now-100);
     assert(!S::Due(scoped,key,stamps,S::All,now+10,true));
     scoped.Observe(key.first,key.second,35,true,now+20);
@@ -205,6 +380,22 @@ int case_section_refresh(int, char**) {
     assert(S::Oldest(stamps,S::Builds)==now+30);
     assert(S::Oldest(stamps,S::Compare)==now-100);
     assert(S::Due(scoped,key,stamps,S::Compare,now+31,true)==(S::Tabs|S::Physical));
+    // Missing detail bootstrap remains visible-demand scoped, honors retry,
+    // and an early offline result cannot cover pending logout reconciliation.
+    A::Tracker bootstrap;
+    bootstrap.Observe(key.first,key.second,34,true,now);
+    auto first=bootstrap.Begin(key,S::Name(S::Builds),now+1);
+    bootstrap.Failure(key,S::Name(S::Builds),first,"HTTP 503");
+    assert(!bootstrap.Due(key,S::Name(S::Builds),0,0,now+2,false));
+    assert(bootstrap.Due(key,S::Name(S::Builds),0,0,now+2,false,true));
+    bootstrap.Finish(now+10);
+    assert(bootstrap.Due(key,S::Name(S::Tabs),0,0,now+11,false));
+    auto initial=bootstrap.Begin(key,S::Name(S::Tabs),now+11);
+    bootstrap.Success(key,S::Name(S::Tabs),initial,now+12);
+    assert(!bootstrap.Fresh(key,S::Name(S::Tabs),now+12,now+13,false));
+    assert(!bootstrap.Due(key,S::Name(S::Tabs),now+12,0,now+609,false));
+    assert(bootstrap.Due(key,S::Name(S::Tabs),now+12,0,now+610,false));
+    assert(!bootstrap.Due(key,"Bags",0,0,now+11,false));
     // A coalesced response obtained before the grace cannot cover logout,
     // even if the supplement consumer joined after the grace expired.
     A::Tracker joinedActivity;
@@ -235,6 +426,29 @@ int case_section_refresh(int, char**) {
     cancelling.Success(key,"Bags",success,now+614);
     cancelling.Cancel(key,"Bags",success);
     assert(cancelling.Fresh(key,"Bags",now+614,now+615));
+    // Persistence failure is terminal for the owning attempt but keeps
+    // its normal cooldown, previous success and logout coverage.
+    for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){
+        A::Tracker tr;tr.Observe(key.first,key.second,34,true,now);
+        auto initial=tr.Begin(key,scope,now);
+        tr.Success(key,scope,initial,now+1);
+        auto failed=tr.Begin(key,scope,now+2000);
+        const auto prior=tr.Capture().rows.at(key).scopes.at(scope);
+        tr.PersistenceFailure(key,scope,failed);
+        tr.Cancel(key,scope,failed);
+        tr.Success(key,scope,failed,now+2001);
+        const auto retained=tr.Capture().rows.at(key).scopes.at(scope);
+        assert(retained.success==prior.success&&retained.covered==prior.covered&&retained.specCovered==prior.specCovered);
+        assert(retained.attempt==failed.started&&!tr.Due(key,scope,now+1,0,now+2001));
+        assert(tr.Due(key,scope,now+1,0,now+2001,true,true));
+        A::Tracker reloaded;reloaded.Restore(tr.Capture());
+        assert(!reloaded.Due(key,scope,now+1,0,now+2001));
+        auto retry=tr.Begin(key,scope,now+2002);
+        tr.PersistenceFailure(key,scope,failed); // obsolete failure
+        assert(tr.Inspect(key,scope,now+1,now+2002).error.empty());
+        tr.Success(key,scope,retry,now+2003);
+        assert(tr.Inspect(key,scope,now+2003,now+2004).fresh);
+    }
     A::Tracker missingAtShutdown;
     missingAtShutdown.Observe(key.first,key.second,34,true,now);
     missingAtShutdown.Observe("",{},0,false,now+10);
@@ -277,11 +491,51 @@ int case_section_refresh(int, char**) {
     assert(rec.Read(3700).last60[0]==1);
     rec.Start(D::Endpoint::Catalog,3700);
     assert(rec.Read(3700).last60[0]==2);
-    assert(Stale(0, now));
-    assert(!Stale(now - 900, now));
-    assert(Stale(now - 901, now));
-    assert(!Stale(now - 10, now));
-    assert(!Stale(now + 20, now)); // tolerate clock skew
+    rec.Start(D::Endpoint::Catalog,3700);rec.Finish(D::Endpoint::Catalog,0,false,true);
+    const auto cancelled=rec.Read(3700).endpoints[static_cast<size_t>(D::Endpoint::Catalog)];
+    assert(cancelled.cancelled==1&&cancelled.failed==0&&cancelled.active==1);
+    {
+        namespace R=AlterEgo::RefreshStatus;
+        const auto section=[&](int64_t stamp,bool complete,bool retry=false,int64_t remaining=0,int64_t epoch=0,int64_t readyAt=0){
+            return Inspect(stamp,now,900,0,epoch,readyAt,complete,retry,remaining,true);
+        };
+        assert(section(0,false).eligibility.due);
+        assert(section(now-900,false).eligibility.due);
+        assert(section(now+1,false).eligibility.due);
+        assert(!section(now-10,false).eligibility.due);
+        auto claimed=section(now-18*3600,true);
+        assert(claimed.periodComplete&&claimed.fresh&&!claimed.eligibility.due);
+        R::Aggregate agg;agg.Add(claimed,now);agg.Add(section(now-10,false),now);
+        assert(R::CoverageLabel(agg,now)=="All scopes current");
+        assert(!section(now-1000,true,false,0,now-100).periodComplete);
+        assert(section(now-1000,true,false,0,now-100).eligibility.due);
+        assert(!section(now-1000,true,false,0,now-10,now+50).eligibility.due);
+        assert(section(now-10,true,true,30).eligibility.reason==F::WaitReason::Retry);
+        assert(section(now-10,true,true).eligibility.due);
+        using C=F::AccountStorageCandidate;
+        std::vector<C> candidates{
+            {"Bank",true,true,true,{F::WaitReason::Due,now,true}},
+            {"Wallet",true,false,true,{F::WaitReason::Current,now+40,false}},
+            {"Shared inventory",true,false,true,{F::WaitReason::Stagger,now+10,false}},
+            {"Materials",true,false,true,{F::WaitReason::Retry,now+10,false}},
+            {"Delivery box",true,false,false,{F::WaitReason::Due,now,true}},
+            {"Legendary Armory",true,false,true,{F::WaitReason::Current,now+1000,false}},
+            {"Bags",true,true,true,{F::WaitReason::Due,now,true}}};
+        assert((F::PlanAccountStorage(candidates,now)==std::set<std::string>{"Bank","Wallet","Shared inventory"}));
+        candidates[0].eligibility={F::WaitReason::Current,now+1,false};
+        assert(F::PlanAccountStorage(candidates,now).empty());
+        for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){
+            A::Tracker tr;tr.Observe(key.first,key.second,34,true,now);
+            assert(!tr.Fresh(key,scope,now-2040,now+1));
+            assert(tr.Due(key,scope,now-2040,0,now+1));
+            assert(tr.Fresh(key,scope,now-480,now+1));
+            assert(!tr.Due(key,scope,now-480,0,now+1));
+            assert(!tr.Due(key,scope,now-2040,now,now+1));
+            tr.Finish(now+10);
+            assert(!tr.Due(key,scope,now-2040,0,now+11));
+            assert(tr.Due(key,scope,now-2040,0,now+610));
+        }
+    }
     Vault vault;
     assert(!VaultClaimed(vault)); // missing response must refresh
     vault.objectives = {{true}, {false}};

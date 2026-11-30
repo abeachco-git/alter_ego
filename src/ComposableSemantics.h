@@ -2,7 +2,7 @@
 // Functional equivalence for the v3 component graph.
 //
 // Equipment placement and aggregate requirements are deliberately separate.
-// These summaries power future Compare UI; no live UI behavior changes here.
+// Shared by detailed Compare, recognition and advisory component hints.
 #include "ComposableLoadouts.h"
 #include <algorithm>
 #include <map>
@@ -31,12 +31,13 @@ inline void Add(Summary& s, const std::string& id, int count = 1) {
 }
 inline Json Part(const Document& doc, const Loadout& loadout,
                  const std::string& kind) {
-    auto it = loadout.refs.find(kind);
-    if (it == loadout.refs.end()) return Json::object();
+    const auto refs=EffectiveRefs(doc,loadout);
+    auto it = refs.find(kind);
+    if (it == refs.end()) return Json::object();
     const Component* item = Find(doc, kind, it->second);
     return item ? item->data : Json::object();
 }
-inline Summary Runes(const Json& runes) {
+inline Summary Runes(const Json& runes,const std::set<std::string>& knownEmpty={}) {
     Summary summary;
     if (runes.contains("gear") && runes.at("gear").is_object()) {
         const auto& gear = runes.at("gear");
@@ -47,14 +48,14 @@ inline Summary Runes(const Json& runes) {
                                  "Gloves", "Leggings", "Boots"}) {
             const auto it = gear.find(slot);
             if (it == gear.end() || !it->is_object()) {
-                complete = false;
+                if(!knownEmpty.count(slot))complete = false;
                 continue;
             }
             const std::string identity = Identity(*it, "rune_id", "rune");
             Add(summary, identity);
             if (identity.rfind("id:", 0) != 0) complete = false;
         }
-        if (!summary.counts.empty()) {
+        if (!summary.counts.empty()||complete) {
             summary.known = complete;
             return summary;
         }
@@ -110,10 +111,10 @@ inline Summary Infusions(const Json& infusions) {
 inline std::string WeaponSet(const std::string& slot) {
     if (slot == "WeaponA1" || slot == "WeaponA2") return "terrestrial:A";
     if (slot == "WeaponB1" || slot == "WeaponB2") return "terrestrial:B";
-    if (slot.rfind("Aquatic", 0) == 0) return "aquatic:" + slot;
+    if (IsAquaticComparisonSlot(slot)) return "aquatic:" + CanonicalComparisonSlot(slot);
     return slot; // Future/unknown set: compare conservatively.
 }
-inline Summary Sigils(const Json& sigils) {
+inline Summary Sigils(const Json& sigils,bool observedComplete=false) {
     Summary summary;
     if (!sigils.contains("gear") || !sigils.at("gear").is_object())
         return summary;
@@ -130,7 +131,7 @@ inline Summary Sigils(const Json& sigils) {
             (first.empty() && second.empty()))
             allIdentified = false;
     }
-    summary.known = allIdentified && !summary.counts.empty();
+    summary.known = allIdentified && (!summary.counts.empty()||observedComplete);
     return summary;
 }
 
@@ -138,16 +139,18 @@ inline Summary Sigils(const Json& sigils) {
 // Physical slot rows are not all "gear": armor, weapon, trinket and relic
 // have separate source components and separate match states.
 inline std::string ComparisonComponent(const std::string& group,
-                                       const std::string& field) {
-    if (group == "Specializations" || group == "Traits" || group == "Build" ||
-        group == "Ranger pets" || group == "Revenant legends")
+                                       const std::string& field,const std::string& profession={}) {
+    if (group == "Ranger pets") return "pets";
+    if (IsStanceComparisonGroup(group)||group=="Revenant legends") return "legends";
+    if (group == "Specializations" || group == "Traits" || group == "Build")
         return "base_build";
-    if (group == "Terrestrial skills" || group == "Aquatic skills") return "skills";
+    if (group == "Terrestrial skills" || group == "Aquatic skills") return profession=="Revenant"?"legends":"skills";
+    if (group == "Aquatic") return "aquatic";
     if (group == "Runes") return "runes";
     if (group == "Sigils") return "sigils";
     if (group == "Infusions" || group == "Infusion totals") return "infusions";
     if (group == "Relic") return "relic";
-    if (group == "Weapon types") return "weapons";
+    if (group == "Weapon types") return EquipmentChoice::IsAquaticWeaponSlot(field)?"aquatic":"weapons";
     if (group == "Exact item IDs" && field == "Relic") return "relic";
     if (group == "Equipment" || group == "Equipment stats" ||
         group == "Exact item IDs") {
@@ -158,18 +161,7 @@ inline std::string ComparisonComponent(const std::string& group,
 
 // A slot's order of utility skills is ergonomic, not a different build.
 // Heal and elite retain distinct semantics, as do terrestrial and aquatic.
-inline Json SkillBar(const Json& original) {
-    if (!original.is_object()) return original;
-    Json out = original;
-    if (out.contains("utilities") && out.at("utilities").is_array()) {
-        std::vector<Json> values;
-        for (const auto& value : out.at("utilities")) values.push_back(value);
-        std::sort(values.begin(), values.end(),
-            [](const Json& a, const Json& b) { return a.dump() < b.dump(); });
-        out["utilities"] = std::move(values);
-    }
-    return out;
-}
+inline Json SkillBar(const Json& original) { return NormalizeUtilityBar(original); }
 inline bool SameUtilities(const Json& a, const Json& b) {
     if (a.is_object() != b.is_object()) return false;
     return SkillBar(a) == SkillBar(b);
@@ -185,14 +177,8 @@ inline bool SimilarRequirements(const std::string& kind, const Json& a, const Js
     if (!a.is_object() || !b.is_object() || a.empty() || b.empty() || a == b) return false;
     if (kind == "runes") return Compare(Runes(a), Runes(b)) == Verdict::Match;
     if (kind == "sigils") return Compare(Sigils(a), Sigils(b)) == Verdict::Match;
-    if (kind == "infusions") {
-        if (Compare(Infusions(a), Infusions(b)) != Verdict::Match) return false;
-        for (const char* key : {"infusion_summary_present", "infusion_ar_total", "infusion_stat_totals"}) {
-            if (a.contains(key) != b.contains(key)) return false;
-            if (a.contains(key) && a.at(key) != b.at(key)) return false;
-        }
-        return true;
-    }
+    // Pooled legacy counts cannot prove slot/attribute/topology requirements.
+    // Detailed typed infusion comparison is authoritative; suppress this hint.
     return false;
 }
 

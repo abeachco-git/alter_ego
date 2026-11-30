@@ -4,10 +4,12 @@
 #include "BackgroundWorkers.h"
 #include "RefreshEngine.h"
 #include "ApiActivity.h"
+#include "ClearsReset.h"
 #include <chrono>
 #include <ctime>
 #include <memory>
 #include <thread>
+#include <optional>
 namespace AlterEgo::NativeProgress {
 struct AchievementResult {
     int status=0;std::string error;
@@ -26,25 +28,30 @@ inline std::mutex& AchievementMutex(){static std::mutex m;return m;}
 inline std::map<std::string,AchievementEntry>& AchievementEntries(){static std::map<std::string,AchievementEntry> e;return e;}
 // Only after joining all refresh workers, before a subsequent addon load.
 inline void Reset(){std::lock_guard<std::mutex> lock(AchievementMutex());AchievementEntries().clear();}
-inline bool AchievementDue(const std::string& account,int64_t localSuccess,int64_t interval,int64_t minimumEpoch=0){
+// A failed try-lock is unknown shared-owner state, not proof of stale data.
+inline std::optional<RefreshEngine::Eligibility> InspectAchievementEligibility(const std::string& account,
+        int64_t localSuccess,int64_t interval,int64_t minimumEpoch,int64_t now){
     std::unique_lock<std::mutex> lock(AchievementMutex(),std::try_to_lock);
-    if(!lock.owns_lock())return false;
+    if(!lock.owns_lock())return std::nullopt;
     auto it=AchievementEntries().find(account);
-    const auto now=static_cast<int64_t>(std::time(nullptr));
     if(it!=AchievementEntries().end()){
         bool current=false;
         for(const auto& a:NativeAccounts::Linked())if(a.id==account&&a.generation==it->second.epoch){current=true;break;}
-        if(!current)return true;
+        if(!current)return RefreshEngine::Eligibility{RefreshEngine::WaitReason::Due,now,true};
         // Adopt a sufficiently current shared snapshot; a failed refresh must
         // not cause repeated workers trying to adopt an expired one.
         if(it->second.snapshot&&it->second.snapshot->fetchedAt>localSuccess&&
            !RefreshEngine::Due(it->second.snapshot->fetchedAt,0,now,interval,false,minimumEpoch,
-               RefreshEngine::Offset(account+"/achievements")))return true;
-        return RefreshEngine::Due(localSuccess,it->second.failedAt,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
+               RefreshEngine::Offset(account+"/achievements")))return RefreshEngine::Eligibility{RefreshEngine::WaitReason::Due,now,true};
+        return RefreshEngine::TimedEligibility(localSuccess,it->second.failedAt,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
     }
-    return RefreshEngine::Due(localSuccess,0,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
+    return RefreshEngine::TimedEligibility(localSuccess,0,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
 }
-inline AchievementResult FetchAchievements(const std::string& root,const std::string& account,bool force=false,
+inline bool AchievementDue(const std::string& account,int64_t localSuccess,int64_t interval,int64_t minimumEpoch=0){
+    const auto inspected=InspectAchievementEligibility(account,localSuccess,interval,minimumEpoch,std::time(nullptr));
+    return inspected&&inspected->due;
+}
+inline AchievementResult FetchAchievements(const std::string& root,const NativeAccounts::LinkedAccount& a,bool force=false,
         int64_t maxAge=RefreshEngine::BrowseSeconds,int64_t minimumEpoch=0){
     ApiActivity::ReasonScope reason(force?ApiActivity::Reason::Manual:ApiActivity::Reason::Objective);
     using Clock=std::chrono::steady_clock;
@@ -55,9 +62,8 @@ inline AchievementResult FetchAchievements(const std::string& root,const std::st
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     if(Background::Workers().Stopping())return {0,"Cancelled",{}};
-    NativeAccounts::LinkedAccount a;
-    for(const auto& linked:NativeAccounts::Linked())if(linked.id==account){a=linked;break;}
-    if(!NativeAccounts::Current(a))return {401,"No linked account",{}};
+    const auto& account=a.id;
+    if(!NativeAccounts::Current(a))return {401,"Account changed or no linked account",{}};
     if(!a.permissions.count("progression"))return {403,"Missing progression permission",{}};
     auto& e=AchievementEntries()[account];
     if(e.epoch!=a.generation){e={};e.epoch=a.generation;}
@@ -73,23 +79,34 @@ inline AchievementResult FetchAchievements(const std::string& root,const std::st
     if(e.snapshot&&e.snapshot->fetchedAt>=minimumEpoch&&
        (e.finished>=started||(!force&&!RefreshEngine::Due(e.snapshot->fetchedAt,0,now,maxAge,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements")))))
         {ApiActivity::Session().Shared(e.finished>=started);return {200,{},e.snapshot};}
-    if(!force&&e.failedAt>0&&e.failedAt<=now&&now-e.failedAt<RefreshEngine::FailureSeconds)
+    if(RefreshEngine::RetryUntil(e.snapshot?e.snapshot->fetchedAt:0,e.failedAt,now,RefreshEngine::FailureSeconds,force))
         return {e.errorStatus,e.error.empty()?"Achievement retry cooldown":e.error,{}};
     auto fail=[&](int status,std::string error){
         e.failedAt=static_cast<int64_t>(std::time(nullptr));e.errorStatus=status;e.error=error;
         return AchievementResult{status,std::move(error),{}};
     };
-    auto r=NativeAccounts::Request(a,"/v2/account/achievements",{"progression"});
+    const bool resetRefresh=minimumEpoch>0;
+    const auto path=std::string("/v2/account/achievements");
+    auto r=NativeAccounts::Request(a,resetRefresh?ClearsReset::FreshPath(path,ClearsReset::RequestToken()):path,
+        {"progression"},resetRefresh?ClearsReset::NoCacheHeaders:"");
+    if(resetRefresh&&(r.status==400||r.status==404))
+        r=NativeAccounts::Request(a,path,{"progression"},ClearsReset::NoCacheHeaders);
     if(Background::Workers().Stopping())return {0,"Cancelled",{}};
+    if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
     if(!r)return fail(r.status,r.error);
     try{
-        auto snapshot=std::make_shared<const Cache::AchievementSnapshot>(ParseAchievements(r.data,std::time(nullptr)));
-        if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
-        if(Background::Workers().Stopping())return {0,"Cancelled",{}};
-        if(!Cache::WriteAchievements(root,account,*snapshot,Cache::AchievementSnapshotKind::Verified))
+        auto snapshot=std::make_shared<const Cache::AchievementSnapshot>(ParseAchievements(r.data,std::time(nullptr),r.observedUs));
+        bool entered=false;
+        const bool committed=NativeAccounts::CommitIfCurrent(a,[&]{
+            entered=true;
+            if(!Cache::WriteAchievements(root,account,*snapshot,Cache::AchievementSnapshotKind::Verified))return false;
+            e.snapshot=snapshot;e.finished=Clock::now();e.failedAt=0;e.error.clear();e.errorStatus=0;
+            return true;
+        });
+        if(!committed){
+            if(!entered)return {0,Background::Workers().Stopping()?"Cancelled":"Account changed",{}};
             return fail(0,"Could not commit verified achievement snapshot");
-        if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
-        e.snapshot=snapshot;e.finished=Clock::now();e.failedAt=0;e.error.clear();e.errorStatus=0;
+        }
         return {200,{},snapshot};
     }catch(...){return fail(0,"Invalid account achievement response or cache write failed");}
 }

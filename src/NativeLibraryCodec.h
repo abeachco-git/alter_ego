@@ -21,7 +21,8 @@ inline const Fields rootFields = {
     {"rune_name","rune_name",Type::Text},{"rune_id","rune_id",Type::Integer},
     {"relic_name","relic_name",Type::Text},{"relic_id","relic_id",Type::Integer},
     {"infusion_summary_present","infusion_summary_present",Type::Boolean},
-    {"infusion_ar_total","infusion_ar_total",Type::Integer}};
+    {"infusion_ar_total","infusion_ar_total",Type::Integer},
+    {"skills_elite_id","skills_elite_id",Type::Integer}};
 inline const Fields specFields = {{"id","spec_id",Type::Integer}};
 inline const Fields barFields = {{"heal","heal",Type::Integer},{"elite","elite",Type::Integer}};
 inline const Fields gearFields = {
@@ -104,6 +105,16 @@ inline void InsertRecord(Connection& db, const std::string& table,
                          const Fields& fields, Json extra,
                          const std::string& trailingColumns = {},
                          const Keys& trailing = {}) {
+    // Fixed shapes, not just syntactically valid identifiers.
+    const bool allowed=
+        (table=="component_payloads"&&keyColumns=="kind,component_id,flags"&& &fields==&rootFields)||
+        (table=="build_specializations"&&keyColumns=="kind,component_id,ordinal,traits_present"&& &fields==&specFields)||
+        (table=="skill_bars"&&keyColumns=="kind,component_id,bar,utilities_present"&& &fields==&barFields)||
+        (table=="gear_slots"&&keyColumns=="kind,component_id,slot,flags"&& &fields==&gearFields)||
+        (table=="infusion_requirements"&&keyColumns=="kind,component_id,ordinal"&& &fields==&requirementFields)||
+        (table=="loadouts"&&keyColumns=="id,ordinal,fashion_id,modes_present,equipment_set_id"&& &fields==&metadataFields);
+    if(!allowed||(!trailingColumns.empty()&&(table!="gear_slots"||trailingColumns!="raw_slot_json")))
+        throw Database::Error(SQLITE_MISUSE,"Unapproved relational SQL shape");
     std::string sql="INSERT INTO "+table+"("+keyColumns;
     for(const auto& f:fields) sql+=","+std::string(f.column);
     sql+=",extension_json";
@@ -181,10 +192,13 @@ inline std::int64_t Present(const Json& j,std::int64_t bit) {return j.is_null()?
 inline void WritePayload(Connection& db,const std::string& kind,const Composable::Component& c) {
     const Keys key={kind,c.id};
     Json root=c.data;
+    auto archive=Objects(root,"rev_stance_archive");
+    auto unresolved=Pull(root,"rev_unresolved",FitsInteger);
     auto specs=Objects(root,"specializations");
     auto pets=Integers(root,"pets"), legends=Integers(root,"legend_codes"),
          weapons=Integers(root,"weapons");
     auto terrestrial=PullObject(root,"skills"), aquatic=PullObject(root,"aquatic_skills");
+    auto secondLand=PullObject(root,"rev_second_skills"), secondWater=PullObject(root,"rev_second_aquatic_skills");
     auto gear=PullObject(root,"gear");
     auto req=Objects(root,"infusion_totals");
     auto stats=Pull(root,"infusion_stat_totals",[](const Json& v) {
@@ -194,6 +208,16 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
         Present(weapons,Weapons)|Present(gear,Gear)|Present(req,Requirements)|Present(stats,Stats);
     InsertRecord(db,"component_payloads","kind,component_id,flags",Append(key,flags),
                  rootFields,std::move(root));
+    if(!unresolved.is_null())
+        Run(db,"INSERT INTO stance_context_state VALUES(?,?,?)",{kind,c.id,unresolved.get<std::int64_t>()});
+    if(!archive.is_null())for(size_t i=0;i<archive.size();++i){
+        auto evidence=archive[i];
+        const auto environment=evidence.at("environment").get<std::int64_t>();
+        const auto context=evidence.at("context");
+        evidence.erase("environment");evidence.erase("context");
+        Run(db,"INSERT INTO stance_context_archive VALUES(?,?,?,?,?,?,?,?)",
+            {kind,c.id,Number(i),environment,context[2].get<std::int64_t>(),context[0].dump(),context[1].dump(),evidence.dump()});
+    }
     if(!specs.is_null()) for(size_t i=0;i<specs.size();++i) {
         Json spec=specs[i]; auto traits=Integers(spec,"traits");
         const auto sk=Append(key,Number(i));
@@ -205,7 +229,8 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
         {"pets",pets},{"legend_codes",legends},{"weapons",weapons}})
         WriteIntegers(db,"INSERT INTO build_choices VALUES(?,?,?,?,?)",Append(key,entry.first),entry.second);
     for(auto& entry:std::vector<std::pair<std::string,Json>>{
-        {"skills",std::move(terrestrial)},{"aquatic_skills",std::move(aquatic)}}) {
+        {"skills",std::move(terrestrial)},{"aquatic_skills",std::move(aquatic)},
+        {"rev_second_skills",std::move(secondLand)},{"rev_second_aquatic_skills",std::move(secondWater)}}) {
         if(entry.second.is_null()) continue;
         auto utilities=Integers(entry.second,"utilities"); auto bk=Append(key,entry.first);
         InsertRecord(db,"skill_bars","kind,component_id,bar,utilities_present",
@@ -236,12 +261,32 @@ inline void WritePayload(Connection& db,const std::string& kind,const Composable
 
 inline Json ReadPayload(Connection& db,const std::string& kind,const std::string& id) {
     const Keys key={kind,id};
-    auto q=db.Prepare(("SELECT flags,"+Select(rootFields)+
+    const auto& fields=rootFields;
+    auto q=db.Prepare(("SELECT flags,"+Select(fields)+
         " FROM component_payloads WHERE kind=? AND component_id=?").c_str());
     BindKeys(q,key);
     if(!q.Step()) throw Database::Error(SQLITE_CORRUPT,"Component payload missing");
-    const auto flags=q.Integer(0); Json root=DecodeFields(q,1,rootFields);
+    const auto flags=q.Integer(0); Json root=DecodeFields(q,1,fields);
     if(q.Step()) throw Database::Error(SQLITE_CORRUPT,"Duplicate component payload");
+    if(kind=="legends"){
+        if(root.contains("rev_unresolved")||root.contains("rev_stance_archive"))
+            throw Database::Error(SQLITE_CORRUPT,"Conflicting contextual Stances storage");
+        auto state=db.Prepare("SELECT unresolved_mask FROM stance_context_state WHERE kind=? AND component_id=?");
+        BindKeys(state,key);
+        if(state.Step())root["rev_unresolved"]=state.Integer(0);
+        auto rows=db.Prepare("SELECT ordinal,environment,third_specialization,first_slot_json,second_slot_json,evidence_json FROM stance_context_archive WHERE kind=? AND component_id=? ORDER BY ordinal");
+        BindKeys(rows,key);Json archive=Json::array();
+        while(rows.Step()){
+            if(rows.Integer(0)!=Number(archive.size()))throw Database::Error(SQLITE_CORRUPT,"Invalid stance archive ordering");
+            auto evidence=Json::parse(rows.Text(5));
+            if(!evidence.is_object()||evidence.contains("environment")||evidence.contains("context"))
+                throw Database::Error(SQLITE_CORRUPT,"Invalid archived stance evidence");
+            evidence["environment"]=rows.Integer(1);
+            evidence["context"]=Json::array({Json::parse(rows.Text(3)),Json::parse(rows.Text(4)),rows.Integer(2)});
+            archive.push_back(std::move(evidence));
+        }
+        if(!archive.empty())root["rev_stance_archive"]=std::move(archive);
+    }
     if(flags&Specs) {
         auto s=db.Prepare(("SELECT ordinal,traits_present,"+Select(specFields)+
             " FROM build_specializations WHERE kind=? AND component_id=? ORDER BY ordinal").c_str());
@@ -270,6 +315,7 @@ inline Json ReadPayload(Connection& db,const std::string& kind,const std::string
             if(s.Integer(1)) value["utilities"]=ReadList(db,
                 "SELECT ordinal,skill_id FROM utility_skills WHERE kind=? AND component_id=? AND bar=? ORDER BY ordinal",
                 Append(key,bar),Type::Integer);
+            if(root.contains(bar))throw Database::Error(SQLITE_CORRUPT,"Conflicting skill bar storage");
             root[bar]=std::move(value);
         }
     }
@@ -310,14 +356,34 @@ inline Json ReadPayload(Connection& db,const std::string& kind,const std::string
     return root;
 }
 
+inline CharacterIdentity::Provenance ReadProvenance(Statement& q,int first){
+    CharacterIdentity::Provenance p{q.Text(first),q.Text(first+1),
+        {q.Text(first+2),q.Text(first+3),q.Text(first+4)}};
+    if(!p.Valid())throw Database::Error(SQLITE_CORRUPT,"Invalid stored character provenance");
+    return p;
+}
+inline void AppendProvenance(Keys& keys,const CharacterIdentity::Provenance& p){
+    if(!p.Valid())throw Database::Error(SQLITE_CONSTRAINT,"Invalid character provenance");
+    keys.insert(keys.end(),{p.account,p.name,p.evidence.created,p.evidence.profession,p.evidence.race});
+}
 inline void WriteLoadout(Connection& db,const Composable::Loadout& l,size_t ordinal) {
     Run(db,"DELETE FROM loadouts WHERE id=?",{l.id});
     Json metadata=l.metadata; metadata.erase("id");
     auto modes=Strings(metadata,"game_modes");
+    std::optional<CharacterIdentity::Provenance> source;
+    if(metadata.contains("source_identity")){
+        source=CharacterIdentity::DecodeProvenance(metadata.at("source_identity"));
+        if(!source)throw Database::Error(SQLITE_CONSTRAINT,"Invalid Loadout source identity");
+        metadata.erase("source_identity");
+    }
     Value fashion=l.fashion_id.empty()?Value(nullptr):Value(l.fashion_id);
     Value set=l.equipment_set_id.empty()?Value(nullptr):Value(l.equipment_set_id);
     InsertRecord(db,"loadouts","id,ordinal,fashion_id,modes_present,equipment_set_id",
                  {l.id,Number(ordinal),fashion,Present(modes,1),set},metadataFields,std::move(metadata));
+    if(source){
+        Keys keys{l.id};AppendProvenance(keys,*source);
+        Run(db,"INSERT INTO loadout_source_identity VALUES(?,?,?,?,?,?)",keys);
+    }
     WriteStrings(db,"INSERT INTO loadout_game_modes VALUES(?,?,?)",{l.id},modes);
     for(const auto& ref:l.refs)
         Run(db,"INSERT INTO loadout_components VALUES(?,?,?)",{l.id,ref.first,ref.second});
@@ -327,6 +393,14 @@ inline Composable::Loadout ReadLoadout(Connection& db,Statement& q) {
     Composable::Loadout l; l.id=q.Text(0); l.fashion_id=q.Text(1);
     l.equipment_set_id=q.Text(3);
     l.metadata=DecodeFields(q,4,metadataFields); l.metadata["id"]=l.id;
+    {
+        auto p=db.Prepare("SELECT account,character,created,profession,race FROM loadout_source_identity WHERE loadout_id=?");
+        BindKeys(p,{l.id});
+        if(p.Step()){
+            if(l.metadata.contains("source_identity"))throw Database::Error(SQLITE_CORRUPT,"Conflicting source identity");
+            l.metadata["source_identity"]=CharacterIdentity::EncodeProvenance(ReadProvenance(p,0));
+        }
+    }
     if(q.Integer(2)) l.metadata["game_modes"]=ReadList(db,
         "SELECT ordinal,mode FROM loadout_game_modes WHERE loadout_id=? ORDER BY ordinal",{l.id},Type::Text);
     auto r=db.Prepare("SELECT kind,component_id FROM loadout_components WHERE loadout_id=?");
@@ -368,6 +442,13 @@ inline void WriteFashion(Connection& db,const Fashion::Look& l,size_t ordinal) {
          std::int64_t(l.source_tab),std::int64_t(l.complete),std::int64_t(l.created),std::int64_t(w.visibility_flags),l.extension.dump()});
     Run(db,"DELETE FROM fashion_skins WHERE fashion_id=?",{l.id});
     Run(db,"DELETE FROM fashion_characters WHERE fashion_id=?",{l.id});
+    Run(db,"DELETE FROM fashion_character_identity WHERE fashion_id=?",{l.id});
+    const auto writeIdentity=[&](int64_t role,size_t ordinal,const CharacterIdentity::Provenance& p){
+        Keys keys{l.id,role,Number(ordinal)};AppendProvenance(keys,p);
+        Run(db,"INSERT INTO fashion_character_identity VALUES(?,?,?,?,?,?,?,?)",keys);
+    };
+    if(l.source_identity)writeIdentity(0,0,*l.source_identity);
+    for(size_t i=0;i<l.associations.size();++i)writeIdentity(1,i,l.associations[i]);
     for(const auto& slot:wardrobeSlots) {
         const std::string name=slot.name;
         Run(db,"INSERT INTO fashion_skins VALUES(?,?,?)",{l.id,name,std::int64_t(w.*(slot.skin))});
@@ -402,6 +483,20 @@ inline Fashion::Look ReadFashion(Connection& db,Statement& q) {
     l.wardrobe_link=ChatLink::EncodeWardrobe(w);
     l.characters=ReadList(db,"SELECT ordinal,character FROM fashion_characters WHERE fashion_id=? ORDER BY ordinal",
                           {l.id},Type::Text).get<std::vector<std::string>>();
+    {
+        auto p=db.Prepare("SELECT role,ordinal,account,character,created,profession,race FROM fashion_character_identity WHERE fashion_id=? ORDER BY role,ordinal");
+        BindKeys(p,{l.id});
+        while(p.Step()){
+            auto source=ReadProvenance(p,2);
+            if(p.Integer(0)==0){
+                if(l.source_identity||p.Integer(1)!=0)throw Database::Error(SQLITE_CORRUPT,"Invalid Fashion source");
+                l.source_identity=std::move(source);
+            }else{
+                if(p.Integer(1)!=Number(l.associations.size())||!Fashion::AssociateVerified(l,source))
+                    throw Database::Error(SQLITE_CORRUPT,"Invalid Fashion character association");
+            }
+        }
+    }
     return l;
 }
 

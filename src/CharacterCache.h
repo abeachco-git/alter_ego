@@ -1,5 +1,5 @@
 #pragma once
-// Typed character cache. JSON is the legacy/runtime codec, never a database payload.
+// Typed character cache. JSON is the runtime codec, never a database payload.
 #include "CacheDatabase.h"
 #include "CharacterRequest.h"
 #include <nlohmann/json.hpp>
@@ -266,12 +266,13 @@ inline std::optional<Json> Read(Database::Connection& db) {
 inline bool WriteCharacters(const std::string& root,const CharacterRows::Json& data,bool incremental=false) {
     if(root.empty())return false;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
-        CharacterRows::Store(db,data,incremental);tx.Commit();return true;
+        return WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            CharacterRows::Store(db,data,incremental);tx.Commit();return true;
+        });
     }catch(...){return false;}
 }
 // Reconcile only accounts for which the request owner received a verified roster.
@@ -280,25 +281,31 @@ inline bool DeleteAbsentCharacters(const std::string& root,const CharacterReques
     if(root.empty())return false;
     if(roster.empty())return true;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-        Initialize(db);Database::Transaction tx(db);
-        if(db.Scalar("SELECT count(*) FROM character_snapshot")==0)return false;
-        auto read=db.Prepare("SELECT character_id,name FROM character_rows WHERE account_name=?");
-        auto remove=db.Prepare("DELETE FROM character_rows WHERE character_id=? AND account_name=?");
-        for(const auto& [account,names]:roster) {
-            if(account.empty())continue;
-            std::vector<int64_t> absent;
-            read.Bind(1,account);
-            while(read.Step())if(!names.count(read.Text(1)))absent.push_back(read.Integer(0));
-            read.Reset();
-            for(const auto id:absent) {
-                remove.Bind(1,id);remove.Bind(2,account);remove.Execute();remove.Reset();
+        return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->bool{
+            Database::Transaction tx(db);
+            if(db.Scalar("SELECT count(*) FROM character_snapshot")==0)return false;
+            auto read=db.Prepare("SELECT character_id,name FROM character_rows WHERE account_name=?");
+            auto remove=db.Prepare("DELETE FROM character_rows WHERE character_id=? AND account_name=?");
+            auto observed=db.Prepare("SELECT DISTINCT character FROM private_observation_snapshots WHERE account=? AND character<>''");
+            auto eraseObserved=db.Prepare("DELETE FROM private_observation_snapshots WHERE account=? AND character=?");
+            for(const auto& [account,names]:roster) {
+                if(account.empty())continue;
+                std::vector<int64_t> absent;
+                read.Bind(1,account);
+                while(read.Step())if(!names.count(read.Text(1)))absent.push_back(read.Integer(0));
+                read.Reset();
+                std::vector<std::string> absentObserved;
+                observed.Bind(1,account);while(observed.Step())if(!names.count(observed.Text(0)))absentObserved.push_back(observed.Text(0));observed.Reset();
+                for(const auto& name:absentObserved){eraseObserved.Bind(1,account);eraseObserved.Bind(2,name);eraseObserved.Execute();eraseObserved.Reset();}
+                for(const auto id:absent) {
+                    remove.Bind(1,id);remove.Bind(2,account);remove.Execute();remove.Reset();
+                }
             }
-        }
-        tx.Commit();return true;
+            tx.Commit();return true;
+        });
     }catch(...){return false;}
 }
 // False means no native baseline; nullopt means inspection failed. Never
@@ -306,36 +313,25 @@ inline bool DeleteAbsentCharacters(const std::string& root,const CharacterReques
 inline std::optional<bool> HasCharacterSnapshot(const std::string& root) {
     if(root.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
         if(!std::filesystem::exists(path))return false;
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-        Initialize(db);
-        return db.Scalar("SELECT count(*) FROM character_snapshot")!=0;
+        return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->bool{
+        
+            return db.Scalar("SELECT count(*) FROM character_snapshot")!=0;
+        });
     }catch(...){return std::nullopt;}
 }
 inline std::optional<CharacterRows::Json> ReadCharacters(const std::string& root) {
     if(root.empty())return std::nullopt;
     try {
-        std::lock_guard<std::mutex> lock(Mutex());
-        const auto path=Storage::Paths(root).Cache();
-        if(std::filesystem::exists(path)) {
-            Database::Connection db(path.u8string(),Database::Connection::OpenMode::Existing);
-            Initialize(db);Database::Transaction tx(db);
-            auto out=CharacterRows::Read(db);tx.Commit();if(out)return out;
-        }
-        const auto legacy=Storage::ResolveCache(root,"characters.json");
-        CharacterRows::Json data;
-        {std::ifstream in(legacy);if(!in)return std::nullopt;in>>data;}
-        std::filesystem::create_directories(path.parent_path());
-        Database::Connection db(path.u8string(),Database::Connection::OpenMode::Create);
-        Initialize(db);Database::Transaction tx(db);
-        CharacterRows::Store(db,data);
-        auto out=CharacterRows::Read(db);tx.Commit();
-        // Native presence wins, including an empty roster. Retain the legacy
-        // file on failed migration; remove only after the transaction commits.
-        std::error_code ec;std::filesystem::remove(std::filesystem::u8path(legacy),ec);
-        return out;
+        std::lock_guard<std::mutex> lock(AccountCacheMutex());
+        const auto path=Storage::Paths(root).AccountCache();
+        if(!std::filesystem::exists(path))return std::nullopt;
+        return WithAccountCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+            Database::Transaction tx(db,Database::Transaction::Mode::Read);
+            auto value=CharacterRows::Read(db);tx.Commit();return value;
+        });
     }catch(...){return std::nullopt;}
 }
 } // namespace AlterEgo::Cache

@@ -1,4 +1,7 @@
 #pragma once
+#include "GroupBrowseCore.h"
+#include "SectionLayout.h"
+#include "UIControls.h"
 
 // Unified progress/completion visual language for Alter Ego.
 // Shared by the Characters-independent Achievements, Vault, and Clears views.
@@ -13,6 +16,8 @@
 namespace AlterEgo::CompletionTheme {
 // Layered surfaces: dark group = structure, individual cells = actionable work.
 inline constexpr ImU32 kGroupBackground = IM_COL32(26, 28, 32, 246);
+inline constexpr ImU32 kForecastGroup=IM_COL32(29,48,51,246),kForecastTile=IM_COL32(52,73,75,245),kForecastChip=IM_COL32(37,54,56,245),kForecastHeading=IM_COL32(155,202,197,255);
+inline constexpr ImU32 kForecastSubgroup=IM_COL32(37,59,61,246);
 inline constexpr ImU32 kAvailableBackground = IM_COL32(58, 61, 68, 245);
 // Secondary encounters are still available, but intentionally less prominent.
 inline constexpr ImU32 kSecondaryBackground = IM_COL32(43, 46, 51, 245);
@@ -55,6 +60,65 @@ inline void DrawGroup(ImDrawList* draw, const ImVec2& min,
                       const ImVec2& max, float rounding = 3.0f) {
     draw->AddRectFilled(min, max, kGroupBackground, rounding);
 }
+// Content-sized backdrop, not a child window: all content remains in the
+// owning scroll region. Use only outside active ImGui table/column splits.
+struct ContentGroupStyle {
+    float inset=0.f,pad=6.f; // logical pixels, scaled once
+    ImU32 color=kGroupBackground;
+};
+template<class Render>
+inline void RenderContentGroup(Render render,ContentGroupStyle style={}){
+    const float scale=ImGui::GetFontSize()/13.f;
+    const float inset=std::min(style.inset*scale,std::max(0.f,(ImGui::GetContentRegionAvail().x-2.f)*.5f));
+    const float pad=style.pad*scale;
+    if(inset>0.f)ImGui::Indent(inset);
+    const auto start=ImGui::GetCursorScreenPos();
+    const float width=std::max(1.f,ImGui::GetContentRegionAvail().x-inset);
+    auto* draw=ImGui::GetWindowDrawList();ImDrawListSplitter layers;
+    layers.Split(draw,2);layers.SetCurrentChannel(draw,1);
+    ImGui::BeginGroup();
+    ImGui::Indent(pad);
+    ImGui::SetCursorScreenPos(ImVec2(start.x+pad,start.y+pad));
+    render(inset+pad);
+    const float bottom=ImGui::GetCursorScreenPos().y;
+    ImGui::Unindent(pad);
+    ImGui::SetCursorScreenPos(ImVec2(start.x,bottom));
+    ImGui::Dummy(ImVec2(width,pad));
+    ImGui::EndGroup();
+    const auto end=ImGui::GetItemRectMax();
+    layers.SetCurrentChannel(draw,0);draw->AddRectFilled(start,ImVec2(start.x+width,end.y),style.color,3.f);
+    layers.Merge(draw);
+    if(inset>0.f)ImGui::Unindent(inset);
+}
+// Native measured rows: position only the cells of the current row. ImGui
+// owns each row's advancement and the containing window's scroll extent.
+// Cell callbacks may submit independent native hit targets (e.g. tier chips).
+// Keep this outside tables; never rewind across an entire multi-row group.
+template<class Render>
+inline void RenderPackedRows(const SectionLayout::Layout& layout,
+                             const std::vector<float>& heights,float gap,
+                             float leftInset,Render render){
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+        ImVec2(ImGui::GetStyle().ItemSpacing.x,gap));
+    size_t i=0;
+    for(int row=0;row<layout.rows;++row){
+        const ImVec2 origin=ImGui::GetCursorScreenPos();
+        ImGui::BeginGroup();
+        while(i<layout.cards.size()&&layout.cards[i].row==row){
+            const auto& cell=layout.cards[i];
+            ImGui::SetCursorScreenPos(ImVec2(origin.x+leftInset+cell.x,origin.y));
+            render(cell,i,heights[row]);
+            ++i;
+        }
+        // Account for any decoration/padding below the last native hit item.
+        // A zero-size layout item is not a separate mouse target.
+        ImGui::SetCursorScreenPos(ImVec2(origin.x,origin.y+heights[row]));
+        ImGui::Dummy(ImVec2(0,0));
+        ImGui::EndGroup();
+    }
+    ImGui::PopStyleVar();
+}
+
 inline void DrawCompleteMark(ImDrawList* draw, const ImVec2& center,
                              bool complete, float radius = 3.8f) {
     if (!complete) return;
@@ -89,17 +153,21 @@ inline float SectionHeadingRowHeight() {
 }
 inline bool CenteredSectionToggle(bool expanded, const char* title) {
     const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float buttonHeight = ImGui::GetFontSize(); // ImGui::SmallButton
-    const float offset = (SectionHeadingRowHeight() - buttonHeight) * 0.5f;
-    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + offset));
-    const bool clicked = ImGui::SmallButton(expanded ? "-" : "+");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s %s", expanded ? "Collapse" : "Expand", title);
-    ImGui::SameLine(0.0f, 5.0f);
+    const bool clicked = UI::DisclosureToggle("##section_toggle",expanded,title,SectionHeadingRowHeight());
+    ImGui::SameLine(0.0f, 5.0f*ImGui::GetFontSize()/13.0f);
     const ImVec2 labelPos = ImGui::GetCursorScreenPos();
     ImGui::SetCursorScreenPos(ImVec2(labelPos.x, start.y));
     return clicked;
 }
+// Preserve the native context/drag target over the heading, not the toggle.
+struct HeadingTarget {ImVec2 min,max,after;};
+inline HeadingTarget BeginHeadingTarget(const char* id){
+    HeadingTarget target{ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),ImGui::GetCursorScreenPos()};
+    ImGui::SetCursorScreenPos(target.min);
+    ImGui::InvisibleButton(id,ImVec2(target.max.x-target.min.x,target.max.y-target.min.y));
+    return target;
+}
+inline void EndHeadingTarget(const HeadingTarget& target){ImGui::SetCursorScreenPos(target.after);}
 // Unified section title: large neutral title, small reset text, counts
 // right-aligned. Keeps all parts on one line when space allows, otherwise
 // places the right-hand summary on a second line rather than clipping.

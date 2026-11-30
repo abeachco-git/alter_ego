@@ -7,12 +7,14 @@
 // schedule and GW2Treasures live daily fractal listing. UTC throughout.
 // No network activity or user/account data is needed here.
 #include <array>
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <string>
 #include <vector>
+#include "RaidEncounterCatalog.h"
 
 namespace ClearsRotation {
 static constexpr int64_t kDay = 86400;
@@ -38,6 +40,11 @@ inline std::string Normalize(const std::string& name) {
     std::string s;
     for (unsigned char ch : name)
         if (std::isalnum(ch)) s.push_back(static_cast<char>(std::tolower(ch)));
+    // Raid identities use the same catalog as display labels; keep existing
+    // normalization tokens for the public rotation and compatibility tests.
+    if (const auto* raid=AlterEgo::RaidEncounterCatalog::Find(name);raid && *raid->canonical) {
+        s=AlterEgo::RaidEncounterCatalog::Fold(raid->canonical);
+    }
     // Wiki and weekly achievement names for the same encounter differ.
     if (s == "sloth") return "slothasor";
     if (s == "mursaat") return "mursaatoverseer";
@@ -51,6 +58,41 @@ inline std::string Normalize(const std::string& name) {
     if (s == "raidbountyvoiceandclawofthefallen") return "voiceandclawofthefallen";
     if (s.rfind("raidbounty", 0) == 0) return Normalize(s.substr(10));
     return s;
+}
+// These are immutable, build-time schedule names. Normalize once rather than
+// repeating catalog lookup and string folding for every visible encounter,
+// every candidate day and every render frame.
+inline const auto& NormalizedBounties() {
+    static const auto names=[] {
+        std::array<std::array<std::string,4>,12> result{};
+        for(int set=0;set<12;++set)
+            for(int col=0;col<4;++col)result[set][col]=Normalize(BountyName(set,col));
+        return result;
+    }();
+    return names;
+}
+inline const auto& SortedBountyMembership() {
+    static const auto names=[] {
+        auto result=NormalizedBounties();
+        for(auto& row:result)std::sort(row.begin(),row.end());
+        return result;
+    }();
+    return names;
+}
+// Match exact unordered current four-bounty membership; reject ambiguous or
+// incomplete membership rather than silently trusting an absolute date anchor.
+inline int FindDailyBountySet(const std::vector<std::string>& current) {
+    if(current.size()!=4) return -1;
+    std::array<std::string,4> live{};
+    for(size_t i=0;i<live.size();++i)live[i]=Normalize(current[i]);
+    std::sort(live.begin(),live.end());
+    if(live.front().empty()||std::adjacent_find(live.begin(),live.end())!=live.end()) return -1;
+    int match=-1;
+    const auto& sets=SortedBountyMembership();
+    for(int set=0;set<12;++set){
+        if(sets[set]==live){if(match>=0)return -1;match=set;}
+    }
+    return match;
 }
 inline std::string DateLabel(int64_t midnightUtc) {
     std::time_t ts = static_cast<std::time_t>(midnightUtc);
@@ -101,9 +143,9 @@ inline std::string NextBountyDate(const std::string& encounter,
     for (int daysAhead = 0; daysAhead <= 8; ++daysAhead) {
         const int64_t start = todayUtc + static_cast<int64_t>(daysAhead) * kDay;
         if (start >= nextWeeklyResetUtc) break;
-        for (int column = 0; column < 4; ++column)
-            if (Normalize(BountyName(BountySet(start), column)) == needle)
-                return BountyDateLabel(start);
+        const auto& names=NormalizedBounties()[BountySet(start)];
+        if(std::find(names.begin(),names.end(),needle)!=names.end())
+            return BountyDateLabel(start);
     }
     return "";
 }
@@ -119,6 +161,18 @@ inline const FractalSet& Fractals(int index) {
     };
     return kSets[Mod(index, 15)];
 }
+inline const auto& NormalizedFractalMembership() {
+    static const auto names=[] {
+        std::array<std::array<std::string,3>,15> result{};
+        for(int index=0;index<15;++index){
+            for(size_t i=0;i<result[index].size();++i)
+                result[index][i]=Normalize(Fractals(index).dailies[i]);
+            std::sort(result[index].begin(),result[index].end());
+        }
+        return result;
+    }();
+    return names;
+}
 // The rotation table is fixed, but its absolute date anchor can drift if
 // ArenaNet adds/removes a fractal. Resolve TODAY's index using the three
 // actual daily fractal names returned by H&S before forecasting tomorrow.
@@ -132,17 +186,11 @@ inline int FindDailyFractalSet(const std::vector<std::string>& currentDailyNames
     }
     if (live[0] == live[1] || live[1] == live[2] || live[0] == live[2])
         return -1;
+    std::sort(live.begin(),live.end());
     int match = -1;
+    const auto& sets=NormalizedFractalMembership();
     for (int index = 0; index < 15; ++index) {
-        const auto& set = Fractals(index);
-        bool allMatch = true;
-        for (const std::string& value : live) {
-            bool found = false;
-            for (const char* name : set.dailies)
-                if (Normalize(name) == value) { found = true; break; }
-            if (!found) { allMatch = false; break; }
-        }
-        if (allMatch) {
+        if (sets[index]==live) {
             if (match >= 0) return -1; // ambiguous: don't predict
             match = index;
         }

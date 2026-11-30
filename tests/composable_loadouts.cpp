@@ -1,3 +1,4 @@
+#include "../src/CharacterLoadoutExpectation.h"
 #include "../src/ComposableLoadouts.h"
 #include "../src/ComposableSemantics.h"
 #include <cassert>
@@ -44,6 +45,30 @@ static const Json kExample = Json::parse(R"({
 
 int case_composable_loadouts(int, char**) {
     std::string error;
+    {
+        using AlterEgo::InfusionMode;
+        const Json totals={{"infusion_summary_present",true},{"infusion_ar_total",150}};
+        const Json water={{"gear",{{"HelmAquatic",{{"infusion_attributes",Json::array({"Power"})}}}}}};
+        assert(InfusionPayloadMode(totals)==InfusionMode::Totals);
+        assert(InfusionPayloadMode(water)==InfusionMode::Slots);
+        auto mixed=totals;mixed["gear"]=water.at("gear");
+        assert(InfusionPayloadMode(mixed)==InfusionMode::Conflict);
+        Document before;
+        before.components["infusions"].push_back({"i","Totals",totals});
+        before.components["aquatic"].push_back({"a","Aquatic",Json::object()});
+        Loadout l;l.id="L";l.metadata={{"id","L"},{"name","Test"}};l.refs={{"infusions","i"},{"aquatic","a"}};
+        before.loadouts.push_back(l);
+        before.equipment_sets.push_back({"set","Test Set",{{"infusions","i"},{"aquatic","a"}}});
+        auto after=before;
+        after.components["aquatic"][0].data=water;
+        assert(!ValidateNoNewInfusionConflicts(before,after,error));
+        assert(ValidateNoNewInfusionConflicts(after,after,error)); // legacy unchanged
+        assert(ValidateNoNewInfusionConflicts(after,before,error)); // resolution allowed
+        auto onlySet=before;onlySet.loadouts.clear();
+        auto mixedSet=after;mixedSet.loadouts.clear();
+        assert(!ValidateNoNewInfusionConflicts(onlySet,mixedSet,error));
+    }
+    error.clear();
     // Content-derived names are independent of the originating loadout.
     const Json sampleArmor = {{"gear", {{"Helm", {{"stat_name","Berserker"}}},
                                         {"Coat", {{"stat_name","Berserker"}}}}}};
@@ -51,7 +76,7 @@ int case_composable_loadouts(int, char**) {
                                                        {"sigil2","Superior Sigil of Accuracy"}}}}}};
     const Json sampleRunes = {{"gear", {{"Helm", {{"rune","Superior Rune of the Scholar"}}},
                                         {"Coat", {{"rune","Superior Rune of the Scholar"}}}}}};
-    assert(SuggestComponentName("armor", sampleArmor) == "Berserker");
+    assert(SuggestComponentName("armor", sampleArmor) == "Berserker Armor");
     assert(SuggestComponentName("sigils", sampleSigils) == "Accuracy / Force");
     assert(SuggestComponentName("runes", sampleRunes) == "Scholar x2");
     Document named;
@@ -65,7 +90,28 @@ int case_composable_loadouts(int, char**) {
                category == "skill" && id == 2 ? "Chilled to the Bone!" : "";
     };
     assert(SuggestComponentName("base_build", Json{{"profession","Necromancer"},
-        {"specializations",Json::array({Json{{"id",1}}})}}, lookup) == "Necromancer / Spite");
+        {"specializations",Json::array({Json{{"id",1}}})}}, lookup) == "[Necromancer] Spite");
+    {
+        const auto names=[](const std::string& category,uint32_t id)->std::string{
+            if(category=="spec_class")return id==34?"Necromancer:elite":id==60?"Engineer:elite":"Necromancer:core";
+            if(category!="spec")return {};
+            if(id==1)return "Spite";
+            if(id==2)return "Soul Reaping";
+            if(id==34)return "Reaper";
+            if(id==60)return "Other elite";
+            return "Curses";
+        };
+        auto base=[](uint32_t a,uint32_t b,uint32_t c){
+            return Json{{"profession","Necromancer"},{"specializations",Json::array({Json{{"id",a}},Json{{"id",b}},Json{{"id",c}}})}};
+        };
+        assert(SuggestComponentName("base_build",base(1,2,34),names)=="[Reaper] Spite, Soul Reaping");
+        assert(SuggestComponentName("base_build",base(1,2,3),names)=="[Necromancer] Spite, Soul Reaping, Curses");
+        bool pending=false;
+        assert(SuggestComponentName("base_build",base(34,2,1),names,&pending).find("[Necromancer]")==0&&pending);
+        assert(SuggestComponentName("base_build",base(1,2,60),names,&pending).find("[Necromancer]")==0&&pending);
+        Document collision;collision.components["base_build"].push_back({"one","[Reaper] Spite, Soul Reaping",base(1,2,34)});
+        assert(UniqueComponentName(collision,"base_build",SuggestComponentName("base_build",base(1,2,34),names))=="[Reaper] Spite, Soul Reaping (2)");
+    }
     assert(SuggestComponentName("skills", Json{{"skills",{{"elite",2}}}}, lookup) ==
         "Chilled to the Bone!");
     const Json unresolved={{"skills",{{"heal",999},{"elite",2}}}};
@@ -90,6 +136,9 @@ int case_composable_loadouts(int, char**) {
                                   {"WeaponA2",{{"sigil_id",100}}}}}};
     const Json sigilsOtherSet = {{"gear",{{"WeaponB1",{{"sigil_id",100},{"sigil2_id",101}}}}}};
     assert(Semantics::SimilarRequirements("sigils", sigilsA, sigilsB));
+    assert(Semantics::WeaponSet("WeaponAquaticA")==Semantics::WeaponSet("AquaticA"));
+    assert(Semantics::WeaponSet("WeaponAquaticA")!=Semantics::WeaponSet("WeaponAquaticB"));
+    assert(Semantics::ComparisonComponent("Aquatic","Breather rune")=="aquatic");
     assert(!Semantics::SimilarRequirements("sigils", sigilsA, sigilsOtherSet));
     assert(!Semantics::SimilarRequirements("sigils", sigilsA, sigilsA));
     const Json sigilsReversed = {{"gear",{{"WeaponA1",{{"sigil_id",101},{"sigil2_id",100}}}}}};
@@ -103,7 +152,139 @@ int case_composable_loadouts(int, char**) {
     assert(SplitLegacy(kExample, document, error));
     assert(document.loadouts.size() == 2);
     assert(document.components.size() == 9);
-    for (const auto& kind : Kinds()) assert(document.components[kind].size() == 2);
+    for (const auto& kind : Kinds()) {
+        if(IsOptionalKind(kind)) {
+            assert(!document.components.count(kind));
+            for(const auto& l:document.loadouts)assert(!l.refs.count(kind));
+        } else assert(document.components.at(kind).size()==2);
+    }
+    // Exact independent companion choices, including unused Base Builds,
+    // shared owners and wrong-profession legacy fields.
+    {
+        Json legacy=kExample;
+        legacy["builds"][0]["profession"]="Ranger";
+        legacy["builds"][0]["pets"]={1,2,3,4};
+        legacy["builds"][1]["profession"]="Revenant";
+        legacy["builds"][1]["legend_codes"]={1,2,0,3};
+        Document companions;
+        assert(SplitLegacy(legacy,companions,error));
+        assert(companions.loadouts[0].refs.count("pets")&&!companions.loadouts[0].refs.count("legends"));
+        assert(companions.loadouts[1].refs.count("legends")&&!companions.loadouts[1].refs.count("pets")&&!companions.loadouts[1].refs.count("skills"));
+        assert(!IsEquipmentKind("pets")&&!IsEquipmentKind("legends"));
+        // Standalone and composed interchange must preserve partial slots,
+        // explicit empty arrays and unknown extensions independently of identity.
+        for(const auto& kind:{std::string("pets"),std::string("legends")}){
+            const auto field=CompanionField(kind);
+            const auto owner=kind=="pets"?std::string("one"):std::string("two");
+            const auto other=kind=="pets"?std::string("two"):std::string("one");
+            auto graph=companions;
+            auto* source=FindLoadout(graph,owner);
+            assert(source);
+            auto* part=Find(graph,kind,source->refs.at(kind));
+            assert(part);
+            part->data["future_companion"]={{"source","fixture"},{"ordered",Json::array({3,0,1})}};
+            part->data[field]=Json::array({3,0,1});
+            const auto exact=part->data;
+            const auto packet=ExportComponent(kind,*part);
+            Component imported;std::string parsedKind;
+            assert(ImportComponent(packet,parsedKind,imported,error));
+            assert(parsedKind==kind&&imported.id.empty()&&imported.data==exact);
+            auto invalid=packet;invalid["data"][field]=Json::array({-1});
+            assert(!ImportComponent(invalid,parsedKind,imported,error));
+
+            Json loadoutPacket;
+            assert(ExportPortableLoadout(graph,owner,loadoutPacket,error));
+            Document destination;
+            assert(ImportPortableLoadout(destination,loadoutPacket,"roundtrip",error));
+            const auto* restored=FindLoadout(destination,"roundtrip");
+            assert(restored&&Find(destination,kind,restored->refs.at(kind))->data==exact);
+            const auto before=ToJson(destination);
+            auto incompatible=loadoutPacket;
+            incompatible["components"]["base_build"]["data"]["profession"]=
+                ProfessionOf(graph,*FindLoadout(graph,other));
+            assert(!ImportPortableLoadout(destination,incompatible,"wrong-profession",error));
+            assert(ToJson(destination)==before);
+            auto setPacket=loadoutPacket;
+            setPacket["equipment_set_name"]="Invalid companion set";
+            setPacket["equipment_set_kinds"]=Json::array({kind});
+            assert(!ImportPortableLoadout(destination,setPacket,"wrong-set",error));
+            assert(ToJson(destination)==before);
+
+            auto absent=loadoutPacket;absent["components"].erase(kind);
+            if(kind=="legends"){
+                assert(!ImportPortableLoadout(destination,absent,"omitted",error));
+            }else{
+                assert(ImportPortableLoadout(destination,absent,"omitted",error));
+                assert(!FindLoadout(destination,"omitted")->refs.count(kind));
+            }
+            auto explicitEmpty=loadoutPacket;
+            explicitEmpty["components"][kind]["data"][field]=Json::array();
+            assert(ImportPortableLoadout(destination,explicitEmpty,"empty",error));
+            const auto* emptyOwner=FindLoadout(destination,"empty");
+            assert(emptyOwner&&emptyOwner->refs.count(kind));
+            assert(Find(destination,kind,emptyOwner->refs.at(kind))->data.at(field)==Json::array());
+            Document reimported;
+            assert(FromJson(ToJson(destination),reimported,error));
+            assert(ToJson(reimported)==ToJson(destination));
+        }
+        assert(!Assign(companions,"two","pets",companions.loadouts[0].refs.at("pets"),error));
+        Json flat;assert(ToLegacy(companions,flat,error)&&flat["builds"]==legacy["builds"]);
+        // Current graphs reject old companion ownership, rather than converting it.
+        auto old=companions;
+        auto& owner=old.loadouts[0];
+        auto* base=Find(old,"base_build",owner.refs.at("base_build"));
+        base->data["pets"]=Find(old,"pets",owner.refs.at("pets"))->data.at("pets");
+        owner.refs.erase("pets");
+        assert(!ValidateCurrentCompanionOwnership(old,error));
+        Document rejected;
+        assert(!FromJson(ToJson(old),rejected,error));
+        // Shared and unused identities survive current-format round trips.
+        auto current=companions;
+        auto unused=*Find(current,"base_build","base_build:one");unused.id="unused";unused.name="Unused Base";
+        current.components["base_build"].push_back(unused);
+        auto shared=current.loadouts[0];shared.id="shared";shared.metadata["id"]="shared";current.loadouts.push_back(shared);
+        Document reopened;assert(FromJson(ToJson(current),reopened,error));
+        assert(ToJson(current)==ToJson(reopened));
+        assert(reopened.loadouts[0].refs.at("pets")==reopened.loadouts.back().refs.at("pets"));
+        assert(Find(reopened,"base_build","unused"));
+        assert(Semantics::ComparisonComponent("Ranger pets","Terrestrial 1")=="pets");
+        assert(Semantics::ComparisonComponent("Revenant legends","Aquatic 2")=="legends");
+        for(const auto* group:{"Revenant stances","Terrestrial first stance","Terrestrial second stance",
+                               "Aquatic first stance","Aquatic second stance"}){
+            assert(AlterEgo::IsStanceComparisonGroup(group));
+            assert(Semantics::ComparisonComponent(group,"Utilities","Revenant")=="legends");
+        }
+    }
+    // The new graph has a single Stances owner for both environments and
+    // preserves exact native evidence across flat and portable boundaries.
+    {
+        Json legacy=kExample;
+        legacy["builds"][1]["profession"]="Revenant";
+        legacy["builds"][1]["legend_codes"]={8,2,3,4};
+        legacy["builds"][1]["specializations"]=Json::array({Json{{"id",1}},Json{{"id",2}},Json{{"id",34}}});
+        legacy["builds"][1]["inactive_rev_skills"]={1,2,3,0,0,0};
+        legacy["builds"][1]["rev_inactive_context"]=Json::array({Json::array({8,2,34}),Json::array({3,4,34})});
+        Document source;
+        assert(SplitLegacy(legacy,source,error));
+        const auto& owner=source.loadouts[1];
+        assert(!owner.refs.count("skills")&&owner.refs.count("legends"));
+        const auto* stance=Find(source,"legends",owner.refs.at("legends"));
+        assert(stance&&stance->data.at("skills")==legacy["builds"][1].at("skills"));
+        assert(stance->data.at("inactive_rev_skills")==legacy["builds"][1].at("inactive_rev_skills"));
+        assert(stance->data.at("rev_inactive_context")==legacy["builds"][1].at("rev_inactive_context"));
+        assert(!stance->data.contains("profession")&&!stance->data.contains("skills_elite_id"));
+        Json flat;assert(ToLegacy(source,flat,error)&&flat==legacy);
+        auto invalid=source;invalid.loadouts[1].refs["skills"]=source.loadouts[0].refs.at("skills");
+        assert(!Validate(invalid,error));
+        invalid=source;invalid.loadouts[1].refs.erase("legends");assert(!Validate(invalid,error));
+        invalid=source;invalid.components["skills"].push_back({"orphan-rev","Orphan Rev",Json{{"profession","Revenant"}}});
+        assert(!Validate(invalid,error));
+        Json packet;assert(ExportPortableLoadout(source,owner.id,packet,error));
+        Document restored;assert(ImportPortableLoadout(restored,packet,"roundtrip",error));
+        assert(Find(restored,"legends",restored.loadouts.front().refs.at("legends"))->data==stance->data);
+        assert(Semantics::ComparisonComponent("Terrestrial skills","Heal","Revenant")=="legends");
+        assert(Semantics::ComparisonComponent("Aquatic skills","Heal","Ranger")=="skills");
+    }
     Json reconstructed;
     assert(ToLegacy(document, reconstructed, error));
     assert(reconstructed["builds"] == kExample["builds"]);
@@ -163,35 +344,6 @@ int case_composable_loadouts(int, char**) {
     assert(!CopyEditedForLoadout(draftCopy, "one", "relic", "new:private",
                                  "Duplicate ID", newPrivateData, error));
     assert(FindLoadout(draftCopy,"one")->refs.at("relic") == "valid:copy");
-
-    // Legacy UI edits detach only the affected shared component.
-    Json oldView;
-    assert(ToLegacy(document,oldView,error));
-    oldView["builds"][1]["relic_id"] = 402;
-    Document reconciled;
-    assert(Reconcile(document,oldView,reconciled,error));
-    assert(Find(reconciled,"relic","relic:one")->data["relic_id"] == 400);
-    assert(ToLegacy(reconciled,reconstructed,error));
-    assert(reconstructed == oldView);
-    assert(reconciled.loadouts[0].fashion_id == "look-123");
-    Json returnToOriginal = oldView;
-    returnToOriginal["builds"][1]["relic_id"] = 400;
-    returnToOriginal["builds"][1]["relic_name"] = "Relic A";
-    Document relinked;
-    assert(Reconcile(reconciled, returnToOriginal, relinked, error));
-    assert(FindLoadout(relinked, "two")->refs.at("relic") ==
-           FindLoadout(relinked, "one")->refs.at("relic"));
-    // The legacy SavedBuild serializer may not understand a newer field.
-    // An edit from that UI must not delete unknown imported metadata.
-    Json olderEditorView = oldView;
-    olderEditorView["builds"][0].erase("future_extension");
-    olderEditorView["builds"][0]["notes"] = "UI edit";
-    Document futureSafe;
-    assert(Reconcile(document, olderEditorView, futureSafe, error));
-    assert(ToLegacy(futureSafe, reconstructed, error));
-    assert(reconstructed["builds"][0]["future_extension"]["hello"] == "world");
-    assert(reconstructed["builds"][0]["notes"] == "UI edit");
-
 
     // Utility positions may be swapped without a semantic mismatch.
     assert(Semantics::SameUtilities(
@@ -385,6 +537,8 @@ int case_composable_loadouts(int, char**) {
     Json extension = exported;
     extension["data"]["future_extension"] = Json{{"strange", Json::array({true,"any",13})}};
     assert(ImportComponent(extension, importedKind, portable, error));
+    auto hiddenName=extension;hiddenName["name"]=std::string("valid")+char(0)+"hidden";
+    assert(!ImportComponent(hiddenName, importedKind, portable, error));
     assert(portable.data["future_extension"]["strange"].size() == 3);
 
 
@@ -401,6 +555,20 @@ int case_composable_loadouts(int, char**) {
 
     // A Loadout can travel with all of its independent components; import
     // creates fresh IDs and retains precise equipment/upgrade placement.
+    const AlterEgo::CharacterIdentity::Provenance source{"A","Hero",{"2020-01-02T03:04:05Z","Necromancer","Asura"}};
+    auto portableDoc=document;
+    auto* sourceLoadout=FindLoadout(portableDoc,"one");
+    assert(sourceLoadout&&sourceLoadout->metadata.at("source_character")=="Hero");
+    sourceLoadout->metadata["source_identity"]=AlterEgo::CharacterIdentity::EncodeProvenance(source);
+    Json identityPacket;
+    assert(ExportPortableLoadout(portableDoc,"one",identityPacket,error));
+    assert(!identityPacket["metadata"]["source_identity"].contains("local_id"));
+    assert(ImportPortableLoadout(portableDoc,identityPacket,"identity-copy",error));
+    assert(FindLoadout(portableDoc,"identity-copy")->metadata.at("source_identity")==AlterEgo::CharacterIdentity::EncodeProvenance(source));
+    const auto beforeBadIdentity=ToJson(portableDoc);
+    identityPacket["metadata"]["source_identity"]["created"]="not a date";
+    assert(!ImportPortableLoadout(portableDoc,identityPacket,"bad-identity",error));
+    assert(ToJson(portableDoc)==beforeBadIdentity);
     Json portablePacket;
     assert(ExportPortableLoadout(document, "one", portablePacket, error));
     assert(portablePacket["format"] == kPortableLoadoutFormat);
@@ -408,6 +576,10 @@ int case_composable_loadouts(int, char**) {
            ["future_stat"]["source"] == "third-party");
     assert(!portablePacket["components"]["weapons"].contains("id"));
     const Json beforePortable = ToJson(document);
+    auto oldWaterPacket=portablePacket;
+    oldWaterPacket["components"]["armor"]["data"]["gear"]["HelmAquatic"]={{"stat_id",1130}};
+    assert(!ImportPortableLoadout(document,oldWaterPacket,"old-water",error));
+    assert(!FindLoadout(document,"old-water"));
     assert(ImportPortableLoadout(document, portablePacket, "imported-one", error));
     assert(document.loadouts.size() == 3);
     auto* importedLoadout = FindLoadout(document, "imported-one");
@@ -430,10 +602,53 @@ int case_composable_loadouts(int, char**) {
     assert(!ImportPortableLoadout(document, portablePacket, "imported-one", error));
     assert(ToJson(document) == afterPortable);
     assert(beforePortable["loadouts"].size() == 2);
+    // Explicit duplication keeps the source graph and opaque metadata intact.
+    {
+        auto graph=document;
+        auto* source=FindLoadout(graph,"one");assert(source);
+        source->metadata["future_field"]={{"value",42}};
+        source->fashion_id="fashion:example";
+        const auto original=*source;
+        assert(DuplicateLoadout(graph,"one","duplicate-one","One - Copy",1234,error));
+        auto* duplicate=FindLoadout(graph,"duplicate-one");assert(duplicate);
+        assert(duplicate->refs==original.refs&&duplicate->equipment_set_id==original.equipment_set_id);
+        assert(duplicate->fashion_id==original.fashion_id&&duplicate->metadata.at("future_field")==original.metadata.at("future_field"));
+        assert(duplicate->metadata.at("id")=="duplicate-one"&&duplicate->metadata.at("created")==1234);
+        assert(FindLoadout(graph,"one")->metadata==original.metadata);
+        const auto beforeRename=duplicate->metadata;
+        assert(RenameLoadout(graph,"duplicate-one","Renamed",error));
+        auto expected=beforeRename;expected["name"]="Renamed";assert(duplicate->metadata==expected);
+        assert(!DuplicateLoadout(graph,"one","duplicate-one","Conflict",0,error));
+        assert(!RenameLoadout(graph,"duplicate-one","   ",error));
+        assert(FashionUsers(graph,"fashion:example").size()==2);
+    }
     // Do not alter downstream persistence fixture, which tests the original
     // two-Loadout upstream library.
     document = untouched;
 
+    // Explicitly observed empty upgrade slots are evidence, unlike omitted slots.
+    {
+        using namespace AlterEgo::Composable::Semantics;
+        const Json empty={{"gear",Json::object()}};
+        const std::set<std::string> armor={"Helm","Shoulders","Coat","Gloves","Leggings","Boots"};
+        assert(!Runes(empty).known&&Runes(empty,armor).known);
+        assert(!Sigils(empty).known&&Sigils(empty,true).known);
+        assert(Compare(Runes(empty,armor),Runes(empty))==Verdict::Unverified);
+    }
     // Native migration/backup/restart tests live in persistence.native_migration.
+    // Character intent belongs to account + character, never observed tabs.
+    {
+        using namespace AlterEgo::CharacterLoadout;
+        Preferences p;Key a{"account-a","Hero"},b{"account-b","Hero"};
+        assert(p.Set(a,{Mode::Explicit,"stable-id"}));assert(p.Set(b,{Mode::None,{}}));
+        Preferences restored;assert(restored.Decode(p.Encode()));
+        assert(restored.Get(a).id=="stable-id"&&restored.Get(b).mode==Mode::None);
+        assert(Resolve(restored.Get(a),[](const auto&){return false;}).mode==Mode::Automatic);
+        assert(restored.Get(a).mode==Mode::Explicit);
+        assert(!restored.Set({"","Hero"},{Mode::None,{}}));
+        assert(!restored.Decode(nlohmann::json::array({{{"account","bad"}}})));
+        assert(restored.Get(a).id=="stable-id");
+        assert(restored.Set(a,{}));assert(restored.Get(a).mode==Mode::Automatic);
+    }
     return 0;
 }

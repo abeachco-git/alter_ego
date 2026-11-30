@@ -1,8 +1,10 @@
+#include "ScratchDirectory.h"
 #include "../src/NativeLibraryStore.h"
 #include <cassert>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 namespace Native=AlterEgo::NativeLibrary;
 namespace C=AlterEgo::Composable;
@@ -10,12 +12,7 @@ namespace DB=AlterEgo::Database;
 namespace fs=std::filesystem;
 using Json=C::Json;
 namespace {
-struct Scratch {
-    fs::path dir;
-    Scratch(){dir=fs::temp_directory_path()/("ae-migration-"+std::to_string(
-        std::chrono::steady_clock::now().time_since_epoch().count()));assert(fs::create_directory(dir));}
-    ~Scratch(){std::error_code ec;fs::remove_all(dir,ec);}
-};
+using Scratch=TestSupport::ScratchDirectory;
 void Write(const fs::path& path,const std::string& bytes) {
     fs::create_directories(path.parent_path());std::ofstream out(path,std::ios::binary);
     out<<bytes;assert(out.good());
@@ -34,14 +31,25 @@ int case_native_migration(int,char**) {
     auto second=first;second["id"]="b";second["name"]="B";
     // Identical payload alone is insufficient for legacy Skills consolidation.
     auto unknownA=first;unknownA["id"]="unknown-a";unknownA.erase("profession");
-    auto unknownB=unknownA;unknownB["id"]="unknown-b";
     auto other=first;other["id"]="other";other["profession"]="Engineer";
+    Json rev={{"id","rev"},{"name","Core Revenant"},{"profession","Revenant"},
+        {"legend_codes",Json::array({1,2})}};
     C::Document isolated;
-    assert(Native::SplitLegacyExact(Json{{"builds",Json::array({first,second,unknownA,unknownB,other})}},isolated,error));
-    assert(isolated.components.at("skills").size()==4);
+    const Json valid={{"builds",Json::array({first,second,other,rev})}};
+    assert(Native::SplitLegacyExact(valid,isolated,error));
+    assert(isolated.components.at("skills").size()==2);
     assert(isolated.loadouts[0].refs.at("skills")==isolated.loadouts[1].refs.at("skills"));
-    assert(isolated.loadouts[2].refs.at("skills")!=isolated.loadouts[3].refs.at("skills"));
-    assert(isolated.loadouts[4].refs.at("skills")!=isolated.loadouts[0].refs.at("skills"));
+    assert(isolated.loadouts[2].refs.at("skills")!=isolated.loadouts[0].refs.at("skills"));
+    assert(isolated.loadouts[3].refs.count("legends")&&!isolated.loadouts[3].refs.count("skills"));
+    const auto prior=C::ToJson(isolated);
+    auto reject=[&](const Json& build){
+        assert(!Native::SplitLegacyExact(Json{{"builds",Json::array({first,build})}},isolated,error));
+        assert(!error.empty()&&C::ToJson(isolated)==prior);
+    };
+    reject(unknownA);
+    for(const auto& invalid:Json::array({"","Core","Unknown",7,nullptr})){
+        auto bad=unknownA;bad["profession"]=invalid;reject(bad);
+    }
     Json legacy={{"builds",Json::array({first,second})}};
     AlterEgo::DecodedWardrobeLink w{};w.helm_skin=42;
     Json look={{"id","f"},{"name","Fashion"},{"wardrobe_link",AlterEgo::ChatLink::EncodeWardrobe(w)},
@@ -65,6 +73,33 @@ int case_native_migration(int,char**) {
         assert(Read(entry.path()/"fashion_library.json")==fashionBytes);++archived;
     }
     assert(archived==1);
+    // Persistent owner: a read transaction pins the old graph while an
+    // explicit commit on a different caller thread reaches the WAL.
+    {
+        DB::Connection reader(paths.Library().u8string(),DB::Connection::OpenMode::ReadOnly);
+        {auto mode=reader.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");}
+        DB::Transaction held(reader,DB::Transaction::Mode::Read);
+        assert(reader.Scalar("SELECT revision FROM library_state")==snapshot.revision);
+        auto edited=snapshot;edited.loadouts.loadouts.front().metadata["name"]="WAL edit";
+        bool saved=false;std::string workerError;
+        std::thread editor([&]{saved=store.Commit(snapshot,edited,workerError);});editor.join();
+        assert(saved&&workerError.empty());
+        assert(reader.Scalar("SELECT revision FROM library_state")==snapshot.revision);
+        Native::Snapshot latest;assert(store.Read(latest,error)&&latest.revision==snapshot.revision+1);
+        assert(!store.Commit(snapshot,edited,error)); // stale plan
+        const auto liveBackup=paths.Recovery()/"live.db";
+        assert(store.Backup(liveBackup.u8string(),error));
+        assert(!fs::exists(liveBackup.u8string()+"-wal")&&!fs::exists(liveBackup.u8string()+"-shm"));
+        Native::Repository verified(liveBackup.u8string(),DB::Connection::OpenMode::ReadOnly);
+        assert(verified.Read().revision==latest.revision);
+        assert(C::ToJson(verified.Read().loadouts)==C::ToJson(latest.loadouts));
+        // Close under a pinned reader must not discard committed WAL frames.
+        std::string checkpoint;assert(!store.Close(&checkpoint)&&!checkpoint.empty());
+        assert(reader.Scalar("SELECT revision FROM library_state")==snapshot.revision);
+        held.Commit();
+        assert(store.Open(root.u8string(),error)&&store.Read(snapshot,error));
+        assert(snapshot.revision==latest.revision);
+    }
     auto next=snapshot;next.loadouts.loadouts.clear();next.loadouts.components.clear();next.fashion.clear();
     assert(store.Commit(snapshot,next,error));
     const auto backup=paths.Recovery()/"library.db";assert(store.Backup(backup.u8string(),error));
@@ -73,21 +108,86 @@ int case_native_migration(int,char**) {
     Write(root/"build_library.json",legacyBytes); // initialized empty DB must win
     assert(store.Open(root.u8string(),error));assert(store.Read(snapshot,error));
     assert(snapshot.loadouts.loadouts.empty()&&snapshot.fashion.empty());
-    Native::Repository recovery(backup.u8string(),DB::Connection::OpenMode::Existing);
-    assert(recovery.Read().loadouts.loadouts.empty());store.Close();
+    {Native::Repository recovery(backup.u8string(),DB::Connection::OpenMode::ReadOnly);
+    assert(recovery.Read().loadouts.loadouts.empty());}
+    assert(store.Close());
+
+    // Import supported original-v2 flat aquatic gear directly into Rev 1.
+    const auto waterRoot=scratch.dir/"water";
+    auto water=legacy;
+    for(auto& build:water["builds"]){
+        build["gear"]["HelmAquatic"]={{"stat_id",1},{"future","retain"},{"rune_id",9}};
+        build["gear"]["WeaponAquaticA"]={{"weapon_type","Trident"},{"stat_id",1},
+            {"sigil_id",10},{"sigil2_id",11},{"infusion_ids",{42,43}},
+            {"infusion_attributes",{"Power",""}},{"infusion_snapshot",true}};
+    }
+    Write(waterRoot/"build_library.json",water.dump());
+    assert(store.Open(waterRoot.u8string(),error));assert(store.Read(snapshot,error));
+    Json afterWater;assert(C::ToLegacy(snapshot.loadouts,afterWater,error)&&afterWater==water);
+    assert(snapshot.loadouts.loadouts[0].refs.at("aquatic")==snapshot.loadouts.loadouts[1].refs.at("aquatic"));
+    assert(snapshot.loadouts.components.at("aquatic").size()==1);
+    const auto& aquatic=C::Find(snapshot.loadouts,"aquatic",snapshot.loadouts.loadouts[0].refs.at("aquatic"))->data;
+    assert(aquatic.at("gear").at("HelmAquatic").at("future")=="retain");
+    assert(aquatic.at("gear").at("WeaponAquaticA").at("infusion_ids")==Json::array({42,43}));
+    assert(C::ValidateCurrentAquaticOwnership(snapshot.loadouts,error));
+    const auto exactWater=C::ToJson(snapshot.loadouts);
+    assert(store.Close()&&store.Open(waterRoot.u8string(),error)&&store.Read(snapshot,error));
+    assert(C::ToJson(snapshot.loadouts)==exactWater);
+    assert(store.Close());
+
+    // An old, foreign, newer or empty database must never be initialized,
+    // rebuilt or used as an excuse to import over the user's existing file.
+    for(const auto& idVersion:std::vector<std::pair<int,int>>{
+        {0x41454c42,4},{0x41454c42,7},{0x41454c42,12},{0x4145314c,2},{0x41453141,1},{0,0}}) {
+        const auto rejectedRoot=scratch.dir/("rejected-"+std::to_string(idVersion.first)+"-"+std::to_string(idVersion.second));
+        Native::Paths rejectedPaths(rejectedRoot.u8string());
+        fs::create_directories(rejectedPaths.Library().parent_path());
+        {
+            DB::Connection db(rejectedPaths.Library().u8string(),DB::Connection::OpenMode::Create);
+            db.Exec("CREATE TABLE marker(value TEXT);INSERT INTO marker VALUES('retain');");
+            db.Exec(("PRAGMA application_id="+std::to_string(idVersion.first)).c_str());
+            db.Exec(("PRAGMA user_version="+std::to_string(idVersion.second)).c_str());
+        }
+        const auto original=Read(rejectedPaths.Library());
+        Write(rejectedRoot/"build_library.json",legacyBytes);
+        assert(!store.Open(rejectedRoot.u8string(),error));
+        assert(Read(rejectedPaths.Library())==original);
+        assert(Read(rejectedRoot/"build_library.json")==legacyBytes);
+        assert(!fs::exists(rejectedPaths.Migration()));
+        bool rejected=false;
+        try{Native::Repository repo(rejectedPaths.Library().u8string(),DB::Connection::OpenMode::Create);}
+        catch(const DB::Error&){rejected=true;}
+        assert(rejected&&Read(rejectedPaths.Library())==original);
+    }
+    const auto freshParts=C::Split(water.at("builds")[0]);
+    assert(freshParts.at("aquatic").at("gear").at("HelmAquatic").at("rune_id")==9);
+    assert(freshParts.at("aquatic").at("gear").at("WeaponAquaticA").at("infusion_ids")==Json::array({42,43}));
+    assert(C::Split(first).at("aquatic").empty());
 
     const auto corrupt=scratch.dir/"corrupt";Native::Paths corruptPaths(corrupt.u8string());
     Write(corruptPaths.Library(),"");Write(corrupt/"build_library.json",legacyBytes);
     assert(!store.Open(corrupt.u8string(),error));
     assert(Read(corruptPaths.Library()).empty()&&Read(corrupt/"build_library.json")==legacyBytes);
+    bool emptyRejected=false;
+    try{Native::Repository repo(corruptPaths.Library().u8string(),DB::Connection::OpenMode::Create);}
+    catch(const DB::Error&){emptyRejected=true;}
+    assert(emptyRejected&&Read(corruptPaths.Library()).empty());
     const auto malformed=scratch.dir/"malformed";Write(malformed/"build_library.json","invalid");
     assert(!store.Open(malformed.u8string(),error));
     assert(!fs::exists(Native::Paths(malformed.u8string()).Library()));
     const auto v3=scratch.dir/"experimental";Write(v3/"loadouts_v3.json","{}");
-    assert(!store.Open(v3.u8string(),error));assert(error.find("Experimental v3")!=std::string::npos);
+    assert(store.Open(v3.u8string(),error));assert(store.Read(snapshot,error));
+    assert(snapshot.loadouts.loadouts.empty()&&Read(v3/"loadouts_v3.json")=="{}");
+    assert(store.Close());
+    const auto orphan=scratch.dir/"orphan";Native::Paths orphanPaths(orphan.u8string());
+    Write(orphanPaths.Library().u8string()+"-wal","recoverable");
+    assert(!store.Open(orphan.u8string(),error));
+    assert(!fs::exists(orphanPaths.Library())&&Read(orphanPaths.Library().u8string()+"-wal")=="recoverable");
     const auto fresh=scratch.dir/"fresh";
     assert(store.Open(fresh.u8string(),error));assert(store.Read(snapshot,error));
     assert(snapshot.revision==0&&snapshot.loadouts.loadouts.empty());
-    assert(!fs::exists(Native::Paths(fresh.u8string()).Cache()));
+    assert(!fs::exists(Native::Paths(fresh.u8string()).PublicCache()));
+    assert(!fs::exists(Native::Paths(fresh.u8string()).AccountCache()));
+    assert(store.Close());
     return 0;
 }

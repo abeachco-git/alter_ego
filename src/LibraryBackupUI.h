@@ -46,23 +46,36 @@ static void LibraryBackupNotify(const std::string& message) {
     if (APIDefs) APIDefs->GUI_SendAlert(message.c_str());
 }
 
-static bool LibraryBackupFilePicker(bool save, bool zip, char (&path)[MAX_PATH]) {
-    OPENFILENAMEA dialog = {};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = MAX_PATH;
-    dialog.lpstrTitle = save ? "Export Alter Ego Data" : "Import Alter Ego Data";
-    if (save) {
-        dialog.lpstrFilter = zip ?
-            "ZIP archive\0*.zip\0All files\0*.*\0" :
-            "JSON file\0*.json\0All files\0*.*\0";
-        dialog.lpstrDefExt = zip ? "zip" : "json";
-        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
-        return GetSaveFileNameA(&dialog) == TRUE;
+static bool LibraryBackupFilePicker(bool save, bool zip, std::string& path) {
+    try {
+        // The repository and backup APIs use UTF-8 paths, not the Windows ANSI code page.
+        wchar_t file[MAX_PATH] = {};
+        const auto initial=std::filesystem::u8path(path).wstring();
+        if(initial.size()>=MAX_PATH)throw std::runtime_error("Backup filename too long.");
+        std::copy(initial.begin(),initial.end(),file);
+        OPENFILENAMEW dialog = {};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.lpstrFile = file;
+        dialog.nMaxFile = MAX_PATH;
+        dialog.lpstrTitle = save ? L"Export Alter Ego Data" : L"Import Alter Ego Data";
+        if (save) {
+            dialog.lpstrFilter = zip ?
+                L"ZIP archive\0*.zip\0All files\0*.*\0" :
+                L"JSON file\0*.json\0All files\0*.*\0";
+            dialog.lpstrDefExt = zip ? L"zip" : L"json";
+            dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+            if(GetSaveFileNameW(&dialog)!=TRUE)return false;
+        }else{
+            dialog.lpstrFilter = L"Alter Ego backups\0*.zip;*.json\0ZIP archive\0*.zip\0JSON files\0*.json\0All files\0*.*\0";
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if(GetOpenFileNameW(&dialog)!=TRUE)return false;
+        }
+        path=std::filesystem::path(file).u8string();
+        return true;
+    }catch(const std::exception& e){
+        LibraryBackupNotify(std::string("Backup filename unavailable: ")+e.what());
+        return false;
     }
-    dialog.lpstrFilter = "Alter Ego backups\0*.zip;*.json\0ZIP archive\0*.zip\0JSON files\0*.json\0All files\0*.*\0";
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    return GetOpenFileNameA(&dialog) == TRUE;
 }
 
 static void LibraryBackupRestoreCurrentState(unsigned selected) {
@@ -70,13 +83,13 @@ static void LibraryBackupRestoreCurrentState(unsigned selected) {
     // can overwrite restored settings, pinned achievements, or login dates.
     if (selected & (AlterEgo::Backup::Builds|AlterEgo::Backup::Fashion)) {
         AlterEgo::GW2API::LoadBuildLibrary();
-        g_LibSelectedIdx = -1;
+        if(AlterEgo::RecordSelection::ById(AlterEgo::GW2API::GetSavedBuilds(),g_LibSelectedId)<0)g_LibSelectedId.clear();
         g_EditDraftId.clear();
         g_LibDetailsFetched = false;
     }
     if (selected & (AlterEgo::Backup::Builds|AlterEgo::Backup::Fashion)) {
         g_FashionLibrary.Load(AlterEgo::GW2API::GetDataDirectory());
-        g_FashionSelected = -1;
+        if(AlterEgo::RecordSelection::ById(g_FashionLibrary.looks,g_FashionSelectedId)<0)g_FashionSelectedId.clear();
         g_FashionDialog = false;
     }
     if (selected & AlterEgo::Backup::Other) {
@@ -100,6 +113,7 @@ static void LibraryBackupRestoreCurrentState(unsigned selected) {
 static bool LibraryBackupApplyImport() {
     auto& ui = g_LibraryBackupUI;
     const unsigned selected = LibraryBackupImportMask();
+    if(LibraryDraftOpen()){ui.error="Finish the current Library editor before importing.";return false;}
     const std::string dir = AlterEgo::GW2API::GetDataDirectory();
     ui.error.clear();
     // Do NOT write any current file before Backup::Apply has created a
@@ -132,7 +146,7 @@ static void BeginLibraryBackupExport() {
 
 static void BeginLibraryBackupImport() {
     auto& ui = g_LibraryBackupUI;
-    char path[MAX_PATH] = {};
+    std::string path;
     if (!LibraryBackupFilePicker(false, false, path)) return;
     ui.error.clear();
     if (!AlterEgo::Backup::ReadPackage(path, ui.package, ui.error)) {
@@ -182,34 +196,32 @@ static void RenderLibraryBackupUI() {
         } else {
             ImGui::TextDisabled("ZIP archive (multiple files)");
         }
-        ImGui::TextDisabled("GW2 API caches are excluded; custom portraits and fonts are included.");
+        ImGui::TextDisabled("API caches, account links and keys are excluded; custom portraits and fonts are included.");
         ImGui::Spacing();
-        if (mask && RenderActionButton("Export##ae_backup_export")) {
+        const auto exportAction=AlterEgo::UI::SaveCancel("backup_export",mask!=0,"Export","Choose at least one export collection.",false,ui.error.c_str());
+        if(exportAction==AlterEgo::UI::EditAction::Save) {
             const bool zip = !single || ui.exportZip;
-            char filename[MAX_PATH] = {};
-            if (!zip) {
-                std::snprintf(filename, sizeof(filename), "%s",
-                    "alter_ego_library.json");
-            } else {
+            std::string filename="alter_ego_library.json";
+            if (zip) {
+                char dated[64] = {};
                 const std::time_t now = std::time(nullptr);
                 std::tm local = *std::localtime(&now);
-                std::snprintf(filename, sizeof(filename),
+                std::snprintf(dated, sizeof(dated),
                     "AlterEgo_Backup_%04d%02d%02d.zip",
                     local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+                filename=dated;
             }
             if (LibraryBackupFilePicker(true, zip, filename)) {
                 // Only local preferences need flushing; saved builds and
                 // fashion were persisted on every edit. Never overwrite a
                 // possibly damaged library file merely to export it.
-                if (mask & AlterEgo::Backup::Other) {
-                    SaveSettings();
-                    SaveSession();
-                    SaveAchTrackerState();
-                    SaveCharSortConfig();
-                }
                 ui.error.clear();
-                if ((mask & AlterEgo::Backup::Other) && !SaveCharacterActivity(true)) {
-                    ui.error = "Could not save current login history.";
+                const bool preferencesSaved=!(mask&AlterEgo::Backup::Other)||
+                    (SaveSettings()&&SaveSession()&&SaveAchTrackerState()&&SaveCharSortConfig());
+                if(!preferencesSaved){
+                    ui.error="Could not save current preferences; export cancelled.";
+                } else if ((mask & AlterEgo::Backup::Other) && !SaveCharacterActivity(true)) {
+                    ui.error = "Could not save current login history; original history retained.";
                 } else if (AlterEgo::Backup::Export(
                         AlterEgo::GW2API::GetDataDirectory(), mask, filename, zip, ui.error)) {
                     LibraryBackupNotify(zip ? "Alter Ego ZIP backup exported." :
@@ -218,12 +230,7 @@ static void RenderLibraryBackupUI() {
                 }
             }
         }
-        ImGui::SameLine();
-        if (RenderActionButton("Cancel##ae_backup_export")) ImGui::CloseCurrentPopup();
-        if (!ui.error.empty()) {
-            ImGui::Spacing();
-            ImGui::TextWrapped("Export failed: %s", ui.error.c_str());
-        }
+        if(exportAction==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape())ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -289,30 +296,23 @@ static void RenderLibraryBackupUI() {
         }
         ImGui::TextDisabled("Recovery snapshots are saved in Alter Ego's backups/recovery folder.");
         ImGui::Spacing();
-        if ((selected & AlterEgo::Backup::Builds) && g_EditDirty)
-            ImGui::TextWrapped("Save or cancel unsaved build edits before restoring Builds.");
-        const bool canRestore = selected && ui.error.empty() &&
-            (!(selected & AlterEgo::Backup::Builds) || !g_EditDirty) &&
-            (!ui.replace || ui.replaceAcknowledged);
-        if (!canRestore) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-        const bool restoreClicked = RenderActionButton(ui.replace ?
-            "Replace Selected##ae_backup_import" : "Merge##ae_backup_import");
-        if (!canRestore) ImGui::PopStyleVar();
-        if (canRestore && restoreClicked) {
+        const bool draftOpen=LibraryDraftOpen();
+        if(draftOpen)ImGui::TextWrapped("Save or cancel the current Library editor before importing.");
+        const bool canRestore=selected&&ui.error.empty()&&!draftOpen&&(!ui.replace||ui.replaceAcknowledged);
+        const auto restoreAction=AlterEgo::UI::ActionFooter("backup_import",canRestore,ui.replace?"Replace Selected":"Merge","Cancel",
+            ui.replace?AlterEgo::UI::ButtonRole::Destructive:AlterEgo::UI::ButtonRole::Standard,
+            draftOpen?"Finish the current editor first.":"Select valid data and acknowledge replacement when applicable.",false,ui.error.c_str());
+        if (restoreAction==AlterEgo::UI::EditAction::Save) {
             if (LibraryBackupApplyImport()) {
                 ImGui::CloseCurrentPopup();
             }
             ui.previewDirty = true;
         }
-        ImGui::SameLine();
-        if (RenderActionButton("Cancel##ae_backup_import")) {
+        if (restoreAction==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape()) {
             ImGui::CloseCurrentPopup();
             ui.error.clear();
         }
-        if (!ui.error.empty()) {
-            ImGui::Spacing();
-            ImGui::TextWrapped("Import failed: %s", ui.error.c_str());
-        }
+
         if (!ui.lastRecovery.empty() && !ui.error.empty())
             ImGui::TextWrapped("Recovery backup: %s", ui.lastRecovery.c_str());
         ImGui::EndPopup();

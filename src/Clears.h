@@ -3,6 +3,19 @@
 #include <chrono>
 #include <string>
 
+// UI-only identities, separate from persistent navigation and completion keys.
+// The visible tab label is unchanged; the main tab and draft-navigation lookup
+// must use exactly the same literal.
+namespace AlterEgo::CompletionUIIds {
+inline constexpr char ClearsTab[] = "Clears    ##AlterEgo.MainTab.Clears";
+inline constexpr char ClearsMenu[] = "##AlterEgo.MainTab.Clears.Menu";
+inline constexpr char ClearsResults[] = "##AlterEgo.MainTab.Clears.Results";
+inline constexpr char DailyFractals[] = "AlterEgo.Clears.DailyFractals";
+inline constexpr char DailyBounties[] = "AlterEgo.Clears.DailyBounties";
+inline constexpr char WeeklyStrikes[] = "AlterEgo.Clears.WeeklyStrikes";
+inline constexpr char WeeklyRaids[] = "AlterEgo.Clears.WeeklyRaids";
+}
+
 // Cross-module globals — read/written from dllmain.cpp event handlers and render loop
 extern std::atomic<bool> g_ClearsFetched;
 extern std::atomic<bool> g_ClearsFetching;
@@ -15,8 +28,11 @@ extern std::atomic<bool> g_VaultNeedRequery;
 
 // Public API
 void LoadClearsCache();
+void ResetClearsPublicEpochCache();
 void LoadVaultCache();
 void RenderVault();
+// Render-thread view transition only; no HTTP, no cancellation of in-flight work.
+void EndVaultViewDemand();
 void RenderClears();
 void SyncCompletionAccountCaches();
 void RenderVaultStatusRow();
@@ -29,6 +45,9 @@ void ToggleVaultHideComplete();
 void ToggleClearsHideComplete();
 bool ShowFractalNextResets();
 void ToggleFractalNextResets();
+bool ShowBountyNextReset();
+void ToggleBountyNextReset();
+bool RenderCompletionLayoutMenu(bool vault,bool& mouseOverSubmenu);
 // Called once when navigating into a tab. Refreshes stale, unfinished
 // sections only; the tab's manual Refresh continues to fetch everything.
 void RefreshVaultOnEntry();

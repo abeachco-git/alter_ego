@@ -1,4 +1,5 @@
 #pragma once
+#include "AtomicFile.h"
 #include <filesystem>
 #include <fstream>
 #include <chrono>
@@ -7,14 +8,34 @@
 #include <nlohmann/json.hpp>
 
 namespace AlterEgo::Storage {
+// Reserved independent Storage Rev 1 identities. Experimental owners keep
+// their existing IDs until converted; never reinterpret those files.
+namespace Rev1 {
+inline constexpr int AccountsApplicationId=0x41453141; // AE1A
+inline constexpr int SettingsApplicationId=0x41453153; // AE1S
+inline constexpr int LibraryApplicationId=0x4145314c; // AE1L
+inline constexpr int PublicApplicationId=0x41453150; // AE1P
+inline constexpr int AccountCacheApplicationId=0x41453143; // AE1C
+inline constexpr int MarketApplicationId=0x4145314d; // AE1M
+inline constexpr int SchemaVersion=1;
+}
+inline constexpr int kAccountRegistryApplicationId=Rev1::AccountsApplicationId;
+inline constexpr int kAccountRegistrySchemaVersion=Rev1::SchemaVersion;
 struct Paths {
     explicit Paths(const std::string& root) : base(std::filesystem::u8path(root)) {}
     std::filesystem::path base;
     std::filesystem::path ConfigDirectory() const { return base/"config"; }
     std::filesystem::path LibraryDirectory() const { return base/"library"; }
     std::filesystem::path CacheDirectory() const { return base/"cache"; }
+    std::filesystem::path Accounts() const { return ConfigDirectory()/"accounts.db"; }
     std::filesystem::path Library() const { return LibraryDirectory()/"library.db"; }
-    std::filesystem::path Cache() const { return CacheDirectory()/"cache.db"; }
+    std::filesystem::path Settings() const { return ConfigDirectory()/"settings.db"; }
+    std::filesystem::path PublicCache() const { return CacheDirectory()/"public.db"; }
+    std::filesystem::path PublicSeedInput() const { return base/"public-seed"; }
+    std::filesystem::path AccountCache() const { return CacheDirectory()/"private.db"; }
+    std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }
+    std::filesystem::path Textures() const { return CacheDirectory()/"textures"; }
+    std::filesystem::path WikiImages() const { return CacheDirectory()/"wiki_images"; }
     std::filesystem::path Migration() const { return base/"backups"/"migration"; }
     std::filesystem::path Recovery() const { return base/"backups"/"recovery"; }
     std::filesystem::path CacheQuarantine() const { return base/"backups"/"cache-quarantine"; }
@@ -22,9 +43,26 @@ struct Paths {
     std::filesystem::path Portraits() const { return base/"portraits"; }
     std::filesystem::path Fonts() const { return base/"fonts"; }
 };
+// Portraits are cosmetic user-managed files keyed by the displayed character
+// name, not account identity. Reject unsafe Windows filename components.
+inline std::string PortraitStem(const std::string& name) {
+    if(name.empty()||name.size()>240||name.back()=='.'||name.back()==' ')return {};
+    for(unsigned char ch:name)
+        if(ch<32||ch==127||ch=='/'||ch=='\\'||ch==':'||ch=='*'||ch=='?'||
+           ch=='"'||ch=='<'||ch=='>'||ch=='|')return {};
+    auto device=name.substr(0,name.find('.'));
+    while(!device.empty()&&device.back()==' ')device.pop_back();
+    for(auto& ch:device)if(ch>='a'&&ch<='z')ch=static_cast<char>(ch-'a'+'A');
+    if(device=="CON"||device=="PRN"||device=="AUX"||device=="NUL"||
+       device=="CONIN$"||device=="CONOUT$")return {};
+    if((device.compare(0,3,"COM")==0||device.compare(0,3,"LPT")==0)&&
+       ((device.size()==4&&device[3]>='1'&&device[3]<='9')||
+        device.substr(3)=="\xC2\xB9"||device.substr(3)=="\xC2\xB2"||device.substr(3)=="\xC2\xB3"))return {};
+    return name;
+}
 inline bool ConfigName(const std::string& name) {
     return name=="settings.json" || name=="session.json" ||
-           name=="char_sort.json" || name=="clears_ui.json" || name=="character_activity.json";
+           name=="char_sort.json" || name=="clears_ui.json" || name=="character_activity.json" || name=="character_loadouts.json" || name=="character_pets.json";
 }
 inline bool DurableName(const std::string& name) {
     return name=="ach_tracked.json" || name=="login_times.json" || name=="character_logins.json";
@@ -53,14 +91,17 @@ inline void WriteMigrationBytes(const std::filesystem::path& path, const std::st
     if (!f || ReadMigrationBytes(path)!=bytes)
         throw std::runtime_error("Migration verification failed");
 }
-// Existing canonical files always win. A valid legacy document is archived
-// and published without replacing a destination. If staging fails, keep the
-// old path active for this attempt instead of silently discarding preferences.
-// Only these six explicitly classified filenames are migrated.
-inline std::string Resolve(const std::string& root, const std::string& name) {
+// Active and portable staging paths never probe experimental root files.
+inline std::string CanonicalFile(const std::string& root,const std::string& name){
+    return Destination(Paths(root),name).u8string();
+}
+// The original Pie or Cake v2 login_times.json is the one remaining root
+// JSON staging compatibility path. Preserve verified archive/publication
+// safeguards and never replace a canonical pending import.
+inline std::string OriginalLoginHistoryPath(const std::string& root) {
     const Paths paths(root);
+    const std::string name="login_times.json";
     const auto dest=Destination(paths,name);
-    if (!ConfigName(name) && !DurableName(name)) return dest.u8string();
     static std::mutex mutex;
     std::lock_guard<std::mutex> lock(mutex);
     const auto old=paths.base/name;
@@ -109,29 +150,5 @@ inline std::string Resolve(const std::string& root, const std::string& name) {
         if (std::filesystem::exists(dest,ec)) return dest.u8string();
         return old.u8string();
     }
-}
-// Rebuildable data needs no recovery archive. Move an old cache only when
-// its destination is absent; retain the old path on a migration failure.
-inline std::string ResolveCache(const std::string& root,const std::string& legacyName,
-                                const std::string& cacheName) {
-    const Paths paths(root);
-    const auto old=paths.base/std::filesystem::u8path(legacyName);
-    const auto dest=paths.CacheDirectory()/std::filesystem::u8path(cacheName);
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
-    std::error_code ec;
-    if(std::filesystem::exists(dest,ec))return dest.u8string();
-    if(ec)return old.u8string();
-    const bool legacy=std::filesystem::exists(old,ec);
-    if(ec)return old.u8string();
-    std::filesystem::create_directories(dest.parent_path(),ec);
-    if(ec)return old.u8string();
-    if(!legacy)return dest.u8string();
-    std::filesystem::rename(old,dest,ec);
-    if(!ec || std::filesystem::exists(dest))return dest.u8string();
-    return old.u8string();
-}
-inline std::string ResolveCache(const std::string& root,const std::string& name) {
-    return ResolveCache(root,name,name);
 }
 } // namespace AlterEgo::Storage

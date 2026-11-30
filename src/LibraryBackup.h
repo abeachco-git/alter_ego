@@ -1,14 +1,21 @@
 #pragma once
+#include "CharacterIdentityStore.h"
+#include "SettingsStore.h"
 // Validated, selective Alter Ego backup/restore; no UI dependencies.
 // Existing build IDs are the only build merge identity. Fashion uses its IDs.
 // Merge preserves existing preferences and adds absent files; Replace overwrites
 // only files actually present in selected import collections.
 // Nothing is written until all selected entries have passed validation.
 #include "BackupZip.h"
+#include "ExternalResourceSafety.h"
+#include "UntrustedInput.h"
 #include "FashionModel.h"
 #include "NativeLibraryPortable.h"
 #include "ComposableLoadouts.h"
-#include "CharacterActivity.h"
+#include "CharacterActivityStore.h"
+#include "CharacterPreferenceStore.h"
+#include "CharacterOrderStore.h"
+#include "PetOwnership.h"
 #include <nlohmann/json.hpp>
 #include <ctime>
 #include <filesystem>
@@ -28,7 +35,7 @@ using FileMap = BackupZip::Entries;
 inline bool IsOtherJson(const std::string& name) {
     static const std::set<std::string> names = {
         "settings.json", "session.json", "char_sort.json",
-        "ach_tracked.json", "login_times.json", "character_logins.json", "clears_ui.json"};
+        "ach_tracked.json", "login_times.json", "character_logins.json", "character_loadouts.json", "character_pets.json", "clears_ui.json"};
     return names.count(name) != 0;
 }
 inline bool EndsWithIgnoreCase(std::string value, std::string suffix) {
@@ -49,6 +56,12 @@ inline bool UserAsset(const std::string& name) {
     }
     return false;
 }
+inline bool ValidateUserAsset(const std::string& name,const std::string& bytes,std::string& error){
+    if(!UserAsset(name)||(name.rfind("fonts/",0)==0?!ExternalResource::FontContainer(bytes):!ExternalResource::ImageContainer(bytes))){
+        error=name+": invalid or oversized custom asset.";return false;
+    }
+    return true;
+}
 inline bool SupportedName(const std::string& name) {
     return name == "manifest.json" || name == "build_library.json" ||
            name == "library.json" ||
@@ -65,10 +78,14 @@ inline bool Exists(const std::string& path) {
     return std::filesystem::is_regular_file(std::filesystem::u8path(path), ec);
 }
 inline std::string FilePath(const std::string& dir, const std::string& name) {
-    return Storage::Resolve(dir, name);
+    return Storage::CanonicalFile(dir, name);
 }
 inline bool ReadExisting(const std::string& dir, const std::string& name,
                          std::string& content, std::string& error) {
+    if(Settings::IsGroup(name)){
+        try{auto doc=Settings::Load(dir,name);content=doc?doc->dump(2):std::string{};return true;}
+        catch(const std::exception& e){error=std::string("Cannot read preferences: ")+e.what();return false;}
+    }
     if (!Exists(FilePath(dir, name))) { content.clear(); return true; }
     return BackupZip::ReadBytes(FilePath(dir, name), content, error, BackupZip::kMaxEntryBytes);
 }
@@ -91,15 +108,27 @@ inline bool IsJsonName(const std::string& name) {
 inline bool ValidateCollection(const std::string& name, const std::string& bytes,
                                size_t& count, std::string& error) {
     count = 0;
-    if (!IsJsonName(name)) return UserAsset(name);
+    if (!IsJsonName(name)) return ValidateUserAsset(name,bytes,error);
     nlohmann::json j;
-    try { j = nlohmann::json::parse(bytes); }
+    try { j = Untrusted::Parse(bytes,Untrusted::Library); }
     catch (const std::exception& e) {
         error = name + ": invalid JSON: " + e.what(); return false;
     }
     if (!j.is_object()) { error = name + ": expected a JSON object."; return false; }
+    if(Settings::IsGroup(name)){
+        try{Settings::Validate(name,j);return true;}
+        catch(const std::exception& e){error=name+": "+e.what();return false;}
+    }
+    if(name=="character_pets.json"){
+        try{count=PetOwnership::DecodePortable(j).size();return true;}
+        catch(const std::exception& e){error=name+": "+e.what();return false;}
+    }
+    if(name=="character_loadouts.json"){
+        try{count=CharacterLoadout::DecodePortable(j).size();return true;}
+        catch(const std::exception& e){error=name+": "+e.what();return false;}
+    }
     if(name=="character_logins.json"){
-        try{count=CharacterActivity::DecodeLoginHistory(j).size();return true;}
+        try{count=CharacterActivity::DecodePortableLogins(j).size();return true;}
         catch(const std::exception& e){error=name+": "+e.what();return false;}
     }
     if (name == "library.json") {
@@ -144,6 +173,24 @@ inline bool ValidateCollection(const std::string& name, const std::string& bytes
     }
     return true;
 }
+inline std::string PortableSession(const std::string& bytes) {
+    auto j=Untrusted::Parse(bytes,Untrusted::Library);
+    for(const auto* key:{"selected_character_ref","compare_character_ref","compare_previous_ref","legacy_selected_character"})
+        if(j.contains(key)&&j[key].is_object())j[key].erase("local_id");
+    return j.dump(2);
+}
+// Inventory character expansion keys are local presentation state. Do not
+// export registry-local numeric IDs or accept them from another installation.
+inline std::string PortableSettings(const std::string& bytes){
+    auto j=Untrusted::Parse(bytes,Untrusted::Library);
+    if(!j.contains("inventory_expanded_groups")||!j["inventory_expanded_groups"].is_array())return bytes;
+    auto& groups=j["inventory_expanded_groups"];
+    const auto count=groups.size();
+    groups.erase(std::remove_if(groups.begin(),groups.end(),[](const auto& v){
+        return v.is_string()&&v.template get<std::string>().rfind("identity:",0)==0;
+    }),groups.end());
+    return groups.size()==count?bytes:j.dump(2);
+}
 inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
                     std::string& error) {
     files.clear();
@@ -157,6 +204,8 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
         if (!data.empty()) {
             size_t count = 0;
             if (!ValidateCollection(name, data, count, error)) return false;
+            if(name=="session.json")data=PortableSession(data);
+            if(name=="settings.json")data=PortableSettings(data);
             files.emplace(name, std::move(data));
         }
         return true;
@@ -175,18 +224,49 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
         // Generate a portable projection from the flushed authoritative ledger;
         // never include the activity/verification ledger itself in a backup.
         try{
-            std::map<CharacterActivity::Key,int64_t> logins;
-            std::string ledger,pending;
-            if(!ReadExisting(dir,"character_activity.json",ledger,error)||
-               !ReadExisting(dir,"character_logins.json",pending,error))return false;
-            if(!ledger.empty()){
-                CharacterActivity::Tracker tracker;
-                tracker.Load(nlohmann::json::parse(ledger));logins=tracker.LoginTimes();
-            }
-            if(!pending.empty())CharacterActivity::MergeLoginHistory(logins,
-                CharacterActivity::DecodeLoginHistory(nlohmann::json::parse(pending)));
-            if(!logins.empty())files["character_logins.json"]=CharacterActivity::EncodeLoginHistory(logins).dump(2);
+            auto logins=CharacterActivity::ExportDurableHistory(dir);
+            std::string pending;
+            if(!ReadExisting(dir,"character_logins.json",pending,error))return false;
+            if(!pending.empty())CharacterActivity::MergePortableLogins(logins,
+                CharacterActivity::DecodePortableLogins(Untrusted::Parse(pending,Untrusted::Library)));
+            if(!logins.empty())files["character_logins.json"]=CharacterActivity::EncodePortableLogins(logins).dump(2);
         }catch(const std::exception& e){error=std::string("Cannot export login history: ")+e.what();return false;}
+        // Export only portable preferences, never the account registry or
+        // credentials. Local numeric IDs are not installation-independent.
+        try{
+            CharacterLoadout::PortableChoices preferences;
+            CharacterOrder::PortableRanks order;
+            PetOwnership::PortablePets pets;
+            const auto accountDb=Storage::Paths(dir).Accounts();
+            if(std::filesystem::exists(accountDb)){
+                CharacterIdentity::RegistryConnection db(accountDb.u8string(),Database::Connection::OpenMode::ReadOnly);
+                db.Exec("BEGIN");
+                preferences=CharacterLoadout::ExportPortable(db);
+                order=CharacterOrder::ExportRanks(db);
+                pets=PetOwnership::ExportPortable(db);
+                db.Exec("COMMIT");
+            }
+            std::string pending;
+            if(!ReadExisting(dir,"character_loadouts.json",pending,error))return false;
+            if(!pending.empty()){
+                const auto records=CharacterLoadout::DecodePortable(Untrusted::Parse(pending,Untrusted::Library));
+                preferences.insert(records.begin(),records.end());
+            }
+            if(!preferences.empty())files["character_loadouts.json"]=CharacterLoadout::EncodePortable(preferences).dump(2);
+            if(!ReadExisting(dir,"character_pets.json",pending,error))return false;
+            if(!pending.empty()){
+                const auto records=PetOwnership::DecodePortable(Untrusted::Parse(pending,Untrusted::Library));
+                pets.insert(records.begin(),records.end());
+            }
+            if(!pets.empty())files["character_pets.json"]=PetOwnership::EncodePortable(pets).dump(2);
+            nlohmann::json sort={{"sort_mode",0},{"sort_ascending",true}};
+            if(const auto it=files.find("char_sort.json");it!=files.end())sort=Untrusted::Parse(it->second,Untrusted::Library);
+            if(sort.contains("custom_order_refs")){
+                const auto pendingRanks=CharacterOrder::DecodeRanks(sort.at("custom_order_refs"));
+                order.insert(pendingRanks.begin(),pendingRanks.end());
+            }
+            if(!order.empty()){sort["custom_order_refs"]=CharacterOrder::EncodeRanks(order);files["char_sort.json"]=sort.dump(2);}
+        }catch(const std::exception& e){error=std::string("Cannot export character Loadout preferences: ")+e.what();return false;}
         for (const auto& subfolder : {"portraits", "fonts"}) {
             const auto folder = std::filesystem::u8path(dir) / subfolder;
             std::error_code ec;
@@ -210,8 +290,34 @@ inline bool Collect(const std::string& dir, unsigned selected, FileMap& files,
     }
     return true;
 }
+// Exports cannot overwrite live files or protected recovery snapshots.
+inline bool ExportDestination(const std::string& dir,const std::string& destination,std::string& error) {
+    namespace fs=std::filesystem;
+    try{
+        const auto base=fs::weakly_canonical(fs::u8path(dir));
+        const auto target=fs::weakly_canonical(fs::u8path(destination));
+        auto equal=[](const fs::path& a,const fs::path& b){
+#ifdef _WIN32
+            return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
+#else
+            return a==b;
+#endif
+        };
+        auto a=base.begin(),b=target.begin();
+        while(a!=base.end()&&b!=target.end()&&equal(*a,*b)){++a;++b;}
+        if(a==base.end()){
+            if(b==target.end()||!equal(*b,"backups"))
+                throw std::runtime_error("Choose an export outside the addon data folder or inside backups.");
+            ++b;
+            if(b==target.end()||equal(*b,"migration")||equal(*b,"recovery")||equal(*b,"cache-quarantine"))
+                throw std::runtime_error("Do not overwrite protected recovery or migration backups.");
+        }
+        return true;
+    }catch(const std::exception& e){error=e.what();return false;}
+}
 inline bool Export(const std::string& dir, unsigned selected,
                    const std::string& destination, bool asZip, std::string& error) {
+    if(!ExportDestination(dir,destination,error))return false;
     FileMap files;
     if (!Collect(dir, selected, files, error)) return false;
     if (!asZip) {
@@ -220,12 +326,7 @@ inline bool Export(const std::string& dir, unsigned selected,
             error = "Individual JSON export requires Builds or Fashion only."; return false;
         }
         const auto& bytes = files.begin()->second;
-        std::ofstream out(destination, std::ios::binary | std::ios::trunc);
-        if (!out || !out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
-            error = "Could not export JSON file."; return false;
-        }
-        out.flush();
-        return out.good();
+        return Storage::ReplaceFile(std::filesystem::u8path(destination),bytes,error);
     }
     files["manifest.json"] = Manifest(files, selected).dump(2);
     return BackupZip::WriteStored(files, destination, error);
@@ -242,6 +343,8 @@ inline std::string DetectOtherJsonType(const nlohmann::json& j) {
     // Individual backups may have been manually renamed. Prefer unmistakable
     // structural markers before falling back to the historical filename.
     if(j.value("format",std::string())=="alter_ego_character_logins")return "character_logins.json";
+    if(j.value("format",std::string())=="alter_ego_character_loadouts")return "character_loadouts.json";
+    if(j.value("format",std::string())=="alter_ego_character_pets")return "character_pets.json";
     if (j.contains("show_qa_icon") || j.contains("auto_refresh_enabled") ||
         j.contains("font")) return "settings.json";
     if (j.contains("pinned") && j["pinned"].is_array()) return "ach_tracked.json";
@@ -262,7 +365,7 @@ inline bool ReadPackage(const std::string& source, Package& package, std::string
         if (!BackupZip::ReadStored(raw, package.files, error)) return false;
     } else {
         nlohmann::json j;
-        try { j = nlohmann::json::parse(raw); }
+        try { j = Untrusted::Parse(raw,Untrusted::Library); }
         catch (...) { error = "Not a ZIP archive or valid JSON file."; return false; }
         if (!j.is_object()) { error = "JSON import must contain an object."; return false; }
         std::string name;
@@ -283,7 +386,7 @@ inline bool ReadPackage(const std::string& source, Package& package, std::string
     if (package.files.empty()) { error = "Backup contains no files."; return false; }
     if (package.files.count("manifest.json")) {
         try {
-            const auto m = nlohmann::json::parse(package.files.at("manifest.json"));
+            const auto m = Untrusted::Parse(package.files.at("manifest.json"),Untrusted::Clipboard);
             if (!m.is_object() || m.value("format", std::string()) != "alter_ego_backup" ||
                 m.value("version", 0) != 1) {
                 error = "Unsupported backup manifest."; return false;
@@ -307,7 +410,7 @@ inline bool ReadPackage(const std::string& source, Package& package, std::string
         if (!ValidateCollection(name, bytes, count, error)) return false;
         if(name=="library.json") {
             NativeLibrary::PortableLibrary data;
-            if(!NativeLibrary::ParsePortableLibrary(nlohmann::json::parse(bytes),data,error))return false;
+            if(!NativeLibrary::ParsePortableLibrary(Untrusted::Parse(bytes,Untrusted::Library),data,error))return false;
             if(data.loadouts){
                 package.available|=Builds;package.buildCount=data.data.loadouts.loadouts.size();
                 package.equipmentSetCount=data.data.loadouts.equipment_sets.size();
@@ -347,13 +450,13 @@ inline bool Prepare(const std::string& dir, const Package& package,
         if(!store.Open(dir,error)||!store.Read(plan.before,error))return false;
         NativeLibrary::PortableLibrary input;
         if(package.files.count("library.json")) {
-            if(!NativeLibrary::ParsePortableLibrary(nlohmann::json::parse(package.files.at("library.json")),input,error))return false;
+            if(!NativeLibrary::ParsePortableLibrary(Untrusted::Parse(package.files.at("library.json"),Untrusted::Library),input,error))return false;
         } else {
             if(selected&Builds)
-                if(!NativeLibrary::ParsePortableLibrary(nlohmann::json::parse(package.files.at("build_library.json")),input,error))return false;
+                if(!NativeLibrary::ParsePortableLibrary(Untrusted::Parse(package.files.at("build_library.json"),Untrusted::Library),input,error))return false;
             if(selected&Fashion) {
                 NativeLibrary::PortableLibrary f;
-                if(!NativeLibrary::ParsePortableLibrary(nlohmann::json::parse(package.files.at("fashion_library.json")),f,error))return false;
+                if(!NativeLibrary::ParsePortableLibrary(Untrusted::Parse(package.files.at("fashion_library.json"),Untrusted::Library),f,error))return false;
                 input.fashion=true;input.data.fashion=std::move(f.data.fashion);
             }
         }
@@ -366,54 +469,56 @@ inline bool Prepare(const std::string& dir, const Package& package,
     }
     for(const auto& [name,bytes]:package.files) {
         if(!(selected&Other)||GroupForName(name)!=Other)continue;
+        if(UserAsset(name)&&!ValidateUserAsset(name,bytes,error))return false;
+        if(name=="character_pets.json"){
+            try{
+                auto pets=PetOwnership::DecodePortable(Untrusted::Parse(bytes,Untrusted::Library));
+                std::string pending;if(!ReadExisting(dir,name,pending,error))return false;
+                if(!pending.empty()){
+                    const auto records=PetOwnership::DecodePortable(Untrusted::Parse(pending,Untrusted::Library));
+                    pets.insert(records.begin(),records.end());
+                }
+                plan.writeFiles[name]=PetOwnership::EncodePortable(pets).dump(2);++plan.otherWritten;
+            }catch(const std::exception& e){error=std::string("Cannot import pet ownership: ")+e.what();return false;}
+            continue;
+        }
+        if(name=="character_loadouts.json"){
+            try{
+                auto preferences=CharacterLoadout::DecodePortable(Untrusted::Parse(bytes,Untrusted::Library));
+                std::string pending;if(!ReadExisting(dir,name,pending,error))return false;
+                if(!pending.empty()){
+                    const auto records=CharacterLoadout::DecodePortable(Untrusted::Parse(pending,Untrusted::Library));
+                    preferences.insert(records.begin(),records.end());
+                }
+                plan.writeFiles[name]=CharacterLoadout::EncodePortable(preferences).dump(2);++plan.otherWritten;
+            }catch(const std::exception& e){error=std::string("Cannot import character Loadout preferences: ")+e.what();return false;}
+            continue;
+        }
         if(name=="character_logins.json"){
             // Preserve even pending history if another restore is applied before
             // its durable activity-ledger write succeeds.
             try{
-                auto logins=CharacterActivity::DecodeLoginHistory(nlohmann::json::parse(bytes));
+                auto logins=CharacterActivity::DecodePortableLogins(Untrusted::Parse(bytes,Untrusted::Library));
                 std::string pending;if(!ReadExisting(dir,name,pending,error))return false;
-                if(!pending.empty())CharacterActivity::MergeLoginHistory(logins,CharacterActivity::DecodeLoginHistory(nlohmann::json::parse(pending)));
-                plan.writeFiles[name]=CharacterActivity::EncodeLoginHistory(logins).dump(2);++plan.otherWritten;
+                if(!pending.empty())CharacterActivity::MergePortableLogins(logins,CharacterActivity::DecodePortableLogins(nlohmann::json::parse(pending)));
+                plan.writeFiles[name]=CharacterActivity::EncodePortableLogins(logins).dump(2);++plan.otherWritten;
             }catch(const std::exception& e){error=std::string("Cannot import login history: ")+e.what();return false;}
             continue;
         }
-        if(!replace&&Exists(FilePath(dir,name))){++plan.otherSkipped;continue;}
-        plan.writeFiles[name]=bytes;++plan.otherWritten;
+        if(!replace){
+            if(Settings::IsGroup(name)){
+                std::string current;if(!ReadExisting(dir,name,current,error))return false;
+                if(!current.empty()){++plan.otherSkipped;continue;}
+            }else if(Exists(FilePath(dir,name))){++plan.otherSkipped;continue;}
+        }
+        try{plan.writeFiles[name]=name=="session.json"?PortableSession(bytes):name=="settings.json"?PortableSettings(bytes):bytes;++plan.otherWritten;}
+        catch(const std::exception& e){error=std::string("Cannot import settings: ")+e.what();return false;}
     }
     return true;
 }
 
-inline bool WriteAtomic(const std::string& path, const std::string& bytes, std::string& error) {
-    const auto file = std::filesystem::u8path(path);
-    std::error_code ec;
-    std::filesystem::create_directories(file.parent_path(), ec);
-    if (ec) { error = "Could not create backup destination directory."; return false; }
-    const std::string tmp = path + ".ae_restore_tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out || !out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
-            error = "Could not stage restored file: " + file.filename().u8string();
-            std::filesystem::remove(std::filesystem::u8path(tmp), ec);
-            return false;
-        }
-        out.flush();
-        if (!out.good()) { error = "Could not flush restored file."; return false; }
-    }
-#ifdef _WIN32
-    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        error = "Could not replace file: " + file.filename().u8string();
-        std::filesystem::remove(std::filesystem::u8path(tmp), ec);
-        return false;
-    }
-#else
-    std::filesystem::rename(std::filesystem::u8path(tmp), file, ec);
-    if (ec) {
-        error = "Could not replace file: " + file.filename().u8string();
-        std::filesystem::remove(std::filesystem::u8path(tmp), ec);
-        return false;
-    }
-#endif
-    return true;
+inline bool WriteAtomic(const std::string& path,const std::string& bytes,std::string& error) {
+    return Storage::ReplaceFile(std::filesystem::u8path(path),bytes,error);
 }
 
 inline bool Apply(const std::string& dir, const Plan& plan,
@@ -421,12 +526,20 @@ inline bool Apply(const std::string& dir, const Plan& plan,
     recoveryFile.clear();
     if (plan.writeFiles.empty() && !plan.libraryChanged) return true;
     FileMap before;
+    Settings::Documents settingsBefore,settingsAfter;
     std::set<std::string> absent;
     for (const auto& [name, data] : plan.writeFiles) {
-        (void)data;
+        if(!IsJsonName(name)&&!ValidateUserAsset(name,data,error))return false;
         std::string current;
         if (!ReadExisting(dir, name, current, error)) return false;
-        if (Exists(FilePath(dir, name))) before.emplace(name, std::move(current));
+        if(Settings::IsGroup(name)){
+            try{
+                settingsBefore[name]=current.empty()?std::optional<Settings::Json>{}:std::optional<Settings::Json>{Untrusted::Parse(current,Settings::Limits)};
+                settingsAfter[name]=Untrusted::Parse(data,Settings::Limits);
+                Settings::Validate(name,*settingsAfter[name]);
+            }catch(const std::exception& e){error=std::string("Invalid preference restore: ")+e.what();return false;}
+            if(current.empty())absent.insert(name);else before.emplace(name,std::move(current));
+        }else if (Exists(FilePath(dir, name))) before.emplace(name, std::move(current));
         else absent.insert(name);
     }
     FileMap snapshot = before;
@@ -454,6 +567,7 @@ inline bool Apply(const std::string& dir, const Plan& plan,
     if(plan.libraryChanged && !NativeLibrary::RuntimeStore().Backup((dest.u8string()+".db"),error))return false;
     std::vector<std::string> committed;
     for (const auto& [name, bytes] : plan.writeFiles) {
+        if(Settings::IsGroup(name))continue;
         if (!WriteAtomic(FilePath(dir, name), bytes, error)) {
             bool rollbackFailed = false;
             for (auto it = committed.rbegin(); it != committed.rend(); ++it) {
@@ -471,13 +585,19 @@ inline bool Apply(const std::string& dir, const Plan& plan,
         }
         committed.push_back(name);
     }
-    if(plan.libraryChanged && !NativeLibrary::RuntimeStore().Commit(plan.before,plan.after,error)) {
-        for(auto it=committed.rbegin();it!=committed.rend();++it) {
+    auto rollbackFiles=[&]{
+        for(auto it=committed.rbegin();it!=committed.rend();++it){
             std::string ignored;
             if(absent.count(*it)){std::filesystem::remove(std::filesystem::u8path(FilePath(dir,*it)),ec);if(ec)error+="; restore original files from recovery ZIP";}
             else if(!WriteAtomic(FilePath(dir,*it),before.at(*it),ignored))error+="; restore original file from recovery ZIP";
         }
-        return false;
+    };
+    try{Settings::Replace(dir,settingsAfter);}
+    catch(const std::exception& e){error=std::string("Cannot restore preferences: ")+e.what();rollbackFiles();return false;}
+    if(plan.libraryChanged && !NativeLibrary::RuntimeStore().Commit(plan.before,plan.after,error)) {
+        try{Settings::Replace(dir,settingsBefore);}
+        catch(...){error+="; restore original preferences from recovery ZIP";}
+        rollbackFiles();return false;
     }
     return true;
 }

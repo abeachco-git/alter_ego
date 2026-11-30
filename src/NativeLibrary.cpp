@@ -22,13 +22,14 @@ bool ExactContent(const Json& a,const Json& b) {return a.dump()==b.dump();}
 namespace {
 void ValidateSnapshot(const Snapshot& snapshot) {
     std::string error;
-    if(!Composable::Validate(snapshot.loadouts,error))
+    if(!Composable::Validate(snapshot.loadouts,error)||
+       !Composable::ValidateCurrentCompanionOwnership(snapshot.loadouts,error))
         throw Database::Error(SQLITE_CONSTRAINT,error);
     std::set<std::string> fashion;
     for(const auto& look:snapshot.fashion) {
         DecodedWardrobeLink w{};
         if(look.id.empty()||look.name.empty()||!fashion.insert(look.id).second||
-           !Fashion::DecodeValid(look.wardrobe_link,w)||!look.extension.is_object())
+           !Fashion::DecodeValid(look.wardrobe_link,w)||!look.extension.is_object()||!Fashion::ValidProvenance(look))
             throw Database::Error(SQLITE_CONSTRAINT,"Invalid or duplicate Fashion record");
     }
     for(const auto& loadout:snapshot.loadouts.loadouts)
@@ -46,25 +47,24 @@ bool SameLoadout(const Loadout& a,const Loadout& b) {
 }
 }
 
-Repository::Repository(const std::string& path,Database::Connection::OpenMode mode,Fingerprint fingerprint,bool verify)
-    :db_(path,mode),fingerprint_(std::move(fingerprint)) {
-    const auto id=db_.Scalar("PRAGMA application_id");
-    const auto version=db_.Scalar("PRAGMA user_version");
-    if(mode==Database::Connection::OpenMode::Existing && (id!=kApplicationId||version<=0))
-        throw Database::Error(SQLITE_NOTADB,"Existing library is not an initialized Alter Ego database");
-    if(id==kApplicationId&&version>0&&version!=kSchemaVersion)
-        throw Database::Error(SQLITE_NOTADB,"Archive experimental library.db and migrate the original v2 library; schema is not supported.");
-    if(id==kApplicationId&&version==kSchemaVersion) {
-        if(verify) db_.Verify();
-    } else Database::Migrate(db_,kApplicationId,kSchemaVersion,UpgradeSchema);
+Repository::Repository(const std::string& path,Database::Connection::OpenMode mode,Fingerprint fingerprint,bool verify,Database::Connection::JournalMode journal)
+    :db_(path,mode,Database::Connection::ExpectedSchema{kApplicationId,kSchemaVersion,verify},journal),
+     fingerprint_(std::move(fingerprint)) {
+    if(db_.Scalar("PRAGMA application_id")==0)
+        Database::Migrate(db_,kApplicationId,kSchemaVersion,CreateSchema);
 }
 Snapshot Repository::ReadUnlocked() {
     Snapshot snapshot;
     snapshot.revision=db_.Scalar("SELECT revision FROM library_state WHERE singleton=1");
     {
-        auto q=db_.Prepare("SELECT kind,id,name,fingerprint FROM components ORDER BY kind,ordinal,id");
+        auto q=db_.Prepare("SELECT kind,id,name,fingerprint,name_origin FROM components ORDER BY kind,ordinal,id");
         while(q.Step()) {
             const auto kind=q.Text(0); Component c{q.Text(1),q.Text(2),ReadPayload(db_,kind,q.Text(1))};
+            const auto nameOrigin=q.Integer(4);
+            if(nameOrigin<0||nameOrigin>3)throw Database::Error(SQLITE_CORRUPT,"Invalid component name provenance");
+            c.nameOrigin=static_cast<Composable::NameOrigin>(nameOrigin);
+            if(!Composable::ValidNameOrigin(c.nameOrigin))
+                throw Database::Error(SQLITE_CORRUPT,"Invalid component name provenance");
             if(fingerprint_(c.data)!=q.Text(3))
                 throw Database::Error(SQLITE_CORRUPT,"Component fingerprint verification failed");
             snapshot.loadouts.components[kind].push_back(std::move(c));
@@ -93,11 +93,17 @@ Snapshot Repository::ReadUnlocked() {
     return snapshot;
 }
 Snapshot Repository::Read() {
-    Database::Transaction tx(db_);auto snapshot=ReadUnlocked();tx.Commit();return snapshot;
+    db_.RequireIdle();
+    Database::Transaction tx(db_,Database::Transaction::Mode::Read);auto snapshot=ReadUnlocked();tx.Commit();return snapshot;
 }
 std::int64_t Repository::Commit(const Snapshot& before,const Snapshot& after) {
-    ValidateSnapshot(after);
+    db_.RequireIdle();
     Database::Transaction tx(db_);
+    const auto revision=CommitUnlocked(before,after);
+    tx.Commit();db_.RequireIdle();return revision;
+}
+std::int64_t Repository::CommitUnlocked(const Snapshot& before,const Snapshot& after) {
+    ValidateSnapshot(after);
     if(before.revision!=db_.Scalar("SELECT revision FROM library_state WHERE singleton=1"))
         throw Database::Error(SQLITE_BUSY,"Library changed while edit was prepared");
     bool changed=false;
@@ -118,10 +124,11 @@ std::int64_t Repository::Commit(const Snapshot& before,const Snapshot& after) {
             const auto& c=current[i];auto found=old.find(c.id);
             const bool exists=found!=old.end();
             const bool sameData=exists&&ExactContent(found->second.second->data,c.data);
-            if(sameData&&found->second.first==i&&found->second.second->name==c.name)continue;
-            Run(db_,"INSERT INTO components VALUES(?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET "
-                "name=excluded.name,ordinal=excluded.ordinal,fingerprint=excluded.fingerprint",
-                {kind,c.id,c.name,Number(i),fingerprint_(c.data)});
+            if(sameData&&found->second.first==i&&found->second.second->name==c.name&&
+                found->second.second->nameOrigin==c.nameOrigin)continue;
+            Run(db_,"INSERT INTO components(kind,id,name,ordinal,fingerprint,name_origin) VALUES(?,?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET "
+                "name=excluded.name,ordinal=excluded.ordinal,fingerprint=excluded.fingerprint,name_origin=excluded.name_origin",
+                {kind,c.id,c.name,Number(i),fingerprint_(c.data),static_cast<std::int64_t>(c.nameOrigin)});
             if(!sameData) {
                 Run(db_,"DELETE FROM component_payloads WHERE kind=? AND component_id=?",{kind,c.id});
                 WritePayload(db_,kind,c);
@@ -174,9 +181,10 @@ std::int64_t Repository::Commit(const Snapshot& before,const Snapshot& after) {
     }
     if(changed) db_.Exec("UPDATE library_state SET revision=revision+1 WHERE singleton=1");
     auto revision=db_.Scalar("SELECT revision FROM library_state WHERE singleton=1");
-    tx.Commit();return revision;
+    return revision;
 }
 std::vector<Match> Repository::ExactMatches(const std::string& kind,const Json& data) {
+    db_.RequireIdle();
     if(!Composable::IsKind(kind)||!data.is_object())
         throw Database::Error(SQLITE_MISUSE,"Invalid component match request");
     auto q=db_.Prepare("SELECT c.id,c.name,(SELECT count(*) FROM loadout_components r "
@@ -193,6 +201,7 @@ std::vector<Match> Repository::ExactMatches(const std::string& kind,const Json& 
     return result;
 }
 std::vector<std::string> Repository::Users(const std::string& kind,const std::string& id) {
+    db_.RequireIdle();
     auto q=db_.Prepare("SELECT l.id FROM loadout_components r JOIN loadouts l ON l.id=r.loadout_id "
         "WHERE r.kind=? AND r.component_id=? ORDER BY l.ordinal,l.id");
     BindKeys(q,{kind,id});std::vector<std::string> users;

@@ -8,13 +8,16 @@ enum Scope : uint32_t { Core=1, Builds=2, Tabs=4, Physical=8, Crafting=16 };
 using Mask=uint32_t;
 inline constexpr Mask All=Core|Builds|Tabs|Physical|Crafting;
 inline constexpr Mask Compare=Core|Builds|Tabs|Physical;
+inline Mask Permitted(bool characters,bool builds,bool inventories){
+    return characters?(Core|Crafting|(builds?Builds|Tabs:0u)|(inventories?Physical:0u)):0u;
+}
 inline constexpr std::array<Scope,5> Ordered{{Core,Builds,Tabs,Physical,Crafting}};
 inline constexpr size_t Index(Scope s){return s==Core?0:s==Builds?1:s==Tabs?2:s==Physical?3:4;}
-inline const char* Name(Scope s){return s==Core?"Core":s==Builds?"BuildTabs":s==Tabs?"EquipmentTabs":s==Physical?"PhysicalSupplement":"Crafting";}
+inline const char* Name(Scope s){namespace N=RefreshEngine::ScopeName;return s==Core?N::Core:s==Builds?N::Builds:s==Tabs?N::Tabs:s==Physical?N::Physical:N::Crafting;}
 inline bool SpecSensitive(Scope s){return s==Builds||s==Tabs||s==Physical;}
 using Stamps=std::array<int64_t,5>;
 inline constexpr Mask Visible(int tab){
-    return Core|Crafting|(tab==1?Builds:tab==2?Physical:Tabs|Physical);
+    return Core|Crafting|((tab==1||tab==3)?Builds:tab==2?Physical:Tabs|Physical);
 }
 inline int64_t Oldest(const Stamps& stamps,Mask demand){
     int64_t result=0;bool first=true;

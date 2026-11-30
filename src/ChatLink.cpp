@@ -34,8 +34,18 @@ static int B64_DECODE_CHAR(char c) {
 
 std::vector<uint8_t> ChatLink::Base64Decode(const std::string& encoded) {
     std::vector<uint8_t> out;
-    if (encoded.empty()) return out;
-    out.reserve((encoded.size() / 4) * 3);
+    // All supported links are small; accept historical unpadded base64 but
+    // reject illegal characters, interior padding and impossible lengths.
+    if (encoded.empty() || encoded.size()>4096 || encoded.size()%4==1) return out;
+    const auto pad=encoded.find('=');
+    if(pad!=std::string::npos) {
+        const auto count=encoded.size()-pad;
+        if(encoded.size()%4 || count>2 || encoded.find_first_not_of('=',pad)!=std::string::npos ||
+           (count==1 && pad%4!=3) || (count==2 && pad%4!=2)) return out;
+    }
+    for(size_t i=0;i<(pad==std::string::npos?encoded.size():pad);++i)
+        if(B64_DECODE_CHAR(encoded[i])<0)return out;
+    out.reserve(((encoded.size()+3) / 4) * 3);
 
     for (size_t i = 0; i < encoded.size(); i += 4) {
         int a = (i < encoded.size()) ? B64_DECODE_CHAR(encoded[i]) : 0;
@@ -147,6 +157,19 @@ std::string ChatLink::EncodeTrait(uint32_t trait_id) {
 
 std::string ChatLink::EncodeSkin(uint32_t skin_id) {
     return EncodeSimpleLink(LINK_SKIN, skin_id);
+}
+
+std::string ChatLink::EncodeEntity(ChatLinkType type,uint32_t id,uint32_t skin,uint32_t upgrade1,uint32_t upgrade2) {
+    if(!EntityIdValid(id)||skin>0xFFFFFFu||upgrade1>0xFFFFFFu||upgrade2>0xFFFFFFu)return {};
+    if(type==LINK_ITEM)return EncodeItem(id,1,skin,upgrade1,upgrade2);
+    if(skin||upgrade1||upgrade2)return {};
+    switch(type){
+        case LINK_SKILL:return EncodeSkill(id);
+        case LINK_TRAIT:return EncodeTrait(id);
+        case LINK_SKIN:return EncodeSkin(id);
+        case LINK_RECIPE:case LINK_MAP:case LINK_OUTFIT:return EncodeSimpleLink(type,id);
+        default:return {};
+    }
 }
 
 // --- Build template encoding ---
@@ -314,6 +337,7 @@ bool ChatLink::DecodeBuild(const std::string& link, DecodedBuildLink& out) {
     out.aquatic_skills[3]     = ReadU16LE(&bytes[offset]);      offset += 2;
     out.terrestrial_skills[4] = ReadU16LE(&bytes[offset]);      offset += 2; // elite
     out.aquatic_skills[4]     = ReadU16LE(&bytes[offset]);      offset += 2;
+    out.active_palettes_known = true;
 
     // Profession-specific: 16 bytes
     if (out.profession == PROF_RANGER) {
@@ -322,6 +346,7 @@ bool ChatLink::DecodeBuild(const std::string& link, DecodedBuildLink& out) {
             out.pets[1] = bytes[offset + 1];
             out.pets[2] = bytes[offset + 2];
             out.pets[3] = bytes[offset + 3];
+            out.companion_choices_known = true;
         }
         offset += 16;
     } else if (out.profession == PROF_REVENANT) {
@@ -330,9 +355,11 @@ bool ChatLink::DecodeBuild(const std::string& link, DecodedBuildLink& out) {
             out.legends[1] = bytes[offset + 1];
             out.legends[2] = bytes[offset + 2];
             out.legends[3] = bytes[offset + 3];
+            out.companion_choices_known = true;
         }
         offset += 4;
-        // 6 inactive legend skills
+        // A truncated link cannot assert that missing bytes were zeros.
+        out.inactive_rev_skills_known = offset + 12 <= bytes.size();
         for (int i = 0; i < 6; i++) {
             if (offset + 2 <= bytes.size()) {
                 out.inactive_rev_skills[i] = ReadU16LE(&bytes[offset]);

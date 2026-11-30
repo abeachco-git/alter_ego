@@ -1,9 +1,81 @@
+#include "BoundedWait.h"
+#include "../src/AccountCommitGate.h"
+#include <thread>
+#include <future>
 #include "../src/AccountIdentity.h"
 #include "../src/CharacterRequest.h"
+#include "../src/CharacterBatchCore.h"
 #include "../src/GameMemoryCore.h"
 #include <cassert>
 int case_character_request(int,char**) {
     using namespace AlterEgo::CharacterRequest;
+    {
+        namespace B=AlterEgo::CharacterBatch;namespace S=AlterEgo::CharacterScopes;
+        using J=nlohmann::json;
+        const auto encode=[](const std::string& name){return name=="Nul Sul"?std::string("Nul%20Sul"):name;};
+        assert(B::Path({"Nul Sul","Other"},encode)=="/v2/characters?ids=Nul%20Sul,Other&v=2024-04-01T00:00:00.000Z");
+        assert(B::Path({"Other","Other"},encode).empty());
+        assert(B::Limit==20);
+        using Key=AlterEgo::CharacterActivity::Key;
+        const std::vector<Key> seeds{{"A","Nul Sul"},{"A","Nuly"}};
+        std::vector<Key> eligible{{"B","Other"},{"A","Nuly"},{"A","Offline"}};
+        for(int i=0;i<30;++i)eligible.emplace_back("A","Stale "+std::to_string(i));
+        auto plan=B::OpportunisticTargets(seeds,eligible,{"A","B"});
+        assert(plan.size()==B::Limit&&plan[0]==seeds[0]&&plan[1]==seeds[1]&&plan[2]==Key("A","Offline"));
+        assert(std::all_of(plan.begin(),plan.end(),[](const auto& key){return key.first=="A";}));
+        assert(B::OpportunisticTargets({},eligible,{"A","B"}).empty());
+        assert(B::OpportunisticTargets(seeds,eligible,{} )==seeds);
+        assert(B::OpportunisticTargets(seeds,{},{"A"})==seeds);
+        const std::vector<Key> twoAccounts{{"A","Nul Sul"},{"B","Other"}};
+        auto both=B::OpportunisticTargets(twoAccounts,eligible,{"A","B"});
+        assert(both.size()==B::Limit+1&&both[0]==twoAccounts[0]&&both[1]==twoAccounts[1]);
+        assert(B::OpportunisticTargets({seeds[0],seeds[0]}, {}, {"A"}).size()==1);
+        // The original can become fresh or lose its binding while the shared
+        // broker is busy. A still-due opportunistic row cannot start a batch.
+        const std::vector<std::string> candidates{"Selected","Active","Extra","Skipped"};
+        const std::set<std::string> originals{"Selected","Active"};
+        assert(B::AdmitDispatch(candidates,originals,true,[](const auto& n){return n=="Extra";}).empty());
+        assert((B::AdmitDispatch(candidates,originals,true,[](const auto& n){return n=="Active"||n=="Extra";})==
+            std::vector<std::string>{"Active","Extra"}));
+        assert(B::AdmitDispatch({"Extra"},originals,true,[](const auto&){return true;}).empty());
+        assert((B::AdmitDispatch({"Extra"},originals,false,[](const auto&){return true;})==std::vector<std::string>{"Extra"}));
+        assert(!B::NarrowRepairAllowed(true,false,true,false)); // skipped extra
+        assert(!B::NarrowRepairAllowed(true,true,true,false)); // skipped original
+        assert(!B::NarrowRepairAllowed(true,false,false,false)); // no independent extra
+        assert(B::NarrowRepairAllowed(true,false,true,true)); // actual partial response
+        assert(B::NarrowRepairAllowed(true,true,true,true)); // original fallback
+        assert(B::NarrowRepairAllowed(true,true,false,false)); // original narrow demand
+        assert(B::NarrowRepairAllowed(false,false,true,false)); // manual behavior
+        assert(B::Path(std::vector<std::string>(B::Limit+1,"Other"),encode).empty());
+        assert(B::SplitRequired(413)&&B::SplitRequired(414)&&!B::SplitRequired(429));
+        assert(B::NarrowFallback(403)&&B::NarrowFallback(404)&&B::NarrowFallback(501)&&!B::NarrowFallback(500)&&!B::NarrowFallback(0));
+        assert(B::AcceptStatus(200,false)&&B::AcceptStatus(206,true)&&!B::AcceptStatus(206,false)&&!B::AcceptStatus(429,true));
+        assert(S::Permitted(true,true,true)==S::All);
+        assert(S::Permitted(true,false,false)==(S::Core|S::Crafting));
+        assert(!S::Permitted(false,true,true));
+        const J first={{"name","Nul Sul"},{"created","2020-01-01T00:00:00Z"},{"profession","Warrior"},{"race","Human"},
+            {"build_tabs_unlocked",2},{"active_build_tab",1},{"build_tabs",J::array({J{{"tab",1},{"is_active",true}},J{{"tab",2},{"is_active",false}}})},
+            {"crafting",J::array()}};
+        const J other={{"name","Other"}};
+        auto indexed=B::Index({"Nul Sul","Other"},J::array({other,first}));
+        assert(indexed&&indexed->size()==2&&indexed->at("Nul Sul")==first);
+        assert(B::Evidence(first));
+        assert(B::Field(first,S::Core)&&B::Field(first,S::Builds)&&B::Field(first,S::Crafting));
+        assert(!B::Field(first,S::Tabs)&&!B::Field(first,S::Physical));
+        assert(!B::Evidence(other));
+        assert(B::Index({"Nul Sul","Other"},J::array({first}))->size()==1);
+        assert(!B::Index({"Nul Sul","Other"},J::array({first,first})));
+        assert(!B::Index({"Nul Sul"},J::array({other})));
+        assert(!B::Index({"Nul Sul"},first));
+        auto invalid=first;invalid["build_tabs"].erase(1);
+        assert(!B::Field(invalid,S::Builds));
+        invalid=first;invalid["active_build_tab"]=2;
+        assert(!B::Field(invalid,S::Builds));
+        invalid=first;invalid["build_tabs"][1]["tab"]=1;
+        assert(!B::Field(invalid,S::Builds));
+        invalid=first;invalid["crafting"]=nullptr;
+        assert(!B::Field(invalid,S::Crafting));
+    }
     ReplyGate gate;
     gate.Arm("A.B","/core");
     assert(!gate.Claim("A_B","/core",true,false));
@@ -57,5 +129,51 @@ int case_character_request(int,char**) {
     assert(!EligibleTarget(true,false,false,true,"Hero","Other","A.B","A.B"));
     assert(!EligibleTarget(true,false,true,false,"Hero","Other","A.B","A.B"));
     assert(!EligibleTarget(true,false,true,true,"Hero","Hero","A.B","A.B"));
+    // Replacing a credential cannot interleave between identity check and commit.
+    std::mutex credential;
+    unsigned epoch=1;
+    std::promise<void> entered,release,changing;
+    auto released=release.get_future();
+    std::thread writer([&]{
+        assert(AlterEgo::AccountCommit::Run(credential,[&]{return epoch==1;},[&]{
+            entered.set_value();TestSupport::WaitReady(released);assert(epoch==1);return true;
+        }));
+    });
+    TestSupport::WaitReady(entered.get_future());
+    std::thread replacement([&]{changing.set_value();std::lock_guard<std::mutex> lock(credential);++epoch;});
+    TestSupport::WaitReady(changing.get_future());release.set_value();writer.join();replacement.join();
+    assert(!AlterEgo::AccountCommit::Run(credential,[&]{return epoch==1;},[]{assert(false);return true;}));
+    assert(AlterEgo::AccountCommit::Run(credential,[&]{return epoch==2;},[]{return true;}));
+    // A queued request must retain its admitted generation, even if the
+    // same account is unlinked and linked again before the worker starts.
+    const auto queuedEpoch=epoch;
+    {std::lock_guard<std::mutex> lock(credential);++epoch;}
+    assert(!AlterEgo::AccountCommit::Run(credential,[&]{return queuedEpoch==epoch;},[]{assert(false);return true;}));
+    // Snapshot identity is captured together with its contents. A subsequent
+    // selection change cannot redirect an admitted persistence operation.
+    std::string selected="A.B";
+    std::map<std::string,std::set<int>> persisted;
+    std::set<int> owned{42,43};
+    const auto captured=std::make_pair(selected,owned);
+    selected="A_B";owned={99};
+    persisted[captured.first]=captured.second;
+    assert(persisted.at("A.B")==std::set<int>({42,43}));
+    assert(!persisted.count("A_B"));
+    // The same gate covers successful inventory data AND failed attempts.
+    // An obsolete response cannot advance retry timestamps or replace rows.
+    const auto inventoryEpoch=epoch;
+    int rows=42,attempt=10;
+    {std::lock_guard<std::mutex> lock(credential);++epoch;}
+    assert(!AlterEgo::AccountCommit::Run(credential,[&]{return inventoryEpoch==epoch;},[&]{
+        rows=99;attempt=20;return true;
+    }));
+    assert(!AlterEgo::AccountCommit::Run(credential,[&]{return inventoryEpoch==epoch;},[&]{
+        attempt=21;return true;
+    }));
+    assert(rows==42&&attempt==10);
+    assert(AlterEgo::AccountCommit::Run(credential,[&]{return epoch==inventoryEpoch+1;},[&]{
+        rows=7;attempt=22;return true;
+    }));
+    assert(rows==7&&attempt==22);
     return 0;
 }

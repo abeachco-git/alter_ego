@@ -6,12 +6,38 @@
 #include <algorithm>
 #include <cstdint>
 #include <array>
+#include <set>
 #include "AscendedStatNames.h"
+#include "SkillEditCore.h"
 
 // UI-independent comparison results. Keys are the canonical values (IDs etc.);
 // labels are resolved names and may differ when cache lookups are incomplete.
 namespace AlterEgo {
-inline std::array<uint32_t,3> CanonicalUtilityIds(std::array<uint32_t,3> ids){std::sort(ids.begin(),ids.end());return ids;}
+template<class Sequence> inline Sequence CanonicalUtilitySequence(Sequence ids) {
+    std::sort(ids.begin(),ids.end());return ids;
+}
+inline std::array<uint32_t,3> CanonicalUtilityIds(std::array<uint32_t,3> ids){return CanonicalUtilitySequence(ids);}
+inline bool CompleteUtilityIds(const std::array<uint32_t,3>& ids) {
+    return std::all_of(ids.begin(),ids.end(),[](uint32_t id){return id!=0;});
+}
+inline std::string CanonicalComparisonSlot(const std::string& slot) {
+    if(slot=="AquaticA")return "WeaponAquaticA";
+    if(slot=="AquaticB")return "WeaponAquaticB";
+    if(slot=="Breather")return "HelmAquatic";
+    return slot;
+}
+// Exact tab first; only relic is a shared equipment requirement. Alias lookup
+// is read-only and never rewrites stored physical identity.
+template<class Items> inline const typename Items::value_type* FindComparisonEquipment(const Items& items,const std::string& slot,int tab){
+    const auto key=CanonicalComparisonSlot(slot);
+    for(const auto& eq:items)if(CanonicalComparisonSlot(eq.slot)==key&&eq.tab==tab)return &eq;
+    if(key=="Relic")for(const auto& eq:items)if(eq.slot=="Relic"&&eq.tab==0)return &eq;
+    return nullptr;
+}
+inline bool IsAquaticComparisonSlot(const std::string& slot) {
+    const auto key=CanonicalComparisonSlot(slot);
+    return key=="WeaponAquaticA"||key=="WeaponAquaticB"||key=="HelmAquatic";
+}
 
 // Relics can be shared across equipment tabs (tab 0) in Hoard & Seek's
 // /equipment response, while regular gear belongs to one specific tab.
@@ -88,6 +114,10 @@ inline StatEquivalence CompareStatDefinitions(
     const std::vector<std::string>& savedAttrs,
     const std::vector<std::string>& liveAttrs) {
     if (savedId != 0 && savedId == liveId) return StatEquivalence::Matches;
+    // Display-only numeric placeholders are not canonical name evidence.
+    if ((!savedName.empty() && savedName.front()=='#') ||
+        (!liveName.empty() && liveName.front()=='#'))
+        return StatEquivalence::NotVerified;
     const auto savedCanonical = NamedStats::CanonicalStatName(savedName);
     const auto liveCanonical = NamedStats::CanonicalStatName(liveName);
     // Cross-website names and GW2 itemstat labels can differ by prefix
@@ -122,6 +152,10 @@ struct ComparisonRow {
     std::string current;
     bool matches = false;
     bool verified = true; // NotVerified rows are neither matches nor differences
+    bool completeSkillIds = false; // typed evidence, never inferred from display labels
+    uint8_t linkType=0; // optional presentation only, never participates in verdicts
+    std::vector<uint32_t> savedLinks{},liveLinks{};
+    uint32_t savedCompanion=0,liveCompanion=0; // presentation identity, never invocation skill ID
 };
 
 class BuildComparison {
@@ -140,6 +174,41 @@ public:
         ++unverified;
     }
 
+    enum class Verdict { Match, Different, Unverified };
+    void AddVerdict(const std::string& group,const std::string& field,Verdict verdict,const std::string& saved,const std::string& current){
+        if(verdict==Verdict::Unverified)AddUnverified(group,field,saved,current);
+        else Add(group,field,"match",verdict==Verdict::Match?"match":"different",saved,current);
+    }
+    // Positive saved IDs compare against known observed IDs, including
+    // a verified explicit live empty. Saved zero remains conservative:
+    // legacy padded zeros cannot establish a complete functional match.
+    // Unrecorded optional aquatic slots remain directional.
+    bool AddCompanion(const std::string& group,const std::string& field,
+        uint32_t saved,uint32_t observed,bool observedKnown,bool required,
+        const std::string& savedDisplay,const std::string& observedDisplay){
+        if(!saved&&!required)return false;
+        if(!saved||!observedKnown)
+            AddUnverified(group,field,savedDisplay,observedKnown||!observed?observedDisplay:"Unknown");
+        else Add(group,field,std::to_string(saved),std::to_string(observed),savedDisplay,observedDisplay);
+        rows.back().savedCompanion=saved;rows.back().liveCompanion=observedKnown?observed:0;
+        return true;
+    }
+    void AddSkill(const std::string& group,const std::string& field,
+                  const std::string& savedKey,const std::string& currentKey,
+                  const std::string& savedDisplay,const std::string& currentDisplay,
+                  bool completeIds,bool knownEmptyEvidence=false) {
+        if (!completeIds&&!knownEmptyEvidence) { AddUnverified(group,field,savedDisplay,currentDisplay); return; }
+        Add(group,field,savedKey,currentKey,savedDisplay,currentDisplay);
+        rows.back().completeSkillIds=completeIds;
+    }
+    void SetLastRowLinks(uint8_t type,std::vector<uint32_t> saved,std::vector<uint32_t> live){
+        if(rows.empty())return;
+        rows.back().linkType=type;rows.back().savedLinks=std::move(saved);rows.back().liveLinks=std::move(live);
+    }
+    void SetCoverage(bool build,bool equipment,bool partialAquatic=false) { buildCoverage=build; equipmentCoverage=equipment; aquaticPartial=partialAquatic; }
+    bool AquaticPartial() const {return aquaticPartial;}
+    bool BuildCovered() const { return buildCoverage; }
+    bool EquipmentCovered() const { return equipmentCoverage; }
     size_t DifferenceCount() const { return differences; }
     size_t UnverifiedCount() const { return unverified; }
     const std::vector<ComparisonRow>& Rows() const { return rows; }
@@ -148,7 +217,82 @@ private:
     std::vector<ComparisonRow> rows;
     size_t differences = 0;
     size_t unverified = 0;
+    bool buildCoverage=false, equipmentCoverage=false, aquaticPartial=false;
 };
+
+// Compare, Character health and recognition use identical slot evidence.
+template<class Name> bool AddSkillBarComparison(BuildComparison& result,const char* group,
+        const std::array<SkillEdit::DisplaySlot,5>& saved,
+        const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required=true,bool comparable=true){
+    using namespace SkillEdit;
+    if(!required&&!HasSkillSelection(saved))return false;
+    const auto label=[&](const DisplaySlot& slot){
+        return slot.id?std::string(name(slot.id)):std::string(MissingSlotLabel(slot.evidence));
+    };
+    const auto single=[&](size_t i){
+        const auto& a=saved[i];const auto& b=live[i];
+        result.AddSkill(group,SlotLabel(i),std::to_string(a.id),std::to_string(b.id),
+            label(a),label(b),comparable&&a.id&&b.id,comparable&&a.id&&b.evidence==SlotEvidence::Empty);
+        result.SetLastRowLinks(LINK_SKILL,{a.id,0,0},{b.id,0,0});
+    };
+    single(0);
+    const auto utilityIds=[](const auto& slots){
+        return std::array<uint32_t,3>{slots[1].id,slots[2].id,slots[3].id};
+    };
+    const auto key=[](const auto& ids){
+        const auto sorted=CanonicalUtilityIds(ids);
+        return std::to_string(sorted[0])+","+std::to_string(sorted[1])+","+std::to_string(sorted[2]);
+    };
+    // Match on unordered utility identities, but present the actual slot
+    // order so labels and corresponding icon/context-menu targets agree.
+    const auto names=[&](const auto& slots){
+        return label(slots[1])+", "+label(slots[2])+", "+label(slots[3]);
+    };
+    const auto a=utilityIds(saved),b=utilityIds(live);
+    const bool savedComplete=CompleteUtilityIds(a),liveComplete=CompleteUtilityIds(b);
+    const bool liveKnown=std::all_of(live.begin()+1,live.begin()+4,[](const auto& slot){
+        return slot.id||slot.evidence==SlotEvidence::Empty;
+    });
+    result.AddSkill(group,"Utilities",key(a),key(b),names(saved),names(live),
+        comparable&&savedComplete&&liveComplete,comparable&&savedComplete&&liveKnown);
+    result.SetLastRowLinks(LINK_SKILL,{a[0],a[1],a[2]},{b[0],b[1],b[2]});
+    single(4);
+    return true;
+}
+
+// Functional utility equivalence requires the same physical stance context.
+// Exact raw pair codes are deliberate: canonicalizing variant aliases could
+// compare different skills or Entity partner-dependent configurations.
+// No eligibility inference or metadata check is performed on live choices.
+inline bool ComparableStanceContext(const SkillEdit::CompanionProjection& saved,
+    const SkillEdit::CompanionProjection& live,size_t env,uint32_t savedThird,uint32_t liveThird){
+    if(env>1||!savedThird||savedThird!=liveThird)return false;
+    const size_t first=env*2;
+    if(!saved.Known(first)||!saved.Known(first+1)||!live.Known(first)||!live.Known(first+1))return false;
+    const LegendPaletteContext a={saved.values[first],saved.values[first+1],savedThird};
+    const LegendPaletteContext b={live.values[first],live.values[first+1],liveThird};
+    return KnownLegendPaletteContext(a)&&a==b;
+}
+template<class Json> bool ComparableSavedStanceContext(const Json& data,const Json& legends,
+    const SkillEdit::CompanionProjection& saved,const SkillEdit::CompanionProjection& live,
+    size_t env,uint32_t savedThird,uint32_t liveThird){
+    return ComparableStanceContext(saved,live,env,savedThird,liveThird)&&
+        SkillEdit::SavedStancePositionContextMatches(data,legends,savedThird,env,0);
+}
+template<class Name> bool AddStanceBarComparison(BuildComparison& result,size_t env,size_t position,
+    const std::array<SkillEdit::DisplaySlot,5>& saved,
+    const std::array<SkillEdit::DisplaySlot,5>& live,Name name,bool required,bool comparable){
+    if(env>1||position>1)return false;
+    static constexpr const char* groups[2][2]={{"Terrestrial first stance","Terrestrial second stance"},
+        {"Aquatic first stance","Aquatic second stance"}};
+    // The authenticated API reports only the first-position bar projection.
+    // Never infer the second bar or present different-context IDs as matches.
+    return AddSkillBarComparison(result,groups[env][position],saved,live,name,required,comparable&&position==0);
+}
+inline bool IsStanceComparisonGroup(const std::string& group){
+    return group=="Terrestrial first stance"||group=="Terrestrial second stance"||
+           group=="Aquatic first stance"||group=="Aquatic second stance"||group=="Revenant stances";
+}
 
 /* Classify the saved-vs-retrieved build template separately from equipment.
    A near-match is credible only when all non-skill fields agree and every
@@ -161,11 +305,10 @@ inline bool IsGearComparisonGroup(const std::string& group) {
            group == "Upgrades" || group == "Runes" || group == "Sigils" ||
            group == "Weapon types" ||
            group == "Infusions" || group == "Infusion totals" || group == "Relic" ||
-           group == "Exact item IDs";
+           group == "Exact item IDs" || group == "Aquatic";
 }
-// The Characters page ignores strict, interchangeable per-slot infusion
-// positions. Source-wide total requirements are included by the caller,
-// which recognizes the "Infusions" group's "Total" fields.
+// Slot infusion requirements affect equipment matching. Aggregate minimums
+// remain independent warnings in the Characters summary.
 inline bool IsCharacterEquipmentMatchGroup(const std::string& group) {
     return IsGearComparisonGroup(group) && group != "Infusion totals";
 }
@@ -182,11 +325,94 @@ inline TemplateMatchStatus ClassifyTemplateMatch(const BuildComparison& comparis
                                  row.field.rfind("Utility ", 0) == 0 || row.field == "Utilities";
         // Unknown/empty skill data is not a confirmed skill change.
         if (!IsSkillComparisonGroup(row.group) || !isSkillSlot ||
-            row.saved == "(empty)" || row.current == "(empty)")
+            !row.completeSkillIds)
             return TemplateMatchStatus::Different;
         skillsDiffer = true;
     }
     return skillsDiffer ? TemplateMatchStatus::SkillsDiffer
                         : TemplateMatchStatus::Exact;
+}
+// Recognition is a projection of the same evidence, never storage identity.
+struct RecognitionEvidence {
+    size_t matches=0, differences=0, unverified=0;
+    size_t buildMatches=0, buildDifferences=0;
+    bool buildCovered=false,equipmentCovered=false,aquaticPartial=false;
+    bool Full() const {return buildCovered&&equipmentCovered&&!aquaticPartial&&matches>0&&!differences&&!unverified;}
+    bool Meaningful() const {return matches>0;}
+    int Rank() const {
+        if(Full())return 0;
+        if(!Meaningful())return 3;
+        return differences?2:1;
+    }
+};
+inline RecognitionEvidence Recognize(const BuildComparison& comparison) {
+    RecognitionEvidence r;
+    r.buildCovered=comparison.BuildCovered();r.equipmentCovered=comparison.EquipmentCovered();r.aquaticPartial=comparison.AquaticPartial();
+    for(const auto& row:comparison.Rows()){
+        const bool build=!IsGearComparisonGroup(row.group);
+        if(!row.verified)++r.unverified;
+        else if(row.matches){++r.matches;if(build)++r.buildMatches;}
+        else {++r.differences;if(build)++r.buildDifferences;}
+    }
+    return r;
+}
+inline bool PreferRecognition(const RecognitionEvidence& a,const RecognitionEvidence& b,bool sourceA=false,bool sourceB=false) {
+    if(a.Rank()!=b.Rank())return a.Rank()<b.Rank();
+    if(a.differences!=b.differences)return a.differences<b.differences;
+    if(a.matches!=b.matches)return a.matches>b.matches;
+    if(a.unverified!=b.unverified)return a.unverified<b.unverified;
+    if(a.buildCovered!=b.buildCovered)return a.buildCovered;
+    if(a.equipmentCovered!=b.equipmentCovered)return a.equipmentCovered;
+    return sourceA&&!sourceB;
+}
+inline std::string HealthCategory(const ComparisonRow& row) {
+    const auto& g=row.group;
+    if(g=="Aquatic"||IsAquaticComparisonSlot(row.field))return "Aquatic";
+    if(IsSkillComparisonGroup(g))return "Skills";
+    if(g=="Traits"||g=="Specializations")return "Traits";
+    if(g=="Ranger pets")return "Pets";
+    if(IsStanceComparisonGroup(g)||g=="Revenant legends")return "Stances";
+    if(g=="Build")return "Build";
+    if(g=="Runes")return "Runes";
+    if(g=="Sigils")return "Sigils";
+    if(g=="Infusions")return "Infusions";
+    if(g=="Infusion totals")return "Infusion totals";
+    if(g=="Relic"||row.field=="Relic")return "Relic";
+    if(g=="Weapon types"||row.field.rfind("Weapon",0)==0)return "Weapons";
+    if(g=="Equipment"||g=="Equipment stats"||g=="Exact item IDs"||g=="Upgrades"){
+        if(row.field=="Helm"||row.field=="Shoulders"||row.field=="Coat"||row.field=="Gloves"||row.field=="Leggings"||row.field=="Boots")return "Armor";
+        return "Trinkets";
+    }
+    return "Build";
+}
+struct ConfigurationHealth {
+    std::vector<std::string> warnings;
+    std::vector<std::string> details;
+    RecognitionEvidence evidence;
+};
+inline ConfigurationHealth SummarizeHealth(const BuildComparison& comparison) {
+    ConfigurationHealth h;h.evidence=Recognize(comparison);
+    std::set<std::string> build,gear,unknown;bool totals=false;
+    for(const auto& row:comparison.Rows()){
+        if(row.verified&&row.matches)continue;
+        const auto label=HealthCategory(row);
+        if(!row.verified){unknown.insert(label);continue;}
+        if(label=="Infusion totals"){totals=true;continue;}
+        (IsGearComparisonGroup(row.group)?gear:build).insert(label);
+    }
+    const auto append=[&](const std::set<std::string>& parts,const char* parent){
+        if(parts.empty())return;
+        h.warnings.push_back(std::string("Check ")+(parts.size()>1?parent:*parts.begin()));
+        for(const auto& part:parts)h.details.push_back("Check "+part);
+    };
+    append(build,"Build");append(gear,"Equipment");
+    if(totals){h.warnings.push_back("Check Infusions");h.details.push_back("Check aggregate infusion totals");}
+    for(const auto& part:unknown)h.details.push_back("Unverified: "+part);
+    if(!h.evidence.buildCovered)h.details.push_back("Build coverage incomplete");
+    if(!h.evidence.equipmentCovered)h.details.push_back("Equipment coverage incomplete");
+    if(h.evidence.aquaticPartial)h.details.push_back("Aquatic coverage partial");
+    if(h.evidence.unverified||!h.evidence.buildCovered||!h.evidence.equipmentCovered||h.evidence.aquaticPartial)
+        h.warnings.push_back("Not verified");
+    return h;
 }
 } // namespace AlterEgo

@@ -4,7 +4,7 @@
 
 namespace AlterEgo::NativeLibrary {
 constexpr const char* kLibraryFormat="alter_ego_native_library";
-constexpr int kLibraryVersion=2;
+constexpr int kLibraryVersion=3;
 struct PortableLibrary {
     Snapshot data;
     bool loadouts=false, fashion=false;
@@ -35,7 +35,8 @@ inline bool ParsePortableLibrary(const Json& value,PortableLibrary& out,std::str
             const auto& collections=value.at("collections");
             next.loadouts=collections.at("loadouts").get<bool>();
             next.fashion=collections.at("fashion").get<bool>();
-            if(next.loadouts&&!Composable::FromJson(value.at("loadouts"),next.data.loadouts,error))return false;
+            if(next.loadouts&&(!Composable::FromJson(value.at("loadouts"),next.data.loadouts,error)||
+                !Composable::ValidateImportedBaseProfessions(next.data.loadouts,error)))return false;
         } else if(value.contains("builds")&&value.at("builds").is_array()) {
             next.legacy=true;next.loadouts=true;
             if(!SplitLegacyExact(value,next.data.loadouts,error))return false;

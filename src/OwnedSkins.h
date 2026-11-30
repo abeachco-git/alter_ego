@@ -31,7 +31,9 @@ namespace Skinventory {
         // Ping native API to check availability
 
         // Request owned skins via native API API proxy (/v2/account/skins) — single request
-        static void RequestOwnedSkinsViaApi();
+        static void RequestOwnedSkinsViaApi(bool manual=true);
+        // Read-only, account/credential-qualified ordinary freshness policy.
+        static bool RefreshDue();
 
         // Request owned skin data from native API (batched, up to 200 at a time)
         // Fallback if API proxy response is truncated.
@@ -70,8 +72,6 @@ namespace Skinventory {
         static std::unordered_set<uint32_t> GetOwnedSnapshot();
 
     private:
-        static bool SaveToCache();
-
         static AddonAPI_t* s_API;
         static std::string s_data_dir;
         static std::unordered_set<uint32_t> s_owned_skins;

@@ -5,6 +5,9 @@
 #include "SkinDataCache.h"
 #include "SkinCache.h"
 #include "NativeAccounts.h"
+#include "PrivateObservations.h"
+#include "RefreshPolicy.h"
+#include <map>
 
 #include <algorithm>
 #include <cctype>
@@ -35,11 +38,27 @@ namespace Skinventory {
     std::unordered_set<uint32_t> OwnedSkins::s_locally_marked;
     std::string OwnedSkins::s_account_name;
 
-    namespace {uint64_t accountEpoch=0;}
+    namespace {
+    uint64_t accountEpoch=0;
+    // Per-account failed attempts belong to the credential generation, not
+    // the currently selected account. Protected by OwnedSkins::s_mutex.
+    struct OwnershipAttempt {uint64_t generation=0;int64_t attempted=0;};
+    std::map<std::string,OwnershipAttempt> attempts;
+    // Serialize capture and persistence of updates, not browsing-account changes.
+    // A write must keep the identity and IDs captured together at publication.
+    std::mutex ownershipSaveMutex;
+    bool PersistOwnership(const std::string& dir,const std::string& account,
+                          const AlterEgo::Cache::OwnershipSnapshot& snapshot) {
+        if(dir.empty()||account.empty())return false;
+        try{return AlterEgo::Cache::WriteOwnership(
+            AlterEgo::Cache::RootFromLegacySkinDirectory(dir),account,snapshot);}
+        catch(...){return false;}
+    }
+    }
     void OwnedSkins::Tick(){}
     void OwnedSkins::SetDataDirectory(const std::string& dir){s_data_dir=dir;}
     void OwnedSkins::Initialize(AddonAPI_t* api){s_API=api;}
-    void OwnedSkins::Shutdown(){s_API=nullptr;}
+    void OwnedSkins::Shutdown(){std::lock_guard<std::mutex> lock(s_mutex);attempts.clear();s_API=nullptr;}
     void OwnedSkins::SetAccountName(const std::string& name){
         uint64_t epoch=0;
         {
@@ -55,6 +74,7 @@ namespace Skinventory {
         const auto dir=s_data_dir;
         AlterEgo::Background::Workers().Launch([name,epoch,dir]{
             try{
+                std::lock_guard<std::mutex> saving(ownershipSaveMutex);
                 auto snapshot=AlterEgo::Cache::ReadOwnership(AlterEgo::Cache::RootFromLegacySkinDirectory(dir),name);
                 if(!snapshot)return;
                 std::lock_guard<std::mutex> lock(s_mutex);
@@ -67,15 +87,34 @@ namespace Skinventory {
         });
     }
     bool OwnedSkins::ConsumeDataUpdatedFlag(){return s_data_updated.exchange(false);}
-    void OwnedSkins::RequestOwnedSkinsViaApi(){
+    bool OwnedSkins::RefreshDue(){
+        std::string account;
+        {std::lock_guard<std::mutex> lock(s_mutex);account=s_account_name;}
+        const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if(account.empty()||account!=s_account_name||credential.id!=account||!credential.permissions.count("unlocks")||s_querying)return false;
+        const auto it=attempts.find(account);
+        const auto failed=it!=attempts.end()&&it->second.generation==credential.generation?it->second.attempted:0;
+        return AlterEgo::RefreshEngine::TimedEligibility(s_last_success_time,failed,std::time(nullptr),
+            AlterEgo::RefreshEngine::SkinOwnershipSeconds).due;
+    }
+    void OwnedSkins::RequestOwnedSkinsViaApi(bool manual){
         std::string account;uint64_t epoch;
+        {std::lock_guard<std::mutex> lock(s_mutex);account=s_account_name;}
+        const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            if(s_querying||s_account_name.empty())return;
-            account=s_account_name;epoch=++accountEpoch;s_querying=true;s_status_message="Retrieving skin ownership...";
+            if(s_querying||account.empty()||account!=s_account_name||credential.id!=account||!credential.permissions.count("unlocks"))return;
+            auto& attempt=attempts[account];
+            if(attempt.generation!=credential.generation)attempt={credential.generation,0};
+            const auto now=std::time(nullptr);
+            if(!AlterEgo::RefreshEngine::TimedEligibility(s_last_success_time,attempt.attempted,now,
+                AlterEgo::RefreshEngine::SkinOwnershipSeconds,manual).due)return;
+            attempt.attempted=now;
+            epoch=++accountEpoch;s_querying=true;s_status_message="Retrieving skin ownership...";
         }
-        AlterEgo::Background::Workers().Launch([account,epoch]{
-            auto result=AlterEgo::NativeAccounts::Request(account,"/v2/account/skins",{"unlocks"});
+        AlterEgo::Background::Workers().Launch([account,epoch,credential]{
+            auto result=AlterEgo::NativeAccounts::Request(credential,"/v2/account/skins",{"unlocks"});
             AlterEgo::Background::Checkpoint();
             std::unordered_set<uint32_t> parsed;bool valid=false;
             try{
@@ -86,16 +125,35 @@ namespace Skinventory {
                     }valid=true;
                 }
             }catch(...){}
+            const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
+            std::lock_guard<std::mutex> saving(ownershipSaveMutex);
+            AlterEgo::Cache::OwnershipSnapshot snapshot;
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
-                if(accountEpoch!=epoch||s_account_name!=account)return;
+                if(accountEpoch!=epoch||s_account_name!=account||AlterEgo::Background::Workers().Stopping())return true;
                 s_querying=false;
-                if(!valid){s_status_message=result.error.empty()?"Invalid skin ownership response":result.error;return;}
+                if(!valid){s_status_message=result.error.empty()?"Invalid skin ownership response":result.error;return true;}
                 parsed.insert(s_locally_marked.begin(),s_locally_marked.end());s_owned_skins=std::move(parsed);
                 s_has_data=true;s_last_success_time=std::time(nullptr);++s_generation;
+                auto& attempt=attempts[account];
+                if(attempt.generation==credential.generation)attempt.attempted=0;
                 s_status_message="Owned: "+std::to_string(s_owned_skins.size());
+                snapshot.fetchedAt=static_cast<int64_t>(s_last_success_time);
+                snapshot.ids.insert(s_owned_skins.begin(),s_owned_skins.end());
             }
-            SaveToCache();
+            // Retain the exact authenticated response separately from the
+            // UI's optimistic local unlock marks. The existing account/epoch
+            // gate above qualified this response; no new retrieval or age.
+            (void)AlterEgo::Cache::PrivateObservations::CaptureAccountCollection(
+                AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),account,
+                AlterEgo::Cache::PrivateObservations::VerifiedSkinOwnership.field,result.data,result.observedUs);
+            if(!PersistOwnership(s_data_dir,account,snapshot)){
+                std::lock_guard<std::mutex> lock(s_mutex);
+                if(accountEpoch==epoch&&s_account_name==account)s_status_message="Ownership retrieved; cache write failed.";
+            }
+            return true;
+            });
+            if(!accepted){std::lock_guard<std::mutex> lock(s_mutex);if(accountEpoch==epoch&&s_account_name==account){s_querying=false;s_status_message="Account changed; refresh again.";}}
         },[epoch]{std::lock_guard<std::mutex> lock(s_mutex);if(accountEpoch==epoch){s_querying=false;s_status_message="Ownership refresh cancelled";}});
     }
     void OwnedSkins::RequestOwnedSkins(const std::vector<uint32_t>&){RequestOwnedSkinsViaApi();}
@@ -115,18 +173,24 @@ namespace Skinventory {
         // Alerts are from the logged-in character, which may be on a different
         // account than the one the user has selected in Skinventory.
         const std::string loggedIn = AlterEgo::GW2API::GetCurrentAccountName();
+        std::lock_guard<std::mutex> saving(ownershipSaveMutex);
         bool persist = false;
+        AlterEgo::Cache::OwnershipSnapshot snapshot;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             if (s_account_name.empty() || loggedIn != s_account_name) return;
             s_owned_skins.insert(skin_id);
             s_locally_marked.insert(skin_id);
+            ++s_generation;
             persist = s_has_data.load();
+            if(persist){
+                snapshot.fetchedAt=static_cast<int64_t>(s_last_success_time);
+                snapshot.ids.insert(s_owned_skins.begin(),s_owned_skins.end());
+            }
         }
-        s_generation++;
-        // Do not replace a complete ownership snapshot with a partial
-        // one-item alert if no full ownership data has been loaded.
-        if (persist) SaveToCache();
+        // Never re-read the browsing account after publication: switching
+        // accounts must not lose the outgoing account's verified update.
+        if (persist) PersistOwnership(s_data_dir,loggedIn,snapshot);
     }
 
     bool OwnedSkins::HasData() {
@@ -134,7 +198,10 @@ namespace Skinventory {
     }
 
     bool OwnedSkins::IsAccountAvailable() {
-        return AlterEgo::NativeAccounts::HasLinkedAccounts();
+        std::string account;
+        {std::lock_guard<std::mutex> lock(s_mutex);account=s_account_name;}
+        const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
+        return !account.empty()&&credential.id==account&&credential.permissions.count("unlocks");
     }
 
     bool OwnedSkins::IsQuerying() {
@@ -169,25 +236,5 @@ namespace Skinventory {
     }
 
     // --- Disk Cache ---
-
-    bool OwnedSkins::SaveToCache() {
-        static std::mutex saveMutex;
-        std::lock_guard<std::mutex> saving(saveMutex);
-        std::string account;
-        AlterEgo::Cache::OwnershipSnapshot snapshot;
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            account=s_account_name;
-            if(!s_has_data.load())return false;
-            snapshot.fetchedAt=static_cast<int64_t>(s_last_success_time);
-            snapshot.ids.insert(s_owned_skins.begin(),s_owned_skins.end());
-        }
-        if(s_data_dir.empty()||account.empty())return false;
-        try {
-            return AlterEgo::Cache::WriteOwnership(
-                AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),account,snapshot);
-        } catch(...) { return false; }
-    }
-
 
 }

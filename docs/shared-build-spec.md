@@ -1,8 +1,10 @@
 # Alter Ego Shared Build Template Specification
 
-**Version:** 3  
-**Status:** Stable  
-**Last updated:** April 2026
+**AE2 wire version:** 3 (v2 import also supported)  
+**Status:** Existing external interchange; independent addon development is experimental  
+**Original specification:** April 2026
+
+AE2 is separate from the native SQLite library and current portable JSON/ZIP formats. The native companion evidence extensions described below do not change the external AE2 wire layout.
 
 ## Overview
 
@@ -78,6 +80,8 @@ AE2:<base64-encoded-binary>
 | 1 | 1 | `flags` | Bit field (see below). |
 | 2 | 1 | `build_link_len` | Length of the raw build link bytes. |
 | 3 | N | `build_link` | Raw bytes of the GW2 build chat link (the base64-decoded `[&...]` payload, excluding the `[&` prefix and `]` suffix). |
+
+The embedded native link carries companion pairs and, for Revenant, the six ordered inactive utility palette IDs when supplied. Alter Ego preserves recorded values through native import and context-qualified regeneration; nonzero inactive groups with unknown or mismatched original legend context cannot generate a new derived link; unknown values cannot be reconstructed from a live character or the public legend catalog. AE2 v2/v3 wire layouts are unchanged; native portable Library interchange additionally preserves field presence, independent component identity and unknown extensions.
 
 After `build_link`, optional sections follow based on `flags`:
 
@@ -222,7 +226,7 @@ The recommended approach — no binary packing required:
 2. Call `encodeAE2()` with the build's chat link, gear stat IDs, rune/relic/sigil item IDs, and weapon types
 3. Verify your output with the [AE2 Build Viewer](https://pie.rocks.cc/tools/ae2-playground/) — paste the code to see the full build rendered visually
 4. Present the resulting string as a "Copy to clipboard" button
-5. The user pastes the code into Alter Ego's Build Library → Import Build field, or shares it in GW2 chat
+5. The user pastes the code into Alter Ego's Library → Import from Link / URL dialog, or shares it in GW2 chat
 
 ### For other languages (manual encoding)
 
@@ -243,5 +247,21 @@ To implement AE2 without the JS library:
 
 The AE2 shared build format originated with [PieOrCake's Alter Ego](https://github.com/PieOrCake/alter_ego). This document is maintained for the independent fork.
 
-- **Repository:** [github.com/abeachco-git/alter_ego](https://github.com/PieOrCake/alter_ego)
-- **Homepage:** [pie.rocks.cc/projects/alter-ego](https://pie.rocks.cc/projects/alter-ego/)
+- **Independent repository:** [github.com/abeachco-git/alter_ego](https://github.com/abeachco-git/alter_ego)
+- **Original project homepage:** [pie.rocks.cc/projects/alter-ego](https://pie.rocks.cc/projects/alter-ego/)
+
+## Native library companion evidence (not AE2 wire extensions)
+
+**Internal Stances ownership:** Stances owns recorded Revenant bars and active/inactive wire evidence; ordinary Skills cannot be referenced by Revenant Loadouts. Experimental graph/component/single-Loadout/full-library formats are versioned 3/2/4/3 respectively. External GW2/AE2/relay wire contracts are unchanged; preserve ordered raw fields without reinterpretation. Historical Revenant library conversion is explicitly waived; schema upgrade rejects unexpected old records.
+
+Native Library Stances components may additionally carry `rev_inactive_context`: two rows [legend 1 code, legend 2 code, third specialization ID], terrestrial then aquatic, exact wire bytes or an all-256 unknown row. The independent six-value `inactive_rev_skills` block remains unchanged, including older unqualified records. The original packet remains available; no AE2 wire layout change. Native Library Stances components may additionally carry `rev_active_palettes`: ten bounded evidence rows (terrestrial five, aquatic five), each `[palette, original projected skill ID, legend 1 code, legend 2 code, third specialization ID]`. Zero projected skill ID with nonzero palette indicates unresolved reference evidence, not an empty skill. Regeneration uses the raw palette only when the typed slot and context still match; the AE2 wire format is unchanged.
+
+The two legend context fields allow 256 only as a missing-source sentinel (never written to GW2 wire); its projected skill ID must be zero. A truncated active block supplies no complete evidence.
+
+Native Library companion arrays preserve physical slots independently of the fixed GW2 wire block. In the first four positions, a JSON null means unrecorded (not empty), zero is a saved empty value, and an unresolved nonempty bounded legend identifier may remain a string. Existing numeric arrays retain their original values. A derived GW2 packet cannot faithfully represent an unresolved identifier or a partially recorded environment pair; the checked encoder refuses these instead of substituting a guessed zero. The original GW2/AE2 wire layouts are unchanged.
+
+Configured second-position Stances use portable `rev_second_skills` / `rev_second_aquatic_skills` objects with `heal`, ordered `utilities`, `elite`, and exact `context` (first stance, second stance, third specialization). These are typed choices, not recorded native bytes. Archived contexts retain them separately; derived native links resolve utility palettes temporarily only when fully qualified. External wire formats remain unchanged; missing or unresolved source evidence is not fabricated.
+
+Native Loadout metadata retains `original_chat_link` and `original_ae2_code` as exact import provenance, independent of current derived `chat_link` / `ae2_code`. Current share actions use only current shareable links; archived source packets are not silently substituted after edits. SQLite metadata extensions and native portable interchange preserve the provenance. GW2 and AE2 external wire layouts are unchanged and do not encode the second stance's heal/elite IDs or archived contexts; use native portable Loadout export for lossless transfer.
+
+Newly derived Revenant palette resolution accepts the exact ordered pair and third specialization. Ordinary selected stance roles may resolve independently of their known partner; selected exceptional variants without pair-qualified positive mapping remain unresolved. Exact original native palette bytes remain shareable in their verified original context. The common Share menu explains loss of native-only second heal/elite and archived contexts.

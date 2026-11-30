@@ -19,19 +19,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def rev1_constant(name):
+    source = (ROOT / "src/StoragePaths.h").read_text(encoding="utf-8")
+    match = re.search(r"\b" + re.escape(name) + r"\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*;", source)
+    if not match:
+        raise RuntimeError(f"Missing Storage Rev 1 constant: {name}")
+    return int(match[1], 0)
+
+
 def schema(path):
     source = (ROOT / path).read_text(encoding="utf-8")
-    version = int(re.search(r"kSchemaVersion\s*=\s*(\d+)", source)[1])
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    # Durable library schema v4 is fresh-only: intermediate experimental
-    # schemas are deliberately not migration sources. Cache migrations remain
-    # ordered one block per version, and unexpected layouts still fail closed.
-    if path == "src/NativeLibrarySchema.h" and version == 4 and len(blocks) == 1:
-        return version, blocks
-    if len(blocks) != version:
-        raise RuntimeError("Schema migration layout changed; update benchmark")
-    return version, list(reversed(blocks))
-
+    version = rev1_constant("SchemaVersion")
+    if version != 1 or len(blocks) != 1:
+        raise RuntimeError(f"Rev 1 schema layout changed: {path}")
+    return version, blocks
 
 def connect(path, synchronous):
     db = sqlite3.connect(path, timeout=1.5, isolation_level=None)
@@ -51,9 +53,11 @@ def initialize(path, mode, sync, source, application_id):
         db.execute(f"PRAGMA user_version={version}")
 
 
-def seed(cache, library, mode, sync, scale):
-    initialize(cache, mode, sync, "src/CacheDatabase.h", 0x41454348)
-    initialize(library, mode, sync, "src/NativeLibrarySchema.h", 0x41454C42)
+def seed(cache, public, market, library, mode, sync, scale, durable_sync):
+    initialize(cache, mode, sync, "src/AccountCacheSchema.h", rev1_constant("AccountCacheApplicationId"))
+    initialize(public, mode, sync, "src/PublicCacheSchema.h", rev1_constant("PublicApplicationId"))
+    initialize(market, mode, sync, "src/MarketStore.h", rev1_constant("MarketApplicationId"))
+    initialize(library, mode, durable_sync, "src/NativeLibrarySchema.h", rev1_constant("LibraryApplicationId"))
     with closing(connect(cache, sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         for account in ("Fixture.1001", "Fixture.1002"):
@@ -69,27 +73,50 @@ def seed(cache, library, mode, sync, scale):
                                "VALUES(?,?,?,?,?)", ((row, j, 10000+j, f"Slot{j%20}", j//20+1)
                                                      for j in range(40)))
         db.execute("INSERT INTO character_snapshot VALUES(1,1)")
+        for account in ("Fixture.1001", "Fixture.1002"):
+            db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Bank','','Ready',1,1)", (account,))
+            db.executemany("INSERT INTO native_inventory_slots VALUES(?,'Bank','',?,?,1,0,'',0,0)",
+                           ((account,str(n),10000+n) for n in range(500*scale)))
+            for n in range(20*scale):
+                hero = f"Hero {n}"
+                db.execute("INSERT INTO native_inventory_scopes VALUES(?,'Bags',?,'Ready',1,1)", (account,hero))
+                db.executemany("INSERT INTO native_character_bags(account,character,position,item_id,capacity) VALUES(?,?,?,?,?)",
+                               ((account,hero,j,10000+j if j<5 else None,20 if j<5 else None) for j in range(6)))
+            db.executemany("INSERT INTO native_wallet VALUES(?,?,?)", ((account,n,n*100) for n in range(1,51)))
         db.execute("COMMIT")
-    with closing(connect(library, sync)) as db:
+    with closing(connect(public, sync)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany("INSERT INTO reference_items(id,name,complete,verified_at) VALUES(?,?,1,1)",
+                       ((10000+n,f"Item {n}") for n in range(1000*scale)))
+        db.executemany("INSERT INTO native_item_flags VALUES(?,0,0,0)", ((10000+n,) for n in range(1000*scale)))
+        db.executemany("INSERT INTO native_currencies VALUES(?,?,'',?,'',1)", ((n,f"Currency {n}",n) for n in range(1,51)))
+        db.execute("COMMIT")
+    with closing(connect(market, sync)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany("INSERT INTO commerce_latest_prices VALUES(?,1,10,20,1,1,1)", ((10000+n,) for n in range(500*scale)))
+        db.execute("COMMIT")
+    with closing(connect(library, durable_sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         # Shared membership fixtures model linked and independent Loadouts.
         gear_kinds = ("weapons", "armor", "trinkets", "runes", "sigils", "infusions", "relic")
-        db.execute("INSERT INTO components VALUES('skills','skills-0','Skills',0,'skills-0')")
-        db.execute("INSERT INTO component_payloads(kind,component_id,flags,extension_json) VALUES('skills','skills-0',0,'{}')")
+        db.execute("INSERT INTO components(kind,id,name,ordinal,fingerprint) VALUES('skills','skills-0','Skills',0,'skills-0')")
+        db.execute("INSERT INTO component_payloads(kind,component_id,flags,profession,skills_elite_id,extension_json) VALUES('skills','skills-0',0,'Necromancer',0,'{}')")
         for kind in gear_kinds:
-            db.execute("INSERT INTO components VALUES(?,?,?,0,?)", (kind,kind+"-0",kind,kind+"-0"))
+            db.execute("INSERT INTO components(kind,id,name,ordinal,fingerprint) VALUES(?,?,?,0,?)", (kind,kind+"-0",kind,kind+"-0"))
             db.execute("INSERT INTO component_payloads(kind,component_id,flags,extension_json) VALUES(?,?,0,'{}')", (kind,kind+"-0"))
         db.execute("INSERT INTO equipment_sets VALUES('set-0','Fixture set',0)")
         db.executemany("INSERT INTO equipment_set_components VALUES('set-0',?,?)", ((kind,kind+"-0") for kind in gear_kinds if kind != "relic"))
         for n in range(250*scale):
             ident = f"component-{n}"
             loadout = f"loadout-{n}"
-            db.execute("INSERT INTO components VALUES('base_build',?,?,?,?)", (ident, ident, n, ident))
+            db.execute("INSERT INTO components(kind,id,name,ordinal,fingerprint) VALUES('base_build',?,?,?,?)", (ident, ident, n, ident))
             db.execute("INSERT INTO component_payloads(kind,component_id,flags,profession,extension_json) "
                        "VALUES('base_build',?,0,'Necromancer','{}')", (ident,))
             linked = n % 2 == 0
             db.execute("INSERT INTO loadouts(id,ordinal,modes_present,name,extension_json,equipment_set_id) VALUES(?,?,0,?,'{}',?)",
                        (loadout,n,loadout,"set-0" if linked else None))
+            db.execute("INSERT INTO loadout_source_identity VALUES(?,?,?,?,?,?)",
+                       (loadout, "Fixture.1001", f"Hero {n % 20}", "2020-01-01T00:00:00Z", "Necromancer", "Human"))
             db.execute("INSERT INTO loadout_components VALUES(?,'base_build',?)", (loadout,ident))
             db.execute("INSERT INTO loadout_components VALUES(?,'skills','skills-0')", (loadout,))
             db.executemany("INSERT INTO loadout_components VALUES(?,?,?)", ((loadout,kind,kind+"-0") for kind in gear_kinds if not linked or kind == "relic"))
@@ -116,13 +143,14 @@ def sizes(path):
     return {"db": size(""), "wal": size("-wal"), "shm": size("-shm"), "journal": size("-journal")}
 
 
-def exercise(directory, mode, sync, scale, repeats):
-    cache, library = directory/"cache.db", directory/"library.db"
+def exercise(directory, mode, sync, scale, repeats, durable_sync=None):
+    durable_sync = durable_sync or sync
+    cache, public, market, library = (directory/name for name in ("private.db","public.db","market.db","library.db"))
     directory.mkdir()
-    seed(cache, library, mode, sync, scale)
+    seed(cache, public, market, library, mode, sync, scale, durable_sync)
 
     def startup():
-        with closing(connect(cache, sync)) as c, closing(connect(library, sync)) as l:
+        with closing(connect(cache, sync)) as c, closing(connect(library, durable_sync)) as l:
             # Bulk projection cost includes SQLite-to-Python conversion.
             c.execute("SELECT * FROM character_rows ORDER BY character_id").fetchall()
             c.execute("SELECT * FROM character_equipment ORDER BY character_id,ordinal").fetchall()
@@ -130,8 +158,28 @@ def exercise(directory, mode, sync, scale, repeats):
             l.execute("SELECT * FROM component_payloads").fetchall()
             l.execute("SELECT * FROM loadouts ORDER BY ordinal").fetchall()
             l.execute("SELECT * FROM loadout_components").fetchall()
+            l.execute("SELECT * FROM loadout_source_identity").fetchall()
+            l.execute("SELECT * FROM fashion_character_identity").fetchall()
             l.execute("SELECT * FROM equipment_sets ORDER BY ordinal").fetchall()
             l.execute("SELECT * FROM equipment_set_components").fetchall()
+
+    def inventory_projection(c, p):
+        c.execute("BEGIN")
+        slots = c.execute("SELECT account,item_id,quantity FROM native_inventory_slots").fetchall()
+        bags = c.execute("SELECT account,item_id,position,capacity FROM native_character_bags").fetchall()
+        slots.extend((account,ident,1) for account,ident,position,capacity in bags if ident is not None)
+        assert len(bags)==240*scale
+        wallet = c.execute("SELECT account,currency_id,value FROM native_wallet").fetchall()
+        c.execute("COMMIT")
+        p.execute("BEGIN")
+        items = {ident:p.execute("SELECT name,rarity,type,chat_link,icon,description,details,complete FROM reference_items WHERE id=?", (ident,)).fetchone()
+                 for ident in {row[1] for row in slots}}
+        flags = {ident:p.execute("SELECT account_bound,soulbound,bind_on_use FROM native_item_flags WHERE item_id=?", (ident,)).fetchone() for ident in items}
+        currencies = {ident:p.execute("SELECT name,description,sort_order,icon,icon_known FROM native_currencies WHERE id=?", (ident,)).fetchone()
+                      for ident in {row[1] for row in wallet}}
+        p.execute("COMMIT")
+        assert len(slots)==1200*scale and len(items)==500*scale and len(flags)==len(items) and len(currencies)==50
+        return [(account, ident, quantity, items[ident]) for account,ident,quantity in slots]
 
     def account_read(db):
         db.execute("BEGIN")
@@ -162,13 +210,28 @@ def exercise(directory, mode, sync, scale, repeats):
         with closing(connect(cache,sync)) as db:
             char_write(db,n)
 
-    result = {"journal": mode, "synchronous": sync,
+    def public_write(db,n):
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany("UPDATE reference_items SET verified_at=? WHERE id=?", ((n+2,10000+i) for i in range(100)))
+        db.execute("COMMIT")
+
+    def market_write(db,n):
+        db.execute("BEGIN IMMEDIATE")
+        db.executemany("UPDATE commerce_latest_prices SET fetched_at=?,sell=? WHERE item_id=?", ((n+2,20+n,10000+i) for i in range(100)))
+        db.execute("COMMIT")
+
+    result = {"journal": mode, "synchronous": sync if sync==durable_sync else "HYBRID",
+              "cache_synchronous": sync, "library_synchronous": durable_sync,
               "warm_startup": stats([elapsed(startup) for _ in range(repeats)]),
               "short_connection_character_write": stats([elapsed(lambda: reopen_write(n)) for n in range(repeats)])}
-    with closing(connect(cache,sync)) as c, closing(connect(library,sync)) as l:
+    with closing(connect(cache,sync)) as c, closing(connect(library,durable_sync)) as l, closing(connect(public,sync)) as p, closing(connect(market,sync)) as m:
+        result["inventory_two_phase_projection"] = stats([elapsed(lambda: inventory_projection(c,p)) for _ in range(repeats)])
+        result["market_read"] = stats([elapsed(lambda: m.execute("SELECT * FROM commerce_latest_prices").fetchall()) for _ in range(repeats)])
         result["account_read"] = stats([elapsed(lambda: account_read(c)) for _ in range(repeats)])
         result["persistent_character_write"] = stats([elapsed(lambda: char_write(c,n)) for n in range(repeats)])
         result["library_edit"] = stats([elapsed(lambda: library_write(l,n)) for n in range(repeats)])
+        result["public_batch_write"] = stats([elapsed(lambda: public_write(p,n)) for n in range(repeats)])
+        result["market_batch_write"] = stats([elapsed(lambda: market_write(m,n)) for n in range(repeats)])
         # A reader pins a snapshot for 40ms while a different connection writes.
         # This intentionally removes the current application-wide cache mutex.
         # It measures potential concurrency, not current addon thread behavior.
@@ -199,13 +262,13 @@ def exercise(directory, mode, sync, scale, repeats):
                 raise RuntimeError(errors)
             contention.extend(times)
         result["writer_with_reader_40ms"] = stats(contention)
-        result["active_file_bytes"] = {"cache": sizes(cache), "library": sizes(library)}
-        for db in (c,l):
+        result["active_file_bytes"] = {"account": sizes(cache), "public": sizes(public), "market": sizes(market), "library": sizes(library)}
+        for db in (c,p,m,l):
             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
             if mode == "WAL":
                 db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-    result["closed_file_bytes"] = {"cache": sizes(cache), "library": sizes(library)}
+    result["closed_file_bytes"] = {"account": sizes(cache), "public": sizes(public), "market": sizes(market), "library": sizes(library)}
     return result
 
 
@@ -220,11 +283,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ae-sqlite-bench-") as temp:
         results = [exercise(Path(temp)/f"{mode}-{sync}",mode,sync,args.scale,args.repeats)
                    for mode,sync in (("DELETE","FULL"),("WAL","FULL"),("WAL","NORMAL"))]
+        results.append(exercise(Path(temp)/"WAL-HYBRID","WAL","NORMAL",args.scale,args.repeats,"FULL"))
     report = {"platform": platform.platform(), "python": platform.python_version(),
               "sqlite": sqlite3.sqlite_version, "scale": args.scale, "repeats": args.repeats,
               "fixture": {"accounts": 2, "characters": 40*args.scale, "equipment_rows": 1600*args.scale,
                           "achievement_rows": 16000*args.scale, "loadouts": 250*args.scale,
-                          "linked_loadouts": 125*args.scale, "equipment_sets": 1},
+                          "linked_loadouts": 125*args.scale, "equipment_sets": 1, "inventory_slots": 1000*args.scale, "public_items": 1000*args.scale, "market_items": 500*args.scale},
               "scope": "Synthetic SQL/codec timings, warm OS cache; not a DLL startup or in-game measurement.",
               "results": results}
     output = json.dumps(report, indent=2)

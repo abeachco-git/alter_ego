@@ -1,6 +1,8 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <condition_variable>
 #include <list>
 #include <mutex>
 #include <thread>
@@ -11,6 +13,22 @@ namespace AlterEgo::Background {
 // Owner-thread lifecycle: Open on addon load, RequestStop before deregistration,
 // JoinAll before destroying any worker-accessible state. Never join from a job.
 struct Cancelled {};
+// A failed/finished operation may record retry state; an abandoned operation
+// must not do so. Finalization runs at most once, and is safe during unwinding.
+template<class Stop,class Record> class CompletedAttempt {
+    Stop stop_;Record record_;bool armed_=true;
+public:
+    CompletedAttempt(Stop stop,Record record):stop_(std::move(stop)),record_(std::move(record)){}
+    CompletedAttempt(const CompletedAttempt&)=delete;
+    CompletedAttempt& operator=(const CompletedAttempt&)=delete;
+    ~CompletedAttempt(){Finish();}
+    void Dismiss() noexcept {armed_=false;}
+    void Finish() noexcept {
+        if(!armed_)return;
+        armed_=false;
+        try{if(!stop_())record_();}catch(...){}
+    }
+};
 class WorkerGroup {
     struct Entry {
         std::atomic<bool> done{false};
@@ -18,6 +36,8 @@ class WorkerGroup {
     };
     std::mutex mutex_;
     std::list<Entry> jobs_;
+    std::condition_variable joined_,stopSignal_;
+    bool joining_=false;
     std::atomic<bool> stopping_{true};
     std::atomic<std::size_t> active_{0}, failures_{0};
 
@@ -31,7 +51,7 @@ class WorkerGroup {
 public:
     bool Open() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!jobs_.empty() || active_.load() != 0) return false;
+        if (!stopping_ || joining_ || !jobs_.empty() || active_.load() != 0) return false;
         stopping_ = false;
         return true;
     }
@@ -40,8 +60,14 @@ public:
     std::size_t FailureCount() const noexcept { return failures_.load(); }
     void Checkpoint() const { if (Stopping()) throw Cancelled{}; }
     void RequestStop() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stopping_ = true;
+        {std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}
+        stopSignal_.notify_all();
+    }
+    // Interrupt only local delays; the current WinINet call still owns its handles.
+    template<class Rep,class Period>
+    bool WaitFor(const std::chrono::duration<Rep,Period>& duration){
+        std::unique_lock<std::mutex> lock(mutex_);
+        return !stopSignal_.wait_for(lock,duration,[&]{return stopping_.load();});
     }
     template<class Job, class Failure>
     bool Launch(Job job, Failure failure) {
@@ -86,11 +112,19 @@ public:
     void JoinAll() {
         std::list<Entry> joining;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
             stopping_ = true;
+            if(joining_){joined_.wait(lock,[&]{return !joining_;});return;}
+            joining_=true;
             joining.splice(joining.end(), jobs_);
         }
+        stopSignal_.notify_all();
         for (auto& entry : joining) entry.thread.join();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            joining_=false;
+        }
+        joined_.notify_all();
     }
 };
 
@@ -99,5 +133,7 @@ inline WorkerGroup& Workers() {
     return group;
 }
 inline void Checkpoint() { Workers().Checkpoint(); }
+template<class Rep,class Period>
+inline void Pause(const std::chrono::duration<Rep,Period>& duration){if(!Workers().WaitFor(duration))throw Cancelled{};}
 
 } // namespace AlterEgo::Background

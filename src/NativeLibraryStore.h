@@ -1,5 +1,6 @@
 #pragma once
 #include "NativeLibrary.h"
+#include "RepositoryWorker.h"
 #include "StoragePaths.h"
 #include <filesystem>
 #include <mutex>
@@ -8,19 +9,22 @@ namespace AlterEgo::NativeLibrary {
 
 using Paths = Storage::Paths;
 
-// A single runtime service owns the cached committed snapshot. Connections
-// are short-lived and used only by the calling thread, under this service lock.
-// Rendering reads published snapshots, not SQL. Import and edit commands use
-// the revision from their draft; a stale command never overwrites newer data.
+// One runtime service owns a committed snapshot and persistent, thread-affine
+// repository. Only explicit open/edit/backup commands wait for the owner;
+// rendering reads the published in-memory graph. No SQL on the calling thread.
+// The service lock serializes commands and publication, not database transactions.
 class Store {
 public:
+    ~Store(){Close();}
     bool Open(const std::string& directory,std::string& error);
     bool Read(Snapshot& snapshot,std::string& error);
     bool Commit(const Snapshot& before,Snapshot after,std::string& error);
     bool Backup(const std::string& destination,std::string& error);
-    void Close();
+    bool Close(std::string* error=nullptr);
 private:
+    bool CloseUnlocked(std::string* error);
     std::mutex mutex_;
+    std::unique_ptr<Database::RepositoryWorker<Repository>> worker_;
     std::string directory_;
     Snapshot snapshot_;
     bool loaded_=false;

@@ -4,8 +4,8 @@ Alter Ego runs locally inside Guild Wars 2 through Raidcore Nexus. Its account f
 
 ## Credentials and local data
 
-- API keys are entered explicitly in Nexus addon options and stored in Windows Credential Manager. Authenticated API requests send the key as an HTTPS authorization header to `api.guildwars2.com`. The account registry stores account identifiers, display names and granted permissions separately.
-- The local addon folder contains saved loadouts, Fashion, settings, login history, account and character metadata, retrieved equipment and inventory, wallet, guild data, unlocks, progression, and cached reference material. Local SQLite databases and exports are not application-level encrypted.
+- API keys are entered explicitly in Nexus addon options and stored in Windows Credential Manager. Authenticated API requests send the key as an HTTPS authorization header to `api.guildwars2.com`. The account registry stores account identifiers, display names and granted permissions separately. A pending credential-update marker contains the account identifier only, never the API key; interrupted updates require repair or unlink before authenticated requests resume.
+- The local addon folder contains saved loadouts, Fashion, settings, login history, account and character metadata, retrieved equipment and inventory (including source appearance and material categories), wallet and uncollected delivery balances, guild data (including stash section capacity and coins), unlocks, progression, and cached reference material. Local SQLite databases and exports are not application-level encrypted.
 - The addon reads local game identity and specialization information and uses a version-sensitive game-memory integration for character roster/location and explicit Fast Load. This is not a remote game-memory service.
 - No dedicated analytics or automatic crash-report upload was identified in the reviewed addon request paths. Nexus, the game, Windows and remote services operate independently and may have their own diagnostics or logging.
 
@@ -19,13 +19,15 @@ Alter Ego runs locally inside Guild Wars 2 through Raidcore Nexus. Its account f
 
 The legacy one-time build-sharing relay is disabled in this build. Its import and upload actions are unavailable; the addon does not contact that service for sharing. Clipboard build codes and portable library exports work locally. If a future build restores the relay, its privacy implications must be reviewed and disclosed.
 
+An explicitly supplied local public seed is validated and merged into the public reference cache at startup. Its retained verified copy and bounded failure/retry markers are local rebuildable data; no credentials, account data, Trading Post quotes, local aliases or retry records are permitted in the candidate. No seed download destination, automatic remote acquisition or publication is enabled.
+
 Remote services may receive normal request metadata such as IP addresses and requested URLs or identifiers. Opening wiki or source links in your browser is subject to that site's policies.
 
 ## Your controls
 
-Automatic API refresh is opt-in and configurable by dataset; manual retrieval is available independently. Unlinking an account removes its registry entry and attempts to remove its credential, but does not erase saved library records or all previously cached data. If credential deletion fails, remove the remaining entry in Windows Credential Manager. Revoke keys at [ArenaNet account management](https://account.guildwars2.com/applications) when they are no longer needed.
+Automatic API refresh defaults on for new settings and is configurable by dataset; it remains dormant until a previously validated linked account has a usable locally stored key. Explicit public requests and key validation remain available independently. Locally supplied or retained public seed admission requires no network or API key; automatic remote seed download is disabled. Unlinking an account removes its registry entry and attempts to remove its credential, but does not erase saved library records or all previously cached data. If credential deletion fails, remove the remaining entry in Windows Credential Manager. Revoke keys at [ArenaNet account management](https://account.guildwars2.com/applications) when they are no longer needed.
 
-Library exports exclude API credentials and rebuildable caches. Depending on your selected collections they can include personal build names, notes, character associations, login timestamps, settings and custom portraits or fonts. Treat exported files and recovery backups as private unless you have reviewed their contents.
+Library exports exclude API credentials, account registry links and rebuildable caches. Relink accounts after restoring to a new installation. Depending on your selected collections they can include personal build names, notes, character associations, account GUIDs and character creation/profession/race evidence, login timestamps, settings and custom portraits or fonts. Alter Ego portable Loadout packets can also contain source identity evidence; ordinary in-game build and wardrobe chat links do not contain it. Treat exported files and recovery backups as private unless you have reviewed their contents.
 
 Use **Storage & Cache** in Nexus options to rebuild disposable data. Rebuilds can quarantine previous files under `backups/`; they are not secure deletion. To remove local data, unload the addon, preserve anything you want to keep, and remove the relevant addon files and remaining credentials. Revocation and deletion are separate actions.
 

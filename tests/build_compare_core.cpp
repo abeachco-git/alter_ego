@@ -1,5 +1,6 @@
 #include "../src/BuildCompareCore.h"
 #include <cassert>
+#include <nlohmann/json.hpp>
 #include <vector>
 int case_build_compare_core(int, char**) {
     const auto key=AlterEgo::CanonicalUtilityIds({1,2,3});
@@ -19,6 +20,108 @@ int case_build_compare_core(int, char**) {
     assert(!c.Rows()[2].verified && !c.Rows()[2].matches);
     assert(c.DifferenceCount() == 1); // unknown isn't a mismatch
     assert(c.UnverifiedCount() == 1);
+    {
+        using namespace AlterEgo;
+        using namespace AlterEgo::SkillEdit;
+        CompanionProjection a,b;
+        for(size_t i=0;i<4;++i){a.Set(i,static_cast<uint32_t>(i+1));b.Set(i,static_cast<uint32_t>(i+1));}
+        assert(ComparableStanceContext(a,b,0,34,34));
+        assert(ComparableStanceContext(a,b,1,34,34));
+        b.Set(1,6);
+        assert(!ComparableStanceContext(a,b,0,34,34)&&ComparableStanceContext(a,b,1,34,34));
+        assert(!ComparableStanceContext(a,a,0,34,60)&&!ComparableStanceContext(a,a,0,0,0));
+        auto missing=b;missing.recorded=0;
+        assert(!ComparableStanceContext(a,missing,0,34,34));
+        using J=nlohmann::json;
+        RevenantActivePaletteEvidence evidence{};
+        evidence[0]={4572,100,2,1,34};
+        evidence[5]={4572,100,3,4,34};
+        const auto pairs=J::array({1,2,3,4});
+        J saved={{"rev_active_palettes",evidence}};
+        assert(!ComparableSavedStanceContext(saved,pairs,a,a,0,34,34));
+        assert(ComparableSavedStanceContext(saved,pairs,a,a,1,34,34));
+        evidence[0]={4572,100,1,2,34};
+        saved["rev_active_palettes"]=evidence;
+        saved["inactive_rev_skills"]=J::array({101,102,103,0,0,0});
+        saved["rev_inactive_context"]=J::array({J::array({2,1,34}),J::array({3,4,34})});
+        assert(ComparableSavedStanceContext(saved,pairs,a,a,0,34,34));
+        assert(!SavedStancePositionContextMatches(saved,pairs,34,0,1));
+        evidence[0]={4572,100,256,256,256};
+        saved["rev_active_palettes"]=evidence;
+        assert(!ComparableSavedStanceContext(saved,pairs,a,a,0,34,34));
+        assert(ComparableSavedStanceContext(J::object(),pairs,a,a,0,34,34));
+        assert(!ComparableSavedStanceContext(J{{"rev_unresolved",1}},pairs,a,a,0,34,34));
+        std::array<DisplaySlot,5> first{},reordered{};
+        for(size_t i=0;i<5;++i)first[i]=SlotDisplay(static_cast<uint32_t>(100+i));
+        reordered=first;std::swap(reordered[1],reordered[3]);
+        auto name=[](uint32_t id){return std::to_string(id);};
+        BuildComparison same;
+        assert(AddStanceBarComparison(same,0,0,first,reordered,name,true,true));
+        assert(same.DifferenceCount()==0&&same.UnverifiedCount()==0);
+        BuildComparison differentContext;
+        assert(AddStanceBarComparison(differentContext,0,0,first,reordered,name,true,false));
+        assert(differentContext.DifferenceCount()==0&&differentContext.UnverifiedCount()==3);
+        assert(differentContext.Rows()[0].savedLinks[0]==100&&differentContext.Rows()[0].liveLinks[0]==100);
+        assert(HealthCategory(differentContext.Rows()[0])=="Stances");
+        assert(!Recognize(differentContext).Full());
+        BuildComparison second;
+        assert(AddStanceBarComparison(second,0,1,first,reordered,name,true,true));
+        assert(second.UnverifiedCount()==3);
+        BuildComparison absent;
+        assert(!AddStanceBarComparison(absent,1,1,{}, {},name,false,false));
+    }
+    {
+        using namespace AlterEgo;
+        for(const auto* group:{"Ranger pets","Revenant stances"}){
+            BuildComparison missing;
+            missing.SetCoverage(true,true);
+            assert(missing.AddCompanion(group,"Terrestrial 1",0,8,true,true,"Unknown","Pet"));
+            assert(!missing.AddCompanion(group,"Aquatic 1",0,0,false,false,"Unknown","Unknown"));
+            missing.Add("Specializations","Line 1","1","1","Same","Same");
+            assert(!Recognize(missing).Full()&&ClassifyTemplateMatch(missing)==TemplateMatchStatus::Different);
+            BuildComparison observed;
+            observed.SetCoverage(true,true);
+            assert(observed.AddCompanion(group,"Terrestrial 1",8,8,true,true,"A","A"));
+            assert(Recognize(observed).Full());
+            assert(observed.AddCompanion(group,"Terrestrial 2",9,8,true,true,"B","A"));
+            assert(!Recognize(observed).Full()&&observed.DifferenceCount()==1);
+            assert(observed.AddCompanion(group,"Aquatic 1",4,4,false,false,"A","A"));
+            assert(observed.UnverifiedCount()==1);
+            assert(observed.Rows()[0].savedCompanion==8&&observed.Rows()[0].liveCompanion==8);
+            assert(observed.Rows().back().savedCompanion==4&&observed.Rows().back().liveCompanion==0);
+            assert(observed.AddCompanion(group,"Aquatic 2",4,0,true,false,"A","Empty"));
+            assert(observed.Rows().back().verified&&!observed.Rows().back().matches&&observed.DifferenceCount()==2);
+            assert(observed.AddCompanion(group,"Terrestrial 3",4,0,false,true,"A","Not recorded"));
+            assert(!observed.Rows().back().verified&&observed.UnverifiedCount()==2);
+        }
+    }
+    {
+        using namespace AlterEgo;
+        using namespace AlterEgo::SkillEdit;
+        auto name=[](uint32_t id){return std::to_string(id);};
+        struct Bar{uint32_t heal=0,utilities[3]={},elite=0;};
+        const auto live=DisplayBar(Bar{10,{1,2,3},20});
+        BuildComparison absent;
+        assert(!AddSkillBarComparison(absent,"Aquatic skills",DisplayBar(Bar{}),live,name,false));
+        std::optional<RevenantActivePaletteEvidence> evidence=RevenantActivePaletteEvidence{};
+        (*evidence)[7]={123,0,3,4,42};
+        const auto sparse=WithPaletteBar(DisplayBar(Bar{}),evidence,true,false);
+        BuildComparison unresolved;
+        unresolved.SetCoverage(true,true);
+        assert(AddSkillBarComparison(unresolved,"Aquatic skills",sparse,live,name,false));
+        assert(unresolved.Rows().size()==3&&unresolved.UnverifiedCount()==3);
+        assert(unresolved.Rows()[1].saved=="Not recorded, Unresolved selection, Not recorded");
+        assert(unresolved.Rows()[1].savedLinks==std::vector<uint32_t>({0,0,0}));
+        assert(!Recognize(unresolved).Full()&&ClassifyTemplateMatch(unresolved)==TemplateMatchStatus::Different);
+        BuildComparison reordered;
+        assert(AddSkillBarComparison(reordered,"Terrestrial skills",DisplayBar(Bar{10,{3,1,2},20}),live,name));
+        assert(reordered.DifferenceCount()==0&&reordered.UnverifiedCount()==0);
+        assert(reordered.Rows()[1].saved=="3, 1, 2"&&reordered.Rows()[1].savedLinks==std::vector<uint32_t>({3,1,2}));
+        BuildComparison empty;
+        assert(AddSkillBarComparison(empty,"Terrestrial skills",live,DisplayBar(Bar{0,{1,0,3},20},1|4),name));
+        assert(empty.DifferenceCount()==2&&empty.UnverifiedCount()==0&&!empty.Rows()[1].completeSkillIds);
+        assert(empty.Rows()[0].current=="Empty"&&empty.Rows()[1].current=="1, Empty, 3");
+    }
     using AlterEgo::StatEquivalence;
     using AlterEgo::CompareStatDefinitions;
     const std::vector<std::string> assassinStats = {"Power", "Precision", "CritDamage"};
@@ -118,8 +221,8 @@ int case_build_compare_core(int, char**) {
     assert(characterMismatches == 1);
 
     AlterEgo::BuildComparison unorderedUtilityChange;
-    unorderedUtilityChange.Add("Terrestrial skills", "Utilities",
-        "1,2,3", "1,2,4", "Skill A, Skill B, Skill C", "Skill A, Skill B, Skill D");
+    unorderedUtilityChange.AddSkill("Terrestrial skills", "Utilities",
+        "1,2,3", "1,2,4", "Skill A, Skill B, Skill C", "Skill A, Skill B, Skill D", true);
     assert(AlterEgo::ClassifyTemplateMatch(unorderedUtilityChange) ==
            AlterEgo::TemplateMatchStatus::SkillsDiffer);
 
@@ -137,16 +240,16 @@ int case_build_compare_core(int, char**) {
     // masquerade as changed skills.
     AlterEgo::BuildComparison skillChange;
     skillChange.Add("Specializations", "Line 3", "34", "34", "Reaper", "Reaper");
-    skillChange.Add("Terrestrial skills", "Heal", "10", "11", "Heal A", "Heal B");
-    skillChange.Add("Terrestrial skills", "Utility 1", "100", "200", "A", "B");
-    skillChange.Add("Terrestrial skills", "Elite", "400", "401", "C", "D");
-    skillChange.Add("Aquatic skills", "Utility 3", "50", "51", "E", "F");
+    skillChange.AddSkill("Terrestrial skills", "Heal", "10", "11", "Heal A", "Heal B", true);
+    skillChange.AddSkill("Terrestrial skills", "Utility 1", "100", "200", "A", "B", true);
+    skillChange.AddSkill("Terrestrial skills", "Elite", "400", "401", "C", "D", true);
+    skillChange.AddSkill("Aquatic skills", "Utility 3", "50", "51", "E", "F", true);
     skillChange.Add("Equipment stats", "Helm", "1", "1", "Same", "Same");
     assert(ClassifyTemplateMatch(skillChange) == TemplateMatchStatus::SkillsDiffer);
     skillChange.Add("Traits", "Line 3 Master", "22", "23", "X", "Y");
     assert(ClassifyTemplateMatch(skillChange) == TemplateMatchStatus::Different);
     AlterEgo::BuildComparison unknownSkill;
-    unknownSkill.Add("Terrestrial skills", "Utility 2", "0", "200", "(empty)", "B");
+    unknownSkill.AddSkill("Terrestrial skills", "Utility 2", "0", "200", "(empty)", "B", false);
     assert(ClassifyTemplateMatch(unknownSkill) == TemplateMatchStatus::Different);
     AlterEgo::BuildComparison nonSkill;
     nonSkill.Add("Build", "Weapon proficiency IDs", "1", "2", "A", "B");
@@ -155,5 +258,45 @@ int case_build_compare_core(int, char**) {
     unverifiedTemplate.AddUnverified("Traits", "Line 2 Adept", "?", "?");
     assert(ClassifyTemplateMatch(unverifiedTemplate) == TemplateMatchStatus::Different);
 
+    AlterEgo::BuildComparison partialUtilities;
+    partialUtilities.AddSkill("Terrestrial skills","Utilities","0,2,3","1,2,3","Unknown, B, C","A, B, C",false);
+    assert(partialUtilities.UnverifiedCount()==1 && partialUtilities.DifferenceCount()==0);
+    assert(ClassifyTemplateMatch(partialUtilities)==TemplateMatchStatus::Different);
+    assert(CompareStatDefinitions(1050,1070,"#1050","Assassin\'s",{},assassinStats)==StatEquivalence::NotVerified);
+    assert(AlterEgo::CanonicalComparisonSlot("AquaticA")=="WeaponAquaticA");
+    assert(AlterEgo::CanonicalComparisonSlot("Breather")=="HelmAquatic");
+    assert(AlterEgo::IsGearComparisonGroup("Aquatic"));
+    AlterEgo::BuildComparison health;
+    health.SetCoverage(true,true);
+    health.Add("Traits","Line 3","1","2","A","B");
+    health.AddSkill("Terrestrial skills","Utilities","1","2","A","B",true);
+    health.Add("Equipment stats","Helm","1","2","A","B");
+    health.Add("Runes","Types / counts","1","2","A","B");
+    health.Add("Infusion totals","AR","enough","low","150","140");
+    auto summary=AlterEgo::SummarizeHealth(health);
+    assert((summary.warnings==std::vector<std::string>{"Check Build","Check Equipment","Check Infusions"}));
+    AlterEgo::BuildComparison armor;armor.SetCoverage(true,true);
+    armor.Add("Equipment stats","Helm","1","2","A","B");
+    armor.Add("Equipment stats","Coat","1","2","A","B");
+    assert((AlterEgo::SummarizeHealth(armor).warnings==std::vector<std::string>{"Check Armor"}));
+    AlterEgo::BuildComparison exact;
+    exact.SetCoverage(true,true);
+    exact.Add("Traits","Line 3","1","1","A","A");
+    assert(AlterEgo::Recognize(exact).Full());
+    assert(AlterEgo::PreferRecognition(AlterEgo::Recognize(exact),AlterEgo::Recognize(armor)));
+    exact.AddUnverified("Aquatic","Breather rune","A","Unknown");
+    assert(!AlterEgo::Recognize(exact).Full());
+    AlterEgo::BuildComparison knownEmpty;
+    knownEmpty.AddSkill("Terrestrial skills","Utilities","1,2,3","0,2,3","A,B,C","Empty,B,C",false,true);
+    assert(knownEmpty.DifferenceCount()==1 && knownEmpty.UnverifiedCount()==0);
+    assert(ClassifyTemplateMatch(knownEmpty)==TemplateMatchStatus::Different);
+    AlterEgo::BuildComparison aquaticPartial;aquaticPartial.SetCoverage(true,true,true);
+    aquaticPartial.Add("Aquatic","Breather rune","1","1","A","A");
+    assert(!AlterEgo::Recognize(aquaticPartial).Full());
+    struct Equipment{std::string slot;int tab;};
+    std::vector<Equipment> slots={{"Helm",0},{"Relic",0},{"AquaticA",2},{"WeaponAquaticA",1}};
+    assert(!AlterEgo::FindComparisonEquipment(slots,"Helm",2));
+    assert(AlterEgo::FindComparisonEquipment(slots,"Relic",2)==&slots[1]);
+    assert(AlterEgo::FindComparisonEquipment(slots,"WeaponAquaticA",2)==&slots[2]);
     return 0;
 }

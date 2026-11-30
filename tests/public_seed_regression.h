@@ -1,0 +1,377 @@
+#pragma once
+// Native regression driver. Fixture JSON contains only test inputs and expected
+// SQL rows; all acquisition, admission and generation run the actual seed tool.
+#include "../tools/public_seed_runner.h"
+#include "ScratchDirectory.h"
+#include <sstream>
+#include <cstdlib>
+#include <sqlite3.h>
+
+namespace AlterEgo::PublicSeed::Regression {
+inline void Check(bool value,const std::string& message){
+    if(!value)throw std::runtime_error("Seed regression: "+message);
+}
+inline Json Read(const fs::path& path){
+    std::ifstream in(path,std::ios::binary);
+    Check(bool(in),"Cannot read "+path.u8string());
+    return Json::parse(in);
+}
+inline void Write(const fs::path& path,const std::string& bytes){
+    std::ofstream out(path,std::ios::binary|std::ios::trunc);
+    out<<bytes;out.close();Check(bool(out),"Cannot write fixture");
+}
+struct Sql {
+    sqlite3* db=nullptr;
+    explicit Sql(const fs::path& path,bool writable=false){
+        const int rc=sqlite3_open_v2(path.u8string().c_str(),&db,
+            writable?SQLITE_OPEN_READWRITE:SQLITE_OPEN_READONLY,nullptr);
+        if(rc!=SQLITE_OK){if(db)sqlite3_close(db);throw std::runtime_error("Cannot open test database");}
+    }
+    ~Sql(){sqlite3_close(db);}
+    Sql(const Sql&)=delete;Sql& operator=(const Sql&)=delete;
+    Json Rows(const std::string& sql){
+        sqlite3_stmt* stmt=nullptr;
+        Check(sqlite3_prepare_v2(db,sql.c_str(),-1,&stmt,nullptr)==SQLITE_OK,sql);
+        struct Cleanup{sqlite3_stmt* stmt;~Cleanup(){sqlite3_finalize(stmt);}} cleanup{stmt};
+        Json rows=Json::array();int rc;
+        while((rc=sqlite3_step(stmt))==SQLITE_ROW){
+            Json row=Json::array();
+            for(int i=0;i<sqlite3_column_count(stmt);++i){
+                switch(sqlite3_column_type(stmt,i)){
+                case SQLITE_NULL:row.push_back(nullptr);break;
+                case SQLITE_INTEGER:row.push_back(sqlite3_column_int64(stmt,i));break;
+                case SQLITE_FLOAT:row.push_back(sqlite3_column_double(stmt,i));break;
+                case SQLITE_TEXT:row.push_back(std::string(reinterpret_cast<const char*>(sqlite3_column_text(stmt,i)),
+                    static_cast<size_t>(sqlite3_column_bytes(stmt,i))));break;
+                default:throw std::runtime_error("Unexpected fixture SQL type");
+                }
+            }
+            rows.push_back(std::move(row));
+        }
+        Check(rc==SQLITE_DONE,sql);return rows;
+    }
+    void Exec(const std::string& sql){
+        char* err=nullptr;const auto rc=sqlite3_exec(db,sql.c_str(),nullptr,nullptr,&err);
+        const std::string message=err?err:"";sqlite3_free(err);Check(rc==SQLITE_OK,sql+": "+message);
+    }
+};
+inline void Expect(const fs::path& dir,const std::string& sql,const Json& expected){
+    Sql db(dir/"public.db");const auto actual=db.Rows(sql);
+    Check(actual==expected,sql+"\nExpected "+expected.dump()+"\nActual "+actual.dump());
+}
+inline Json Range(int first,int last){Json a=Json::array();for(int i=first;i<=last;++i)a.push_back(i);return a;}
+inline Json WithoutLast(Json rows){rows.erase(rows.end()-1);return rows;}
+inline Json Append(Json a,const Json& b){for(const auto& x:b)a.push_back(x);return a;}
+inline Json Change(Json row,const char* key,const Json& value){row[key]=value;return row;}
+inline std::string Quote(const std::string& s){
+#ifdef _WIN32
+    // CTest supplies local trusted paths; reject shell metacharacters on cmd.
+    Check(s.find_first_of("\"%!\r\n")==std::string::npos,"Unsupported test path");
+    return "\""+s+"\"";
+#else
+    std::string out="'";for(char ch:s)out+=ch=='\''?"'\\''":std::string(1,ch);return out+"'";
+#endif
+}
+// Independent checksum implementation from the already required CMake host
+// tool. This is a test oracle, never used by runtime or seed generation.
+inline std::string IndependentHash(const std::string& cmake,const fs::path& file,const fs::path& scratch){
+    const auto result=scratch/"checksum.txt";
+    const auto command=Quote(cmake)+" -E sha256sum "+Quote(file.u8string())+" > "+Quote(result.u8string());
+    Check(std::system(command.c_str())==0,"Independent SHA-256 failed");
+    std::ifstream in(result);std::string hash;in>>hash;Check(hash.size()==64,"Invalid independent digest");return hash;
+}
+struct Invocation{int code;std::string out,err;};
+template<class Tool>
+Invocation Invoke(Tool tool,std::vector<std::string> args){
+    args.insert(args.begin(),"ae_public_seed_items");
+    std::vector<char*> argv;for(auto& arg:args)argv.push_back(arg.data());
+    std::ostringstream out,err;
+    struct Capture{
+        std::streambuf *o,*e;
+        Capture(std::ostringstream& out,std::ostringstream& err):o(std::cout.rdbuf(out.rdbuf())),e(std::cerr.rdbuf(err.rdbuf())){}
+        ~Capture(){std::cout.rdbuf(o);std::cerr.rdbuf(e);}
+    } capture(out,err);
+    const auto code=tool(static_cast<int>(argv.size()),argv.data());
+    return {code,out.str(),err.str()};
+}
+inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(int,char**)){
+    TestSupport::ScratchDirectory scratch("ae-native-seed");
+    const auto root=scratch.dir;
+    const auto fixture=Read(fixturePath);
+    const auto stamp=fixture.at("stamp").get<int64_t>();
+    const auto records=fixture.at("records"),additional=fixture.at("additional");
+    const auto ids=records[0]["index"],rows=records[1]["rows"];
+    const auto planResult=Invoke(tool,{"--acquisition-plan"});
+    Check(planResult.code==0,planResult.err);
+    const auto plan=Json::parse(planResult.out);
+    Check(plan.at("batch_limit")==200&&plan.at("additional").size()==20,"Acquisition plan");
+    std::map<std::string,Json> specs;
+    std::set<std::string> numeric;
+    for(const auto& spec:plan.at("additional")){
+        const auto key=spec.at("kind").get<std::string>();specs.emplace(key,spec);
+        if(spec.at("numeric_batches").get<bool>())numeric.insert(key);
+    }
+    Check(numeric==std::set<std::string>{"recipes","homestead_decorations"},"Numeric batch contracts");
+    Check(specs.at("recipes").at("version")=="&v=2022-03-09T02:00:00.000Z","Recipe schema");
+    Check(specs.at("mount_types").at("version")=="&v=2025-08-29T01:00:00.000Z"&&
+          specs.at("mount_skins").at("version")==specs.at("mount_types").at("version"),"Mount schema");
+    const auto observationFile=root/"observations.ndjson";
+    auto build=[&](const fs::path& dest,const Json& data,const Json& extras,bool success=true){
+        std::string text;bool inserted=false;
+        for(const auto& row:data){
+            if(!inserted&&row.at("kind")=="reference_begin"){
+                for(const auto& x:extras)text+=x.dump()+"\n";inserted=true;
+            }
+            text+=row.dump()+"\n";
+        }
+        Write(observationFile,text);
+        auto r=Invoke(tool,{"--from-observations",observationFile.u8string(),dest.u8string()});
+        Check((r.code==0)==success,"Build "+dest.u8string()+": "+r.err);
+        return r;
+    };
+    const auto output=root/"valid";
+    const auto initial=build(output,records,additional);
+    Check(initial.err.find("Seed coverage achievements: 2/2 complete")!=std::string::npos&&
+          initial.err.find("Seed coverage achievement_groups: groups 1/1, categories 1/1 complete")!=std::string::npos&&
+          initial.err.find("Seed catalog totals: 34 complete, 0 partial, 0 unavailable")!=std::string::npos,"Verified coverage report");
+    const auto manifest=Read(output/"manifest.json"),coverage=manifest.at("coverage");
+    Check(manifest.at("release_eligible")==false&&manifest.at("scope")=="public-reference-catalogs","Manifest scope");
+    Check(IndependentHash(cmake,output/"public.db",root)==manifest.at("sha256"),"Independent database digest");
+    Check(coverage["currencies"]["ids"]==Json::array({1,2})&&coverage["legends"]["skill_ids"]==Json::array({100})&&
+          coverage["legends"]["skills_request_us"]==stamp+5&&coverage["skins"]["ids"]==Json::array({42,43})&&
+          coverage["achievement_groups"]["category_ids"]==Json::array({1})&&coverage["items"]["closed_us"]==stamp+2&&
+          coverage["achievements"]["ids"]==Json::array({1,2}),"Manifest source coverage");
+    {
+        Sql db(output/"public.db");
+        for(const auto& test:fixture.at("sqlChecks")){
+            const auto sql=test.at("sql").get<std::string>();const auto actual=db.Rows(sql);
+            Check(actual==test.at("expected"),sql+"\nExpected "+test.at("expected").dump()+"\nActual "+actual.dump());
+        }
+        const auto metadata=Json::parse(db.Rows("SELECT optional_metadata FROM reference_items WHERE id=6")[0][0].get<std::string>());
+        Check(metadata.at("flags")==rows[5]["flags"]&&metadata.at("game_types")==rows[5]["game_types"],"Item source fields");
+    }
+    Json responses=Json::object();
+    auto bulk=[&](const std::string& path,const Json& index,const Json& definitions,const std::string& version="",bool batched=false){
+        responses[path+version]=index;
+        if(!batched){responses[path+"&ids=all"+version]=definitions;return;}
+        std::vector<uint32_t> sorted=index.get<std::vector<uint32_t>>();std::sort(sorted.begin(),sorted.end());
+        for(size_t start=0;start<sorted.size();start+=200){
+            std::string query;std::set<uint32_t> batch;
+            for(size_t i=start;i<std::min(start+200,sorted.size());++i){
+                if(!query.empty())query+=",";query+=std::to_string(sorted[i]);batch.insert(sorted[i]);
+            }
+            Json result=Json::array();for(const auto& r:definitions)if(batch.count(r.at("id").get<uint32_t>()))result.push_back(r);
+            responses[path+"&ids="+query+version]=result;
+        }
+    };
+    bulk("/v2/items?lang=en",ids,rows,"",true);responses["/v2/commerce/prices"]=records[0]["market"];
+    for(size_t i=3;i<8;++i){
+        const auto& r=records[i];const auto key=r.at("kind").get<std::string>();
+        const auto endpoint=key=="vault"?"wizardsvault/objectives":key;
+        const auto version=key=="legends"?"&v="+plan.at("legend_schema").get<std::string>():
+            key=="professions"?"&v="+plan.at("profession_schema").get<std::string>():"";
+        bulk("/v2/"+endpoint+"?lang=en",r.at("index"),r.at("rows"),version);
+        if(key=="legends")responses["/v2/skills?lang=en&ids=100"]=r.at("skills");
+    }
+    for(const auto& r:additional){
+        const auto key=r.at("kind").get<std::string>();const auto& spec=specs.at(key);
+        const auto path="/v2/"+spec.at("endpoint").get<std::string>()+"?lang=en";
+        const auto version=spec.at("version").get<std::string>();
+        if(key=="homestead_decorations"){
+            Json entries=Json::array();for(int i=1;i<=201;++i)entries.push_back(Change(r.at("rows")[0],"id",i));
+            bulk(path,Range(1,201),entries,version,true);
+        }else bulk(path,r.at("index"),r.at("rows"),version,spec.at("numeric_batches").get<bool>());
+    }
+    for(const auto& r:records)if(r.at("kind")=="reference_batch")
+        bulk("/v2/"+r.at("dataset").get<std::string>()+"?lang=en",r.at("ids"),r.at("rows"),"",true);
+    const auto group=records.back();
+    bulk("/v2/achievements/groups?lang=en",group.at("group_ids"),group.at("groups"));
+    bulk("/v2/achievements/categories?lang=en",group.at("category_ids"),group.at("categories"));
+    const auto replayInput=root/"responses.json";
+    auto replay=[&](const fs::path& dest,const Json& data){
+        Write(replayInput,data.dump());auto r=Invoke(tool,{"--replay",replayInput.u8string(),dest.u8string()});
+        Check(r.code==0,"Replay "+dest.u8string()+": "+r.err);return Read(dest/"manifest.json").at("coverage");
+    };
+    const auto replayCoverage=replay(root/"native-replay",responses);
+    for(const auto& [key,value]:coverage.items())for(const auto* field:{"ids","skill_ids","group_ids","category_ids"})
+        if(value.contains(field))Check(replayCoverage.at(key).at(field)==(key=="homestead_decorations"&&std::string(field)=="ids"?Range(1,201):value.at(field)),"Replay coverage "+key+"/"+field);
+    for(bool bulkUnavailable:{true,false}){
+        auto failed=responses;
+        if(bulkUnavailable)for(const auto* path:{"/v2/items?lang=en","/v2/skills?lang=en","/v2/colors?lang=en"})failed.erase(path);
+        else failed.erase("/v2/commerce/prices");
+        const auto dest=root/(bulkUnavailable?"unavailable-bulk":"unavailable-market");
+        const auto cov=replay(dest,failed);
+        Check(cov["pets"]["complete"]==true&&cov["traits"]["complete"]==true,"Independent catalog lost");
+        if(bulkUnavailable){
+            Check(cov["items"].is_null()&&cov["skills"].is_null()&&cov["colors"].is_null(),"Unavailable index claimed");
+            Expect(dest,"SELECT id FROM reference_skills",Json::parse("[[100]]"));
+        }else{
+            Check(cov["items"]["complete"]==false&&cov["items"]["observed_ids"]==coverage["items"]["observed_ids"],"Market index loss");
+            Expect(dest,"SELECT count(*) FROM commerce_skin_items",Json::parse("[[0]]"));
+        }
+    }
+    {
+        auto data=records;data.back()["category_ids"]=Json::array({1,2});data.back()["categories"]=Json::array({{{"id",2},{"name","Independent"},{"achievements",Json::array()}}});
+        const auto dest=root/"partial-groups";build(dest,data,additional);
+        auto cov=Read(dest/"manifest.json").at("coverage").at("achievement_groups");
+        Check(cov["complete"]==false&&cov["observed_group_ids"]==Json::array({"group"})&&cov["observed_category_ids"]==Json::array({2}),"Partial group evidence");
+        Expect(dest,"SELECT category_id FROM achievement_group_categories",Json::parse("[[1]]"));
+        Expect(dest,"SELECT count(*) FROM reference_freshness WHERE dataset='ach_groups'",Json::parse("[[0]]"));
+    }
+    {
+        auto data=records;data[9]["rows"][0]["name"]="";const auto dest=root/"independent";build(dest,data,additional);
+        Check(Read(dest/"manifest.json")["coverage"]["skills"]["ids"]==Json::array({100,101,102}),"Independent skill index");
+        Expect(dest,"SELECT id FROM reference_skills ORDER BY id",Json::parse("[[100],[101],[102]]"));
+        Expect(dest,"SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100",Json::array({Json::array({stamp+11})}));
+        Expect(dest,"SELECT name FROM reference_skills WHERE id=100",Json::parse("[[\"\"]]"));
+    }
+    std::vector<Json> invalid{
+        WithoutLast(records),Json::array({records[0],Change(records[1],"rows",WithoutLast(rows)),records[2]}),
+        Json::array({records[0],records[1],records[1],records[2]}),Json::array({records[0],records[1],Change(records[2],"index",WithoutLast(ids))}),
+        Append(records,Json::array({records.back()})),records};
+    invalid.back().insert(invalid.back().begin()+10,records[9]);
+    for(size_t i=0;i<invalid.size();++i){const auto dest=root/("invalid"+std::to_string(i));build(dest,invalid[i],additional,false);Check(!fs::exists(dest),"Invalid output retained");}
+    auto wrongAdditional=additional;wrongAdditional[0]["rows"]=Json::object();
+    std::vector<Json> invalidAdditional{WithoutLast(additional),Append(additional,Json::array({additional.back()})),wrongAdditional};
+    for(size_t i=0;i<invalidAdditional.size();++i){const auto dest=root/("invalid-additional"+std::to_string(i));build(dest,records,invalidAdditional[i],false);Check(!fs::exists(dest),"Invalid additional output retained");}
+    {
+        auto extras=additional;auto& mount=extras[1];mount["index"]=Json::array({3,3,4,5});
+        mount["rows"]=Append(Append(mount["rows"],mount["rows"]),Json::array({{{"id",4},{"name","Conflict A"}},{{"id",4},{"name","Conflict B"}},{{"id",5},{"name",42}}}));
+        const auto dest=root/"partial-additional";build(dest,records,extras);
+        auto cov=Read(dest/"manifest.json")["coverage"]["mount_skins"];
+        Check(cov["ids"]==Json::array({3,4,5})&&cov["observed_ids"]==Json::array({3})&&cov["complete"]==false,"Partial duplicate normalization");
+        Expect(dest,"SELECT id FROM public_additional_definitions WHERE dataset='mount_skins'",Json::parse("[[\"3\"]]"));
+        Expect(dest,"SELECT complete FROM public_additional_snapshots WHERE dataset='mount_skins'",Json::parse("[[0]]"));
+        extras=additional;extras[0]={{"kind","mount_types"},{"unavailable",true}};
+        const auto skipped=root/"unavailable-additional";build(skipped,records,extras);
+        Check(Read(skipped/"manifest.json")["coverage"]["mount_types"].is_null(),"Unavailable mount claimed");
+        Expect(skipped,"SELECT count(*) FROM public_additional_snapshots WHERE dataset='mount_types'",Json::parse("[[0]]"));
+    }
+    {
+        auto data=records;data[1]["rows"]=Append(WithoutLast(rows),Json::array({rows[0]}));data[9]["rows"]=WithoutLast(data[9]["rows"]);
+        data[21]["rows"][0]["base_rgb"]=Json::array({1,2,999});
+        const auto dest=root/"partial-base";build(dest,data,additional);auto cov=Read(dest/"manifest.json").at("coverage");
+        for(const auto& [key,absent]:std::map<std::string,int>{{"items",7},{"skills",102},{"colors",0}}){
+            const auto& observed=cov[key]["observed_ids"];
+            Check(cov[key]["complete"]==false&&std::find(observed.begin(),observed.end(),Json(absent))==observed.end(),"Partial base coverage "+key);
+        }
+        Expect(dest,"SELECT count(*) FROM reference_items",Json::parse("[[6]]"));
+        Expect(dest,"SELECT count(*) FROM reference_freshness WHERE dataset IN ('public_item_discovery','public_upgrades','commerce_item_map','public_dyes')",Json::parse("[[0]]"));
+    }
+    {
+        auto data=records;data[3]["index"]=Json::array({1,1,2});data[3]["rows"]=Append(Append(data[3]["rows"],data[3]["rows"]),Json::array({{{"id",2},{"name",nullptr}}}));
+        data[4]["skills"]=Json::array();data[5]["rows"]=WithoutLast(data[5]["rows"]);
+        data[6]["rows"]=Json::array({{{"id",1},{"order",1}},records[6]["rows"][1]});
+        data[7]={{"kind","vault"},{"unavailable",true}};
+        const auto dest=root/"partial-small";build(dest,data,additional);auto cov=Read(dest/"manifest.json").at("coverage");
+        Check(cov["pets"]["observed_ids"]==Json::array({1})&&cov["pets"]["complete"]==false&&
+            cov["legends"]["observed_ids"]==Json::array()&&cov["legends"]["complete"]==false&&
+            cov["professions"]["observed_ids"].size()==8&&cov["professions"]["complete"]==false&&
+            cov["currencies"]["observed_ids"]==Json::array({2})&&cov["currencies"]["complete"]==false&&cov["vault"].is_null(),"Partial small catalog coverage");
+    }
+    // Identical duplicate achievement index IDs are not conflicting definitions.
+    {
+        auto data=records;for(auto& r:data)if(r.value("dataset",std::string{})=="achievements"&&r.contains("index"))r["index"].push_back(1);
+        const auto dest=root/"duplicate-achievement-index";build(dest,data,additional);
+        auto cov=Read(dest/"manifest.json")["coverage"]["achievements"];
+        Check(cov["complete"]==true&&cov["ids"]==Json::array({1,2}),"Duplicate achievement index lost coverage");
+    }
+    // Valid -1 sentinel and valid independent row survive a malformed optional field.
+    {
+        auto data=records;for(auto& r:data)if(r.value("dataset",std::string{})=="achievements"){
+            if(r.at("kind")=="reference_batch"){r["ids"].push_back(3);auto bad=r["rows"][0];bad["id"]=3;bad["point_cap"]=-2;r["rows"].push_back(bad);}
+            else r["index"].push_back(3);
+        }
+        const auto dest=root/"partial-achievements";const auto result=build(dest,data,additional);auto cov=Read(dest/"manifest.json")["coverage"]["achievements"];
+        Check(result.err.find("Seed coverage achievements: 2/3 partial")!=std::string::npos&&result.err.find("Seed catalog totals: 33 complete, 1 partial, 0 unavailable")!=std::string::npos,"Partial coverage report");
+        Check(cov["complete"]==false&&cov["observed_ids"]==Json::array({1,2}),"Achievement per-ID isolation");
+        Expect(dest,"SELECT id,point_cap FROM achievement_definitions ORDER BY id",Json::parse("[[1,-1],[2,null]]"));
+        Expect(dest,"SELECT count(*) FROM reference_freshness WHERE dataset='ach_name_index_verified'",Json::parse("[[0]]"));
+    }
+    auto verify=[&](const fs::path& dir,std::vector<std::string> tail={}){
+        std::vector<std::string> args{"--verify",(dir/"public.db").u8string(),(dir/"manifest.json").u8string()};
+        args.insert(args.end(),tail.begin(),tail.end());return Invoke(tool,args);
+    };
+    // One observation stream produces two independently admitted Rev 1 profiles.
+    build(root/"pair-input",records,additional);
+    const auto pair=root/"pair";
+    const auto pairResult=Invoke(tool,{"--from-observations-pair",observationFile.u8string(),pair.u8string()});
+    Check(pairResult.code==0,pairResult.err);
+    const auto full=pair/"full",standard=pair/"standard";
+    Check(verify(full).code==0&&verify(standard).code==0,"Paired seed verification");
+    const auto fm=Read(full/"manifest.json"),sm=Read(standard/"manifest.json");
+    Check(sm.at("scope")=="public-reference-catalogs-standard"&&fm.at("observations_sha256")==sm.at("observations_sha256"),"Seed profile provenance");
+    Check(pairResult.err.find("20 excluded")!=std::string::npos,"Standard exclusion report");
+    size_t excluded=0;
+    for(const auto& [key,value]:fm.at("coverage").items()){
+        const auto& sv=sm.at("coverage").at(key);
+        if(sv==Json{{"excluded",true}})++excluded;
+        else Check(sv==value,"Base coverage drift: "+key);
+    }
+    Check(excluded==20,"Standard catalog exclusion count");
+    {
+        Sql f(full/"public.db"),sdb(standard/"public.db");
+        Check(sdb.Rows("SELECT count(*) FROM public_additional_snapshots")==Json::parse("[[0]]")&&
+              sdb.Rows("SELECT count(*) FROM public_additional_definitions")==Json::parse("[[0]]")&&
+              sdb.Rows("SELECT count(*) FROM public_additional_values")==Json::parse("[[0]]"),"Standard additional rows retained");
+        for(const auto* sql:{"SELECT * FROM sqlite_schema ORDER BY name","SELECT * FROM reference_items ORDER BY id","SELECT * FROM reference_skills ORDER BY id","SELECT * FROM achievement_definitions ORDER BY id"})
+            Check(f.Rows(sql)==sdb.Rows(sql),"Paired base/schema parity");
+    }
+    const auto falseStandard=root/"false-standard";fs::copy(full,falseStandard,fs::copy_options::recursive);
+    auto mislabeled=sm;mislabeled["sha256"]=fm.at("sha256");mislabeled["bytes"]=fm.at("bytes");
+    Write(falseStandard/"manifest.json",mislabeled.dump());
+    Check(verify(falseStandard).code!=0,"Excluded rows admitted");
+    // Both profiles must install from only the SQLite file, byte-for-byte.
+    for(const auto& candidate:{full,standard}){
+        const auto home=root/(std::string("install-")+candidate.filename().u8string());
+        fs::create_directories(home/"public-seed");
+        fs::copy_file(candidate/"public.db",home/"public-seed"/"public.db");
+        const auto sourceHash=IndependentHash(cmake,candidate/"public.db",root);
+        Check(InstallSuppliedSeed(home)==InstallResult::Installed,"Standalone first-install adoption");
+        const auto installed=home/"cache"/"public.db";
+        Check(IndependentHash(cmake,installed,root)==sourceHash,"Installed seed bytes or timestamps changed");
+        Check(!fs::exists(home/"public-seed")&&!fs::exists(home/"cache"/"public-seed-retained"),"Unexpected retained copy or sidecar");
+        fs::create_directories(home/"public-seed");
+        fs::copy_file(full/"public.db",home/"public-seed"/"public.db");
+        Check(InstallSuppliedSeed(home)==InstallResult::Existing&&IndependentHash(cmake,installed,root)==sourceHash,"Existing cache overwritten");
+        Check(fs::exists(home/"public-seed"/"public.db"),"Unused supplied seed consumed");
+        Database::Connection db(installed.u8string(),Database::Connection::OpenMode::Existing,{},Database::Connection::JournalMode::Wal,Database::Connection::SyncMode::Normal);
+        db.Verify();
+    }
+    const auto empty=root/"no-seed";
+    Check(InstallSuppliedSeed(empty)==InstallResult::Absent&&!fs::exists(empty/"cache"/"public.db"),"Absent seed must allow owner creation");
+    const auto invalidInstall=root/"invalid-install";
+    fs::create_directories(invalidInstall/"public-seed");
+    Write(invalidInstall/"public-seed"/"public.db","not sqlite");
+    Check(InstallSuppliedSeed(invalidInstall)==InstallResult::Rejected&&!fs::exists(invalidInstall/"cache"/"public.db"),"Invalid seed installed");
+    Check(fs::is_empty(invalidInstall/"cache"),"Failed stage retained");
+    const auto interrupted=root/"cancel-install";
+    fs::create_directories(interrupted/"public-seed");
+    fs::copy_file(full/"public.db",interrupted/"public-seed"/"public.db");
+    unsigned checks=0;const SeedCancellation stop{[](void* p)noexcept{return ++*static_cast<unsigned*>(p)>=3;},&checks};
+    Check(InstallSuppliedSeed(interrupted,stop)==InstallResult::Rejected&&!fs::exists(interrupted/"cache"/"public.db")&&fs::exists(interrupted/"public-seed"/"public.db"),"Cancelled seed installation");
+    size_t n=0;
+    for(const auto& mutation:fixture.at("hostile")){
+        const auto sql=mutation.get<std::string>();const auto dest=root/("hostile"+std::to_string(n++));
+        fs::copy(output,dest,fs::copy_options::recursive);
+        {Sql db(dest/"public.db",true);db.Exec(sql);}
+        auto m=manifest;m["bytes"]=fs::file_size(dest/"public.db");m["sha256"]=IndependentHash(cmake,dest/"public.db",root);
+        Write(dest/"manifest.json",m.dump());Check(verify(dest).code!=0,"Hostile candidate accepted: "+sql);
+    }
+    const auto source=output/"public.db",sourceManifest=output/"manifest.json";
+    const auto manifestHash=IndependentHash(cmake,sourceManifest,root);
+    Check(Invoke(tool,{"--verify-db",source.u8string()}).code==0,"Standalone verification failed");
+    Check(Invoke(tool,{"--verify-db",(invalidInstall/"public-seed"/"public.db").u8string()}).code!=0,"Invalid SQLite admitted");
+    const auto foreign=root/"foreign.db";fs::copy_file(source,foreign);
+    {Sql db(foreign,true);db.Exec("PRAGMA application_id=0");}
+    Check(Invoke(tool,{"--verify-db",foreign.u8string()}).code!=0,"Foreign SQLite admitted");
+    const auto checksum=Invoke(tool,{"--checksum-selftest"});Check(checksum.code==0,checksum.err);
+    auto trusted=verify(output,{manifestHash});Check(trusted.code==0,trusted.err);
+    for(const auto& bad:{std::string(64,'0'),std::string{}})Check(verify(output,{bad}).code!=0,"Invalid trust accepted");
+    const auto badChecksum=root/"bad-checksum";fs::copy(output,badChecksum,fs::copy_options::recursive);
+    auto m=manifest;m["sha256"]=std::string(64,'0');Write(badChecksum/"manifest.json",m.dump());
+    const auto rejected=verify(badChecksum);Check(rejected.code!=0&&rejected.err.find("checksum mismatch")!=std::string::npos,"Bad checksum accepted or not diagnosed");
+    build(output,records,additional,false);Check(fs::exists(source),"Existing output removed");
+    std::cout<<"Native seed regression: "<<fixture.at("sqlChecks").size()<<" SQL assertions, "<<n<<" hostile mutations and acquisition/recovery cases passed\n";
+}
+}

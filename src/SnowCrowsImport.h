@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "AscendedStatNames.h"
+#include "ChatLink.h"
 
 namespace AlterEgo {
 namespace SnowCrows {
@@ -39,13 +40,31 @@ struct Page {
     std::string importWarning; // Non-fatal source gaps; do not fabricate unspecified values.
     std::array<Spec, 3> specs;
     std::array<uint32_t, 5> skills{};
+    // Snow Crows Revenant main embed publishes two invocation skill IDs,
+    // not the heal/utility/elite bar or necessarily active/inactive order.
+    std::array<uint32_t,2> legendInvocationSkills{};
     std::map<std::string, Gear> gear;
     uint32_t relicId = 0;
     std::string relicName;
     uint32_t runeId = 0;
+    bool uniformRunePublished=false; // true only for an explicit global rune recommendation
     std::vector<InfusionTotal> infusions;
 };
 
+// Shared provider completeness policy: exact required slots, never a
+// count that can be satisfied by extra weapon or duplicate slot entries.
+// MetaBattle also requires the displayed stat name; Snow Crows retains
+// its existing missing-name tolerance.
+inline std::vector<std::string> MissingRequiredGear(const Page& page,bool requireStatName=false){
+    std::vector<std::string> missing;
+    for(const char* slot:{"Helm","Shoulders","Coat","Gloves","Leggings","Boots",
+                          "Backpack","Accessory1","Accessory2","Amulet","Ring1","Ring2"}){
+        const auto it=page.gear.find(slot);
+        if(it==page.gear.end()||!it->second.itemId||(requireStatName&&it->second.statName.empty()))
+            missing.emplace_back(slot);
+    }
+    return missing;
+}
 inline std::string NormalizeUrl(std::string url) {
     const auto begin = url.find_first_not_of(" \t\r\n");
     if (begin == std::string::npos) return {};
@@ -110,6 +129,30 @@ inline std::vector<uint32_t> Ids(const std::string& csv) {
     }
     return result;
 }
+// Keep positional zero placeholders; compressed lists cannot identify skill slots.
+inline std::vector<uint32_t> PositionalIds(const std::string& csv) {
+    if(csv.empty())return {};
+    std::vector<uint32_t> result;
+    size_t begin=0;
+    for(;;){
+        const auto end=csv.find(',',begin);
+        const auto token=csv.substr(begin,end==std::string::npos?end:end-begin);
+        if(token.empty()||token.find_first_not_of("0123456789")!=std::string::npos)return {};
+        auto id=Unsigned(token);if(!id&&token!="0")return {};
+        result.push_back(id);
+        if(end==std::string::npos)break;
+        begin=end+1;
+    }
+    return result;
+}
+inline bool CompletePublishedRevenantTemplate(const Page& page){
+    DecodedBuildLink link{};
+    if(page.profession!="Revenant"||!ChatLink::DecodeBuild(page.templateCode,link)||
+       link.profession!=PROF_REVENANT||!link.active_palettes_known||!link.companion_choices_known)
+        return false;
+    return link.legends[0]&&link.legends[1]&&link.legends[0]!=link.legends[1]&&
+        std::all_of(std::begin(link.terrestrial_skills),std::end(link.terrestrial_skills),[](uint16_t id){return id!=0;});
+}
 inline bool Parse(const std::string& url, const std::string& html, Page& out, std::string& error) {
     error.clear();
     const std::string normalized = NormalizeUrl(url);
@@ -140,18 +183,40 @@ inline bool Parse(const std::string& url, const std::string& html, Page& out, st
     if (gearAt == std::string::npos || skillsAt == std::string::npos || skillsAt <= gearAt) {
         error = "Snow Crows equipment or build section was not found."; return false;
     }
+    // A unique code in the guide header may be a published template.
+    // Never select a rotation/example link from the body; the common
+    // provider patch verifies the decoded profession and field presence.
+    const std::string header=html.substr(0,gearAt);
+    const std::regex templateRe(R"SC(\[&(?:amp;)?[A-Za-z0-9+/=]{4,256}\])SC");
+    for(std::sregex_iterator i(header.begin(),header.end(),templateRe),end;i!=end;++i){
+        const auto candidate=Decode(i->str());
+        if(!parsed.templateCode.empty()&&parsed.templateCode!=candidate){
+            parsed.templateCode.clear();break;
+        }
+        parsed.templateCode=candidate;
+    }
     const std::string gearHtml = html.substr(gearAt, skillsAt - gearAt);
     const std::string skillsHtml = html.substr(skillsAt);
     parsed.skills = {};
-    auto skillIds = Ids(Match(skillsHtml, R"SC(data-armory-embed="skills"\s+data-armory-ids="([0-9,]+)")SC"));
-    if (skillIds.size() == 5)
-        std::copy(skillIds.begin(), skillIds.end(), parsed.skills.begin());
+    auto skillIds = PositionalIds(Match(skillsHtml, R"SC(data-armory-embed="skills"\s+data-armory-ids="([0-9,]+)")SC"));
+    bool skillLayoutComplete=skillIds.size()==5&&
+        std::all_of(skillIds.begin(),skillIds.end(),[](auto id){return id!=0;});
+    if(skillLayoutComplete)
+        std::copy(skillIds.begin(),skillIds.end(),parsed.skills.begin());
+    else if(skillIds.size()==2&&skillIds[0]&&skillIds[1]&&skillIds[0]!=skillIds[1]&&
+            CompletePublishedRevenantTemplate(parsed)){
+        // Real Power Conduit markup uses this layout. The native packet
+        // supplies exact positional companion/palette evidence; the two
+        // published IDs are independent non-positional corroboration.
+        std::copy(skillIds.begin(),skillIds.end(),parsed.legendInvocationSkills.begin());
+        skillLayoutComplete=true;
+    }
 
     const std::regex specsRe(R"SC(data-armory-embed="specializations"\s+data-armory-ids="([0-9]+)"\s+data-armory-[0-9]+-traits="([0-9,]*)")SC", std::regex::icase);
     size_t specIndex = 0;
     for (std::sregex_iterator i(skillsHtml.begin(), skillsHtml.end(), specsRe), end; i != end && specIndex < 3; ++i) {
         parsed.specs[specIndex].id = Unsigned((*i)[1].str());
-        parsed.specs[specIndex].traits = Ids((*i)[2].str());
+        parsed.specs[specIndex].traits = PositionalIds((*i)[2].str());
         ++specIndex;
     }
 
@@ -226,9 +291,21 @@ inline bool Parse(const std::string& url, const std::string& html, Page& out, st
     }
     int totalInfusions = 0;
     for (const auto& inf : parsed.infusions) totalInfusions += inf.count;
-    if (parsed.name.empty() || parsed.gear.size() < 12 || parsed.relicId == 0 ||
-        specIndex != 3 || skillIds.size() != 5 || totalInfusions == 0 || totalInfusions > 25) {
-        error = "Incomplete Snow Crows build: expected equipment, relic, skills, and three trait lines.";
+    const auto missingGear=MissingRequiredGear(parsed);
+    if (parsed.name.empty() || !missingGear.empty() || parsed.relicId == 0 ||
+        specIndex != 3 || !skillLayoutComplete || totalInfusions == 0 || totalInfusions > 25) {
+        error = "Incomplete Snow Crows build (missing or invalid:";
+        if(parsed.name.empty())error+=" name";
+        if(!missingGear.empty()){
+            error+=" equipment [";
+            for(size_t i=0;i<missingGear.size();++i){if(i)error+=", ";error+=missingGear[i];}
+            error+="]";
+        }
+        if(!parsed.relicId)error+=" relic";
+        if(specIndex!=3)error+=" specializations";
+        if(!skillLayoutComplete)error+=" skills";
+        if(totalInfusions==0||totalInfusions>25)error+=" infusions";
+        error+=").";
         return false;
     }
     out = std::move(parsed);

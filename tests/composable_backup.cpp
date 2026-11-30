@@ -1,3 +1,4 @@
+#include "ScratchDirectory.h"
 #include "../src/LibraryBackup.h"
 
 #include <cassert>
@@ -19,8 +20,8 @@ static void Put(const fs::path& path, const std::string& bytes) {
     assert(out.good());
 }
 int case_composable_backup(int, char**) {
-    const fs::path base = fs::temp_directory_path() / "ae_composable_backup_test";
-    fs::remove_all(base);
+    TestSupport::ScratchDirectory scratch("ae-composable-backup");
+    const auto& base=scratch.dir;
     const fs::path source = base / "source", destination = base / "dest";
     fs::create_directories(source);
     fs::create_directories(destination);
@@ -53,7 +54,7 @@ int case_composable_backup(int, char**) {
     assert(!package.files.count("build_library.json"));
     assert(package.buildCount == 2);
 
-    // A standalone JSON export still preserves the old build-library format.
+    // A standalone JSON export preserves the current portable graph.
     assert(Export(source.u8string(), Builds,
                   (base / "standalone.json").u8string(), false, error));
     Package standalone;
@@ -94,7 +95,7 @@ int case_composable_backup(int, char**) {
     assert(combined.loadouts.size() == 2);
     assert(Composable::FindLoadout(combined,"one")->fashion_id == "fashion-reference");
 
-    // Legacy JSON imports are upgraded to v3, not written behind its back.
+    // Supported original-v2 JSON is imported into the current native graph.
     const Json older = Json::parse(R"({"builds":[
        {"id":"old","name":"Old format","profession":"Mesmer"}
     ]})");
@@ -119,6 +120,5 @@ int case_composable_backup(int, char**) {
     assert(!ReadPackage(badZip,invalidPackage,error));
 
     store.Close();
-    fs::remove_all(base);
     return 0;
 }
