@@ -16,9 +16,9 @@ inline const Rules& Fields(const std::string& d){
     static const Rules types{{"guid",Shape::Text},{"name",Shape::Text},{"default_skin",Shape::Number},{"skills",Shape::Skills},{"skins",Shape::Numbers}};
     static const Rules skins{{"name",Shape::Text},{"mount",Shape::Text},{"mount_guid",Shape::Text},{"icon",Shape::Text},{"dye_slots",Shape::Dyes}};
     static const Rules gliders{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"unlock_items",Shape::Numbers},{"default_dyes",Shape::Numbers}};
-    static const Rules minis{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"item_id",Shape::Number}};
+    static const Rules minis{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"item_id",Shape::Number},{"unlock",Shape::Text}};
     static const Rules outfits{{"name",Shape::Text},{"icon",Shape::Text},{"unlock_items",Shape::Numbers}};
-    static const Rules titles{{"name",Shape::Text},{"achievement",Shape::Number},{"achievements",Shape::Numbers}};
+    static const Rules titles{{"name",Shape::Text},{"achievement",Shape::Number},{"achievements",Shape::Numbers},{"ap_required",Shape::Number}};
     static const Rules novelties{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"slot",Shape::Text},{"unlock_item",Shape::Numbers}};
     static const Rules jadebots{{"name",Shape::Text},{"description",Shape::Text},{"unlock_item",Shape::Number}};
     static const Rules skiffs{{"name",Shape::Text},{"icon",Shape::Text},{"dye_slots",Shape::Dyes}};

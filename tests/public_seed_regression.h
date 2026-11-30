@@ -130,7 +130,10 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         return r;
     };
     const auto output=root/"valid";
-    build(output,records,additional);
+    const auto initial=build(output,records,additional);
+    Check(initial.err.find("Seed coverage achievements: 2/2 complete")!=std::string::npos&&
+          initial.err.find("Seed coverage achievement_groups: groups 1/1, categories 1/1 complete")!=std::string::npos&&
+          initial.err.find("Seed catalog totals: 34 complete, 0 partial, 0 unavailable")!=std::string::npos,"Verified coverage report");
     const auto manifest=Read(output/"manifest.json"),coverage=manifest.at("coverage");
     Check(manifest.at("release_eligible")==false&&manifest.at("scope")=="public-reference-catalogs","Manifest scope");
     Check(IndependentHash(cmake,output/"public.db",root)==manifest.at("sha256"),"Independent database digest");
@@ -279,7 +282,8 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             if(r.at("kind")=="reference_batch"){r["ids"].push_back(3);auto bad=r["rows"][0];bad["id"]=3;bad["point_cap"]=-2;r["rows"].push_back(bad);}
             else r["index"].push_back(3);
         }
-        const auto dest=root/"partial-achievements";build(dest,data,additional);auto cov=Read(dest/"manifest.json")["coverage"]["achievements"];
+        const auto dest=root/"partial-achievements";const auto result=build(dest,data,additional);auto cov=Read(dest/"manifest.json")["coverage"]["achievements"];
+        Check(result.err.find("Seed coverage achievements: 2/3 partial")!=std::string::npos&&result.err.find("Seed catalog totals: 33 complete, 1 partial, 0 unavailable")!=std::string::npos,"Partial coverage report");
         Check(cov["complete"]==false&&cov["observed_ids"]==Json::array({1,2}),"Achievement per-ID isolation");
         Expect(dest,"SELECT id,point_cap FROM achievement_definitions ORDER BY id",Json::parse("[[1,-1],[2,null]]"));
         Expect(dest,"SELECT count(*) FROM reference_freshness WHERE dataset='ach_name_index_verified'",Json::parse("[[0]]"));

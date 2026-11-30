@@ -160,6 +160,25 @@ inline void ReadSeedObservations(const fs::path& input,SeedBuilder& sink){
     while(std::getline(in,line))sink.Store(Untrusted::Parse(line,Untrusted::PublicApi));
     RequireSeed(in.eof()&&!in.bad(),"Cannot read seed observations");
 }
+// Report only verified manifest evidence, not raw payloads or private data.
+// A structurally valid partial candidate is not a complete catalog.
+inline void ReportCoverage(std::ostream& out,const Json& coverage){
+    size_t complete=0,partial=0,unavailable=0;
+    for(const auto& [key,entry]:coverage.items()){
+        out<<"Seed coverage "<<key<<": ";
+        if(entry.is_null()){++unavailable;out<<"unavailable\n";continue;}
+        const bool full=entry.at("complete").get<bool>();
+        if(full)++complete;else ++partial;
+        if(key=="achievement_groups"){
+            out<<"groups "<<entry.at("observed_group_ids").size()<<"/"<<entry.at("group_ids").size()
+                <<", categories "<<entry.at("observed_category_ids").size()<<"/"<<entry.at("category_ids").size();
+        }else{
+            out<<entry.at("observed_ids").size()<<"/"<<entry.at("ids").size();
+        }
+        out<<(full?" complete":" partial")<<"\n";
+    }
+    out<<"Seed catalog totals: "<<complete<<" complete, "<<partial<<" partial, "<<unavailable<<" unavailable\n";
+}
 template<class Generate>
 void BuildCandidate(const fs::path& output,Generate generate){
     RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
@@ -185,6 +204,7 @@ void BuildCandidate(const fs::path& output,Generate generate){
     VerifyCandidateFile(db,manifest);
     RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
     fs::rename(stage,output);
+    ReportCoverage(std::cerr,m.at("coverage"));
     std::cerr<<"Verified candidate SHA-256: "<<m.at("sha256")<<"\nVerified standalone bytes: "<<bytes<<"\n";
 }
 }

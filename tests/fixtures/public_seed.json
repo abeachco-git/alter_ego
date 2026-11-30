@@ -4124,7 +4124,8 @@
           "name": "Mini",
           "icon": "",
           "order": 1,
-          "item_id": 7
+          "item_id": 7,
+          "unlock": "<c=@reminder>This miniature can be found inside Black Lion Chests.</c>"
         }
       ]
     },
@@ -4157,7 +4158,8 @@
           "achievements": [
             11,
             12
-          ]
+          ],
+          "ap_required": 5000
         }
       ]
     },
@@ -5232,6 +5234,22 @@
       "expected": [
         [
           1700000000
+        ]
+      ]
+    },
+    {
+      "sql": "SELECT text_value FROM public_additional_values WHERE dataset='minis' AND field='unlock'",
+      "expected": [
+        [
+          "<c=@reminder>This miniature can be found inside Black Lion Chests.</c>"
+        ]
+      ]
+    },
+    {
+      "sql": "SELECT number_value FROM public_additional_values WHERE dataset='titles' AND field='ap_required'",
+      "expected": [
+        [
+          5000
         ]
       ]
     }
