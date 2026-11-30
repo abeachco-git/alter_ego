@@ -112,6 +112,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "ComponentBrowseCore.h"
 #include <climits>
 namespace AlterEgo::LibraryView {
+using FashionAction=AlterEgo::FashionView::FashionAction;
 BrowseState& Browse(){static BrowseState state;return state;}
 // Strip GW2 markup tags from description text
 // Converts <br> to newline, removes <c=@...> and </c> tags
