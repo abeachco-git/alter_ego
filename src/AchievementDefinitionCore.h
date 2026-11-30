@@ -2,6 +2,7 @@
 #include "AchievementNamesCore.h"
 #include <memory>
 #include <limits>
+#include <optional>
 #include "ReferenceExtras.h"
 namespace AlterEgo::AchievementDefinitions {
 using Json=nlohmann::json;
@@ -10,6 +11,13 @@ struct Bit {
     uint32_t item_id=0;
     std::string text;
 };
+struct Tier { int count=0,points=0; };
+struct Reward {
+    std::string type;
+    std::optional<uint32_t> id;
+    std::optional<int> count;
+    std::optional<std::string> region;
+};
 struct Definition {
     uint32_t id=0;
     std::string name,description,requirement,icon_url,type;
@@ -17,6 +25,10 @@ struct Definition {
     int max_count=0,total_ap=0;
     std::vector<Bit> bits;
     std::vector<uint32_t> prerequisites;
+    std::optional<std::string> locked_text;
+    std::optional<int> point_cap;
+    std::optional<std::vector<Tier>> tiers;
+    std::optional<std::vector<Reward>> rewards;
 };
 using Ptr=std::shared_ptr<const Definition>;
 inline int Nonnegative(const Json& value){
@@ -64,6 +76,25 @@ inline Bit DisplayBit(const Json& row){
     if(row.contains("text")&&!row.at("text").is_null())b.text=row.at("text").get<std::string>();
     return b;
 }
+inline Json ExtraFields(const Json& row);
+inline void ApplyDetails(Definition& d,const Json& extras){
+    if(extras.contains("locked_text"))d.locked_text=extras.at("locked_text").get<std::string>();
+    if(extras.contains("point_cap"))d.point_cap=extras.at("point_cap").get<int>();
+    if(extras.contains("tiers")){
+        d.tiers.emplace();
+        for(const auto& t:extras.at("tiers"))d.tiers->push_back({t.at("count").get<int>(),t.at("points").get<int>()});
+    }
+    if(extras.contains("rewards")){
+        d.rewards.emplace();
+        for(const auto& v:extras.at("rewards")){
+            Reward reward;reward.type=v.at("type").get<std::string>();
+            if(v.contains("id"))reward.id=v.at("id").get<uint32_t>();
+            if(v.contains("count"))reward.count=v.at("count").get<int>();
+            if(v.contains("region"))reward.region=v.at("region").get<std::string>();
+            d.rewards->push_back(std::move(reward));
+        }
+    }
+}
 inline Definition ParseApi(const Json& row){
     Definition d;
     d.id=AchievementNames::Id(row.at("id"));d.name=row.at("name").get<std::string>();
@@ -88,10 +119,10 @@ inline Definition ParseApi(const Json& row){
             throw std::runtime_error("Invalid achievement tiers");
         d.max_count=count;d.total_ap+=points;
     }
+    ApplyDetails(d,ExtraFields(row));
     return d;
 }
-// Preserve the source definition's additional known fields without adding
-// unused data to the long-lived presentation Definition.
+// Preserve the complete validated source observation independently of display.
 inline Json ExtraFields(const Json& row){
     Json out=Json::object();
     if(row.contains("locked_text")){
@@ -127,6 +158,28 @@ inline Json ExtraFields(const Json& row){
         }
     }
     return out;
+}
+// SQL projection uses normalized bit keys and retains the same validated
+// optional details as the live observation. No render-time database access.
+inline Definition DecodeStored(const Json& row){
+    Definition d;
+    d.id=AchievementNames::Id(row.at("id"));
+    d.name=row.at("name").get<std::string>();
+    d.description=row.at("description").get<std::string>();
+    d.requirement=row.at("requirement").get<std::string>();
+    d.icon_url=row.at("icon_url").get<std::string>();
+    d.type=row.at("type").get<std::string>();
+    d.flags=row.at("flags").get<std::vector<std::string>>();
+    d.max_count=Nonnegative(row.at("max_count"));
+    d.total_ap=Nonnegative(row.at("total_ap"));
+    d.prerequisites=row.at("prerequisites").get<std::vector<uint32_t>>();
+    if(row.contains("bits")&&row.at("bits").is_array())
+        for(const auto& bit:ProjectBits(row.at("bits"),false))d.bits.push_back(DisplayBit(bit));
+    ApplyDetails(d,ExtraFields(row));
+    return d;
+}
+inline bool HasFlag(const Definition& d,const std::string& flag){
+    return std::find(d.flags.begin(),d.flags.end(),flag)!=d.flags.end();
 }
 inline Json Encode(const Definition& d){
     Json bits=Json::array();

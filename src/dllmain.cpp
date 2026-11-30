@@ -2129,26 +2129,7 @@ static void LoadAchDefCache() {
         std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
         ++g_AchCatalogGeneration;
         for (auto& [key, dj] : j.items()) {
-            AchDef d;
-            d.id = dj.value("id", 0u);
-            d.name = dj.value("name", "");
-            d.description = dj.value("description", "");
-            d.requirement = dj.value("requirement", "");
-            d.icon_url = dj.value("icon_url", "");
-            d.type = dj.value("type", "");
-            if (dj.contains("flags") && dj["flags"].is_array()) {
-                for (const auto& f : dj["flags"]) d.flags.push_back(f.get<std::string>());
-            }
-            d.max_count = dj.value("max_count", 0);
-            d.total_ap = dj.value("total_ap", 0);
-            if (dj.contains("prerequisites") && dj["prerequisites"].is_array()) {
-                for (const auto& p : dj["prerequisites"]) d.prerequisites.push_back(p.get<uint32_t>());
-            }
-            if (dj.contains("bits") && dj["bits"].is_array()) {
-                for (const auto& bj : dj["bits"]) {
-                    d.bits.push_back(AlterEgo::AchievementDefinitions::DisplayBit(bj));
-                }
-            }
+            auto d=AlterEgo::AchievementDefinitions::DecodeStored(dj);
             if (d.id > 0) g_AchDefs[d.id] = std::make_shared<const AchDef>(std::move(d));
         }
     } catch (...) {}
@@ -14792,7 +14773,7 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
 
     ImGui::PushID((int)achId);
 
-    bool hasBits = !def.bits.empty() && !done;
+    const bool hasBits = !def.bits.empty();
     bool expanded = g_AchExpandedInList.count(achId) > 0;
     bool pinned = IsAchPinned(achId);
     bool inProgress = !done && current > 0 && max > 0;
@@ -14820,7 +14801,7 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
 
     AchievementNameContextMenu(def.name);
 
-    if (rowClicked && hasBits) {
+    if (rowClicked) {
         if (expanded) g_AchExpandedInList.erase(achId);
         else g_AchExpandedInList.insert(achId);
     }
@@ -14878,7 +14859,9 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
     // The title conveys remaining work; pin state is shown by the
     // independent gold pin button, not by overriding completion colors.
     // Always reserve the status-mark gutter. Text positions must not shift.
-    float titleX = cmin.x + padX + 10.0f;
+    AlterEgo::UI::DrawDisclosureChevron(dl,ImVec2(cmin.x+24.f,midY),expanded,
+        AlterEgo::CompletionTheme::Text(done));
+    float titleX = cmin.x + padX + 24.0f;
     float titleEndX = rightX - 8.0f;
     const ImU32 titleCol = AlterEgo::CompletionTheme::Text(done);
     const auto displayName=AlterEgo::AchievementNames::DisplayName(achId,def.name);
@@ -14920,12 +14903,88 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
     // Restore cursor to below the row
     ImGui::SetCursorScreenPos(ImVec2(cmin.x, cmax.y + 2.0f));
 
-    // Expanded bits (sub-objectives) — shown when clicked
+    // Details are opt-in and use existing wrapped text, metadata colors,
+    // entity context actions and guarded navigation; compact rows stay compact.
+    if(expanded){
+        ImGui::Indent(16.f);
+        const auto description=StripGW2Markup(def.description);
+        const auto requirement=StripGW2Markup(def.requirement);
+        if(!description.empty())ImGui::TextWrapped("%s",description.c_str());
+        if(!requirement.empty()&&requirement!=description)ImGui::TextWrapped("%s",requirement.c_str());
+        using namespace AlterEgo;
+        if(progIt!=frame.progress->end()&&progIt->second.sourceFields&&
+           (*progIt->second.sourceFields&Cache::AchievementProgress::Unlocked)&&!progIt->second.unlocked){
+            ImGui::TextColored(UI::TooltipTitle,"Locked");
+            if(def.locked_text&&!def.locked_text->empty())ImGui::TextWrapped("%s",StripGW2Markup(*def.locked_text).c_str());
+        }else if(def.locked_text&&!def.locked_text->empty()&&
+                 (progIt==frame.progress->end()||!progIt->second.sourceFields||
+                  !(*progIt->second.sourceFields&Cache::AchievementProgress::Unlocked))){
+            ImGui::TextDisabled("Unlock condition");
+            ImGui::TextWrapped("%s",StripGW2Markup(*def.locked_text).c_str());
+        }
+        if(!def.prerequisites.empty()){
+            ImGui::TextDisabled("Prerequisites");
+            int ordinal=0;
+            for(auto prerequisite:def.prerequisites){
+                ImGui::PushID(ordinal++);
+                const auto named=frame.catalog->names.find(prerequisite);
+                const auto name=AchievementNames::DisplayName(prerequisite,named==frame.catalog->names.end()?std::string{}:named->second);
+                const auto p=frame.progress->find(prerequisite);
+                const bool complete=p!=frame.progress->end()&&p->second.done;
+                const std::string label=(complete?"[x] ":p==frame.progress->end()?"[?] ":"[ ] ")+name+"###prerequisite";
+                if(ImGui::Selectable(label.c_str()))NavigateToAchievement(frame,prerequisite);
+                AchievementNameContextMenu(named==frame.catalog->names.end()?std::string{}:named->second);
+                ImGui::PopID();
+            }
+        }
+        if(def.tiers&&!def.tiers->empty()){
+            ImGui::TextDisabled("Achievement tiers");
+            for(const auto& tier:*def.tiers){
+                const bool known=progIt!=frame.progress->end();
+                const bool reached=done||(known&&current>=tier.count);
+                ImGui::TextColored(CompletionTheme::TextColor(reached),"%s %d  /  %d AP",reached?"[x]":known?"[ ]":"[?]",tier.count,tier.points);
+            }
+        }
+        if(AchievementDefinitions::HasFlag(def,"Repeatable")){
+            ImGui::TextDisabled("Repeatable");
+            if(progIt!=frame.progress->end()&&progIt->second.sourceFields&&
+               (*progIt->second.sourceFields&Cache::AchievementProgress::Repeated))
+                ImGui::Text("Repetitions: %d",progIt->second.repeated);
+            if(def.point_cap&&*def.point_cap>=0)ImGui::Text("Point cap: %d AP",*def.point_cap);
+        }
+        if(def.rewards&&!def.rewards->empty()){
+            ImGui::TextDisabled("Rewards");
+            int ordinal=0;
+            for(const auto& reward:*def.rewards){
+                ImGui::PushID(ordinal++);
+                std::string label=reward.type;
+                if(reward.type=="Item"&&reward.id){
+                    auto item=GW2API::GetItemInfo(*reward.id);
+                    const auto name=item?item->name:std::string{};
+                    label=name.empty()?"Item #"+std::to_string(*reward.id):name;
+                    if(reward.count)label+=" x"+std::to_string(*reward.count);
+                    ImGui::TextColored(item?GetRarityColor(item->rarity):UI::TooltipBody,"%s",label.c_str());
+                    if(item&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*item);
+                    UI::EntityContext("##reward",[&]{ReferenceEntityActions(name,LINK_ITEM,*reward.id);});
+                }else{
+                    if(reward.type=="Mastery")label="Mastery Point";
+                    if(reward.region&&!reward.region->empty())label+=" ("+*reward.region+")";
+                    if(reward.id)label+=" #"+std::to_string(*reward.id);
+                    if(reward.count)label+=" x"+std::to_string(*reward.count);
+                    ImGui::TextWrapped("%s",label.c_str());
+                }
+                ImGui::PopID();
+            }
+        }
+        if(hasBits)ImGui::TextDisabled("Objectives");
+        ImGui::Unindent(16.f);
+    }
+    // Expanded bits retain exact stored ordinals, including completed collections.
     if (hasBits && expanded) {
         ImGui::Indent(16.0f);
         for (size_t i = 0; i < def.bits.size(); i++) {
-            bool bitDone = (progIt != (*frame.progress).end()) &&
-                progIt->second.completed_bits.count((uint32_t)i) > 0;
+            bool bitDone = done||((progIt != (*frame.progress).end()) &&
+                progIt->second.completed_bits.count((uint32_t)i) > 0);
             const AchBitDef& bit = def.bits[i];
 
             // Resolve label and detect type: Skin, sub-Achievement, or plain Text
@@ -15281,7 +15340,7 @@ static void RenderAchievements() {
             return open;
         };
 
-        // Render a category row with gold-bar selection and the shared count column
+        // Render a category row with selection background and the shared count column
         auto renderCatRow = [&](const AchCategoryDef* cat, const std::string& groupId,
                                 bool isSelected) -> bool {
             CatStats st = getCatStats(cat->id);
@@ -15293,14 +15352,11 @@ static void RenderAchievements() {
             float availW = ImGui::GetContentRegionAvail().x;
             float rowH = ImGui::GetTextLineHeight() + 4.0f;
 
-            // Active background + gold left bar
+            // Active background; keep the label clear of decorative bars.
             if (isSelected) {
                 ImVec2 bgMin = startPos;
                 ImVec2 bgMax(startPos.x + availW, startPos.y + rowH);
                 dl->AddRectFilled(bgMin, bgMax, IM_COL32(80, 64, 28, 70), 2.0f);
-                dl->AddRectFilled(ImVec2(bgMin.x, bgMin.y + 2),
-                                  ImVec2(bgMin.x + 2, bgMax.y - 2),
-                                  IM_COL32(232, 196, 122, 230));
             }
 
             ImVec4 textCol = complete

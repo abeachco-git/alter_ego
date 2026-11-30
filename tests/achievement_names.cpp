@@ -1,4 +1,5 @@
 #include "../src/AchievementNamesCore.h"
+#include "../src/AchievementDefinitionCore.h"
 #include <cassert>
 #include <map>
 using namespace AlterEgo::AchievementNames;
@@ -84,5 +85,21 @@ int case_achievement_names(int,char**) {
     assert(Due(100,100+RefreshInterval,0,true));
     assert(!Due(100,100+RefreshInterval,0,false));
     assert(Due(200,100,0,true));
+    using namespace AlterEgo::AchievementDefinitions;
+    const Json source={{"id",7},{"name",""},{"description","Description"},{"requirement","Requirement"},
+        {"flags",Json::array({"Repeatable"})},{"tiers",Json::array({{{"count",1},{"points",2}},{{"count",5},{"points",3}}})},
+        {"point_cap",-1},{"locked_text","Unlock me"},{"prerequisites",Json::array({8})},
+        {"rewards",Json::array({{{"type","Item"},{"id",42},{"count",0}},{{"type","Mastery"},{"region","Tyria"}}})},
+        {"bits",Json::array({Json::object(),{{"type","Item"},{"id",42}}})}};
+    const auto live=ParseApi(source);
+    const auto disk=DecodeStored(EncodeObservation(live,source));
+    assert(live.tiers&&disk.tiers&&disk.tiers->size()==2&&disk.tiers->at(1).points==3);
+    assert(disk.point_cap&&*disk.point_cap==-1&&disk.locked_text&&*disk.locked_text=="Unlock me");
+    assert(disk.rewards&&disk.rewards->size()==2&&disk.rewards->at(0).count==0&&disk.rewards->at(1).region=="Tyria");
+    assert(disk.prerequisites==std::vector<uint32_t>{8}&&disk.bits.size()==2&&disk.bits[0].type.empty());
+    assert(HasFlag(disk,"Repeatable")&&disk.name.empty()&&disk.total_ap==5);
+    auto sparse=source;sparse.erase("rewards");sparse.erase("point_cap");sparse.erase("locked_text");
+    auto missing=DecodeStored(EncodeObservation(ParseApi(sparse),sparse));
+    assert(!missing.rewards&&!missing.point_cap&&!missing.locked_text);
     return 0;
 }
