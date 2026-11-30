@@ -20,6 +20,8 @@ const char* InfusionAttributeLabel(const std::string& attribute);
 bool IsWeaponTwoHanded(const std::string& profession,const std::string& weaponType);
 std::vector<InfusionConfig> SavedInfusionConfigurations(const AlterEgo::SavedBuild& b);
 std::vector<InfusionConfig> LiveInfusionConfigurations(const AlterEgo::Character& ch,int tab);
+AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b,InfusionConfig config);
+AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b);
 AlterEgo::InfusionSummary GetSavedInfusionSummary(const AlterEgo::SavedBuild& b);
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab,InfusionConfig config);
 AlterEgo::InfusionSummary GetLiveInfusionSummary(const AlterEgo::Character& ch,int tab);

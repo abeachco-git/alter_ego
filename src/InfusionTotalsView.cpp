@@ -120,7 +120,7 @@ static AlterEgo::InfusionSummary ComputeInfusionsFromIds(const std::vector<uint3
     for (uint32_t id : ids) if (id) counted.push_back({id, 1});
     return ComputeInfusionSummary(counted);
 }
-static AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b,InfusionConfig config) {
+AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b,InfusionConfig config) {
     auto ids=GetSavedGearInfusions(b,config);
     std::map<std::string,int> flexible;
     bool recorded=false,unknown=false;
@@ -159,7 +159,7 @@ static AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::Saved
     }
     return cache.summary;
 }
-static AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b) {
+AlterEgo::InfusionSummary ComputeSavedSlotInfusions(const AlterEgo::SavedBuild& b) {
     return ComputeSavedSlotInfusions(b,SavedInfusionConfigurations(b).front());
 }
 AlterEgo::InfusionSummary GetSavedInfusionSummary(const AlterEgo::SavedBuild& b) {
