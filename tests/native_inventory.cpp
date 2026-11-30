@@ -896,6 +896,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert((order(O::Level,false)==std::vector<int>{1,0,2,3}));
         assert((order(O::Age,false)==std::vector<int>{1,0,2,3}));
         assert((order(O::Birthday,true)==std::vector<int>{1,0,2,3}));
+        assert(O::DefaultMode==O::LastLogin&&O::DefaultDirection);
+        assert((order(O::DefaultMode,O::DefaultDirection)==std::vector<int>{0,1,2,3}));
         assert((order(O::LastLogin,true)==std::vector<int>{0,1,2,3}));
         assert((order(O::LastLogin,false)==std::vector<int>{1,0,2,3}));
         assert((O::Indices(rows,O::Name,true,custom,{"b","a"})==std::vector<int>{3,1,2,0}));

@@ -10,6 +10,8 @@
 namespace AlterEgo::CharacterOrder {
 // Persisted sort values; never reorder these.
 enum Mode { Custom=0, Name, Profession, Level, Age, Birthday, LastLogin };
+inline constexpr Mode DefaultMode=LastLogin;
+inline constexpr bool DefaultDirection=true; // newest login first
 using Key=std::pair<std::string,std::string>;
 struct Entry {
     Key key;

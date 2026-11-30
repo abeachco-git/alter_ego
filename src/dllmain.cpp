@@ -1207,8 +1207,8 @@ struct ThemeGuard {
 // Character list sorting
 // Append new modes to preserve values already stored in char_sort.json.
 enum CharSortMode { Sort_Custom = AlterEgo::CharacterOrder::Custom, Sort_Name, Sort_Profession, Sort_Level, Sort_Age, Sort_Birthday, Sort_LastLogin };
-static int g_CharSortMode = Sort_Custom;
-static bool g_CharSortAscending = true;            // true = default direction, false = reversed
+static int g_CharSortMode = AlterEgo::CharacterOrder::DefaultMode;
+static bool g_CharSortAscending = AlterEgo::CharacterOrder::DefaultDirection;            // true = default direction, false = reversed
 static std::vector<int> g_CharDisplayOrder;        // indices into GetCharacters()
 static uint64_t g_CharOrderPreferenceRevision=0;
 static AlterEgo::CharacterIdentity::Selection g_CharDragSelection;
@@ -1844,6 +1844,8 @@ static bool SaveCharSortConfig() {
 }
 
 static void LoadCharSortConfig() {
+    g_CharSortMode = AlterEgo::CharacterOrder::DefaultMode;
+    g_CharSortAscending = AlterEgo::CharacterOrder::DefaultDirection;
     const std::string path = "char_sort.json";
     try {
         auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;
