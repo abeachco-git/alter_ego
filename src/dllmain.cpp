@@ -1706,10 +1706,12 @@ static bool SaveSettings() {
     j["auto_refresh_datasets"] = AlterEgo::AutoRefreshPolicy::GetMask();
     j["auto_refresh_dataset_count"] = static_cast<uint32_t>(AlterEgo::AutoRefreshPolicy::Dataset::Count);
     j["objective_tracking_minutes"] = AlterEgo::RefreshEngine::ObjectiveMinutes();
-    j["wallet_pins"] = AlterEgo::NativeAccounts::WalletPins();
-    j["inventory_grouped"]=AlterEgo::NativeAccounts::InventoryGrouped();
+    const auto inventoryPrefs=AlterEgo::NativeAccounts::GetInventoryPreferences();
+    j["inventory_presentation"]=inventoryPrefs.presentation;
+    j["inventory_wallet_alphabetical"]=inventoryPrefs.walletAlphabetical;
+    j["inventory_combine_bags"]=inventoryPrefs.combineBags;
+    j["inventory_combine_bank"]=inventoryPrefs.combineBank;
     j["inventory_expanded_groups"]=AlterEgo::NativeAccounts::InventoryExpandedGroups();
-    j["guild_expanded_groups"]=AlterEgo::NativeAccounts::GuildExpandedGroups();
     j["auto_refresh_on_specialization"] = g_AutoRefreshOnSpecialization;
     j["warn_stale_specialization"] = g_WarnStaleSpecialization;
     j["birthday_mode"] = g_BirthdayMode;
@@ -1769,18 +1771,16 @@ static void LoadSettings() {
             mask|=1u<<static_cast<uint32_t>(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
         AlterEgo::AutoRefreshPolicy::SetMask(mask);
     }
-    // Migrate the old preference on next normal settings save.
-    const char* walletPinKey=j.contains("wallet_pins")?"wallet_pins":"wallet_favorites";
-    if(j.contains(walletPinKey)&&j[walletPinKey].is_array()){
-        try{AlterEgo::NativeAccounts::SetWalletPins(j[walletPinKey].get<std::set<uint32_t>>());}catch(...){}
-    }
-    bool inventoryGrouped=false;getBool("inventory_grouped",inventoryGrouped);
-    AlterEgo::NativeAccounts::SetInventoryGrouped(inventoryGrouped);
+    AlterEgo::NativeAccounts::InventoryPreferences inventoryPrefs;
+    bool oldGrouped=false;getBool("inventory_grouped",oldGrouped);
+    inventoryPrefs.presentation=oldGrouped?1:0;
+    getInt("inventory_presentation",inventoryPrefs.presentation);
+    getBool("inventory_wallet_alphabetical",inventoryPrefs.walletAlphabetical);
+    getBool("inventory_combine_bags",inventoryPrefs.combineBags);
+    getBool("inventory_combine_bank",inventoryPrefs.combineBank);
+    AlterEgo::NativeAccounts::SetInventoryPreferences(inventoryPrefs);
     if(j.contains("inventory_expanded_groups")&&j["inventory_expanded_groups"].is_array()&&j["inventory_expanded_groups"].size()<=4096){
         try{AlterEgo::NativeAccounts::SetInventoryExpandedGroups(j["inventory_expanded_groups"].get<std::set<std::string>>());}catch(...){}
-    }
-    if(j.contains("guild_expanded_groups")&&j["guild_expanded_groups"].is_array()&&j["guild_expanded_groups"].size()<=4096){
-        try{AlterEgo::NativeAccounts::SetGuildExpandedGroups(j["guild_expanded_groups"].get<std::set<std::string>>());}catch(...){}
     }
     getBool("auto_refresh_on_specialization", g_AutoRefreshOnSpecialization);
     AlterEgo::CharacterActivity::SpecSignal()=g_AutoRefreshOnSpecialization;
@@ -17597,9 +17597,9 @@ void AddonRender() {
         HandleTabDropdown(inventoryMenu,inventoryBar,beforeInventory,inventoryId,ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
         if(inventoryMenu.labelClicked){
             if(LibraryDraftOpen()){
-                RequestUserNavigation({7,-1,0,0});
+                RequestUserNavigation({7});
                 if(inventoryBar)inventoryBar->NextSelectedTabId=beforeInventory;
-            }else{MarkNavigation();AlterEgo::NativeAccounts::SetInventorySubview(0);g_SwitchToInventory=true;}
+            }else{MarkNavigation();g_SwitchToInventory=true;}
         }
         if(inventoryVisible){
             g_MainTab=7;
@@ -17743,7 +17743,7 @@ void AddonRender() {
         ImGui::EndTabBar();
         // Live identity discovery is visible-window demand, independent of
         // which page is open. Retain the existing opt-in and retry gate.
-        if(g_MainTab==7&&AlterEgo::NativeAccounts::InventorySubview()==0)
+        if(g_MainTab==7)
             AlterEgo::NativeAccounts::PollObservedIdentity(g_CurrentCharName,true);
         AlterEgo::NativeAccounts::PollObservedIdentity(g_CurrentCharName);
 
@@ -17752,28 +17752,33 @@ void AddonRender() {
         if(ImGui::BeginPopup("Inventory menu##ae_main")){
             bool chosen=false,subHovered=false;const bool hovered=TabDropdownMenuHovered();
             namespace Inventory=AlterEgo::NativeAccounts;
-            const auto select=[&](int sub,int grouped=-1){
-                if(LibraryDraftOpen())RequestUserNavigation({7,-1,0,sub,grouped});
-                else{MarkNavigation();Inventory::SetInventorySubview(sub);g_SwitchToInventory=true;
-                    if(grouped>=0){Inventory::SetInventoryGrouped(grouped!=0);SaveSettings();}}
+            auto prefs=Inventory::GetInventoryPreferences();
+            const char* modes[]={"View as List","View as Groups","View as Inventory"};
+            for(int mode=0;mode<3;++mode)if(ImGui::MenuItem(modes[mode],nullptr,prefs.presentation==mode)){
+                if(g_MainTab!=7&&LibraryDraftOpen())RequestUserNavigation({7,-1,0,mode});
+                else{
+                    if(g_MainTab!=7){MarkNavigation();g_SwitchToInventory=true;}
+                    prefs.presentation=mode;Inventory::SetInventoryPreferences(prefs);SaveSettings();
+                }
                 chosen=true;
-            };
-            const auto flyout=AlterEgo::UI::TabFlyoutRow("Items##ae_inventory_items",
-                g_MainTab==7&&Inventory::InventorySubview()==0,"##ae_inventory_view_arrow","Inventory view##ae_main");
-            if(flyout.clicked){select(0);ImGui::CloseCurrentPopup();}
-            ImGui::SetNextWindowPos(flyout.anchor,ImGuiCond_Appearing);
-            if(ImGui::BeginPopup("Inventory view##ae_main")){
-                subHovered=TabDropdownMenuHovered();
-                if(ImGui::MenuItem("View as List",nullptr,!Inventory::InventoryGrouped())){
-                    select(0,0);ImGui::CloseCurrentPopup();
-                }
-                if(ImGui::MenuItem("View as Groups",nullptr,Inventory::InventoryGrouped())){
-                    select(0,1);ImGui::CloseCurrentPopup();
-                }
-                ImGui::EndPopup();
             }
-            if(ImGui::MenuItem("Wallet",nullptr,g_MainTab==7&&Inventory::InventorySubview()==1))select(1);
-            if(ImGui::MenuItem("Guild Bank",nullptr,g_MainTab==7&&Inventory::InventorySubview()==2))select(2);
+            if(g_MainTab==7&&prefs.presentation==2){
+                const auto storage=Inventory::InventoryContextStorage();
+                if(storage=="Wallet"){
+                    ImGui::Separator();
+                    if(ImGui::MenuItem("In-game order",nullptr,!prefs.walletAlphabetical)){prefs.walletAlphabetical=false;Inventory::SetInventoryPreferences(prefs);SaveSettings();chosen=true;}
+                    if(ImGui::MenuItem("Alphabetical",nullptr,prefs.walletAlphabetical)){prefs.walletAlphabetical=true;Inventory::SetInventoryPreferences(prefs);SaveSettings();chosen=true;}
+                }else if(storage=="Bags"||storage=="Bank"){
+                    ImGui::Separator();
+                    auto& combined=storage=="Bags"?prefs.combineBags:prefs.combineBank;
+                    if(ImGui::MenuItem(storage=="Bags"?"Separate bags":"Separate bank sections",nullptr,!combined)){
+                        combined=false;Inventory::SetInventoryPreferences(prefs);SaveSettings();chosen=true;
+                    }
+                    if(ImGui::MenuItem(storage=="Bags"?"Combined bags":"Combined bank sections",nullptr,combined)){
+                        combined=true;Inventory::SetInventoryPreferences(prefs);SaveSettings();chosen=true;
+                    }
+                }
+            }
             FinishTabDropdown(inventoryMenu,chosen,hovered,subHovered);ImGui::EndPopup();
         }
         SyncTabDropdownOpen(inventoryMenu,"Inventory menu##ae_main");

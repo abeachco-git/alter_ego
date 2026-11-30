@@ -64,8 +64,7 @@ static NavigationSnapshot CaptureNavigation(bool withScroll=true) {
             break;
         case 4:s.id=g_AchSelectedGroupId;s.record=g_AchSelectedCatId;s.achievement=g_NavAchievementId;
             s.search=g_AchSearchBuf;s.first=g_AchHideEmptyCats;s.other=g_AchHideCompletedCats;break;
-        case 7:s.inventory=AlterEgo::NativeAccounts::CaptureInventoryNavigation();s.sub=s.inventory.subview;s.record=s.inventory.item;s.kind=s.inventory.currency?"currency":"item";
-            if(s.sub==0){s.id=s.inventory.grouped?"groups":"list";s.second=s.inventory.grouped?s.inventory.group:std::string{};}break;
+        case 7:s.inventory=AlterEgo::NativeAccounts::CaptureInventoryNavigation();s.record=s.inventory.item;s.kind=s.inventory.currency?"currency":"item";s.second=s.inventory.group;break;
         case 5:s.character=g_LibCompareSelection;s.manual=g_LibCompareSavedManual;
             if(s.manual)s.second=g_LibCompareBuildId;
             s.comparePrevious=g_LibComparePreviousSelection;s.buildTab=g_LibCompareBuildTab;s.equipTab=g_LibCompareEquipTab;
@@ -277,9 +276,9 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
     if(intent.page<0)return;
     if(intent.page==1&&intent.collection>=0)NavigateToLibraryCollection(intent.collection);
     else{
-        if(intent.page==7&&intent.subview>=0){
-            AlterEgo::NativeAccounts::SetInventorySubview(intent.subview);
-            if(intent.grouped>=0){AlterEgo::NativeAccounts::SetInventoryGrouped(intent.grouped!=0);SaveSettings();}
+        if(intent.page==7&&intent.inventoryPresentation>=0){
+            auto prefs=AlterEgo::NativeAccounts::GetInventoryPreferences();prefs.presentation=intent.inventoryPresentation;
+            AlterEgo::NativeAccounts::SetInventoryPreferences(prefs);SaveSettings();
         }
         MarkNavigation();g_EditorNavigationPage=intent.page;
     }
@@ -289,7 +288,7 @@ static bool RequestUserNavigation(AlterEgo::EditorLifecycle::NavigationIntent in
     if(intent.target==Target::Account&&intent.id==g_SelectedAccountFilter)return false;
     if(intent.target==Target::Page&&intent.page==g_MainTab&&(!intent.history)&&
         (intent.collection<0||intent.collection==g_LibraryCollection)&&
-        (intent.subview<0||intent.subview==AlterEgo::NativeAccounts::InventorySubview())&&intent.grouped<0)return false;
+        (intent.inventoryPresentation<0||intent.inventoryPresentation==AlterEgo::NativeAccounts::GetInventoryPreferences().presentation))return false;
     if(EditorNavigationSaving()||ImGui::GetTopMostPopupModal()||g_EditorNavigation.destination.Valid()||!NavigationTargetAvailable(intent))return false;
     if(LibraryDraftOpen()){
         if(!g_EditorNavigation.Queue(intent,false))return false;

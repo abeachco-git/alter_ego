@@ -10,7 +10,7 @@ enum class CloseDecision { KeepOpen, Close, ConfirmDiscard };
 // pending confirmation's original destination.
 enum class NavigationTarget { Page, LibraryRecord, InventoryItem, Skin, Achievement, Account, Character, Compare };
 struct NavigationIntent {
-    int page=-1,collection=-1,history=0,subview=-1,grouped=-1;
+    int page=-1,collection=-1,history=0,inventoryPresentation=-1;
     NavigationTarget target=NavigationTarget::Page;
     std::string id{},kind{};
     uint32_t record=0;
@@ -31,7 +31,7 @@ struct NavigationIntent {
         NavigationIntent n;n.target=NavigationTarget::Compare;n.id=id;n.character=std::move(selection);return n;
     }
     bool operator==(const NavigationIntent& other)const{
-        return page==other.page&&collection==other.collection&&history==other.history&&subview==other.subview&&grouped==other.grouped&&
+        return page==other.page&&collection==other.collection&&history==other.history&&inventoryPresentation==other.inventoryPresentation&&
             target==other.target&&id==other.id&&kind==other.kind&&record==other.record&&character.SameIdentity(other.character);
     }
     bool Valid()const{

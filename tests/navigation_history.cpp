@@ -97,6 +97,8 @@ int case_navigation_history(int,char**){
     PendingNavigation pending;
     assert(!pending.Queue({5},true));
     const NavigationIntent destination{1,2};
+    const NavigationIntent inventoryMode{7,-1,0,2};
+    assert(inventoryMode.Valid()&&inventoryMode.inventoryPresentation==2&&!(inventoryMode==NavigationIntent{7,-1,0,1}));
     assert(pending.Queue(destination,false)&&!pending.Queue({7},false));
     assert(pending.TakeRequest()&&!pending.TakeRequest()&&pending.destination==destination);
     pending.Clear();assert(!pending.destination.Valid());
