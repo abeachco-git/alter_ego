@@ -54,6 +54,8 @@ inline std::string GroupKey(const GroupPath& p){
         return "identity:"+GroupBrowse::PathKey({p.account,p.identity,p.storage});
     return GroupBrowse::PathKey({p.account,p.character,p.storage});
 }
+// Separate group namespace: a guild GUID never aliases an account GUID.
+inline GroupPath GuildGroupPath(const std::string& id){return {"guild:"+id,{},"Guild bank"};}
 inline std::string GroupIdentity(const CharacterIdentity::Binding& b){
     return GroupBrowse::PathKey({std::to_string(b.id),b.evidence.created,b.evidence.profession,b.evidence.race});
 }
@@ -101,12 +103,13 @@ class GroupTree {
 public:
     void Clear(){roots_.clear();}
     // Caller supplies buckets in logical sibling order, and leaves in the chosen sort.
-    void Add(const GroupPath& path,const std::string& accountLabel,bool accountParent,std::vector<GroupLeaf> leaves){
-        if(leaves.empty())return;
+    void Add(const GroupPath& path,const std::string& accountLabel,bool accountParent,std::vector<GroupLeaf> leaves,
+             const std::string& storageLabel={},bool allowEmpty=false){
+        if(leaves.empty()&&!allowEmpty)return;
         auto* nodes=&roots_;
         if(accountParent)nodes=&Ensure(*nodes,{path.account,{},{}},accountLabel,false).children;
         if(!path.character.empty())nodes=&Ensure(*nodes,{path.account,path.character,{},path.identity},path.character,true).children;
-        auto& branch=Ensure(*nodes,path,StorageGroupLabel(path.storage),false);
+        auto& branch=Ensure(*nodes,path,storageLabel.empty()?StorageGroupLabel(path.storage):storageLabel,false);
         branch.leaves=std::move(leaves);
     }
     bool Expand(const std::string& key,std::set<std::string>& expanded)const{return ExpandNodes(roots_,key,expanded);}

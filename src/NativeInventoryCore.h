@@ -429,6 +429,10 @@ inline bool MatchesStorageView(const std::string& selectedScope,const std::set<s
     return (selectedScope.empty()||selectedScope=="Items"||selectedScope==scope)&&
         (characters.empty()||(!character.empty()&&characters.count(character)!=0));
 }
+// Guild stock is never a character's stock or personally transferable.
+inline bool GuildMatchesSelection(const std::string& scope,bool restricted,bool transfer){
+    return (scope.empty()||scope=="Items"||scope=="Guild bank")&&!restricted&&!transfer;
+}
 // Wallet balances are not physical items: inapplicable facets exclude them.
 inline bool WalletMatchesSelection(const std::string& scope,bool restricted,
                                 const std::set<std::string>& binding,const std::set<std::string>& rarity,

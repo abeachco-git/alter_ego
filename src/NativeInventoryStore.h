@@ -35,6 +35,19 @@ struct Projection {
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }
 };
+// Guild leadership is account-qualified. A retained but failed membership
+// observation cannot authorize access. Permission/credential qualification is
+// supplied by the registry owner, never inferred from cached guild stock.
+inline std::set<std::string> VerifiedGuildIds(const Projection& p,const std::set<std::string>& permittedAccounts){
+    std::set<std::string> result;
+    for(const auto& state:p.states){
+        if(state.scope!="Guild access"||!state.character.empty()||state.status!="Ready"||
+           state.success<=0||!permittedAccounts.count(state.account))continue;
+        const auto it=p.guildAccess.find(state.account);
+        if(it!=p.guildAccess.end())result.insert(it->second.begin(),it->second.end());
+    }
+    return result;
+}
 // Unknown ownership differs from a verified empty roster.
 inline std::optional<std::set<std::string>> ReadRoster(Database::Connection& db,const std::string& account){
     auto known=db.Prepare("SELECT 1 FROM native_roster_state WHERE account=?");
