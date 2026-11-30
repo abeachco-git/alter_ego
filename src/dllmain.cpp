@@ -92,6 +92,7 @@
 #include "AchievementNamesCore.h"
 #include "AchievementDefinitionOwner.h"
 #include "AchievementView.h"
+#include "AchievementRuntime.h"
 #include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
 #include "RevisionSnapshot.h"
@@ -518,15 +519,13 @@ static std::unordered_map<uint32_t, AchCategoryDef> g_AchCategories;
 static std::unordered_map<uint32_t, std::shared_ptr<const AchDef>> g_AchDefs;           // cached definitions
 // Optional additional catalogs are seed/cache-only: no live acquisition.
 static std::map<uint32_t,AchRelatedName> g_AchTitleNames,g_AchMiniNames;
-static std::unordered_map<uint32_t, AchProgress> g_AchProgress;  // account progress
-// Share the authenticated owner's immutable snapshot; optimistic browser alerts never mutate it.
-static std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> g_AchVerifiedProgress;
+
 static std::vector<uint32_t> g_AchPinned;                        // pinned achievement IDs
 static std::unordered_map<uint32_t, std::string> g_AchNameIndex; // id -> name (for search)
 static std::unordered_map<uint32_t, uint32_t> g_AchIdToCategory; // ach id -> category id
 static std::unordered_set<uint32_t> g_AchHiddenCatIds;          // categories to hide (e.g. Character Adventure Guide)
 
-static std::recursive_mutex g_AchMutex;
+static AlterEgo::AchievementRuntime::ProgressState g_AchRuntime;
 static std::atomic<bool> g_AchGroupsFetched{false};
 static std::atomic<int64_t> g_AchGroupsCacheFetchedAt{0}; // last successful groups/categories snapshot
 static uint64_t g_AchGroupsGeneration = 0;   // changes after cache load / network refresh
@@ -535,31 +534,13 @@ static std::atomic<bool> g_AchNameIndexReady{false};
 static std::atomic<int64_t> g_AchNameIndexVerifiedAt{0}, g_AchNameIndexRetryAt{0};
 static std::atomic<uint64_t> g_AchCatalogGeneration{0};
 static std::mutex g_AchGroupPersistMutex;
-static std::string g_AchNameIndexStatus, g_AchNameIndexError; // guarded by g_AchMutex
+static std::string g_AchNameIndexStatus, g_AchNameIndexError; // guarded by g_AchRuntime.mutex
 static std::atomic<bool> g_AchNameIndexFetching{false};
 static std::string g_AchStatusMsg;
 
 static AlterEgo::AchievementView::State g_AchView;
 static std::atomic<bool> g_AchCatFetching{false};      // fetching defs for selected category
-static std::atomic<bool> g_AchProgressFetching{false}; // fetching account progress
-static std::atomic<uint64_t> g_AchRequestGeneration{0};
-static std::atomic<long long> g_AchProgressQueryStartMs{0}; // watchdog for missing API responses
-static bool g_AchNeedRequery = false;      // deferred requery on account change
-static std::atomic<bool> g_AchProgressDirty{false};
-static bool g_AchSwitchingAccount=false; // guarded by g_AchMutex    // persistent cache needs flushing
-static std::string g_AchCachedAccount;     // account whose data is currently in g_AchProgress
-static std::atomic<int64_t> g_AchProgressCacheSavedAt{0}; // last successful achievement progress retrieval
-// The loaded snapshot timestamp is stable across pinned updates, unlike saved_at.
-static int64_t g_AchProgressLoadedSnapshotAt = 0;
-static std::atomic<bool> g_AchNeedsInitialFullLoad{true};
-static std::atomic<bool> g_AchManualInitialScan{false};
-// Refresh timestamps are scoped to the active category and reset on account change.
-static std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> g_AchCategoryRefreshAt;
-static std::chrono::steady_clock::time_point g_AchRefreshSuccessUntil{};
-static std::string g_AchRefreshError;
-static std::chrono::steady_clock::time_point g_AchLastSave;
-static void SaveAchProgress(const std::string& account);
-static void LoadAchProgress(const std::string& account);
+
 static std::string GetAchievementCacheAccount();
 // Render-thread-only navigation demand; public workers never schedule private progress.
 static std::optional<AlterEgo::AchievementNames::CategoryDemand> g_AchCategoryDemand;
@@ -570,7 +551,6 @@ static long long NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-static std::atomic<uint64_t> g_AchProgressGen{0};      // incremented when progress updates, triggers popout cache rebuild
 
 // Active special event detection (from /v2/achievements/daily "special" array)
 static std::vector<uint32_t> g_AchActiveMainCatIds;   // main/Historical categories for top of tree
@@ -623,7 +603,7 @@ static const std::unordered_set<uint32_t> BONUS_EVENT_CATEGORY_OVERRIDES = {
     //   Fractal Rush (393), Fractal Incursion (462), Gnashbash "Birthday" Celebration (473).
 };
 
-// Relocate override categories into the "Bonus Events" group. Caller must hold g_AchMutex.
+// Relocate override categories into the "Bonus Events" group. Caller must hold g_AchRuntime.mutex.
 static void ApplyBonusEventOverrides() {
     if (BONUS_EVENT_CATEGORY_OVERRIDES.empty()) return;
     AchGroupDef* bonus = nullptr;
@@ -769,11 +749,9 @@ static ActiveEventResult ParseActiveSpecialEvent(const std::string& wikitext, in
     return firstRow; // only an undated row from a fresh source may be a fallback
 }
 
-// Optimistic update grace period — protects alert-based increments from stale API snapback
-static std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> g_AchOptimisticTime;
 
 // Persistence & caching
-static std::chrono::steady_clock::time_point g_LastAchProgressQuery{};
+
 static bool SaveAchTrackerState();
 static void LoadAchTrackerState();
 static void LoadAchGroupCache();
@@ -1060,48 +1038,7 @@ static void OnEvAlertAchievementCompleted(void* eventArgs) {
     const std::string loggedIn = AlterEgo::GW2API::GetCurrentAccountName();
     if (loggedIn.empty())return;
     auto* payload = (AlertUnlockPayload*)eventArgs;
-    if (payload->ID != 0) {
-        {
-            std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-            if(g_AchSwitchingAccount||g_AchCachedAccount!=loggedIn)return;
-            auto it = g_AchProgress.find(payload->ID);
-            if (it != g_AchProgress.end()) {
-                // Increment progress — handle completion based on achievement type
-                it->second.current++;
-                if (it->second.max > 0 && it->second.current >= it->second.max) {
-                    // Check if this is a repeatable achievement
-                    auto defIt = g_AchDefs.find(payload->ID);
-                    bool isRepeatable = false;
-                    bool isDailyOrWeekly = false;
-                    if (defIt != g_AchDefs.end()) {
-                        for (const auto& f : defIt->second->flags) {
-                            if (f == "Repeatable") isRepeatable = true;
-                            if (f == "Daily" || f == "Weekly") isDailyOrWeekly = true;
-                        }
-                    }
-                    if (isRepeatable && !isDailyOrWeekly) {
-                        // Infinite repeatable — reset to 0, bump repeat count
-                        it->second.current = 0;
-                        it->second.repeated++;
-                        it->second.done = false;
-                        it->second.completed_bits.clear();
-                    } else {
-                        // Non-repeatable or daily/weekly — mark done
-                        it->second.done = true;
-                    }
-                }
-            } else {
-                // No existing progress — create with current=1, don't assume done
-                AchProgress p;
-                p.id = payload->ID;
-                p.current = 1;
-                g_AchProgress[payload->ID] = std::move(p);
-            }
-            g_AchProgressGen++;
-            g_AchProgressDirty = true;
-            g_AchOptimisticTime[payload->ID] = std::chrono::steady_clock::now();
-        }
-    }
+    g_AchRuntime.ObserveCompleted(loggedIn,payload->ID,g_AchDefs);
 }
 
 // Build toast notification state
@@ -1946,7 +1883,7 @@ static bool SaveAchTrackerState() {
 
     nlohmann::json j;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         j["pinned"] = g_AchPinned;
         j["popout_visible"] = g_AchView.popoutVisible;
         j["show_completed_steps"] = g_AchView.showCompletedSteps;
@@ -1975,7 +1912,7 @@ static void LoadAchTrackerState() {
     try {
         auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;
         auto j=std::move(*doc);
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         if (j.contains("pinned") && j["pinned"].is_array()) {
             g_AchPinned.clear();
             for (const auto& id : j["pinned"]) g_AchPinned.push_back(id.get<uint32_t>());
@@ -2019,7 +1956,7 @@ static void LoadAchGroupCache() {
         // reset. A stale snapshot is usable offline and is refreshed in the
         // background without blanking the navigation on every launch.
         const int64_t fetchEpoch = j.value("fetch_time", (int64_t)0);
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         ++g_AchGroupsGeneration;
 
         if (j.contains("groups") && j["groups"].is_array()) {
@@ -2084,7 +2021,7 @@ static void LoadAchDefCache() {
         auto snapshot = AlterEgo::Cache::ReadCatalog(AlterEgo::GW2API::GetDataDirectory(), AlterEgo::Cache::AchievementDataset::Definitions);
         if (!snapshot) return;
         auto& j = *snapshot;
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         ++g_AchCatalogGeneration;
         for (auto& [key, dj] : j.items()) {
             auto d=AlterEgo::AchievementDefinitions::DecodeStored(dj);
@@ -2125,14 +2062,14 @@ static void LoadAchNameIndex() {
                 const auto name = value.get<std::string>();
                 AlterEgo::AchievementNames::ObserveCommittedName(loaded,id,name);
             }
-            std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
             g_AchNameIndex = std::move(loaded);
             ++g_AchCatalogGeneration;
         }
         g_AchNameIndexVerifiedAt = AlterEgo::Cache::ReadNameIndexVerification(AlterEgo::GW2API::GetDataDirectory());
     } catch (...) {}
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         for (const auto& [id, def] : g_AchDefs) {
             if (id) g_AchNameIndex.emplace(id, def->name);
         }
@@ -2145,7 +2082,7 @@ static void LoadAchNameIndex() {
 // contributes its name to the shared catalog, including pinned/category fetches.
 static void PublishAchDefinition(const std::shared_ptr<const AchDef>& def) {
     if(!def||!def->id)return;
-    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
     AlterEgo::AchievementNames::ObserveCommittedName(g_AchNameIndex,def->id,def->name);
     g_AchNameIndexReady=true;
     g_AchDefs[def->id]=def;
@@ -2160,7 +2097,7 @@ static void FetchAchGroups(bool manual) {
     if(!AlterEgo::AutoRefreshPolicy::AllowRequest(manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
     if (g_AchGroupsFetching.exchange(true)) return;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         g_AchStatusMsg = "Fetching achievement groups...";
     }
     AlterEgo::Background::Workers().Launch([manual]() {
@@ -2178,7 +2115,7 @@ static void FetchAchGroups(bool manual) {
             const auto groupIds=tryGet("groups");
             const auto groupRows=tryGet("groups?ids=all");
             {
-                std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
                 g_AchStatusMsg = "Fetching achievement categories...";
             }
             const auto categoryIds=tryGet("categories");
@@ -2220,7 +2157,7 @@ static void FetchAchGroups(bool manual) {
             AlterEgo::Background::Checkpoint();
 
             {
-                std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
                 g_AchGroups=std::move(groups);
                 g_AchCategories=std::move(cats);
                 g_AchIdToCategory=std::move(idToCat);
@@ -2239,7 +2176,7 @@ static void FetchAchGroups(bool manual) {
         } catch(const AlterEgo::Background::Cancelled&) {
             throw;
         } catch(...) {
-            std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
             g_AchStatusMsg="Achievement group/category refresh incomplete; cached catalog retained";
             g_AchGroupsFetching=false;
         }
@@ -2297,7 +2234,7 @@ static void FetchActiveSpecialEvent() {
         ActiveEventResult res = ParseActiveSpecialEvent(wikitext, todayYmd, fresh);
 
         {
-            std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
             // Tidy the display name (drop a leading "Bonus Event: ").
             std::string display = res.name;
             const std::string pfx = "Bonus Event: ";
@@ -2331,17 +2268,17 @@ static void FetchActiveSpecialEvent() {
 }
 
 static int64_t AchievementRefreshInterval(){
-    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
     return !g_AchPinned.empty()?AlterEgo::RefreshEngine::ObjectiveSeconds():AlterEgo::RefreshEngine::BrowseSeconds;
 }
 static bool IsAchCategoryRefreshDue(uint32_t catId) {
     (void)catId;
     return AlterEgo::NativeProgress::AchievementDue(GetEffectiveAccountName(),
-        g_AchProgressCacheSavedAt,AchievementRefreshInterval());
+        g_AchRuntime.cacheSavedAt,AchievementRefreshInterval());
 }
 
 static std::vector<uint32_t> AchCategoryIds(uint32_t catId){
-    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
     const auto it=g_AchCategories.find(catId);
     return it==g_AchCategories.end()?std::vector<uint32_t>{}:it->second.achievements;
 }
@@ -2357,7 +2294,7 @@ static void FetchAchCategoryDefs(uint32_t catId,bool automatic){
     const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
     uint64_t catalogRevision;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         if(!g_AchCategories.count(catId))return;
         catalogRevision=g_AchGroupsGeneration;
     }
@@ -2372,23 +2309,23 @@ static void SendAchProgressQuery(const std::vector<uint32_t>& ids,bool automatic
     const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
     uint64_t generation;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-        if(account!=g_AchCachedAccount||g_AchProgressFetching)return;
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
+        if(account!=g_AchRuntime.cachedAccount||g_AchRuntime.fetching)return;
         if(demand&&!demand->Matches(account,credential.generation,g_AchDemandRevision,g_AchGroupsGeneration,g_AchView.selectedCatId))return;
-        if(automatic&&!AlterEgo::NativeProgress::AchievementDue(account,g_AchProgressCacheSavedAt,AchievementRefreshInterval()))return;
-        generation=++g_AchRequestGeneration;g_AchProgressFetching=true;g_AchProgressQueryStartMs=NowMs();
-        if(categoryId)g_AchCategoryRefreshAt[categoryId]=std::chrono::steady_clock::now();
+        if(automatic&&!AlterEgo::NativeProgress::AchievementDue(account,g_AchRuntime.cacheSavedAt,AchievementRefreshInterval()))return;
+        generation=++g_AchRuntime.requestGeneration;g_AchRuntime.fetching=true;g_AchRuntime.queryStartMs=NowMs();
+        if(categoryId)g_AchRuntime.categoryRefreshAt[categoryId]=std::chrono::steady_clock::now();
     }
     const auto interval=AchievementRefreshInterval();
     AlterEgo::Background::Workers().Launch([account,credential,generation,automatic,ids,interval]{
         auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,!automatic,interval);
         const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-        if(generation!=g_AchRequestGeneration||g_AchCachedAccount!=account)return true;
-        g_AchProgressFetching=false;g_AchProgressQueryStartMs=0;
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
+        if(generation!=g_AchRuntime.requestGeneration||g_AchRuntime.cachedAccount!=account)return true;
+        g_AchRuntime.fetching=false;g_AchRuntime.queryStartMs=0;
         if(AlterEgo::Background::Workers().Stopping())return true;
         if(!result.snapshot){
-            g_AchRefreshError=result.error;
+            g_AchRuntime.refreshError=result.error;
             // Shared broker records failed attempts; the next automatic check respects its cooldown.
             return true;
         }
@@ -2406,32 +2343,32 @@ static void SendAchProgressQuery(const std::vector<uint32_t>& ids,bool automatic
             }
             next.emplace(id,std::move(p));
         }
-        for(auto it=g_AchOptimisticTime.begin();it!=g_AchOptimisticTime.end();){
-            auto old=g_AchProgress.find(it->first);auto incoming=next.find(it->first);
-            if(old!=g_AchProgress.end()&&std::chrono::steady_clock::now()-it->second<std::chrono::minutes(10)&&
+        for(auto it=g_AchRuntime.optimisticTime.begin();it!=g_AchRuntime.optimisticTime.end();){
+            auto old=g_AchRuntime.progress.find(it->first);auto incoming=next.find(it->first);
+            if(old!=g_AchRuntime.progress.end()&&std::chrono::steady_clock::now()-it->second<std::chrono::minutes(10)&&
                (incoming==next.end()||incoming->second.current<old->second.current)){
                 auto p=old->second;if(incoming!=next.end())p.completed_bits.insert(incoming->second.completed_bits.begin(),incoming->second.completed_bits.end());
                 next[it->first]=std::move(p);++it;
-            }else it=g_AchOptimisticTime.erase(it);
+            }else it=g_AchRuntime.optimisticTime.erase(it);
         }
         const auto zero=[&](uint32_t id){if(!next.count(id)){AchProgress p;p.id=id;next.emplace(id,p);}};
         for(auto id:ids)zero(id);
         for(const auto& [catId,cat]:g_AchCategories){(void)catId;for(auto id:cat.achievements)zero(id);}
         for(auto id:g_AchPinned)zero(id);
-        g_AchVerifiedProgress=result.snapshot;
-        g_AchProgress=std::move(next);g_AchNeedsInitialFullLoad=false;g_AchManualInitialScan=false;
-        g_AchProgressCacheSavedAt=result.snapshot->fetchedAt;g_AchProgressLoadedSnapshotAt=result.snapshot->fetchedAt;
-        g_LastAchProgressQuery=std::chrono::steady_clock::now();
-        g_AchRefreshSuccessUntil=g_LastAchProgressQuery+std::chrono::seconds(4);
-        g_AchRefreshError.clear();++g_AchProgressGen;g_AchProgressDirty=true;
+        g_AchRuntime.verifiedProgress=result.snapshot;
+        g_AchRuntime.progress=std::move(next);g_AchRuntime.needsInitialFullLoad=false;g_AchRuntime.manualInitialScan=false;
+        g_AchRuntime.cacheSavedAt=result.snapshot->fetchedAt;g_AchRuntime.loadedSnapshotAt=result.snapshot->fetchedAt;
+        g_AchRuntime.lastQuery=std::chrono::steady_clock::now();
+        g_AchRuntime.refreshSuccessUntil=g_AchRuntime.lastQuery+std::chrono::seconds(4);
+        g_AchRuntime.refreshError.clear();++g_AchRuntime.generation;g_AchRuntime.dirty=true;
         return true;
         });
-        if(!accepted){std::lock_guard<std::recursive_mutex> lock(g_AchMutex);if(generation==g_AchRequestGeneration&&g_AchCachedAccount==account){g_AchProgressFetching=false;g_AchProgressQueryStartMs=0;g_AchRefreshError="Account changed; refresh again.";}}
-    },[generation]{std::lock_guard<std::recursive_mutex> lock(g_AchMutex);if(generation==g_AchRequestGeneration){g_AchProgressFetching=false;g_AchProgressQueryStartMs=0;g_AchRefreshError="Achievement refresh cancelled";}});
+        if(!accepted){std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);if(generation==g_AchRuntime.requestGeneration&&g_AchRuntime.cachedAccount==account){g_AchRuntime.fetching=false;g_AchRuntime.queryStartMs=0;g_AchRuntime.refreshError="Account changed; refresh again.";}}
+    },[generation]{std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);if(generation==g_AchRuntime.requestGeneration){g_AchRuntime.fetching=false;g_AchRuntime.queryStartMs=0;g_AchRuntime.refreshError="Achievement refresh cancelled";}});
 }
 
 static void FinishAchNameIndex(const std::string& error,bool cancelled=false) {
-    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
     g_AchNameIndexStatus.clear();
     g_AchNameIndexError = error;
     g_AchNameIndexRetryAt = (cancelled||error.empty()) ? 0 : std::time(nullptr) + AlterEgo::AchievementNames::RetryInterval;
@@ -2442,7 +2379,7 @@ static void FetchAchNameIndex(bool full = false) {
     if(!AlterEgo::AutoRefreshPolicy::AllowRequest(full,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
     if (g_AchNameIndexFetching.exchange(true)) return;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         g_AchNameIndexError.clear();
         g_AchNameIndexStatus = "Checking achievement IDs...";
     }
@@ -2461,7 +2398,7 @@ static void FetchAchNameIndex(bool full = false) {
             AlterEgo::Background::Checkpoint();
             std::vector<uint32_t> pending;
             {
-                std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
                 pending=Names::Plan(ids,g_AchNameIndex,full);
                 planned=pending.size();
                 g_AchNameIndexStatus="Retrieving achievement definitions (0/"+std::to_string(pending.size())+")...";
@@ -2474,14 +2411,14 @@ static void FetchAchNameIndex(bool full = false) {
                 const auto end=std::min(start+Names::BatchSize,pending.size());
                 std::vector<uint32_t> batch(pending.begin()+start,pending.begin()+end);
                 if(!full){
-                    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+                    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
                     batch=Names::Plan(batch,g_AchNameIndex,false);
                 }
                 if(!batch.empty()&&(full?Definitions::AcquirePlanned(batch,fullPlan,true):Definitions::Acquire(batch,false,false)).size()!=batch.size()){
                     complete=false;++incompleteBatches;
                 }
                 {
-                    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+                    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
                     g_AchNameIndexStatus="Retrieving achievement definitions ("+std::to_string(end)+"/"+std::to_string(pending.size())+")...";
                 }
                 if(end<pending.size())AlterEgo::Background::Pause(std::chrono::milliseconds(200));
@@ -2507,7 +2444,7 @@ static void FetchAchNameIndex(bool full = false) {
 }
 static void FetchPinnedAchDefs() {
     std::vector<uint32_t> ids;
-    {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);ids=g_AchPinned;}
+    {std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);ids=g_AchPinned;}
     AlterEgo::AchievementDefinitions::Request(ids,false,
         AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog),AlterEgo::ApiActivity::Reason::Objective);
 }
@@ -12118,7 +12055,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     // If native API has not revealed the single-account name yet, the global render
     // poll loads it as soon as that identity becomes available.
     const std::string startupAchAccount = GetAchievementCacheAccount();
-    if (!startupAchAccount.empty()) LoadAchProgress(startupAchAccount);
+    if (!startupAchAccount.empty()) g_AchRuntime.Load(startupAchAccount);
     SyncCompletionAccountCaches();
     LoadAchTrackerState();
     LoadAchGroupCache();
@@ -12258,8 +12195,8 @@ void AddonUnload() {
 
     // Persist achievement progress before shutting down the data subsystem,
     // including updates received while the Achievements tab was not visible.
-    if (g_AchProgressDirty && !g_AchCachedAccount.empty())
-        SaveAchProgress(g_AchCachedAccount);
+    if (g_AchRuntime.dirty && !g_AchRuntime.cachedAccount.empty())
+        g_AchRuntime.Save(g_AchRuntime.cachedAccount);
 
     if(!SaveCharacterActivity(true)&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity history save incomplete; previously committed history retained.");
@@ -12401,88 +12338,6 @@ static void SyncLoginHistory(){
     if(revision==g_LoginProjectionRevision)return;
     g_LoginHistory=A::State().LoginTimes();g_LoginProjectionRevision=revision;
     g_CharLastLoginSortDirty=true;
-}
-
-// Persist g_AchProgress for the given account to disk. Per-account so that
-// switching accounts doesn't clobber the previous account's cache.
-static void SaveAchProgress(const std::string& account) {
-    if (account.empty()) return;
-    // Serialize capture and write so two saves of the same fetch timestamp
-    // cannot publish their generations in reverse order.
-    static std::mutex saveMutex;
-    std::lock_guard<std::mutex> saving(saveMutex);
-    AlterEgo::Cache::AchievementSnapshot snapshot;
-    uint64_t generation = 0;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-        if (g_AchCachedAccount != account) return;
-        for (const auto& [id, p] : g_AchProgress) snapshot.entries.emplace(id, p);
-        snapshot.fetchedAt = g_AchProgressCacheSavedAt;
-        generation = g_AchProgressGen;
-    }
-    bool saved = false;
-    try {
-        saved = AlterEgo::Cache::WriteAchievements(
-            AlterEgo::GW2API::GetDataDirectory(), account, snapshot);
-    } catch (...) {
-        saved = false;
-    }
-
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-        g_AchLastSave = std::chrono::steady_clock::now();
-        if (saved && g_AchCachedAccount == account && g_AchProgressGen == generation)
-            g_AchProgressDirty = false;
-    }
-    if (!saved && APIDefs)
-        APIDefs->Log(LOGL_WARNING, "AlterEgo",
-                     "Could not save achievement progress cache (will retry)");
-}
-
-// Load achievement progress for an account from disk. Bumps the progress gen
-// so dependent UI caches (rail counts, popout) refresh.
-static void LoadAchProgress(const std::string& account) {
-    if (account.empty()) return;
-    const auto root = AlterEgo::GW2API::GetDataDirectory();
-    std::unordered_map<uint32_t, AchProgress> restored;
-    int64_t fetchedAt = 0;
-    bool valid = false;
-    try {
-        auto snapshot = AlterEgo::Cache::ReadAchievements(root, account);
-        if (snapshot) {
-            fetchedAt = snapshot->fetchedAt;
-            restored.reserve(snapshot->entries.size());
-            for (auto& [id,p] : snapshot->entries) restored.emplace(id,std::move(p));
-            valid = true;
-        }
-    } catch (...) {
-        if (APIDefs)
-            APIDefs->Log(LOGL_WARNING, "AlterEgo",
-                         "Achievement progress cache is unreadable; retaining data for recovery");
-    }
-
-    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verified;
-    try{
-        auto raw=AlterEgo::Cache::ReadAchievements(root,account,AlterEgo::Cache::AchievementSnapshotKind::Verified);
-        if(raw)verified=std::make_shared<const AlterEgo::Cache::AchievementSnapshot>(std::move(*raw));
-    }catch(...){
-        if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Verified achievement details are unreadable");
-    }
-
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-        g_AchProgress = std::move(restored);
-        g_AchVerifiedProgress=std::move(verified);
-        g_AchOptimisticTime.clear();
-        g_AchCachedAccount = account;
-        g_AchProgressCacheSavedAt = valid ? fetchedAt : 0;
-        g_AchProgressLoadedSnapshotAt = valid ? fetchedAt : 0;
-        g_AchNeedsInitialFullLoad = !valid;
-        g_AchManualInitialScan = false;
-        g_AchCategoryRefreshAt.clear();
-        g_AchProgressDirty = false;
-        ++g_AchProgressGen;  // invalidate popout and category count caches
-    }
 }
 
 void OnMumbleIdentityUpdated(void* eventArgs) {
@@ -12774,12 +12629,12 @@ static bool RenderChipStrip(const std::vector<std::string>& labels,
 static AchFrame CaptureAchFrame() {
     static AlterEgo::RevisionSnapshot<AchCatalogFrame> catalog;
     static AlterEgo::RevisionSnapshot<AchGroupsFrame> groups;
-    static AlterEgo::RevisionSnapshot<decltype(g_AchProgress)> progress;
-    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+    static AlterEgo::RevisionSnapshot<decltype(g_AchRuntime.progress)> progress;
+    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
     AchFrame frame;
     frame.catalogRevision=g_AchCatalogGeneration.load();
     frame.groupsRevision=g_AchGroupsGeneration;
-    frame.progressRevision=g_AchProgressGen.load();
+    frame.progressRevision=g_AchRuntime.generation.load();
     frame.catalog=catalog.Acquire(frame.catalogRevision,[]{
         AchCatalogFrame next{g_AchDefs,g_AchNameIndex,{}};
         next.reverseNames.reserve(g_AchNameIndex.size());
@@ -12791,8 +12646,8 @@ static AchFrame CaptureAchFrame() {
     frame.groups=groups.Acquire(frame.groupsRevision,[]{
         return AchGroupsFrame{g_AchGroups,g_AchCategories,g_AchIdToCategory,g_AchHiddenCatIds};
     });
-    frame.progress=progress.Acquire(frame.progressRevision,[]{return g_AchProgress;});
-    frame.verifiedProgress=g_AchVerifiedProgress;
+    frame.progress=progress.Acquire(frame.progressRevision,[]{return g_AchRuntime.progress;});
+    frame.verifiedProgress=g_AchRuntime.verifiedProgress;
     frame.pinned=g_AchPinned;
     frame.activeMain=g_AchActiveMainCatIds;
     frame.activeDaily=g_AchActiveDailyCatIds;
@@ -12837,13 +12692,13 @@ void RequestAchievementNavigation(uint32_t achId){
 }
 
 static bool IsAchPinned(uint32_t id) {
-    std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
     return std::find(g_AchPinned.begin(), g_AchPinned.end(), id) != g_AchPinned.end();
 }
 
 static void ToggleAchPin(uint32_t id) {
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         auto it = std::find(g_AchPinned.begin(), g_AchPinned.end(), id);
         if (it != g_AchPinned.end()) g_AchPinned.erase(it);
         else if (g_AchPinned.size() < 20) g_AchPinned.push_back(id);
@@ -12853,7 +12708,7 @@ static void ToggleAchPin(uint32_t id) {
 
 static void MoveAchPin(uint32_t from,uint32_t to) {
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         auto a=std::find(g_AchPinned.begin(),g_AchPinned.end(),from);
         auto b=std::find(g_AchPinned.begin(),g_AchPinned.end(),to);
         if(a==g_AchPinned.end()||b==g_AchPinned.end()||a==b)return;
@@ -12886,7 +12741,7 @@ static void ObserveAchievementPopoutDemand(bool demand){
 static void RefreshPinnedAchievementProgress(){
     std::vector<uint32_t> pinnedCopy;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         pinnedCopy=g_AchPinned;
     }
     if(!pinnedCopy.empty())SendAchProgressQuery(pinnedCopy);
@@ -12897,7 +12752,7 @@ static void RefreshPinnedAchievementProgress(){
 static AlterEgo::AchievementView::Context MakeAchievementViewContext(){
     return {g_AchView,g_AchTitleNames,g_AchMiniNames,IsAchPinned,ToggleAchPin,
         OpenInventoryItem,[](uint32_t id){RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,id));},
-        GetAchievementCacheAccount,g_AchNameIndexReady,g_AchNameIndexFetching,g_AchCatFetching,g_AchProgressFetching,
+        GetAchievementCacheAccount,g_AchNameIndexReady,g_AchNameIndexFetching,g_AchCatFetching,g_AchRuntime.fetching,
         SaveAchTrackerState,SelectAchievementCategory,MoveAchPin,ObserveAchievementPopoutDemand,RefreshPinnedAchievementProgress};
 }
 
@@ -12907,7 +12762,7 @@ static void PollAchievementDemand() {
     static auto lastCheck=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
     if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)&&
-       !g_AchProgressFetching&&AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready&&
+       !g_AchRuntime.fetching&&AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready&&
        now-lastCheck>=std::chrono::seconds(2)){
         lastCheck=now;
         if(IsAchCategoryRefreshDue(g_AchView.selectedCatId))SendAchProgressQuery({},true);
@@ -12947,11 +12802,11 @@ static void RenderAchievements() {
 
     // Cache is restored globally on startup/account selection, regardless of
     // whether this tab is visible. Only schedule the new account's refresh here.
-    if (g_AchNeedRequery && !g_AchProgressFetching) {
-        g_AchNeedRequery = false;
+    if (g_AchRuntime.needRequery && !g_AchRuntime.fetching) {
+        g_AchRuntime.needRequery = false;
         std::vector<uint32_t> pinnedCopy;
         {
-            std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
             pinnedCopy = g_AchPinned;
         }
         if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements) && !pinnedCopy.empty()) {
@@ -12962,12 +12817,12 @@ static void RenderAchievements() {
     }
 
     // Consume only the current rendered browser's demand, never a worker continuation.
-    if(g_AchCategoryDemand&&!g_AchProgressFetching){
+    if(g_AchCategoryDemand&&!g_AchRuntime.fetching){
         const auto demand=*g_AchCategoryDemand;
         const auto account=GetEffectiveAccountName();
         const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
         uint64_t catalogRevision;
-        {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);catalogRevision=g_AchGroupsGeneration;}
+        {std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);catalogRevision=g_AchGroupsGeneration;}
         if(!demand.Matches(account,credential.generation,g_AchDemandRevision,catalogRevision,g_AchView.selectedCatId))
             g_AchCategoryDemand.reset();
         else{
@@ -12992,15 +12847,15 @@ static void RenderAchievements() {
     }else g_AchCatFetching=false;
 
     // A full native account snapshot needs one request, not one per category.
-    if(g_AchNeedsInitialFullLoad&&!g_AchProgressFetching&&!g_AchCatFetching&&
-       (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)||g_AchManualInitialScan)){
+    if(g_AchRuntime.needsInitialFullLoad&&!g_AchRuntime.fetching&&!g_AchCatFetching&&
+       (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)||g_AchRuntime.manualInitialScan)){
         static auto lastAttempt=std::chrono::steady_clock::time_point{};
         static std::string lastAccount;
         const auto account=GetAchievementCacheAccount();
         const auto now=std::chrono::steady_clock::now();
         if(!account.empty()&&(lastAccount!=account||lastAttempt==std::chrono::steady_clock::time_point{}||
             now-lastAttempt>=std::chrono::seconds(30))){
-            lastAccount=account;lastAttempt=now;SendAchProgressQuery({},!g_AchManualInitialScan);
+            lastAccount=account;lastAttempt=now;SendAchProgressQuery({},!g_AchRuntime.manualInitialScan);
         }
     }
 
@@ -13363,16 +13218,16 @@ static void RenderSkinventoryStatusRow() {
 static void RenderAchievementsStatusRow() {
     const bool namesWorking = g_AchNameIndexFetching.load();
     const bool working = g_AchGroupsFetching || g_AchCatFetching || namesWorking ||
-        g_AchProgressFetching;
+        g_AchRuntime.fetching;
     std::string detail, namesError, refreshError;
     std::chrono::steady_clock::time_point successUntil;
     int64_t verifiedAt=0;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
         detail = namesWorking ? g_AchNameIndexStatus : g_AchStatusMsg;
         namesError = g_AchNameIndexError;
-        refreshError=g_AchRefreshError;successUntil=g_AchRefreshSuccessUntil;
-        verifiedAt=g_AchProgressCacheSavedAt.load();
+        refreshError=g_AchRuntime.refreshError;successUntil=g_AchRuntime.refreshSuccessUntil;
+        verifiedAt=g_AchRuntime.cacheSavedAt.load();
     }
     AlterEgo::RefreshUI::State state = AlterEgo::RefreshUI::State::Ready;
     if (working) {
@@ -13393,23 +13248,23 @@ static void RenderAchievementsStatusRow() {
     if (AlterEgo::RefreshUI::Row("achievements", (std::time_t)verifiedAt,
             "achievement progress", state, detail)) {
         {
-            std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-            g_AchRefreshError.clear();
-            ++g_AchRequestGeneration;
-            g_AchProgressFetching = false; // invalidate a replaced request
-            g_AchProgressQueryStartMs = 0;
+            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
+            g_AchRuntime.refreshError.clear();
+            ++g_AchRuntime.requestGeneration;
+            g_AchRuntime.fetching = false; // invalidate a replaced request
+            g_AchRuntime.queryStartMs = 0;
             g_AchStatusMsg.clear();
         }
         // A manual refresh targets the selected category, not every category.
         // Only rebuild public group definitions if they have never been cached.
         if (!g_AchGroupsFetched) FetchAchGroups(true);
-        if (g_AchNeedsInitialFullLoad) g_AchManualInitialScan = true;
+        if (g_AchRuntime.needsInitialFullLoad) g_AchRuntime.manualInitialScan = true;
         if (g_AchView.selectedCatId > 0) {
             FetchAchCategoryDefs(g_AchView.selectedCatId);
         } else {
             std::vector<uint32_t> pinnedCopy;
             {
-                std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
+                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
                 pinnedCopy = g_AchPinned;
             }
             SendAchProgressQuery(pinnedCopy);
@@ -13419,32 +13274,7 @@ static void RenderAchievementsStatusRow() {
 
 
 static void PollAchievementCachePersistence() {
-    const std::string account = GetAchievementCacheAccount();
-    if (account != g_AchCachedAccount) {
-        {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-            g_AchSwitchingAccount=true;++g_AchRequestGeneration;}
-        // Flush outgoing data before loading another account. Account switching
-        // must never overwrite the previous account's progress file.
-        if (g_AchProgressDirty && !g_AchCachedAccount.empty())
-            SaveAchProgress(g_AchCachedAccount);
-        if(!account.empty())LoadAchProgress(account);
-        else {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);g_AchProgress.clear();g_AchVerifiedProgress.reset();g_AchOptimisticTime.clear();g_AchCachedAccount.clear();g_AchProgressCacheSavedAt=0;g_AchProgressLoadedSnapshotAt=0;g_AchProgressDirty=false;++g_AchProgressGen;}
-        {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);g_AchSwitchingAccount=false;}
-
-        // Responses/retries issued for the old account must not update the new
-        // cache. Fresh queries can be scheduled for the selected account.
-        g_AchProgressFetching = false;
-        g_AchProgressQueryStartMs = 0;
-        ++g_AchDemandRevision;g_AchCategoryDemand.reset();
-    }
-
-    // Runs even while the Achievements tab (or the whole addon window) is
-    // closed, so API replies and alerts are persisted without opening the tab.
-    if (g_AchProgressDirty && !g_AchCachedAccount.empty()) {
-        bool due;
-        {std::lock_guard<std::recursive_mutex> lock(g_AchMutex);due=std::chrono::steady_clock::now()-g_AchLastSave>=std::chrono::seconds(30);}
-        if(due)SaveAchProgress(g_AchCachedAccount);
-    }
+    g_AchRuntime.PollPersistence(GetAchievementCacheAccount(),g_AchDemandRevision,g_AchCategoryDemand);
 }
 
 // --- Main Render ---
@@ -13607,7 +13437,7 @@ static void ApplyAccountScope(const std::string& account){
     g_SelectedAccountFilter=account;
     if(!account.empty()){
         Skinventory::OwnedSkins::SetAccountName(account);
-        g_ClearsNeedRequery=true;g_VaultNeedRequery=true;g_AchNeedRequery=true;
+        g_ClearsNeedRequery=true;g_VaultNeedRequery=true;g_AchRuntime.needRequery=true;
     }
 }
 static void RestoreNavigation(const NavigationSnapshot& s){
@@ -13852,14 +13682,14 @@ void AddonRender() {
 
     // native API can drop a progress response (or an addon can be reloaded during a
     // query). Never leave the Achievements Refresh action stuck indefinitely.
-    if (g_AchProgressFetching) {
-        const long long started = g_AchProgressQueryStartMs.load();
+    if (g_AchRuntime.fetching) {
+        const long long started = g_AchRuntime.queryStartMs.load();
         if (started > 0 && NowMs() - started > 120000) {
-            std::lock_guard<std::recursive_mutex> lock(g_AchMutex);
-            if(g_AchProgressFetching&&g_AchProgressQueryStartMs==started){
-                ++g_AchRequestGeneration;
-                g_AchProgressFetching = false;
-                g_AchProgressQueryStartMs = 0;
+            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
+            if(g_AchRuntime.fetching&&g_AchRuntime.queryStartMs==started){
+                ++g_AchRuntime.requestGeneration;
+                g_AchRuntime.fetching = false;
+                g_AchRuntime.queryStartMs = 0;
                 g_AchStatusMsg = "Achievement progress timed out. Click Refresh to retry.";
             }
         }

@@ -105,6 +105,7 @@ add_custom_command(
 set(SOURCES
     src/dllmain.cpp
     src/AchievementView.cpp
+    src/AchievementRuntime.cpp
     src/SharedPresentation.cpp
     src/ItemPresentation.cpp
     src/InfusionTotalsView.cpp
