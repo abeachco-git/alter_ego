@@ -266,6 +266,13 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             cov["professions"]["observed_ids"].size()==8&&cov["professions"]["complete"]==false&&
             cov["currencies"]["observed_ids"]==Json::array({2})&&cov["currencies"]["complete"]==false&&cov["vault"].is_null(),"Partial small catalog coverage");
     }
+    // Identical duplicate achievement index IDs are not conflicting definitions.
+    {
+        auto data=records;for(auto& r:data)if(r.value("dataset",std::string{})=="achievements"&&r.contains("index"))r["index"].push_back(1);
+        const auto dest=root/"duplicate-achievement-index";build(dest,data,additional);
+        auto cov=Read(dest/"manifest.json")["coverage"]["achievements"];
+        Check(cov["complete"]==true&&cov["ids"]==Json::array({1,2}),"Duplicate achievement index lost coverage");
+    }
     // Valid -1 sentinel and valid independent row survive a malformed optional field.
     {
         auto data=records;for(auto& r:data)if(r.value("dataset",std::string{})=="achievements"){

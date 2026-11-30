@@ -24,7 +24,7 @@ int case_achievement_names(int,char**) {
     ObserveCommittedName(published,1,"New name");
     assert(SearchableName(published.at(1))&&DisplayName(1,published.at(1))=="New name");
     assert(rejects([]{ParseIds(Json::array());}));
-    assert(rejects([]{ParseIds(Json::array({1,1}));}));
+    assert((ParseIds(Json::array({2,1,1,2}))==std::vector<uint32_t>{1,2}));
     assert(rejects([]{ParseIds(Json::array({-1}));}));
     assert(rejects([]{ParseIds(Json::array({4294967296ull}));}));
     assert(rejects([]{ParseIds(Json::array({1.5}));}));

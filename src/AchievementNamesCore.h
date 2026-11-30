@@ -44,11 +44,11 @@ inline uint32_t Id(const Json& value) {
 }
 
 inline std::vector<uint32_t> ParseIds(const Json& response) {
-    if (!response.is_array() || response.empty())
+    if (!response.is_array() || response.empty() || response.size()>250000)
         throw std::runtime_error("Empty or invalid achievement list");
+    // An index is a set of identities. Identical repeats add no new evidence.
     std::set<uint32_t> ids;
-    for (const auto& item : response)
-        if (!ids.insert(Id(item)).second) throw std::runtime_error("Duplicate achievement ID");
+    for (const auto& item : response)ids.insert(Id(item));
     return {ids.begin(), ids.end()};
 }
 

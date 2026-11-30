@@ -49,7 +49,11 @@ class References {
     }
 public:
     static std::set<uint32_t> IndexFor(const std::string& key,const Json& values){
-        return Index(key=="skins"||key=="achievements"?D::Skills:Dataset(key),values);
+        if(key=="achievements"){
+            const auto ids=AchievementNames::ParseIds(values);
+            return {ids.begin(),ids.end()};
+        }
+        return Index(key=="skins"?D::Skills:Dataset(key),values);
     }
     explicit References(Database::Connection& db,const std::set<uint32_t>& legendSkills):db_(db),legendSkills_(legendSkills){}
     void Store(const Json& record){
@@ -64,12 +68,12 @@ public:
         const auto stamp=RequestStamp(record);
         if(kind=="reference_begin"){
             if(!active_.empty()||completed_.count(key))throw std::runtime_error("Duplicate or overlapping reference catalog");
-            active_=key;expected_=Index(d,record.at("index"));remaining_=expected_;observed_.clear();complete_=true;
+            active_=key;expected_=IndexFor(key,record.at("index"));remaining_=expected_;observed_.clear();complete_=true;
             first_=last_=stamp;return;
         }
         if(active_!=key||stamp<last_)throw std::runtime_error("Invalid reference sequence");
         if(kind=="reference_batch"){
-            const auto ids=Index(d,record.at("ids"));
+            const auto ids=IndexFor(key,record.at("ids"));
             const auto& rows=record.at("rows");
             if(ids.size()>BatchLimit)throw std::runtime_error("Oversized reference batch");
             auto observed=Json::array();Json definitions=Json::object();Cache::SkinRequestStamps skinStamps;
@@ -97,7 +101,7 @@ public:
             last_=stamp;return;
         }
         if(kind!="reference_finish"||!remaining_.empty())throw std::runtime_error("Incomplete reference observation sequence");
-        complete_=complete_&&record.value("stable",true)&&Index(d,record.at("index"))==expected_&&observed_==expected_;
+        complete_=complete_&&record.value("stable",true)&&IndexFor(key,record.at("index"))==expected_&&observed_==expected_;
         // Runtime's separately fetched legend invocation records may
         // already exist. Require every enumerated observation to be durable
         // and every stored ID to belong to the enumerated index.

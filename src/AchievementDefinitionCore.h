@@ -28,7 +28,8 @@ inline int Nonnegative(const Json& value){
 // ArenaNet reports -1 as an explicit point-cap sentinel, not a negative tier.
 inline int PointCap(const Json& value){
     if(value.is_number_integer()&&!value.is_number_unsigned()&&value.get<int64_t>()==-1)return -1;
-    return Nonnegative(value);
+    try{return Nonnegative(value);}
+    catch(const std::runtime_error&){throw std::runtime_error("Invalid achievement point cap");}
 }
 // Keep source collection-bit ordinals even for blank recipe-unlock records.
 // Only the source id spelling differs from the transient SQL projection.
