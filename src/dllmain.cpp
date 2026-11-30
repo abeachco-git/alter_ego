@@ -66,6 +66,7 @@
 #include "NavigationUI.h"
 #include "SettingsView.h"
 #include "ComparisonRuntime.h"
+#include "CompareView.h"
 #include "LibraryModeFilter.h"
 #include "WikiImage.h"
 #include "HttpClient.h"
@@ -1423,18 +1424,8 @@ static nlohmann::json CaptureFormSnapshot(){
         {"set_kinds",g_SaveLibSetKinds},{"name",g_SaveLibNameManuallyEdited?std::string(g_SaveLibName):std::string{}}};
 }
 
-// Saved vs. retrieved character comparison state (never mutates a saved build).
-static std::string g_LibCompareBuildId;
-static AlterEgo::CharacterIdentity::Selection g_LibCompareSelection; // empty = active (auto)
-// Retained only until legacy settings have been transactionally staged.
-static bool g_LibCompareSavedManual = false;
-static AlterEgo::CharacterIdentity::Selection g_LibComparePreviousSelection;
-static int g_LibCompareBuildTab = -1;    // -1 follows active build tab
-static int g_LibCompareEquipTab = 0;     // 0 follows active equipment tab
-static bool g_LibCompareShowMatches = false;
-static bool g_LibCompareExactItems = false;
-// Stable character displayed by the Compare renderer in this frame.
-static AlterEgo::CharacterIdentity::Selection g_LibCompareRenderedSelection;
+// Render-owned Compare selection shared with session and navigation adapters.
+static AlterEgo::CompareView::State g_CompareView;
 
 // Compute days until next character birthday from ISO date string (e.g. "2013-06-25T...")
 // Returns -1 if the date can't be parsed. Returns 0 on the birthday itself.
@@ -1772,14 +1763,14 @@ static bool SaveSession() {
     j["lib_collapsed_professions"] = g_LibCollapsedProfessions;
     j["component_collapsed_kinds"] = g_ComponentCollapsedKinds;
     j["lib_detail_section_overrides"] = g_LibDetailSectionOverrides;
-    if (!g_LibCompareBuildId.empty()) j["compare_saved_id"] = g_LibCompareBuildId;
-    const auto compare=AlterEgo::CharacterIdentity::EncodeSelection(g_LibCompareSelection);
-    const auto previous=AlterEgo::CharacterIdentity::EncodeSelection(g_LibComparePreviousSelection);
+    if (!g_CompareView.savedId.empty()) j["compare_saved_id"] = g_CompareView.savedId;
+    const auto compare=AlterEgo::CharacterIdentity::EncodeSelection(g_CompareView.selection);
+    const auto previous=AlterEgo::CharacterIdentity::EncodeSelection(g_CompareView.previousSelection);
     if(!compare.is_null())j["compare_character_ref"]=compare;
     if(!previous.is_null())j["compare_previous_ref"]=previous;
-    j["compare_manual"]=g_LibCompareSavedManual;
-    j["compare_build_tab"]=g_LibCompareBuildTab;
-    j["compare_equip_tab"]=g_LibCompareEquipTab;
+    j["compare_manual"]=g_CompareView.manual;
+    j["compare_build_tab"]=g_CompareView.buildTab;
+    j["compare_equip_tab"]=g_CompareView.equipmentTab;
 
     // Account selector
     j["selected_account"] = g_SelectedAccountFilter;
@@ -1843,13 +1834,13 @@ static void LoadSession() {
                 if(key.is_string()&&(key=="components"||key=="loadout"))g_LibDetailSectionOverrides.insert(key.get<std::string>());
         }
         if (j.contains("compare_saved_id"))
-            g_LibCompareBuildId = j["compare_saved_id"].get<std::string>();
-        g_LibCompareSelection={};g_LibComparePreviousSelection={};
-        if(j.contains("compare_character_ref"))if(const auto v=AlterEgo::CharacterIdentity::DecodeSelection(j["compare_character_ref"]))g_LibCompareSelection=*v;
-        if(j.contains("compare_previous_ref"))if(const auto v=AlterEgo::CharacterIdentity::DecodeSelection(j["compare_previous_ref"]))g_LibComparePreviousSelection=*v;
-        g_LibCompareSavedManual=j.value("compare_manual",false);
-        g_LibCompareBuildTab=std::clamp(j.value("compare_build_tab",-1),-1,100);
-        g_LibCompareEquipTab=std::clamp(j.value("compare_equip_tab",0),0,100);
+            g_CompareView.savedId = j["compare_saved_id"].get<std::string>();
+        g_CompareView.selection={};g_CompareView.previousSelection={};
+        if(j.contains("compare_character_ref"))if(const auto v=AlterEgo::CharacterIdentity::DecodeSelection(j["compare_character_ref"]))g_CompareView.selection=*v;
+        if(j.contains("compare_previous_ref"))if(const auto v=AlterEgo::CharacterIdentity::DecodeSelection(j["compare_previous_ref"]))g_CompareView.previousSelection=*v;
+        g_CompareView.manual=j.value("compare_manual",false);
+        g_CompareView.buildTab=std::clamp(j.value("compare_build_tab",-1),-1,100);
+        g_CompareView.equipmentTab=std::clamp(j.value("compare_equip_tab",0),0,100);
 
         // Account selector
         if (j.contains("selected_account"))
@@ -9590,18 +9581,18 @@ static void PollBuildSource() {
 }
 
 static void ActivateSavedBuildCompare(const AlterEgo::SavedBuild& build) {
-    g_LibCompareSelection={};g_LibComparePreviousSelection={};
-    g_LibCompareBuildTab=-1;g_LibCompareEquipTab=0;
+    g_CompareView.selection={};g_CompareView.previousSelection={};
+    g_CompareView.buildTab=-1;g_CompareView.equipmentTab=0;
     // A portable association can be resolved only by unique retained
     // evidence, never by the original capture name. Keep an unresolved
     // source selected so it cannot silently substitute another character.
     if(build.source_identity){
         const auto& source=*build.source_identity;
-        g_LibCompareSelection={{source.account,0},source.evidence,source.name,false};
-        if(const auto address=ResolveSourceIdentity(source))g_LibCompareSelection.Accept(*address);
-        g_LibComparePreviousSelection=g_LibCompareSelection;
+        g_CompareView.selection={{source.account,0},source.evidence,source.name,false};
+        if(const auto address=ResolveSourceIdentity(source))g_CompareView.selection.Accept(*address);
+        g_CompareView.previousSelection=g_CompareView.selection;
     }
-    g_LibCompareBuildId=build.id;g_LibCompareSavedManual=true;
+    g_CompareView.savedId=build.id;g_CompareView.manual=true;
     MarkNavigation();g_SwitchToCompare=true;
 }
 
@@ -10012,448 +10003,6 @@ static void RenderComponentOpenAction(const std::string& kind,const std::string&
 }
 }
 
-// Selection is character-first: empty means follow the active MumbleLink
-// character, even if the previously selected saved build came from another hero.
-static const AlterEgo::Character* ResolveComparisonCharacter(
-    const std::vector<const AlterEgo::Character*>& matches) {
-    if (matches.empty()) return nullptr;
-    if (!g_LibCompareSelection.Empty()) {
-        ResolveSelection(g_LibCompareSelection);
-        for(const auto* ch:matches)if(MatchesSelection(g_LibCompareSelection,*ch))return ch;
-        return nullptr; // keep manual target through incomplete adoption
-    }
-    const auto account=AlterEgo::GW2API::GetCurrentAccountName();
-    for (const auto* ch : matches)
-        if (!account.empty()&&ch->name == g_CurrentCharName&&ch->account_name==account) return ch;
-    return matches.front();
-}
-
-static void RenderUnavailableCompareTarget(const std::vector<const AlterEgo::Character*>& matches){
-    if(g_LibCompareSelection.Empty()){ImGui::TextDisabled("No retrieved characters. Refresh characters first.");return;}
-    ImGui::TextDisabled("Selected character unavailable.");
-    ImGui::SetNextItemWidth(ImMax(1.f,ImMin(290.f,ImGui::GetContentRegionAvail().x)));
-    if(AlterEgo::UI::BeginCombo("##unavailableCompareTarget",g_LibCompareSelection.name.c_str())){
-        if(AlterEgo::UI::SelectableOption("Automatic",false)){
-            MarkNavigation();g_LibCompareSelection={};g_LibCompareSavedManual=false;
-            g_LibCompareBuildTab=-1;g_LibCompareEquipTab=0;
-        }
-        for(const auto* ch:matches){
-            ImGui::PushID(ch->account_name.c_str());ImGui::PushID(ch->name.c_str());
-            if(SelectProfessionCharacterEntry("##availableCompareTarget",false,ch->profession,ch->name,nullptr,ImGuiSelectableFlags_None,ch->account_name)){
-                MarkNavigation();g_LibCompareSelection=SelectCharacterIdentity(*ch);
-                g_LibCompareSavedManual=false;g_LibCompareBuildTab=-1;g_LibCompareEquipTab=0;
-            }
-            ImGui::PopID();ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-}
-static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved) {
-    const auto charactersSnapshot = AlterEgo::GW2API::GetCharacters();
-    const auto& characters = *charactersSnapshot;
-    std::vector<const AlterEgo::Character*> matches;
-    EnsureCharDisplayOrder(charactersSnapshot);
-    for(int i:g_CharDisplayOrder){
-        const auto& ch=characters[i];if(!ch.build_tabs.empty())matches.push_back(&ch);
-    }
-    if (matches.empty()) {
-        ImGui::TextWrapped("No retrieved characters with this profession. Refresh character data in the Characters tab.");
-        return;
-    }
-    const AlterEgo::Character* character = ResolveComparisonCharacter(matches);
-    if(!character){RenderUnavailableCompareTarget(matches);return;}
-    if (g_LibCompareBuildTab >= (int)character->build_tabs.size())
-        g_LibCompareBuildTab = -1;
-    const int activeBuildIndex = GetActiveBuildIndex(*character);
-    if (activeBuildIndex < 0) return;
-    const int displayedBuildTab = g_LibCompareBuildTab < 0
-        ? activeBuildIndex : g_LibCompareBuildTab;
-    const auto& live = character->build_tabs[displayedBuildTab];
-
-    if (character->name == g_CurrentCharName &&
-        HasLiveSpecCacheMismatch(*character)) {
-        const int cachedIndex = GetActiveBuildIndex(*character);
-        const uint32_t currentId = g_LiveSpecialization;
-        const uint32_t cachedId =
-            character->build_tabs[cachedIndex].specializations[2].spec_id;
-        ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.34f, 1.0f),
-            "Cached specialization may be outdated (hover for details)");
-        if (ImGui::IsItemHovered())
-            AlterEgo::UI::DetailTooltip("Cached specialization may be outdated",(std::string("Live: ")+GetSpecNameForWarning(currentId)+"\nRetrieved: "+GetSpecNameForWarning(cachedId)+"\nRefresh character data to update.").c_str());
-    }
-
-    // A detailed comparison can perform many metadata lookups. Reuse its result
-    // while the inputs are unchanged, rather than recomputing every render frame.
-    // Expire after 500 ms as public item/stat metadata may arrive asynchronously
-    // without changing the character or saved-build revision.
-    struct ComparisonCache {
-        AlterEgo::BuildComparison result;
-        nlohmann::json componentDoc = nlohmann::json::object();
-        std::string savedBuildId;
-        std::string characterName,characterAccount;
-        uint64_t characterRevision = 0;
-        uint64_t libraryRevision = 0;
-        int buildTab = -1;
-        int equipmentTab = -1;
-        bool exactItems = false;
-        std::chrono::steady_clock::time_point updated{};
-    };
-    static ComparisonCache cache;
-    const int equipmentTab = g_LibCompareEquipTab == 0
-        ? GetActiveEquipmentTab(*character) : g_LibCompareEquipTab;
-    const uint64_t characterRevision = AlterEgo::GW2API::GetCharacterDataRevision();
-    const uint64_t libraryRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
-    const auto now = std::chrono::steady_clock::now();
-    if (cache.savedBuildId != saved.id ||
-        cache.characterName != character->name || cache.characterAccount!=character->account_name ||
-        cache.characterRevision != characterRevision ||
-        cache.libraryRevision != libraryRevision ||
-        cache.buildTab != displayedBuildTab ||
-        cache.equipmentTab != equipmentTab ||
-        cache.exactItems != g_LibCompareExactItems ||
-        now - cache.updated >= std::chrono::milliseconds(500)) {
-        // Only the selected inputs need public definitions. Keep acquisition
-        // separate from the pure comparison and its hover/context actions.
-        DemandBuildReferenceMetadata(saved);
-        DemandBuildReferenceMetadata(live);
-        DemandSavedGearMetadata(saved);
-        DemandVisibleEquipmentMetadata(*character,equipmentTab,false);
-        cache.result = CalculateSavedVsLiveComparison(
-            saved, *character, live, equipmentTab, g_LibCompareExactItems);
-        if(cache.libraryRevision!=libraryRevision||cache.savedBuildId!=saved.id){
-            cache.componentDoc=nlohmann::json::object();
-            AlterEgo::GW2API::GetComposableLoadouts(cache.componentDoc);
-        }
-        cache.savedBuildId = saved.id;
-        cache.characterName = character->name;
-        cache.characterAccount=character->account_name;
-        cache.characterRevision = characterRevision;
-        cache.libraryRevision = libraryRevision;
-        cache.buildTab = displayedBuildTab;
-        cache.equipmentTab = equipmentTab;
-        cache.exactItems = g_LibCompareExactItems;
-        cache.updated = now;
-    }
-    const auto& result = cache.result;
-    if(saved.profession=="Ranger"||saved.profession=="Revenant"){
-        const bool legend=saved.profession=="Revenant";
-        const auto expected=saved.CompanionSlots(legend);
-        if(legend)RenderRevenantContextWarnings(RevenantTypedContext(saved,expected),"Saved");
-        for(int env=0;env<2;++env)
-            if(CompanionPairConflict(legend,expected,env))
-                ImGui::TextColored(AlterEgo::UI::WarningText,"%s duplicate companion choices (saved)",env?"Aquatic":"Terrestrial");
-    }
-
-    // One independently expandable section per v3 component; fields retain
-    // the same semantic comparison rules as the active-character matcher.
-    struct CompareSection {
-        std::string kind, label, sourceName, sourceId;
-        bool recorded = false;
-        std::vector<const AlterEgo::ComparisonRow*> rows;
-        size_t differences = 0, unverified = 0, matches = 0;
-    };
-    const struct { const char* kind; const char* label; } categories[] = {
-        {"base_build", "Base Build"}, {"skills", "Skills"}, {"pets", "Pets"}, {"legends", AlterEgo::Composable::kStancesLabel},
-        {"weapons", "Weapons"}, {"armor", "Armor"},
-        {"trinkets", "Trinkets"}, {"runes", "Runes"},
-        {"sigils", "Sigils"}, {"infusions", "Infusions"}, {"relic", "Relic"}, {"aquatic", "Aquatic"}
-    };
-    std::vector<CompareSection> sections;
-    for (const auto& kind : categories)
-        if(AlterEgo::Composable::KindApplies(kind.kind,saved.profession))sections.push_back({kind.kind, kind.label});
-
-    // Resolve linked Equipment Set ownership using the canonical graph helper.
-    // Cache this projection by the same library revision rather than parsing
-    // the graph or touching storage for every render frame.
-    struct SectionSources {
-        uint64_t revision=0;std::string id;
-        std::map<std::string,std::pair<std::string,std::string>> records;
-    };
-    static SectionSources sources;
-    if(sources.revision!=libraryRevision||sources.id!=saved.id){
-        sources={};sources.revision=libraryRevision;sources.id=saved.id;
-        AlterEgo::Composable::Document doc;std::string error;
-        if(AlterEgo::Composable::FromJson(cache.componentDoc,doc,error)){
-            for(const auto& loadout:doc.loadouts){
-                if(loadout.id!=saved.id)continue;
-                for(const auto& [kind,id]:AlterEgo::Composable::EffectiveRefs(doc,loadout)){
-                    const auto* part=AlterEgo::Composable::Find(doc,kind,id);
-                    if(part&&!part->data.empty())sources.records[kind]={id,part->name};
-                }
-                break;
-            }
-        }
-    }
-    for(auto& section:sections){
-        auto found=sources.records.find(section.kind);
-        if(found==sources.records.end())continue;
-        section.sourceId=found->second.first;section.sourceName=found->second.second;section.recorded=true;
-    }
-
-    for (const auto& row : result.Rows()) {
-        const std::string kind =
-            AlterEgo::Composable::Semantics::ComparisonComponent(row.group, row.field,saved.profession);
-        auto found = std::find_if(sections.begin(), sections.end(),
-            [&](const CompareSection& value) { return value.kind == kind; });
-        if (found == sections.end()) {
-            found = std::find_if(sections.begin(), sections.end(),
-                [](const CompareSection& value) { return value.kind == "other"; });
-            if (found == sections.end()) {
-                sections.push_back({"other", "Other fields"});
-                found = sections.end() - 1;
-            }
-        }
-        found->rows.push_back(&row);
-        if (!row.verified) ++found->unverified;
-        else if (!row.matches) ++found->differences;
-        else ++found->matches;
-    }
-    size_t matchingComponents = 0, differentComponents = 0;
-    size_t unknownComponents = 0, optionalComponents=0, actionableComponents = 0;
-    for (const auto& section : sections) {
-        if (section.differences) ++differentComponents;
-        else if(AlterEgo::Composable::IsOptionalKind(section.kind)&&!section.recorded&&section.rows.empty())++optionalComponents;
-        else if ((section.kind != "other" && !section.recorded) ||
-                 section.unverified || section.rows.empty()||(section.kind=="aquatic"&&result.AquaticPartial())) ++unknownComponents;
-        else ++matchingComponents;
-        if (section.differences || section.unverified) ++actionableComponents;
-    }
-    const size_t differences = result.DifferenceCount();
-    const size_t unverified = result.UnverifiedCount();
-    const ImVec4 warningColor = AlterEgo::UI::WarningText;
-    const ImVec4 differenceColor = AlterEgo::UI::DifferenceText;
-    if (differences)
-        ImGui::TextColored(differenceColor, "%zu difference%s",
-            differences, differences == 1 ? "" : "s");
-    else if (unknownComponents)
-        ImGui::TextColored(warningColor, "No verified differences");
-    else
-        ImGui::TextUnformatted("All compared components match");
-    if (unverified) {
-        ImGui::SameLine();
-        ImGui::TextColored(warningColor, "| %zu unverified", unverified);
-    }
-    if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint("Compared against retrieved character data. Unverified fields lack sufficient API data.");
-    ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
-        matchingComponents, differentComponents, unknownComponents);
-    if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint("Components with no saved data, no comparison rows, or unverified fields are not counted as matches.");
-    if (saved.gear.empty())
-        ImGui::TextDisabled("No saved equipment snapshot.");
-    else if (character->equipment.empty())
-        ImGui::TextDisabled("No retrieved equipment data.");
-    ImGui::Checkbox("Show all components##compare", &g_LibCompareShowMatches);
-    if (ImGui::IsItemHovered())
-        AlterEgo::UI::Hint("Include matching fields and components with no recorded data.");
-    ImGui::Separator();
-    if (!actionableComponents && !g_LibCompareShowMatches)
-        ImGui::TextDisabled("Nothing to change in the verified fields.");
-
-    // Separate exact-ID acquisition aid; never changes semantic comparison.
-    // Aggregate deficits across the selected tab before checking stock.
-    if(!saved.gear.empty()&&!character->equipment.empty()){
-        std::map<uint32_t,int> wanted,have;
-        std::map<uint32_t,int> upgradesWanted,upgradesHave;
-        for(const auto& [slot,gs]:saved.gear){
-            if(gs.item_id)++wanted[gs.item_id];
-            if(gs.rune_id)++upgradesWanted[gs.rune_id];
-            else if(saved.rune_id&&(slot=="Helm"||slot=="Shoulders"||slot=="Coat"||slot=="Gloves"||slot=="Leggings"||slot=="Boots"))++upgradesWanted[saved.rune_id];
-            if(gs.sigil_id)++upgradesWanted[gs.sigil_id];
-            if(gs.sigil2_id)++upgradesWanted[gs.sigil2_id];
-            if(AlterEgo::GetInfusionMode(saved)==AlterEgo::InfusionMode::Slots)for(size_t n=0;n<gs.infusion_ids.size();++n)
-                if(gs.infusion_ids[n]&&(n>=gs.infusion_attributes.size()||gs.infusion_attributes[n].empty()))++upgradesWanted[gs.infusion_ids[n]];
-        }
-        if(saved.relic_id&&std::none_of(saved.gear.begin(),saved.gear.end(),[](const auto& entry){return entry.first=="Relic"&&entry.second.item_id!=0;}))++wanted[saved.relic_id];
-        for(const auto& e:character->equipment)if(AlterEgo::IsEquipmentInCapturedBuild(e.slot,e.tab,equipmentTab)){
-            for(auto id:e.upgrades)if(id)++upgradesHave[id];
-            for(auto id:e.infusions)if(id)++upgradesHave[id];
-            if(e.slot=="Relic"&&!saved.gear.count("Relic")&&e.id)++have[e.id];
-        }
-        for(const auto& [slot,gs]:saved.gear){
-            (void)gs;const auto* eq=FindEquipment(*character,slot,equipmentTab);
-            if(eq&&eq->id)++have[eq->id];
-        }
-        std::vector<std::pair<uint32_t,int>> missing;
-        for(const auto& [id,count]:wanted)if(count>have[id])missing.emplace_back(id,count-have[id]);
-        for(const auto& [id,count]:upgradesWanted)if(count>upgradesHave[id])missing.emplace_back(id,count-upgradesHave[id]);
-        if(!missing.empty()&&ImGui::TreeNode("Exact saved item and upgrade locations")){
-            ImGui::TextWrapped("Exact gear and upgrade ID deficits only; equivalent gear or attribute-based infusions may already match. Verify stats, restrictions and template reuse before moving items.");
-            const auto verifiedOwner=AlterEgo::NativeAccounts::VerifiedAccountForCharacter(character->name);
-            const auto owner=verifiedOwner==character->account_name?verifiedOwner:std::string{};
-            std::map<uint32_t,int> totals;
-            for(const auto& [id,count]:missing)totals[id]+=count;
-            for(const auto& [id,count]:totals){
-                ImGui::PushID(static_cast<int>(id));
-                const auto item = AlterEgo::GW2API::GetItemInfo(id);
-                std::string label=(item&&!item->name.empty()?item->name:"Item #"+std::to_string(id))+" x"+std::to_string(count)+"###acquisition";
-                const bool expanded=ImGui::TreeNode(label.c_str());
-                AlterEgo::UI::EntityContext("##acquisition_item_actions",[&]{CopyEntityMenu(item?item->name:std::string{},AlterEgo::LINK_ITEM,id);});
-                if(expanded){
-                    if(!owner.empty())AlterEgo::NativeAccounts::RenderItemAvailability(id,owner,character->name);
-                    else ImGui::TextDisabled("Personal stock ownership unverified");
-                    if(AlterEgo::UI::Button("Find in Inventory",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact))OpenInventoryItem(id);
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
-            }
-            ImGui::TreePop();
-        }
-    }
-
-    for (const auto& section : sections) {
-        if (!g_LibCompareShowMatches && !section.differences && !section.unverified && !(section.kind=="aquatic"&&result.AquaticPartial()))
-            continue;
-        ImGui::PushID(section.kind.c_str());
-        const std::string status =
-            section.differences
-                ? std::to_string(section.differences) + (section.differences == 1 ? " difference" : " differences")
-            : section.unverified
-                ? std::to_string(section.unverified) + " unverified"
-            : (section.kind != "other" && !section.recorded) ? "Not recorded"
-            : section.rows.empty()
-                ? "Not checked"
-                : section.kind=="aquatic"&&result.AquaticPartial()?"Partial match":"Matches";
-        const std::string title = section.label + "  -  " + status +
-            "###component_compare_section";
-        const ImGuiTreeNodeFlags flags = section.differences
-            ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
-        const bool expanded = ImGui::CollapsingHeader(title.c_str(), flags);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%zu match%s, %zu difference%s, %zu unverified\nSaved component: %s\nRight-click the header for component actions.",
-                section.matches, section.matches == 1 ? "" : "es",
-                section.differences, section.differences == 1 ? "" : "s",
-                section.unverified,
-                section.sourceName.empty() ? "No saved component name" :
-                    section.sourceName.c_str());
-        if (!section.sourceId.empty() &&
-            ImGui::BeginPopupContextItem("##component_actions")) {
-            CopyNameMenuItem(section.sourceName);
-            RenderComponentOpenAction(section.kind,section.sourceId);
-            ImGui::EndPopup();
-        }
-        if (expanded) {
-            if (g_LibCompareShowMatches && !section.sourceName.empty()) {
-                ImGui::TextDisabled("Saved: %s", section.sourceName.c_str());
-                if (!section.sourceId.empty()) {
-                    ImGui::SameLine();
-                    if (RenderActionButton("Open component##compare_source"))
-                        RequestLibraryRecord(2,section.sourceId,section.kind);
-                }
-            }
-            if (section.kind != "other" && !section.recorded)
-                ImGui::TextDisabled("No component data recorded. Default field values cannot establish a match.");
-            if (section.rows.empty()) {
-                ImGui::TextDisabled(section.recorded
-                    ? "No verifiable fields in retrieved character data."
-                    : "No fields saved for this component.");
-            } else if (ImGui::BeginTable("##comparison_section", 3,
-                ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Resizable)) {
-                ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-                ImGui::TableSetupColumn("Saved", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                ImGui::TableSetupColumn("Live", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                ImGui::TableHeadersRow();
-                size_t displayed = 0;
-                for (const auto* row : section.rows) {
-                    if (row->matches && !g_LibCompareShowMatches) continue;
-                    ++displayed;
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    if (row->group == section.label)
-                        ImGui::TextWrapped("%s", row->field.c_str());
-                    else
-                        ImGui::TextWrapped("%s / %s", row->group.c_str(),
-                                           row->field.c_str());
-                    auto renderEntity=[&](bool live){
-                        const auto& label=live?row->current:row->saved;
-                        const auto& ids=live?row->liveLinks:row->savedLinks;
-                        const auto companion=live?row->liveCompanion:row->savedCompanion;
-                        ImGui::PushID(row->group.c_str());ImGui::PushID(row->field.c_str());ImGui::PushID(live?1:0);
-                        bool handled=false;
-                        if(companion&&(row->group=="Ranger pets"||row->group=="Revenant stances")){
-                            const bool legend=row->group=="Revenant stances";
-                            const auto choice=ResolveProfessionChoice(legend,companion);
-                            const auto hit=AlterEgo::UI::CatalogRow(0,false,choice.key,choice.icon,label,"",{},false,-1,
-                                [&]{RenderCompanionTooltip(choice);},24.f,true);
-                            (void)hit;
-                            AlterEgo::UI::EntityContext("##companion_compare",[&]{ProfessionChoiceActions(legend,choice);});
-                            handled=true;
-                        }else if(row->linkType==AlterEgo::LINK_SKILL&&AlterEgo::IsSkillComparisonGroup(row->group)){
-                            const auto count=std::count_if(ids.begin(),ids.end(),[](uint32_t id){return id!=0;});
-                            if(count){
-                                const float size=30.f;
-                                const int columns=AlterEgo::SkillEdit::IconColumns(ImGui::GetContentRegionAvail().x,size,ImGui::GetStyle().ItemSpacing.x,3);
-                                int shown=0;
-                                for(size_t i=0;i<ids.size();++i)if(ids[i]){
-                                    if(shown++%columns)ImGui::SameLine();
-                                    ImGui::PushID(static_cast<int>(i));RenderSkillIcon(ids[i],size);ImGui::PopID();
-                                }
-                            }
-                            ImGui::TextWrapped("%s",label.c_str());
-                            handled=true;
-                        }
-                        if(!handled)ImGui::TextWrapped("%s",label.c_str());
-                        ImGui::PopID();ImGui::PopID();ImGui::PopID();
-                        return handled;
-                    };
-                    ImGui::TableSetColumnIndex(1);
-                    const bool savedHandled=renderEntity(false);
-                    auto linkMenu=[&](const std::vector<uint32_t>& ids,const char* popup){
-                        if(!row->linkType)return;
-                        std::set<uint32_t> unique;for(auto id:ids)if(ChatLinkIdValid(id))unique.insert(id);
-                        if(unique.empty())return;
-                        if(unique.size()==1&&ImGui::IsItemHovered()){
-                            const auto id=*unique.begin();
-                            if(row->linkType==AlterEgo::LINK_SKILL){const auto v=AlterEgo::GW2API::GetSkillInfo(id);if(v)RenderSkillTooltip(*v);}
-                            else if(row->linkType==AlterEgo::LINK_TRAIT){const auto v=AlterEgo::GW2API::GetTraitInfo(id);if(v)RenderTraitTooltip(*v);}
-                            else if(row->linkType==AlterEgo::LINK_ITEM){
-                                const auto v=AlterEgo::GW2API::GetItemInfo(id);
-                                if(v){
-                                    if(v->type=="UpgradeComponent"||v->type=="Relic")RenderInstalledUpgradeTooltip(*v);
-                                    else RenderItemDefinitionTooltip(*v);
-                                }
-                            }
-                        }
-                        ImGui::PushID(row->group.c_str());ImGui::PushID(row->field.c_str());
-                        for(auto id:unique)ImGui::PushID(static_cast<int>(id));
-                        AlterEgo::UI::EntityContext(popup,[&]{for(auto id:unique){
-                            const auto type=static_cast<AlterEgo::ChatLinkType>(row->linkType);
-                            std::string name;
-                            if(type==AlterEgo::LINK_SKILL){const auto info=AlterEgo::GW2API::GetSkillInfo(id);if(info)name=info->name;}
-                            else if(type==AlterEgo::LINK_TRAIT){const auto info=AlterEgo::GW2API::GetTraitInfo(id);if(info)name=info->name;}
-                            else if(type==AlterEgo::LINK_ITEM){const auto info=AlterEgo::GW2API::GetItemInfo(id);if(info)name=info->name;}
-                            if(unique.size()>1){
-                                const MenuEntity entity{"#"+std::to_string(id),name,AlterEgo::ChatLink::EncodeEntity(type,id)};
-                                RenderMenuEntitySubmenu(entity,[&]{ReferenceEntityActions(name,type,id);});
-                            }else ReferenceEntityActions(name,type,id);
-                        }});
-                        for(size_t i=0;i<unique.size();++i)ImGui::PopID();ImGui::PopID();ImGui::PopID();
-                    };
-                    if(!savedHandled)linkMenu(row->savedLinks,"##saved_link_actions");
-                    ImGui::TableSetColumnIndex(2);
-                    if (!row->verified)
-                        ImGui::PushStyleColor(ImGuiCol_Text,
-                            ImVec4(0.92f, 0.81f, 0.50f, 1));
-                    else if (!row->matches)
-                        ImGui::PushStyleColor(ImGuiCol_Text,
-                            ImVec4(1, 0.58f, 0.50f, 1));
-                    const bool liveHandled=renderEntity(true);
-                    if (!row->verified || !row->matches) ImGui::PopStyleColor();
-                    if(!liveHandled)linkMenu(row->liveLinks,"##live_link_actions");
-                }
-                if (!displayed) {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextDisabled("No differences in displayed fields.");
-                }
-                ImGui::EndTable();
-            }
-        }
-        ImGui::PopID();
-    }
-
-}
-
 // Expected identity, actual recognition and evidence are distinct. Both
 // Characters and automatic Compare consume the same ranked candidate results.
 static const AlterEgo::SavedBuild* FindCompatibleLoadout(const AlterEgo::Character& ch,const std::string& id){
@@ -10679,258 +10228,60 @@ static void RenderCharacterLoadoutSelector(const AlterEgo::Character& ch){
     ImGui::PopID();ImGui::PopID();ImGui::PopID();
 }
 
-// Dedicated top-level Compare tab. Keep the selection by saved build ID so
-// reordering or deleting entries in Build Library doesn't select a wrong build.
 static void RenderCompareTab() {
-    g_LibCompareRenderedSelection={};
-    const auto& builds = AlterEgo::GW2API::GetSavedBuilds();
-    // Live selectors remain useful even with an empty saved-build library.
-    // Use the exact character ordering selected on the Characters tab:
-    // Custom, Name, Class, Level, Age, Birthday and Last Login, including the
-    // ascending/descending toggle and multi-account grouping.
-    // Active (auto) remains the first popup option regardless of sort mode.
-    const auto compareRosterSnapshot = AlterEgo::GW2API::GetCharacters();
-    const auto& compareRoster = *compareRosterSnapshot;
-    EnsureCharDisplayOrder(compareRosterSnapshot);
-
-    std::vector<const AlterEgo::Character*> compareMatches;
-    compareMatches.reserve(compareRoster.size());
-    std::vector<bool> added(compareRoster.size(), false);
-    for (const int realIdx : g_CharDisplayOrder) {
-        if (realIdx < 0 || realIdx >= static_cast<int>(compareRoster.size()) ||
-            added[realIdx]) continue;
-        added[realIdx] = true;
-        const auto& ch = compareRoster[realIdx];
-        if (!ch.build_tabs.empty()) compareMatches.push_back(&ch);
-    }
-    // Defensive fallback if roster data changed while order was rebuilt.
-    for (size_t i = 0; i < compareRoster.size(); ++i)
-        if (!added[i] && !compareRoster[i].build_tabs.empty())
-            compareMatches.push_back(&compareRoster[i]);
-
-    const AlterEgo::Character* target = ResolveComparisonCharacter(compareMatches);
-    if(!target){RenderUnavailableCompareTarget(compareMatches);return;}
-    g_LibCompareRenderedSelection=SelectCharacterIdentity(*target);
-    ResolveSelection(g_LibComparePreviousSelection);
-    if(!g_LibComparePreviousSelection.SameIdentity(g_LibCompareRenderedSelection)){
-        if(!g_LibComparePreviousSelection.Empty())g_LibCompareSavedManual=false;
-        g_LibComparePreviousSelection=g_LibCompareRenderedSelection;
-        g_LibCompareBuildTab = -1;
-        g_LibCompareEquipTab = 0;
-    }
-
-    static std::string autoChar,autoAccount,autoId;
-    static uint64_t autoRev=0,autoLibraryRev=0;
-    static int autoBuildTab=-99,autoEquipTab=-99;
-    static std::chrono::steady_clock::time_point autoUpdated{};
-    const uint64_t charRev=AlterEgo::GW2API::GetCharacterDataRevision(),libraryRev=AlterEgo::GW2API::GetBuildLibraryRevision();
-    const int activeIndex=GetActiveBuildIndex(*target);
-    const int currentBuild=g_LibCompareBuildTab>=0&&g_LibCompareBuildTab<static_cast<int>(target->build_tabs.size())?g_LibCompareBuildTab:activeIndex;
-    const int currentEquip=g_LibCompareEquipTab>0?g_LibCompareEquipTab:GetActiveEquipmentTab(*target);
-    const auto now=std::chrono::steady_clock::now();
-    if (!g_LibCompareSavedManual &&
-        (autoChar!=target->name||autoAccount!=target->account_name||autoRev!=charRev||autoLibraryRev!=libraryRev||
-         autoBuildTab!=currentBuild||autoEquipTab!=currentEquip||now-autoUpdated>=std::chrono::milliseconds(500))) {
-        autoChar=target->name;autoAccount=target->account_name;autoRev=charRev;autoLibraryRev=libraryRev;
-        autoBuildTab=currentBuild;autoEquipTab=currentEquip;autoUpdated=now;
-        autoId=RankCharacterLoadouts(*target,currentBuild,currentEquip,false).candidateId;
-    }
-    if (!g_LibCompareSavedManual) g_LibCompareBuildId = autoId;
-
-    const AlterEgo::SavedBuild* saved = nullptr;
-    for (const auto& b : builds) {
-        if (b.id == g_LibCompareBuildId && b.profession == target->profession) {
-            saved = &b;
-            break;
-        }
-    }
-    if (g_LibCompareSavedManual && !saved) {
-        g_LibCompareSavedManual = false;
-        g_LibCompareBuildId = autoId;
-        for (const auto& b : builds)
-            if (b.id == autoId && b.profession == target->profession) {
-                saved = &b; break;
+    AlterEgo::CompareView::Render({
+        g_CompareView,g_CurrentCharName,g_LiveSpecialization,
+        [](const AlterEgo::CompareView::Roster& roster)->const std::vector<int>&{
+            EnsureCharDisplayOrder(roster);return g_CharDisplayOrder;
+        },
+        ResolveSelection,MatchesSelection,SelectCharacterIdentity,MarkNavigation,
+        SelectProfessionCharacterEntry,
+        [](ImDrawList* draw,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& name,const char* prefix,bool preview){
+            DrawProfessionCharacterEntry(draw,min,max,profession,name,prefix,preview);
+        },
+        CharacterSelectorActions,
+        [](const char* id,const std::string& label,const std::string& profession,uint32_t icon){
+            return BeginProfessionIdentityCombo(id,label,profession,icon);
+        },
+        SelectProfessionIdentityEntry,
+        [](const AlterEgo::SavedBuild& saved){return IdentityEliteIcon(SavedBuildIdentityElite(saved));},
+        GameModeLabel,
+        [](const AlterEgo::SavedBuild& saved,const AlterEgo::Character* ch){SavedLoadoutSelectorActions(saved,ch);},
+        GetActiveBuildIndex,GetActiveEquipmentTab,GetRetrievedEquipmentTabCount,HasLiveSpecCacheMismatch,GetSpecNameForWarning,
+        [](const AlterEgo::Character& ch,int build,int equip){return RankCharacterLoadouts(ch,build,equip,false).candidateId;},
+        [](const AlterEgo::SavedBuild& saved,const AlterEgo::Character& character,const AlterEgo::BuildTemplate& live,int equipmentTab){
+            DemandBuildReferenceMetadata(saved);
+            DemandBuildReferenceMetadata(live);
+            DemandSavedGearMetadata(saved);
+            DemandVisibleEquipmentMetadata(character,equipmentTab,false);
+        },
+        CalculateSavedVsLiveComparison,
+        [](const AlterEgo::SavedBuild& saved){
+            if(saved.profession=="Ranger"||saved.profession=="Revenant"){
+                const bool legend=saved.profession=="Revenant";
+                const auto expected=saved.CompanionSlots(legend);
+                if(legend)RenderRevenantContextWarnings(RevenantTypedContext(saved,expected),"Saved");
+                for(int env=0;env<2;++env)
+                    if(CompanionPairConflict(legend,expected,env))
+                        ImGui::TextColored(AlterEgo::UI::WarningText,"%s duplicate companion choices (saved)",env?"Aquatic":"Terrestrial");
             }
-    }
-    const AlterEgo::Character* character = target;
-    if (g_LibCompareBuildTab >= (int)character->build_tabs.size())
-        g_LibCompareBuildTab = -1;
-    const int activeBuild = GetActiveBuildIndex(*character);
-    if (activeBuild < 0) return;
-    const auto& live = character->build_tabs[g_LibCompareBuildTab < 0
-        ? activeBuild : g_LibCompareBuildTab];
-    const ImVec4 compareLabelColor = ImGui::ColorConvertU32ToFloat4(
-        AlterEgo::CompletionTheme::kAvailableText);
-    if (ImGui::BeginTable("##compareSelectors", 2,
-        ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::TextColored(compareLabelColor, "Character");
-        ImGui::TableNextColumn();
-        ImGui::TextColored(compareLabelColor, "Saved Loadout");
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::SetNextItemWidth(-1.0f);
-        // Keep native ImGui popup/keyboard behavior, but draw profession names in
-        // the same colors as the character list, including the closed preview.
-        const auto currentAccount=AlterEgo::GW2API::GetCurrentAccountName();
-        const auto isActive=[&](const AlterEgo::Character& ch){return AlterEgo::FastLoadUI::IsActive(ch.name,ch.account_name,g_CurrentCharName,currentAccount);};
-        const char* autoPrefix = isActive(*character)?"Active: ":"Fallback: ";
-        const ImVec2 previewMin = ImGui::GetCursorScreenPos();
-        const float previewWidth = ImGui::GetContentRegionAvail().x;
-        const float previewHeight = ImGui::GetFrameHeight();
-        ImDrawList* previewDraw = ImGui::GetWindowDrawList();
-        if (AlterEgo::UI::BeginCombo("##compareCharacter", "")) {
-            const AlterEgo::Character* autoCharacter = compareMatches.front();
-            for (const auto* ch : compareMatches)
-                if (isActive(*ch)) { autoCharacter = ch; break; }
-            const char* automaticPrefix=isActive(*autoCharacter)?"Active: ":"Fallback: ";
-            const bool autoClicked = SelectProfessionCharacterEntry("##compareAutoCharacter",
-                g_LibCompareSelection.Empty(),autoCharacter->profession,autoCharacter->name,automaticPrefix,ImGuiSelectableFlags_None,autoCharacter->account_name);
-            if (autoClicked) {
-                MarkNavigation();g_LibCompareSelection={};
-                g_LibCompareSavedManual = false;
-            }
-            for (const auto* ch : compareMatches) {
-                ImGui::PushID(ch->account_name.c_str());ImGui::PushID(ch->name.c_str());
-                const bool selected=MatchesSelection(g_LibCompareSelection,*ch);
-                const bool clicked = SelectProfessionCharacterEntry("##compareCharacterEntry",
-                    selected,ch->profession,ch->name,nullptr,ImGuiSelectableFlags_None,ch->account_name);
-                if (clicked) {
-                    MarkNavigation();g_LibCompareSelection=SelectCharacterIdentity(*ch);
-                    g_LibCompareSavedManual = false;
-                    g_LibCompareBuildTab = -1;
-                    g_LibCompareEquipTab = 0;
-                }
-                if (selected) ImGui::SetItemDefaultFocus();
-                ImGui::PopID();ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }else{ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());AlterEgo::UI::EntityContext("##compare_character_actions",[&]{CharacterSelectorActions(character->name,character->account_name);});ImGui::PopID();ImGui::PopID();}
-        DrawProfessionCharacterEntry(previewDraw, previewMin,
-            ImVec2(previewMin.x+previewWidth, previewMin.y+previewHeight),
-            character->profession, character->name,
-            g_LibCompareSelection.Empty() ? autoPrefix : nullptr, true);
-        ImGui::TableNextColumn();
-        const std::string chosenName = saved ?
-            (g_LibCompareSavedManual ? "" : "Auto: ") +
-                saved->name :
-            "Choose a saved loadout";
-        ImGui::SetNextItemWidth(-1.0f);
-        if (BeginProfessionIdentityCombo("##savedBuildCompare",chosenName,saved?saved->profession:std::string{},
-            saved?IdentityEliteIcon(SavedBuildIdentityElite(*saved)):0u)) {
-            if (ImGui::Selectable("Auto-match for selected character", !g_LibCompareSavedManual)) {
-                MarkNavigation();
-                g_LibCompareSavedManual = false;
-                g_LibCompareBuildId.clear();
-            }
-            for (const auto& b : builds) {
-                if (b.profession != target->profession) continue;
-                const bool selected = saved && b.id == saved->id;
-                ImGui::PushID(b.id.c_str());
-                const bool clicked=SelectProfessionIdentityEntry("##saved_loadout",selected,b.profession,b.name,
-                    IdentityEliteIcon(SavedBuildIdentityElite(b)),ImGuiSelectableFlags_None,GameModeLabel(b.game_mode),true);
-                AlterEgo::UI::EntityContext("##saved_compare_option",[&]{SavedLoadoutSelectorActions(b,character);});
-                if (clicked) {
-                    MarkNavigation();g_LibCompareBuildId = b.id;
-                    g_LibCompareSavedManual = true;
-                    saved = &b;
-                }
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }else if(saved){ImGui::PushID(saved->id.c_str());AlterEgo::UI::EntityContext("##saved_compare_context",[&]{SavedLoadoutSelectorActions(*saved,character);});ImGui::PopID();}
-        ImGui::EndTable();
-    }
-    auto tabLabel = [](const AlterEgo::BuildTemplate& bt) {
-        return bt.name.empty() ? ("Tab " + std::to_string(bt.tab)) : bt.name;
-    };
-    std::string currentTabLabel = g_LibCompareBuildTab < 0
-        ? "Active: " + tabLabel(live) : tabLabel(live);
-    // The equipment selector belongs to retrieved character data, not the
-    // saved library. It remains available when the character has no matching
-    // saved build or when a saved build contains no equipment snapshot.
-    const int maxTab = GetRetrievedEquipmentTabCount(*character);
-    if (g_LibCompareEquipTab < 0 || g_LibCompareEquipTab > maxTab)
-        g_LibCompareEquipTab = 0;
-    const int activeTab = GetActiveEquipmentTab(*character);
-    const int selectedEquipTab = g_LibCompareEquipTab == 0
-        ? ((activeTab >= 1 && activeTab <= maxTab) ? activeTab : 1)
-        : g_LibCompareEquipTab;
-    auto equipmentTabName = [&](int tab) {
-        const auto it = character->equipment_tab_names.find(tab);
-        if (it != character->equipment_tab_names.end() && !it->second.empty())
-            return it->second;
-        return std::string("Tab ") + std::to_string(tab);
-    };
-    std::string equipmentLabel = equipmentTabName(selectedEquipTab);
-    if (g_LibCompareEquipTab == 0)
-        equipmentLabel = "Active: " + equipmentLabel;
-    ImGui::Spacing();
-    const bool customTabs = g_LibCompareBuildTab >= 0 || g_LibCompareEquipTab != 0;
-    const char* optionsLabel = customTabs || g_LibCompareExactItems
-        ? "Comparison options (custom)###compare_options"
-        : "Comparison options###compare_options";
-    const bool optionsOpen = ImGui::CollapsingHeader(optionsLabel);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Build: %s\nEquipment: %s\nItem matching: %s",
-            currentTabLabel.c_str(), equipmentLabel.c_str(),
-            g_LibCompareExactItems ? "Exact IDs" : "Equivalent stats");
-    if (optionsOpen) {
-        if (ImGui::BeginTable("##compareTabs", 2,
-            ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::TextColored(compareLabelColor, "Build Tab");
-            ImGui::TableNextColumn();
-            ImGui::TextColored(compareLabelColor, "Equipment Tab");
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-1.0f);
-            if (AlterEgo::UI::BeginCombo("##compareBuildTab", currentTabLabel.c_str())) {
-                if (ImGui::Selectable("Active (auto)##build", g_LibCompareBuildTab < 0)) {MarkNavigation();g_LibCompareBuildTab = -1;}
-                for (int i = 0; i < (int)character->build_tabs.size(); ++i) {
-                    const auto& bt = character->build_tabs[i];
-                    std::string label = tabLabel(bt) + (bt.is_active ? " (active)" : "");
-                    ImGui::PushID(bt.tab);
-                    if (AlterEgo::UI::EntityOption(label.c_str(), i == g_LibCompareBuildTab,[&]{CopyNameMenuItem(bt.name,"Copy Name",true);CopyNativeLinkMenuItem(EncodeBuildTabChatLink(bt),"Copy Build Chat Link");})) {MarkNavigation();g_LibCompareBuildTab = i;}
-                    ImGui::PopID();
-                }
-                ImGui::EndCombo();
-            }else{ImGui::PushID(character->account_name.c_str());ImGui::PushID(character->name.c_str());ImGui::PushID(live.tab);AlterEgo::UI::EntityContext("##compare_build_tab_actions",[&]{CopyNameMenuItem(live.name,"Copy Name",true);CopyNativeLinkMenuItem(EncodeBuildTabChatLink(live),"Copy Build Chat Link");});ImGui::PopID();ImGui::PopID();ImGui::PopID();}
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-1.0f);
-            if (AlterEgo::UI::BeginCombo("##compareEquipTab", equipmentLabel.c_str())) {
-                if (ImGui::Selectable("Active (auto)##equipment", g_LibCompareEquipTab == 0)) {MarkNavigation();g_LibCompareEquipTab = 0;}
-                for (int tab = 1; tab <= maxTab; ++tab) {
-                    std::string name = equipmentTabName(tab);
-                    if (tab == character->active_equipment_tab) name += " (active)";
-                    ImGui::PushID(tab);
-                    if (AlterEgo::UI::EntityOption(name.c_str(), tab == g_LibCompareEquipTab,[&]{CopyNameMenuItem(equipmentTabName(tab),"Copy Name",true);})) {MarkNavigation();g_LibCompareEquipTab = tab;}
-                    ImGui::PopID();
-                }
-                ImGui::EndCombo();
-            }else if(g_LibCompareEquipTab>0)NameOptionContext(equipmentTabName(g_LibCompareEquipTab));
-            ImGui::EndTable();
-        }
-        if (saved && !saved->gear.empty()) {
-            ImGui::Checkbox("Exact item IDs##compare", &g_LibCompareExactItems);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Require identical item IDs instead of equivalent equipment stats.");
-        }
-    }
-    if (!saved) {
-        if (builds.empty())
-            ImGui::TextDisabled("No builds saved yet. Use Save on Characters to capture this build and equipment.");
-        else
-            ImGui::TextDisabled("No saved build matches %s. Choose one above or save a build for this character.",
-                target->name.c_str());
-        return;
-    }
-    ImGui::Spacing();
-    AlterEgo::UI::BeginChild("##CompareResultScroll", ImVec2(0, 0), false);
-    RenderSavedVsLiveComparison(*saved);
-    ImGui::EndChild();
+        },
+        FindEquipment,OpenInventoryItem,RenderComponentOpenAction,
+        [](const std::string& kind,const std::string& id){RequestLibraryRecord(2,id,kind);},
+        [](bool legend,uint32_t companion,const std::string& label){
+            const auto choice=ResolveProfessionChoice(legend,companion);
+            const auto hit=AlterEgo::UI::CatalogRow(0,false,choice.key,choice.icon,label,"",{},false,-1,
+            [&]{RenderCompanionTooltip(choice);},24.f,true);
+            (void)hit;
+            AlterEgo::UI::EntityContext("##companion_compare",[&]{ProfessionChoiceActions(legend,choice);});
+        },
+        RenderSkillIcon,
+        [](const std::string& name,AlterEgo::ChatLinkType type,uint32_t id){
+            const MenuEntity entity{"#"+std::to_string(id),name,AlterEgo::ChatLink::EncodeEntity(type,id)};
+            RenderMenuEntitySubmenu(entity,[&]{ReferenceEntityActions(name,type,id);});
+        },
+        EncodeBuildTabChatLink
+    });
 }
 
 #include "LibraryBackupUI.h"
@@ -13096,7 +12447,7 @@ static void RenderCharactersStatusRow() {
 static void RenderCompareStatusRow() {
     const auto charsSnapshot=AlterEgo::GW2API::GetCharacters();
     const AlterEgo::Character* target=nullptr;
-    for(const auto& ch:*charsSnapshot)if(MatchesSelection(g_LibCompareRenderedSelection,ch)){
+    for(const auto& ch:*charsSnapshot)if(MatchesSelection(g_CompareView.renderedSelection,ch)){
         target=&ch;break;
     }
     namespace S=AlterEgo::CharacterScopes;
@@ -13389,10 +12740,10 @@ static NavigationSnapshot CaptureNavigation() {
         case 4:s.id=g_AchView.selectedGroupId;s.record=g_AchView.selectedCatId;s.achievement=g_NavAchievementId;
             s.search=g_AchView.search;s.first=g_AchView.hideEmptyCats;s.other=g_AchView.hideCompletedCats;s.sort=int(g_AchView.detailFilters);break;
         case 7:s.inventory=AlterEgo::NativeAccounts::CaptureInventoryNavigation();s.record=s.inventory.item;s.kind=s.inventory.currency?"currency":"item";s.second=s.inventory.group;break;
-        case 5:s.character=g_LibCompareSelection;s.manual=g_LibCompareSavedManual;
-            if(s.manual)s.second=g_LibCompareBuildId;
-            s.comparePrevious=g_LibComparePreviousSelection;s.buildTab=g_LibCompareBuildTab;s.equipTab=g_LibCompareEquipTab;
-            s.first=g_LibCompareShowMatches;s.other=g_LibCompareExactItems;break;
+        case 5:s.character=g_CompareView.selection;s.manual=g_CompareView.manual;
+            if(s.manual)s.second=g_CompareView.savedId;
+            s.comparePrevious=g_CompareView.previousSelection;s.buildTab=g_CompareView.buildTab;s.equipTab=g_CompareView.equipmentTab;
+            s.first=g_CompareView.showMatches;s.other=g_CompareView.exactItems;break;
     }
     return s;
 }
@@ -13488,10 +12839,10 @@ static void RestoreNavigation(const NavigationSnapshot& s){
             break;
         }
         case 7:AlterEgo::NativeAccounts::RestoreInventoryNavigation(s.inventory);break;
-        case 5:g_LibCompareSelection=s.character;ResolveSelection(g_LibCompareSelection);g_LibCompareBuildId=s.second;
-            g_LibCompareSavedManual=s.manual;g_LibComparePreviousSelection=s.comparePrevious;ResolveSelection(g_LibComparePreviousSelection);
-            g_LibCompareBuildTab=s.buildTab;g_LibCompareEquipTab=s.equipTab;
-            g_LibCompareShowMatches=s.first;g_LibCompareExactItems=s.other;break;
+        case 5:g_CompareView.selection=s.character;ResolveSelection(g_CompareView.selection);g_CompareView.savedId=s.second;
+            g_CompareView.manual=s.manual;g_CompareView.previousSelection=s.comparePrevious;ResolveSelection(g_CompareView.previousSelection);
+            g_CompareView.buildTab=s.buildTab;g_CompareView.equipmentTab=s.equipTab;
+            g_CompareView.showMatches=s.first;g_CompareView.exactItems=s.other;break;
     }
 }
 static void BeginNavigationFrame(){
@@ -13571,12 +12922,12 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
         if(const auto* build=NavigationSavedBuild(intent.id)){
             g_LibSelectedId=build->id;ActivateSavedBuildCompare(*build);
         }else{
-            g_LibCompareSavedManual=false;g_LibCompareBuildId.clear();g_LibCompareBuildTab=-1;g_LibCompareEquipTab=0;
+            g_CompareView.manual=false;g_CompareView.savedId.clear();g_CompareView.buildTab=-1;g_CompareView.equipmentTab=0;
             MarkNavigation();g_SwitchToCompare=true;
         }
         if(!intent.character.Empty()){
-            g_LibCompareSelection=intent.character;ResolveSelection(g_LibCompareSelection);
-            g_LibComparePreviousSelection=g_LibCompareSelection;
+            g_CompareView.selection=intent.character;ResolveSelection(g_CompareView.selection);
+            g_CompareView.previousSelection=g_CompareView.selection;
         }
         return;
     default:break;
