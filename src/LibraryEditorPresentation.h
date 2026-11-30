@@ -89,4 +89,15 @@ void RenderExactGearField(const std::string& slot,const std::string& profession,
 void RenderGearPickerList(const char* id,const std::function<void()>& draw,ImVec2 size=ImVec2(0,0));
 void RenderSkillBarPreview(const std::array<AlterEgo::SkillEdit::DisplaySlot,5>& slots,float size,bool aquatic=false,size_t firstSlot=0);
 void RenderGearPickerSearch(std::string& query);
+const char* WeaponDisplayName(const std::string& apiName);
+void DrawDottedLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 color, float thickness = 1.5f, float dashLen = 4.0f, float gapLen = 3.0f);
+nlohmann::json LiveCompanionPayload(const AlterEgo::BuildTemplate& bt,bool legend);
+bool IsMainhandSlot(const std::string& s);
+bool IsTrinketSlot(const std::string& s);
+uint32_t GetGearSlotIconItemId(const AlterEgo::SavedBuild& build, const std::string& slot);
+int GearInfusionCapacity(const AlterEgo::SavedBuild& b,const std::string& slot,
+    bool* capacityVerified=nullptr);
+int GearSigilCapacity(const AlterEgo::SavedBuild& b,const std::string& slot);
+void RenderInfusionGroupActions(bool valid,const std::function<bool(const char*)>& can,const std::function<void(const char*)>& apply);
+void RenderGearPickerSearch(char (&query)[128]);
 }

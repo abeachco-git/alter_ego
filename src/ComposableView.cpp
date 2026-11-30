@@ -164,6 +164,7 @@ struct ReferenceEditorDraft {
 };
 // Transient composable view/editor state, never a second persistence owner.
 struct ComposableSession {
+    ComponentJson ComponentEditorDraft = ComponentJson::object();
     std::string ComponentSelectIdPending;
     std::set<std::string> ComponentKindFilters;
     int ComponentPendingKind = -1;
@@ -235,7 +236,6 @@ static ComposableSession session;
 
 
 
-static ComponentJson g_ComponentEditorDraft = ComponentJson::object();
 
 
 
@@ -351,7 +351,7 @@ static ComponentJson ComponentBaseStanceReviewPlan(std::string& error){
     ComponentJson plan=ComponentJson::array();
     if(session.ComponentEditorKind!="base_build"||
        (session.ComponentEditorMode!="edit"&&session.ComponentEditorMode!="copy_for_loadout")||
-       SkillEdit::ContextSpecializations(session.ComponentEditorBaseline)[2]==SkillEdit::ContextSpecializations(g_ComponentEditorDraft)[2])return plan;
+       SkillEdit::ContextSpecializations(session.ComponentEditorBaseline)[2]==SkillEdit::ContextSpecializations(session.ComponentEditorDraft)[2])return plan;
     const auto& doc=ComponentUISnapshot();
     if(!doc.contains("loadouts"))return plan;
     for(const auto& owner:doc.at("loadouts")){
@@ -362,7 +362,7 @@ static ComponentJson ComponentBaseStanceReviewPlan(std::string& error){
         const auto* part=ComponentUIFind(doc,"legends",refs.value("legends",std::string()));
         if(!part)continue;
         if(!NativeLibrary::AppendBaseStanceTransition(plan,id,part->at("id").get<std::string>(),
-            session.ComponentEditorBaseline,g_ComponentEditorDraft,part->at("data"),GW2API::RevenantEliteContext,
+            session.ComponentEditorBaseline,session.ComponentEditorDraft,part->at("data"),GW2API::RevenantEliteContext,
             [](uint32_t code){return CanonicalCompanionIdentity(true,code);},error)){
             error="Loadout '"+owner.at("metadata").value("name",id)+"': "+error;
             return ComponentJson();
@@ -373,7 +373,7 @@ static ComponentJson ComponentBaseStanceReviewPlan(std::string& error){
 static void RenderComponentContextImpact(const ComponentJson& stancePlan,const std::string& stanceError){
     if(!AlterEgo::Composable::IsRevenantContextKind(session.ComponentEditorKind)||
        (session.ComponentEditorMode!="edit"&&session.ComponentEditorMode!="copy_for_loadout")||
-       g_ComponentEditorDraft==session.ComponentEditorBaseline)return;
+       session.ComponentEditorDraft==session.ComponentEditorBaseline)return;
     const auto& doc=ComponentUISnapshot();
     if(!stanceError.empty())AlterEgo::UI::WrappedColoredText(AlterEgo::UI::WarningText,stanceError);
     if(!doc.contains("loadouts"))return;
@@ -381,7 +381,7 @@ static void RenderComponentContextImpact(const ComponentJson& stancePlan,const s
         if(session.ComponentEditorMode=="copy_for_loadout"&&owner.value("id",std::string())!=session.ComponentEditorPrivateLoadoutId)continue;
         const auto refs=owner.value("refs",ComponentJson::object());
         if(refs.value(session.ComponentEditorKind,std::string())!=session.ComponentEditorId)continue;
-        auto raw=ComponentUIRevenantContext(doc,refs,session.ComponentEditorKind,&g_ComponentEditorDraft);
+        auto raw=ComponentUIRevenantContext(doc,refs,session.ComponentEditorKind,&session.ComponentEditorDraft);
         const auto id=owner.value("id",std::string()),name=owner.at("metadata").value("name",id);
         if(stancePlan.is_array())for(const auto& row:stancePlan){
             if(row.at("owner")!=id)continue;
@@ -1874,11 +1874,11 @@ static bool ComponentUIStartEditor(const std::string& mode,
         ? component->value("name", std::string()) : std::string("New ") + ComponentLabel(kind);
     if (mode == "duplicate") session.ComponentEditorName += " (Copy)";
     if (mode == "copy_for_loadout") session.ComponentEditorName += " (Private)";
-    g_ComponentEditorDraft = component && component->contains("data") &&
+    session.ComponentEditorDraft = component && component->contains("data") &&
         component->at("data").is_object()
         ? component->at("data") : ComponentJson::object();
     session.ComponentEditorInitialName=session.ComponentEditorName;
-    session.ComponentEditorBaseline=g_ComponentEditorDraft;
+    session.ComponentEditorBaseline=session.ComponentEditorDraft;
     session.ComponentEditorError.clear();
     session.ComponentEditorOpen = true;
     return true;
@@ -1900,14 +1900,14 @@ static bool ComponentUIEditorCanCommit() {
         session.ComponentEditorError = "Give the component a name.";
         return false;
     }
-    if (!g_ComponentEditorDraft.is_object()) {
+    if (!session.ComponentEditorDraft.is_object()) {
         session.ComponentEditorError = "Component data must be an object.";
         return false;
     }
-    if(session.ComponentEditorKind=="base_build"&&!ComponentBaseDraftReady(g_ComponentEditorDraft)){
+    if(session.ComponentEditorKind=="base_build"&&!ComponentBaseDraftReady(session.ComponentEditorDraft)){
         session.ComponentEditorError="Choose a profession for this Base Build.";return false;
     }
-    if(session.ComponentEditorKind=="skills"&&!ComponentSkillsDraftReady(g_ComponentEditorDraft)){
+    if(session.ComponentEditorKind=="skills"&&!ComponentSkillsDraftReady(session.ComponentEditorDraft)){
         session.ComponentEditorError="Choose a profession and specialization compatible with the recorded skills and Loadout owners.";return false;
     }
     if(session.ComponentEditorMode=="edit"&&(session.ComponentEditorKind=="infusions"||session.ComponentEditorKind=="aquatic")){
@@ -1919,7 +1919,7 @@ static bool ComponentUIEditorCanCommit() {
         auto next=before;
         auto* part=AlterEgo::Composable::Find(next,session.ComponentEditorKind,session.ComponentEditorId);
         if(!part){session.ComponentEditorError="Component is no longer available.";return false;}
-        part->data=g_ComponentEditorDraft;
+        part->data=session.ComponentEditorDraft;
         if(!AlterEgo::Composable::ValidateNoNewInfusionConflicts(before,next,error)){
             session.ComponentEditorError=error;return false;
         }
@@ -1936,7 +1936,7 @@ static std::string ComponentUIRegeneratedName(const std::string& kind,const std:
 static bool ComponentEditorDirty(){
     const bool creating=session.ComponentEditorMode=="create"||session.ComponentEditorMode=="duplicate"||session.ComponentEditorMode=="copy_for_loadout";
     return session.ComponentEditorNameOrigin!=session.ComponentEditorInitialNameOrigin||
-        g_ComponentEditorDraft!=session.ComponentEditorBaseline||
+        session.ComponentEditorDraft!=session.ComponentEditorBaseline||
         (!session.ComponentEditorAutoName&&session.ComponentEditorName!=session.ComponentEditorInitialName)||
         (!creating&&session.ComponentEditorName!=session.ComponentEditorInitialName)||
         (session.ComponentSlotOpen&&session.ComponentSlotDraft.Changed());
@@ -1988,7 +1988,7 @@ void RenderComponentUIEditor() {
     if (!AlterEgo::UI::BeginEditorWindow("Component editor##ae_components",&windowOpen,childOpen?ImGuiWindowFlags_NoInputs:0)){
         if(!windowOpen)session.ComponentCloseRequested=true;
         ImGui::End();
-        RenderComponentSlotEditor(g_ComponentEditorDraft,session.ComponentEditorKind,ComponentNativeProfession(session.ComponentEditorKind,session.ComponentEditorId,g_ComponentEditorDraft));
+        RenderComponentSlotEditor(session.ComponentEditorDraft,session.ComponentEditorKind,ComponentNativeProfession(session.ComponentEditorKind,session.ComponentEditorId,session.ComponentEditorDraft));
         return;
     }
     if(childOpen)ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
@@ -2042,10 +2042,10 @@ void RenderComponentUIEditor() {
     } else {
         ImGui::TextDisabled("Components may be reused by multiple Loadouts.");
     }
-    if(session.ComponentEditorAutoName&&(session.ComponentNameRegenerate||g_ComponentEditorDraft!=session.ComponentEditorBaseline)){
-        const bool changed=!session.ComponentNameRequested||session.ComponentNameRequestedDraft!=g_ComponentEditorDraft;
-        session.ComponentEditorName=AlterEgo::GW2API::SuggestLibraryComponentName(session.ComponentEditorKind,g_ComponentEditorDraft,changed);
-        if(changed){session.ComponentNameRequestedDraft=g_ComponentEditorDraft;session.ComponentNameRequested=true;}
+    if(session.ComponentEditorAutoName&&(session.ComponentNameRegenerate||session.ComponentEditorDraft!=session.ComponentEditorBaseline)){
+        const bool changed=!session.ComponentNameRequested||session.ComponentNameRequestedDraft!=session.ComponentEditorDraft;
+        session.ComponentEditorName=AlterEgo::GW2API::SuggestLibraryComponentName(session.ComponentEditorKind,session.ComponentEditorDraft,changed);
+        if(changed){session.ComponentNameRequestedDraft=session.ComponentEditorDraft;session.ComponentNameRequested=true;}
     }
     ImGui::TextUnformatted("Name");
     ImGui::SetNextItemWidth(-1);
@@ -2058,7 +2058,7 @@ void RenderComponentUIEditor() {
         session.ComponentEditorNameOrigin=AlterEgo::Composable::NameOrigin::Automatic;
         session.ComponentNameRequested=false;
         session.ComponentEditorName = AlterEgo::GW2API::SuggestLibraryComponentName(
-            session.ComponentEditorKind, g_ComponentEditorDraft);
+            session.ComponentEditorKind, session.ComponentEditorDraft);
     }
     if(ImGui::GetContentRegionAvail().x>180.f){
         ImGui::SameLine();
@@ -2078,13 +2078,13 @@ void RenderComponentUIEditor() {
         if (revision != matchedRevision || matchedKind != session.ComponentEditorKind ||
             matchedId != session.ComponentEditorId || matchedMode != session.ComponentEditorMode ||
             matchedLoadout != session.ComponentEditorPrivateLoadoutId ||
-            !NativeLibrary::ExactContent(matchedDraft, g_ComponentEditorDraft)) {
+            !NativeLibrary::ExactContent(matchedDraft, session.ComponentEditorDraft)) {
             matchedRevision = revision;
             matchedKind = session.ComponentEditorKind;
             matchedId = session.ComponentEditorId;
             matchedMode = session.ComponentEditorMode;
             matchedLoadout = session.ComponentEditorPrivateLoadoutId;
-            matchedDraft = g_ComponentEditorDraft;
+            matchedDraft = session.ComponentEditorDraft;
             matches.clear();
             similarName.clear();
             matchedDocument=Composable::Document{};
@@ -2140,7 +2140,7 @@ void RenderComponentUIEditor() {
                                 cmd.component_id = session.ComponentEditorId;
                                 cmd.loadout_id = session.ComponentEditorPrivateLoadoutId;
                                 cmd.candidate_id = match.id;
-                                cmd.data = g_ComponentEditorDraft;
+                                cmd.data = session.ComponentEditorDraft;
                                 cmd.expected_revision = session.ComponentEditorRevision;
                                 cmd.reviewedBaseStances=stanceReview;
                                 session.ComponentCommand = std::move(cmd);
@@ -2173,16 +2173,16 @@ void RenderComponentUIEditor() {
         ImGui::Separator();
         AlterEgo::UI::BeginChild("##component_native_editor", ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Save","Cancel",session.ComponentEditorSaveQueued,footerError.c_str())), false);
         RenderComponentNativeEditor(session.ComponentEditorKind, session.ComponentEditorId,
-                                    g_ComponentEditorDraft);
+                                    session.ComponentEditorDraft);
         RenderComponentContextImpact(stanceReview,stanceReviewError);
         ImGui::EndChild();
     }
     const bool creating=session.ComponentEditorMode=="create"||session.ComponentEditorMode=="duplicate"||session.ComponentEditorMode=="copy_for_loadout";
     const bool dirty=ComponentEditorDirty();
     const bool named=!AlterEgo::Composable::ComponentNameKey(session.ComponentEditorName).empty();
-    const bool skillReady=(session.ComponentEditorKind!="skills"||ComponentSkillsDraftReady(g_ComponentEditorDraft))&&
-        (session.ComponentEditorKind!="base_build"||ComponentBaseDraftReady(g_ComponentEditorDraft));
-    const bool canSave=AlterEgo::EditorLifecycle::CanSave(!childOpen&&!editorStale&&named&&g_ComponentEditorDraft.is_object()&&skillReady&&stanceReview.is_array(),dirty,creating,session.ComponentEditorSaveQueued);
+    const bool skillReady=(session.ComponentEditorKind!="skills"||ComponentSkillsDraftReady(session.ComponentEditorDraft))&&
+        (session.ComponentEditorKind!="base_build"||ComponentBaseDraftReady(session.ComponentEditorDraft));
+    const bool canSave=AlterEgo::EditorLifecycle::CanSave(!childOpen&&!editorStale&&named&&session.ComponentEditorDraft.is_object()&&skillReady&&stanceReview.is_array(),dirty,creating,session.ComponentEditorSaveQueued);
     const auto editAction=AlterEgo::UI::SaveCancel("component_editor",canSave,"Save",
         editorStale?"Library changed. Cancel and reopen.":!named?"Enter a component name.":!skillReady?"Choose a profession compatible with the recorded component and owners.":"No changes to save.",
         session.ComponentEditorSaveQueued,footerError.c_str());
@@ -2199,14 +2199,14 @@ void RenderComponentUIEditor() {
             if (session.ComponentEditorMode == "copy_for_loadout") {
                 cmd.type = ComponentUICommand::CopyEditedForLoadout;
                 cmd.loadout_id = session.ComponentEditorPrivateLoadoutId;
-                cmd.data = g_ComponentEditorDraft;
+                cmd.data = session.ComponentEditorDraft;
             } else if (session.ComponentEditorMode == "create" ||
                 session.ComponentEditorMode == "duplicate") {
                 cmd.type = ComponentUICommand::Create;
-                cmd.data = g_ComponentEditorDraft;
+                cmd.data = session.ComponentEditorDraft;
             } else {
                 cmd.type = ComponentUICommand::EditShared;
-                cmd.data = g_ComponentEditorDraft;
+                cmd.data = session.ComponentEditorDraft;
             }
             session.ComponentCommand = std::move(cmd);
             session.ComponentEditorSaveQueued = true;
@@ -2221,7 +2221,7 @@ void RenderComponentUIEditor() {
     }
     ImGui::End();
     if(session.ComponentEditorOpen&&session.ComponentSlotOpen)
-        RenderComponentSlotEditor(g_ComponentEditorDraft,session.ComponentEditorKind,ComponentNativeProfession(session.ComponentEditorKind,session.ComponentEditorId,g_ComponentEditorDraft));
+        RenderComponentSlotEditor(session.ComponentEditorDraft,session.ComponentEditorKind,ComponentNativeProfession(session.ComponentEditorKind,session.ComponentEditorId,session.ComponentEditorDraft));
 }
 static bool ComponentUICompatible(const ComponentJson& doc,
                                   const ComponentJson& target,

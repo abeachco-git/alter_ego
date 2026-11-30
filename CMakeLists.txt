@@ -131,6 +131,7 @@ set(SOURCES
     src/LibraryDraft.cpp
     src/LibraryView.cpp
     src/ComposableView.cpp
+    src/LibraryEditorPresentation.cpp
     src/SkinCache.cpp
     src/OwnedSkins.cpp
     src/Commerce.cpp
