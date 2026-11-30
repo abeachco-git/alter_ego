@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <algorithm>
+#include "imgui.h"
 #include "imgui_internal.h"
 #include "AddonShared.h"
 

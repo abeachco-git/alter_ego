@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <ctime>
+#include "imgui.h"
 #include "imgui_internal.h"
 #include "AddonShared.h"
 #include "ItemPresentation.h"

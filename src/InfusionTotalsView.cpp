@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "imgui.h"
 #include "imgui_internal.h"
 #include "AddonShared.h"
 #include "InfusionTotalsView.h"
