@@ -14,7 +14,7 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 |---|---|---|
 | Ordinary window and child background | UI::BeginWindow / UI::BeginChild | UIControls.h |
 | Protected window/region and neutral metadata | UI::BackgroundRole::Protected / UI::DrawProtectedBackground / UI::ReadableMetadataColor | UIControls.h |
-| Standard action | RenderActionButton(label, size) | AddonShared.h → dllmain.cpp → UIControls.h |
+| Standard action | RenderActionButton(label, size) | AddonShared.h → SharedPresentation.cpp → UIControls.h |
 | Primary gold action | RenderGoldButton | AddonShared.h |
 | Filter or toggle chip | RenderChipButton | AddonShared.h |
 | Compact / destructive action | UI::Button(label, size, ButtonRole::Compact / Destructive), UI::SmallButton | UIControls.h |
@@ -22,12 +22,12 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Iconized context actions and object sections | UI::MenuAction / UI::BeginActionMenu / UI::MenuSection / UI::MenuSectionHeading | UIControls.h |
 | Available/disabled header actions | UI::AvailableActionButton | UIControls.h |
 | Name-only Rename / Duplicate | UI::NameActionDraft / UI::RenderNameAction | UIControls.h |
-| Saved loadout commands | ExecuteSavedLoadoutAction; RenderSavedLoadoutClipboardActions; SavedLoadoutSelectorActions; RenderBuildShareMenuItems | dllmain.cpp (header, row and selector share domain handlers) |
+| Saved loadout commands | ExecuteSavedLoadoutAction; RenderSavedLoadoutClipboardActions; SavedLoadoutSelectorActions; RenderBuildShareMenuItems | LibraryView.cpp (header, row and selector share domain handlers) |
 | Compact character identity actions | RenderCharacterIdentityMenuActions / RenderCharacterLoadMenu | AddonShared.h / dllmain.cpp |
-| Gear entity copy groups | EntityMenuCore.h / RenderGearEntityMenu / RenderSavedGearEntityMenu | dllmain.cpp, component adapters |
-| Fashion clipboard actions and Wiki search | RenderFashionClipboardActions / ReferenceWikiSearchAction | FashionUI.h / AddonShared.h |
-| Optional native game preview | UI::NativePreviewMenuAction / UI::NativePreviewButton / CanPreviewInGame / PieUI_PreviewChatLink | UIControls.h / dllmain.cpp / FashionUI.h |
-| Gear catalog entry | UI::CatalogMatches, CatalogCard, CatalogOption; RenderWeaponTypeChoices | UIControls.h / dllmain.cpp (full gear editor and standalone component dropdowns share filtering and descriptions) |
+| Gear entity copy groups | EntityMenuCore.h / RenderGearEntityMenu / RenderSavedGearEntityMenu | ItemPresentation.cpp, shared component adapters |
+| Fashion clipboard actions and Wiki search | RenderFashionClipboardActions / ReferenceWikiSearchAction | FashionUI.cpp / AddonShared.h |
+| Optional native game preview | UI::NativePreviewMenuAction / UI::NativePreviewButton / CanPreviewInGame / PieUI_PreviewChatLink | UIControls.h / dllmain.cpp / FashionUI.cpp |
+| Gear catalog entry | UI::CatalogMatches, CatalogCard, CatalogOption; RenderWeaponTypeChoices | UIControls.h / LibraryEditorPresentation.cpp (full gear editor and standalone component dropdowns share filtering and descriptions) |
 | Native dropdown | UI::BeginCombo(id, preview, flags, width), UI::Combo | UIControls.h |
 | Gold dropdown | RenderThemedCombo or UI::BeginCombo with ComboRole::Gold | UIControls.h |
 | Dropdown option | UI::SelectableOption (standard selection/focus); custom drawing allowed | UIControls.h |
@@ -39,14 +39,16 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Completion/group heading, checkmark, progress | CompletionTheme::SectionHeading, CenteredSectionToggle, DrawCompleteMark, RenderPartialProgress | CompletionTheme.h |
 | Custom group and compact inline disclosure | UI::DrawDisclosureChevron, UI::DisclosureToggle, UI::DisclosureHeading | UIControls.h |
 | Empty state and spinner | RenderEmptyCard / RenderSpinner | AddonShared.h |
-| Build and equipment template strip | RenderChipStrip | dllmain.cpp |
-| Character/profession text | RenderProfessionCharacterName / DrawProfessionCharacterName, GetProfessionColor | dllmain.cpp |
-| Skill icons and bars | RenderSkillIcon / RenderEditableSkillIcon → RenderSkillIconCore; RenderSkillBarPreview / RenderSkillEditorSlot | dllmain.cpp |
-| Trait icons | RenderTraitIcon (read-only/editable) | dllmain.cpp |
-| Infusion totals | RenderInfusionTotals | InfusionTotalsView.h |
+| Build and equipment template strip | RenderChipStrip | CharacterDetailView.cpp |
+| Character/profession text | RenderProfessionCharacterName / DrawProfessionCharacterName, GetProfessionColor | LibraryEditorPresentation.cpp |
+| Skill icons and bars | RenderSkillIcon / RenderEditableSkillIcon → RenderSkillIconCore; RenderSkillBarPreview / RenderSkillEditorSlot | LibraryEditorPresentation.cpp |
+| Trait icons | RenderTraitIcon (read-only/editable) | LibraryEditorPresentation.cpp |
+| Infusion totals | RenderInfusionTotals | InfusionTotalsView.cpp |
 | Refresh footer | RefreshUI::Row; UI::Button / UI::ActionButtonHeight | RefreshUI.h (standard button styling; both Refresh and optional ellipsis honor availability and explain disabled states; optional ellipsis anchor for popup placement) |
 | Gear summaries / ordering | Composable::Presentation::GearSlotSummary / SortedGearSlots | ComposableGearPresentation.h |
-| Equipment catalogs | RUNE_LIST / SIGIL_LIST / RELIC_LIST, GetSortedStatCombos | dllmain.cpp; reused in ComposableNativeEditor.h |
+| Equipment catalogs | RUNE_LIST / SIGIL_LIST / RELIC_LIST, GetSortedStatCombos | LibraryEditorPresentation.cpp; reused by LibraryView and ComposableView |
+| Library editor sessions | LibraryDraft / ComposableView typed entry points | LibraryDraft.cpp / LibraryView.cpp / ComposableView.cpp |
+| Inventory projection and view modes | InventorySource / Inventory view | NativeAccounts.cpp / InventorySource.h / InventoryView.cpp |
 
 All paths are relative to src/. UI:: is AlterEgo::UI. AddonShared.h includes UIControls.h. Use a semantic role, not arbitrary colors. Existing dense widgets may intentionally retain their compact height.
 
@@ -78,7 +80,7 @@ Use stable IDs (not a display name or mutable row index when a persistent ID exi
 - Validate at different fonts and window widths, ensure popup focus and right-click work, and verify DLL compilation/artifact for the exact commit.
 
 ## Skinventory
-- `RenderSkinContextMenu` in dllmain.cpp is the single skin menu; scope each popup to the stable skin ID. Skin links use `ChatLink::EncodeSkin`; actual TP item names and links come from the winning price candidate, not the skin name. Use `CopyToClipboard`.
+- `RenderSkinContextMenu` in SkinventoryView.cpp is the single skin menu; scope each popup to the stable skin ID. Skin links use `ChatLink::EncodeSkin`; actual TP item names and links come from the winning price candidate, not the skin name. Use `CopyToClipboard`.
 - `SkinSearchCore.h` provides shared token/substring/typo search and price selection. Shopping filters operate on cached results and preserve the table sort; do not trigger price queries on typing or filtering. The Skins shared RefreshUI footer reports missing catalog/map/ownership or incomplete relevant pricing, with per-dependency diagnostics; manual Refresh recovers missing public dependencies and refreshes available account and relevant price data. Browser and Shopping display canonical Commerce map status instead of unconditional loading text. A selected skin with no mapped TP item is not an incomplete price. Ready requires complete, current relevant price coverage; retained quotes can be shown with incomplete/stale status. Shopping tracks missing and stale quotes independently of local filters.
 - Commerce v2 derived cache retains all known tradeable equipment/skin-unlock candidates and names, selects the cheapest available sell listing, and does not reuse legacy rarity-selected prices. Vendor coverage remains limited to known cultural armor prices.
 
