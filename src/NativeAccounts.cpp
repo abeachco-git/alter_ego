@@ -2040,7 +2040,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     if(accounts.empty()){ImGui::TextDisabled("Select a linked account to browse.");return;}
     const auto accessibleGuilds=AccessibleGuilds(*v,accounts);
     if(scope=="Guild bank"&&accessibleGuilds.empty())scope.clear();
-    RenderSectionHeader("Inventory",UI::SectionGold);
     PollDemand(selectedAccount,scope=="Guild bank"?"Guild bank":"Items",
         WalletMatchesSelection(scope,!characterFilter.empty(),binding,rarity,type,transfer!=0),
         GuildMatchesSelection(scope,!characterFilter.empty(),transfer!=0));
