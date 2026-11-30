@@ -14,6 +14,7 @@
 #include "NativeAccounts.h"
 #include "LibraryView.h"
 #include "PublicCatalog.h"
+#include "CatalogPresentation.h"
 #include "PetOwnership.h"
 namespace AlterEgo::CharacterDetailView {
 static constexpr float ICON_SIZE=40.f;
