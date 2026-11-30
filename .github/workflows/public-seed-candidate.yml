@@ -133,25 +133,36 @@ jobs:
           tag=public-seed-v1
           suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1 (provisional). Full and Standard contain only public.db; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          # Resolve published tags first; draft tag lookup is not reliable.
-          # The known initial draft is recovered by its API ID, not its temporary URL.
-          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .id 2>/dev/null || true)
-          if [[ -z "$release_id" ]]; then
-            release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/463866783" --jq 'select(.tag_name == "public-seed-v1" and .draft) | .id' 2>/dev/null || true)
-          fi
-          if [[ -z "$release_id" ]]; then
-            release_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "public-seed-v1") | .id')
-          fi
-          if [[ -z "$release_id" ]]; then
-            release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="Alter Ego Public Seed Rev 1" -f body="$notes" -F draft=true -F prerelease=true -f make_latest=false --jq .id)
+          # Resolve the published release by tag; the initial draft already exists.
+          api() {
+            curl --fail-with-body --silent --show-error \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' \
+              --header 'X-GitHub-Api-Version: 2022-11-28' "$@"
+          }
+          base="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && [[ "$GITHUB_SHA" != "" ]]; then
+            # This publish job admits a push only for the initial #81 promotion.
+            release_id=463866783
+          else
+            release_id=$(api "$base/releases/tags/$tag" | jq -er '.id' || true)
+            if ! [[ "$release_id" =~ ^[0-9]+$ ]]; then
+              release_id=$(api "$base/releases/463866783" | jq -er 'select(.tag_name == "public-seed-v1") | .id' || true)
+            fi
+            if ! [[ "$release_id" =~ ^[0-9]+$ ]]; then
+              payload=$(jq -nc --arg tag "$tag" --arg target "$GITHUB_SHA" --arg notes "$notes" '{tag_name:$tag,target_commitish:$target,name:"Alter Ego Public Seed Rev 1",body:$notes,draft:true,prerelease:true,make_latest:"false"}')
+              release_id=$(api -X POST -H 'Content-Type: application/json' -d "$payload" "$base/releases" | jq -er '.id')
+            fi
           fi
           [[ "$release_id" =~ ^[0-9]+$ ]]
+          echo "Publishing to release ID $release_id"
+          api "$base/releases/$release_id" | jq -e --arg tag "$tag" '.tag_name == $tag and .immutable != true'
           # Stage both new assets before touching either existing public URL.
           # Keep previous assets until both replacements are in place.
-          assets() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" --jq '.[] | [.name, (.id|tostring)] | @tsv'; }
+          assets() { api "$base/releases/$release_id/assets?per_page=100" | jq -r '.[] | [.name, (.id|tostring)] | @tsv'; }
           asset_id() { assets | awk -F '\t' -v n="$1" '$1==n {print $2}'; }
-          rename_asset() { gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$1" -f "name=$2" >/dev/null; }
-          delete_asset() { gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$1" >/dev/null; }
+          rename_asset() { api -X PATCH -H 'Content-Type: application/json' -d "$(jq -nc --arg name "$2" '{name:$name}')" "$base/releases/assets/$1" >/dev/null; }
+          delete_asset() { api -X DELETE "$base/releases/assets/$1" >/dev/null; }
           declare -A previous staged
           rollback() {
             status=$?
@@ -189,11 +200,12 @@ jobs:
             fi
             rename_asset "${staged[$profile]}" "$name"
           done
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false -F prerelease=true -f make_latest=false -f body="$notes" >/dev/null
+          payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
+          api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
           trap - EXIT
           for profile in full standard; do
             if [[ -n "${previous[$profile]}" ]]; then
               delete_asset "${previous[$profile]}" || echo "::warning::Previous asset retained for $profile"
             fi
           done
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]}'
+          api "$base/releases/$release_id" | jq -e '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]} | select(.draft == false)'
