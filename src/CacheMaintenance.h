@@ -125,7 +125,7 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
         db.Exec("DELETE FROM achievement_names;"
                 "DELETE FROM achievement_definitions; DELETE FROM achievement_groups; DELETE FROM achievement_categories;"
                 "DELETE FROM reference_record_watermarks WHERE dataset='achievement-definitions';"
-                "DELETE FROM reference_freshness WHERE dataset IN ('ach_name_index','ach_name_index_verified','ach_defs','ach_groups','seed_complete_achievements');");break;
+                "DELETE FROM reference_freshness WHERE dataset IN ('ach_name_index','ach_name_index_verified','ach_defs','ach_groups');");break;
     case CacheOperation::PublicCatalog:
         // Item identities are shared by metadata and Commerce. Invalidate them
         // together; account ownership remains independent of catalog records.
@@ -137,8 +137,7 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
                 "DELETE FROM reference_specializations; DELETE FROM reference_traits; DELETE FROM reference_skills;"
                 "DELETE FROM reference_itemstats; DELETE FROM reference_dyes; DELETE FROM reference_metadata_snapshots; DELETE FROM reference_record_watermarks WHERE dataset<>'achievement-definitions';"
                 "DELETE FROM reference_freshness WHERE dataset IN ('spec_cache','trait_cache','skill_cache','itemstat_cache','dye_cache',"
-                "'item_cache','item_name_cache','skin_catalog','skin_fashion','commerce_item_map','seed_complete_skills','seed_complete_traits','seed_complete_specializations','seed_complete_currencies'," 
-                "'public_seed_attempt','public_seed_manual','public_seed_failure_retrieval','public_seed_failure_admission','public_seed_failure_merge','public_seed_failure_retention','public_seed_failure_owner');");break;
+                "'item_cache','item_name_cache','skin_catalog','skin_fashion','commerce_item_map');");break;
     default: throw std::runtime_error("Invalid selective operation");
     }
     db.Verify();tx.Commit();

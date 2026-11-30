@@ -321,9 +321,35 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     auto mislabeled=sm;mislabeled["sha256"]=fm.at("sha256");mislabeled["bytes"]=fm.at("bytes");
     Write(falseStandard/"manifest.json",mislabeled.dump());
     Check(verify(falseStandard).code!=0,"Excluded rows admitted");
-    const auto pairSource=standard/"public.db";
-    const auto pairMerge=Invoke(tool,{"--merge-base-selftest",pairSource.u8string(),(standard/"manifest.json").u8string(),root.u8string()});
-    Check(pairMerge.code==0,pairMerge.err);
+    // Both profiles must install from only the SQLite file, byte-for-byte.
+    for(const auto& candidate:{full,standard}){
+        const auto home=root/(std::string("install-")+candidate.filename().u8string());
+        fs::create_directories(home/"public-seed");
+        fs::copy_file(candidate/"public.db",home/"public-seed"/"public.db");
+        const auto sourceHash=IndependentHash(cmake,candidate/"public.db",root);
+        Check(InstallSuppliedSeed(home)==InstallResult::Installed,"Standalone first-install adoption");
+        const auto installed=home/"cache"/"public.db";
+        Check(IndependentHash(cmake,installed,root)==sourceHash,"Installed seed bytes or timestamps changed");
+        Check(!fs::exists(home/"public-seed")&&!fs::exists(home/"cache"/"public-seed-retained"),"Unexpected retained copy or sidecar");
+        fs::create_directories(home/"public-seed");
+        fs::copy_file(full/"public.db",home/"public-seed"/"public.db");
+        Check(InstallSuppliedSeed(home)==InstallResult::Existing&&IndependentHash(cmake,installed,root)==sourceHash,"Existing cache overwritten");
+        Check(fs::exists(home/"public-seed"/"public.db"),"Unused supplied seed consumed");
+        Database::Connection db(installed.u8string(),Database::Connection::OpenMode::Existing,{},Database::Connection::JournalMode::Wal,Database::Connection::SyncMode::Normal);
+        db.Verify();
+    }
+    const auto empty=root/"no-seed";
+    Check(InstallSuppliedSeed(empty)==InstallResult::Absent&&!fs::exists(empty/"cache"/"public.db"),"Absent seed must allow owner creation");
+    const auto invalid=root/"invalid-install";
+    fs::create_directories(invalid/"public-seed");
+    Write(invalid/"public-seed"/"public.db","not sqlite");
+    Check(InstallSuppliedSeed(invalid)==InstallResult::Rejected&&!fs::exists(invalid/"cache"/"public.db"),"Invalid seed installed");
+    Check(fs::is_empty(invalid/"cache"),"Failed stage retained");
+    const auto interrupted=root/"cancel-install";
+    fs::create_directories(interrupted/"public-seed");
+    fs::copy_file(full/"public.db",interrupted/"public-seed"/"public.db");
+    unsigned checks=0;const SeedCancellation stop{[](void* p)noexcept{return ++*static_cast<unsigned*>(p)>=3;},&checks};
+    Check(InstallSuppliedSeed(interrupted,stop)==InstallResult::Rejected&&!fs::exists(interrupted/"cache"/"public.db")&&fs::exists(interrupted/"public-seed"/"public.db"),"Cancelled seed installation");
     size_t n=0;
     for(const auto& mutation:fixture.at("hostile")){
         const auto sql=mutation.get<std::string>();const auto dest=root/("hostile"+std::to_string(n++));
@@ -332,23 +358,13 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         auto m=manifest;m["bytes"]=fs::file_size(dest/"public.db");m["sha256"]=IndependentHash(cmake,dest/"public.db",root);
         Write(dest/"manifest.json",m.dump());Check(verify(dest).code!=0,"Hostile candidate accepted: "+sql);
     }
-    const auto staging=root/"private-stage";fs::create_directory(staging);
     const auto source=output/"public.db",sourceManifest=output/"manifest.json";
-    const auto sourceHash=IndependentHash(cmake,source,root);
     const auto manifestHash=IndependentHash(cmake,sourceManifest,root);
-    auto stage=[&](const std::string& mode,const fs::path& dir){
-        auto r=Invoke(tool,{mode,(dir/"public.db").u8string(),(dir/"manifest.json").u8string(),staging.u8string()});
-        Check(fs::is_empty(staging),"Stage not cleaned: "+mode);return r;
-    };
-    auto good=stage("--stage-verify",output);
-    Check(good.code==0&&good.out.find("Verified stage admitted")!=std::string::npos,good.err);
-    for(const auto& [mode,dir]:std::vector<std::pair<std::string,fs::path>>{{"--stage-verify",root/"hostile0"},{"--stage-cancel",output}}){
-        const auto r=stage(mode,dir);Check(r.code!=0&&r.out.find("Verified stage admitted")==std::string::npos,"Invalid stage admitted");
-    }
-    for(const auto* mode:{"--bootstrap-selftest","--merge-base-selftest","--merge-additional-selftest"}){
-        const auto r=stage(mode,output);Check(r.code==0,r.err);
-    }
-    Check(IndependentHash(cmake,source,root)==sourceHash&&IndependentHash(cmake,sourceManifest,root)==manifestHash,"Source candidate changed");
+    Check(Invoke(tool,{"--verify-db",source.u8string()}).code==0,"Standalone verification failed");
+    Check(Invoke(tool,{"--verify-db",(invalid/"public-seed"/"public.db").u8string()}).code!=0,"Invalid SQLite admitted");
+    const auto foreign=root/"foreign.db";fs::copy_file(source,foreign);
+    {Sql db(foreign,true);db.Exec("PRAGMA application_id=0");}
+    Check(Invoke(tool,{"--verify-db",foreign.u8string()}).code!=0,"Foreign SQLite admitted");
     const auto checksum=Invoke(tool,{"--checksum-selftest"});Check(checksum.code==0,checksum.err);
     auto trusted=verify(output,{manifestHash});Check(trusted.code==0,trusted.err);
     for(const auto& bad:{std::string(64,'0'),std::string{}})Check(verify(output,{bad}).code!=0,"Invalid trust accepted");

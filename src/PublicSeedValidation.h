@@ -476,81 +476,54 @@ inline void VerifyCandidateFile(const std::filesystem::path& file,const std::fil
     cancel.Checkpoint();tx.Commit();
 }
 
-// Copy untrusted explicit candidates into a unique directory under an
-// existing caller-owned, access-controlled root. Windows inherits that
-// root's ACL; POSIX further restricts the directory. Neither a supplied path
-// nor a failed/abandoned stage becomes the active public database.
-class CandidateStage {
-    std::filesystem::path directory_;
-    static void Copy(const std::filesystem::path& source,const std::filesystem::path& target,
-                     uintmax_t maximum,const SeedCancellation& cancel){
-        namespace fs=std::filesystem;
-        cancel.Checkpoint();
-        RequireSeed(RegularSeedFile(source,maximum),"Invalid source seed path or size");
-        const auto size=fs::file_size(source);
-        RequireSeed(size>0&&size<=maximum,"Invalid source seed size");
-        std::ifstream in(source,std::ios::binary);
-        std::ofstream out(target,std::ios::binary|std::ios::trunc);
-        RequireSeed(bool(in)&&bool(out),"Cannot open seed staging files");
-        std::array<char,64*1024> buffer{};
-        uintmax_t remaining=size;
-        while(remaining){
-            cancel.Checkpoint();
-            const auto count=static_cast<std::streamsize>(std::min<uintmax_t>(remaining,buffer.size()));
-            RequireSeed(bool(in.read(buffer.data(),count))&&bool(out.write(buffer.data(),count)),"Incomplete seed staging copy");
-            remaining-=static_cast<uintmax_t>(count);
+// Runtime verifies standalone cache data, not a release-authentication claim.
+inline void VerifyStandaloneCandidate(const std::filesystem::path& file,const SeedCancellation& cancel={}){
+    cancel.Checkpoint();
+    RequireSeed(RegularSeedFile(file,MaxSeedDatabaseBytes),"Invalid seed file size or path");
+    RequireStandaloneSeedFile(file);
+    const auto bytes=std::filesystem::file_size(file);
+    const auto digest=DigestFile(file,bytes,MaxSeedDatabaseBytes,cancel);
+    {
+        Database::Connection db(file.u8string(),Database::Connection::OpenMode::ReadOnly);
+        db.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+        RequireSeed(db.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign seed identity");
+        {auto journal=db.Prepare("PRAGMA journal_mode");RequireSeed(journal.Step()&&journal.Text(0)=="delete"&&!journal.Step(),"Seed must be standalone DELETE journal");}
+        cancel.Checkpoint();VerifyExactSchema(db);db.Verify();VerifyLocalExclusions(db);
+        // Exact source-index coverage is verified by the development tool.
+        // Runtime validates the durable data and ordinary freshness evidence.
+        cancel.Checkpoint();VerifyStoredItems(db);VerifyStoredCommerce(db);VerifyStoredCompanions(db);
+        cancel.Checkpoint();VerifyStoredReferenceRows(db);VerifyStoredProfessionRows(db);VerifyStoredSkinRows(db);VerifyStoredAchievementRows(db);
+        VerifyStoredGroupRows(db,PublicCatalog::Fresh(db,"ach_groups")>0);
+        const auto maxUs=Cache::ReferenceSnapshotTime()+60000000;
+        auto times=[&](const char* sql,int64_t maximum){
+            auto q=db.Prepare(sql);q.Bind(1,maximum);
+            RequireSeed(q.Step()&&q.Integer(0)==0,"Invalid seed source timestamp");
+        };
+        times("SELECT count(*) FROM reference_freshness WHERE saved_at<=0 OR saved_at>?",maxUs/1000000);
+        times("SELECT count(*) FROM reference_metadata_snapshots WHERE captured_at<=0 OR captured_at>?",maxUs);
+        times("SELECT count(*) FROM reference_record_watermarks WHERE request_at<=0 OR request_at>?",maxUs);
+        times("SELECT count(*) FROM reference_items WHERE verified_at<=0 OR verified_at>?",maxUs);
+        times("SELECT count(*) FROM public_additional_snapshots WHERE observed_us<=0 OR observed_us>?",maxUs);
+        std::set<std::string> freshness{"item_cache","public_item_discovery","public_upgrades","commerce_item_map","public_legends","public_pets","public_vault","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache","skin_catalog","public_skins","ach_name_index","ach_defs","ach_name_index_verified","public_stats","public_dyes","ach_groups"};
+        for(const auto& name:ProfessionMetadata::Names())freshness.insert(ProfessionMetadata::Key(name));
+        auto keys=db.Prepare("SELECT dataset FROM reference_freshness");
+        while(keys.Step())RequireSeed(freshness.count(keys.Text(0))==1,"Unexpected seed freshness key");
+        RequireSeed(db.Scalar("SELECT count(*) FROM reference_items i WHERE i.complete<>1 OR i.type='' OR i.partial_name_us IS NOT NULL OR NOT EXISTS(SELECT 1 FROM native_item_flags f WHERE f.item_id=i.id) OR NOT EXISTS(SELECT 1 FROM public_item_index x WHERE x.id=i.id) OR NOT EXISTS(SELECT 1 FROM reference_record_watermarks w WHERE w.dataset='native_item_flags' AND w.id=i.id AND w.request_at=i.verified_at)")==0,"Invalid seed item membership");
+        RequireSeed(db.Scalar("SELECT count(*) FROM native_item_flags f WHERE NOT EXISTS(SELECT 1 FROM reference_items i WHERE i.id=f.item_id)")==0,"Unexpected seed item flags");
+        RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items c WHERE c.ordinal<0 OR c.skin_id NOT BETWEEN 1 AND 4294967295 OR NOT EXISTS(SELECT 1 FROM public_item_index i WHERE i.id=c.item_id)")==0,"Invalid commerce mapping");
+        RequireSeed(db.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper<0")==0,"Invalid vendor mapping");
+        if(PublicCatalog::Fresh(db,"public_upgrades")||PublicCatalog::Fresh(db,"commerce_item_map")||PublicCatalog::Fresh(db,"public_item_discovery")){
+            RequireSeed(PublicCatalog::Fresh(db,"public_upgrades")&&PublicCatalog::Fresh(db,"commerce_item_map")&&PublicCatalog::Fresh(db,"public_item_discovery")&&db.Scalar("SELECT count(*) FROM public_item_index")==db.Scalar("SELECT count(*) FROM reference_items")&&db.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&db.Scalar("SELECT count(*) FROM commerce_skin_items")>0,"Invalid complete item coverage");
         }
-        RequireSeed(in.peek()==std::char_traits<char>::eof()&&!in.bad(),"Source seed size changed");
-        out.flush();out.close();
-        RequireSeed(bool(out)&&fs::file_size(target)==size,"Cannot close staged seed file");
-        cancel.Checkpoint();
+        RequireSeed(db.Scalar("SELECT count(*) FROM achievement_definitions d WHERE tiers_known<>1 OR max_count<>coalesce((SELECT max(required_count) FROM achievement_tiers t WHERE t.id=d.id),0) OR total_ap<>coalesce((SELECT sum(points) FROM achievement_tiers t WHERE t.id=d.id),0) OR (rewards_known=0 AND EXISTS(SELECT 1 FROM achievement_rewards r WHERE r.id=d.id)) OR (bits_state<>1 AND EXISTS(SELECT 1 FROM achievement_bits b WHERE b.id=d.id))")==0,"Invalid achievement evidence");
+        RequireSeed(db.Scalar("SELECT count(*) FROM achievement_names n LEFT JOIN achievement_definitions d USING(id) WHERE d.id IS NULL OR n.name<>d.name")==0&&db.Scalar("SELECT count(*) FROM achievement_names")==db.Scalar("SELECT count(*) FROM achievement_definitions"),"Invalid achievement name membership");
+        RequireSeed(db.Scalar("SELECT count(*) FROM public_legends l WHERE NOT EXISTS(SELECT 1 FROM reference_skills s WHERE s.id=l.swap_skill)")==0,"Missing independent legend invocation");
+        RequireSeed(db.Scalar("SELECT count(*) FROM native_currencies WHERE icon_known<>1")==0,"Unexpected currency rows");
+        for(const auto* dataset:AdditionalCatalog::Datasets){cancel.Checkpoint();(void)AdditionalCatalog::Read(db,dataset);}
+        cancel.Checkpoint();tx.Commit();
     }
-    void Clean() noexcept {
-        if(directory_.empty())return;
-        std::error_code ec;
-        std::filesystem::remove(directory_/"public.db",ec);
-        std::filesystem::remove(directory_/"manifest.json",ec);
-        std::filesystem::remove(directory_,ec);
-    }
-public:
-    CandidateStage(const CandidateStage&)=delete;
-    CandidateStage& operator=(const CandidateStage&)=delete;
-    CandidateStage(const std::filesystem::path& trustedRoot,const SeedCancellation& cancel){
-        namespace fs=std::filesystem;
-        cancel.Checkpoint();
-        RequireSeed(fs::is_directory(fs::symlink_status(trustedRoot)),"Missing trusted seed staging root");
-        static std::atomic<uint64_t> sequence{0};
-        for(unsigned i=0;i<100;++i){
-            auto dir=trustedRoot/(".ae-seed-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(++sequence));
-            if(fs::create_directory(dir)){directory_=std::move(dir);break;}
-        }
-        RequireSeed(!directory_.empty(),"Cannot reserve private seed stage");
-#ifndef _WIN32
-        try{fs::permissions(directory_,fs::perms::owner_all,fs::perm_options::replace);}
-        catch(...){Clean();throw;}
-#endif
-    }
-    ~CandidateStage(){Clean();}
-    // The consumer receives only a verified private copy and must use it
-    // read-only and synchronously; it may not retain paths past this call.
-    template<class Consumer>
-    void VerifyAndUse(const std::filesystem::path& sourceDb,const std::filesystem::path& sourceManifest,
-                      const AdmissionEvidence& evidence,Consumer use){
-        const auto& cancel=evidence.cancellation;
-        RequireStandaloneSeedFile(sourceDb);
-        const auto db=directory_/"public.db",manifest=directory_/"manifest.json";
-        Copy(sourceDb,db,MaxSeedDatabaseBytes,cancel);
-        Copy(sourceManifest,manifest,MaxSeedManifestBytes,cancel);
-        RequireStandaloneSeedFile(sourceDb);
-        VerifyCandidateFile(db,manifest,evidence);
-        cancel.Checkpoint();
-        use(db,manifest);
-    }
-};
-template<class Consumer>
-void WithValidatedCandidate(const std::filesystem::path& trustedRoot,const std::filesystem::path& sourceDb,
-                            const std::filesystem::path& sourceManifest,const AdmissionEvidence& evidence,Consumer use){
-    CandidateStage stage(trustedRoot,evidence.cancellation);
-    stage.VerifyAndUse(sourceDb,sourceManifest,evidence,std::move(use));
+    RequireStandaloneSeedFile(file);
+    RequireSeed(RegularSeedFile(file,MaxSeedDatabaseBytes)&&DigestFile(file,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during validation");
 }
 }

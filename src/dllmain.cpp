@@ -12843,6 +12843,9 @@ void AddonLoad(AddonAPI_t* aApi) {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
     if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
+    // Adopt the standalone seed before the normal owner opens the cache.
+    if(const auto* seed=AlterEgo::PublicCatalog::InstallInitialPublicSeed(maintenanceRoot))
+        APIDefs->Log(LOGL_INFO,"AlterEgo",seed);
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
@@ -12858,8 +12861,6 @@ void AddonLoad(AddonAPI_t* aApi) {
     AlterEgo::FontManager::Initialize(APIDefs);
     AlterEgo::IconManager::Initialize(APIDefs);
 
-    // Admit supplied local public reference data before any cache projection.
-    AlterEgo::PublicCatalog::BootstrapSeed(AlterEgo::GW2API::GetDataDirectory());
     // Load cached character data and build library from disk
     AlterEgo::GW2API::LoadCharacterData();
     AlterEgo::GW2API::LoadBuildLibrary();
@@ -18007,11 +18008,6 @@ static void RenderStorageDiagnostics() {
     static Storage::CacheDiagnostics snapshot;
     static bool inspected=false;
     RenderSectionHeader("Storage & Cache", UI::SectionGold);
-    const auto seedStatus=PublicCatalog::SeedStatus();
-    if(!seedStatus.empty())ImGui::TextWrapped("%s",seedStatus.c_str());
-    if(RenderActionButton("Retry supplied public seed at restart##ae_seed_retry"))
-        PublicCatalog::RequestSeedRetry(GW2API::GetDataDirectory());
-    if(ImGui::IsItemHovered())UI::Hint("Revalidate a supplied public-seed candidate on next startup, without clearing local catalogs or changing normal refresh settings.");
     if (RenderActionButton("Inspect Storage##ae_cache_diagnostics")) {
         snapshot=Storage::InspectStorage(GW2API::GetDataDirectory());
         inspected=true;

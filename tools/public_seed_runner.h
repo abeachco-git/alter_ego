@@ -215,6 +215,7 @@ inline void WriteVerifiedSeedManifest(const fs::path& stage,Json m){
     m["sha256"]=DigestFile(db,bytes,MaxSeedDatabaseBytes);m["bytes"]=bytes;
     {std::ofstream out(manifest,std::ios::binary);out<<m.dump(2)<<"\n";out.close();RequireSeed(bool(out),"Cannot write manifest");}
     VerifyCandidateFile(db,manifest);
+    VerifyStandaloneCandidate(db);
     ReportCoverage(std::cerr,m.at("coverage"));
     std::cerr<<"Verified candidate SHA-256: "<<m.at("sha256")<<"\nVerified standalone bytes: "<<bytes<<"\n";
     ReportSeedStorage(db);
