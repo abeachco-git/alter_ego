@@ -5,6 +5,17 @@ include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/SQLite.cmake")
 set(AE_DATA_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 add_library(ae_data_core STATIC
+    "${AE_DATA_ROOT}/src/Database.cpp"
+    "${AE_DATA_ROOT}/src/PublicCacheSchema.cpp"
+    "${AE_DATA_ROOT}/src/AccountCacheSchema.cpp"
+    "${AE_DATA_ROOT}/src/NativeLibrarySchema.cpp"
+    "${AE_DATA_ROOT}/src/MarketStore.cpp"
+    "${AE_DATA_ROOT}/src/SettingsStore.cpp"
+    "${AE_DATA_ROOT}/src/CharacterIdentityStore.cpp"
+    "${AE_DATA_ROOT}/src/CacheDatabase.cpp"
+    "${AE_DATA_ROOT}/src/AdditionalCatalogStore.cpp"
+    "${AE_DATA_ROOT}/src/ReferenceMetadataCache.cpp"
+    "${AE_DATA_ROOT}/src/PublicCatalogCache.cpp"
     "${AE_DATA_ROOT}/src/ChatLink.cpp"
     "${AE_DATA_ROOT}/src/NativeLibrary.cpp"
     "${AE_DATA_ROOT}/src/NativeLibraryStore.cpp"

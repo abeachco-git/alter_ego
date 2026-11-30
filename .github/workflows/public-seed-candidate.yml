@@ -6,6 +6,10 @@ on:
         description: Scan public ArenaNet endpoints (no release publication)
         type: boolean
         default: false
+      verify_published:
+        description: Check existing published Full and Standard databases (no acquisition)
+        type: boolean
+        default: false
   push:
     branches: [experiment/composable-loadouts]
     # Inspect every experimental push: compiler closure, not path filters,
@@ -28,7 +32,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[public-seed-live]') }}
+          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -43,6 +47,41 @@ jobs:
       - name: Validate synthetic seed
         if: steps.impact.outputs.required != 'false'
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
+      - name: Verify existing published Full and Standard compatibility
+        if: (github.event_name == 'workflow_dispatch' && inputs.verify_published) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-published-seeds]'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p compatibility-check
+          curl --fail --silent --show-error --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/public-seed-v1" \
+            -o compatibility-check/release.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib, shutil, subprocess, zipfile
+          root = pathlib.Path("compatibility-check")
+          release = json.loads((root / "release.json").read_text())
+          assert release["tag_name"] == "public-seed-v1"
+          for profile in ("full", "standard"):
+              name = f"public-seed-{profile}.zip"
+              assets = [a for a in release["assets"] if a["name"] == name]
+              assert len(assets) == 1
+              asset = assets[0]
+              archive = root / name
+              subprocess.run(["curl", "--fail", "--silent", "--show-error",
+                              "--location", "--retry", "2", "--max-filesize", str(64*1024*1024),
+                              asset["browser_download_url"], "-o", str(archive)], check=True)
+              digest = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
+              assert archive.stat().st_size == asset["size"] and digest == asset["digest"], "Release asset changed"
+              target = root / f"{profile}.db"
+              with zipfile.ZipFile(archive) as z:
+                  entries = z.infolist()
+                  assert len(entries) == 1 and entries[0].filename == "public.db"
+                  assert 0 < entries[0].file_size <= 256*1024*1024
+                  with z.open(entries[0]) as source, target.open("xb") as dest:
+                      shutil.copyfileobj(source, dest)
+              subprocess.run(["seed-build/ae_public_seed_items", "--verify-db", str(target)], check=True)
+              print(f"Verified {profile}: asset {asset['id']}, archive {digest}, database {target.stat().st_size} bytes", flush=True)
+          PY
       # An explicitly authorized push may opt in via the [public-seed-live] commit marker.
       # Live scans use the native-only seed regression gate before acquisition.
       - name: Generate and verify live candidates
@@ -81,4 +120,4 @@ jobs:
           retention-days: 14
       - name: Clean local candidate staging
         if: always()
-        run: rm -rf live-candidate
+        run: rm -rf live-candidate compatibility-check
