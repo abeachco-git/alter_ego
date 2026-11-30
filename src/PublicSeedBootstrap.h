@@ -200,6 +200,9 @@ public:
                             {
                                 Database::Connection source(dbPath.u8string(),Database::Connection::OpenMode::ReadOnly);
                                 source.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+                                std::ifstream manifestStream(manifestPath,std::ios::binary);
+                                std::string manifestText((std::istreambuf_iterator<char>(manifestStream)),{});
+                                const auto coverage=Untrusted::Parse(manifestText,Untrusted::PublicApi).at("coverage");
                                 const auto missing=result.missing;
                                 for(const auto& key:missing){
                                     cancel.Checkpoint();
@@ -208,7 +211,7 @@ public:
                                         const auto observation=ReadAdditionalCandidate(source,key,cancel);
                                         withLocal([&](auto& db){(void)CommitMissingAdditionalCatalog(db,observation,cancel);});
                                     }else{
-                                        const auto observation=ReadBaseCandidate(source,key,cancel);
+                                        const auto observation=ReadBaseCandidate(source,key,cancel,coverage.at(key).value("complete",true));
                                         withLocal([&](auto& db){(void)CommitMissingBaseCatalog(db,observation,cancel);});
                                     }
                                 }

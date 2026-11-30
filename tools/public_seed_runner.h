@@ -110,24 +110,27 @@ void AcquireSeed(SeedBuilder& sink,Fetch& get,Clock clock){
     auto ids=numeric(opened.body);
     sink.Store({{"kind","begin"},{"request_us",opened.stamp},{"index",opened.body},{"market",market.body}});
     std::cerr<<"Acquiring "<<ids.size()<<" item definitions\n";
+    auto partialGet=[&](const std::string& path)->SeedResponse{
+        const auto stamp=clock();try{auto r=get(path);if(r.body.is_array())return r;throw std::runtime_error("Invalid response envelope");}catch(const std::exception& e){std::cerr<<path<<": "<<e.what()<<"\n";return {stamp,Json::array()};}
+    };
     size_t processed=0;
-    NumericBatches("/v2/items?lang=en",ids,get,[&](const Json& batch,SeedResponse rows){
+    NumericBatches("/v2/items?lang=en",ids,partialGet,[&](const Json& batch,SeedResponse rows){
         sink.Store({{"kind","batch"},{"request_us",rows.stamp},{"ids",batch},{"rows",std::move(rows.body)}});
         processed+=batch.size();if(processed%(BatchLimit*50)==0)std::cerr<<"Items acquired: "<<processed<<"/"<<ids.size()<<"\n";
     });
-    auto closed=get("/v2/items?lang=en");
-    sink.Store({{"kind","finish"},{"request_us",closed.stamp},{"index",closed.body}});
+    auto closed=partialGet("/v2/items?lang=en");
+    sink.Store({{"kind","finish"},{"request_us",closed.stamp},{"index",closed.body.empty()?opened.body:closed.body},{"stable",!closed.body.empty()}});
     for(const auto* key:{"skills","traits","specializations","itemstats","colors","skins","achievements"}){
         const auto path=std::string("/v2/")+key+"?lang=en";
         auto index=get(path);
         const auto expected=References::IndexFor(key,index.body);
         std::cerr<<"Acquiring "<<expected.size()<<" "<<key<<" definitions\n";
         sink.Store({{"kind","reference_begin"},{"dataset",key},{"request_us",index.stamp},{"index",index.body}});
-        NumericBatches(path,expected,get,[&](const Json& batch,SeedResponse rows){
+        NumericBatches(path,expected,partialGet,[&](const Json& batch,SeedResponse rows){
             sink.Store({{"kind","reference_batch"},{"dataset",key},{"request_us",rows.stamp},{"ids",batch},{"rows",std::move(rows.body)}});
         });
-        auto end=get(path);
-        sink.Store({{"kind","reference_finish"},{"dataset",key},{"request_us",end.stamp},{"index",std::move(end.body)}});
+        auto end=partialGet(path);
+        sink.Store({{"kind","reference_finish"},{"dataset",key},{"request_us",end.stamp},{"index",end.body.empty()?index.body:end.body},{"stable",!end.body.empty()}});
     }
     const std::string gp="/v2/achievements/groups?lang=en",cp="/v2/achievements/categories?lang=en";
     auto gi=get(gp),g=get(gp+"&ids=all"),ci=get(cp),c=get(cp+"&ids=all");

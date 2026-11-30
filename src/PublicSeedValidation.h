@@ -226,25 +226,32 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
     for(const auto* key:baseKeys)RequireSeed(coverage.contains(key),"Missing manifest coverage field");
     for(const auto* key:AdditionalCatalog::Datasets)RequireSeed(coverage.contains(key),"Missing additional manifest coverage field");
+    std::set<std::string> fresh={"public_legends","public_pets","public_vault","ach_groups"};
+    std::set<std::string> snapshots,watermarks={"native_currencies"};
     auto item=coverage.at("items");
-    ExactKeys(item,{"ids","opened_us","closed_us"});
+    ExactKeys(item,{"ids","observed_ids","complete","opened_us","closed_us"});
+    RequireSeed(item.at("complete").is_boolean(),"Invalid item completeness");
+    const bool itemsComplete=item.at("complete").get<bool>();
     const auto first=RequestStamp(item,"opened_us"),last=RequestStamp(item,"closed_us");
     RequireSeed(first<=last,"Invalid item window");
-    auto items=SeedIds(item.at("ids"));
-    MatchIds(db,"SELECT id FROM public_item_index",items);
+    const auto expectedItems=SeedIds(item.at("ids"));auto items=SeedIds(item.at("observed_ids"),false,true);
+    RequireSeed(std::includes(expectedItems.begin(),expectedItems.end(),items.begin(),items.end())&&(!itemsComplete||items==expectedItems),"Invalid item coverage claim");
+    MatchIds(db,"SELECT id FROM public_item_index",expectedItems);
     MatchIds(db,"SELECT id FROM reference_items WHERE complete=1 AND type<>''",items);
     MatchIds(db,"SELECT id FROM reference_items",items);
     RequireSeed(db.Scalar("SELECT count(*) FROM reference_items WHERE partial_name_us IS NOT NULL")==0,"Local partial-name evidence in seed");
     MatchIds(db,"SELECT item_id FROM native_item_flags WHERE account_bound IN (0,1) AND soulbound IN (0,1) AND bind_on_use IN (0,1)",items);
     RequireSeed(db.Scalar("SELECT count(*) FROM native_item_flags")==static_cast<int64_t>(items.size()),"Invalid item flags");
     auto time=db.Prepare("SELECT min(verified_at),max(verified_at) FROM reference_items");
-    RequireSeed(time.Step()&&time.Integer(0)>=first&&time.Integer(1)<=last,"Item timestamp outside scan");
+    RequireSeed(time.Step()&&(items.empty()||(time.Integer(0)>=first&&time.Integer(1)<=last)),"Item timestamp outside scan");
     VerifyWatermarks(db,"native_item_flags",items,first,last);
     RequireSeed(db.Scalar("SELECT count(*) FROM reference_items i JOIN reference_record_watermarks w ON w.dataset='native_item_flags' AND w.id=i.id WHERE w.request_at<>i.verified_at")==0,"Inconsistent item source stamp");
-    FreshAt(db,"public_item_discovery",last,last);FreshAt(db,"public_upgrades",first,first);
-    FreshAt(db,"commerce_item_map",first,first);FreshAt(db,"item_cache",first,last);
-    SnapshotAt(db,"item_cache",first,last);
-    RequireSeed(db.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&db.Scalar("SELECT count(*) FROM commerce_skin_items")>0,"Incomplete item mappings");
+    if(!items.empty()){FreshAt(db,"item_cache",first,last);SnapshotAt(db,"item_cache",first,last);fresh.insert("item_cache");snapshots.insert("item_cache");watermarks.insert("native_item_flags");}
+    if(itemsComplete){
+        FreshAt(db,"public_item_discovery",last,last);FreshAt(db,"public_upgrades",first,first);FreshAt(db,"commerce_item_map",first,first);
+        fresh.insert({"public_item_discovery","public_upgrades","commerce_item_map"});
+        RequireSeed(db.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&db.Scalar("SELECT count(*) FROM commerce_skin_items")>0,"Incomplete item mappings");
+    }else RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items")==0&&db.Scalar("SELECT count(*) FROM commerce_vendor_prices")==0,"Unexpected incomplete Commerce mapping");
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_skin_items c WHERE c.ordinal<0 OR c.skin_id NOT BETWEEN 1 AND 4294967295 OR NOT EXISTS(SELECT 1 FROM public_item_index i WHERE i.id=c.item_id)")==0,"Invalid commerce mapping");
     RequireSeed(db.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper<0")==0,"Invalid vendor mapping");
     VerifyStoredItems(db);VerifyStoredCommerce(db);VerifyStoredCompanions(db);
@@ -299,14 +306,18 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     struct Ref {const char* kind;const char* table;const char* watermark;};
     for(const auto& ref:std::initializer_list<Ref>{{"skills","reference_skills","skill_cache"},{"traits","reference_traits","trait_cache"},{"specializations","reference_specializations","spec_cache"},{"itemstats","reference_itemstats","itemstat_cache"},{"colors","reference_dyes","dye_cache"},{"skins","skins",nullptr},{"achievements","achievement_definitions","achievement-definitions"}}){
         const std::string key(ref.kind);const auto& row=coverage.at(key);
-        ExactKeys(row,{"ids","opened_us","closed_us"});
+        ExactKeys(row,{"ids","observed_ids","complete","opened_us","closed_us"});
+        RequireSeed(row.at("complete").is_boolean(),"Invalid reference completeness");const bool complete=row.at("complete").get<bool>();
         const auto opened=RequestStamp(row,"opened_us"),closed=RequestStamp(row,"closed_us");
         RequireSeed(opened<=closed,"Invalid reference window");
-        auto ids=SeedIds(row.at("ids"),key=="colors");
-        if(key=="skills")for(auto id:swaps)RequireSeed(ids.count(id)==1,"Independent invocation outside index");
+        const auto expected=SeedIds(row.at("ids"),key=="colors");auto ids=SeedIds(row.at("observed_ids"),key=="colors",true);
+        auto permitted=expected;if(key=="skills")permitted.insert(swaps.begin(),swaps.end());
+        RequireSeed(std::includes(permitted.begin(),permitted.end(),ids.begin(),ids.end())&&(!complete||ids==expected),"Invalid reference coverage claim");
+        if(key=="skills")for(auto id:swaps)RequireSeed(ids.count(id)==1,"Missing independent invocation");
+        const auto earliest=key=="skills"?std::min(opened,swapAt):opened;
         const auto sql=std::string("SELECT id FROM ")+ref.table;
         MatchIds(db,sql.c_str(),ids);
-        if(ref.watermark)VerifyWatermarks(db,ref.watermark,ids,opened,closed);
+        if(ref.watermark){VerifyWatermarks(db,ref.watermark,ids,earliest,closed);if(!ids.empty())watermarks.insert(ref.watermark);}
         if(key=="skins"){
             auto q=db.Prepare("SELECT count(*) FROM skins WHERE catalog<>1 OR fashion<>0 OR common_verified_at<? OR common_verified_at>? OR catalog_verified_at<? OR catalog_verified_at>? OR (dye_verified_at<>0 AND (dye_verified_at<? OR dye_verified_at>?))");
             for(int i=1;i<=6;++i)q.Bind(i,i%2?opened:closed);
@@ -316,7 +327,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             auto extra=db.Prepare("SELECT count(*) FROM skin_extra_snapshots WHERE observed_at<? OR observed_at>?");
             extra.Bind(1,opened);extra.Bind(2,closed);RequireSeed(extra.Step()&&extra.Integer(0)==0,"Invalid skin extra watermark");
             RequireSeed(db.Scalar("SELECT count(*) FROM skin_dye_layouts WHERE (field='default_dyes' AND variant<>'') OR (field='dye_overrides' AND variant='')")==0,"Invalid skin layout identity");
-            FreshAt(db,"skin_catalog",opened,opened);FreshAt(db,"public_skins",opened,opened);
+            if(complete){FreshAt(db,"skin_catalog",opened,opened);FreshAt(db,"public_skins",opened,opened);fresh.insert({"skin_catalog","public_skins"});}
         }else if(key=="achievements"){
             RequireSeed(db.Scalar("SELECT count(*) FROM achievement_definitions d WHERE tiers_known<>1 OR max_count<>coalesce((SELECT max(required_count) FROM achievement_tiers t WHERE t.id=d.id),0) OR total_ap<>coalesce((SELECT sum(points) FROM achievement_tiers t WHERE t.id=d.id),0) OR (rewards_known=0 AND EXISTS(SELECT 1 FROM achievement_rewards r WHERE r.id=d.id))")==0,"Invalid achievement tier/reward coverage");
             RequireSeed(db.Scalar("SELECT count(*) FROM achievement_definitions d WHERE bits_state<>1 AND EXISTS(SELECT 1 FROM achievement_bits b WHERE b.id=d.id)")==0,"Invalid achievement bit coverage");
@@ -324,15 +335,15 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
             RequireSeed(db.Scalar("SELECT count(*) FROM (SELECT id FROM achievement_bits GROUP BY id HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>65536)")==0,"Invalid achievement bit ordinals");
             MatchIds(db,"SELECT id FROM achievement_names",ids);
             RequireSeed(db.Scalar("SELECT count(*) FROM achievement_names n JOIN achievement_definitions d USING(id) WHERE n.name<>d.name")==0,"Mismatched achievement names");
-            FreshAt(db,"ach_name_index",opened,closed);FreshAt(db,"ach_defs",opened,closed);
-            FreshAt(db,"ach_name_index_verified",closed,closed);
+            if(!ids.empty()){FreshAt(db,"ach_name_index",opened,closed);FreshAt(db,"ach_defs",opened,closed);fresh.insert({"ach_name_index","ach_defs"});}
+            if(complete){FreshAt(db,"ach_name_index_verified",closed,closed);fresh.insert("ach_name_index_verified");}
         }else{
-            FreshAt(db,ref.watermark,opened,closed);SnapshotAt(db,ref.watermark,opened,closed);
-            if(key=="itemstats"){RequireSeed(ids.size()>=50,"Incomplete stat coverage");FreshAt(db,"public_stats",opened,opened);
+            if(!ids.empty()){FreshAt(db,ref.watermark,earliest,closed);SnapshotAt(db,ref.watermark,earliest,closed);fresh.insert(ref.watermark);snapshots.insert(ref.watermark);}
+            if(key=="itemstats"){if(complete){FreshAt(db,"public_stats",opened,opened);fresh.insert("public_stats");}
                 (void)Cache::ReadReferenceRows(db,Cache::ReferenceDataset::ItemStats);}
-            if(key=="colors"){RequireSeed(ids.size()>=100,"Incomplete dye coverage");
+            if(key=="colors"){
                 RequireSeed(db.Scalar("SELECT count(*) FROM reference_dyes d WHERE materials_known<>1 OR (categories_known=0 AND EXISTS(SELECT 1 FROM reference_dye_categories c WHERE c.id=d.id))")==0,"Invalid dye observation coverage");
-                FreshAt(db,"public_dyes",opened,opened);}
+                if(complete){FreshAt(db,"public_dyes",opened,opened);fresh.insert("public_dyes");}}
         }
     }
     const auto& groups=coverage.at("achievement_groups");
@@ -344,11 +355,10 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     FreshAt(db,"ach_groups",groupAt,groupAt);
     RequireSeed(db.Scalar("SELECT count(*) FROM achievement_group_categories g WHERE NOT EXISTS(SELECT 1 FROM achievement_categories c WHERE c.id=g.category_id)")==0,"Unknown category membership");
     // Exact positive metadata-key sets, never permit local retry or alias keys.
-    std::set<std::string> fresh={"public_item_discovery","public_upgrades","commerce_item_map","item_cache","public_legends","public_pets","public_vault","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache","public_stats","public_dyes","skin_catalog","public_skins","ach_name_index","ach_defs","ach_name_index_verified","ach_groups"};
     for(const auto& name:ProfessionMetadata::Names())fresh.insert(ProfessionMetadata::Key(name));
     MatchStrings(db,"SELECT dataset FROM reference_freshness",fresh);
-    MatchStrings(db,"SELECT dataset FROM reference_metadata_snapshots",{"item_cache","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache"});
-    MatchStrings(db,"SELECT DISTINCT dataset FROM reference_record_watermarks",{"native_item_flags","native_currencies","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache","achievement-definitions"});
+    MatchStrings(db,"SELECT dataset FROM reference_metadata_snapshots",snapshots);
+    MatchStrings(db,"SELECT DISTINCT dataset FROM reference_record_watermarks",watermarks);
 }
 // Local explicit candidates are validated, never declared authenticated.
 // Remote admission requires an independently trusted manifest digest.

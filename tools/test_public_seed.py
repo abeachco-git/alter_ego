@@ -274,9 +274,7 @@ with tempfile.TemporaryDirectory() as d:
           records[:5] + [dict(records[5], index=professions[:-1], rows=records[5]["rows"][:-1])] + records[6:],
           records[:-1] + [dict(records[-1], category_ids=[1,2])],
           records[:-1] + [dict(records[-1], groups=[{"id":"group","name":"Group","categories":[2]}])],
-          records[:9] + [dict(records[9], rows=reference_rows["skills"][:-1])] + records[10:],
-          records[:10] + [records[9]] + records[10:],
-          records[:21] + [dict(records[21], rows=[dict(reference_rows["colors"][0], base_rgb=[1, 2, 999])] + reference_rows["colors"][1:])] + records[22:]]):
+          records[:10] + [records[9]] + records[10:]]):
         target = root / ("invalid" + str(i))
         try:
             build(tool, target, lambda p: write(p, invalid))
@@ -313,6 +311,18 @@ with tempfile.TemporaryDirectory() as d:
     assert json.loads((unavailable / "manifest.json").read_text())["coverage"]["mount_types"] is None
     with sqlite3.connect(unavailable / "public.db") as db:
         assert db.execute("SELECT count(*) FROM public_additional_snapshots WHERE dataset='mount_types'").fetchone() == (0,)
+    partial_base = root / "partial-base"
+    incomplete = list(records)
+    incomplete[1] = dict(records[1], rows=rows[:-1] + [rows[0]])
+    incomplete[9] = dict(records[9], rows=reference_rows["skills"][:-1])
+    incomplete[21] = dict(records[21], rows=[dict(reference_rows["colors"][0], base_rgb=[1, 2, 999])] + reference_rows["colors"][1:])
+    build(tool, partial_base, lambda p: write(p, incomplete))
+    partial_coverage = json.loads((partial_base / "manifest.json").read_text())["coverage"]
+    for key, absent in (("items", 7), ("skills", 102), ("colors", 0)):
+        assert not partial_coverage[key]["complete"] and absent not in partial_coverage[key]["observed_ids"]
+    with sqlite3.connect(partial_base / "public.db") as db:
+        assert db.execute("SELECT count(*) FROM reference_items").fetchone() == (6,)
+        assert db.execute("SELECT count(*) FROM reference_freshness WHERE dataset IN ('public_item_discovery','public_upgrades','commerce_item_map','public_dyes')").fetchone() == (0,)
     # Recompute checksum for hostile fixtures: integrity alone is not trust.
     for i, sql in enumerate([
         "DELETE FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=1",

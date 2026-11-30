@@ -87,8 +87,8 @@ inline bool HasLocalBaseCatalog(Database::Connection& db,const std::string& key)
             if(Fresh(db,ProfessionMetadata::Key(name))<=0||!ProfessionMetadata::Read(db,name))return false;
         return true;
     }
-    if(key=="itemstats")return Fresh(db,"public_stats")>0&&db.Scalar("SELECT count(*) FROM reference_itemstats")>=50;
-    if(key=="colors")return Fresh(db,"public_dyes")>0&&db.Scalar("SELECT count(*) FROM reference_dyes")>=100;
+    if(key=="itemstats")return Fresh(db,"public_stats")>0&&db.Scalar("SELECT count(*) FROM reference_itemstats")>0;
+    if(key=="colors")return Fresh(db,"public_dyes")>0&&db.Scalar("SELECT count(*) FROM reference_dyes")>0;
     if(key=="skins")return PositiveRows(db,"public_skins","SELECT count(*) FROM skins WHERE catalog=1")&&Fresh(db,"skin_catalog")>0;
     if(key=="achievement_groups")return PositiveRows(db,"ach_groups","SELECT count(*) FROM achievement_groups")&&db.Scalar("SELECT count(*) FROM achievement_categories")>0;
     if(key=="achievements")return HasVerifiedAchievementCoverage(db);
@@ -123,6 +123,7 @@ inline std::map<uint32_t,int64_t> CandidateWatermarks(Database::Connection& db,c
 }
 struct BaseCandidateObservation {
     std::string dataset;
+    bool complete=true;
     Json rows=Json::array(),mapping=Json::object(),index=Json::array();
     std::map<uint32_t,int64_t> stamps;
     std::map<std::string,int64_t> marks;
@@ -134,11 +135,11 @@ struct BaseCandidateObservation {
 // Decode only the requested dataset from the admitted private stage. The
 // source has already passed exact coverage/schema/typed validation.
 inline BaseCandidateObservation ReadBaseCandidate(Database::Connection& source,const std::string& key,
-                                                   const SeedCancellation& cancel={}){
+                                                   const SeedCancellation& cancel={},bool complete=true){
     RequireSeed(IsBaseDataset(key),"Unknown base seed catalog");
     RequireSeed(source.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&
         source.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign seed identity");
-    BaseCandidateObservation out;out.dataset=key;
+    BaseCandidateObservation out;out.dataset=key;out.complete=complete;
     auto mark=[&](const std::string& name){auto stamp=PublicCatalog::Fresh(source,name);RequireSeed(stamp>0,"Missing candidate success stamp");out.marks.emplace(name,stamp);};
     cancel.Checkpoint();
     if(key=="items"){
@@ -152,7 +153,7 @@ inline BaseCandidateObservation ReadBaseCandidate(Database::Connection& source,c
         while(names.Step())out.mapping["names"][std::to_string(names.Integer(0))]=names.Text(1);
         auto vendors=source.Prepare("SELECT skin_id,copper FROM commerce_vendor_prices");
         while(vendors.Step())out.mapping["vendors"][std::to_string(vendors.Integer(0))]=vendors.Integer(1);
-        for(const char* name:{"public_item_discovery","public_upgrades","commerce_item_map"})mark(name);
+        if(complete)for(const char* name:{"public_item_discovery","public_upgrades","commerce_item_map"})mark(name);
     }else if(key=="pets"||key=="legends"||key=="vault"){
         auto snapshot=PublicCatalog::Read(source);
         if(key=="pets")out.pets=std::move(snapshot.pets);
@@ -182,19 +183,19 @@ inline BaseCandidateObservation ReadBaseCandidate(Database::Connection& source,c
             auto row=Cache::CommittedSkin(source,id);ReferenceExtras::Merge(row,Cache::ReadSkinExtras(source,id));
             out.rows.push_back(std::move(row));out.stamps.emplace(id,q.Integer(1));
         }
-        mark("skin_catalog");mark("public_skins");
+        if(complete){mark("skin_catalog");mark("public_skins");}
     }else if(key=="achievement_groups"){
         out.mapping=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Groups,0);mark("ach_groups");
     }else if(key=="achievements"){
         auto definitions=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Definitions,0);
         for(auto& row:definitions)out.rows.push_back(std::move(row));
         out.stamps=CandidateWatermarks(source,Cache::AchievementDefinitionWatermark);
-        mark("ach_name_index_verified");
+        if(complete)mark("ach_name_index_verified");
     }else{
         const auto d=BaseReference(key);out.rows=Cache::ReadReferenceRows(source,d);
         out.stamps=CandidateWatermarks(source,Cache::ReferenceName(d));
-        if(key=="itemstats")mark("public_stats");
-        if(key=="colors")mark("public_dyes");
+        if(complete&&key=="itemstats")mark("public_stats");
+        if(complete&&key=="colors")mark("public_dyes");
     }
     cancel.Checkpoint();return out;
 }
@@ -229,6 +230,7 @@ inline void MergeBaseItems(Database::Connection& local,const BaseCandidateObserv
         if(batch.size()>=BatchLimit)flush();
     }
     flush();
+    if(!o.complete)return;
     const auto sourceIds=SeedIds(o.index);
     if(!indexReady){
         local.Exec("DELETE FROM public_item_index");
@@ -297,14 +299,14 @@ inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandi
             if(batch.size()>=BatchLimit){Cache::StoreSkinRows(local,Cache::SkinProjection::Catalog,batch,&stamps);batch.clear();}
         }
         if(!batch.empty())Cache::StoreSkinRows(local,Cache::SkinProjection::Catalog,batch,&stamps);
-        mark("skin_catalog");mark("public_skins");
+        if(o.complete){mark("skin_catalog");mark("public_skins");}
     }else if(key=="achievement_groups"){
         Cache::WriteCatalogRows(local,Cache::AchievementDataset::Groups,o.mapping);mark("ach_groups");
     }else if(key=="achievements"){
         // A verified local name index is independent of definition coverage.
         const auto localIndex=PublicCatalog::Fresh(local,"ach_name_index_verified");
         const auto priorNames=Cache::ReadCatalogRows(local,Cache::AchievementDataset::Names,0);
-        const bool newerNames=PublicCatalog::Fresh(local,"ach_name_index")>o.marks.at("ach_name_index_verified");
+        const bool newerNames=!o.complete||PublicCatalog::Fresh(local,"ach_name_index")>o.marks.at("ach_name_index_verified");
         MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){
             auto definitions=Json::object();
             for(const auto& row:rows)definitions[std::to_string(Cache::ReferenceId(row.at("id")))]=row;
@@ -315,13 +317,14 @@ inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandi
             if(!localIndex)names.update(priorNames);
             Cache::WriteCatalogRows(local,Cache::AchievementDataset::Names,names);
         }
-        if(!localIndex)mark("ach_name_index_verified");
-        if(HasVerifiedAchievementCoverage(local))
+        if(o.complete&&!localIndex)mark("ach_name_index_verified");
+        if(o.complete&&HasVerifiedAchievementCoverage(local))
             PublicCatalog::Mark(local,SeedCompleteKey(key),o.marks.at("ach_name_index_verified"));
     }else{
         const auto d=BaseReference(key);
         MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){Cache::StoreReferenceObservations(local,d,rows,stamp);});
-        if(key=="itemstats")mark("public_stats");
+        if(!o.complete){}
+        else if(key=="itemstats")mark("public_stats");
         else if(key=="colors")mark("public_dyes");
         else {
             int64_t oldest=0;for(const auto& [id,stamp]:o.stamps){(void)id;if(!oldest||stamp<oldest)oldest=stamp;}
