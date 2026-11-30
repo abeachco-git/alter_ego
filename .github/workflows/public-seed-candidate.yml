@@ -36,6 +36,7 @@ jobs:
       - name: Validate synthetic seed
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
       # An explicitly authorized push may opt in via the [public-seed-live] commit marker.
+      # Live scans use the native-only seed regression gate before acquisition.
       - name: Generate and verify live candidate (no upload)
         if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]'))
         run: |
