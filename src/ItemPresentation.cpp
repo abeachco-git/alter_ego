@@ -288,3 +288,19 @@ void RenderTraitTooltip(const AlterEgo::TraitInfo& trait){
     }
     RenderReferenceTooltip(trait.name,trait.description,trait.facts,trait.slot.empty()?std::string{}:trait.slot+" Trait",nullptr,std::nullopt,lines);
 }
+
+bool IsWeaponTwoHanded(const std::string& profession, const std::string& weaponType) {
+    if (weaponType.empty()) return false;
+    if(weaponType=="Harpoon"||weaponType=="Speargun"||weaponType=="Trident")return true;
+    const auto profWeapons = AlterEgo::GW2API::GetProfessionWeapons(profession);
+    if (profWeapons) {
+        auto it = profWeapons->find(weaponType);
+        if (it != profWeapons->end()) return it->second.two_handed;
+    }
+    return weaponType == "Greatsword" || weaponType == "Hammer" ||
+           weaponType == "LongBow" || weaponType == "Longbow" ||
+           weaponType == "ShortBow" || weaponType == "Shortbow" ||
+           weaponType == "Rifle" || weaponType == "Staff" ||
+           weaponType == "Spear" || weaponType == "Harpoon" ||
+           weaponType == "Trident" || weaponType == "Speargun";
+}

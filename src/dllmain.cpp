@@ -70,6 +70,7 @@
 #include <nlohmann/json.hpp>
 #include "AddonShared.h"
 #include "ItemPresentation.h"
+#include "InfusionTotalsView.h"
 #include "EquipmentLayout.h"
 #include "CatalogPresentation.h"
 #include "CharacterToolsCore.h"
@@ -3268,7 +3269,6 @@ static int GetRetrievedEquipmentTabCount(const AlterEgo::Character& ch) {
     return AlterEgo::EquipmentTabCore::Count(ch);
 }
 
-#include "InfusionTotalsView.h"
 
 static void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch,
                                     const AlterEgo::BuildTemplate& bt,
@@ -6345,21 +6345,6 @@ static bool IsTrinketSlot(const std::string& s) {
     return s == "Backpack" || s == "Accessory1" || s == "Accessory2" ||
            s == "Amulet" || s == "Ring1" || s == "Ring2";
 }
-static bool IsWeaponTwoHanded(const std::string& profession, const std::string& weaponType) {
-    if (weaponType.empty()) return false;
-    if(weaponType=="Harpoon"||weaponType=="Speargun"||weaponType=="Trident")return true;
-    const auto profWeapons = AlterEgo::GW2API::GetProfessionWeapons(profession);
-    if (profWeapons) {
-        auto it = profWeapons->find(weaponType);
-        if (it != profWeapons->end()) return it->second.two_handed;
-    }
-    return weaponType == "Greatsword" || weaponType == "Hammer" ||
-           weaponType == "LongBow" || weaponType == "Longbow" ||
-           weaponType == "ShortBow" || weaponType == "Shortbow" ||
-           weaponType == "Rifle" || weaponType == "Staff" ||
-           weaponType == "Spear" || weaponType == "Harpoon" ||
-           weaponType == "Trident" || weaponType == "Speargun";
-}
 
 // Both gear editors use the same eligibility, descriptions, filtering and catalog controls.
 template<class OnChoose>
@@ -7659,7 +7644,6 @@ static void RenderLiveProfessionPairs(const AlterEgo::BuildTemplate& bt) {
     },true);
 }
 
-static const char* InfusionAttributeLabel(const std::string& attribute);
 
 static std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& requirement) {
     if(!requirement.attribute.empty())return std::string("Stat: ")+InfusionAttributeLabel(requirement.attribute);
@@ -10055,7 +10039,8 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
     // One shared footer for Saved and Edit; notes always follow infusion totals.
     const auto& snapshot = g_LibEditMode ? g_EditDraft : build;
     RenderSavedInfusionMode(snapshot,
-        g_LibEditMode&&g_EditRefsReady&&!g_GearDialogOpen ? &g_EditDraft : nullptr);
+        g_LibEditMode&&g_EditRefsReady&&!g_GearDialogOpen ? &g_EditDraft : nullptr,
+        {g_InfusionSlotDraft,g_InfusionTotalsDraft,MarkEditDirty});
     ImGui::Spacing();
     // Use the standard white, regular-size section label in both modes.
     // Editing previously used muted brown and the read-only view compressed
@@ -10102,18 +10087,6 @@ static int GetActiveEquipmentTab(const AlterEgo::Character& ch) {
 // GW2 API infusion attributes use internal names rather than the UI labels.
 // Only a known *positive* modifier satisfies an attribute requirement;
 // agony resistance and cosmetic effects never count as stat matches.
-static const char* InfusionAttributeLabel(const std::string& attribute) {
-    if (attribute == "Power") return "Power";
-    if (attribute == "Precision") return "Precision";
-    if (attribute == "ConditionDamage") return "Condition Damage";
-    if (attribute == "ConditionDuration") return "Expertise";
-    if (attribute == "BoonDuration") return "Concentration";
-    if (attribute == "Healing") return "Healing Power";
-    if (attribute == "Toughness") return "Toughness";
-    if (attribute == "Vitality") return "Vitality";
-    if (attribute == "CritDamage") return "Ferocity";
-    return attribute.c_str();
-}
 
 static AlterEgo::ObservedInfusion GetObservedInfusion(uint32_t itemId) {
     AlterEgo::ObservedInfusion observed;
