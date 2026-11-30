@@ -170,7 +170,9 @@ inline void VerifyStoredProfessionRows(Database::Connection& db){
     for(const char* table:{"public_profession_weapon_flags","public_profession_weapon_skills"})
         VerifyChildOrdinals(db,table,"profession,weapon",65536);
     VerifyChildOrdinals(db,"public_profession_training_steps","profession,training_ordinal",65536);
-    for(const auto& name:ProfessionMetadata::Names()){
+    auto rows=db.Prepare("SELECT id FROM public_professions");
+    while(rows.Step()){
+        const auto name=rows.Text(0);
         RequireSeed(ProfessionMetadata::Read(db,name).has_value(),"Invalid stored profession");
         (void)ProfessionMetadata::ReadExtras(db,name);
     }
