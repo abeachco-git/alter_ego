@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "FashionUI.h"
 #include "RecordSelectionCore.h"
+#include "CharacterOrderCore.h"
 #include "EditorLifecycle.h"
 #include "NativeAccounts.h"
 #include "IconManager.h"
