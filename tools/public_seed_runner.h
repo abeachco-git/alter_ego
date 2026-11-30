@@ -72,7 +72,8 @@ void AcquireSeed(SeedBuilder& sink,Fetch& get,Clock clock){
         const std::string key=spec.dataset;
         std::cerr<<"Acquiring "<<key<<"\n";
         auto acquired=AdditionalCatalog::Acquire(key,[&](const std::string& path){return get(path).body;},clock,[]{});
-        sink.Store({{"kind",key},{"request_us",acquired.stamp},{"index",std::move(acquired.index)},{"rows",std::move(acquired.rows)}});
+        for(const auto& issue:acquired.issues)std::cerr<<issue<<"\n";
+        sink.Store({{"kind",key},{"request_us",acquired.stamp},{"index",std::move(acquired.index)},{"rows",std::move(acquired.rows)},{"complete",acquired.complete}});
     }
     struct Base {const char* kind;const char* endpoint;std::string version;bool stringIds;};
     const std::array<Base,5> base{{{"pets","pets","",false},

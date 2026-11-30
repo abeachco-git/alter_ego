@@ -77,7 +77,12 @@ public:
             NumericCoverage(index,rows);
             PublicCatalog::StoreObjectives(db_,PublicCatalog::ParseObjectives(rows),stamp/1000000);
         }else if(AdditionalCatalog::Supported(kind)){
-            if(!AdditionalCatalog::Store(db_,kind,index,rows,stamp))throw std::runtime_error("Stale additional catalog");
+            const auto normalized=AdditionalCatalog::Normalize(kind,index,rows);
+            const bool complete=record.value("complete",true)&&normalized.complete;
+            if(!AdditionalCatalog::Store(db_,kind,index,rows,stamp,complete))throw std::runtime_error("Stale additional catalog");
+            Json stored=Json::array();for(const auto& row:normalized.rows)stored.push_back(row.at("id"));
+            additional={{"ids",AdditionalCatalog::CanonicalIndex(kind,index)},{"observed_ids",AdditionalCatalog::CanonicalIndex(kind,index)},{"complete",complete}};
+            additional["observed_ids"]=stored;
         }else throw std::runtime_error("Unexpected seed catalog");
         tx.Commit();completed_.insert(kind);
         coverage_[kind]={{"ids",index},{"request_us",stamp}};

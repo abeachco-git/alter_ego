@@ -967,11 +967,14 @@ int case_database_core(int, char**) {
         auto stored=A::Read(db,"gliders");
         assert(A::Decode("gliders",stored.definitions[0])==rows[0]&&A::Decode("gliders",stored.definitions[1])==rows[1]);
         {DB::Transaction tx(db);assert(!A::Store(db,"gliders",index,rows,99));tx.Commit();}
-        bool bad=false;try{DB::Transaction tx(db);auto partial=rows;partial.erase(1);A::Store(db,"gliders",index,partial,101);tx.Commit();}catch(...){bad=true;}assert(bad);
-        A::Verify(db,"gliders",index,100);
+        bool bad=false;
+        {DB::Transaction tx(db);auto partial=rows;partial.erase(1);assert(A::Store(db,"gliders",index,partial,101));tx.Commit();}
+        auto partial=A::Read(db,"gliders");assert(partial.stamp==0&&partial.definitions.size()==2&&partial.recordStamps.at("1")==101&&partial.recordStamps.at("2")==100);
+        {DB::Transaction tx(db);assert(A::Store(db,"gliders",index,rows,102));tx.Commit();}
+        A::Verify(db,"gliders",index,102);
         bad=false;try{auto malformed=rows;malformed[0]["private_account"]="not allowed";(void)A::ProjectCatalog("gliders",index,malformed);}catch(...){bad=true;}assert(bad);
-        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='gliders' AND id='1' AND field='default_dyes' AND ordinal=1");bad=false;try{A::Verify(db,"gliders",index,100);}catch(...){bad=true;}assert(bad);}
-        A::Verify(db,"gliders",index,100);
+        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='gliders' AND id='1' AND field='default_dyes' AND ordinal=1");bad=false;try{A::Verify(db,"gliders",index,102);}catch(...){bad=true;}assert(bad);}
+        A::Verify(db,"gliders",index,102);
         // Modern mount GUIDs are optional source strings, not new identities.
         const auto mountTypes=A::Json::parse(R"([{"id":"raptor","name":"Raptor","guid":"source-guid","skins":[3,4]},{"id":"skimmer","name":"","guid":null},{"id":"springer","name":"Springer"}])");
         const auto mountSkins=A::Json::parse(R"([{"id":3,"name":"Modern","mount_guid":"source-guid"},{"id":4,"name":"Legacy","mount":"raptor"},{"id":5,"name":"","mount":"raptor","mount_guid":""},{"id":6,"name":"Null","mount_guid":null}])");
@@ -997,6 +1000,17 @@ int case_database_core(int, char**) {
                 assert(original!=definitions.end()&&decoded==*original);
             }
         }
+        // Repeated source IDs and identical records are benign; conflicts
+        // do not erase previous good records or refresh their observation.
+        const auto duplicated=A::Json::array({3,3,4});
+        auto duplicateRows=A::Json::array({mountSkins[0],mountSkins[0],mountSkins[1]});
+        assert(A::Normalize("mount_skins",duplicated,duplicateRows).complete);
+        duplicateRows[1]["name"]="conflict";
+        const auto conflict=A::Normalize("mount_skins",duplicated,duplicateRows);
+        assert(!conflict.complete&&conflict.rows.size()==1&&conflict.rows[0]["id"]==4);
+        {DB::Transaction tx(db);assert(A::Store(db,"mount_skins",duplicated,duplicateRows,102));tx.Commit();}
+        auto preserved=A::Read(db,"mount_skins");
+        assert(preserved.stamp==0&&preserved.definitions.size()==4&&preserved.recordStamps.at("3")==101&&preserved.recordStamps.at("4")==102);
         // Different wire shapes for similarly named unlock fields are dataset-specific.
         const auto single=A::Json::array({7});
         const std::map<std::string,A::Json> extras{
@@ -1016,8 +1030,8 @@ int case_database_core(int, char**) {
         for(const auto* dataset:{"novelties","jadebots"}){
             auto wrong=extras.at(dataset);
             wrong[0]["unlock_item"]=std::string(dataset)=="novelties"?A::Json(13):A::Json::array({14});
-            bad=false;try{DB::Transaction tx(db);A::Store(db,dataset,single,wrong,102);tx.Commit();}catch(...){bad=true;}assert(bad);
-            A::Verify(db,dataset,single,101);
+            {DB::Transaction tx(db);assert(A::Store(db,dataset,single,wrong,102));tx.Commit();}
+            assert(A::Read(db,dataset).stamp==0&&A::Read(db,dataset).recordStamps.at("7")==101);
         }
         const auto emoteIndex=A::Json::array({"dance","wave"});
         const auto emotes=A::Json::parse(R"([{"id":"dance","commands":["/dance","/d"],"unlock_items":[13]},{"id":"wave","commands":[]}])");
@@ -1029,8 +1043,8 @@ int case_database_core(int, char**) {
             bad=false;try{(void)A::Project("emotes",malformed[0]);}catch(...){bad=true;}assert(bad);
         }
         auto malformed=emotes;malformed[0]["commands"]=A::Json::array({1});
-        bad=false;try{DB::Transaction tx(db);A::Store(db,"emotes",emoteIndex,malformed,104);tx.Commit();}catch(...){bad=true;}assert(bad);
-        A::Verify(db,"emotes",emoteIndex,103);
+        {DB::Transaction tx(db);assert(A::Store(db,"emotes",emoteIndex,malformed,104));tx.Commit();}
+        assert(A::Read(db,"emotes").stamp==0&&A::Read(db,"emotes").recordStamps.at("dance")==103&&A::Read(db,"emotes").recordStamps.at("wave")==104);
         // ID-only records are complete observations, not missing-name failures.
         const std::map<std::string,A::Json> sparse{
             {"home_nodes",A::Json::parse(R"([{"id":"node-a"},{"id":"node-b"}])")},
@@ -1089,12 +1103,12 @@ int case_database_core(int, char**) {
         const auto fetched=A::Acquire("recipes",fetch,[]{return int64_t(108);},[]{});
         assert(calls==3&&fetched.stamp==108&&fetched.rows==rich.at("recipes"));
         {DB::Transaction tx(db);assert(A::Store(db,"recipes",fetched.index,fetched.rows,fetched.stamp));tx.Commit();}
-        calls=0;bad=false;try{(void)A::Acquire("recipes",[&](const std::string& path){
+        calls=0;auto moved=A::Acquire("recipes",[&](const std::string& path){
             auto data=fetch(path);return calls==3?A::Json::array({26}):data;
-        },[]{return int64_t(109);},[]{});}catch(...){bad=true;}assert(bad);
-        calls=0;bad=false;try{(void)A::Acquire("recipes",[&](const std::string& path){
+        },[]{return int64_t(109);},[]{});assert(!moved.complete&&moved.rows.size()==1);
+        calls=0;auto missing=A::Acquire("recipes",[&](const std::string& path){
             auto data=fetch(path);if(calls==2)data[0]["id"]=26;return data;
-        },[]{return int64_t(109);},[]{});}catch(...){bad=true;}assert(bad&&calls==2);
+        },[]{return int64_t(109);},[]{});assert(!missing.complete&&missing.rows.empty()&&calls==3);
         calls=0;bad=false;try{(void)A::Acquire("recipes",fetch,[]{return int64_t(109);},[&]{if(calls==1)throw std::runtime_error("cancelled");});}catch(...){bad=true;}assert(bad&&calls==1);
         A::Verify(db,"recipes",recipeIndex,108);
         assert(A::DatasetFromOwner(A::OwnerKey("recipes"))=="recipes");
@@ -1103,10 +1117,11 @@ int case_database_core(int, char**) {
         // Continue malformed replacement tests against the newer observation.
         const auto recipeIds=A::Json::array({25});
         auto wrongRecipe=rich.at("recipes");wrongRecipe[0]["ingredients"][1].erase("type");
-        bad=false;try{DB::Transaction tx(db);A::Store(db,"recipes",recipeIds,wrongRecipe,109);tx.Commit();}catch(...){bad=true;}assert(bad);
-        A::Verify(db,"recipes",recipeIds,108);
-        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.type' AND ordinal=1");bad=false;try{A::Verify(db,"recipes",recipeIds,108);}catch(...){bad=true;}assert(bad);}
-        A::Verify(db,"recipes",recipeIds,108);
+        {DB::Transaction tx(db);assert(A::Store(db,"recipes",recipeIds,wrongRecipe,109));tx.Commit();}
+        assert(A::Read(db,"recipes").stamp==0&&A::Read(db,"recipes").recordStamps.at("25")==108);
+        {DB::Transaction tx(db);assert(A::Store(db,"recipes",recipeIds,rich.at("recipes"),110));tx.Commit();}
+        {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='recipes' AND field='ingredients.type' AND ordinal=1");bad=false;try{A::Verify(db,"recipes",recipeIds,110);}catch(...){bad=true;}assert(bad);}
+        A::Verify(db,"recipes",recipeIds,110);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
         assert(A::Read(db,"gliders").stamp==0&&db.Scalar("SELECT count(*) FROM public_additional_values")==0);
         auto mode=db.Prepare("PRAGMA journal_mode");assert(mode.Step()&&mode.Text(0)=="wal");

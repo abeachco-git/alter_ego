@@ -82,7 +82,7 @@ inline Json SourceId(const std::string& d,const std::string& id){
 }
 inline std::set<std::string> Index(const std::string& d,const Json& index){
     if(!index.is_array()||index.empty()||index.size()>250000)throw std::runtime_error("Invalid catalog index");
-    std::set<std::string> out;for(const auto& v:index)if(!out.insert(Id(d,v)).second)throw std::runtime_error("Duplicate catalog ID");return out;
+    std::set<std::string> out;for(const auto& v:index)out.insert(Id(d,v));return out;
 }
 // List markers carry exact cardinality; pairs carry independent field masks.
 struct Value{
@@ -146,6 +146,34 @@ inline Definition Project(const std::string& d,const Json& row){
 inline std::vector<Definition> ProjectCatalog(const std::string& d,const Json& index,const Json& rows){
     auto remaining=Index(d,index);if(!rows.is_array()||rows.size()!=remaining.size())throw std::runtime_error("Incomplete catalog coverage");
     std::vector<Definition> out;out.reserve(rows.size());for(const auto& row:rows){auto def=Project(d,row);if(!remaining.erase(def.id))throw std::runtime_error("Unexpected catalog ID");out.push_back(std::move(def));}return out;
+}
+// Normalize source records independently. Compare complete source objects
+// before projection so conflicting duplicates cannot be silently chosen.
+struct Normalized {Json rows=Json::array();bool complete=false;std::vector<std::string> issues;};
+inline Normalized Normalize(const std::string& d,const Json& index,const Json& rows){
+    const auto expected=Index(d,index);
+    if(!rows.is_array()||rows.size()>250000)throw std::runtime_error("Invalid catalog response envelope");
+    Normalized out;std::map<std::string,Json> unique;std::set<std::string> conflicts;
+    auto issue=[&](const std::string& id,const std::string& reason){if(out.issues.size()<32)out.issues.push_back(d+" ID "+id+": "+reason);};
+    bool invalid=false;
+    for(const auto& row:rows){
+        std::string id;
+        try{id=Id(d,row.at("id"));}catch(const std::exception& e){invalid=true;issue("unknown",e.what());continue;}
+        if(!expected.count(id)){invalid=true;issue(id,"Unexpected identity");continue;}
+        auto [it,inserted]=unique.emplace(id,row);
+        if(!inserted&&it->second!=row){conflicts.insert(id);invalid=true;issue(id,"Conflicting duplicate definitions");}
+    }
+    for(const auto& [id,row]:unique){
+        if(conflicts.count(id))continue;
+        try{(void)Project(d,row);out.rows.push_back(row);}
+        catch(const std::exception& e){invalid=true;issue(id,e.what());}
+    }
+    out.complete=!invalid&&out.rows.size()==expected.size();
+    if(out.rows.size()!=expected.size())issue("*","Incomplete definition coverage");
+    return out;
+}
+inline Json CanonicalIndex(const std::string& d,const Json& index){
+    Json result=Json::array();for(const auto& id:Index(d,index))result.push_back(SourceId(d,id));return result;
 }
 inline Json Decode(const std::string& d,const Definition& def){
     Json row={{"id",SourceId(d,def.id)}};const auto& rules=Fields(d);std::map<std::string,int64_t> counts;

@@ -284,7 +284,7 @@ with tempfile.TemporaryDirectory() as d:
             assert not target.exists()
         else:
             raise AssertionError("Invalid seed accepted")
-    for i, invalid in enumerate([additional_records[:-1], additional_records + [additional_records[-1]], [dict(additional_records[0], rows=[])] + additional_records[1:]]):
+    for i, invalid in enumerate([additional_records[:-1], additional_records + [additional_records[-1]], [dict(additional_records[0], rows={})] + additional_records[1:]]):
         target = root / ("invalid-additional" + str(i))
         try:
             build(tool, target, lambda p: write(p, records, invalid))
@@ -292,6 +292,20 @@ with tempfile.TemporaryDirectory() as d:
             assert not target.exists()
         else:
             raise AssertionError("Incomplete or duplicate additional catalog accepted")
+    # Duplicate index/definition records collapse. Incomplete observations
+    # retain the independent valid definition and do not establish readiness.
+    partial_records = list(additional_records)
+    mount = additional_records[1]
+    partial_records[1] = dict(mount, index=[3, 3, 4, 5], rows=mount["rows"] + mount["rows"] +
+                              [{"id": 4, "name": "Conflict A"}, {"id": 4, "name": "Conflict B"},
+                               {"id": 5, "name": 42}])
+    partial = root / "partial-additional"
+    build(tool, partial, lambda p: write(p, records, partial_records))
+    m = json.loads((partial / "manifest.json").read_text())["coverage"]["mount_skins"]
+    assert m["ids"] == [3, 4, 5] and m["observed_ids"] == [3] and not m["complete"]
+    with sqlite3.connect(partial / "public.db") as db:
+        assert db.execute("SELECT id FROM public_additional_definitions WHERE dataset='mount_skins'").fetchall() == [("3",)]
+        assert db.execute("SELECT complete FROM public_additional_snapshots WHERE dataset='mount_skins'").fetchone() == (0,)
     # Recompute checksum for hostile fixtures: integrity alone is not trust.
     for i, sql in enumerate([
         "DELETE FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=1",

@@ -55,7 +55,7 @@ inline bool DemandAllowed(const AcquisitionSpec& spec,bool visible,bool manual,b
 inline RefreshEngine::Eligibility Eligibility(const AcquisitionSpec& spec,int64_t success,int64_t attempt,int64_t now,bool manual){
     return RefreshEngine::TimedEligibility(success,attempt,now,spec.interval,manual,0,RefreshEngine::Offset(OwnerKey(spec.dataset)),CatalogRetry);
 }
-struct Acquired {Json index,rows;int64_t stamp=0;};
+struct Acquired {Json index,rows;int64_t stamp=0;bool complete=true;std::vector<std::string> issues;};
 // The caller's fetch returns a parsed, bounded JSON payload; validate each
 // requested batch independently and reject index movement before publication.
 template<class Fetch,class Clock,class Checkpoint>
@@ -64,17 +64,29 @@ Acquired Acquire(const std::string& d,Fetch fetch,Clock clock,Checkpoint checkpo
     const std::string path=std::string("/v2/")+spec.endpoint+"?lang=en";
     const std::string version=spec.version;
     auto get=[&](const std::string& p){checkpoint();auto row=fetch(p);checkpoint();return row;};
-    Acquired out;out.index=get(path+version);
+    Acquired out;out.index=CanonicalIndex(d,get(path+version));
     const auto expected=Index(d,out.index);
     out.rows=Json::array();
     size_t bytes=0;
     constexpr size_t MaxAggregate=16u*1024u*1024u;
     auto add=[&](const Json& ids,Json rows){
-        (void)ProjectCatalog(d,ids,rows);
+        auto normalized=Normalize(d,ids,rows);
+        out.complete=out.complete&&normalized.complete;
+        for(auto& issue:normalized.issues)if(out.issues.size()<32)out.issues.push_back(std::move(issue));
         const auto size=rows.dump().size();
         if(size>MaxAggregate-bytes)throw std::runtime_error("Additional catalog exceeds aggregate limit");
         bytes+=size;
-        for(auto& row:rows)out.rows.push_back(std::move(row));
+        for(auto& row:normalized.rows)out.rows.push_back(std::move(row));
+    };
+    auto fetchBatch=[&](const Json& ids,const std::string& p){
+        Json rows;
+        try{rows=get(p);}catch(const std::exception& e){
+            checkpoint();out.complete=false;
+            if(out.issues.size()<32)out.issues.push_back(d+": "+e.what());
+            return;
+        }
+        if(!rows.is_array()){out.complete=false;if(out.issues.size()<32)out.issues.push_back(d+": Invalid catalog response envelope");return;}
+        add(ids,std::move(rows));
     };
     if(spec.numericBatches){
         if(StringIdentity(d))throw std::runtime_error("String IDs require an explicit acquisition contract");
@@ -85,14 +97,15 @@ Acquired Acquire(const std::string& d,Fetch fetch,Clock clock,Checkpoint checkpo
                 query+=Id(d,id);batch.push_back(id);
             }
             if(!out.stamp)out.stamp=clock();
-            add(batch,get(path+"&ids="+query+version));
+            fetchBatch(batch,path+"&ids="+query+version);
         }
     }else{
         out.stamp=clock();
-        add(out.index,get(path+"&ids=all"+version));
+        fetchBatch(out.index,path+"&ids=all"+version);
     }
-    if(out.stamp<=0||Index(d,get(path+version))!=expected)
-        throw std::runtime_error("Additional catalog index changed or timestamp invalid");
+    if(out.stamp<=0)throw std::runtime_error("Invalid catalog timestamp");
+    try{if(Index(d,get(path+version))!=expected){out.complete=false;if(out.issues.size()<32)out.issues.push_back(d+": Index changed");}}
+    catch(const std::exception& e){checkpoint();out.complete=false;if(out.issues.size()<32)out.issues.push_back(d+": "+e.what());}
     checkpoint();return out;
 }
 }

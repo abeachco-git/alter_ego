@@ -452,7 +452,7 @@ inline Snapshot Read(Database::Connection& db) {
     // age and local attempt evidence, not a second catalog mirror.
     for(const auto& spec:AdditionalCatalog::AcquisitionSpecs)
         out.freshness.emplace(AdditionalCatalog::OwnerKey(spec.dataset),std::make_pair(0LL,0LL));
-    auto additional=db.Prepare("SELECT dataset,observed_us FROM public_additional_snapshots");
+    auto additional=db.Prepare("SELECT dataset,observed_us FROM public_additional_snapshots WHERE complete=1");
     while(additional.Step()){
         const auto key=AdditionalCatalog::OwnerKey(additional.Text(0));
         out.freshness.at(key).first=additional.Integer(1)/1000000;

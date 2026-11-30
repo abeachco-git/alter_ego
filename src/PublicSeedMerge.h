@@ -21,6 +21,8 @@ struct AdditionalCandidateObservation {
     std::string dataset;
     Json index,rows;
     int64_t stamp=0;
+    bool complete=false;
+    std::map<std::string,int64_t> recordStamps;
 };
 // Call only with a read-only connection to an admitted private stage.
 // Decode outside the live owner lock; the canonical writer revalidates the
@@ -30,8 +32,8 @@ inline AdditionalCandidateObservation ReadAdditionalCandidate(Database::Connecti
     RequireSeed(candidate.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId&&
                 candidate.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign seed identity");
     auto snapshot=AdditionalCatalog::Read(candidate,dataset);
-    RequireSeed(snapshot.stamp>0&&!snapshot.definitions.empty(),"Missing additional candidate dataset");
-    AdditionalCandidateObservation observation{dataset,Json::array(),Json::array(),snapshot.stamp};
+    RequireSeed(snapshot.observed>0,"Missing additional candidate dataset");
+    AdditionalCandidateObservation observation{dataset,Json::array(),Json::array(),snapshot.observed,snapshot.stamp>0,snapshot.recordStamps};
     for(const auto& def:snapshot.definitions){
         cancel.Checkpoint();
         auto row=AdditionalCatalog::Decode(dataset,def);
@@ -50,9 +52,9 @@ inline bool CommitMissingAdditionalCatalog(Database::Connection& local,
                 local.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign local public identity");
     Database::Transaction tx(local);
     if(HasLocalAdditionalCatalog(local,observation.dataset)){tx.Commit();return false;}
-    if(!AdditionalCatalog::Store(local,observation.dataset,observation.index,observation.rows,observation.stamp))
-        throw std::runtime_error("Additional candidate admission failed");
-    cancel.Checkpoint();tx.Commit();return true;
+    if(observation.rows.empty()){tx.Commit();return false;}
+    const bool changed=AdditionalCatalog::Store(local,observation.dataset,observation.index,observation.rows,observation.stamp,observation.complete,&observation.recordStamps);
+    cancel.Checkpoint();tx.Commit();return changed;
 }
 
 // Base catalogs use the same transaction-level writers as direct retrieval.

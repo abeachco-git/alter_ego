@@ -30,10 +30,10 @@ template<class F> inline void WithDb(const std::string& root,F action) {
     Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,std::move(action));
 }
 // Shared canonical storage; acquisition qualification is independent.
-inline bool CommitAdditionalCatalog(const std::string& root,const std::string& dataset,const Json& index,const Json& rows,int64_t observedUs){
+inline bool CommitAdditionalCatalog(const std::string& root,const std::string& dataset,const Json& index,const Json& rows,int64_t observedUs,bool stable=true){
     bool accepted=false;Background::Checkpoint();
     WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);
-        accepted=AdditionalCatalog::Store(db,dataset,index,rows,observedUs);tx.Commit();Publish(db);});
+        accepted=AdditionalCatalog::Store(db,dataset,index,rows,observedUs,stable);tx.Commit();Publish(db);});
     return accepted;
 }
 inline void Load(const std::string& root) {
@@ -189,9 +189,9 @@ inline bool RefreshAdditionalCatalog(const std::string& root,const std::string& 
             if(r.body.size()>16u*1024u*1024u)throw std::runtime_error("Additional public response exceeds limit");
             return Untrusted::Parse(r.body,Untrusted::PublicApi);
         },[]{return Cache::ObservationTime();},[]{Background::Checkpoint();});
-        (void)CommitAdditionalCatalog(root,dataset,fetched.index,fetched.rows,fetched.stamp);
-        attempt.Dismiss();
-        EndDataset(key,true);
+        (void)CommitAdditionalCatalog(root,dataset,fetched.index,fetched.rows,fetched.stamp,fetched.complete);
+        if(fetched.complete)attempt.Dismiss();
+        EndDataset(key,fetched.complete);
     },[key]{EndDataset(key,false);});
 }
 inline std::string VaultStatus(){std::lock_guard<std::mutex> lock(stateMutex);return vaultStatus;}

@@ -283,8 +283,16 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     }
     std::set<std::string> additional;
     for(const auto* dataset:AdditionalCatalog::Datasets){
-        const auto& row=coverage.at(dataset);ExactKeys(row,{"ids","request_us"});
-        AdditionalCatalog::Verify(db,dataset,row.at("ids"),RequestStamp(row));additional.insert(dataset);
+        const auto& row=coverage.at(dataset);ExactKeys(row,{"ids","observed_ids","complete","request_us"});
+        const auto expected=AdditionalCatalog::Index(dataset,row.at("ids"));const auto& ids=row.at("observed_ids");
+        RequireSeed(ids.is_array()&&row.at("complete").is_boolean(),"Invalid additional coverage");
+        std::set<std::string> observed;for(const auto& id:ids)RequireSeed(observed.insert(AdditionalCatalog::Id(dataset,id)).second,"Duplicate manifest observation");
+        const bool complete=row.at("complete").get<bool>();const auto stamp=RequestStamp(row);
+        RequireSeed(std::includes(expected.begin(),expected.end(),observed.begin(),observed.end())&&(!complete||expected==observed),"Invalid additional coverage claim");
+        auto snapshot=AdditionalCatalog::Read(db,dataset);
+        RequireSeed(snapshot.observed==stamp&&snapshot.stamp==(complete?stamp:0),"Unexpected catalog watermark");
+        for(const auto& def:snapshot.definitions)RequireSeed(observed.erase(def.id)==1&&snapshot.recordStamps.at(def.id)==stamp,"Unexpected catalog identity or stamp");
+        RequireSeed(observed.empty(),"Missing observed catalog identity");additional.insert(dataset);
     }
     MatchStrings(db,"SELECT dataset FROM public_additional_snapshots",additional);
     struct Ref {const char* kind;const char* table;const char* watermark;};
