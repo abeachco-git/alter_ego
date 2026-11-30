@@ -445,8 +445,8 @@ inline bool WalletMatchesFacets(const std::string& scope,const std::set<std::str
                                 const std::set<std::string>& type,bool transfer) {
     return WalletMatchesSelection(scope,!characters.empty(),binding,rarity,type,transfer);
 }
-inline bool WalletMatchesBalance(int64_t value,bool fresh,int freshness) {
-    return value>0&&(freshness!=1||fresh)&&(freshness!=2||!fresh);
+inline bool WalletMatchesBalance(int64_t value,bool fresh,int freshness,bool includeZero=false) {
+    return (value>0||(includeZero&&value==0))&&(freshness!=1||fresh)&&(freshness!=2||!fresh);
 }
 // Search identity must never collide between ArenaNet item and currency IDs.
 using SearchIdentity=std::pair<bool,uint32_t>;

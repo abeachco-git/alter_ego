@@ -69,11 +69,20 @@ inline CatalogRowResult CatalogTile(const char* id,float size,uint32_t artwork,
     const auto hit=CatalogHitTarget(id,ImVec2(size,size));
     auto* draw=ImGui::GetWindowDrawList();
     draw->AddRectFilled(p,end,background,2.f);
-    DrawCatalogIcon(draw,artwork,url,p,end,tint);
+    if(artwork)DrawCatalogIcon(draw,artwork,url,p,end,tint);
     if(border)draw->AddRect(p,end,border,2.f,0,1.5f);
     if(selected)draw->AddRect(ImVec2(p.x-1,p.y-1),ImVec2(end.x+1,end.y+1),IM_COL32(232,196,122,255),2.5f,0,2.f);
     if(hit.hovered)draw->AddRect(p,end,IM_COL32(232,196,122,180),2.f,0,1.5f);
     return hit;
+}
+// Quantity overlay shares the tile's native hit target.
+inline void CatalogTileCount(const std::string& count){
+    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+    const auto text=ImGui::CalcTextSize(count.c_str());
+    auto* draw=ImGui::GetWindowDrawList();draw->PushClipRect(a,b,true);
+    const ImVec2 p(ImMax(a.x+1.f,b.x-text.x-3.f),b.y-text.y-2.f);
+    draw->AddRectFilled(ImVec2(p.x-2.f,p.y-1.f),b,IM_COL32(0,0,0,190),2.f);
+    draw->AddText(p,IM_COL32_WHITE,count.c_str());draw->PopClipRect();
 }
 inline void CatalogScrollToRow(int row,float pitch){
     ImGui::SetScrollY(CatalogCenteredScroll(row,pitch,ImGui::GetWindowHeight()));
@@ -143,17 +152,17 @@ inline void WalletCatalogLabel(uint32_t id,const std::string& url,const std::str
 // Fixed-pitch collapsible header for hierarchical catalogs. Native hit target
 // and clipper geometry are the same as ordinary catalog rows.
 inline bool CatalogBranchRow(int row,bool expanded,const std::string& name,
-    const std::function<void(ImDrawList*,ImVec2,ImVec2)>& decorated={}){
+    const std::function<void(ImDrawList*,ImVec2,ImVec2)>& decorated={},bool storageSelection=false,bool selected=false){
     const auto p=ImGui::GetCursorScreenPos();
     const float h=CatalogRowHeight(),w=ImMax(1.f,ImGui::GetContentRegionAvail().x);
     const ImVec2 end(p.x+w,p.y+h);
     const auto hit=CatalogHitTarget("##catalog_branch",ImVec2(w,h));
-    CatalogRowBackground(row,p,end,false,hit.hovered);
+    CatalogRowBackground(row,p,end,selected,hit.hovered);
     auto* draw=ImGui::GetWindowDrawList();
     const auto color=ImGui::GetColorU32(ImGuiCol_Text);
     const ImVec2 c(p.x+8.f,p.y+h*.5f);
-    DrawDisclosureChevron(draw,c,expanded,color);
-    const ImVec2 left(p.x+18.f,p.y);
+    if(!storageSelection)DrawDisclosureChevron(draw,c,expanded,color);
+    const ImVec2 left(p.x+(storageSelection?6.f:18.f),p.y);
     if(end.x>left.x){
         draw->PushClipRect(left,end,true);
         if(decorated)decorated(draw,left,end);

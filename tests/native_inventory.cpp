@@ -10,6 +10,7 @@
 #include "../src/CharacterIdentityCache.h"
 #include "../src/CharacterActivityStore.h"
 #include "../src/NativeInventoryStore.h"
+#include "../src/InventoryPhysicalCore.h"
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
 #include "../src/CharacterOrderStore.h"
@@ -937,6 +938,15 @@ INSERT INTO character_identity_pending VALUES('A',1);
     auto positionProjection=Read(locationRoot);
     assert(positionProjection.nonStock.size()==292);
     for(const auto& row:positionProjection.nonStock)assert(row.slot.id==0&&row.slot.count==0&&row.captured==100);
+    const auto bankSections=PhysicalSections(positionProjection,{"location-test",{},"Bank"});
+    assert(bankSections.size()==11&&bankSections.front().cells.size()==30&&bankSections.back().cells.size()==1);
+    assert(bankSections[0].cells[0]->slot.id==10&&bankSections[0].cells[1]->slot.id==0&&bankSections[1].cells[0]->slot.position=="30");
+    const auto combinedBank=PhysicalSections(positionProjection,{"location-test",{},"Bank"},false,true);
+    assert(combinedBank.size()==1&&combinedBank[0].cells.size()==301&&combinedBank[0].cells[300]->slot.id==10);
+    auto incomplete=positionProjection;
+    incomplete.nonStock.erase(std::remove_if(incomplete.nonStock.begin(),incomplete.nonStock.end(),[](const Row& row){return row.slot.position=="1";}),incomplete.nonStock.end());
+    const auto missing=PhysicalSections(incomplete,{"location-test",{},"Bank"},false,true);
+    assert(missing.front().cells[1]==nullptr&&missing.front().cells[2]&&missing.front().cells[2]->slot.id==0);
     auto cached=positionProjection.rows;
     std::sort(cached.begin(),cached.end(),[](const Row& a,const Row& b){return LocationLess(a.slot,b.slot);});
     assert(cached.size()==stacks.size());
@@ -1075,6 +1085,11 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(bagView.rows.size()==1&&bagView.nonStock.size()==3); // equipped container only, not a zero item or its sockets
         assert(bagView.bags.size()==1&&bagView.bags.front().container.capacity==3);
         for(const auto& row:bagView.nonStock)assert(row.slot.character=="Hero"&&row.slot.position.rfind("0/",0)==0);
+        const auto bagSections=PhysicalSections(bagView,{"zero-test","Hero","Bags"});
+        assert(bagSections.size()==1&&bagSections[0].capacity==3&&bagSections[0].cells.size()==3);
+        assert(bagSections[0].cells[0]->slot.id==0&&bagSections[0].cells[1]->slot.id==777&&bagSections[0].cells[1]->slot.count==0);
+        const auto joined=PhysicalSections(bagView,{"zero-test","Hero","Bags"},true);
+        assert(joined.size()==1&&joined[0].cells.size()==3);
         Cache::AccountCacheConnection db(AlterEgo::Storage::Paths(r).AccountCache().u8string(),Database::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM native_inventory_slots WHERE scope='Bags' AND item_id IS NULL")==2);
         assert(db.Scalar("SELECT count(*) FROM native_inventory_source_values WHERE scope='Bags' AND key='infusions' AND kind='array'")==1);
@@ -1265,6 +1280,10 @@ INSERT INTO character_identity_pending VALUES('A',1);
     assert(WalletMatchesBalance(1,true,1)&&WalletMatchesBalance(1,false,2));
     assert(!WalletMatchesBalance(0,true,0)&&!WalletMatchesBalance(1,false,1)&&!WalletMatchesBalance(1,true,2));
     assert((SearchIdentity{false,10}!=SearchIdentity{true,10}));
+    assert(WalletMatchesBalance(0,true,0,true)&&!WalletMatchesBalance(0,false,1,true));
+    assert(ValidInventoryPresentation(0)&&ValidInventoryPresentation(1)&&ValidInventoryPresentation(2)&&!ValidInventoryPresentation(-1)&&!ValidInventoryPresentation(3));
+    WalletRow alpha;alpha.name="Alpha";alpha.id=4;WalletRow beta;beta.name="Beta";beta.id=2;
+    assert(CurrencyAlphabeticalLess(alpha,beta));
     auto wallet=ParseWallet(Json::parse(R"([{"id":1,"value":123456},{"id":2,"value":0}])"));
     RecordWallet(root,{"account-a","Wallet","","Ready",200,200},&wallet);
     RecordWallet(root,{"account-a","Wallet","","Failed",201,0});
@@ -1290,6 +1309,9 @@ INSERT INTO character_identity_pending VALUES('A',1);
     emptyGuildTree.Add(guildPath,"Guild",false,{},"Guild Bank / Guild [G]",true);
     const auto guildLines=emptyGuildTree.Flatten({},true);
     assert(guildLines.size()==1&&guildLines.front().node->label=="Guild Bank / Guild [G]");
+    const auto guildSections=PhysicalSections(v,GuildGroupPath("guild-a"));
+    assert(guildSections.size()==2&&guildSections[0].key=="2"&&guildSections[0].cells.empty()&&guildSections[1].key=="1"&&guildSections[1].cells.size()==2);
+    assert(guildSections[1].cells[0]->slot.id==10&&guildSections[1].cells[1]->slot.id==0);
     const auto& projectedGuild=v.guilds.at("guild-a");
     assert(projectedGuild.sections.size()==2&&projectedGuild.sections[0].id=="2"&&projectedGuild.sections[0].capacity==0&&projectedGuild.sections[1].id=="1"&&projectedGuild.sections[1].capacity==2);
     assert(projectedGuild.nonStock.size()==1&&projectedGuild.nonStock.front().slot.id==0&&projectedGuild.nonStock.front().slot.position=="1/1");
