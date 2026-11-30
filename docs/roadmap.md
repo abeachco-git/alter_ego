@@ -1,14 +1,10 @@
 # Roadmap — outstanding work
 
-Storage Rev 1 is the current verified offline baseline, not yet the final schema freeze. Keep schema version 1 pending explicit owner approval of finalization. One non-publishing development live seed scan is authorized; no publication or additional unqualified endpoint activation is authorized. Preserve the existing six-owner architecture, durability, compatibility and retrieval policies. [Architecture](architecture.md) owns established behavior, [development status](development-status.md) owns acceptance and optional measurements, and the [release checklist](release-checklist.md) owns release gates.
+Storage Rev 1 is the current verified offline baseline, not yet the final schema freeze. Keep schema version 1 pending explicit owner approval of finalization. The authorized non-publishing development live seed scan was rejected; investigate the specific endpoint before another full scan. No publication or additional unqualified endpoint activation is authorized. Preserve the existing six-owner architecture, durability, compatibility and retrieval policies. [Architecture](architecture.md) owns established behavior, [development status](development-status.md) owns acceptance and optional measurements, and the [release checklist](release-checklist.md) owns release gates.
 
 ## Remaining work
 
 Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove resolved items, and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
-
-**Approved remaining work — verification**
-
-- [ ] **Automatic refresh activation:** default on for new settings, dormant without a usable linked API key; manual public actions and offline admission independent. Verify exact-commit CI and deliver DLL. No remote seed download.
 
 **Approved remaining work — presentation and compatibility**
 
