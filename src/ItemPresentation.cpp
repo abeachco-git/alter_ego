@@ -316,3 +316,62 @@ bool IsWeaponTwoHanded(const std::string& profession, const std::string& weaponT
            weaponType == "Spear" || weaponType == "Harpoon" ||
            weaponType == "Trident" || weaponType == "Speargun";
 }
+
+// Cached names and exact native link evidence, shared by live gear, saved
+// projections and standalone component views/editors. No menu-open fetch.
+void RenderMenuEntitySubmenu(const MenuEntity& entity,const std::function<void()>& render){
+    const auto key=entity.Key();
+    ImGui::PushID(key.c_str());
+    const auto label=entity.Label()+"###entity";
+    if(AlterEgo::UI::BeginActionMenu(label.c_str(),AlterEgo::UI::MenuIcon::Copy)){
+        render();ImGui::EndMenu();
+    }
+    ImGui::PopID();
+}
+void AddMenuUpgrade(std::vector<MenuEntity>& rows,const char* role,uint32_t id,const std::string& stored){
+    AlterEgo::EntityMenu::AppendUnique(rows,ItemMenuEntity(role,id,stored));
+}
+// Optional specialized item actions stay inside the item section. Only
+// present actual nonempty sections; duplicate native links share one submenu.
+bool RenderGearEntityMenu(const MenuEntity& item,const MenuEntity& skin,
+    const std::vector<MenuEntity>& upgrades,const std::string& apiLink,
+    const std::function<void()>& itemActions,bool configuration){
+    using namespace AlterEgo::UI;
+    const bool hasItem=item.Visible()||!apiLink.empty()||bool(itemActions);
+    const bool hasSkin=skin.Visible(),hasUpgrades=!upgrades.empty();
+    const bool grouped=static_cast<int>(hasItem)+static_cast<int>(hasSkin)+static_cast<int>(hasUpgrades)+(configuration?1:0)>1;
+    bool rendered=false;
+    if(hasItem){
+        const auto heading=MenuObjectHeading(item.role.c_str(),item.name);
+        MenuSection section("item",grouped?heading.c_str():nullptr);
+        RenderMenuEntityCopy(item);
+        // API-provided link is preserved verbatim; it need not equal the
+        // generated equipped-instance link with skin and upgrades.
+        CopyNativeLinkMenuItem(apiLink,"Copy API Chat Link");
+        if(itemActions)itemActions();
+        rendered=true;
+    }
+    if(hasSkin){
+        const auto heading=MenuObjectHeading("Skin",skin.name);
+        MenuSection section("skin",grouped?heading.c_str():nullptr,rendered);
+        RenderMenuEntityCopy(skin);rendered=true;
+    }
+    if(hasUpgrades){
+        MenuSection section("upgrades","Installed upgrades",rendered);
+        for(const auto& entity:upgrades)
+            RenderMenuEntitySubmenu(entity,[&]{RenderMenuEntityCopy(entity);});
+        rendered=true;
+    }
+    return rendered;
+}
+bool RenderSavedGearEntityMenu(const AlterEgo::BuildGearSlot* gear,
+    bool relic,uint32_t relicId,const std::string& relicName,bool configuration){
+    if(relic)return RenderGearEntityMenu(ItemMenuEntity("Relic",relicId,relicName),{}, {},{}, {},configuration);
+    if(!gear)return false;
+    std::vector<MenuEntity> upgrades;
+    AddMenuUpgrade(upgrades,"Rune",gear->rune_id,gear->rune);
+    AddMenuUpgrade(upgrades,"Sigil",gear->sigil_id,gear->sigil);
+    AddMenuUpgrade(upgrades,"Second sigil",gear->sigil2_id,gear->sigil2);
+    for(auto id:gear->infusion_ids)AddMenuUpgrade(upgrades,"Infusion",id);
+    return RenderGearEntityMenu(ItemMenuEntity("Item",gear->item_id),{},upgrades,{}, {},configuration);
+}

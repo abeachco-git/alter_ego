@@ -18,3 +18,14 @@ void RenderTraitTooltip(const AlterEgo::TraitInfo& trait);
 // Exact cached item menu identity and copy actions shared by gear and skins.
 AlterEgo::EntityMenu::Entity ItemMenuEntity(const char* role,uint32_t id,const std::string& stored={});
 void RenderMenuEntityCopy(const AlterEgo::EntityMenu::Entity& entity);
+
+#include <vector>
+using MenuEntity=AlterEgo::EntityMenu::Entity;
+namespace AlterEgo { struct BuildGearSlot; }
+void RenderMenuEntitySubmenu(const MenuEntity& entity,const std::function<void()>& render);
+void AddMenuUpgrade(std::vector<MenuEntity>& rows,const char* role,uint32_t id,const std::string& stored={});
+bool RenderGearEntityMenu(const MenuEntity& item,const MenuEntity& skin,
+    const std::vector<MenuEntity>& upgrades,const std::string& apiLink={},
+    const std::function<void()>& itemActions={},bool configuration=false);
+bool RenderSavedGearEntityMenu(const AlterEgo::BuildGearSlot* gear,
+    bool relic,uint32_t relicId,const std::string& relicName,bool configuration=false);

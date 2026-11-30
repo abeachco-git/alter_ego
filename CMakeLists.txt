@@ -127,6 +127,7 @@ set(SOURCES
     src/ArenaNetTransport.cpp
     src/NativeAccounts.cpp
     src/InventoryView.cpp
+    src/CharacterDetailView.cpp
     src/SkinCache.cpp
     src/OwnedSkins.cpp
     src/Commerce.cpp
