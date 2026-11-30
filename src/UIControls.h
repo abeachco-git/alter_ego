@@ -13,6 +13,7 @@
 #include <cctype>
 #include <vector>
 #include <functional>
+#include <optional>
 
 namespace AlterEgo::UI {
 inline constexpr float ActionHeight = 30.0f;
@@ -138,7 +139,8 @@ inline bool DrawEllipsizedText(ImDrawList* draw,ImVec2 min,ImVec2 max,ImU32 colo
 // A bounded single-line label with optional right-aligned metadata. The
 // caller owns the native row, its ID, leading artwork and tooltip.
 inline bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
-    ImU32 color,const std::string& label,const std::string& trailing={}){
+    ImU32 color,const std::string& label,const std::string& trailing={},
+    std::optional<ImU32> trailingColor=std::nullopt){
     if(max.x<=min.x||max.y<=min.y)return !label.empty();
     const float y=min.y+std::max(0.f,(max.y-min.y-ImGui::GetTextLineHeight())*.5f);
     const float tailWidth=trailing.empty()?0.f:ImGui::CalcTextSize(trailing.c_str(),nullptr,false).x;
@@ -146,7 +148,7 @@ inline bool DrawBoundedRowLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,
     const float labelRight=trailing.empty()?max.x:std::max(min.x,tailX-ImGui::GetStyle().ItemInnerSpacing.x);
     const bool clipped=DrawEllipsizedText(draw,ImVec2(min.x,y),ImVec2(labelRight,max.y),color,label);
     if(!trailing.empty())
-        DrawEllipsizedText(draw,ImVec2(tailX,y),max,ImGui::GetColorU32(ImGuiCol_Text),trailing);
+        DrawEllipsizedText(draw,ImVec2(tailX,y),max,trailingColor.value_or(ImGui::GetColorU32(ImGuiCol_Text)),trailing);
     return clipped;
 }
 inline void ClippedTextHint(bool hovered,const std::string& label,float available){

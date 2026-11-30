@@ -677,6 +677,17 @@ int case_selector_context(int, char**) {
         ImVec2(boundedEnd.x+countWidth+ImGui::GetStyle().ItemInnerSpacing.x,boundedEnd.y),
         IM_COL32_WHITE,boundedLabel,"[123]"));
     assert(DrawBoundedRowLabel(dl,textStart,textStart,IM_COL32_WHITE,boundedLabel,"[123]"));
+    // Achievement tree rows use the same trailing geometry with their own
+    // metadata color. Known and unknown counts reserve space identically.
+    const ImU32 achievementCountColor=IM_COL32(140,132,110,220);
+    const float achievementCountWidth=ImGui::CalcTextSize("874/1876").x;
+    assert(DrawBoundedRowLabel(dl,textStart,boundedEnd,IM_COL32_WHITE,boundedLabel,
+        "874/1876",achievementCountColor));
+    assert(!DrawBoundedRowLabel(dl,textStart,
+        ImVec2(boundedEnd.x+achievementCountWidth+ImGui::GetStyle().ItemInnerSpacing.x,boundedEnd.y),
+        IM_COL32_WHITE,boundedLabel,"874/1876",achievementCountColor));
+    assert(DrawBoundedRowLabel(dl,textStart,boundedEnd,IM_COL32_WHITE,boundedLabel,
+        "?/1876",achievementCountColor));
     assert(ImGui::GetCursorScreenPos().x==cursorBefore.x&&ImGui::GetCursorScreenPos().y==cursorBefore.y);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(6,4));
     const auto rowStart=ImGui::GetCursorScreenPos();

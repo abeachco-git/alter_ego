@@ -298,6 +298,8 @@ Focused Linux ThreadSanitizer procedure: compile the existing `background_worker
 
 Inventory credential regression: character_request verifies that both success and failed-attempt writes are rejected for a superseded epoch, while a new epoch can commit. In game replace or unlink while queued/in-flight across Bank, Wallet, Bags, Equipment, guild stash and roster; verify no obsolete retry timestamp, no cross-account rows and no unnecessary HTTP. Same-generation concurrent roster ordering and live host behavior still require validation.
 
+Achievement navigation count presentation: `presentation.selector_context` checks the shared bounded row geometry with custom count color, wide known and unknown counts, label clipping and unchanged cursor. Live verify identical right edges for regular groups, active-event groups and categories, no parentheses, selected/complete colors, long names, narrow/font-scaled panes, expansion/scroll retention, unknown progress and an event with no tracked achievements.
+
 Achievement snapshot regression: background_workers exercises a 10,000-entry catalog with 1,000 unchanged captures (one build), revision replacement while an old reader retains the snapshot, sharing unchanged definition payloads, and failed-build retry. Live: browse categories/search/pins and popout while names/definitions/progress refresh; unpin in the middle of the pinned list, reorder, expand nested achievements, restore scroll, switch A→B→A, verify group counts after new groups and optimistic progress, and inspect frame time during revision changes. This host-side test checks construction counts, not Windows render latency.
 
 Native Linux ThreadSanitizer development workflow (opt-in; does not replace any required test gate):

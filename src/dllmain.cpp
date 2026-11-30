@@ -15233,7 +15233,43 @@ static void RenderAchievements() {
             return stats.total > 0 && stats.done == stats.total;
         };
 
-        // Render a category row with gold-bar selection, owned/total badge, dim if no progress
+        // Both native tree nodes and native selectables retain their hit targets.
+        // The bounded label reserves the right edge for the same count column.
+        auto drawCountRow = [&](ImVec2 min, ImVec2 max, const std::string& name,
+                                CatStats st, bool selected, ImVec4 textCol) {
+            std::string count;
+            if (st.total > 0) {
+                count = (st.hasAny ? std::to_string(st.done) : "?") +
+                        "/" + std::to_string(st.total);
+            }
+            const bool complete = st.hasAny && st.total > 0 && st.done == st.total;
+            const ImU32 countCol = complete ? AlterEgo::CompletionTheme::kMetaText
+                                   : selected ? IM_COL32(232, 196, 122, 230)
+                                              : IM_COL32(140, 132, 110, 220);
+            if (ImGui::IsItemVisible() &&
+                AlterEgo::UI::DrawBoundedRowLabel(ImGui::GetWindowDrawList(), min, max,
+                    ImGui::ColorConvertFloat4ToU32(textCol), name, count, countCol) &&
+                ImGui::IsItemHovered())
+                AlterEgo::UI::Hint(name.c_str());
+        };
+
+        auto renderGroupRow = [&](const std::string& id, const std::string& name, CatStats st) {
+            const auto origin = ImGui::GetCursorScreenPos();
+            const float right = origin.x + ImGui::GetContentRegionAvail().x - 6.0f;
+            const bool complete = st.hasAny && st.total > 0 && st.done == st.total;
+            const ImVec4 textCol = complete ? AlterEgo::CompletionTheme::TextColor(true)
+                                           : AlterEgo::CompletionTheme::TextColor(false);
+            // Native arrow, keyboard navigation and stable tree ID; only the
+            // bounded text is custom drawn (before any children are submitted).
+            ImGui::PushStyleColor(ImGuiCol_Text, textCol);
+            const bool open = ImGui::TreeNodeEx(id.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "%s", "");
+            ImGui::PopStyleColor();
+            drawCountRow(ImVec2(origin.x + ImGui::GetTreeNodeToLabelSpacing(), origin.y),
+                         ImVec2(right, ImGui::GetItemRectMax().y), name, st, false, textCol);
+            return open;
+        };
+
+        // Render a category row with gold-bar selection and the shared count column
         auto renderCatRow = [&](const AchCategoryDef* cat, const std::string& groupId,
                                 bool isSelected) -> bool {
             CatStats st = getCatStats(cat->id);
@@ -15259,25 +15295,17 @@ static void RenderAchievements() {
                 ? AlterEgo::CompletionTheme::TextColor(true)
                 : isSelected ? ImVec4(0.95f, 0.85f, 0.55f, 1.0f)
                              : AlterEgo::CompletionTheme::TextColor(false);
-            ImGui::PushStyleColor(ImGuiCol_Text, textCol);
+            // Keep the original native selectable identity and geometry;
+            // suppress its unbounded text in favor of the shared label renderer.
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1, 1, 1, 0.04f));
-            bool clicked = ImGui::Selectable(cat->name.c_str(), isSelected);
+            bool clicked = ImGui::Selectable(cat->name.c_str(), isSelected, 0, ImVec2(availW, 0));
             ImGui::PopStyleColor(3);
 
-            // Count badge — only shown once progress data exists for at least one
-            // achievement in the category (otherwise lazy-load means "0" would lie)
-            if (st.total > 0 && st.hasAny) {
-                char buf[24];
-                snprintf(buf, sizeof(buf), "%d/%d", st.done, st.total);
-                ImVec2 cSz = ImGui::CalcTextSize(buf);
-                float cx = startPos.x + availW - cSz.x - 6.0f;
-                float cy = startPos.y + (rowH - cSz.y) * 0.5f - 1.0f;
-                ImU32 countCol = complete ? AlterEgo::CompletionTheme::kMetaText
-                                : isSelected ? IM_COL32(232, 196, 122, 230)
-                                             : IM_COL32(140, 132, 110, 220);
-                dl->AddText(ImVec2(cx, cy), countCol, buf);
-            }
+            drawCountRow(startPos, ImVec2(startPos.x + availW - 6.0f,
+                         startPos.y + ImGui::GetTextLineHeight()),
+                         cat->name, st, isSelected, textCol);
 
             if (clicked && g_AchSelectedCatId != cat->id) {
                 MarkNavigation();g_NavAchievementId=0;
@@ -15297,7 +15325,17 @@ static void RenderAchievements() {
             else if (!g_AchRestoreScroll) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
 
             std::string eventLabel = frame.activeEvent.empty() ? "Current Event" : frame.activeEvent;
-            if (ImGui::TreeNode(eventLabel.c_str())) {
+            CatStats eventStats{0, 0, false};
+            for (uint32_t catId : frame.activeMain) {
+                auto it = frame.groups->categories.find(catId);
+                if (it == frame.groups->categories.end() || it->second.name.empty() ||
+                    hideCompletedCategory(catId)) continue;
+                const CatStats st = getCatStats(catId);
+                eventStats.done += st.done;
+                eventStats.total += st.total;
+                eventStats.hasAny = eventStats.hasAny || st.hasAny;
+            }
+            if (renderGroupRow(eventLabel, eventLabel, eventStats)) {
                 if (frame.activeMain.empty()) {
                     // Recognised event with no tracked achievement category (e.g. a
                     // pure reward-boost event, or one whose category isn't live yet).
@@ -15359,26 +15397,10 @@ static void RenderAchievements() {
             std::sort(sortedCats.begin(), sortedCats.end(),
                 [](const AchCategoryDef* a, const AchCategoryDef* b) { return a->order < b->order; });
 
-            // Compose group header with count badge
-            std::string groupHeader = group.name;
-            if (grpTotal > 0) {
-                char buf[32];
-                if (grpHasAny) snprintf(buf, sizeof(buf), "  (%d/%d)", grpDone, grpTotal);
-                else           snprintf(buf, sizeof(buf), "  (%d)", grpTotal);
-                groupHeader += buf;
-            }
-
-            // Auto-open the saved group. Use the group's stable id as the
-            // TreeNode identity so changing counts in the label don't make
-            // ImGui treat it as a new node and forget the open state.
+            // Auto-open the saved group using its stable native tree ID.
             bool forceOpen = g_AchRestoreScroll && (group.id == g_AchSelectedGroupId);
             if (forceOpen) ImGui::SetNextItemOpen(true);
-            const bool groupComplete = grpTotal > 0 && grpDone == grpTotal && grpHasAny;
-            if (groupComplete)
-                ImGui::PushStyleColor(ImGuiCol_Text, AlterEgo::CompletionTheme::TextColor(true));
-            const bool groupOpen = ImGui::TreeNodeEx(group.id.c_str(),
-                ImGuiTreeNodeFlags_SpanAvailWidth, "%s", groupHeader.c_str());
-            if (groupComplete) ImGui::PopStyleColor();
+            const bool groupOpen = renderGroupRow(group.id, group.name, {grpDone, grpTotal, grpHasAny});
             if (groupOpen) {
                 // For Daily group: show active event dailies first
                 if (isDaily && !frame.activeDaily.empty()) {
