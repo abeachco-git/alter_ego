@@ -16,7 +16,7 @@ The provisional baseline is verified by Windows build #1083 and the independent 
 | Seed generation and hostile admission | Exact opening/closing indexes and batches, all 14 base and 20 additional catalog groups, all nine professions, independent legend invocation, exact source stamps, authoritative blanks, complete flags, five upgrade classes and valid mapping, zero dye ID, malformed/missing/duplicate records, changed index, existing-output preservation, native SHA-256 parity, bounded staged standalone file, exact schema/identity/key sets, integrity/FK and exact manifest coverage, typed child/source validation even with recomputed checksum, local-only row/key exclusion, independent manifest digest verification in development diagnostics, cancellation and staged cleanup. |
 | First-install seed adoption | Full and standard SQLite-only input, byte-for-byte installation before owner startup, original timestamps, WAL/NORMAL opening, existing cache untouched, absent/invalid/foreign input, cancellation and stage cleanup; no runtime manifest, merge or retention. |
 
-Keep the independent `persistence.public_seed_items` test and its development-only workflow enabled. Live acquisition requires explicit owner authorization; synthetic fixtures do not prove actual live API payload or native runtime performance. Preserve the required synthetic SQLite benchmark, sanitizer and exact-commit Windows binary gates. Actual Windows/Nexus, authenticated endpoint and recovery acceptance belong in [development status](development-status.md), not this automated coverage matrix.
+Keep the independent `persistence.public_seed_items` test and its development-only workflow enabled. Weekly main acquisition/publication is owner-authorized; experimental live acquisition requires explicit authorization. Synthetic fixtures do not prove actual live API payload or native runtime performance. Preserve the required synthetic SQLite benchmark, sanitizer and exact-commit Windows binary gates. Actual Windows/Nexus, authenticated endpoint and recovery acceptance belong in [development status](development-status.md), not this automated coverage matrix.
 
 Run the platform-independent suites using the native compiler:
 
@@ -84,7 +84,7 @@ Sigil position regression: `equipment.gear_edit_core` covers possible unknown ma
 
 ## CI maintenance
 
-Required CTest cases have a 120-second timeout; concurrency fixtures bound synchronization waits and reserve independent scratch directories. The independent offline seed workflow watches the shared native source tree, build inputs and seed tools; live scans remain explicitly opt-in. Original-v2 flat aquatic imports and native editing are exercised through the current admission/edit paths, while obsolete experimental component ownership is rejected rather than converted.
+Required CTest cases have a 120-second timeout; concurrency fixtures bound synchronization waits and reserve independent scratch directories. The independent offline seed workflow watches the shared native source tree, build inputs and seed tools; main schedules weekly verified publication; experimental live scans remain explicitly opt-in. Original-v2 flat aquatic imports and native editing are exercised through the current admission/edit paths, while obsolete experimental component ownership is rejected rather than converted.
 
 The Windows workflow uses ccache for both native regression compilation and
 UCRT C/C++ compilation. GitHub Actions restores the previous compiler cache

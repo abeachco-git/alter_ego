@@ -1,13 +1,19 @@
-name: Public seed candidate (non-publishing)
+name: Public seed generation and publication
 on:
   workflow_dispatch:
     inputs:
       live_scan:
-        description: Scan public ArenaNet endpoints (no release publication)
+        description: Scan public ArenaNet endpoints
         type: boolean
         default: false
+      publish:
+        description: Publish verified live databases (main only)
+        type: boolean
+        default: false
+  schedule:
+    - cron: '37 10 * * 0'
   push:
-    branches: [experiment/composable-loadouts]
+    branches: [main, experiment/composable-loadouts]
     # Watch the complete shared native source tree instead of maintaining
     # a partial list of transitive seed dependencies.
     paths:
@@ -17,12 +23,16 @@ on:
       - 'cmake/**'
       - 'lib/**'
       - '.github/workflows/public-seed-candidate.yml'
+concurrency:
+  group: public-seed-${{ github.ref_name }}
+  cancel-in-progress: false
 jobs:
   candidate:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -35,10 +45,24 @@ jobs:
           cmake --build seed-build --target ae_public_seed_items --parallel 2
       - name: Validate synthetic seed
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
+      - name: Retrieve the approved initial seed build
+        if: github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-seed-81]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run view 46475467805 --json conclusion,headSha --jq 'select(.conclusion == "success" and .headSha == "b52d57d7b499855ec0bed87956e04424d3ec84ce") | .headSha' | grep -Fx b52d57d7b499855ec0bed87956e04424d3ec84ce
+          gh run download 46475467805 -n AlterEgo-Public-Seed-Full -D live-candidate/full
+          gh run download 46475467805 -n AlterEgo-Public-Seed-Standard -D live-candidate/standard
+          gh run download 46475467805 -n AlterEgo-Public-Seed-Diagnostics -D prior-diagnostics
+          for profile in full standard; do
+            cp "prior-diagnostics/$profile/manifest.json" "live-candidate/$profile/manifest.json"
+            seed-build/ae_public_seed_items --verify "live-candidate/$profile/public.db" "live-candidate/$profile/manifest.json"
+          done
       # An explicitly authorized push may opt in via the [public-seed-live] commit marker.
       # Live scans use the native-only seed regression gate before acquisition.
       - name: Generate and verify live candidates
-        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]'))
+        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule')
         run: |
           /usr/bin/time -v seed-build/ae_public_seed_items --live-pair live-candidate
           for profile in full standard; do
@@ -46,7 +70,7 @@ jobs:
             echo "$profile compressed package bytes: $(tar -C "live-candidate/$profile" -czf - public.db | wc -c)"
           done
       - name: Upload verified full SQLite seed
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule') || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-seed-81]')))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Full
@@ -54,7 +78,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified standard SQLite seed
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule') || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-seed-81]')))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Standard
@@ -62,7 +86,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload development-only coverage diagnostics
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule') || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-seed-81]')))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Diagnostics
@@ -74,3 +98,91 @@ jobs:
       - name: Clean local candidate staging
         if: always()
         run: rm -rf live-candidate
+
+  publish:
+    needs: candidate
+    if: github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-seed-81]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: AlterEgo-Public-Seed-Full
+          path: full
+      - uses: actions/download-artifact@v8
+        with:
+          name: AlterEgo-Public-Seed-Standard
+          path: standard
+      - name: Package database-only archives
+        run: |
+          set -euo pipefail
+          mkdir packages
+          for profile in full standard; do
+            test -s "$profile/public.db"
+            zip -j -q "packages/public-seed-$profile.zip" "$profile/public.db"
+            unzip -t "packages/public-seed-$profile.zip"
+          done
+      - name: Publish verified pair
+        run: |
+          set -euo pipefail
+          tag=public-seed-v1
+          suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1 (provisional). Full and Standard contain only public.db; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # Publish independently of application releases; never mark as latest.
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Alter Ego Public Seed Rev 1" --notes "$notes" --draft --prerelease --latest=false
+          fi
+          # Stage both new assets before touching either existing public URL.
+          # Keep previous assets until both replacements are in place.
+          release_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "public-seed-v1") | .id')
+          test -n "$release_id"
+          assets() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" --jq '.[] | [.name, (.id|tostring)] | @tsv'; }
+          asset_id() { assets | awk -F '\t' -v n="$1" '$1==n {print $2}'; }
+          rename_asset() { gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$1" -f "name=$2" >/dev/null; }
+          delete_asset() { gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$1" >/dev/null; }
+          declare -A previous staged
+          rollback() {
+            status=$?
+            if (( status != 0 )); then
+              set +e
+              for profile in full standard; do
+                name="public-seed-$profile.zip"
+                if [[ -n "${staged[$profile]:-}" ]]; then
+                  rename_asset "${staged[$profile]}" "$name.staged-$suffix"
+                fi
+                if [[ -n "${previous[$profile]:-}" ]]; then
+                  rename_asset "${previous[$profile]}" "$name"
+                fi
+              done
+            fi
+          }
+          trap rollback EXIT
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            stage="$name.staged-$suffix"
+            cp "packages/$name" "packages/$stage"
+            gh release upload "$tag" "packages/$stage"
+            staged[$profile]=$(asset_id "$stage")
+            test -n "${staged[$profile]}"
+            previous[$profile]=$(asset_id "$name")
+          done
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            if [[ -n "${previous[$profile]}" ]]; then
+              rename_asset "${previous[$profile]}" "$name.previous-$suffix"
+            fi
+            rename_asset "${staged[$profile]}" "$name"
+          done
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false -F prerelease=true -f make_latest=false -f body="$notes" >/dev/null
+          trap - EXIT
+          for profile in full standard; do
+            if [[ -n "${previous[$profile]}" ]]; then
+              delete_asset "${previous[$profile]}" || echo "::warning::Previous asset retained for $profile"
+            fi
+          done
+          gh release view "$tag" --json url,assets
