@@ -370,7 +370,8 @@ struct PublicProjection {
 inline PublicProjection ReadPublicProjection(Database::Connection& db,const Projection& privateRows){
     std::set<uint32_t> ids,currencies;
     auto collect=[&](const Row& r){
-        if(r.slot.id)ids.insert(r.slot.id);ids.insert(r.slot.upgrades.begin(),r.slot.upgrades.end());
+        if(r.slot.id)ids.insert(r.slot.id);
+        ids.insert(r.slot.upgrades.begin(),r.slot.upgrades.end());
         ids.insert(r.slot.infusions.begin(),r.slot.infusions.end());
     };
     for(const auto& r:privateRows.rows)collect(r);
