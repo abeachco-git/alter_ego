@@ -124,6 +124,7 @@ inline std::map<uint32_t,int64_t> CandidateWatermarks(Database::Connection& db,c
 struct BaseCandidateObservation {
     std::string dataset;
     bool complete=true;
+    int64_t catalogStamp=0;
     Json rows=Json::array(),mapping=Json::object(),index=Json::array();
     std::map<uint32_t,int64_t> stamps;
     std::map<std::string,int64_t> marks;
@@ -165,10 +166,12 @@ inline BaseCandidateObservation ReadBaseCandidate(Database::Connection& source,c
             for(auto& row:rows)if(swaps.count(Cache::ReferenceId(row.at("id"))))out.rows.push_back(std::move(row));
             out.stamps=CandidateWatermarks(source,"skill_cache");
         }
-        mark("public_"+key);
+        auto observed=CandidateWatermarks(source,"public_"+key);
+        if(!observed.empty())out.catalogStamp=observed.begin()->second;
+        if(complete)mark("public_"+key);
     }else if(key=="professions"){
         for(const auto& name:ProfessionMetadata::Names()){
-            auto row=ProfessionMetadata::Read(source,name);RequireSeed(row.has_value(),"Missing candidate profession");
+            auto row=ProfessionMetadata::Read(source,name);if(!row){RequireSeed(!complete,"Missing candidate profession");continue;}
             row->extras=ProfessionMetadata::ReadExtras(source,name);
             out.professions.push_back(std::move(*row));mark(ProfessionMetadata::Key(name));
         }
@@ -271,8 +274,8 @@ inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandi
     if(HasLocalBaseCatalog(local,key)){tx.Commit();return false;}
     auto mark=[&](const std::string& name){PublicCatalog::MarkAttempt(local,name,o.marks.at(name));};
     if(key=="items")MergeBaseItems(local,o,cancel);
-    else if(key=="pets")PublicCatalog::StorePets(local,o.pets,o.marks.at("public_pets"));
-    else if(key=="vault")PublicCatalog::StoreObjectives(local,o.objectives,o.marks.at("public_vault"));
+    else if(key=="pets"){if(!o.pets.empty())PublicCatalog::StorePets(local,o.pets,o.catalogStamp/1000000,o.complete,o.catalogStamp);}
+    else if(key=="vault"){if(!o.objectives.empty())PublicCatalog::StoreObjectives(local,o.objectives,o.catalogStamp/1000000,o.complete,o.catalogStamp);}
     else if(key=="legends"){
         MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){Cache::StoreReferenceObservations(local,Cache::ReferenceDataset::Skills,rows,stamp);});
         auto legends=o.legends;
@@ -281,7 +284,7 @@ inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandi
             q.Bind(1,legend.swap);RequireSeed(q.Step(),"Missing committed invocation");
             legend.name=q.Text(0);legend.icon=q.Text(1);q.Reset();
         }
-        PublicCatalog::StoreLegends(local,legends,o.marks.at("public_legends"));
+        if(!legends.empty())PublicCatalog::StoreLegends(local,legends,o.catalogStamp/1000000,o.complete,o.catalogStamp);
     }else if(key=="professions"){
         for(const auto& row:o.professions){
             cancel.Checkpoint();const auto name=ProfessionMetadata::Key(row.id);
@@ -290,7 +293,7 @@ inline bool CommitMissingBaseCatalog(Database::Connection& local,const BaseCandi
         }
     }else if(key=="currencies"){
         MergeStampedRows(o,cancel,[&](const Json& rows,int64_t stamp){NativeInventory::StoreCurrencyRows(local,rows,stamp);});
-        PublicCatalog::Mark(local,SeedCompleteKey(key),o.stamps.begin()->second/1000000);
+        if(o.complete&&!o.stamps.empty())PublicCatalog::Mark(local,SeedCompleteKey(key),o.stamps.begin()->second/1000000);
     }else if(key=="skins"){
         Cache::SkinRequestStamps stamps(o.stamps.begin(),o.stamps.end());
         auto batch=Json::array();

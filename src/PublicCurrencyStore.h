@@ -1,7 +1,14 @@
 #pragma once
 #include "ReferenceMetadataCache.h"
 #include "NativeInventoryCore.h"
+#include "PublicSourceRows.h"
 namespace AlterEgo::NativeInventory {
+inline PublicSource::Normalized NormalizeCurrencies(const Json& rows,const std::set<uint32_t>* expected=nullptr){
+    return PublicSource::Normalize("currencies",expected,rows,[](const Json& id){return ItemId(id);},[](const Json& row){
+        (void)row.at("name").get<std::string>();(void)row.value("description",std::string{});(void)row.value("icon",std::string{});
+        (void)Cache::ReferenceInteger(row,"order");return row;
+    });
+}
 // Shared canonical writer. Caller owns the transaction.
 inline void StoreCurrencyRows(Database::Connection& db,const Json& j,int64_t stamp){
     if(!j.is_array()||j.empty()||stamp<=0)throw std::runtime_error("Invalid currency definitions");

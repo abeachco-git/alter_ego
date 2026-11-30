@@ -188,12 +188,21 @@ inline std::map<uint32_t,Objective> ParseObjectives(const Json& rows) {
     }
     return out;
 }
-inline void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp) {
-    if(rows.empty()||stamp<Fresh(db,"public_vault"))throw std::runtime_error("Invalid Vault snapshot");
-    db.Exec("DELETE FROM public_vault_objectives");
-    auto q=db.Prepare("INSERT INTO public_vault_objectives VALUES(?,?,?,?)");
-    for(const auto& [id,o]:rows){q.Bind(1,id);q.Bind(2,o.title);q.Bind(3,o.track);q.Bind(4,o.acclaim);q.Execute();q.Reset();}
-    Mark(db,"public_vault",stamp);
+inline void CatalogReadiness(Database::Connection& db,const std::string& key,int64_t stamp,bool complete){
+    if(stamp<Fresh(db,key))return;
+    if(complete)Mark(db,key,stamp);
+    else {auto q=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");q.Bind(1,key);q.Execute();}
+}
+inline PublicSource::Normalized NormalizeObjectives(const Json& rows,const std::set<uint32_t>* expected=nullptr){
+    return PublicSource::Normalize("vault",expected,rows,[](const Json& id){return Id(id);},[](const Json& row){(void)ParseObjectives(Json::array({row}));return row;});
+}
+inline void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0) {
+    if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid Vault snapshot");
+    if(!observedUs)observedUs=stamp*1000000;
+    auto water=db.Prepare(Cache::RecordWatermarkSql);
+    auto q=db.Prepare("INSERT INTO public_vault_objectives VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,track=excluded.track,acclaim=excluded.acclaim");
+    for(const auto& [id,o]:rows){if(!Cache::ClaimRecordWatermark(water,"public_vault",id,observedUs))continue;q.Bind(1,id);q.Bind(2,o.title);q.Bind(3,o.track);q.Bind(4,o.acclaim);q.Execute();q.Reset();}
+    CatalogReadiness(db,"public_vault",stamp,complete);
 }
 struct Entry {std::string name,bonus,kind,rarity;uint32_t item_id=0;};
 inline std::string Summary(const Json& details,const std::string& description,const std::string& type={},const std::string& rarity={}){
@@ -314,14 +323,29 @@ inline std::vector<Legend> ParseLegends(const Json& rows,const Json& skills) {
     }
     return out;
 }
-inline void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp) {
-    if(rows.empty()||stamp<Fresh(db,"public_pets")||
-       static_cast<int64_t>(rows.size())<db.Scalar("SELECT count(*) FROM public_pets")*9/10)
-        throw std::runtime_error("Incomplete pet catalog");
-    db.Exec("DELETE FROM public_pets");
+inline PublicSource::Normalized NormalizePets(const Json& rows,const std::set<uint32_t>* expected=nullptr){
+    return PublicSource::Normalize("pets",expected,rows,[](const Json& id){return Id(id);},[](const Json& row){(void)ParsePets(Json::array({row}));return row;});
+}
+inline std::string SourceStringId(const Json& id){
+    const auto text=id.get<std::string>();if(text.empty()||text.size()>128)throw std::runtime_error("Invalid string ID");return text;
+}
+inline PublicSource::Normalized NormalizeLegends(const Json& rows,const Json& skills,const std::set<std::string>* expected=nullptr){
+    auto out=PublicSource::Normalize("legends",expected,rows,SourceStringId,[&](const Json& row){(void)ParseLegends(Json::array({row}),skills);return row;});
+    std::map<uint32_t,size_t> codes;for(const auto& row:out.rows)++codes[Id(row.at("code"))];
+    Json unique=Json::array();
+    for(auto& row:out.rows){if(codes.at(Id(row.at("code")))==1)unique.push_back(std::move(row));else out.complete=false;}
+    out.rows=std::move(unique);return out;
+}
+inline void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0) {
+    if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid pet snapshot");
+    if(!observedUs)observedUs=stamp*1000000;
+    auto water=db.Prepare(Cache::RecordWatermarkSql);
+    auto erase=db.Prepare("DELETE FROM public_pets WHERE id=?");
     auto q=db.Prepare("INSERT INTO public_pets(id,name,icon,description,skills_known) VALUES(?,?,?,?,?)");
     auto skill=db.Prepare("INSERT INTO public_pet_skills VALUES(?,?,?)");
     for(const auto& r:rows){
+        if(!Cache::ClaimRecordWatermark(water,"public_pets",r.id,observedUs))continue;
+        erase.Bind(1,r.id);erase.Execute();erase.Reset();
         q.Bind(1,r.id);q.Bind(2,r.name);q.Bind(3,r.icon);
         if(r.description)q.Bind(4,*r.description);else q.BindNull(4);
         q.Bind(5,r.skills.has_value());q.Execute();q.Reset();
@@ -329,16 +353,22 @@ inline void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int6
             skill.Bind(1,r.id);skill.Bind(2,static_cast<int64_t>(i));skill.Bind(3,(*r.skills)[i]);skill.Execute();skill.Reset();
         }
     }
-    Mark(db,"public_pets",stamp);
+    CatalogReadiness(db,"public_pets",stamp,complete);
 }
-inline void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp) {
-    if(rows.empty()||stamp<Fresh(db,"public_legends")||
-       static_cast<int64_t>(rows.size())<db.Scalar("SELECT count(*) FROM public_legends"))
-        throw std::runtime_error("Incomplete legend catalog");
-    db.Exec("DELETE FROM public_legends");
+inline void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete=true,int64_t observedUs=0) {
+    if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid legend snapshot");
+    if(!observedUs)observedUs=stamp*1000000;
+    auto water=db.Prepare(Cache::RecordWatermarkSql);
+    auto prior=db.Prepare("SELECT code,api_id FROM public_legends WHERE code=? OR api_id=?");
+    auto erase=db.Prepare("DELETE FROM public_legends WHERE code=?");
     auto q=db.Prepare("INSERT INTO public_legends(code,api_id,swap_skill,name,icon,heal,elite,utilities_known) VALUES(?,?,?,?,?,?,?,?)");
     auto utility=db.Prepare("INSERT INTO public_legend_utilities VALUES(?,?,?)");
     for(const auto& r:rows){
+        prior.Bind(1,static_cast<int>(r.code));prior.Bind(2,r.apiId);bool conflict=false;
+        while(prior.Step())if(prior.Integer(0)!=r.code||prior.Text(1)!=r.apiId)conflict=true;
+        prior.Reset();if(conflict){complete=false;continue;}
+        if(!Cache::ClaimRecordWatermark(water,"public_legends",r.code,observedUs))continue;
+        erase.Bind(1,static_cast<int>(r.code));erase.Execute();erase.Reset();
         q.Bind(1,static_cast<int>(r.code));q.Bind(2,r.apiId);q.Bind(3,r.swap);q.Bind(4,r.name);q.Bind(5,r.icon);
         if(r.heal)q.Bind(6,*r.heal);else q.BindNull(6);
         if(r.elite)q.Bind(7,*r.elite);else q.BindNull(7);
@@ -348,7 +378,7 @@ inline void StoreLegends(Database::Connection& db,const std::vector<Legend>& row
             utility.Bind(3,(*r.utilities)[i]);utility.Execute();utility.Reset();
         }
     }
-    Mark(db,"public_legends",stamp);
+    CatalogReadiness(db,"public_legends",stamp,complete);
 }
 inline uint8_t LegendCode(const std::vector<Legend>& rows,const std::string& id) {
     for(const auto& row:rows)if(row.apiId==id)return row.code;

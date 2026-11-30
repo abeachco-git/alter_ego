@@ -226,8 +226,8 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
     for(const auto* key:baseKeys)RequireSeed(coverage.contains(key),"Missing manifest coverage field");
     for(const auto* key:AdditionalCatalog::Datasets)RequireSeed(coverage.contains(key),"Missing additional manifest coverage field");
-    std::set<std::string> fresh={"public_legends","public_pets","public_vault","ach_groups"};
-    std::set<std::string> snapshots,watermarks={"native_currencies"};
+    std::set<std::string> fresh={"ach_groups"};
+    std::set<std::string> snapshots,watermarks;
     auto item=coverage.at("items");
     ExactKeys(item,{"ids","observed_ids","complete","opened_us","closed_us"});
     RequireSeed(item.at("complete").is_boolean(),"Invalid item completeness");
@@ -257,35 +257,56 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     VerifyStoredItems(db);VerifyStoredCommerce(db);VerifyStoredCompanions(db);
     VerifyStoredReferenceRows(db);VerifyStoredProfessionRows(db);VerifyStoredSkinRows(db);VerifyStoredAchievementRows(db);VerifyStoredGroupRows(db);
     const auto& legends=coverage.at("legends");
-    ExactKeys(legends,{"ids","request_us","skill_ids","skills_request_us"});
-    auto swaps=SeedIds(legends.at("skill_ids"));auto legendAt=RequestStamp(legends),swapAt=RequestStamp(legends,"skills_request_us");
-    RequireSeed(legendAt<=swapAt,"Invalid independent skill window");
-    MatchStrings(db,"SELECT api_id FROM public_legends",StringIndex(legends.at("ids")));
-    MatchIds(db,"SELECT DISTINCT swap_skill FROM public_legends",swaps);
-    FreshAt(db,"public_legends",legendAt,legendAt);
+    std::set<uint32_t> swaps;int64_t swapAt=0;
+    auto strings=[](const Json& rows){if(rows.is_array()&&rows.empty())return std::set<std::string>{};return StringIndex(rows);};
+    auto stringCoverage=[&](const Json& row){const auto expected=StringIndex(row.at("ids"));const auto observed=strings(row.at("observed_ids"));
+        RequireSeed(row.at("complete").is_boolean()&&std::includes(expected.begin(),expected.end(),observed.begin(),observed.end())&&
+            (!row.at("complete").get<bool>()||expected==observed),"Invalid string catalog coverage");return observed;};
+    if(legends.is_null())MatchStrings(db,"SELECT api_id FROM public_legends",{});
+    else{
+        ExactKeys(legends,{"ids","observed_ids","complete","request_us","skill_ids","skills_request_us"});
+        const auto observed=stringCoverage(legends),legendAt=RequestStamp(legends);
+        swaps=SeedIds(legends.at("skill_ids"),false,true);
+        if(!swaps.empty()){swapAt=RequestStamp(legends,"skills_request_us");RequireSeed(legendAt<=swapAt,"Invalid independent skill window");}
+        else RequireSeed(legends.at("skills_request_us")==0,"Unexpected invocation stamp");
+        MatchStrings(db,"SELECT api_id FROM public_legends",observed);
+        auto q=db.Prepare("SELECT code,swap_skill FROM public_legends");std::set<uint32_t> codes;
+        while(q.Step()){RequireSeed(swaps.count(static_cast<uint32_t>(q.Integer(1)))==1,"Missing legend invocation");codes.insert(static_cast<uint32_t>(q.Integer(0)));}
+        VerifyWatermarks(db,"public_legends",codes,legendAt,legendAt);if(!codes.empty())watermarks.insert("public_legends");
+        if(legends.at("complete")==true){FreshAt(db,"public_legends",legendAt,legendAt);fresh.insert("public_legends");}
+    }
     for(const auto* kind:{"pets","vault","currencies","professions"}){
         const std::string key(kind);const auto& row=coverage.at(key);
-        ExactKeys(row,{"ids","request_us"});
+        if(row.is_null()){
+            if(key=="professions")MatchStrings(db,"SELECT id FROM public_professions",{});
+            else MatchIds(db,key=="pets"?"SELECT id FROM public_pets":key=="vault"?"SELECT id FROM public_vault_objectives":"SELECT id FROM native_currencies",{});
+            continue;
+        }
+        ExactKeys(row,{"ids","observed_ids","complete","request_us"});
         const auto stamp=RequestStamp(row);
+        RequireSeed(row.at("complete").is_boolean(),"Invalid catalog completeness");
+        const bool complete=row.at("complete").get<bool>();
         if(key=="professions"){
-            const auto& names=ProfessionMetadata::Names();
-            auto ids=StringIndex(row.at("ids"));
-            RequireSeed(ids==std::set<std::string>(names.begin(),names.end()),"Incomplete profession IDs");
+            const auto& names=ProfessionMetadata::Names();auto ids=stringCoverage(row);
+            const std::set<std::string> allowed(names.begin(),names.end());
+            RequireSeed(std::includes(allowed.begin(),allowed.end(),ids.begin(),ids.end())&&(!complete||ids==allowed),"Invalid supported profession IDs");
             MatchStrings(db,"SELECT id FROM public_professions WHERE schema_version='2019-12-19T00:00:00.000Z'",ids);
-            RequireSeed(db.Scalar("SELECT count(*) FROM public_professions")==9,"Unexpected profession rows");
-            for(const auto& id:ids){FreshAt(db,ProfessionMetadata::Key(id),stamp,stamp);(void)ProfessionMetadata::ReadExtras(db,id);}
+            RequireSeed(db.Scalar("SELECT count(*) FROM public_professions")==static_cast<int64_t>(ids.size()),"Unexpected profession rows");
+            for(const auto& id:ids){FreshAt(db,ProfessionMetadata::Key(id),stamp,stamp);fresh.insert(ProfessionMetadata::Key(id));(void)ProfessionMetadata::ReadExtras(db,id);}
             auto extra=db.Prepare("SELECT count(*) FROM public_profession_extra_snapshots WHERE observed_at<>?");
             extra.Bind(1,stamp/1000000);RequireSeed(extra.Step()&&extra.Integer(0)==0,"Invalid profession extra watermark");
             continue;
         }
-        auto ids=SeedIds(row.at("ids"));
+        const auto expected=SeedIds(row.at("ids"));auto ids=SeedIds(row.at("observed_ids"),false,true);
+        RequireSeed(std::includes(expected.begin(),expected.end(),ids.begin(),ids.end())&&(!complete||expected==ids),"Invalid numeric catalog coverage");
         if(key=="currencies"){
             MatchIds(db,"SELECT id FROM native_currencies WHERE icon_known=1",ids);
             RequireSeed(db.Scalar("SELECT count(*) FROM native_currencies")==static_cast<int64_t>(ids.size()),"Unexpected currency rows");
-            VerifyWatermarks(db,"native_currencies",ids,stamp,stamp);
+            VerifyWatermarks(db,"native_currencies",ids,stamp,stamp);if(!ids.empty())watermarks.insert("native_currencies");
         }else{
             MatchIds(db,key=="pets"?"SELECT id FROM public_pets":"SELECT id FROM public_vault_objectives",ids);
-            FreshAt(db,"public_"+key,stamp,stamp);
+            const auto name="public_"+key;VerifyWatermarks(db,name.c_str(),ids,stamp,stamp);if(!ids.empty())watermarks.insert(name);
+            if(complete){FreshAt(db,name,stamp,stamp);fresh.insert(name);}
         }
     }
     std::set<std::string> additional;
@@ -314,7 +335,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
         auto permitted=expected;if(key=="skills")permitted.insert(swaps.begin(),swaps.end());
         RequireSeed(std::includes(permitted.begin(),permitted.end(),ids.begin(),ids.end())&&(!complete||ids==expected),"Invalid reference coverage claim");
         if(key=="skills")for(auto id:swaps)RequireSeed(ids.count(id)==1,"Missing independent invocation");
-        const auto earliest=key=="skills"?std::min(opened,swapAt):opened;
+        const auto earliest=key=="skills"&&swapAt>0?std::min(opened,swapAt):opened;
         const auto sql=std::string("SELECT id FROM ")+ref.table;
         MatchIds(db,sql.c_str(),ids);
         if(ref.watermark){VerifyWatermarks(db,ref.watermark,ids,earliest,closed);if(!ids.empty())watermarks.insert(ref.watermark);}
@@ -355,7 +376,6 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     FreshAt(db,"ach_groups",groupAt,groupAt);
     RequireSeed(db.Scalar("SELECT count(*) FROM achievement_group_categories g WHERE NOT EXISTS(SELECT 1 FROM achievement_categories c WHERE c.id=g.category_id)")==0,"Unknown category membership");
     // Exact positive metadata-key sets, never permit local retry or alias keys.
-    for(const auto& name:ProfessionMetadata::Names())fresh.insert(ProfessionMetadata::Key(name));
     MatchStrings(db,"SELECT dataset FROM reference_freshness",fresh);
     MatchStrings(db,"SELECT dataset FROM reference_metadata_snapshots",snapshots);
     MatchStrings(db,"SELECT DISTINCT dataset FROM reference_record_watermarks",watermarks);

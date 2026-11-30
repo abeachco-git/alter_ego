@@ -23,7 +23,8 @@ inline void RefreshCurrencyDefinitionsWith(const std::string& root,const std::se
             Background::Checkpoint();
             if(reply.status_code!=200)throw std::runtime_error("Currency definitions unavailable");
             auto rows=Untrusted::Parse(reply.body,Untrusted::PublicApi);
-            StoreCurrencies(root,rows,stamp);
+            auto normalized=NormalizeCurrencies(rows);
+            if(!normalized.rows.empty())StoreCurrencies(root,normalized.rows,stamp);
         }
     }
     claim.reset();

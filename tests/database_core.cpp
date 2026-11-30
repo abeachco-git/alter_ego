@@ -620,6 +620,11 @@ int case_database_core(int, char**) {
         failed=false;
         try{DB::Transaction tx(db);P::StoreObjectives(db,{},200);tx.Commit();}catch(...){failed=true;}
         assert(failed&&P::Read(db).objectives.size()==1);
+        // Partial companion/objective observations preserve previous good records.
+        {DB::Transaction tx(db);P::StorePets(db,absent,201,false);P::StoreObjectives(db,{{21,{"Other","PvE",5}}},201,false);tx.Commit();}
+        auto partialCatalog=P::Read(db);
+        assert(partialCatalog.pets.size()==2&&P::FindPet(partialCatalog.pets,4)&&P::FindPet(partialCatalog.pets,5));
+        assert(partialCatalog.objectives.size()==2&&partialCatalog.objectives.count(20)&&partialCatalog.vault==0);
         // Separate database exercises initial and incremental membership without changing other fixture counts.
         {
             AlterEgo::Cache::PublicCacheConnection emptyNames(temp.path("public-catalog-unnamed.db"),DB::Connection::OpenMode::Create);

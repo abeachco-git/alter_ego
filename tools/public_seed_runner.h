@@ -88,21 +88,23 @@ void AcquireSeed(SeedBuilder& sink,Fetch& get,Clock clock){
     for(const auto& spec:base){
         const auto key=std::string(spec.kind),path=std::string("/v2/")+spec.endpoint+"?lang=en";
         std::cerr<<"Acquiring "<<key<<"\n";
-        auto opened=get(path+spec.version);
-        auto rows=get(path+"&ids=all"+spec.version);
+        SeedResponse opened;
+        try{opened=get(path+spec.version);if(spec.stringIds)(void)SourceStringIndex(opened.body);else (void)numeric(opened.body);}
+        catch(const std::exception& e){std::cerr<<key<<": "<<e.what()<<"\n";sink.Store({{"kind",key},{"unavailable",true}});continue;}
+        auto tryGet=[&](const std::string& p){const auto stamp=clock();try{auto r=get(p);if(r.body.is_array())return r;throw std::runtime_error("Invalid response envelope");}
+            catch(const std::exception& e){std::cerr<<key<<": "<<e.what()<<"\n";return SeedResponse{stamp,Json::array()};}};
+        auto rows=tryGet(path+"&ids=all"+spec.version);
         Json record={{"kind",key},{"request_us",rows.stamp},{"index",opened.body},{"rows",rows.body}};
         if(key=="legends"){
-            StringCoverage(opened.body,rows.body);
             std::set<uint32_t> swaps;
-            for(const auto& row:rows.body)swaps.insert(PublicCatalog::Id(row.at("swap")));
-            if(swaps.size()>BatchLimit)throw std::runtime_error("Too many legend swap skills");
-            NumericBatches("/v2/skills?lang=en",swaps,get,[&](const Json&,SeedResponse skills){
-                record["skills_request_us"]=skills.stamp;record["skills"]=std::move(skills.body);
-            });
+            for(const auto& row:rows.body)try{swaps.insert(PublicCatalog::Id(row.at("swap")));}catch(const std::exception&){}
+            auto skills=Json::array();int64_t skillStamp=0;
+            if(swaps.size()<=BatchLimit)NumericBatches("/v2/skills?lang=en",swaps,tryGet,[&](const Json&,SeedResponse r){skillStamp=r.stamp;skills=std::move(r.body);});
+            record["skills_request_us"]=skillStamp;record["skills"]=std::move(skills);
         }
-        const auto closed=get(path+spec.version);
-        if(spec.stringIds?StringIndex(opened.body)!=StringIndex(closed.body):numeric(opened.body)!=numeric(closed.body))
-            throw std::runtime_error("Changed index: "+key);
+        const auto closed=tryGet(path+spec.version);bool stable=false;
+        try{stable=spec.stringIds?SourceStringIndex(opened.body)==SourceStringIndex(closed.body):numeric(opened.body)==numeric(closed.body);}catch(const std::exception&){}
+        record["complete"]=stable;
         sink.Store(record);
     }
     auto opened=get("/v2/items?lang=en");

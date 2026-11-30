@@ -264,14 +264,10 @@ with tempfile.TemporaryDirectory() as d:
         assert db.execute("SELECT request_at FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=100").fetchone() == (stamp+11,)
         assert db.execute("SELECT name FROM reference_skills WHERE id=100").fetchone() == ("",)
     for i, invalid in enumerate([records[:-1],
-          records[:6] + [dict(records[6], rows=[{"id":1,"order":1},{"id":2,"name":"","order":2}])] + records[7:],
-          records[:6] + [dict(records[6], rows=[{"id":1,"name":"Currency","order":1}])] + records[7:],
           [records[0], dict(records[1], rows=rows[:-1]), records[2]],
           [records[0], records[1], records[1], records[2]],
           [records[0], records[1], dict(records[2], index=ids[:-1])],
           records + [records[-1]],
-          records[:4] + [dict(records[4], skills=[])] + records[5:],
-          records[:5] + [dict(records[5], index=professions[:-1], rows=records[5]["rows"][:-1])] + records[6:],
           records[:-1] + [dict(records[-1], category_ids=[1,2])],
           records[:-1] + [dict(records[-1], groups=[{"id":"group","name":"Group","categories":[2]}])],
           records[:10] + [records[9]] + records[10:]]):
@@ -323,6 +319,20 @@ with tempfile.TemporaryDirectory() as d:
     with sqlite3.connect(partial_base / "public.db") as db:
         assert db.execute("SELECT count(*) FROM reference_items").fetchone() == (6,)
         assert db.execute("SELECT count(*) FROM reference_freshness WHERE dataset IN ('public_item_discovery','public_upgrades','commerce_item_map','public_dyes')").fetchone() == (0,)
+    partial_small = root / "partial-small"
+    small = list(records)
+    small[3] = dict(records[3], index=[1,1,2], rows=records[3]["rows"]*2+[{"id":2,"name":None}])
+    small[4] = dict(records[4], skills=[])
+    small[5] = dict(records[5], rows=records[5]["rows"][:-1])
+    small[6] = dict(records[6], rows=[{"id":1,"order":1},records[6]["rows"][1]])
+    small[7] = {"kind":"vault","unavailable":True}
+    build(tool, partial_small, lambda p: write(p, small))
+    coverage = json.loads((partial_small / "manifest.json").read_text())["coverage"]
+    assert coverage["pets"]["observed_ids"] == [1] and not coverage["pets"]["complete"]
+    assert coverage["legends"]["observed_ids"] == [] and not coverage["legends"]["complete"]
+    assert len(coverage["professions"]["observed_ids"]) == 8 and not coverage["professions"]["complete"]
+    assert coverage["currencies"]["observed_ids"] == [2] and not coverage["currencies"]["complete"]
+    assert coverage["vault"] is None
     # Recompute checksum for hostile fixtures: integrity alone is not trust.
     for i, sql in enumerate([
         "DELETE FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=1",
