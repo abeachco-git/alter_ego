@@ -74,13 +74,6 @@ set(CMAKE_EXE_LINKER_FLAGS "-static -static-libgcc -static-libstdc++")
 set(CMAKE_SHARED_LINKER_FLAGS "-static -static-libgcc -static-libstdc++")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libgcc -static-libstdc++ -DWIN32_LEAN_AND_MEAN")
 
-# Include directories
-include_directories(${CMAKE_SOURCE_DIR}/include)
-include_directories(${CMAKE_SOURCE_DIR}/lib)
-include_directories(${CMAKE_SOURCE_DIR}/lib/imgui)
-include_directories(${CMAKE_SOURCE_DIR}/lib/imgui/backends)
-include_directories(${CMAKE_SOURCE_DIR}/lib/nlohmann)
-
 # ImGui source files
 set(IMGUI_SOURCES
     lib/imgui/imgui.cpp
@@ -96,7 +89,6 @@ set(AE_WIKI_STATE "${CMAKE_SOURCE_DIR}/assets/reference/wiki/rotations.json" CAC
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/wiki-generated")
 execute_process(COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/wiki_resources.py"
     --state "${AE_WIKI_STATE}" --generate "${CMAKE_BINARY_DIR}/wiki-generated" COMMAND_ERROR_IS_FATAL ANY)
-include_directories("${CMAKE_BINARY_DIR}/wiki-generated")
 set(EMBEDDED_ICONS_RC "${CMAKE_BINARY_DIR}/embedded_icons.rc")
 file(GLOB FIXED_ICON_FILES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/assets/icons/*.png" "${CMAKE_SOURCE_DIR}/assets/icons/*.jpg")
@@ -112,6 +104,7 @@ add_custom_command(
 # Source files
 set(SOURCES
     src/dllmain.cpp
+    src/AchievementView.cpp
     "${CMAKE_BINARY_DIR}/BuildInfo.cpp"
     "${CMAKE_BINARY_DIR}/BuildVersion.rc"
     "${EMBEDDED_ICONS_RC}"
@@ -131,6 +124,14 @@ set(SOURCES
 
 # Create shared library (DLL)
 add_library(AlterEgo SHARED ${SOURCES})
+# Host/UI include paths are private to the addon, never the Data Core.
+target_include_directories(AlterEgo PRIVATE
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/lib
+    ${CMAKE_SOURCE_DIR}/lib/imgui
+    ${CMAKE_SOURCE_DIR}/lib/imgui/backends
+    ${CMAKE_SOURCE_DIR}/lib/nlohmann
+    "${CMAKE_BINARY_DIR}/wiki-generated")
 
 # Retain the existing ABI/exports and exception/unwind information. Give the
 # linker individual sections so unused code and constant data can be removed.

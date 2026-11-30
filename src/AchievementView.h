@@ -1,0 +1,81 @@
+#pragma once
+// Runtime-only achievement presentation. No acquisition or storage ownership.
+#include "AchievementPresentationCore.h"
+#include "CacheDatabase.h"
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace AlterEgo::AchievementView {
+struct AchGroupDef {
+    std::string id;            // UUID string
+    std::string name;
+    std::string description;
+    int order = 0;
+    std::vector<uint32_t> categories; // category IDs in this group
+};
+
+struct AchCategoryDef {
+    uint32_t id = 0;
+    std::string name;
+    std::string description;
+    int order = 0;
+    std::string icon_url;
+    std::vector<uint32_t> achievements; // achievement IDs in this category
+};
+
+using AchBitDef = AlterEgo::AchievementDefinitions::Bit;
+using AchDef = AlterEgo::AchievementDefinitions::Definition;
+
+using AchProgress = AlterEgo::Cache::AchievementProgress;
+struct AchRelatedName { std::string name,icon; };
+// Immutable presentation ownership. Definition payloads are shared with the
+// canonical catalog; the pointer/name index, group tree and account progress
+// are independently revision cached, captured together under the domain lock.
+// No renderer keeps a reference to a mutable map or holds the mutex over UI.
+struct AchCatalogFrame {
+    std::unordered_map<uint32_t,std::shared_ptr<const AchDef>> defs;
+    std::unordered_map<uint32_t,std::string> names;
+    std::unordered_map<std::string,uint32_t> reverseNames;
+};
+struct AchGroupsFrame {
+    std::vector<AchGroupDef> groups;
+    std::unordered_map<uint32_t,AchCategoryDef> categories;
+    std::unordered_map<uint32_t,uint32_t> idToCategory;
+    std::unordered_set<uint32_t> hiddenCats;
+};
+struct AchFrame {
+    std::shared_ptr<const AchCatalogFrame> catalog;
+    std::shared_ptr<const AchGroupsFrame> groups;
+    std::shared_ptr<const std::unordered_map<uint32_t,AchProgress>> progress;
+    std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> verifiedProgress;
+    uint64_t catalogRevision=0,groupsRevision=0,progressRevision=0;
+    std::vector<uint32_t> pinned,activeMain,activeDaily;
+    std::string activeEvent;
+};
+
+// Render-thread-owned controls; preference persistence and navigation remain
+// with the application coordinator. Render scopes borrow these references.
+struct State {
+    bool showCompletedSteps=false;
+    std::unordered_set<uint32_t> expandedInList;
+    uint32_t navigateToId=0;
+};
+struct Context {
+    State& state;
+    const std::map<uint32_t,AchRelatedName>& titleNames;
+    const std::map<uint32_t,AchRelatedName>& miniNames;
+    bool (*isPinned)(uint32_t);
+    void (*togglePin)(uint32_t);
+    void (*openInventory)(uint32_t);
+    void (*openSkin)(uint32_t);
+    std::string (*account)();
+};
+AchievementPresentation::Progress VerifiedAchievementDetails(const AchFrame& frame,uint32_t id);
+void AchievementNameContextMenu(const std::string& name);
+void RenderAchievementObjective(const Context& view,const AchFrame& frame,const AchDef& def,size_t ordinal,bool compact);
+void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId,bool showPinButton);
+}

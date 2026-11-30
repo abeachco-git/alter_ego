@@ -35,6 +35,7 @@ extern AddonAPI_t* APIDefs;
 void CopyToClipboard(const std::string& text);
 // Explicit verified-name search, shared across game entity menus.
 void ReferenceWikiSearchAction(const std::string& name);
+void ReferenceEntityActions(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id);
 void RequestAchievementNavigation(uint32_t achievementId);
 // Copy plain names without IDs, formatting or chat-link encoding.
 inline void CopyNameMenuItem(const std::string& name,const char* label="Copy Name",bool icon=true){
@@ -115,6 +116,7 @@ bool RenderCharacterMultiFilter(const char* label, AlterEgo::NativeInventory::Ch
 void DrawInventoryCharacterLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& name);
 
 // Common item presentation and actions, shared by Skinventory and native Inventory.
+ImVec4 GetRarityColor(const std::string& rarity);
 ImVec4 GetSkinRarityColor(const std::string& rarity);
 float CoinAmountWidth(int64_t copper);
 void RenderCoins(int64_t copper);
