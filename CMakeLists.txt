@@ -109,6 +109,7 @@ set(SOURCES
     src/ItemPresentation.cpp
     src/InfusionTotalsView.cpp
     src/LibraryBackupUI.cpp
+    src/SkinventoryView.cpp
     "${CMAKE_BINARY_DIR}/BuildInfo.cpp"
     "${CMAKE_BINARY_DIR}/BuildVersion.rc"
     "${EMBEDDED_ICONS_RC}"

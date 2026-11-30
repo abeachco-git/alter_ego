@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include "imgui.h"
+#include "EntityMenuCore.h"
 namespace AlterEgo { struct ItemInfo; struct SkillInfo; struct TraitInfo; }
 void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std::string& fallback,bool editable);
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info);
@@ -13,3 +14,7 @@ void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
     const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras);
 void RenderSkillTooltip(const AlterEgo::SkillInfo& skill,const char* role=nullptr);
 void RenderTraitTooltip(const AlterEgo::TraitInfo& trait);
+
+// Exact cached item menu identity and copy actions shared by gear and skins.
+AlterEgo::EntityMenu::Entity ItemMenuEntity(const char* role,uint32_t id,const std::string& stored={});
+void RenderMenuEntityCopy(const AlterEgo::EntityMenu::Entity& entity);

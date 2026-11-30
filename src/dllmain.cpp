@@ -62,6 +62,7 @@
 #include "WikiEventRuntime.h"
 #include "SkinSearchCore.h"
 #include "SkinFilters.h"
+#include "SkinventoryView.h"
 #include "LibraryModeFilter.h"
 #include "WikiImage.h"
 #include "HttpClient.h"
@@ -460,19 +461,10 @@ static void MarkNavigation(){g_NavIntentFrames=3;}
 void MarkInventoryNavigation(){MarkNavigation();}
 static int g_MainTab = 0;             // Stable session IDs: 0=Characters, 1=Build Library, 2=Skinventory, 3=Vault, 4=Achievements, 5=Compare
 
-// Skinventory UI state
-static int g_SkinActiveTab = 0; // 0 = Browser, 1 = Shopping List
-static bool g_SkinSwitchToBrowser = false;
-static bool g_SkinSwitchToShopping = false;
-static bool g_SkinScrollToSkin = false;
-static Skinventory::SkinFilters g_SkinBrowserFilters;
+// Skinventory render-thread state; the cross-thread list invalidation remains atomic.
+static SkinventoryViewState g_SkinView;
 static float g_InventoryListWidth=420.f;
-static float g_SkinListWidth=420.f, g_FashionListWidth=220.f, g_ComponentListWidth=270.f, g_EquipmentSetListWidth=220.f;
-static uint32_t g_SkinSelectedId = 0;
-static char g_SkinSearchFilter[256] = "";
-static bool g_SkinShowOwned = true;
-static bool g_SkinShowUnowned = true;
-static int  g_SkinViewMode = 0; // 0 = List, 1 = Grid
+static float g_FashionListWidth=220.f, g_ComponentListWidth=270.f, g_EquipmentSetListWidth=220.f;
 static bool g_SkinInitialized = false;
 static bool g_SwitchToInventory = false;
 using NavigationIntent=AlterEgo::EditorLifecycle::NavigationIntent;
@@ -500,19 +492,6 @@ static int64_t GetFileModTime(const std::string& path) {
         return ftime.time_since_epoch().count();
     } catch (...) { return 0; }
 }
-
-// Shopping list state
-struct SkinShopEntry {
-    uint32_t skinId;
-    int price;      // in copper
-    int source;     // 0 = TP, 1 = Vendor
-    std::string name, subtype; // cached sort keys
-    uint32_t ownedItem=0;
-};
-static std::vector<SkinShopEntry> g_SkinShopList;
-static std::atomic<bool> g_SkinShopListDirty{true};
-static bool g_SkinShopNeedsPrices=true,g_SkinShopForcePrices=false;
-static size_t g_SkinShopMissingPrices=0,g_SkinShopStalePrices=0;
 
 // =========================================================================
 // Achievement Tracker
@@ -1056,7 +1035,7 @@ static void OnEvAlertSkinUnlocked(void* eventArgs) {
     if (payload->ID != 0) {
         AlterEgo::GW2API::MarkSkinUnlocked(payload->ID);
         Skinventory::OwnedSkins::MarkOwned(payload->ID);
-        g_SkinShopListDirty = true;
+        g_SkinView.shopListDirty = true;
     }
 }
 
@@ -1691,7 +1670,7 @@ static bool SaveSettings() {
     j["birthday_mode"] = g_BirthdayMode;
     j["char_list_width"] = g_CharListWidth;
     j["lib_list_width"] = g_LibListWidth;
-    j["skin_list_width"]=g_SkinListWidth;
+    j["skin_list_width"]=g_SkinView.listWidth;
     j["inventory_list_width"]=g_InventoryListWidth;
     j["fashion_list_width"]=g_FashionListWidth;
     j["component_list_width"]=g_ComponentListWidth;
@@ -1762,7 +1741,7 @@ static void LoadSettings() {
     getInt("birthday_mode", g_BirthdayMode);
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", g_LibListWidth);
-    getFloat("skin_list_width",g_SkinListWidth);
+    getFloat("skin_list_width",g_SkinView.listWidth);
     getFloat("inventory_list_width",g_InventoryListWidth);
     getFloat("fashion_list_width",g_FashionListWidth);
     getFloat("component_list_width",g_ComponentListWidth);
@@ -1866,13 +1845,13 @@ static bool SaveSession() {
     j["selected_account"] = g_SelectedAccountFilter;
 
     // Skinventory state
-    j["skin_active_tab"] = g_SkinActiveTab;
-    j["skin_filters"]={{"category",g_SkinBrowserFilters.category},{"weight",g_SkinBrowserFilters.weight},
-        {"slot",g_SkinBrowserFilters.slot},{"weapon",g_SkinBrowserFilters.weapon},{"rarity",g_SkinBrowserFilters.rarity}};
-    j["skin_selected_id"] = g_SkinSelectedId;
-    j["skin_show_owned"] = g_SkinShowOwned;
-    j["skin_show_unowned"] = g_SkinShowUnowned;
-    j["skin_view_mode"] = g_SkinViewMode;
+    j["skin_active_tab"] = g_SkinView.activeTab;
+    j["skin_filters"]={{"category",g_SkinView.browserFilters.category},{"weight",g_SkinView.browserFilters.weight},
+        {"slot",g_SkinView.browserFilters.slot},{"weapon",g_SkinView.browserFilters.weapon},{"rarity",g_SkinView.browserFilters.rarity}};
+    j["skin_selected_id"] = g_SkinView.selectedId;
+    j["skin_show_owned"] = g_SkinView.showOwned;
+    j["skin_show_unowned"] = g_SkinView.showUnowned;
+    j["skin_view_mode"] = g_SkinView.viewMode;
 
     return SavePreferenceFile(path,j);
 }
@@ -1937,20 +1916,20 @@ static void LoadSession() {
             g_SelectedAccountFilter = j["selected_account"].get<std::string>();
 
         // Skinventory
-        if (j.contains("skin_active_tab")) g_SkinActiveTab = j["skin_active_tab"].get<int>();
+        if (j.contains("skin_active_tab")) g_SkinView.activeTab = j["skin_active_tab"].get<int>();
         if(j.contains("skin_filters")&&j["skin_filters"].is_object()) {
             const auto& sf=j["skin_filters"];
-            g_SkinBrowserFilters.category=sf.value("category",Skinventory::Choices{});
-            g_SkinBrowserFilters.weight=sf.value("weight",Skinventory::Choices{});
-            g_SkinBrowserFilters.slot=sf.value("slot",Skinventory::Choices{});
-            g_SkinBrowserFilters.weapon=sf.value("weapon",Skinventory::Choices{});
-            g_SkinBrowserFilters.rarity=sf.value("rarity",Skinventory::Choices{});
-            g_SkinBrowserFilters.Prune();
+            g_SkinView.browserFilters.category=sf.value("category",Skinventory::Choices{});
+            g_SkinView.browserFilters.weight=sf.value("weight",Skinventory::Choices{});
+            g_SkinView.browserFilters.slot=sf.value("slot",Skinventory::Choices{});
+            g_SkinView.browserFilters.weapon=sf.value("weapon",Skinventory::Choices{});
+            g_SkinView.browserFilters.rarity=sf.value("rarity",Skinventory::Choices{});
+            g_SkinView.browserFilters.Prune();
         } // Old mandatory category navigation is intentionally not a new filter.
-        if (j.contains("skin_selected_id")) g_SkinSelectedId = j["skin_selected_id"].get<uint32_t>();
-        if (j.contains("skin_show_owned")) g_SkinShowOwned = j["skin_show_owned"].get<bool>();
-        if (j.contains("skin_show_unowned")) g_SkinShowUnowned = j["skin_show_unowned"].get<bool>();
-        if (j.contains("skin_view_mode")) g_SkinViewMode = j["skin_view_mode"].get<int>();
+        if (j.contains("skin_selected_id")) g_SkinView.selectedId = j["skin_selected_id"].get<uint32_t>();
+        if (j.contains("skin_show_owned")) g_SkinView.showOwned = j["skin_show_owned"].get<bool>();
+        if (j.contains("skin_show_unowned")) g_SkinView.showUnowned = j["skin_show_unowned"].get<bool>();
+        if (j.contains("skin_view_mode")) g_SkinView.viewMode = j["skin_view_mode"].get<int>();
     } catch (...) {}
 }
 
@@ -2828,16 +2807,6 @@ static std::string BuildEquipSubtitle(const AlterEgo::EquipmentItem* eq) {
 // Cached names and exact native link evidence, shared by live gear, saved
 // projections and standalone component views/editors. No menu-open fetch.
 using MenuEntity=AlterEgo::EntityMenu::Entity;
-static MenuEntity ItemMenuEntity(const char* role,uint32_t id,const std::string& stored={}){
-    const auto info=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
-    const auto name=info&&!info->name.empty()?info->name:stored;
-    const auto link=AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,id);
-    return {name.empty()&&!link.empty()?std::string(role)+" #"+std::to_string(id):std::string(role),name,link};
-}
-static void RenderMenuEntityCopy(const MenuEntity& entity){
-    CopyNameMenuItem(entity.name);
-    CopyNativeLinkMenuItem(entity.link);
-}
 template<class Render>
 static void RenderMenuEntitySubmenu(const MenuEntity& entity,Render render){
     const auto key=entity.Key();
@@ -13082,125 +13051,6 @@ void ProcessKeybind(const char* aIdentifier, bool aIsRelease) {
 // =========================================================================
 
 
-// One cached catalog/ownership projection serves Browser and Shopping facets.
-struct SkinBrowserData {
-    uint64_t catalog=uint64_t(-1), ownership=uint64_t(-1);
-    bool hasOwnership=false;
-    std::vector<Skinventory::SkinInfo> rows;
-    std::unordered_set<uint32_t> owned;
-    Skinventory::SkinFacets facets;
-};
-static const SkinBrowserData& GetSkinBrowserData() {
-    static SkinBrowserData data;
-    const auto catalog=Skinventory::SkinCache::GetGeneration();
-    const auto owner=Skinventory::OwnedSkins::GetGeneration();
-    const bool has=Skinventory::OwnedSkins::HasData();
-    if(data.catalog!=catalog) {
-        data.rows=Skinventory::SkinCache::GetCatalogSnapshot();
-        std::sort(data.rows.begin(),data.rows.end(),[](const auto& a,const auto& b){
-            return a.name==b.name?a.id<b.id:a.name<b.name;
-        });
-    }
-    if(data.ownership!=owner||data.hasOwnership!=has)
-        data.owned=Skinventory::OwnedSkins::GetOwnedSnapshot();
-    if(data.catalog!=catalog||data.ownership!=owner||data.hasOwnership!=has) {
-        data.facets=Skinventory::CountFacets(data.rows,data.owned,has);
-        data.catalog=catalog;data.ownership=owner;data.hasOwnership=has;
-    }
-    return data;
-}
-static AlterEgo::UI::FilterChips SkinFilterChips(Skinventory::SkinFilters& filters,
-    std::function<void()> changed) {
-    AlterEgo::UI::FilterChips chips;
-    auto add=[&](const char* group,Skinventory::Choices& values) {
-        for(const auto& value:values) {
-            auto* set=&values;
-            std::string label=value=="Weapon"?"Weapons":value;
-            chips.push_back({std::string(group)+":"+value,label,[set,value,&filters,changed] {
-                set->erase(value);filters.Prune();changed();
-            }});
-        }
-    };
-    add("category",filters.category);add("weight",filters.weight);add("slot",filters.slot);
-    add("weapon",filters.weapon);add("rarity",filters.rarity);
-    return chips;
-}
-static void DrawSkinFilters(Skinventory::SkinFilters& filters,const SkinBrowserData& data,
-                            const std::function<void()>& changed) {
-    const auto draw=[&](const char* label,Skinventory::Choices& selected,
-                        const std::map<std::string,Skinventory::SkinCounts>& counts,
-                        const std::vector<std::string>& order) {
-        std::vector<std::pair<std::string,std::string>> options;
-        auto append=[&](const std::string& value) {
-            if(value.empty())return;
-            std::string text=value=="Weapon"?"Weapons":value;
-            const auto it=counts.find(value);
-            if(it!=counts.end())text+=" ("+(data.hasOwnership?std::to_string(it->second.owned)+"/":"")+std::to_string(it->second.total)+")";
-            options.emplace_back(value,text);
-        };
-        for(const auto& v:order)append(v);
-        for(const auto& kv:counts)if(std::find(order.begin(),order.end(),kv.first)==order.end())append(kv.first);
-        if(AlterEgo::UI::MultiFilterChoice(label,selected,options)) {filters.Prune();changed();}
-    };
-    draw("Category",filters.category,data.facets.category,{"Armor","Weapon","Back","Gathering"});
-    if(Skinventory::Allows(filters.category,"Armor")) {
-        draw("Armor weight",filters.weight,data.facets.weight,{"Heavy","Medium","Light"});
-        draw("Armor slot",filters.slot,data.facets.slot,{"Helm","HelmAquatic","Shoulders","Coat","Gloves","Leggings","Boots"});
-    }
-    if(Skinventory::Allows(filters.category,"Weapon"))
-        draw("Weapon type",filters.weapon,data.facets.weapon,Skinventory::SkinCache::GetWeaponTypes());
-    draw("Rarity",filters.rarity,data.facets.rarity,{"Junk","Basic","Fine","Masterwork","Rare","Exotic","Ascended","Legendary"});
-}
-static void RevealSkinInBrowser(uint32_t id) {
-    const auto skin=Skinventory::SkinCache::GetSkin(id);
-    if(skin && !g_SkinBrowserFilters.Matches(*skin)) g_SkinBrowserFilters={};
-    if(skin&&!Skinventory::Search::Matches(skin->name,Skinventory::Search::Words(g_SkinSearchFilter)))g_SkinSearchFilter[0]='\0';
-    if(Skinventory::OwnedSkins::HasData()) {
-        const bool owned=Skinventory::OwnedSkins::IsOwned(id);
-        if((owned&&!g_SkinShowOwned)||(!owned&&!g_SkinShowUnowned))g_SkinShowOwned=g_SkinShowUnowned=true;
-    }
-}
-// All Skinventory surfaces use this same menu, scoped to the actual row/skin.
-static void RenderSkinContextMenu(const Skinventory::SkinInfo& skin,uint32_t stockItem=0) {
-    if (!ImGui::BeginPopupContextItem("##skin_actions")) return;
-    using namespace AlterEgo::UI;
-    const auto price=Skinventory::Commerce::GetPrice(skin.id);
-    const uint32_t priced=price&&price->tradeable?price->item_id:0;
-    const bool separateStock=stockItem&&stockItem!=priced;
-    const auto wiki=Skinventory::WikiImage::GetWikiData(skin.id);
-    const bool vendor=!wiki.vendor_waypoint.empty();
-    const bool grouped=priced||separateStock||vendor;
-    {
-        const auto heading=MenuObjectHeading("Skin",skin.name);
-        MenuSection section("skin",grouped?heading.c_str():nullptr);
-        CopyNameMenuItem(skin.name);
-        CopyEntityChatLink(AlterEgo::LINK_SKIN,skin.id);
-        if(NativePreviewMenuAction(CanPreviewInGame()))
-            PieUI_PreviewChatLink(AlterEgo::ChatLink::EncodeSkin(skin.id));
-        ReferenceWikiSearchAction(skin.name);
-    }
-    if(priced){
-        const auto name=Skinventory::Commerce::GetItemName(priced);
-        const auto heading=MenuObjectHeading("Trading Post Item",name);
-        MenuSection section("tradingpost",heading.c_str(),true);
-        CopyNameMenuItem(name);
-        CopyEntityChatLink(AlterEgo::LINK_ITEM,priced);
-        if(MenuAction("Find in Inventory",MenuIcon::Search))OpenInventoryItem(priced);
-    }
-    if(separateStock){
-        const auto item=ItemMenuEntity("Owned Item",stockItem);
-        const auto heading=MenuObjectHeading("Owned Item",item.name);
-        MenuSection section("owned",heading.c_str(),true);
-        RenderMenuEntityCopy(item);
-        if(MenuAction("Find in Inventory",MenuIcon::Search))OpenInventoryItem(stockItem);
-    }
-    if(vendor){
-        MenuSection section("vendor","Vendor",true);
-        CopyNativeLinkMenuItem(wiki.vendor_waypoint,"Copy Waypoint");
-    }
-    ImGui::EndPopup();
-}
-
 // Shared Fast Load entry points. All UI actions enqueue exact account/name;
 // only execute after the active page and its popup have unwound.
 static std::pair<std::string,std::string> g_QueuedCharacterLoad;
@@ -13266,693 +13116,6 @@ static void RenderFastLoadConfirmation(){
         ImGui::EndPopup();
     }else if(request.Pending())request.Clear();
     if(submit)ProcessCharacterLoad();
-}
-
-static void RenderSkinEntityTooltip(const std::string& name,const std::string& rarity,bool hasOwnerData,bool owned){
-    using namespace AlterEgo::UI;
-    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
-    TooltipLine(name.c_str(),GetSkinRarityColor(rarity));
-    if(hasOwnerData)TooltipLine(owned?"Owned":"Not owned",owned?ImVec4(.35f,.82f,.35f,1.f):ImVec4(.55f,.55f,.55f,1.f));
-    ImGui::EndTooltip();
-}
-
-static void RenderSkinList(float width) {
-    AlterEgo::UI::BeginChild("SkinList", ImVec2(width, 0), true);
-    const auto& data=GetSkinBrowserData();
-    const bool hasOwnerData=data.hasOwnership;
-    const auto changed=[] {SaveSession();};
-    AlterEgo::UI::SearchToolbar("skin_browser","Search all skins...",g_SkinSearchFilter,
-        [&] {
-            auto chips=SkinFilterChips(g_SkinBrowserFilters,changed);
-            if(hasOwnerData&&g_SkinShowOwned!=g_SkinShowUnowned)
-                chips.push_back({"ownership",g_SkinShowOwned?"Owned":"Unowned",[]{g_SkinShowOwned=g_SkinShowUnowned=true;SaveSession();}});
-            return chips;
-        },
-        [&] {
-            DrawSkinFilters(g_SkinBrowserFilters,data,changed);
-            int ownership=g_SkinShowOwned&&!g_SkinShowUnowned?1:!g_SkinShowOwned&&g_SkinShowUnowned?2:0;
-            const char* options[]={"All","Owned","Unowned"};
-            if(hasOwnerData) {
-                if(AlterEgo::UI::FilterChoice("Ownership",ownership,options,3)) {
-                    g_SkinShowOwned=ownership!=2;g_SkinShowUnowned=ownership!=1;changed();
-                }
-            } else ImGui::TextDisabled("Ownership data not loaded");
-        },[&]{g_SkinBrowserFilters={};g_SkinShowOwned=g_SkinShowUnowned=true;changed();});
-    struct SkinDisplayEntry {uint32_t id;bool owned;};
-    static std::vector<SkinDisplayEntry> displaySkins;
-    static Skinventory::FilterResult result;
-    static Skinventory::SkinFilters previous;
-    static uint64_t catalog=uint64_t(-1),owner=uint64_t(-1);
-    static bool has=false,showOwned=true,showUnowned=true;
-    static std::string query;
-    const std::string current=Skinventory::Search::Lower(g_SkinSearchFilter);
-    if(catalog!=data.catalog||owner!=data.ownership||has!=hasOwnerData||previous!=g_SkinBrowserFilters||
-       query!=current||showOwned!=g_SkinShowOwned||showUnowned!=g_SkinShowUnowned) {
-        catalog=data.catalog;owner=data.ownership;has=hasOwnerData;previous=g_SkinBrowserFilters;query=current;
-        showOwned=g_SkinShowOwned;showUnowned=g_SkinShowUnowned;
-        result=Skinventory::FilterSkins(data.rows,data.owned,previous,Skinventory::Search::Words(query),has,showOwned,showUnowned);
-        displaySkins.clear();displaySkins.reserve(result.displayed.size());
-        for(const auto& e:result.displayed)displaySkins.push_back({e.first,e.second});
-    }
-    const int ownedCount=result.scope.owned,totalCount=result.scope.total;
-    ImGui::TextDisabled("%d matches / %d shown",result.searchMatches,(int)displaySkins.size());
-    ImGui::Separator();
-
-    bool showStatus = hasOwnerData;
-    float statusHeight = showStatus ? (ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y) : 0;
-    float scrollHeight = ImGui::GetContentRegionAvail().y - statusHeight;
-
-    AlterEgo::UI::BeginChild("SkinListScroll", ImVec2(0, scrollHeight));
-    // Grid and compact list share stable activation semantics and domain action.
-    const auto selectSkin=[&](const Skinventory::SkinInfo& skin){
-        MarkNavigation();g_SkinSelectedId=skin.id;
-        Skinventory::WikiImage::RequestImage(skin.id,skin.name,skin.weight_class);
-        Skinventory::Commerce::FetchPriceForSkin(skin.id); // Explicit selection; the owner coalesces with visible detail demand.
-    };
-    if (g_SkinViewMode == 1) {
-        // ===== Grid view =====
-        const float tileSize = 36.0f;
-        const float tileGap  = 3.0f;
-        const float pitch=AlterEgo::UI::CatalogGridPitch(tileSize,tileGap);
-        float availW = ImGui::GetContentRegionAvail().x;
-        int cols = AlterEgo::UI::CatalogGridColumns(availW,tileSize,tileGap);
-        int rows = ((int)displaySkins.size() + cols - 1) / cols;
-
-        // Scroll-to-selected
-        if (g_SkinScrollToSkin) {
-            for (int i = 0; i < (int)displaySkins.size(); i++) {
-                if (displaySkins[i].id == g_SkinSelectedId) {
-                    AlterEgo::UI::CatalogScrollToRow(i/cols,pitch);
-                    g_SkinScrollToSkin = false;
-                    break;
-                }
-            }
-        }
-
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        AlterEgo::UI::CatalogLines(rows,pitch,tileGap,[&](int r){
-                for (int c = 0; c < cols; c++) {
-                    int idx = r * cols + c;
-                    if (idx >= (int)displaySkins.size()) break;
-                    const auto& entry = displaySkins[idx];
-                    auto skinOpt = Skinventory::SkinCache::GetSkin(entry.id);
-                    if (c > 0) ImGui::SameLine(0, tileGap);
-                    // Preserve the tile slot even if metadata is temporarily
-                    // unavailable. Every grid line advances exactly pitch.
-                    if (!skinOpt){ImGui::Dummy(ImVec2(tileSize,tileSize));continue;}
-                    const auto& skin = *skinOpt;
-
-                    bool selected = (g_SkinSelectedId == entry.id);
-                    bool dim = hasOwnerData && !entry.owned;
-
-                    const uint32_t displayId=AlterEgo::ArtworkRequest::SkinKey(entry.id);
-                    const auto tmin=ImGui::GetCursorScreenPos();
-                    const ImVec2 tmax(tmin.x+tileSize,tmin.y+tileSize);
-                    const auto rc=GetSkinRarityColor(skin.rarity);
-                    const auto bg=ImGui::ColorConvertFloat4ToU32(ImVec4(rc.x*.18f,rc.y*.18f,rc.z*.18f,1.f));
-                    const auto border=ImGui::ColorConvertFloat4ToU32(dim?ImVec4(rc.x*.55f,rc.y*.55f,rc.z*.55f,.85f):rc);
-                    ImGui::PushID(static_cast<int>(entry.id));
-                    const auto hit=AlterEgo::UI::CatalogTile("##tile",tileSize,displayId,skin.icon_url,selected,bg,border,
-                        dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
-
-                    // Owned check (small green corner mark)
-                    if (hasOwnerData && entry.owned) {
-                        float cx = tmax.x - 6.0f;
-                        float cy = tmin.y + 6.0f;
-                        dl->AddCircleFilled(ImVec2(cx, cy), 4.0f, IM_COL32(0, 0, 0, 200));
-                        dl->AddCircle(ImVec2(cx, cy), 4.0f, IM_COL32(111, 204, 122, 255), 12, 1.2f);
-                        dl->AddLine(ImVec2(cx - 2, cy + 0), ImVec2(cx - 0.5f, cy + 1.5f),
-                            IM_COL32(160, 230, 170, 255), 1.5f);
-                        dl->AddLine(ImVec2(cx - 0.5f, cy + 1.5f), ImVec2(cx + 2.5f, cy - 2),
-                            IM_COL32(160, 230, 170, 255), 1.5f);
-                    }
-
-                    if(hit.hovered)RenderSkinEntityTooltip(skin.name,skin.rarity,hasOwnerData,entry.owned);
-                    RenderSkinContextMenu(skin);
-                    ImGui::PopID();
-                    if(hit.clicked)selectSkin(skin);
-                }
-                // The last tile already advances to the next line. An extra
-                // Dummy here would add spacing not represented in the clipper.
-        });
-    } else {
-        // ===== Compact list view =====
-        const float rowH=AlterEgo::UI::CatalogRowHeight();
-        if(g_SkinScrollToSkin){
-            for(int i=0;i<(int)displaySkins.size();++i)if(displaySkins[i].id==g_SkinSelectedId){
-                AlterEgo::UI::CatalogScrollToRow(i,rowH);g_SkinScrollToSkin=false;break;
-            }
-        }
-        AlterEgo::UI::CatalogRows(static_cast<int>(displaySkins.size()),[&](int row){
-            const auto& entry=displaySkins[row];auto skinOpt=Skinventory::SkinCache::GetSkin(entry.id);
-            if(!skinOpt){ImGui::Dummy(ImVec2(0,rowH));return;}
-            const auto& skin=*skinOpt;
-            ImGui::PushID((int)entry.id);
-            const auto hit=AlterEgo::UI::CatalogRow(row,g_SkinSelectedId==entry.id,AlterEgo::ArtworkRequest::SkinKey(entry.id),skin.icon_url,skin.name,skin.rarity,{},hasOwnerData&&!entry.owned,hasOwnerData?int(entry.owned):-1,[&]{RenderSkinEntityTooltip(skin.name,skin.rarity,hasOwnerData,entry.owned);});
-            RenderSkinContextMenu(skin);ImGui::PopID();
-            if(hit.clicked)selectSkin(skin);
-        });
-    }
-    ImGui::EndChild();
-
-    if (showStatus && totalCount > 0) {
-        ImGui::Separator();
-        float fraction = (float)ownedCount / (float)totalCount;
-        char overlay[64];
-        snprintf(overlay, sizeof(overlay), "%d / %d owned", ownedCount, totalCount);
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.25f, 0.65f, 0.25f, 1.0f));
-        ImGui::ProgressBar(fraction, ImVec2(-1, 0), overlay);
-        ImGui::PopStyleColor();
-    }
-
-    ImGui::EndChild();
-}
-
-static void RenderSkinDetailPanel() {
-    AlterEgo::UI::BeginChild("SkinDetailPanel", ImVec2(0, 0), true);
-
-    if (g_SkinSelectedId == 0) {
-        ImGui::TextWrapped("Select a skin to view details.");
-        ImGui::EndChild();
-        return;
-    }
-
-    auto skinOpt = Skinventory::SkinCache::GetSkin(g_SkinSelectedId);
-    if (!skinOpt) {
-        ImGui::Text("Skin not found.");
-        ImGui::EndChild();
-        return;
-    }
-    const auto& skin = *skinOpt;
-
-    auto sectionHeader = [](const char* label) {
-        ImGui::Spacing();
-        ImGui::TextColored(ImVec4(0.6f, 0.75f, 0.9f, 1.0f), "%s", label);
-        ImGui::Separator();
-    };
-
-    std::string subtitle=skin.rarity;
-    if(!skin.type.empty())subtitle+="  /  "+skin.type;
-    if(!skin.subtype.empty())subtitle+=" "+Skinventory::SkinCategorySubtype(skin.type,skin.subtype);
-    if(!skin.weight_class.empty())subtitle+="  /  "+skin.weight_class;
-    AlterEgo::UI::CatalogBanner(skin.name,subtitle,skin.rarity,
-        Skinventory::OwnedSkins::HasData()?(Skinventory::OwnedSkins::IsOwned(g_SkinSelectedId)?"OWNED":"NOT OWNED"):"");
-    ImGui::PushID((int)skin.id);RenderSkinContextMenu(skin);ImGui::PopID();
-    ImGui::TextColored(ImVec4(0.45f, 0.45f, 0.45f, 1.0f), "ID: %u", skin.id);
-
-    // Pricing (unowned only)
-    bool isOwned = Skinventory::OwnedSkins::HasData() &&
-                   Skinventory::OwnedSkins::IsOwned(g_SkinSelectedId);
-    if (!isOwned) {
-        // Selection and mapping publication are explicit visible demand, not filtering or hover.
-        static uint32_t lastPriceSkin=0;
-        static uint64_t lastMapping=uint64_t(-1);
-        const auto mapping=Skinventory::Commerce::GetMappingGeneration();
-        const bool automatic=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
-        if(!automatic)lastPriceSkin=0;
-        if(automatic&&Skinventory::Commerce::IsItemMapReady()&&(lastPriceSkin!=skin.id||lastMapping!=mapping)){
-            lastPriceSkin=skin.id;lastMapping=mapping;Skinventory::Commerce::FetchPriceForSkin(skin.id);
-        }
-        int vendorPrice = Skinventory::Commerce::GetVendorPrice(g_SkinSelectedId);
-        const auto inspection=Skinventory::Commerce::InspectSkinPrice(skin.id);
-        const auto& price=inspection.price;
-        {
-            sectionHeader("Pricing");
-
-            if (vendorPrice > 0) {
-                ImGui::TextColored(ImVec4(0.4f, 0.8f, 0.4f, 1.0f), "Vendor:");
-                ImGui::SameLine();
-                RenderCoins(vendorPrice);
-            }
-
-            if (price) {
-                if (price->tradeable) {
-                    const auto itemName = Skinventory::Commerce::GetItemName(price->item_id);
-                    if (!itemName.empty() && itemName != skin.name) {
-                        ImGui::TextDisabled("TP item:"); ImGui::SameLine();
-                        ImGui::TextWrapped("%s", itemName.c_str());
-                    }
-                    if (price->sell_price > 0 && price->sell_quantity > 0) {
-                        ImGui::Text("TP Buy:");
-                        ImGui::SameLine();
-                        RenderCoins(price->sell_price);
-                    }
-                    if (price->buy_price > 0 && price->buy_quantity > 0) {
-                        ImGui::Text("TP Sell:");
-                        ImGui::SameLine();
-                        RenderCoins(price->buy_price);
-                    }
-                }
-            }
-            ImGui::TextDisabled("%s",inspection.detail.c_str());
-        }
-    }
-
-    // Acquisition
-    {
-        auto wikiData = Skinventory::WikiImage::GetWikiData(g_SkinSelectedId);
-        bool hasAny = !wikiData.acquisition.empty() || !wikiData.collection.empty() ||
-                      !wikiData.set_name.empty() || !wikiData.vendor_name.empty();
-        if (hasAny) {
-            sectionHeader("Acquisition");
-            if (!wikiData.acquisition.empty()) {
-                ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.6f, 1.0f), "Source:");
-                ImGui::SameLine();
-                ImGui::TextWrapped("%s", wikiData.acquisition.c_str());
-            }
-            if (!wikiData.collection.empty()) {
-                ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.6f, 1.0f), "Collection:");
-                ImGui::SameLine();
-                ImGui::TextWrapped("%s", wikiData.collection.c_str());
-            }
-            if (!wikiData.set_name.empty()) {
-                ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.6f, 1.0f), "Set:");
-                ImGui::SameLine();
-                ImGui::TextWrapped("%s", wikiData.set_name.c_str());
-            }
-            if (!wikiData.vendor_name.empty()) {
-                ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.6f, 1.0f), "Vendor:");
-                ImGui::SameLine();
-                if (!wikiData.vendor_location.empty()) {
-                    ImGui::TextWrapped("%s (%s)", wikiData.vendor_name.c_str(),
-                                       wikiData.vendor_location.c_str());
-                } else {
-                    ImGui::TextWrapped("%s", wikiData.vendor_name.c_str());
-                }
-            }
-            if (!wikiData.vendor_cost.empty()) {
-                ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.6f, 1.0f), "Cost:");
-                ImGui::SameLine();
-                std::string costStr = wikiData.vendor_cost;
-                std::string keysStr = wikiData.vendor_cost_keys;
-                std::vector<std::string> iconKeys;
-                {
-                    std::istringstream kss(keysStr);
-                    std::string kk;
-                    while (std::getline(kss, kk, ',')) {
-                        if (!kk.empty()) iconKeys.push_back(kk);
-                    }
-                }
-                std::vector<std::string> costParts;
-                {
-                    size_t p = 0;
-                    while (true) {
-                        size_t sep = costStr.find(" + ", p);
-                        if (sep == std::string::npos) {
-                            costParts.push_back(costStr.substr(p));
-                            break;
-                        }
-                        costParts.push_back(costStr.substr(p, sep - p));
-                        p = sep + 3;
-                    }
-                }
-                for (size_t ci = 0; ci < costParts.size(); ci++) {
-                    if (ci > 0) {
-                        ImGui::SameLine(0, 2);
-                        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "+");
-                        ImGui::SameLine(0, 2);
-                    }
-                    if (ci < iconKeys.size()) {
-                        Texture_t* cIcon = Skinventory::WikiImage::GetCurrencyIcon(iconKeys[ci]);
-                        if (cIcon && cIcon->Resource) {
-                            float iconH = ImGui::GetTextLineHeight();
-                            float iconW = iconH * ((float)cIcon->Width / (float)cIcon->Height);
-                            ImGui::Image(cIcon->Resource, ImVec2(iconW, iconH));
-                            ImGui::SameLine(0, 3);
-                        }
-                    }
-                    ImGui::TextColored(ImVec4(0.9f, 0.7f, 1.0f, 1.0f), "%s", costParts[ci].c_str());
-                }
-            }
-            if (!wikiData.vendor_waypoint.empty()) {
-                static float s_copiedTimer = 0.0f;
-                static uint32_t s_copiedSkinId = 0;
-
-                ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.6f, 1.0f), "Waypoint:");
-                ImGui::SameLine();
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f, 0.7f, 1.0f, 1.0f));
-                if (RenderActionButton(wikiData.vendor_waypoint.c_str())) {
-                    CopyToClipboard(wikiData.vendor_waypoint);
-                    s_copiedTimer = 2.0f;
-                    s_copiedSkinId = g_SkinSelectedId;
-                }
-                ImGui::PopStyleColor();
-
-                if (s_copiedTimer > 0.0f && s_copiedSkinId == g_SkinSelectedId) {
-                    ImGui::SameLine();
-                    ImGui::TextColored(ImVec4(0.35f, 0.82f, 0.35f, s_copiedTimer / 2.0f),
-                                       "Copied!");
-                    s_copiedTimer -= ImGui::GetIO().DeltaTime;
-                }
-            }
-        }
-    }
-
-    // Preview
-    sectionHeader("Preview");
-
-    using Skinventory::WikiImage;
-    // Visible demand, including restored navigation; never scan the catalog.
-    static uint32_t previewDemandId=0;
-    static auto previewDemandAt=std::chrono::steady_clock::time_point{};
-    const auto previewNow=std::chrono::steady_clock::now();
-    if(previewDemandId!=g_SkinSelectedId||previewNow-previewDemandAt>=std::chrono::seconds(60)){
-        previewDemandId=g_SkinSelectedId;previewDemandAt=previewNow;
-        WikiImage::RequestImage(g_SkinSelectedId,skin.name,skin.weight_class);
-    }
-    ImGui::PushID(static_cast<int>(g_SkinSelectedId));
-    ImGui::BeginGroup();
-    Texture_t* wikiTex = WikiImage::GetImage(g_SkinSelectedId);
-    if (wikiTex && wikiTex->Resource) {
-        float panelWidth = ImGui::GetContentRegionAvail().x;
-        float maxHeight = 400.0f;
-        float imgW = (float)wikiTex->Width;
-        float imgH = (float)wikiTex->Height;
-
-        float scale = panelWidth / imgW;
-        if (imgH * scale > maxHeight) {
-            scale = maxHeight / imgH;
-        }
-
-        float displayW = imgW * scale;
-        float displayH = imgH * scale;
-
-        ImGui::Image(wikiTex->Resource, ImVec2(displayW, displayH));
-        const auto status=WikiImage::ImageStatus(g_SkinSelectedId);
-        if(WikiImage::IsLoading(g_SkinSelectedId)||status!="Preview cached")ImGui::TextDisabled("%s",status.c_str());
-    } else if (Skinventory::WikiImage::IsLoading(g_SkinSelectedId)) {
-        const auto status=Skinventory::WikiImage::ImageStatus(g_SkinSelectedId);
-        RenderSpinner(status.c_str(), ImVec4(1.0f, 0.85f, 0.0f, 1.0f));
-    } else {
-        const auto status=Skinventory::WikiImage::ImageStatus(g_SkinSelectedId);
-        AlterEgo::RefreshUI::Status(AlterEgo::RefreshUI::State::Waiting,status);
-    }
-    ImGui::EndGroup();
-    if(ImGui::BeginPopupContextItem("##preview_actions")){
-        if(AlterEgo::UI::MenuAction("Refresh Preview",AlterEgo::UI::MenuIcon::Regenerate,!WikiImage::IsLoading(g_SkinSelectedId)))
-            WikiImage::RequestImage(g_SkinSelectedId,skin.name,skin.weight_class,true);
-        ImGui::Separator();
-        const auto links=WikiImage::GetPreviewLinks(g_SkinSelectedId,skin.name);
-        if(AlterEgo::UI::MenuAction("Copy Image URL",AlterEgo::UI::MenuIcon::Link,!links.imageUrl.empty()))CopyToClipboard(links.imageUrl);
-        if(AlterEgo::UI::MenuAction("Copy Wiki URL",AlterEgo::UI::MenuIcon::Link,!links.wikiUrl.empty()))CopyToClipboard(links.wikiUrl);
-        if(AlterEgo::UI::MenuAction("Copy Local File Path",AlterEgo::UI::MenuIcon::Copy,!links.localPath.empty()))CopyToClipboard(links.localPath);
-        ImGui::EndPopup();
-    }
-    if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Right-click for preview refresh and copy actions.");
-    ImGui::PopID();
-
-    // Action buttons
-    ImGui::Separator();
-    if (RenderActionButton("Open Wiki Page")) {
-        std::string wikiUrl = "https://wiki.guildwars2.com/wiki/" + skin.name;
-        std::replace(wikiUrl.begin(), wikiUrl.end(), ' ', '_');
-        ShellExecuteA(NULL, "open", wikiUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
-    }
-
-    ImGui::EndChild();
-}
-
-static std::string g_ShopNavigationQuery;
-static Skinventory::SkinFilters g_ShopNavigationFilters;
-static int g_ShopNavigationSource=0,g_ShopNavigationMaxGold=0;
-static bool g_ShopNavigationFilterDirty=true;
-static void RenderSkinShoppingList() {
-    if (!Skinventory::OwnedSkins::HasData()) {
-        ImGui::TextWrapped("No ownership data. Link an API key and refresh.");
-        return;
-    }
-
-    if (!Skinventory::Commerce::IsItemMapReady()) {
-        const auto map=Skinventory::Commerce::GetItemMapStatus();
-        ImGui::TextColored(AlterEgo::UI::WarningText,"%s",map.detail.c_str());
-        if(map.state==Skinventory::ItemMapState::Building)ImGui::TextWrapped("Building the skin-to-item map from the GW2 API. Verified mappings are cached for future sessions.");
-        return;
-    }
-
-    auto& s_needsFetch=g_SkinShopNeedsPrices;
-    auto& s_forcePriceFetch=g_SkinShopForcePrices;
-    auto& query=g_ShopNavigationQuery;
-    auto& filters=g_ShopNavigationFilters;
-    auto& source=g_ShopNavigationSource;
-    auto& maxGold=g_ShopNavigationMaxGold;
-    const auto& data=GetSkinBrowserData();
-    auto& filterDirty=g_ShopNavigationFilterDirty;
-    const auto changed = [&] { filterDirty = true; };
-    bool refreshClicked = false;
-    if (AlterEgo::UI::SearchToolbar("shopping", "Search skins or TP items...", query,
-        [&] {
-            auto chips=SkinFilterChips(filters,changed);
-            if(source) chips.push_back({"source",source==1?"Trading Post":"Vendor",[&]{source=0;changed();}});
-            if(maxGold) chips.push_back({"price","Max "+std::to_string(maxGold)+"g",[&] {maxGold=0;changed();}});
-            return chips;
-        },
-        [&] {
-            const char* srcs[]={"All","Trading Post","Vendor"};
-            DrawSkinFilters(filters,data,changed);
-            if(AlterEgo::UI::FilterChoice("Source",source,srcs,3)) changed();
-            if(AlterEgo::UI::FilterInt("Max gold (0 = any)",maxGold)) {maxGold=std::max(0,maxGold);changed();}
-        },
-        [&] {source=maxGold=0;filters={};changed();},
-        "Refresh Prices", &refreshClicked)) changed();
-    if(refreshClicked && !Skinventory::Commerce::IsFetching()) {
-        g_SkinShopListDirty=true; s_needsFetch=true; s_forcePriceFetch=true;
-    }
-
-    // Thin progress bar when fetching (replaces verbose status text)
-    if (Skinventory::Commerce::IsFetching()) {
-        std::string fetchMsg = Skinventory::Commerce::GetPriceFetchStatus();
-        int curN = 0, totN = 0;
-        // Parse "...N/M" out of the status message
-        for (size_t i = 0; i < fetchMsg.size(); i++) {
-            if (isdigit((unsigned char)fetchMsg[i])) {
-                int a = 0, b = 0; int consumed = 0;
-                if (sscanf(fetchMsg.c_str() + i, "%d/%d%n", &a, &b, &consumed) == 2 && b > 0) {
-                    curN = a; totN = b;
-                    break;
-                }
-                while (i < fetchMsg.size() && isdigit((unsigned char)fetchMsg[i])) i++;
-            }
-        }
-        float frac = (totN > 0) ? std::min(1.0f, (float)curN / (float)totN) : 0.0f;
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.95f, 0.76f, 0.30f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.10f, 0.10f, 0.13f, 1.0f));
-        ImGui::ProgressBar(frac, ImVec2(-1, 3.0f), "");
-        ImGui::PopStyleColor(2);
-        ImGui::TextColored(ImVec4(0.85f, 0.74f, 0.40f, 1.0f), "%s", fetchMsg.c_str());
-    }
-
-    ImGui::Separator();
-
-    static bool s_wasFetching = false;
-    bool isFetching = Skinventory::Commerce::IsFetching();
-    if (s_wasFetching && !isFetching) {
-        g_SkinShopListDirty = true;
-    }
-    s_wasFetching = isFetching;
-    if(!isFetching) {
-        const auto status=Skinventory::Commerce::GetPriceFetchStatus();
-        if(status.find("Some prices could not be retrieved")==0)
-            ImGui::TextColored(AlterEgo::UI::WarningText,"%s",status.c_str());
-    }
-
-    // Build the unfiltered acquisition list only on data changes. Local
-    // filters never request prices or restart the ownership/refresh lifecycle.
-    static uint64_t lastOwned=0,lastPrice=0,lastCatalog=0,lastMapping=uint64_t(-1);
-    static bool priorAutomaticPrices=false;
-    const bool automaticPrices=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
-    if(automaticPrices&&!priorAutomaticPrices){s_needsFetch=true;g_SkinShopListDirty=true;}
-    priorAutomaticPrices=automaticPrices;
-    struct ShopCandidate { Skinventory::SkinInfo skin; std::string itemName; int tp, vendor; uint32_t ownedItem=0; };
-    static std::vector<ShopCandidate> candidates;
-    static bool needsInitial=true;
-    const auto owned=Skinventory::OwnedSkins::GetGeneration();
-    const auto priceGen=Skinventory::Commerce::GetPriceGeneration();
-    static uint64_t lastInventory=0;
-    static int64_t lastFreshnessBucket=-1;
-    static std::string lastShopAccount;
-    const auto inventoryGen=AlterEgo::NativeAccounts::InventoryGeneration();
-    const auto shopAccount=GetEffectiveAccountName();
-    const auto freshnessBucket=static_cast<int64_t>(std::time(nullptr))/30;
-    if(lastInventory!=inventoryGen||lastShopAccount!=shopAccount||lastFreshnessBucket!=freshnessBucket){lastInventory=inventoryGen;lastShopAccount=shopAccount;lastFreshnessBucket=freshnessBucket;g_SkinShopListDirty=true;}
-    const auto mapping=Skinventory::Commerce::GetMappingGeneration();
-    if(lastMapping!=mapping||lastOwned!=owned||lastCatalog!=data.catalog){lastMapping=mapping;s_needsFetch=true;g_SkinShopListDirty=true;}
-    if(lastOwned!=owned || lastPrice!=priceGen || lastCatalog!=data.catalog || needsInitial) {
-        lastOwned=owned; lastPrice=priceGen; lastCatalog=data.catalog; needsInitial=false;
-        g_SkinShopListDirty=true;
-    }
-    if(!isFetching&&g_SkinShopListDirty.exchange(false)) {
-        candidates.clear();g_SkinShopMissingPrices=g_SkinShopStalePrices=0;
-        std::vector<uint32_t> priceIds;
-        const auto acquisitions=Skinventory::Commerce::UniqueSkinCandidates();
-        for(const auto& row:data.rows) {
-            const auto id=row.id;
-            if(data.owned.count(id)||!Skinventory::EligibleSkin(row))continue;
-            const auto* skin=&row;
-            if(s_needsFetch) priceIds.push_back(id);
-            const auto p=Skinventory::Commerce::GetPrice(id);
-            const auto coverage=Skinventory::ClassifySkinQuote(Skinventory::Commerce::GetPrice(id,true),static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL);
-            if(coverage==Skinventory::SkinQuoteCoverage::Missing)++g_SkinShopMissingPrices;
-            else if(coverage==Skinventory::SkinQuoteCoverage::Stale)++g_SkinShopStalePrices;
-            const int tp=p && p->tradeable && p->sell_quantity>0 ? p->sell_price : 0;
-            const int vendor=Skinventory::Commerce::GetVendorPrice(id);
-            uint32_t ownedItem=0;
-            const auto acq=acquisitions.find(id);
-            if(acq!=acquisitions.end())for(auto item:acq->second)
-                if(AlterEgo::NativeAccounts::LooseCount(item,shopAccount)>0){ownedItem=item;break;}
-            if(tp>0 || vendor>0 || ownedItem)
-                candidates.push_back({*skin,ownedItem?Skinventory::Commerce::GetItemName(ownedItem):p?Skinventory::Commerce::GetItemName(p->item_id):std::string(),tp,vendor,ownedItem});
-        }
-        if(s_needsFetch&&(automaticPrices||s_forcePriceFetch)) {
-            s_needsFetch=false;
-            Skinventory::Commerce::FetchPricesForSkins(priceIds,s_forcePriceFetch);s_forcePriceFetch=false;
-        }
-        filterDirty=true;
-    }
-    static int sortCol=4;
-    static bool ascending=true;
-    auto sortRows=[&]() {
-        std::sort(g_SkinShopList.begin(),g_SkinShopList.end(),[&](const auto& a,const auto& b) {
-            int cmp=0;
-            if(sortCol==4) cmp=a.price<b.price?-1:a.price>b.price?1:0;
-            else if(sortCol==2) cmp=a.source-b.source;
-            else {
-                cmp=sortCol==0?a.name.compare(b.name):a.subtype.compare(b.subtype);
-            }
-            return cmp==0?a.skinId<b.skinId:(ascending?cmp<0:cmp>0);
-        });
-    };
-    if(filterDirty) {
-        filterDirty=false;
-        g_SkinShopList.clear();
-        const auto tokens=Skinventory::Search::Words(query);
-        for(const auto& entry:candidates) {
-            const auto& skin=entry.skin;
-            if(!filters.Matches(skin))continue;
-            if(!tokens.empty() && !Skinventory::Search::Matches(skin.name+" "+entry.itemName,tokens)) continue;
-            const bool useVendor=source==2 || (source==0 && entry.vendor>0 && (entry.tp<=0 || entry.vendor<=entry.tp));
-            const int cost=useVendor?entry.vendor:entry.tp;
-            if(entry.ownedItem){
-                if(source==0||(source==1&&entry.tp>0)||(source==2&&entry.vendor>0))
-                    g_SkinShopList.push_back({skin.id,0,2,skin.name,Skinventory::SkinCategorySubtype(skin.type,skin.subtype),entry.ownedItem});
-                continue;
-            }
-            if(cost<=0 || (maxGold>0 && int64_t(cost)>int64_t(maxGold)*10000)) continue;
-            g_SkinShopList.push_back({skin.id,cost,useVendor?1:0,skin.name,Skinventory::SkinCategorySubtype(skin.type,skin.subtype),0});
-        }
-        sortRows();
-    }
-
-    int tpCount = 0, vendorCount = 0, stockCount=0;
-    for (const auto& e : g_SkinShopList) {
-        if (e.source == 0) tpCount++;
-        else if(e.source==1)vendorCount++;else stockCount++;
-    }
-
-    ImGui::Text("Matching locked skins: %d TP, %d Vendor, %d in stock",tpCount,vendorCount,stockCount);
-    if(stockCount)ImGui::TextDisabled("Stock = cached loose acquisition item; confirm eligibility in game.");
-    ImGui::Separator();
-
-    float reserveHeight = ImGui::GetFrameHeightWithSpacing() * 2.0f;
-    ImVec2 tableSize(0.0f, -reserveHeight);
-    if (ImGui::BeginTable("ShoppingList", 4,
-        ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
-        ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_Sortable,
-        tableSize)) {
-
-        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 0.0f, 0);
-        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 80, 1);
-        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 55, 2);
-        ImGui::TableSetupColumn("Price", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort, 120, 4);
-        ImGui::TableHeadersRow();
-
-        if (ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs()) {
-            if (sortSpecs->SpecsDirty && sortSpecs->SpecsCount > 0) {
-                const ImGuiTableColumnSortSpecs& spec = sortSpecs->Specs[0];
-                ascending = (spec.SortDirection == ImGuiSortDirection_Ascending);
-                sortCol = spec.ColumnUserID;
-                sortRows();
-                sortSpecs->SpecsDirty = false;
-            }
-        }
-
-        ImGuiListClipper clipper;
-        clipper.Begin((int)g_SkinShopList.size());
-        while (clipper.Step()) {
-            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; row++) {
-                const auto& entry = g_SkinShopList[row];
-                auto skinOpt = Skinventory::SkinCache::GetSkin(entry.skinId);
-                if (!skinOpt) continue;
-                const auto& skin = *skinOpt;
-
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-
-                // Rarity-coloured left accent bar in the Name cell
-                {
-                    ImVec4 rc = GetSkinRarityColor(skin.rarity);
-                    ImDrawList* dl = ImGui::GetWindowDrawList();
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    float h = ImGui::GetTextLineHeightWithSpacing();
-                    dl->AddRectFilled(ImVec2(p.x, p.y + 2),
-                                      ImVec2(p.x + 2, p.y + h - 2),
-                                      ImGui::ColorConvertFloat4ToU32(rc));
-                    ImGui::Dummy(ImVec2(4.0f, 0.0f));
-                    ImGui::SameLine(0, 0);
-                }
-
-                std::string selectLabel = skin.name + "##shop" + std::to_string(entry.skinId);
-                ImGui::PushStyleColor(ImGuiCol_Text, GetSkinRarityColor(skin.rarity));
-                if (ImGui::Selectable(selectLabel.c_str(), g_SkinSelectedId == entry.skinId,
-                    ImGuiSelectableFlags_SpanAllColumns)) {
-                    RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,entry.skinId));
-                }
-                ImGui::PopStyleColor();
-                ImGui::PushID((int)entry.skinId);
-                RenderSkinContextMenu(skin,entry.ownedItem);
-                ImGui::PopID();
-
-                ImGui::TableNextColumn();
-                ImGui::Text("%s", skin.type=="Back" ? "Back" : Skinventory::SkinCategorySubtype(skin.type,skin.subtype).c_str());
-                if (ImGui::IsItemHovered() && skin.type=="Armor") ImGui::SetTooltip("%s",skin.weight_class.c_str());
-
-                ImGui::TableNextColumn();
-                if(entry.ownedItem){ImGui::TextUnformatted("Stock");if(ImGui::IsItemHovered())ImGui::SetTooltip("A fresh cached acquisition item is in personal loose stock. Right-click the row to find it in Inventory.");}
-                else if (entry.source == 1) {
-                    ImGui::TextColored(ImVec4(0.4f, 0.8f, 0.4f, 1.0f), "Vendor");
-                } else {
-                    ImGui::TextColored(ImVec4(0.9f, 0.75f, 0.3f, 1.0f), "TP");
-                }
-
-                ImGui::TableNextColumn();
-                RenderCoins(entry.ownedItem?0:entry.price);
-                if(entry.source==0 && ImGui::IsItemHovered()) {
-                    const auto p=Skinventory::Commerce::GetPrice(entry.skinId);
-                    if(p) { const auto name=Skinventory::Commerce::GetItemName(p->item_id); if(!name.empty()) ImGui::SetTooltip("%s",name.c_str()); }
-                }
-            }
-        }
-
-        ImGui::EndTable();
-    }
-
-    if (g_SkinShopList.empty() && !Skinventory::Commerce::IsFetching()) ImGui::TextDisabled("No matching purchasable skins in cached results.");
-    if (!g_SkinShopList.empty()) {
-        int64_t tpTotal = 0, vendorTotal = 0;
-        for (const auto& e : g_SkinShopList) {
-            if (e.source == 0) tpTotal += e.price;
-            else if(e.source==1)vendorTotal += e.price;
-        }
-        ImGui::Separator();
-        ImGui::Text("TP total:");
-        ImGui::SameLine();
-        RenderCoins(tpTotal);
-        if (vendorTotal > 0) {
-            ImGui::SameLine();
-            ImGui::Text("  Vendor total:");
-            ImGui::SameLine();
-            RenderCoins(vendorTotal);
-        }
-    }
 }
 
 // Helper: draw a gradient-backed section header with colored accent underline
@@ -14407,53 +13570,11 @@ static void RenderSkinventory() {
     if(!Skinventory::Commerce::IsItemMapReady())Skinventory::Commerce::BuildItemMapAsync();
     if(Skinventory::SkinCache::GetStatus()==Skinventory::CacheStatus::Empty||Skinventory::SkinCache::GetStatus()==Skinventory::CacheStatus::Error)Skinventory::SkinCache::FetchAllSkinsAsync();
 
-    auto cacheStatus = Skinventory::SkinCache::GetStatus();
-
-    if (cacheStatus == Skinventory::CacheStatus::Loading ||
-        cacheStatus == Skinventory::CacheStatus::Empty) {
-        std::string msg = Skinventory::SkinCache::GetStatusMessage();
-        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.0f, 1.0f), "%s", msg.c_str());
-        return;
-    }
-
-    if (cacheStatus == Skinventory::CacheStatus::Error) {
-        std::string msg = Skinventory::SkinCache::GetStatusMessage();
-        ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "Error: %s", msg.c_str());
-        return;
-    }
-
-    ImGui::Separator();
-
-    if (ImGui::BeginTabBar("##skin_tabs")) {
-        ImGuiTabItemFlags browserFlags = 0;
-        if (g_SkinSwitchToBrowser) {
-            browserFlags = ImGuiTabItemFlags_SetSelected;
-            g_SkinSwitchToBrowser = false;
-        }
-        if (ImGui::BeginTabItem("Browser", nullptr, browserFlags)) {
-            if(g_SkinActiveTab!=0)MarkNavigation();
-            g_SkinActiveTab = 0;
-            ImGui::Spacing();
-            const AlterEgo::UI::SplitPanel split(g_SkinListWidth,420.f,200.f,240.f);
-            RenderSkinList(split.left);
-            if(split.Divider("##skin_split",g_SkinListWidth))SaveSettings();
-            RenderSkinDetailPanel();
-            ImGui::EndTabItem();
-        }
-        const auto shoppingFlags=g_SkinSwitchToShopping?ImGuiTabItemFlags_SetSelected:0;
-        g_SkinSwitchToShopping=false;
-        if (ImGui::BeginTabItem("Shopping List",nullptr,shoppingFlags)) {
-            if(g_SkinActiveTab!=1)MarkNavigation();
-            g_SkinActiveTab = 1;
-            ImGui::Spacing();
-            AlterEgo::NativeAccounts::PollItemDemand(GetEffectiveAccountName());
-            RenderSkinShoppingList();
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
-    }
+    RenderSkinventoryView(g_SkinView,{MarkNavigation,SaveSession,SaveSettings,CanPreviewInGame,
+        PieUI_PreviewChatLink,OpenInventoryItem,
+        [](uint32_t id){RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,id));},
+        GetEffectiveAccountName});
 }
-
 
 // Read-only projection of the existing scheduler and exact request evidence.
 struct CharacterFooterInspection {
@@ -14737,12 +13858,12 @@ static void RenderSkinventoryStatusRow() {
     const bool mapBusy=map.state==ItemMapState::Building;
     const bool mapMissing=map.state==ItemMapState::Missing||map.state==ItemMapState::Waiting;
     const bool ownershipMissing=!Skinventory::OwnedSkins::HasData();
-    const bool shop=g_SkinActiveTab==1;
-    const bool selected=!shop&&g_SkinSelectedId&&!Skinventory::OwnedSkins::IsOwned(g_SkinSelectedId);
-    const auto price=selected?Commerce::InspectSkinPrice(g_SkinSelectedId):Skinventory::SkinPriceStatus{};
+    const bool shop=g_SkinView.activeTab==1;
+    const bool selected=!shop&&g_SkinView.selectedId&&!Skinventory::OwnedSkins::IsOwned(g_SkinView.selectedId);
+    const auto price=selected?Commerce::InspectSkinPrice(g_SkinView.selectedId):Skinventory::SkinPriceStatus{};
     const bool priceBusy=shop?Commerce::IsFetching():price.pending;
-    const bool priceMissing=shop?(g_SkinShopNeedsPrices||g_SkinShopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
-    const bool priceStale=shop?g_SkinShopStalePrices>0:price.coverage==Skinventory::SkinQuoteCoverage::Stale;
+    const bool priceMissing=shop?(g_SkinView.shopNeedsPrices||g_SkinView.shopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
+    const bool priceStale=shop?g_SkinView.shopStalePrices>0:price.coverage==Skinventory::SkinQuoteCoverage::Stale;
     const auto priceMsg=shop?Commerce::GetPriceFetchStatus():price.detail;
     const char* label=nullptr;
     if(catalogBusy){state=AlterEgo::RefreshUI::State::Working;label="Loading skins";}
@@ -14755,7 +13876,7 @@ static void RenderSkinventoryStatusRow() {
     else if(priceMissing||price.retry_at>static_cast<int64_t>(std::time(nullptr))||(shop&&priceMsg.find("Some prices could not be retrieved")==0)){
         state=AlterEgo::RefreshUI::State::Error;label="Prices incomplete";
     }else if(priceStale){state=AlterEgo::RefreshUI::State::Waiting;label="Prices stale";}
-    const std::string diagnostics="Skin catalog: "+Skinventory::SkinCache::GetStatusMessage()+"\nItem mapping: "+map.detail+"\nOwnership: "+detail+(priceMsg.empty()?"":"\nPricing: "+priceMsg)+(shop?"\nShopping coverage: "+std::to_string(g_SkinShopMissingPrices)+" missing, "+std::to_string(g_SkinShopStalePrices)+" stale skin quotes":"");
+    const std::string diagnostics="Skin catalog: "+Skinventory::SkinCache::GetStatusMessage()+"\nItem mapping: "+map.detail+"\nOwnership: "+detail+(priceMsg.empty()?"":"\nPricing: "+priceMsg)+(shop?"\nShopping coverage: "+std::to_string(g_SkinView.shopMissingPrices)+" missing, "+std::to_string(g_SkinView.shopStalePrices)+" stale skin quotes":"");
     const bool dependencyMissing=catalogMissing||catalogBusy||mapMissing||mapBusy||ownershipMissing||priceStale||state==AlterEgo::RefreshUI::State::Error;
     const bool priceAction=map.state==ItemMapState::Ready&&!priceBusy&&(shop||(selected&&price.mapped));
     canRefresh=Skinventory::OwnedSkins::IsAccountAvailable()&&!querying;
@@ -14766,8 +13887,8 @@ static void RenderSkinventoryStatusRow() {
         if(mapMissing)Commerce::BuildItemMapAsync(true);
         if(canRefresh){s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();}
         if(priceAction){
-            if(shop){g_SkinShopNeedsPrices=true;g_SkinShopForcePrices=true;g_SkinShopListDirty=true;}
-            else Commerce::FetchPriceForSkin(g_SkinSelectedId,true);
+            if(shop){g_SkinView.shopNeedsPrices=true;g_SkinView.shopForcePrices=true;g_SkinView.shopListDirty=true;}
+            else Commerce::FetchPriceForSkin(g_SkinView.selectedId,true);
         }
     }
 }
@@ -16315,8 +15436,8 @@ void AddonRender() {
                 if(ImGui::BeginPopup("Skinventory menu##ae_main")) {
                     bool chosen=false;
                     const bool hovered=TabDropdownMenuHovered();
-                    if(ImGui::MenuItem("View as Grid",nullptr,g_SkinViewMode==1)) {
-                        g_SkinViewMode=g_SkinViewMode==1?0:1;SaveSession();chosen=true;
+                    if(ImGui::MenuItem("View as Grid",nullptr,g_SkinView.viewMode==1)) {
+                        g_SkinView.viewMode=g_SkinView.viewMode==1?0:1;SaveSession();chosen=true;
                     }
                     FinishTabDropdown(skinMenu,chosen,hovered);
                     ImGui::EndPopup();

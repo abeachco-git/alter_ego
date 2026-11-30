@@ -53,13 +53,13 @@ static NavigationSnapshot CaptureNavigation(bool withScroll=true) {
             }else{s.id=g_EquipmentSetSelectedId;s.search=g_EquipmentSetSearch;}
             break;
         }
-        case 2:s.sub=g_SkinActiveTab;s.record=g_SkinSelectedId;
+        case 2:s.sub=g_SkinView.activeTab;s.record=g_SkinView.selectedId;
             if(s.sub==0){
-                s.search=g_SkinSearchFilter;s.skins=g_SkinBrowserFilters;
-                s.first=g_SkinShowOwned;s.other=g_SkinShowUnowned;s.view=g_SkinViewMode;
+                s.search=g_SkinView.search;s.skins=g_SkinView.browserFilters;
+                s.first=g_SkinView.showOwned;s.other=g_SkinView.showUnowned;s.view=g_SkinView.viewMode;
             }else{
-                s.search=g_ShopNavigationQuery;s.skins=g_ShopNavigationFilters;
-                s.category=g_ShopNavigationSource;s.sort=g_ShopNavigationMaxGold;
+                s.search=g_SkinView.shopQuery;s.skins=g_SkinView.shopFilters;
+                s.category=g_SkinView.shopSource;s.sort=g_SkinView.shopMaxGold;
             }
             break;
         case 4:s.id=g_AchView.selectedGroupId;s.record=g_AchView.selectedCatId;s.achievement=g_NavAchievementId;
@@ -148,16 +148,16 @@ static void RestoreNavigation(const NavigationSnapshot& s){
             }else{g_EquipmentSetSelectedId=s.id;g_EquipmentSetSearch=s.search;}
             break;
         }
-        case 2:g_SkinSelectedId=s.record;
+        case 2:g_SkinView.selectedId=s.record;
             if(s.sub==0){
-                g_SkinBrowserFilters=s.skins;g_SkinShowOwned=s.first;g_SkinShowUnowned=s.other;g_SkinViewMode=s.view;
-                snprintf(g_SkinSearchFilter,sizeof(g_SkinSearchFilter),"%s",s.search.c_str());
+                g_SkinView.browserFilters=s.skins;g_SkinView.showOwned=s.first;g_SkinView.showUnowned=s.other;g_SkinView.viewMode=s.view;
+                snprintf(g_SkinView.search,sizeof(g_SkinView.search),"%s",s.search.c_str());
             }else{
-                g_ShopNavigationQuery=s.search;g_ShopNavigationFilters=s.skins;
-                g_ShopNavigationSource=s.category;g_ShopNavigationMaxGold=s.sort;
-                g_ShopNavigationFilterDirty=true;
+                g_SkinView.shopQuery=s.search;g_SkinView.shopFilters=s.skins;
+                g_SkinView.shopSource=s.category;g_SkinView.shopMaxGold=s.sort;
+                g_SkinView.shopFilterDirty=true;
             }
-            g_SkinScrollToSkin=false;break;
+            g_SkinView.scrollToSkin=false;break;
         case 4:{
             const bool changed=g_AchView.selectedCatId!=s.record;
             g_AchView.selectedCatId=s.record;g_AchView.selectedGroupId=s.id;g_NavAchievementId=s.achievement;
@@ -184,8 +184,8 @@ static ImGuiTabItemFlags NavigationTabFlags(int page){
 }
 static void BeginNavigationFrame(){
     if(g_NavRestore&&g_NavRestore->page==2){
-        g_SkinSwitchToBrowser=g_NavRestore->sub==0;
-        g_SkinSwitchToShopping=g_NavRestore->sub==1;
+        g_SkinView.switchToBrowser=g_NavRestore->sub==0;
+        g_SkinView.switchToShopping=g_NavRestore->sub==1;
     }
 }
 static void MoveNavigation(int direction){
@@ -242,8 +242,8 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
         MarkNavigation();ApplyAccountScope(AlterEgo::NativeAccounts::RevealAccount(intent.record,g_SelectedAccountFilter));
         AlterEgo::NativeAccounts::RevealItem(intent.record);g_SwitchToInventory=true;return;
     case Target::Skin:
-        MarkNavigation();g_SkinSelectedId=intent.record;RevealSkinInBrowser(intent.record);
-        g_SkinSwitchToBrowser=true;g_SkinScrollToSkin=true;g_SwitchToSkinventory=true;
+        MarkNavigation();g_SkinView.selectedId=intent.record;RevealSkinInBrowser(g_SkinView,intent.record);
+        g_SkinView.switchToBrowser=true;g_SkinView.scrollToSkin=true;g_SwitchToSkinventory=true;
         if(const auto skin=Skinventory::SkinCache::GetSkin(intent.record))
             Skinventory::WikiImage::RequestImage(intent.record,skin->name,skin->weight_class);
         Skinventory::Commerce::FetchPriceForSkin(intent.record);return;
@@ -351,7 +351,7 @@ static void EndNavigationFrame(){
     if(g_EditorNavigationPage==g_MainTab)g_EditorNavigationPage=-1;
     if(g_NavRestore){
         const auto& s=*g_NavRestore;
-        if(g_MainTab==s.page&&(s.page!=2||g_SkinActiveTab==s.sub)&&(s.page!=0||g_SelectedTab==s.sub)){
+        if(g_MainTab==s.page&&(s.page!=2||g_SkinView.activeTab==s.sub)&&(s.page!=0||g_SelectedTab==s.sub)){
             auto* root=ImGui::GetCurrentWindow();
             for(auto* w:GImGui->Windows)
                 if(w->RootWindow==root&&w->LastFrameActive==ImGui::GetFrameCount()){

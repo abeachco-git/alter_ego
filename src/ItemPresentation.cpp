@@ -11,6 +11,17 @@
 #include "SpecDescriptions.h"
 #include "CatalogPresentation.h"
 
+AlterEgo::EntityMenu::Entity ItemMenuEntity(const char* role,uint32_t id,const std::string& stored){
+    const auto info=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
+    const auto name=info&&!info->name.empty()?info->name:stored;
+    const auto link=AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,id);
+    return {name.empty()&&!link.empty()?std::string(role)+" #"+std::to_string(id):std::string(role),name,link};
+}
+void RenderMenuEntityCopy(const AlterEgo::EntityMenu::Entity& entity){
+    CopyNameMenuItem(entity.name);
+    CopyNativeLinkMenuItem(entity.link);
+}
+
 // GW2 rarity colors
 ImVec4 GetRarityColor(const std::string& rarity) {
     if (rarity == "Legendary")  return ImVec4(0.63f, 0.39f, 0.78f, 1.0f);
