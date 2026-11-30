@@ -1,5 +1,7 @@
 # Regression testing
 
+Native regression suites link the same `ae_data_core` static target used by the runtime and seed tool. The independent `persistence.public_seed_items` CTest case runs `ae_public_seed_regression`, which links the same seed command implementation as `ae_public_seed_items` without including tests in the production executable. For seed-only verification build both targets; default native builds still verify all suites pending dependency-aware CI separation. No live acquisition is needed for synthetic verification.
+
 ### Storage Rev 1 — required regression coverage
 
 The provisional baseline is verified by Windows build #1083 and the independent offline seed workflow #48 on the same implementation commit (see [development status](development-status.md)). The following matrix consolidates the required invariants from the existing native suites and portable seed fixture; exact coverage is determined by the tests themselves. Historical build-by-build corrections are in [Git history](https://github.com/abeachco-git/alter_ego/blob/41d7246cd9f6eeb0dc59712b850670f6f165ef52/docs/regression-testing.md), not ongoing test tasks.

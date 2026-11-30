@@ -58,7 +58,7 @@ set(AE_PRODUCT_VERSION "${PROJECT_VERSION}-dev")
 configure_file(src/BuildInfo.cpp.in "${CMAKE_BINARY_DIR}/BuildInfo.cpp" @ONLY)
 configure_file(src/BuildVersion.rc.in "${CMAKE_BINARY_DIR}/BuildVersion.rc" @ONLY)
 message(STATUS "Alter Ego file version: ${AE_FILE_VERSION}; commit: ${AE_BUILD_COMMIT}; attempt: ${AE_BUILD_ATTEMPT}")
-include(cmake/SQLite.cmake)
+include(cmake/DataCore.cmake)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -117,11 +117,8 @@ set(SOURCES
     "${EMBEDDED_ICONS_RC}"
     src/Clears.cpp
     src/GW2API.cpp
-    src/NativeLibrary.cpp
-    src/NativeLibraryStore.cpp
     src/FontManager.cpp
     src/IconManager.cpp
-    src/ChatLink.cpp
     src/HttpClient.cpp
     src/ArenaNetTransport.cpp
     src/NativeAccounts.cpp
@@ -148,7 +145,7 @@ set_target_properties(AlterEgo PROPERTIES
 
 # Link Windows libraries for Win32 and networking
 target_link_libraries(AlterEgo
-    ae_sqlite
+    ae_data_core
     gdi32
     wininet
     advapi32
