@@ -7,6 +7,20 @@ int case_vault_assistance(int, char**) {
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BL8MAAA=]"; }));
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BP8MAAA=]"; }));
     assert(Match("Complete 3 Events","WvW").empty());
+    a=Match("Defeat the Fire Elemental World Boss or Complete 10 Events in Metrica Province","PvE");
+    assert(a.size()==1&&a[0].link=="[&BEcAAAA=]");
+    a=Match("Defeat the Claw of Jormag World Boss","PvE");
+    assert(a.size()==1&&a[0].link=="[&BHoCAAA=]");
+    a=Match("Defeat the Svanir Shaman Chief World Boss","PvE");
+    assert(a.size()==1&&a[0].link=="[&BMIDAAA=]");
+    for(const auto& phase:AlterEgo::WikiEvents::Phases){
+        Destination event(phase.label,"","incorrect duplicate","");
+        assert(event.link==phase.chatlink&&!event.link.empty());
+    }
+    a=Meta("cantha");
+    assert(a[3].link=="[&BKIMAAA=]");
+    a=Meta("castora");
+    assert(a[2].link=="[&BPwPAAA=]");
     assert(Match("Salvage 10 Items","PvE").empty());
     assert(Match("Complete 10 Events in Queensdale","PvE").empty());
     assert(!Match("Gather 25 Crafting Resources","PvE").empty());

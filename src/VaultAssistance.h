@@ -23,6 +23,7 @@ struct Destination {
         const auto snapshot=WikiEvents::Get();
         const auto it=snapshot->timers.find(label);
         if(it!=snapshot->timers.end()){starts=it->second;offset=-1;period=0;}
+        if(const auto* source=WikiEvents::LocationLink(label))link=source;
     }
 };
 using Options = std::vector<Destination>;
@@ -83,26 +84,26 @@ inline Options Gather(bool plants, bool wood, bool ore, bool fish) {
 }
 inline Options Meta(const std::string& t) {
     if (Has(t,"cantha")) return {
-        {"Aetherblade Assault","Seitung Province","[&BGUNAAA=]","Daigo Ward Waypoint; scheduled event chain."},
-        {"Kaineng Blackout","New Kaineng City","[&BBkNAAA=]","Ministry Ward Waypoint; scheduled event chain."},
-        {"Gang War of Echovald","Echovald Wilds","[&BMwMAAA=]","Kropa Waypoint; scheduled event chain."},
-        {"Battle for the Jade Sea","Dragon's End","[&BPEMAAA=]","Frozen Sea Waypoint; battle phase scheduled."},
+        {"Aetherblade Assault","Seitung Province","","Daigo Ward Waypoint; scheduled event chain."},
+        {"Kaineng Blackout","New Kaineng City","","Ministry Ward Waypoint; scheduled event chain."},
+        {"Gang War of Echovald","Echovald Wilds","","Kropa Waypoint; scheduled event chain."},
+        {"Battle for the Jade Sea","Dragon's End","","Battle phase scheduled; arrive early."},
         {"Destroy the Ravenous Wanderer","Gyala Delve","","Map-dependent chain; no fixed start assumed."}};
     if (Has(t,"heart of maguuma")) return {
-        {"Battle in Tarir","Auric Basin","[&BAIIAAA=]","Octovine phase; arrive earlier for preparations."},
-        {"King of the Jungle","Tangled Depths","[&BPUHAAA=]","Ley-Line Confluence Waypoint; Gerent phase."},
-        {"Dragon's Stand","Dragon's Stand","[&BBAIAAA=]","Scheduled map push; arrive early."}};
+        {"Battle in Tarir","Auric Basin","","Octovine phase; arrive earlier for preparations."},
+        {"King of the Jungle","Tangled Depths","","Ley-Line Confluence Waypoint; Gerent phase."},
+        {"Dragon's Stand","Dragon's Stand","","Scheduled map push; arrive early."}};
     if (Has(t,"crystal desert")) return {
-        {"Path to Ascension","Elon Riverlands","[&BFMKAAA=]","Scheduled map meta phase."},
-        {"Maws of Torment","The Desolation","[&BKMKAAA=]","The Darklands Waypoint; scheduled meta phase."},
+        {"Path to Ascension","Elon Riverlands","","Scheduled map meta phase."},
+        {"Maws of Torment","The Desolation","","The Darklands Waypoint; scheduled meta phase."},
         {"Forged with Fire","Domain of Vabbi","","Check the map event chain."}};
     if (Has(t,"horn of maguuma")) return {
-        {"Wizard's Tower","Skywatch Archipelago","[&BOANAAA=]","Unlocking the Wizard's Tower meta; Rata Novus Promenade is a travel starting point."},
+        {"Wizard's Tower","Skywatch Archipelago","","Unlocking the Wizard's Tower meta; scheduled event chain."},
         {"Defense of Amnytas","Amnytas","","Scheduled meta phase."},
         {"The Spider's Lair","Inner Nayos","","Map-dependent chain."}};
     if (Has(t,"janthir")) return {
-        {"Of Mists and Monsters","Janthir Syntri","[&BCoPAAA=]","Stricken Plains Waypoint; travel starting point."},
-        {"A Titanic Voyage","Bava Nisos","[&BGEPAAA=]","Scheduled event chain."}};
+        {"Of Mists and Monsters","Janthir Syntri","","Stricken Plains Waypoint; travel starting point."},
+        {"A Titanic Voyage","Bava Nisos","","Scheduled event chain."}};
     if (Has(t,"castora")) return {
         {"Hammerhart Rumble!","Shipwreck Strand","","Scheduled map meta phase."},
         {"Secrets of the Weald","Starlit Weald","","Scheduled map meta phase."},
@@ -115,17 +116,17 @@ inline Options Match(const std::string& title,const std::string& track) {
     if (!mode.empty() && mode != "pve") return {};
     // Exact/qualified English titles, not inferred rotation or account expansion.
     if (Has(t,"defeat") && Has(t,"world boss")) {
-        if (Has(t,"inquest golem mark ii")) return {{"Inquest Golem Mark II","Mount Maelstrom","[&BNQCAAA=]","Old Sledge Site Waypoint."}};
-        if (Has(t,"claw of jormag")) return {{"Claw of Jormag","Frostgorge Sound","[&BH0CAAA=]","Earthshake Waypoint."}};
-        if (Has(t,"megadestroyer")) return {{"Megadestroyer","Mount Maelstrom","[&BM0CAAA=]","Maelstrom's Waypoint."}};
-        if (Has(t,"shatterer")) return {{"The Shatterer","Blazeridge Steppes","[&BE4DAAA=]","Lowland Burns Waypoint."}};
-        if (Has(t,"great jungle wurm")) return {{"Great Jungle Wurm","Caledon Forest","[&BEEFAAA=]","Scheduled pre-event."}};
-        if (Has(t,"shadow behemoth")) return {{"Shadow Behemoth","Queensdale","[&BPcAAAA=]","Swamplost Haven Waypoint."}};
-        if (Has(t,"svanir shaman")) return {{"Svanir Shaman Chief","Wayfarer Foothills","[&BH4BAAA=]","Vendrake's Homestead Waypoint."}};
-        if (Has(t,"fire elemental")) return {{"Fire Elemental","Metrica Province","[&BEgAAAA=]","Desider Atum Waypoint; travel toward Thaumanova Reactor."}};
+        if (Has(t,"inquest golem mark ii")) return {{"Inquest Golem Mark II","Mount Maelstrom","","Old Sledge Site Waypoint."}};
+        if (Has(t,"claw of jormag")) return {{"Claw of Jormag","Frostgorge Sound","","Earthshake Waypoint."}};
+        if (Has(t,"megadestroyer")) return {{"Megadestroyer","Mount Maelstrom","","Maelstrom's Waypoint."}};
+        if (Has(t,"shatterer")) return {{"The Shatterer","Blazeridge Steppes","","Lowland Burns Waypoint."}};
+        if (Has(t,"great jungle wurm")) return {{"Great Jungle Wurm","Caledon Forest","","Scheduled pre-event."}};
+        if (Has(t,"shadow behemoth")) return {{"Shadow Behemoth","Queensdale","","Swamplost Haven Waypoint."}};
+        if (Has(t,"svanir shaman")) return {{"Svanir Shaman Chief","Wayfarer Foothills","","Travel to the Frozen Maw event chain."}};
+        if (Has(t,"fire elemental")) return {{"Fire Elemental","Metrica Province","","Travel to Thaumanova Reactor from Muridian Waypoint."}};
     }
     if (Has(t,"defeat") && Has(t,"tequatl the sunless"))
-        return {{"Tequatl the Sunless","Sparkfly Fen","[&BNABAAA=]","Splintered Coast Waypoint; arrive early."}};
+        return {{"Tequatl the Sunless","Sparkfly Fen","","Splintered Coast Waypoint; arrive early."}};
     if (Has(t,"meta event") && Has(t,"events in")) {
         auto m = Meta(t);
         if (!m.empty()) return m;

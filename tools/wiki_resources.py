@@ -237,7 +237,7 @@ def parse_events(raw):
     events=obj["events"]
     if not isinstance(events,dict) or len(events)<40:
         raise ValueError("Incomplete event timer")
-    out={}
+    out, links={}, {}
     for group,name,label in EVENT_PHASES:
         event=events[group]
         segments=event["segments"]
@@ -245,6 +245,7 @@ def parse_events(raw):
         if len(matches)!=1:
             raise ValueError("Missing or ambiguous phase: "+label)
         target=matches[0]
+        links[label]=segments[target].get("chatlink", "")
         seq=event["sequences"]
         partial,pattern=seq["partial"],seq["pattern"]
         for step in partial+pattern:
@@ -269,7 +270,8 @@ def parse_events(raw):
                 t+=step["d"]
         out[label]=sorted(set(starts))
     validate("event_timers",out)
-    return out
+    validate_event_links(links)
+    return out, links
 
 def fetch_events():
     page="Widget:Event timer/data.json"
@@ -281,6 +283,17 @@ def fetch_events():
         print(page+": API failed ("+str(exc)[:180]+"); trying raw JSON",flush=True)
     return parse_events(get("/wiki/Widget:Event_timer/data.json?action=raw"))
 
+
+def validate_event_links(links):
+    import base64
+    if not isinstance(links,dict) or set(links)!={phase[2] for phase in EVENT_PHASES}:
+        raise ValueError("Incomplete event link coverage")
+    for label, link in links.items():
+        if not isinstance(link,str) or not re.fullmatch(r"\[&[A-Za-z0-9+/]{7}=\]",link):
+            raise ValueError("Invalid event location link: "+label)
+        wire=base64.b64decode(link[2:-1],validate=True)
+        if len(wire)!=5 or wire[0]!=4 or not int.from_bytes(wire[1:],"little") or base64.b64encode(wire).decode()!=link[2:-1]:
+            raise ValueError("Invalid event location identity: "+label)
 
 def validate(name, value):
     if name == "raid_bounties":
@@ -340,6 +353,8 @@ def load(path):
         raise ValueError("Unknown resource schema")
     for name, entry in obj["datasets"].items():
         validate(name,entry["data"])
+        if name=="event_timers":
+            validate_event_links(entry.get("chatlinks"))
         for key in ("last_attempt","last_success"):
             if type(entry[key]) is not int or entry[key] < 0 or entry[key] > time.time()+300:
                 raise ValueError("Invalid resource timestamp")
@@ -366,7 +381,7 @@ def generate(obj, out):
           "inline constexpr int64_t EmbeddedVerifiedAt = "+str(d["event_timers"]["last_success"])+";\n"
           +"inline constexpr int RuntimeDays = "+str(policy["resources"]["event_timers"]["runtime_interval_days"])+";\n"
           +"inline constexpr Phase Phases[] = {\n"
-          +"\n".join("    {"+",".join(map(q,phase))+"}," for phase in EVENT_PHASES)
+          +"\n".join("    {"+",".join(map(q,[*phase,d["event_timers"]["chatlinks"][phase[2]]]))+"}," for phase in EVENT_PHASES)
           +"\n};\n")
 
 def probe():
@@ -413,8 +428,13 @@ def main():
             entry["last_attempt"]=now
             try:
                 result=refresh(name,entry["data"])
+                if name=="event_timers":
+                    result, links=result
+                    validate_event_links(links)
                 validate(name,result)
                 entry.update(data=result,last_success=now,source="GW2 Wiki (see manifest)")
+                if name=="event_timers":
+                    entry.update(chatlinks=links,chatlink_source="GW2 Wiki Widget:Event timer/data.json")
                 print(name+": LIVE VALIDATED",flush=True)
             except Exception as exc:
                 print(name+": RETAINED LAST-KNOWN-GOOD: "+str(exc)[:300],flush=True)

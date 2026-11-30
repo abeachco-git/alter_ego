@@ -44,7 +44,19 @@ class Resources(unittest.TestCase):
         raw+="\n"+"\n".join("| "+" | ".join(map(str,ids))+" = "+name for name,ids in groups.items())
         self.assertEqual(w.parse_scales(raw),data["scales"])
     def test_event_snapshot(self):
-        events=w.load(w.SEED)["datasets"]["event_timers"]["data"]
+        entry=w.load(w.SEED)["datasets"]["event_timers"]
+        events=entry["data"]
+        links=entry["chatlinks"]
+        self.assertEqual(links["Fire Elemental"],"[&BEcAAAA=]")
+        self.assertEqual(links["Claw of Jormag"],"[&BHoCAAA=]")
+        self.assertEqual(links["Battle for the Jade Sea"],"[&BKIMAAA=]")
+        invalid=copy.deepcopy(links)
+        invalid["Fire Elemental"]="[&BEcAAAB=]"
+        with self.assertRaises(ValueError):
+            w.validate_event_links(invalid)
+        del invalid["Fire Elemental"]
+        with self.assertRaises(ValueError):
+            w.validate_event_links(invalid)
         self.assertEqual(events["Shackles of the Ancients"][0],75)
         self.assertEqual(events["Forged with Fire"][:3],[0,60,120])
         self.assertEqual(len(events["Depths of Cruelty"]),8)

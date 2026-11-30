@@ -13,8 +13,14 @@
 namespace AlterEgo::WikiEvents {
 using Json=nlohmann::json;
 using Timers=std::map<std::string,std::vector<int>>;
-struct Phase {const char* group;const char* name;const char* label;};
+struct Phase {const char* group;const char* name;const char* label;const char* chatlink;};
 #include "WikiEventMetadata.inc"
+// Build-verified event location facts travel with the DLL; runtime timer refresh
+// does not need a new database schema or live location requests.
+inline const char* LocationLink(const std::string& label){
+    for(const auto& phase:Phases)if(label==phase.label)return phase.chatlink;
+    return nullptr;
+}
 struct Snapshot {
     Timers timers;
     int64_t verified=0,attempt=0;
