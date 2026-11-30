@@ -292,6 +292,38 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         std::vector<std::string> args{"--verify",(dir/"public.db").u8string(),(dir/"manifest.json").u8string()};
         args.insert(args.end(),tail.begin(),tail.end());return Invoke(tool,args);
     };
+    // One observation stream produces two independently admitted Rev 1 profiles.
+    build(root/"pair-input",records,additional);
+    const auto pair=root/"pair";
+    const auto pairResult=Invoke(tool,{"--from-observations-pair",observationFile.u8string(),pair.u8string()});
+    Check(pairResult.code==0,pairResult.err);
+    const auto full=pair/"full",standard=pair/"standard";
+    Check(verify(full).code==0&&verify(standard).code==0,"Paired seed verification");
+    const auto fm=Read(full/"manifest.json"),sm=Read(standard/"manifest.json");
+    Check(sm.at("scope")=="public-reference-catalogs-standard"&&fm.at("observations_sha256")==sm.at("observations_sha256"),"Seed profile provenance");
+    Check(pairResult.err.find("20 excluded")!=std::string::npos,"Standard exclusion report");
+    size_t excluded=0;
+    for(const auto& [key,value]:fm.at("coverage").items()){
+        const auto& sv=sm.at("coverage").at(key);
+        if(sv==Json{{"excluded",true}})++excluded;
+        else Check(sv==value,"Base coverage drift: "+key);
+    }
+    Check(excluded==20,"Standard catalog exclusion count");
+    {
+        Sql f(full/"public.db"),sdb(standard/"public.db");
+        Check(sdb.Rows("SELECT count(*) FROM public_additional_snapshots")==Json::parse("[[0]]")&&
+              sdb.Rows("SELECT count(*) FROM public_additional_definitions")==Json::parse("[[0]]")&&
+              sdb.Rows("SELECT count(*) FROM public_additional_values")==Json::parse("[[0]]"),"Standard additional rows retained");
+        for(const auto* sql:{"SELECT * FROM sqlite_schema ORDER BY name","SELECT * FROM reference_items ORDER BY id","SELECT * FROM reference_skills ORDER BY id","SELECT * FROM achievement_definitions ORDER BY id"})
+            Check(f.Rows(sql)==sdb.Rows(sql),"Paired base/schema parity");
+    }
+    const auto falseStandard=root/"false-standard";fs::copy(full,falseStandard,fs::copy_options::recursive);
+    auto mislabeled=sm;mislabeled["sha256"]=fm.at("sha256");mislabeled["bytes"]=fm.at("bytes");
+    Write(falseStandard/"manifest.json",mislabeled.dump());
+    Check(verify(falseStandard).code!=0,"Excluded rows admitted");
+    const auto pairSource=standard/"public.db";
+    const auto pairMerge=Invoke(tool,{"--merge-base-selftest",pairSource.u8string(),(standard/"manifest.json").u8string(),root.u8string()});
+    Check(pairMerge.code==0,pairMerge.err);
     size_t n=0;
     for(const auto& mutation:fixture.at("hostile")){
         const auto sql=mutation.get<std::string>();const auto dest=root/("hostile"+std::to_string(n++));

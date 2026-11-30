@@ -40,8 +40,11 @@ jobs:
       - name: Generate and verify live candidate (no upload)
         if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]'))
         run: |
-          /usr/bin/time -v seed-build/ae_public_seed_items --live live-candidate
-          seed-build/ae_public_seed_items --verify live-candidate/public.db live-candidate/manifest.json
+          /usr/bin/time -v seed-build/ae_public_seed_items --live-pair live-candidate
+          for profile in full standard; do
+            seed-build/ae_public_seed_items --verify "live-candidate/$profile/public.db" "live-candidate/$profile/manifest.json"
+            echo "$profile compressed package bytes: $(tar -C "live-candidate/$profile" -czf - public.db manifest.json | wc -c)"
+          done
       - name: Discard non-distributable candidate
         if: always()
         run: rm -rf live-candidate

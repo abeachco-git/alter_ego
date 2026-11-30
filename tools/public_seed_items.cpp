@@ -317,6 +317,10 @@ static int SeedToolMain(int argc,char** argv){
             return 0;
         }
         using namespace AlterEgo::PublicSeed;
+        if(argc==4&&std::string(argv[1])=="--from-observations-pair"){
+            BuildSeedPair(fs::u8path(argv[3]),[&](SeedBuilder& sink){ReadSeedObservations(fs::u8path(argv[2]),sink);});
+            return 0;
+        }
         if(argc==4&&std::string(argv[1])=="--from-observations"){
             BuildCandidate(fs::u8path(argv[3]),[&](SeedBuilder& sink){ReadSeedObservations(fs::u8path(argv[2]),sink);});
             return 0;
@@ -334,16 +338,18 @@ static int SeedToolMain(int argc,char** argv){
             BuildCandidate(fs::u8path(argv[3]),[&](SeedBuilder& sink){AcquireSeed(sink,get,[]{return AlterEgo::Cache::ReferenceSnapshotTime();});});
             return 0;
         }
-        if(argc==3&&std::string(argv[1])=="--live"){
+        if(argc==3&&(std::string(argv[1])=="--live"||std::string(argv[1])=="--live-pair")){
 #ifdef AE_SEED_LIVE_HTTP
             SeedHttp get;
-            BuildCandidate(fs::u8path(argv[2]),[&](SeedBuilder& sink){AcquireSeed(sink,get,[]{return AlterEgo::Cache::ReferenceSnapshotTime();});});
+            auto generate=[&](SeedBuilder& sink){AcquireSeed(sink,get,[]{return AlterEgo::Cache::ReferenceSnapshotTime();});};
+            if(std::string(argv[1])=="--live-pair")BuildSeedPair(fs::u8path(argv[2]),generate);
+            else BuildCandidate(fs::u8path(argv[2]),generate);
             return 0;
 #else
             throw std::runtime_error("Live HTTP transport not built; configure AE_SEED_LIVE_HTTP=ON");
 #endif
         }
-        throw std::runtime_error("usage: ae_public_seed_items --live NEW_DIRECTORY | --from-observations INPUT NEW_DIRECTORY | --verify DB MANIFEST");
+        throw std::runtime_error("usage: ae_public_seed_items --live[-pair] NEW_DIRECTORY | --from-observations[-pair] INPUT NEW_DIRECTORY | --verify DB MANIFEST");
     }catch(const std::exception& e){std::cerr<<"Seed generation rejected: "<<e.what()<<"\n";return 1;}
 }
 

@@ -223,7 +223,10 @@ inline void VerifyStoredGroupRows(Database::Connection& db,bool complete){
     const auto projected=AchievementNames::ProjectGroupCatalog(stored.at("groups"),categories,complete);
     RequireSeed(projected.at("groups")==stored.at("groups")&&projected.at("categories")==stored.at("categories"),"Invalid stored achievement group/category projection");
 }
-inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
+inline constexpr const char* FullSeedScope="public-reference-catalogs";
+inline constexpr const char* StandardSeedScope="public-reference-catalogs-standard";
+inline bool ExcludedCatalog(const Json& row){return row==Json{{"excluded",true}};}
+inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage,bool standard=false){
     static constexpr std::array<const char*,14> baseKeys{{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups"}};
     RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
     for(const auto* key:baseKeys)RequireSeed(coverage.contains(key),"Missing manifest coverage field");
@@ -318,7 +321,9 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     }
     std::set<std::string> additional;
     for(const auto* dataset:AdditionalCatalog::Datasets){
-        const auto& row=coverage.at(dataset);if(row.is_null())continue;
+        const auto& row=coverage.at(dataset);
+        if(standard){RequireSeed(ExcludedCatalog(row),"Standard seed must exclude additional catalogs");continue;}
+        if(row.is_null())continue;
         ExactKeys(row,{"ids","observed_ids","complete","request_us"});
         const auto expected=AdditionalCatalog::Index(dataset,row.at("ids"));const auto& ids=row.at("observed_ids");
         RequireSeed(ids.is_array()&&row.at("complete").is_boolean(),"Invalid additional coverage");
@@ -445,7 +450,7 @@ inline void VerifyCandidateFile(const std::filesystem::path& file,const std::fil
         RequireSeed(HexDigest(Json(evidence.trustedManifestDigest))&&Digest(body)==evidence.trustedManifestDigest,"Untrusted seed manifest digest");
     const auto m=Untrusted::Parse(body,{maxManifest,6000000,4096,24});
     ExactKeys(m,{"format","scope","release_eligible","source","language","sha256","bytes","observations_sha256","coverage","profession_schema"});
-    RequireSeed(m.at("format").is_number_integer()&&m.at("format")==1&&m.at("scope")=="public-reference-catalogs"&&
+    RequireSeed(m.at("format").is_number_integer()&&m.at("format")==1&&(m.at("scope")==FullSeedScope||m.at("scope")==StandardSeedScope)&&
         m.at("release_eligible")==false&&m.at("source")=="https://api.guildwars2.com"&&m.at("language")=="en"&&
         m.at("profession_schema")==ProfessionMetadata::Schema&&m.at("bytes").is_number_unsigned()&&m.at("bytes")==fs::file_size(file)&&
         HexDigest(m.at("sha256"))&&HexDigest(m.at("observations_sha256")),"Invalid seed manifest envelope");
@@ -463,7 +468,7 @@ inline void VerifyCandidateFile(const std::filesystem::path& file,const std::fil
     cancel.Checkpoint();VerifyExactSchema(db);
     cancel.Checkpoint();db.Verify();
     cancel.Checkpoint();VerifyLocalExclusions(db);
-    cancel.Checkpoint();VerifySeedCoverage(db,m.at("coverage"));
+    cancel.Checkpoint();VerifySeedCoverage(db,m.at("coverage"),m.at("scope")==StandardSeedScope);
     cancel.Checkpoint();
     // Detect unexpected modification while validating the staged input.
     RequireSeed(RegularSeedFile(file,maxDb)&&DigestFile(file,bytes,maxDb,cancel)==expectedDigest,"Seed changed during validation");

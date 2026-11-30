@@ -163,9 +163,10 @@ inline void ReadSeedObservations(const fs::path& input,SeedBuilder& sink){
 // Report only verified manifest evidence, not raw payloads or private data.
 // A structurally valid partial candidate is not a complete catalog.
 inline void ReportCoverage(std::ostream& out,const Json& coverage){
-    size_t complete=0,partial=0,unavailable=0;
+    size_t complete=0,partial=0,unavailable=0,excluded=0;
     for(const auto& [key,entry]:coverage.items()){
         out<<"Seed coverage "<<key<<": ";
+        if(ExcludedCatalog(entry)){++excluded;out<<"excluded\n";continue;}
         if(entry.is_null()){++unavailable;out<<"unavailable\n";continue;}
         const bool full=entry.at("complete").get<bool>();
         if(full)++complete;else ++partial;
@@ -177,10 +178,12 @@ inline void ReportCoverage(std::ostream& out,const Json& coverage){
         }
         out<<(full?" complete":" partial")<<"\n";
     }
-    out<<"Seed catalog totals: "<<complete<<" complete, "<<partial<<" partial, "<<unavailable<<" unavailable\n";
+    out<<"Seed catalog totals: "<<complete<<" complete, "<<partial<<" partial, "<<unavailable<<" unavailable";
+    if(excluded)out<<", "<<excluded<<" excluded";
+    out<<"\n";
 }
-template<class Generate>
-void BuildCandidate(const fs::path& output,Generate generate){
+template<class Produce>
+void StageSeedOutput(const fs::path& output,Produce produce){
     RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
     const auto parent=fs::absolute(output).parent_path();
     fs::path stage;
@@ -190,21 +193,74 @@ void BuildCandidate(const fs::path& output,Generate generate){
     }
     RequireSeed(!stage.empty(),"Cannot create private seed stage");
     struct Cleanup{fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{stage};
+    produce(stage);
+    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
+    fs::rename(stage,output);
+}
+inline void ReportSeedStorage(const fs::path& file){
+    Database::Connection db(file.u8string(),Database::Connection::OpenMode::ReadOnly);
+    std::cerr<<"SQLite page bytes: "<<db.Scalar("PRAGMA page_count")*db.Scalar("PRAGMA page_size")<<"\n";
+    // dbstat is optional in SQLite builds; actual compacted file size is authoritative.
+    if(sqlite3_compileoption_used("ENABLE_DBSTAT_VTAB"))try{
+        auto q=db.Prepare("SELECT name,sum(pgsize) FROM dbstat GROUP BY name ORDER BY sum(pgsize) DESC,name");
+        while(q.Step())std::cerr<<"Seed storage "<<q.Text(0)<<": "<<q.Integer(1)<<" bytes\n";
+    }catch(const std::exception& e){std::cerr<<"SQLite dbstat unavailable: "<<e.what()<<"\n";}
+    else std::cerr<<"SQLite dbstat unavailable in this build\n";
+}
+inline void WriteVerifiedSeedManifest(const fs::path& stage,Json m){
     const auto db=stage/"public.db",manifest=stage/"manifest.json";
-    Json evidence;
-    {SeedBuilder sink(db);generate(sink);evidence=sink.Finish();}
     RequireSeed(RegularSeedFile(db,MaxSeedDatabaseBytes),"Invalid standalone seed size");
     RequireStandaloneSeedFile(db);
     const auto bytes=fs::file_size(db);
-    Json m={{"format",1},{"scope","public-reference-catalogs"},{"release_eligible",false},
-        {"source","https://api.guildwars2.com"},{"language","en"},{"sha256",DigestFile(db,bytes,MaxSeedDatabaseBytes)},
-        {"bytes",bytes},{"observations_sha256",evidence.at("observations_sha256")},
-        {"coverage",evidence.at("coverage")},{"profession_schema",ProfessionMetadata::Schema}};
+    m["sha256"]=DigestFile(db,bytes,MaxSeedDatabaseBytes);m["bytes"]=bytes;
     {std::ofstream out(manifest,std::ios::binary);out<<m.dump(2)<<"\n";out.close();RequireSeed(bool(out),"Cannot write manifest");}
     VerifyCandidateFile(db,manifest);
-    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
-    fs::rename(stage,output);
     ReportCoverage(std::cerr,m.at("coverage"));
     std::cerr<<"Verified candidate SHA-256: "<<m.at("sha256")<<"\nVerified standalone bytes: "<<bytes<<"\n";
+    ReportSeedStorage(db);
+}
+template<class Generate>
+void BuildCandidate(const fs::path& output,Generate generate){
+    StageSeedOutput(output,[&](const fs::path& stage){
+        const auto db=stage/"public.db";
+        Json evidence;
+        {SeedBuilder sink(db);generate(sink);evidence=sink.Finish();}
+        {Database::Connection compact(db.u8string(),Database::Connection::OpenMode::Existing);compact.Exec("VACUUM");}
+        WriteVerifiedSeedManifest(stage,{{"format",1},{"scope",FullSeedScope},{"release_eligible",false},
+            {"source","https://api.guildwars2.com"},{"language","en"},
+            {"observations_sha256",evidence.at("observations_sha256")},{"coverage",evidence.at("coverage")},
+            {"profession_schema",ProfessionMetadata::Schema}});
+    });
+}
+// Only a verified, freshly generated full candidate is used here. Keep the
+// exact same schema and all base records; cascading deletion removes only
+// the 20 currently inactive additional datasets. No second API scan.
+inline void DeriveStandardSeed(const fs::path& full,const fs::path& output){
+    StageSeedOutput(output,[&](const fs::path& stage){
+        const auto source=full/"public.db",sourceManifest=full/"manifest.json",db=stage/"public.db";
+        VerifyCandidateFile(source,sourceManifest);
+        std::ifstream in(sourceManifest,std::ios::binary);
+        const std::string body((std::istreambuf_iterator<char>(in)),{});
+        auto m=Untrusted::Parse(body,{MaxSeedManifestBytes,6000000,4096,24});
+        RequireSeed(m.at("scope")==FullSeedScope,"Standard seed requires a full-profile candidate");
+        fs::copy_file(source,db);
+        {
+            Database::Connection slim(db.u8string(),Database::Connection::OpenMode::Existing);
+            {Database::Transaction tx(slim);slim.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
+            slim.Exec("VACUUM");slim.Verify();
+        }
+        m["scope"]=StandardSeedScope;
+        for(const auto* key:AdditionalCatalog::Datasets)m["coverage"][key]={{"excluded",true}};
+        WriteVerifiedSeedManifest(stage,std::move(m));
+    });
+}
+template<class Generate>
+void BuildSeedPair(const fs::path& output,Generate generate){
+    StageSeedOutput(output,[&](const fs::path& stage){
+        BuildCandidate(stage/"full",generate);
+        DeriveStandardSeed(stage/"full",stage/"standard");
+        std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/"public.db")
+            <<", standard "<<fs::file_size(stage/"standard"/"public.db")<<"\n";
+    });
 }
 }
