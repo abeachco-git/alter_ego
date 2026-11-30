@@ -1,10 +1,14 @@
 # Roadmap — outstanding work
 
-Storage Rev 1 is the current verified offline baseline, not yet the final schema freeze. Keep schema version 1 pending explicit owner approval of finalization. The authorized non-publishing development live seed scan was rejected; investigate the specific endpoint before another full scan. No publication or additional unqualified endpoint activation is authorized. Preserve the existing six-owner architecture, durability, compatibility and retrieval policies. [Architecture](architecture.md) owns established behavior, [development status](development-status.md) owns acceptance and optional measurements, and the [release checklist](release-checklist.md) owns release gates.
+Storage Rev 1 is the current verified offline baseline, not yet the final schema freeze. Keep schema version 1 pending explicit owner approval of finalization. The earlier non-publishing live scan was rejected; mount duplicates are now handled offline. Finish the remaining resilience cases before another full scan. No publication or additional unqualified endpoint activation is authorized. Preserve the existing six-owner architecture, durability, compatibility and retrieval policies. [Architecture](architecture.md) owns established behavior, [development status](development-status.md) owns acceptance and optional measurements, and the [release checklist](release-checklist.md) owns release gates.
 
 ## Remaining work
 
 Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove resolved items, and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
+
+**Approved remaining work — public catalog resilience**
+
+- [ ] Handle unavailable opening bulk indexes, including the Commerce market index, without losing independent seed datasets; preserve exact manifest/row coverage and avoid claiming complete mappings. Handle partial achievement group/category coverage without fabricating missing references or replacing prior valid data. Verify runtime legend invocation retrieval preserves independently qualified records when another invocation is missing. Extend the native replay fixtures for these remaining failure cases before another full live scan. No added database integrity constraints, schema revision increase, new endpoint activation or automatic seed download.
 
 **Approved remaining work — presentation and compatibility**
 
