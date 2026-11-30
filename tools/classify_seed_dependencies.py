@@ -63,11 +63,29 @@ def docs_only(path):
 def dependency_paths(entry, root, generated_root=None):
     cwd = Path(entry['directory'])
     args = entry.get('arguments') or shlex.split(entry['command'])
-    # Fresh native GCC/Clang CMake commands; never execute shell commands.
+    # CMake's Windows Makefiles can use generated include response files.
+    # Expand only files inside the newly configured build directory, never
+    # arbitrary repository/user response files or nested response options.
+    if generated_root is not None:
+        expanded = []
+        for arg in args:
+            if arg.startswith('@'):
+                response = Path(arg[1:])
+                if not response.is_absolute():
+                    response = cwd / response
+                response = response.resolve(strict=True)
+                if not response.is_relative_to(generated_root):
+                    raise ValueError('response file outside configured build')
+                expanded.extend(shlex.split(response.read_text(encoding='utf-8')))
+            else:
+                expanded.append(arg)
+        args = expanded
+    # Fresh CMake compiler commands; never execute shell commands.
     if not args or '-c' not in args or args.count('-o') != 1:
         raise ValueError('unrecognized compile command')
-    if any(x.startswith(('@', '-M', '-Wp,')) for x in args[1:]):
-        raise ValueError('unrecognized dependency/compiler response options')
+    unsupported = [x for x in args[1:] if x.startswith(('@', '-M', '-Wp,'))]
+    if unsupported:
+        raise ValueError(f'unrecognized dependency/compiler options for {entry["file"]}: {unsupported}')
     out = args.index('-o')
     args = args[:out] + args[out+2:]
     args.remove('-c')
