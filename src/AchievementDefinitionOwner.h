@@ -5,6 +5,7 @@
 #include "AchievementNamesCore.h"
 #include "AutoRefreshPolicy.h"
 #include "AchievementDefinitionCore.h"
+#include "PublicSourceRows.h"
 #include "BackgroundWorkers.h"
 #include "HttpClient.h"
 #include "RefreshEngine.h"
@@ -81,33 +82,36 @@ inline void Fetch(const Plan& plan,const std::shared_ptr<RefreshEngine::IdBatch>
         const auto stamp=Cache::ReferenceSnapshotTime();
         const auto reply=send("https://api.guildwars2.com/v2/achievements?ids="+idStr);
         Background::Checkpoint();
-        bool committed=false;
+        std::set<uint32_t> committed;
         try{
             if(reply.status_code!=200)throw std::runtime_error("Achievement HTTP failure");
             const auto raw=Untrusted::Parse(reply.body,Untrusted::PublicApi);
-            AchievementNames::ValidateBatch(batch,raw);
+            const std::set<uint32_t> expected(batch.begin(),batch.end());
+            auto normalized=PublicSource::Normalize("achievements",&expected,raw,AchievementNames::Id,[](const Json& row){(void)ParseApi(row);return row;});
             Json rows=Json::object();
             std::unordered_map<uint32_t,Ptr> parsed;
-            for(const auto& row:raw){
+            for(const auto& row:normalized.rows){
                 auto d=std::make_shared<const Definition>(ParseApi(row));
                 rows[std::to_string(d->id)]=EncodeObservation(*d,row);parsed.emplace(d->id,d);
             }
             std::lock_guard<std::mutex> publication(s.publication);
             Background::Checkpoint();
             Json accepted=Json::object();
-            if(Cache::WriteAchievementObservations(s.root,rows,stamp,accepted)){
+            if(!rows.empty()&&Cache::WriteAchievementObservations(s.root,rows,stamp,accepted)){
                 for(const auto& [key,row]:accepted.items()){
                     (void)key;const auto id=AchievementNames::Id(row.at("id"));const auto def=parsed.at(id);
                     {std::lock_guard<std::mutex> lock(s.mutex);s.records[id]={def,stamp};}
                     if(s.publish)s.publish(def);
                 }
-                committed=true;
+                for(const auto& [id,def]:parsed){(void)def;committed.insert(id);}
             }
         }catch(const Background::Cancelled&){throw;}catch(...){}
         Background::Checkpoint();
         // Only an actual failed transport attempt imposes ordinary cooldown.
-        if(!committed&&reply.attempted)claim->MarkAttempted(batch.begin(),batch.end());
-        claim->ReleaseIds(batch.begin(),batch.end(),committed);
+        std::vector<uint32_t> failed;for(auto id:batch)if(!committed.count(id))failed.push_back(id);
+        if(reply.attempted)claim->MarkAttempted(failed.begin(),failed.end());
+        claim->ReleaseIds(committed.begin(),committed.end(),true);
+        claim->ReleaseIds(failed.begin(),failed.end(),false);
         if(end<claim->ids.size())Background::Pause(std::chrono::milliseconds(200));
     }
 }

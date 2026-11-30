@@ -1423,28 +1423,24 @@ namespace AlterEgo {
         Background::Workers().Launch([root,manual]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             PublicCatalog::DatasetAttempt attempt(root,"public_stats");
+            const std::string path="/v2/itemstats";
+            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,PublicCatalog::Id);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto raw=PublicCatalog::Fetch("/v2/itemstats?ids=all");
-            if(!raw.is_array()||raw.size()<50)throw std::runtime_error("Incomplete item stats");
-            std::set<uint32_t> seen;
-            json rows=json::array();
-            for(const auto& r:raw){
-                auto row=ReferenceObservation(Cache::ReferenceDataset::ItemStats,r);
-                if(!seen.insert(Cache::ReferenceId(row.at("id"))).second)throw std::runtime_error("Duplicate item stat");
-                rows.push_back(std::move(row));
-            }
-            if(rows.size()<50)throw std::runtime_error("Incomplete item stats");
+            auto normalized=PublicSource::Normalize("itemstats",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all"),
+                PublicCatalog::Id,[](const json& row){return ReferenceObservation(Cache::ReferenceDataset::ItemStats,row);});
+            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,PublicCatalog::Id);
+            auto& rows=normalized.rows;
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
             Background::Checkpoint();auto accepted=json::array();
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
-                accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::ItemStats,rows,requestStamp);
-                PublicCatalog::Mark(db,"public_stats",PublicCatalog::Now());tx.Commit();PublicCatalog::Publish(db);
+                if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::ItemStats,rows,requestStamp);
+                PublicCatalog::CatalogReadiness(db,"public_stats",requestStamp/1000000,complete);tx.Commit();PublicCatalog::Publish(db);
             });
             AdoptReferenceObservations(static_cast<int>(Cache::ReferenceDataset::ItemStats),accepted);
             attempt.Finish();
-            PublicCatalog::EndDataset("public_stats",true);
+            PublicCatalog::EndDataset("public_stats",complete);
         },[]{PublicCatalog::EndDataset("public_stats",false);});
     }
 
@@ -1599,8 +1595,7 @@ namespace AlterEgo {
         // silently become a completed discovery because a tooltip is cooling down.
         auto job=ItemMetadata::Admit(ids,incremental?ItemMetadata::Demand::Discovery:ItemMetadata::Demand::InitialDiscovery,true);
         FetchOwnedItems(*job);auto result=ItemMetadata::Await(*job);
-        if(!result.failure.empty())throw std::runtime_error(result.failure);
-        PublicCatalog::ValidateBatch(result.rows,std::set<uint32_t>(ids.begin(),ids.end()));
+        if(result.failure.empty())PublicCatalog::ValidateBatch(result.rows,std::set<uint32_t>(ids.begin(),ids.end()));
         stamps.insert(result.stamps.begin(),result.stamps.end());
         return std::move(result.rows);
     }
@@ -1916,12 +1911,14 @@ namespace AlterEgo {
         Background::Workers().Launch([root,manual]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             PublicCatalog::DatasetAttempt attempt(root,"public_dyes");
+            const std::string path="/v2/colors";
+            auto index=PublicCatalog::TrySourceIndex<uint32_t>(path,Cache::ReferenceId);
             const auto requestStamp=Cache::ReferenceSnapshotTime();
-            auto raw=PublicCatalog::Fetch("/v2/colors?ids=all");
-            if(!raw.is_array()||raw.size()<100)throw std::runtime_error("Incomplete dye catalog");
-            std::map<int,DyeColor> staged;json rows=json::array();
-            for(const auto& r:raw){
-                auto row=DyeObservation(r);
+            auto normalized=PublicSource::Normalize("colors",index?&*index:nullptr,PublicCatalog::Fetch(path+"?ids=all"),
+                Cache::ReferenceId,[](const json& row){return DyeObservation(row);});
+            const bool complete=normalized.complete&&PublicCatalog::StableIndex(path,index,Cache::ReferenceId);
+            std::map<int,DyeColor> staged;auto& rows=normalized.rows;
+            for(const auto& row:rows){
                 DyeColor dc;dc.id=row.at("id").get<int>();dc.name=row.at("name").get<std::string>();
                 auto rgb=[&](const char* key,int& x,int& y,int& z){
                     const auto& a=row.at(key);x=a.at(0).get<int>();y=a.at(1).get<int>();z=a.at(2).get<int>();
@@ -1930,25 +1927,22 @@ namespace AlterEgo {
                 rgb("cloth",dc.cloth_r,dc.cloth_g,dc.cloth_b);
                 rgb("leather",dc.leather_r,dc.leather_g,dc.leather_b);
                 rgb("metal",dc.metal_r,dc.metal_g,dc.metal_b);
-                if(!staged.emplace(dc.id,dc).second)throw std::runtime_error("Duplicate dye");
-                rows.push_back(std::move(row));
+                staged.emplace(dc.id,dc);
             }
             Background::Checkpoint();
             std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
             Background::Checkpoint();auto accepted=json::array();
             PublicCatalog::WithDb(root,[&](auto& db){
                 Database::Transaction tx(db);
-                const json previous=Cache::ReadReferenceRows(db,Cache::ReferenceDataset::Dyes);
-                if(rows.size()<previous.size()*9/10)throw std::runtime_error("Truncated dye catalog");
-                accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::Dyes,rows,requestStamp);
-                PublicCatalog::Mark(db,"public_dyes",PublicCatalog::Now());tx.Commit();PublicCatalog::Publish(db);
+                if(!rows.empty())accepted=Cache::StoreReferenceObservations(db,Cache::ReferenceDataset::Dyes,rows,requestStamp);
+                PublicCatalog::CatalogReadiness(db,"public_dyes",requestStamp/1000000,complete);tx.Commit();PublicCatalog::Publish(db);
             });
             {std::lock_guard<std::mutex> lock(s_mutex);for(const auto& row:accepted){
                 const auto id=row.at("id").get<int>();
                 s_dye_cache[id]=std::make_shared<const DyeColor>(std::move(staged.at(id)));
             }}
             attempt.Finish();
-            PublicCatalog::EndDataset("public_dyes",true);
+            PublicCatalog::EndDataset("public_dyes",complete);
         },[]{PublicCatalog::EndDataset("public_dyes",false);});
     }
 

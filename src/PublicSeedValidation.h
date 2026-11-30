@@ -265,7 +265,7 @@ inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage){
     if(legends.is_null())MatchStrings(db,"SELECT api_id FROM public_legends",{});
     else{
         ExactKeys(legends,{"ids","observed_ids","complete","request_us","skill_ids","skills_request_us"});
-        const auto observed=stringCoverage(legends),legendAt=RequestStamp(legends);
+        const auto observed=stringCoverage(legends);const auto legendAt=RequestStamp(legends);
         swaps=SeedIds(legends.at("skill_ids"),false,true);
         if(!swaps.empty()){swapAt=RequestStamp(legends,"skills_request_us");RequireSeed(legendAt<=swapAt,"Invalid independent skill window");}
         else RequireSeed(legends.at("skills_request_us")==0,"Unexpected invocation stamp");

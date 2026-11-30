@@ -399,6 +399,7 @@ namespace Skinventory {
                 tradeable.insert(market.begin(),market.end());
             }
 
+            bool complete=true;std::optional<uint32_t> firstMissing;
             for (size_t i = 0; i < total; i += BATCH_SIZE) {
                 if(PublicCatalog::RetrievalPaused())throw Background::Cancelled{};
                 size_t end = std::min(i + BATCH_SIZE, total);
@@ -417,7 +418,8 @@ namespace Skinventory {
                 json batch;
                 try{batch=GW2API::AcquireCatalogItemBatch(requested,incremental,batchStamps);}
                 catch(const Background::Cancelled&){throw;}
-                catch(const std::exception& e){throw std::runtime_error("Item batch starting at ID "+std::to_string(ids[i])+": "+e.what());}
+                catch(const std::exception&){complete=false;if(!firstMissing)firstMissing=ids[i];continue;}
+                if(batch.size()!=requested.size()){complete=false;if(!firstMissing)firstMissing=ids[i];}
                 diagnostic.stage=PublicCatalog::ItemFailureStage::Projection;
                 try {
                     for (const auto& item : batch) {
@@ -437,6 +439,12 @@ namespace Skinventory {
                 Background::Checkpoint();
             }
 
+            if(!complete){
+                diagnostic.stage=PublicCatalog::ItemFailureStage::Batch;diagnostic.firstId=firstMissing;
+                if(discover)PublicCatalog::IncompleteCheck(root,"public_item_discovery",PublicCatalog::Now());
+                if(refresh)PublicCatalog::IncompleteCheck(root,"public_upgrades",PublicCatalog::Now());
+                throw std::runtime_error("Partial item acquisition; retained independent observations");
+            }
             // Step 3: Store. A price worker cannot commit against an obsolete mapping.
             std::lock_guard<std::mutex> publication(s_publication_mutex);
             AlterEgo::Background::Checkpoint();

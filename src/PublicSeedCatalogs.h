@@ -69,7 +69,8 @@ public:
             const auto ids=SourceStringIndex(index);
             const auto skillStamp=record.value("skills_request_us",int64_t(0));
             const auto skills=record.value("skills",Json::array());
-            auto observed=PublicSource::Normalize<uint32_t>("legend skills",nullptr,skills,[](const Json& id){return PublicCatalog::Id(id);},
+            std::set<uint32_t> requested;for(const auto& row:rows)try{requested.insert(PublicCatalog::Id(row.at("swap")));}catch(const std::exception&){}
+            auto observed=PublicSource::Normalize("legend skills",&requested,skills,[](const Json& id){return PublicCatalog::Id(id);},
                 [](const Json& row){return ReferenceObservation(Cache::ReferenceDataset::Skills,row);});
             if(!observed.rows.empty()){
                 if(skillStamp<stamp||skillStamp>Cache::ReferenceSnapshotTime()+60000000)throw std::runtime_error("Invalid legend skill timestamp");

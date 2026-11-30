@@ -251,7 +251,7 @@ namespace Skinventory {
     }
 
     // Helper: fetch skin details for a batch of IDs, append to 'out'.
-    static void FetchSkinBatch(const std::vector<uint32_t>& ids,size_t start,size_t end,
+    static bool FetchSkinBatch(const std::vector<uint32_t>& ids,size_t start,size_t end,
                                json& out,AlterEgo::Cache::SkinRequestStamps& stamps){
         using namespace AlterEgo;
         std::string query;
@@ -266,20 +266,13 @@ namespace Skinventory {
         try{batch=Untrusted::Parse(response.body,Untrusted::PublicApi);}
         catch(...){throw std::runtime_error(batchLabel+": invalid JSON");}
         if(!batch.is_array())throw std::runtime_error(batchLabel+": invalid array");
-        std::set<uint32_t> expected(ids.begin()+start,ids.begin()+end);
-        for(const auto& raw:batch){
-            json row;
-            try{row=Cache::SkinObservation(raw);}
-            catch(...){
-                uint32_t id=0;
-                try{id=Cache::ReferenceId(raw.at("id"));}catch(...){}
-                throw std::runtime_error(batchLabel+": invalid metadata for ID "+std::to_string(id));
-            }
+        const std::set<uint32_t> expected(ids.begin()+start,ids.begin()+end);
+        auto normalized=PublicSource::Normalize("skins",&expected,batch,Cache::ReferenceId,[](const json& raw){return Cache::SkinObservation(raw);});
+        for(auto& row:normalized.rows){
             const auto id=row.at("id").get<uint32_t>();
-            if(!expected.erase(id)||!stamps.emplace(id,stamp).second)throw std::runtime_error(batchLabel+": unexpected or duplicate ID "+std::to_string(id));
-            out.push_back(std::move(row));
+            stamps.emplace(id,stamp);out.push_back(std::move(row));
         }
-        if(!expected.empty())throw std::runtime_error(batchLabel+": missing ID "+std::to_string(*expected.begin()));
+        return normalized.complete;
     }
 
     void SkinCache::FetchWorker() {
@@ -298,7 +291,7 @@ namespace Skinventory {
             // Step 2: Fetch skin details in batches of 200
             const size_t BATCH_SIZE = 200;
             size_t total = ids.size();
-            auto fetched=json::array();Cache::SkinRequestStamps stamps;
+            auto fetched=json::array();Cache::SkinRequestStamps stamps;bool complete=true;
 
             for (size_t i = 0; i < total; i += BATCH_SIZE) {
             AlterEgo::Background::Checkpoint();
@@ -307,14 +300,14 @@ namespace Skinventory {
                     std::lock_guard<std::mutex> lock(s_mutex);
                     s_status_message = "Fetching skins " + std::to_string(i) + "/" + std::to_string(total) + "...";
                 }
-                FetchSkinBatch(ids,i,end,fetched,stamps);
+                try{complete=FetchSkinBatch(ids,i,end,fetched,stamps)&&complete;}catch(const std::exception&){complete=false;}
                 Background::Checkpoint(); // Central ArenaNet transport owns pacing.
             }
 
         AlterEgo::Background::Checkpoint();
-            if(fetched.size()!=ids.size())throw std::runtime_error("Incomplete skin catalog");
-
-            if(!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
+            complete=complete&&fetched.size()==ids.size();
+            if(!fetched.empty()&&!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
+            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now());throw std::runtime_error("Partial skin catalog");}
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 s_status_message = "Loaded " + std::to_string(s_skins.size()) + " skins";
@@ -380,18 +373,19 @@ namespace Skinventory {
             }
 
             const size_t BATCH_SIZE = 200;
-            auto fetched=json::array();Cache::SkinRequestStamps stamps;
+            auto fetched=json::array();Cache::SkinRequestStamps stamps;bool complete=true;
             for (size_t i = 0; i < new_ids.size(); i += BATCH_SIZE) {
             AlterEgo::Background::Checkpoint();
                 size_t end = std::min(i + BATCH_SIZE, new_ids.size());
-                FetchSkinBatch(new_ids,i,end,fetched,stamps);
+                try{complete=FetchSkinBatch(new_ids,i,end,fetched,stamps)&&complete;}catch(const std::exception&){complete=false;}
                 Background::Checkpoint(); // Central ArenaNet transport owns pacing.
             }
 
         AlterEgo::Background::Checkpoint();
-            if(fetched.size()!=new_ids.size())throw std::runtime_error("Incomplete skin update");
+            complete=complete&&fetched.size()==new_ids.size();
             // Persist only observations made by this request, not stale copies of existing IDs.
-            if(!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
+            if(!fetched.empty()&&!CommitCatalog(root,fetched,stamps))throw std::runtime_error("Skin persistence failed");
+            if(!complete){PublicCatalog::IncompleteCheck(root,"public_skins",PublicCatalog::Now());throw std::runtime_error("Partial skin update");}
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 s_status_message="Updated: "+std::to_string(s_skins.size())+" skins ("+

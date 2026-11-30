@@ -97,6 +97,22 @@ inline void CommitIncrementalItems(const std::string& root,const std::set<uint32
 inline void CompleteCheck(const std::string& root,const std::string& dataset) {
     WithDb(root,[&](auto& db){Mark(db,dataset,Now());Publish(db);});
 }
+inline void IncompleteCheck(const std::string& root,const std::string& dataset,int64_t stamp){
+    WithDb(root,[&](auto& db){CatalogReadiness(db,dataset,stamp,false);Publish(db);});
+}
+template<class Id,class Identify>
+std::optional<std::set<Id>> TrySourceIndex(const std::string& path,Identify identify){
+    try{
+        const auto raw=Fetch(path);
+        if(!raw.is_array()||raw.empty())return std::nullopt;
+        std::set<Id> ids;for(const auto& value:raw)ids.insert(identify(value));return ids;
+    }catch(const std::exception&){return std::nullopt;}
+}
+template<class Id,class Identify>
+bool StableIndex(const std::string& path,const std::optional<std::set<Id>>& opened,Identify identify){
+    if(!opened)return false;
+    return TrySourceIndex<Id>(path,identify)==opened;
+}
 inline void RefreshVault(const std::string& root,bool manual) {
     if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
     auto old=Get();if(!Due(old->vault,old->vaultAttempt,Now(),manual)||vaultBusy.exchange(true))return;
@@ -104,11 +120,15 @@ inline void RefreshVault(const std::string& root,bool manual) {
     Background::Workers().Launch([root,manual]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_vault");
-        auto rows=ParseObjectives(Fetch("/v2/wizardsvault/objectives?ids=all"));
+        const std::string path="/v2/wizardsvault/objectives";
+        auto index=TrySourceIndex<uint32_t>(path,Id);const auto stamp=Cache::ReferenceSnapshotTime();
+        auto normalized=NormalizeObjectives(Fetch(path+"?ids=all"),index?&*index:nullptr);
+        const bool complete=normalized.complete&&StableIndex(path,index,Id);
+        auto rows=normalized.rows.empty()?std::map<uint32_t,Objective>{}:ParseObjectives(normalized.rows);
         Background::Checkpoint();
-        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreObjectives(db,rows,Now());tx.Commit();Publish(db);});
+        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreObjectives(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
         attempt.Finish();
-        {std::lock_guard<std::mutex> lock(stateMutex);vaultStatus="Up to date";}
+        {std::lock_guard<std::mutex> lock(stateMutex);vaultStatus=complete?"Up to date":"Partial refresh; cached data retained";}
         vaultBusy=false;
     },[]{std::lock_guard<std::mutex> lock(stateMutex);vaultStatus=Background::Workers().Stopping()?"Refresh cancelled":"Refresh failed; cached data retained";vaultBusy=false;});
 }
@@ -134,11 +154,14 @@ inline void RefreshPets(const std::string& root,bool manual=false,bool initialRe
     Background::Workers().Launch([root,manual]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_pets");
-        auto rows=ParsePets(Fetch("/v2/pets?ids=all"));
+        const std::string path="/v2/pets";auto index=TrySourceIndex<uint32_t>(path,Id);const auto stamp=Cache::ReferenceSnapshotTime();
+        auto normalized=NormalizePets(Fetch(path+"?ids=all"),index?&*index:nullptr);
+        const bool complete=normalized.complete&&StableIndex(path,index,Id);
+        auto rows=normalized.rows.empty()?std::vector<Pet>{}:ParsePets(normalized.rows);
         Background::Checkpoint();
-        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StorePets(db,rows,Now());tx.Commit();Publish(db);});
+        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StorePets(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
         attempt.Finish();
-        EndDataset("public_pets",true);
+        EndDataset("public_pets",complete);
     },[]{EndDataset("public_pets",false);});
 }
 inline void RefreshLegends(const std::string& root,bool manual=false,bool initialRequired=false) {
@@ -146,20 +169,24 @@ inline void RefreshLegends(const std::string& root,bool manual=false,bool initia
     Background::Workers().Launch([root,manual]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_legends");
-        auto raw=Fetch(std::string("/v2/legends?ids=all&v=")+LegendSchema);
-        if(!raw.is_array()||raw.empty())throw std::runtime_error("Empty legend API");
+        const std::string path="/v2/legends",version=std::string("&v=")+LegendSchema;
+        auto index=TrySourceIndex<std::string>(path+"?lang=en"+version,SourceStringId);
+        const auto stamp=Cache::ReferenceSnapshotTime();
+        auto raw=Fetch(path+"?ids=all"+version);
+        if(!raw.is_array())throw std::runtime_error("Invalid legend envelope");
         std::set<uint32_t> swaps;
-        for(const auto& row:raw)swaps.insert(Id(row.at("swap")));
+        for(const auto& row:raw)try{swaps.insert(Id(row.at("swap")));}catch(const std::exception&){}
         const std::vector<uint32_t> swapIds(swaps.begin(),swaps.end());
         auto skills=GW2API::AcquireLegendSwapSkills(swapIds,manual);
-        if(skills.size()!=swapIds.size())throw std::runtime_error("Incomplete verified legend swap skills");
-        auto rows=ParseLegends(raw,skills);
+        auto normalized=NormalizeLegends(raw,skills,index?&*index:nullptr);
+        const bool complete=normalized.complete&&skills.size()==swapIds.size()&&StableIndex(path+"?lang=en"+version,index,SourceStringId);
+        auto rows=normalized.rows.empty()?std::vector<Legend>{}:ParseLegends(normalized.rows,skills);
         Background::Checkpoint();
-        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreLegends(db,rows,Now());tx.Commit();Publish(db);});
+        WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);StoreLegends(db,rows,stamp/1000000,complete,stamp);tx.Commit();Publish(db);});
         // Names/icons come from the committed canonical skill projection.
         // Template identity remains the schema-pinned legend code.
         attempt.Finish();
-        EndDataset("public_legends",true);
+        EndDataset("public_legends",complete);
     },[]{EndDataset("public_legends",false);});
 }
 // No caller is registered until the dataset is qualified. Only explicit
