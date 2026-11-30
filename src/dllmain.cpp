@@ -514,38 +514,10 @@ using AlterEgo::AchievementView::AchFrame;
 using AlterEgo::AchievementView::VerifiedAchievementDetails;
 using AlterEgo::AchievementView::AchievementNameContextMenu;
 
-// Achievement tracker state
-static std::vector<AchGroupDef> g_AchGroups;
-static std::unordered_map<uint32_t, AchCategoryDef> g_AchCategories;
-static std::unordered_map<uint32_t, std::shared_ptr<const AchDef>> g_AchDefs;           // cached definitions
-// Optional additional catalogs are seed/cache-only: no live acquisition.
-static std::map<uint32_t,AchRelatedName> g_AchTitleNames,g_AchMiniNames;
-
-static std::vector<uint32_t> g_AchPinned;                        // pinned achievement IDs
-static std::unordered_map<uint32_t, std::string> g_AchNameIndex; // id -> name (for search)
-static std::unordered_map<uint32_t, uint32_t> g_AchIdToCategory; // ach id -> category id
-static std::unordered_set<uint32_t> g_AchHiddenCatIds;          // categories to hide (e.g. Character Adventure Guide)
-
-static AlterEgo::AchievementRuntime::ProgressState g_AchRuntime;
-static std::atomic<bool> g_AchGroupsFetched{false};
-static std::atomic<int64_t> g_AchGroupsCacheFetchedAt{0}; // last successful groups/categories snapshot
-static uint64_t g_AchGroupsGeneration = 0;   // changes after cache load / network refresh
-static std::atomic<bool> g_AchGroupsFetching{false};
-static std::atomic<bool> g_AchNameIndexReady{false};
-static std::atomic<int64_t> g_AchNameIndexVerifiedAt{0}, g_AchNameIndexRetryAt{0};
-static std::atomic<uint64_t> g_AchCatalogGeneration{0};
-static std::mutex g_AchGroupPersistMutex;
-static std::string g_AchNameIndexStatus, g_AchNameIndexError; // guarded by g_AchRuntime.mutex
-static std::atomic<bool> g_AchNameIndexFetching{false};
-static std::string g_AchStatusMsg;
-
+// Achievement catalog, account progress and rendered demand share one runtime owner.
+static AlterEgo::AchievementRuntime::Coordinator g_Achievements;
 static AlterEgo::AchievementView::State g_AchView;
-static std::atomic<bool> g_AchCatFetching{false};      // fetching defs for selected category
-
 static std::string GetAchievementCacheAccount();
-// Render-thread-only navigation demand; public workers never schedule private progress.
-static std::optional<AlterEgo::AchievementNames::CategoryDemand> g_AchCategoryDemand;
-static uint64_t g_AchDemandRevision=0;
 static bool g_AchBrowserRendered=false;
 // Monotonic ms helper for scheduling deferred/backoff queries on the render thread.
 static long long NowMs() {
@@ -553,217 +525,14 @@ static long long NowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// Active special event detection (from /v2/achievements/daily "special" array)
-static std::vector<uint32_t> g_AchActiveMainCatIds;   // main/Historical categories for top of tree
-static std::vector<uint32_t> g_AchActiveDailyCatIds;   // daily categories for top of Daily group
-static std::string g_AchActiveEventName;                // display name for the active event node
-static std::atomic<int64_t> g_AchActiveEventNextCheck{0};
-static std::atomic<bool> g_AchActiveEventFetching{false};
-
-// Festival daily category IDs (hidden from Daily group when their festival is not active)
-static const std::unordered_set<uint32_t> FESTIVAL_DAILY_CAT_IDS = {
-    79,  // Halloween Daily
-    98,  // Wintersday Daily
-    102, // Lunar New Year Dailies
-    162, // Daily Super Adventure Festival
-    201, // Daily Lunar New Year
-    213, // Daily Festival of the Four Winds
-    233, // Daily Dragon Bash
-};
-
-// Festival daily category -> display name + keywords to match Historical categories
-struct FestivalMapping {
-    std::string displayName;
-    std::vector<std::string> keywords;  // match Historical category names
-};
-static const std::unordered_map<uint32_t, FestivalMapping> FESTIVAL_MAPPINGS = {
-    {79,  {"Shadow of the Mad King", {"Mad King", "Halloween", "Lunatic"}}},
-    {98,  {"Wintersday",             {"Wintersday", "Toymaker Tixx", "Winter's Presence"}}},
-    {102, {"Lunar New Year",         {"Lunar New Year"}}},
-    {162, {"Super Adventure Festival",{"Super Adventure Box"}}},
-    {201, {"Lunar New Year",         {"Lunar New Year"}}},
-    {213, {"Festival of the Four Winds", {"Four Winds", "Queen's Gauntlet", "Bazaar"}}},
-    {233, {"Dragon Bash",            {"Dragon Bash"}}},
-};
-
-
-// Categories the in-game client lists under "Bonus Events" but the public API
-// files elsewhere (usually Historical). Force them into Bonus Events for parity.
-// Add new category IDs here as returning bonus events rotate in.
-static const std::unordered_set<uint32_t> BONUS_EVENT_CATEGORY_OVERRIDES = {
-    452, // Roller Beetle Racing
-    401, // World vs. World Rush
-    400, // Player vs. Player Rush
-    447, // April Fools!
-    67,  // Festival of the Four Winds
-    231, // Dragon Bash
-    386, // Dungeon Rush
-    402, // New Hero Jump Start
-    342, // Extra Life Donation Drive
-    // Already in the Bonus Events group per the API (no relocation needed):
-    //   Fractal Rush (393), Fractal Incursion (462), Gnashbash "Birthday" Celebration (473).
-};
-
-// Relocate override categories into the "Bonus Events" group. Caller must hold g_AchRuntime.mutex.
-static void ApplyBonusEventOverrides() {
-    if (BONUS_EVENT_CATEGORY_OVERRIDES.empty()) return;
-    AchGroupDef* bonus = nullptr;
-    for (auto& g : g_AchGroups) {
-        if (g.name == "Bonus Events") { bonus = &g; break; }
-    }
-    if (!bonus) return;
-    for (uint32_t cid : BONUS_EVENT_CATEGORY_OVERRIDES) {
-        // Strip the category out of whatever group the API assigned it to
-        for (auto& g : g_AchGroups) {
-            if (&g == bonus) continue;
-            auto& v = g.categories;
-            v.erase(std::remove(v.begin(), v.end(), cid), v.end());
-        }
-        // Add to Bonus Events (only if the category exists and isn't already there)
-        if (g_AchCategories.count(cid) &&
-            std::find(bonus->categories.begin(), bonus->categories.end(), cid) == bonus->categories.end()) {
-            bonus->categories.push_back(cid);
-        }
-    }
-}
-
-// Maps wiki "Special event" row titles to achievement category IDs.
-// Checked case-insensitively as substrings; list most-specific phrases first.
-static const std::vector<std::pair<std::string, uint32_t>> WIKI_EVENT_CATEGORY_KEYWORDS = {
-    {"roller beetle",        452},
-    {"world vs. world rush", 401}, {"wvw rush", 401},
-    {"player vs. player rush",400}, {"pvp rush", 400},
-    {"dungeon rush",         386},
-    {"fractal incursion",    462},
-    {"fractal rush",         393},
-    {"dragon bash",          231},
-    {"festival of the four winds", 67}, {"four winds", 67},
-    {"april fools",          447},
-    {"world boss rush",      228}, {"boss rush", 228},
-    {"new hero jump start",  402},
-    {"extra life",           342},
-    {"gnashblade",           473}, {"gnashbash", 473},
-};
-
-struct ActiveEventResult { std::string name; uint32_t catId; };
-
-// Lowercase copy for case-insensitive matching.
-static std::string AeToLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c){ return (char)std::tolower(c); });
-    return s;
-}
-
-// Read a single-line wiki template field: "| <key> = <value>" up to end of line.
-// Returns "" if not found. Trims surrounding whitespace.
-static std::string AeWikiField(const std::string& block, const std::string& key) {
-    size_t pos = 0;
-    while ((pos = block.find('|', pos)) != std::string::npos) {
-        size_t lineEnd = block.find('\n', pos);
-        std::string line = block.substr(pos, (lineEnd == std::string::npos ? block.size() : lineEnd) - pos);
-        size_t eq = line.find('=');
-        if (eq != std::string::npos) {
-            std::string name = line.substr(1, eq - 1); // strip leading '|'
-            size_t a = name.find_first_not_of(" \t");
-            size_t b = name.find_last_not_of(" \t");
-            if (a != std::string::npos) name = name.substr(a, b - a + 1);
-            if (AeToLower(name) == AeToLower(key)) {
-                std::string val = line.substr(eq + 1);
-                size_t va = val.find_first_not_of(" \t");
-                size_t vb = val.find_last_not_of(" \t\r");
-                if (va == std::string::npos) return "";
-                return val.substr(va, vb - va + 1);
-            }
-        }
-        pos = (lineEnd == std::string::npos) ? block.size() : lineEnd;
-    }
-    return "";
-}
-
-// Parse "June 30, 2026" -> 20260630. Returns 0 on failure.
-static int AeParseWikiDate(const std::string& s) {
-    static const char* months[] = {"january","february","march","april","may","june",
-        "july","august","september","october","november","december"};
-    std::string low = AeToLower(s);
-    int mon = 0;
-    for (int i = 0; i < 12; ++i) {
-        if (low.rfind(months[i], 0) == 0) { mon = i + 1; break; }
-    }
-    if (!mon) return 0;
-    int day = 0, year = 0;
-    size_t p = low.find_first_of("0123456789");
-    if (p == std::string::npos) return 0;
-    day = std::atoi(low.c_str() + p);
-    size_t comma = low.find(',');
-    if (comma == std::string::npos) return 0;
-    size_t yp = low.find_first_of("0123456789", comma);
-    if (yp == std::string::npos) return 0;
-    year = std::atoi(low.c_str() + yp);
-    if (day < 1 || day > 31 || year < 2012) return 0;
-    return year * 10000 + mon * 100 + day;
-}
-
-// Extract the "== Active events ==" section, find its {{Special event row}} blocks,
-// select the one whose [start,end] window contains today, and map its title to a
-// category ID. Falls back to the first recognised row if dates are unparseable.
-static ActiveEventResult ParseActiveSpecialEvent(const std::string& wikitext, int todayYmd, bool allowUndated) {
-    ActiveEventResult empty{"", 0};
-    size_t h = wikitext.find("== Active events ==");
-    if (h == std::string::npos) return empty;
-    size_t sectionStart = h + 19;
-    size_t sectionEnd = wikitext.find("\n== ", sectionStart);
-    std::string section = wikitext.substr(sectionStart,
-        (sectionEnd == std::string::npos ? wikitext.size() : sectionEnd) - sectionStart);
-
-    const std::string ROW = "{{Special event row";
-    size_t rp = section.find(ROW);
-    if (rp == std::string::npos) return empty; // no active event
-
-    // Return the active row's title even when no keyword matches (catId 0) — the
-    // caller resolves the category by name, since some events (e.g. "Return to X")
-    // only expose their category in the API while they are live.
-    ActiveEventResult firstRow{"", 0};
-    bool haveFirst = false;
-    while (rp != std::string::npos) {
-        size_t next = section.find(ROW, rp + ROW.size());
-        std::string block = section.substr(rp,
-            (next == std::string::npos ? section.size() : next) - rp);
-        rp = next;
-
-        std::string title = AeWikiField(block, "title");
-        if (title.empty()) continue;
-
-        std::string lowTitle = AeToLower(title);
-        uint32_t catId = 0;
-        for (const auto& kv : WIKI_EVENT_CATEGORY_KEYWORDS) {
-            if (lowTitle.find(kv.first) != std::string::npos) { catId = kv.second; break; }
-        }
-
-        ActiveEventResult r{title, catId};
-        int startYmd = AeParseWikiDate(AeWikiField(block, "start date"));
-        int endYmd   = AeParseWikiDate(AeWikiField(block, "end date"));
-        if (allowUndated && !haveFirst && (!startYmd || !endYmd)) { firstRow=r; haveFirst=true; }
-        if (AlterEgo::WikiFreshness::DateMatches(startYmd,endYmd,todayYmd)) {
-            return r; // dated window contains today — definitive
-        }
-    }
-    return firstRow; // only an undated row from a fresh source may be a fallback
-}
-
-
 // Persistence & caching
 
 static bool SaveAchTrackerState();
 static void LoadAchTrackerState();
-static void LoadAchGroupCache();
-static void LoadAchDefCache();
-static void FetchAchGroups(bool manual=false);
 static void TickAutomaticPublicCatalogs();
 static void FetchAchCategoryDefs(uint32_t catId, bool automatic = false);
 static void SendAchProgressQuery(const std::vector<uint32_t>& ids, bool automatic = false,
                                  uint32_t categoryId = 0, const AlterEgo::AchievementNames::CategoryDemand* demand = nullptr);
-static void FetchPinnedAchDefs();
-static void FetchActiveSpecialEvent();
 
 // Character search
 static char g_CharSearchBuf[128] = "";
@@ -1039,7 +808,7 @@ static void OnEvAlertAchievementCompleted(void* eventArgs) {
     const std::string loggedIn = AlterEgo::GW2API::GetCurrentAccountName();
     if (loggedIn.empty())return;
     auto* payload = (AlertUnlockPayload*)eventArgs;
-    g_AchRuntime.ObserveCompleted(loggedIn,payload->ID,g_AchDefs);
+    g_Achievements.ObserveCompleted(loggedIn,payload->ID);
 }
 
 // Build toast notification state
@@ -1874,8 +1643,8 @@ static bool SaveAchTrackerState() {
 
     nlohmann::json j;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        j["pinned"] = g_AchPinned;
+        std::lock_guard<std::recursive_mutex> lock(g_Achievements.progress.mutex);
+        j["pinned"] = g_Achievements.pinned;
         j["popout_visible"] = g_AchView.popoutVisible;
         j["show_completed_steps"] = g_AchView.showCompletedSteps;
         j["hide_empty_cats"] = g_AchView.hideEmptyCats;
@@ -1903,10 +1672,10 @@ static void LoadAchTrackerState() {
     try {
         auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;
         auto j=std::move(*doc);
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_Achievements.progress.mutex);
         if (j.contains("pinned") && j["pinned"].is_array()) {
-            g_AchPinned.clear();
-            for (const auto& id : j["pinned"]) g_AchPinned.push_back(id.get<uint32_t>());
+            g_Achievements.pinned.clear();
+            for (const auto& id : j["pinned"]) g_Achievements.pinned.push_back(id.get<uint32_t>());
         }
         g_AchView.popoutVisible = j.value("popout_visible", false);
         g_AchView.showCompletedSteps = j.value("show_completed_steps", !j.value("show_remaining", true));
@@ -1929,515 +1698,12 @@ static void LoadAchTrackerState() {
     } catch (...) {}
 }
 
-// Persist the validated candidate, never a projection already published to readers.
-static bool SaveAchGroupCache(nlohmann::json snapshot,int64_t epochSecs,bool complete,nlohmann::json& committed) {
-    std::lock_guard<std::mutex> persist(g_AchGroupPersistMutex);
-    snapshot["fetch_time"]=epochSecs;
-    return AlterEgo::Cache::WriteCatalog(AlterEgo::GW2API::GetDataDirectory(),
-        AlterEgo::Cache::AchievementDataset::Groups, snapshot,0,complete,&committed);
-}
-
-static void LoadAchGroupCache() {
-    try {
-        auto snapshot = AlterEgo::Cache::ReadCatalog(AlterEgo::GW2API::GetDataDirectory(), AlterEgo::Cache::AchievementDataset::Groups);
-        if (!snapshot) return;
-        auto& j = *snapshot;
-
-        // Restore the last-known categories immediately, even across the daily
-        // reset. A stale snapshot is usable offline and is refreshed in the
-        // background without blanking the navigation on every launch.
-        const int64_t fetchEpoch = j.value("fetch_time", (int64_t)0);
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        ++g_AchGroupsGeneration;
-
-        if (j.contains("groups") && j["groups"].is_array()) {
-            g_AchGroups.clear();
-            for (const auto& gj : j["groups"]) {
-                AchGroupDef g;
-                g.id = gj.value("id", "");
-                g.name = gj.value("name", "");
-                g.description = gj.value("description", "");
-                g.order = gj.value("order", 0);
-                if (gj.contains("categories") && gj["categories"].is_array()) {
-                    for (const auto& cid : gj["categories"]) g.categories.push_back(cid.get<uint32_t>());
-                }
-                g_AchGroups.push_back(std::move(g));
-            }
-        }
-
-        if (j.contains("categories") && j["categories"].is_object()) {
-            g_AchCategories.clear();
-            for (auto& [key, cj] : j["categories"].items()) {
-                AchCategoryDef c;
-                c.id = cj.value("id", 0u);
-                c.name = cj.value("name", "");
-                c.description = cj.value("description", "");
-                c.order = cj.value("order", 0);
-                c.icon_url = cj.value("icon_url", "");
-                if (cj.contains("achievements") && cj["achievements"].is_array()) {
-                    for (const auto& aid : cj["achievements"]) c.achievements.push_back(aid.get<uint32_t>());
-                }
-                g_AchCategories[c.id] = std::move(c);
-            }
-        }
-
-        // Build reverse lookup
-        g_AchIdToCategory.clear();
-        for (const auto& [catId, cat] : g_AchCategories) {
-            for (uint32_t achId : cat.achievements) {
-                g_AchIdToCategory[achId] = catId;
-            }
-        }
-
-        // Relocate curated bonus-event categories the API misfiles
-        ApplyBonusEventOverrides();
-
-        // Build hidden category set
-        g_AchHiddenCatIds.clear();
-        for (const auto& g : g_AchGroups) {
-            if (g.name == "Character Adventure Guide") {
-                for (uint32_t cid : g.categories) g_AchHiddenCatIds.insert(cid);
-            }
-        }
-
-        if (!g_AchGroups.empty() && !g_AchCategories.empty()) {
-            g_AchGroupsFetched = true;
-            g_AchGroupsCacheFetchedAt = fetchEpoch;
-        }
-    } catch (...) {}
-}
-
-static void LoadAchDefCache() {
-    try {
-        auto snapshot = AlterEgo::Cache::ReadCatalog(AlterEgo::GW2API::GetDataDirectory(), AlterEgo::Cache::AchievementDataset::Definitions);
-        if (!snapshot) return;
-        auto& j = *snapshot;
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        ++g_AchCatalogGeneration;
-        for (auto& [key, dj] : j.items()) {
-            auto d=AlterEgo::AchievementDefinitions::DecodeStored(dj);
-            if (d.id > 0) g_AchDefs[d.id] = std::make_shared<const AchDef>(std::move(d));
-        }
-    } catch (...) {}
-}
-
-static void LoadAchRelatedNames(){
-    using namespace AlterEgo;
-    const auto load=[](const char* dataset,std::map<uint32_t,AchRelatedName>& target){
-        try{
-            const auto saved=AdditionalCatalog::ReadCached(GW2API::GetDataDirectory(),dataset);
-            std::map<uint32_t,AchRelatedName> names;
-            for(const auto& def:saved.definitions){
-                const auto row=AdditionalCatalog::Decode(dataset,def);
-                const auto id=AchievementNames::Id(row.at("id"));
-                AchRelatedName entry;
-                if(row.contains("name")&&row.at("name").is_string())entry.name=row.at("name").get<std::string>();
-                if(row.contains("icon")&&row.at("icon").is_string())entry.icon=row.at("icon").get<std::string>();
-                names.emplace(id,std::move(entry));
-            }
-            target=std::move(names);
-        }catch(...){
-            if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Optional achievement related metadata unavailable");
-        }
-    };
-    load("titles",g_AchTitleNames);load("minis",g_AchMiniNames);
-}
-static void LoadAchNameIndex() {
-    // Reuse existing cached definitions without any network traffic at startup.
-    try {
-        auto snapshot = AlterEgo::Cache::ReadCatalog(AlterEgo::GW2API::GetDataDirectory(), AlterEgo::Cache::AchievementDataset::Names);
-        if (snapshot) {
-            std::unordered_map<uint32_t, std::string> loaded;
-            for (const auto& [key, value] : snapshot->items()) {
-                const auto id = AlterEgo::Cache::CatalogId(key);
-                const auto name = value.get<std::string>();
-                AlterEgo::AchievementNames::ObserveCommittedName(loaded,id,name);
-            }
-            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-            g_AchNameIndex = std::move(loaded);
-            ++g_AchCatalogGeneration;
-        }
-        g_AchNameIndexVerifiedAt = AlterEgo::Cache::ReadNameIndexVerification(AlterEgo::GW2API::GetDataDirectory());
-    } catch (...) {}
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        for (const auto& [id, def] : g_AchDefs) {
-            if (id) g_AchNameIndex.emplace(id, def->name);
-        }
-        g_AchNameIndexReady = !g_AchNameIndex.empty();
-        ++g_AchCatalogGeneration;
-    }
-}
-
-// Only the canonical definition owner publishes committed observations. Every accepted definition also
-// contributes its name to the shared catalog, including pinned/category fetches.
-static void PublishAchDefinition(const std::shared_ptr<const AchDef>& def) {
-    if(!def||!def->id)return;
-    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-    AlterEgo::AchievementNames::ObserveCommittedName(g_AchNameIndex,def->id,def->name);
-    g_AchNameIndexReady=true;
-    g_AchDefs[def->id]=def;
-    ++g_AchCatalogGeneration;
-}
-
-// =========================================================================
-// Achievement Tracker — API Fetch
-// =========================================================================
-
-static void FetchAchGroups(bool manual) {
-    if(!AlterEgo::AutoRefreshPolicy::AllowRequest(manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
-    if (g_AchGroupsFetching.exchange(true)) return;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        g_AchStatusMsg = "Fetching achievement groups...";
-    }
-    AlterEgo::Background::Workers().Launch([manual]() {
-        AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
-        namespace Names = AlterEgo::AchievementNames;
-        const int64_t started = std::time(nullptr);
-        try {
-            const auto get=[](const std::string& path) {
-                AlterEgo::Background::Checkpoint();
-                auto body=Skinventory::HttpClient::Get("https://api.guildwars2.com/v2/achievements/"+path);
-                AlterEgo::Background::Checkpoint();
-                return AlterEgo::Untrusted::Parse(body,AlterEgo::Untrusted::PublicApi);
-            };
-            auto tryGet=[&](const std::string& path){try{return get(path);}catch(const AlterEgo::Background::Cancelled&){throw;}catch(const std::exception&){return nlohmann::json(nullptr);}};
-            const auto groupIds=tryGet("groups");
-            const auto groupRows=tryGet("groups?ids=all");
-            {
-                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-                g_AchStatusMsg = "Fetching achievement categories...";
-            }
-            const auto categoryIds=tryGet("categories");
-            const auto categoryRows=tryGet("categories?ids=all");
-            const auto gi=Names::GroupIndex<std::string>(groupIds,Names::GroupId);
-            const auto ci=Names::GroupIndex<uint32_t>(categoryIds,Names::Id);
-            const bool stable=gi&&ci&&gi==Names::GroupIndex<std::string>(tryGet("groups"),Names::GroupId)&&ci==Names::GroupIndex<uint32_t>(tryGet("categories"),Names::Id);
-            const auto normalized=Names::NormalizeGroupCatalog(groupIds,groupRows,categoryIds,categoryRows,stable);
-            nlohmann::json projected;
-            AlterEgo::Background::Checkpoint();
-            if(!SaveAchGroupCache(normalized.projection,started,normalized.complete,projected))
-                throw std::runtime_error("Could not save achievement group/category cache");
-            std::vector<AchGroupDef> groups;
-            for(const auto& row:projected.at("groups")) {
-                AchGroupDef g;
-                g.id=row.at("id").get<std::string>();
-                g.name=row.at("name").get<std::string>();
-                g.description=row.value("description","");
-                g.order=row.value("order",0);
-                for(const auto& id:row.at("categories")) g.categories.push_back(Names::Id(id));
-                groups.push_back(std::move(g));
-            }
-            std::unordered_map<uint32_t,AchCategoryDef> cats;
-            std::unordered_map<uint32_t,uint32_t> idToCat;
-            for(const auto& row:projected.at("categories")) {
-                AchCategoryDef c;
-                c.id=Names::Id(row.at("id"));
-                c.name=row.at("name").get<std::string>();
-                c.description=row.value("description","");
-                c.order=row.value("order",0);
-                c.icon_url=row.value("icon_url","");
-                for(const auto& id:row.at("achievements")){
-                    const auto achievement=Names::Id(id);
-                    c.achievements.push_back(achievement);
-                    idToCat[achievement]=c.id;
-                }
-                cats.emplace(c.id,std::move(c));
-            }
-            AlterEgo::Background::Checkpoint();
-
-            {
-                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-                g_AchGroups=std::move(groups);
-                g_AchCategories=std::move(cats);
-                g_AchIdToCategory=std::move(idToCat);
-                ApplyBonusEventOverrides();
-                g_AchHiddenCatIds.clear();
-                for(const auto& g:g_AchGroups)
-                    if(g.name=="Character Adventure Guide")
-                        for(uint32_t cid:g.categories) g_AchHiddenCatIds.insert(cid);
-                g_AchGroupsCacheFetchedAt=normalized.complete?started:0;
-                g_AchGroupsFetched=!g_AchGroups.empty()&&!g_AchCategories.empty();
-                ++g_AchGroupsGeneration;
-                g_AchGroupsFetching=false;
-                g_AchStatusMsg=normalized.complete?"":"Achievement group/category refresh incomplete; valid records retained";
-            }
-            FetchActiveSpecialEvent();
-        } catch(const AlterEgo::Background::Cancelled&) {
-            throw;
-        } catch(...) {
-            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-            g_AchStatusMsg="Achievement group/category refresh incomplete; cached catalog retained";
-            g_AchGroupsFetching=false;
-        }
-    }, [] { g_AchGroupsFetching=false; });
-}
-
-static void FetchActiveSpecialEvent() {
-    namespace W=AlterEgo::WikiFreshness;
-    const auto now=static_cast<int64_t>(std::time(nullptr));
-    if(now<g_AchActiveEventNextCheck.load()||g_AchActiveEventFetching.exchange(true))return;
-    g_AchActiveEventNextCheck=now+W::SpecialRetry;
-    AlterEgo::Background::Workers().Launch([]() {
-        const auto now=static_cast<int64_t>(std::time(nullptr));
-        W::Stamp stamp;
-        std::string wikitext;
-        namespace WC=AlterEgo::Cache::Wiki;
-        const auto root=AlterEgo::GW2API::GetDataDirectory();
-        try {
-            auto snapshot=WC::WithDb(root,[&](auto& db){return WC::ReadSpecialEvent(db,now);});
-            stamp=snapshot.stamp;wikitext=std::move(snapshot.body);
-        }catch(...){stamp={};wikitext.clear();}
-        if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&W::Due(stamp,now,W::SpecialInterval,W::SpecialRetry)){
-            stamp.attempt=now;
-            try{WC::WithDb(root,[&](auto& db){WC::MarkSpecialEventAttempt(db,stamp.attempt);});}catch(...){}
-            try{
-                auto response=Skinventory::HttpClient::GetEx(
-                    "https://wiki.guildwars2.com/api.php?action=parse&page=Special_event&prop=wikitext&format=json");
-                if(response.status_code!=200)throw std::runtime_error("Wiki special event HTTP failure");
-                auto j=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
-                const auto& parsed=j.at("parse");
-                auto body=parsed.at("wikitext").at("*").get<std::string>();
-                if(parsed.at("title").get<std::string>()!="Special event"||!W::ValidSpecialBody(body))
-                    throw std::runtime_error("Invalid Wiki special event page");
-                AlterEgo::Background::Checkpoint();
-                wikitext=std::move(body);stamp.success=static_cast<int64_t>(std::time(nullptr));
-                try{WC::WithDb(root,[&](auto& db){WC::StoreSpecialEventVerified(db,{stamp,wikitext});});}catch(...){}
-            }catch(const AlterEgo::Background::Cancelled&){throw;}
-            catch(...){ /* retain last known good, including original success age */ }
-        }
-        const bool fresh=stamp.success>0&&now-stamp.success<W::SpecialInterval;
-        g_AchActiveEventNextCheck=fresh?stamp.success+W::SpecialInterval:
-            std::max(now+int64_t{1},stamp.attempt+W::SpecialRetry);
-        if(wikitext.empty()){g_AchActiveEventFetching=false;return;}
-
-        // Today's date as YYYYMMDD (local time — event windows are day-granular).
-        std::time_t tt = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-        std::tm lt{};
-#ifdef _WIN32
-        localtime_s(&lt, &tt);
-#else
-        lt = *std::localtime(&tt);
-#endif
-        int todayYmd = (lt.tm_year + 1900) * 10000 + (lt.tm_mon + 1) * 100 + lt.tm_mday;
-
-        ActiveEventResult res = ParseActiveSpecialEvent(wikitext, todayYmd, fresh);
-
-        {
-            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-            // Tidy the display name (drop a leading "Bonus Event: ").
-            std::string display = res.name;
-            const std::string pfx = "Bonus Event: ";
-            if (display.rfind(pfx, 0) == 0) display = display.substr(pfx.size());
-
-            uint32_t catId = res.catId;
-            // Fallback: resolve the category by name against the live category set.
-            // Handles events whose category only appears in the API while active
-            // (e.g. "Return to End of Dragons"), and any event the keyword map misses.
-            if (catId == 0 && !display.empty()) {
-                std::string want = AeToLower(display);
-                for (const auto& kv : g_AchCategories) {
-                    if (AeToLower(kv.second.name) == want) { catId = kv.first; break; }
-                }
-            }
-
-            if (display.empty()) {
-                g_AchActiveMainCatIds.clear();
-                g_AchActiveEventName.clear();
-            } else {
-                g_AchActiveEventName = display;
-                if (catId != 0 && g_AchCategories.count(catId))
-                    g_AchActiveMainCatIds = { catId };
-                else
-                    g_AchActiveMainCatIds.clear(); // name-only banner (no tracked category)
-            }
-            g_AchActiveDailyCatIds.clear(); // wiki path drives main category only
-            g_AchActiveEventFetching = false;
-        }
-    }, [] { g_AchActiveEventFetching = false; });
-}
-
-static int64_t AchievementRefreshInterval(){
-    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-    return !g_AchPinned.empty()?AlterEgo::RefreshEngine::ObjectiveSeconds():AlterEgo::RefreshEngine::BrowseSeconds;
-}
-static bool IsAchCategoryRefreshDue(uint32_t catId) {
-    (void)catId;
-    return AlterEgo::NativeProgress::AchievementDue(GetEffectiveAccountName(),
-        g_AchRuntime.cacheSavedAt,AchievementRefreshInterval());
-}
-
-static std::vector<uint32_t> AchCategoryIds(uint32_t catId){
-    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-    const auto it=g_AchCategories.find(catId);
-    return it==g_AchCategories.end()?std::vector<uint32_t>{}:it->second.achievements;
-}
-static void RequestCategoryDefinitions(uint32_t catId,bool manual){
-    namespace Definitions=AlterEgo::AchievementDefinitions;
-    const auto ids=AchCategoryIds(catId);
-    Definitions::Request(ids,manual,manual||AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog),
-        manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
-    g_AchCatFetching=Definitions::Pending(ids);
-}
+// Render-thread adapters resolve the current account and selection explicitly.
 static void FetchAchCategoryDefs(uint32_t catId,bool automatic){
-    const auto account=GetEffectiveAccountName();
-    const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
-    uint64_t catalogRevision;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        if(!g_AchCategories.count(catId))return;
-        catalogRevision=g_AchGroupsGeneration;
-    }
-    g_AchCategoryDemand=AlterEgo::AchievementNames::CategoryDemand{account,credential.generation,++g_AchDemandRevision,catalogRevision,catId,automatic};
-    RequestCategoryDefinitions(catId,!automatic);
+    g_Achievements.FetchAchCategoryDefs(GetEffectiveAccountName,catId,automatic);
 }
-
 static void SendAchProgressQuery(const std::vector<uint32_t>& ids,bool automatic,uint32_t categoryId,const AlterEgo::AchievementNames::CategoryDemand* demand){
-    if(!APIDefs||(automatic&&!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)))return;
-    const std::string account=GetEffectiveAccountName();
-    if(account.empty())return;
-    const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
-    uint64_t generation;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        if(account!=g_AchRuntime.cachedAccount||g_AchRuntime.fetching)return;
-        if(demand&&!demand->Matches(account,credential.generation,g_AchDemandRevision,g_AchGroupsGeneration,g_AchView.selectedCatId))return;
-        if(automatic&&!AlterEgo::NativeProgress::AchievementDue(account,g_AchRuntime.cacheSavedAt,AchievementRefreshInterval()))return;
-        generation=++g_AchRuntime.requestGeneration;g_AchRuntime.fetching=true;g_AchRuntime.queryStartMs=NowMs();
-        if(categoryId)g_AchRuntime.categoryRefreshAt[categoryId]=std::chrono::steady_clock::now();
-    }
-    const auto interval=AchievementRefreshInterval();
-    AlterEgo::Background::Workers().Launch([account,credential,generation,automatic,ids,interval]{
-        auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,!automatic,interval);
-        const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        if(generation!=g_AchRuntime.requestGeneration||g_AchRuntime.cachedAccount!=account)return true;
-        g_AchRuntime.fetching=false;g_AchRuntime.queryStartMs=0;
-        if(AlterEgo::Background::Workers().Stopping())return true;
-        if(!result.snapshot){
-            g_AchRuntime.refreshError=result.error;
-            // Shared broker records failed attempts; the next automatic check respects its cooldown.
-            return true;
-        }
-        std::unordered_map<uint32_t,AchProgress> next;
-        for(const auto& [id,source]:result.snapshot->entries){
-            auto p=source;
-            if(p.done&&p.max>0&&p.current<p.max){
-                auto def=g_AchDefs.find(id);
-                if(def!=g_AchDefs.end()){
-                    const auto& flags=def->second->flags;
-                    if(std::find(flags.begin(),flags.end(),"Repeatable")!=flags.end()&&
-                       std::find(flags.begin(),flags.end(),"Daily")==flags.end()&&
-                       std::find(flags.begin(),flags.end(),"Weekly")==flags.end())p.done=false;
-                }
-            }
-            next.emplace(id,std::move(p));
-        }
-        for(auto it=g_AchRuntime.optimisticTime.begin();it!=g_AchRuntime.optimisticTime.end();){
-            auto old=g_AchRuntime.progress.find(it->first);auto incoming=next.find(it->first);
-            if(old!=g_AchRuntime.progress.end()&&std::chrono::steady_clock::now()-it->second<std::chrono::minutes(10)&&
-               (incoming==next.end()||incoming->second.current<old->second.current)){
-                auto p=old->second;if(incoming!=next.end())p.completed_bits.insert(incoming->second.completed_bits.begin(),incoming->second.completed_bits.end());
-                next[it->first]=std::move(p);++it;
-            }else it=g_AchRuntime.optimisticTime.erase(it);
-        }
-        const auto zero=[&](uint32_t id){if(!next.count(id)){AchProgress p;p.id=id;next.emplace(id,p);}};
-        for(auto id:ids)zero(id);
-        for(const auto& [catId,cat]:g_AchCategories){(void)catId;for(auto id:cat.achievements)zero(id);}
-        for(auto id:g_AchPinned)zero(id);
-        g_AchRuntime.verifiedProgress=result.snapshot;
-        g_AchRuntime.progress=std::move(next);g_AchRuntime.needsInitialFullLoad=false;g_AchRuntime.manualInitialScan=false;
-        g_AchRuntime.cacheSavedAt=result.snapshot->fetchedAt;g_AchRuntime.loadedSnapshotAt=result.snapshot->fetchedAt;
-        g_AchRuntime.lastQuery=std::chrono::steady_clock::now();
-        g_AchRuntime.refreshSuccessUntil=g_AchRuntime.lastQuery+std::chrono::seconds(4);
-        g_AchRuntime.refreshError.clear();++g_AchRuntime.generation;g_AchRuntime.dirty=true;
-        return true;
-        });
-        if(!accepted){std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);if(generation==g_AchRuntime.requestGeneration&&g_AchRuntime.cachedAccount==account){g_AchRuntime.fetching=false;g_AchRuntime.queryStartMs=0;g_AchRuntime.refreshError="Account changed; refresh again.";}}
-    },[generation]{std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);if(generation==g_AchRuntime.requestGeneration){g_AchRuntime.fetching=false;g_AchRuntime.queryStartMs=0;g_AchRuntime.refreshError="Achievement refresh cancelled";}});
-}
-
-static void FinishAchNameIndex(const std::string& error,bool cancelled=false) {
-    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-    g_AchNameIndexStatus.clear();
-    g_AchNameIndexError = error;
-    g_AchNameIndexRetryAt = (cancelled||error.empty()) ? 0 : std::time(nullptr) + AlterEgo::AchievementNames::RetryInterval;
-    g_AchNameIndexFetching = false;
-}
-
-static void FetchAchNameIndex(bool full = false) {
-    if(!AlterEgo::AutoRefreshPolicy::AllowRequest(full,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
-    if (g_AchNameIndexFetching.exchange(true)) return;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        g_AchNameIndexError.clear();
-        g_AchNameIndexStatus = "Checking achievement IDs...";
-    }
-    const auto baseline=full?AlterEgo::AchievementDefinitions::SnapshotStamps():AlterEgo::AchievementDefinitions::Plan{};
-    AlterEgo::Background::Workers().Launch([full,baseline]() {
-        namespace Names=AlterEgo::AchievementNames;
-        namespace Definitions=AlterEgo::AchievementDefinitions;
-        AlterEgo::ApiActivity::ReasonScope reason(full?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
-        bool complete=false;
-        std::string error;
-        size_t planned=0,incompleteBatches=0;
-        try {
-            const auto reply=Skinventory::HttpClient::GetEx("https://api.guildwars2.com/v2/achievements");
-            if(!AlterEgo::PublicSource::ResponseStatus(reply.status_code,false))throw std::runtime_error("Achievement index HTTP "+std::to_string(reply.status_code));
-            const auto ids=Names::ParseIds(AlterEgo::Untrusted::Parse(reply.body,AlterEgo::Untrusted::PublicApi));
-            AlterEgo::Background::Checkpoint();
-            std::vector<uint32_t> pending;
-            {
-                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-                pending=Names::Plan(ids,g_AchNameIndex,full);
-                planned=pending.size();
-                g_AchNameIndexStatus="Retrieving achievement definitions (0/"+std::to_string(pending.size())+")...";
-            }
-            Definitions::Plan fullPlan;
-            if(full)for(auto id:pending){auto it=baseline.find(id);fullPlan.emplace(id,it==baseline.end()?0:it->second);}
-            complete=true;
-            for(size_t start=0;start<pending.size();start+=Names::BatchSize){
-                AlterEgo::Background::Checkpoint();
-                const auto end=std::min(start+Names::BatchSize,pending.size());
-                std::vector<uint32_t> batch(pending.begin()+start,pending.begin()+end);
-                if(!full){
-                    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-                    batch=Names::Plan(batch,g_AchNameIndex,false);
-                }
-                if(!batch.empty()&&(full?Definitions::AcquirePlanned(batch,fullPlan,true):Definitions::Acquire(batch,false,false)).size()!=batch.size()){
-                    complete=false;++incompleteBatches;
-                }
-                {
-                    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-                    g_AchNameIndexStatus="Retrieving achievement definitions ("+std::to_string(end)+"/"+std::to_string(pending.size())+")...";
-                }
-                if(end<pending.size())AlterEgo::Background::Pause(std::chrono::milliseconds(200));
-            }
-        }catch(const AlterEgo::Background::Cancelled&){throw;}
-        catch(const nlohmann::json::exception&){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Invalid achievement index JSON");}
-        catch(const std::exception& e){complete=false;if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo",std::string(e.what()).substr(0,256).c_str());}
-        catch(...){complete=false;}
-        AlterEgo::Background::Checkpoint();
-        if(complete){
-            const int64_t verifiedAt=std::time(nullptr);
-            if(AlterEgo::Cache::VerifyAchievementIdIndex(AlterEgo::GW2API::GetDataDirectory(),verifiedAt))
-                g_AchNameIndexVerifiedAt=std::max(g_AchNameIndexVerifiedAt.load(),verifiedAt);
-            else error="Could not save achievement catalog verification; retry from the Achievements menu.";
-        }else error="Achievement definition check incomplete; cached definitions retained. Retry from the Achievements menu.";
-        const bool paused=!complete&&!AlterEgo::AutoRefreshPolicy::AllowRequest(full,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
-        if(!paused&&!error.empty()&&APIDefs){
-            const auto message=error+" Planned IDs: "+std::to_string(planned)+", incomplete batches: "+std::to_string(incompleteBatches);
-            APIDefs->Log(LOGL_WARNING,"AlterEgo",message.c_str());
-        }
-        FinishAchNameIndex(paused?"Achievement definition check paused; cached definitions retained.":error,paused);
-    }, [] { FinishAchNameIndex("Achievement definition check cancelled; cached definitions retained.",true); });
-}
-static void FetchPinnedAchDefs() {
-    std::vector<uint32_t> ids;
-    {std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);ids=g_AchPinned;}
-    AlterEgo::AchievementDefinitions::Request(ids,false,
-        AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog),AlterEgo::ApiActivity::Reason::Objective);
+    g_Achievements.SendAchProgressQuery(GetEffectiveAccountName,g_AchView.selectedCatId,ids,automatic,categoryId,demand);
 }
 
 // DLL entry point
@@ -11356,8 +10622,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_StorageMaintenancePending=AlterEgo::Storage::MaintenancePending(maintenanceRoot);
     g_StorageMaintenanceMessage.clear();
     AlterEgo::Background::Workers().Open();
-    g_AchActiveEventNextCheck=0;
-    g_AchActiveEventFetching=false;
+    g_Achievements.ResetEventCheck();
     APIDefs = aApi;
     if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
@@ -11415,15 +10680,10 @@ void AddonLoad(AddonAPI_t* aApi) {
     // If native API has not revealed the single-account name yet, the global render
     // poll loads it as soon as that identity becomes available.
     const std::string startupAchAccount = GetAchievementCacheAccount();
-    if (!startupAchAccount.empty()) g_AchRuntime.Load(startupAchAccount);
+    if (!startupAchAccount.empty()) g_Achievements.progress.Load(startupAchAccount);
     SyncCompletionAccountCaches();
     LoadAchTrackerState();
-    LoadAchGroupCache();
-    LoadAchDefCache();
-    LoadAchRelatedNames();
-    LoadAchNameIndex();
-    AlterEgo::AchievementDefinitions::Configure(AlterEgo::GW2API::GetDataDirectory(),g_AchDefs,PublishAchDefinition,
-        [](const std::string& message){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo",message.c_str());});
+    g_Achievements.Restore();
 
     // Dye data loads independently. Profession metadata is now fetched lazily
     // when a relevant view needs it: avoid a burst of nine background HTTP
@@ -11555,8 +10815,8 @@ void AddonUnload() {
 
     // Persist achievement progress before shutting down the data subsystem,
     // including updates received while the Achievements tab was not visible.
-    if (g_AchRuntime.dirty && !g_AchRuntime.cachedAccount.empty())
-        g_AchRuntime.Save(g_AchRuntime.cachedAccount);
+    if (g_Achievements.progress.dirty && !g_Achievements.progress.cachedAccount.empty())
+        g_Achievements.progress.Save(g_Achievements.progress.cachedAccount);
 
     if(!SaveCharacterActivity(true)&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Activity history save incomplete; previously committed history retained.");
@@ -11986,34 +11246,7 @@ static bool RenderChipStrip(const std::vector<std::string>& labels,
 // Achievement Tracker — UI
 // =========================================================================
 
-static AchFrame CaptureAchFrame() {
-    static AlterEgo::RevisionSnapshot<AchCatalogFrame> catalog;
-    static AlterEgo::RevisionSnapshot<AchGroupsFrame> groups;
-    static AlterEgo::RevisionSnapshot<decltype(g_AchRuntime.progress)> progress;
-    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-    AchFrame frame;
-    frame.catalogRevision=g_AchCatalogGeneration.load();
-    frame.groupsRevision=g_AchGroupsGeneration;
-    frame.progressRevision=g_AchRuntime.generation.load();
-    frame.catalog=catalog.Acquire(frame.catalogRevision,[]{
-        AchCatalogFrame next{g_AchDefs,g_AchNameIndex,{}};
-        next.reverseNames.reserve(g_AchNameIndex.size());
-        // Exact-name navigation requires a unique candidate.
-        for(const auto& [id,name]:g_AchNameIndex)
-            if(AlterEgo::AchievementNames::SearchableName(name))AlterEgo::AchievementPresentation::ObserveName(next.reverseNames,name,id);
-        return next;
-    });
-    frame.groups=groups.Acquire(frame.groupsRevision,[]{
-        return AchGroupsFrame{g_AchGroups,g_AchCategories,g_AchIdToCategory,g_AchHiddenCatIds};
-    });
-    frame.progress=progress.Acquire(frame.progressRevision,[]{return g_AchRuntime.progress;});
-    frame.verifiedProgress=g_AchRuntime.verifiedProgress;
-    frame.pinned=g_AchPinned;
-    frame.activeMain=g_AchActiveMainCatIds;
-    frame.activeDaily=g_AchActiveDailyCatIds;
-    frame.activeEvent=g_AchActiveEventName;
-    return frame;
-}
+static AchFrame CaptureAchFrame(){return g_Achievements.CaptureFrame();}
 
 
 // Navigate to a specific achievement: find its category, select it, fetch defs, expand it
@@ -12052,26 +11285,26 @@ void RequestAchievementNavigation(uint32_t achId){
 }
 
 static bool IsAchPinned(uint32_t id) {
-    std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-    return std::find(g_AchPinned.begin(), g_AchPinned.end(), id) != g_AchPinned.end();
+    std::lock_guard<std::recursive_mutex> lock(g_Achievements.progress.mutex);
+    return std::find(g_Achievements.pinned.begin(), g_Achievements.pinned.end(), id) != g_Achievements.pinned.end();
 }
 
 static void ToggleAchPin(uint32_t id) {
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        auto it = std::find(g_AchPinned.begin(), g_AchPinned.end(), id);
-        if (it != g_AchPinned.end()) g_AchPinned.erase(it);
-        else if (g_AchPinned.size() < 20) g_AchPinned.push_back(id);
+        std::lock_guard<std::recursive_mutex> lock(g_Achievements.progress.mutex);
+        auto it = std::find(g_Achievements.pinned.begin(), g_Achievements.pinned.end(), id);
+        if (it != g_Achievements.pinned.end()) g_Achievements.pinned.erase(it);
+        else if (g_Achievements.pinned.size() < 20) g_Achievements.pinned.push_back(id);
     }
     SaveAchTrackerState();
 }
 
 static void MoveAchPin(uint32_t from,uint32_t to) {
     {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        auto a=std::find(g_AchPinned.begin(),g_AchPinned.end(),from);
-        auto b=std::find(g_AchPinned.begin(),g_AchPinned.end(),to);
-        if(a==g_AchPinned.end()||b==g_AchPinned.end()||a==b)return;
+        std::lock_guard<std::recursive_mutex> lock(g_Achievements.progress.mutex);
+        auto a=std::find(g_Achievements.pinned.begin(),g_Achievements.pinned.end(),from);
+        auto b=std::find(g_Achievements.pinned.begin(),g_Achievements.pinned.end(),to);
+        if(a==g_Achievements.pinned.end()||b==g_Achievements.pinned.end()||a==b)return;
         std::iter_swap(a,b);
     }
     SaveAchTrackerState();
@@ -12085,139 +11318,28 @@ static void SelectAchievementCategory(uint32_t category,const std::string& group
     g_AchView.selectedGroupId=group;
     FetchAchCategoryDefs(category,true);
 }
-static void PollAchievementDemand();
-static void ObserveAchievementPopoutDemand(bool demand){
-    static bool hadDemand=false;
-    if(demand){
-        static auto lastDefinitionCheck=std::chrono::steady_clock::time_point{};
-        const auto now=std::chrono::steady_clock::now();
-        if(!hadDemand||now-lastDefinitionCheck>=std::chrono::seconds(2)){
-            lastDefinitionCheck=now;FetchPinnedAchDefs();
-        }
-        PollAchievementDemand();
-    }
-    hadDemand=demand;
-}
-static void RefreshPinnedAchievementProgress(){
-    std::vector<uint32_t> pinnedCopy;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        pinnedCopy=g_AchPinned;
-    }
-    if(!pinnedCopy.empty())SendAchProgressQuery(pinnedCopy);
-}
+static void ObserveAchievementPopoutDemand(bool demand){g_Achievements.ObservePopoutDemand(demand,GetEffectiveAccountName,g_AchView.selectedCatId);}
+static void RefreshPinnedAchievementProgress(){g_Achievements.RefreshPinnedProgress(GetEffectiveAccountName,g_AchView.selectedCatId);}
 
 // Borrow one render-thread view scope; callbacks keep navigation and pin
 // persistence with their existing coordinator and never escape the frame.
 static AlterEgo::AchievementView::Context MakeAchievementViewContext(){
-    return {g_AchView,g_AchTitleNames,g_AchMiniNames,IsAchPinned,ToggleAchPin,
+    return {g_AchView,g_Achievements.TitleNames(),g_Achievements.MiniNames(),IsAchPinned,ToggleAchPin,
         OpenInventoryItem,[](uint32_t id){RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,id));},
-        GetAchievementCacheAccount,g_AchNameIndexReady,g_AchNameIndexFetching,g_AchCatFetching,g_AchRuntime.fetching,
+        GetAchievementCacheAccount,g_Achievements.NameIndexReady(),g_Achievements.NameIndexFetching(),g_Achievements.CategoryFetching(),g_Achievements.progress.fetching,
         SaveAchTrackerState,SelectAchievementCategory,MoveAchPin,ObserveAchievementPopoutDemand,RefreshPinnedAchievementProgress};
 }
 
-// One account-wide tick shared by actual rendered consumers. Never use
-// remembered tab IDs or an empty tracker as evidence of current demand.
-static void PollAchievementDemand() {
-    static auto lastCheck=std::chrono::steady_clock::time_point{};
-    const auto now=std::chrono::steady_clock::now();
-    if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)&&
-       !g_AchRuntime.fetching&&AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready&&
-       now-lastCheck>=std::chrono::seconds(2)){
-        lastCheck=now;
-        if(IsAchCategoryRefreshDue(g_AchView.selectedCatId))SendAchProgressQuery({},true);
-    }
-}
 
 static void RenderAchievements() {
     g_AchBrowserRendered=true;
-    PollAchievementDemand();
-    // Cached groups remain visible immediately on startup. Refresh stale
-    // groups/categories after a daily reset instead of discarding the file.
-    // Back off failed fetches to avoid retrying on every rendered frame.
-    {
-        const int64_t resetEpoch = std::chrono::duration_cast<std::chrono::seconds>(
-            CalcLastDailyReset(std::chrono::system_clock::now())
-                .time_since_epoch()).count();
-        const bool groupsStale = !g_AchGroupsFetched ||
-            g_AchGroupsCacheFetchedAt < resetEpoch;
-        static auto s_lastGroupRefreshAttempt = std::chrono::steady_clock::time_point{};
-        const auto now = std::chrono::steady_clock::now();
-        if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)&&groupsStale && !g_AchGroupsFetching &&
-            (s_lastGroupRefreshAttempt == std::chrono::steady_clock::time_point{} ||
-             now - s_lastGroupRefreshAttempt > std::chrono::minutes(5))) {
-            s_lastGroupRefreshAttempt = now;
-            FetchAchGroups();
-        }
-    }
-    if (!g_AchNameIndexFetching && AlterEgo::AchievementNames::Due(
-            g_AchNameIndexVerifiedAt.load(), std::time(nullptr), g_AchNameIndexRetryAt.load(),
-            AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))) {
-        FetchAchNameIndex();
-    }
-    if (g_AchGroupsFetched && !g_AchActiveEventFetching &&
-        std::time(nullptr)>=g_AchActiveEventNextCheck.load()) {
-        FetchActiveSpecialEvent();
-    }
-
-    // Cache is restored globally on startup/account selection, regardless of
-    // whether this tab is visible. Only schedule the new account's refresh here.
-    if (g_AchRuntime.needRequery && !g_AchRuntime.fetching) {
-        g_AchRuntime.needRequery = false;
-        std::vector<uint32_t> pinnedCopy;
-        {
-            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-            pinnedCopy = g_AchPinned;
-        }
-        if (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements) && !pinnedCopy.empty()) {
-            SendAchProgressQuery(pinnedCopy, true);
-        }
-        // The active category is handled by the 30-minute per-category timer
-        // below, after the pinned query finishes. Do not force a global reload.
-    }
-
-    // Consume only the current rendered browser's demand, never a worker continuation.
-    if(g_AchCategoryDemand&&!g_AchRuntime.fetching){
-        const auto demand=*g_AchCategoryDemand;
-        const auto account=GetEffectiveAccountName();
-        const auto credential=AlterEgo::NativeAccounts::FindLinked(account);
-        uint64_t catalogRevision;
-        {std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);catalogRevision=g_AchGroupsGeneration;}
-        if(!demand.Matches(account,credential.generation,g_AchDemandRevision,catalogRevision,g_AchView.selectedCatId))
-            g_AchCategoryDemand.reset();
-        else{
-            const auto ids=AchCategoryIds(demand.category);
-            if(!AlterEgo::AchievementDefinitions::Pending(ids)){
-                g_AchCategoryDemand.reset();
-                if(!ids.empty()&&(!demand.automatic||IsAchCategoryRefreshDue(demand.category)))
-                    SendAchProgressQuery(ids,demand.automatic,demand.category,&demand);
-            }
-        }
-    }
+    const int64_t resetEpoch=std::chrono::duration_cast<std::chrono::seconds>(CalcLastDailyReset(std::chrono::system_clock::now()).time_since_epoch()).count();
+    g_Achievements.PollBrowser(GetEffectiveAccountName,g_AchView.selectedCatId,resetEpoch);
 
     AlterEgo::UI::SearchField("achievements", "Search achievements...", g_AchView.search);
 
-    if (!g_AchGroupsFetched) return;
-    if(AlterEgo::Search::Words(g_AchView.search).empty()&&g_AchView.selectedCatId){
-        static auto lastDefinitionCheck=std::chrono::steady_clock::time_point{};
-        const auto now=std::chrono::steady_clock::now();
-        if(now-lastDefinitionCheck>=std::chrono::seconds(2)){
-            lastDefinitionCheck=now;RequestCategoryDefinitions(g_AchView.selectedCatId,false);
-        }
-    }else g_AchCatFetching=false;
-
-    // A full native account snapshot needs one request, not one per category.
-    if(g_AchRuntime.needsInitialFullLoad&&!g_AchRuntime.fetching&&!g_AchCatFetching&&
-       (AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Achievements)||g_AchRuntime.manualInitialScan)){
-        static auto lastAttempt=std::chrono::steady_clock::time_point{};
-        static std::string lastAccount;
-        const auto account=GetAchievementCacheAccount();
-        const auto now=std::chrono::steady_clock::now();
-        if(!account.empty()&&(lastAccount!=account||lastAttempt==std::chrono::steady_clock::time_point{}||
-            now-lastAttempt>=std::chrono::seconds(30))){
-            lastAccount=account;lastAttempt=now;SendAchProgressQuery({},!g_AchRuntime.manualInitialScan);
-        }
-    }
+    if(!g_Achievements.GroupsFetched())return;
+    g_Achievements.ObserveBrowserSelection(GetEffectiveAccountName,GetAchievementCacheAccount,g_AchView.selectedCatId,AlterEgo::Search::Words(g_AchView.search).empty());
 
     const auto frame=CaptureAchFrame();
     const auto view=MakeAchievementViewContext();
@@ -12576,19 +11698,13 @@ static void RenderSkinventoryStatusRow() {
 }
 
 static void RenderAchievementsStatusRow() {
-    const bool namesWorking = g_AchNameIndexFetching.load();
-    const bool working = g_AchGroupsFetching || g_AchCatFetching || namesWorking ||
-        g_AchRuntime.fetching;
-    std::string detail, namesError, refreshError;
-    std::chrono::steady_clock::time_point successUntil;
-    int64_t verifiedAt=0;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-        detail = namesWorking ? g_AchNameIndexStatus : g_AchStatusMsg;
-        namesError = g_AchNameIndexError;
-        refreshError=g_AchRuntime.refreshError;successUntil=g_AchRuntime.refreshSuccessUntil;
-        verifiedAt=g_AchRuntime.cacheSavedAt.load();
-    }
+    const auto status=g_Achievements.ReadStatus();
+    const bool working=status.working;
+    std::string detail=status.detail;
+    const auto& namesError=status.namesError;
+    const auto& refreshError=status.refreshError;
+    const auto successUntil=status.successUntil;
+    const auto verifiedAt=status.verifiedAt;
     AlterEgo::RefreshUI::State state = AlterEgo::RefreshUI::State::Ready;
     if (working) {
         state = AlterEgo::RefreshUI::State::Working;
@@ -12603,38 +11719,17 @@ static void RenderAchievementsStatusRow() {
         state = AlterEgo::RefreshUI::State::Success;
         detail = "Refresh complete";
     } else {
-        detail = g_AchGroupsFetched ? "Ready" : "Loading achievement categories...";
+        detail=status.groupsFetched?"Ready":"Loading achievement categories...";
     }
     if (AlterEgo::RefreshUI::Row("achievements", (std::time_t)verifiedAt,
             "achievement progress", state, detail)) {
-        {
-            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-            g_AchRuntime.refreshError.clear();
-            ++g_AchRuntime.requestGeneration;
-            g_AchRuntime.fetching = false; // invalidate a replaced request
-            g_AchRuntime.queryStartMs = 0;
-            g_AchStatusMsg.clear();
-        }
-        // A manual refresh targets the selected category, not every category.
-        // Only rebuild public group definitions if they have never been cached.
-        if (!g_AchGroupsFetched) FetchAchGroups(true);
-        if (g_AchRuntime.needsInitialFullLoad) g_AchRuntime.manualInitialScan = true;
-        if (g_AchView.selectedCatId > 0) {
-            FetchAchCategoryDefs(g_AchView.selectedCatId);
-        } else {
-            std::vector<uint32_t> pinnedCopy;
-            {
-                std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-                pinnedCopy = g_AchPinned;
-            }
-            SendAchProgressQuery(pinnedCopy);
-        }
+        g_Achievements.ManualRefresh(GetEffectiveAccountName,g_AchView.selectedCatId);
     }
 }
 
 
 static void PollAchievementCachePersistence() {
-    g_AchRuntime.PollPersistence(GetAchievementCacheAccount(),g_AchDemandRevision,g_AchCategoryDemand);
+    g_Achievements.PollPersistence(GetAchievementCacheAccount());
 }
 
 // --- Main Render ---
@@ -12797,7 +11892,7 @@ static void ApplyAccountScope(const std::string& account){
     g_SelectedAccountFilter=account;
     if(!account.empty()){
         Skinventory::OwnedSkins::SetAccountName(account);
-        g_ClearsNeedRequery=true;g_VaultNeedRequery=true;g_AchRuntime.needRequery=true;
+        g_ClearsNeedRequery=true;g_VaultNeedRequery=true;g_Achievements.progress.needRequery=true;
     }
 }
 static void RestoreNavigation(const NavigationSnapshot& s){
@@ -12986,8 +12081,7 @@ void AddonRender() {
     struct AchievementDemandFrameEnd{
         ~AchievementDemandFrameEnd(){
             if(!g_AchBrowserRendered){
-                if(g_AchCategoryDemand){++g_AchDemandRevision;g_AchCategoryDemand.reset();}
-                g_AchCatFetching=false;
+                g_Achievements.EndBrowserDemand();
             }
         }
     } achievementDemandFrameEnd;
@@ -13040,20 +12134,7 @@ void AddonRender() {
     SyncCompletionAccountCaches(); // selected-account Clears/Vault snapshots, even with UI hidden
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
 
-    // native API can drop a progress response (or an addon can be reloaded during a
-    // query). Never leave the Achievements Refresh action stuck indefinitely.
-    if (g_AchRuntime.fetching) {
-        const long long started = g_AchRuntime.queryStartMs.load();
-        if (started > 0 && NowMs() - started > 120000) {
-            std::lock_guard<std::recursive_mutex> lock(g_AchRuntime.mutex);
-            if(g_AchRuntime.fetching&&g_AchRuntime.queryStartMs==started){
-                ++g_AchRuntime.requestGeneration;
-                g_AchRuntime.fetching = false;
-                g_AchRuntime.queryStartMs = 0;
-                g_AchStatusMsg = "Achievement progress timed out. Click Refresh to retry.";
-            }
-        }
-    }
+    g_Achievements.PollTimeout();
 
     ThemeGuard themeGuard;
 
@@ -14444,8 +13525,8 @@ void AddonRender() {
                     g_AchView.detailFilters=0;SaveAchTrackerState();chosen=true;
                 }
                 ImGui::Separator();
-                if (ImGui::MenuItem("Refresh Achievement Definitions", nullptr, false, !g_AchNameIndexFetching.load())) {
-                    FetchAchNameIndex(true);
+                if (ImGui::MenuItem("Refresh Achievement Definitions", nullptr, false, !g_Achievements.NameIndexFetching().load())) {
+                    g_Achievements.FetchAchNameIndex(true);
                     chosen = true;
                 }
                 FinishTabDropdown(achievementsMenu, chosen, hovered);
