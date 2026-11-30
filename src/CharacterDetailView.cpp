@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <cstring>
 #include <algorithm>
+#include "imgui.h"
 #include "imgui_internal.h"
 #include "CharacterDetailView.h"
 #include "AddonShared.h"
