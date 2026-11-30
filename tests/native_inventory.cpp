@@ -11,6 +11,7 @@
 #include "../src/CharacterActivityStore.h"
 #include "../src/NativeInventoryStore.h"
 #include "../src/InventoryPhysicalCore.h"
+#include "../src/InventorySearchCore.h"
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
 #include "../src/CharacterOrderStore.h"
@@ -27,6 +28,40 @@
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
+    {
+        Projection p;
+        Row row;row.slot.account="a";row.slot.character="Hero";row.slot.scope="Bags";row.slot.id=42;
+        row.slot.count=2;row.slot.binding=Binding::Unbound;row.name="Item";
+        p.rows.push_back(row);p.flags[42].known=true;
+        row.slot.account="g";row.slot.character.clear();row.slot.scope="Guild bank";row.slot.count=5;
+        p.guilds["g"].rows.push_back(row);
+        WalletRow w;w.account="a";w.id=42;w.name="Token";w.value=9;p.wallet.push_back(w);
+        p.states.push_back({"a","Guild access","","Ready",1,1});
+        p.states.push_back({"b","Guild access","","Ready",1,1});
+        p.guildAccess["a"].insert("g");p.guildAccess["b"].insert("g");
+        const auto search=[&](const CharacterFilter& chars,const std::string& scope,int min,bool transfer,
+                              const std::set<std::string>& permitted,bool zero=false){
+            return SearchInventory(p,VerifiedGuildIds(p,permitted),chars,scope,{},{},{},{"42"},0,min,transfer,
+                true,zero,[&](const std::string& account){return permitted.count(account)!=0;},
+                [](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;});
+        };
+        const auto all=search({},"",0,false,{"a","b"});
+        assert(all.size()==2&&!all[0].currency&&all[0].count==2&&all[0].shared==5&&all[0].guildLocations.size()==1);
+        assert(all[1].currency&&all[1].count==9&&all[1].shared==0);
+        const auto shared=search({},"Guild bank",0,false,{"a"});
+        assert(shared.size()==1&&shared[0].count==0&&shared[0].shared==5);
+        const auto minimum=search({},"",3,false,{"a"});
+        assert(minimum.size()==2&&minimum[0].count==0&&minimum[0].shared==5);
+        const auto transferable=search({},"",0,true,{"a"});
+        assert(transferable.size()==1&&transferable[0].count==2&&transferable[0].shared==0);
+        CharacterFilter restricted;restricted.restricted=true;
+        assert(search(restricted,"",0,false,{"a"}).empty());
+        assert(search({},"",0,false,{}).empty());
+        p.wallet[0].value=0;
+        assert(search({},"Wallet",0,false,{"a"}).empty());
+        const auto zeros=search({},"Wallet",0,false,{"a"},true);
+        assert(zeros.size()==1&&zeros[0].currency&&zeros[0].count==0);
+    }
     {
         TestSupport::ScratchDirectory fixture("ae-achievement");
         const auto path=fixture.dir/"data";

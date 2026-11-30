@@ -1,0 +1,73 @@
+#pragma once
+#include "NativeInventoryStore.h"
+#include "InventoryGroupCore.h"
+namespace AlterEgo::NativeInventory {
+struct InventorySearchGroup{uint32_t id=0;int64_t count=0;std::string name;std::vector<const Row*> locations;bool currency=false;std::vector<const WalletRow*> balances;
+        int64_t shared=0;std::vector<const Row*> guildLocations;};
+inline bool InventoryNameLess(const InventorySearchGroup& a,const InventorySearchGroup& b){
+    const auto an=Lower(a.name),bn=Lower(b.name);
+    return an==bn?SearchIdentity{a.currency,a.id}<SearchIdentity{b.currency,b.id}:an<bn;
+}
+inline std::string InventoryCurrencyName(const WalletRow& w){return w.name.empty()?"Currency #"+std::to_string(w.id):w.name;}
+// Shared non-owning result projection for every presentation; qualification and
+// freshness are supplied by the runtime owner, never by presentation code.
+template<class Allowed,class ItemFresh,class GuildFreshFn,class WalletFresh>
+std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
+    const std::set<std::string>& accessibleGuilds,const CharacterFilter& selectedCharacters,
+    const std::string& scope,const std::set<std::string>& binding,const std::set<std::string>& rarity,
+    const std::set<std::string>& type,const std::vector<std::string>& tokens,int freshness,int minQuantity,
+    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh){
+    std::vector<InventorySearchGroup> groups;
+    const auto facet=[](const auto& values,const std::string& value){return values.empty()||values.count(value)!=0;};
+    const auto currencyName=InventoryCurrencyName;
+    const bool guildEligible=GuildMatchesSelection(scope,selectedCharacters.restricted,transfer);
+    const bool walletEligible=WalletMatchesSelection(scope,selectedCharacters.restricted,binding,rarity,type,transfer);
+        std::map<SearchIdentity,size_t> index;
+        const auto itemMatches=[&](const Row& row){
+            const auto& s=row.slot;
+            return MatchesStorageView(scope,{},s.scope,s.character)&&facet(binding,BindingName(s.binding))&&
+                facet(rarity,row.rarity)&&facet(type,row.type)&&Match(row.name,s.id,tokens);
+        };
+        const auto freshnessMatches=[&](bool fresh){return (freshness!=1||fresh)&&(freshness!=2||!fresh);};
+        const auto addItem=[&](const Row& row,bool shared){
+            const SearchIdentity key{false,row.slot.id};
+            auto [it,inserted]=index.emplace(key,groups.size());
+            if(inserted){
+                InventorySearchGroup group;group.id=row.slot.id;
+                group.name=row.name.empty()?"Item #"+std::to_string(row.slot.id):row.name;
+                groups.push_back(std::move(group));
+            }
+            auto& group=groups[it->second];
+            (shared?group.shared:group.count)+=row.slot.count;
+            (shared?group.guildLocations:group.locations).push_back(&row);
+        };
+        if(showResults)for(const auto& row:projection.rows){
+            const auto& s=row.slot;
+            if(!allowed(s.account)||!itemMatches(row))continue;
+            if(!selectedCharacters.Matches(s.account,s.character))continue;
+            const bool fresh=itemFresh(row);
+            if(!freshnessMatches(fresh))continue;
+            if(transfer){auto f=projection.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==projection.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
+            addItem(row,false);
+        }
+        if(showResults&&guildEligible)for(const auto& id:accessibleGuilds){
+            const auto g=projection.guilds.find(id);
+            if(g==projection.guilds.end()||!freshnessMatches(guildFresh(g->second)))continue;
+            for(const auto& row:g->second.rows)if(itemMatches(row))addItem(row,true);
+        }
+        if(showResults&&walletEligible)for(const auto& w:projection.wallet){
+            if(!allowed(w.account)||!WalletMatchesBalance(w.value,walletFresh(w),freshness,physical)||!Match(currencyName(w),w.id,tokens))continue;
+            const SearchIdentity key{true,w.id};
+            auto it=index.find(key);
+            if(it==index.end()){index.emplace(key,groups.size());InventorySearchGroup group;group.id=w.id;group.name=currencyName(w);group.currency=true;groups.push_back(std::move(group));it=index.find(key);}
+            auto& group=groups[it->second];group.count+=w.value;group.balances.push_back(&w);
+        }
+        if(minQuantity>0)for(auto& g:groups){
+            if(g.count<minQuantity){g.count=0;g.locations.clear();g.balances.clear();}
+            if(g.shared<minQuantity){g.shared=0;g.guildLocations.clear();}
+        }
+        groups.erase(std::remove_if(groups.begin(),groups.end(),[](const InventorySearchGroup& g){return g.locations.empty()&&g.guildLocations.empty()&&g.balances.empty();}),groups.end());
+        std::sort(groups.begin(),groups.end(),[&](const InventorySearchGroup& a,const InventorySearchGroup& b){return InventoryNameLess(a,b);});
+    return groups;
+}
+}

@@ -10,6 +10,7 @@
 #include "PublicCurrencyOwner.h"
 #include "InventoryGroupCore.h"
 #include "InventoryPhysicalCore.h"
+#include "InventorySearchCore.h"
 #include "CharacterOrderCore.h"
 #include "ArenaNetTransport.h"
 #include "BackgroundWorkers.h"
@@ -1868,7 +1869,6 @@ std::vector<std::pair<std::string,std::string>> Choices(const std::set<std::stri
     for(const auto& value:values)out.emplace_back(value,value);
     return out;
 }
-bool MatchesFacet(const std::set<std::string>& facet,const std::string& value){return facet.empty()||facet.count(value)!=0;}
 }
 void RenderOptions(){
     auto v=Snapshot();
@@ -2095,7 +2095,6 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto selectedCharacters=ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     const bool canBrowse=CanBrowseItems(selectedCharacters.restricted,!scope.empty(),
         !binding.empty(),!rarity.empty(),!type.empty(),freshness!=0,minQuantity>0,transfer!=0);
-    const bool walletEligible=WalletMatchesSelection(scope,selectedCharacters.restricted,binding,rarity,type,transfer!=0);
     const bool guildEligible=GuildMatchesSelection(scope,selectedCharacters.restricted,transfer!=0);
     const bool showResults=grouped||canSearch||canBrowse;
     if(!showResults)ImGui::TextWrapped("Enter at least 3 characters or select a filter to browse inventory.");
@@ -2104,10 +2103,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         tokens.clear();
     }
     // Cache the filtered aggregate: rebuild only on a new projection or changed controls.
-    struct Group{uint32_t id;int64_t count=0;std::string name;std::vector<const Row*> locations;bool currency=false;std::vector<const WalletRow*> balances;
-        int64_t shared=0;std::vector<const Row*> guildLocations;};
+    using Group=InventorySearchGroup;
     const auto walletFresh=[&](const WalletRow& w){auto it=v->scopes.find({w.account,"Wallet",""});return it!=v->scopes.end()&&it->second.status=="Ready"&&ScopeFresh(w.account,"Wallet",{},it->second.success);};
-    const auto currencyName=[](const WalletRow& w){return w.name.empty()?"Currency #"+std::to_string(w.id):w.name;};
+    const auto currencyName=InventoryCurrencyName;
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
     static std::shared_ptr<const View> previous;static std::string prevKey;static std::vector<Group> groups;
     static uint64_t projectionRevision=0;
@@ -2115,48 +2113,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     for(const auto& [ref,selection]:characterFilter)selectionKey.push_back(CharacterIdentity::EncodeSelection(selection));
     const auto filterKey=Json::array({showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectionKey,freshness,minQuantity,transfer,(freshness||transfer)?Now()/10:0}).dump();
     if(previous!=v||prevKey!=filterKey){
-        previous=v;prevKey=filterKey;groups.clear();++projectionRevision;std::map<SearchIdentity,size_t> index;
-        const auto itemMatches=[&](const Row& row){
-            const auto& s=row.slot;
-            return MatchesStorageView(scope,{},s.scope,s.character)&&MatchesFacet(binding,BindingName(s.binding))&&
-                MatchesFacet(rarity,row.rarity)&&MatchesFacet(type,row.type)&&Match(row.name,s.id,tokens);
-        };
-        const auto freshnessMatches=[&](bool fresh){return (freshness!=1||fresh)&&(freshness!=2||!fresh);};
-        const auto addItem=[&](const Row& row,bool shared){
-            const SearchIdentity key{false,row.slot.id};
-            auto [it,inserted]=index.emplace(key,groups.size());
-            if(inserted)groups.push_back({row.slot.id,0,row.name,{}});
-            auto& group=groups[it->second];
-            (shared?group.shared:group.count)+=row.slot.count;
-            (shared?group.guildLocations:group.locations).push_back(&row);
-        };
-        if(showResults)for(const auto& row:v->inventory.rows){
-            const auto& s=row.slot;
-            if(!allowed(s.account)||!itemMatches(row))continue;
-            if(!selectedCharacters.Matches(s.account,s.character))continue;
-            const bool fresh=Fresh(*v,row);
-            if(!freshnessMatches(fresh))continue;
-            if(transfer){auto f=v->inventory.flags.find(s.id);if(EquippedBagObservation(s)||!fresh||s.binding!=Binding::Unbound||f==v->inventory.flags.end()||f->second.accountBound||f->second.soulbound||s.scope=="Equipment"||s.scope=="Delivery box")continue;}
-            addItem(row,false);
-        }
-        if(showResults&&guildEligible)for(const auto& id:accessibleGuilds){
-            const auto g=v->inventory.guilds.find(id);
-            if(g==v->inventory.guilds.end()||!freshnessMatches(GuildFresh(g->second)))continue;
-            for(const auto& row:g->second.rows)if(itemMatches(row))addItem(row,true);
-        }
-        if(showResults&&walletEligible)for(const auto& w:v->inventory.wallet){
-            if(!allowed(w.account)||!WalletMatchesBalance(w.value,walletFresh(w),freshness,physical)||!Match(currencyName(w),w.id,tokens))continue;
-            const SearchIdentity key{true,w.id};
-            auto it=index.find(key);
-            if(it==index.end()){index.emplace(key,groups.size());groups.push_back({w.id,0,currencyName(w),{},true,{}});it=index.find(key);}
-            auto& group=groups[it->second];group.count+=w.value;group.balances.push_back(&w);
-        }
-        if(minQuantity>0)for(auto& g:groups){
-            if(g.count<minQuantity){g.count=0;g.locations.clear();g.balances.clear();}
-            if(g.shared<minQuantity){g.shared=0;g.guildLocations.clear();}
-        }
-        groups.erase(std::remove_if(groups.begin(),groups.end(),[](const Group& g){return g.locations.empty()&&g.guildLocations.empty()&&g.balances.empty();}),groups.end());
-        std::sort(groups.begin(),groups.end(),[&](const Group& a,const Group& b){return a.name==b.name?SearchIdentity{a.currency,a.id}<SearchIdentity{b.currency,b.id}:a.name<b.name;});
+        previous=v;prevKey=filterKey;++projectionRevision;
+        groups=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
+            tokens,freshness,minQuantity,transfer!=0,showResults,physical,allowed,
+            [&](const Row& row){return Fresh(*v,row);},GuildFresh,walletFresh);
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
         const auto it=v->inventory.metadata.find(id);return it==v->inventory.metadata.end()?nullptr:&it->second;
@@ -2260,7 +2220,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 auto& leaves=buckets.at(path);
                 std::sort(leaves.begin(),leaves.end(),[&](const GroupLeaf& a,const GroupLeaf& b){
                     const auto& x=groups[a.item];const auto& y=groups[b.item];
-                    return x.name!=y.name?x.name<y.name:SearchIdentity{x.currency,x.id}<SearchIdentity{y.currency,y.id};
+                    return InventoryNameLess(x,y);
                 });
                 const auto key=GroupKey(path);
                 for(const auto& leaf:leaves){groupCounts[{leaf.item,key}]=leaf.count;firstGroup.emplace(leaf.item,key);}
