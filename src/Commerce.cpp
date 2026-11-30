@@ -87,11 +87,11 @@ namespace Skinventory {
         return s;
     }
     void Commerce::RequestItemPrices(const std::vector<uint32_t>& ids,bool manual){
-        RequestPrices(ids,manual,manual);
+        RequestPrices(ids,manual);
     }
-    void Commerce::RequestPrices(const std::vector<uint32_t>& ids,bool manual,bool explicitDemand){
+    void Commerce::RequestPrices(const std::vector<uint32_t>& ids,bool manual){
         using namespace AlterEgo;
-        if(!AutoRefreshPolicy::AllowRequest(explicitDemand,AutoRefreshPolicy::Dataset::TradingPrices)||s_data_dir.empty())return;
+        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::TradingPrices)||s_data_dir.empty())return;
         std::vector<uint32_t> due;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -111,11 +111,11 @@ namespace Skinventory {
             if(failed)++priceFailed;
             if(--s_fetching==0)priceStatus=priceFailed?"Some prices could not be retrieved; previous prices retained.":"";
         };
-        Background::Workers().Launch([claim,manual,explicitDemand,finish]{
+        Background::Workers().Launch([claim,manual,finish]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
             for(size_t i=0;i<claim->ids.size();i+=RefreshEngine::PublicBulkIdLimit){
                 Background::Checkpoint();
-                if(!explicitDemand&&!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::TradingPrices))break;
+                if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::TradingPrices))break;
                 const auto end=std::min(i+RefreshEngine::PublicBulkIdLimit,claim->ids.size());
                 std::vector<uint32_t> batch(claim->ids.begin()+i,claim->ids.begin()+end),needed;
                 // Recheck after acquiring ownership to close the read/claim race.
@@ -124,6 +124,7 @@ namespace Skinventory {
                 }
                 bool attempted=false;auto rows=FetchItemBatch(needed,attempted);
                 Background::Checkpoint();
+                if(!attempted&&!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::TradingPrices))break;
                 const bool saved=market.Write(rows);
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
@@ -260,9 +261,9 @@ namespace Skinventory {
             for(auto skin:skin_ids){auto it=s_skin_to_item.find(skin);if(it!=s_skin_to_item.end())ids.insert(ids.end(),it->second.begin(),it->second.end());}
         }
         std::sort(ids.begin(),ids.end());ids.erase(std::unique(ids.begin(),ids.end()),ids.end());
-        // Skin selection and the existing Shopping demand are explicit lazy
-        // reads; only its Refresh Prices action forces fresh observations.
-        RequestPrices(ids,manual,true);
+        // Selection and Shopping are lazy automatic demand, not permission
+        // to bypass the saved preference. Explicit Refresh remains manual.
+        RequestPrices(ids,manual);
     }
 
     bool Commerce::LoadPriceCache() {
@@ -354,11 +355,12 @@ namespace Skinventory {
         using namespace AlterEgo;
         const auto root=Cache::RootFromLegacySkinDirectory(s_data_dir);
         PublicCatalog::ItemCatalogFailure diagnostic{Cache::ReferenceSnapshotTime(),PublicCatalog::ItemFailureStage::Index,{}};
+        const bool manual=PublicCatalog::ManualRetrieval();
         const auto publishDiagnostic=[&](bool failed){
-            if(Background::Workers().Stopping())return;
+            if(PublicCatalog::RetrievalPaused(manual))return;
             try{
                 PublicCatalog::WithDb(root,[&](auto& db){
-                    if(Background::Workers().Stopping())return;
+                    if(PublicCatalog::RetrievalPaused(manual))return;
                     Database::Transaction tx(db);
                     for(const auto& dataset:{std::make_pair("public_item_discovery",discover),std::make_pair("public_upgrades",refresh)}){
                         if(!dataset.second)continue;
@@ -398,7 +400,7 @@ namespace Skinventory {
             }
 
             for (size_t i = 0; i < total; i += BATCH_SIZE) {
-            AlterEgo::Background::Checkpoint();
+                if(PublicCatalog::RetrievalPaused())throw Background::Cancelled{};
                 size_t end = std::min(i + BATCH_SIZE, total);
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);

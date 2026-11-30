@@ -46,21 +46,27 @@ inline void Load(const std::string& root) {
     });}catch(...){}
 }
 // Busy ownership already suppresses duplicate work while a request runs.
+// A policy pause is not a failed API attempt, just as unload is not.
+inline bool ManualRetrieval(){return ApiActivity::CurrentReason()==ApiActivity::Reason::Manual;}
+inline bool RetrievalAllowed(bool manual=ManualRetrieval()){
+    return AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog);
+}
+inline bool RetrievalPaused(bool manual=ManualRetrieval()){return Background::Workers().Stopping()||!RetrievalAllowed(manual);}
 // Persist the original attempt time only after a non-cancelled outcome.
 class DatasetAttempt {
-    std::string root_,dataset_;int64_t started_;bool armed_;
+    std::string root_,dataset_;int64_t started_;bool armed_,manual_;
 public:
     DatasetAttempt(const std::string& root,const std::string& dataset,bool enabled=true)
-        :root_(root),dataset_(dataset+"_attempt"),started_(Now()),armed_(enabled){}
+        :root_(root),dataset_(dataset+"_attempt"),started_(Now()),armed_(enabled),manual_(ManualRetrieval()){}
     DatasetAttempt(const DatasetAttempt&)=delete;
     DatasetAttempt& operator=(const DatasetAttempt&)=delete;
     ~DatasetAttempt(){Finish();}
     void Finish() noexcept {
         if(!armed_)return;armed_=false;
         try{
-            if(Background::Workers().Stopping())return;
+            if(RetrievalPaused(manual_))return;
             WithDb(root_,[&](auto& db){
-                if(Background::Workers().Stopping())return;
+                if(RetrievalPaused(manual_))return;
                 MarkAttempt(db,dataset_,started_);Publish(db);
             });
         }catch(...){}
@@ -68,8 +74,10 @@ public:
 };
 inline Json Fetch(const std::string& path) {
     Background::Checkpoint();
+    if(!RetrievalAllowed())throw Background::Cancelled{};
     auto r=ArenaNet::Get(path);
     Background::Checkpoint();
+    if(!r.attempted&&!RetrievalAllowed())throw Background::Cancelled{};
     if(r.status_code!=200)throw std::runtime_error("Public API HTTP "+std::to_string(r.status_code));
     return Untrusted::Parse(r.body,Untrusted::PublicApi);
 }

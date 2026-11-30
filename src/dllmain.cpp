@@ -2523,7 +2523,8 @@ static void FetchAchNameIndex(bool full = false) {
                 g_AchNameIndexVerifiedAt=std::max(g_AchNameIndexVerifiedAt.load(),verifiedAt);
             else error="Could not save achievement catalog verification; retry from the Achievements menu.";
         }else error="Achievement definition check incomplete; cached definitions retained. Retry from the Achievements menu.";
-        FinishAchNameIndex(error);
+        const bool paused=!complete&&!AlterEgo::AutoRefreshPolicy::AllowRequest(full,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
+        FinishAchNameIndex(paused?"Achievement definition check paused; cached definitions retained.":error,paused);
     }, [] { FinishAchNameIndex("Achievement definition check cancelled; cached definitions retained.",true); });
 }
 static void FetchPinnedAchDefs() {
@@ -13724,7 +13725,9 @@ static void RenderSkinDetailPanel() {
         static uint32_t lastPriceSkin=0;
         static uint64_t lastMapping=uint64_t(-1);
         const auto mapping=Skinventory::Commerce::GetMappingGeneration();
-        if(Skinventory::Commerce::IsItemMapReady()&&(lastPriceSkin!=skin.id||lastMapping!=mapping)){
+        const bool automatic=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
+        if(!automatic)lastPriceSkin=0;
+        if(automatic&&Skinventory::Commerce::IsItemMapReady()&&(lastPriceSkin!=skin.id||lastMapping!=mapping)){
             lastPriceSkin=skin.id;lastMapping=mapping;Skinventory::Commerce::FetchPriceForSkin(skin.id);
         }
         int vendorPrice = Skinventory::Commerce::GetVendorPrice(g_SkinSelectedId);
@@ -14012,6 +14015,10 @@ static void RenderSkinShoppingList() {
     // Build the unfiltered acquisition list only on data changes. Local
     // filters never request prices or restart the ownership/refresh lifecycle.
     static uint64_t lastOwned=0,lastPrice=0,lastCatalog=0,lastMapping=uint64_t(-1);
+    static bool priorAutomaticPrices=false;
+    const bool automaticPrices=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
+    if(automaticPrices&&!priorAutomaticPrices){s_needsFetch=true;g_SkinShopListDirty=true;}
+    priorAutomaticPrices=automaticPrices;
     struct ShopCandidate { Skinventory::SkinInfo skin; std::string itemName; int tp, vendor; uint32_t ownedItem=0; };
     static std::vector<ShopCandidate> candidates;
     static bool needsInitial=true;
@@ -14052,7 +14059,7 @@ static void RenderSkinShoppingList() {
             if(tp>0 || vendor>0 || ownedItem)
                 candidates.push_back({*skin,ownedItem?Skinventory::Commerce::GetItemName(ownedItem):p?Skinventory::Commerce::GetItemName(p->item_id):std::string(),tp,vendor,ownedItem});
         }
-        if(s_needsFetch) {
+        if(s_needsFetch&&(automaticPrices||s_forcePriceFetch)) {
             s_needsFetch=false;
             Skinventory::Commerce::FetchPricesForSkins(priceIds,s_forcePriceFetch);s_forcePriceFetch=false;
         }

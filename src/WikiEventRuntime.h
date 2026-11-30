@@ -36,9 +36,9 @@ inline void Refresh(const std::string& root,bool manual=false) {
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))throw Background::Cancelled{};
         const auto attempt=PublicCatalog::Now();
-        Background::CompletedAttempt outcome([]{return Background::Workers().Stopping();},[&]{
+        Background::CompletedAttempt outcome([manual]{return PublicCatalog::RetrievalPaused(manual);},[&]{
             PublicCatalog::WithDb(root,[&](auto& db){
-                if(Background::Workers().Stopping())return;
+                if(PublicCatalog::RetrievalPaused(manual))return;
                 PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
                 auto existing=*Get();existing.attempt=PublicCatalog::Fresh(db,AttemptDataset);Publish(std::move(existing));
             });

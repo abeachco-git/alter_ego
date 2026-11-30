@@ -76,7 +76,7 @@ namespace Skinventory {
         static bool Shutdown();
 
     private:
-        static void RequestPrices(const std::vector<uint32_t>& ids,bool manual,bool explicitDemand);
+        static void RequestPrices(const std::vector<uint32_t>& ids,bool manual);
         static void ItemMapWorker(bool incremental=false,bool discover=true,bool refresh=true);
 
         static std::string s_data_dir;

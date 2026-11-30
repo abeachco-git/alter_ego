@@ -205,7 +205,8 @@ namespace Skinventory {
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_loading.erase(skinId);
-            if(s_stopWorker||AlterEgo::Background::Workers().Stopping())return;
+            if(s_stopWorker||AlterEgo::Background::Workers().Stopping()||
+                !AlterEgo::AutoRefreshPolicy::AllowRequest(AlterEgo::ApiActivity::CurrentReason()==AlterEgo::ApiActivity::Reason::Manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
             s_failed[skinId]=std::chrono::steady_clock::now();
             s_imageErrors[skinId]=reason;
             if(confirmedMissing){s_failedPersistent[skinId]=static_cast<int64_t>(std::time(nullptr));persist=true;}
@@ -1082,7 +1083,7 @@ namespace Skinventory {
         namespace W=AlterEgo::Cache::Wiki;
         const auto root=AlterEgo::GW2API::GetDataDirectory();
         const auto attempt=static_cast<int64_t>(std::time(nullptr));
-        auto stopped=[] {return s_stopWorker.load()||AlterEgo::Background::Workers().Stopping();};
+        auto stopped=[] {return s_stopWorker.load()||AlterEgo::Background::Workers().Stopping()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);};
         AlterEgo::Background::CompletedAttempt outcome(stopped,[&]{
             W::WithDb(root,[&](auto& db){if(!stopped())W::MarkAttempt(db,id,attempt);});
             if(!stopped()){
@@ -1188,7 +1189,7 @@ namespace Skinventory {
                 const auto now=static_cast<int64_t>(std::time(nullptr));
                 for(const auto& key:currencies){
                     s_currencyPending.erase(key);
-                    s_currencyAttempts[key]=now;
+                    if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))s_currencyAttempts[key]=now;
                 }
                 if(s_queueCV.wait_for(lock,std::chrono::milliseconds(500),[]{return s_stopWorker.load();}))return;
                 continue;
