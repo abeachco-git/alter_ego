@@ -13,7 +13,6 @@ on:
     paths:
       - 'src/**'
       - 'tools/public_seed*'
-      - 'tools/test_public_seed.py'
       - 'tests/**'
       - 'cmake/**'
       - 'lib/**'
@@ -32,7 +31,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config
       - name: Build portable generator
         run: |
-          cmake -S tests -B seed-build -DCMAKE_BUILD_TYPE=Release -DAE_SEED_LIVE_HTTP=ON
+          cmake -S tests -B seed-build -DCMAKE_BUILD_TYPE=Release -DAE_SEED_LIVE_HTTP=ON -DAE_SEED_ONLY=ON
           cmake --build seed-build --target ae_public_seed_items --parallel 2
       - name: Validate synthetic seed
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure

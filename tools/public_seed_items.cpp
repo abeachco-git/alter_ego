@@ -1,10 +1,11 @@
 // Standalone native seed generator and verifier. No addon or player database.
 #include "public_seed_runner.h"
 #include "public_seed_http.h"
+#include "../tests/public_seed_regression.h"
 #include <fstream>
 #include <iostream>
 namespace fs=std::filesystem;
-int main(int argc,char** argv){
+static int SeedToolMain(int argc,char** argv){
     try{
         if(argc==2&&std::string(argv[1])=="--acquisition-plan"){
             using namespace AlterEgo;
@@ -344,4 +345,12 @@ int main(int argc,char** argv){
         }
         throw std::runtime_error("usage: ae_public_seed_items --live NEW_DIRECTORY | --from-observations INPUT NEW_DIRECTORY | --verify DB MANIFEST");
     }catch(const std::exception& e){std::cerr<<"Seed generation rejected: "<<e.what()<<"\n";return 1;}
+}
+
+int main(int argc,char** argv){
+    if(argc==4&&std::string(argv[1])=="--regression"){
+        try{AlterEgo::PublicSeed::Regression::Run(fs::u8path(argv[2]),argv[3],SeedToolMain);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
+    }
+    return SeedToolMain(argc,argv);
 }
