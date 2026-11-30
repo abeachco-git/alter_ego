@@ -11560,6 +11560,38 @@ static void RenderCompareTab() {
 }
 
 #include "LibraryBackupUI.h"
+static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSelected) {
+    // Updating the in-memory state is essential: otherwise normal addon unload
+    // can overwrite restored settings, pinned achievements, or login dates.
+    if (librarySelected) {
+        AlterEgo::GW2API::LoadBuildLibrary();
+        if(AlterEgo::RecordSelection::ById(AlterEgo::GW2API::GetSavedBuilds(),g_LibSelectedId)<0)g_LibSelectedId.clear();
+        g_EditDraftId.clear();
+        g_LibDetailsFetched = false;
+    }
+    if (librarySelected) {
+        g_FashionLibrary.Load(AlterEgo::GW2API::GetDataDirectory());
+        if(AlterEgo::RecordSelection::ById(g_FashionLibrary.looks,g_FashionSelectedId)<0)g_FashionSelectedId.clear();
+        g_FashionDialog = false;
+    }
+    if (otherSelected) {
+        LoadSettings();
+        AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
+        LoadAchTrackerState();
+        LoadLegacyLoginHistory();
+        MigrateLegacyLoginHistory();
+        ImportPortableLoginHistory();
+        SyncLoginHistory();
+        LoadCharSortConfig();
+        RebuildCharDisplayOrder();
+        LoadSession();
+        ReloadClearUiSettings();
+        s_portraitPathCache.clear();
+        s_portraitMissing.clear();
+        // Custom font files will be fully reloaded when the addon restarts.
+    }
+}
+
 #include "CacheDiagnostics.h"
 #include "CacheMaintenance.h"
 static AlterEgo::Storage::MaintenanceResult g_StorageMaintenanceResult;
@@ -16378,7 +16410,9 @@ void AddonRender() {
     }
     // Import/export dialogs are available from every top-level tab.
     RenderLibraryImportDialog();
-    RenderLibraryBackupUI();
+    RenderLibraryBackupUI({LibraryDraftOpen,
+        [] { return SaveSettings() && SaveSession() && SaveAchTrackerState() && SaveCharSortConfig(); },
+        [] { return SaveCharacterActivity(true); }, LibraryBackupRestoreCurrentState});
     if constexpr (AlterEgo::BuildRelay::Enabled) RenderShareRelayPopups();
     RenderComponentUIEditor();
     RenderReferenceEditor();
