@@ -9,6 +9,7 @@
 #include "AchievementCatalogCache.h"
 #include "RefreshEngine.h"
 #include "CompletionTheme.h"
+#include "CatalogPresentation.h"
 #include "ArtworkRequest.h"
 #include "TooltipCore.h"
 #include "imgui_internal.h"

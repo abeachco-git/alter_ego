@@ -164,8 +164,8 @@ static void RestoreNavigation(const NavigationSnapshot& s){
             g_AchHideEmptyCats=s.first;g_AchHideCompletedCats=s.other;
             g_AchDetailFilters=unsigned(s.sort)&AlterEgo::AchievementPresentation::AllFilters;
             snprintf(g_AchSearchBuf,sizeof(g_AchSearchBuf),"%s",s.search.c_str());
-            if(s.achievement){g_AchExpandedInList.insert(s.achievement);g_AchNavigateToId=s.achievement;}
-            else g_AchNavigateToId=0;
+            if(s.achievement){g_AchView.expandedInList.insert(s.achievement);g_AchView.navigateToId=s.achievement;}
+            else g_AchView.navigateToId=0;
             if(changed&&s.record)FetchAchCategoryDefs(s.record,true);
             break;
         }
