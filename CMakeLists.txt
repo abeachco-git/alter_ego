@@ -105,6 +105,8 @@ add_custom_command(
 set(SOURCES
     src/dllmain.cpp
     src/AchievementView.cpp
+    src/SharedPresentation.cpp
+    src/ItemPresentation.cpp
     "${CMAKE_BINARY_DIR}/BuildInfo.cpp"
     "${CMAKE_BINARY_DIR}/BuildVersion.rc"
     "${EMBEDDED_ICONS_RC}"

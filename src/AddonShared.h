@@ -1,6 +1,6 @@
 #pragma once
 // Declarations shared across multiple addon modules.
-// Implementations live in dllmain.cpp.
+// Implementations live in runtime translation units.
 
 #include <string>
 #include <functional>

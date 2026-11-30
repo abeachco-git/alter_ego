@@ -69,6 +69,7 @@
 #include "ArenaNetTransport.h"
 #include <nlohmann/json.hpp>
 #include "AddonShared.h"
+#include "ItemPresentation.h"
 #include "EquipmentLayout.h"
 #include "CatalogPresentation.h"
 #include "CharacterToolsCore.h"
@@ -1589,16 +1590,6 @@ static const char* WeaponDisplayName(const std::string& apiName) {
     return AlterEgo::TooltipCore::WeaponTypeLabel(apiName);
 }
 
-// GW2 rarity colors
-ImVec4 GetRarityColor(const std::string& rarity) {
-    if (rarity == "Legendary")  return ImVec4(0.63f, 0.39f, 0.78f, 1.0f);
-    if (rarity == "Ascended")   return ImVec4(0.90f, 0.39f, 0.55f, 1.0f);
-    if (rarity == "Exotic")     return ImVec4(1.00f, 0.65f, 0.00f, 1.0f);
-    if (rarity == "Rare")       return ImVec4(1.00f, 0.86f, 0.20f, 1.0f);
-    if (rarity == "Masterwork") return ImVec4(0.12f, 0.71f, 0.12f, 1.0f);
-    if (rarity == "Fine")       return ImVec4(0.35f, 0.63f, 0.90f, 1.0f);
-    return ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
-}
 
 // GW2 profession colors
 static ImVec4 GetProfessionColor(const std::string& prof) {
@@ -2938,151 +2929,6 @@ static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const Al
         }
     });
 }
-// Shared cached entity detail sections. Context-specific equipment evidence stays with its owner.
-static void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std::string& fallback,bool editable){
-    using namespace AlterEgo::UI;
-    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
-    TooltipLine(name.c_str(),color);
-    if(const auto* d=AlterEgo::GetSpecDescription(name)){
-        ImGui::Spacing();TooltipLine((std::string("\"")+d->flavor+"\"").c_str(),ImVec4(.7f,.85f,.9f,1.f),350.f);
-        ImGui::Spacing();TooltipLine(d->description,TooltipBody,350.f);
-    }else TooltipLine(fallback.c_str(),ImVec4(.6f,.6f,.6f,1.f));
-    if(editable)TooltipLine("(click to change specialization)",ImVec4(.7f,.62f,.35f,1.f));
-    ImGui::EndTooltip();
-}
-static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
-    AlterEgo::TooltipCore::ItemContext context){
-    using namespace AlterEgo;
-    using namespace TooltipCore;
-    auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context);
-    if(parts&ItemAcquisition){
-        auto extra=ItemAcquisitionLines(info.optional_metadata);
-        lines.insert(lines.end(),extra.begin(),extra.end());
-    }
-    for(const auto& line:lines){
-        const auto text=PlainItemDescription(line.text);
-        if(text.empty())continue;
-        const auto color=line.part==ItemAttributes?ImVec4(.4f,.9f,.4f,1.f):
-            line.part==ItemEffects?ImVec4(.4f,.7f,.9f,1.f):
-            line.part==ItemDescription?ImVec4(.6f,.8f,.6f,1.f):UI::TooltipBody;
-        if(tooltip)UI::TooltipLine(text.c_str(),color);
-        else{
-            ImGui::PushStyleColor(ImGuiCol_Text,color);
-            ImGui::TextWrapped("%s",text.c_str());
-            ImGui::PopStyleColor();
-        }
-    }
-}
-void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip){
-    RenderItemDefinitionDetailsForContext(info,parts,tooltip,AlterEgo::TooltipCore::ItemContext::Standalone);
-}
-static void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info){
-    using namespace AlterEgo::TooltipCore;
-    RenderItemDefinitionDetailsForContext(info,ItemAttributes|ItemEffects|ItemDescription,true,ItemContext::InstalledUpgrade);
-}
-static void RenderPriceRow(const char* label,const std::optional<int64_t>& value,const char* missing=nullptr){
-    if(!value&&!missing)return;
-    ImGui::TextUnformatted(label);ImGui::SameLine();
-    if(value)RenderCoins(*value);else ImGui::TextDisabled("%s",missing);
-}
-void RenderItemVendorValue(const AlterEgo::ItemInfo& info,bool equippedLegendary){
-    const auto vendor=AlterEgo::TooltipCore::VendorValue(info.optional_metadata,equippedLegendary);
-    if(vendor)RenderPriceRow("Vendor Value:",static_cast<int64_t>(*vendor));
-}
-void RenderItemMarketQuote(const Skinventory::PriceInfo& price,uint32_t exactId,bool includeNet,bool includeAge){
-    const auto quote=Skinventory::ProjectItemMarketQuote(price,exactId,
-        static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL);
-    if(!quote)return;
-    RenderPriceRow("TP Buy:",quote->buyFromTP,"No sell listings");
-    RenderPriceRow("TP Sell:",quote->sellToTP,"No buy orders");
-    if(includeNet&&quote->netInstantSale)RenderPriceRow("Net Sale (1):",quote->netInstantSale);
-    if(includeAge)ImGui::TextDisabled("%s",quote->age.c_str());
-}
-static void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment=false,bool bound=false){
-    const bool equippedLegendary=equipment&&info.rarity=="Legendary";
-    const auto status=bound||equippedLegendary?Skinventory::ItemPriceStatus{}:
-        Skinventory::Commerce::GetItemPriceStatus(info.id);
-    const auto quote=status.price?Skinventory::ProjectItemMarketQuote(*status.price,info.id,
-        static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL):std::nullopt;
-    if(!AlterEgo::TooltipCore::VendorValue(info.optional_metadata,equippedLegendary)&&!quote)return;
-    ImGui::Separator();
-    RenderItemVendorValue(info,equippedLegendary);
-    if(quote)RenderItemMarketQuote(*status.price,info.id,true,true);
-}
-static void RenderInstalledUpgradeRow(const std::string& name,const AlterEgo::ItemInfo* info){
-    ImGui::Spacing();
-    ImGui::Indent(12.f);
-    AlterEgo::UI::TooltipLine(name.c_str(),ImVec4(.4f,.7f,.9f,1.f));
-    if(info)RenderInstalledUpgradeDetails(*info);
-    ImGui::Unindent(12.f);
-}
-// Shared equipment body; adapters supply only their own verified facts.
-template<class Stats,class Upgrades,class Extras>
-static void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
-    Stats stats,Upgrades upgrades,Extras extras){
-    using namespace AlterEgo::TooltipCore;
-    if(info){
-        AlterEgo::UI::TooltipLine(info->rarity.c_str(),GetRarityColor(info->rarity));
-        RenderItemDefinitionDetails(*info,ItemType|ItemAcquisition);
-        RenderItemDefinitionDetails(*info,ItemCombat);
-    }
-    stats();
-    upgrades();
-    if(info){
-        ImGui::Spacing();
-        const auto context=info->type=="UpgradeComponent"||info->type=="Relic"?
-            ItemContext::InstalledUpgrade:ItemContext::Standalone;
-        RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context);
-    }
-    extras();
-    if(info)RenderItemPriceFooter(*info,true,bound);
-}
-void RenderInstalledUpgradeTooltip(const AlterEgo::ItemInfo& info){
-    if(info.name.empty())return;
-    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
-    AlterEgo::UI::TooltipLine(info.name.c_str(),GetRarityColor(info.rarity));
-    RenderInstalledUpgradeDetails(info);
-    RenderItemPriceFooter(info,true);
-    ImGui::EndTooltip();
-}
-void RenderItemDefinitionTooltip(const AlterEgo::ItemInfo& info){
-    if(info.name.empty())return;
-    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
-    AlterEgo::UI::TooltipLine(info.name.c_str(),GetRarityColor(info.rarity));
-    RenderItemDefinitionDetails(info);
-    RenderItemPriceFooter(info);
-    ImGui::EndTooltip();
-}
-// Shared exact selected-stat presentation. Visible panels own metadata demand.
-static std::vector<std::string> SelectedStatLines(uint32_t itemId,const AlterEgo::ItemStatInfo& stat){
-    const auto item=AlterEgo::GW2API::GetItemInfo(itemId);
-    return item?AlterEgo::TooltipCore::CalculatedStatLines(item->details,stat.id,stat.formulas):std::vector<std::string>{};
-}
-void RenderSelectedItemStatDetails(uint32_t itemId,uint32_t statId,bool tooltip){
-    using namespace AlterEgo;
-    const auto stat=GW2API::GetItemStatInfo(statId);if(!stat)return;
-    const auto values=SelectedStatLines(itemId,*stat);
-    auto line=[&](const std::string& text){
-        if(tooltip)UI::TooltipLine(text.c_str(),ImVec4(.4f,.9f,.4f,1.f));
-        else ImGui::TextWrapped("%s",text.c_str());
-    };
-    if(!values.empty()){
-        line("Calculated item attributes");
-        for(const auto& text:values)line(text);
-    }else for(const auto& attr:stat->attributes)line(TooltipCore::FriendlyAttribute(attr));
-}
-void RenderSavedItemTooltip(uint32_t itemId,uint32_t statId){
-    using namespace AlterEgo;
-    const auto info=GW2API::GetItemInfo(itemId);if(!info||info->name.empty())return;
-    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
-    UI::TooltipLine(info->name.c_str(),GetRarityColor(info->rarity));
-    RenderEquipmentTooltipBody(info.get(),false,[&]{
-        const auto stat=GW2API::GetItemStatInfo(statId);
-        if(stat&&!stat->name.empty())UI::TooltipLine(stat->name.c_str(),ImVec4(1.f,.85f,.4f,1.f));
-        RenderSelectedItemStatDetails(itemId,statId);
-    },[]{},[]{});
-    ImGui::EndTooltip();
-}
 static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq, const char* slotName,
         const AlterEgo::UI::EquipmentText* row=nullptr) {
     ImGui::PushID(slotName);
@@ -3693,53 +3539,6 @@ static void DrawDottedLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 color, floa
     }
 }
 
-// Explicit context actions use the existing verified-name Wiki search URL;
-// opening a browser is user-initiated and never fetches addon metadata.
-void ReferenceWikiSearchAction(const std::string& name){
-    using namespace AlterEgo;
-    if(!name.empty()&&UI::MenuAction("Search Wiki",UI::MenuIcon::Open)){
-        const auto url=UI::CatalogWikiSearchUrl(name);
-        ShellExecuteA(NULL,"open",url.c_str(),NULL,NULL,SW_SHOWNORMAL);
-    }
-}
-void ReferenceEntityActions(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id){
-    CopyEntityMenu(name,kind,id);
-    if(kind==AlterEgo::LINK_SKILL||kind==AlterEgo::LINK_TRAIT)ReferenceWikiSearchAction(name);
-}
-// Shared cached semantic tooltip for ordinary, aquatic, trait, companion
-// and Compare consumers. Unknown facts never fabricate character-specific values.
-static void RenderReferenceTooltip(const std::string& name,const std::string& description,
-        const nlohmann::json& facts,const std::string& kind={},const char* role=nullptr,
-        std::optional<bool> noUnderwater=std::nullopt,
-        const std::vector<std::string>& metadataLines={}){
-    if(name.empty())return;
-    using namespace AlterEgo;
-    ImGui::BeginTooltip();
-    UI::TooltipLine(name.c_str(),UI::TooltipTitle);
-    if(role&&*role)ImGui::TextDisabled("%s",role);
-    if(!kind.empty()&&(!role||kind!=role))ImGui::TextDisabled("%s",kind.c_str());
-    if(!description.empty())UI::TooltipLine(StripGW2Markup(description).c_str());
-    if(noUnderwater.value_or(false))UI::TooltipLine("Not usable underwater",UI::WarningText);
-    for(const auto& line:metadataLines)UI::TooltipLine(StripGW2Markup(line).c_str());
-    const auto lines=TooltipCore::FactLines(facts);
-    if(!lines.empty()){ImGui::Separator();for(const auto& line:lines)UI::TooltipLine(StripGW2Markup(line).c_str());}
-    ImGui::EndTooltip();
-}
-static void RenderSkillTooltip(const AlterEgo::SkillInfo& skill,const char* role=nullptr){
-    RenderReferenceTooltip(skill.name,skill.description,skill.facts,skill.type,role,skill.no_underwater,
-        AlterEgo::TooltipCore::MetadataLines(skill.optional_metadata,skill.professions));
-}
-static void RenderTraitTooltip(const AlterEgo::TraitInfo& trait){
-    auto lines=AlterEgo::TooltipCore::MetadataLines(trait.optional_metadata);
-    if(trait.optional_metadata.is_object()&&trait.optional_metadata.contains("skills")){
-        for(const auto& related:trait.optional_metadata.at("skills")){
-            if(lines.size()>=12)break;
-            const auto name=related.value("name",std::string{});
-            if(!name.empty())lines.push_back("Triggered skill: "+name);
-        }
-    }
-    RenderReferenceTooltip(trait.name,trait.description,trait.facts,trait.slot.empty()?std::string{}:trait.slot+" Trait",nullptr,std::nullopt,lines);
-}
 // Helper: render a single trait icon with selected/dimmed state and tooltip
 // Returns the center screen position of the rendered icon
 static ImVec2 RenderTraitIcon(uint32_t trait_id, bool selected, bool isMinor, float size,
@@ -4730,10 +4529,6 @@ static const char* ProfessionFromCode(uint8_t code) {
 
 static const char* GameModeLabel(AlterEgo::GameMode m);
 // Shared across New, Import, Save and saved-build Edit. Always retain at least one mode.
-// Use one height for every compact mode chip, including the editor header.
-static float CompactGameModeChipHeight() {
-    return ImMax(22.0f, ImGui::GetTextLineHeight() + 4.0f);
-}
 
 static bool RenderGameModeSelector(const char* id, std::vector<AlterEgo::GameMode>& chosen, bool wrap=false) {
     static const AlterEgo::GameMode modes[] = {
@@ -13294,78 +13089,6 @@ void ProcessKeybind(const char* aIdentifier, bool aIsRelease) {
 // Skinventory UI
 // =========================================================================
 
-ImVec4 GetSkinRarityColor(const std::string& rarity) {
-    if (rarity == "Junk")       return ImVec4(0.67f, 0.67f, 0.67f, 1.0f);
-    if (rarity == "Basic")      return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-    if (rarity == "Fine")       return ImVec4(0.38f, 0.58f, 1.0f, 1.0f);
-    if (rarity == "Masterwork") return ImVec4(0.12f, 0.72f, 0.12f, 1.0f);
-    if (rarity == "Rare")       return ImVec4(0.98f, 0.82f, 0.0f, 1.0f);
-    if (rarity == "Exotic")     return ImVec4(1.0f, 0.65f, 0.0f, 1.0f);
-    if (rarity == "Ascended")   return ImVec4(0.98f, 0.35f, 0.56f, 1.0f);
-    if (rarity == "Legendary")  return ImVec4(0.63f, 0.21f, 0.93f, 1.0f);
-    return ImVec4(0.8f, 0.8f, 0.8f, 1.0f);
-}
-
-static const ImVec4 COIN_GOLD   = ImVec4(0.85f, 0.75f, 0.10f, 1.0f);
-static const ImVec4 COIN_SILVER = ImVec4(0.75f, 0.75f, 0.75f, 1.0f);
-static const ImVec4 COIN_COPPER = ImVec4(0.72f, 0.45f, 0.20f, 1.0f);
-
-static void DrawCoinIcon(ImVec4 color, float radius) {
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    float y_center = pos.y + ImGui::GetTextLineHeight() * 0.5f;
-    ImGui::GetWindowDrawList()->AddCircleFilled(
-        ImVec2(pos.x + radius, y_center), radius,
-        ImGui::GetColorU32(color));
-    ImGui::GetWindowDrawList()->AddCircle(
-        ImVec2(pos.x + radius, y_center), radius,
-        ImGui::GetColorU32(ImVec4(color.x * 0.5f, color.y * 0.5f, color.z * 0.5f, 1.0f)));
-    ImGui::Dummy(ImVec2(radius * 2.0f + 1.0f, ImGui::GetTextLineHeight()));
-}
-
-// Match the native coin renderer's text, icon and spacing widths.
-float CoinAmountWidth(int64_t copper) {
-    if(copper<=0)return ImGui::CalcTextSize("0").x+13.f;
-    const auto gold=copper/10000,silver=(copper%10000)/100,cop=copper%100;
-    float width=0.f;
-    const auto add=[&](int64_t value){
-        if(width>0.f)width+=2.f;
-        width+=ImGui::CalcTextSize(std::to_string(value).c_str()).x+12.f;
-    };
-    if(gold>0)add(gold);
-    if(silver>0||gold>0)add(silver);
-    add(cop);
-    return width;
-}
-void RenderCoins(int64_t copper) {
-    if (copper <= 0) {
-        ImGui::TextColored(COIN_COPPER, "0");
-        ImGui::SameLine(0, 2);
-        DrawCoinIcon(COIN_COPPER, 5.0f);
-        return;
-    }
-    const auto gold = copper / 10000;
-    const int silver = static_cast<int>((copper % 10000) / 100);
-    const int cop = static_cast<int>(copper % 100);
-
-    bool needSame = false;
-    if (gold > 0) {
-        ImGui::TextColored(COIN_GOLD, "%lld", static_cast<long long>(gold));
-        ImGui::SameLine(0, 1);
-        DrawCoinIcon(COIN_GOLD, 5.0f);
-        needSame = true;
-    }
-    if (silver > 0 || gold > 0) {
-        if (needSame) ImGui::SameLine(0, 2);
-        ImGui::TextColored(COIN_SILVER, "%d", silver);
-        ImGui::SameLine(0, 1);
-        DrawCoinIcon(COIN_SILVER, 5.0f);
-        needSame = true;
-    }
-    if (needSame) ImGui::SameLine(0, 2);
-    ImGui::TextColored(COIN_COPPER, "%d", cop);
-    ImGui::SameLine(0, 1);
-    DrawCoinIcon(COIN_COPPER, 5.0f);
-}
 
 // One cached catalog/ownership projection serves Browser and Shopping facets.
 struct SkinBrowserData {
@@ -13552,7 +13275,6 @@ static void RenderFastLoadConfirmation(){
     }else if(request.Pending())request.Clear();
     if(submit)ProcessCharacterLoad();
 }
-std::string PlainItemDescription(const std::string& text){return StripGW2Markup(text);}
 
 static void RenderSkinEntityTooltip(const std::string& name,const std::string& rarity,bool hasOwnerData,bool owned){
     using namespace AlterEgo::UI;
@@ -14422,231 +14144,6 @@ static bool RenderChipStrip(const std::vector<std::string>& labels,
     return changed;
 }
 
-void RenderSectionHeader(const char* label, ImVec4 color, const char* suffix) {
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    float h = ImMax(kAlterEgoActionButtonHeight, ImGui::GetTextLineHeightWithSpacing() + 8.0f);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-
-    // Gradient background
-    ImU32 left = ImGui::ColorConvertFloat4ToU32(
-        ImVec4(color.x * 0.22f, color.y * 0.22f, color.z * 0.22f, 0.55f));
-    ImU32 right = IM_COL32(0, 0, 0, 0);
-    dl->AddRectFilledMultiColor(
-        ImVec2(pos.x + 4.0f, pos.y),
-        ImVec2(pos.x + w, pos.y + h),
-        left, right, right, left);
-
-    // Left gold accent bar (vertical)
-    ImU32 barTop = ImGui::ColorConvertFloat4ToU32(ImVec4(
-        std::min(1.0f, color.x * 1.30f),
-        std::min(1.0f, color.y * 1.30f),
-        std::min(1.0f, color.z * 1.30f), 1.0f));
-    ImU32 barBot = ImGui::ColorConvertFloat4ToU32(ImVec4(
-        color.x * 0.70f, color.y * 0.70f, color.z * 0.70f, 1.0f));
-    dl->AddRectFilledMultiColor(
-        ImVec2(pos.x, pos.y + 2.0f),
-        ImVec2(pos.x + 3.0f, pos.y + h - 2.0f),
-        barTop, barTop, barBot, barBot);
-
-    // Accent underline
-    dl->AddLine(ImVec2(pos.x + 4.0f, pos.y + h), ImVec2(pos.x + w, pos.y + h),
-        ImGui::ColorConvertFloat4ToU32(ImVec4(color.x, color.y, color.z, 0.35f)), 1.0f);
-
-    ImGui::SetCursorScreenPos(ImVec2(pos.x + 10.0f,
-        pos.y + (h - ImGui::GetTextLineHeight()) * 0.5f));
-    ImGui::TextColored(color, "%s", label);
-    if (suffix) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.50f, 0.47f, 0.40f, 1.0f), "%s", suffix);
-    }
-    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + h + 3.0f));
-}
-
-// Standard action button: font-responsive height and centered label.
-bool RenderActionButton(const char* label, ImVec2 size) {
-    return AlterEgo::UI::Button(label, size);
-}
-
-// Gold-trimmed button — primary-action vocabulary matching RenderSectionHeader.
-// size = ImVec2(0,0) auto-sizes to label; pass explicit size for fixed-width rows.
-// Returns true on click.
-bool RenderGoldButton(const char* label, ImVec2 size) {
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.18f, 0.14f, 0.06f, 0.85f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.22f, 0.10f, 0.95f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.36f, 0.28f, 0.12f, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_Border,        ImVec4(0.70f, 0.58f, 0.20f, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(0.95f, 0.85f, 0.55f, 1.00f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f));
-    bool clicked = RenderActionButton(label, size);
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(5);
-    return clicked;
-}
-
-// Small chip-style button — secondary action vocabulary.
-// active: highlighted (gold tint) when true.
-// accentColor: optional accent (e.g. profession colour or status colour). Pass ImVec4(0,0,0,0) for default gold.
-// Returns true on click.
-bool RenderChipButton(const char* label, bool active, ImVec4 accentColor, bool compact) {
-    bool hasAccent = (accentColor.w > 0.01f);
-    ImVec4 base    = hasAccent ? ImVec4(accentColor.x * 0.30f, accentColor.y * 0.30f, accentColor.z * 0.30f, 0.55f)
-                               : ImVec4(0.15f, 0.13f, 0.09f, 0.55f);
-    ImVec4 hover   = hasAccent ? ImVec4(accentColor.x * 0.45f, accentColor.y * 0.45f, accentColor.z * 0.45f, 0.75f)
-                               : ImVec4(0.25f, 0.20f, 0.10f, 0.75f);
-    ImVec4 actVar  = hasAccent ? ImVec4(accentColor.x * 0.55f, accentColor.y * 0.55f, accentColor.z * 0.55f, 0.90f)
-                               : ImVec4(0.50f, 0.40f, 0.18f, 0.80f);
-    ImVec4 text    = active    ? ImVec4(0.95f, 0.85f, 0.55f, 1.00f)
-                               : ImVec4(0.78f, 0.76f, 0.66f, 1.00f);
-
-    ImGui::PushStyleColor(ImGuiCol_Button,        active ? actVar : base);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  actVar);
-    ImGui::PushStyleColor(ImGuiCol_Text,          text);
-    bool clicked = false;
-    if (compact) {
-        // The normal 7px vertical FramePadding is taller than the spare room
-        // inside a 22px chip. ImGui clips its text content to the padded rect,
-        // placing the glyphs visibly too low. Match padding to compact height.
-        // This single renderer serves New, Import, Save and Edit game modes.
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 2.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
-        clicked = AlterEgo::UI::Button(label, ImVec2(0.0f, CompactGameModeChipHeight()), AlterEgo::UI::ButtonRole::Compact);
-        ImGui::PopStyleVar(2);
-    } else {
-        clicked = RenderActionButton(label);
-    }
-    ImGui::PopStyleColor(4);
-    return clicked;
-}
-
-// Gold-bordered combo box. Wraps ImGui::BeginCombo with themed styling for both
-// the closed combo button and the open popup.
-//
-// `id`:      ImGui id (e.g. "##AccountSelect").
-// `current`: the label shown when collapsed.
-// `width`:   <= 0 means caller already used SetNextItemWidth; > 0 sets the width here.
-//
-// Usage:
-//   if (RenderThemedCombo("##acct", currentLabel.c_str(), 180.0f)) {
-//       if (ImGui::Selectable("...", isSel)) {...}
-//       ImGui::EndCombo();
-//   }
-//
-// Returns true when the combo is open (same contract as ImGui::BeginCombo).
-// Caller is responsible for ImGui::EndCombo() when the function returns true.
-bool RenderThemedCombo(const char* id, const char* current, float width) {
-    return AlterEgo::UI::BeginCombo(id, current, 0, width, AlterEgo::UI::ComboRole::Gold);
-}
-
-// Centered themed empty-state / first-run card.
-// iconTex:        optional Nexus texture. Pass nullptr to skip the icon row.
-// headline:       bold title text (gold).
-// body:           multi-line body text (wraps inside the card).
-// primaryLabel /  primary action button (gold). Pass nullptr to omit.
-//   primaryCB
-// secondaryLabel/ secondary action button (chip). Pass nullptr to omit.
-//   secondaryCB
-void RenderEmptyCard(Texture_t* iconTex,
-                     const char* headline,
-                     const char* body,
-                     const char* primaryLabel, std::function<void()> primaryCB,
-                     const char* secondaryLabel, std::function<void()> secondaryCB) {
-    const float cardW = 420.0f;
-    const float cardH = 260.0f;
-
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    float offsetX = (avail.x - cardW) * 0.5f;
-    float offsetY = (avail.y - cardH) * 0.5f;
-    if (offsetX < 0) offsetX = 0;
-    if (offsetY < 0) offsetY = 0;
-
-    ImGui::Dummy(ImVec2(0, offsetY));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offsetX);
-
-    ImVec2 cardOrigin = ImGui::GetCursorScreenPos();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-
-    dl->AddRectFilled(cardOrigin, ImVec2(cardOrigin.x + cardW, cardOrigin.y + cardH),
-                      IM_COL32(20, 17, 11, 235), 6.0f);
-    dl->AddRect(cardOrigin, ImVec2(cardOrigin.x + cardW, cardOrigin.y + cardH),
-                IM_COL32(178, 148, 51, 255), 6.0f, 0, 1.5f);
-
-    AlterEgo::UI::BeginChild("##empty_card_inner", ImVec2(cardW, cardH), false,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::Dummy(ImVec2(0, 12));
-
-    if (iconTex && iconTex->Resource) {
-        float iconSize = 64.0f;
-        ImGui::SetCursorPosX((cardW - iconSize) * 0.5f);
-        ImGui::Image(iconTex->Resource, ImVec2(iconSize, iconSize));
-        ImGui::Dummy(ImVec2(0, 8));
-    }
-
-    if (headline && *headline) {
-        ImVec2 sz = ImGui::CalcTextSize(headline);
-        ImGui::SetCursorPosX((cardW - sz.x) * 0.5f);
-        ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.55f, 1.0f), "%s", headline);
-        ImGui::Dummy(ImVec2(0, 6));
-    }
-
-    if (body && *body) {
-        float bodyW = cardW - 40.0f;
-        ImGui::SetCursorPosX((cardW - bodyW) * 0.5f);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + bodyW);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.78f, 0.76f, 0.66f, 1.0f));
-        ImGui::TextWrapped("%s", body);
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 14));
-    }
-
-    bool hasPrimary   = primaryLabel   && *primaryLabel;
-    bool hasSecondary = secondaryLabel && *secondaryLabel;
-    if (hasPrimary || hasSecondary) {
-        float pW = hasPrimary   ? ImGui::CalcTextSize(primaryLabel).x   + 24.0f : 0;
-        float sW = hasSecondary ? ImGui::CalcTextSize(secondaryLabel).x + 16.0f : 0;
-        float gap = (hasPrimary && hasSecondary) ? 10.0f : 0.0f;
-        float totalW = pW + sW + gap;
-        ImGui::SetCursorPosX((cardW - totalW) * 0.5f);
-
-        if (hasPrimary) {
-            if (RenderGoldButton(primaryLabel, ImVec2(pW, 0))) {
-                if (primaryCB) primaryCB();
-            }
-            if (hasSecondary) ImGui::SameLine(0, gap);
-        }
-        if (hasSecondary) {
-            if (RenderChipButton(secondaryLabel, false)) {
-                if (secondaryCB) secondaryCB();
-            }
-        }
-    }
-
-    ImGui::EndChild();
-}
-
-// Small inline loading spinner: rotating partial arc + label.
-// Used in place of plain "Loading..." text to signal active work.
-void RenderSpinner(const char* label, ImVec4 color) {
-    float lineH = ImGui::GetTextLineHeight();
-    float radius = lineH * 0.40f;
-    ImVec2 cursor = ImGui::GetCursorScreenPos();
-    ImVec2 center(cursor.x + radius + 2.0f, cursor.y + lineH * 0.5f);
-    float t = (float)ImGui::GetTime();
-    float start = t * 6.0f;
-    float end = start + IM_PI * 1.5f;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PathClear();
-    dl->PathArcTo(center, radius, start, end, 32);
-    dl->PathStroke(ImGui::ColorConvertFloat4ToU32(color), false, 2.0f);
-    ImGui::Dummy(ImVec2(radius * 2.0f + 6.0f, lineH));
-    if (label && *label) {
-        ImGui::SameLine(0, 6);
-        ImGui::TextColored(color, "%s", label);
-    }
-}
 
 // =========================================================================
 // Achievement Tracker — UI

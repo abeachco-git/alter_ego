@@ -1,0 +1,290 @@
+#include <windows.h>
+#include <shellapi.h>
+#include <ctime>
+#include "imgui_internal.h"
+#include "AddonShared.h"
+#include "ItemPresentation.h"
+#include "GW2API.h"
+#include "Commerce.h"
+#include "CommercePriceCore.h"
+#include "SpecDescriptions.h"
+#include "CatalogPresentation.h"
+
+// GW2 rarity colors
+ImVec4 GetRarityColor(const std::string& rarity) {
+    if (rarity == "Legendary")  return ImVec4(0.63f, 0.39f, 0.78f, 1.0f);
+    if (rarity == "Ascended")   return ImVec4(0.90f, 0.39f, 0.55f, 1.0f);
+    if (rarity == "Exotic")     return ImVec4(1.00f, 0.65f, 0.00f, 1.0f);
+    if (rarity == "Rare")       return ImVec4(1.00f, 0.86f, 0.20f, 1.0f);
+    if (rarity == "Masterwork") return ImVec4(0.12f, 0.71f, 0.12f, 1.0f);
+    if (rarity == "Fine")       return ImVec4(0.35f, 0.63f, 0.90f, 1.0f);
+    return ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
+}
+
+ImVec4 GetSkinRarityColor(const std::string& rarity) {
+    if (rarity == "Junk")       return ImVec4(0.67f, 0.67f, 0.67f, 1.0f);
+    if (rarity == "Basic")      return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+    if (rarity == "Fine")       return ImVec4(0.38f, 0.58f, 1.0f, 1.0f);
+    if (rarity == "Masterwork") return ImVec4(0.12f, 0.72f, 0.12f, 1.0f);
+    if (rarity == "Rare")       return ImVec4(0.98f, 0.82f, 0.0f, 1.0f);
+    if (rarity == "Exotic")     return ImVec4(1.0f, 0.65f, 0.0f, 1.0f);
+    if (rarity == "Ascended")   return ImVec4(0.98f, 0.35f, 0.56f, 1.0f);
+    if (rarity == "Legendary")  return ImVec4(0.63f, 0.21f, 0.93f, 1.0f);
+    return ImVec4(0.8f, 0.8f, 0.8f, 1.0f);
+}
+
+static const ImVec4 COIN_GOLD   = ImVec4(0.85f, 0.75f, 0.10f, 1.0f);
+static const ImVec4 COIN_SILVER = ImVec4(0.75f, 0.75f, 0.75f, 1.0f);
+static const ImVec4 COIN_COPPER = ImVec4(0.72f, 0.45f, 0.20f, 1.0f);
+
+static void DrawCoinIcon(ImVec4 color, float radius) {
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    float y_center = pos.y + ImGui::GetTextLineHeight() * 0.5f;
+    ImGui::GetWindowDrawList()->AddCircleFilled(
+        ImVec2(pos.x + radius, y_center), radius,
+        ImGui::GetColorU32(color));
+    ImGui::GetWindowDrawList()->AddCircle(
+        ImVec2(pos.x + radius, y_center), radius,
+        ImGui::GetColorU32(ImVec4(color.x * 0.5f, color.y * 0.5f, color.z * 0.5f, 1.0f)));
+    ImGui::Dummy(ImVec2(radius * 2.0f + 1.0f, ImGui::GetTextLineHeight()));
+}
+
+// Match the native coin renderer's text, icon and spacing widths.
+float CoinAmountWidth(int64_t copper) {
+    if(copper<=0)return ImGui::CalcTextSize("0").x+13.f;
+    const auto gold=copper/10000,silver=(copper%10000)/100,cop=copper%100;
+    float width=0.f;
+    const auto add=[&](int64_t value){
+        if(width>0.f)width+=2.f;
+        width+=ImGui::CalcTextSize(std::to_string(value).c_str()).x+12.f;
+    };
+    if(gold>0)add(gold);
+    if(silver>0||gold>0)add(silver);
+    add(cop);
+    return width;
+}
+void RenderCoins(int64_t copper) {
+    if (copper <= 0) {
+        ImGui::TextColored(COIN_COPPER, "0");
+        ImGui::SameLine(0, 2);
+        DrawCoinIcon(COIN_COPPER, 5.0f);
+        return;
+    }
+    const auto gold = copper / 10000;
+    const int silver = static_cast<int>((copper % 10000) / 100);
+    const int cop = static_cast<int>(copper % 100);
+
+    bool needSame = false;
+    if (gold > 0) {
+        ImGui::TextColored(COIN_GOLD, "%lld", static_cast<long long>(gold));
+        ImGui::SameLine(0, 1);
+        DrawCoinIcon(COIN_GOLD, 5.0f);
+        needSame = true;
+    }
+    if (silver > 0 || gold > 0) {
+        if (needSame) ImGui::SameLine(0, 2);
+        ImGui::TextColored(COIN_SILVER, "%d", silver);
+        ImGui::SameLine(0, 1);
+        DrawCoinIcon(COIN_SILVER, 5.0f);
+        needSame = true;
+    }
+    if (needSame) ImGui::SameLine(0, 2);
+    ImGui::TextColored(COIN_COPPER, "%d", cop);
+    ImGui::SameLine(0, 1);
+    DrawCoinIcon(COIN_COPPER, 5.0f);
+}
+
+std::string PlainItemDescription(const std::string& text){return AlterEgo::TooltipCore::StripGW2Markup(text);}
+
+// Shared cached entity detail sections. Context-specific equipment evidence stays with its owner.
+void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std::string& fallback,bool editable){
+    using namespace AlterEgo::UI;
+    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
+    TooltipLine(name.c_str(),color);
+    if(const auto* d=AlterEgo::GetSpecDescription(name)){
+        ImGui::Spacing();TooltipLine((std::string("\"")+d->flavor+"\"").c_str(),ImVec4(.7f,.85f,.9f,1.f),350.f);
+        ImGui::Spacing();TooltipLine(d->description,TooltipBody,350.f);
+    }else TooltipLine(fallback.c_str(),ImVec4(.6f,.6f,.6f,1.f));
+    if(editable)TooltipLine("(click to change specialization)",ImVec4(.7f,.62f,.35f,1.f));
+    ImGui::EndTooltip();
+}
+static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
+    AlterEgo::TooltipCore::ItemContext context){
+    using namespace AlterEgo;
+    using namespace TooltipCore;
+    auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context);
+    if(parts&ItemAcquisition){
+        auto extra=ItemAcquisitionLines(info.optional_metadata);
+        lines.insert(lines.end(),extra.begin(),extra.end());
+    }
+    for(const auto& line:lines){
+        const auto text=PlainItemDescription(line.text);
+        if(text.empty())continue;
+        const auto color=line.part==ItemAttributes?ImVec4(.4f,.9f,.4f,1.f):
+            line.part==ItemEffects?ImVec4(.4f,.7f,.9f,1.f):
+            line.part==ItemDescription?ImVec4(.6f,.8f,.6f,1.f):UI::TooltipBody;
+        if(tooltip)UI::TooltipLine(text.c_str(),color);
+        else{
+            ImGui::PushStyleColor(ImGuiCol_Text,color);
+            ImGui::TextWrapped("%s",text.c_str());
+            ImGui::PopStyleColor();
+        }
+    }
+}
+void RenderItemDefinitionDetails(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip){
+    RenderItemDefinitionDetailsForContext(info,parts,tooltip,AlterEgo::TooltipCore::ItemContext::Standalone);
+}
+void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info){
+    using namespace AlterEgo::TooltipCore;
+    RenderItemDefinitionDetailsForContext(info,ItemAttributes|ItemEffects|ItemDescription,true,ItemContext::InstalledUpgrade);
+}
+static void RenderPriceRow(const char* label,const std::optional<int64_t>& value,const char* missing=nullptr){
+    if(!value&&!missing)return;
+    ImGui::TextUnformatted(label);ImGui::SameLine();
+    if(value)RenderCoins(*value);else ImGui::TextDisabled("%s",missing);
+}
+void RenderItemVendorValue(const AlterEgo::ItemInfo& info,bool equippedLegendary){
+    const auto vendor=AlterEgo::TooltipCore::VendorValue(info.optional_metadata,equippedLegendary);
+    if(vendor)RenderPriceRow("Vendor Value:",static_cast<int64_t>(*vendor));
+}
+void RenderItemMarketQuote(const Skinventory::PriceInfo& price,uint32_t exactId,bool includeNet,bool includeAge){
+    const auto quote=Skinventory::ProjectItemMarketQuote(price,exactId,
+        static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL);
+    if(!quote)return;
+    RenderPriceRow("TP Buy:",quote->buyFromTP,"No sell listings");
+    RenderPriceRow("TP Sell:",quote->sellToTP,"No buy orders");
+    if(includeNet&&quote->netInstantSale)RenderPriceRow("Net Sale (1):",quote->netInstantSale);
+    if(includeAge)ImGui::TextDisabled("%s",quote->age.c_str());
+}
+void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment,bool bound){
+    const bool equippedLegendary=equipment&&info.rarity=="Legendary";
+    const auto status=bound||equippedLegendary?Skinventory::ItemPriceStatus{}:
+        Skinventory::Commerce::GetItemPriceStatus(info.id);
+    const auto quote=status.price?Skinventory::ProjectItemMarketQuote(*status.price,info.id,
+        static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL):std::nullopt;
+    if(!AlterEgo::TooltipCore::VendorValue(info.optional_metadata,equippedLegendary)&&!quote)return;
+    ImGui::Separator();
+    RenderItemVendorValue(info,equippedLegendary);
+    if(quote)RenderItemMarketQuote(*status.price,info.id,true,true);
+}
+void RenderInstalledUpgradeRow(const std::string& name,const AlterEgo::ItemInfo* info){
+    ImGui::Spacing();
+    ImGui::Indent(12.f);
+    AlterEgo::UI::TooltipLine(name.c_str(),ImVec4(.4f,.7f,.9f,1.f));
+    if(info)RenderInstalledUpgradeDetails(*info);
+    ImGui::Unindent(12.f);
+}
+// Shared equipment body; adapters supply only their own verified facts.
+void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
+    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras){
+    using namespace AlterEgo::TooltipCore;
+    if(info){
+        AlterEgo::UI::TooltipLine(info->rarity.c_str(),GetRarityColor(info->rarity));
+        RenderItemDefinitionDetails(*info,ItemType|ItemAcquisition);
+        RenderItemDefinitionDetails(*info,ItemCombat);
+    }
+    stats();
+    upgrades();
+    if(info){
+        ImGui::Spacing();
+        const auto context=info->type=="UpgradeComponent"||info->type=="Relic"?
+            ItemContext::InstalledUpgrade:ItemContext::Standalone;
+        RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context);
+    }
+    extras();
+    if(info)RenderItemPriceFooter(*info,true,bound);
+}
+void RenderInstalledUpgradeTooltip(const AlterEgo::ItemInfo& info){
+    if(info.name.empty())return;
+    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
+    AlterEgo::UI::TooltipLine(info.name.c_str(),GetRarityColor(info.rarity));
+    RenderInstalledUpgradeDetails(info);
+    RenderItemPriceFooter(info,true);
+    ImGui::EndTooltip();
+}
+void RenderItemDefinitionTooltip(const AlterEgo::ItemInfo& info){
+    if(info.name.empty())return;
+    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
+    AlterEgo::UI::TooltipLine(info.name.c_str(),GetRarityColor(info.rarity));
+    RenderItemDefinitionDetails(info);
+    RenderItemPriceFooter(info);
+    ImGui::EndTooltip();
+}
+// Shared exact selected-stat presentation. Visible panels own metadata demand.
+static std::vector<std::string> SelectedStatLines(uint32_t itemId,const AlterEgo::ItemStatInfo& stat){
+    const auto item=AlterEgo::GW2API::GetItemInfo(itemId);
+    return item?AlterEgo::TooltipCore::CalculatedStatLines(item->details,stat.id,stat.formulas):std::vector<std::string>{};
+}
+void RenderSelectedItemStatDetails(uint32_t itemId,uint32_t statId,bool tooltip){
+    using namespace AlterEgo;
+    const auto stat=GW2API::GetItemStatInfo(statId);if(!stat)return;
+    const auto values=SelectedStatLines(itemId,*stat);
+    auto line=[&](const std::string& text){
+        if(tooltip)UI::TooltipLine(text.c_str(),ImVec4(.4f,.9f,.4f,1.f));
+        else ImGui::TextWrapped("%s",text.c_str());
+    };
+    if(!values.empty()){
+        line("Calculated item attributes");
+        for(const auto& text:values)line(text);
+    }else for(const auto& attr:stat->attributes)line(TooltipCore::FriendlyAttribute(attr));
+}
+void RenderSavedItemTooltip(uint32_t itemId,uint32_t statId){
+    using namespace AlterEgo;
+    const auto info=GW2API::GetItemInfo(itemId);if(!info||info->name.empty())return;
+    ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
+    UI::TooltipLine(info->name.c_str(),GetRarityColor(info->rarity));
+    RenderEquipmentTooltipBody(info.get(),false,[&]{
+        const auto stat=GW2API::GetItemStatInfo(statId);
+        if(stat&&!stat->name.empty())UI::TooltipLine(stat->name.c_str(),ImVec4(1.f,.85f,.4f,1.f));
+        RenderSelectedItemStatDetails(itemId,statId);
+    },[]{},[]{});
+    ImGui::EndTooltip();
+}
+
+// Explicit context actions use the existing verified-name Wiki search URL;
+// opening a browser is user-initiated and never fetches addon metadata.
+void ReferenceWikiSearchAction(const std::string& name){
+    using namespace AlterEgo;
+    if(!name.empty()&&UI::MenuAction("Search Wiki",UI::MenuIcon::Open)){
+        const auto url=UI::CatalogWikiSearchUrl(name);
+        ShellExecuteA(NULL,"open",url.c_str(),NULL,NULL,SW_SHOWNORMAL);
+    }
+}
+void ReferenceEntityActions(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id){
+    CopyEntityMenu(name,kind,id);
+    if(kind==AlterEgo::LINK_SKILL||kind==AlterEgo::LINK_TRAIT)ReferenceWikiSearchAction(name);
+}
+// Shared cached semantic tooltip for ordinary, aquatic, trait, companion
+// and Compare consumers. Unknown facts never fabricate character-specific values.
+static void RenderReferenceTooltip(const std::string& name,const std::string& description,
+        const nlohmann::json& facts,const std::string& kind={},const char* role=nullptr,
+        std::optional<bool> noUnderwater=std::nullopt,
+        const std::vector<std::string>& metadataLines={}){
+    if(name.empty())return;
+    using namespace AlterEgo;
+    ImGui::BeginTooltip();
+    UI::TooltipLine(name.c_str(),UI::TooltipTitle);
+    if(role&&*role)ImGui::TextDisabled("%s",role);
+    if(!kind.empty()&&(!role||kind!=role))ImGui::TextDisabled("%s",kind.c_str());
+    if(!description.empty())UI::TooltipLine(TooltipCore::StripGW2Markup(description).c_str());
+    if(noUnderwater.value_or(false))UI::TooltipLine("Not usable underwater",UI::WarningText);
+    for(const auto& line:metadataLines)UI::TooltipLine(TooltipCore::StripGW2Markup(line).c_str());
+    const auto lines=TooltipCore::FactLines(facts);
+    if(!lines.empty()){ImGui::Separator();for(const auto& line:lines)UI::TooltipLine(TooltipCore::StripGW2Markup(line).c_str());}
+    ImGui::EndTooltip();
+}
+void RenderSkillTooltip(const AlterEgo::SkillInfo& skill,const char* role){
+    RenderReferenceTooltip(skill.name,skill.description,skill.facts,skill.type,role,skill.no_underwater,
+        AlterEgo::TooltipCore::MetadataLines(skill.optional_metadata,skill.professions));
+}
+void RenderTraitTooltip(const AlterEgo::TraitInfo& trait){
+    auto lines=AlterEgo::TooltipCore::MetadataLines(trait.optional_metadata);
+    if(trait.optional_metadata.is_object()&&trait.optional_metadata.contains("skills")){
+        for(const auto& related:trait.optional_metadata.at("skills")){
+            if(lines.size()>=12)break;
+            const auto name=related.value("name",std::string{});
+            if(!name.empty())lines.push_back("Triggered skill: "+name);
+        }
+    }
+    RenderReferenceTooltip(trait.name,trait.description,trait.facts,trait.slot.empty()?std::string{}:trait.slot+" Trait",nullptr,std::nullopt,lines);
+}
