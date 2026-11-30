@@ -17,8 +17,8 @@ inline constexpr int64_t CatalogMonth=30*86400, CatalogWeek=7*86400, CatalogRetr
 // A representative source sample is not full payload qualification.
 // Explicitly qualify each entry after live evidence; manual does not bypass.
 inline constexpr std::array<AcquisitionSpec,20> AcquisitionSpecs{{
-    {"mount_types","mounts/types",CatalogMonth,false,"",false},
-    {"mount_skins","mounts/skins",CatalogMonth,false,"",false},
+    {"mount_types","mounts/types",CatalogMonth,false,"&v=2025-08-29T01:00:00.000Z",false},
+    {"mount_skins","mounts/skins",CatalogMonth,false,"&v=2025-08-29T01:00:00.000Z",false},
     {"gliders","gliders",CatalogMonth,false,"",false},
     {"minis","minis",CatalogMonth,false,"",false},
     {"outfits","outfits",CatalogMonth,false,"",false},

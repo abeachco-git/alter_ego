@@ -972,6 +972,31 @@ int case_database_core(int, char**) {
         bad=false;try{auto malformed=rows;malformed[0]["private_account"]="not allowed";(void)A::ProjectCatalog("gliders",index,malformed);}catch(...){bad=true;}assert(bad);
         {DB::Transaction tx(db);db.Exec("DELETE FROM public_additional_values WHERE dataset='gliders' AND id='1' AND field='default_dyes' AND ordinal=1");bad=false;try{A::Verify(db,"gliders",index,100);}catch(...){bad=true;}assert(bad);}
         A::Verify(db,"gliders",index,100);
+        // Modern mount GUIDs are optional source strings, not new identities.
+        const auto mountTypes=A::Json::parse(R"([{"id":"raptor","name":"Raptor","guid":"source-guid","skins":[3,4]},{"id":"skimmer","name":"","guid":null},{"id":"springer","name":"Springer"}])");
+        const auto mountSkins=A::Json::parse(R"([{"id":3,"name":"Modern","mount_guid":"source-guid"},{"id":4,"name":"Legacy","mount":"raptor"},{"id":5,"name":"","mount":"raptor","mount_guid":""},{"id":6,"name":"Null","mount_guid":null}])");
+        for(const auto& [dataset,definitions]:std::map<std::string,A::Json>{{"mount_types",mountTypes},{"mount_skins",mountSkins}}){
+            auto ids=A::Json::array();for(const auto& def:definitions)ids.push_back(def.at("id"));
+            const auto& spec=A::Spec(dataset);
+            const auto base=std::string("/v2/")+spec.endpoint+"?lang=en";
+            const auto version=std::string("&v=2025-08-29T01:00:00.000Z");
+            assert(spec.version==version);
+            int calls=0;
+            const auto acquired=A::Acquire(dataset,[&](const std::string& path)->A::Json{
+                if(++calls==2){assert(path==base+"&ids=all"+version);return definitions;}
+                assert(path==base+version);return ids;
+            },[]{return int64_t(101);},[]{});
+            assert(calls==3&&acquired.rows==definitions);
+            {DB::Transaction tx(db);assert(A::Store(db,dataset,acquired.index,acquired.rows,acquired.stamp));tx.Commit();}
+            A::Verify(db,dataset,ids,101);
+            const auto stored=A::Read(db,dataset);
+            assert(stored.definitions.size()==definitions.size());
+            for(const auto& def:stored.definitions){
+                auto decoded=A::Decode(dataset,def);
+                auto original=std::find_if(definitions.begin(),definitions.end(),[&](const auto& row){return row.at("id")==decoded.at("id");});
+                assert(original!=definitions.end()&&decoded==*original);
+            }
+        }
         // Different wire shapes for similarly named unlock fields are dataset-specific.
         const auto single=A::Json::array({7});
         const std::map<std::string,A::Json> extras{

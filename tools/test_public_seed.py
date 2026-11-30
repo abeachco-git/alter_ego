@@ -15,6 +15,7 @@ specs = {s["kind"]: s for s in plan["additional"]}
 assert len(specs) == 20
 assert {k for k, v in specs.items() if v["numeric_batches"]} == {"recipes", "homestead_decorations"}
 assert specs["recipes"]["version"] == "&v=2022-03-09T02:00:00.000Z"
+assert specs["mount_types"]["version"] == specs["mount_skins"]["version"] == "&v=2025-08-29T01:00:00.000Z"
 assert specs["homestead_decorations"]["endpoint"] == "homestead/decorations"
 calls = []
 def fake_fetch(path):
@@ -95,8 +96,8 @@ records.append({"kind": "achievement_groups", "request_us": stamp+40, "category_
 
 
 additional_records = [
-    {"kind": "mount_types", "request_us": stamp+9, "index": ["raptor"], "rows": [{"id": "raptor", "name": "Raptor", "default_skin": 3, "skills": [{"id": 7, "slot": "MountAbility1"}, {"id": None}, {}], "skins": [3]}]},
-    {"kind": "mount_skins", "request_us": stamp+9, "index": [3], "rows": [{"id": 3, "mount": "raptor", "name": "Skin", "icon": "", "dye_slots": [None, {"color_id": 0, "material": "cloth"}, {"material": None}]}]},
+    {"kind": "mount_types", "request_us": stamp+9, "index": ["raptor"], "rows": [{"id": "raptor", "name": "Raptor", "guid": "source-guid", "default_skin": 3, "skills": [{"id": 7, "slot": "MountAbility1"}, {"id": None}, {}], "skins": [3]}]},
+    {"kind": "mount_skins", "request_us": stamp+9, "index": [3], "rows": [{"id": 3, "mount_guid": "source-guid", "name": "Skin", "icon": "", "dye_slots": [None, {"color_id": 0, "material": "cloth"}, {"material": None}]}]},
     {"kind": "gliders", "request_us": stamp+9, "index": [4, 5], "rows": [{"id": 4, "name": "Glider", "description": "", "icon": "", "order": 0, "unlock_items": [], "default_dyes": [0, None]}, {"id": 5, "name": "Other", "unlock_items": None}]},
     {"kind": "minis", "request_us": stamp+9, "index": [6], "rows": [{"id": 6, "name": "Mini", "icon": "", "order": 1, "item_id": 7}]},
     {"kind": "outfits", "request_us": stamp+9, "index": [7], "rows": [{"id": 7, "name": "", "icon": "icon", "unlock_items": []}]},
@@ -140,6 +141,9 @@ with tempfile.TemporaryDirectory() as d:
     assert manifest["coverage"]["items"]["closed_us"] == stamp+2
     with sqlite3.connect("file:" + str(output / "public.db") + "?mode=ro", uri=True) as db:
         assert db.execute("SELECT count(*) FROM public_additional_definitions").fetchone() == (24,)
+        assert db.execute("SELECT text_value FROM public_additional_values WHERE dataset='mount_types' AND field='guid'").fetchone() == ("source-guid",)
+        assert db.execute("SELECT text_value FROM public_additional_values WHERE dataset='mount_skins' AND field='mount_guid'").fetchone() == ("source-guid",)
+        assert db.execute("SELECT count(*) FROM public_additional_values WHERE dataset='mount_skins' AND field='mount'").fetchone() == (0,)
         assert db.execute("SELECT number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_types' AND field='skills' AND ordinal=0").fetchone() == (7,"MountAbility1",3)
         assert db.execute("SELECT kind,number_value,text_value,present_mask FROM public_additional_values WHERE dataset='mount_skins' AND field='dye_slots' AND ordinal=1").fetchone() == ("pair",0,"cloth",3)
         assert db.execute("SELECT kind,number_value FROM public_additional_values WHERE dataset='gliders' AND field='unlock_items' ORDER BY id").fetchall() == [("array",0),("null",None)]

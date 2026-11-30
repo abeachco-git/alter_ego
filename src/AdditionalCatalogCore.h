@@ -12,8 +12,8 @@ inline bool Supported(const std::string& d){return std::find(Datasets.begin(),Da
 enum class Shape {Number,Text,Numbers,Texts,Skills,Dyes,Levels,Ingredients,GuildIngredients};
 using Rules=std::map<std::string,Shape>;
 inline const Rules& Fields(const std::string& d){
-    static const Rules types{{"name",Shape::Text},{"default_skin",Shape::Number},{"skills",Shape::Skills},{"skins",Shape::Numbers}};
-    static const Rules skins{{"name",Shape::Text},{"mount",Shape::Text},{"icon",Shape::Text},{"dye_slots",Shape::Dyes}};
+    static const Rules types{{"guid",Shape::Text},{"name",Shape::Text},{"default_skin",Shape::Number},{"skills",Shape::Skills},{"skins",Shape::Numbers}};
+    static const Rules skins{{"name",Shape::Text},{"mount",Shape::Text},{"mount_guid",Shape::Text},{"icon",Shape::Text},{"dye_slots",Shape::Dyes}};
     static const Rules gliders{{"name",Shape::Text},{"description",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"unlock_items",Shape::Numbers},{"default_dyes",Shape::Numbers}};
     static const Rules minis{{"name",Shape::Text},{"icon",Shape::Text},{"order",Shape::Number},{"item_id",Shape::Number}};
     static const Rules outfits{{"name",Shape::Text},{"icon",Shape::Text},{"unlock_items",Shape::Numbers}};
