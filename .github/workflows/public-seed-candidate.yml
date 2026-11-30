@@ -133,14 +133,21 @@ jobs:
           tag=public-seed-v1
           suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1 (provisional). Full and Standard contain only public.db; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          # Publish independently of application releases; never mark as latest.
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title "Alter Ego Public Seed Rev 1" --notes "$notes" --draft --prerelease --latest=false
+          # Resolve published tags first; draft tag lookup is not reliable.
+          # The known initial draft is recovered by its API ID, not its temporary URL.
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .id 2>/dev/null || true)
+          if [[ -z "$release_id" ]]; then
+            release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/463866783" --jq 'select(.tag_name == "public-seed-v1" and .draft) | .id' 2>/dev/null || true)
           fi
+          if [[ -z "$release_id" ]]; then
+            release_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "public-seed-v1") | .id')
+          fi
+          if [[ -z "$release_id" ]]; then
+            release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="Alter Ego Public Seed Rev 1" -f body="$notes" -F draft=true -F prerelease=true -f make_latest=false --jq .id)
+          fi
+          [[ "$release_id" =~ ^[0-9]+$ ]]
           # Stage both new assets before touching either existing public URL.
           # Keep previous assets until both replacements are in place.
-          release_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "public-seed-v1") | .id')
-          test -n "$release_id"
           assets() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" --jq '.[] | [.name, (.id|tostring)] | @tsv'; }
           asset_id() { assets | awk -F '\t' -v n="$1" '$1==n {print $2}'; }
           rename_asset() { gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$1" -f "name=$2" >/dev/null; }
@@ -166,8 +173,12 @@ jobs:
             name="public-seed-$profile.zip"
             stage="$name.staged-$suffix"
             cp "packages/$name" "packages/$stage"
-            gh release upload "$tag" "packages/$stage"
-            staged[$profile]=$(asset_id "$stage")
+            staged[$profile]=$(curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' \
+              --header 'Content-Type: application/zip' \
+              --data-binary "@packages/$stage" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$stage" | jq -er '.id')
             test -n "${staged[$profile]}"
             previous[$profile]=$(asset_id "$name")
           done
@@ -185,4 +196,4 @@ jobs:
               delete_asset "${previous[$profile]}" || echo "::warning::Previous asset retained for $profile"
             fi
           done
-          gh release view "$tag" --json url,assets
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]}'
