@@ -1,0 +1,29 @@
+name: Targeted achievement source diagnostic
+on:
+  push:
+    branches: [experiment/composable-loadouts]
+    paths: ['.github/workflows/achievement-source-diagnostic.yml']
+jobs:
+  inspect:
+    if: contains(github.event.head_commit.message, '[achievement-diagnostic]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Inspect public achievement source records
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://api.guildwars2.com/v2/achievements
+          for id in 2963 3248 3251 3257 3269 8834 8843; do
+            code=$(curl --max-time 30 --retry 1 -sS -o response.json -w '%{http_code}' "$base/$id") || code=transport-error
+            echo "Achievement $id HTTP $code"
+            if [[ "$code" == 200 ]]; then jq '{id,name,type,tiers,point_cap,rewards,flags}' response.json; fi
+          done
+          curl --max-time 30 --retry 1 -fsS "$base" -o index.json
+          jq '{count:length,contains8834:(index(8834)!=null),contains8843:(index(8843)!=null)}' index.json
+          curl --max-time 30 --retry 1 -fsS "$base/groups?ids=all" -o groups.json
+          jq '[.[] | select(.name=="Fractal Incursion") | {id,name,order,categories}]' groups.json
+          curl --max-time 30 --retry 1 -fsS "$base/categories?ids=all" -o categories.json
+          jq '[.[] | select(.name=="Fractal Incursion" or (.achievements|index(8834)!=null) or (.achievements|index(8843)!=null)) | {id,name,order,achievements}]' categories.json
