@@ -1,6 +1,7 @@
 #include "../src/AchievementNamesCore.h"
 #include "../src/AchievementDefinitionCore.h"
 #include "../src/AchievementPresentationCore.h"
+#include "../src/ArtworkRequest.h"
 #include <cassert>
 #include <map>
 using namespace AlterEgo::AchievementNames;
@@ -125,5 +126,28 @@ int case_achievement_names(int,char**) {
     assert(!AP::Matches(AP::RemainingAP,nullptr,evidence,false,true));
     AP::CategoryPoints category;category.Add(&ordinary,evidence);category.Add(nullptr,{});category.Add(&repeat,evidence);
     assert(category.known==1&&category.unknown==1&&category.recurring==1&&category.remaining==3);
+    std::map<std::string,uint32_t> reverse;
+    AP::ObserveName(reverse,"Duplicate",2);AP::ObserveName(reverse,"Duplicate",3);
+    AP::ObserveName(reverse,"Parent: Unique",4);
+    assert(AP::UniqueTextMatch(reverse,"Duplicate","Parent")==0);
+    assert(AP::UniqueTextMatch(reverse,"Unique","Parent")==4);
+    AP::ObserveName(reverse,"Unique",5);
+    assert(AP::UniqueTextMatch(reverse,"Unique","Parent")==0);
+    auto lookup=[](AP::ObjectiveKind kind,uint32_t id)->std::string{return kind==AP::ObjectiveKind::Miniature&&id==42?"Mini Name":"";};
+    auto match=[](const std::string& text)->uint32_t{return text=="Unique"?7:0;};
+    const auto mini=AP::ResolveObjective(Bit{"Minipet",42,""},1,lookup,match);
+    assert(mini.kind==AP::ObjectiveKind::Miniature&&mini.id==42&&mini.label=="Mini Name");
+    const auto item=AP::ResolveObjective(Bit{"Item",42,""},1,lookup,match);
+    assert(item.kind==AP::ObjectiveKind::Item&&item.id==42&&item.label=="Item #42");
+    const auto unknown=AP::ResolveObjective(Bit{},2,lookup,match);
+    assert(unknown.kind==AP::ObjectiveKind::Unknown&&unknown.id==0&&unknown.label=="Step 3");
+    const auto related=AP::ResolveObjective(Bit{"Text",0,"Unique"},3,lookup,match);
+    assert(related.kind==AP::ObjectiveKind::Achievement&&related.id==7);
+    assert(AP::ObjectiveState(false,false)==AP::BitState::Unknown);
+    assert(AP::ObjectiveState(false,true)==AP::BitState::Incomplete);
+    assert(AP::ObjectiveState(true,false)==AP::BitState::Complete);
+    using namespace AlterEgo::ArtworkRequest;
+    assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));
+    assert(AchievementKey(0)==0&&MiniatureKey(0x1000000u)==0);
     return 0;
 }

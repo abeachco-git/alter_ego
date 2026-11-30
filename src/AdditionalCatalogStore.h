@@ -1,6 +1,8 @@
 #pragma once
 #include "AdditionalCatalogCore.h"
 #include "PublicCacheSchema.h"
+#include "StoragePaths.h"
+#include <filesystem>
 namespace AlterEgo::AdditionalCatalog {
 struct Snapshot{int64_t stamp=0,observed=0;std::vector<Definition> definitions;std::map<std::string,int64_t> recordStamps;};
 inline int64_t Stamp(Database::Connection& db,const std::string& d){
@@ -49,6 +51,17 @@ inline Snapshot Read(Database::Connection& db,const std::string& d){
     }
     if(has||(!out.observed&&!out.definitions.empty())||(out.stamp&&out.definitions.empty()))throw std::runtime_error("Invalid stored catalog coverage");
     return out;
+}
+// Startup/background consumers project existing observations through the same owner.
+inline Snapshot ReadCached(const std::string& root,const std::string& dataset){
+    (void)Fields(dataset);
+    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
+    if(!std::filesystem::exists(path))return {};
+    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+        auto result=Read(db,dataset);tx.Commit();return result;
+    });
 }
 inline void Verify(Database::Connection& db,const std::string& d,const Json& index,int64_t stamp){
     auto expected=Index(d,index);auto observed=Read(db,d);

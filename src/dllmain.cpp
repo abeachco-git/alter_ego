@@ -86,6 +86,7 @@
 #include "AchievementNamesCore.h"
 #include "AchievementDefinitionOwner.h"
 #include "AchievementPresentationCore.h"
+#include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
 #include "RevisionSnapshot.h"
 #include "WikiFreshness.h"
@@ -541,6 +542,9 @@ using AchProgress = AlterEgo::Cache::AchievementProgress;
 static std::vector<AchGroupDef> g_AchGroups;
 static std::unordered_map<uint32_t, AchCategoryDef> g_AchCategories;
 static std::unordered_map<uint32_t, std::shared_ptr<const AchDef>> g_AchDefs;           // cached definitions
+// Optional additional catalogs are seed/cache-only: no live acquisition.
+struct AchRelatedName{std::string name,icon;};
+static std::map<uint32_t,AchRelatedName> g_AchTitleNames,g_AchMiniNames;
 static std::unordered_map<uint32_t, AchProgress> g_AchProgress;  // account progress
 // Share the authenticated owner's immutable snapshot; optimistic browser alerts never mutate it.
 static std::shared_ptr<const AlterEgo::Cache::AchievementSnapshot> g_AchVerifiedProgress;
@@ -2141,6 +2145,27 @@ static void LoadAchDefCache() {
     } catch (...) {}
 }
 
+static void LoadAchRelatedNames(){
+    using namespace AlterEgo;
+    const auto load=[](const char* dataset,std::map<uint32_t,AchRelatedName>& target){
+        try{
+            const auto saved=AdditionalCatalog::ReadCached(GW2API::GetDataDirectory(),dataset);
+            std::map<uint32_t,AchRelatedName> names;
+            for(const auto& def:saved.definitions){
+                const auto row=AdditionalCatalog::Decode(dataset,def);
+                const auto id=AchievementNames::Id(row.at("id"));
+                AchRelatedName entry;
+                if(row.contains("name")&&row.at("name").is_string())entry.name=row.at("name").get<std::string>();
+                if(row.contains("icon")&&row.at("icon").is_string())entry.icon=row.at("icon").get<std::string>();
+                names.emplace(id,std::move(entry));
+            }
+            target=std::move(names);
+        }catch(...){
+            if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Optional achievement related metadata unavailable");
+        }
+    };
+    load("titles",g_AchTitleNames);load("minis",g_AchMiniNames);
+}
 static void LoadAchNameIndex() {
     // Reuse existing cached definitions without any network traffic at startup.
     try {
@@ -12888,6 +12913,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     LoadAchTrackerState();
     LoadAchGroupCache();
     LoadAchDefCache();
+    LoadAchRelatedNames();
     LoadAchNameIndex();
     AlterEgo::AchievementDefinitions::Configure(AlterEgo::GW2API::GetDataDirectory(),g_AchDefs,PublishAchDefinition,
         [](const std::string& message){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo",message.c_str());});
@@ -14675,9 +14701,9 @@ static AchFrame CaptureAchFrame() {
     frame.catalog=catalog.Acquire(frame.catalogRevision,[]{
         AchCatalogFrame next{g_AchDefs,g_AchNameIndex,{}};
         next.reverseNames.reserve(g_AchNameIndex.size());
-        // Match the original first-in-iteration exact-name precedence.
+        // Exact-name navigation requires a unique candidate.
         for(const auto& [id,name]:g_AchNameIndex)
-            if(AlterEgo::AchievementNames::SearchableName(name))next.reverseNames.emplace(name,id);
+            if(AlterEgo::AchievementNames::SearchableName(name))AlterEgo::AchievementPresentation::ObserveName(next.reverseNames,name,id);
         return next;
     });
     frame.groups=groups.Acquire(frame.groupsRevision,[]{
@@ -14715,14 +14741,7 @@ static bool AchievementMatchesFilters(const AchFrame& frame,uint32_t id){
         p!=frame.progress->end()&&p->second.done,p!=frame.progress->end());
 }
 static uint32_t FindAchIdByName(const AchFrame& frame,const std::string& name,const std::string& parentName = "") {
-    const auto& names=frame.catalog->reverseNames;
-    auto it=names.find(name);
-    if(it!=names.end())return it->second;
-    if(!parentName.empty()){
-        it=names.find(parentName+": "+name);
-        if(it!=names.end())return it->second;
-    }
-    return 0;
+    return AlterEgo::AchievementPresentation::UniqueTextMatch(frame.catalog->reverseNames,name,parentName);
 }
 
 // Navigate to a specific achievement: find its category, select it, fetch defs, expand it
@@ -14795,6 +14814,97 @@ static void AchievementNameContextMenu(const std::string& name){
         AchievementReferenceActions(name);
         ImGui::EndPopup();
     }
+}
+// Shared cache-only objective and item actions. Only expanded browser details
+// show artwork and stock; the popout keeps its existing compact layout.
+static void AchievementInlineArtwork(uint32_t key,const std::string& url){
+    if(!key||url.empty())return;
+    const float size=ImGui::GetTextLineHeight()+2.f;
+    if(!ImGui::IsRectVisible(ImVec2(size,size)))return;
+    const auto texture=AlterEgo::IconManager::GetOrRequestIcon(key,url);
+    if(texture&&texture->Resource){ImGui::Image(texture->Resource,ImVec2(size,size));ImGui::SameLine();}
+}
+static std::string AchievementCachedItemName(uint32_t id){
+    if(const auto item=AlterEgo::GW2API::GetItemInfo(id);item&&!item->name.empty())return item->name;
+    return Skinventory::Commerce::GetItemName(id);
+}
+static void AchievementItemActions(uint32_t id,const std::string& name){
+    ReferenceEntityActions(name,AlterEgo::LINK_ITEM,id);
+    ReferenceWikiSearchAction(name);
+    if(AlterEgo::UI::MenuAction("Find in Inventory",AlterEgo::UI::MenuIcon::Search))OpenInventoryItem(id);
+}
+static AlterEgo::AchievementPresentation::BitState AchievementObjectiveState(const AchFrame& frame,uint32_t id,size_t ordinal){
+    using P=AlterEgo::Cache::AchievementProgress;
+    const auto projected=frame.progress->find(id);
+    const bool complete=projected!=frame.progress->end()&&projected->second.completed_bits.count(static_cast<uint32_t>(ordinal))>0;
+    bool known=false;
+    if(frame.verifiedProgress&&projected!=frame.progress->end()){
+        const auto verified=frame.verifiedProgress->entries.find(id);
+        if(verified!=frame.verifiedProgress->entries.end()&&verified->second.sourceFields&&
+           (*verified->second.sourceFields&P::Bits)&&verified->second.current==projected->second.current&&
+           verified->second.repeated==projected->second.repeated)known=true;
+    }
+    return AlterEgo::AchievementPresentation::ObjectiveState(complete,known);
+}
+static void RenderAchievementObjective(const AchFrame& frame,const AchDef& def,size_t ordinal,bool compact){
+    using namespace AlterEgo;
+    using namespace AchievementPresentation;
+    const auto state=AchievementObjectiveState(frame,def.id,ordinal);
+    if(compact&&!g_AchShowCompletedSteps&&state==BitState::Complete)return;
+    const auto& bit=def.bits[ordinal];
+    const auto objective=ResolveObjective(bit,ordinal,[&](ObjectiveKind kind,uint32_t id)->std::string{
+        if(kind==ObjectiveKind::Item)return AchievementCachedItemName(id);
+        if(kind==ObjectiveKind::Skin){const auto skin=Skinventory::SkinCache::GetSkin(id);return skin?skin->name:std::string{};}
+        if(kind==ObjectiveKind::Miniature){const auto it=g_AchMiniNames.find(id);return it==g_AchMiniNames.end()?std::string{}:it->second.name;}
+        return {};
+    },[&](const std::string& label){return FindAchIdByName(frame,label,def.name);});
+    const bool complete=state==BitState::Complete;
+    const char* marker=complete?"[x]":state==BitState::Unknown?"[?]":"[ ]";
+    ImGui::PushID(static_cast<int>(ordinal));
+    const auto name=StripGW2Markup(objective.label);
+    const auto color=CompletionTheme::TextColor(complete);
+    const auto item=objective.kind==ObjectiveKind::Item&&objective.id?GW2API::GetItemInfo(objective.id):nullptr;
+    const auto skin=objective.kind==ObjectiveKind::Skin&&objective.id?Skinventory::SkinCache::GetSkin(objective.id):std::optional<Skinventory::SkinInfo>{};
+    if(!compact){
+        if(item)AchievementInlineArtwork(objective.id,item->icon_url);
+        else if(skin)AchievementInlineArtwork(ArtworkRequest::SkinKey(objective.id),skin->icon_url);
+        else if(objective.kind==ObjectiveKind::Miniature&&objective.id){
+            const auto it=g_AchMiniNames.find(objective.id);
+            if(it!=g_AchMiniNames.end())AchievementInlineArtwork(ArtworkRequest::MiniatureKey(objective.id),it->second.icon);
+        }
+    }
+    const bool navigate=objective.id&&(objective.kind==ObjectiveKind::Achievement||
+        (objective.kind==ObjectiveKind::Skin&&skin.has_value())||objective.kind==ObjectiveKind::Item);
+    const std::string label=std::string(marker)+" "+name;
+    ImGui::PushStyleColor(ImGuiCol_Text,complete?color:!compact&&item?GetRarityColor(item->rarity):color);
+    if(navigate){
+        if(ImGui::Selectable((label+"###objective").c_str())){
+            if(objective.kind==ObjectiveKind::Achievement)NavigateToAchievement(frame,objective.id);
+            else if(objective.kind==ObjectiveKind::Skin)RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,objective.id));
+            else OpenInventoryItem(objective.id);
+        }
+    }else ImGui::TextWrapped("%s",label.c_str());
+    ImGui::PopStyleColor();
+    if(ImGui::IsItemHovered()){
+        if(item)RenderItemDefinitionTooltip(*item);
+        else if(state==BitState::Unknown)UI::Hint("Individual objective completion is not reported.");
+        else if(navigate)UI::Hint(objective.kind==ObjectiveKind::Achievement?"Open matching achievement":objective.kind==ObjectiveKind::Skin?"Open in Skins":"Find in Inventory");
+        else if(compact&&!name.empty())UI::Hint("Right-click to copy name");
+    }
+    UI::EntityContext("##objective_actions",[&]{
+        if(objective.kind==ObjectiveKind::Item&&objective.id)AchievementItemActions(objective.id,objective.entityName);
+        else if(objective.kind==ObjectiveKind::Skin&&objective.id){
+            ReferenceEntityActions(objective.entityName,LINK_SKIN,objective.id);ReferenceWikiSearchAction(objective.entityName);
+        }else if(objective.kind==ObjectiveKind::Recipe&&objective.id){
+            ReferenceEntityActions(objective.entityName,LINK_RECIPE,objective.id);
+        }else if(objective.kind==ObjectiveKind::Achievement)AchievementReferenceActions(bit.text);
+        else {CopyNameMenuItem(objective.entityName.empty()?bit.text:objective.entityName);ReferenceWikiSearchAction(objective.entityName.empty()?bit.text:objective.entityName);}
+    });
+    if(!compact&&objective.kind==ObjectiveKind::Item&&objective.id&&!complete){
+        const auto stock=NativeAccounts::LooseCount(objective.id,GetAchievementCacheAccount());
+        if(stock>0)ImGui::TextDisabled("    %lld in verified loose stock; collection credit is separate",(long long)stock);
+    }
+    ImGui::PopID();
 }
 static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinButton) {
     auto defIt = frame.catalog->defs.find(achId);
@@ -14954,7 +15064,9 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
         ImGui::Indent(16.f);
         const auto description=StripGW2Markup(def.description);
         const auto requirement=StripGW2Markup(def.requirement);
+        AchievementInlineArtwork(AlterEgo::ArtworkRequest::AchievementKey(achId),def.icon_url);
         if(!description.empty())ImGui::TextWrapped("%s",description.c_str());
+        else ImGui::TextUnformatted(displayName.c_str());
         if(!requirement.empty()&&requirement!=description)ImGui::TextWrapped("%s",requirement.c_str());
         using namespace AlterEgo;
         const auto evidence=VerifiedAchievementDetails(frame,achId);
@@ -15010,18 +15122,26 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
                 std::string label=reward.type;
                 if(reward.type=="Item"&&reward.id){
                     auto item=GW2API::GetItemInfo(*reward.id);
-                    const auto name=item?item->name:std::string{};
+                    const auto name=AchievementCachedItemName(*reward.id);
+                    if(item)AchievementInlineArtwork(*reward.id,item->icon_url);
                     label=name.empty()?"Item #"+std::to_string(*reward.id):name;
                     if(reward.count)label+=" x"+std::to_string(*reward.count);
                     ImGui::TextColored(item?GetRarityColor(item->rarity):UI::TooltipBody,"%s",label.c_str());
                     if(item&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*item);
-                    UI::EntityContext("##reward",[&]{ReferenceEntityActions(name,LINK_ITEM,*reward.id);});
+                    UI::EntityContext("##reward",[&]{AchievementItemActions(*reward.id,name);});
                 }else{
                     if(reward.type=="Mastery")label="Mastery Point";
+                    std::string rewardName;
+                    if(reward.type=="Title"&&reward.id){
+                        const auto it=g_AchTitleNames.find(*reward.id);
+                        if(it!=g_AchTitleNames.end())rewardName=it->second.name;
+                    }
                     if(reward.region&&!reward.region->empty())label+=" ("+*reward.region+")";
-                    if(reward.id)label+=" #"+std::to_string(*reward.id);
+                    if(!rewardName.empty())label+=": "+rewardName;
+                    else if(reward.id)label+=" #"+std::to_string(*reward.id);
                     if(reward.count)label+=" x"+std::to_string(*reward.count);
                     ImGui::TextWrapped("%s",label.c_str());
+                    if(!rewardName.empty())UI::EntityContext("##reward_title",[&]{CopyNameMenuItem(rewardName);ReferenceWikiSearchAction(rewardName);});
                 }
                 ImGui::PopID();
             }
@@ -15029,84 +15149,11 @@ static void RenderAchEntry(const AchFrame& frame,uint32_t achId, bool showPinBut
         if(hasBits)ImGui::TextDisabled("Objectives");
         ImGui::Unindent(16.f);
     }
-    // Expanded bits retain exact stored ordinals, including completed collections.
-    if (hasBits && expanded) {
-        ImGui::Indent(16.0f);
-        for (size_t i = 0; i < def.bits.size(); i++) {
-            bool bitDone = done||((progIt != (*frame.progress).end()) &&
-                progIt->second.completed_bits.count((uint32_t)i) > 0);
-            const AchBitDef& bit = def.bits[i];
-
-            // Resolve label and detect type: Skin, sub-Achievement, or plain Text
-            std::string label;
-            uint32_t skinId = 0;
-            uint32_t subAchId = 0;
-            std::optional<Skinventory::SkinInfo> skinInfo;
-            if (bit.type == "Skin" && bit.item_id > 0) {
-                skinId = bit.item_id;
-                skinInfo = Skinventory::SkinCache::GetSkin(skinId);
-                if (skinInfo.has_value()) {
-                    label = skinInfo->name;
-                } else if (!bit.text.empty()) {
-                    label = bit.text;
-                } else {
-                    label = "Skin #" + std::to_string(skinId);
-                }
-            } else if (bit.type == "Text" && !bit.text.empty()) {
-                label = bit.text;
-                // Check if this text matches an achievement name (sub-achievement in meta)
-                subAchId = FindAchIdByName(frame,bit.text,def.name);
-            } else {
-                label = bit.text.empty() ? ("Step " + std::to_string(i + 1)) : bit.text;
-            }
-
-            ImGui::PushID((int)i);
-            if (bitDone) {
-                if (subAchId > 0) {
-                    // Completed sub-achievement — still clickable to navigate
-                    ImGui::TextColored(
-                        ImGui::ColorConvertU32ToFloat4(AlterEgo::CompletionTheme::kCompleteMark), "[x]");
-                    ImGui::SameLine(0.0f, 4.0f);
-                    std::string selLabel = label + "###subach";
-                    ImGui::PushStyleColor(ImGuiCol_Text, AlterEgo::CompletionTheme::TextColor(true));
-                    if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                        NavigateToAchievement(frame,subAchId);
-                    }
-                    ImGui::PopStyleColor();
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Click to navigate to achievement");
-                    }
-                } else {
-                    ImGui::TextColored(
-                        ImGui::ColorConvertU32ToFloat4(AlterEgo::CompletionTheme::kCompleteMark), "[x]");
-                    ImGui::SameLine(0.0f, 4.0f);
-                    ImGui::TextColored(AlterEgo::CompletionTheme::TextColor(true), "%s", label.c_str());
-                }
-            } else if (skinId > 0 && skinInfo.has_value()) {
-                // Clickable skin entry → navigate to Skinventory
-                std::string selLabel = label + "###skinbit";
-                if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                    RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,skinId));
-                }
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Click to view in Skins");
-                }
-            } else if (subAchId > 0) {
-                // Clickable sub-achievement → navigate to it
-                std::string selLabel = label + "###subach";
-                if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                    NavigateToAchievement(frame,subAchId);
-                }
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Click to navigate to achievement");
-                }
-            } else {
-                ImGui::TextColored(AlterEgo::CompletionTheme::TextColor(false),
-                                        "%s", label.c_str());
-            }
-            ImGui::PopID();
-        }
-        ImGui::Unindent(16.0f);
+    // Completion of a parent is not proof that every collection bit is done.
+    if(hasBits&&expanded){
+        ImGui::Indent(16.f);
+        for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(frame,def,i,false);
+        ImGui::Unindent(16.f);
     }
 
     // Scroll-to target: if this achievement is the navigation target, scroll here
@@ -15768,17 +15815,6 @@ static void RenderAchievements() {
 // =========================================================================
 
 // Cached display data for the popout — rebuilt only when inputs change
-struct PopoutBitDisplay {
-    std::string label;
-    uint32_t skinId = 0;
-    uint32_t subAchId = 0;
-    std::string skinType;
-    std::string skinWeightClass;
-    std::string skinSubtype;
-    std::string skinName;
-    bool done = false;
-};
-
 struct PopoutAchDisplay {
     uint32_t achId = 0;
     std::string name;
@@ -15789,7 +15825,7 @@ struct PopoutAchDisplay {
     bool hasBits = false;
     int current = 0;
     int max = 0;
-    std::vector<PopoutBitDisplay> bits;
+    AlterEgo::AchievementDefinitions::Ptr definition;
 };
 
 static std::vector<PopoutAchDisplay> s_popoutCache;
@@ -15800,7 +15836,7 @@ static bool s_popoutCacheDirty = true;
 
 
 static void RebuildPopoutCache(const AchFrame& frame) {
-    // Resolve skin labels and sub-achievements after releasing the domain lock.
+    // Keep immutable definition references; the shared visible-row helper resolves metadata.
     s_popoutCache.clear();
     s_popoutCache.reserve(frame.pinned.size());
 
@@ -15822,36 +15858,7 @@ static void RebuildPopoutCache(const AchFrame& frame) {
             disp.max = def.max_count > 0 ? def.max_count : ((progIt != (*frame.progress).end()) ? progIt->second.max : 0);
             disp.hasBits = !def.bits.empty() && !disp.done;
 
-            if (disp.hasBits) {
-                disp.bits.reserve(def.bits.size());
-                for (size_t i = 0; i < def.bits.size(); i++) {
-                    PopoutBitDisplay bd;
-                    bd.done = (progIt != (*frame.progress).end()) &&
-                        progIt->second.completed_bits.count((uint32_t)i) > 0;
-
-                    const AchBitDef& bit = def.bits[i];
-                    if (bit.type == "Skin" && bit.item_id > 0) {
-                        bd.skinId = bit.item_id;
-                        auto skinInfo = Skinventory::SkinCache::GetSkin(bd.skinId);
-                        if (skinInfo.has_value()) {
-                            bd.label = skinInfo->name;
-                            bd.skinType = skinInfo->type;
-                            bd.skinWeightClass = skinInfo->weight_class;
-                            bd.skinSubtype = skinInfo->subtype;
-                            bd.skinName = skinInfo->name;
-                        } else {
-                            bd.label = !bit.text.empty() ? bit.text : "Skin #" + std::to_string(bd.skinId);
-                        }
-                    } else if (bit.type == "Text" && !bit.text.empty()) {
-                        bd.label = bit.text;
-                        bd.subAchId = FindAchIdByName(frame,bit.text,def.name);
-                    } else {
-                        bd.label = bit.text.empty() ? ("Step " + std::to_string(i + 1)) : bit.text;
-                    }
-
-                    disp.bits.push_back(std::move(bd));
-                }
-            }
+            disp.definition=defIt->second;
         } else {
             disp.hasDef = false;
             auto nameIt = frame.catalog->names.find(achId);
@@ -16024,50 +16031,10 @@ static void RenderAchPopout() {
 
                 ImGui::SetCursorScreenPos(ImVec2(cmin.x, cmax.y + 2.0f));
 
-                if (disp.hasBits && g_AchExpandedInPopout[disp.achId]) {
-                    for (size_t i = 0; i < disp.bits.size(); i++) {
-                        const auto& bd = disp.bits[i];
-                        if (!g_AchShowCompletedSteps && bd.done) continue;
-
-                        ImGui::PushID((int)i);
-                        if (bd.done) {
-                            if (bd.subAchId > 0) {
-                                std::string selLabel = "    [x] " + bd.label + "###popsubach";
-                                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.35f, 0.82f, 0.35f, 0.6f));
-                                if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                                    NavigateToAchievement(frame,bd.subAchId);
-                                }
-                                ImGui::PopStyleColor();
-                            } else {
-                                ImGui::TextColored(ImVec4(0.35f, 0.82f, 0.35f, 0.6f), "    [x] %s", bd.label.c_str());
-                            }
-                        } else if (bd.skinId > 0 && !bd.skinName.empty()) {
-                            std::string selLabel = "    [ ] " + bd.label + "###popskinbit";
-                            if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                                RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,bd.skinId));
-                            }
-                            if (ImGui::IsItemHovered()) {
-                                ImGui::SetTooltip("Click to view in Skins");
-                            }
-                        } else if (bd.subAchId > 0) {
-                            std::string selLabel = "    [ ] " + bd.label + "###popsubach";
-                            if (ImGui::Selectable(selLabel.c_str(), false, ImGuiSelectableFlags_AllowItemOverlap)) {
-                                NavigateToAchievement(frame,bd.subAchId);
-                            }
-                            if (ImGui::IsItemHovered()) {
-                                ImGui::SetTooltip("Click to navigate to achievement");
-                            }
-                        } else {
-                            ImGui::TextColored(ImVec4(0.9f, 0.9f, 0.9f, 1.0f), "    [ ] %s", bd.label.c_str());
-                            if (ImGui::IsItemHovered()) {
-                                ImGui::SetTooltip("Click to copy name");
-                                if (ImGui::IsItemClicked()) {
-                                    CopyToClipboard(bd.label);
-                                }
-                            }
-                        }
-                        ImGui::PopID();
-                    }
+                if(disp.hasBits&&disp.definition&&g_AchExpandedInPopout[disp.achId]){
+                    ImGui::Indent(12.f);
+                    for(size_t i=0;i<disp.definition->bits.size();++i)RenderAchievementObjective(frame,*disp.definition,i,true);
+                    ImGui::Unindent(12.f);
                 }
             } else {
                 if (!disp.loadingName.empty()) {

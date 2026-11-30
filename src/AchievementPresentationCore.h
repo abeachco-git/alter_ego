@@ -71,6 +71,62 @@ inline bool Matches(unsigned filters,const AchievementDefinitions::Definition* d
     if((filters&RemainingAP)&&Calculate(*d,p).remaining.value_or(0)<=0)return false;
     return true;
 }
+enum class ObjectiveKind { Unknown,Text,Item,Skin,Miniature,Recipe,Achievement };
+struct Objective {
+    ObjectiveKind kind=ObjectiveKind::Unknown;
+    uint32_t id=0;
+    std::string label,entityName;
+};
+inline ObjectiveKind BitKind(const std::string& type){
+    if(type=="Item")return ObjectiveKind::Item;
+    if(type=="Skin")return ObjectiveKind::Skin;
+    if(type=="Minipet")return ObjectiveKind::Miniature;
+    if(type=="Recipe")return ObjectiveKind::Recipe;
+    if(type=="Text")return ObjectiveKind::Text;
+    return ObjectiveKind::Unknown;
+}
+inline const char* KindLabel(ObjectiveKind kind){
+    switch(kind){
+        case ObjectiveKind::Item:return "Item";
+        case ObjectiveKind::Skin:return "Skin";
+        case ObjectiveKind::Miniature:return "Miniature";
+        case ObjectiveKind::Recipe:return "Recipe";
+        default:return "Objective";
+    }
+}
+// Duplicate names are ambiguous, never selected by iteration order.
+template<class Map> inline void ObserveName(Map& names,const std::string& name,uint32_t id){
+    if(name.empty()||!id)return;
+    const auto result=names.emplace(name,id);
+    if(!result.second&&result.first->second!=id)result.first->second=0;
+}
+template<class Map> inline uint32_t UniqueTextMatch(const Map& names,const std::string& name,const std::string& parent){
+    if(name.empty()||name==parent)return 0;
+    const auto a=names.find(name);
+    const auto b=parent.empty()?names.end():names.find(parent+": "+name);
+    if((a!=names.end()&&!a->second)||(b!=names.end()&&!b->second))return 0;
+    if(a!=names.end()&&b!=names.end()&&a->second!=b->second)return 0;
+    return a!=names.end()?a->second:b!=names.end()?b->second:0;
+}
+template<class Lookup,class TextMatch>
+inline Objective ResolveObjective(const AchievementDefinitions::Bit& bit,size_t ordinal,Lookup lookup,TextMatch match){
+    Objective out;out.kind=BitKind(bit.type);
+    if(out.kind==ObjectiveKind::Text&&!bit.text.empty()){
+        out.label=bit.text;out.id=match(bit.text);
+        if(out.id)out.kind=ObjectiveKind::Achievement;
+        return out;
+    }
+    if(out.kind!=ObjectiveKind::Unknown&&out.kind!=ObjectiveKind::Text&&bit.item_id){
+        out.id=bit.item_id;out.entityName=lookup(out.kind,out.id);
+        out.label=!out.entityName.empty()?out.entityName:!bit.text.empty()?bit.text:
+            std::string(KindLabel(out.kind))+" #"+std::to_string(out.id);
+    }else out.label=bit.text.empty()?"Step "+std::to_string(ordinal+1):bit.text;
+    return out;
+}
+enum class BitState { Unknown,Incomplete,Complete };
+inline BitState ObjectiveState(bool reportedComplete,bool listKnown){
+    return reportedComplete?BitState::Complete:listKnown?BitState::Incomplete:BitState::Unknown;
+}
 struct CategoryPoints {
     int64_t earned=0,remaining=0,total=0;
     size_t known=0,unknown=0,recurring=0;
