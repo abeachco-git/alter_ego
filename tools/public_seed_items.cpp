@@ -325,7 +325,7 @@ int main(int argc,char** argv){
             RequireSeed(RegularSeedFile(input,MaxSeedDatabaseBytes),"Invalid replay fixture");
             std::ifstream in(input,std::ios::binary);
             std::string body((std::istreambuf_iterator<char>(in)),{});
-            auto responses=Untrusted::Parse(body,Untrusted::PublicApi);
+            auto responses=AlterEgo::Untrusted::Parse(body,AlterEgo::Untrusted::PublicApi);
             auto get=[&](const std::string& path)->SeedResponse{
                 if(!responses.contains(path))throw std::runtime_error("Missing fixture response: "+path);
                 return {AlterEgo::Cache::ReferenceSnapshotTime(),responses.at(path)};

@@ -235,7 +235,11 @@ with tempfile.TemporaryDirectory() as d:
             responses["/v2/skills?lang=en&ids=100"] = r["skills"]
     for r in additional_records:
         spec = specs[r["kind"]]
-        bulk("/v2/" + spec["endpoint"] + "?lang=en", r["index"], r["rows"], spec["version"], spec["numeric_batches"])
+        if r["kind"] == "homestead_decorations":
+            decoration_rows = [dict(r["rows"][0], id=i) for i in range(1, 202)]
+            bulk("/v2/" + spec["endpoint"] + "?lang=en", list(range(1, 202)), decoration_rows, spec["version"], True)
+        else:
+            bulk("/v2/" + spec["endpoint"] + "?lang=en", r["index"], r["rows"], spec["version"], spec["numeric_batches"])
     for key, definitions in reference_rows.items():
         bulk("/v2/" + key + "?lang=en", [r["id"] for r in definitions], definitions, numeric=True)
     group = records[-1]
@@ -249,7 +253,7 @@ with tempfile.TemporaryDirectory() as d:
     for key, value in manifest["coverage"].items():
         for field in ("ids", "skill_ids", "group_ids", "category_ids"):
             if field in value:
-                assert replay_coverage[key][field] == value[field]
+                assert replay_coverage[key][field] == (list(range(1, 202)) if key == "homestead_decorations" and field == "ids" else value[field])
     # A later authoritative blank name replaces an earlier invocation name.
     overlap = root / "independent"
     later = dict(records[9], rows=[dict(reference_rows["skills"][0], name="")] + reference_rows["skills"][1:])
