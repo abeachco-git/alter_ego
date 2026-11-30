@@ -2620,10 +2620,11 @@ int case_database_core(int, char**) {
         S::Save(root,"settings.json",prefs);
         assert(S::Load(root,"settings.json")==prefs);
         assert(S::Load(root,"settings.json")->at("auto_refresh_datasets").is_number_unsigned());
-        S::Save(root,"settings.json",{{"show_age",false},{"font",{{"px",19.5}}}});
+        S::Save(root,"settings.json",{{"show_age",false},{"font",{{"px",19.5}}},{"inventory_presentation",2},{"inventory_wallet_alphabetical",true},{"inventory_combine_bags",true},{"inventory_combine_bank",false}});
         const auto saved=S::Load(root,"settings.json");
         assert(saved->at("future_field")==prefs.at("future_field")&&saved->at("font").at("future")=="opaque");
         assert(!saved->contains("wallet_pins")&&!saved->at("font").contains("path"));
+        assert(saved->at("inventory_presentation")==2&&saved->at("inventory_wallet_alphabetical")==true&&saved->at("inventory_combine_bags")==true&&saved->at("inventory_combine_bank")==false);
         const nlohmann::json session={{"selected_character_ref",{{"account","A"},{"local_id",int64_t(123)},{"character","Hero"}}},
             {"skin_filters",{{"category",nlohmann::json::array()},{"rarity",{"Rare"}}}}};
         S::Replace(root,{{"session.json",session},{"ach_tracked.json",nlohmann::json{{"pinned",{3,1,5}}}}});

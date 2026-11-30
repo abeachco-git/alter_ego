@@ -2151,7 +2151,11 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(it==index.end()){index.emplace(key,groups.size());groups.push_back({w.id,0,currencyName(w),{},true,{}});it=index.find(key);}
             auto& group=groups[it->second];group.count+=w.value;group.balances.push_back(&w);
         }
-        groups.erase(std::remove_if(groups.begin(),groups.end(),[&](const Group& g){return g.count<minQuantity&&g.shared<minQuantity;}),groups.end());
+        if(minQuantity>0)for(auto& g:groups){
+            if(g.count<minQuantity){g.count=0;g.locations.clear();g.balances.clear();}
+            if(g.shared<minQuantity){g.shared=0;g.guildLocations.clear();}
+        }
+        groups.erase(std::remove_if(groups.begin(),groups.end(),[](const Group& g){return g.locations.empty()&&g.guildLocations.empty()&&g.balances.empty();}),groups.end());
         std::sort(groups.begin(),groups.end(),[&](const Group& a,const Group& b){return a.name==b.name?SearchIdentity{a.currency,a.id}<SearchIdentity{b.currency,b.id}:a.name<b.name;});
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
@@ -2389,6 +2393,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         const auto state=v->scopes.find({path.account,path.storage,path.character});
         const bool observed=guild?guildRow->success>0:state!=v->scopes.end()&&state->second.success>0;
         if(!observed){ImGui::TextDisabled("Storage has not been retrieved.");ImGui::EndChild();return;}
+        if(guild?!GuildFresh(*guildRow):state->second.status!="Ready"||!ScopeFresh(path.account,path.storage,path.character,state->second.success))
+            ImGui::TextDisabled("Retained snapshot (stale or failed)");
         if(guild){ImGui::TextUnformatted("Shared coins:");ImGui::SameLine();RenderCoins(guildRow->coins);}
         // Filter matches reuse the same aggregate as List/Groups. All reported
         // physical slots remain present, including nonmatching items.
@@ -2437,6 +2443,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::PushID(static_cast<int>(ordinal));
                 if(!row||!row->slot.id){
                     UI::CatalogTile("##slot",size,0,"",false,IM_COL32(0,0,0,125),IM_COL32(120,110,90,100));
+                    if(!row)UI::CatalogTileCount("?");
                     if(ImGui::IsItemHovered())UI::Hint(row?"Empty slot (reported)":"Slot contents not reported");
                     ImGui::PopID();return;
                 }
@@ -2456,13 +2463,16 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(hit.hovered){
                     ImGui::BeginTooltip();
                     ImGui::TextColored(color,"%s",name.c_str());
-                    ImGui::TextDisabled("%s / x%lld",slot.position.c_str(),static_cast<long long>(slot.count));
+                    ImGui::TextDisabled("%s / x%lld",LocationLabel(slot).c_str(),static_cast<long long>(slot.count));
+                    if(guild)ImGui::TextDisabled("Reported section/slot: %s",slot.position.c_str());
+                    else ImGui::TextDisabled("%s",BindingName(slot.binding));
+                    if(slot.charges>=0)ImGui::Text("Charges: %lld",static_cast<long long>(slot.charges));
                     if(current)RenderItemDefinitionDetails(*current,TooltipCore::ItemAll,true);
                     else if(meta&&!meta->description.empty())ImGui::TextWrapped("%s",PlainItemDescription(meta->description).c_str());
                     ImGui::EndTooltip();
                 }
                 std::map<std::pair<std::string,std::string>,int64_t> targets;
-                if(!guild&&!slot.character.empty()&&slot.count>0)targets[{slot.account,slot.character}]=slot.count;
+                if(!guild&&!slot.character.empty()&&slot.count>0&&!InstalledObservation(slot))targets[{slot.account,slot.character}]=slot.count;
                 ItemMenu(slot.id,name,row->chat,targets);
                 if(hit.clicked&&!active){MarkInventoryNavigation();nav.item=slot.id;nav.currency=false;}
                 ImGui::PopID();
@@ -2711,10 +2721,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     auto v=Snapshot();const auto accounts=SelectedAccounts(*v,selectedAccount);
     const auto& nav=navigation;
     const auto scope=nav.scope.empty()?std::string("Items"):nav.scope;
-    const bool itemView=true;
-    const bool characterFiltered=itemView&&!nav.characters.empty();
-    const bool includeWallet=itemView&&WalletMatchesSelection(nav.scope,characterFiltered,nav.binding,nav.rarity,nav.type,nav.transfer!=0);
-    const bool includeGuild=itemView&&GuildMatchesSelection(nav.scope,characterFiltered,nav.transfer!=0);
+    const bool characterFiltered=!nav.characters.empty();
+    const bool includeWallet=WalletMatchesSelection(nav.scope,characterFiltered,nav.binding,nav.rarity,nav.type,nav.transfer!=0);
+    const bool includeGuild=GuildMatchesSelection(nav.scope,characterFiltered,nav.transfer!=0);
     auto selections=nav.characters;
     const auto characters=characterFiltered?ProjectCharacters(selections,v->bindings,v->credentialEpoch):CharacterFilter{};
     const auto matches=[&](const std::string& account,const std::string& dataset,const std::string& name){
@@ -2761,13 +2770,13 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     };
     std::map<std::string,R::Scope> guilds;
     for(const auto& a:accounts){
-        if(scope=="Wallet"){if(!itemView||includeWallet)mark(a,"Wallet");continue;}
+        if(scope=="Wallet"){if(includeWallet)mark(a,"Wallet");continue;}
         if(scope=="Items"&&includeWallet)mark(a,"Wallet");
         if(scope=="Guild bank"||(scope=="Items"&&includeGuild&&ScopePermitted(a,"Guild access")&&!v->blockedCredentials.count(a.id))){
             const auto accessStatus=mark(a,"Guild access");auto access=v->inventory.guildAccess.find(a.id);
             if(access!=v->inventory.guildAccess.end()&&access->second.empty()&&accessStatus.success>0)
                 detail+="; no accessible guilds in retained roster";
-            if(access!=v->inventory.guildAccess.end())for(const auto& id:access->second){
+            for(const auto& id:AccessibleGuilds(*v,std::vector<Account>{a})){
                 auto it=guilds.find(id);
                 if(it==guilds.end()||(it->second.access!=R::Access::Allowed&&accessStatus.access==R::Access::Allowed)||
                    (accessStatus.access==R::Access::Allowed&&accessStatus.demandAllowed&&
@@ -2845,7 +2854,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         detail+="\nPrice refresh is independent of inventory storage.";
     }
     if(accounts.empty())detail="Link or select an account.";
-    const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(itemView&&scope=="Wallet"&&!includeWallet);
+    const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
     const auto label=R::Label(kind,now,aggregate.retryAt);
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;

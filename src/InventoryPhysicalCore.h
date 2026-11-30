@@ -13,7 +13,7 @@ inline constexpr uint32_t MaxPhysicalSpan=100000;
 inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const GroupPath& path,
     bool combineBags=false,bool combineBank=false){
     std::vector<PhysicalSection> sections;
-    std::vector<const Row*> unplaced,rows;
+    std::vector<const Row*> unplaced,rows,installed,containers;
     std::map<std::string,size_t> byKey;
     const auto section=[&](const std::string& key,const std::string& label,
                            std::optional<uint32_t> capacity=std::nullopt)->PhysicalSection&{
@@ -30,8 +30,10 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
     const auto append=[&](const std::vector<Row>& source){
         for(const auto& row:source){
             const auto& s=row.slot;
-            if(s.account==path.account&&s.character==path.character&&s.scope==path.storage&&
-                !InstalledObservation(s)&&!EquippedBagObservation(s))rows.push_back(&row);
+            if(s.account!=path.account||s.character!=path.character||s.scope!=path.storage)continue;
+            if(InstalledObservation(s))installed.push_back(&row);
+            else if(EquippedBagObservation(s))containers.push_back(&row);
+            else rows.push_back(&row);
         }
     };
     const bool guild=path.storage=="Guild bank";
@@ -84,7 +86,10 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         }else if(path.storage=="Materials"){
             const auto id=row->materialCategory;
             const auto key=id?"material:"+std::to_string(*id):"material:unknown";
-            section(key,id?"Material category "+std::to_string(*id):"Unreported category").cells.push_back(row);
+            const auto definition=id?p.materialCategories.find(*id):p.materialCategories.end();
+            const auto label=definition!=p.materialCategories.end()&&!definition->second.name.empty()?definition->second.name:
+                id?"Material category "+std::to_string(*id):"Unreported category";
+            section(key,label).cells.push_back(row);
         }else if(path.storage=="Legendary Armory"||path.storage=="Equipment"){
             const auto type=row->type.empty()?"Unknown type":row->type;
             section(type,type).cells.push_back(row);
@@ -99,7 +104,37 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         for(const auto& part:sections)combined.cells.insert(combined.cells.end(),part.cells.begin(),part.cells.end());
         sections.clear();sections.push_back(std::move(combined));
     }
+    if(path.storage=="Materials"){
+        const auto categoryFor=[&](const PhysicalSection& part)->const MaterialCategoryPresentation*{
+            if(part.cells.empty()||!part.cells.front()->materialCategory)return nullptr;
+            const auto it=p.materialCategories.find(*part.cells.front()->materialCategory);
+            return it==p.materialCategories.end()?nullptr:&it->second;
+        };
+        for(auto& part:sections)if(const auto* category=categoryFor(part)){
+            std::stable_sort(part.cells.begin(),part.cells.end(),[&](const Row* a,const Row* b){
+                const auto ia=category->itemOrder.find(a->slot.id),ib=category->itemOrder.find(b->slot.id);
+                if((ia!=category->itemOrder.end())!=(ib!=category->itemOrder.end()))return ia!=category->itemOrder.end();
+                return ia!=category->itemOrder.end()&&ia->second<ib->second;
+            });
+        }
+        std::stable_sort(sections.begin(),sections.end(),[&](const auto& a,const auto& b){
+            const auto* ca=categoryFor(a);const auto* cb=categoryFor(b);
+            const auto oa=ca?ca->order:std::nullopt,ob=cb?cb->order:std::nullopt;
+            if(oa.has_value()!=ob.has_value())return oa.has_value();
+            return oa&&ob&&*oa<*ob;
+        });
+    }
     if(!unplaced.empty())sections.push_back({"unplaced","Unplaced observations (position unavailable)",std::move(unplaced),{}});
+    // Explicit non-slot observations are separate, never inserted into bag
+    // contents or counted as additional loose stock; reveal can still find them.
+    if(!containers.empty()){
+        std::sort(containers.begin(),containers.end(),[](const Row* a,const Row* b){
+            return PositionIndex(std::string_view(a->slot.position).substr(EquippedBagPrefix.size())).value_or(UINT32_MAX)<
+                   PositionIndex(std::string_view(b->slot.position).substr(EquippedBagPrefix.size())).value_or(UINT32_MAX);
+        });
+        sections.push_back({"equipped-bags","Equipped bag containers",std::move(containers),{}});
+    }
+    if(!installed.empty())sections.push_back({"installed","Installed observations (ownership unverified)",std::move(installed),{}});
     return sections;
 }
 inline bool ValidInventoryPresentation(int mode){return mode>=0&&mode<=2;}

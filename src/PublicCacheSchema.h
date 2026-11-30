@@ -254,7 +254,7 @@ CREATE TABLE public_legend_utilities(code INTEGER NOT NULL REFERENCES public_leg
 CREATE TABLE public_additional_snapshots(dataset TEXT PRIMARY KEY CHECK(dataset IN ('mount_types','mount_skins','gliders','minis','outfits','titles','novelties','jadebots','skiffs','finishers','mailcarriers','emotes','home_nodes','home_cats','homestead_glyphs','dailycrafting','homestead_decorations','materials','masteries','recipes')),observed_us INTEGER NOT NULL CHECK(observed_us>0),complete INTEGER NOT NULL) STRICT;
 CREATE TABLE public_additional_definitions(dataset TEXT NOT NULL REFERENCES public_additional_snapshots ON DELETE CASCADE,id TEXT NOT NULL CHECK(length(id) BETWEEN 1 AND 128),observed_us INTEGER NOT NULL,PRIMARY KEY(dataset,id)) STRICT;
 CREATE TABLE public_additional_values(dataset TEXT NOT NULL,id TEXT NOT NULL,
-    field TEXT NOT NULL CHECK(field IN ('name','description','icon','order','mount','guid','mount_guid','default_skin','item_id','skills','skins','dye_slots','unlock_items','default_dyes','achievement','achievements','slot','unlock_item','unlock_details','flags','commands','hint','max_count','categories','items','region','requirement','background','levels','levels.name','levels.description','levels.instruction','levels.icon','levels.point_cost','levels.exp_cost','type','output_item_id','output_item_count','output_upgrade_id','time_to_craft_ms','disciplines','min_rating','ingredients','ingredients.type','ingredients.id','ingredients.count','guild_ingredients','guild_ingredients.upgrade_id','guild_ingredients.count','chat_link')),
+    field TEXT NOT NULL CHECK(field IN ('name','description','icon','order','mount','guid','mount_guid','default_skin','item_id','skills','skins','dye_slots','unlock_items','default_dyes','achievement','achievements','slot','unlock_item','unlock_details','unlock','ap_required','flags','commands','hint','max_count','categories','items','region','requirement','background','levels','levels.name','levels.description','levels.instruction','levels.icon','levels.point_cost','levels.exp_cost','type','output_item_id','output_item_count','output_upgrade_id','time_to_craft_ms','disciplines','min_rating','ingredients','ingredients.type','ingredients.id','ingredients.count','guild_ingredients','guild_ingredients.upgrade_id','guild_ingredients.count','chat_link')),
     ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN -1 AND 4095),kind TEXT NOT NULL CHECK(kind IN ('null','text','number','array','pair','object')),
     number_value INTEGER CHECK(number_value BETWEEN 0 AND 4294967295),text_value TEXT CHECK(length(text_value)<=8192),present_mask INTEGER NOT NULL CHECK(present_mask BETWEEN 0 AND 3),
     CHECK((kind='null' AND number_value IS NULL AND text_value IS NULL AND present_mask=0)
@@ -283,7 +283,7 @@ inline uint64_t InventoryPublicGeneration(){return InventoryPublicEpoch().load()
 inline void InventoryPublicChanged(void*,int,const char* database,const char* table,sqlite3_int64) noexcept {
     if(!database||!table||std::string_view(database)!="main")return;
     const std::string_view name(table);
-    if(name=="reference_items"||name=="native_item_flags"||name=="native_currencies")
+    if(name=="reference_items"||name=="native_item_flags"||name=="native_currencies"||name=="public_additional_definitions")
         ++InventoryPublicEpoch();
 }
 class PublicCacheConnection final : public Database::Connection {

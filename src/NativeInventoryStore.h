@@ -3,6 +3,7 @@
 #include "NativeInventoryCore.h"
 #include "PrivateObservations.h"
 #include "PublicCurrencyStore.h"
+#include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
 #include <map>
 #include <tuple>
@@ -14,6 +15,7 @@ struct BagRow {std::string account,character;BagContainer container;int64_t capt
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
 struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;};
 struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows,nonStock;std::vector<GuildSection> sections;};
+struct MaterialCategoryPresentation {std::string name;std::optional<int64_t> order;std::map<uint32_t,size_t> itemOrder;};
 struct Projection {
     std::vector<WalletRow> wallet;
     std::map<std::string,GuildRow> guilds;
@@ -25,6 +27,7 @@ struct Projection {
     std::vector<Row> nonStock;
     std::vector<BagRow> bags;
     std::map<uint32_t,ItemPresentation> metadata;
+    std::map<int64_t,MaterialCategoryPresentation> materialCategories;
     std::vector<ScopeState> states;
     std::map<std::string,std::set<std::string>> rosters;
     std::map<std::string,int64_t> rosterStamps;
@@ -359,6 +362,7 @@ struct PublicProjection {
     std::map<uint32_t,PublicCurrencyProjection> currencies;
     std::map<uint32_t,ItemFlags> flags;
     bool invalidDetails=false;
+    std::map<int64_t,MaterialCategoryPresentation> materialCategories;
 };
 // Capture exact IDs from all locations including installed sockets and guild
 // rows. Prepared point lookups keep SQL length bounded and avoid a full catalog
@@ -366,11 +370,17 @@ struct PublicProjection {
 inline PublicProjection ReadPublicProjection(Database::Connection& db,const Projection& privateRows){
     std::set<uint32_t> ids,currencies;
     auto collect=[&](const Row& r){
-        ids.insert(r.slot.id);ids.insert(r.slot.upgrades.begin(),r.slot.upgrades.end());
+        if(r.slot.id)ids.insert(r.slot.id);ids.insert(r.slot.upgrades.begin(),r.slot.upgrades.end());
         ids.insert(r.slot.infusions.begin(),r.slot.infusions.end());
     };
     for(const auto& r:privateRows.rows)collect(r);
-    for(const auto& [id,g]:privateRows.guilds)for(const auto& r:g.rows)collect(r);
+    // Local-only metadata lookup for reported zero-count items. They never
+    // participate in the separate network item-ID demand or ownership index.
+    for(const auto& r:privateRows.nonStock)if(r.slot.id)ids.insert(r.slot.id);
+    for(const auto& [id,g]:privateRows.guilds){
+        for(const auto& r:g.rows)collect(r);
+        for(const auto& r:g.nonStock)if(r.slot.id)ids.insert(r.slot.id);
+    }
     for(const auto& w:privateRows.wallet)currencies.insert(w.id);
     PublicProjection out;
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
@@ -400,6 +410,24 @@ inline PublicProjection ReadPublicProjection(Database::Connection& db,const Proj
             static_cast<int>(currency.Integer(2)),currency.Integer(4)!=0});
         currency.Reset();
     }
+    const auto hasMaterial=[](const Row& r){return r.slot.scope=="Materials"&&r.materialCategory.has_value();};
+    if(std::any_of(privateRows.rows.begin(),privateRows.rows.end(),hasMaterial)||
+       std::any_of(privateRows.nonStock.begin(),privateRows.nonStock.end(),hasMaterial)){
+        try{
+            const auto catalog=AdditionalCatalog::Read(db,"materials");
+            for(const auto& def:catalog.definitions){
+                const auto row=AdditionalCatalog::Decode("materials",def);
+                MaterialCategoryPresentation category;
+                if(row.contains("name")&&row.at("name").is_string())category.name=row.at("name").get<std::string>();
+                if(row.contains("order")&&row.at("order").is_number_integer())category.order=row.at("order").get<int64_t>();
+                if(row.contains("items")&&row.at("items").is_array()){
+                    size_t index=0;
+                    for(const auto& id:row.at("items")){if(id.is_number_integer()&&id.get<int64_t>()>0)category.itemOrder.emplace(id.get<uint32_t>(),index);++index;}
+                }
+                out.materialCategories.emplace(row.at("id").get<int64_t>(),std::move(category));
+            }
+        }catch(...){out.materialCategories.clear();out.invalidDetails=true;}
+    }
     tx.Commit();return out;
 }
 // Pure qualified-ID join. Missing definitions do not alter authenticated
@@ -412,7 +440,9 @@ inline void EnrichProjection(Projection& out,PublicProjection definitions){
         r.name=i->second.name;r.rarity=i->second.rarity;r.type=i->second.type;r.chat=i->second.chat;
     };
     for(auto& r:out.rows)apply(r);
-    for(auto& [id,g]:out.guilds)for(auto& r:g.rows)apply(r);
+    for(auto& r:out.nonStock)apply(r);
+    for(auto& [id,g]:out.guilds){for(auto& r:g.rows)apply(r);for(auto& r:g.nonStock)apply(r);}
+    out.materialCategories=std::move(definitions.materialCategories);
     for(auto& [id,p]:definitions.items)out.metadata.emplace(id,std::move(p.presentation));
     out.flags=std::move(definitions.flags);
     for(auto& w:out.wallet){
