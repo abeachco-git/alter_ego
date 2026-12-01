@@ -1,4 +1,5 @@
 #include "PublicCatalogCache.h"
+#include "AdditionalCatalogStore.h"
 #include "UntrustedInput.h"
 
 namespace AlterEgo::PublicCatalog {
