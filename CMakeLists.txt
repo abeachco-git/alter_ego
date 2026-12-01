@@ -128,6 +128,7 @@ set(SOURCES
     src/NativeAccounts.cpp
     src/InventoryView.cpp
     src/CharacterDetailView.cpp
+    src/StatisticsView.cpp
     src/LibraryDraft.cpp
     src/LibraryView.cpp
     src/ComposableView.cpp

@@ -15,6 +15,7 @@
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
 #include "../src/CharacterRosterSearch.h"
+#include "../src/StatisticsCore.h"
 #include "../src/CharacterOrderStore.h"
 #include "../src/NativeProgressCore.h"
 #include "../src/CompletionCache.h"
@@ -959,6 +960,27 @@ INSERT INTO character_identity_pending VALUES('A',1);
         const std::vector<O::Entry> subset={rows[0],rows[2]};
         assert((O::Indices(subset,O::Custom,true,custom,accounts)==std::vector<int>{1,0}));
         assert((O::Indices(subset,O::Name,false,custom,accounts)==std::vector<int>{0,1}));
+    }
+    {
+        namespace C=AlterEgo::CharacterCalendar;namespace S=AlterEgo::Statistics;
+        assert(C::Evaluate(C::Parse("2012-02-29T00:00:00Z"),{2025,2,28}).until==1);
+        const auto leap=C::Evaluate(C::Parse("2012-02-29"),{2025,3,1});
+        assert(leap.years==13&&leap.until==0&&leap.turning==13);
+        assert(C::Evaluate(C::Parse("2020-03-09"),{2026,3,8}).until==1);
+        assert(C::Evaluate(C::Parse("2026-12-02"),{2026,12,1}).days<0);
+        assert(!C::Valid(C::Parse("2025-02-29"))&&C::MonthDays(2026,8)==31&&C::MonthDays(2026,9)==30);
+        assert(C::Evaluate(C::Parse("2012-12-31"),{2026,1,1}).until==364);
+        S::Row a,b,unknown;a.name="Same";a.account="A";a.profession="Necromancer";a.race="Asura";a.coreStamp=1;a.craftStamp=1;a.seconds=3600;a.deaths=0;a.level=80;
+        a.birthday=C::Evaluate(C::Parse("2020-01-01"),{2026,12,1});
+        b=a;b.account="B";b.seconds=7200;b.deaths=9;b.profession="Engineer";
+        unknown.name="Missing";unknown.seconds=0;unknown.deaths=0;
+        std::vector<S::Row> rows{unknown,a,b};const auto report=S::Summarize(rows);
+        assert(report.totals.count==3&&report.totals.known==2&&report.totals.seconds==10800&&report.totals.deaths==9);
+        assert(report.totals.Rate()&&*report.totals.Rate()==3.0&&report.craftKnown==2);
+        assert(S::Ordered(rows,S::Deaths,true).front()->account=="A");
+        assert(S::Ordered(rows,S::Deaths,false).back()->name=="Missing");
+        assert(S::Ordered(rows,S::Deaths,true).back()->name=="Missing");
+        a.seconds=0;assert(!S::Rate(a));assert(!S::Rate(unknown));
     }
     RefreshProgress::Counts scopeProgress;
     scopeProgress.Add("Ready",true);scopeProgress.Add("Refreshing",true);scopeProgress.Add("Missing permissions",true);scopeProgress.Add("Not retrieved",false);

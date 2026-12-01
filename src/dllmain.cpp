@@ -45,6 +45,7 @@
 #include "BackupZip.h"
 #include "CharacterOrderCore.h"
 #include "CharacterRosterSearch.h"
+#include "StatisticsView.h"
 #include "CharacterSelectionCore.h"
 #include "EditorLifecycle.h"
 #include "AutoRefreshPolicy.h"
@@ -461,6 +462,7 @@ static bool g_DetailsFetched = false;  // Track if we've requested details for c
 static NavigationUIState g_NavigationView;
 void MarkNavigation(){g_NavigationView.intentFrames=3;}
 void MarkInventoryNavigation(){MarkNavigation();}
+static int g_StatisticsExpanded = AlterEgo::StatisticsView::AllSections;
 static int g_MainTab = 0;             // Stable session IDs: 0=Characters, 1=Build Library, 2=Skinventory, 3=Vault, 4=Achievements, 5=Compare
 
 // Skinventory render-thread state; the cross-thread list invalidation remains atomic.
@@ -1012,54 +1014,12 @@ static bool SavePreferenceFile(const std::string& group,const nlohmann::json& da
 // Render-owned Compare selection shared with session and navigation adapters.
 static AlterEgo::CompareView::State g_CompareView;
 
-// Compute days until next character birthday from ISO date string (e.g. "2013-06-25T...")
-// Returns -1 if the date can't be parsed. Returns 0 on the birthday itself.
-static int DaysUntilBirthday(const std::string& created) {
-    if (created.size() < 10) return -1;
-    int year, month, day;
-    if (sscanf(created.c_str(), "%d-%d-%d", &year, &month, &day) != 3) return -1;
-
-    time_t now = std::time(nullptr);
-    struct tm* today = std::localtime(&now);
-
-    // Build this year's birthday
-    struct tm bday = {};
-    bday.tm_year = today->tm_year;
-    bday.tm_mon = month - 1;
-    bday.tm_mday = day;
-    bday.tm_hour = 0;
-    time_t bdayTime = std::mktime(&bday);
-
-    // Build today at midnight for clean day diff
-    struct tm todayMid = *today;
-    todayMid.tm_hour = 0;
-    todayMid.tm_min = 0;
-    todayMid.tm_sec = 0;
-    time_t todayTime = std::mktime(&todayMid);
-
-    int diff = (int)std::difftime(bdayTime, todayTime) / 86400;
-    if (diff < 0) {
-        // Birthday already passed this year — next year
-        bday.tm_year = today->tm_year + 1;
-        bdayTime = std::mktime(&bday);
-        diff = (int)std::difftime(bdayTime, todayTime) / 86400;
-    }
-    return diff;
+// Shared date arithmetic, independent of elapsed seconds and DST.
+static int DaysUntilBirthday(const std::string& created){
+    namespace C=AlterEgo::CharacterCalendar;return C::Evaluate(C::Parse(created),C::LocalToday()).until;
 }
-
-// Compute character age in years from ISO date string
-static int CharacterAgeYears(const std::string& created) {
-    if (created.size() < 10) return -1;
-    int year, month, day;
-    if (sscanf(created.c_str(), "%d-%d-%d", &year, &month, &day) != 3) return -1;
-
-    time_t now = std::time(nullptr);
-    struct tm* today = std::localtime(&now);
-    int age = (today->tm_year + 1900) - year;
-    // Haven't had birthday yet this year
-    if ((today->tm_mon + 1) < month || ((today->tm_mon + 1) == month && today->tm_mday < day))
-        age--;
-    return age;
+static int CharacterAgeYears(const std::string& created){
+    namespace C=AlterEgo::CharacterCalendar;return C::Evaluate(C::Parse(created),C::LocalToday()).years;
 }
 
 // Crafting discipline icon helpers (wiki tango icons, stable IDs 9100001+)
@@ -1123,6 +1083,7 @@ bool SaveSettings() {
     j["auto_refresh_on_specialization"] = g_AutoRefreshOnSpecialization;
     j["warn_stale_specialization"] = g_WarnStaleSpecialization;
     j["birthday_mode"] = g_BirthdayMode;
+    j["statistics_expanded"] = g_StatisticsExpanded;
     j["char_list_width"] = g_CharListWidth;
     j["lib_list_width"] = Browse().loadoutWidth;
     j["skin_list_width"]=g_SkinView.listWidth;
@@ -1194,6 +1155,8 @@ static void LoadSettings() {
     AlterEgo::CharacterActivity::SpecSignal()=g_AutoRefreshOnSpecialization;
     getBool("warn_stale_specialization", g_WarnStaleSpecialization);
     getInt("birthday_mode", g_BirthdayMode);
+    getInt("statistics_expanded",g_StatisticsExpanded);
+    g_StatisticsExpanded &= AlterEgo::StatisticsView::AllSections;
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", Browse().loadoutWidth);
     getFloat("skin_list_width",g_SkinView.listWidth);
@@ -1322,6 +1285,7 @@ static void LoadSession() {
         if (j.contains("main_tab")) {
             g_MainTab = j["main_tab"].get<int>();
             if (g_MainTab == 1) g_SwitchToLibrary = true;
+            if (g_MainTab == StatisticsPage) g_NavigationView.pageRequest=StatisticsPage;
         }
 
         // Only qualified selections become live UI intent; the settings
@@ -1694,7 +1658,7 @@ static void RenderCharacterHeaderMetadata(const AlterEgo::Character& ch, float w
     const int age = CharacterAgeYears(ch.created);
     if (birthdayDays == 0 && age >= 0) {
         ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.0f, 1.0f),
-            "Happy Birthday! Turning %d today!", age + 1);
+            "Happy Birthday! Turning %d today!", age);
         return;
     }
 
@@ -4049,6 +4013,78 @@ static void RenderEditorNavigationConfirmation(){
     }else if(keepEditing||EditorNavigationSaving())g_EditorNavigation.Clear();
 }
 
+// Read-only projection of the current roster and existing cached scopes.
+static void RenderStatisticsPage(){
+    namespace S=AlterEgo::CharacterScopes;
+    namespace C=AlterEgo::CharacterCalendar;
+    namespace R=AlterEgo::Statistics;
+    using namespace AlterEgo;
+    const auto snapshot=GW2API::GetCharacters();
+    const auto accounts=NativeAccounts::Linked();
+    const auto today=C::LocalToday();
+    const auto now=CharacterActivity::Now();
+    std::map<CharacterOrder::Key,const Character*> cache;
+    for(const auto& ch:*snapshot)cache.emplace(CharacterOrder::Key{ch.account_name,ch.name},&ch);
+    std::vector<R::Row> rows;std::vector<CharacterIdentity::Address> refresh;
+    size_t unknownAccounts=0;bool fullCoverage=true;int64_t oldest=0;
+    for(const auto& account:accounts){
+        if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
+        if(!account.rosterKnown){++unknownAccounts;fullCoverage=false;continue;}
+        for(const auto& name:account.characters){
+            R::Row row;row.account=account.id;row.label=account.label.empty()?account.name:account.label;row.name=name;
+            const auto binding=account.bindings.find(name);
+            if(binding!=account.bindings.end()){
+                row.id=binding->second.id;
+                if(account.permissions.count("characters"))refresh.push_back({account.id,name,binding->second,account.generation});
+                const auto found=cache.find({account.id,name});
+                if(found!=cache.end()){
+                    const auto& ch=*found->second;
+                    const auto evidence=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
+                    if(evidence&&*evidence==binding->second.evidence){
+                        const auto core=ch.scope_stamps[S::Index(S::Core)],craft=ch.scope_stamps[S::Index(S::Crafting)];
+                        if(core>0&&core<=now){
+                            row.coreStamp=core;row.created=ch.created;row.profession=ch.profession;row.race=ch.race;row.level=ch.level;
+                            row.seconds=ch.age>=0?ch.age:-1;row.deaths=ch.deaths>=0?ch.deaths:-1;row.birthday=C::Evaluate(C::Parse(ch.created),today);
+                        }
+                        if(craft>0&&craft<=now&&ch.crafting_cached){
+                            row.craftStamp=craft;
+                            for(size_t i=0;i<ch.crafting.size();++i)if(!ch.crafting[i].empty())row.crafts.push_back({ch.crafting[i],i<ch.crafting_levels.size()?ch.crafting_levels[i]:-1});
+                        }
+                        const auto login=CharacterLastLogin(ch);if(login>0&&login<=now)row.login=login;
+                    }
+                }
+            }
+            if(!row.coreStamp||!row.craftStamp)fullCoverage=false;
+            else{const auto stamp=std::min(row.coreStamp,row.craftStamp);if(!oldest||stamp<oldest)oldest=stamp;}
+            rows.push_back(std::move(row));
+        }
+    }
+    const auto open=[&](const R::Row& row){
+        const auto address=NativeAccounts::ResolveCharacterAddress(CharacterIdentity::Ref{row.account,row.id});
+        const auto found=cache.find({row.account,row.name});
+        if(!address||address->name!=row.name||found==cache.end())return;
+        const auto actual=CharacterAddressFor(*found->second);
+        if(actual&&CharacterIdentity::SameAddress(*actual,*address))RequestUserNavigation(NavigationIntent::Character(SelectCharacterIdentity(*found->second)));
+    };
+    UI::BeginChild("##statistics_page",ImVec2(0,-RefreshUI::RowHeight()),false);
+    StatisticsView::Render(rows,unknownAccounts,g_SelectedAccountFilter.empty()&&GW2API::IsMultiAccount(),g_StatisticsExpanded,
+        {open,[](const std::string& p){return GetProfessionColor(p);},
+         [](const std::string& p){const auto id=GetProfessionIconId(p);if(!id)return;const auto* icon=IconManager::GetIcon(id);
+            if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
+         []{SaveSettings();}});
+    ImGui::EndChild();
+    const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready,busy=GW2API::GetFetchStatus()==FetchStatus::InProgress;
+    const auto coverage=R::Summarize(rows);
+    const std::string label=busy?"Refreshing character data":rows.empty()?"No roster":fullCoverage?"Cached statistics":"Partial coverage";
+    const std::string detail="Verified core: "+std::to_string(coverage.totals.known)+"/"+std::to_string(rows.size())+
+        "\nVerified crafting: "+std::to_string(coverage.craftKnown)+"/"+std::to_string(rows.size())+
+        "\nOldest complete core/crafting observation is shown when all roster rows are covered. No automatic analytics polling. Right-click to refresh the roster.";
+    const char* why=!ready?"Link or verify an API account in Nexus options.":busy?"A character or roster request is already in progress.":"No verified characters in the selected scope.";
+    if(RefreshUI::Row("statistics",fullCoverage?oldest:0,"character core and crafting",busy?RefreshUI::State::Working:!ready?RefreshUI::State::Error:fullCoverage?RefreshUI::State::Ready:RefreshUI::State::Waiting,detail,
+        !ready||busy||refresh.empty(),nullptr,label.c_str(),true,now,why,nullptr,RenderCharacterRosterContext,false,"Refresh character details and crafting for the selected account scope."))
+        GW2API::RequestCharacterRefreshAddresses(refresh,S::Core|S::Crafting);
+}
+
 void AddonRender() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
     if (!callbackLease) return;
@@ -4184,7 +4220,7 @@ void AddonRender() {
         AlterEgo::UI::TabGroupGaps groupGaps(GImGui->CurrentTabBar,{
             ImGui::GetID("Inventory    ##ae_inventory_dropdown"),
             ImGui::GetID("Wizard's Vault    ##ae_vault_dropdown"),
-            ImGui::GetID("Wizard's Vault")});
+            ImGui::GetID("Wizard's Vault"),ImGui::GetID("Statistics")});
         static TabDropdownState characterMenu, libraryMenu, vaultMenu, clearsMenu, achievementsMenu, skinMenu, inventoryMenu;
 
         ImGuiTabItemFlags charTabFlags = NavigationTabFlags(g_NavigationView,0);
@@ -4597,23 +4633,14 @@ void AddonRender() {
                             }
                         }
 
-                        // 2. Age: (character creation age)
-                        if (g_ShowAge && !ch.created.empty()) {
-                            struct tm ctm = {};
-                            if (sscanf(ch.created.c_str(), "%d-%d-%dT%d:%d:%d",
-                                    &ctm.tm_year, &ctm.tm_mon, &ctm.tm_mday,
-                                    &ctm.tm_hour, &ctm.tm_min, &ctm.tm_sec) == 6) {
-                                ctm.tm_year -= 1900;
-                                ctm.tm_mon -= 1;
-                                time_t created_t = mktime(&ctm);
-                                time_t now_t = std::time(nullptr);
-                                int totalDays = (int)(difftime(now_t, created_t) / 86400.0);
-                                ImGui::TextColored(labelCol, "Age:");
-                                ImGui::SameLine();
-                                if (totalDays >= 365)
-                                    ImGui::TextColored(dimCol, "%dy %dd", totalDays / 365, totalDays % 365);
-                                else
-                                    ImGui::TextColored(dimCol, "%dd", totalDays);
+                        // 2. Age: shared calendar projection
+                        if(g_ShowAge){
+                            namespace C=AlterEgo::CharacterCalendar;
+                            const auto age=C::Evaluate(C::Parse(ch.created),C::LocalToday());
+                            if(age.days>=0){
+                                ImGui::TextColored(labelCol,"Age:");ImGui::SameLine();
+                                if(age.years>0)ImGui::TextColored(dimCol,"%dy %dd",age.years,age.remainder);
+                                else ImGui::TextColored(dimCol,"%dd",age.days);
                             }
                         }
 
@@ -5221,6 +5248,10 @@ void AddonRender() {
             }
         }
 
+        if(ImGui::BeginTabItem("Statistics",nullptr,NavigationTabFlags(g_NavigationView,StatisticsPage))){
+            g_MainTab=StatisticsPage;RenderStatisticsPage();ImGui::EndTabItem();
+        }
+
         // Native tab selection is queued by ImGui until the following frame.
         // Hold that selection while a draft owns the current destination.
         if(LibraryDraftOpen()&&GImGui->CurrentTabBar){
@@ -5229,8 +5260,8 @@ void AddonRender() {
             if(next&&bar->SelectedTabId&&next!=bar->SelectedTabId){
                 const char* names[]={"Characters    ##ae_characters_dropdown","Library    ##ae_library_dropdown","Skins    ##ae_skin_dropdown",
                     "Wizard's Vault    ##ae_vault_dropdown","Achievements    ##ae_achievements_dropdown",
-                    "Compare",AlterEgo::CompletionUIIds::ClearsTab,"Inventory    ##ae_inventory_dropdown"};
-                for(int page=0;page<8;++page)if(next==ImGui::GetID(names[page])){
+                    "Compare",AlterEgo::CompletionUIIds::ClearsTab,"Inventory    ##ae_inventory_dropdown","Statistics"};
+                for(int page=0;page<9;++page)if(next==ImGui::GetID(names[page])){
                     // Creation/import may intentionally enter the new inline
                     // draft from another page; do not cancel its launch.
                     if(!(page==1&&AlterEgo::LibraryRuntime::Draft().mode&&g_MainTab!=1&&!ImGui::IsMouseClicked(ImGuiMouseButton_Left))){
@@ -5246,6 +5277,7 @@ void AddonRender() {
         const ImGuiID vaultGroupId=ImGui::GetID(acctTabsDisabled?"Wizard's Vault":"Wizard's Vault    ##ae_vault_dropdown");
         AlterEgo::UI::TabGroupDividerBefore(GImGui->CurrentTabBar,inventoryId);
         AlterEgo::UI::TabGroupDividerBefore(GImGui->CurrentTabBar,vaultGroupId);
+        AlterEgo::UI::TabGroupDividerBefore(GImGui->CurrentTabBar,ImGui::GetID("Statistics"));
 
         // ImGui restores the last selected main tab across sessions. Track
         // actual navigation instead of comparing against the saved tab ID.

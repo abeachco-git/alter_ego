@@ -13,6 +13,7 @@
 // Typed navigation history and scroll state. The runtime supplies the
 // per-page snapshot/restore and editor guard; this module owns history,
 // scroll restoration, button presentation and queued input.
+inline constexpr int StatisticsPage=8; // append-only session page ID
 struct NavigationSnapshot {
     int page=0,collection=0,sub=0,buildTab=0,equipTab=0,category=0,sort=0,view=0;
     uint32_t record=0,achievement=0;

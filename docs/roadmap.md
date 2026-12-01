@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining work — presentation and compatibility**
 
+- [ ] **Statistics:** standalone last tab (own divider, no dropdown), current cached character overview, birthdays, records, profession playtime, character/profession tables, race distribution and crafting. Reuse qualified roster, existing manual refresh, shared calendar, navigation and UI controls; explicit partial coverage. Close after exact-commit verification and DLL delivery.
+
 - [ ] **Editor forms and layout:** convert Import from Link/URL, New Fashion wardrobe-link entry and Save as/Create Separate Equipment Set to protected modeless forms. Preserve stable draft targets, shared close/dirty guards, submitted URL/name/palette-retry inputs, cancellation, late-result fencing and input on failed writes. Keep destructive/discard/review confirmations modal and selectors transient. Address concrete clipped warnings, variable owner/match lists, compact Pets sections and useful content-driven initial sizes in the same work; keep display-bounded defaults and resizing. Only the main Alter Ego window may collapse. Preserve current Revenant presentation and typed draft ownership.
 
 
