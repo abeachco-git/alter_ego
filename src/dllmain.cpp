@@ -2431,6 +2431,7 @@ static void RenderCharacterLoadoutSelector(const AlterEgo::Character& ch){
     const std::string preview=assigned?assigned->name:choice.mode==Mode::None?"None":"Automatic";
     ImGui::PushID("character_expected_loadout");
     ImGui::PushID(ch.account_name.c_str());ImGui::PushID(ch.name.c_str());
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Loadout");ImGui::SameLine();
     ImGui::SetNextItemWidth(ImMax(1.f,ImMin(290.f,ImGui::GetContentRegionAvail().x)));
     const bool open=AlterEgo::UI::BeginCombo("##expected",preview.c_str());
