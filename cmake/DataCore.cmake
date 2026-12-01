@@ -22,7 +22,8 @@ add_library(ae_data_core STATIC
     "${AE_DATA_ROOT}/src/NativeLibraryStore.cpp"
     "${AE_DATA_ROOT}/src/AchievementDefinitionCore.cpp"
     "${AE_DATA_ROOT}/src/AchievementCatalogCache.cpp"
-    "${AE_DATA_ROOT}/src/PublicSeedValidation.cpp")
+    "${AE_DATA_ROOT}/src/PublicSeedValidation.cpp"
+    "${AE_DATA_ROOT}/src/PublicSeedImport.cpp")
 target_include_directories(ae_data_core PUBLIC "${AE_DATA_ROOT}/lib")
 target_compile_features(ae_data_core PUBLIC cxx_std_17)
 target_link_libraries(ae_data_core PUBLIC ae_sqlite)

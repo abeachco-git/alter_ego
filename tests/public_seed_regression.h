@@ -2,6 +2,7 @@
 // Native regression driver. Fixture JSON contains only test inputs and expected
 // SQL rows; all acquisition, admission and generation run the actual seed tool.
 #include "../src/Geography.h"
+#include "../src/PublicSeedImport.h"
 #include "../tools/public_seed_runner.h"
 #include "ScratchDirectory.h"
 #include <sstream>
@@ -203,6 +204,43 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         }
         const auto metadata=Json::parse(db.Rows("SELECT optional_metadata FROM reference_items WHERE id=6")[0][0].get<std::string>());
         Check(metadata.at("flags")==rows[5]["flags"]&&metadata.at("game_types")==rows[5]["game_types"],"Item source fields");
+    }
+
+    // Compatible item detail adapter is deliberately not wired to runtime
+    // bootstrap until the other datasets and coverage contracts are complete.
+    {
+        const auto candidate=root/"compatible-items.db";
+        fs::copy_file(output/"public.db",candidate);
+        {Sql db(candidate,true);db.Exec("ALTER TABLE reference_items ADD COLUMN future_field TEXT; CREATE TABLE future_catalog(id INTEGER PRIMARY KEY) STRICT;");}
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const auto newer=stamp+100000;
+        auto local=rows.at(0);local["name"]="Newer local";auto only=local;only["id"]=999999;only["name"]="Local only";
+        auto older=rows.at(1);older["name"]="Older local";
+        {Database::Transaction tx(target);
+         Cache::StoreItemSnapshot(target,Cache::ItemDataset::Details,Json::array({local,only}),newer);
+         Cache::StoreItemSnapshot(target,Cache::ItemDataset::Details,Json::array({older}),stamp-1);
+         auto retry=target.Prepare("INSERT INTO public_reference_failures VALUES('items',?,?)");
+         retry.Bind(1,PublicCatalog::ItemIdentity(rows.at(1)));retry.Bind(2,stamp-1);retry.Execute();tx.Commit();}
+        const auto report=ImportItemDetails(target,candidate);
+        Check(report.supported&&report.inserted==rows.size()-2&&report.updated==1&&report.retained==1&&report.rejected==0,"Mixed freshness item import");
+        Check(target.Scalar("SELECT count(*) FROM reference_items")==static_cast<int64_t>(rows.size()+1),"Missing/local-only item retention");
+        Check(target.Scalar(("SELECT count(*) FROM reference_items WHERE name='Newer local' AND verified_at="+std::to_string(newer)).c_str())==1,"Newer local item lost");
+        Check(target.Scalar("SELECT count(*) FROM public_reference_failures")==1,"Import cleared local retry");
+        Check(target.Scalar("SELECT count(*) FROM public_item_index")==0,"Item detail import claimed index coverage");
+        auto repeat=ImportItemDetails(target,candidate);
+        Check(repeat.supported&&repeat.inserted==0&&repeat.updated==0&&repeat.retained==rows.size(),"Repeated item import");
+        {Sql db(candidate,true);db.Exec("PRAGMA user_version=2; CREATE TABLE public_seed_dataset_revisions(dataset TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT; INSERT INTO public_seed_dataset_revisions VALUES('item_details',1);");}
+        Check(ImportItemDetails(target,candidate).supported,"Explicit forward representation");
+        {Sql db(candidate,true);db.Exec("UPDATE public_seed_dataset_revisions SET revision=2");}
+        Check(!ImportItemDetails(target,candidate).supported,"Unsupported item representation admitted");
+        {Sql db(candidate,true);db.Exec("UPDATE public_seed_dataset_revisions SET revision=1; UPDATE reference_items SET optional_metadata='invalid' WHERE id="+std::to_string(PublicCatalog::ItemIdentity(rows.at(0))));}
+        repeat=ImportItemDetails(target,candidate);
+        Check(repeat.supported&&repeat.rejected==1&&repeat.retained==rows.size()-1,"Malformed item isolation");
+        bool cancelled=false;
+        try{ImportItemDetails(target,candidate,{[](void*) noexcept{return true;},nullptr});}
+        catch(const std::runtime_error&){cancelled=true;}
+        Check(cancelled,"Cancelled import accepted");
     }
     Json responses=Json::object();
     auto bulk=[&](const std::string& path,const Json& index,const Json& definitions,const std::string& version="",bool batched=false){
