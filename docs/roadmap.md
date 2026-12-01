@@ -41,6 +41,5 @@ The final schema freeze is an explicit owner decision after remaining storage re
 
 ## Build Efficiency and Maintainability
 
-- [ ] **Package B — Header isolation and implementation extraction (approved; lead review pending):** review implemented source boundaries, verified DLL and seed checkpoints, and measurements in [development status](development-status.md). Complete any outstanding measurement/acceptance gaps before closure. Retain the three components, six owners and existing verification/classification contracts.
-- [ ] **Package C — Targeted translation-unit decomposition (proposed, unapproved):** dependent on measured evidence and B outcomes.
+- [ ] **Package C — Targeted translation-unit decomposition (approved; next):** prioritize cohesive, frequently modified runtime seams in `GW2API.cpp`, `dllmain.cpp` and `NativeAccounts.cpp`; evaluate `Clears.cpp` and other candidates only where measured recompilation or ownership benefit warrants it. Establish comparable localized before/after compiler evidence, preserve the three components, six owners, behavior, lifecycle, canonical code, and actual consumer isolation. Complete exact-commit verification and DLL delivery. Packages A and B are accepted; see development status for measurements and remaining live acceptance. Preserve the complete repository tree and verify intended path/blob changes before each branch update.
 - [ ] **Package D — CI execution efficiency (proposed, unapproved):** broader orchestration/setup efficiency; preserve all gates.
