@@ -348,8 +348,18 @@ endif()
         self.result(True)
         # A leak in only the HTTP-enabled closure must still fail.
         self.base = self.git('rev-parse', 'HEAD')
-        self.append('src/live.h', '#include "TooltipCore.h"\n')
+        self.write('src/TooltipCore.h', '#pragma once\ninline int runtime_tooltip_fixture(){return 1;}\n')
+        self.write('src/live.h', '#pragma once\n#include "TooltipCore.h"\n')
+        self.write('tools/public_seed_cli.cpp', '#include "../src/shared.h"\n'
+                   '#ifdef AE_SEED_LIVE_HTTP\n#include "../src/live.h"\n'
+                   'int seed(){return runtime_tooltip_fixture();}\n'
+                   '#else\nint seed(){return 0;}\n#endif\n')
         head = self.commit()
+        with tempfile.TemporaryDirectory() as tmp:
+            deps = seed_graph(self.root, Path(tmp))
+        self.assertIn('src/TooltipCore.h', deps)
+        with self.assertRaisesRegex(ValueError, 'src/TooltipCore.h'):
+            verify_seed_closure(deps)
         with self.assertRaisesRegex(ValueError, 'src/TooltipCore.h'):
             classify_and_verify_seed(self.root, self.base, head, jobs=2)
 
