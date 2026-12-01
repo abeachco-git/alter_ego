@@ -6,6 +6,8 @@ import json
 import re
 import time
 import tempfile
+import subprocess
+import os
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -230,70 +232,54 @@ def parse_scales(raw):
             raise ValueError("Expected complete scale mapping")
     return [forward[i] for i in range(1,101)]
 
-EVENT_PHASES = [["core-wb","Svanir Shaman Chief","Svanir Shaman Chief"],["core-wb","Megadestroyer","Megadestroyer"],["core-wb","Fire Elemental","Fire Elemental"],["core-wb","The Shatterer","The Shatterer"],["core-wb","Great Jungle Wurm","Great Jungle Wurm"],["core-wb","Shadow Behemoth","Shadow Behemoth"],["core-wb","Claw of Jormag","Claw of Jormag"],["core-wb","Golem Mark II","Inquest Golem Mark II"],["core-hwb","Tequatl the Sunless","Tequatl the Sunless"],["hot-ab","Battle in Tarir (Octovine)","Battle in Tarir"],["hot-td","King of the Jungle (Chak Gerent)","King of the Jungle"],["hot-ds","Start advancing on the Blighting Towers","Dragon's Stand"],["pof-er","The Path to Ascension: Augury Rock","Path to Ascension"],["pof-td","Maws of Torment","Maws of Torment"],["pof-dv","Forged with Fire","Forged with Fire"],["eod-sp","Aetherblade Assault","Aetherblade Assault"],["eod-nkc","Kaineng Blackout","Kaineng Blackout"],["eod-ew","Gang War","Gang War of Echovald"],["eod-de","The Battle for the Jade Sea","Battle for the Jade Sea"],["soto-sa","Unlocking the Wizard's Tower","Wizard's Tower"],["soto-am","Defense of Amnytas","Defense of Amnytas"],["jw-js","Of Mists and Monsters","Of Mists and Monsters"],["jw-bn","A Titanic Voyage","A Titanic Voyage"],["voe-ss","Hammerhart Rumble!","Hammerhart Rumble!"],["voe-sw","Secrets of the Weald","Secrets of the Weald"],["voe-eg","Shackles of the Ancients","Shackles of the Ancients"],["voe-lh","Depths of Cruelty","Depths of Cruelty"]]
+# One source phase registry, shared with the portable C++ interpreter.
+EVENT_PHASES = [json.loads("[" + row[1:-2] + "]") for row in
+                (ROOT / "src/WikiEventPhaseIdentities.inc").read_text(encoding="utf-8").splitlines()
+                if row]
+_event_tool_dir = None
 
-def parse_events(raw):
-    obj=json.loads(raw)
-    events=obj["events"]
-    if not isinstance(events,dict) or len(events)<40:
-        raise ValueError("Incomplete event timer")
-    out, links={}, {}
-    for group,name,label in EVENT_PHASES:
-        event=events[group]
-        segments=event["segments"]
-        matches=[str(key) for key,value in segments.items() if value.get("name")==name]
-        if len(matches)!=1:
-            raise ValueError("Missing or ambiguous phase: "+label)
-        target=matches[0]
-        links[label]=segments[target].get("chatlink", "")
-        seq=event["sequences"]
-        partial,pattern=seq["partial"],seq["pattern"]
-        for step in partial+pattern:
-            if type(step["d"]) is not int or not 0<step["d"]<=1440 or str(step["r"]) not in segments:
-                raise ValueError("Invalid event sequence")
-        cycle=sum(step["d"] for step in pattern)
-        starts=[]
-        t=sum(step["d"] for step in partial) if cycle else 0
-        if cycle:
-            if 1440%cycle:
-                raise ValueError("Non-daily event cycle")
-            for step in pattern:
-                if str(step["r"])==target:
-                    starts.extend(range(t%cycle,1440,cycle))
-                t+=step["d"]
-        else:
-            if sum(step["d"] for step in partial)<1440:
-                raise ValueError("Incomplete daily sequence")
-            for step in partial:
-                if str(step["r"])==target and t<1440:
-                    starts.append(t)
-                t+=step["d"]
-        out[label]=sorted(set(starts))
-    validate("event_timers",out)
-    validate_event_links(links)
-    return out, links
+def event_tool(mode, raw):
+    global _event_tool_dir
+    if _event_tool_dir is None:
+        directory = tempfile.TemporaryDirectory(prefix="ae-wiki-event-")
+        binary = Path(directory.name) / ("ae-wiki-event.exe" if os.name == "nt" else "ae-wiki-event")
+        try:
+            subprocess.run([os.environ.get("AE_WIKI_HOST_CXX", "g++"), "-std=c++17",
+                            "-I", str(ROOT / "lib"),
+                            str(ROOT / "tools/wiki_event_tool.cpp"),
+                            str(ROOT / "src/WikiEventInterpreter.cpp"),
+                            str(ROOT / "src/ChatLink.cpp"), "-o", str(binary)],
+                           check=True, timeout=120, capture_output=True)
+        except Exception:
+            directory.cleanup()
+            raise
+        _event_tool_dir = directory
+    binary = Path(_event_tool_dir.name) / ("ae-wiki-event.exe" if os.name == "nt" else "ae-wiki-event")
+    result = subprocess.run([str(binary), mode], input=raw, text=True, encoding="utf-8",
+                            capture_output=True, timeout=30)
+    if result.returncode:
+        raise ValueError("Native event interpreter: " + result.stderr[:300])
+    return json.loads(result.stdout)
+
+def parse_events(raw, wrapped=False):
+    result=event_tool("--wrapped" if wrapped else "--raw", raw)
+    if not result["complete"]:
+        raise ValueError("Incomplete event schedule coverage: " + "; ".join(result["issues"])[:300])
+    return result["timers"], result["chatlinks"]
 
 def fetch_events():
     page="Widget:Event timer/data.json"
     try:
-        data=parse_events(api(action="parse",page=page,prop="wikitext")["parse"]["wikitext"]["*"])
+        params=dict(action="parse",page=page,prop="wikitext|revid",format="json")
+        data=parse_events(get("/api.php?"+urllib.parse.urlencode(params)),True)
         print(page+": API payload validated",flush=True)
         return data
     except Exception as exc:
         print(page+": API failed ("+str(exc)[:180]+"); trying raw JSON",flush=True)
     return parse_events(get("/wiki/Widget:Event_timer/data.json?action=raw"))
 
-
 def validate_event_links(links):
-    import base64
-    if not isinstance(links,dict) or set(links)!={phase[2] for phase in EVENT_PHASES}:
-        raise ValueError("Incomplete event link coverage")
-    for label, link in links.items():
-        if not isinstance(link,str) or not re.fullmatch(r"\[&[A-Za-z0-9+/]{7}=\]",link):
-            raise ValueError("Invalid event location link: "+label)
-        wire=base64.b64decode(link[2:-1],validate=True)
-        if len(wire)!=5 or wire[0]!=4 or not int.from_bytes(wire[1:],"little") or base64.b64encode(wire).decode()!=link[2:-1]:
-            raise ValueError("Invalid event location identity: "+label)
+    event_tool("--validate-links",json.dumps(links,ensure_ascii=True))
 
 def validate(name, value):
     if name == "raid_bounties":

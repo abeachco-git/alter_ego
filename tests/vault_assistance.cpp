@@ -64,6 +64,18 @@ int case_vault_assistance(int, char**) {
     }
     for(int i=0;raw["events"].size()<40;++i)raw["events"]["unused"+std::to_string(i)]=W::Json::object();
     raw["events"]["voe-eg"]["sequences"]["partial"]=W::Json::array({{{"r",0},{"d",75}}});
+    auto& fire=raw["events"]["core-wb"]["segments"];
+    for(auto& row:fire)if(row.is_object()&&row.value("name",std::string{})=="Fire Elemental")
+        row["chatlink"]="[&BEcAAAA=]";
+    auto projection=W::Interpret(raw);
+    assert(projection.complete&&projection.phases.at("Fire Elemental").location==71);
+    assert(projection.phases.at("Fire Elemental").chatlink=="[&BEcAAAA=]");
+    assert(!projection.phases.at("Megadestroyer").chatlink);
+    assert(!W::DecodeLocation("[&BEcAAAB=]"));
+    auto partial=raw;partial["events"].erase("voe-eg");
+    auto retained=W::Interpret(partial);
+    assert(!retained.complete&&retained.phases.count("Fire Elemental")==1&&
+           retained.phases.count("Shackles of the Ancients")==0);
     auto parsed=W::Parse(raw);
     assert(parsed.at("Shackles of the Ancients")[0]==75);
     W::Json envelope={{"parse",{{"title","Widget:Event timer/data.json"},{"wikitext",{{"*",raw.dump()}}}}}};
