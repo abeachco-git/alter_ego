@@ -29,6 +29,18 @@ RUNTIME_BUILD_CANDIDATES = {
 }
 
 
+# Known non-compiler inputs from the runtime quick-access artwork owner.
+# Exact paths only; new assets/scripts remain conservative. These candidates
+# still require both actual seed compiler/configure graphs to exclude them.
+RUNTIME_ASSET_CANDIDATES = {
+    'assets/quick-access/README.md',
+    'assets/quick-access/split-mask.png',
+    'assets/quick-access/split-mask.svg',
+    'tools/gen_qa_alert.py',
+    'tools/README.md',  # human tool inventory, not a generator input
+}
+
+
 # These database owners and runtime-local repositories must never enter a
 # seed-only compiler closure. Shared pure value codecs and public SQL remain
 # canonical and are not excluded by name.
@@ -314,8 +326,8 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
         # Only explicitly partitioned opposite-consumer CMake modules qualify
         # through actual configure evidence. Unknown scripts, fixtures, shared
         # build definitions and other non-compiler inputs stay conservative.
-        config_candidates = (RUNTIME_BUILD_CANDIDATES if consumer == 'seed'
-                             else {'cmake/SeedTargets.cmake'})
+        config_candidates = ((RUNTIME_BUILD_CANDIDATES | RUNTIME_ASSET_CANDIDATES)
+                             if consumer == 'seed' else {'cmake/SeedTargets.cmake'})
         unknown = sorted(p for p in changes if not ordinary_code(p) and not docs_only(p)
                          and p not in config_candidates)
         if unknown:
@@ -340,7 +352,7 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
         affected = sorted(changes & deps)
         if affected:
             return True, 'compiler/configure dependency changed: ' + ', '.join(affected)
-        return False, f'both {consumer} graphs exclude all changed compiler/configure inputs'
+        return False, f'both {consumer} graphs exclude all changed compiler/configure and qualified non-compiler inputs'
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         return True, f'dependency evidence unavailable: {exc}'
 

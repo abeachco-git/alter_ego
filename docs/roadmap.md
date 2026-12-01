@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining work — presentation and compatibility**
 
+- [ ] **Seed #219 artwork false positive:** explicitly admit the five known non-compiler shortcut artwork/tool documentation paths for actual before/after seed dependency classification; unknown assets/scripts remain conservative, and runtime verification remains required. Exact-change fixture, mixed public-input and consumed-candidate regressions added; CI verification pending.
+
 - [ ] **Contextual equipment tooltip polish:** shared configured equipment and installed upgrade projections omit identified flavor, installation, Mystic Forge and cosmetic-only sentences while preserving functional and unclassified effects and full standalone inspection. Compact qualified infusion ratio; exact-commit CI, DLL delivery and live acceptance pending.
 
 - [ ] **Completion dropdown and achievement search filter consistency:** invert the three visible-by-default completion menu options without changing stored preferences; relocate the eight existing achievement filters into the canonical anchored SearchToolbar with independent chips and reset. Preserve category-scoped Hide Complete, section layouts, pinned entries, persistence, history and refresh policy. Implementation committed; exact-commit CI, DLL delivery and live presentation acceptance pending.

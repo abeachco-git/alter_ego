@@ -8,6 +8,7 @@ import threading
 import unittest
 from classify_seed_dependencies import (classify, classify_and_verify_seed, configure_cmake, dependency_paths, seed_graph,
                                         PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES, RUNTIME_ONLY_SEED_INPUTS,
+                                        RUNTIME_ASSET_CANDIDATES,
                                         verify_seed_closure)
 
 
@@ -170,6 +171,51 @@ endif()
         for path in RUNTIME_BUILD_CANDIDATES:
             self.append(path, '# runtime change\n')
         self.result(False)
+
+    def test_quick_access_artwork_219(self):
+        # Exact non-compiler paths that forced seed #219; accompanying
+        # runtime source/test changes must not force seed compilation either.
+        for path in sorted(RUNTIME_ASSET_CANDIDATES):
+            self.write(path, 'runtime artwork fixture\n')
+        for path in ('src/AlterEgoAlertArtwork.h', 'src/InventoryShortcutArtwork.h',
+                     'src/LoadoutAlertCore.h', 'src/SettingsView.h'):
+            self.write(path, '#pragma once\n')
+        for path in ('src/SettingsView.cpp', 'src/dllmain.cpp', 'tests/build_compare_core.cpp'):
+            self.write(path, '// runtime only\n')
+        for path in ('docs/architecture.md', 'docs/regression-testing.md',
+                     'docs/roadmap.md', 'docs/ui-components.md'):
+            self.write(path, 'Runtime artwork notes\n')
+        self.result(False)
+        self.base = self.git('rev-parse', 'HEAD')
+        self.append('tools/gen_qa_alert.py', '# updated artwork tool\n')
+        self.append('src/core_only.h')
+        self.result(True)
+
+    def test_quick_access_candidate_consumed_by_seed(self):
+        # A real configure dependency defeats the exception even in only
+        # the HTTP-enabled graph; removal in HEAD is covered by base evidence.
+        self.write('assets/quick-access/split-mask.svg', '<svg/>\n')
+        self.append('cmake/SeedTargets.cmake',
+                    'if(AE_SEED_LIVE_HTTP)\nconfigure_file(../assets/quick-access/split-mask.svg mask.svg COPYONLY)\nendif()\n')
+        self.base = self.commit()
+        self.append('assets/quick-access/split-mask.svg', '<!-- changed -->\n')
+        self.result(True)
+        self.base = self.git('rev-parse', 'HEAD')
+        self.write('cmake/SeedTargets.cmake', self.git('show', f'{self.base}:cmake/SeedTargets.cmake').split('if(AE_SEED_LIVE_HTTP)\nconfigure_file')[0])
+        self.append('assets/quick-access/split-mask.svg', '<!-- removed dependency -->\n')
+        self.result(True)
+
+    def test_unknown_noncompiler_inputs_still_require_seed(self):
+        for path in ('assets/quick-access/new.png', 'assets/new.png',
+                     'tools/new_tool.py', 'tools/other.md'):
+            with self.subTest(path=path):
+                self.write(path, 'unknown input\n')
+                self.result(True)
+                self.base = self.git('rev-parse', 'HEAD')
+
+    def test_runtime_gate_quick_access_artwork(self):
+        self.write('assets/quick-access/split-mask.svg', '<svg/>\n')
+        self.runtime_result(True)
 
     def test_runtime_build_module_consumed_by_seed(self):
         # Even an indirect input read via configure_file must be in the graph.
