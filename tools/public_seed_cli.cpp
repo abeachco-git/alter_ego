@@ -63,6 +63,59 @@ int SeedToolMain(int argc,char** argv){
             BuildCandidate(fs::u8path(argv[3]),[&](SeedBuilder& sink){AcquireSeed(sink,get,[]{return AlterEgo::Cache::ReferenceSnapshotTime();});});
             return 0;
         }
+        if(argc==3&&std::string(argv[1])=="--geography-sample"){
+#ifdef AE_SEED_LIVE_HTTP
+            namespace G=AlterEgo::Geography;
+            SeedHttp get;
+            StageSeedOutput(fs::u8path(argv[2]),[&](const fs::path& stage){
+                const auto baseline=stage/"baseline.db",sample=stage/"sample.db";
+                {
+                    AlterEgo::Database::Connection db(baseline.u8string(),AlterEgo::Database::Connection::OpenMode::Create);
+                    AlterEgo::Database::Migrate(db,AlterEgo::Cache::kPublicApplicationId,AlterEgo::Cache::kPublicSchemaVersion,AlterEgo::Cache::CreatePublicCacheSchema);
+                    db.Exec("VACUUM");
+                }
+                fs::copy_file(baseline,sample);
+                {
+                    AlterEgo::Database::Connection db(sample.u8string(),AlterEgo::Database::Connection::OpenMode::Existing);
+                    const std::vector<G::Scope> scopes={{"continent",1,0},{"continent",2,0},{"map",91,0},{"map",1150,0},
+                        {"floor",1,1},{"floor",1,2},{"floor",1,3},{"floor",1,0},{"floor",1,-60},{"floor",2,1},{"floor",2,3},{"floor_map",1,2,5,91}};
+                    std::set<std::string> expected;
+                    size_t received=0,complete=0,bytes=0,links=0,waypoints=0,anonymous=0;
+                    const auto start=std::chrono::steady_clock::now();
+                    for(const auto& scope:scopes){
+                        expected.insert(scope.Key());
+                        SeedResponse response;
+                        try{response=get(scope.Path());}catch(const std::exception& e){std::cerr<<scope.Key()<<": "<<e.what()<<"\n";continue;}
+                        ++received;bytes+=response.body.dump().size();
+                        const auto projection=G::Normalize(scope,response.body);
+                        if(projection.complete)++complete;
+                        for(const auto& e:projection.entries){if(e.fact.link)++links;if(e.fact.Teleportable())++waypoints;if(e.fact.kind=="hero"&&!e.fact.id)++anonymous;}
+                        for(const auto& issue:projection.issues)std::cerr<<issue<<"\n";
+                        std::cerr<<"Geography scope "<<scope.Key()<<": "<<projection.entries.size()<<" observations, complete="<<projection.complete<<"\n";
+                        AlterEgo::Database::Transaction tx(db);G::Store(db,scope,projection,response.stamp);tx.Commit();
+                    }
+                    {AlterEgo::Database::Transaction tx(db);G::SetCoverage(db,expected,AlterEgo::Cache::ReferenceSnapshotTime(),false);tx.Commit();}
+                    G::Verify(db,AlterEgo::Cache::ReferenceSnapshotTime()+60000000);
+                    std::map<std::string,std::string> floorMap,target;
+                    for(const auto& e:G::Read(db,G::Scope{"floor",1,2}))if(e.fact.region==5&&e.fact.map==91)floorMap[e.key]=e.fact.Key();
+                    for(const auto& e:G::Read(db,G::Scope{"floor_map",1,2,5,91}))target[e.key]=e.fact.Key();
+                    std::cerr<<"Geography target parity: floor="<<floorMap.size()<<", targeted="<<target.size()<<", equal="<<(!target.empty()&&floorMap==target)<<"\n";
+                    std::cerr<<"Geography sample: "<<received<<"/"<<scopes.size()<<" requests, "<<complete<<" complete scopes, "<<bytes<<" compact JSON bytes, "
+                        <<links<<" qualified links, "<<waypoints<<" waypoints, "<<anonymous<<" anonymous hero occurrences, "
+                        <<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" seconds\n";
+                    auto q=db.Prepare("SELECT kind,count(*) FROM geography_facts GROUP BY kind ORDER BY kind");
+                    while(q.Step())std::cerr<<"Geography unique facts "<<q.Text(0)<<": "<<q.Integer(1)<<"\n";
+                    std::cerr<<"Geography total facts: "<<db.Scalar("SELECT count(*) FROM geography_facts")<<", occurrences: "<<db.Scalar("SELECT count(*) FROM geography_occurrences")<<"\n";
+                    q.Reset();db.Exec("VACUUM");db.Verify();
+                    RequireSeed(received>0,"Geography sample returned no source data");
+                }
+                std::cerr<<"Geography compacted SQLite growth: "<<fs::file_size(sample)-fs::file_size(baseline)<<" bytes\n";
+            });
+            return 0;
+#else
+            throw std::runtime_error("Live HTTP transport not built");
+#endif
+        }
         if(argc==3&&(std::string(argv[1])=="--live"||std::string(argv[1])=="--live-pair")){
 #ifdef AE_SEED_LIVE_HTTP
             SeedHttp get;

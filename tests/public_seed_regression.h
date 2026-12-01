@@ -147,6 +147,13 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         bool waypoint=false,anonymous=false;
         for(const auto& e:p.entries){if(e.fact.Teleportable())waypoint=true;if(e.fact.kind=="hero"&&!e.fact.id)anonymous=true;}
         Check(waypoint&&anonymous,"Geography waypoint and anonymous hero");
+        const G::Scope target{"floor_map",1,-1,5,91};
+        auto targeted=G::Normalize(target,floor(-1)["regions"]["5"]["maps"]["91"]);
+        Check(targeted.complete&&targeted.entries.size()==6&&G::ParseScope(target.Key()).Path()==target.Path(),"Targeted geography repair");
+        auto altered=floor(-1);altered["regions"]["5"]["maps"]["91"]["continent_rect"]=Json::array({Json::array({1,2}),Json::array({3,4})});
+        const auto changed=G::Normalize(first,altered);
+        bool rect=false;for(const auto& e:changed.entries)if(e.fact.kind=="floor_map"&&e.fact.continentRect)rect=true;
+        Check(rect,"Compact coordinate transform retained");
         Database::Connection db(":memory:",Database::Connection::OpenMode::Create);
         Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
         {Database::Transaction tx(db);Check(G::Store(db,first,p,stamp),"Geography store");Check(G::Store(db,second,q,stamp+1),"Geography second floor");tx.Commit();}
@@ -158,6 +165,9 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         {Database::Transaction tx(db);G::Store(db,first,p,stamp+3);}
         Check(G::ReadState(db,first).observed==stamp+2,"Geography rollback");
         G::Verify(db,stamp+10);
+        {Database::Transaction tx(db);db.Exec("UPDATE geography_facts SET chat_link='[&BEgAAAA=]' WHERE source_id='71'");
+         bool rejected=false;try{G::Verify(db,stamp+10);}catch(const std::exception&){rejected=true;}
+         Check(rejected,"Geography hostile link rejection");}
         auto data=Json::array({
             Json{{"kind","geography_scope"},{"scope",first.Key()},{"body",floor(-1)},{"request_us",stamp}},
             Json{{"kind","geography_scope"},{"scope",second.Key()},{"body",floor(2)},{"request_us",stamp+1}},

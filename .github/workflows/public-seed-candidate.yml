@@ -47,6 +47,20 @@ jobs:
       - name: Validate synthetic seed
         if: steps.impact.outputs.required != 'false'
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
+      - name: Measure bounded native geography projection
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[geography-sample]')
+        run: |
+          seed-build/ae_public_seed_items --geography-sample geography-sample
+          python3 - <<'PY'
+          import pathlib, zipfile
+          root = pathlib.Path("geography-sample")
+          sizes = {}
+          for name in ("baseline", "sample"):
+              with zipfile.ZipFile(root / (name + ".zip"), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+                  archive.write(root / (name + ".db"), "public.db")
+              sizes[name] = (root / (name + ".zip")).stat().st_size
+          print("Geography compressed ZIP growth:", sizes["sample"] - sizes["baseline"], "bytes")
+          PY
       - name: Verify existing published Full and Standard compatibility
         if: (github.event_name == 'workflow_dispatch' && inputs.verify_published) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-published-seeds]'))
         env:
@@ -120,4 +134,4 @@ jobs:
           retention-days: 14
       - name: Clean local candidate staging
         if: always()
-        run: rm -rf live-candidate compatibility-check
+        run: rm -rf live-candidate compatibility-check geography-sample

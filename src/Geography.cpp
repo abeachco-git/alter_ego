@@ -39,15 +39,27 @@ template<class T> std::optional<T> ReadValue(Database::Statement& q,int i){
     else if constexpr(std::is_same_v<T,double>)return q.Real(i);
     else return q.Integer(i);
 }
+void BindRect(Database::Statement& q,int i,const std::optional<Fact::Rect>& v){
+    for(int j=0;j<4;++j){if(v)q.BindReal(i+j,(*v)[static_cast<size_t>(j)]);else q.BindNull(i+j);}
+}
+std::optional<Fact::Rect> ReadRect(Database::Statement& q,int i){
+    Fact::Rect values{};bool present=!q.IsNull(i);
+    for(int j=0;j<4;++j){
+        Require(present!=q.IsNull(i+j),"Incomplete geography rectangle");
+        if(present)values[static_cast<size_t>(j)]=q.Real(i+j);
+    }
+    return present?std::optional<Fact::Rect>(values):std::nullopt;
+}
 Fact ReadFact(Database::Statement& q,int i){
     Fact f;f.kind=q.Text(i++);f.id=ReadValue<std::string>(q,i++);
     f.continent=ReadValue<int64_t>(q,i++);f.region=ReadValue<int64_t>(q,i++);f.map=ReadValue<int64_t>(q,i++);
     f.floor=ReadValue<int64_t>(q,i++);f.name=ReadValue<std::string>(q,i++);f.type=ReadValue<std::string>(q,i++);
     f.detail=ReadValue<std::string>(q,i++);f.link=ReadValue<std::string>(q,i++);
     f.x=ReadValue<double>(q,i++);f.y=ReadValue<double>(q,i++);f.level=ReadValue<int64_t>(q,i++);
+    f.maxLevel=ReadValue<int64_t>(q,i++);f.mapRect=ReadRect(q,i);f.continentRect=ReadRect(q,i+4);
     return f;
 }
-const char* FactColumns="kind,source_id,continent_id,region_id,map_id,source_floor,name,marker_type,detail,chat_link,x,y,level";
+const char* FactColumns="kind,source_id,continent_id,region_id,map_id,source_floor,name,marker_type,detail,chat_link,x,y,level,max_level,map_x1,map_y1,map_x2,map_y2,continent_x1,continent_y1,continent_x2,continent_y2";
 bool LinkValid(const Fact& f){
     if(!f.link||!f.id)return false;
     try{
@@ -67,6 +79,8 @@ bool FactValid(const Fact& f){
         for(const auto& n:{f.continent,f.region,f.map})if(n)(void)Number(Json(*n));
         if(f.floor)(void)Number(Json(*f.floor),true);
         if(f.level)(void)Number(Json(*f.level),true);
+        if(f.maxLevel)(void)Number(Json(*f.maxLevel),true);
+        for(const auto& rect:{f.mapRect,f.continentRect})if(rect)for(auto v:*rect)if(!std::isfinite(v))return false;
         for(const auto& t:{f.name,f.type,f.detail,f.link})if(t&&!Untrusted::DisplayText(*t,true,8192))return false;
         if(bool(f.x)!=bool(f.y)||(f.x&&(!std::isfinite(*f.x)||!std::isfinite(*f.y))))return false;
         if(f.link&&(!(f.kind=="poi"||f.kind=="heart")||!LinkValid(f)))return false;
@@ -81,6 +95,7 @@ bool ScopeMatches(const Scope& s,const Fact& f){
     if(s.kind=="map")return f.kind=="map"&&f.id==std::to_string(s.id)&&f.map==s.id;
     if(s.kind=="continent")return f.kind=="continent"&&f.id==std::to_string(s.id)&&f.continent==s.id;
     if(f.continent!=s.id||f.kind=="map"||f.kind=="continent")return false;
+    if(s.kind=="floor_map"&&(f.region!=s.region||f.map!=s.map||f.kind=="floor"||f.kind=="region"))return false;
     if(f.kind=="floor")return f.id==std::to_string(s.floor)&&f.floor==s.floor;
     if(f.kind=="region")return f.region&&f.id==std::to_string(*f.region);
     if(f.kind=="floor_map")return f.region&&f.map&&f.id==std::to_string(*f.map);
@@ -95,8 +110,13 @@ bool EntryMatches(const std::string& key,const Fact& f){
 }
 }
 std::string Scope::Key() const{
-    Require(kind=="map"||kind=="continent"||kind=="floor","Invalid geography scope");
+    Require(kind=="map"||kind=="continent"||kind=="floor"||kind=="floor_map","Invalid geography scope");
     (void)Number(Json(id));
+    if(kind=="floor_map"){
+        (void)Number(Json(floor),true);(void)Number(Json(region));(void)Number(Json(map));
+        return kind+"/"+std::to_string(id)+"/"+std::to_string(floor)+"/"+std::to_string(region)+"/"+std::to_string(map);
+    }
+    Require(region==0&&map==0,"Unexpected geography map scope");
     if(kind=="floor"){(void)Number(Json(floor),true);return kind+"/"+std::to_string(id)+"/"+std::to_string(floor);}
     Require(floor==0,"Unexpected floor scope");return kind+"/"+std::to_string(id);
 }
@@ -104,13 +124,18 @@ std::string Scope::Path() const{
     (void)Key();
     if(kind=="map")return "/v2/maps/"+std::to_string(id)+"?lang=en";
     auto path="/v2/continents/"+std::to_string(id);
-    if(kind=="floor")path+="/floors/"+std::to_string(floor);
+    if(kind=="floor"||kind=="floor_map")path+="/floors/"+std::to_string(floor);
+    if(kind=="floor_map")path+="/regions/"+std::to_string(region)+"/maps/"+std::to_string(map);
     return path+"?lang=en";
 }
 Scope ParseScope(const std::string& key){
-    auto p=key.find('/');Require(p!=std::string::npos,"Invalid geography scope");
-    auto q=key.find('/',p+1);Scope s{key.substr(0,p),ParseNumber(key.substr(p+1,q==std::string::npos?q:q-p-1)),0};
-    if(q!=std::string::npos)s.floor=ParseNumber(key.substr(q+1),true);
+    Require(key.size()<=128,"Invalid geography scope length");
+    std::vector<std::string> parts;
+    for(size_t p=0;;){auto q=key.find('/',p);parts.push_back(key.substr(p,q==std::string::npos?q:q-p));if(q==std::string::npos)break;p=q+1;}
+    Require(parts.size()==2||parts.size()==3||parts.size()==5,"Invalid geography scope");
+    Scope s{parts[0],ParseNumber(parts[1]),0};
+    if(parts.size()>=3)s.floor=ParseNumber(parts[2],true);
+    if(parts.size()==5){s.region=ParseNumber(parts[3]);s.map=ParseNumber(parts[4]);}
     Require(s.Key()==key,"Invalid geography scope");return s;
 }
 std::set<std::string> ScopeIndex(const Json& rows){
@@ -122,7 +147,7 @@ std::set<int64_t> NumericIndex(const Json& rows,bool signedIds){
     std::set<int64_t> out;for(const auto& v:rows)out.insert(Number(v,signedIds));return out;
 }
 Json Fact::Values() const{return Json::array({kind,Value(id),Value(continent),Value(region),Value(map),
-    Value(floor),Value(name),Value(type),Value(detail),Value(link),Value(x),Value(y),Value(level)});}
+    Value(floor),Value(name),Value(type),Value(detail),Value(link),Value(x),Value(y),Value(level),Value(maxLevel),Value(mapRect),Value(continentRect)});}
 std::string Fact::Key() const{return PublicSeed::Digest(Values().dump());}
 bool Fact::Teleportable() const{return kind=="poi"&&type=="waypoint"&&LinkValid(*this);}
 Projection Normalize(const Scope& scope,const Json& raw){
@@ -146,6 +171,23 @@ Projection Normalize(const Scope& scope,const Json& raw){
         }
         issue(std::string("Invalid optional ")+k);
     };
+    auto rect=[&](const Json& r,const char* k)->std::optional<Fact::Rect>{
+        auto i=r.find(k);if(i==r.end()||i->is_null())return {};
+        if(i->is_array()&&i->size()==2){
+            Fact::Rect values{};size_t pos=0;bool valid=true;
+            for(const auto& pair:*i){
+                if(!pair.is_array()||pair.size()!=2){valid=false;break;}
+                for(const auto& coordinate:pair){
+                    if(!coordinate.is_number()){valid=false;break;}
+                    auto n=coordinate.get<double>();if(!std::isfinite(n)){valid=false;break;}
+                    values[pos++]=n==0?0:n;
+                }
+                if(!valid)break;
+            }
+            if(valid&&pos==4)return values;
+        }
+        issue(std::string("Invalid optional ")+k);return {};
+    };
     auto insert=[&](Fact f,size_t ordinal=0){
         if(rows.size()>=250000)throw std::runtime_error("Geography observation limit");
         auto key=EntryKey(f,ordinal);
@@ -153,7 +195,7 @@ Projection Normalize(const Scope& scope,const Json& raw){
         if(!added&&i->second.Values()!=f.Values()){conflicts.insert(key);issue("Conflicting scoped identity "+key);}
     };
     auto objectId=[&](const Json& r,const std::string& key)->int64_t{
-        auto id=ParseNumber(key);
+        auto id=key.empty()?Number(r.at("id")):ParseNumber(key);
         if(r.contains("id")&&!r.at("id").is_null())Require(Number(r.at("id"))==id,"Geography object key/ID mismatch");
         return id;
     };
@@ -168,46 +210,55 @@ Projection Normalize(const Scope& scope,const Json& raw){
             catch(const std::exception& e){issue(e.what());}
         }
     };
+    auto mapChildren=[&](const Json& map,int64_t rid,int64_t mid){
+        Fact mf;mf.kind="floor_map";mf.id=std::to_string(mid);mf.continent=scope.id;mf.region=rid;mf.map=mid;
+        mf.name=text(map,"name");mf.type=text(map,"type");mf.floor=integer(map,"default_floor",true);
+        mf.level=integer(map,"min_level",true);mf.maxLevel=integer(map,"max_level",true);
+        mf.mapRect=rect(map,"map_rect");mf.continentRect=rect(map,"continent_rect");point(map,"label_coord",mf);insert(mf);
+        for(const auto& pair:std::initializer_list<std::pair<const char*,const char*>>{
+            {"points_of_interest","poi"},{"skill_challenges","hero"},{"mastery_points","mastery"},{"tasks","heart"}}){
+            children(map,pair.first,[&](const Json& r,const std::string& k,size_t ordinal){
+                Fact f;f.kind=pair.second;f.continent=scope.id;f.region=rid;f.map=mid;
+                if(f.kind=="hero"){
+                    if(r.contains("id")&&!r.at("id").is_null()){
+                        try{f.id=Identity(r.at("id"),true);}catch(const std::exception&){issue("Invalid hero ID; retained anonymous observation");}
+                    }
+                }else if(!k.empty())f.id=std::to_string(objectId(r,k));
+                else f.id=Identity(r.at("id"));
+                f.name=text(r,"name");f.type=text(r,"type");f.floor=integer(r,"floor",true);
+                f.level=integer(r,"level",true);f.detail=text(r,f.kind=="heart"?"objective":"region");
+                point(r,"coord",f);f.link=text(r,"chat_link");
+                if(f.link&&f.link->empty())f.link.reset();
+                if(f.link&&!LinkValid(f)){issue("Unqualified geography chat link");f.link.reset();}
+                insert(std::move(f),ordinal);
+            });
+        }
+    };
     if(!raw.is_object()){issue("Invalid geography envelope");return out;}
     try{
-        Require(Number(raw.at("id"),scope.kind=="floor")== (scope.kind=="floor"?scope.floor:scope.id),"Unexpected geography response identity");
+        const auto rootId=scope.kind=="floor"?scope.floor:scope.kind=="floor_map"?scope.map:scope.id;
+        Require(Number(raw.at("id"),scope.kind=="floor")==rootId,"Unexpected geography response identity");
+        if(scope.kind=="floor_map")mapChildren(raw,scope.region,scope.map);
+        else {
         Fact root;root.kind=scope.kind;root.id=std::to_string(scope.kind=="floor"?scope.floor:scope.id);
         root.name=text(raw,"name");root.type=text(raw,"type");
         if(scope.kind=="map"){
             root.map=scope.id;root.continent=integer(raw,"continent_id");root.region=integer(raw,"region_id");
-            root.floor=integer(raw,"default_floor",true);root.level=integer(raw,"min_level",true);
+            root.floor=integer(raw,"default_floor",true);root.level=integer(raw,"min_level",true);root.maxLevel=integer(raw,"max_level",true);
+            root.mapRect=rect(raw,"map_rect");root.continentRect=rect(raw,"continent_rect");
         }else{root.continent=scope.id;if(scope.kind=="floor")root.floor=scope.floor;}
         insert(root);
         if(scope.kind=="floor"){
             children(raw,"regions",[&](const Json& region,const std::string& rk,size_t){
                 const auto rid=objectId(region,rk);
                 Fact rf;rf.kind="region";rf.id=std::to_string(rid);rf.continent=scope.id;rf.region=rid;
-                rf.name=text(region,"name");point(region,"label_coord",rf);insert(rf);
+                rf.name=text(region,"name");rf.continentRect=rect(region,"continent_rect");point(region,"label_coord",rf);insert(rf);
                 children(region,"maps",[&](const Json& map,const std::string& mk,size_t){
                     const auto mid=objectId(map,mk);
-                    Fact mf;mf.kind="floor_map";mf.id=std::to_string(mid);mf.continent=scope.id;mf.region=rid;mf.map=mid;
-                    mf.name=text(map,"name");mf.type=text(map,"type");mf.floor=integer(map,"default_floor",true);
-                    mf.level=integer(map,"min_level",true);point(map,"label_coord",mf);insert(mf);
-                    for(const auto& pair:std::initializer_list<std::pair<const char*,const char*>>{
-                        {"points_of_interest","poi"},{"skill_challenges","hero"},{"mastery_points","mastery"},{"tasks","heart"}}){
-                        children(map,pair.first,[&](const Json& r,const std::string& k,size_t ordinal){
-                            Fact f;f.kind=pair.second;f.continent=scope.id;f.region=rid;f.map=mid;
-                            if(f.kind=="hero"){
-                                if(r.contains("id")&&!r.at("id").is_null()){
-                                    try{f.id=Identity(r.at("id"),true);}catch(const std::exception&){issue("Invalid hero ID; retained anonymous observation");}
-                                }
-                            }else if(!k.empty())f.id=std::to_string(objectId(r,k));
-                            else f.id=Identity(r.at("id"));
-                            f.name=text(r,"name");f.type=text(r,"type");f.floor=integer(r,"floor",true);
-                            f.level=integer(r,"level",true);f.detail=text(r,f.kind=="heart"?"objective":"region");
-                            point(r,"coord",f);f.link=text(r,"chat_link");
-                            if(f.link&&f.link->empty())f.link.reset();
-                            if(f.link&&!LinkValid(f)){issue("Unqualified geography chat link");f.link.reset();}
-                            insert(std::move(f),ordinal);
-                        });
-                    }
+                    mapChildren(map,rid,mid);
                 });
             });
+        }
         }
     }catch(const std::exception& e){issue(e.what());}
     for(auto& [key,f]:rows)if(!conflicts.count(key)){
@@ -222,7 +273,8 @@ void CreateSchema(Database::Connection& db){
 CREATE TABLE geography_scopes(scope TEXT PRIMARY KEY,observed_us INTEGER NOT NULL,success_us INTEGER NOT NULL,complete INTEGER NOT NULL) STRICT;
 CREATE TABLE geography_facts(fact_id INTEGER PRIMARY KEY,digest TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,source_id TEXT,
     continent_id INTEGER,region_id INTEGER,map_id INTEGER,source_floor INTEGER,name TEXT,marker_type TEXT,detail TEXT,chat_link TEXT,
-    x REAL,y REAL,level INTEGER) STRICT;
+    x REAL,y REAL,level INTEGER,max_level INTEGER,map_x1 REAL,map_y1 REAL,map_x2 REAL,map_y2 REAL,
+    continent_x1 REAL,continent_y1 REAL,continent_x2 REAL,continent_y2 REAL) STRICT;
 CREATE TABLE geography_occurrences(scope TEXT NOT NULL REFERENCES geography_scopes(scope) ON DELETE CASCADE,
     entry_key TEXT NOT NULL,fact_id INTEGER NOT NULL REFERENCES geography_facts(fact_id),observed_us INTEGER NOT NULL,
     PRIMARY KEY(scope,entry_key)) STRICT;
@@ -265,7 +317,7 @@ bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64
     auto state=db.Prepare("INSERT INTO geography_scopes VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET observed_us=excluded.observed_us,success_us=excluded.success_us,complete=excluded.complete");
     state.Bind(1,key);state.Bind(2,stamp);state.Bind(3,p.complete?stamp:previous.success);state.Bind(4,p.complete?1:0);state.Execute();
     if(p.complete){auto d=db.Prepare("DELETE FROM geography_occurrences WHERE scope=?");d.Bind(1,key);d.Execute();}
-    auto insert=db.Prepare("INSERT INTO geography_facts(digest,kind,source_id,continent_id,region_id,map_id,source_floor,name,marker_type,detail,chat_link,x,y,level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO NOTHING");
+    auto insert=db.Prepare("INSERT INTO geography_facts(digest,kind,source_id,continent_id,region_id,map_id,source_floor,name,marker_type,detail,chat_link,x,y,level,max_level,map_x1,map_y1,map_x2,map_y2,continent_x1,continent_y1,continent_x2,continent_y2) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO NOTHING");
     auto find=db.Prepare((std::string("SELECT fact_id,")+FactColumns+" FROM geography_facts WHERE digest=?").c_str());
     auto occurrence=db.Prepare("INSERT INTO geography_occurrences VALUES(?,?,?,?) ON CONFLICT(scope,entry_key) DO UPDATE SET fact_id=excluded.fact_id,observed_us=excluded.observed_us");
     std::map<std::string,Fact> prior;
@@ -278,11 +330,13 @@ bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64
             const auto& v=old->second;
             // Retain prior complete evidence when the new partial row omits it; do not restamp carried fields.
             if((v.name&&!f.name)||(v.type&&!f.type)||(v.detail&&!f.detail)||(v.link&&!f.link)||
-               (v.x&&!f.x)||(v.floor&&!f.floor)||(v.level&&!f.level)||(v.region&&!f.region)||(v.continent&&!f.continent))continue;
+               (v.x&&!f.x)||(v.floor&&!f.floor)||(v.level&&!f.level)||(v.maxLevel&&!f.maxLevel)||
+               (v.mapRect&&!f.mapRect)||(v.continentRect&&!f.continentRect)||(v.region&&!f.region)||(v.continent&&!f.continent))continue;
         }
         const auto digest=f.Key();insert.Bind(1,digest);insert.Bind(2,f.kind);Bind(insert,3,f.id);Bind(insert,4,f.continent);
         Bind(insert,5,f.region);Bind(insert,6,f.map);Bind(insert,7,f.floor);Bind(insert,8,f.name);Bind(insert,9,f.type);
         Bind(insert,10,f.detail);Bind(insert,11,f.link);Bind(insert,12,f.x);Bind(insert,13,f.y);Bind(insert,14,f.level);
+        Bind(insert,15,f.maxLevel);BindRect(insert,16,f.mapRect);BindRect(insert,20,f.continentRect);
         insert.Execute();insert.Reset();
         find.Bind(1,digest);Require(find.Step()&&ReadFact(find,1).Values()==f.Values(),"Geography fact digest collision");
         const auto id=find.Integer(0);find.Reset();
@@ -305,10 +359,22 @@ Json Coverage(Database::Connection& db){
     const auto stamp=c.Integer(0);bool complete=c.Integer(1)==1;
     std::set<std::string> expected,observed;
     auto q=db.Prepare("SELECT scope FROM geography_expected");while(q.Step())expected.insert(q.Text(0));
-    auto s=db.Prepare("SELECT scope,complete FROM geography_scopes");
-    while(s.Step()){observed.insert(s.Text(0));if(s.Integer(1)!=1)complete=false;}
-    complete=complete&&!expected.empty()&&expected==observed;
-    return {{"ids",expected},{"observed_ids",observed},{"complete",complete},{"request_us",stamp}};
+    Json scopes=Json::object();
+    auto s=db.Prepare("SELECT scope,complete,observed_us,success_us FROM geography_scopes ORDER BY scope");
+    auto rows=db.Prepare("SELECT o.entry_key,f.digest,o.observed_us FROM geography_occurrences o JOIN geography_facts f USING(fact_id) WHERE o.scope=? ORDER BY o.entry_key");
+    while(s.Step()){
+        auto key=s.Text(0);observed.insert(key);
+        if(expected.count(key)&&s.Integer(1)!=1)complete=false;
+        PublicSeed::Sha256 digest;int64_t count=0;rows.Bind(1,key);
+        while(rows.Step()){
+            auto line=Json::array({rows.Text(0),rows.Text(1),rows.Integer(2)}).dump()+"\n";
+            digest.Update(line.data(),line.size());++count;
+        }
+        rows.Reset();
+        scopes[key]={{"count",count},{"sha256",digest.Finish()},{"complete",s.Integer(1)==1},{"observed_us",s.Integer(2)},{"success_us",s.Integer(3)}};
+    }
+    complete=complete&&!expected.empty()&&std::includes(observed.begin(),observed.end(),expected.begin(),expected.end());
+    return {{"ids",expected},{"observed_ids",observed},{"complete",complete},{"request_us",stamp},{"scopes",scopes}};
 }
 void Verify(Database::Connection& db,int64_t maximumStamp){
     auto scopes=db.Prepare("SELECT scope,observed_us,success_us,complete FROM geography_scopes");

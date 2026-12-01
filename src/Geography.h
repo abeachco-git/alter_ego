@@ -5,13 +5,14 @@
 #include "PublicSourceRows.h"
 #include "RefreshEngine.h"
 #include <optional>
+#include <array>
 #include <set>
 #include <map>
 namespace AlterEgo::Geography {
 using Json=nlohmann::json;
 struct Scope {
     std::string kind;
-    int64_t id=0, floor=0;
+    int64_t id=0, floor=0, region=0, map=0;
     std::string Key() const;
     std::string Path() const;
 };
@@ -19,8 +20,10 @@ Scope ParseScope(const std::string& key);
 struct Fact {
     std::string kind;
     std::optional<std::string> id,name,type,detail,link;
-    std::optional<int64_t> continent,region,map,floor,level;
+    std::optional<int64_t> continent,region,map,floor,level,maxLevel;
     std::optional<double> x,y;
+    using Rect=std::array<double,4>;
+    std::optional<Rect> mapRect,continentRect;
     Json Values() const;
     std::string Key() const;
     bool Teleportable() const;
