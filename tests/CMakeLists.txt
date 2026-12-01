@@ -14,3 +14,18 @@ endif()
 if(NOT AE_SEED_ONLY)
     include(../cmake/RuntimeTests.cmake)
 endif()
+
+# The classifier uses independent temporary Git/CMake fixtures and up to two
+# concurrent graph scans. Until every other fixture has been separately
+# qualified, keep all other cases mutually exclusive, including the seed
+# case on full dispatch. The classifier alone may overlap that serial lane.
+if(NOT AE_SEED_ONLY)
+    get_property(_ae_regression_cases DIRECTORY PROPERTY TESTS)
+    foreach(_ae_case IN LISTS _ae_regression_cases)
+        if(_ae_case STREQUAL "ci.seed_dependency_classifier")
+            set_tests_properties("${_ae_case}" PROPERTIES PROCESSORS 2)
+        else()
+            set_tests_properties("${_ae_case}" PROPERTIES RESOURCE_LOCK ae_regression_fixtures)
+        endif()
+    endforeach()
+endif()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Conservative consumer verification admission; preprocess, never compile."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -282,10 +283,12 @@ def runtime_graph(root, scratch):
 
 
 def classify(root, base, head, *, force=False, consumer='seed', graph=None,
-             preflight_only=False):
+             preflight_only=False, jobs=1):
     """Return (verification_required, reason); uncertainty requires verification."""
     if consumer not in {'seed', 'runtime'}:
         raise ValueError('unknown consumer')
+    if jobs not in (1, 2):
+        raise ValueError('dependency graph jobs must be 1 or 2')
     if graph is None:
         graph = seed_graph if consumer == 'seed' else runtime_graph
     if force:
@@ -313,7 +316,16 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
             old = scratch / 'base'
             run(['git', 'worktree', 'add', '--detach', str(old), base], root)
             try:
-                deps = graph(root, scratch / 'head-build') | graph(old, scratch / 'base-build')
+                if jobs == 1:
+                    deps = graph(root, scratch / 'head-build') | graph(old, scratch / 'base-build')
+                else:
+                    # Separate worktrees and build trees. Join both tasks before
+                    # cleaning up either tree, even if one scan fails.
+                    # Missing evidence cannot be inferred from its sibling.
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        current = pool.submit(graph, root, scratch / 'head-build')
+                        previous = pool.submit(graph, old, scratch / 'base-build')
+                        deps = current.result() | previous.result()
             finally:
                 run(['git', 'worktree', 'remove', '--force', str(old)], root)
         affected = sorted(changes & deps)
@@ -331,6 +343,8 @@ def main():
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--preflight', action='store_true', help='skip only unambiguous docs-only changes')
     parser.add_argument('--runtime', action='store_true')
+    parser.add_argument('--jobs', type=int, choices=(1, 2), default=1,
+                        help='independent base/head graph scans (default: 1)')
     parser.add_argument('--verify-runtime-graph', action='store_true')
     parser.add_argument('--verify-seed-graph', action='store_true')
     parser.add_argument('--root', type=Path, default=Path.cwd())
@@ -354,7 +368,7 @@ def main():
     consumer = 'runtime' if args.runtime else 'seed'
     required, reason = classify(args.root.resolve(), args.base, args.head,
                                 force=args.force, consumer=consumer,
-                                preflight_only=args.preflight)
+                                preflight_only=args.preflight, jobs=args.jobs)
     print(f'{consumer.capitalize()} verification required: {str(required).lower()} ({reason})')
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a', encoding='utf-8') as f:

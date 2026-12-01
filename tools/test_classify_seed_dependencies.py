@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import subprocess
 import tempfile
+import threading
 import unittest
 from classify_seed_dependencies import (classify, configure_cmake, dependency_paths, seed_graph,
                                         PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES)
@@ -98,7 +99,7 @@ endif()
 
     def result(self, expected, base=None):
         head = self.commit()
-        required, reason = classify(self.root, base or self.base, head)
+        required, reason = classify(self.root, base or self.base, head, jobs=2)
         self.assertEqual(required, expected, reason)
         self.assertNotIn('evidence unavailable', reason)
 
@@ -203,7 +204,7 @@ endif()
     def test_broken_preprocessor(self):
         self.append('src/shared.h', '#include "does_not_exist.h"\n')
         head = self.commit()
-        required, reason = classify(self.root, self.base, head)
+        required, reason = classify(self.root, self.base, head, jobs=2)
         self.assertTrue(required)
         self.assertIn('evidence unavailable', reason)
 
@@ -218,7 +219,7 @@ endif()
     def runtime_result(self, expected):
         head = self.commit()
         required, reason = classify(self.root, self.base, head, consumer='runtime',
-                                    graph=self.runtime_fixture_graph)
+                                    graph=self.runtime_fixture_graph, jobs=2)
         self.assertEqual(required, expected, reason)
         self.assertNotIn('evidence unavailable', reason)
 
@@ -260,6 +261,26 @@ endif()
                                     graph=self.runtime_fixture_graph)
         self.assertTrue(required)
         self.assertIn('evidence unavailable', reason)
+
+    def test_parallel_graph_equivalence_and_failure(self):
+        self.append('src/transitive.h')
+        head = self.commit()
+        self.assertEqual(classify(self.root, self.base, head, jobs=1),
+                         classify(self.root, self.base, head, jobs=2))
+        # A barrier establishes that independent scans really overlap.
+        # Simulate either failed scan while its peer succeeds; fail closed.
+        for failed in ('head-build', 'base-build'):
+            barrier = threading.Barrier(2, timeout=10)
+            def graph(root, scratch):
+                barrier.wait()
+                if scratch.name == failed:
+                    raise ValueError('fixture unavailable')
+                return set()
+            required, reason = classify(self.root, self.base, head,
+                                        graph=graph, jobs=2)
+            self.assertTrue(required)
+            self.assertIn('evidence unavailable', reason)
+            self.assertEqual(len(self.git('worktree', 'list', '--porcelain').split('worktree ')), 2)
 
     def test_dispatch(self):
         self.assertTrue(classify(self.root, '', '', force=True)[0])

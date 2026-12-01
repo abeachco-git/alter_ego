@@ -64,7 +64,9 @@ jobs:
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
-          if ! python3 tools/classify_seed_dependencies.py --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
+          graph_jobs=1
+          if [ "$(nproc)" -ge 2 ]; then graph_jobs=2; fi
+          if ! python3 tools/classify_seed_dependencies.py --jobs "$graph_jobs" --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Verify public-only dependency closure
