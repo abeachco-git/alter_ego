@@ -647,13 +647,15 @@ inline bool SearchFieldCore(const char* id, float width, Edit edit, Clear clear,
 // Two-frame explicit focus: old host ImGui schedules programmatic focus for
 // the following frame. Also select existing text when already active.
 inline void PrepareSearchFocus(int focus){
-    if(focus==2)ImGui::SetKeyboardFocusHere();
-    if(focus){
-        const auto id=ImGui::GetID("##query");
-        if(GImGui->ActiveId==id)if(auto* state=ImGui::GetInputTextState(id)){
+    if(focus!=2)return;
+    const auto id=ImGui::GetID("##query");
+    if(GImGui->ActiveId==id){
+        if(auto* state=ImGui::GetInputTextState(id)){
             state->SelectAll();state->CursorAnimReset();
         }
+        return;
     }
+    ImGui::SetKeyboardFocusHere();
 }
 template<size_t N>
 inline bool SearchField(const char* id, const char* hint, char (&query)[N], float width = -1.0f, int focus = 0) {
@@ -668,6 +670,17 @@ inline bool SearchField(const char* id, const char* hint, std::string& query, fl
 }
 // Canonical popup field layout. Label comes first, then an aligned input.
 // Hidden widget labels retain stable IDs within each field's own ID scope.
+// Label and value share one baseline when space permits; narrow host
+// panels wrap rather than clipping the label or forcing horizontal scroll.
+inline float SettingField(const char* label){
+    const float avail=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const float start=ImGui::GetCursorPosX();
+    const float labelWidth=std::max(ImGui::GetFontSize()*12.f,ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    if(avail>=labelWidth+ImGui::GetFontSize()*8.f)ImGui::SameLine(start+labelWidth);
+    return std::max(1.f,std::min(ImGui::GetContentRegionAvail().x,ImGui::GetFontSize()*13.f));
+}
 inline void FilterFieldLabel(const char* label) {
     const float x=ImGui::GetCursorPosX();
     const float labelWidth=ImGui::GetFontSize()*10.f;

@@ -198,17 +198,6 @@ void RequestFontList(const std::string& path){
         fontList=std::move(result);fontListReady=true;fontListPending=false;
     },[]{std::lock_guard<std::mutex> lock(fontListMutex);fontListPending=false;});
 }
-// Label and value share one baseline when space permits; narrow host
-// panels wrap rather than clipping the label or forcing horizontal scroll.
-float SettingField(const char* label){
-    const float avail=std::max(1.f,ImGui::GetContentRegionAvail().x);
-    const float start=ImGui::GetCursorPosX();
-    const float labelWidth=std::max(ImGui::GetFontSize()*12.f,ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
-    if(avail>=labelWidth+ImGui::GetFontSize()*8.f)ImGui::SameLine(start+labelWidth);
-    return std::max(1.f,std::min(ImGui::GetContentRegionAvail().x,ImGui::GetFontSize()*13.f));
-}
 bool Section(const char* label,bool& open){
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text,UI::SectionGold);
@@ -219,7 +208,7 @@ bool Section(const char* label,bool& open){
 }
 }
 void Render(const Context& view) {
-    static bool accountsOpen=true,generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
+    static bool accountsOpen=!NativeAccounts::HasLinkedAccounts(),generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
     static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false;
     ImGui::TextDisabled("%s | %s",BuildInfo::Channel(),BuildInfo::FileVersion());
     if(const auto* warning=view.storage.activityWarning())ImGui::TextWrapped("%s",warning);
@@ -244,7 +233,7 @@ void Render(const Context& view) {
         const char* labels[]={"Off","On","Confirm first"};
         const Mode modes[]={Mode::Disabled,Mode::Enabled,Mode::Confirm};
         const int selected=view.fastLoadMode==Mode::Disabled?0:view.fastLoadMode==Mode::Confirm?2:1;
-        const float fieldWidth=SettingField("Fast Load");
+        const float fieldWidth=UI::SettingField("Fast Load");
         const bool comboOpen=UI::BeginCombo("##ae_fast_load_mode",labels[selected],0,fieldWidth);
         if(ImGui::IsItemHovered())UI::Hint("Controls load actions only; character location sampling remains available.");
         if(comboOpen){
@@ -276,7 +265,7 @@ void Render(const Context& view) {
 
     ImGui::Unindent();}
     if(Section("Appearance",appearanceOpen)){
-    ImGui::SetNextItemWidth(SettingField("Window transparency"));
+    ImGui::SetNextItemWidth(UI::SettingField("Window transparency"));
     ImGui::SliderInt("##ae_window_transparency", &AlterEgo::UI::WindowTransparencyPercent,
         0, AlterEgo::UI::MaxWindowTransparency, "%d%%", ImGuiSliderFlags_AlwaysClamp);
     const bool transparencyEdited=ImGui::IsItemDeactivatedAfterEdit();
@@ -301,7 +290,7 @@ void Render(const Context& view) {
         if (slash != std::string::npos) current = current.substr(slash + 1);
     }
 
-    const float fontWidth=SettingField("Font");
+    const float fontWidth=UI::SettingField("Font");
     if (AlterEgo::UI::BeginCombo("##fontface", current.c_str(),0,fontWidth)) {
         if (UI::SelectableOption("Nexus default", view.font.face == AlterEgo::Font::Face::NexusDefault)) {
             view.font.face = AlterEgo::Font::Face::NexusDefault;
@@ -325,7 +314,7 @@ void Render(const Context& view) {
     if(ImGui::IsItemHovered())UI::Hint(fontsDir.c_str());
     // Size slider only for TTF faces (the Nexus-default face is unscaled).
     if (view.font.face != AlterEgo::Font::Face::NexusDefault) {
-        ImGui::SetNextItemWidth(SettingField("Font size (px)"));
+        ImGui::SetNextItemWidth(UI::SettingField("Font size (px)"));
         ImGui::SliderFloat("##ae_font_size", &view.font.px, 10.0f, 32.0f, "%.0f");
         if (ImGui::IsItemDeactivatedAfterEdit()) view.savePreferences();
     }
@@ -336,9 +325,9 @@ void Render(const Context& view) {
     if(Section("Character List",charactersOpen)){
     int layout=view.compactCharacterList?0:1;
     const char* layouts[]={"Compact","Expanded"};
-    ImGui::SetNextItemWidth(SettingField("Layout"));
+    ImGui::SetNextItemWidth(UI::SettingField("Layout"));
     if(UI::Combo("##ae_character_layout",&layout,layouts,2)){view.compactCharacterList=layout==0;view.savePreferences();}
-    ImGui::TextDisabled("Visible columns");
+    ImGui::TextDisabled("Expanded columns");
     ImGui::Indent(16.0f);
     if (view.compactCharacterList) {
         ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
@@ -357,7 +346,7 @@ void Render(const Context& view) {
         view.savePreferences();
     }
     const char* birthdays[]={"Always","Within 7 days","Never"};
-    ImGui::SetNextItemWidth(SettingField("Next birthday"));
+    ImGui::SetNextItemWidth(UI::SettingField("Next birthday"));
     if(UI::Combo("##ae_birthday_mode",&view.birthdayMode,birthdays,3))view.savePreferences();
     if (view.compactCharacterList) {
         ImGui::PopStyleVar();
@@ -382,7 +371,7 @@ void Render(const Context& view) {
         AlterEgo::CharacterActivity::SpecSignal()=view.autoRefreshOnSpecialization;view.savePreferences();
     }
     int objectiveMinutes=AlterEgo::RefreshEngine::ObjectiveMinutes();
-    ImGui::SetNextItemWidth(SettingField("Objective refresh (min)"));
+    ImGui::SetNextItemWidth(UI::SettingField("Objective refresh (min)"));
     if(ImGui::InputInt("##ae_objective_interval",&objectiveMinutes,1,5)){
         AlterEgo::RefreshEngine::SetObjectiveMinutes(objectiveMinutes);view.savePreferences();
     }

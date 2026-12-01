@@ -1744,8 +1744,10 @@ void RenderOptions(){
     if(RenderActionButton("Create API key"))ShellExecuteA(nullptr,"open","https://account.guildwars2.com/applications",nullptr,nullptr,SW_SHOWNORMAL);
     static char key[256]{},label[128]{};static std::string editing,removing;
     if(!editing.empty())ImGui::TextUnformatted("Editing linked account");
-    UI::InputText("Label (optional)##native_label",label,sizeof(label));
-    UI::InputText("API key##native_key",key,sizeof(key),ImGuiInputTextFlags_Password);
+    ImGui::SetNextItemWidth(UI::SettingField("Label (optional)"));
+    UI::InputText("##native_label",label,sizeof(label));
+    ImGui::SetNextItemWidth(UI::SettingField("API key"));
+    UI::InputText("##native_key",key,sizeof(key),ImGuiInputTextFlags_Password);
     if(EnabledAction(editing.empty()?"Validate & link":"Validate & replace key",!busy.load()&&key[0])){
         auto secret=std::make_shared<Secret>(std::string(key));SecureZeroMemory(key,sizeof(key));
         Link(secret,label,editing);editing.clear();label[0]=0;
