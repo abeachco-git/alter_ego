@@ -28,20 +28,34 @@ jobs:
       CCACHE_DIR: /tmp/alter-ego-ccache-seed
       CCACHE_MAXSIZE: 512M
       CCACHE_COMPILERCHECK: content
-      AE_PROFILE_COMPILE: ${{ inputs.profile_compile || false }}
+      AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Install host seed transport
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config strace ccache
-      - name: Classify actual seed and Data Core dependency impact
-        id: impact
+      - name: Preflight unambiguous documentation-only changes
+        id: preflight
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]')) }}
+          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]')) }}
+        run: |
+          args=()
+          if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
+          if ! python3 tools/classify_seed_dependencies.py --preflight --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install host seed transport
+        if: steps.preflight.outputs.required != 'false'
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config strace ccache
+      - name: Classify actual seed and Data Core dependency impact
+        id: impact
+        if: steps.preflight.outputs.required != 'false'
+        env:
+          AE_BEFORE: ${{ github.event.before }}
+          AE_HEAD: ${{ github.sha }}
+          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -49,10 +63,13 @@ jobs:
             echo "required=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Verify public-only dependency closure
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: python3 tools/classify_seed_dependencies.py --verify-seed-graph
+      - name: Test build measurement and preflight helpers
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
+        run: python3 -m unittest discover -s tools -p test_build_metrics.py
       - name: Restore seed compiler cache
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
         with:
           path: /tmp/alter-ego-ccache-seed
@@ -60,7 +77,7 @@ jobs:
           restore-keys: |
             ae-ccache-v2-seed-${{ runner.os }}-${{ runner.arch }}-ubuntu-latest-
       - name: Initialize seed compiler cache statistics
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           g++ --version
           cmake --version
@@ -69,7 +86,7 @@ jobs:
           free -m
           ccache --zero-stats
       - name: Configure portable generator
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         env:
           AE_PROFILE_WORKLOAD: seed
         run: |
@@ -79,18 +96,21 @@ jobs:
           fi
           cmake -S tests -B seed-build -DCMAKE_BUILD_TYPE=Release -DAE_SEED_LIVE_HTTP=ON -DAE_SEED_ONLY=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"
       - name: Build portable generator
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         env:
           AE_PROFILE_WORKLOAD: seed
         run: cmake --build seed-build --target ae_public_seed_items ae_public_seed_regression --parallel 2
       - name: Report seed compiler cache statistics
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: python3 tools/build_metrics.py snapshot seed
+      - name: Profile seed compiler dependency relationships
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
+        run: python3 tools/build_metrics.py dependencies seed seed-build
       - name: Validate synthetic seed
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
       - name: Save seed compiler cache
-        if: steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         uses: actions/cache/save@v5
         continue-on-error: true
         with:

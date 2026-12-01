@@ -54,7 +54,7 @@ jobs:
     env:
       CCACHE_DIR: /tmp/alter-ego-ccache-native
       CCACHE_MAXSIZE: 2G
-      AE_PROFILE_COMPILE: ${{ inputs.profile_compile || false }}
+      AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
       CCACHE_COMPILERCHECK: content
     steps:
       - name: Check out source
@@ -102,7 +102,7 @@ jobs:
           PY
       - name: Classify host-seed-only change against runtime dependency graphs
         id: runtime_impact
-        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[public-api-probe]')
+        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[public-api-probe]') && !contains(github.event.head_commit.message, '[build-profile]')
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
@@ -280,6 +280,9 @@ jobs:
           path: .wiki-reference-state
           key: ae-wiki-v2-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Cache compiler outputs, never final executables or test results.
+      - name: Test build measurement and preflight helpers
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: python3 -m unittest discover -s tools -p test_build_metrics.py
       - name: Restore native compiler cache
         if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
@@ -312,6 +315,9 @@ jobs:
       - name: Report native compiler cache statistics
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/build_metrics.py snapshot native
+      - name: Profile native compiler dependency relationships
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
+        run: python3 tools/build_metrics.py dependencies native build-tests
       - name: Reset counters before sanitizer compilation
         if: steps.runtime_impact.outputs.required != 'false'
         run: ccache --zero-stats
@@ -386,6 +392,9 @@ jobs:
         env:
           AE_PROFILE_WORKLOAD: ucrt
         run: cmake --build build --parallel "$AE_BUILD_JOBS"
+      - name: Profile ucrt compiler dependency relationships
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
+        run: python3 tools/build_metrics.py dependencies ucrt build
       - name: Verify embedded fixed UI assets
         if: steps.runtime_impact.outputs.required != 'false'
         run: |

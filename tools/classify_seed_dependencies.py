@@ -86,7 +86,28 @@ def docs_only(path):
     return p.parts[0] == 'docs' and p.suffix == '.md'
 
 
-def dependency_paths(entry, root, generated_root=None):
+def include_trace_edges(trace, source, cwd, root):
+    """Observed repository include edges from GCC -H (diagnostics only)."""
+    stack = [source]
+    edges = set()
+    for line in trace.splitlines():
+        match = re.fullmatch(r'(\.+) (.+)', line)
+        if not match:
+            continue
+        depth = len(match.group(1))
+        if depth > len(stack):
+            raise ValueError('unexpected compiler include trace depth')
+        child = (cwd / match.group(2)).resolve(strict=True)
+        stack = stack[:depth]
+        parent = stack[-1]
+        stack.append(child)
+        if parent.is_relative_to(root) and child.is_relative_to(root):
+            edges.add((parent.relative_to(root).as_posix(),
+                       child.relative_to(root).as_posix()))
+    return edges
+
+
+def dependency_paths(entry, root, generated_root=None, *, trace_edges=None):
     cwd = Path(entry['directory'])
     args = entry.get('arguments') or shlex.split(entry['command'])
     # CMake's Windows Makefiles can use generated include response files.
@@ -115,7 +136,14 @@ def dependency_paths(entry, root, generated_root=None):
     out = args.index('-o')
     args = args[:out] + args[out+2:]
     args.remove('-c')
-    raw = run(args + ['-M', '-MT', 'ae-dependencies'], cwd).decode('utf-8')
+    command = args + ['-M', '-MT', 'ae-dependencies']
+    if trace_edges is None:
+        raw = run(command, cwd).decode('utf-8')
+    else:
+        result = subprocess.run(command + ['-H'], cwd=cwd, check=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding='utf-8')
+        raw = result.stdout
     prefix = 'ae-dependencies:'
     if not raw.startswith(prefix):
         raise ValueError('unrecognized dependency output')
@@ -144,6 +172,8 @@ def dependency_paths(entry, root, generated_root=None):
     if not source_seen or not (source.is_relative_to(root) or
                               (generated_root is not None and source.is_relative_to(generated_root))):
         raise ValueError('dependency scan omitted or unexpected translation unit')
+    if trace_edges is not None:
+        trace_edges.update(include_trace_edges(result.stderr, source, cwd, root))
     return deps
 
 
@@ -251,7 +281,8 @@ def runtime_graph(root, scratch):
     return deps
 
 
-def classify(root, base, head, *, force=False, consumer='seed', graph=None):
+def classify(root, base, head, *, force=False, consumer='seed', graph=None,
+             preflight_only=False):
     """Return (verification_required, reason); uncertainty requires verification."""
     if consumer not in {'seed', 'runtime'}:
         raise ValueError('unknown consumer')
@@ -263,6 +294,8 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None):
         changes = changed_paths(root, base, head)
         if not changes or all(docs_only(p) for p in changes):
             return False, 'no build inputs changed'
+        if preflight_only:
+            return True, 'compiler/configure evidence or other verification required'
         if consumer == 'runtime' and any(p not in SEED_EXCLUSIVE_CANDIDATES
                                          and not docs_only(p) for p in changes):
             return True, 'not exclusively known host-seed compiler inputs'
@@ -296,6 +329,7 @@ def main():
     parser.add_argument('--base', default='')
     parser.add_argument('--head', default='')
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--preflight', action='store_true', help='skip only unambiguous docs-only changes')
     parser.add_argument('--runtime', action='store_true')
     parser.add_argument('--verify-runtime-graph', action='store_true')
     parser.add_argument('--verify-seed-graph', action='store_true')
@@ -319,7 +353,8 @@ def main():
         return
     consumer = 'runtime' if args.runtime else 'seed'
     required, reason = classify(args.root.resolve(), args.base, args.head,
-                                force=args.force, consumer=consumer)
+                                force=args.force, consumer=consumer,
+                                preflight_only=args.preflight)
     print(f'{consumer.capitalize()} verification required: {str(required).lower()} ({reason})')
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a', encoding='utf-8') as f:
