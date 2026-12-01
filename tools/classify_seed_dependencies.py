@@ -54,7 +54,8 @@ PRIVATE_DATABASE_INPUTS = {
 # remain legitimate compiler dependencies.
 RUNTIME_ONLY_SEED_INPUTS = {
     'src/RefreshPolicy.h', 'src/RefreshEngine.h', 'src/NativeInventoryCore.h',
-    'src/PrivateObservationCore.h', 'src/TooltipCore.h',
+    'src/PrivateObservationCore.h', 'src/TooltipCore.h', 'src/SkinSearchCore.h',
+    'src/ApiActivity.h', 'src/BackgroundWorkers.h',
 }
 
 def run(args, cwd):

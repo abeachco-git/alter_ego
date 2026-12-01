@@ -326,8 +326,32 @@ endif()
         for path in RUNTIME_ONLY_SEED_INPUTS:
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
                 verify_seed_closure({path})
-        verify_seed_closure({'src/RefreshPrimitives.h', 'src/PublicItemFields.h',
-                             'src/ItemDefinitionCore.h'})
+        shared = {'src/RefreshPrimitives.h', 'src/PublicItemFields.h',
+                  'src/ItemDefinitionCore.h'}
+        verify_seed_closure(shared)
+        # Actual compiler closure, not a path-based assumption. Runtime
+        # headers are consumed by the runtime fixture only; the narrow shared
+        # primitives are consumed by the seed fixture in both configurations.
+        for path in sorted(RUNTIME_ONLY_SEED_INPUTS | shared):
+            self.write(path, '#pragma once\n')
+        for path in sorted(RUNTIME_ONLY_SEED_INPUTS):
+            self.append('src/presentation.cpp', f'#include "{Path(path).name}"\n')
+        for path in sorted(shared):
+            self.append('src/shared.h', f'#include "{Path(path).name}"\n')
+        self.base = self.commit()
+        for path in sorted(RUNTIME_ONLY_SEED_INPUTS):
+            self.append(path)
+        self.result(False)
+        self.base = self.git('rev-parse', 'HEAD')
+        for path in sorted(shared):
+            self.append(path)
+        self.result(True)
+        # A leak in only the HTTP-enabled closure must still fail.
+        self.base = self.git('rev-parse', 'HEAD')
+        self.append('src/live.h', '#include "TooltipCore.h"\n')
+        head = self.commit()
+        with self.assertRaisesRegex(ValueError, 'src/TooltipCore.h'):
+            classify_and_verify_seed(self.root, self.base, head, jobs=2)
 
     def test_dispatch(self):
         self.assertTrue(classify(self.root, '', '', force=True)[0])

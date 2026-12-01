@@ -1,7 +1,6 @@
 #pragma once
 #include "AchievementCatalogCache.h"
 #include "ItemMetadataCache.h"
-#include "SkinSearchCore.h"
 
 namespace AlterEgo::Cache {
 // Public candidate definitions only. Market observations are owned by
