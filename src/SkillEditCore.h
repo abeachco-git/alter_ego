@@ -10,6 +10,7 @@
 #include <vector>
 #include <functional>
 #include "ChatLink.h"
+#include "SkillFlagEvidence.h"
 namespace AlterEgo::SkillEdit {
 enum class SlotEvidence { Unrecorded, Empty, Recorded, Unresolved };
 struct DisplaySlot {
@@ -1115,15 +1116,6 @@ template<class Json> std::vector<std::string> RevenantContextWarnings(const Json
 // One width policy for read-only bars, editable bars and catalog strips.
 int IconColumns(float available,float size,float spacing,int maximum);
 
-template<class Json> std::optional<bool> NoUnderwaterFlag(const Json& row) {
-    if(!row.is_object()||!row.contains("flags")||!row.at("flags").is_array())return std::nullopt;
-    bool restricted=false;
-    for(const auto& flag:row.at("flags")){
-        if(!flag.is_string())return std::nullopt;
-        if(flag=="NoUnderwater")restricted=true;
-    }
-    return restricted;
-}
 inline bool EnvironmentChoiceAllowed(bool aquatic,std::optional<bool> noUnderwater) {
     return !aquatic||!noUnderwater.value_or(false);
 }
