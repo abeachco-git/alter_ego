@@ -1922,6 +1922,10 @@ static void RenderGearCustomizeDialog() {
                 AlterEgo::LibraryRuntime::Draft().gearSelectorTab=2;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
             }
             RenderGearWeaponContext(editBuild->profession,AlterEgo::LibraryRuntime::Draft().gearDialogSlot,gs.weapon_type,changeWeapon);
+            ImGui::PushID(editBuild->id.c_str());ImGui::PushID(AlterEgo::LibraryRuntime::Draft().gearDialogSlot.c_str());
+            RenderWeaponSkillSection(editBuild->profession,SavedWeaponReferenceTypes(*editBuild),editBuild->specializations,
+                &editBuild->terrestrial_skills,&editBuild->aquatic_skills);
+            ImGui::PopID();ImGui::PopID();
         }
         if(!isRelic)RenderExactGearField(AlterEgo::LibraryRuntime::Draft().gearDialogSlot,editBuild->profession,gs.weapon_type,
             gs.item_id,gs.stat_id,{},AlterEgo::LibraryRuntime::Draft().gearExactItemCandidate,[&](uint32_t next){
@@ -2829,8 +2833,10 @@ static void RenderBuildGearPanel(AlterEgo::SavedBuild& build,bool editable) {
         [](const char* label,int){RenderSectionHeader(label,AlterEgo::UI::SectionGold);},
         AlterEgo::UI::AllEquipmentSections,[&]{
             const auto types=SavedWeaponTypes(build);
-            RenderWeaponSkillSection(build.profession,SavedWeaponReferenceTypes(build),AlterEgo::GW2API::QualifiedEliteId(build.profession,
-                {build.specializations[0].spec_id,build.specializations[1].spec_id,build.specializations[2].spec_id}));
+            ImGui::PushID(build.id.c_str());ImGui::PushID(AlterEgo::LibraryRuntime::Draft().mode?1:0);
+            RenderWeaponSkillSection(build.profession,SavedWeaponReferenceTypes(build),build.specializations,
+                &build.terrestrial_skills,&build.aquatic_skills);
+            ImGui::PopID();ImGui::PopID();
             if(std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();})&&!build.weapons.empty()){
                 std::string names;
                 for(auto id:build.weapons){

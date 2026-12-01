@@ -51,6 +51,19 @@ int case_selector_context(int, char**) {
     io.IniFilename=nullptr;io.DisplaySize=ImVec2(800,600);
     unsigned char* pixels=nullptr;int width=0,height=0;
     io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    for(float layoutWidth:{240.f,540.f}){
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(layoutWidth,400.f));
+        ImGui::Begin("Aquatic reference callback");
+        int callbacks=0;
+        EquipmentLayout("aquatic_only",true,[](const char*){ImGui::Dummy(ImVec2(20,20));},
+            [](const char*,int){},AquaticSection,[&]{++callbacks;});
+        assert(callbacks==1);
+        EquipmentLayout("combined",true,[](const char*){ImGui::Dummy(ImVec2(20,20));},
+            [](const char*,int){},AllEquipmentSections,[&]{++callbacks;});
+        assert(callbacks==2);
+        ImGui::End();ImGui::Render();
+    }
     int selected=0,context=-1;
     ImVec2 second,preview;
     const ImVec2 outside(-100,-100);

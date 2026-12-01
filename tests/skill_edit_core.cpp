@@ -1,4 +1,5 @@
 #include "../src/SkillEditCore.h"
+#include "../src/WeaponSkillPresentation.h"
 #include "../src/TooltipCore.h"
 #include "../src/ChatLink.h"
 #include "../src/ArtworkRequest.h"
@@ -15,6 +16,38 @@ struct TestLinkBuild {
     std::vector<uint32_t> weapons;
 };
 int case_skill_edit_core(int,char**) {
+    {
+        namespace WS=AlterEgo::WeaponSkills;
+        namespace WP=WS::Presentation;
+        const std::array<std::string,6> types={"Sword","Dagger","Staff","","Trident","Spear"};
+        auto c=WP::EquipmentContext("Elementalist",types,0,WP::WeaverElite);
+        assert(c.mainhand=="Sword"&&c.offhand=="Dagger"&&c.offhandKnown);
+        WP::SelectAttunements(c,1,3);assert(c.primaryAttunement=="Water"&&c.secondaryAttunement=="Earth");
+        WP::SelectAttunements(c,2,2);assert(c.primaryAttunement=="Air"&&c.secondaryAttunement=="Air");
+        c.elite.reset();WP::SelectAttunements(c,3,1);assert(c.primaryAttunement=="Earth"&&c.secondaryAttunement.empty());
+        c.elite=0;WP::SelectAttunements(c,3,1);assert(c.secondaryAttunement=="Earth");
+        c=WP::EquipmentContext("Elementalist",types,2,WP::WeaverElite);
+        assert(c.environment==WS::Environment::Aquatic&&c.mainhand=="Trident"&&c.offhand.empty());
+        c=WP::EquipmentContext("Ranger",{"Hammer","","","","",""},0,WP::UntamedElite);
+        WP::SelectHammer(c,1,1);WP::SelectHammer(c,2,2);WP::SelectHammer(c,3,0);
+        assert(c.hammerUnleashed[1]==false&&c.hammerUnleashed[2]==true&&!c.hammerUnleashed[3]);
+        assert(!c.offhandKnown);
+        WS::Slot s;s.evidence=WS::Evidence::Conditional;
+        WS::Candidate a;a.id=12;a.reference=WS::Definition{};a.reference->verifiedAt=1;
+        s.candidates={a,a};assert(!s.UniqueId()&&WP::ConditionalArtworkId(s)==12);
+        a.id=15;s.candidates.push_back(a);assert(!WP::ConditionalArtworkId(s));
+        s.evidence=WS::Evidence::Ambiguous;assert(!s.UniqueId()&&!WP::ConditionalArtworkId(s));
+        std::vector<uint32_t> demand={12,0,15};WP::MergeDemand(demand,WP::CandidateIds(s));WP::Deduplicate(demand);
+        assert((demand==std::vector<uint32_t>{12,15}));
+        struct Line{uint32_t spec_id=0;int traits[3]={};bool explicitly_empty=false;uint8_t empty_traits=0;};
+        Line lines[3]={{1,{-1,105,0},false,4},{0,{},true,0},{0,{},true,0}};
+        auto lookup=[](uint32_t)->std::optional<std::vector<uint32_t>>{return std::vector<uint32_t>{101,102,103,104,105,106,107,108,109};};
+        const auto selected=WP::SelectedTraits(lines,lookup);assert(selected&&selected->count(101)&&selected->count(105)&&selected->size()==2);
+        lines[0].empty_traits=0;assert(!WP::SelectedTraits(lines,lookup));
+        TestBar bar;bar.heal=12;bar.utilities[0]=12;bar.elite=15;
+        assert((WP::ExplicitParents(&bar)==std::vector<uint32_t>{12,15}));
+        assert(!WP::HasWeapon({}));
+    }
     {
         using namespace AlterEgo;
         TestLinkBuild b;

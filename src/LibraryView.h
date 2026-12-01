@@ -33,7 +33,8 @@ void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch,
                                     const AlterEgo::BuildTemplate& bt,
                                     int equipmentTab = 0, int componentKind = -1);
 void RenderWeaponSkillSection(const std::string& profession,
-        const std::array<std::string,6>& types,std::optional<uint32_t> elite=std::nullopt);
+        const std::array<std::string,6>& types,const SpecLine* lines=nullptr,
+        const SkillBar* land=nullptr,const SkillBar* water=nullptr);
 void RenderSkillIcon(uint32_t skill_id, float size);
 bool DecodeBuildLink(const std::string& link, const std::string& name,
                             AlterEgo::GameMode mode, AlterEgo::SavedBuild& out);

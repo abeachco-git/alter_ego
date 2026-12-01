@@ -800,14 +800,16 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             }
             // Equipment tabs do not establish their own specialization. Only
             // the active equipment tab can use the positively active build.
-            std::optional<uint32_t> elite;
+            const AlterEgo::BuildTemplate* active=nullptr;
             if(tab==ch.active_equipment_tab){
-                const AlterEgo::BuildTemplate* active=nullptr;bool multiple=false;
+                bool multiple=false;
                 for(const auto& build:ch.build_tabs)if(build.is_active){if(active)multiple=true;active=&build;}
-                if(active&&!multiple&&active->profession==ch.profession)elite=AlterEgo::GW2API::QualifiedEliteId(ch.profession,
-                    {active->specializations[0].spec_id,active->specializations[1].spec_id,active->specializations[2].spec_id});
+                if(multiple||(active&&active->profession!=ch.profession))active=nullptr;
             }
-            actions.weaponSkills(ch.profession,types,elite);
+            ImGui::PushID(ch.name.c_str());ImGui::PushID(ch.created.c_str());ImGui::PushID(tab);
+            actions.weaponSkills(ch.profession,types,active?active->specializations:nullptr,
+                active?&active->terrestrial_skills:nullptr,active?&active->aquatic_skills:nullptr);
+            ImGui::PopID();ImGui::PopID();ImGui::PopID();
         });
     RenderLiveInfusionTotals(ch, tab, [&]() {
         RenderLiveComponentSaveMenu(ch, tab, 8, "##save_live_infusions",actions);

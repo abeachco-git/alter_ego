@@ -631,7 +631,8 @@ static void RenderComponentSigilPositions(const std::string& slot,const Componen
 }
 static void RenderComponentGearCards(const std::string& kind,const ComponentJson& data,const std::string& profession,
         const std::function<void(const std::string&)>& choose={},const std::function<void(const std::string&)>& context={},
-        const std::string& selected={},const std::function<void(const std::string&,int)>& chooseSigil={}){
+        const std::string& selected={},const std::function<void(const std::string&,int)>& chooseSigil={},
+        const AlterEgo::SavedBuild* reference=nullptr){
     auto build=ComponentGearDisplay(kind,data,profession);
     AlterEgo::UI::EquipmentLayout("##component_cards",true,[&](const char* raw){
         std::string slot=raw;
@@ -694,7 +695,11 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
     },[](const char* title,int){RenderSectionHeader(title,AlterEgo::UI::SectionGold);},AlterEgo::EquipmentChoice::ComponentSections(kind),[&]{
         // Weapons are normally profession-neutral standalone components.
         // Only an explicit caller context permits the derived preview.
-        if((kind=="weapons"||kind=="aquatic")&&!profession.empty())RenderWeaponSkillSection(profession,SavedWeaponReferenceTypes(build));
+        if(kind=="weapons"||kind=="aquatic"){
+            if(reference)RenderWeaponSkillSection(reference->profession,SavedWeaponReferenceTypes(build),reference->specializations,
+                &reference->terrestrial_skills,&reference->aquatic_skills);
+            else if(!profession.empty())RenderWeaponSkillSection(profession,SavedWeaponReferenceTypes(build));
+        }
     });
 }
 
@@ -761,7 +766,9 @@ static void RenderComponentInventory(const std::string& kind, const ComponentJso
     }
     if(AlterEgo::EquipmentChoice::ComponentSections(kind)&&kind!="relic"&&
        (kind!="infusions"||AlterEgo::Composable::InfusionPayloadMode(data)!=AlterEgo::InfusionMode::Totals)){
+        ImGui::PushID(id.c_str());
         RenderComponentGearCards(kind,data,ComponentUIProfession(kind,data));
+        ImGui::PopID();
         if(data.contains("gear")&&!data.at("gear").is_object())ImGui::TextDisabled("Unsupported recorded gear; retained.");
     }
 }
@@ -1359,6 +1366,14 @@ static bool ComponentStoredNameActions(const ComponentJson& item,bool configurat
     }
     return RenderGearEntityMenu(ItemMenuEntity("Item",id("item_id"),text("item_name")),{},upgrades,{}, {},configuration);
 }
+// Only an explicitly selected Loadout supplies a reference for a neutral
+// weapon component. This does not change the component's physical choices.
+static const AlterEgo::SavedBuild* ComponentWeaponReferenceOwner(const std::string& kind){
+    if((kind!="weapons"&&kind!="aquatic")||session.ComponentEditorMode!="copy_for_loadout")return nullptr;
+    for(const auto& build:AlterEgo::GW2API::GetSavedBuilds())
+        if(build.id==session.ComponentEditorPrivateLoadoutId&&!build.profession.empty())return &build;
+    return nullptr;
+}
 static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
                                 const std::string& profession) {
     if(data.contains("gear")&&!data.at("gear").is_object()){
@@ -1420,10 +1435,12 @@ static void ComponentNativeGear(ComponentJson& data, const std::string& kind,
 
     };
     ImGui::TextDisabled("Select a slot to customize; right-click for actions.");
+    ImGui::PushID(session.ComponentEditorId.c_str());ImGui::PushID(session.ComponentEditorPrivateLoadoutId.c_str());
     RenderComponentGearCards(kind,data,profession,choose,menu,session.ComponentGearSelectedSlot,[&](const std::string& slot,int i){
         choose(slot);
         if(session.ComponentGearOpenRequested)session.ComponentGearPickerField=i?"sigil2_id":"sigil_id";
-    });
+    },ComponentWeaponReferenceOwner(kind));
+    ImGui::PopID();ImGui::PopID();
     if(data.contains("gear")&&data.at("gear").is_object())
         for(const auto& slot:AlterEgo::Composable::Presentation::SortedGearSlots(data.at("gear"))){
             if(std::find(std::begin(kNativeGearSlots),std::end(kNativeGearSlots),slot)!=std::end(kNativeGearSlots))continue;
@@ -1552,6 +1569,13 @@ static void RenderComponentSlotEditor(ComponentJson& data,const std::string& kin
             session.ComponentGearRemovalPending.clear();
     } else if (!blocked&&data.at("gear").contains(slot)&&!session.ComponentSlotDraft.insertedSlot&&RenderActionButton("Remove recorded slot...##component_gear")) {
         session.ComponentGearRemovalPending = slot;
+    }
+    if(const auto* reference=ComponentWeaponReferenceOwner(kind)){
+        ImGui::PushID(session.ComponentEditorId.c_str());ImGui::PushID(reference->id.c_str());
+        const auto preview=ComponentGearDisplay(kind,data,profession);
+        RenderWeaponSkillSection(reference->profession,SavedWeaponReferenceTypes(preview),reference->specializations,
+            &reference->terrestrial_skills,&reference->aquatic_skills);
+        ImGui::PopID();ImGui::PopID();
     }
     if(split){
         NextGearCustomizeColumn(columnsHeight);

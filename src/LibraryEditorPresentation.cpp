@@ -92,6 +92,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "EquipmentTabCore.h"
 #include "EquipmentChoiceCore.h"
 #include "WeaponSkillRuntime.h"
+#include "WeaponSkillPresentation.h"
 #include "GearEditCore.h"
 #include "ComponentGearEditCore.h"
 #include "SkillEditCore.h"
@@ -299,7 +300,8 @@ static ImVec2 RenderTraitIcon(uint32_t trait_id, bool selected, bool isMinor, fl
 // Returns true when clicked. skill_id 0 draws an empty slot.
 static bool RenderSkillIconCore(uint32_t skill_id, float size, bool editable,bool nameMenu=true,
                                 const std::string& fallbackIconUrl={},
-                                const char* slotLabel=nullptr,bool emptyKnown=false,bool unresolved=false) {
+                                const char* slotLabel=nullptr,bool emptyKnown=false,bool unresolved=false,
+                                bool inspectable=false,const std::function<void()>& related={}) {
     const auto sinfo = skill_id ? AlterEgo::GW2API::GetSkillInfo(skill_id) : nullptr;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const ImVec2 max(pos.x + size, pos.y + size);
@@ -309,7 +311,7 @@ static bool RenderSkillIconCore(uint32_t skill_id, float size, bool editable,boo
     Texture_t* tex = AlterEgo::IconManager::GetOrRequestIcon(iconKey,iconUrl);
     ImGui::PushID((int)(skill_id + 5000000));
     bool clicked = false;
-    if (editable) {
+    if (editable||inspectable) {
         clicked = ImGui::InvisibleButton("##es", ImVec2(size, size));
         if (tex && tex->Resource) dl->AddImage(tex->Resource, pos, max);
     } else if (tex && tex->Resource) {
@@ -335,7 +337,9 @@ static bool RenderSkillIconCore(uint32_t skill_id, float size, bool editable,boo
             ImGui::GetColorU32(ImGuiCol_TextDisabled),marker);
     }
     if(nameMenu&&skill_id&&ImGui::BeginPopupContextItem("##skill_name")) {
-        ReferenceEntityActions(sinfo?sinfo->name:std::string{},AlterEgo::LINK_SKILL,skill_id);ImGui::EndPopup();
+        ReferenceEntityActions(sinfo?sinfo->name:std::string{},AlterEgo::LINK_SKILL,skill_id);
+        if(related)related();
+        ImGui::EndPopup();
     }
     ImGui::PopID();
     return clicked;
@@ -2365,65 +2369,245 @@ std::array<std::string,6> SavedWeaponReferenceTypes(const AlterEgo::SavedBuild& 
     }
     return types;
 }
-void RenderWeaponSkillSection(const std::string& profession,const std::array<std::string,6>& types,std::optional<uint32_t> elite){
-    namespace WS=AlterEgo::WeaponSkills;
-    if(profession.empty()||std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();}))return;
-    const auto weapons=AlterEgo::GW2API::GetProfessionWeapons(profession);
-    if(!weapons)AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
-    const WS::Weapons empty;
-    std::array<WS::Bar,4> bars;
-    std::array<std::string,4> labels;
-    std::vector<uint32_t> demand;
-    for(size_t i=0;i<bars.size();++i){
-        const auto mh=types[i<2?2*i:i+2];
-        const auto oh=i<2?types[2*i+1]:std::string{};
-        if(mh.empty()&&oh.empty())continue;
-        WS::Context context{profession,mh,oh,i<2?WS::Environment::Terrestrial:WS::Environment::Aquatic,elite,{},{}};
-        // Preserve the old explicitly labelled example, not an observed combat state.
-        if(profession=="Elementalist")context.primaryAttunement=context.secondaryAttunement="Fire";
-        const auto& source=weapons?*weapons:empty;
-        const auto ids=WS::ReferenceIds(source,context);
-        demand.insert(demand.end(),ids.begin(),ids.end());
-        const auto definitions=WS::ReadCachedDefinitions(ids);
-        bars[i]=WS::Resolve(source,context,definitions);
-        if(!mh.empty())labels[i]=WeaponDisplayName(mh);
-        if(!oh.empty()){if(!labels[i].empty())labels[i]+=" / ";labels[i]+=WeaponDisplayName(oh);}
-        for(const auto& slot:bars[i])for(const auto& candidate:slot.candidates)if(candidate.id)demand.push_back(candidate.id);
+namespace {
+namespace WS=AlterEgo::WeaponSkills;
+namespace WP=WS::Presentation;
+const char* ReferenceEvidenceLabel(WS::Evidence e){
+    switch(e){
+    case WS::Evidence::Conditional:return "Conditional reference";
+    case WS::Evidence::Ambiguous:return "Conflicting reference identities";
+    case WS::Evidence::Missing:return "Incomplete reference evidence";
+    case WS::Evidence::Inapplicable:return "No applicable skill";
+    default:return "Resolved reference";
     }
-    std::sort(demand.begin(),demand.end());demand.erase(std::unique(demand.begin(),demand.end()),demand.end());
-    if(!demand.empty())AlterEgo::GW2API::FetchSkillDetailsAsync(demand,true);
-    const char* disclosureId="Weapon Skills##reference";
+}
+std::string ReferenceCandidateLabel(const WS::Candidate& c){
+    std::string label;
+    const auto add=[&](const std::string& value){if(value.empty())return;if(!label.empty())label+=" / ";label+=value;};
+    if(!c.attunement.empty())add(c.attunement+(c.secondaryAttunement.empty()?std::string{}:" + "+c.secondaryAttunement));
+    if(!c.offhand.empty())add("Offhand: "+c.offhand);
+    if(!c.elites.empty()){
+        std::string names=c.excludesElites?"Except ":"";
+        bool first=true;
+        for(auto id:c.elites){
+            if(!first)names+=" or ";
+            first=false;
+            const auto spec=GW2API::GetSpecInfo(id);
+            names+=spec&&!spec->name.empty()?spec->name:id?"Specialization #"+std::to_string(id):"Core";
+        }
+        add(names);
+    }
+    if(c.hammerUnleashed)add(*c.hammerUnleashed?"Unleashed reference":"Non-unleashed reference");
+    if(c.trait){
+        const auto trait=GW2API::GetTraitInfo(*c.trait);
+        const auto name=trait&&!trait->name.empty()?trait->name:"Trait #"+std::to_string(*c.trait);
+        add(std::string(c.excludesTrait?"Without ":"With ")+name);
+    }
+    if(c.environment)add(*c.environment==WS::Environment::Aquatic?"Aquatic":"Terrestrial");
+    return label;
+}
+bool ReferenceDisclosure(const char* id,const char* title){
     auto* storage=ImGui::GetStateStorage();
-    const ImGuiID key=ImGui::GetID(disclosureId);
+    const auto key=ImGui::GetID(id);
     bool expanded=storage->GetBool(key,false);
-    if(AlterEgo::UI::DisclosureHeading(disclosureId,expanded,"Weapon Skills")){
-        expanded=!expanded;storage->SetBool(key,expanded);
+    if(UI::DisclosureHeading(id,expanded,title)){expanded=!expanded;storage->SetBool(key,expanded);}
+    return expanded;
+}
+int ReferenceChoice(const char* id,const char* label,const char* const* items,int count){
+    auto* storage=ImGui::GetStateStorage();
+    const auto key=ImGui::GetID(id);
+    int selected=storage->GetInt(key,0);
+    if(selected<0||selected>=count)selected=0;
+    ImGui::TextDisabled("%s",label);
+    ImGui::SetNextItemWidth(std::max(1.f,std::min(170.f,ImGui::GetContentRegionAvail().x)));
+    if(UI::Combo(id,&selected,items,count))storage->SetInt(key,selected);
+    return selected;
+}
+void RenderRelatedReferences(const WS::Definition* definition){
+    if(!definition)return;
+    const std::array<std::pair<const char*,uint32_t>,3> links={{{"Flip skill",definition->flip},
+        {"Next in chain",definition->next},{"Previous in chain",definition->previous}}};
+    if(std::none_of(links.begin(),links.end(),[](const auto& e){return e.second!=0;}))return;
+    ImGui::Separator();
+    for(size_t i=0;i<links.size();++i){
+        const auto& link=links[i];if(!link.second)continue;
+        ImGui::PushID(static_cast<int>(i));
+        if(ImGui::BeginMenu(link.first)){
+            GW2API::FetchSkillDetailsAsync({link.second},true);
+            const auto skill=GW2API::GetSkillInfo(link.second);
+            RenderSkillIconCore(link.second,ICON_SIZE,false,false);
+            ImGui::SameLine();ImGui::TextUnformatted(skill&&!skill->name.empty()?skill->name.c_str():"Skill reference");
+            ReferenceEntityActions(skill?skill->name:std::string{},LINK_SKILL,link.second);
+            ImGui::EndMenu();
+        }
+        ImGui::PopID();
     }
-    if(expanded){
-        ImGui::PushID(disclosureId);ImGui::Indent();
-        if(profession=="Elementalist")ImGui::TextDisabled("Fire / Fire reference only; not live attunement.");
-        if(demand.empty())ImGui::TextDisabled("Weapon skill reference unavailable.");
-        constexpr const char* setNames[]={"Set I","Set II","Aquatic A","Aquatic B"};
-        for(size_t set=0;set<bars.size();++set){
-            if(labels[set].empty())continue;
-            ImGui::PushID(static_cast<int>(set));
-            ImGui::TextColored(AlterEgo::UI::SectionGold,"%s - %s",setNames[set],labels[set].c_str());
-            const auto columns=AlterEgo::SkillEdit::IconColumns(ImGui::GetContentRegionAvail().x,
-                ICON_SIZE,ImGui::GetStyle().ItemSpacing.x,5);
-            for(size_t i=0;i<5;++i){
-                if(i%columns)ImGui::SameLine();
-                ImGui::PushID(static_cast<int>(i));
-                const auto& slot=bars[set][i];
-                RenderSkillIcon(slot.UniqueId(),ICON_SIZE);
-                if(ImGui::IsItemHovered()&&(slot.evidence==WS::Evidence::Ambiguous||slot.evidence==WS::Evidence::Conditional||slot.evidence==WS::Evidence::Missing))
-                    ImGui::SetTooltip("%s",slot.evidence==WS::Evidence::Ambiguous?"Conflicting reference identities":
-                        slot.evidence==WS::Evidence::Conditional?"Multiple contextual variants":"Reference context or metadata incomplete");
+}
+void RenderReferenceBar(const WS::Bar& bar){
+    const auto columns=SkillEdit::IconColumns(ImGui::GetContentRegionAvail().x,
+        ICON_SIZE,ImGui::GetStyle().ItemSpacing.x,5);
+    for(size_t i=0;i<bar.size();++i){
+        if(i%columns)ImGui::SameLine();
+        ImGui::PushID(static_cast<int>(i));
+        const auto& slot=bar[i];
+        const auto unique=slot.UniqueId();
+        const auto icon=unique?unique:WP::ConditionalArtworkId(slot);
+        const auto idLabel="Weapon skill "+std::to_string(i+1);
+        const WS::Definition* definition=nullptr;
+        for(const auto& c:slot.candidates)if(c.id==icon&&c.reference){definition=&*c.reference;break;}
+        const bool inspect=!unique&&!slot.candidates.empty();
+        const auto pos=ImGui::GetCursorScreenPos();
+        const bool clicked=RenderSkillIconCore(icon,ICON_SIZE,false,true,{},icon?idLabel.c_str():nullptr,
+            false,false,inspect,[&]{RenderRelatedReferences(definition);});
+        if(!unique){
+            const char* marker=slot.evidence==WS::Evidence::Inapplicable?"-":
+                slot.evidence==WS::Evidence::Ambiguous?"!":slot.evidence==WS::Evidence::Missing?"...":"?";
+            const auto size=ImGui::CalcTextSize(marker);
+            const auto markerPos=icon?ImVec2(pos.x+ICON_SIZE-size.x-3.f,pos.y+2.f):
+                ImVec2(pos.x+(ICON_SIZE-size.x)*.5f,pos.y+(ICON_SIZE-size.y)*.5f);
+            auto* draw=ImGui::GetWindowDrawList();
+            if(icon)draw->AddRectFilled(ImVec2(markerPos.x-2.f,markerPos.y),ImVec2(markerPos.x+size.x+2.f,markerPos.y+size.y),IM_COL32(20,20,20,230));
+            draw->AddText(markerPos,ImGui::GetColorU32(icon?ImGuiCol_Text:ImGuiCol_TextDisabled),marker);
+            if(!icon&&ImGui::IsItemHovered())UI::DetailTooltip(ReferenceEvidenceLabel(slot.evidence),
+                inspect?"Inspect reference candidates":nullptr);
+            if(clicked)ImGui::OpenPopup("##reference_candidates");
+            if(ImGui::BeginPopup("##reference_candidates")){
+                ImGui::TextDisabled("%s",ReferenceEvidenceLabel(slot.evidence));
+                const auto ids=WP::CandidateIds(slot);
+                for(auto candidateId:ids){
+                    ImGui::PushID(static_cast<int>(candidateId));
+                    const auto info=GW2API::GetSkillInfo(candidateId);
+                    const WS::Definition* candidateDefinition=nullptr;
+                    std::set<std::string> qualifications;
+                    for(const auto& candidate:slot.candidates)if(candidate.id==candidateId){
+                        if(candidate.reference)candidateDefinition=&*candidate.reference;
+                        const auto q=ReferenceCandidateLabel(candidate);if(!q.empty())qualifications.insert(q);
+                    }
+                    RenderSkillIconCore(candidateId,ICON_SIZE,false,true,{},nullptr,false,false,false,
+                        [&]{RenderRelatedReferences(candidateDefinition);});
+                    ImGui::SameLine();ImGui::BeginGroup();
+                    const auto name=info&&!info->name.empty()?info->name:"Skill #"+std::to_string(candidateId);
+                    ImGui::TextWrapped("%s",name.c_str());
+                    for(const auto& q:qualifications)ImGui::TextDisabled("%s",q.c_str());
+                    ImGui::EndGroup();ImGui::PopID();
+                }
+                ImGui::EndPopup();
+            }
+        }
+        ImGui::PopID();
+    }
+}
+const char* ConditionalReferenceLabel(WS::ConditionalKind kind){
+    switch(kind){
+    case WS::ConditionalKind::StealthAttack:return "Stealth attack reference";
+    case WS::ConditionalKind::MirageAmbush:return "Mirage ambush reference";
+    case WS::ConditionalKind::UnleashedAmbush:return "Unleashed ambush reference";
+    case WS::ConditionalKind::Shroud:return "Shroud reference";
+    }
+    return "Conditional reference";
+}
+}
+void RenderWeaponSkillSection(const std::string& profession,const std::array<std::string,6>& types,
+        const SpecLine* lines,const SkillBar* land,const SkillBar* water){
+    if(profession.empty()||!WP::HasWeapon(types))return;
+    const char* disclosureId="Weapon Skills##reference";
+    if(!ReferenceDisclosure(disclosureId,"Weapon Skills"))return;
+    ImGui::PushID(disclosureId);ImGui::Indent();
+    const auto elite=lines?GW2API::QualifiedEliteId(profession,
+        {lines[0].spec_id,lines[1].spec_id,lines[2].spec_id}):std::nullopt;
+    if(lines&&!elite)GW2API::FetchSpecDetailsAsync({lines[0].spec_id,lines[1].spec_id,lines[2].spec_id});
+    const auto traits=WP::SelectedTraits(lines,[&](uint32_t id)->std::optional<std::vector<uint32_t>>{
+        const auto spec=GW2API::GetSpecInfo(id);
+        if(!spec||spec->verified_at<=0||spec->profession!=profession)return std::nullopt;
+        return spec->major_traits;
+    });
+    const auto weapons=GW2API::GetProfessionWeapons(profession);
+    if(!weapons)GW2API::FetchProfessionPaletteAsync(profession);
+    const WS::Weapons empty;
+    const auto& source=weapons?*weapons:empty;
+    ImGui::PushID(profession.c_str());
+    const auto eliteKey=elite?std::to_string(*elite):"unknown";ImGui::PushID(eliteKey.c_str());
+    for(const auto& type:types)ImGui::PushID(type.c_str());
+    int primary=0,secondary=0;
+    if(!elite)ImGui::TextDisabled("Specialization unverified");
+    if(profession=="Elementalist"){
+        primary=ReferenceChoice("##primary_attunement",elite==WP::WeaverElite?"Primary attunement reference":"Attunement reference",WP::Attunements,4);
+        secondary=elite==WP::WeaverElite?ReferenceChoice("##secondary_attunement","Secondary attunement reference",WP::Attunements,4):primary;
+    }
+    constexpr const char* setNames[]={"Set I","Set II","Aquatic A","Aquatic B"};
+    std::vector<uint32_t> demand;
+    std::array<bool,2> environmentSeen{};
+    for(size_t set=0;set<4;++set){
+        auto context=WP::EquipmentContext(profession,types,set,elite);
+        if(context.mainhand.empty()&&context.offhand.empty())continue;
+        ImGui::PushID(static_cast<int>(set));
+        std::string label;
+        if(!context.mainhand.empty())label=WeaponDisplayName(context.mainhand);
+        if(!context.offhand.empty()){if(!label.empty())label+=" / ";label+=WeaponDisplayName(context.offhand);}
+        ImGui::TextColored(UI::SectionGold,"%s - %s",setNames[set],label.c_str());
+        WP::SelectAttunements(context,primary,secondary);
+        if(profession=="Ranger"&&context.mainhand=="Hammer"){
+            const char* choices[]={"Alternatives",elite==WP::UntamedElite?"Untamed / non-unleashed":elite?"Ordinary":"Non-unleashed","Unleashed"};
+            if(ReferenceDisclosure("##hammer_variants","Hammer reference")){
+                ImGui::Indent();
+                for(int slot=1;slot<5;++slot){
+                    ImGui::PushID(slot);
+                    const auto title="Skill "+std::to_string(slot+1);
+                    (void)ReferenceChoice("##hammer_slot",title.c_str(),choices,3);
+                    ImGui::PopID();
+                }
+                ImGui::Unindent();
+            }
+            for(int slot=1;slot<5;++slot){
+                ImGui::PushID(slot);
+                WP::SelectHammer(context,slot,ImGui::GetStateStorage()->GetInt(ImGui::GetID("##hammer_slot"),0));
                 ImGui::PopID();
             }
-            ImGui::PopID();
         }
-        ImGui::Unindent();ImGui::PopID();
+        auto ids=WS::ReferenceIds(source,context);
+        WP::MergeDemand(demand,ids);
+        RenderReferenceBar(WS::Resolve(source,context,WS::ReadCachedDefinitions(ids)));
+        const size_t env=set<2?0:1;
+        const bool firstInEnvironment=!environmentSeen[env];environmentSeen[env]=true;
+        const auto conditionalIds=WS::ConditionalReferenceIds(context);
+        const auto parents=firstInEnvironment?WP::ExplicitParents(env?water:land):std::vector<uint32_t>{};
+        const auto parentDefs=WS::ReadCachedDefinitions(parents);
+        WP::MergeDemand(demand,parents);
+        std::vector<uint32_t> bundleParents;
+        for(auto parent:parents)if(!WS::BundleReferenceIds(parent,parentDefs).empty())bundleParents.push_back(parent);
+        const bool hasConditional=!conditionalIds.empty()&&(firstInEnvironment||profession!="Necromancer");
+        if((hasConditional||!bundleParents.empty())&&ReferenceDisclosure("##supplementary","Conditional skills")){
+            ImGui::Indent();
+            if(hasConditional){
+                WP::MergeDemand(demand,conditionalIds);
+                WS::ConditionalState state;state.selectedTraits=traits;
+                for(const auto& bar:WS::ResolveConditional(context,state,WS::ReadCachedDefinitions(conditionalIds))){
+                    if(bar.kind==WS::ConditionalKind::Shroud&&!firstInEnvironment)continue;
+                    ImGui::PushID(static_cast<int>(bar.kind));
+                    ImGui::TextDisabled("%s",ConditionalReferenceLabel(bar.kind));
+                    RenderReferenceBar(bar.slots);ImGui::PopID();
+                }
+            }
+            for(auto parent:bundleParents){
+                ImGui::PushID(static_cast<int>(parent));
+                const auto children=WS::BundleReferenceIds(parent,parentDefs);
+                WP::MergeDemand(demand,children);
+                auto defs=WS::ReadCachedDefinitions(children);
+                defs.insert(parentDefs.begin(),parentDefs.end());
+                const auto& parentDef=parentDefs.at(parent);
+                const auto name=(parentDef.name.empty()?"Skill #"+std::to_string(parent):parentDef.name)+" reference";
+                ImGui::TextDisabled("%s",name.c_str());
+                RenderReferenceBar(WS::ResolveBundle(context,parent,std::nullopt,defs));
+                ImGui::PopID();
+            }
+            ImGui::Unindent();
+        }
+        ImGui::PopID();
     }
+    WP::Deduplicate(demand);
+    if(!demand.empty())GW2API::FetchSkillDetailsAsync(demand,true);
+    for(size_t i=0;i<types.size();++i)ImGui::PopID();
+    ImGui::PopID();ImGui::PopID();ImGui::Unindent();ImGui::PopID();
 }
 
 void RenderLiveSpecializations(const AlterEgo::BuildTemplate& bt){
