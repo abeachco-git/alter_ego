@@ -43,7 +43,17 @@ Snapshot Read(Database::Connection& db,const std::string& d,std::vector<std::str
         while(has&&v.Text(0)==def.id){Value field{v.Text(1),v.Integer(2),v.Text(3),{},{},v.Integer(6)};
             if(!v.IsNull(4))field.number=v.Integer(4);
             if(!v.IsNull(5))field.text=v.Text(5);
-            def.values.push_back(std::move(field));has=v.Step();if(def.values.size()>20000)throw std::runtime_error("Stored catalog row too large");}
+            bool known=true;
+            if(rejected){
+                const auto split=field.field.find('.');
+                const auto& rules=Fields(d);
+                const auto rule=rules.find(field.field.substr(0,split));
+                known=rule!=rules.end();
+                if(known&&split!=std::string::npos)
+                    known=Structured(rule->second)&&MemberFields(rule->second).count(field.field.substr(split+1));
+            }
+            if(known)def.values.push_back(std::move(field));
+            has=v.Step();if(def.values.size()>20000)throw std::runtime_error("Stored catalog row too large");}
         try{
             if(stamp<=0||stamp>out.observed)throw std::runtime_error("Invalid stored catalog observation time");
             (void)Decode(d,def);

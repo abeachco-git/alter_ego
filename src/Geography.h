@@ -36,7 +36,15 @@ void EnsureSchema(Database::Connection& db);
 struct State {int64_t observed=0,success=0;bool complete=false;};
 State ReadState(Database::Connection& db,const Scope& scope);
 std::vector<Entry> Read(Database::Connection& db,const Scope& scope);
-bool Store(Database::Connection& db,const Scope& scope,const Projection& projection,int64_t stamp);
+struct ScopeEvidence{
+    State state;
+    Projection projection;
+    std::map<std::string,int64_t> occurrenceStamps;
+};
+// Reads and validates the canonical stored scope, including original per-entry
+// acquisition times. The publisher and compatible importer share this codec.
+ScopeEvidence ReadEvidence(Database::Connection& db,const Scope& scope,int64_t maximumStamp);
+bool Store(Database::Connection& db,const Scope& scope,const Projection& projection,int64_t stamp,const ScopeEvidence* evidence=nullptr);
 void SetCoverage(Database::Connection& db,const std::set<std::string>& expected,int64_t stamp,bool stable);
 Json Coverage(Database::Connection& db);
 void Verify(Database::Connection& db,int64_t maximumStamp);

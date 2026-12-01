@@ -86,6 +86,11 @@ bool TableV1(Database::Connection& db,const std::string& table){
     if(table=="public_profession_weapons")return Projection(db,"public_profession_weapons",{{"profession","TEXT",1,true},{"weapon","TEXT",2,true},{"specialization","INTEGER",0,true}});
     if(table=="public_profession_weapon_flags")return Projection(db,"public_profession_weapon_flags",{{"profession","TEXT",1,true},{"weapon","TEXT",2,true},{"ordinal","INTEGER",3,true},{"flag","TEXT",0,true}});
     if(table=="public_profession_weapon_skills")return Projection(db,"public_profession_weapon_skills",{{"profession","TEXT",1,true},{"weapon","TEXT",2,true},{"ordinal","INTEGER",3,true},{"skill","INTEGER",0,true},{"slot","TEXT",0,true},{"offhand","TEXT",0,true},{"attunement","TEXT",0,true}});
+    if(table=="geography_scopes")return Projection(db,"geography_scopes",{{"scope","TEXT",1},{"observed_us","INTEGER",0,true},{"success_us","INTEGER",0,true},{"complete","INTEGER",0,true}});
+    if(table=="geography_facts")return Projection(db,"geography_facts",{{"fact_id","INTEGER",1},{"digest","TEXT",0,true},{"kind","TEXT",0,true},{"source_id","TEXT",0},{"continent_id","INTEGER",0},{"region_id","INTEGER",0},{"map_id","INTEGER",0},{"source_floor","INTEGER",0},{"name","TEXT",0},{"marker_type","TEXT",0},{"detail","TEXT",0},{"chat_link","TEXT",0},{"x","REAL",0},{"y","REAL",0},{"level","INTEGER",0},{"max_level","INTEGER",0},{"map_x1","REAL",0},{"map_y1","REAL",0},{"map_x2","REAL",0},{"map_y2","REAL",0},{"continent_x1","REAL",0},{"continent_y1","REAL",0},{"continent_x2","REAL",0},{"continent_y2","REAL",0}});
+    if(table=="geography_occurrences")return Projection(db,"geography_occurrences",{{"scope","TEXT",1,true},{"entry_key","TEXT",2,true},{"fact_id","INTEGER",0,true},{"observed_us","INTEGER",0,true}});
+    if(table=="geography_expected")return Projection(db,"geography_expected",{{"scope","TEXT",1}});
+    if(table=="geography_catalog")return Projection(db,"geography_catalog",{{"singleton","INTEGER",1},{"observed_us","INTEGER",0,true},{"stable","INTEGER",0,true}});
     return false;
 }
 bool DatasetV1(Database::Connection& db,const char* key){
@@ -165,8 +170,9 @@ WHERE i.complete=1 ORDER BY i.id
                      {"type",q.Text(4)},{"description",q.Text(5)},{"chat_link",q.Text(6)},
                      {"default_skin",Cache::ReferenceId(Json(q.Integer(7)))}};
                 if(!q.IsNull(8))row["details"]=Untrusted::Parse(q.Text(8),Untrusted::PublicApi);
-                const auto extras=Untrusted::Parse(q.Text(10),Untrusted::PublicApi);
-                RequireSeed(extras.is_object()&&extras==ReferenceExtras::ProjectItem(extras),"Invalid item extras");
+                const auto rawExtras=Untrusted::Parse(q.Text(10),Untrusted::PublicApi);
+                RequireSeed(rawExtras.is_object(),"Invalid item extras");
+                const auto extras=ReferenceExtras::ProjectItem(rawExtras);
                 const auto flags=NativeInventory::ParseFlags(extras.at("flags"));
                 RequireSeed(q.Integer(11)==int(flags.accountBound)&&q.Integer(12)==int(flags.soulbound)
                     &&q.Integer(13)==int(flags.bindOnUse),"Inconsistent item flags");
@@ -460,7 +466,15 @@ ItemImportReport ImportItemCoverage(Database::Connection& source,Database::Conne
     RequireSeed(source.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&source.Scalar("SELECT count(*) FROM commerce_skin_items")>0,"Incomplete source item coverage");
     // Check the source's derived classification and coherent Commerce
     // mapping with existing verification, never re-fetch public indexes.
-    VerifyStoredItems(source);VerifyStoredCommerce(source);
+    VerifyStoredCommerce(source);
+    auto classified=source.Prepare("SELECT i.id,i.type,i.details,u.kind FROM reference_items i LEFT JOIN public_upgrade_items u ON u.id=i.id WHERE i.complete=1");
+    while(classified.Step()){
+        cancel.Checkpoint();
+        Json row={{"type",classified.Text(1)}};
+        if(row.at("type")=="UpgradeComponent"&&!classified.IsNull(2))row["details"]=Untrusted::Parse(classified.Text(2),Untrusted::PublicApi);
+        const auto kind=PublicCatalog::Kind(row);
+        RequireSeed(kind.empty()?classified.IsNull(3):!classified.IsNull(3)&&classified.Text(3)==kind,"Invalid source upgrade classification");
+    }
     RequireSeed(source.Scalar("SELECT count(*) FROM commerce_skin_items WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR ordinal<0 OR item_id NOT IN (SELECT id FROM public_item_index)")==0
         &&source.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper NOT BETWEEN 0 AND 2147483647")==0,"Invalid source Commerce mapping");
     std::set<uint32_t> index;auto q=source.Prepare("SELECT id FROM public_item_index ORDER BY id");
@@ -574,6 +588,134 @@ ItemImportReport ImportSmall(Database::Connection& source,Database::Connection& 
     return report;
 }
 
+std::set<uint32_t> InvalidOwnedOrdinals(Database::Connection& source,const char* table,const char* owner,const char* group,size_t bound){
+    std::set<uint32_t> bad;
+    auto q=source.Prepare((std::string("SELECT ")+owner+" FROM "+table+" GROUP BY "+group+
+        " HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>"+std::to_string(bound)).c_str());
+    while(q.Step())bad.insert(Cache::ReferenceId(Json(q.Integer(0))));return bad;
+}
+ItemImportReport ImportSkins(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,"skins")||!TablesV1(source,{"skins","skin_flags","skin_restrictions","skin_dye_materials","skin_extra_snapshots","skin_dye_layouts","skin_dye_slots"}))return report;
+    report.supported=true;
+    const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
+    RequireSeed(source.Scalar("SELECT count(*) FROM skins")<=static_cast<int64_t>(MaxItems),"Skin row bound");
+    std::set<uint32_t> bad;
+    auto invalid=[&](const char* table,const char* group,size_t bound){auto b=InvalidOwnedOrdinals(source,table,"skin_id",group,bound);bad.insert(b.begin(),b.end());};
+    invalid("skin_flags","skin_id",256);invalid("skin_restrictions","skin_id",256);
+    invalid("skin_dye_materials","skin_id",4);invalid("skin_dye_slots","skin_id,field,variant",4);
+    auto rows=source.Prepare("SELECT id,catalog,fashion,common_verified_at,catalog_verified_at,dye_verified_at FROM skins ORDER BY id");
+    auto extraAt=source.Prepare("SELECT field,observed_at FROM skin_extra_snapshots WHERE skin_id=?");
+    auto old=dest.Prepare("SELECT common_verified_at,catalog_verified_at,dye_verified_at FROM skins WHERE id=?");
+    auto oldExtra=dest.Prepare("SELECT observed_at FROM skin_extra_snapshots WHERE skin_id=? AND field=?");
+    auto missingLayout=source.Prepare("SELECT count(*) FROM skin_extra_snapshots s WHERE skin_id=? AND field='default_dyes' AND NOT EXISTS(SELECT 1 FROM skin_dye_layouts l WHERE l.skin_id=s.skin_id AND l.field=s.field AND l.variant='')");
+    Json batch=Json::array();Cache::SkinFieldObservations evidence;
+    auto flush=[&]{if(!batch.empty())Cache::StoreSkinRows(dest,Cache::SkinProjection::Catalog,batch,nullptr,nullptr,&evidence);batch=Json::array();evidence.clear();};
+    while(rows.Step()){
+        cancel.Checkpoint();uint32_t id=0;Cache::SkinFieldObservation stamps;Json row;
+        try{
+            id=PublicCatalog::Id(Json(rows.Integer(0)));RequireSeed(!bad.count(id)&&rows.Integer(1)==1&&rows.Integer(2)==0,"Invalid seed skin membership");
+            stamps.common=rows.Integer(3);stamps.catalog=rows.Integer(4);stamps.dye=rows.Integer(5);
+            RequireSeed(ValidStamp(stamps.common,maximum)&&ValidStamp(stamps.catalog,maximum)&&stamps.dye>=0&&stamps.dye<=maximum,"Invalid skin stamps");
+            row=Cache::CommittedSkin(source,id);
+            RequireSeed(!row.contains("dye_slot_count")||(stamps.dye>0&&row.at("dye_slot_count").get<int64_t>()>=0&&row.at("dye_slot_count").get<int64_t>()<=4),"Invalid seed dye count");
+            RequireSeed(row.contains("dye_slot_count")||!stamps.dye,"Dye watermark without evidence");
+            missingLayout.Bind(1,id);const bool layouts=missingLayout.Step()&&missingLayout.Integer(0)==0;missingLayout.Reset();RequireSeed(layouts,"Missing seed dye layout");
+            const auto extras=Cache::ReadSkinExtras(source,id);
+            extraAt.Bind(1,id);
+            while(extraAt.Step()){
+                const auto key=extraAt.Text(0);if(key!="description"&&key!="damage_type"&&key!="default_dyes"&&key!="dye_overrides")continue;
+                const auto at=extraAt.Integer(1);RequireSeed(ValidStamp(at,maximum)&&extras.contains(key),"Invalid skin extra stamp");
+                auto value=key=="default_dyes"?Cache::SkinDyeSlots(extras.at(key)):key=="dye_overrides"?Cache::SkinDyeOverrides(extras.at(key)):Cache::SkinText(extras.at(key));
+                row[key]=std::move(value);stamps.extras.emplace(key,at);
+            }
+            extraAt.Reset();
+        }catch(const Database::Error&){throw;}
+        catch(const std::runtime_error&){extraAt.Reset();++report.rejected;continue;}
+        catch(const Json::exception&){extraAt.Reset();++report.rejected;continue;}
+        old.Bind(1,id);const bool exists=old.Step();
+        bool newer=!exists||stamps.common>old.Integer(0)||stamps.catalog>old.Integer(1)||stamps.dye>old.Integer(2);old.Reset();
+        for(const auto& [field,at]:stamps.extras){oldExtra.Bind(1,id);oldExtra.Bind(2,field);if(!oldExtra.Step()||at>oldExtra.Integer(0))newer=true;oldExtra.Reset();}
+        if(!exists)++report.inserted;else if(newer)++report.updated;else ++report.retained;
+        batch.push_back(std::move(row));evidence.emplace(id,std::move(stamps));if(batch.size()>=BatchLimit)flush();
+    }
+    flush();
+    if(!report.rejected&&(report.inserted+report.updated+report.retained)>0){ImportMarker(source,dest,"skin_catalog",maximum);ImportMarker(source,dest,"public_skins",maximum);}
+    return report;
+}
+ItemImportReport ImportProfessions(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,"professions")||!TablesV1(source,{"public_professions","public_profession_specs","public_profession_palettes","public_profession_weapons","public_profession_weapon_flags","public_profession_weapon_skills","public_profession_extra_snapshots","public_profession_training","public_profession_training_steps","public_profession_flags","public_profession_skills","reference_freshness"}))return report;
+    report.supported=true;
+    const auto maximum=(Cache::ReferenceSnapshotTime()+60000000)/1000000;
+    for(const auto& id:ProfessionMetadata::Names()){
+        cancel.Checkpoint();
+        const auto at=ProfessionMetadata::ReadStamps(source,id).success;
+        if(!at)continue;
+        auto extraStamp=source.Prepare("SELECT field,observed_at FROM public_profession_extra_snapshots WHERE profession=?");
+        auto prior=dest.Prepare("SELECT observed_at FROM public_profession_extra_snapshots WHERE profession=? AND field=?");
+        std::optional<ProfessionMetadata::Record> row;Json extras;std::map<std::string,int64_t> stamps;
+        try{
+            RequireSeed(ValidStamp(at,maximum),"Invalid profession source stamp");
+            row=ProfessionMetadata::Read(source,id);RequireSeed(row.has_value(),"Invalid profession observation");
+            extras=ProfessionMetadata::ReadExtras(source,id);
+            extraStamp.Bind(1,id);
+            while(extraStamp.Step()){
+                const auto field=extraStamp.Text(0);if(field!="flags"&&field!="skills"&&field!="training")continue;
+                const auto observed=extraStamp.Integer(1);RequireSeed(ValidStamp(observed,maximum)&&extras.contains(field),"Invalid profession field evidence");
+                stamps.emplace(field,observed);
+            }
+        }catch(const Database::Error&){throw;}
+        catch(const std::runtime_error&){++report.rejected;continue;}
+        catch(const Json::exception&){++report.rejected;continue;}
+        const auto local=ProfessionMetadata::ReadStamps(dest,id).success;
+        bool changed=false;const bool exists=ProfessionMetadata::Read(dest,id).has_value();
+        if(!exists||at>local){ProfessionMetadata::Store(dest,*row,at,Cache::ObservationWriteOrigin::SeedImport);changed=true;}
+        for(const auto& [field,observed]:stamps){
+            prior.Bind(1,id);prior.Bind(2,field);const bool stale=prior.Step()&&prior.Integer(0)>=observed;prior.Reset();
+            if(stale)continue;
+            row->extras=Json{{field,extras.at(field)}};ProfessionMetadata::StoreExtras(dest,*row,observed);changed=true;
+        }
+        if(!exists)++report.inserted;else if(changed)++report.updated;else ++report.retained;
+    }
+    return report;
+}
+ItemImportReport ImportGeography(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,"geography")||!TablesV1(source,{"geography_scopes","geography_facts","geography_occurrences","geography_expected","geography_catalog"}))return report;
+    report.supported=true;
+    const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
+    RequireSeed(source.Scalar("SELECT count(*) FROM geography_scopes")<=static_cast<int64_t>(Geography::MaxScopes),"Geography scope bound");
+    auto q=source.Prepare("SELECT scope FROM geography_scopes ORDER BY scope");
+    std::set<std::string> accepted;
+    while(q.Step()){
+        cancel.Checkpoint();Geography::Scope scope;Geography::ScopeEvidence evidence;
+        try{scope=Geography::ParseScope(q.Text(0));evidence=Geography::ReadEvidence(source,scope,maximum);}
+        catch(const Database::Error&){throw;}
+        catch(const std::runtime_error&){++report.rejected;continue;}
+        catch(const Json::exception&){++report.rejected;continue;}
+        const auto old=Geography::ReadState(dest,scope);
+        if(Geography::Store(dest,scope,evidence.projection,evidence.state.observed,&evidence)){
+            if(old.observed)++report.updated;else ++report.inserted;
+        }else ++report.retained;
+        accepted.insert(scope.Key());
+    }
+    auto marker=source.Prepare("SELECT observed_us,stable FROM geography_catalog WHERE singleton=1");
+    if(marker.Step()){
+        const auto at=marker.Integer(0),stable=marker.Integer(1);
+        RequireSeed(ValidStamp(at,maximum)&&(stable==0||stable==1),"Invalid geography catalogue evidence");
+        auto current=dest.Prepare("SELECT observed_us FROM geography_catalog WHERE singleton=1");
+        if(!current.Step()||at>current.Integer(0)){
+            std::set<std::string> expected;
+            auto e=source.Prepare("SELECT scope FROM geography_expected");
+            while(e.Step()){auto scope=Geography::ParseScope(e.Text(0));expected.insert(scope.Key());RequireSeed(expected.size()<=Geography::MaxScopes,"Geography coverage bound");}
+            const bool qualified=stable==1&&!report.rejected&&!expected.empty()&&std::includes(accepted.begin(),accepted.end(),expected.begin(),expected.end());
+            Geography::SetCoverage(dest,expected,at,qualified);
+        }
+    }
+    return report;
+}
+
 ImportReport ImportSession(Database::Connection& destination,const std::filesystem::path& stagedSource,
     const SeedCancellation& cancel,bool itemsOnly){
     cancel.Checkpoint();
@@ -616,6 +758,9 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         run("vault",[&]{return ImportSmall(source,destination,SmallKind::Vault,"vault","public_vault_objectives","public_vault",{"public_vault_objectives"},cancel);});
         run("achievements",[&]{return ImportAchievements(source,destination,cancel);});
         run("achievement_groups",[&]{return ImportGroups(source,destination,cancel);});
+        run("skins",[&]{return ImportSkins(source,destination,cancel);});
+        run("professions",[&]{return ImportProfessions(source,destination,cancel);});
+        run("geography",[&]{return ImportGeography(source,destination,cancel);});
         for(const auto* key:AdditionalCatalog::Datasets)run(key,[&]{return ImportAdditional(source,destination,key,cancel);});
     }
     cancel.Checkpoint();RequireStandaloneSeedFile(stagedSource);

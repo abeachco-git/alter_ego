@@ -8,6 +8,13 @@ namespace AlterEgo::Cache {
 enum class SkinProjection { Catalog, Fashion };
 using SkinJson=nlohmann::json;
 using SkinRequestStamps=std::map<uint32_t,int64_t>;
+// Independent source acquisition times used when importing an existing
+// observation. Ordinary live acquisition keeps its single request stamp.
+struct SkinFieldObservation{
+    int64_t common=0,catalog=0,dye=0;
+    std::map<std::string,int64_t> extras;
+};
+using SkinFieldObservations=std::map<uint32_t,SkinFieldObservation>;
 // Serialize durable row merges and both live projections; never held during HTTP.
 inline std::mutex& SkinPublicationMutex(){static std::mutex m;return m;}
 inline SkinJson SkinDyeSlots(const SkinJson& slots){
@@ -158,7 +165,7 @@ inline std::string RootFromLegacySkinDirectory(const std::string& dir) {
 // projection never erase known details from the other projection.
 // Shared transaction-level observation writer; readiness belongs to the caller.
 inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,const SkinJson& rows,
-                          const SkinRequestStamps* stamps=nullptr,SkinJson* committed=nullptr){
+                          const SkinRequestStamps* stamps=nullptr,SkinJson* committed=nullptr,const SkinFieldObservations* imported=nullptr){
     if(!rows.is_array()||rows.empty())throw std::runtime_error("Empty skin observations");
     const bool catalog=projection==SkinProjection::Catalog;
     auto old=db.Prepare("SELECT common_verified_at,catalog_verified_at,dye_verified_at FROM skins WHERE id=?");
@@ -202,16 +209,18 @@ inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,con
     for(const auto& r:rows) {
         const auto id=ReferenceId(r.at("id"));
         if(!id||!seen.insert(id).second)throw std::runtime_error("Invalid or duplicate skin identity");
-        const int64_t stamp=stamps?stamps->at(id):0;
-        if(stamps&&stamp<=0)throw std::runtime_error("Invalid skin request stamp");
+        const auto* evidence=imported?&imported->at(id):nullptr;
+        const int64_t stamp=evidence?evidence->common:stamps?stamps->at(id):0;
+        const auto catalogAt=evidence?evidence->catalog:stamp,dyeAt=evidence?evidence->dye:stamp;
+        if((stamps||imported)&&stamp<=0)throw std::runtime_error("Invalid skin request stamp");
         old.Bind(1,id);
         const bool exists=old.Step();
         const int64_t catalogStamp=exists?old.Integer(1):0,dyeStamp=exists?old.Integer(2):0;
         if(exists)(void)old.Step();
         old.Reset();
-        const bool catalogFields=catalog&&(!exists||catalogStamp==0||stamp>catalogStamp);
+        const bool catalogFields=catalog&&(!evidence||catalogAt>0)&&(!exists||catalogStamp==0||catalogAt>catalogStamp);
         const bool knownDyes=r.contains("dye_slot_count")&&r.at("dye_slot_count").get<int>()>=0;
-        const bool dyeFields=knownDyes&&(!exists||dyeStamp==0||stamp>dyeStamp);
+        const bool dyeFields=knownDyes&&(!evidence||dyeAt>0)&&(!exists||dyeStamp==0||dyeAt>dyeStamp);
         upsert.Bind(1,id);upsert.Bind(2,r.value("name",""));upsert.Bind(3,r.value("type",""));
         upsert.Bind(4,r.value("subtype",""));upsert.Bind(5,r.value("weight_class",""));
         upsert.Bind(6,r.value("rarity",""));upsert.Bind(7,r.value("icon",""));
@@ -219,9 +228,14 @@ inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,con
         if(dyes>=0&&dyes<=4&&dyeFields)upsert.Bind(8,dyes);else upsert.BindNull(8);
         if(dyes>4||dyes< -1)throw std::runtime_error("Invalid skin dye count");
         upsert.Bind(9,catalog);upsert.Bind(10,!catalog);
-        upsert.Bind(11,stamp);upsert.Bind(12,catalogFields?stamp:0);upsert.Bind(13,dyeFields?stamp:0);
+        upsert.Bind(11,stamp);upsert.Bind(12,catalogFields?catalogAt:0);upsert.Bind(13,dyeFields?dyeAt:0);
         upsert.Execute();upsert.Reset();
-        if(r.contains("description")||r.contains("damage_type")||r.contains("default_dyes")||r.contains("dye_overrides"))
+        if(evidence){
+            for(const auto& [field,at]:evidence->extras){
+                if(at<=0||!r.contains(field))throw std::runtime_error("Invalid imported skin field stamp");
+                StoreSkinExtras(db,id,SkinJson{{field,r.at(field)}},at);
+            }
+        }else if(r.contains("description")||r.contains("damage_type")||r.contains("default_dyes")||r.contains("dye_overrides"))
             StoreSkinExtras(db,id,r,stamp);
         if(catalogFields) {
             children(id,r,"flags",flagsDelete,flagsInsert);

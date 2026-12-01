@@ -309,22 +309,30 @@ std::vector<Entry> Read(Database::Connection& db,const Scope& scope){
         " FROM geography_occurrences o JOIN geography_facts f USING(fact_id) WHERE o.scope=? ORDER BY o.entry_key").c_str());
     q.Bind(1,scope.Key());while(q.Step())out.push_back({q.Text(0),ReadFact(q,1)});return out;
 }
-bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64_t stamp){
+bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64_t stamp,const ScopeEvidence* evidence){
     Require(stamp>0,"Invalid geography observation time");
     const auto key=scope.Key();const auto previous=ReadState(db,scope);
     if(stamp<=previous.observed)return false;
     if(p.entries.empty())return false;
+    if(evidence)Require(evidence->state.observed==stamp&&evidence->state.complete==p.complete,"Invalid imported scope evidence");
     auto state=db.Prepare("INSERT INTO geography_scopes VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET observed_us=excluded.observed_us,success_us=excluded.success_us,complete=excluded.complete");
-    state.Bind(1,key);state.Bind(2,stamp);state.Bind(3,p.complete?stamp:previous.success);state.Bind(4,p.complete?1:0);state.Execute();
+    state.Bind(1,key);state.Bind(2,stamp);state.Bind(3,p.complete?stamp:std::max(previous.success,evidence?evidence->state.success:int64_t(0)));state.Bind(4,p.complete?1:0);state.Execute();
     if(p.complete){auto d=db.Prepare("DELETE FROM geography_occurrences WHERE scope=?");d.Bind(1,key);d.Execute();}
     auto insert=db.Prepare("INSERT INTO geography_facts(digest,kind,source_id,continent_id,region_id,map_id,source_floor,name,marker_type,detail,chat_link,x,y,level,max_level,map_x1,map_y1,map_x2,map_y2,continent_x1,continent_y1,continent_x2,continent_y2) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO NOTHING");
     auto find=db.Prepare((std::string("SELECT fact_id,")+FactColumns+" FROM geography_facts WHERE digest=?").c_str());
     auto occurrence=db.Prepare("INSERT INTO geography_occurrences VALUES(?,?,?,?) ON CONFLICT(scope,entry_key) DO UPDATE SET fact_id=excluded.fact_id,observed_us=excluded.observed_us");
     std::map<std::string,Fact> prior;
     if(!p.complete)for(auto& e:Read(db,scope))prior.emplace(e.key,std::move(e.fact));
+    auto oldStamp=db.Prepare("SELECT observed_us FROM geography_occurrences WHERE scope=? AND entry_key=?");
     std::set<std::string> seen;
     for(const auto& e:p.entries){
         const auto& f=e.fact;Require(FactValid(f)&&ScopeMatches(scope,f)&&EntryMatches(e.key,f)&&seen.insert(e.key).second,"Invalid geography projection");
+        const auto observed=evidence?evidence->occurrenceStamps.at(e.key):stamp;
+        Require(observed>0&&observed<=stamp&&(!p.complete||observed==stamp),"Invalid imported occurrence stamp");
+        if(evidence&&!p.complete){
+            oldStamp.Bind(1,key);oldStamp.Bind(2,e.key);const bool stale=oldStamp.Step()&&oldStamp.Integer(0)>=observed;
+            oldStamp.Reset();if(stale)continue;
+        }
         const auto old=prior.find(e.key);
         if(old!=prior.end()){
             const auto& v=old->second;
@@ -340,7 +348,7 @@ bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64
         insert.Execute();insert.Reset();
         find.Bind(1,digest);Require(find.Step()&&ReadFact(find,1).Values()==f.Values(),"Geography fact digest collision");
         const auto id=find.Integer(0);find.Reset();
-        occurrence.Bind(1,key);occurrence.Bind(2,e.key);occurrence.Bind(3,id);occurrence.Bind(4,stamp);occurrence.Execute();occurrence.Reset();
+        occurrence.Bind(1,key);occurrence.Bind(2,e.key);occurrence.Bind(3,id);occurrence.Bind(4,observed);occurrence.Execute();occurrence.Reset();
     }
     db.Exec("DELETE FROM geography_facts WHERE NOT EXISTS(SELECT 1 FROM geography_occurrences o WHERE o.fact_id=geography_facts.fact_id)");
     return true;
@@ -376,22 +384,30 @@ Json Coverage(Database::Connection& db){
     complete=complete&&!expected.empty()&&std::includes(observed.begin(),observed.end(),expected.begin(),expected.end());
     return {{"ids",expected},{"observed_ids",observed},{"complete",complete},{"request_us",stamp},{"scopes",scopes}};
 }
-void Verify(Database::Connection& db,int64_t maximumStamp){
-    auto scopes=db.Prepare("SELECT scope,observed_us,success_us,complete FROM geography_scopes");
-    while(scopes.Step()){
-        const auto scope=ParseScope(scopes.Text(0));const auto stamp=scopes.Integer(1),success=scopes.Integer(2),complete=scopes.Integer(3);
-        Require(stamp>0&&stamp<=maximumStamp&&success>=0&&success<=stamp&&(complete==0||complete==1)&&(!complete||success==stamp),"Invalid geography scope timestamps");
-        auto q=db.Prepare((std::string("SELECT o.entry_key,o.observed_us,f.digest,")+FactColumns+
-            " FROM geography_occurrences o JOIN geography_facts f USING(fact_id) WHERE o.scope=?").c_str());
-        q.Bind(1,scope.Key());bool any=false,root=false;
-        while(q.Step()){
-            any=true;auto f=ReadFact(q,3);const auto at=q.Integer(1);
-            Require(at>0&&at<=stamp&&(!complete||at==stamp)&&FactValid(f)&&ScopeMatches(scope,f)&&
-                    EntryMatches(q.Text(0),f)&&q.Text(2)==f.Key(),"Invalid stored geography observation");
-            if(f.kind==scope.kind)root=true;
-        }
-        Require(any&&(!complete||root),"Empty or incomplete geography scope");
+ScopeEvidence ReadEvidence(Database::Connection& db,const Scope& scope,int64_t maximumStamp){
+    ScopeEvidence out;
+    auto state=db.Prepare("SELECT observed_us,success_us,complete FROM geography_scopes WHERE scope=?");
+    state.Bind(1,scope.Key());Require(state.Step(),"Missing geography scope");
+    const auto stamp=state.Integer(0),success=state.Integer(1),complete=state.Integer(2);
+    Require(stamp>0&&stamp<=maximumStamp&&success>=0&&success<=stamp&&(complete==0||complete==1)&&(!complete||success==stamp),"Invalid geography scope timestamps");
+    out.state={stamp,success,complete==1};out.projection.complete=complete==1;
+    auto q=db.Prepare((std::string("SELECT o.entry_key,o.observed_us,f.digest,")+FactColumns+
+        " FROM geography_occurrences o JOIN geography_facts f USING(fact_id) WHERE o.scope=? ORDER BY o.entry_key").c_str());
+    q.Bind(1,scope.Key());bool root=false;
+    while(q.Step()){
+        auto f=ReadFact(q,3);const auto at=q.Integer(1);auto key=q.Text(0);
+        Require(at>0&&at<=stamp&&(!complete||at==stamp)&&FactValid(f)&&ScopeMatches(scope,f)&&
+                EntryMatches(key,f)&&q.Text(2)==f.Key()&&out.occurrenceStamps.emplace(key,at).second,"Invalid stored geography observation");
+        if(f.kind==scope.kind)root=true;
+        out.projection.entries.push_back({std::move(key),std::move(f)});
+        Require(out.projection.entries.size()<=250000,"Geography scope row limit");
     }
+    Require(!out.projection.entries.empty()&&(!complete||root),"Empty or incomplete geography scope");
+    return out;
+}
+void Verify(Database::Connection& db,int64_t maximumStamp){
+    auto scopes=db.Prepare("SELECT scope FROM geography_scopes");
+    while(scopes.Step())(void)ReadEvidence(db,ParseScope(scopes.Text(0)),maximumStamp);
     Require(db.Scalar("SELECT count(*) FROM geography_facts f WHERE NOT EXISTS(SELECT 1 FROM geography_occurrences o WHERE o.fact_id=f.fact_id)")==0,"Orphan geography facts");
     auto expected=db.Prepare("SELECT scope FROM geography_expected");while(expected.Step())(void)ParseScope(expected.Text(0));
     auto c=db.Prepare("SELECT singleton,observed_us,stable FROM geography_catalog");if(c.Step()){

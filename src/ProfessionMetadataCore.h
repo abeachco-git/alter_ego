@@ -209,7 +209,7 @@ inline Json ReadExtras(Database::Connection& db,const std::string& id){
     return ExtraFields(out);
 }
 // Call within the cache transaction. Existing snapshots survive any failure.
-inline void Store(Database::Connection& db,const Record& record,int64_t stamp){
+inline void Store(Database::Connection& db,const Record& record,int64_t stamp,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live){
     auto r=record;Project(r);
     if(stamp<=0||stamp<ReadStamps(db,r.id).success)throw std::runtime_error("Older profession snapshot");
     // Replace the mandatory projection without cascading away independently
@@ -234,8 +234,10 @@ inline void Store(Database::Connection& db,const Record& record,int64_t stamp){
     }
     StoreExtras(db,r,stamp);
     PublicCatalog::Mark(db,Key(r.id),stamp);
-    auto clearAttempt=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");
-    clearAttempt.Bind(1,Key(r.id)+"_attempt");clearAttempt.Execute();
+    if(origin==Cache::ObservationWriteOrigin::Live){
+        auto clearAttempt=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");
+        clearAttempt.Bind(1,Key(r.id)+"_attempt");clearAttempt.Execute();
+    }
 }
 inline std::optional<Record> Read(Database::Connection& db,const std::string& id){
     auto p=db.Prepare("SELECT code,name,icon,icon_big,schema_version FROM public_professions WHERE id=?");p.Bind(1,id);
