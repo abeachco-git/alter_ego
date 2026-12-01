@@ -1,0 +1,50 @@
+#pragma once
+// Rebuildable account achievement snapshots. No network or UI dependencies.
+#include "Database.h"
+#include "StoragePaths.h"
+#include "AccountCacheSchema.h"
+#include "PublicCacheSchema.h"
+#include <filesystem>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <vector>
+
+namespace AlterEgo::Cache {
+struct AchievementProgress {
+    uint32_t id = 0;
+    int current = 0, max = 0;
+    bool done = false;
+    int repeated = 0;
+    bool unlocked = true;
+    std::set<uint32_t> completed_bits;
+    // Optional raw-response presence only; projection defaults stay unchanged.
+    enum SourceField : uint32_t { Current=1, Max=2, Repeated=4, Unlocked=8, Bits=16 };
+    std::optional<uint32_t> sourceFields{};
+};
+struct AchievementSnapshot {
+    int64_t fetchedAt = 0;
+    std::map<uint32_t, AchievementProgress> entries;
+    int64_t observedUs=0;
+};
+enum class AchievementSnapshotKind { Projection, Verified };
+struct AchievementTables { const char* snapshots; const char* progress; const char* bits; };
+inline AchievementTables Tables(AchievementSnapshotKind kind) {
+    if(kind==AchievementSnapshotKind::Verified)
+        return {"verified_achievement_snapshots","verified_achievement_progress","verified_achievement_bits"};
+    return {"achievement_snapshots","achievement_progress","achievement_completed_bits"};
+}
+struct VaultSeasonSnapshot { int64_t verifiedAt=0, end=0; };
+std::optional<AchievementSnapshot> ReadAchievements(
+    const std::string& root, const std::string& account,
+    AchievementSnapshotKind kind=AchievementSnapshotKind::Projection);
+// An older fetch must not replace a newer persisted account snapshot.
+// Equal timestamps are allowed for incremental progress/optimistic updates.
+bool WriteAchievements(const std::string& root, const std::string& account,
+                              const AchievementSnapshot& snapshot,
+                              AchievementSnapshotKind kind=AchievementSnapshotKind::Projection);
+
+std::optional<VaultSeasonSnapshot> ReadVaultSeason(const std::string& root);
+bool WriteVaultSeason(const std::string& root,const VaultSeasonSnapshot& season);
+} // namespace AlterEgo::Cache

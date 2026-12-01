@@ -1,0 +1,63 @@
+#pragma once
+#include "WikiEventCache.h"
+#include "PublicCatalog.h"
+#include "HttpClient.h"
+namespace AlterEgo::WikiEvents {
+inline std::atomic<bool> busy{false};
+inline std::mutex statusMutex;
+inline std::string status;
+inline void SetStatus(const std::string& s){std::lock_guard<std::mutex> lock(statusMutex);status=s;}
+inline std::string Status(){std::lock_guard<std::mutex> lock(statusMutex);return status;}
+inline void Load(const std::string& root) {
+    Publish(Embedded());busy=false;SetStatus("");
+    try{PublicCatalog::WithDb(root,[](auto& db){Publish(LoadBest(db));});}
+    catch(...){SetStatus("SQLite unavailable; using embedded timers");}
+}
+inline EventProjection Fetch() {
+    auto request=[](const char* url,bool wrapped){
+        Background::Checkpoint();
+        auto response=Skinventory::HttpClient::GetEx(url);
+        Background::Checkpoint();
+        if(response.status_code!=200)throw std::runtime_error("Wiki HTTP "+std::to_string(response.status_code));
+        auto result=InterpretResponse(response.body,wrapped);
+        if(result.phases.empty())throw std::runtime_error("No usable Wiki event phases");
+        return result;
+    };
+    try{
+        return request("https://wiki.guildwars2.com/api.php?action=parse&page=Widget%3AEvent_timer%2Fdata.json&prop=wikitext%7Crevid&format=json",true);
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){
+        return request("https://wiki.guildwars2.com/wiki/Widget:Event_timer/data.json?action=raw",false);
+    }
+}
+inline void Refresh(const std::string& root,bool manual=false) {
+    if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog)||
+       !Due(*Get(),PublicCatalog::Now(),manual)||busy.exchange(true))return;
+    SetStatus("Refreshing event timers...");
+    Background::Workers().Launch([root,manual]{
+        ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
+        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))throw Background::Cancelled{};
+        const auto attempt=PublicCatalog::Now();
+        Background::CompletedAttempt outcome([manual]{return PublicCatalog::RetrievalPaused(manual);},[&]{
+            PublicCatalog::WithDb(root,[&](auto& db){
+                if(PublicCatalog::RetrievalPaused(manual))return;
+                PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
+                auto existing=*Get();existing.attempt=PublicCatalog::Fresh(db,AttemptDataset);Publish(std::move(existing));
+            });
+        });
+        auto projection=Fetch();
+        Background::Checkpoint();
+        bool complete=false;
+        PublicCatalog::WithDb(root,[&](auto& db){
+            Background::Checkpoint();
+            if(PublicCatalog::RetrievalPaused(manual))throw Background::Cancelled{};
+            auto next=Merge(*Get(),projection,PublicCatalog::Now());next.attempt=attempt;
+            Database::Transaction tx(db);
+            QualifyLocations(db,next);Store(db,next);PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
+            Background::Checkpoint();tx.Commit();
+            complete=next.complete;Publish(std::move(next));
+        });
+        outcome.Dismiss();SetStatus(complete?"Event timers up to date":"Partial event coverage; prior phases retained");busy=false;
+    },[]{SetStatus(Background::Workers().Stopping()?"Event timer refresh cancelled":"Event timer refresh failed; previous snapshot retained");busy=false;});
+}
+} // namespace AlterEgo::WikiEvents

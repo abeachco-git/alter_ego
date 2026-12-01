@@ -1,0 +1,55 @@
+#pragma once
+#include "NativeInventoryStore.h"
+#include "InventoryGroupCore.h"
+#include "RefreshStatusCore.h"
+#include "RefreshEngine.h"
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <tuple>
+
+namespace AlterEgo::NativeAccounts::InventorySource {
+// Read-only portion of the account owner's existing publication. No second
+// inventory cache, credential store, or refresh admission is created.
+struct Account {std::string id,name,label;std::set<std::string> permissions;};
+using ScopeKey=std::tuple<std::string,std::string,std::string>;
+using BrokerKey=std::pair<uint64_t,ScopeKey>;
+struct ReadModel {
+    std::vector<Account> accounts;NativeInventory::Projection inventory;
+    uint64_t credentialEpoch=1;
+    std::set<std::string> blockedCredentials;
+    std::map<std::string,CharacterIdentity::Bindings> bindings;
+    std::map<uint32_t,std::vector<size_t>> index;
+    std::map<ScopeKey,NativeInventory::ScopeState> scopes;
+};
+struct Progress {
+    std::map<ScopeKey,NativeInventory::ScopeState> scopes;
+    std::string current;
+    unsigned processed=0;
+    std::optional<ScopeKey> active,pending;
+    RefreshStatus::WorkPhases<BrokerKey> sharedWork;
+    bool busy=false;
+};
+std::shared_ptr<const ReadModel> Read();
+Progress ReadProgress(uint64_t epoch);
+bool Busy();
+bool IsScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success);
+bool IsFresh(const ReadModel& v,const NativeInventory::Row& row);
+bool IsGuildFresh(const NativeInventory::GuildRow& g);
+RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,
+    const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,
+    RefreshStatus::Phase phase=RefreshStatus::Phase::Idle);
+void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild);
+void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,
+    const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild);
+inline int64_t Now(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
+inline bool ScopePermitted(const Account& a,const std::string& scope){
+    return RefreshEngine::InventoryPermitted(a.permissions,scope);
+}
+inline std::string Display(const Account& a){return a.label.empty()?a.name:a.label;}
+inline std::vector<Account> SelectedAccounts(const ReadModel& v,const std::string& account){
+    std::vector<Account> out;
+    for(const auto& a:v.accounts)if(account.empty()||v.accounts.size()==1||a.id==account)out.push_back(a);
+    return out;
+}
+}

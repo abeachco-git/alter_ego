@@ -1,0 +1,108 @@
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+import wiki_resources as w
+
+class Resources(unittest.TestCase):
+    def test_untrusted_resource_boundaries(self):
+        self.assertTrue(w.wiki_url("https://wiki.guildwars2.com/api.php"))
+        for url in ("http://wiki.guildwars2.com/api.php", "https://wiki.guildwars2.com.evil.test/", "https://wiki.guildwars2.com@evil.test/"):
+            self.assertFalse(w.wiki_url(url))
+        self.assertEqual(w.cpp_string("hello"), '"hello"')
+        self.assertNotIn(chr(10), w.cpp_string("line\nnext"))
+        self.assertNotIn(chr(0), w.cpp_string("a\0b"))
+    def test_seed_and_generation(self):
+        obj=w.load(w.SEED)
+        with tempfile.TemporaryDirectory() as d:
+            w.generate(obj,Path(d))
+            self.assertEqual(len((Path(d)/"WikiFractalScales.inc").read_text().splitlines()),100)
+            self.assertEqual(len((Path(d)/"WikiEventEvidence.inc").read_text().splitlines()),len(w.EVENT_PHASES))
+    def test_freshness(self):
+        self.assertTrue(w.due({"last_attempt":0},1,30))
+        self.assertFalse(w.due({"last_attempt":100},100+29*w.DAY,30))
+        self.assertTrue(w.due({"last_attempt":100},100+30*w.DAY,30))
+        self.assertFalse(w.due({"last_attempt":100},100+w.DAY-1,1))
+        self.assertTrue(w.due({"last_attempt":100},100+w.DAY,1))
+        import json
+        self.assertEqual(json.loads(w.MANIFEST.read_text())["build_interval_days"],1)
+    def test_tables(self):
+        raw="<table>"+"".join("<tr><td>%d</td><td>A</td><td>B</td><td>C</td></tr>"%i for i in range(1,16))+"</table>"
+        self.assertEqual(len(w.parse_daily(raw)),15)
+        with self.assertRaises(ValueError):
+            w.parse_daily(raw.replace("<td>15</td>","<td>16</td>"))
+    def test_wikitext_schedules(self):
+        data=w.load(w.SEED)["datasets"]["fractals"]["data"]
+        rows="\n".join(", ".join(row["daily"]) for row in data["sets"])
+        raw="{{#arraymap:\n"+rows+"\n|\\n|$set|"
+        self.assertEqual(w.parse_daily(raw),[r["daily"] for r in data["sets"]])
+        rec="\n".join(",".join(str(x[0]) for x in row["recommended"]) for row in data["sets"])
+        self.assertEqual(w.parse_recommended("{{#arraymap:\n"+rec+"\n|\\n|$set|"),[[x[0] for x in r["recommended"]] for r in data["sets"]])
+        groups={}
+        for i,name in enumerate(data["scales"],1):
+            groups.setdefault(name,[]).append(i)
+        raw="\n".join("| "+name+" = "+", ".join(map(str,ids)) for name,ids in groups.items())
+        raw+="\n"+"\n".join("| "+" | ".join(map(str,ids))+" = "+name for name,ids in groups.items())
+        self.assertEqual(w.parse_scales(raw),data["scales"])
+    def test_event_snapshot(self):
+        entry=w.load(w.SEED)["datasets"]["event_timers"]
+        events=entry["data"]
+        links=entry["chatlinks"]
+        self.assertEqual(links["Fire Elemental"],"[&BEcAAAA=]")
+        self.assertEqual(links["Claw of Jormag"],"[&BHoCAAA=]")
+        self.assertEqual(links["Battle for the Jade Sea"],"[&BKIMAAA=]")
+        invalid=copy.deepcopy(links)
+        invalid["Fire Elemental"]="[&BEcAAAB=]"
+        with self.assertRaises(ValueError):
+            w.validate_event_links(invalid)
+        del invalid["Fire Elemental"]
+        with self.assertRaises(ValueError):
+            w.validate_event_links(invalid)
+        self.assertEqual(events["Shackles of the Ancients"][0],75)
+        self.assertEqual(events["Forged with Fire"][:3],[0,60,120])
+        self.assertEqual(len(events["Depths of Cruelty"]),8)
+        broken=copy.deepcopy(events)
+        del broken["Tequatl the Sunless"]
+        with self.assertRaises(ValueError):
+            w.validate("event_timers",broken)
+    def test_native_event_partial_and_build_retention(self):
+        raw={"events":{}}
+        for group,name,label in w.EVENT_PHASES:
+            event=raw["events"].setdefault(group,{"segments":{},"sequences":{"partial":[],"pattern":[]}})
+            key=str(len(event["segments"])+1)
+            event["segments"][key]={"name":name}
+            if label=="Fire Elemental":
+                event["segments"][key]["chatlink"]="[&BEcAAAA=]"
+            event["sequences"]["pattern"].append({"r":int(key),"d":1})
+        for event in raw["events"].values():
+            event["segments"]["0"]={"name":None,"unknown":"retained tolerance"}
+            event["sequences"]["pattern"].append({"r":0,"d":120-len(event["sequences"]["pattern"])})
+        raw["events"]["voe-eg"]["sequences"]["partial"]=[{"r":0,"d":75}]
+        projected=w.parse_events(json.dumps(raw))
+        self.assertTrue(projected["complete"])
+        self.assertEqual(projected["chatlinks"]["Fire Elemental"],"[&BEcAAAA=]")
+        self.assertEqual(projected["phases"]["Fire Elemental"]["location"],71)
+        self.assertEqual(projected["timers"]["Shackles of the Ancients"][0],75)
+        wrapped={"parse":{"title":"Widget:Event timer/data.json","revid":123,"wikitext":{"*":json.dumps(raw)}}}
+        self.assertEqual(w.parse_events(json.dumps(wrapped),True)["timers"],projected["timers"])
+        del raw["events"]["voe-eg"]
+        partial=w.parse_events(json.dumps(raw))
+        self.assertFalse(partial["complete"])
+        old=w.load(w.SEED)["datasets"]["event_timers"]
+        stamp=old["last_observed"]+1
+        merged=w.merge_event_observation(old,partial,stamp)
+        self.assertFalse(merged["complete"])
+        self.assertEqual(merged["last_success"],old["last_success"])
+        self.assertEqual(merged["phase_evidence"]["Shackles of the Ancients"],old["phase_evidence"]["Shackles of the Ancients"])
+        self.assertEqual(merged["phase_evidence"]["Fire Elemental"]["verified"],stamp)
+        self.assertEqual(merged["chatlinks"]["Megadestroyer"],"")
+        self.assertEqual(w.merge_event_baselines(old,merged)["phase_evidence"],merged["phase_evidence"])
+    def test_invalid_snapshot(self):
+        data=copy.deepcopy(w.load(w.SEED)["datasets"]["fractals"]["data"])
+        data["sets"][0]["recommended"][0][0]=100
+        with self.assertRaises(ValueError):
+            w.validate("fractals",data)
+
+if __name__=="__main__":
+    unittest.main()
