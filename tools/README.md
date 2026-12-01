@@ -68,3 +68,5 @@ The native seed target configuration is `cmake/SeedTargets.cmake`; DLL source re
 `tools/build_metrics.py dependencies WORKLOAD BUILD_DIR` captures actual per-object compiler dependencies and observed direct GCC include edges, using canonical compiler argument handling. Optional `[build-profile]` pushes require both normal offline verification gates and never request live acquisition.
 
 `python3 tools/build_scenarios.py native|ucrt|seed` runs disposable bounded compiler scenarios with canonical configuration, selected real compilation commands and isolated caches. See regression-testing.md for limitations. `build_metrics.py cache-identity WORKLOAD BUILD_DIR` is a read-only cache probe; reset workload counters before the actual build.
+
+Cache snapshot save decisions use measured misses, local writes, cleanups and capacity; all-hit snapshots with headroom are not redundantly uploaded. Seed uses a 128M ceiling; native/sanitizer and UCRT retain 2G and 1G trial ceilings. Actual optional launcher records include command digests and sanitized CCache keys for diagnosis without raw compiler logs.

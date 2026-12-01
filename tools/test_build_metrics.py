@@ -39,3 +39,21 @@ class BuildMetricsTests(unittest.TestCase):
                 records = list(Path(tmp).rglob("*.json"))
                 self.assertEqual(len(records), 1)
                 self.assertEqual(json.loads(records[0].read_text())["returncode"], 1)
+
+
+    def test_cache_save_admission_is_conservative(self):
+        counters = {"cache_miss": 0, "local_storage_write": 0, "cleanups_performed": 0,
+                    "cache_size_kibibyte": 100, "max_cache_size_kibibyte": 1000}
+        self.assertFalse(build_metrics.cache_should_save(counters))
+        for key in ("cache_miss", "local_storage_write", "cleanups_performed"):
+            self.assertTrue(build_metrics.cache_should_save(dict(counters, **{key: 1})))
+        self.assertTrue(build_metrics.cache_should_save(dict(counters, cache_size_kibibyte=900)))
+        self.assertTrue(build_metrics.cache_should_save(dict(counters, max_cache_size_kibibyte=0)))
+        self.assertTrue(build_metrics.cache_should_save({}))
+
+    def test_cache_keys_do_not_retain_raw_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "log"
+            path.write_text("prefix Manifest key: abc123\nprivate path /secret\nprefix Result key: xyz789\n")
+            self.assertEqual(build_metrics.sanitized_cache_keys(path),
+                             {"Manifest key": "abc123", "Result key": "xyz789"})

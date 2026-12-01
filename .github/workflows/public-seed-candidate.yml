@@ -30,7 +30,7 @@ jobs:
       contents: read
     env:
       CCACHE_DIR: /tmp/alter-ego-ccache-seed
-      CCACHE_MAXSIZE: 512M
+      CCACHE_MAXSIZE: 128M
       CCACHE_COMPILERCHECK: content
       AE_PROFILE_SCENARIOS: ${{ inputs.profile_scenarios || contains(github.event.head_commit.message, '[build-scenarios]') }}
       AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
@@ -109,6 +109,7 @@ jobs:
           AE_PROFILE_WORKLOAD: seed
         run: cmake --build seed-build --target ae_public_seed_items ae_public_seed_regression --parallel 2
       - name: Report seed compiler cache statistics
+        id: seed_cache_stats
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: python3 tools/build_metrics.py snapshot seed
       - name: Profile seed compiler dependency relationships
@@ -118,7 +119,7 @@ jobs:
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
       - name: Save seed compiler cache
-        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false' && steps.seed_cache_stats.outputs.save != 'false'
         uses: actions/cache/save@v5
         continue-on-error: true
         with:

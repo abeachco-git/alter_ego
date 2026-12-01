@@ -16,6 +16,30 @@ ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
 OUT = ROOT / "build-metrics"
 
 
+def cache_should_save(counters):
+    """Publish new useful content; preserve LRU evidence near capacity.
+
+    Unknown or incomplete counters conservatively require a save.
+    """
+    required = ("cache_miss", "local_storage_write", "cleanups_performed",
+                "cache_size_kibibyte", "max_cache_size_kibibyte")
+    if any(key not in counters or counters[key] < 0 for key in required):
+        return True
+    size, limit = counters["cache_size_kibibyte"], counters["max_cache_size_kibibyte"]
+    return (any(counters[key] > 0 for key in required[:3]) or
+            limit <= 0 or size * 10 >= limit * 9)
+
+
+def sanitized_cache_keys(log):
+    keys = {}
+    if log.exists():
+        for line in log.read_text(errors="replace").splitlines():
+            match = re.search(r"(Manifest key|Result key): ([a-zA-Z0-9]+)$", line)
+            if match:
+                keys[match.group(1)] = match.group(2)
+    return keys
+
+
 def snapshot(workload):
     counters = {}
     for line in subprocess.check_output(["ccache", "--print-stats"], text=True).splitlines():
@@ -28,6 +52,11 @@ def snapshot(workload):
         "max_size": os.environ.get("CCACHE_MAXSIZE"), "counters": counters,
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     subprocess.run(["ccache", "--show-stats"], check=True)
+    save = cache_should_save(counters)
+    print(f"Compiler cache snapshot save recommended: {str(save).lower()}")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as stream:
+            stream.write(f"save={str(save).lower()}\n")
 
 
 def profile(command):
@@ -38,8 +67,10 @@ def profile(command):
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ae-compiler-") as tmp:
         stats = Path(tmp) / "stats"
+        log = Path(tmp) / "ccache.log"
         start = time.monotonic()
-        result = subprocess.run(command, env=dict(os.environ, CCACHE_STATSLOG=str(stats)))
+        result = subprocess.run(command, env=dict(os.environ, CCACHE_STATSLOG=str(stats),
+                                                  CCACHE_LOGFILE=str(log)))
         elapsed = time.monotonic() - start
         source = None
         if "-c" in command:
@@ -64,7 +95,9 @@ def profile(command):
                                          dir=directory, delete=False, encoding="utf-8") as out:
             json.dump({"source": source, "object": object_file, "seconds": elapsed,
                        "peak_child_rss_kib": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
-                       "ccache_counters": counters, "returncode": result.returncode}, out)
+                       "ccache_counters": counters, "returncode": result.returncode,
+                       "command_sha256": hashlib.sha256(json.dumps(command[1:]).encode()).hexdigest(),
+                       "cache_keys": sanitized_cache_keys(log)}, out)
             out.write("\n")
         return result.returncode
 
@@ -161,12 +194,7 @@ def cache_identity(workload, build_dir):
         subprocess.run(["ccache", *args], cwd=entry["directory"],
                        env=dict(os.environ, CCACHE_READONLY="1", CCACHE_LOGFILE=str(log)),
                        check=True)
-        keys = {}
-        if log.exists():
-            for line in log.read_text(errors="replace").splitlines():
-                match = re.search(r"(Manifest key|Result key): ([a-zA-Z0-9]+)$", line)
-                if match:
-                    keys[match.group(1)] = match.group(2)
+        keys = sanitized_cache_keys(log)
         counters = dict(line.split() for line in subprocess.check_output(
             ["ccache", "--print-stats"], text=True).splitlines())
         OUT.mkdir(parents=True, exist_ok=True)

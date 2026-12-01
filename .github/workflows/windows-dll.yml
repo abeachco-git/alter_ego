@@ -321,6 +321,7 @@ jobs:
           AE_PROFILE_WORKLOAD: native
         run: cmake --build build-tests --parallel "$AE_BUILD_JOBS"
       - name: Report native compiler cache statistics
+        id: native_cache_stats
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/build_metrics.py snapshot native
       - name: Probe identical native compiler command in isolated cache
@@ -357,6 +358,7 @@ jobs:
           compile g++ $flags -c src/ChatLink.cpp -o build-tests/untrusted_ChatLink.o
           g++ -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all build-tests/untrusted_fuzz.o build-tests/untrusted_ChatLink.o -o build-tests/untrusted-fuzz
       - name: Report sanitizer compiler cache statistics
+        id: sanitizer_cache_stats
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/build_metrics.py snapshot sanitizer
       - name: Exercise untrusted parsers under ASan and UBSan
@@ -366,7 +368,7 @@ jobs:
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/benchmark_sqlite.py --output sqlite-benchmark.json
       - name: Save native compiler cache
-        if: steps.runtime_impact.outputs.required != 'false'
+        if: steps.runtime_impact.outputs.required != 'false' && (steps.native_cache_stats.outputs.save != 'false' || steps.sanitizer_cache_stats.outputs.save != 'false')
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -437,6 +439,7 @@ jobs:
             exit 1
           fi
       - name: Report Windows compiler cache statistics
+        id: ucrt_cache_stats
         if: always() && steps.select_ucrt_cache.outcome == 'success'
         run: python3 tools/build_metrics.py snapshot ucrt
       - name: Verify distribution notices
@@ -463,7 +466,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
       - name: Save ucrt compiler cache
-        if: steps.runtime_impact.outputs.required != 'false'
+        if: steps.runtime_impact.outputs.required != 'false' && steps.ucrt_cache_stats.outputs.save != 'false'
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
