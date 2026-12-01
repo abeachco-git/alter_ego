@@ -304,9 +304,9 @@ LocationResolution ResolveLocation(Database::Connection& db,uint32_t id,const st
     if(!ChatLink::EntityIdValid(id)||ChatLink::EncodeEntity(LINK_MAP,id)!=link)return out;
     auto q=db.Prepare((std::string("SELECT ")+FactColumns+
         ",o.observed_us,o.scope FROM geography_facts f JOIN geography_occurrences o USING(fact_id)"
-        " WHERE f.source_id=? AND f.chat_link=? AND f.kind IN ('poi','heart')").c_str());
-    q.Bind(1,std::to_string(id));q.Bind(2,link);
-    QualifiedLocation fact;bool found=false;
+        " WHERE f.source_id=? AND f.kind IN ('poi','heart')").c_str());
+    q.Bind(1,std::to_string(id));
+    QualifiedLocation fact;bool found=false,exact=false;
     std::set<std::string> names,types,mapNames;
     while(q.Step()){
         const auto f=ReadFact(q,0);const auto stamp=q.Integer(22);
@@ -316,10 +316,15 @@ LocationResolution ResolveLocation(Database::Connection& db,uint32_t id,const st
         if(found&&(fact.map!=*f.map||fact.kind!=f.kind)){out.ambiguous=true;return out;}
         if(!found){fact.map=*f.map;fact.kind=f.kind;fact.observedUs=stamp;found=true;}
         else fact.observedUs=std::min(fact.observedUs,stamp);
-        if(f.name&&!f.name->empty()&&Untrusted::DisplayText(*f.name,false,8192))names.insert(*f.name);
-        if(f.type&&!f.type->empty()&&Untrusted::DisplayText(*f.type,false,8192))types.insert(*f.type);
+        // An occurrence without a link may establish ambiguity, but it is
+        // not itself a positively qualified source-reported destination.
+        if(f.link&&*f.link==link){
+            exact=true;
+            if(f.name&&!f.name->empty()&&Untrusted::DisplayText(*f.name,false,8192))names.insert(*f.name);
+            if(f.type&&!f.type->empty()&&Untrusted::DisplayText(*f.type,false,8192))types.insert(*f.type);
+        }
     }
-    if(!found)return out;
+    if(!found||!exact)return out;
     if(names.size()==1)fact.name=*names.begin();
     if(types.size()==1)fact.type=*types.begin();
     // Only exact canonical map identities; a name alone is not a map match.

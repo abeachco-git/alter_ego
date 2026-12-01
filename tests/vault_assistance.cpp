@@ -73,6 +73,13 @@ int case_vault_assistance(int, char**) {
     assert(projection.complete&&projection.phases.at("Fire Elemental").location==71);
     assert(projection.phases.at("Fire Elemental").chatlink=="[&BEcAAAA=]");
     assert(!projection.phases.at("Megadestroyer").chatlink);
+    auto malformed=raw;
+    for(auto& row:malformed["events"]["core-wb"]["segments"])if(row.is_object()&&row.value("name",std::string{})=="Fire Elemental"){
+        row["chatlink"]=W::Json::array({1,2});row["unknown_optional_field"]="new value";
+    }
+    const auto tolerant=W::Interpret(malformed);
+    assert(tolerant.complete&&!tolerant.phases.at("Fire Elemental").chatlink&&
+           tolerant.phases.at("Fire Elemental").starts==projection.phases.at("Fire Elemental").starts);
     assert(!W::DecodeLocation("[&BEcAAAB=]"));
     auto partial=raw;partial["events"].erase("voe-eg");
     auto retained=W::Interpret(partial);

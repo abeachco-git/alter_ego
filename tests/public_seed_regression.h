@@ -159,6 +159,20 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
         {Database::Transaction tx(db);Check(G::Store(db,first,p,stamp),"Geography store");Check(G::Store(db,second,q,stamp+1),"Geography second floor");tx.Commit();}
         Check(db.Scalar("SELECT count(*) FROM geography_facts")==9&&db.Scalar("SELECT count(*) FROM geography_occurrences")==16,"Geography cross-floor fact deduplication");
+        auto resolved=G::ResolveLocation(db,71,"[&BEcAAAA=]");
+        Check(resolved.fact&&!resolved.ambiguous&&resolved.fact->map==91&&resolved.fact->type=="waypoint"&&
+              resolved.fact->observedUs==stamp&&!resolved.fact->name,"Exact scoped destination qualification");
+        auto vista=G::ResolveLocation(db,72,"[&BEgAAAA=]");
+        Check(vista.fact&&vista.fact->type=="vista"&&!vista.ambiguous,"Vista is not a waypoint");
+        Check(!G::ResolveLocation(db,71,"[&BEgAAAA=]").fact,"Mismatched native identity");
+        // Identical IDs across different map scopes cannot establish a unique destination.
+        auto conflicting=floor(2);
+        auto& maps=conflicting["regions"]["5"]["maps"];
+        auto moved=maps["91"];moved["id"]=92;maps.erase("91");maps["92"]=moved;
+        {Database::Transaction tx(db);
+         Check(G::Store(db,second,G::Normalize(second,conflicting),stamp+2),"Conflicting geography scope");
+         auto ambiguous=G::ResolveLocation(db,71,"[&BEcAAAA=]");
+         Check(ambiguous.ambiguous&&!ambiguous.fact,"Ambiguous location cannot choose a map");}
         auto partial=floor(-1);partial["regions"]["5"]["maps"]["91"]["points_of_interest"]["72"]["coord"]="malformed";
         auto r=G::Normalize(first,partial);Check(!r.complete,"Geography malformed optional field");
         {Database::Transaction tx(db);Check(G::Store(db,first,r,stamp+2),"Geography partial store");Check(!G::Store(db,first,p,stamp),"Geography stale rejection");tx.Commit();}
@@ -185,6 +199,18 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,"Geography scopes imported");
             Database::Connection original((dest/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
             Check(G::Coverage(imported)==G::Coverage(original),"Geography original scope/occurrence coverage changed");
+        }
+        // Proposal B seed shape: geography exists, event-specific local tables do not.
+        const auto beforeEvents=root/"before-events.db";fs::copy_file(dest/"public.db",beforeEvents);
+        {Sql old(beforeEvents,true);old.Exec("DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");}
+        {
+            Database::Connection imported(":memory:",Database::Connection::OpenMode::Create);
+            Database::Migrate(imported,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            const auto report=ImportCompatibleSeed(imported,beforeEvents);
+            Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,
+                  "Pre-event seed geography admission");
+            Check(imported.Scalar("SELECT count(*) FROM wiki_event_phase_evidence")==0&&
+                  imported.Scalar("SELECT count(*) FROM wiki_event_observation")==0,"Local event evidence never imported");
         }
         const auto pair=root/"geography-pair";
         const auto result=Invoke(tool,{"--from-observations-pair",observationFile.u8string(),pair.u8string()});
@@ -277,7 +303,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     // isolated malformed fields, untrusted objects and transaction cancellation.
     {
         auto legacy=root/"legacy.db";fs::copy_file(output/"public.db",legacy);
-        {Sql db(legacy,true);db.Exec("DROP TABLE geography_occurrences; DROP TABLE geography_facts; DROP TABLE geography_scopes; DROP TABLE geography_expected; DROP TABLE geography_catalog;");}
+        {Sql db(legacy,true);db.Exec("DROP TABLE geography_occurrences; DROP TABLE geography_facts; DROP TABLE geography_scopes; DROP TABLE geography_expected; DROP TABLE geography_catalog; DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");}
         Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
         Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
         auto report=ImportCompatibleSeed(target,legacy);
