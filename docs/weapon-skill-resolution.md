@@ -1,0 +1,25 @@
+# Canonical weapon skill reference — Package A
+
+## Evidence and ownership
+
+Source: Full seed scan #81 (Actions run 46500645095, artifact 15417776892, archive SHA256 d952889f7d3eb3e55b3aa597852b63320568a575f5243b2491bb2921015f23f5; SQLite integrity passed). Snapshot November 30, 2026. All nine professions, 81 specialization definitions (36 elite), 658 ordered weapon rows, 4772 skill definitions and 999 trait definitions; all 658 weapon rows join a definition with matching Weapon type, slot, weapon type and known NoUnderwater evidence. Duplicated source rows remain in storage; distinct candidate identities are projected deterministically. Live direct API access was unavailable in the agent environment; existing CI public API diagnostic provides independent bounded probes. No schema migration, new catalogue, network owner, or seed regeneration is required for this projection: published source evidence is sufficient. Existing optional metadata and independent freshness retained.
+
+Supplementary exact relationships are intentionally small, versioned rules in WeaponSkillResolution.cpp, not duplicated ordinary weapon skills. Compare [Weaponmaster Training](https://wiki.guildwars2.com/wiki/Weaponmaster_Training), [Dual Attack](https://wiki.guildwars2.com/wiki/Dual_Attack), [Weaver](https://wiki.guildwars2.com/wiki/Weaver), [Spear](https://wiki.guildwars2.com/wiki/Spear), [Untamed](https://wiki.guildwars2.com/wiki/Untamed), [Holosmith](https://wiki.guildwars2.com/wiki/Holosmith), [Virtuoso](https://wiki.guildwars2.com/wiki/Virtuoso), [Troubadour](https://wiki.guildwars2.com/wiki/Troubadour), [Duelist's Preparation](https://wiki.guildwars2.com/wiki/Duelist%27s_Preparation). Rules require actual source candidate presence; unknown IDs are not silently discarded by elite rules. Hammer supplemental IDs are admitted only with verified matching definitions and flip relationships. Wiki direct machine-readable access was unavailable; no unverified scrape is used.
+
+## Profession coverage and boundaries
+
+| Profession | Released elites | Qualification |
+|---|---|---|
+| Guardian | Dragonhunter, Firebrand, Willbender, Luminary | Ordinary slots; distinct land/water spear; Shield 4 remains ambiguous (15834/9087). Tomes and other mechanic bars are not equipment skills. |
+| Warrior | Berserker, Spellbreaker, Bladesworn, Paragon | Ordinary slots and spear environments; bursts, primal bursts, gunsaber and other mechanic bars are separate, not inferred. |
+| Engineer | Scrapper, Holosmith, Mechanist, Amalgam | All three sword slots have documented Holosmith/non-Holosmith identities; heat effects, kits, forge and other replacement bars not inferred. |
+| Ranger | Druid, Soulbeast, Untamed, Galeshot | Spear environments; four hammer slots expose qualified ordinary, Untamed and unleashed variants; explicit state/selection only. Ambush, pet, avatar, merge and other mechanic bars not assumed. |
+| Thief | Daredevil, Deadeye, Specter, Antiquary | Exact offhand and Nothing qualifiers; unknown absence remains conditional. Stealth and malicious stealth are conditional attacks, not ordinary equipment slot 1. Shroud and other replacement bars separate. |
+| Elementalist | Tempest, Weaver, Catalyst, Evoker | Ordinary attunement groups; 48 exact Weaver unordered pairs over eight weapons, primary slots 1/2, secondary 4/5, dual 3. Overloads, conjures and other mechanic bars separate. |
+| Mesmer | Chronomancer, Mirage, Virtuoso, Troubadour | Four exact blade/ordinary pairs; Virtuoso and Troubadour share variant IDs despite API specialization tag. Mirage ambush and other temporary replacements are not equipment skills. |
+| Necromancer | Reaper, Scourge, Harbinger, Ritualist | Ordinary slots and spear environment; shroud and other mechanic bars separate, not inferred from elite. |
+| Revenant | Herald, Renegade, Vindicator, Conduit | Ordinary slots and spear environment; historical sword 4 alias 28571 replaced by 28472; legend-dependent effects do not establish distinct ordinary identities. |
+
+For amphibious Spear only, exact matching verified Weapon definitions and NoUnderwater distinguish the documented land and underwater bars; this is not a general skill eligibility predicate. Missing or conflicting metadata stays unresolved. API specialization is not a weapon-access gate. Weapon access, Weaponmaster Training, expansion unlocks and equipment compatibility remain independent.
+
+Reference candidates retain physical slot, source qualifiers, elite conditions, environment, explicit hammer state and verified definition links (flip, next/previous chain, bundle, transform, trait fact requirements). Links are not automatically replacements. No current combat state, selected trait effects, stealth, heat, legend, ambush, shroud, or transformation is inferred from saved equipment. The current adapter preserves the clearly labelled Fire/Fire example, supplies qualified elite if known, and leaves empty offhand unverified. A richer state-aware UI and interaction belong to Package B. Exact contextual mappings not documented above remain unqualified; do not claim live skill-bar reconstruction.
