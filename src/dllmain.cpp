@@ -463,20 +463,29 @@ static bool g_LoadoutAlertEnabled = true;
 // state transition. The normal and hover textures are fixed embedded PNGs.
 enum class MainShortcutState { Hidden, Normal, Alert };
 static MainShortcutState g_MainShortcutState=MainShortcutState::Hidden;
+// UI-owner transition; the unload owner never touches this state until
+// all admitted callbacks have drained. No locks across Nexus calls.
 static void UpdateMainShortcut(bool visible,bool alert){
-    if(!APIDefs)return;
+    if(!APIDefs||AlterEgo::Background::Workers().Stopping())return;
     if(alert&&visible){
         const auto* normal=APIDefs->Textures_Get(TEX_ICON_ALERT);
         const auto* hover=APIDefs->Textures_Get(TEX_ICON_ALERT_HOVER);
         if(!normal||!normal->Resource||!hover||!hover->Resource)alert=false;
     }
     const auto next=!visible?MainShortcutState::Hidden:alert?MainShortcutState::Alert:MainShortcutState::Normal;
-    if(next==g_MainShortcutState)return;
+    if(next==g_MainShortcutState||AlterEgo::Background::Workers().Stopping())return;
     if(g_MainShortcutState!=MainShortcutState::Hidden)APIDefs->QuickAccess_Remove(QA_ID);
-    if(next!=MainShortcutState::Hidden)APIDefs->QuickAccess_Add(QA_ID,
+    g_MainShortcutState=MainShortcutState::Hidden;
+    if(next==MainShortcutState::Hidden||AlterEgo::Background::Workers().Stopping())return;
+    APIDefs->QuickAccess_Add(QA_ID,
         alert?TEX_ICON_ALERT:TEX_ICON,alert?TEX_ICON_ALERT_HOVER:TEX_ICON_HOVER,
         "KB_ALTER_EGO_TOGGLE",alert?"Alter Ego: Loadout differences (last verified)":"Alter Ego");
     g_MainShortcutState=next;
+}
+static void UpdateInventoryShortcut(bool visible){
+    if(!APIDefs||AlterEgo::Background::Workers().Stopping())return;
+    if(visible)APIDefs->QuickAccess_Add(QA_INVENTORY_ID, TEX_INVENTORY_ICON, TEX_INVENTORY_HOVER, "KB_ALTER_EGO_INVENTORY", "Alter Ego: Inventory search");
+    else APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
 }
 static bool g_ShowInventoryQAIcon = true;
 static std::atomic<bool> g_InventoryShortcutRequested{false};
@@ -2856,8 +2865,9 @@ void AddonLoad(AddonAPI_t* aApi) {
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_TRACKER", ProcessKeybind, "(null)");
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_INVENTORY", ProcessKeybind, "(null)");
 
-    // Register quick access shortcut
+    // Register both shortcuts before exposing the UI callbacks.
     UpdateMainShortcut(g_ShowQAIcon,false);
+    if(g_ShowInventoryQAIcon) UpdateInventoryShortcut(true);
 
     // Register close-on-escape
     APIDefs->GUI_RegisterCloseOnEscape("Alter Ego", &g_WindowVisible);
@@ -2865,7 +2875,6 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Register render functions
     APIDefs->GUI_Register(RT_Render, AddonRender);
     APIDefs->WndProc_Register(NavigationWndProc);
-    if(g_ShowInventoryQAIcon) APIDefs->QuickAccess_Add(QA_INVENTORY_ID, TEX_INVENTORY_ICON, TEX_INVENTORY_HOVER, "KB_ALTER_EGO_INVENTORY", "Alter Ego: Inventory search");
     APIDefs->GUI_Register(RT_OptionsRender, AddonOptions);
 
     APIDefs->Log(LOGL_INFO, "AlterEgo", "Addon loaded successfully");
@@ -2873,19 +2882,16 @@ void AddonLoad(AddonAPI_t* aApi) {
 
 void AddonUnload() {
     const auto shutdownAt=AlterEgo::CharacterActivity::Now();
-    AlterEgo::Callbacks::Runtime().Close();
+    // Stop worker admission first; an already-admitted UI callback may
+    // still reach a demand entry while the callback gate is closing.
     AlterEgo::Background::Workers().RequestStop();
+    AlterEgo::Callbacks::Runtime().Close();
     AlterEgo::IconManager::RequestStop();
     Skinventory::WikiImage::RequestStop();
     APIDefs->GUI_DeregisterCloseOnEscape("Alter Ego");
-    UpdateMainShortcut(false,false);
-    APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
     APIDefs->GUI_Deregister(AddonOptions);
     APIDefs->GUI_Deregister(AddonRender);
     APIDefs->WndProc_Deregister(NavigationWndProc);
-    APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TOGGLE");
-    APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TRACKER");
-    APIDefs->InputBinds_Deregister("KB_ALTER_EGO_INVENTORY");
     // Unsubscribe MumbleLink identity
     APIDefs->Events_Unsubscribe("EV_MUMBLE_IDENTITY_UPDATED", OnMumbleIdentityUpdated);
 
@@ -2905,6 +2911,16 @@ void AddonUnload() {
     // No new callback body can enter; drain admitted work before teardown.
     // Do not hold a subsystem lock while waiting (events may reenter synchronously).
     AlterEgo::Callbacks::Runtime().Drain();
+    // An admitted UI callback may have crossed its last stop check before
+    // shutdown. Remove both shortcuts unconditionally after it returns;
+    // no retired callback can now re-register them. Do not use the
+    // stop-gated normal transition path for final host cleanup.
+    APIDefs->QuickAccess_Remove(QA_ID);
+    APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
+    g_MainShortcutState=MainShortcutState::Hidden;
+    APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TOGGLE");
+    APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TRACKER");
+    APIDefs->InputBinds_Deregister("KB_ALTER_EGO_INVENTORY");
     // Preserve a final tracker toggle in settings; do not import or notify during unload.
     if(g_UiToggles.Take()&2)g_AchView.popoutVisible=!g_AchView.popoutVisible;
     g_InventoryShortcutRequested=false;
@@ -3719,6 +3735,7 @@ struct DefaultFontScope {
 // admission as the Characters page, regardless of browsing account or tab.
 static void PollActiveLoadoutShortcut(bool gameplay,const std::optional<AlterEgo::CharacterIdentity::Address>& address){
     using namespace AlterEgo;
+    if(Background::Workers().Stopping())return;
     namespace A=CharacterActivity;
     namespace S=CharacterScopes;
     namespace L=LoadoutAlert;
@@ -3785,6 +3802,7 @@ static void PollActiveLoadoutShortcut(bool gameplay,const std::optional<AlterEgo
 // Local gameplay observations run while the addon window is hidden. The
 // Nexus gameplay flag avoids treating an old identity as active at selection.
 static void ObserveCharacterActivity(){
+    if(AlterEgo::Background::Workers().Stopping())return;
     namespace A=AlterEgo::CharacterActivity;
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
@@ -3823,7 +3841,7 @@ static void ObserveCharacterActivity(){
 static std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand){
     namespace A=AlterEgo::CharacterActivity;
     namespace S=AlterEgo::CharacterScopes;
-    if(account.empty()||name.empty()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Characters)||
+    if(AlterEgo::Background::Workers().Stopping()||account.empty()||name.empty()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Characters)||
        AlterEgo::GW2API::GetAccountStatus()!=AlterEgo::AccountStatus::Ready||
        AlterEgo::GW2API::GetFetchStatus()==AlterEgo::FetchStatus::InProgress)return std::nullopt;
     const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(account,name);
@@ -4307,7 +4325,7 @@ static void RenderStatisticsPage(){
 
 void AddonRender() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
     g_AchBrowserRendered=false;
     struct AchievementDemandFrameEnd{
         ~AchievementDemandFrameEnd(){
@@ -5764,7 +5782,7 @@ void AddonRender() {
 
 void AddonOptions() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
-    if (!callbackLease) return;
+    if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
     ThemeGuard themeGuard;
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,
@@ -5773,10 +5791,7 @@ void AddonOptions() {
         g_BirthdayMode, g_FontConfig,
         SaveSettings, TickAutomaticPublicCatalogs, CancelFastLoadUI,
         [](bool visible){UpdateMainShortcut(visible,false);},
-        [](bool visible){
-            if(visible) APIDefs->QuickAccess_Add(QA_INVENTORY_ID, TEX_INVENTORY_ICON, TEX_INVENTORY_HOVER, "KB_ALTER_EGO_INVENTORY", "Alter Ego: Inventory search");
-            else APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
-        },
+        [](bool visible){UpdateInventoryShortcut(visible);},
         [](bool enabled){g_ChatDetectionEnabled.store(enabled);},
         []{g_ToastPosX=-1.0f;g_ToastPosY=100.0f;g_ToastPosInitialized=false;},
         {g_StorageMaintenanceResult,g_StorageMaintenancePending,g_StorageMaintenanceMessage,
