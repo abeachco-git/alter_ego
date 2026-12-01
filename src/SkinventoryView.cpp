@@ -841,13 +841,20 @@ void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRunt
 
     ImGui::Separator();
 
+    using namespace AlterEgo::UI;
+    static TabDropdownState browserMenu;
     if (ImGui::BeginTabBar("##skin_tabs")) {
         ImGuiTabItemFlags browserFlags = 0;
         if (state.switchToBrowser) {
             browserFlags = ImGuiTabItemFlags_SetSelected;
             state.switchToBrowser = false;
         }
-        if (ImGui::BeginTabItem("Browser", nullptr, browserFlags)) {
+        auto* bar=GImGui->CurrentTabBar;
+        const auto beforeBrowser=bar->SelectedTabId;
+        const bool browserVisible=ImGui::BeginTabItem("Browser    ##ae_skin_browser_dropdown",nullptr,browserFlags);
+        const auto browserId=bar->LastTabItemIdx>=0?bar->Tabs[bar->LastTabItemIdx].ID:0;
+        HandleTabDropdown(browserMenu,bar,beforeBrowser,browserId,ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
+        if (browserVisible) {
             if(state.activeTab!=0)runtime.markNavigation();
             state.activeTab = 0;
             ImGui::Spacing();
@@ -868,6 +875,21 @@ void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRunt
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
+        // Keep the display preference on its owning child tab. The shared
+        // chevron handler does not navigate when opened from Shopping List.
+        if(browserMenu.requestOpen)ImGui::OpenPopup("Browser menu##ae_skins");
+        ImGui::SetNextWindowPos(browserMenu.anchor,ImGuiCond_Appearing);
+        if(ImGui::BeginPopup("Browser menu##ae_skins")){
+            const bool hovered=TabDropdownMenuHovered();
+            const bool chosen=ImGui::MenuItem("View as Grid",nullptr,state.viewMode==1);
+            if(chosen){
+                state.viewMode=state.viewMode==1?0:1;
+                runtime.saveSession();
+            }
+            FinishTabDropdown(browserMenu,chosen,hovered);
+            ImGui::EndPopup();
+        }
+        SyncTabDropdownOpen(browserMenu,"Browser menu##ae_skins");
     }
 }
 

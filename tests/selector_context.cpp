@@ -240,19 +240,26 @@ int case_selector_context(int, char**) {
     ImVec2 tabLabel{},tabArrow{};
     bool labelPressed=false,arrowOpened=false,headerHovered=false;
     ImGuiID selectedTab=0,nextTab=0,firstTab=0,secondTab=0;
+    bool nestedDropdown=false;
     auto dropdownFrame=[&](ImVec2 mouse,bool down,bool cover=false,bool modal=false,bool dismiss=false){
         io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;io.DeltaTime=1.f/60.f;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(760,300));
         ImGui::Begin("Grouped header interaction");
         if(dismiss){if(GImGui->OpenPopupStack.Size>0)ImGui::ClosePopupToLevel(0,true);dropdown={};}
-        if(ImGui::BeginTabBar("main tabs")){
+        if(nestedDropdown){
+            const bool outer=ImGui::BeginTabBar("outer tabs");assert(outer);
+            const bool skin=ImGui::BeginTabItem("Skins");assert(skin);
+        }
+        if(ImGui::BeginTabBar(nestedDropdown?"skin tabs":"main tabs")){
             auto* bar=GImGui->CurrentTabBar;
-            firstTab=ImGui::GetID("Characters");
-            secondTab=ImGui::GetID("Library    ##dropdown");
-            if(ImGui::BeginTabItem("Characters"))ImGui::EndTabItem();
+            const char* first=nestedDropdown?"Shopping List":"Characters";
+            const char* second=nestedDropdown?"Browser    ##ae_skin_browser_dropdown":"Library    ##dropdown";
+            firstTab=ImGui::GetID(first);
+            secondTab=ImGui::GetID(second);
+            if(ImGui::BeginTabItem(first))ImGui::EndTabItem();
             const auto before=bar->SelectedTabId;
-            const bool visible=ImGui::BeginTabItem("Library    ##dropdown");
+            const bool visible=ImGui::BeginTabItem(second);
             const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
             tabLabel=ImVec2(a.x+8,(a.y+b.y)*.5f);
             tabArrow=ImVec2(b.x-13,(a.y+b.y)*.5f);
@@ -271,6 +278,7 @@ int case_selector_context(int, char**) {
             ImGui::EndPopup();
         }
         SyncTabDropdownOpen(dropdown,"test dropdown");
+        if(nestedDropdown){ImGui::EndTabItem();ImGui::EndTabBar();}
         if(modal&&!ImGui::IsPopupOpen("test modal"))ImGui::OpenPopup("test modal");
         if(ImGui::BeginPopupModal("test modal",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
             ImGui::TextUnformatted("Confirmation");ImGui::EndPopup();
@@ -304,6 +312,18 @@ int case_selector_context(int, char**) {
     dropdownFrame(outside,false,false,true);dropdownFrame(tabLabel,false,false,true);
     dropdownFrame(tabLabel,true,false,true);
     assert(!headerHovered&&!arrowOpened&&!labelPressed);
+    dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
+    // The Browser dropdown uses the same handler one tab-bar level deeper.
+    // Its chevron must leave Shopping List selected, while its label navigates.
+    nestedDropdown=true;
+    dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
+    dropdownFrame(tabArrow,false);dropdownFrame(tabArrow,true);
+    assert(arrowOpened&&!labelPressed&&selectedTab==firstTab&&nextTab==firstTab&&dropdown.popupOpen);
+    dropdownFrame(outside,false,false,false,true);
+    dropdownFrame(tabLabel,false);dropdownFrame(tabLabel,true);
+    assert(labelPressed&&!arrowOpened&&nextTab==secondTab);
+    dropdownFrame(outside,false);assert(selectedTab==secondTab);
+    nestedDropdown=false;
     dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
     // Shared frame harness for native scrolling: ordinary split browsing
     // panes and full-width content tabs use the same ImGui input path.

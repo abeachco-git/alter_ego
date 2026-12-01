@@ -4321,7 +4321,7 @@ void AddonRender() {
             ImGui::GetID("Inventory    ##ae_inventory_dropdown"),
             ImGui::GetID("Wizard's Vault    ##ae_vault_dropdown"),
             ImGui::GetID("Wizard's Vault"),ImGui::GetID("Statistics")});
-        static TabDropdownState characterMenu, libraryMenu, vaultMenu, clearsMenu, achievementsMenu, skinMenu, inventoryMenu;
+        static TabDropdownState characterMenu, libraryMenu, vaultMenu, clearsMenu, achievementsMenu, inventoryMenu;
 
         ImGuiTabItemFlags charTabFlags = NavigationTabFlags(g_NavigationView,0);
         if (g_ForceCharactersTab) {
@@ -5277,18 +5277,13 @@ void AddonRender() {
             if (ImGui::IsItemHovered())
                 AlterEgo::UI::Hint(acctTabTooltip);
         } else if (g_SkinInitialized) {
-            ImGuiTabBar* skinBar=GImGui->CurrentTabBar;
-            ImGuiID beforeSkin=skinBar?skinBar->SelectedTabId:0;
-            const bool skinVisible=ImGui::BeginTabItem("Skins    ##ae_skin_dropdown",nullptr,skinTabFlags);
-            const ImGuiID skinId=skinBar&&skinBar->LastTabItemIdx>=0?skinBar->Tabs[skinBar->LastTabItemIdx].ID:0;
-            HandleTabDropdown(skinMenu,skinBar,beforeSkin,skinId,ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
-            if(skinVisible) {
-            g_MainTab = 2;
-            AlterEgo::UI::BeginChild("##skinventory_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
-            RenderSkinventory();
-            ImGui::EndChild();
-            RenderSkinventoryStatusRow();
-            ImGui::EndTabItem();
+            if(ImGui::BeginTabItem("Skins",nullptr,skinTabFlags)) {
+                g_MainTab = 2;
+                AlterEgo::UI::BeginChild("##skinventory_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
+                RenderSkinventory();
+                ImGui::EndChild();
+                RenderSkinventoryStatusRow();
+                ImGui::EndTabItem();
             }
         }
 
@@ -5362,7 +5357,7 @@ void AddonRender() {
             auto* bar=GImGui->CurrentTabBar;
             const ImGuiID next=bar->NextSelectedTabId;
             if(next&&bar->SelectedTabId&&next!=bar->SelectedTabId){
-                const char* names[]={"Characters    ##ae_characters_dropdown","Library    ##ae_library_dropdown","Skins    ##ae_skin_dropdown",
+                const char* names[]={"Characters    ##ae_characters_dropdown","Library    ##ae_library_dropdown","Skins",
                     "Wizard's Vault    ##ae_vault_dropdown","Achievements    ##ae_achievements_dropdown",
                     "Compare",AlterEgo::CompletionUIIds::ClearsTab,"Inventory    ##ae_inventory_dropdown","Statistics"};
                 for(int page=0;page<9;++page)if(next==ImGui::GetID(names[page])){
@@ -5552,20 +5547,6 @@ void AddonRender() {
         SyncTabDropdownOpen(libraryMenu, "Library menu##ae_main");
 
         if (!acctTabsDisabled) {
-            if(g_SkinInitialized) {
-                if(skinMenu.requestOpen)ImGui::OpenPopup("Skinventory menu##ae_main");
-                ImGui::SetNextWindowPos(skinMenu.anchor,ImGuiCond_Appearing);
-                if(ImGui::BeginPopup("Skinventory menu##ae_main")) {
-                    bool chosen=false;
-                    const bool hovered=TabDropdownMenuHovered();
-                    if(ImGui::MenuItem("View as Grid",nullptr,g_SkinView.viewMode==1)) {
-                        g_SkinView.viewMode=g_SkinView.viewMode==1?0:1;SaveSession();chosen=true;
-                    }
-                    FinishTabDropdown(skinMenu,chosen,hovered);
-                    ImGui::EndPopup();
-                }
-                SyncTabDropdownOpen(skinMenu,"Skinventory menu##ae_main");
-            }
             if (vaultMenu.requestOpen) ImGui::OpenPopup("Vault menu##ae_main");
             ImGui::SetNextWindowPos(vaultMenu.anchor, ImGuiCond_Appearing);
             if (ImGui::BeginPopup("Vault menu##ae_main")) {
