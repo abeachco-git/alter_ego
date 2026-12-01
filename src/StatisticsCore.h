@@ -22,6 +22,14 @@ struct SlotEvidence {
         return {count,free};
     }
 };
+struct AccountValue {int64_t stamp=0;std::optional<int64_t> number;std::optional<std::string> text;};
+struct AccountRow {
+    std::string id,label;
+    std::map<std::string,AccountValue> facts;
+    int64_t bank=-1,bankFree=-1,shared=-1,sharedFree=-1,armoryTypes=-1,armoryCopies=-1;
+    int64_t bankStamp=0,sharedStamp=0,armoryStamp=0;
+    bool rosterKnown=false;
+};
 struct Row {
     std::string account,label,name,profession,race,created,gender;
     Capacity capacity;
@@ -44,6 +52,21 @@ struct Totals {
     }
     std::optional<double> Rate()const{return pairedSeconds>0?std::optional<double>(double(pairedDeaths)*3600.0/pairedSeconds):std::nullopt;}
 };
+inline std::optional<int64_t> RosterPlaytime(const AccountRow& account,const std::vector<Row>& rows){
+    if(!account.rosterKnown)return std::nullopt;
+    int64_t total=0;
+    for(const auto& row:rows)if(row.account==account.id){
+        if(!row.Core()||row.seconds<0||row.seconds>INT64_MAX-total)return std::nullopt;
+        total+=row.seconds;
+    }
+    return total;
+}
+inline std::optional<int64_t> UnattributedPlaytime(const AccountRow& account,const std::vector<Row>& rows){
+    const auto age=account.facts.find("age");
+    const auto roster=RosterPlaytime(account,rows);
+    if(age==account.facts.end()||!age->second.number||!roster||*age->second.number<*roster)return std::nullopt;
+    return *age->second.number-*roster;
+}
 inline std::optional<double> Rate(const Row& r){return r.Core()&&r.seconds>0&&r.deaths>=0?std::optional<double>(double(r.deaths)*3600.0/r.seconds):std::nullopt;}
 struct Group {std::string name;Totals totals;};
 struct Report {Totals totals;std::vector<Group> professions,races,genders;size_t craftKnown=0;};

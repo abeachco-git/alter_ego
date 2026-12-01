@@ -149,7 +149,75 @@ static void ProfessionTable(std::vector<Group> groups,const Actions& a){
         Cell(3,Count(g.totals.deathCount?g.totals.deaths:-1),true);Cell(4,RateText(g.totals.Rate()),true);
     }ImGui::EndTable();
 }
-void Render(const std::vector<Row>& rows,size_t unknownAccounts,bool all,int& expanded,const Actions& a){
+static void FactTooltip(int64_t stamp,const std::string& extra={}){
+    if(stamp>0&&ImGui::IsItemHovered()){
+        const auto age=RefreshStatus::Age(stamp,std::time(nullptr));
+        ImGui::SetTooltip("Retrieved %s%s%s",age.c_str(),extra.empty()?"":"\n",extra.c_str());
+    }
+}
+static void AccountTable(const std::vector<AccountRow>& accounts,const std::vector<Row>& rows){
+    if(accounts.empty()){ImGui::TextDisabled("No linked accounts in this scope.");return;}
+    for(const auto& account:accounts){
+        ImGui::PushID(account.id.c_str());
+        if(accounts.size()>1)ImGui::TextUnformatted(account.label.c_str());
+        struct Metric {std::string label,value,detail;int64_t stamp=0;};
+        std::vector<Metric> profile,storage,collections;
+        const auto fact=[&](auto& list,const char* label,const char* key,bool hours=false,bool date=false,bool optional=false){
+            const auto it=account.facts.find(key);
+            if(it==account.facts.end()){if(!optional)list.push_back({label,"Unknown",{},0});return;}
+            const auto& value=it->second;
+            std::string display="Unknown",detail;
+            if(date&&value.text){
+                const auto born=CharacterCalendar::Parse(*value.text);
+                const auto age=CharacterCalendar::Evaluate(born,CharacterCalendar::LocalToday());
+                if(age.days>=0){display=std::to_string(age.years)+"y "+std::to_string(age.remainder)+"d";detail="Created: "+value.text->substr(0,10);}
+            }else if(value.number)display=hours?Hours(*value.number):Count(*value.number);
+            if(!optional||display!="Unknown")list.push_back({label,display,detail,value.stamp});
+        };
+        fact(profile,"Account age","created",false,true);
+        fact(profile,"Lifetime playtime","age",true);
+        const auto roster=RosterPlaytime(account,rows),outside=UnattributedPlaytime(account,rows);
+        profile.push_back({"Current roster playtime",roster?Hours(*roster):"Unknown","Requires a complete verified roster.",0});
+        profile.push_back({"Unattributed playtime",outside?Hours(*outside):"Unknown","Estimate: lifetime minus current roster; different retrieval times or deleted characters can contribute.",0});
+        fact(profile,"Build storage slots","build_storage_slots");fact(profile,"Fractal level","fractal_level");
+        fact(profile,"WvW rank","wvw_rank");fact(profile,"Daily achievement points","daily_ap");fact(profile,"Monthly achievement points","monthly_ap");
+        const auto slots=[&](const char* label,int64_t count,int64_t stamp){
+            storage.push_back({label,Count(count),{},stamp});
+        };
+        slots("Bank tabs",account.bank>=0&&account.bank%30==0?account.bank/30:-1,account.bankStamp);
+        slots("Bank slots",account.bank,account.bankStamp);slots("Free bank slots",account.bankFree,account.bankStamp);
+        slots("Shared inventory slots",account.shared,account.sharedStamp);slots("Free shared slots",account.sharedFree,account.sharedStamp);
+        slots("Legendary armory types",account.armoryTypes,account.armoryStamp);slots("Legendary armory copies",account.armoryCopies,account.armoryStamp);
+        fact(collections,"Mastery levels","mastery_levels",false,false,true);
+        fact(collections,"Mastery points earned","mastery_earned",false,false,true);
+        fact(collections,"Mastery points spent","mastery_spent",false,false,true);
+        fact(collections,"Luck","progression/luck",false,false,true);
+        fact(collections,"Mount types","mount_types",false,false,true);fact(collections,"Mount skins","mount_skins",false,false,true);
+        fact(collections,"Gliders","gliders",false,false,true);fact(collections,"Miniatures","minis",false,false,true);
+        fact(collections,"Dyes","dyes",false,false,true);fact(collections,"Outfits","outfits",false,false,true);
+        fact(collections,"Recipes","account_recipes",false,false,true);fact(collections,"Wardrobe skins","skin_ownership",false,false,true);
+        const auto draw=[&](const char* id,const char* heading,const std::vector<Metric>& metrics){
+            ImGui::TextUnformatted(heading);
+            if(CompactTable(id,2,37)){
+                ImGui::TableSetupColumn("Metric",ImGuiTableColumnFlags_WidthStretch);Fixed("Value",11);
+                for(const auto& metric:metrics){
+                    Pair(metric.label.c_str(),metric.value);
+                    if(metric.stamp>0)FactTooltip(metric.stamp,metric.detail);
+                    else if(!metric.detail.empty()&&ImGui::IsItemHovered())ImGui::SetTooltip("%s",metric.detail.c_str());
+                }
+                ImGui::EndTable();
+            }
+        };
+        const bool side=ImGui::GetContentRegionAvail().x>=Em(76);
+        ImGui::BeginGroup();draw("##account_profile","Profile & progression",profile);ImGui::EndGroup();
+        if(side)ImGui::SameLine();
+        ImGui::BeginGroup();draw("##account_storage","Storage & armory",storage);ImGui::EndGroup();
+        if(!collections.empty())draw("##account_collections","Verified collections",collections);
+        else ImGui::TextDisabled("Additional collection totals are not yet verified.");
+        ImGui::PopID();
+    }
+}
+void Render(const std::vector<Row>& rows,const std::vector<AccountRow>& accounts,size_t unknownAccounts,bool all,int& expanded,const Actions& a){
     const auto report=Summarize(rows);const auto& t=report.totals;
     ImGui::TextDisabled("Roster: %zu/%zu verified | Crafting: %zu/%zu",t.known,t.count,report.craftKnown,t.count);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Current roster only; deleted characters excluded. Login is locally observed. Unknown values excluded from totals.");
@@ -163,6 +231,7 @@ void Render(const std::vector<Row>& rows,size_t unknownAccounts,bool all,int& ex
     }
     if(Section(4,"Character Statistics",expanded,a))CharacterTable(rows,all,a);
     if(Section(1,"Character Capacity",expanded,a))CapacityTable(rows,all,a);
+    if(Section(2,"Account Statistics",expanded,a))AccountTable(accounts,rows);
     if(Section(3,"Playtime by Profession",expanded,a))Bars("##playtime",report.professions,t.seconds,true,a);
     if(Section(5,"Profession Statistics",expanded,a))ProfessionTable(report.professions,a);
     if(Section(6,"Race and Gender Distribution",expanded,a)){

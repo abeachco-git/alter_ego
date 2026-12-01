@@ -10,5 +10,5 @@ struct Actions {
     std::function<void(const std::string&)> professionIcon;
     std::function<void()> save;
 };
-void Render(const std::vector<Statistics::Row>& rows,size_t unknownAccounts,bool allAccounts,int& expanded,const Actions& actions);
+void Render(const std::vector<Statistics::Row>& rows,const std::vector<Statistics::AccountRow>& accounts,size_t unknownAccounts,bool allAccounts,int& expanded,const Actions& actions);
 }

@@ -13,6 +13,14 @@ int case_character_request(int,char**) {
     using namespace AlterEgo::CharacterRequest;
     {
         namespace Stats=AlterEgo::Statistics;
+        Stats::AccountRow account;account.id="a";account.rosterKnown=true;
+        account.facts["age"]={100,200,{}};
+        Stats::Row a,b;a.account="a";a.coreStamp=10;a.seconds=150;b.account="b";
+        assert(Stats::RosterPlaytime(account,{a,b})==150);
+        assert(Stats::UnattributedPlaytime(account,{a,b})==50);
+        a.seconds=250;assert(!Stats::UnattributedPlaytime(account,{a,b}));
+        a.coreStamp=0;assert(!Stats::RosterPlaytime(account,{a,b}));
+        account.rosterKnown=false;assert(!Stats::RosterPlaytime(account,{}));
         Stats::SlotEvidence slots;slots.Add(0,true);slots.Add(1,false);
         assert(slots.Counts(2)==std::make_pair(int64_t(2),int64_t(1)));
         assert(slots.Counts(3).first==-1);
