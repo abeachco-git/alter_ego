@@ -61,6 +61,15 @@ void VerifyStandaloneCandidate(const std::filesystem::path& file,const SeedCance
         cancel.Checkpoint();VerifyStoredItems(db);VerifyStoredCommerce(db);VerifyStoredCompanions(db);
         cancel.Checkpoint();VerifyStoredReferenceRows(db);VerifyStoredProfessionRows(db);VerifyStoredSkinRows(db);VerifyStoredAchievementRows(db);
         VerifyStoredGroupRows(db,PublicCatalog::Fresh(db,"ach_groups")>0);
+    Geography::Verify(db,Cache::ReferenceSnapshotTime()+60000000);
+    const auto geo=Geography::Coverage(db);
+    if(geo.is_null())RequireSeed(db.Scalar("SELECT count(*) FROM geography_scopes")==0,"Geography without catalogue evidence");
+    else {
+        const auto expected=Geography::ScopeIndex(geo.at("ids")),observed=Geography::ScopeIndex(geo.at("observed_ids"));
+        RequireSeed(std::includes(expected.begin(),expected.end(),observed.begin(),observed.end()),"Unexpected geography scope");
+        auto q=db.Prepare("SELECT count(*) FROM geography_scopes WHERE observed_us>?");
+        q.Bind(1,RequestStamp(geo));RequireSeed(q.Step()&&q.Integer(0)==0,"Geography outside scan");
+    }
         const auto maxUs=Cache::ReferenceSnapshotTime()+60000000;
         auto times=[&](const char* sql,int64_t maximum){
             auto q=db.Prepare(sql);q.Bind(1,maximum);

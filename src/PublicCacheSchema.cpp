@@ -1,4 +1,5 @@
 #include "PublicCacheSchema.h"
+#include "Geography.h"
 
 namespace AlterEgo::Cache {
 void CreatePublicCacheSchema(Database::Connection& db,int version){
@@ -259,7 +260,10 @@ CREATE INDEX skin_categories ON skins(type,subtype,weight_class);
 CREATE INDEX commerce_item_skins ON commerce_skin_items(item_id);
 CREATE INDEX reference_items_name ON reference_items(name);
 )SQL");
+    Geography::CreateSchema(db);
 }
+
+void EnsurePublicGeographySchema(Database::Connection& db){Geography::EnsureSchema(db);}
 
 Database::ConnectionOwner<PublicCacheConnection>& PublicCacheOwner(){
     static Database::ConnectionOwner<PublicCacheConnection> owner;return owner;

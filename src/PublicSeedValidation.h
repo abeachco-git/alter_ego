@@ -4,6 +4,7 @@
 // Checksum integrity and externally qualified authenticity are separate gates.
 #include "PublicSeedGroups.h"
 #include "SeedChecksum.h"
+#include "Geography.h"
 #include <fstream>
 #include <atomic>
 namespace AlterEgo::PublicSeed {
@@ -227,10 +228,20 @@ inline constexpr const char* FullSeedScope="public-reference-catalogs";
 inline constexpr const char* StandardSeedScope="public-reference-catalogs-standard";
 inline bool ExcludedCatalog(const Json& row){return row==Json{{"excluded",true}};}
 inline void VerifySeedCoverage(Database::Connection& db,const Json& coverage,bool standard=false){
-    static constexpr std::array<const char*,14> baseKeys{{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups"}};
+    static constexpr std::array<const char*,15> baseKeys{{"items","pets","legends","professions","currencies","vault","skills","traits","specializations","itemstats","colors","skins","achievements","achievement_groups","geography"}};
     RequireSeed(coverage.is_object()&&coverage.size()==baseKeys.size()+AdditionalCatalog::Datasets.size(),"Unexpected manifest coverage fields");
     for(const auto* key:baseKeys)RequireSeed(coverage.contains(key),"Missing manifest coverage field");
     for(const auto* key:AdditionalCatalog::Datasets)RequireSeed(coverage.contains(key),"Missing additional manifest coverage field");
+    Geography::Verify(db,Cache::ReferenceSnapshotTime()+60000000);
+    const auto geo=Geography::Coverage(db);
+    if(geo.is_null())RequireSeed(db.Scalar("SELECT count(*) FROM geography_scopes")==0,"Geography without catalogue evidence");
+    else {
+        const auto expected=Geography::ScopeIndex(geo.at("ids")),observed=Geography::ScopeIndex(geo.at("observed_ids"));
+        RequireSeed(std::includes(expected.begin(),expected.end(),observed.begin(),observed.end()),"Unexpected geography scope");
+        auto q=db.Prepare("SELECT count(*) FROM geography_scopes WHERE observed_us>?");
+        q.Bind(1,RequestStamp(geo));RequireSeed(q.Step()&&q.Integer(0)==0,"Geography outside scan");
+    }
+    RequireSeed(coverage.at("geography")==geo,"Invalid geography manifest coverage");
     std::set<std::string> fresh;
     std::set<std::string> snapshots,watermarks;
     auto item=coverage.at("items");

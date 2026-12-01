@@ -1,6 +1,7 @@
 #pragma once
 // Native regression driver. Fixture JSON contains only test inputs and expected
 // SQL rows; all acquisition, admission and generation run the actual seed tool.
+#include "../src/Geography.h"
 #include "../tools/public_seed_runner.h"
 #include "ScratchDirectory.h"
 #include <sstream>
@@ -129,11 +130,54 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check((r.code==0)==success,"Build "+dest.u8string()+": "+r.err);
         return r;
     };
+    {
+        namespace G=AlterEgo::Geography;
+        auto floor=[](int fid){
+            Json waypoint={{"id",71},{"type","waypoint"},{"name",""},{"coord",Json::array({1.25,2.5})},{"chat_link","[&BEcAAAA=]"}};
+            Json vista={{"id",72},{"type","vista"},{"coord",Json::array({3,4})},{"chat_link","[&BEgAAAA=]"}};
+            Json map={{"id",91},{"name",""},{"default_floor",-1},{"points_of_interest",{{"71",waypoint},{"72",vista}}},
+                {"skill_challenges",Json::array({Json{{"coord",Json::array({10,20})}},Json{{"id","0-219"},{"coord",Json::array({11,21})}}})},
+                {"mastery_points",Json::array({Json{{"id",5},{"region","Tyria"},{"coord",Json::array({12,22})}}})},
+                {"tasks",Json::array()}};
+            return Json{{"id",fid},{"regions",{{"5",{{"id",5},{"maps",{{"91",map}}}}}}}};
+        };
+        const G::Scope first{"floor",1,-1},second{"floor",1,2};
+        auto p=G::Normalize(first,floor(-1)),q=G::Normalize(second,floor(2));
+        Check(p.complete&&q.complete&&p.entries.size()==8,"Geography source projection");
+        bool waypoint=false,anonymous=false;
+        for(const auto& e:p.entries){if(e.fact.Teleportable())waypoint=true;if(e.fact.kind=="hero"&&!e.fact.id)anonymous=true;}
+        Check(waypoint&&anonymous,"Geography waypoint and anonymous hero");
+        Database::Connection db(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        {Database::Transaction tx(db);Check(G::Store(db,first,p,stamp),"Geography store");Check(G::Store(db,second,q,stamp+1),"Geography second floor");tx.Commit();}
+        Check(db.Scalar("SELECT count(*) FROM geography_facts")==9&&db.Scalar("SELECT count(*) FROM geography_occurrences")==16,"Geography cross-floor fact deduplication");
+        auto partial=floor(-1);partial["regions"]["5"]["maps"]["91"]["points_of_interest"]["72"]["coord"]="malformed";
+        auto r=G::Normalize(first,partial);Check(!r.complete,"Geography malformed optional field");
+        {Database::Transaction tx(db);Check(G::Store(db,first,r,stamp+2),"Geography partial store");Check(!G::Store(db,first,p,stamp),"Geography stale rejection");tx.Commit();}
+        Check(G::Read(db,first).size()==8&&db.Scalar("SELECT count(*) FROM geography_facts WHERE source_id='72' AND x=3")==1,"Geography prior coordinates retained");
+        {Database::Transaction tx(db);G::Store(db,first,p,stamp+3);}
+        Check(G::ReadState(db,first).observed==stamp+2,"Geography rollback");
+        G::Verify(db,stamp+10);
+        auto data=Json::array({
+            Json{{"kind","geography_scope"},{"scope",first.Key()},{"body",floor(-1)},{"request_us",stamp}},
+            Json{{"kind","geography_scope"},{"scope",second.Key()},{"body",floor(2)},{"request_us",stamp+1}},
+            Json{{"kind","geography_finish"},{"index",Json::array({first.Key(),second.Key()})},{"stable",true},{"request_us",stamp+2}}});
+        for(const auto& record:records)data.push_back(record);
+        const auto dest=root/"geography-seed";
+        build(dest,data,additional);
+        Check(Read(dest/"manifest.json")["coverage"]["geography"]["complete"]==true,"Geography seed coverage");
+        Expect(dest,"SELECT count(*) FROM geography_facts",Json::parse("[[9]]"));
+        const auto pair=root/"geography-pair";
+        const auto result=Invoke(tool,{"--from-observations-pair",observationFile.u8string(),pair.u8string()});
+        Check(result.code==0,result.err);
+        Expect(pair/"standard","SELECT count(*) FROM geography_occurrences",Json::parse("[[16]]"));
+        Check(Read(pair/"standard"/"manifest.json")["coverage"]["geography"]==Read(pair/"full"/"manifest.json")["coverage"]["geography"],"Geography profile parity");
+    }
     const auto output=root/"valid";
     const auto initial=build(output,records,additional);
     Check(initial.err.find("Seed coverage achievements: 2/2 complete")!=std::string::npos&&
           initial.err.find("Seed coverage achievement_groups: groups 1/1, categories 1/1 complete")!=std::string::npos&&
-          initial.err.find("Seed catalog totals: 34 complete, 0 partial, 0 unavailable")!=std::string::npos,"Verified coverage report");
+          initial.err.find("Seed catalog totals: 34 complete, 0 partial, 1 unavailable")!=std::string::npos,"Verified coverage report");
     const auto manifest=Read(output/"manifest.json"),coverage=manifest.at("coverage");
     Check(manifest.at("release_eligible")==false&&manifest.at("scope")=="public-reference-catalogs","Manifest scope");
     Check(IndependentHash(cmake,output/"public.db",root)==manifest.at("sha256"),"Independent database digest");
@@ -283,7 +327,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             else r["index"].push_back(3);
         }
         const auto dest=root/"partial-achievements";const auto result=build(dest,data,additional);auto cov=Read(dest/"manifest.json")["coverage"]["achievements"];
-        Check(result.err.find("Seed coverage achievements: 2/3 partial")!=std::string::npos&&result.err.find("Seed catalog totals: 33 complete, 1 partial, 0 unavailable")!=std::string::npos,"Partial coverage report");
+        Check(result.err.find("Seed coverage achievements: 2/3 partial")!=std::string::npos&&result.err.find("Seed catalog totals: 33 complete, 1 partial, 1 unavailable")!=std::string::npos,"Partial coverage report");
         Check(cov["complete"]==false&&cov["observed_ids"]==Json::array({1,2}),"Achievement per-ID isolation");
         Expect(dest,"SELECT id,point_cap FROM achievement_definitions ORDER BY id",Json::parse("[[1,-1],[2,null]]"));
         Expect(dest,"SELECT count(*) FROM reference_freshness WHERE dataset='ach_name_index_verified'",Json::parse("[[0]]"));

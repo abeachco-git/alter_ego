@@ -258,9 +258,18 @@ bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64
     auto insert=db.Prepare("INSERT INTO geography_facts(digest,kind,source_id,continent_id,region_id,map_id,source_floor,name,marker_type,detail,chat_link,x,y,level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO NOTHING");
     auto find=db.Prepare((std::string("SELECT fact_id,")+FactColumns+" FROM geography_facts WHERE digest=?").c_str());
     auto occurrence=db.Prepare("INSERT INTO geography_occurrences VALUES(?,?,?,?) ON CONFLICT(scope,entry_key) DO UPDATE SET fact_id=excluded.fact_id,observed_us=excluded.observed_us");
+    std::map<std::string,Fact> prior;
+    if(!p.complete)for(auto& e:Read(db,scope))prior.emplace(e.key,std::move(e.fact));
     std::set<std::string> seen;
     for(const auto& e:p.entries){
         const auto& f=e.fact;Require(FactValid(f)&&ScopeMatches(scope,f)&&EntryMatches(e.key,f)&&seen.insert(e.key).second,"Invalid geography projection");
+        const auto old=prior.find(e.key);
+        if(old!=prior.end()){
+            const auto& v=old->second;
+            // Retain prior complete evidence when the new partial row omits it; do not restamp carried fields.
+            if((v.name&&!f.name)||(v.type&&!f.type)||(v.detail&&!f.detail)||(v.link&&!f.link)||
+               (v.x&&!f.x)||(v.floor&&!f.floor)||(v.level&&!f.level)||(v.region&&!f.region)||(v.continent&&!f.continent))continue;
+        }
         const auto digest=f.Key();insert.Bind(1,digest);insert.Bind(2,f.kind);Bind(insert,3,f.id);Bind(insert,4,f.continent);
         Bind(insert,5,f.region);Bind(insert,6,f.map);Bind(insert,7,f.floor);Bind(insert,8,f.name);Bind(insert,9,f.type);
         Bind(insert,10,f.detail);Bind(insert,11,f.link);Bind(insert,12,f.x);Bind(insert,13,f.y);Bind(insert,14,f.level);
@@ -282,7 +291,7 @@ void SetCoverage(Database::Connection& db,const std::set<std::string>& expected,
 }
 Json Coverage(Database::Connection& db){
     auto c=db.Prepare("SELECT observed_us,stable FROM geography_catalog WHERE singleton=1");
-    if(!c.Step())return {};
+    if(!c.Step())return Json();
     const auto stamp=c.Integer(0);bool complete=c.Integer(1)==1;
     std::set<std::string> expected,observed;
     auto q=db.Prepare("SELECT scope FROM geography_expected");while(q.Step())expected.insert(q.Text(0));

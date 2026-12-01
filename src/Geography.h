@@ -65,6 +65,7 @@ void Acquire(Fetch fetch,Clock clock,Checkpoint checkpoint,Consume consume,
             }
             auto stamp=clock();Json raw;
             try{raw=get(path+"&ids="+query);}catch(const std::exception&){fail();continue;}
+            if(!raw.is_array()||raw.size()>250000){fail();continue;}
             auto normalized=PublicSource::Normalize(kind,&batch,raw,[](const Json& v){
                 auto ids=NumericIndex(Json::array({v}));return *ids.begin();
             },[](const Json& row){return row;});
