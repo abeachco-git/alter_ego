@@ -69,6 +69,6 @@ Geography is a reference-data prerequisite for the separate achievement assistan
 The final schema freeze is an explicit owner decision after review of actual remaining storage requirements, not an automatic consequence of closing UI tasks. Seed generation and live acceptance remain separate; see development status for the authorized candidate scan. Do not add new database fields merely to finish unrelated presentation work.
 
 
-### Approved Nexus settings and Inventory shortcut
+### Nexus settings and Inventory shortcut — live acceptance pending
 
-Implement six compact settings sections, collapsed maintenance and diagnostics, independently configurable main/Inventory Quick Access shortcuts, and shared history with editor-safe open-and-focus navigation. Runtime verification, matching DLL delivery and live Nexus acceptance remain required before closure. No schema, refresh-policy or main-branch changes.
+Implementation, automated verification and matching DLL delivery complete (Windows #1179). Six compact settings sections, independent main/Inventory Quick Access shortcuts and shared editor-safe open-and-focus navigation. Live Nexus acceptance remains required before final closure; see development status and regression guide. No schema, refresh-policy or main-branch changes.
