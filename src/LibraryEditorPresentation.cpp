@@ -1183,9 +1183,10 @@ void RenderWeaponTypeChoices(const std::string& profession,const std::string& sl
 }
 void FetchChosenWeaponMetadata(const AlterEgo::ProfessionWeaponData& wd){
     std::vector<uint32_t> skillIds;
-    for(auto id:wd.skills)if(id)skillIds.push_back(id);
-    for(const auto& [att,skills]:wd.attunement_skills)for(auto id:skills)if(id)skillIds.push_back(id);
-    for(const auto& [weapon,id]:wd.dual_wield)if(id)skillIds.push_back(id);
+    for(const auto& [key,ids]:wd.slot_candidates)
+        skillIds.insert(skillIds.end(),ids.begin(),ids.end());
+    std::sort(skillIds.begin(),skillIds.end());
+    skillIds.erase(std::unique(skillIds.begin(),skillIds.end()),skillIds.end());
     if(!skillIds.empty())AlterEgo::GW2API::FetchSkillDetailsAsync(skillIds);
 }
 

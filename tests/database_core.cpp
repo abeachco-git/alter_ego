@@ -307,7 +307,30 @@ int case_database_core(int, char**) {
             assert(r.weapons.at("Dagger").dual_wield.at("Pistol")==1003);
             auto alias=raw;alias["weapons"]["Dagger"]["skills"].push_back({{"id",1004},{"slot","Weapon_1"},{"attunement","Fire"}});
             const auto projected=P::Parse("Elementalist",alias);
-            assert(projected.weapons.at("Dagger").attunement_skills.at("Fire")[0]==1004&&projected.ambiguousWeaponSlots.size()==1);
+            using AlterEgo::WeaponSlotEvidence;
+            const auto& dagger=projected.weapons.at("Dagger");
+            const auto fireKey=AlterEgo::WeaponSlotKey{"Fire","",0};
+            const auto fire=AlterEgo::ResolveExactWeaponSlot(dagger.slot_candidates,fireKey);
+            assert(fire.evidence==WeaponSlotEvidence::Ambiguous&&fire.UniqueId()==0);
+            assert((fire.candidates==std::set<uint32_t>{1001,1004}));
+            assert(dagger.attunement_skills.at("Fire")[0]==0&&projected.ambiguousWeaponSlots.size()==1);
+            const auto water=AlterEgo::ResolveExactWeaponSlot(dagger.slot_candidates,{"Water","",0});
+            assert(water.evidence==WeaponSlotEvidence::Resolved&&water.UniqueId()==1002);
+            assert(AlterEgo::ResolveExactWeaponSlot(dagger.slot_candidates,{"Air","",0}).evidence==WeaponSlotEvidence::Missing);
+            auto reversed=alias;
+            auto& reversedRows=reversed["weapons"]["Dagger"]["skills"];
+            std::reverse(reversedRows.begin(),reversedRows.end());
+            reversedRows.push_back(reversedRows.at(0));
+            const auto reversedRecord=P::Parse("Elementalist",reversed);
+            assert(reversedRecord.weapons.at("Dagger").slot_candidates==dagger.slot_candidates);
+            assert(reversedRecord.weapons.at("Dagger").attunement_skills==dagger.attunement_skills);
+            assert(reversedRecord.ambiguousWeaponSlots==projected.ambiguousWeaponSlots);
+            auto combined=alias;
+            combined["weapons"]["Dagger"]["skills"].push_back({{"id",1005},{"slot","Weapon_3"},{"attunement","Fire"},{"offhand","Pistol"}});
+            const auto combinedRecord=P::Parse("Elementalist",combined);
+            const auto& combinedDagger=combinedRecord.weapons.at("Dagger");
+            assert(AlterEgo::ResolveExactWeaponSlot(combinedDagger.slot_candidates,{"Fire","Pistol",2}).UniqueId()==1005);
+            assert(combinedDagger.dual_wield.at("Pistol")==1003&&combinedDagger.attunement_skills.at("Fire")[2]==0);
             {AlterEgo::Database::Transaction tx(db);AlterEgo::PublicCatalog::MarkAttempt(db,P::Key("Elementalist")+"_attempt",100);P::Store(db,r,100);tx.Commit();}
             assert(P::ReadStamps(db,"Elementalist").attempt==0);
             assert(P::ReadExtras(db,"Elementalist")==r.extras);
@@ -330,6 +353,12 @@ int case_database_core(int, char**) {
             assert(!P::Due({100,0},100+AlterEgo::PublicCatalog::Week-1,false));
             assert(P::Due({100,0},100+AlterEgo::PublicCatalog::Week,false));
             assert(!P::Due({0,100},101,false)&&P::Due({0,100},101,true));
+            // Rebuild candidate groups from the existing typed SQLite rows.
+            {DB::Transaction tx(db);P::Store(db,projected,102);tx.Commit();}
+            const auto restored=P::Read(db,"Elementalist");
+            assert(restored&&restored->weapons.at("Dagger").slot_candidates==dagger.slot_candidates);
+            assert(restored->ambiguousWeaponSlots==projected.ambiguousWeaponSlots);
+            assert(restored->weapons.at("Dagger").attunement_skills.at("Fire")[0]==0);
         }
         std::filesystem::remove_all(root);
     }
