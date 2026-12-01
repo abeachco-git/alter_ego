@@ -95,6 +95,7 @@ set(SOURCES
     src/AchievementView.cpp
     src/AchievementRuntime.cpp
     src/SharedPresentation.cpp
+    src/UIControls.cpp
     src/ItemPresentation.cpp
     src/InfusionTotalsView.cpp
     src/LibraryBackupUI.cpp

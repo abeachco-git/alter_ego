@@ -9,6 +9,7 @@ add_library(ae_runtime_data_core STATIC
     "${AE_DATA_ROOT}/src/SettingsStore.cpp"
     "${AE_DATA_ROOT}/src/CharacterIdentityStore.cpp"
     "${AE_DATA_ROOT}/src/CacheDatabase.cpp"
+    "${AE_DATA_ROOT}/src/ComposableLoadouts.cpp"
     "${AE_DATA_ROOT}/src/NativeLibrary.cpp"
     "${AE_DATA_ROOT}/src/NativeLibraryStore.cpp"
     "${AE_DATA_ROOT}/src/SkinOwnershipCache.cpp")

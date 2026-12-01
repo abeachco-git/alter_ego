@@ -65,4 +65,5 @@ ae_suite(presentation CASES composable_gear_presentation raid_chip_widths font_r
 # Exercise real vendored ImGui 1.80 input, without platform/renderer backends.
 add_library(ae_test_imgui STATIC ../lib/imgui/imgui.cpp ../lib/imgui/imgui_draw.cpp ../lib/imgui/imgui_widgets.cpp ../lib/imgui/imgui_tables.cpp)
 target_include_directories(ae_test_imgui PUBLIC ../lib/imgui)
+target_sources(ae_presentation PRIVATE ../src/UIControls.cpp)
 target_link_libraries(ae_presentation PRIVATE ae_test_imgui)

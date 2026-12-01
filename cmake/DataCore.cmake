@@ -7,6 +7,7 @@ set(AE_DATA_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 add_library(ae_data_core STATIC
     "${AE_DATA_ROOT}/src/Database.cpp"
     "${AE_DATA_ROOT}/src/ChatLink.cpp"
+    "${AE_DATA_ROOT}/src/SkillEditCore.cpp"
     "${AE_DATA_ROOT}/src/PublicCacheSchema.cpp"
     "${AE_DATA_ROOT}/src/Geography.cpp"
     "${AE_DATA_ROOT}/src/WikiEventInterpreter.cpp"
