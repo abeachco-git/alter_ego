@@ -72,7 +72,7 @@ def dependencies(workload, build_dir):
     from classify_seed_dependencies import dependency_paths
     build = Path(build_dir).resolve()
     entries = json.loads((build / "compile_commands.json").read_text())
-    tracked = set(subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+    tracked = set(subprocess.check_output(["git", "-c", f"safe.directory={ROOT}", "ls-files", "-z"], cwd=ROOT)
                   .decode("utf-8").split("\0"))
     units = []
     for entry in entries:
@@ -101,12 +101,54 @@ def dependencies(workload, build_dir):
     print(f"Compiler dependency evidence: {workload}, {len(units)} translation units")
 
 
+def cache_probe(build_dir):
+    """Compare direct and instrumented launchers for one real TU in a private cache."""
+    build = Path(build_dir).resolve()
+    entries = json.loads((build / "compile_commands.json").read_text())
+    entry = next(item for item in entries
+                 if Path(item["file"]).name == "ChatLink.cpp")
+    args = list(entry.get("arguments") or shlex.split(entry["command"]))
+    if args.count("-o") != 1 or "-c" not in args or any(
+            arg.startswith(("@", "-M", "-Wp,")) for arg in args[1:]):
+        raise ValueError("unexpected compile command for isolated cache probe")
+    with tempfile.TemporaryDirectory(prefix="ae-cache-probe-") as tmp:
+        tmp = Path(tmp)
+        obj = tmp / "probe.o"
+        args[args.index("-o") + 1] = str(obj)
+        env = dict(os.environ, CCACHE_DIR=str(tmp / "cache"), CCACHE_MAXSIZE="64M",
+                   AE_PROFILE_WORKLOAD="native-cache-probe")
+        results = []
+        direct = ["ccache", *args]
+        profiled = [sys.executable, str(Path(__file__).resolve()), "compile", *direct]
+        for label, command in (("direct-cold", direct), ("profile-warm", profiled),
+                               ("direct-warm", direct)):
+            obj.unlink(missing_ok=True)
+            subprocess.run(["ccache", "--zero-stats"], env=env, check=True)
+            start = time.monotonic()
+            subprocess.run(command, env=env, cwd=entry["directory"], check=True)
+            elapsed = time.monotonic() - start
+            counters = dict(line.split() for line in subprocess.check_output(
+                ["ccache", "--print-stats"], env=env, text=True).splitlines())
+            results.append({"phase": label, "seconds": elapsed,
+                            "counters": {k: int(v) for k, v in counters.items()}})
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / "native-cache-probe.json").write_text(json.dumps({
+            "source": "ChatLink.cpp", "commit": os.environ.get("GITHUB_SHA"),
+            "phases": results,
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print("Isolated native cache probe: " + ", ".join(
+            f"{row['phase']}={row['counters'].get('direct_cache_hit', 0)} direct hits, "
+            f"{row['counters'].get('cache_miss', 0)} misses" for row in results))
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "snapshot":
         snapshot(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "cache-probe":
+        cache_probe(sys.argv[2])
     elif len(sys.argv) == 4 and sys.argv[1] == "dependencies":
         dependencies(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 4 and sys.argv[1] == "compile":
         sys.exit(profile(sys.argv[2:]))
     else:
-        raise SystemExit("usage: build_metrics.py snapshot WORKLOAD | dependencies WORKLOAD BUILD | compile ccache COMPILER ...")
+        raise SystemExit("usage: build_metrics.py snapshot WORKLOAD | cache-probe BUILD | dependencies WORKLOAD BUILD | compile ccache COMPILER ...")

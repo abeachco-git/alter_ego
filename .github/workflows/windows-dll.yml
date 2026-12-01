@@ -315,6 +315,9 @@ jobs:
       - name: Report native compiler cache statistics
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/build_metrics.py snapshot native
+      - name: Probe identical native compiler command in isolated cache
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
+        run: python3 tools/build_metrics.py cache-probe build-tests
       - name: Profile native compiler dependency relationships
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
         run: python3 tools/build_metrics.py dependencies native build-tests
@@ -362,6 +365,7 @@ jobs:
           path: /tmp/alter-ego-ccache-native
           key: ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Select independent Windows compiler cache
+        id: select_ucrt_cache
         if: steps.runtime_impact.outputs.required != 'false'
         run: |
           echo "CCACHE_DIR=/tmp/alter-ego-ccache-ucrt" >> "$GITHUB_ENV"
@@ -422,7 +426,7 @@ jobs:
             exit 1
           fi
       - name: Report Windows compiler cache statistics
-        if: steps.runtime_impact.outputs.required != 'false' && (always())
+        if: always() && steps.select_ucrt_cache.outcome == 'success'
         run: python3 tools/build_metrics.py snapshot ucrt
       - name: Verify distribution notices
         if: steps.runtime_impact.outputs.required != 'false'
