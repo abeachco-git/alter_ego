@@ -4393,17 +4393,23 @@ void AddonRender() {
                             if (showBday) extraLines++;
                         }
                     }
-                    float lineH = ImGui::GetTextLineHeightWithSpacing();
-                    float rowHeight = g_CompactCharList ? std::max(18.0f,lineH)
-                        : (28.0f + extraLines * lineH);
+                    const float textHeight = ImGui::GetTextLineHeight();
+                    const float lineH = ImGui::GetTextLineHeightWithSpacing();
+                    const float professionIconSize = 20.0f;
+                    const float craftingIconSize = 14.0f;
+                    const float headerHeight = g_CompactCharList ? textHeight : ImMax(textHeight, professionIconSize);
                     // Show mismatch even when no library build happens to match.
                     const bool recognizeActive=!memoryAccount.empty()&&ch.account_name==memoryAccount&&ch.name==g_CurrentCharName;
-                    if (recognizeActive) {
-                        const auto& match = GetLoggedInSavedBuildMatch(ch);
-                        if (match.show)rowHeight+=(1.f+static_cast<float>(match.warnings.size()))*lineH;
-                        if (HasLiveSpecCacheMismatch(ch))
-                            rowHeight += lineH;
-                    }
+                    const auto* activeMatch = recognizeActive ? &GetLoggedInSavedBuildMatch(ch) : nullptr;
+                    const bool specMismatch = recognizeActive && HasLiveSpecCacheMismatch(ch);
+                    const int detailLines = extraLines + (specMismatch ? 1 : 0) +
+                        (activeMatch && activeMatch->show ? 1 + static_cast<int>(activeMatch->warnings.size()) : 0);
+                    const float craftingExtra = !g_CompactCharList && g_ShowCraftingIcons && !ch.crafting.empty()
+                        ? ImMax(0.0f, craftingIconSize - textHeight) : 0.0f;
+                    const float contentHeight = headerHeight + detailLines * lineH + craftingExtra;
+                    // Preserve existing row density, growing only for larger fonts/icons.
+                    const float rowHeight = ImMax(contentHeight,
+                        (g_CompactCharList ? std::max(18.0f,lineH) : 28.0f) + detailLines * lineH);
 
                     // Profession-tinted selection highlight
                     ImVec4 selCol(profColor.x * 0.35f, profColor.y * 0.35f, profColor.z * 0.35f, 0.65f);
@@ -4525,39 +4531,41 @@ void AddonRender() {
                     // SetCursorScreenPos jumps back to the top of the card,
                     // so save the original layout position for the next row.
                     const ImVec2 nextCharacterPos = ImGui::GetCursorScreenPos();
-                    ImGui::SetCursorScreenPos(ImVec2(rMin.x + 8.0f, rMin.y));
+                    const float contentX = rMin.x + 8.0f;
+                    const float headerTop = rMin.y + ImMax(0.0f, (rMax.y - rMin.y - contentHeight) * 0.5f);
+                    const float headerCenter = headerTop + headerHeight * 0.5f;
+                    const float textTop = headerCenter - textHeight * 0.5f;
+                    ImGui::SetCursorScreenPos(ImVec2(contentX, headerTop));
                     ImGui::BeginGroup();
                     if (!g_CompactCharList) {
-                        const float iconSz = 20.0f;
+                        const float iconSz = professionIconSize;
                         uint32_t profIconId = GetProfessionIconId(ch.profession);
                         const char* profIconUrl = GetProfessionIconUrl(ch.profession);
-                        ImVec2 cpos = ImGui::GetCursorPos();
-                        float yOff = (extraLines > 0 || recognizeActive) ? 2.0f : (rowHeight - iconSz) * 0.5f;
+                        const ImVec2 iconPos(contentX, headerCenter - iconSz * 0.5f);
                         if (profIconId) {
                             if (!profIconUrl)
                                 AlterEgo::GW2API::FetchProfessionInfoAsync(ch.profession);
                             auto* tex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,profIconUrl?profIconUrl:"");
-                            ImGui::SetCursorPos(ImVec2(cpos.x, cpos.y + yOff));
+                            ImGui::SetCursorScreenPos(iconPos);
                             if (tex && tex->Resource) {
                                 ImGui::Image(tex->Resource, ImVec2(iconSz, iconSz));
                             } else {
                                 ImGui::Dummy(ImVec2(iconSz, iconSz));
                             }
                         } else {
-                            ImGui::SetCursorPos(ImVec2(cpos.x, cpos.y + yOff));
+                            ImGui::SetCursorScreenPos(iconPos);
                             ImGui::Dummy(ImVec2(iconSz, iconSz));
                         }
                         ImGui::SameLine(0, 4);
-                        float textYOff = (extraLines > 0 || recognizeActive) ? 2.0f : (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
-                        ImGui::SetCursorPosY(cpos.y + textYOff);
                     }
+                    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, textTop));
                     // First line: name + level + green dot
                     RenderProfessionCharacterName(ch.name, ch.profession);
                     ImGui::SameLine();
                     ImGui::TextColored(selected ? ImVec4(0.75f, 0.75f, 0.75f, 1.0f) : ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Lv%d", ch.level);
                     if (isLoggedIn) {
                         ImGui::SameLine();
-                        float dotY = ImGui::GetCursorScreenPos().y - 3.0f + ImGui::GetTextLineHeight() * 0.5f;
+                        const float dotY = headerCenter;
                         float dotX = ImGui::GetCursorScreenPos().x;
                         AlterEgo::UI::ActiveIndicator(ImGui::GetWindowDrawList(),
                             ImVec2(dotX + AlterEgo::UI::ActiveRadius, dotY));
@@ -4570,7 +4578,7 @@ void AddonRender() {
                         float iconR = 5.0f;
                         ImVec2 scrPos = ImGui::GetCursorScreenPos();
                         float cx = scrPos.x + iconR + 1.0f;
-                        float cy = scrPos.y + ImGui::GetTextLineHeight() * 0.5f;
+                        const float cy = headerCenter;
                         float angle = (float)ImGui::GetTime() * 3.0f; // spin speed
                         ImU32 col = IM_COL32(255, 220, 60, 220);
                         // Draw two arcs with arrowheads
@@ -4604,8 +4612,10 @@ void AddonRender() {
                         }
                         ImGui::Dummy(ImVec2(iconR * 2.0f + 2.0f, 0));
                     }
+                    if (detailLines > 0)
+                        ImGui::SetCursorScreenPos(ImVec2(contentX, headerTop + headerHeight + ImGui::GetStyle().ItemSpacing.y));
                     if (recognizeActive) {
-                        if (HasLiveSpecCacheMismatch(ch)) {
+                        if (specMismatch) {
                             ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.34f, 1.0f),
                                 "Live spec differs - refresh");
                             if (ImGui::IsItemHovered())
@@ -4613,8 +4623,8 @@ void AddonRender() {
                                     GetSpecNameForWarning(g_LiveSpecialization),
                                     GetSpecNameForWarning(ch.build_tabs[GetActiveBuildIndex(ch)].specializations[2].spec_id));
                         }
-                        if(recognizeActive){
-                            const auto& match=GetLoggedInSavedBuildMatch(ch);
+                        if(activeMatch){
+                            const auto& match=*activeMatch;
                             if(match.show){
                                 const auto color=match.full?ImVec4(.55f,.88f,.58f,1.f):
                                     match.id.empty()?ImVec4(.65f,.65f,.65f,1.f):
@@ -4637,7 +4647,7 @@ void AddonRender() {
 
                         // 1. Crafting icons (no prefix, inactive dimmed)
                         if (g_ShowCraftingIcons && !ch.crafting.empty()) {
-                            const float craftIconSz = 14.0f;
+                            const float craftIconSz = craftingIconSize;
                             for (size_t ci = 0; ci < ch.crafting.size(); ci++) {
                                 if (ci > 0) ImGui::SameLine(0, 2);
                                 const std::string& disc = ch.crafting[ci];
