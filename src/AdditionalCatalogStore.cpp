@@ -40,7 +40,8 @@ Snapshot Read(Database::Connection& db,const std::string& d,std::vector<std::str
     bool has=v.Step();while(q.Step()){
         Definition def{q.Text(0),{}};
         const auto stamp=q.Integer(1);
-        while(has&&v.Text(0)==def.id){Value field{v.Text(1),v.Integer(2),v.Text(3),{},{},v.Integer(6)};
+        size_t fieldsRead=0;
+        while(has&&v.Text(0)==def.id){if(++fieldsRead>20000)throw std::runtime_error("Stored catalog row too large");Value field{v.Text(1),v.Integer(2),v.Text(3),{},{},v.Integer(6)};
             if(!v.IsNull(4))field.number=v.Integer(4);
             if(!v.IsNull(5))field.text=v.Text(5);
             bool known=true;

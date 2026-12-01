@@ -42,6 +42,44 @@ int SeedToolMain(int argc,char** argv){
             return 0;
         }
         using namespace AlterEgo::PublicSeed;
+
+        if(argc==4&&std::string(argv[1])=="--import-db"){
+            const auto source=fs::u8path(argv[2]),root=fs::u8path(argv[3]);
+            RequireSeed(RegularSeedFile(source,MaxSeedDatabaseBytes),"Invalid import fixture");
+            fs::create_directories(root/"public-seed");
+            fs::copy_file(source,root/"public-seed"/"public.db");
+            ImportReport report;
+            const auto started=std::chrono::steady_clock::now();
+            RequireSeed(InstallSuppliedSeed(root,{},&report)==InstallResult::Installed,"Compatible seed import failed");
+            const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+            Json result=Json::object();bool qualified=true;
+            for(const auto& [key,r]:report){
+                result[key]={{"supported",r.supported},{"failed",r.failed},{"inserted",r.inserted},{"updated",r.updated},{"retained",r.retained},{"rejected",r.rejected}};
+                if(r.failed||r.rejected)qualified=false;
+            }
+            std::cout<<Json({{"seconds",elapsed},{"source_bytes",fs::file_size(source)},{"database_bytes",fs::file_size(root/"cache"/"public.db")},{"datasets",result}}).dump()<<"\n";
+            RequireSeed(qualified,"Published fixture contains rejected or failed dataset observations");
+            return 0;
+        }
+        if(argc==4&&std::string(argv[1])=="--prepare-mixed-import"){
+            using namespace AlterEgo;
+            const auto source=fs::u8path(argv[2]),root=fs::u8path(argv[3]);
+            fs::create_directories(root/"cache");const auto target=root/"cache"/"public.db";
+            RequireSeed(!fs::exists(target),"Mixed import fixture already exists");
+            Database::Connection input(source.u8string(),Database::Connection::OpenMode::ReadOnly);
+            Database::Connection db(target.u8string(),Database::Connection::OpenMode::Create);
+            input.BackupTo(db);
+            Database::Transaction tx(db);
+            db.Exec("DELETE FROM commerce_skin_items; DELETE FROM commerce_item_name_ids; DELETE FROM commerce_vendor_prices; DELETE FROM public_upgrade_items; DELETE FROM public_item_index; DELETE FROM reference_freshness WHERE dataset IN ('public_item_discovery','public_upgrades','commerce_item_map'); DELETE FROM native_item_flags WHERE item_id NOT IN (SELECT id FROM reference_items ORDER BY id LIMIT 1100); DELETE FROM reference_record_watermarks WHERE dataset='native_item_flags' AND id NOT IN (SELECT id FROM reference_items ORDER BY id LIMIT 1100); DELETE FROM reference_items WHERE id NOT IN (SELECT id FROM reference_items ORDER BY id LIMIT 1100)");
+            const auto newer=std::max(Cache::ReferenceSnapshotTime(),db.Scalar("SELECT coalesce(max(verified_at),0)+1 FROM reference_items"));
+            auto fresh=db.Prepare("UPDATE reference_items SET name='Mixed fixture newer local',verified_at=? WHERE id IN (SELECT id FROM reference_items ORDER BY id LIMIT 1000)");fresh.Bind(1,newer);fresh.Execute();
+            db.Exec("UPDATE reference_items SET verified_at=verified_at-1,name='Mixed fixture older local' WHERE id NOT IN (SELECT id FROM reference_items ORDER BY id LIMIT 1000); UPDATE reference_record_watermarks SET request_at=(SELECT verified_at FROM reference_items WHERE reference_items.id=reference_record_watermarks.id) WHERE dataset='native_item_flags'");
+            RequireSeed(input.Scalar("SELECT count(*) FROM reference_items WHERE id=4294967295")==0,"Mixed fixture local-only ID collision");
+            Cache::StoreItemSnapshot(db,Cache::ItemDataset::Details,Json::array({Json{{"id",4294967295u},{"name","Mixed fixture local-only"},{"type",""},{"flags",Json::array()}}}),newer);
+            tx.Commit();db.Verify();
+            std::cout<<"Prepared mixed cache with 1000 newer, 100 older, and one local-only item\n";
+            return 0;
+        }
         if(argc==4&&std::string(argv[1])=="--from-observations-pair"){
             BuildSeedPair(fs::u8path(argv[3]),[&](SeedBuilder& sink){ReadSeedObservations(fs::u8path(argv[2]),sink);});
             return 0;

@@ -178,6 +178,14 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         build(dest,data,additional);
         Check(Read(dest/"manifest.json")["coverage"]["geography"]["complete"]==true,"Geography seed coverage");
         Expect(dest,"SELECT count(*) FROM geography_facts",Json::parse("[[9]]"));
+        {
+            Database::Connection imported(":memory:",Database::Connection::OpenMode::Create);
+            Database::Migrate(imported,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            const auto report=ImportCompatibleSeed(imported,dest/"public.db");
+            Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,"Geography scopes imported");
+            Database::Connection original((dest/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            Check(G::Coverage(imported)==G::Coverage(original),"Geography original scope/occurrence coverage changed");
+        }
         const auto pair=root/"geography-pair";
         const auto result=Invoke(tool,{"--from-observations-pair",observationFile.u8string(),pair.u8string()});
         Check(result.code==0,result.err);
@@ -258,6 +266,33 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         auto repeat=ImportCompatibleSeed(target,output/"public.db");
         for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
             Check(repeat.at(key).inserted==0&&repeat.at(key).updated==0,std::string("Idempotent import ")+key);
+    }
+
+    // Actual old-format shape (no geography), explicit newer representation,
+    // isolated malformed fields, untrusted objects and transaction cancellation.
+    {
+        auto legacy=root/"legacy.db";fs::copy_file(output/"public.db",legacy);
+        {Sql db(legacy,true);db.Exec("DROP TABLE geography_occurrences; DROP TABLE geography_facts; DROP TABLE geography_scopes; DROP TABLE geography_expected; DROP TABLE geography_catalog;");}
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        auto report=ImportCompatibleSeed(target,legacy);
+        Check(!report.at("geography").supported&&report.at("item_details").inserted==rows.size()&&report.at("skills").inserted>0,"Legacy missing geography blocked compatible rows");
+        const auto future=root/"future.db";fs::copy_file(output/"public.db",future);
+        {Sql db(future,true);db.Exec("PRAGMA user_version=2; CREATE TABLE public_seed_dataset_revisions(dataset TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT; INSERT INTO public_seed_dataset_revisions VALUES('item_details',1),('skills',1),('traits',2),('future_catalog',1); ALTER TABLE reference_skills ADD COLUMN future_column TEXT; CREATE TABLE future_catalog(id INTEGER PRIMARY KEY) STRICT;");}
+        Database::Connection futureTarget(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(futureTarget,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        report=ImportCompatibleSeed(futureTarget,future);
+        Check(report.at("item_details").inserted==rows.size()&&report.at("skills").inserted>0&&!report.at("traits").supported&&futureTarget.Scalar("SELECT count(*) FROM reference_traits")==0,"Future dataset revision isolation");
+        {Sql db(future,true);db.Exec("CREATE VIEW hostile_seed AS SELECT * FROM reference_items;");}
+        bool hostile=false;try{ImportCompatibleSeed(futureTarget,future);}catch(const std::exception&){hostile=true;}
+        Check(hostile,"Executable seed object admitted");
+        Database::Connection interrupted(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(interrupted,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const SeedCancellation stop{[](void* p)noexcept{
+            try{return static_cast<Database::Connection*>(p)->Scalar("SELECT count(*) FROM reference_items")>0;}catch(...){return true;}
+        },&interrupted};
+        bool cancelled=false;try{ImportCompatibleSeed(interrupted,output/"public.db",stop);}catch(const std::exception&){cancelled=true;}
+        Check(cancelled&&interrupted.Scalar("SELECT count(*) FROM reference_items")==0,"Mid-import cancellation did not roll back");
     }
     Json responses=Json::object();
     auto bulk=[&](const std::string& path,const Json& index,const Json& definitions,const std::string& version="",bool batched=false){
@@ -430,20 +465,30 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     auto mislabeled=sm;mislabeled["sha256"]=fm.at("sha256");mislabeled["bytes"]=fm.at("bytes");
     Write(falseStandard/"manifest.json",mislabeled.dump());
     Check(verify(falseStandard).code!=0,"Excluded rows admitted");
-    // Both profiles must install from only the SQLite file, byte-for-byte.
+    // Both profiles must import into the current canonical SQLite schema.
     for(const auto& candidate:{full,standard}){
         const auto home=root/(std::string("install-")+candidate.filename().u8string());
         fs::create_directories(home/"public-seed");
         fs::copy_file(candidate/"public.db",home/"public-seed"/"public.db");
-        const auto sourceHash=IndependentHash(cmake,candidate/"public.db",root);
-        Check(InstallSuppliedSeed(home)==InstallResult::Installed,"Standalone first-install adoption");
+        ImportReport report;
+        Check(InstallSuppliedSeed(home,{},&report)==InstallResult::Installed,"Compatible first-install import");
         const auto installed=home/"cache"/"public.db";
-        Check(IndependentHash(cmake,installed,root)==sourceHash,"Installed seed bytes or timestamps changed");
+        {
+            Sql input(candidate/"public.db"),target(installed);
+            Check(input.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id")==target.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id"),"Imported item identity or timestamp changed");
+            Check(input.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id")==target.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id"),"Imported record stamps changed");
+            Check(input.Rows("SELECT count(*) FROM public_additional_definitions")==target.Rows("SELECT count(*) FROM public_additional_definitions"),"Profile content changed");
+        }
         Check(!fs::exists(home/"public-seed")&&!fs::exists(home/"cache"/"public-seed-retained"),"Unexpected retained copy or sidecar");
+        // Import an older complete seed into a populated cache, preserving
+        // newer local observations and independently learned local-only data.
+        {Sql target(installed,true);target.Exec("UPDATE reference_items SET name='Local newest',verified_at="+std::to_string(stamp+100000)+" WHERE id=1; UPDATE reference_record_watermarks SET request_at="+std::to_string(stamp+100000)+" WHERE dataset='native_item_flags' AND id=1; INSERT INTO item_name_aliases VALUES('Local alias',1); INSERT INTO public_reference_failures VALUES('items',2,"+std::to_string(stamp-1)+");");}
         fs::create_directories(home/"public-seed");
         fs::copy_file(full/"public.db",home/"public-seed"/"public.db");
-        Check(InstallSuppliedSeed(home)==InstallResult::Existing&&IndependentHash(cmake,installed,root)==sourceHash,"Existing cache overwritten");
-        Check(fs::exists(home/"public-seed"/"public.db"),"Unused supplied seed consumed");
+        Check(InstallSuppliedSeed(home,{},&report)==InstallResult::Installed,"Existing cache compatible import");
+        {Sql target(installed);Check(target.Rows("SELECT name,verified_at FROM reference_items WHERE id=1")==Json::array({Json::array({"Local newest",stamp+100000})}),"Newer item overwritten");
+         Check(target.Rows("SELECT count(*) FROM item_name_aliases")==Json::parse("[[1]]")&&target.Rows("SELECT count(*) FROM public_reference_failures")==Json::parse("[[1]]"),"Local alias or retry erased");}
+        Check(!fs::exists(home/"public-seed"/"public.db"),"Processed seed retained");
         Database::Connection db(installed.u8string(),Database::Connection::OpenMode::Existing,{},Database::Connection::JournalMode::Wal,Database::Connection::SyncMode::Normal);
         db.Verify();
     }

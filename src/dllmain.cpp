@@ -2826,9 +2826,9 @@ void AddonLoad(AddonAPI_t* aApi) {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
     if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
-    // Adopt the standalone seed before the normal owner opens the cache.
-    if(const auto* seed=AlterEgo::PublicCatalog::InstallInitialPublicSeed(maintenanceRoot))
-        APIDefs->Log(LOGL_INFO,"AlterEgo",seed);
+    // Merge an explicitly supplied seed before the normal owner opens the cache.
+    const auto seed=AlterEgo::PublicCatalog::InstallInitialPublicSeed(maintenanceRoot);
+    if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))

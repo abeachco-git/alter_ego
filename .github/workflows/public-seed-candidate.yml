@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Install host seed transport
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config strace
       - name: Classify actual seed and Data Core dependency impact
         id: impact
         env:
@@ -71,7 +71,7 @@ jobs:
             "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/public-seed-v1" \
             -o compatibility-check/release.json
           python3 - <<'PY'
-          import hashlib, json, pathlib, shutil, subprocess, zipfile
+          import hashlib, json, pathlib, shutil, subprocess, zipfile, sqlite3, time
           root = pathlib.Path("compatibility-check")
           release = json.loads((root / "release.json").read_text())
           assert release["tag_name"] == "public-seed-v1"
@@ -93,8 +93,58 @@ jobs:
                   assert 0 < entries[0].file_size <= 256*1024*1024
                   with z.open(entries[0]) as source, target.open("xb") as dest:
                       shutil.copyfileobj(source, dest)
-              subprocess.run(["seed-build/ae_public_seed_items", "--verify-db", str(target)], check=True)
-              print(f"Verified {profile}: asset {asset['id']}, archive {digest}, database {target.stat().st_size} bytes", flush=True)
+              print(f"Published fixture {profile}: asset {asset['id']}, archive {digest}, database {target.stat().st_size} bytes", flush=True)
+              tool = "seed-build/ae_public_seed_items"
+              clean, mixed = root / f"{profile}-clean", root / f"{profile}-mixed"
+              def measured(label, home):
+                  out = root / f"{profile}-{label}.json"
+                  metrics = root / f"{profile}-{label}.time"
+                  peak_stage = 0
+                  with out.open("w") as stream:
+                      proc = subprocess.Popen(["/usr/bin/time", "-v", "-o", str(metrics), tool, "--import-db", str(target), str(home)], stdout=stream)
+                      while proc.poll() is None:
+                          paths = list(home.glob("public-seed/public.db")) + list(home.glob("cache/.ae-install-seed-*/*")) + list(home.glob("cache/public.db-*"))
+                          sizes = []
+                          for path in paths:
+                              try: sizes.append(path.stat().st_size)
+                              except FileNotFoundError: pass
+                          peak_stage = max(peak_stage, sum(sizes))
+                          time.sleep(0.05)
+                      assert proc.returncode == 0, f"{profile}/{label} import failed: {out.read_text()}"
+                  result = json.loads(out.read_text())
+                  rss = next(line.split(":")[-1].strip() for line in metrics.read_text().splitlines() if "Maximum resident set size" in line)
+                  print(f"IMPORT {profile}/{label}: {result['seconds']:.3f}s peak_RSS_KiB={rss} sampled_temporary_bytes={peak_stage} final_DB_bytes={result['database_bytes']}", flush=True)
+                  print(json.dumps(result["datasets"], sort_keys=True), flush=True)
+                  return result
+              first = measured("first", clean)
+              repeated = measured("repeat", clean)
+              assert repeated["datasets"]["item_details"]["inserted"] == repeated["datasets"]["item_details"]["updated"] == 0
+              source_db = sqlite3.connect(str(target))
+              installed = sqlite3.connect(str(clean / "cache/public.db"))
+              for table in ("reference_items","reference_skills","reference_traits","reference_specializations","reference_itemstats","reference_dyes","achievement_definitions","achievement_names","skins","native_currencies","public_pets","public_legends","public_professions","public_vault_objectives","public_additional_definitions","public_additional_values"):
+                  before = source_db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                  after = installed.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                  assert before == after, (profile, table, before, after)
+              expected_items = source_db.execute("SELECT count(*) FROM reference_items").fetchone()[0]
+              assert expected_items > 1100 and first["datasets"]["item_details"]["inserted"] == expected_items
+              assert source_db.execute("SELECT id,verified_at FROM reference_items ORDER BY id").fetchall() == installed.execute("SELECT id,verified_at FROM reference_items ORDER BY id").fetchall(), "Item acquisition timestamps changed"
+              assert source_db.execute("SELECT dataset,id,request_at FROM reference_record_watermarks ORDER BY dataset,id").fetchall() == installed.execute("SELECT dataset,id,request_at FROM reference_record_watermarks ORDER BY dataset,id").fetchall(), "Record timestamps changed"
+              source_db.close(); installed.close()
+              subprocess.run([tool, "--prepare-mixed-import", str(clean / "cache/public.db"), str(mixed)], check=True)
+              mixture = measured("mixed", mixed)
+              item = mixture["datasets"]["item_details"]
+              assert item["inserted"] == expected_items - 1100 and item["updated"] == 100 and item["retained"] == 1000, (profile, item)
+              with sqlite3.connect(str(mixed / "cache/public.db")) as db:
+                  assert db.execute("SELECT count(*) FROM reference_items").fetchone()[0] == expected_items + 1
+                  assert db.execute("SELECT count(*) FROM reference_items WHERE name='Mixed fixture newer local'").fetchone()[0] == 1000
+                  assert db.execute("SELECT count(*) FROM reference_items WHERE name='Mixed fixture local-only'").fetchone()[0] == 1
+              # Independent syscall oracle: the import must not perform any
+              # networking. Trace a complete repeat import, not acquisition.
+              trace = root / f"{profile}-network.trace"
+              subprocess.run(["strace", "-f", "-e", "trace=network", "-o", str(trace), tool, "--import-db", str(target), str(clean)], check=True, stdout=subprocess.DEVNULL)
+              network = [line for line in trace.read_text().splitlines() if "(" in line and ("socket(" in line or "connect(" in line or "sendto(" in line or "sendmsg(" in line or "recvfrom(" in line or "recvmsg(" in line)]
+              assert not network, network[:10]
+              print(f"Verified {profile}: exact mixed-freshness counts, retained acquisition stamps, zero network syscalls", flush=True)
           PY
       # An explicitly authorized push may opt in via the [public-seed-live] commit marker.
       # Live scans use the native-only seed regression gate before acquisition.

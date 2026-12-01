@@ -389,18 +389,26 @@ ItemImportReport ImportGroups(Database::Connection& source,Database::Connection&
     const auto total=source.Scalar("SELECT (SELECT count(*) FROM achievement_groups)+(SELECT count(*) FROM achievement_categories)");
     if(!total)return report;
     RequireSeed(total<=static_cast<int64_t>(MaxItems),"Group row bound");
-    // A legacy partial group projection has no persisted source stamp.
-    // Do not invent an observation timestamp or claim complete membership.
-    if(!ValidStamp(at,(Cache::ReferenceSnapshotTime()+60000000)/1000000)){report.rejected=static_cast<size_t>(total);return report;}
-    if(local>=at){report.retained=static_cast<size_t>(total);return report;}
-    cancel.Checkpoint();VerifyStoredGroupRows(source,true);
+    // Legacy partial group snapshots have no persisted acquisition stamp.
+    // Keep their qualified missing identities without inventing one, but
+    // never splice unknown-age membership into a complete local snapshot.
+    const auto maximum=(Cache::ReferenceSnapshotTime()+60000000)/1000000;
+    if(at<0||at>maximum){report.rejected=static_cast<size_t>(total);return report;}
+    if(local&&(at<=local)){report.retained=static_cast<size_t>(total);return report;}
+    cancel.Checkpoint();VerifyStoredGroupRows(source,at>0);
     auto rows=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Groups,at);
-    // The newer complete hierarchy wins on overlapping identities. Keep
-    // unrelated historical members, but never claim unresolved membership.
     auto prior=Cache::ReadCatalogRows(dest,Cache::AchievementDataset::Groups,local);
-    const bool localWins=!local; // legacy partial snapshots have unknown age
+    const bool localWins=!local;
     auto merged=AchievementNames::MergeGroupProjection(prior,rows,localWins);
-    bool complete=true;
+    bool complete=at>0;
+    if(localWins&&complete){
+        // An unknown-age conflicting local membership cannot establish a
+        // single verified hierarchy merely because the seed was complete.
+        for(const auto& g:rows.at("groups"))for(const auto& p:prior.at("groups"))
+            if(g.at("id")==p.at("id")&&g!=p)complete=false;
+        for(const auto& [id,row]:rows.at("categories").items())
+            if(prior.at("categories").contains(id)&&prior.at("categories").at(id)!=row)complete=false;
+    }
     for(const auto& group:merged.at("groups"))for(const auto& id:group.at("categories"))
         if(!merged.at("categories").contains(std::to_string(AchievementNames::Id(id))))complete=false;
     for(const auto& group:rows.at("groups")){
@@ -411,7 +419,8 @@ ItemImportReport ImportGroups(Database::Connection& source,Database::Connection&
         (void)row;
         if(!prior.at("categories").contains(id))++report.inserted;else if(localWins)++report.retained;else ++report.updated;
     }
-    Cache::StoreGroupObservation(dest,merged,at,complete,false);
+    if(complete)Cache::StoreGroupObservation(dest,merged,at,true,false);
+    else Cache::WriteCatalogRows(dest,Cache::AchievementDataset::Groups,merged);
     return report;
 }
 ItemImportReport ImportAdditional(Database::Connection& source,Database::Connection& dest,const std::string& key,const SeedCancellation& cancel){
@@ -518,7 +527,7 @@ ItemImportReport ImportSmall(Database::Connection& source,Database::Connection& 
         uint32_t id=0;int64_t at=0;Json row,skills=Json::array();
         try{
             id=PublicCatalog::Id(Json(rows.Integer(0)));
-            at=RecordStamp(stamps,watermark,id);RequireSeed(ValidStamp(at,maximum),"Invalid small catalogue timestamp");
+            at=RecordStamp(stamps,watermark,id);RequireSeed(at>=1000000&&ValidStamp(at,maximum),"Invalid small catalogue timestamp");
             if(kind==SmallKind::Currency){
                 RequireSeed(rows.Integer(5)==1,"Unqualified currency icon state");
                 row={{"id",id},{"name",rows.Text(1)},{"description",rows.Text(2)},{"order",rows.Integer(3)},{"icon",rows.Text(4)}};
@@ -592,7 +601,8 @@ std::set<uint32_t> InvalidOwnedOrdinals(Database::Connection& source,const char*
     std::set<uint32_t> bad;
     auto q=source.Prepare((std::string("SELECT ")+owner+" FROM "+table+" GROUP BY "+group+
         " HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>"+std::to_string(bound)).c_str());
-    while(q.Step())bad.insert(Cache::ReferenceId(Json(q.Integer(0))));return bad;
+    while(q.Step())bad.insert(Cache::ReferenceId(Json(q.Integer(0))));
+    return bad;
 }
 ItemImportReport ImportSkins(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel){
     ItemImportReport report;
@@ -736,9 +746,9 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         destination.Exec("SAVEPOINT seed_dataset");
         try{report[key]=import();destination.Exec("RELEASE seed_dataset");}
         catch(const Database::Error&){throw;}
-        catch(const std::runtime_error&){cancel.Checkpoint();destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].rejected=1;}
-        catch(const Json::exception&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].rejected=1;}
-        catch(const std::logic_error&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].rejected=1;}
+        catch(const std::runtime_error&){cancel.Checkpoint();destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
+        catch(const Json::exception&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
+        catch(const std::logic_error&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
     };
     run("item_details",[&]{return ImportItems(source,destination,cancel);});
     if(!itemsOnly){
@@ -768,6 +778,18 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         &&DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during import");
     read.Commit();cancel.Checkpoint();write.Commit();return report;
 }
+}
+std::string DescribeImport(const ImportReport& report){
+    size_t supported=0,skipped=0,failed=0,inserted=0,updated=0,retained=0,rejected=0;
+    for(const auto& [key,row]:report){
+        // Index coverage is a separate snapshot, not another item record.
+        if(key!="item_coverage"){inserted+=row.inserted;updated+=row.updated;retained+=row.retained;rejected+=row.rejected;}
+        if(row.failed)++failed;else if(row.supported)++supported;else ++skipped;
+    }
+    return "Public seed: "+std::to_string(supported)+" compatible datasets, "+std::to_string(skipped)+
+        " unsupported, "+std::to_string(failed)+" failed; "+std::to_string(inserted)+" inserted, "+
+        std::to_string(updated)+" updated, "+std::to_string(retained)+" retained, "+
+        std::to_string(rejected)+" rejected. Original source freshness applies.";
 }
 ImportReport ImportCompatibleSeed(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
     return ImportSession(destination,stagedSource,cancel,false);
