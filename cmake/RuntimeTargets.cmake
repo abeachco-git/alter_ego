@@ -92,6 +92,7 @@ add_custom_command(
 # Source files
 set(SOURCES
     src/dllmain.cpp
+    src/CharacterCoordination.cpp
     src/AchievementView.cpp
     src/AchievementRuntime.cpp
     src/SharedPresentation.cpp
@@ -110,11 +111,14 @@ set(SOURCES
     "${EMBEDDED_ICONS_RC}"
     src/Clears.cpp
     src/GW2API.cpp
+    src/GW2APIMetadata.cpp
+    src/GW2APILibrary.cpp
     src/FontManager.cpp
     src/IconManager.cpp
     src/HttpClient.cpp
     src/ArenaNetTransport.cpp
     src/NativeAccounts.cpp
+    src/NativeAccountCredentials.cpp
     src/InventoryView.cpp
     src/CharacterDetailView.cpp
     src/StatisticsView.cpp

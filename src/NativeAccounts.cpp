@@ -30,7 +30,7 @@
 #include "RefreshProgress.h"
 #include "ChatLink.h"
 #include <windows.h>
-#include <wincred.h>
+#include "NativeAccountCredentials.h"
 #include <shellapi.h>
 #include <atomic>
 #include <chrono>
@@ -41,6 +41,10 @@
 
 namespace AlterEgo::NativeAccounts {
 namespace {
+using CredentialStore::ReadKey;
+using CredentialStore::Key;
+using CredentialStore::DeleteKey;
+using CredentialStore::SaveKey;
 using namespace NativeInventory;
 using InventorySource::Account;
 using InventorySource::ReadModel;
@@ -138,7 +142,6 @@ void ClearProgress(){
     std::lock_guard<std::mutex> lock(viewMutex);liveScopes.clear();processedScopes=0;activeScope.clear();activeScopeKey.reset();pendingScopeKey.reset();progressEpoch=0;
 }
 const std::vector<std::string> recommended={"account","characters","inventories","builds","progression","unlocks","wallet","guilds","tradingpost"};
-std::string Target(const std::string& id){return "AlterEgo/GW2/"+id;}
 bool ValidGuid(const std::string& s){
     if(s.size()!=36)return false;
     for(size_t i=0;i<s.size();++i)if(i==8||i==13||i==18||i==23){if(s[i]!='-')return false;}
@@ -151,30 +154,6 @@ struct Secret {
     ~Secret(){if(!value.empty())SecureZeroMemory(&value[0],value.size());}
     Secret(const Secret&)=delete;Secret& operator=(const Secret&)=delete;
 };
-std::string ReadKey(const std::string& id){
-    PCREDENTIALA cred=nullptr;
-    if(!CredReadA(Target(id).c_str(),CRED_TYPE_GENERIC,0,&cred)){
-        if(GetLastError()==ERROR_NOT_FOUND)return {};
-        throw std::runtime_error("Credential Manager read failed");
-    }
-    const auto release=[&]{if(cred->CredentialBlob&&cred->CredentialBlobSize)SecureZeroMemory(cred->CredentialBlob,cred->CredentialBlobSize);CredFree(cred);};
-    try{
-        if(!cred->CredentialBlob||!cred->CredentialBlobSize)throw std::runtime_error("Invalid stored credential");
-        std::string result(reinterpret_cast<const char*>(cred->CredentialBlob),cred->CredentialBlobSize);
-        release();return result;
-    }catch(...){release();throw;}
-}
-std::string Key(const std::string& id){
-    try{return ReadKey(id);}catch(...){return {};}
-}
-bool DeleteKey(const std::string& id){
-    return CredDeleteA(Target(id).c_str(),CRED_TYPE_GENERIC,0)!=FALSE||GetLastError()==ERROR_NOT_FOUND;
-}
-bool SaveKey(const std::string& id,const std::string& key){
-    std::string target=Target(id);CREDENTIALA cred{};cred.Type=CRED_TYPE_GENERIC;cred.TargetName=&target[0];
-    cred.CredentialBlobSize=static_cast<DWORD>(key.size());cred.CredentialBlob=reinterpret_cast<LPBYTE>(const_cast<char*>(key.data()));
-    cred.Persist=CRED_PERSIST_LOCAL_MACHINE;return CredWriteA(&cred,0)!=FALSE;
-}
 std::filesystem::path AccountPath(){return Storage::Paths(root).Accounts();}
 std::shared_ptr<const CharacterLoadout::Projection> PreferenceSnapshot(){
     std::lock_guard<std::mutex> lock(viewMutex);return loadoutPreferences;
