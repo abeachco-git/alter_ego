@@ -82,3 +82,10 @@ The public seed executable and synthetic regression must not compile the five ru
 ### Approved consumer-specific CMake isolation
 
 Separate Windows runtime source registration, native runtime tests and host seed targets into explicit build modules. Admit only known opposite-consumer build modules for skip decisions, requiring actual base/head CMake configure-input evidence plus compiler dependencies (both seed configurations; Windows and native runtime). Shared or unknown build definitions, missing evidence and forced verification remain conservative. No runtime feature, schema, live seed acquisition, publication or main changes. Exact verification and matching DLL delivery remain required.
+
+## Build Efficiency and Maintainability
+
+- [ ] **Package A — Compiler-cache optimization and instrumentation (approved, active):** trial independent workload caches, collect cold/warm and localized rebuild evidence, validate dependency isolation and exact-commit gates. Final cache sizing, diagnostic scenario results, Package B prioritization and applicable verified DLL delivery remain acceptance requirements.
+- [ ] **Package B — Header isolation and implementation extraction (proposed, unapproved):** prioritize measured compiler dependency fan-out, cost and modification frequency after A review.
+- [ ] **Package C — Targeted translation-unit decomposition (proposed, unapproved):** dependent on measured evidence and B outcomes.
+- [ ] **Package D — CI execution efficiency (proposed, unapproved):** broader orchestration/setup efficiency; preserve all gates.

@@ -2,6 +2,10 @@ name: Public seed candidate (non-publishing)
 on:
   workflow_dispatch:
     inputs:
+      profile_compile:
+        description: 'Opt-in per-compiler timing and cache diagnostics'
+        type: boolean
+        default: false
       live_scan:
         description: Scan public ArenaNet endpoints (no release publication)
         type: boolean
@@ -20,13 +24,18 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      CCACHE_DIR: /tmp/alter-ego-ccache-seed
+      CCACHE_MAXSIZE: 512M
+      CCACHE_COMPILERCHECK: content
+      AE_PROFILE_COMPILE: ${{ inputs.profile_compile || false }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Install host seed transport
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config strace
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config strace ccache
       - name: Classify actual seed and Data Core dependency impact
         id: impact
         env:
@@ -42,14 +51,59 @@ jobs:
       - name: Verify public-only dependency closure
         if: steps.impact.outputs.required != 'false'
         run: python3 tools/classify_seed_dependencies.py --verify-seed-graph
-      - name: Build portable generator
+      - name: Restore seed compiler cache
+        if: steps.impact.outputs.required != 'false'
+        uses: actions/cache/restore@v5
+        with:
+          path: /tmp/alter-ego-ccache-seed
+          key: ae-ccache-v2-seed-${{ runner.os }}-${{ runner.arch }}-ubuntu-latest-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ae-ccache-v2-seed-${{ runner.os }}-${{ runner.arch }}-ubuntu-latest-
+      - name: Initialize seed compiler cache statistics
         if: steps.impact.outputs.required != 'false'
         run: |
-          cmake -S tests -B seed-build -DCMAKE_BUILD_TYPE=Release -DAE_SEED_LIVE_HTTP=ON -DAE_SEED_ONLY=ON
-          cmake --build seed-build --target ae_public_seed_items ae_public_seed_regression --parallel 2
+          g++ --version
+          cmake --version
+          ccache --version
+          nproc
+          free -m
+          ccache --zero-stats
+      - name: Configure portable generator
+        if: steps.impact.outputs.required != 'false'
+        env:
+          AE_PROFILE_WORKLOAD: seed
+        run: |
+          launcher=ccache
+          if [ "$AE_PROFILE_COMPILE" = true ]; then
+            launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
+          fi
+          cmake -S tests -B seed-build -DCMAKE_BUILD_TYPE=Release -DAE_SEED_LIVE_HTTP=ON -DAE_SEED_ONLY=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"
+      - name: Build portable generator
+        if: steps.impact.outputs.required != 'false'
+        env:
+          AE_PROFILE_WORKLOAD: seed
+        run: cmake --build seed-build --target ae_public_seed_items ae_public_seed_regression --parallel 2
+      - name: Report seed compiler cache statistics
+        if: steps.impact.outputs.required != 'false'
+        run: python3 tools/build_metrics.py snapshot seed
       - name: Validate synthetic seed
         if: steps.impact.outputs.required != 'false'
         run: ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
+      - name: Save seed compiler cache
+        if: steps.impact.outputs.required != 'false'
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: /tmp/alter-ego-ccache-seed
+          key: ae-ccache-v2-seed-${{ runner.os }}-${{ runner.arch }}-ubuntu-latest-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload bounded build measurements
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Build-Metrics-Seed
+          path: build-metrics/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Measure bounded native geography projection
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[geography-sample]')
         run: |

@@ -60,3 +60,7 @@ Fixed raid modifier IDs 9300001/9300002 are 32x32 RGBA PNGs retained during manu
 The seed-only graph compiles the public/shared Data Core only. The runtime-only companion archive contains settings, registry, saved library, account cache and market persistence; it is not configured by `AE_SEED_ONLY`. `python3 tools/classify_seed_dependencies.py --verify-seed-graph` checks actual offline and HTTP-enabled compiler closures for accidental private-owner inputs.
 
 The native seed target configuration is `cmake/SeedTargets.cmake`; DLL source registration belongs in `cmake/RuntimeTargets.cmake`, runtime regression registration in `cmake/RuntimeTests.cmake`. CMake file-API configure inputs are included in both revisions' dependency closures, so an accidentally consumed opposite-consumer module cannot be skipped.
+
+### Build measurements
+
+`tools/build_metrics.py snapshot WORKLOAD` saves numeric CCache counters and prints the human-readable summary. Its optional `compile ccache COMPILER ...` launcher records elapsed time, peak child RSS and available counter names under `build-metrics/translation-units/`. Normal builds use direct CCache; see the regression guide for disposable-cache commands. Do not commit generated measurements.
