@@ -4,6 +4,7 @@
 #include "../src/ArtworkRequest.h"
 #include <cassert>
 #include <map>
+#include <set>
 using namespace AlterEgo::AchievementNames;
 
 template<class F> static bool rejects(F f) {
@@ -104,6 +105,17 @@ int case_achievement_names(int,char**) {
     auto missing=DecodeStored(EncodeObservation(ParseApi(sparse),sparse));
     assert(!missing.rewards&&!missing.point_cap&&!missing.locked_text);
     namespace AP=AlterEgo::AchievementPresentation;
+    unsigned offered=0;
+    std::set<std::string> chipIds;
+    for(const auto& option:AP::FilterOptions){
+        assert(option.flag && (option.flag&(option.flag-1))==0 && !(offered&option.flag));
+        assert(*option.id && *option.label && chipIds.insert(option.id).second);
+        offered|=option.flag;
+    }
+    assert(offered==AP::AllFilters);
+    unsigned selected=AP::Mastery|AP::Item|AP::Locked;
+    selected&=~AP::FilterOptions[2].flag;
+    assert(selected==(AP::Item|AP::Locked));
     auto ordinary=disk;ordinary.flags.clear();
     AP::Progress evidence;evidence.done=false;evidence.current=1;
     auto points=AP::Calculate(ordinary,evidence);

@@ -3271,7 +3271,32 @@ static void RenderAchievements() {
     const int64_t resetEpoch=std::chrono::duration_cast<std::chrono::seconds>(CalcLastDailyReset(std::chrono::system_clock::now()).time_since_epoch()).count();
     g_Achievements.PollBrowser(GetEffectiveAccountName,g_AchView.selectedCatId,resetEpoch);
 
-    AlterEgo::UI::SearchField("achievements", "Search achievements...", g_AchView.search);
+    namespace AP=AlterEgo::AchievementPresentation;
+    AlterEgo::UI::SearchToolbar("achievements", "Search achievements...", g_AchView.search,
+        [] {
+            AlterEgo::UI::FilterChips chips;
+            for(const auto& option:AP::FilterOptions){
+                if(g_AchView.detailFilters&option.flag)
+                    chips.push_back({option.id,option.label,[flag=option.flag]{
+                        g_AchView.detailFilters&=~flag;
+                        SaveAchTrackerState();
+                    }});
+            }
+            return chips;
+        },
+        [] {
+            for(const auto& option:AP::FilterOptions){
+                ImGui::PushID(option.id);
+                bool selected=(g_AchView.detailFilters&option.flag)!=0;
+                if(ImGui::Checkbox(option.label,&selected)){
+                    if(selected)g_AchView.detailFilters|=option.flag;
+                    else g_AchView.detailFilters&=~option.flag;
+                    SaveAchTrackerState();
+                }
+                ImGui::PopID();
+            }
+        },
+        [] {g_AchView.detailFilters=0;SaveAchTrackerState();});
 
     if(!g_Achievements.GroupsFetched())return;
     g_Achievements.ObserveBrowserSelection(GetEffectiveAccountName,GetAchievementCacheAccount,g_AchView.selectedCatId,AlterEgo::Search::Words(g_AchView.search).empty());
@@ -5656,7 +5681,7 @@ void AddonRender() {
                     ToggleVaultHideComplete();
                     chosen = true;
                 }
-                if (ImGui::MenuItem("Show Objective Assistance", nullptr, ShowVaultAssistance())) {
+                if (ImGui::MenuItem("Hide Objective Assistance", nullptr, !ShowVaultAssistance())) {
                     ToggleVaultAssistance();
                     chosen = true;
                 }
@@ -5677,11 +5702,11 @@ void AddonRender() {
                     ToggleClearsHideComplete();
                     chosen = true;
                 }
-                if (ImGui::MenuItem("Show Fractal Next Resets", nullptr, ShowFractalNextResets())) {
+                if (ImGui::MenuItem("Hide Fractal Next Resets", nullptr, !ShowFractalNextResets())) {
                     ToggleFractalNextResets();
                     chosen = true;
                 }
-                if(ImGui::MenuItem("Show Raid Bounty Next Reset",nullptr,ShowBountyNextReset())){ToggleBountyNextReset();chosen=true;}
+                if(ImGui::MenuItem("Hide Raid Bounty Next Reset",nullptr,!ShowBountyNextReset())){ToggleBountyNextReset();chosen=true;}
                 ImGui::Separator();
                 bool layoutHovered=false;
                 chosen=RenderCompletionLayoutMenu(false,layoutHovered)||chosen;
@@ -5704,21 +5729,6 @@ void AddonRender() {
                     g_AchView.hideCompletedCats = !g_AchView.hideCompletedCats;
                     SaveAchTrackerState();
                     chosen = true;
-                }
-                ImGui::Separator();
-                using namespace AlterEgo::AchievementPresentation;
-                const std::pair<unsigned,const char*> filters[]={
-                    {Incomplete,"Incomplete"},{InProgress,"In progress"},{Mastery,"Awards mastery points"},
-                    {Title,"Awards a title"},{Item,"Awards items"},{Repeatable,"Repeatable"},
-                    {Locked,"Locked"},{RemainingAP,"Has remaining AP"}
-                };
-                for(const auto& [flag,label]:filters){
-                    if(ImGui::MenuItem(label,nullptr,(g_AchView.detailFilters&flag)!=0)){
-                        g_AchView.detailFilters^=flag;SaveAchTrackerState();chosen=true;
-                    }
-                }
-                if(g_AchView.detailFilters&&ImGui::MenuItem("Clear achievement filters")){
-                    g_AchView.detailFilters=0;SaveAchTrackerState();chosen=true;
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Refresh Achievement Definitions", nullptr, false, !g_Achievements.NameIndexFetching().load())) {

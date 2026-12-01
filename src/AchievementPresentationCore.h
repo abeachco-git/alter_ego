@@ -52,6 +52,14 @@ enum Filter : unsigned {
     Repeatable=1u<<5,Locked=1u<<6,RemainingAP=1u<<7
 };
 inline constexpr unsigned AllFilters=(1u<<8)-1;
+// Stable chip identity and popup labels share the existing AND-mask semantics.
+struct FilterOption {unsigned flag;const char* id;const char* label;};
+inline constexpr FilterOption FilterOptions[]={
+    {Incomplete,"incomplete","Incomplete"},{InProgress,"in_progress","In progress"},
+    {Mastery,"mastery","Awards mastery points"},{Title,"title","Awards a title"},
+    {Item,"item","Awards items"},{Repeatable,"repeatable","Repeatable"},
+    {Locked,"locked","Locked"},{RemainingAP,"remaining_ap","Has remaining AP"}
+};
 inline bool HasReward(const AchievementDefinitions::Definition& d,const char* type){
     if(!d.rewards)return false;
     return std::any_of(d.rewards->begin(),d.rewards->end(),[&](const auto& r){return r.type==type;});
