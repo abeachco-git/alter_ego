@@ -64,6 +64,8 @@ inline bool Less(const Row& a,const Row& b,int col,bool asc){
         const auto av=Value(a,col),bv=Value(b,col);
         if(av.has_value()!=bv.has_value())return av.has_value();
         if(av&&*av!=*bv)return asc?*av<*bv:*av>*bv;
+        // Within the same calendar day retain the reported creation timestamp order.
+        if(col==Age&&av&&a.created!=b.created)return asc?a.created>b.created:a.created<b.created;
     }
     return IdentityLess(a,b);
 }

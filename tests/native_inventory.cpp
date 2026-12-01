@@ -980,6 +980,8 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(S::Ordered(rows,S::Deaths,true).front()->account=="A");
         assert(S::Ordered(rows,S::Deaths,false).back()->name=="Missing");
         assert(S::Ordered(rows,S::Deaths,true).back()->name=="Missing");
+        a.created="2020-01-01T02:00:00Z";b.created="2020-01-01T01:00:00Z";
+        assert(S::Less(b,a,S::Age,false)&&S::Less(a,b,S::Age,true));
         a.seconds=0;assert(!S::Rate(a));assert(!S::Rate(unknown));
     }
     RefreshProgress::Counts scopeProgress;

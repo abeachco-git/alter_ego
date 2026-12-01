@@ -97,8 +97,9 @@ void Render(const std::vector<Row>& rows,size_t unknownAccounts,bool all,int& ex
     ImGui::TextWrapped("Cached current roster: %zu of %zu characters with verified details; %zu with crafting data.",t.known,t.count,report.craftKnown);
     if(unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",unknownAccounts);
     ImGui::TextWrapped("Totals exclude deleted characters and unknown data. Login is locally observed.");
+    if(rows.empty())ImGui::TextDisabled("No verified roster entries are available in this scope.");
     if(Section(0,"Overview",expanded,a)&&ImGui::BeginTable("##overview",2,TableFlags)){
-        Pair("Characters",Count(t.count));Pair("Level 80",t.known?Count(t.level80):"Unknown");Pair("Reported playtime",Hours(t.playCount?t.seconds:-1));
+        Pair("Known roster characters",Count(t.count));Pair("Level 80",t.known?Count(t.level80):"Unknown");Pair("Reported playtime",Hours(t.playCount?t.seconds:-1));
         Pair("Reported deaths",Count(t.deathCount?t.deaths:-1));Pair("Average age",t.ageCount?Decimal(double(t.ageDays)/t.ageCount/365.2425)+"y":"Unknown");Pair("Deaths per hour",RateText(t.Rate()));ImGui::EndTable();
     }
     if(Section(1,"Upcoming Birthdays",expanded,a)){

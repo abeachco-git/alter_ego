@@ -3507,6 +3507,15 @@ static void RenderCharacterRosterBlankContext(){
     }
 }
 
+// Shared completion state for any page hosting the roster refresh action.
+template<class Inspection> static void SyncCharacterRosterRefresh(const Inspection& roster,int64_t now){
+    if(g_RefreshListFetching&&roster.status!=AlterEgo::FetchStatus::InProgress){
+        g_RefreshListFetching=false;g_RefreshListFinished=now;
+        g_RefreshListFailed=roster.status!=AlterEgo::FetchStatus::Success;
+        g_RefreshListNotice=roster.message;
+    }
+}
+
 static void RenderCharactersStatusRow() {
     const auto charsSnapshot=AlterEgo::GW2API::GetCharacters();
     const auto& chars=*charsSnapshot;
@@ -3517,11 +3526,7 @@ static void RenderCharactersStatusRow() {
     const auto demand=S::Visible(g_SelectedTab);
     const auto roster=AlterEgo::GW2API::InspectRosterRefresh();
     const auto now=AlterEgo::CharacterActivity::Now();
-    if(g_RefreshListFetching&&roster.status!=AlterEgo::FetchStatus::InProgress){
-        g_RefreshListFetching=false;g_RefreshListFinished=now;
-        g_RefreshListFailed=roster.status!=AlterEgo::FetchStatus::Success;
-        g_RefreshListNotice=roster.message;
-    }
+    SyncCharacterRosterRefresh(roster,now);
     // Keep an open selection stable; roster results never open the picker.
     const bool pickerPending=g_RefreshListFetching||ImGui::IsPopupOpen("Select Characters to Refresh");
     std::vector<AlterEgo::CharacterIdentity::Address> due;
@@ -4023,6 +4028,8 @@ static void RenderStatisticsPage(){
     const auto accounts=NativeAccounts::Linked();
     const auto today=C::LocalToday();
     const auto now=CharacterActivity::Now();
+    const auto roster=GW2API::InspectRosterRefresh();
+    SyncCharacterRosterRefresh(roster,now);
     std::map<CharacterOrder::Key,const Character*> cache;
     for(const auto& ch:*snapshot)cache.emplace(CharacterOrder::Key{ch.account_name,ch.name},&ch);
     std::vector<R::Row> rows;std::vector<CharacterIdentity::Address> refresh;
@@ -4073,14 +4080,20 @@ static void RenderStatisticsPage(){
             if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
          []{SaveSettings();}});
     ImGui::EndChild();
-    const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready,busy=GW2API::GetFetchStatus()==FetchStatus::InProgress;
+    const auto fetch=GW2API::GetFetchStatus();
+    const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready,busy=fetch==FetchStatus::InProgress||g_RefreshListFetching;
     const auto coverage=R::Summarize(rows);
-    const std::string label=busy?"Refreshing character data":rows.empty()?"No roster":fullCoverage?"Cached statistics":"Partial coverage";
-    const std::string detail="Verified core: "+std::to_string(coverage.totals.known)+"/"+std::to_string(rows.size())+
+    const bool rosterScope=g_RefreshListAccount.empty()||g_RefreshListAccount==g_SelectedAccountFilter;
+    const bool rosterRecent=rosterScope&&g_RefreshListFinished>0&&now>=g_RefreshListFinished&&now-g_RefreshListFinished<5;
+    const bool failure=!busy&&((rosterRecent&&g_RefreshListFailed)||fetch==FetchStatus::Error);
+    const std::string label=g_RefreshListFetching?"Refreshing character list":busy?"Refreshing character data":failure?"Last character refresh failed":rows.empty()?"No roster":fullCoverage?"Cached statistics":"Partial coverage";
+    std::string detail="Verified core: "+std::to_string(coverage.totals.known)+"/"+std::to_string(rows.size())+
         "\nVerified crafting: "+std::to_string(coverage.craftKnown)+"/"+std::to_string(rows.size())+
         "\nOldest complete core/crafting observation is shown when all roster rows are covered. No automatic analytics polling. Right-click to refresh the roster.";
+    if(rosterScope&&!g_RefreshListNotice.empty())detail+="\nLast roster refresh: "+g_RefreshListNotice;
+    if(failure)detail+="\nLast request: "+GW2API::GetFetchStatusMessage();
     const char* why=!ready?"Link or verify an API account in Nexus options.":busy?"A character or roster request is already in progress.":"No verified characters in the selected scope.";
-    if(RefreshUI::Row("statistics",fullCoverage?oldest:0,"character core and crafting",busy?RefreshUI::State::Working:!ready?RefreshUI::State::Error:fullCoverage?RefreshUI::State::Ready:RefreshUI::State::Waiting,detail,
+    if(RefreshUI::Row("statistics",fullCoverage?oldest:0,"character core and crafting",busy?RefreshUI::State::Working:!ready||failure?RefreshUI::State::Error:fullCoverage?RefreshUI::State::Ready:RefreshUI::State::Waiting,detail,
         !ready||busy||refresh.empty(),nullptr,label.c_str(),true,now,why,nullptr,RenderCharacterRosterContext,false,"Refresh character details and crafting for the selected account scope."))
         GW2API::RequestCharacterRefreshAddresses(refresh,S::Core|S::Crafting);
 }
