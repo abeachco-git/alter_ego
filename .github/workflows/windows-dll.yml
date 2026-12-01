@@ -478,6 +478,11 @@ jobs:
       - name: Measure disposable ucrt object rebuild scenarios
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
         run: python3 tools/build_scenarios.py ucrt
+      - name: Measure paired UCRT decomposition boundaries
+        if: steps.runtime_impact.outputs.required != 'false' && contains(github.event.head_commit.message, '[build-decomposition:')
+        env:
+          AE_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: python3 tools/build_decomposition_metrics.py --from-commit-marker
       - name: Upload bounded build measurements
         if: always()
         uses: actions/upload-artifact@v7.0.2

@@ -57,3 +57,19 @@ class BuildMetricsTests(unittest.TestCase):
             path.write_text("prefix Manifest key: abc123\nprivate path /secret\nprefix Result key: xyz789\n")
             self.assertEqual(build_metrics.sanitized_cache_keys(path),
                              {"Manifest key": "abc123", "Result key": "xyz789"})
+
+    def test_decomposition_marker_and_mutation(self):
+        from build_decomposition_metrics import parse_marker, mutated, affected
+        sha = "a" * 40
+        self.assertEqual(parse_marker(f"[build-decomposition:{sha}]"), sha)
+        for message in ("", "[build-decomposition:abc]",
+                        f"[build-decomposition:{sha}] [build-decomposition:{sha}]"):
+            with self.assertRaises(ValueError):
+                parse_marker(message)
+        source = b"namespace A {\nint Test::Read() { return 7; }\n}\n"
+        changed = mutated(source, "Test::Read(", "test")
+        self.assertEqual(changed.replace(b'static_assert(true, "AE paired decomposition test");\n', b""), source)
+        with self.assertRaises(ValueError):
+            mutated(source, "Missing(", "test")
+        self.assertEqual(affected([{"deps": {"a.cpp"}}, {"deps": {"b.cpp"}}], "a.cpp"),
+                         [{"deps": {"a.cpp"}}])
