@@ -4,22 +4,24 @@
 #include "RefreshStatusCore.h"
 #include "CompletionTheme.h"
 #include <cstdio>
+#include <cmath>
 namespace AlterEgo::StatisticsView {
 using namespace Statistics;
 static std::string GroupDigits(std::string s){
     const auto dot=s.find('.');size_t end=dot==std::string::npos?s.size():dot;
     while(end>3){end-=3;s.insert(end,",");}return s;
 }
-static std::string Hours(int64_t n){if(n<0)return "Unknown";char b[64];std::snprintf(b,sizeof(b),"%.1f",double(n)/3600.0);return GroupDigits(b)+"h";}
+static std::string Hours(int64_t n){if(n<0)return "Unknown";char b[64];std::snprintf(b,sizeof(b),"%.1f",double(n)/3600.0);return GroupDigits(b)+" h";}
 static std::string Decimal(double n){char b[64];std::snprintf(b,sizeof(b),"%.2f",n);return b;}
 static std::string AgeText(const Row& r){return !r.Core()||r.birthday.days<0?"Unknown":r.birthday.years?std::to_string(r.birthday.years)+"y "+std::to_string(r.birthday.remainder)+"d":std::to_string(r.birthday.days)+"d";}
 static std::string Days(int n){return n<0?"Unknown":n==0?"Today":std::to_string(n)+"d";}
 static std::string Count(int64_t n){return n<0?"Unknown":GroupDigits(std::to_string(n));}
 static std::string RateText(std::optional<double> n){return n?Decimal(*n):"Unknown";}
 static std::string Login(const Row& r){return r.login>0?RefreshStatus::Age(r.login,std::time(nullptr)):"Unknown";}
+static std::string CharacterLabel(const Row& r,bool all){return r.name+(all&&!r.label.empty()?" ("+r.label+")":"");}
 static void CharacterName(const Row& r,bool all,const Actions& a){
     ImGui::PushID(r.account.c_str());ImGui::PushID(r.name.c_str());
-    const std::string label=r.name+(all&&!r.label.empty()?" ("+r.label+")":"");
+    const std::string label=CharacterLabel(r,all);
     if(r.id>0&&r.Core()){
         ImGui::PushStyleColor(ImGuiCol_Text,a.color(r.profession));
         if(ImGui::Selectable(label.c_str(),false))a.open(r);
@@ -50,11 +52,35 @@ static bool Section(int bit,const char* title,int& expanded,const Actions& a){
 static constexpr ImGuiTableFlags TableFlags=ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp;
 static float Em(float n){return n*ImGui::GetFontSize();}
 static void Fixed(const char* label,float em,ImGuiTableColumnFlags flags=0,ImGuiID id=0){ImGui::TableSetupColumn(label,flags|ImGuiTableColumnFlags_WidthFixed,Em(em),id);}
-static bool WideTable(const char* id,int cols,size_t rows,float minEm){
-    const float width=Em(minEm);const float available=ImGui::GetContentRegionAvail().x;
-    if(available>=width)return ImGui::BeginTable(id,cols,TableFlags|ImGuiTableFlags_Sortable);
-    const float height=(rows+1)*(ImGui::GetTextLineHeightWithSpacing()+2*ImGui::GetStyle().CellPadding.y)+ImGui::GetStyle().ScrollbarSize+4;
-    return ImGui::BeginTable(id,cols,TableFlags|ImGuiTableFlags_Sortable|ImGuiTableFlags_ScrollX,ImVec2(0,height),width);
+// The native table consumes one padding pair per column. Header width includes
+// its sort indicator. Measure the same strings used by the visible cells.
+static float TextWidth(const std::string& text){return ImGui::CalcTextSize(text.c_str()).x;}
+struct MeasuredColumn {
+    const char* label;
+    ImGuiID id;
+    ImGuiTableColumnFlags flags=0;
+    float width=0;
+    void Include(const std::string& text,float extra=0){width=std::max(width,TextWidth(text)+extra);}
+};
+static bool MeasuredTable(const char* id,std::vector<MeasuredColumn>& columns,size_t rows,bool sortable=true){
+    const auto& style=ImGui::GetStyle();
+    std::vector<float> widths;
+    for(auto& c:columns){
+        c.Include(c.label,sortable?ImGui::GetFontSize()+style.ItemInnerSpacing.x:0.f);
+        c.width=std::ceil(c.width);widths.push_back(c.width);
+    }
+    const float width=std::ceil(TableMinimumWidth(widths,style.CellPadding.x))+2.f;
+    const float available=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    // Auto-size from content each frame, rather than retaining stale resized
+    // widths. Keep the existing sort flags and stable column user IDs.
+    const auto flags=(TableFlags&~ImGuiTableFlags_Resizable)|ImGuiTableFlags_NoSavedSettings|
+        (sortable?ImGuiTableFlags_Sortable:0);
+    const bool scroll=available<width;
+    const float height=scroll?TableScrollHeight(sortable?rows:(rows?rows-1:0),ImGui::GetTextLineHeight(),style.CellPadding.y,style.ScrollbarSize)+2.f:0.f;
+    if(!ImGui::BeginTable(id,static_cast<int>(columns.size()),flags|(scroll?ImGuiTableFlags_ScrollX:0),
+        ImVec2(std::min(width,available),height),scroll?width:0.f))return false;
+    for(const auto& c:columns)ImGui::TableSetupColumn(c.label,c.flags|ImGuiTableColumnFlags_WidthFixed,c.width,c.id);
+    return true;
 }
 static bool CompactTable(const char* id,int cols,float em,ImGuiTableFlags extra=0){
     return ImGui::BeginTable(id,cols,TableFlags|extra,ImVec2(std::min(ImGui::GetContentRegionAvail().x,Em(em)),0));
@@ -87,12 +113,19 @@ static std::pair<int,bool> Sort(int fallback,bool asc){
     return {fallback,asc};
 }
 static void CharacterTable(const std::vector<Row>& rows,bool all,const Actions& a){
-    if(!WideTable("##character_statistics_v2",9,rows.size(),78))return;
-    ImGui::TableSetupColumn("Character",ImGuiTableColumnFlags_WidthStretch,1,Name+1);
-    Fixed("Profession",10,0,Profession+1);Fixed("Level",4,0,Level+1);Fixed("Age",7,0,Age+1);
-    Fixed("Birthday in",8,0,Birthday+1);Fixed("Hours",7,ImGuiTableColumnFlags_DefaultSort|ImGuiTableColumnFlags_PreferSortDescending,Playtime+1);
-    Fixed("Deaths",6,ImGuiTableColumnFlags_PreferSortDescending,Deaths+1);Fixed("Deaths/hr",7,ImGuiTableColumnFlags_PreferSortDescending,DeathRate+1);
-    Fixed("Last login",8,ImGuiTableColumnFlags_PreferSortDescending,LastLogin+1);
+    std::vector<MeasuredColumn> columns={{"Character",Name+1},{"Profession",Profession+1},{"Level",Level+1},{"Age",Age+1},
+        {"Birthday in",Birthday+1},{"Hours",Playtime+1,ImGuiTableColumnFlags_DefaultSort|ImGuiTableColumnFlags_PreferSortDescending},
+        {"Deaths",Deaths+1,ImGuiTableColumnFlags_PreferSortDescending},{"Deaths/hr",DeathRate+1,ImGuiTableColumnFlags_PreferSortDescending},
+        {"Last login",LastLogin+1,ImGuiTableColumnFlags_PreferSortDescending}};
+    // Reserve the known profession vocabulary, plus actual reported names.
+    columns[1].Include("Necromancer");columns[2].Include("80");
+    for(const auto& r:rows){
+        columns[0].Include(CharacterLabel(r,all));columns[1].Include(r.Core()&&!r.profession.empty()?r.profession:"Unknown");
+        columns[2].Include(Count(r.Core()?r.level:-1));columns[3].Include(AgeText(r));
+        columns[4].Include(Days(r.Core()?r.birthday.until:-1));columns[5].Include(Hours(r.Core()?r.seconds:-1));
+        columns[6].Include(Count(r.Core()?r.deaths:-1));columns[7].Include(RateText(Rate(r)));columns[8].Include(Login(r));
+    }
+    if(!MeasuredTable("##character_statistics_measured",columns,rows.size()))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(Playtime+1,false);
     for(const auto* r:Ordered(rows,col-1,asc)){
         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);CharacterName(*r,all,a);
@@ -107,19 +140,25 @@ static void CharacterTable(const std::vector<Row>& rows,bool all,const Actions& 
     }ImGui::EndTable();
 }
 static void CapacityTable(const std::vector<Row>& rows,bool all,const Actions& a){
-    if(!WideTable("##character_capacity",7,rows.size()+1,66))return;
-    ImGui::TableSetupColumn("Character",ImGuiTableColumnFlags_WidthStretch,1,Name+1);
-    Fixed("Bag slots",7,0,BagSlots+1);Fixed("Equipped",7,0,EquippedBags+1);
-    Fixed("Inventory",7,0,InventorySlots+1);Fixed("Free",6,ImGuiTableColumnFlags_PreferSortDescending,FreeSlots+1);
-    Fixed("Build tabs",8,0,BuildTabs+1);Fixed("Equip. tabs",8,0,EquipmentTabs+1);
-    ImGui::TableHeadersRow();const auto [col,asc]=Sort(Name+1,true);
+    std::vector<MeasuredColumn> columns={{"Character",Name+1},{"Bag slots",BagSlots+1},{"Equipped",EquippedBags+1},
+        {"Inventory",InventorySlots+1},{"Free",FreeSlots+1,ImGuiTableColumnFlags_PreferSortDescending},{"Build tabs",BuildTabs+1},{"Equip. tabs",EquipmentTabs+1}};
     int64_t totals[6]={};size_t known[6]={};
+    columns[0].Include("Known total");
+    for(const auto& r:rows){
+        columns[0].Include(CharacterLabel(r,all));
+        for(int i=0;i<6;++i){
+            const auto n=Value(r,BagSlots+i);columns[i+1].Include(Count(n?int64_t(*n):-1));
+            if(n){totals[i]+=int64_t(*n);++known[i];}
+        }
+    }
+    for(int i=0;i<6;++i)columns[i+1].Include(Count(known[i]?totals[i]:-1));
+    if(!MeasuredTable("##character_capacity_measured",columns,rows.size()+1))return;
+    ImGui::TableHeadersRow();const auto [col,asc]=Sort(Name+1,true);
     for(const auto* r:Ordered(rows,col-1,asc)){
         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);CharacterName(*r,all,a);
         for(int i=0;i<6;++i){
             const auto n=Value(*r,BagSlots+i);
             Cell(i+1,Count(n?int64_t(*n):-1),true);
-            if(n){totals[i]+=int64_t(*n);++known[i];}
         }
     }
     ImGui::TableNextRow();Cell(0,"Known total");
@@ -131,11 +170,17 @@ static void CapacityTable(const std::vector<Row>& rows,bool all,const Actions& a
     ImGui::TextDisabled("Reported bag slots include unequipped entries. Free means explicitly empty.");
 }
 static void ProfessionTable(std::vector<Group> groups,const Actions& a){
-    if(!CompactTable("##profession_statistics_v2",5,48,ImGuiTableFlags_Sortable))return;
-    ImGui::TableSetupColumn("Profession",ImGuiTableColumnFlags_WidthStretch,1,1);Fixed("Characters",8,0,2);
-    Fixed("Hours",8,ImGuiTableColumnFlags_DefaultSort|ImGuiTableColumnFlags_PreferSortDescending,3);
-    Fixed("Deaths",7,ImGuiTableColumnFlags_PreferSortDescending,4);
-    Fixed("Deaths/hr",8,ImGuiTableColumnFlags_PreferSortDescending,5);
+    std::vector<MeasuredColumn> columns={{"Profession",1},{"Characters",2},
+        {"Hours",3,ImGuiTableColumnFlags_DefaultSort|ImGuiTableColumnFlags_PreferSortDescending},
+        {"Deaths",4,ImGuiTableColumnFlags_PreferSortDescending},{"Deaths/hr",5,ImGuiTableColumnFlags_PreferSortDescending}};
+    const float icon=ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.x;
+    columns[0].Include("Necromancer",icon);
+    for(const auto& g:groups){
+        const auto& t=g.totals;columns[0].Include(g.name,icon);columns[1].Include(Count(t.count));
+        columns[2].Include(Hours(t.playCount?t.seconds:-1));columns[3].Include(Count(t.deathCount?t.deaths:-1));
+        columns[4].Include(RateText(t.Rate()));
+    }
+    if(!MeasuredTable("##profession_statistics_measured",columns,groups.size()))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(3,false);
     auto metric=[&](const Group& g)->std::optional<double>{const auto& t=g.totals;if(col==2)return double(t.count);if(col==3&&t.playCount)return double(t.seconds);if(col==4&&t.deathCount)return double(t.deaths);if(col==5)return t.Rate();return std::nullopt;};
     std::stable_sort(groups.begin(),groups.end(),[&](const auto& x,const auto& y){
@@ -155,13 +200,17 @@ static void FactTooltip(int64_t stamp,const std::string& extra={}){
         ImGui::SetTooltip("Retrieved %s%s%s",age.c_str(),extra.empty()?"":"\n",extra.c_str());
     }
 }
-static void AccountTable(const std::vector<AccountRow>& accounts,const std::vector<Row>& rows){
+static void AccountTable(const std::vector<AccountRow>& accounts,const std::vector<Row>& rows,int& expanded,const Actions& a){
+    // Subsection disclosure is a page preference shared across account scopes.
+    // Capture once so toggling one account doesn't change the geometry of a
+    // previously rendered sibling account until the next frame.
+    const int frameExpanded=expanded;
     if(accounts.empty()){ImGui::TextDisabled("No linked accounts in this scope.");return;}
     for(const auto& account:accounts){
         ImGui::PushID(account.id.c_str());
         if(accounts.size()>1)ImGui::TextUnformatted(account.label.c_str());
         struct Metric {std::string label,value,detail;int64_t stamp=0;};
-        std::vector<Metric> profile,storage,collections;
+        std::vector<Metric> profile,progression,storage,collections;
         const auto fact=[&](auto& list,const char* label,const char* key,bool hours=false,bool date=false,bool optional=false){
             const auto it=account.facts.find(key);
             if(it==account.facts.end()){if(!optional)list.push_back({label,"Unknown",{},0});return;}
@@ -177,10 +226,14 @@ static void AccountTable(const std::vector<AccountRow>& accounts,const std::vect
         fact(profile,"Account age","created",false,true);
         fact(profile,"Lifetime playtime","age",true);
         const auto roster=RosterPlaytime(account,rows),outside=UnattributedPlaytime(account,rows);
-        profile.push_back({"Current roster playtime",roster?Hours(*roster):"Unknown","Requires a complete verified roster.",0});
-        profile.push_back({"Unattributed playtime",outside?Hours(*outside):"Unknown","Estimate: lifetime minus current roster; different retrieval times or deleted characters can contribute.",0});
-        fact(profile,"Build storage slots","build_storage_slots");fact(profile,"Fractal level","fractal_level");
-        fact(profile,"WvW rank","wvw_rank");fact(profile,"Daily achievement points","daily_ap");fact(profile,"Monthly achievement points","monthly_ap");
+        profile.push_back({"Roster playtime",roster?Hours(*roster):"Unknown","Requires a complete verified roster.",0});
+        const auto lifetime=account.facts.find("age");
+        const bool inconsistent=lifetime!=account.facts.end()&&lifetime->second.number&&roster&&*lifetime->second.number<*roster;
+        profile.push_back({"Unattributed playtime",outside?Hours(*outside):"Unknown",inconsistent?
+            "Reported lifetime playtime is lower than roster playtime. Retrieval times may differ; a negative estimate is not shown.":
+            "Estimate: lifetime minus current roster; different retrieval times or deleted characters can contribute.",0});
+        fact(storage,"Build storage slots","build_storage_slots");fact(progression,"Fractal level","fractal_level");
+        fact(progression,"WvW rank","wvw_rank");fact(progression,"Daily AP","daily_ap");fact(progression,"Monthly AP","monthly_ap");
         const auto slots=[&](const char* label,int64_t count,int64_t stamp){
             storage.push_back({label,Count(count),{},stamp});
         };
@@ -188,18 +241,33 @@ static void AccountTable(const std::vector<AccountRow>& accounts,const std::vect
         slots("Bank slots",account.bank,account.bankStamp);slots("Free bank slots",account.bankFree,account.bankStamp);
         slots("Shared inventory slots",account.shared,account.sharedStamp);slots("Free shared slots",account.sharedFree,account.sharedStamp);
         slots("Legendary armory types",account.armoryTypes,account.armoryStamp);slots("Legendary armory copies",account.armoryCopies,account.armoryStamp);
-        fact(collections,"Mastery levels","mastery_levels",false,false,true);
-        fact(collections,"Mastery points earned","mastery_earned",false,false,true);
-        fact(collections,"Mastery points spent","mastery_spent",false,false,true);
-        fact(collections,"Luck","progression/luck",false,false,true);
+        fact(progression,"Mastery levels","mastery_levels",false,false,true);
+        fact(progression,"Mastery points earned","mastery_earned",false,false,true);
+        fact(progression,"Mastery points spent","mastery_spent",false,false,true);
+        fact(progression,"Luck","progression/luck",false,false,true);
         fact(collections,"Mount types","mount_types",false,false,true);fact(collections,"Mount skins","mount_skins",false,false,true);
         fact(collections,"Gliders","gliders",false,false,true);fact(collections,"Miniatures","minis",false,false,true);
         fact(collections,"Dyes","dyes",false,false,true);fact(collections,"Outfits","outfits",false,false,true);
         fact(collections,"Recipes","account_recipes",false,false,true);fact(collections,"Wardrobe skins","skin_ownership",false,false,true);
-        const auto draw=[&](const char* id,const char* heading,const std::vector<Metric>& metrics){
-            ImGui::TextUnformatted(heading);
-            if(CompactTable(id,2,37)){
-                ImGui::TableSetupColumn("Metric",ImGuiTableColumnFlags_WidthStretch);Fixed("Value",11);
+        const auto measure=[](const std::vector<Metric>& metrics){
+            float label=0,value=0;
+            for(const auto& metric:metrics){label=std::max(label,TextWidth(metric.label));value=std::max(value,TextWidth(metric.value));}
+            return std::pair<float,float>{label,value};
+        };
+        float labelWidth=0,valueWidth=0;
+        for(const auto* list:{&profile,&progression,&storage,&collections}){
+            const auto [label,value]=measure(*list);labelWidth=std::max(labelWidth,label);valueWidth=std::max(valueWidth,value);
+        }
+        const float panelWidth=std::ceil(TableMinimumWidth({labelWidth,valueWidth},ImGui::GetStyle().CellPadding.x))+2.f;
+        const auto draw=[&](int bit,const char* id,const char* heading,const std::vector<Metric>& metrics){
+            bool open=(frameExpanded&(1<<bit))!=0;
+            if(UI::DisclosureHeading(id,open,heading)){expanded^=1<<bit;open=!open;a.save();}
+            if(!open)return;
+            if(metrics.empty()){ImGui::TextDisabled("No verified collection totals.");return;}
+            // Identical metric/value geometry across subsections; never force
+            // a half-width pair when the actual labels and values do not fit.
+            std::vector<MeasuredColumn> columns={{"",0,0,labelWidth},{"",0,0,valueWidth}};
+            if(MeasuredTable(id,columns,metrics.size(),false)){
                 for(const auto& metric:metrics){
                     Pair(metric.label.c_str(),metric.value);
                     if(metric.stamp>0)FactTooltip(metric.stamp,metric.detail);
@@ -208,12 +276,17 @@ static void AccountTable(const std::vector<AccountRow>& accounts,const std::vect
                 ImGui::EndTable();
             }
         };
-        const bool side=ImGui::GetContentRegionAvail().x>=Em(76);
-        ImGui::BeginGroup();draw("##account_profile","Profile & progression",profile);ImGui::EndGroup();
-        if(side)ImGui::SameLine();
-        ImGui::BeginGroup();draw("##account_storage","Storage & armory",storage);ImGui::EndGroup();
-        if(!collections.empty())draw("##account_collections","Verified collections",collections);
-        else ImGui::TextDisabled("Additional collection totals are not yet verified.");
+        const bool side=ImGui::GetContentRegionAvail().x>=2*panelWidth+2*ImGui::GetStyle().CellPadding.x*2+ImGui::GetStyle().ItemSpacing.x;
+        if(side&&ImGui::BeginTable("##account_sections",2,ImGuiTableFlags_SizingStretchSame)){
+            ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);draw(8,"##account_profile","Profile",profile);
+            ImGui::TableSetColumnIndex(1);draw(9,"##account_progression","Progression",progression);
+            ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);draw(10,"##account_storage","Storage & Armory",storage);
+            ImGui::TableSetColumnIndex(1);draw(11,"##account_collections","Collections",collections);
+            ImGui::EndTable();
+        }else{
+            draw(8,"##account_profile","Profile",profile);draw(9,"##account_progression","Progression",progression);
+            draw(10,"##account_storage","Storage & Armory",storage);draw(11,"##account_collections","Collections",collections);
+        }
         ImGui::PopID();
     }
 }
@@ -227,22 +300,27 @@ void Render(const std::vector<Row>& rows,const std::vector<AccountRow>& accounts
         ImGui::TableSetupColumn("Metric",ImGuiTableColumnFlags_WidthStretch);Fixed("Value",10);
         Pair("Characters",Count(t.count));Pair("Level 80",t.known?Count(t.level80)+" / "+Count(t.count):"Unknown");
         Pair("Playtime",Hours(t.playCount?t.seconds:-1));Pair("Deaths",Count(t.deathCount?t.deaths:-1));
-        Pair("Average age",t.ageCount?Decimal(double(t.ageDays)/t.ageCount/365.2425)+"y":"Unknown");Pair("Deaths/hr",RateText(t.Rate()));ImGui::EndTable();
+        Pair("Average age",t.ageCount?std::to_string(static_cast<int64_t>(double(t.ageDays)/t.ageCount/365.2425))+"y "+std::to_string(static_cast<int64_t>(std::fmod(double(t.ageDays)/t.ageCount,365.2425)))+"d":"Unknown");Pair("Deaths/hr",RateText(t.Rate()));ImGui::EndTable();
     }
     if(Section(4,"Character Statistics",expanded,a))CharacterTable(rows,all,a);
     if(Section(1,"Character Capacity",expanded,a))CapacityTable(rows,all,a);
-    if(Section(2,"Account Statistics",expanded,a))AccountTable(accounts,rows);
+    if(Section(2,"Account Statistics",expanded,a))AccountTable(accounts,rows,expanded,a);
     if(Section(3,"Playtime by Profession",expanded,a))Bars("##playtime",report.professions,t.seconds,true,a);
     if(Section(5,"Profession Statistics",expanded,a))ProfessionTable(report.professions,a);
     if(Section(6,"Race and Gender Distribution",expanded,a)){
         ImGui::TextUnformatted("Race");Bars("##race",report.races,int64_t(t.count),false,a);
         ImGui::TextUnformatted("Gender");Bars("##gender",report.genders,int64_t(t.count),false,a);
     }
-    if(Section(7,"Crafting Disciplines",expanded,a)&&CompactTable("##crafts_v2",4,46,ImGuiTableFlags_Sortable)){
-        Fixed("Discipline",11,ImGuiTableColumnFlags_DefaultSort,1);ImGui::TableSetupColumn("Character",ImGuiTableColumnFlags_WidthStretch,1,2);
-        Fixed("Level",6,ImGuiTableColumnFlags_PreferSortDescending,3);Fixed("Active",6,0,4);ImGui::TableHeadersRow();
+    if(Section(7,"Crafting Disciplines",expanded,a)){
         struct CraftRow {const Row* row;const Craft* craft;};std::vector<CraftRow> list;
-        for(const auto& r:rows)if(r.craftStamp>0)for(const auto& craft:r.crafts)list.push_back({&r,&craft});
+        std::vector<MeasuredColumn> columns={{"Discipline",1,ImGuiTableColumnFlags_DefaultSort},{"Character",2},
+            {"Level",3,ImGuiTableColumnFlags_PreferSortDescending},{"Active",4}};
+        for(const auto& r:rows)if(r.craftStamp>0)for(const auto& craft:r.crafts){
+            list.push_back({&r,&craft});columns[0].Include(craft.name);columns[1].Include(CharacterLabel(r,all));
+            columns[2].Include(Count(craft.level));columns[3].Include(craft.active?(*craft.active?"Yes":"No"):"Unknown");
+        }
+        if(!MeasuredTable("##crafts_measured",columns,list.size()))return;
+        ImGui::TableHeadersRow();
         const auto [col,asc]=Sort(1,true);
         std::stable_sort(list.begin(),list.end(),[&](const auto& x,const auto& y){
             if(col==3){const auto a=x.craft->level,b=y.craft->level;if((a>=0)!=(b>=0))return a>=0;if(a!=b)return asc?a<b:a>b;}

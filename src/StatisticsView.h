@@ -3,7 +3,7 @@
 #include "imgui.h"
 #include <functional>
 namespace AlterEgo::StatisticsView {
-inline constexpr int AllSections=255;
+inline constexpr int AllSections=Statistics::AllSections;
 struct Actions {
     std::function<void(const Statistics::Row&)> open;
     std::function<ImVec4(const std::string&)> color;

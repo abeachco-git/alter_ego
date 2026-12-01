@@ -1139,7 +1139,7 @@ static void LoadSettings() {
     getBool("warn_stale_specialization", g_WarnStaleSpecialization);
     getInt("birthday_mode", g_BirthdayMode);
     getInt("statistics_expanded",g_StatisticsExpanded);
-    g_StatisticsExpanded &= AlterEgo::StatisticsView::AllSections;
+    g_StatisticsExpanded = AlterEgo::Statistics::NormalizeSections(g_StatisticsExpanded);
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", Browse().loadoutWidth);
     getFloat("skin_list_width",g_SkinView.listWidth);

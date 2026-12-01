@@ -7,6 +7,21 @@
 #include <tuple>
 #include <vector>
 namespace AlterEgo::Statistics {
+// Preserve the eight original disclosure bits; a marker distinguishes old
+// preferences from an explicitly collapsed set of all four new subsections.
+inline constexpr int LegacySections=0xff,AccountSections=0xf00,SectionMarker=0x1000;
+inline constexpr int AllSections=LegacySections|AccountSections|SectionMarker;
+inline constexpr int NormalizeSections(int value){
+    return (value&SectionMarker)?(value&AllSections):
+        ((value&LegacySections)|AccountSections|SectionMarker);
+}
+inline constexpr int TableRows(size_t dataRows){return static_cast<int>(dataRows)+1;}
+inline float TableMinimumWidth(const std::vector<float>& widths,float cellPadding){
+    float total=0;for(float w:widths)total+=w+2*cellPadding;return total;
+}
+inline float TableScrollHeight(size_t dataRows,float lineHeight,float cellPadding,float scrollbar){
+    return TableRows(dataRows)*(lineHeight+2*cellPadding)+scrollbar;
+}
 struct Craft {std::string name;int level=-1;std::optional<bool> active;};
 struct Capacity {
     int64_t bagSlots=-1,equippedBags=-1,inventory=-1,free=-1,buildTabs=-1,equipmentTabs=-1;

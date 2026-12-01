@@ -998,6 +998,12 @@ INSERT INTO character_identity_pending VALUES('A',1);
     }
     {
         namespace C=AlterEgo::CharacterCalendar;namespace S=AlterEgo::Statistics;
+        assert(S::NormalizeSections(255)==S::AllSections);
+        assert(S::NormalizeSections(0)==(S::SectionMarker|S::AccountSections));
+        assert(S::NormalizeSections(S::SectionMarker|3)==(S::SectionMarker|3));
+        assert(S::NormalizeSections(S::AllSections&~(1<<9))==(S::AllSections&~(1<<9)));
+        assert(S::TableMinimumWidth({40.f,70.f,20.f},4.f)==154.f);
+        assert(S::TableScrollHeight(12,16.f,2.f,14.f)==274.f);
         assert(C::Evaluate(C::Parse("2012-02-29T00:00:00Z"),{2025,2,28}).until==1);
         const auto leap=C::Evaluate(C::Parse("2012-02-29"),{2025,3,1});
         assert(leap.years==13&&leap.until==0&&leap.turning==13);
