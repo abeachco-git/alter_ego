@@ -224,6 +224,10 @@ void Render(const Context& view) {
         view.savePreferences();
     }
     if(ImGui::IsItemHovered())UI::Hint("Toggle the main window.");
+    if(ImGui::Checkbox("Loadout mismatch indicator",&view.loadoutAlertEnabled)){
+        view.setQuickAccess(view.showQuickAccess);view.savePreferences();
+    }
+    if(ImGui::IsItemHovered())UI::Hint("Show a persistent alert for verified active-character differences. While enabled and the main icon is shown, Characters automatic refresh keeps the active character current even when the main window is closed.");
     if(ImGui::Checkbox("Inventory icon",&view.showInventoryQuickAccess)){
         view.setInventoryQuickAccess(view.showInventoryQuickAccess);view.savePreferences();
     }

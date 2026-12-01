@@ -12,6 +12,7 @@ These utilities are retained for active build use, dataset maintenance, or usefu
 | `audit_skill_icons.py` | Manual skill-icon size research workflow |
 | `probe_snowcrows.py` | Opt-in real guide structure/native parser diagnostic; requires built native `ae_imports`; no retained source |
 | `gen_ae_icon.py` | Regenerate Quick Access icon arrays from the source `ae.png`; manual tool, not a build step |
+| `gen_qa_alert.py` | Regenerate the embedded primary shortcut alert variants from the existing original normal/hover arrays; manual Pillow tool, not a build step |
 | `fetch_item_ids.py`, `scrape_wiki_ids.py`, `wiki_item_ids.json` | Manual item-ID research/reference; not authoritative runtime data or CI dependencies |
 
 Old banner and Janus icon generators and their generated artifacts have been retired. Git history retains them if needed.

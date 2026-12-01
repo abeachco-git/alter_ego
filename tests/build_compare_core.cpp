@@ -1,9 +1,20 @@
 #include "../src/SkillEditCore.h"
 #include "../src/BuildCompareCore.h"
+#include "../src/LoadoutAlertCore.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
 #include <vector>
 int case_build_compare_core(int, char**) {
+    {
+        using namespace AlterEgo::LoadoutAlert;
+        assert(Next(false,false,Observation::Difference));
+        assert(Next(true,true,Observation::Awaiting));
+        assert(!Next(false,true,Observation::Awaiting));
+        assert(!Next(true,false,Observation::Awaiting));
+        assert(!Next(true,true,Observation::Match));
+        assert(!Next(true,true,Observation::Unverified));
+        assert(!Next(true,true,Observation::Unavailable));
+    }
     const auto key=AlterEgo::CanonicalUtilityIds({1,2,3});
     std::array<uint32_t,3> permutation={1,2,3};
     do{assert(AlterEgo::CanonicalUtilityIds(permutation)==key);}while(std::next_permutation(permutation.begin(),permutation.end()));

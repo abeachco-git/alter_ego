@@ -23,6 +23,7 @@ struct Context {
     bool& warnStaleSpecialization;
     FastLoadUI::Mode& fastLoadMode;
     bool& showQuickAccess;
+    bool& loadoutAlertEnabled;
     bool& showInventoryQuickAccess;
     bool& chatBuildDetection;
     bool& compactCharacterList;

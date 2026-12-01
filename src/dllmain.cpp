@@ -34,6 +34,7 @@
 #include "GW2API.h"
 #include "FashionModel.h"
 #include "BuildCompareCore.h"
+#include "LoadoutAlertCore.h"
 #include "CharacterLoadoutExpectation.h"
 #include "ComposableSemantics.h"
 #include "NativeLibraryEditing.h"
@@ -133,10 +134,13 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #define QA_ID "QA_ALTER_EGO"
 #define TEX_ICON "TEX_ALTER_EGO_ICON"
 #define TEX_ICON_HOVER "TEX_ALTER_EGO_ICON_HOVER"
+#define TEX_ICON_ALERT "TEX_ALTER_EGO_ICON_ALERT"
+#define TEX_ICON_ALERT_HOVER "TEX_ALTER_EGO_ICON_ALERT_HOVER"
 #define QA_INVENTORY_ID "QA_ALTER_EGO_INVENTORY"
 #define TEX_INVENTORY_ICON "TEX_ALTER_EGO_INVENTORY"
 #define TEX_INVENTORY_HOVER "TEX_ALTER_EGO_INVENTORY_HOVER"
 #include "InventoryShortcutArtwork.h"
+#include "AlterEgoAlertArtwork.h"
 
 // --- Normal icon ---
 static const unsigned char ICON_NORMAL[] = {
@@ -453,6 +457,27 @@ static AlterEgo::CharacterDetailView::State g_CharacterDetail;
 struct PetBuildNavigation {AlterEgo::CharacterIdentity::Ref character;int tab=0;};
 static std::optional<PetBuildNavigation> g_PetBuildNavigation;
 static bool g_ShowQAIcon = true;
+static bool g_LoadoutAlertEnabled = true;
+// Nexus API 6 can add/remove a shortcut, but cannot set/clear a persistent
+// notification. Keep the same shortcut ID and bind; swap artwork only on a
+// state transition. The normal and hover textures are fixed embedded PNGs.
+enum class MainShortcutState { Hidden, Normal, Alert };
+static MainShortcutState g_MainShortcutState=MainShortcutState::Hidden;
+static void UpdateMainShortcut(bool visible,bool alert){
+    if(!APIDefs)return;
+    if(alert&&visible){
+        const auto* normal=APIDefs->Textures_Get(TEX_ICON_ALERT);
+        const auto* hover=APIDefs->Textures_Get(TEX_ICON_ALERT_HOVER);
+        if(!normal||!normal->Resource||!hover||!hover->Resource)alert=false;
+    }
+    const auto next=!visible?MainShortcutState::Hidden:alert?MainShortcutState::Alert:MainShortcutState::Normal;
+    if(next==g_MainShortcutState)return;
+    if(g_MainShortcutState!=MainShortcutState::Hidden)APIDefs->QuickAccess_Remove(QA_ID);
+    if(next!=MainShortcutState::Hidden)APIDefs->QuickAccess_Add(QA_ID,
+        alert?TEX_ICON_ALERT:TEX_ICON,alert?TEX_ICON_ALERT_HOVER:TEX_ICON_HOVER,
+        "KB_ALTER_EGO_TOGGLE",alert?"Alter Ego: Loadout differences (last verified)":"Alter Ego");
+    g_MainShortcutState=next;
+}
 static bool g_ShowInventoryQAIcon = true;
 static std::atomic<bool> g_InventoryShortcutRequested{false};
 static AlterEgo::Font::Config g_FontConfig; // default = {NexusDefault, "", 16}
@@ -1018,6 +1043,7 @@ bool SaveSettings() {
     nlohmann::json j;
     j["window_transparency"] = AlterEgo::UI::WindowTransparencyPercent;
     j["show_qa_icon"] = g_ShowQAIcon;
+    j["loadout_alert_enabled"] = g_LoadoutAlertEnabled;
     j["show_inventory_qa_icon"] = g_ShowInventoryQAIcon;
     j["compact_char_list"] = g_CompactCharList;
     j["fast_load_mode"] = AlterEgo::FastLoadUI::ModeName(g_FastLoadMode);
@@ -1076,6 +1102,7 @@ static void LoadSettings() {
     if(j.contains("window_transparency")&&j["window_transparency"].is_number())
         AlterEgo::UI::WindowTransparencyPercent=AlterEgo::UI::ClampWindowTransparency(j["window_transparency"].get<double>());
     getBool("show_qa_icon", g_ShowQAIcon);
+    getBool("loadout_alert_enabled", g_LoadoutAlertEnabled);
     getBool("show_inventory_qa_icon", g_ShowInventoryQAIcon);
     getBool("compact_char_list", g_CompactCharList);
     if(j.contains("fast_load_mode")&&j["fast_load_mode"].is_string())
@@ -2308,6 +2335,7 @@ struct ActiveSavedBuildMatch {
     std::string id,name,matchedId,tooltip;
     std::vector<std::string> warnings;
     bool show=false,full=false,explicitChoice=false;
+    AlterEgo::RecognitionEvidence evidence;
 };
 static const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::Character& ch) {
     static ActiveSavedBuildMatch cached;
@@ -2339,6 +2367,7 @@ static const ActiveSavedBuildMatch& GetLoggedInSavedBuildMatch(const AlterEgo::C
         if(bi>=0)health=AlterEgo::SummarizeHealth(CalculateSavedVsLiveComparison(*expected,ch,ch.build_tabs[bi],et,false));
         else health=AlterEgo::SummarizeHealth(AlterEgo::BuildComparison{});
     }else health=ranked.health;
+    cached.evidence=health.evidence;
     cached.full=health.evidence.Full();
     if(cached.full)cached.matchedId=cached.id;
     cached.warnings=health.warnings;
@@ -2739,6 +2768,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Load icon textures from embedded PNG data
     APIDefs->Textures_LoadFromMemory(TEX_ICON, (void*)ICON_NORMAL, ICON_NORMAL_size, nullptr);
     APIDefs->Textures_LoadFromMemory(TEX_ICON_HOVER, (void*)ICON_HOVER, ICON_HOVER_size, nullptr);
+    APIDefs->Textures_LoadFromMemory(TEX_ICON_ALERT, (void*)AlterEgoAlertNormal, sizeof(AlterEgoAlertNormal), nullptr);
+    APIDefs->Textures_LoadFromMemory(TEX_ICON_ALERT_HOVER, (void*)AlterEgoAlertHover, sizeof(AlterEgoAlertHover), nullptr);
     APIDefs->Textures_LoadFromMemory(TEX_INVENTORY_ICON, (void*)InventoryShortcutNormal, sizeof(InventoryShortcutNormal), nullptr);
     APIDefs->Textures_LoadFromMemory(TEX_INVENTORY_HOVER, (void*)InventoryShortcutHover, sizeof(InventoryShortcutHover), nullptr);
 
@@ -2826,9 +2857,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_INVENTORY", ProcessKeybind, "(null)");
 
     // Register quick access shortcut
-    if (g_ShowQAIcon) {
-        APIDefs->QuickAccess_Add(QA_ID, TEX_ICON, TEX_ICON_HOVER, "KB_ALTER_EGO_TOGGLE", "Alter Ego");
-    }
+    UpdateMainShortcut(g_ShowQAIcon,false);
 
     // Register close-on-escape
     APIDefs->GUI_RegisterCloseOnEscape("Alter Ego", &g_WindowVisible);
@@ -2849,7 +2878,7 @@ void AddonUnload() {
     AlterEgo::IconManager::RequestStop();
     Skinventory::WikiImage::RequestStop();
     APIDefs->GUI_DeregisterCloseOnEscape("Alter Ego");
-    APIDefs->QuickAccess_Remove(QA_ID);
+    UpdateMainShortcut(false,false);
     APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
     APIDefs->GUI_Deregister(AddonOptions);
     APIDefs->GUI_Deregister(AddonRender);
@@ -3660,6 +3689,74 @@ struct DefaultFontScope {
     ~DefaultFontScope() { if (pushed) ImGui::PopFont(); }
 };
 
+// The shortcut is an independent demand consumer, not a separate timer or
+// comparison engine. Use the same verified activity/address and full summary
+// admission as the Characters page, regardless of browsing account or tab.
+static void PollActiveLoadoutShortcut(bool gameplay,const std::optional<AlterEgo::CharacterIdentity::Address>& address){
+    using namespace AlterEgo;
+    namespace A=CharacterActivity;
+    namespace S=CharacterScopes;
+    namespace L=LoadoutAlert;
+    static std::optional<CharacterIdentity::Address> previousAddress;
+    static CharacterLoadout::Choice previousChoice;
+    static uint64_t previousLibrary=0;
+    static bool lastAlert=false;
+    const auto reset=[&]{
+        previousAddress.reset();lastAlert=false;
+        UpdateMainShortcut(g_ShowQAIcon,false);
+    };
+    if(!g_ShowQAIcon||!g_LoadoutAlertEnabled||!gameplay||!address||
+        GW2API::GetAccountStatus()!=AccountStatus::Ready||A::ActiveKey()!=A::Key{address->account,address->name}){
+        reset();return;
+    }
+    const auto access=NativeAccounts::InspectCharacterAccess(address->account,address->name);
+    if(!access.linked||!access.verified||!access.characters||!access.builds||
+       access.generation!=address->credentialGeneration){reset();return;}
+    const auto choice=NativeAccounts::ExpectedLoadout(address->Reference());
+    if(choice.mode==CharacterLoadout::Mode::None||GW2API::GetSavedBuilds().empty()){reset();return;}
+    const auto library=GW2API::GetBuildLibraryRevision();
+    const bool same=previousAddress&&CharacterIdentity::SameAddress(*previousAddress,*address)&&
+        choice==previousChoice&&library==previousLibrary;
+    previousAddress=address;previousChoice=choice;previousLibrary=library;
+    const auto snapshot=GW2API::GetCharacters();
+    const Character* ch=nullptr;
+    for(const auto& row:*snapshot)if(row.account_name==address->account&&row.name==address->name){
+        const auto rowAddress=CharacterAddressFor(row);
+        if(rowAddress&&CharacterIdentity::SameAddress(*rowAddress,*address))ch=&row;
+        break;
+    }
+    const S::Stamps stamps=ch?ch->scope_stamps:S::Stamps{};
+    const bool automatic=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters);
+    // Ordinary due predicate/worker admission apply 10-minute cadence, retries,
+    // specialization debounce, permission gates and opportunistic cached peers.
+    if(automatic)if(const auto due=DueCharacterAddress(address->account,address->name,stamps,S::All))
+        GW2API::RequestCharacterActivityRefreshAddresses({*due},S::All);
+    bool fresh=false;
+    if(ch){
+        std::lock_guard<std::mutex> lock(A::Mutex());
+        fresh=S::Fresh(A::State(),{address->account,address->name},stamps,
+            S::Compare&S::Permitted(access.characters,access.builds,access.inventories),
+            A::Now(),g_AutoRefreshOnSpecialization);
+    }
+    auto observation=automatic&&!fresh?L::Observation::Awaiting:L::Observation::Unavailable;
+    if(ch&&fresh){
+        const int bi=GetActiveBuildIndex(*ch);
+        // The view can display fallback tabs; the shortcut must not claim
+        // differences against a fallback that is not the actual active tab.
+        const bool verifiedBuild=bi>=0&&bi<static_cast<int>(ch->build_tabs.size())&&
+            (ch->build_tabs[bi].is_active||(ch->active_build_tab>0&&ch->build_tabs[bi].tab==ch->active_build_tab));
+        if(verifiedBuild&&ch->active_equipment_tab>0){
+            const auto& match=GetLoggedInSavedBuildMatch(*ch);
+            if(match.show&&!match.id.empty()){
+                const bool different=access.inventories?match.evidence.differences>0:match.evidence.buildDifferences>0;
+                observation=different?L::Observation::Difference:match.full?L::Observation::Match:L::Observation::Unverified;
+            }
+        }
+    }
+    lastAlert=L::Next(lastAlert,same,observation);
+    UpdateMainShortcut(true,lastAlert);
+}
+
 // Local gameplay observations run while the addon window is hidden. The
 // Nexus gameplay flag avoids treating an old identity as active at selection.
 static void ObserveCharacterActivity(){
@@ -3669,7 +3766,7 @@ static void ObserveCharacterActivity(){
     if(now-last<std::chrono::seconds(1))return;
     last=now;
     const auto* nexus=APIDefs?static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK)):nullptr;
-    if(!nexus)return; // no reliable gameplay signal; do not invent activity
+    if(!nexus){PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
     const auto* identity=static_cast<const MumbleIdentity*>(APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY));
     std::string name;uint32_t spec=0;
     if(identity){
@@ -3696,6 +3793,7 @@ static void ObserveCharacterActivity(){
     MigrateLegacyLoginHistory();
     SyncLoginHistory();
     SaveCharacterActivity();
+    PollActiveLoadoutShortcut(nexus->IsGameplay,address);
 }
 static std::optional<AlterEgo::CharacterIdentity::Address> DueCharacterAddress(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand){
     namespace A=AlterEgo::CharacterActivity;
@@ -4229,7 +4327,7 @@ void AddonRender() {
             priorCount=accounts.size();
         }
     }
-    ObserveCharacterActivity(); // local only, no character HTTP while hidden
+    ObserveCharacterActivity(); // local activity plus approved active-shortcut demand while hidden
     for(const auto& notice:AlterEgo::NativeAccounts::TakeRenameNotices())
         if(APIDefs&&notice.before!=notice.after){
             const auto message="Character renamed: "+notice.before+" -> "+notice.after+". Preferences preserved.";
@@ -5660,14 +5758,11 @@ void AddonOptions() {
     ThemeGuard themeGuard;
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,
-        g_FastLoadMode, g_ShowQAIcon, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_CompactCharList,
+        g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_CompactCharList,
         g_ShowCraftingIcons, g_ShowAge, g_ShowPlaytime, g_ShowLastLogin,
         g_BirthdayMode, g_FontConfig,
         SaveSettings, TickAutomaticPublicCatalogs, CancelFastLoadUI,
-        [](bool visible){
-            if(visible) APIDefs->QuickAccess_Add(QA_ID, TEX_ICON, TEX_ICON_HOVER, "KB_ALTER_EGO_TOGGLE", "Alter Ego");
-            else APIDefs->QuickAccess_Remove(QA_ID);
-        },
+        [](bool visible){UpdateMainShortcut(visible,false);},
         [](bool visible){
             if(visible) APIDefs->QuickAccess_Add(QA_INVENTORY_ID, TEX_INVENTORY_ICON, TEX_INVENTORY_HOVER, "KB_ALTER_EGO_INVENTORY", "Alter Ego: Inventory search");
             else APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);

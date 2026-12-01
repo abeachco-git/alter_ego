@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining work — presentation and compatibility**
 
+- [ ] **Active Loadout shortcut indicator (approved):** retain original Alter Ego icon; recolor the embedded backpack without altering its shape; retain the alternate split-mask artwork unused. Main shortcut shows a persistent red exclamation for verified active-character Loadout differences. Approved hidden-window active-character demand uses the canonical 10-minute eligibility and full-summary path; respect assignment, permissions, retry, automatic Characters setting and current gameplay. Verify exact-commit CI and DLL; live host shortcut transitions remain acceptance work.
+
 
 - [ ] **Statistics — remaining live presentation acceptance:** sortable character statistics, capacity, account statistics, compact column geometry, true percentage bars, gender distribution and crafting activity are implemented and CI verified. Exercise the page in Nexus at narrow/normal widths, confirm account and character switches and manual/automatic refresh, and assess remaining overview/crafting layout refinements. The account statistics work package is delivered in Windows #1206. Additional private collection acquisition remains gated pending authenticated source qualification; no new endpoint activation.
 
