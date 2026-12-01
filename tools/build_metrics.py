@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compiler-cache snapshots and optional per-invocation timing for Linux CI."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -141,11 +142,49 @@ def cache_probe(build_dir):
             f"{row['counters'].get('cache_miss', 0)} misses" for row in results))
 
 
+def cache_identity(workload, build_dir):
+    """Read-only representative probe; only sanitized hashes leave the runner."""
+    build = Path(build_dir).resolve()
+    entries = json.loads((build / "compile_commands.json").read_text())
+    entry = next(e for e in entries if Path(e["file"]).name == "ChatLink.cpp")
+    args = list(entry.get("arguments") or shlex.split(entry["command"]))
+    if args.count("-o") != 1 or "-c" not in args:
+        raise ValueError("unexpected representative compiler invocation")
+    with tempfile.TemporaryDirectory(prefix="ae-cache-identity-") as tmp:
+        tmp = Path(tmp)
+        log = tmp / "ccache.log"
+        compiler = Path(args[0]).resolve()
+        # Do not publish raw logs, source, command lines or absolute paths.
+        command_digest = hashlib.sha256(json.dumps(args).encode()).hexdigest()
+        compiler_digest = hashlib.sha256(compiler.read_bytes()).hexdigest()
+        args[args.index("-o") + 1] = str(tmp / "probe.o")
+        subprocess.run(["ccache", *args], cwd=entry["directory"],
+                       env=dict(os.environ, CCACHE_READONLY="1", CCACHE_LOGFILE=str(log)),
+                       check=True)
+        keys = {}
+        if log.exists():
+            for line in log.read_text(errors="replace").splitlines():
+                match = re.search(r"(Manifest key|Result key): ([a-zA-Z0-9]+)$", line)
+                if match:
+                    keys[match.group(1)] = match.group(2)
+        counters = dict(line.split() for line in subprocess.check_output(
+            ["ccache", "--print-stats"], text=True).splitlines())
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / (workload + "-cache-identity.json")).write_text(json.dumps({
+            "commit": os.environ.get("GITHUB_SHA"), "source": "ChatLink.cpp",
+            "compiler_sha256": compiler_digest, "command_sha256": command_digest,
+            "cache_keys": keys, "counters": {k: int(v) for k, v in counters.items()},
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        subprocess.run(["ccache", "--zero-stats"], check=True)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "snapshot":
         snapshot(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "cache-probe":
         cache_probe(sys.argv[2])
+    elif len(sys.argv) == 4 and sys.argv[1] == "cache-identity":
+        cache_identity(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "dependencies":
         dependencies(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 4 and sys.argv[1] == "compile":

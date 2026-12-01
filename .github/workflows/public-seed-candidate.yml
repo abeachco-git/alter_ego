@@ -2,6 +2,10 @@ name: Public seed candidate (non-publishing)
 on:
   workflow_dispatch:
     inputs:
+      profile_scenarios:
+        description: 'Run bounded disposable offline compiler scenarios'
+        type: boolean
+        default: false
       profile_compile:
         description: 'Opt-in per-compiler timing and cache diagnostics'
         type: boolean
@@ -28,6 +32,7 @@ jobs:
       CCACHE_DIR: /tmp/alter-ego-ccache-seed
       CCACHE_MAXSIZE: 512M
       CCACHE_COMPILERCHECK: content
+      AE_PROFILE_SCENARIOS: ${{ inputs.profile_scenarios || contains(github.event.head_commit.message, '[build-scenarios]') }}
       AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -39,7 +44,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]')) }}
+          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -55,7 +60,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]')) }}
+          AE_FORCE: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -95,6 +100,9 @@ jobs:
             launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
           fi
           cmake -S tests -B seed-build -DCMAKE_BUILD_TYPE=Release -DAE_SEED_LIVE_HTTP=ON -DAE_SEED_ONLY=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"
+      - name: Probe restored seed cache identity
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_metrics.py cache-identity seed seed-build
       - name: Build portable generator
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         env:
@@ -116,6 +124,9 @@ jobs:
         with:
           path: /tmp/alter-ego-ccache-seed
           key: ae-ccache-v2-seed-${{ runner.os }}-${{ runner.arch }}-ubuntu-latest-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Measure disposable seed object rebuild scenarios
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_scenarios.py seed
       - name: Upload bounded build measurements
         if: always()
         uses: actions/upload-artifact@v7.0.2

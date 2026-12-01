@@ -3,6 +3,10 @@ name: Build Alter Ego Windows DLL (UCRT)
 on:
   workflow_dispatch:
     inputs:
+      profile_scenarios:
+        description: 'Run bounded disposable offline compiler scenarios'
+        type: boolean
+        default: false
       profile_compile:
         description: 'Opt-in per-compiler timing and cache diagnostics'
         type: boolean
@@ -54,6 +58,7 @@ jobs:
     env:
       CCACHE_DIR: /tmp/alter-ego-ccache-native
       CCACHE_MAXSIZE: 2G
+      AE_PROFILE_SCENARIOS: ${{ inputs.profile_scenarios || contains(github.event.head_commit.message, '[build-scenarios]') }}
       AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
       CCACHE_COMPILERCHECK: content
     steps:
@@ -102,7 +107,7 @@ jobs:
           PY
       - name: Classify host-seed-only change against runtime dependency graphs
         id: runtime_impact
-        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[public-api-probe]') && !contains(github.event.head_commit.message, '[build-profile]')
+        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[public-api-probe]') && !contains(github.event.head_commit.message, '[build-profile]') && !contains(github.event.head_commit.message, '[build-scenarios]')
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
@@ -307,6 +312,9 @@ jobs:
             launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
           fi
           cmake -S tests -B build-tests -DAE_RUNTIME_ONLY=${{ github.event_name == 'workflow_dispatch' && 'OFF' || 'ON' }} -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"
+      - name: Probe restored native cache identity
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_metrics.py cache-identity native build-tests
       - name: Compile and link native regressions
         if: steps.runtime_impact.outputs.required != 'false'
         env:
@@ -391,6 +399,9 @@ jobs:
             launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
           fi
           cmake -S . -B build -DAE_WIKI_STATE="$PWD/.wiki-reference-state/rotations.json" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
+      - name: Probe restored ucrt cache identity
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_metrics.py cache-identity ucrt build
       - name: Compile Windows DLL
         if: steps.runtime_impact.outputs.required != 'false'
         env:
@@ -458,6 +469,12 @@ jobs:
         with:
           path: /tmp/alter-ego-ccache-ucrt
           key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Measure disposable native object rebuild scenarios
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_scenarios.py native
+      - name: Measure disposable ucrt object rebuild scenarios
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_scenarios.py ucrt
       - name: Upload bounded build measurements
         if: always()
         uses: actions/upload-artifact@v7.0.2
