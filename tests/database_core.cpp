@@ -445,6 +445,13 @@ int case_database_core(int, char**) {
         assert(!missing.evidence.at("Fire Elemental").chatlink&&missing.timers.at("Fire Elemental")==fire.starts);
         {DB::Transaction tx(db);W::Store(db,missing);tx.Commit();}
         assert(!W::Read(db).evidence.at("Fire Elemental").chatlink);
+        // Previous Rev 1 local cache without the two additive evidence tables.
+        db.Exec("DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");
+        W::EnsureEventSchema(db);
+        auto legacy=W::Read(db);
+        assert(legacy.legacy&&legacy.verified==missing.verified&&!legacy.evidence.at("Fire Elemental").chatlink);
+        assert(W::LoadBest(db).timers==legacy.timers);
+        assert(!W::Read(db).legacy);
     }
     {
     using namespace AlterEgo::PublicCatalog;
@@ -1023,7 +1030,8 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==77);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==79);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('wiki_event_phase_evidence','wiki_event_observation')")==2);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'geography_*'")==5);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         namespace A=AlterEgo::AdditionalCatalog;

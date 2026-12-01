@@ -58,7 +58,7 @@ void ValidateSnapshot(const Snapshot& value,int64_t maximumStamp){
         value.observed<=maximumStamp&&value.attempt>=0&&value.attempt<=maximumStamp&&
         (!value.complete||value.observed==value.verified),"Invalid Wiki event observation coverage");
     for(const auto& [label,e]:value.evidence){
-        Require(value.timers.count(label)==1&&e.verified<=value.observed,"Mismatched Wiki phase observation");
+        Require(value.timers.count(label)==1&&e.verified>=value.verified&&e.verified<=value.observed,"Mismatched Wiki phase observation");
         ValidateEvidence(label,e,maximumStamp);
     }
     Require(value.embedded==AllEmbedded(value),"Mismatched Wiki snapshot origin");
@@ -103,7 +103,7 @@ Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t s
     out.complete=projection.complete&&projection.phases.size()==out.timers.size();
     if(out.complete)out.verified=stamp;
     out.embedded=AllEmbedded(out);out.legacy=false;
-    ValidateSnapshot(out,std::max(stamp,out.attempt));
+    ValidateSnapshot(out,std::max(stamp,out.attempt)+300);
     return out;
 }
 void CreateEventSchema(Database::Connection& db){

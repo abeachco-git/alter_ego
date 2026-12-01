@@ -308,7 +308,7 @@ def normalize_event_entry(entry):
         if not isinstance(row,dict) or row.get("group")!=group or row.get("name")!=name:
             raise ValueError("Invalid phase source identity: "+label)
         stamp=row.get("verified")
-        if type(stamp) is not int or not 0 < stamp <= observed:
+        if type(stamp) is not int or not last <= stamp <= observed:
             raise ValueError("Invalid phase verification time: "+label)
         for key in ("segment","kind"):
             text=row.get(key,"")
@@ -463,6 +463,17 @@ def generate(obj, out):
                     str(e["verified"])+","+q(d["event_timers"]["chatlinks"][label])+","+
                     q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+"));")
     write(out/"WikiEventEvidence.inc","\n".join(rows)+"\n")
+    # Preserve the independently qualified checked-in approach even when the
+    # current source omits its link. It never inherits the new schedule date.
+    fallback=load(SEED)["datasets"]["event_timers"]
+    rows=[]
+    for group,name,label in EVENT_PHASES:
+        e=fallback["phase_evidence"][label]
+        args=",".join(map(q,[group,name,label]))
+        rows.append("    result.emplace("+q(label)+",EmbeddedEvidence({"+args+"},"+
+                    str(e["verified"])+","+q(fallback["chatlinks"][label])+","+
+                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+"));")
+    write(out/"WikiEventFallback.inc","\n".join(rows)+"\n")
 
 def probe():
     # One bounded sample per unverified source; no full crawl or promotion.

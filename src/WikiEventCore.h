@@ -34,6 +34,14 @@ inline PhaseEvidence EmbeddedEvidence(const PhaseIdentity& phase,int64_t stamp,
     e.segment=segment;e.kind=kind;if(revision>0)e.revision=revision;
     return e;
 }
+inline const std::map<std::string,PhaseEvidence>& StaticApproaches(){
+    static const auto value=[] {
+        std::map<std::string,PhaseEvidence> result;
+#include "WikiEventFallback.inc"
+        return result;
+    }();
+    return value;
+}
 inline const Snapshot& Embedded() {
     static const Snapshot value=[]{
         Snapshot s;

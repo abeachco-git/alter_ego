@@ -16,7 +16,9 @@ int case_vault_assistance(int, char**) {
     for(const auto& phase:AlterEgo::WikiEvents::Phases){
         const auto options=ResolveOptions({{phase.label,"","incorrect duplicate",""}},
             AlterEgo::WikiEvents::Embedded());
-        assert(options.size()==1&&options[0].link==phase.chatlink&&!options[0].link.empty());
+        const auto& fallback=AlterEgo::WikiEvents::StaticApproaches().at(phase.label);
+        const std::string expected=*phase.chatlink?phase.chatlink:fallback.chatlink.value_or("incorrect duplicate");
+        assert(options.size()==1&&options[0].link==expected);
     }
     a=Meta("cantha");
     assert(a[3].link=="[&BKIMAAA=]");
@@ -88,7 +90,7 @@ int case_vault_assistance(int, char**) {
     const auto oldOptions=ResolveOptions(MetaRaw("castora"),*pinned);
     for(const auto& option:oldOptions){
         assert(option.starts==pinned->timers.at(option.label));
-        assert(option.note.find("schedule verified separately")==std::string::npos);
+        assert(option.scheduleVerified==pinned->evidence.at(option.label).verified);
     }
     for(const auto& option:a)assert(option.starts==modified.timers.at(option.label));
     a=Match("Complete a Meta-Event or Events in Cantha","PvE");

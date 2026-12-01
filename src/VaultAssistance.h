@@ -31,7 +31,7 @@ inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapsh
         option.starts=it->second;option.offset=-1;option.period=0;
         const auto& phase=snapshot.evidence.at(option.label);
         option.scheduleVerified=phase.verified;
-        const auto& baseline=WikiEvents::Embedded().evidence.at(option.label);
+        const auto& baseline=WikiEvents::StaticApproaches().at(option.label);
         auto append=[&](const std::string& note){
             if(!option.note.empty())option.note+=" ";
             option.note+=note;
