@@ -38,7 +38,7 @@ std::optional<std::set<std::string>> ReadRoster(const std::string& root,const st
 
 bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows,const std::vector<BagContainer>* bags,
                    const CharacterIdentity::Address* equipmentAddress,int64_t equipmentStamp,
-                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence,const DeliveryCoins* deliveryCoins,int64_t slotStamp) {
+                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence,const DeliveryCoins* deliveryCoins,int64_t slotStamp,const Cache::PrivateObservations::Fields* accountProfile) {
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
     const auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
@@ -58,6 +58,13 @@ bool Record(const std::string& root,const ScopeState& state,const std::vector<Sl
         auto mark=db.Prepare("INSERT INTO native_inventory_scopes VALUES(?,?,?,?,?,?) ON CONFLICT(account,scope,character) DO UPDATE SET attempted=excluded.attempted,status=excluded.status,success=CASE WHEN excluded.status='Ready' THEN excluded.success ELSE native_inventory_scopes.success END");
         mark.Bind(1,state.account);mark.Bind(2,state.scope);mark.Bind(3,state.character);mark.Bind(4,state.status);
         mark.Bind(5,state.attempted);mark.Bind(6,state.success);mark.Execute();
+        if(accountProfile){
+            namespace P=Cache::PrivateObservations;
+            if(rows||state.scope!=RefreshEngine::AccountProfile||!state.character.empty()||state.status!="Ready"||slotStamp<=0||
+               state.success!=slotStamp/1000000||!accountProfile->count("age")||!accountProfile->count("created"))
+                throw std::runtime_error("Account profile scope mismatch");
+            if(!P::Store(db,state.account,"",0,0,"account",slotStamp,*accountProfile))return false;
+        }
         if(bags&&(!rows||state.scope!="Bags"))throw std::runtime_error("Bag scope mismatch");
         if(rows){
             if(state.status!="Ready")throw std::runtime_error("Cannot publish incomplete inventory");
@@ -302,6 +309,52 @@ Projection ReadPrivateProjection(Database::Connection& db) {
     }
     auto roster=db.Prepare("SELECT account,character FROM native_rosters");
     while(roster.Step())out.rosters[roster.Text(0)].insert(roster.Text(1));
+    // Compact account facts, read in the existing private transaction.
+    namespace P=Cache::PrivateObservations;
+    auto profiles=db.Prepare("SELECT DISTINCT account FROM private_observation_snapshots WHERE character='' AND source='account'");
+    while(profiles.Step()){
+        const auto account=profiles.Text(0);
+        for(const char* field:{"created","age","build_storage_slots","fractal_level","wvw_rank","daily_ap","monthly_ap"}){
+            const auto fact=P::ReadAccountObservation(db,account,field,"account",1);
+            if(!fact||fact->members.size()!=1)continue;
+            const auto& member=fact->members.front();
+            if(member.number||member.text)out.accountFacts[account].emplace(field,AccountFact{fact->observedUs,member.number,member.text});
+        }
+        // Reuse account responses already captured during linking or guild access.
+        const auto& facts=out.accountFacts[account];
+        const auto age=facts.find("age"),created=facts.find("created");
+        if(age!=facts.end()&&created!=facts.end()&&age->second.number&&created->second.text){
+            const auto stamp=std::min(age->second.observedUs,created->second.observedUs)/1000000;
+            if(stamp>0){
+                const auto state=std::find_if(out.states.begin(),out.states.end(),[&](const auto& s){return s.account==account&&s.scope==RefreshEngine::AccountProfile&&s.character.empty();});
+                if(state==out.states.end())out.states.push_back({account,RefreshEngine::AccountProfile,"","Ready",stamp,stamp});
+                else if(stamp>state->success){state->success=stamp;if(stamp>=state->attempted){state->status="Ready";state->attempted=stamp;}}
+            }
+        }
+    }
+    // Header with zero members is verified empty. No new collection acquisition.
+    auto collections=db.Prepare("SELECT h.account,h.field,h.observed_us,count(v.ordinal) FROM private_observation_snapshots h LEFT JOIN private_observation_values v USING(account,character,field) WHERE h.character='' AND h.source='account-collection' AND h.field IN ('mount_types','mount_skins','gliders','minis','dyes','outfits','account_recipes','skin_ownership') GROUP BY h.account,h.field,h.observed_us");
+    while(collections.Step())out.accountFacts[collections.Text(0)].emplace(collections.Text(1),AccountFact{collections.Integer(2),collections.Integer(3),{}});
+    auto progress=db.Prepare("SELECT DISTINCT account,field FROM private_observation_snapshots WHERE character='' AND source='account-progression' AND field IN ('masteries','mastery_points','account_progression')");
+    while(progress.Step()){
+        const auto account=progress.Text(0),field=progress.Text(1);
+        const auto data=P::ReadAccountProgress(db,account,field);if(!data)continue;
+        auto& facts=out.accountFacts[account];
+        const auto put=[&](const std::string& key,int64_t value){facts.emplace(key,AccountFact{data->observedUs,value,{}});};
+        if(field=="masteries"){
+            int64_t total=0;bool known=true;
+            for(const auto& member:data->members){if(!member.rank||*member.rank>INT64_MAX-total){known=false;break;}total+=*member.rank;}
+            if(known)put("mastery_levels",total);
+        }else if(field=="mastery_points"){
+            int64_t earned=0,spent=0;bool known=true;
+            for(const auto& member:data->members)if(member.type=="mastery_total"){
+                if(!member.number||!member.rank||*member.number>INT64_MAX-earned||*member.rank>INT64_MAX-spent){known=false;break;}
+                earned+=*member.number;spent+=*member.rank;
+            }
+            if(known){put("mastery_earned",earned);put("mastery_spent",spent);}
+        }else for(const auto& member:data->members)if(member.text&&member.number)
+            put("progression/"+*member.text,*member.number);
+    }
     auto wallet=db.Prepare("SELECT account,currency_id,value FROM native_wallet ORDER BY currency_id,account");
     while(wallet.Step())out.wallet.push_back({wallet.Text(0),"","",static_cast<uint32_t>(wallet.Integer(1)),wallet.Integer(2),0,"",false});
     auto access=db.Prepare("SELECT account,guild_id FROM native_guild_access");while(access.Step())out.guildAccess[access.Text(0)].insert(access.Text(1));

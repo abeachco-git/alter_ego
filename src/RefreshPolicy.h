@@ -26,7 +26,12 @@ inline bool ActivityInventoryScope(const std::string& scope){
     using namespace ScopeName;
     return scope==Bags||scope==Equipment||SharedActivityStorage(scope);
 }
-inline bool SharedAccountStorage(const std::string& scope){return SharedActivityStorage(scope)||scope=="Wallet"||scope=="Delivery box";}
+inline constexpr char AccountProfile[]="Account profile";
+inline constexpr char StatisticsDemand[]="Statistics";
+inline bool StatisticsAccountScope(const std::string& scope){
+    return scope==AccountProfile||scope==ScopeName::Bank||scope==ScopeName::Shared||scope==ScopeName::Armory;
+}
+inline bool SharedAccountStorage(const std::string& scope){return SharedActivityStorage(scope)||scope=="Wallet"||scope=="Delivery box"||scope==AccountProfile;}
 inline constexpr const char* AccountStorageScopes[]={"Wallet",ScopeName::Bank,ScopeName::Shared,ScopeName::Materials,ScopeName::Armory,"Delivery box"};
 inline int64_t ActivitySeconds(bool accountWide,const std::string& scope){
     return !accountWide||(SharedAccountStorage(scope)&&scope!=ScopeName::Armory)?CharacterSeconds:BrowseSeconds;
@@ -34,11 +39,13 @@ inline int64_t ActivitySeconds(bool accountWide,const std::string& scope){
 inline int64_t InventorySeconds(const std::string& scope){
     using namespace ScopeName;
     if(scope==Roster)return RosterSeconds;
+    if(scope==AccountProfile)return BrowseSeconds;
     return ActivitySeconds(scope!=Bags&&scope!=Equipment,scope);
 }
 inline bool InventoryPermitted(const std::set<std::string>& permissions,const std::string& scope){
     using namespace ScopeName;
-    return scope=="Wallet"?permissions.count("wallet"):
+    return scope==AccountProfile?permissions.count("account"):
+        scope=="Wallet"?permissions.count("wallet"):
         scope=="Guild access"?permissions.count("guilds"):
         scope==Roster?permissions.count("characters"):
         scope=="Delivery box"?permissions.count("tradingpost"):

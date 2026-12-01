@@ -670,6 +670,7 @@ void Remove(const std::string& id){
 }
 bool AutoScope(const std::string& scope){
     using D=AutoRefreshPolicy::Dataset;
+    if(scope==RefreshEngine::AccountProfile)return AutoRefreshPolicy::Enabled(D::Characters);
     if(scope=="Bank")return AutoRefreshPolicy::Enabled(D::Bank);
     if(scope=="Shared inventory")return AutoRefreshPolicy::Enabled(D::SharedInventory);
     if(scope=="Materials")return AutoRefreshPolicy::Enabled(D::Materials);
@@ -740,9 +741,12 @@ bool ScopeDue(const View& v,const std::string& account,const std::string& scope,
 // This is the only account-storage planner for the UI trigger and worker admission.
 std::set<std::string> AccountStoragePlan(const View& v,const Account& a,const std::string& requested,bool includeWallet,int64_t now){
     std::vector<RefreshEngine::AccountStorageCandidate> rows;
-    for(const auto* name:RefreshEngine::AccountStorageScopes){
-        const std::string scope=name;
-        const bool seed=requested==scope||(requested=="Items"&&(scope!="Wallet"||includeWallet));
+    const bool stats=requested==RefreshEngine::StatisticsDemand;
+    std::vector<std::string> scopes;
+    for(const auto* name:RefreshEngine::AccountStorageScopes)scopes.emplace_back(name);
+    if(stats)scopes.push_back(RefreshEngine::AccountProfile);
+    for(const auto& scope:scopes){
+        const bool seed=requested==scope||(requested=="Items"&&(scope!="Wallet"||includeWallet))||(stats&&RefreshEngine::StatisticsAccountScope(scope));
         const auto it=v.scopes.find({a.id,scope,{}});
         auto inspected=InspectStorageScope(a.id,scope,{},it==v.scopes.end()?nullptr:&it->second,ScopePermitted(a,scope),now);
         rows.push_back({scope,inspected.automatic&&inspected.access==RefreshStatus::Access::Allowed,
@@ -809,7 +813,10 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 if(accountBatch){
                     if(!character.empty()||!accountPlan.count(name))return;
                 }else{
-                    if(!MatchesStorageView(onlyScope,{},name,character)||!characterFilter.Matches(a.id,character))return;
+                    const bool matches=onlyScope==RefreshEngine::StatisticsDemand?
+                        character.empty()&&RefreshEngine::StatisticsAccountScope(name):
+                        name!=RefreshEngine::AccountProfile&&MatchesStorageView(onlyScope,{},name,character);
+                    if(!matches||!characterFilter.Matches(a.id,character))return;
                     if(!onlyCharacter.empty()&&character!=onlyCharacter)return;
                     if(automatic&&!ScopeDue(*previous,a.id,name,character))return;
                 }
@@ -865,6 +872,15 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     }
                     const auto observedUs=Cache::ObservationTime();
                     auto j=fetchAccount(path);std::vector<Slot> slots;std::optional<DeliveryCoins> deliveryCoins;
+                    if(name==RefreshEngine::AccountProfile){
+                        const auto profile=Cache::PrivateObservations::Account(a.id,j);
+                        if(!profile.count("age")||!profile.count("created"))throw std::runtime_error("Incomplete account profile");
+                        Background::Checkpoint();state.success=observedUs/1000000;
+                        scopeCommit([&]{
+                            if(!Record(root,state,nullptr,nullptr,nullptr,0,nullptr,nullptr,observedUs,&profile))throw Background::Cancelled{};
+                        });
+                        EndScope(state);publishProgress();return;
+                    }
                     if(name=="Legendary Armory")slots=ParseArmory(j,a.id);
                     else if(name=="Delivery box"){
                         slots=ParseArray(j.at("items"),a.id,name,{},{},false);
@@ -949,6 +965,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                 }
                 SetActiveScope("");publishProgress(true);
             }
+            scope(RefreshEngine::AccountProfile,{},"/v2/account",false);
             scope("Bank",{},"/v2/account/bank",false);
             scope("Shared inventory",{},"/v2/account/inventory",false);
             scope("Materials",{},"/v2/account/materials",false);
@@ -1805,7 +1822,8 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
     if(now-last<std::chrono::seconds(5))return;
     auto v=Snapshot();auto active=CharacterActivity::ActiveKey();
     auto selected=selectedAccount;
-    if(selected.empty()&&v->accounts.size()>1){selected=active.first;if(selected.empty())return;}
+    const bool stats=requested==RefreshEngine::StatisticsDemand;
+    if(!stats&&selected.empty()&&v->accounts.size()>1){selected=active.first;if(selected.empty())return;}
     const auto accounts=SelectedAccounts(*v,selected);
     for(const auto& a:accounts){
         if(v->blockedCredentials.count(a.id))continue;
@@ -1819,6 +1837,15 @@ static void PollDemand(const std::string& selectedAccount,const std::string& req
         };
         if(requested=="Wallet"){if(runAccount())return;continue;}
         if(requested=="Guild bank"){if(run("Guild access"))return;continue;}
+        if(stats){
+            if(runAccount())return;
+            const auto roster=v->inventory.rosters.find(a.id);
+            if(roster!=v->inventory.rosters.end()){
+                if(active.first==a.id&&roster->second.count(active.second)&&run("Bags",active.second))return;
+                for(const auto& ch:roster->second)if(run("Bags",ch))return;
+            }
+            continue;
+        }
         const bool items=requested=="Items";
         const bool bags=items||requested=="Bags",equipment=items||requested=="Equipment";
         auto roster=v->inventory.rosters.find(a.id);

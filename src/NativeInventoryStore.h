@@ -16,6 +16,8 @@ struct ItemPresentation {std::string icon,description;Json details=Json::object(
 struct WalletRow {std::string account,name,description;uint32_t id=0;int64_t value=0;int order=0;std::string icon;bool iconKnown=false;};
 struct GuildRow {std::string id,name,tag,status;int64_t attempted=0,success=0,coins=0;std::vector<Row> rows,nonStock;std::vector<GuildSection> sections;};
 struct MaterialCategoryPresentation {std::string name;std::optional<int64_t> order;std::map<uint32_t,size_t> itemOrder;};
+struct AccountFact {int64_t observedUs=0;std::optional<int64_t> number;std::optional<std::string> text;};
+using AccountFacts=std::map<std::string,AccountFact>;
 struct Projection {
     std::vector<WalletRow> wallet;
     std::map<std::string,GuildRow> guilds;
@@ -34,6 +36,7 @@ struct Projection {
     std::string metadataError; // private rows are still usable if public metadata cannot be read
     uint64_t publicGeneration=0; // exact in-process public invalidation token
     bool publicReadFailed=false,privateReadFailed=false;
+    std::map<std::string,AccountFacts> accountFacts;
     bool NeedsLocalProjection(uint64_t generation)const{
         return publicReadFailed||privateReadFailed||publicGeneration!=generation;
     }
@@ -49,7 +52,8 @@ std::optional<std::set<std::string>> ReadRoster(const std::string& root,const st
         const std::optional<int64_t>& requiredStamp=std::nullopt);
 bool Record(const std::string& root,const ScopeState& state,const std::vector<Slot>* rows=nullptr,const std::vector<BagContainer>* bags=nullptr,
                    const CharacterIdentity::Address* equipmentAddress=nullptr,int64_t equipmentStamp=0,
-                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence=nullptr,const DeliveryCoins* deliveryCoins=nullptr,int64_t slotStamp=0);
+                   const Cache::PrivateObservations::EquipmentValues* equipmentEvidence=nullptr,const DeliveryCoins* deliveryCoins=nullptr,int64_t slotStamp=0,
+                   const Cache::PrivateObservations::Fields* accountProfile=nullptr);
 bool StoreRosterInTransaction(Database::Connection& db,const std::string& account,const std::set<std::string>& names,int64_t stamp,int64_t attempted);
 bool StoreRoster(const std::string& root,const std::string& account,const std::set<std::string>& names,int64_t stamp,int64_t attempted=0);
 // Native enrichment uses the same item-detail transaction and watermark as

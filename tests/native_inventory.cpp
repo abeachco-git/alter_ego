@@ -31,6 +31,13 @@ using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
     {
+        namespace E=RefreshEngine;
+        assert(E::StatisticsAccountScope(E::AccountProfile)&&E::StatisticsAccountScope("Bank")&&E::StatisticsAccountScope("Shared inventory")&&E::StatisticsAccountScope("Legendary Armory"));
+        assert(!E::StatisticsAccountScope("Bags")&&!E::StatisticsAccountScope("Wallet"));
+        assert(E::InventoryPermitted({"account"},E::AccountProfile)&&!E::InventoryPermitted({"inventories"},E::AccountProfile));
+        assert(E::InventorySeconds(E::AccountProfile)==E::BrowseSeconds);
+    }
+    {
         Projection p;
         Row row;row.slot.account="a";row.slot.character="Hero";row.slot.scope="Bags";row.slot.id=42;
         row.slot.count=2;row.slot.binding=Binding::Unbound;row.name="Item";
