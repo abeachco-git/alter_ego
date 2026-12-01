@@ -264,6 +264,10 @@ jobs:
           dyes = get("/v2/colors?ids=all")
           print("Dye sample:",dyes[0]["id"],dyes[0]["name"],dyes[0]["base_rgb"])
           PY
+      - name: Qualify bounded weapon reference identities
+        if: steps.runtime_impact.outputs.required != 'false' && contains(github.event.head_commit.message, '[weapon-reference-probe]')
+        continue-on-error: true
+        run: python3 tools/probe_weapon_reference.py
       - name: Restore Wiki reference state
         if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/restore@v5

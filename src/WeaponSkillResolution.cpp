@@ -164,9 +164,20 @@ Slot ResolveSlot(const WeaponSlotCandidates& groups,const Context& c,const std::
         else s.evidence=ids.size()==2?Evidence::Conditional:Evidence::Missing;
         return s;
     }
+    if(c.profession=="Guardian"&&Canonical(type)=="Shield"&&index==3&&IdSet(s)==Ids{9087,15834}){
+        // Wiki documents 9087 as the ordinary reference; the second source
+        // ID is retained. Require both positively matching definitions.
+        if(!Verified(defs,9087,c,type,index)||!Verified(defs,15834,c,type,index))return s;
+        const auto& a=defs.at(9087);const auto& b=defs.at(15834);
+        if(a.name!="Shield of Judgment"||a.name!=b.name||a.icon.empty()||a.icon!=b.icon||
+           a.noUnderwater!=b.noUnderwater||a.specialization!=b.specialization){
+            s.evidence=Evidence::Ambiguous;return s;
+        }
+        Select(s,9087);s.candidates.front().sourceAliases.insert(15834);return s;
+    }
     if(c.profession=="Revenant"&&Canonical(type)=="Sword"&&index==3&&IdSet(s)==Ids{28472,28571}){
         // Duelist's Preparation was replaced in 2017; retained API source alias.
-        Select(s,28472);return s;
+        Select(s,28472);s.candidates.front().sourceAliases.insert(28571);return s;
     }
     if(c.profession=="Ranger"&&Canonical(type)=="Hammer"&&index>0){
         const auto& p=hammer[index];

@@ -431,6 +431,76 @@ int case_database_core(int, char**) {
     }
 
     {
+        namespace WS=AlterEgo::WeaponSkills;
+        using K=WS::ConditionalKind;
+        WS::Weapons weapons;
+        weapons["Shield"].offhand=true;
+        weapons["Shield"].slot_candidates[{"","",3}]={15834,9087};
+        WS::Definitions defs;
+        auto def=[&](uint32_t id,const char* prof,const char* type,const char* weapon,const char* slot,bool dry,uint32_t elite=0){
+            auto& d=defs[id];d.professions={prof};d.type=type;d.weapon=weapon;d.slot=slot;d.noUnderwater=dry;d.verifiedAt=1;d.specialization=elite;
+        };
+        for(auto id:{9087u,15834u}){
+            def(id,"Guardian","Weapon","Shield","Weapon_4",true);
+            defs[id].name="Shield of Judgment";defs[id].icon="same";
+        }
+        WS::Context c{"Guardian","","Shield",WS::Environment::Terrestrial,0,{},{}};
+        auto ordinary=WS::Resolve(weapons,c,defs);
+        assert(ordinary[3].UniqueId()==9087&&ordinary[3].candidates.front().sourceAliases.count(15834));
+        defs[15834].icon="different";assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Ambiguous);
+        defs.erase(15834);assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Missing);
+        WS::ConditionalState state;
+        c={"Thief","Dagger",{},WS::Environment::Terrestrial,std::nullopt,{},{}};
+        def(13005,"Thief","Weapon","Dagger","Weapon_1",true);
+        def(50481,"Thief","Weapon","Dagger","Weapon_1",true,58);
+        auto all=WS::ResolveConditional(c,state,defs);
+        assert(all.size()==1&&all[0].kind==K::StealthAttack&&all[0].slots[0].evidence==WS::Evidence::Conditional&&all[0].slots[0].candidates.size()==2);
+        state.stealthAttack=true;c.elite=58;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==50481);
+        c.elite=7;assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==13005);
+        state.stealthAttack=false;assert(WS::ResolveConditional(c,state,defs)[0].slots[0].evidence==WS::Evidence::Inapplicable);
+        state.stealthAttack=true;c.elite=58;defs[50481].verifiedAt=0;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].evidence==WS::Evidence::Missing);
+        c={"Ranger","Spear",{},WS::Environment::Terrestrial,0,{},{}};
+        def(73030,"Ranger","Weapon","Spear","Weapon_2",true);
+        def(72913,"Ranger","Weapon","Spear","Weapon_3",true);
+        def(73150,"Ranger","Weapon","Spear","Weapon_4",true);
+        def(72993,"Ranger","Weapon","Spear","Weapon_5",true);
+        auto land=WS::ResolveConditional(c,state,defs);
+        assert(land.size()==1&&land[0].slots[0].evidence==WS::Evidence::Inapplicable&&land[0].slots[4].UniqueId()==72993);
+        c.environment=WS::Environment::Aquatic;assert(WS::ResolveConditional(c,state,defs).empty());
+        c={"Mesmer","Sword",{},WS::Environment::Terrestrial,59,{},{}};
+        def(45230,"Mesmer","Weapon","Sword","Weapon_1",true,59);state.mirageAmbush=true;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==45230);
+        c.elite=66;assert(WS::ResolveConditional(c,state,defs).empty());
+        c={"Ranger","Hammer",{},WS::Environment::Terrestrial,72,{},{}};
+        def(63438,"Ranger","Weapon","Hammer","Weapon_1",true,72);state.unleashedAmbush=true;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==63438);
+        c={"Necromancer","Axe",{},WS::Environment::Terrestrial,0,{},{}};
+        def(10554,"Necromancer","Profession","","Downed_1",true);
+        def(18504,"Necromancer","Profession","","Downed_1",true);
+        def(10604,"Necromancer","Profession","","Downed_2",true);
+        def(10588,"Necromancer","Profession","","Downed_3",true);
+        def(10594,"Necromancer","Profession","","Downed_4",true);
+        def(19504,"Necromancer","Profession","","Weapon_5",false);
+        state.shroud=true;assert(WS::ResolveConditional(c,state,defs)[0].slots[0].evidence==WS::Evidence::Conditional);
+        state.selectedTraits=std::set<uint32_t>{905};
+        auto shroud=WS::ResolveConditional(c,state,defs)[0];
+        assert(shroud.kind==K::Shroud&&shroud.slots[0].UniqueId()==18504&&shroud.slots[4].UniqueId()==19504);
+        state.selectedTraits=std::set<uint32_t>{};assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==10554);
+        c.elite=60;assert(WS::ResolveConditional(c,state,defs).empty());
+        c={"Engineer","Rifle",{},WS::Environment::Terrestrial,0,{},{}};
+        def(5927,"Engineer","Utility","","Utility",true);
+        def(5928,"Engineer","Bundle","","Weapon_1",true);def(5931,"Engineer","Bundle","","Weapon_2",true);
+        defs[5927].bundles={5931,5928,5931};
+        assert(WS::BundleReferenceIds(5927,defs).size()==2);
+        auto bundle=WS::ResolveBundle(c,5927,true,defs);
+        assert(bundle[0].UniqueId()==5928&&bundle[1].UniqueId()==5931);
+        assert(WS::ResolveBundle(c,5927,std::nullopt,defs)[0].evidence==WS::Evidence::Conditional);
+        defs.erase(5931);assert(WS::ResolveBundle(c,5927,true,defs)[0].evidence==WS::Evidence::Missing);
+    }
+
+    {
         namespace U=AlterEgo::Untrusted;
         assert(U::Parse(R"({"name":"O'Brien; --","nested":[{"x":1},{"x":2}]})",U::Clipboard).at("name")=="O'Brien; --");
         const U::Limits small{100,30,10,3};

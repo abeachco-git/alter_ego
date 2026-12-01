@@ -91,7 +91,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "CompletionTheme.h"
 #include "EquipmentTabCore.h"
 #include "EquipmentChoiceCore.h"
-#include "WeaponSkillResolution.h"
+#include "WeaponSkillRuntime.h"
 #include "GearEditCore.h"
 #include "ComponentGearEditCore.h"
 #include "SkillEditCore.h"
@@ -2383,25 +2383,8 @@ void RenderWeaponSkillSection(const std::string& profession,const std::array<std
         if(profession=="Elementalist")context.primaryAttunement=context.secondaryAttunement="Fire";
         const auto& source=weapons?*weapons:empty;
         const auto ids=WS::ReferenceIds(source,context);
-        WS::Definitions definitions;
-        for(auto id:ids){
-            demand.push_back(id);
-            const auto skill=AlterEgo::GW2API::GetSkillInfo(id);
-            if(!skill||skill->verified_at<=0)continue;
-            WS::Definition d;
-            d.type=skill->type;d.professions=skill->professions;d.noUnderwater=skill->no_underwater;d.verifiedAt=skill->verified_at;
-            const auto& m=skill->optional_metadata;
-            if(m.is_object()){
-                auto str=[&](const char* key){const auto it=m.find(key);return it!=m.end()&&it->is_string()?it->get<std::string>():std::string{};};
-                auto number=[&](const char* key){const auto it=m.find(key);return it!=m.end()&&it->is_number_unsigned()?it->get<uint32_t>():0u;};
-                auto list=[&](const char* key,std::vector<uint32_t>& out){const auto it=m.find(key);if(it!=m.end()&&it->is_array())for(const auto& v:*it)if(v.is_number_unsigned())out.push_back(v.get<uint32_t>());};
-                d.weapon=str("weapon_type");d.slot=str("slot");d.flip=number("flip_skill");d.next=number("next_chain");d.previous=number("prev_chain");
-                list("bundle_skills",d.bundles);list("transform_skills",d.transforms);
-                if(const auto it=m.find("traited_facts");it!=m.end()&&it->is_array())for(const auto& fact:*it)
-                    if(fact.is_object()&&fact.contains("requires_trait")&&fact["requires_trait"].is_number_unsigned())d.traits.push_back(fact["requires_trait"].get<uint32_t>());
-            }
-            definitions.emplace(id,std::move(d));
-        }
+        demand.insert(demand.end(),ids.begin(),ids.end());
+        const auto definitions=WS::ReadCachedDefinitions(ids);
         bars[i]=WS::Resolve(source,context,definitions);
         if(!mh.empty())labels[i]=WeaponDisplayName(mh);
         if(!oh.empty()){if(!labels[i].empty())labels[i]+=" / ";labels[i]+=WeaponDisplayName(oh);}

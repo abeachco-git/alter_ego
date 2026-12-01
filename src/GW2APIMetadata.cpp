@@ -1,3 +1,4 @@
+#include "WeaponSkillRuntime.h"
 #include "GW2API.h"
 #include "ArenaNetTransport.h"
 #include "ApiActivity.h"
@@ -1148,3 +1149,27 @@ namespace AlterEgo {
 
 
 } // namespace AlterEgo
+
+namespace AlterEgo::WeaponSkills {
+Definitions ReadCachedDefinitions(const std::vector<uint32_t>& ids){
+    Definitions definitions;
+    for(auto id:ids){
+            const auto skill=AlterEgo::GW2API::GetSkillInfo(id);
+            if(!skill||skill->verified_at<=0)continue;
+            Definition d;
+            d.name=skill->name;d.icon=skill->icon_url;d.specialization=skill->specialization;d.type=skill->type;d.professions=skill->professions;d.noUnderwater=skill->no_underwater;d.verifiedAt=skill->verified_at;
+            const auto& m=skill->optional_metadata;
+            if(m.is_object()){
+                auto str=[&](const char* key){const auto it=m.find(key);return it!=m.end()&&it->is_string()?it->get<std::string>():std::string{};};
+                auto number=[&](const char* key){const auto it=m.find(key);return it!=m.end()&&it->is_number_unsigned()?it->get<uint32_t>():0u;};
+                auto list=[&](const char* key,std::vector<uint32_t>& out){const auto it=m.find(key);if(it!=m.end()&&it->is_array())for(const auto& v:*it)if(v.is_number_unsigned())out.push_back(v.get<uint32_t>());};
+                d.weapon=str("weapon_type");d.slot=str("slot");d.flip=number("flip_skill");d.next=number("next_chain");d.previous=number("prev_chain");
+                list("bundle_skills",d.bundles);list("transform_skills",d.transforms);
+                if(const auto it=m.find("traited_facts");it!=m.end()&&it->is_array())for(const auto& fact:*it)
+                    if(fact.is_object()&&fact.contains("requires_trait")&&fact["requires_trait"].is_number_unsigned())d.traits.push_back(fact["requires_trait"].get<uint32_t>());
+            }
+            definitions.emplace(id,std::move(d));
+        }
+    return definitions;
+}
+}
