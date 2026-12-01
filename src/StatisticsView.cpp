@@ -1,6 +1,7 @@
 #include "StatisticsView.h"
 #include "AddonShared.h"
 #include "RefreshStatusCore.h"
+#include "CompletionTheme.h"
 #include <cstdio>
 namespace AlterEgo::StatisticsView {
 using namespace Statistics;
@@ -30,8 +31,16 @@ static void Cell(int col,const std::string& s,bool right=false){
 }
 static bool Section(int bit,const char* title,int& expanded,const Actions& a){
     ImGui::Spacing();ImGui::Separator();
-    if(UI::DisclosureHeading(title,(expanded&(1<<bit))!=0,title)){expanded^=1<<bit;a.save();}
-    return (expanded&(1<<bit))!=0;
+    ImGui::PushID(bit);
+    bool open=(expanded&(1<<bit))!=0;
+    bool toggle=CompletionTheme::CenteredSectionToggle(open,title);
+    CompletionTheme::SectionHeading(title,nullptr);
+    const auto target=CompletionTheme::BeginHeadingTarget("##section_heading_target");
+    toggle=ImGui::IsItemClicked(ImGuiMouseButton_Left)||toggle;
+    CompletionTheme::EndHeadingTarget(target);
+    if(toggle){expanded^=1<<bit;a.save();open=!open;}
+    ImGui::PopID();
+    return open;
 }
 static constexpr ImGuiTableFlags TableFlags=ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp;
 static void Pair(const char* label,const std::string& value){ImGui::TableNextRow();Cell(0,label);Cell(1,value,true);}

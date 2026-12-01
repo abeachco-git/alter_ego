@@ -235,9 +235,10 @@ namespace AlterEgo {
         for(const auto& address:addresses)names.push_back(address.name);
         RequestNativeCharacters(names,false,refreshCrafting,{},{},demand,true,addresses);
     }
-    void GW2API::RequestCharacterActivityRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses){
-        if(addresses.empty())return;
+    void GW2API::RequestCharacterActivityRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,CharacterScopes::Mask demand){
         namespace S=CharacterScopes;
+        demand &= S::All;
+        if(addresses.empty()||!demand)return;
         using Key=CharacterActivity::Key;
         const auto accounts=NativeAccounts::Linked();
         std::map<Key,CharacterIdentity::Address> exact;
@@ -248,11 +249,12 @@ namespace AlterEgo {
                 return a.id==address.account&&a.generation==address.credentialGeneration&&a.rosterKnown&&
                     a.characters.count(address.name)&&CharacterIdentity::AdmittedBinding(a.bindings,address.name,address.binding);
             });
-            if(owner==accounts.end())continue;
+            if(owner==accounts.end()||!(demand&S::Permitted(owner->permissions.count("characters"),
+                    owner->permissions.count("builds"),owner->permissions.count("inventories"))))continue;
             const Key key{address.account,address.name};
             if(!exact.emplace(key,address).second)continue;
             seeds.push_back(key);
-            if(S::Permitted(owner->permissions.count("characters"),owner->permissions.count("builds"),
+            if(S::OpportunisticSummary(demand)&&S::Permitted(owner->permissions.count("characters"),owner->permissions.count("builds"),
                             owner->permissions.count("inventories"))==S::All)batchAccounts.insert(owner->id);
         }
         if(seeds.empty())return;
@@ -288,7 +290,7 @@ namespace AlterEgo {
         for(const auto& key:CharacterBatch::OpportunisticTargets(seeds,eligible,batchAccounts)){
             admitted.push_back(exact.at(key));names.push_back(key.second);
         }
-        RequestNativeCharacters(names,false,true,{},{},S::All,false,admitted,std::set<Key>(seeds.begin(),seeds.end()));
+        RequestNativeCharacters(names,false,true,{},{},demand,false,admitted,std::set<Key>(seeds.begin(),seeds.end()));
     }
     void GW2API::RequestCharacterActivityRefresh(const std::string& account,const std::string& name,CharacterScopes::Mask demand,bool manual){
         if(name.empty()||!demand)return;
@@ -404,10 +406,10 @@ namespace AlterEgo {
                 const auto now=CharacterActivity::Now();
                 auto& tracker=CharacterActivity::State();
                 const bool due=S::Due(tracker,key,stamps,
-                    S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
+                    demand&S::Permitted(owner.permissions.count("characters"),owner.permissions.count("builds"),
                         owner.permissions.count("inventories")),
                     now,CharacterActivity::SpecSignal().load())!=0;
-                if(due&&tickets)for(auto s:S::Ordered)(*tickets)[S::Index(s)]=tracker.Begin(key,S::Name(s),now);
+                if(due&&tickets)for(auto s:S::Ordered)if(demand&s)(*tickets)[S::Index(s)]=tracker.Begin(key,S::Name(s),now);
                 return due;
             };
             if(!manual&&!automaticSeeds.empty()){

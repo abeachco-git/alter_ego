@@ -8,6 +8,8 @@ enum Scope : uint32_t { Core=1, Builds=2, Tabs=4, Physical=8, Crafting=16 };
 using Mask=uint32_t;
 inline constexpr Mask All=Core|Builds|Tabs|Physical|Crafting;
 inline constexpr Mask Compare=Core|Builds|Tabs|Physical;
+inline constexpr Mask Statistics=Core|Crafting;
+inline constexpr bool OpportunisticSummary(Mask demand){return demand==All;}
 inline Mask Permitted(bool characters,bool builds,bool inventories){
     return characters?(Core|Crafting|(builds?Builds|Tabs:0u)|(inventories?Physical:0u)):0u;
 }

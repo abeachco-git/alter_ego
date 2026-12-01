@@ -3386,7 +3386,7 @@ struct CharacterFooterInspection {
     std::string detail;
     bool busy=false;
 };
-static CharacterFooterInspection DescribeCharacterRefresh(const AlterEgo::Character& ch,AlterEgo::CharacterScopes::Mask demand,int64_t now){
+static CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand,int64_t now,bool qualified=true){
     namespace A=AlterEgo::CharacterActivity;
     namespace S=AlterEgo::CharacterScopes;
     namespace R=AlterEgo::RefreshStatus;
@@ -3394,14 +3394,14 @@ static CharacterFooterInspection DescribeCharacterRefresh(const AlterEgo::Charac
     CharacterFooterInspection out;
     const bool enabled=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Characters);
     const bool linked=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
-    const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(ch.account_name,ch.name);
-    const auto request=AlterEgo::GW2API::InspectCharacterRefresh(ch.account_name,ch.name,access.generation);
+    const auto access=AlterEgo::NativeAccounts::InspectCharacterAccess(account,name);
+    const auto request=AlterEgo::GW2API::InspectCharacterRefresh(account,name,access.generation);
     const auto& work=request.work;out.busy=request.busy;
     std::array<A::Inspection,5> rows{};
     {
         std::lock_guard<std::mutex> lock(A::Mutex());
         for(auto s:S::Ordered)if(demand&s)rows[S::Index(s)]=A::State().Inspect(
-            {ch.account_name,ch.name},S::Name(s),ch.scope_stamps[S::Index(s)],now,
+            {account,name},S::Name(s),stamps[S::Index(s)],now,
             g_AutoRefreshOnSpecialization&&S::SpecSensitive(s));
     }
     const auto scopeLabel=[](S::Scope s)->const char*{
@@ -3410,12 +3410,12 @@ static CharacterFooterInspection DescribeCharacterRefresh(const AlterEgo::Charac
         default:return "Crafting";}
     };
     const auto& core=rows[S::Index(S::Core)];
-    out.detail=(access.label.empty()?std::string{}:access.label+" / ")+ch.name+" - "+(core.active?"Active":"Not active");
+    out.detail=(access.label.empty()?std::string{}:access.label+" / ")+name+" - "+(core.active?"Active":"Not active");
     if(core.lastSeen>0)out.detail+="\nLast observed: "+R::Age(core.lastSeen,now);
     out.detail+="\nAutomatic character refresh: "+std::string(enabled?"Enabled":"Disabled");
     const auto scopeAccess=[&](S::Scope s){
         if(!linked)return R::Access::NoAPI;
-        if(!access.linked||!access.verified)return R::Access::Unverified;
+        if(!qualified||!access.linked||!access.verified)return R::Access::Unverified;
         if(!access.characters||((s==S::Builds||s==S::Tabs)&&!access.builds)||(s==S::Physical&&!access.inventories))
             return R::Access::Denied;
         return R::Access::Allowed;
@@ -3454,6 +3454,10 @@ static CharacterFooterInspection DescribeCharacterRefresh(const AlterEgo::Charac
         else if(linked)out.detail+="\nManual Refresh bypasses ordinary waiting periods.";
     }
     return out;
+}
+
+static CharacterFooterInspection DescribeCharacterRefresh(const AlterEgo::Character& ch,AlterEgo::CharacterScopes::Mask demand,int64_t now){
+    return DescribeCharacterRefresh(ch.account_name,ch.name,ch.scope_stamps,demand,now);
 }
 
 // Build the picker from the immutable, already verified roster/binding
@@ -4032,11 +4036,30 @@ static void RenderStatisticsPage(){
     SyncCharacterRosterRefresh(roster,now);
     std::map<CharacterOrder::Key,const Character*> cache;
     for(const auto& ch:*snapshot)cache.emplace(CharacterOrder::Key{ch.account_name,ch.name},&ch);
-    std::vector<R::Row> rows;std::vector<CharacterIdentity::Address> refresh;
-    size_t unknownAccounts=0;bool fullCoverage=true;int64_t oldest=0;
+    std::vector<R::Row> rows;std::vector<CharacterIdentity::Address> refresh,automatic;
+    RefreshStatus::Aggregate aggregate;
+    const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready;
+    const bool autoEnabled=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters);
+    const auto active=CharacterActivity::ActiveKey();
+    const bool busy=GW2API::GetFetchStatus()==FetchStatus::InProgress||g_RefreshListFetching;
+    size_t unknownAccounts=0;
+    bool recentCompletion=false;
+    std::string diagnostics;
+    const auto append=[&](const std::string& entry){
+        // Keep account-wide hover diagnostics bounded; all rows still
+        // contribute to status and timestamp coverage.
+        if(diagnostics.size()<12000)diagnostics+="\n\n"+entry;
+    };
     for(const auto& account:accounts){
         if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
-        if(!account.rosterKnown){++unknownAccounts;fullCoverage=false;continue;}
+        if(!account.rosterKnown){
+            ++unknownAccounts;
+            RefreshStatus::Scope missing;missing.automatic=autoEnabled;
+            missing.access=!ready?RefreshStatus::Access::NoAPI:!account.permissions.count("characters")?RefreshStatus::Access::Denied:RefreshStatus::Access::Unverified;
+            aggregate.Add(missing,now);
+            append((account.label.empty()?account.name:account.label)+": roster not verified; use Refresh Character List.");
+            continue;
+        }
         for(const auto& name:account.characters){
             R::Row row;row.account=account.id;row.label=account.label.empty()?account.name:account.label;row.name=name;
             const auto binding=account.bindings.find(name);
@@ -4061,8 +4084,17 @@ static void RenderStatisticsPage(){
                     }
                 }
             }
-            if(!row.coreStamp||!row.craftStamp)fullCoverage=false;
-            else{const auto stamp=std::min(row.coreStamp,row.craftStamp);if(!oldest||stamp<oldest)oldest=stamp;}
+            S::Stamps stamps{};
+            stamps[S::Index(S::Core)]=row.coreStamp;
+            stamps[S::Index(S::Crafting)]=row.craftStamp;
+            const auto inspection=DescribeCharacterRefresh(account.id,name,stamps,S::Statistics,now,binding!=account.bindings.end());
+            aggregate.Merge(inspection.aggregate);
+            recentCompletion=recentCompletion||inspection.kind==RefreshStatus::Kind::Complete;
+            append(inspection.detail);
+            if(!busy&&autoEnabled&&binding!=account.bindings.end()){
+                if(const auto due=DueCharacterAddress(account.id,name,stamps,S::Statistics))
+                    automatic.push_back(*due);
+            }
             rows.push_back(std::move(row));
         }
     }
@@ -4080,22 +4112,39 @@ static void RenderStatisticsPage(){
             if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
          []{SaveSettings();}});
     ImGui::EndChild();
-    const auto fetch=GW2API::GetFetchStatus();
-    const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready,busy=fetch==FetchStatus::InProgress||g_RefreshListFetching;
     const auto coverage=R::Summarize(rows);
-    const bool rosterScope=g_RefreshListAccount.empty()||g_RefreshListAccount==g_SelectedAccountFilter;
+    const bool rosterScope=g_RefreshListAccount.empty()||g_SelectedAccountFilter.empty()||g_RefreshListAccount==g_SelectedAccountFilter;
     const bool rosterRecent=rosterScope&&g_RefreshListFinished>0&&now>=g_RefreshListFinished&&now-g_RefreshListFinished<5;
-    const bool failure=!busy&&((rosterRecent&&g_RefreshListFailed)||fetch==FetchStatus::Error);
-    const std::string label=g_RefreshListFetching?"Refreshing character list":busy?"Refreshing character data":failure?"Last character refresh failed":rows.empty()?"No roster":fullCoverage?"Cached statistics":"Partial coverage";
+    const bool rosterWorking=rosterScope&&g_RefreshListFetching;
+    // Global fetch busy is only an admission guard, never evidence that
+    // another account's request failed or is refreshing this scope.
+    auto kind=aggregate.Status();
+    if(!ready&&kind==RefreshStatus::Kind::NoScopes)kind=RefreshStatus::Kind::NoAPI;
+    if(kind==RefreshStatus::Kind::Ready&&recentCompletion)kind=RefreshStatus::Kind::Complete;
+    if(rosterRecent&&g_RefreshListFailed&&RefreshStatus::Priority(kind)<RefreshStatus::Priority(RefreshStatus::Kind::Failed))
+        kind=RefreshStatus::Kind::Failed;
+    if(rosterWorking)kind=RefreshStatus::Kind::Working;
+    const auto label=rosterWorking?std::string("Refreshing character list"):RefreshStatus::Label(kind,now,aggregate.retryAt);
     std::string detail="Verified core: "+std::to_string(coverage.totals.known)+"/"+std::to_string(rows.size())+
         "\nVerified crafting: "+std::to_string(coverage.craftKnown)+"/"+std::to_string(rows.size())+
-        "\nOldest complete core/crafting observation is shown when all roster rows are covered. No automatic analytics polling. Right-click to refresh the roster.";
+        "\nAutomatic character refresh: "+(autoEnabled?std::string("Enabled"):std::string("Disabled"))+
+        "\nOnly eligible character details and crafting are requested while this page is visible. Right-click to refresh the roster.";
     if(rosterScope&&!g_RefreshListNotice.empty())detail+="\nLast roster refresh: "+g_RefreshListNotice;
-    if(failure)detail+="\nLast request: "+GW2API::GetFetchStatusMessage();
+    if(busy&&kind!=RefreshStatus::Kind::Working&&kind!=RefreshStatus::Kind::Queued)detail+="\nAnother character or roster operation is in progress.";
+    detail+=diagnostics;
     const char* why=!ready?"Link or verify an API account in Nexus options.":busy?"A character or roster request is already in progress.":"No verified characters in the selected scope.";
-    if(RefreshUI::Row("statistics",fullCoverage?oldest:0,"character core and crafting",busy?RefreshUI::State::Working:!ready||failure?RefreshUI::State::Error:fullCoverage?RefreshUI::State::Ready:RefreshUI::State::Waiting,detail,
-        !ready||busy||refresh.empty(),nullptr,label.c_str(),true,now,why,nullptr,RenderCharacterRosterContext,false,"Refresh character details and crafting for the selected account scope."))
-        GW2API::RequestCharacterRefreshAddresses(refresh,S::Core|S::Crafting);
+    if(RefreshUI::Row("statistics",aggregate,"character core and crafting",RefreshUI::StatusState(kind),detail,
+        !ready||busy||refresh.empty(),nullptr,label.c_str(),true,now,why,nullptr,RenderCharacterRosterContext,false,"Refresh character details and crafting for the selected account scope.")){
+        GW2API::RequestCharacterRefreshAddresses(refresh,S::Statistics);
+    }else if(!automatic.empty()&&!g_RefreshListFetching&&GW2API::GetFetchStatus()!=FetchStatus::InProgress){
+        // Explicit visible roster demand, not opportunistic expansion.
+        // Preserve active character priority and cap each automatic job.
+        std::stable_partition(automatic.begin(),automatic.end(),[&](const auto& address){
+            return address.account==active.first&&address.name==active.second;
+        });
+        if(automatic.size()>20)automatic.resize(20);
+        GW2API::RequestCharacterActivityRefreshAddresses(automatic,S::Statistics);
+    }
 }
 
 void AddonRender() {
