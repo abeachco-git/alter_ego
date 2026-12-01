@@ -250,21 +250,26 @@ void RenderSlotInfusionSummaries(const AlterEgo::SavedBuild& b) {
         ImGui::PopID();
     }
 }
+// Use the same equipment section heading as Weapons, Armor, Relic and Aquatic.
+static void RenderInfusionsHeader(const char* modeSuffix=nullptr) {
+    ImGui::Spacing();
+    RenderSectionHeader("Infusions",AlterEgo::UI::SectionGold,modeSuffix);
+}
 void RenderLiveInfusionTotals(const AlterEgo::Character& ch,int tab,const std::function<void()>& headerAction) {
-    bool first=true;
+    RenderInfusionsHeader();
+    if(headerAction)headerAction();
     for(auto config:LiveInfusionConfigurations(ch,tab)){
         ImGui::PushID(static_cast<int>(config));
-        RenderInfusionTotals(GetLiveInfusionSummary(ch,tab,config),{},first?headerAction:std::function<void()>{},
+        RenderInfusionTotals(GetLiveInfusionSummary(ch,tab,config),{}, {},
             AlterEgo::InfusionConfigurationLabel(config));
-        ImGui::PopID();first=false;
+        ImGui::PopID();
     }
 }
 void RenderSavedInfusionMode(const AlterEgo::SavedBuild& build,AlterEgo::SavedBuild* edit,const InfusionEditContext& context) {
     using namespace AlterEgo;
     const auto mode=GetInfusionMode(build);
-    ImGui::Spacing();
-    ImGui::TextUnformatted(mode==InfusionMode::Slots?"Infusions: By Equipment Slot":
-        mode==InfusionMode::Totals?"Infusions: By Totals":"Infusions: Mixed legacy requirements");
+    RenderInfusionsHeader(mode==InfusionMode::Slots?"(By Equipment Slot)":
+        mode==InfusionMode::Totals?"(By Totals)":"(Mixed legacy requirements)");
     if(mode==InfusionMode::Conflict)
         ImGui::TextWrapped("Both slot and aggregate requirements are stored. Neither is authoritative until you select a mode. Existing data is preserved.");
     const auto summary=GetSavedInfusionSummary(build);
