@@ -72,3 +72,8 @@ The final schema freeze is an explicit owner decision after review of actual rem
 ### Nexus settings and Inventory shortcut — live acceptance pending
 
 Implementation, automated verification and matching DLL delivery complete (Windows #1179). Six compact settings sections, independent main/Inventory Quick Access shortcuts and shared editor-safe open-and-focus navigation. Live Nexus acceptance remains required before final closure; see development status and regression guide. No schema, refresh-policy or main-branch changes.
+
+
+### Approved public-seed owner isolation
+
+The public seed executable and synthetic regression must not compile the five runtime-only database owner implementations (settings, registry, saved library, private account cache, and market). Keep the public schema and common SQLite operations canonical; split the static Data Core internally, retain all six owners, and remove private persistence dependencies from public headers. Real offline/HTTP dependency closures must enforce isolation. Build-definition and uncertain changes remain conservative. No schema, automatic bootstrap, live acquisition, publication, or main changes. Exact runtime/seed verification and DLL delivery required before closure.

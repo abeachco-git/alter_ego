@@ -534,3 +534,6 @@ Statistics regression: native_inventory covers calendar day arithmetic (includin
 
 
 Nexus options/Inventory shortcut live checks: verify independent shortcut visibility and keybind registration/removal, hidden/collapsed/visible main window, Inventory focus and selection of existing query, repeated clicks, existing account/filter/presentation, Back/Forward from another tab, no duplicate entries, dirty nested editor confirmation/cancel, no forced refresh, and unload. Inspect narrow options widths and all maintenance actions, account validation/unlink, warnings, font refresh, slider persistence and existing diagnostics. `navigation_history` checks typed shortcut intent, pending-save rejection, destination retention and same-page history coalescing.
+
+
+Public-only owner boundary: `ae_data_core` is the shared/public archive; `ae_runtime_data_core` is configured only for the DLL and runtime tests, and links the public archive. The seed workflow checks both offline and HTTP-enabled actual compiler closures for forbidden private database owner source/header inputs before rebuilding. The classifier fixture exercises changes across all five private owner implementations and asserts seed verification is skipped. CMake and uncertain changes remain conservative; no test bypass or schema change.

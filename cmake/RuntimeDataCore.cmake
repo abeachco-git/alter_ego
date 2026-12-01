@@ -1,0 +1,17 @@
+# Portable runtime-only repository extension of the canonical Data Core.
+# No duplicate source, schemas or SQLite owner. Never included by seed-only CMake.
+include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/DataCore.cmake")
+add_library(ae_runtime_data_core STATIC
+    "${AE_DATA_ROOT}/src/AccountCacheSchema.cpp"
+    "${AE_DATA_ROOT}/src/NativeLibrarySchema.cpp"
+    "${AE_DATA_ROOT}/src/MarketStore.cpp"
+    "${AE_DATA_ROOT}/src/SettingsStore.cpp"
+    "${AE_DATA_ROOT}/src/CharacterIdentityStore.cpp"
+    "${AE_DATA_ROOT}/src/CacheDatabase.cpp"
+    "${AE_DATA_ROOT}/src/NativeLibrary.cpp"
+    "${AE_DATA_ROOT}/src/NativeLibraryStore.cpp"
+    "${AE_DATA_ROOT}/src/ChatLink.cpp"
+    "${AE_DATA_ROOT}/src/SkinOwnershipCache.cpp")
+ae_configure_data_core(ae_runtime_data_core)
+target_link_libraries(ae_runtime_data_core PUBLIC ae_data_core)

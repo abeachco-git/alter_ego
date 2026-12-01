@@ -39,6 +39,9 @@ jobs:
           if ! python3 tools/classify_seed_dependencies.py --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify public-only dependency closure
+        if: steps.impact.outputs.required != 'false'
+        run: python3 tools/classify_seed_dependencies.py --verify-seed-graph
       - name: Build portable generator
         if: steps.impact.outputs.required != 'false'
         run: |

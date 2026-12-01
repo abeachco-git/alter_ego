@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from classify_seed_dependencies import classify, dependency_paths
+from classify_seed_dependencies import classify, dependency_paths, seed_graph, PRIVATE_DATABASE_INPUTS
 
 
 class ClassifierTests(unittest.TestCase):
@@ -23,6 +23,10 @@ option(AE_SEED_LIVE_HTTP "" OFF)
 add_library(ae_sqlite STATIC ../lib/sqlite/sqlite3.c)
 add_library(ae_data_core STATIC ../src/data.cpp)
 target_link_libraries(ae_data_core PUBLIC ae_sqlite)
+if(NOT AE_SEED_ONLY)
+  add_library(ae_runtime_data_core STATIC ../src/SettingsStore.cpp ../src/AccountCacheSchema.cpp ../src/MarketStore.cpp ../src/NativeLibrarySchema.cpp ../src/CharacterIdentityStore.cpp)
+  target_link_libraries(ae_runtime_data_core PUBLIC ae_data_core)
+endif()
 add_library(ae_public_seed_cli STATIC ../tools/public_seed_cli.cpp)
 target_link_libraries(ae_public_seed_cli PUBLIC ae_data_core)
 if(AE_SEED_LIVE_HTTP)
@@ -40,6 +44,11 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
             'tests/runtime.cpp': 'int runtime_test(){return 0;}\n',
             'src/data.cpp': '#include "core_only.h"\nint core(){return 0;}\n',
             'src/core_only.h': '#pragma once\n',
+            'src/SettingsStore.cpp': 'int SettingsStore_fixture(){return 0;}\n',
+            'src/AccountCacheSchema.cpp': 'int AccountCacheSchema_fixture(){return 0;}\n',
+            'src/MarketStore.cpp': 'int MarketStore_fixture(){return 0;}\n',
+            'src/NativeLibrarySchema.cpp': 'int NativeLibrarySchema_fixture(){return 0;}\n',
+            'src/CharacterIdentityStore.cpp': 'int CharacterIdentityStore_fixture(){return 0;}\n',
             'src/shared.h': '#include "transitive.h"\n',
             'src/transitive.h': '#pragma once\n',
             'src/live.h': '#pragma once\n',
@@ -96,6 +105,14 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
     def test_core_archive_dependency(self):
         self.append('src/core_only.h')
         self.result(True)
+
+    def test_runtime_only_database_owners(self):
+        for name in ('SettingsStore', 'AccountCacheSchema', 'MarketStore', 'NativeLibrarySchema', 'CharacterIdentityStore'):
+            self.append(f'src/{name}.cpp')
+        self.result(False)
+        with tempfile.TemporaryDirectory() as tmp:
+            deps = seed_graph(self.root, Path(tmp))
+        self.assertFalse(PRIVATE_DATABASE_INPUTS & deps)
 
     def test_seed_orchestration(self):
         self.append('tools/public_seed_cli.cpp')

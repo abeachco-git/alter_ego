@@ -1,5 +1,9 @@
 #pragma once
-#include "CacheDatabase.h"
+#include "PublicCacheSchema.h"
+#include <map>
+#include <set>
+#include <vector>
+#include <optional>
 #include "ReferenceExtras.h"
 #include "ObservationTime.h"
 #include "PublicRetry.h"

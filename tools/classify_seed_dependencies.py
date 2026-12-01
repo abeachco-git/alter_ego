@@ -22,6 +22,26 @@ SEED_EXCLUSIVE_CANDIDATES = {
 }
 
 
+# These database owners and runtime-local repositories must never enter a
+# seed-only compiler closure. Shared pure value codecs and public SQL remain
+# canonical and are not excluded by name.
+PRIVATE_DATABASE_INPUTS = {
+    'src/AccountCacheSchema.cpp',
+    'src/NativeLibrarySchema.cpp',
+    'src/MarketStore.cpp',
+    'src/SettingsStore.cpp',
+    'src/CharacterIdentityStore.cpp',
+    'src/CacheDatabase.cpp',
+    'src/NativeLibrary.cpp',
+    'src/NativeLibraryStore.cpp',
+    'src/SkinOwnershipCache.cpp',
+    'src/SettingsStore.h', 'src/AccountCacheSchema.h',
+    'src/CharacterIdentityStore.h', 'src/NativeLibrarySchema.h',
+    'src/NativeLibraryStore.h', 'src/MarketStore.h',
+    'src/CacheMaintenance.h', 'src/CacheDatabase.h',
+}
+
+
 def run(args, cwd):
     return subprocess.check_output(args, cwd=cwd, stderr=subprocess.PIPE)
 
@@ -228,8 +248,17 @@ def main():
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--runtime', action='store_true')
     parser.add_argument('--verify-runtime-graph', action='store_true')
+    parser.add_argument('--verify-seed-graph', action='store_true')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     args = parser.parse_args()
+    if args.verify_seed_graph:
+        with tempfile.TemporaryDirectory(prefix='ae-seed-graph-') as tmp:
+            deps = seed_graph(args.root.resolve(), Path(tmp))
+        unexpected = PRIVATE_DATABASE_INPUTS & deps
+        if unexpected:
+            raise ValueError('runtime database owners in seed graph: ' + ', '.join(sorted(unexpected)))
+        print(f'Seed dependency graph verified: {len(deps)} repository inputs; no private database owner inputs')
+        return
     if args.verify_runtime_graph:
         with tempfile.TemporaryDirectory(prefix='ae-runtime-graph-') as tmp:
             deps = runtime_graph(args.root.resolve(), Path(tmp))

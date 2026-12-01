@@ -55,3 +55,6 @@ The generator emits WikiEventMetadata.inc from the manifest and verified snapsho
 Fixed raid modifier IDs 9300001/9300002 are 32x32 RGBA PNGs retained during manual asset staging. Normal resource generation and verification remain offline.
 
 `stage_companion_icons.py` is retained for manual companion artwork research only; its read-only workflow uploads a review artifact. Companion icons are runtime-cached and must not be added to the fixed artwork manifest or generator. Normal builds do not fetch them.
+
+
+The seed-only graph compiles the public/shared Data Core only. The runtime-only companion archive contains settings, registry, saved library, account cache and market persistence; it is not configured by `AE_SEED_ONLY`. `python3 tools/classify_seed_dependencies.py --verify-seed-graph` checks actual offline and HTTP-enabled compiler closures for accidental private-owner inputs.

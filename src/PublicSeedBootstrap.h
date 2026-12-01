@@ -2,7 +2,7 @@
 // Merge a manually supplied public seed before the normal owner opens it.
 #include "PublicSeedValidation.h"
 #include "PublicSeedImport.h"
-#include "CacheMaintenance.h"
+#include "CachePathGuard.h"
 namespace AlterEgo::PublicSeed {
 enum class InstallResult { Existing, Absent, Installed, Rejected };
 inline bool SeedPathPresent(const std::filesystem::path& p){
