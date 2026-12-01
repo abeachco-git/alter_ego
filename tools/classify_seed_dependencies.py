@@ -336,6 +336,41 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
         return True, f'dependency evidence unavailable: {exc}'
 
 
+def verify_seed_closure(deps):
+    unexpected = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES) & deps
+    if unexpected:
+        raise ValueError('runtime-only inputs in seed graph: ' + ', '.join(sorted(unexpected)))
+    print(f'Seed dependency graph verified: {len(deps)} repository inputs; no private database owner or runtime build inputs')
+
+
+def classify_and_verify_seed(root, base, head, *, force=False, jobs=1, graph=seed_graph):
+    """Reuse only a complete HEAD graph from this invocation, never a cached result."""
+    observed = None
+
+    def observe(source, scratch):
+        nonlocal observed
+        deps = graph(source, scratch)
+        if source == root:
+            observed = deps
+        return deps
+
+    required, reason = classify(root, base, head, force=force, jobs=jobs, graph=observe)
+    if required:
+        if observed is not None:
+            # The scan was run on the same checkout with the same options,
+            # toolchain, generated inputs and classifier implementation.
+            if run(['git', 'rev-parse', 'HEAD'], root).decode().strip() != head:
+                raise ValueError('checkout changed during dependency verification')
+            verify_seed_closure(observed)
+            print('Reused complete in-process HEAD seed dependency graph')
+        else:
+            # Explicit, uncertain or failed admission still requires a fresh
+            # actual closure. Failure here prevents successful verification.
+            with tempfile.TemporaryDirectory(prefix='ae-seed-graph-') as tmp:
+                verify_seed_closure(graph(root, Path(tmp)))
+    return required, reason
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='')
@@ -347,15 +382,14 @@ def main():
                         help='independent base/head graph scans (default: 1)')
     parser.add_argument('--verify-runtime-graph', action='store_true')
     parser.add_argument('--verify-seed-graph', action='store_true')
+    parser.add_argument('--verify-required-seed-graph', action='store_true',
+                        help='verify required seed closure using fresh in-process evidence')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     args = parser.parse_args()
     if args.verify_seed_graph:
         with tempfile.TemporaryDirectory(prefix='ae-seed-graph-') as tmp:
             deps = seed_graph(args.root.resolve(), Path(tmp))
-        unexpected = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES) & deps
-        if unexpected:
-            raise ValueError('runtime-only inputs in seed graph: ' + ', '.join(sorted(unexpected)))
-        print(f'Seed dependency graph verified: {len(deps)} repository inputs; no private database owner or runtime build inputs')
+        verify_seed_closure(deps)
         return
     if args.verify_runtime_graph:
         with tempfile.TemporaryDirectory(prefix='ae-runtime-graph-') as tmp:
@@ -366,13 +400,21 @@ def main():
         print(f'Runtime dependency graph verified: {len(deps)} repository inputs; no host seed source or build inputs')
         return
     consumer = 'runtime' if args.runtime else 'seed'
-    required, reason = classify(args.root.resolve(), args.base, args.head,
-                                force=args.force, consumer=consumer,
-                                preflight_only=args.preflight, jobs=args.jobs)
+    if args.verify_required_seed_graph:
+        if args.runtime or args.preflight:
+            parser.error('--verify-required-seed-graph requires seed classification')
+        required, reason = classify_and_verify_seed(
+            args.root.resolve(), args.base, args.head, force=args.force, jobs=args.jobs)
+    else:
+        required, reason = classify(args.root.resolve(), args.base, args.head,
+                                    force=args.force, consumer=consumer,
+                                    preflight_only=args.preflight, jobs=args.jobs)
     print(f'{consumer.capitalize()} verification required: {str(required).lower()} ({reason})')
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a', encoding='utf-8') as f:
             f.write(f'required={str(required).lower()}\n')
+            if args.verify_required_seed_graph and required:
+                f.write('closure_verified=true\n')
 
 
 if __name__ == '__main__':

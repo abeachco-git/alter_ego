@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from classify_seed_dependencies import (classify, configure_cmake, dependency_paths, seed_graph,
+from classify_seed_dependencies import (classify, classify_and_verify_seed, configure_cmake, dependency_paths, seed_graph,
                                         PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES)
 
 
@@ -281,6 +281,45 @@ endif()
             self.assertTrue(required)
             self.assertIn('evidence unavailable', reason)
             self.assertEqual(len(self.git('worktree', 'list', '--porcelain').split('worktree ')), 2)
+
+    def test_required_seed_closure_reuse(self):
+        self.append('src/transitive.h')
+        head = self.commit()
+        calls = []
+        def observe(root, scratch):
+            calls.append(root)
+            return seed_graph(root, scratch)
+        required, _ = classify_and_verify_seed(self.root, self.base, head,
+                                               jobs=2, graph=observe)
+        self.assertTrue(required)
+        self.assertEqual(calls.count(self.root), 1)
+        self.assertEqual(len(calls), 2)
+        calls.clear()
+        self.assertTrue(classify_and_verify_seed(self.root, self.base, head,
+                                                force=True, graph=observe)[0])
+        self.assertEqual(calls, [self.root])
+
+    def test_required_seed_closure_missing_or_forbidden(self):
+        self.append('src/transitive.h')
+        head = self.commit()
+        calls = []
+        def fail_head_once(root, scratch):
+            if root == self.root:
+                calls.append(root)
+                if len(calls) == 1:
+                    raise ValueError('fixture unavailable')
+            return seed_graph(root, scratch)
+        self.assertTrue(classify_and_verify_seed(self.root, self.base, head,
+                                                jobs=2, graph=fail_head_once)[0])
+        self.assertEqual(len(calls), 2)
+        def forbidden(root, scratch):
+            return {'src/transitive.h', 'src/SettingsStore.cpp'}
+        with self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+            classify_and_verify_seed(self.root, self.base, head, jobs=2, graph=forbidden)
+        def missing(root, scratch):
+            raise ValueError('fixture unavailable')
+        with self.assertRaisesRegex(ValueError, 'fixture unavailable'):
+            classify_and_verify_seed(self.root, self.base, head, jobs=2, graph=missing)
 
     def test_dispatch(self):
         self.assertTrue(classify(self.root, '', '', force=True)[0])

@@ -66,11 +66,11 @@ jobs:
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
           graph_jobs=1
           if [ "$(nproc)" -ge 2 ]; then graph_jobs=2; fi
-          if ! python3 tools/classify_seed_dependencies.py --jobs "$graph_jobs" --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
+          if ! python3 tools/classify_seed_dependencies.py --jobs "$graph_jobs" --verify-required-seed-graph --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Verify public-only dependency closure
-        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
+      - name: Verify public-only dependency closure (conservative fallback)
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false' && steps.impact.outputs.closure_verified != 'true'
         run: python3 tools/classify_seed_dependencies.py --verify-seed-graph
       - name: Test build measurement and preflight helpers
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
