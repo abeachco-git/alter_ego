@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Exercise real compiler dependency graphs with local Git/CMake fixtures."""
 from pathlib import Path
+import json
 import subprocess
 import tempfile
 import unittest
-from classify_seed_dependencies import classify, dependency_paths, seed_graph, PRIVATE_DATABASE_INPUTS
+from classify_seed_dependencies import (classify, configure_cmake, dependency_paths, seed_graph,
+                                        PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES)
 
 
 class ClassifierTests(unittest.TestCase):
@@ -16,18 +18,20 @@ class ClassifierTests(unittest.TestCase):
         self.git('config', 'user.email', 'test@example.invalid')
         self.git('config', 'user.name', 'Fixture')
         files = {
-            'tests/CMakeLists.txt': '''cmake_minimum_required(VERSION 3.20)
-project(Fixture LANGUAGES C CXX)
-option(AE_SEED_ONLY "" OFF)
-option(AE_SEED_LIVE_HTTP "" OFF)
-add_library(ae_sqlite STATIC ../lib/sqlite/sqlite3.c)
+            'CMakeLists.txt': '''cmake_minimum_required(VERSION 3.20)
+project(RuntimeFixture LANGUAGES C CXX)
+include(cmake/RuntimeTargets.cmake)
+''',
+            'cmake/RuntimeTargets.cmake': 'add_library(runtime STATIC src/presentation.cpp)\n',
+            'cmake/RuntimeTests.cmake': '# runtime tests only\n',
+            'cmake/RuntimeDataCore.cmake': '''add_library(ae_runtime_data_core STATIC ../src/SettingsStore.cpp ../src/AccountCacheSchema.cpp ../src/MarketStore.cpp ../src/NativeLibrarySchema.cpp ../src/CharacterIdentityStore.cpp)
+target_link_libraries(ae_runtime_data_core PUBLIC ae_data_core)
+''',
+            'cmake/DataCore.cmake': '''add_library(ae_sqlite STATIC ../lib/sqlite/sqlite3.c)
 add_library(ae_data_core STATIC ../src/data.cpp)
 target_link_libraries(ae_data_core PUBLIC ae_sqlite)
-if(NOT AE_SEED_ONLY)
-  add_library(ae_runtime_data_core STATIC ../src/SettingsStore.cpp ../src/AccountCacheSchema.cpp ../src/MarketStore.cpp ../src/NativeLibrarySchema.cpp ../src/CharacterIdentityStore.cpp)
-  target_link_libraries(ae_runtime_data_core PUBLIC ae_data_core)
-endif()
-add_library(ae_public_seed_cli STATIC ../tools/public_seed_cli.cpp)
+''',
+            'cmake/SeedTargets.cmake': '''add_library(ae_public_seed_cli STATIC ../tools/public_seed_cli.cpp)
 target_link_libraries(ae_public_seed_cli PUBLIC ae_data_core)
 if(AE_SEED_LIVE_HTTP)
   target_compile_definitions(ae_public_seed_cli PRIVATE AE_SEED_LIVE_HTTP)
@@ -36,6 +40,20 @@ add_executable(ae_public_seed_items ../tools/public_seed_items.cpp)
 target_link_libraries(ae_public_seed_items PRIVATE ae_public_seed_cli)
 add_executable(ae_public_seed_regression public_seed_regression.cpp)
 target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
+''',
+            'tests/CMakeLists.txt': '''cmake_minimum_required(VERSION 3.20)
+project(Fixture LANGUAGES C CXX)
+option(AE_SEED_ONLY "" OFF)
+option(AE_SEED_LIVE_HTTP "" OFF)
+option(AE_RUNTIME_ONLY "" OFF)
+include(../cmake/DataCore.cmake)
+if(NOT AE_SEED_ONLY)
+  include(../cmake/RuntimeDataCore.cmake)
+  include(../cmake/RuntimeTests.cmake)
+endif()
+if(NOT AE_RUNTIME_ONLY)
+  include(../cmake/SeedTargets.cmake)
+endif()
 ''',
             'tools/public_seed_items.cpp': 'int main(){return 0;}\n',
             'tools/public_seed_cli.cpp': '#include "../src/shared.h"\n#ifdef AE_SEED_LIVE_HTTP\n#include "../src/live.h"\n#endif\nint seed(){return 0;}\n',
@@ -112,7 +130,7 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
         self.result(False)
         with tempfile.TemporaryDirectory() as tmp:
             deps = seed_graph(self.root, Path(tmp))
-        self.assertFalse(PRIVATE_DATABASE_INPUTS & deps)
+        self.assertFalse((PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES) & deps)
 
     def test_seed_orchestration(self):
         self.append('tools/public_seed_cli.cpp')
@@ -140,6 +158,33 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
         self.write('src/new.h', '#pragma once\n')
         self.result(True)
 
+    def test_register_new_runtime_translation_unit(self):
+        self.write('src/new_page.cpp', 'int page(){return 0;}\n')
+        self.append('cmake/RuntimeTargets.cmake',
+                    'target_sources(runtime PRIVATE src/new_page.cpp)\n')
+        self.result(False)
+
+    def test_runtime_build_modules(self):
+        for path in RUNTIME_BUILD_CANDIDATES:
+            self.append(path, '# runtime change\n')
+        self.result(False)
+
+    def test_runtime_build_module_consumed_by_seed(self):
+        # Even an indirect input read via configure_file must be in the graph.
+        self.append('cmake/SeedTargets.cmake',
+                    'if(AE_SEED_LIVE_HTTP)\nconfigure_file(../cmake/RuntimeTargets.cmake runtime-copy.cmake COPYONLY)\nendif()\n')
+        self.base = self.commit()
+        self.append('cmake/RuntimeTargets.cmake', '# consumed by seed\n')
+        self.result(True)
+
+    def test_shared_build_module(self):
+        self.append('cmake/DataCore.cmake', '# shared change\n')
+        self.result(True)
+
+    def test_unknown_build_module(self):
+        self.write('cmake/Unknown.cmake', '# unknown\n')
+        self.result(True)
+
     def test_build_definition_change(self):
         self.append('tests/CMakeLists.txt', '# edited\n')
         self.result(True)
@@ -163,12 +208,12 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
         self.assertIn('evidence unavailable', reason)
 
     def runtime_fixture_graph(self, root, scratch):
-        # A real native fixture compiler command stands in for the UCRT
-        # and native graphs; both revisions must exclude the candidate.
-        return dependency_paths({'directory': str(root),
-                                 'file': 'src/presentation.cpp',
-                                 'arguments': ['g++', '-c', 'src/presentation.cpp',
-                                               '-o', 'unused.o']}, root)
+        # A real isolated native runtime configure/compile graph stands in
+        # for the UCRT and runtime regression graphs.
+        deps = configure_cmake(root, root, scratch, [])
+        for entry in json.loads((scratch / 'compile_commands.json').read_text()):
+            deps.update(dependency_paths(entry, root))
+        return deps
 
     def runtime_result(self, expected):
         head = self.commit()
@@ -180,6 +225,17 @@ target_link_libraries(ae_public_seed_regression PRIVATE ae_public_seed_cli)
     def test_runtime_gate_seed_exclusive(self):
         self.append('tools/public_seed_cli.cpp')
         self.runtime_result(False)
+
+    def test_runtime_gate_seed_build_module(self):
+        self.append('cmake/SeedTargets.cmake', '# seed configuration only\n')
+        self.runtime_result(False)
+
+    def test_runtime_gate_consumed_seed_build_module(self):
+        self.append('cmake/RuntimeTargets.cmake',
+                    'configure_file(cmake/SeedTargets.cmake seed-copy.cmake COPYONLY)\n')
+        self.base = self.commit()
+        self.append('cmake/SeedTargets.cmake', '# consumed configuration\n')
+        self.runtime_result(True)
 
     def test_runtime_gate_shared_change(self):
         self.append('tools/public_seed_cli.cpp')

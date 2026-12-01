@@ -11,14 +11,20 @@ import tempfile
 
 CODE_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inc', '.inl', '.ipp'}
 CODE_ROOTS = {'src', 'include', 'lib', 'tests', 'tools'}
-# Only host seed orchestration and its independent regression driver are
-# eligible for reverse isolation. Build scripts, generated resources, fixture
-# data and all shared/unknown inputs still require Windows verification.
+# Only known host seed orchestration and its isolated build module qualify
+# for reverse isolation. All shared/unknown inputs remain conservative.
 SEED_EXCLUSIVE_CANDIDATES = {
     'tools/public_seed_items.cpp', 'tools/public_seed_cli.cpp',
     'tools/public_seed_cli.h', 'tools/public_seed_runner.h',
     'tools/public_seed_http.h', 'tests/public_seed_regression.cpp',
-    'tests/public_seed_regression.h',
+    'tests/public_seed_regression.h', 'cmake/SeedTargets.cmake',
+}
+
+# Explicit runtime-only build entry/modules. Admission still requires actual
+# before/after configure AND compiler closures to exclude every changed input.
+RUNTIME_BUILD_CANDIDATES = {
+    'CMakeLists.txt', 'cmake/RuntimeTargets.cmake',
+    'cmake/RuntimeTests.cmake', 'cmake/RuntimeDataCore.cmake',
 }
 
 
@@ -141,18 +147,60 @@ def dependency_paths(entry, root, generated_root=None):
     return deps
 
 
+def configure_cmake(root, source, build, options):
+    """Collect CMake's actual configure inputs, not a guessed include tree."""
+    query = build / '.cmake/api/v1/query'
+    query.mkdir(parents=True)
+    (query / 'cmakeFiles-v1').touch()
+    run(['cmake', '-S', str(source), '-B', str(build),
+         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *options], root)
+    reply = build / '.cmake/api/v1/reply'
+    indexes = list(reply.glob('index-*.json'))
+    if len(indexes) != 1:
+        raise ValueError('missing or ambiguous CMake file API index')
+    index = json.loads(indexes[0].read_text())
+    entry = index['reply']['cmakeFiles-v1']
+    name = entry['jsonFile']
+    if (entry['kind'] != 'cmakeFiles' or entry['version']['major'] != 1 or
+            not re.fullmatch(r'cmakeFiles-v1-[A-Za-z0-9]+\.json', name)):
+        raise ValueError('unrecognized CMake file API response')
+    model = json.loads((reply / name).read_text())
+    if (model['kind'] != 'cmakeFiles' or model['version']['major'] != 1 or
+            Path(model['paths']['source']).resolve() != source.resolve() or
+            Path(model['paths']['build']).resolve() != build.resolve()):
+        raise ValueError('CMake file API source/build identity mismatch')
+    inputs = model['inputs']
+    if not isinstance(inputs, list) or not inputs:
+        raise ValueError('missing CMake configure inputs')
+    deps = set()
+    for item in inputs:
+        path = Path(item['path'])
+        if not path.is_absolute():
+            path = source / path
+        lexical = Path(os.path.abspath(path))
+        resolved = lexical.resolve()
+        for candidate in (lexical, resolved):
+            if candidate.is_relative_to(root):
+                if not candidate.is_file():
+                    raise ValueError(f'missing repository configure input: {candidate}')
+                deps.add(candidate.relative_to(root).as_posix())
+    expected = (source / 'CMakeLists.txt').relative_to(root).as_posix()
+    if expected not in deps:
+        raise ValueError('configure graph omitted CMake entry point')
+    return deps
+
+
 def seed_graph(root, scratch):
     deps = set()
     for mode in ('OFF', 'ON'):
         build = scratch / mode
-        run(['cmake', '-S', str(root / 'tests'), '-B', str(build),
-             '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
-             '-DAE_SEED_ONLY=ON', '-DAE_SEED_LIVE_HTTP=' + mode], root)
+        mode_deps = configure_cmake(root, root / 'tests', build,
+                                    ['-DCMAKE_BUILD_TYPE=Release',
+                                     '-DAE_SEED_ONLY=ON', '-DAE_SEED_LIVE_HTTP=' + mode])
         entries = json.loads((build / 'compile_commands.json').read_text())
         if not isinstance(entries, list) or not entries:
             raise ValueError('missing compiler dependency baseline')
         # Seed-only CMake exports all generator, regression and Data Core TUs.
-        mode_deps = set()
         for entry in entries:
             mode_deps.update(dependency_paths(entry, root))
         if not {'tools/public_seed_items.cpp', 'tools/public_seed_cli.cpp',
@@ -175,12 +223,10 @@ def runtime_graph(root, scratch):
          {'tests/library_backup.cpp', 'lib/sqlite/sqlite3.c'}),
     ):
         build = scratch / name
-        run(['cmake', '-S', str(source), '-B', str(build),
-             '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *options], root)
+        mode_deps = configure_cmake(root, source, build, options)
         entries = json.loads((build / 'compile_commands.json').read_text())
         if not isinstance(entries, list) or not entries:
             raise ValueError('missing runtime compiler commands')
-        mode_deps = set()
         for entry in entries:
             # Generated RC commands have no C/C++ dependency protocol; all
             # resource inputs are outside the narrow seed-only candidate set.
@@ -220,9 +266,13 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None):
         if consumer == 'runtime' and any(p not in SEED_EXCLUSIVE_CANDIDATES
                                          and not docs_only(p) for p in changes):
             return True, 'not exclusively known host-seed compiler inputs'
-        # Fixtures, build definitions, scripts and other non-compiler inputs
-        # are conservative; compiler dependency output cannot qualify them.
-        unknown = sorted(p for p in changes if not ordinary_code(p) and not docs_only(p))
+        # Only explicitly partitioned opposite-consumer CMake modules qualify
+        # through actual configure evidence. Unknown scripts, fixtures, shared
+        # build definitions and other non-compiler inputs stay conservative.
+        config_candidates = (RUNTIME_BUILD_CANDIDATES if consumer == 'seed'
+                             else {'cmake/SeedTargets.cmake'})
+        unknown = sorted(p for p in changes if not ordinary_code(p) and not docs_only(p)
+                         and p not in config_candidates)
         if unknown:
             return True, 'non-compiler/build inputs: ' + ', '.join(unknown)
         with tempfile.TemporaryDirectory(prefix='ae-seed-deps-') as tmp:
@@ -235,8 +285,8 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None):
                 run(['git', 'worktree', 'remove', '--force', str(old)], root)
         affected = sorted(changes & deps)
         if affected:
-            return True, 'compiler dependency changed: ' + ', '.join(affected)
-        return False, f'both {consumer} graphs exclude all changed compiler inputs'
+            return True, 'compiler/configure dependency changed: ' + ', '.join(affected)
+        return False, f'both {consumer} graphs exclude all changed compiler/configure inputs'
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         return True, f'dependency evidence unavailable: {exc}'
 
@@ -254,10 +304,10 @@ def main():
     if args.verify_seed_graph:
         with tempfile.TemporaryDirectory(prefix='ae-seed-graph-') as tmp:
             deps = seed_graph(args.root.resolve(), Path(tmp))
-        unexpected = PRIVATE_DATABASE_INPUTS & deps
+        unexpected = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES) & deps
         if unexpected:
-            raise ValueError('runtime database owners in seed graph: ' + ', '.join(sorted(unexpected)))
-        print(f'Seed dependency graph verified: {len(deps)} repository inputs; no private database owner inputs')
+            raise ValueError('runtime-only inputs in seed graph: ' + ', '.join(sorted(unexpected)))
+        print(f'Seed dependency graph verified: {len(deps)} repository inputs; no private database owner or runtime build inputs')
         return
     if args.verify_runtime_graph:
         with tempfile.TemporaryDirectory(prefix='ae-runtime-graph-') as tmp:
@@ -265,7 +315,7 @@ def main():
         unexpected = SEED_EXCLUSIVE_CANDIDATES & deps
         if unexpected:
             raise ValueError('host seed inputs in runtime graph: ' + ', '.join(sorted(unexpected)))
-        print(f'Runtime dependency graph verified: {len(deps)} repository inputs; no host seed inputs')
+        print(f'Runtime dependency graph verified: {len(deps)} repository inputs; no host seed source or build inputs')
         return
     consumer = 'runtime' if args.runtime else 'seed'
     required, reason = classify(args.root.resolve(), args.base, args.head,

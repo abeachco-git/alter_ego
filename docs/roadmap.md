@@ -77,3 +77,8 @@ Implementation, automated verification and matching DLL delivery complete (Windo
 ### Public-seed owner isolation — implemented, verified and delivered
 
 The public seed executable and synthetic regression must not compile the five runtime-only database owner implementations (settings, registry, saved library, private account cache, and market). Keep the public schema and common SQLite operations canonical; split the static Data Core internally, retain all six owners, and remove private persistence dependencies from public headers. Real offline/HTTP dependency closures must enforce isolation. Build-definition and uncertain changes remain conservative. No schema, automatic bootstrap, live acquisition, publication, or main changes. Exact source `3c174627142dfff6c31bce6fc1393051d52d5139` passed Windows #1181 and seed #164, including the actual offline/HTTP dependency closure (120 repository inputs, no private owner inputs) and synthetic seed validation. Matching DLL independently verified and delivered; live Nexus acceptance remains separate.
+
+
+### Approved consumer-specific CMake isolation
+
+Separate Windows runtime source registration, native runtime tests and host seed targets into explicit build modules. Admit only known opposite-consumer build modules for skip decisions, requiring actual base/head CMake configure-input evidence plus compiler dependencies (both seed configurations; Windows and native runtime). Shared or unknown build definitions, missing evidence and forced verification remain conservative. No runtime feature, schema, live seed acquisition, publication or main changes. Exact verification and matching DLL delivery remain required.
