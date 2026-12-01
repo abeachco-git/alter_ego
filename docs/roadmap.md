@@ -41,6 +41,6 @@ The final schema freeze is an explicit owner decision after remaining storage re
 
 ## Build Efficiency and Maintainability
 
-- [ ] **Package B — Header isolation and implementation extraction (approved; next):** comprehensive evidence-led cleanup of unnecessary header dependencies and substantial non-template implementation bodies. Prioritize `SkillEditCore.h`, `GW2API.h`, `AddonShared.h`/`UIControls.h`, `ComposableLoadouts.h`, and `NativeAccounts.h`; examine additional hotspots across runtime, public Data Core, seed and regressions. Reuse Package A instrumentation and demonstrate before/after affected-object counts and controlled compilation costs; preserve behavior, one canonical implementation, ownership, ABI and consumer isolation. Exact-commit verification and DLL delivery required. Package A is complete and accepted; its measurements and nonblocking limitations are in development status.
+- [ ] **Package B — Header isolation and implementation extraction (approved; lead review pending):** review implemented source boundaries, verified DLL and seed checkpoints, and measurements in [development status](development-status.md). Complete any outstanding measurement/acceptance gaps before closure. Retain the three components, six owners and existing verification/classification contracts.
 - [ ] **Package C — Targeted translation-unit decomposition (proposed, unapproved):** dependent on measured evidence and B outcomes.
 - [ ] **Package D — CI execution efficiency (proposed, unapproved):** broader orchestration/setup efficiency; preserve all gates.
