@@ -19,14 +19,28 @@ struct Destination {
     Destination(std::string l, std::string m, std::string wp, std::string n,
                 int o = -1, int p = 0, std::vector<int> s = {})
         : label(std::move(l)), map(std::move(m)), link(std::move(wp)),
-          note(std::move(n)), offset(o), period(p), starts(std::move(s)) {
-        const auto snapshot=WikiEvents::Get();
-        const auto it=snapshot->timers.find(label);
-        if(it!=snapshot->timers.end()){starts=it->second;offset=-1;period=0;}
-        if(const auto* source=WikiEvents::LocationLink(label))link=source;
-    }
+          note(std::move(n)), offset(o), period(p), starts(std::move(s)) {}
 };
 using Options = std::vector<Destination>;
+// Resolve every destination against the same immutable schedule observation.
+// Embedded destination evidence is currently independent of a runtime refresh;
+// do not present those older links as part of that refreshed observation.
+inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapshot) {
+    for(auto& option:options){
+        const auto it=snapshot.timers.find(option.label);
+        if(it!=snapshot.timers.end()){
+            option.starts=it->second;option.offset=-1;option.period=0;
+        }
+        if(const auto* source=WikiEvents::LocationLink(option.label)){
+            option.link=source;
+            if(!snapshot.embedded){
+                if(!option.note.empty())option.note+=" ";
+                option.note+="Destination from embedded Wiki reference; schedule verified separately.";
+            }
+        }
+    }
+    return options;
+}
 inline std::string Normalize(const std::string& title) {
     std::string out;
     for (unsigned char c : title) {
@@ -82,7 +96,7 @@ inline Options Gather(bool plants, bool wood, bool ore, bool fish) {
     out.emplace_back("Home / guild gathering","","","Use unlocked home instance or homestead nodes and upgraded guild hall synthesizers. Node availability depends on upgrades.");
     return out;
 }
-inline Options Meta(const std::string& t) {
+inline Options MetaRaw(const std::string& t) {
     if (Has(t,"cantha")) return {
         {"Aetherblade Assault","Seitung Province","","Daigo Ward Waypoint; scheduled event chain."},
         {"Kaineng Blackout","New Kaineng City","","Ministry Ward Waypoint; scheduled event chain."},
@@ -111,7 +125,7 @@ inline Options Meta(const std::string& t) {
         {"Depths of Cruelty","Leyspring Hollows","","Check the map event chain."}};
     return {};
 }
-inline Options Match(const std::string& title,const std::string& track) {
+inline Options MatchRaw(const std::string& title,const std::string& track) {
     const std::string t = Normalize(title), mode = Normalize(track);
     if (!mode.empty() && mode != "pve") return {};
     // Exact/qualified English titles, not inferred rotation or account expansion.
@@ -128,12 +142,12 @@ inline Options Match(const std::string& title,const std::string& track) {
     if (Has(t,"defeat") && Has(t,"tequatl the sunless"))
         return {{"Tequatl the Sunless","Sparkfly Fen","","Splintered Coast Waypoint; arrive early."}};
     if (Has(t,"meta event") && Has(t,"events in")) {
-        auto m = Meta(t);
+        auto m = MetaRaw(t);
         if (!m.empty()) return m;
     }
     if (Has(t,"meta event")) {
         for (const auto& region : {"cantha","heart of maguuma","crystal desert","horn of maguuma","janthir","castora"})
-            for (const auto& event : Meta(region))
+            for (const auto& event : MetaRaw(region))
                 if (Has(t,Normalize(event.label))) return {event};
     }
     if (t == "complete 3 events" || t == "complete 10 events") return Training();
@@ -174,5 +188,13 @@ inline Options Match(const std::string& title,const std::string& track) {
         return {{"Cragged Vale Waypoint","Domain of Vabbi","[&BKUKAAA=]","Check for Forged packs in the Vehjin Mines during local events."}};
     if (t == "complete a renown heart") return {{"Training Grounds","Seitung Province","[&BL8MAAA=]","EoD: Monastery Training heart; complete training tasks."}};
     return {};
+}
+inline Options Meta(const std::string& t) {
+    const auto snapshot=WikiEvents::Get();
+    return ResolveOptions(MetaRaw(t),*snapshot);
+}
+inline Options Match(const std::string& title,const std::string& track) {
+    const auto snapshot=WikiEvents::Get();
+    return ResolveOptions(MatchRaw(title,track),*snapshot);
 }
 } }

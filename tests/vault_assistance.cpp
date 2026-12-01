@@ -14,8 +14,9 @@ int case_vault_assistance(int, char**) {
     a=Match("Defeat the Svanir Shaman Chief World Boss","PvE");
     assert(a.size()==1&&a[0].link=="[&BMIDAAA=]");
     for(const auto& phase:AlterEgo::WikiEvents::Phases){
-        Destination event(phase.label,"","incorrect duplicate","");
-        assert(event.link==phase.chatlink&&!event.link.empty());
+        const auto options=ResolveOptions({{phase.label,"","incorrect duplicate",""}},
+            AlterEgo::WikiEvents::Embedded());
+        assert(options.size()==1&&options[0].link==phase.chatlink&&!options[0].link.empty());
     }
     a=Meta("cantha");
     assert(a[3].link=="[&BKIMAAA=]");
@@ -68,8 +69,21 @@ int case_vault_assistance(int, char**) {
     W::Json envelope={{"parse",{{"title","Widget:Event timer/data.json"},{"wikitext",{{"*",raw.dump()}}}}}};
     assert(W::ParseResponse(envelope.dump(),true)==parsed);
     assert(W::ParseResponse(raw.dump(),false)==parsed);
+    const auto pinned=W::Get();
     auto modified=W::Embedded();modified.timers=parsed;modified.embedded=false;W::Publish(modified);
     a=Meta("castora");assert(NextSeconds(a[2],70*60)==5*60);
+    assert(a[2].note.find("schedule verified separately")!=std::string::npos);
+    const auto oldOptions=ResolveOptions(MetaRaw("castora"),*pinned);
+    for(const auto& option:oldOptions){
+        assert(option.starts==pinned->timers.at(option.label));
+        assert(option.note.find("schedule verified separately")==std::string::npos);
+    }
+    for(const auto& option:a)assert(option.starts==modified.timers.at(option.label));
+    a=Match("Complete a Meta-Event or Events in Cantha","PvE");
+    for(const auto& option:a){
+        const auto it=modified.timers.find(option.label);
+        if(it!=modified.timers.end())assert(option.starts==it->second);
+    }
     W::Publish(W::Embedded());
     raw["events"]["voe-eg"]["sequences"]["pattern"][0]["d"]=0;
     bool rejected=false;try{(void)W::Parse(raw);}catch(...){rejected=true;}
