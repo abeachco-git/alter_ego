@@ -7,9 +7,24 @@
 #include <tuple>
 #include <vector>
 namespace AlterEgo::Statistics {
-struct Craft {std::string name;int level=-1;};
+struct Craft {std::string name;int level=-1;std::optional<bool> active;};
+struct Capacity {
+    int64_t bagSlots=-1,equippedBags=-1,inventory=-1,free=-1,buildTabs=-1,equipmentTabs=-1;
+};
+struct SlotEvidence {
+    std::map<uint32_t,bool> slots;
+    bool valid=true;
+    void Add(uint32_t position,bool empty){if(!slots.emplace(position,empty).second)valid=false;}
+    std::pair<int64_t,int64_t> Counts(std::optional<uint32_t> expected=std::nullopt)const{
+        if(!valid||(expected&&slots.size()!=*expected))return {-1,-1};
+        int64_t count=0,free=0;
+        for(const auto& [position,empty]:slots){if(position!=count)return {-1,-1};++count;if(empty)++free;}
+        return {count,free};
+    }
+};
 struct Row {
-    std::string account,label,name,profession,race,created;
+    std::string account,label,name,profession,race,created,gender;
+    Capacity capacity;
     int64_t id=0,seconds=-1,deaths=-1,login=0,coreStamp=0,craftStamp=0;
     int level=-1;
     std::vector<Craft> crafts;
@@ -31,26 +46,37 @@ struct Totals {
 };
 inline std::optional<double> Rate(const Row& r){return r.Core()&&r.seconds>0&&r.deaths>=0?std::optional<double>(double(r.deaths)*3600.0/r.seconds):std::nullopt;}
 struct Group {std::string name;Totals totals;};
-struct Report {Totals totals;std::vector<Group> professions,races;size_t craftKnown=0;};
+struct Report {Totals totals;std::vector<Group> professions,races,genders;size_t craftKnown=0;};
 inline Report Summarize(const std::vector<Row>& rows){
-    Report out;std::map<std::string,Totals> professions,races;
+    Report out;std::map<std::string,Totals> professions,races,genders;
     for(const auto& r:rows){
         out.totals.Add(r);
         professions[r.Core()&&!r.profession.empty()?r.profession:"Unknown"].Add(r);
         races[r.Core()&&!r.race.empty()?r.race:"Unknown"].Add(r);
+        genders[r.Core()&&!r.gender.empty()?r.gender:"Unknown"].Add(r);
         if(r.craftStamp>0)++out.craftKnown;
     }
     for(const auto& [name,t]:professions)out.professions.push_back({name,t});
     for(const auto& [name,t]:races)out.races.push_back({name,t});
+    for(const auto& [name,t]:genders)out.genders.push_back({name,t});
     return out;
 }
-enum Column {Name,Profession,Age,Playtime,Deaths,DeathRate,LastLogin,Birthday};
+enum Column {Name,Profession,Age,Playtime,Deaths,DeathRate,LastLogin,Birthday,Level,BagSlots,EquippedBags,InventorySlots,FreeSlots,BuildTabs,EquipmentTabs};
 inline std::optional<double> Value(const Row& r,int column){
     if(column==LastLogin)return r.login>0?std::optional<double>(double(r.login)):std::nullopt;
+    const auto& cap=r.capacity;
+    int64_t capacity=-1;
+    switch(column){
+    case BagSlots:capacity=cap.bagSlots;break;case EquippedBags:capacity=cap.equippedBags;break;
+    case InventorySlots:capacity=cap.inventory;break;case FreeSlots:capacity=cap.free;break;
+    case BuildTabs:capacity=cap.buildTabs;break;case EquipmentTabs:capacity=cap.equipmentTabs;break;
+    default:break;
+    }
+    if(column>=BagSlots&&column<=EquipmentTabs)return capacity>=0?std::optional<double>(double(capacity)):std::nullopt;
     if(!r.Core())return std::nullopt;
     if(column==DeathRate)return Rate(r);
     int64_t n=-1;
-    switch(column){case Age:n=r.birthday.days;break;case Playtime:n=r.seconds;break;case Deaths:n=r.deaths;break;case Birthday:n=r.birthday.until;break;default:break;}
+    switch(column){case Age:n=r.birthday.days;break;case Playtime:n=r.seconds;break;case Deaths:n=r.deaths;break;case Birthday:n=r.birthday.until;break;case Level:n=r.level;break;default:break;}
     return n>=0?std::optional<double>(double(n)):std::nullopt;
 }
 inline bool IdentityLess(const Row& a,const Row& b){return std::tie(a.name,a.account,a.id)<std::tie(b.name,b.account,b.id);}

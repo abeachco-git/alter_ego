@@ -47,6 +47,7 @@
 #include "CharacterOrderCore.h"
 #include "CharacterRosterSearch.h"
 #include "StatisticsView.h"
+#include "InventorySource.h"
 #include "CharacterSelectionCore.h"
 #include "CharacterCoordination.h"
 #include "EditorLifecycle.h"
@@ -3937,6 +3938,7 @@ static void RenderStatisticsPage(){
     namespace R=AlterEgo::Statistics;
     using namespace AlterEgo;
     const auto snapshot=GW2API::GetCharacters();
+    const auto inventory=NativeAccounts::InventorySource::Read();
     const auto accounts=NativeAccounts::Linked();
     const auto today=C::LocalToday();
     const auto now=CharacterActivity::Now();
@@ -3944,6 +3946,29 @@ static void RenderStatisticsPage(){
     SyncCharacterRosterRefresh(roster,now);
     std::map<CharacterOrder::Key,const Character*> cache;
     for(const auto& ch:*snapshot)cache.emplace(CharacterOrder::Key{ch.account_name,ch.name},&ch);
+    using InvKey=std::pair<std::string,std::string>;
+    struct BagEvidence {
+        R::SlotEvidence containers;
+        std::map<uint32_t,std::optional<uint32_t>> equipped;
+        std::map<uint32_t,R::SlotEvidence> contents;
+    };
+    std::map<InvKey,BagEvidence> bags;
+    for(const auto& bag:inventory->inventory.bags){
+        auto& evidence=bags[{bag.account,bag.character}];
+        evidence.containers.Add(bag.container.position,!bag.container.item);
+        if(bag.container.item)evidence.equipped.emplace(bag.container.position,bag.container.capacity);
+    }
+    const auto recordSlots=[&](const auto& source){
+        for(const auto& raw:source){
+            const auto& slot=raw.slot;
+            if(slot.scope!="Bags"||NativeInventory::EquippedBagObservation(slot)||NativeInventory::InstalledObservation(slot))continue;
+            auto& evidence=bags[{slot.account,slot.character}];
+            const auto position=NativeInventory::DecodePhysicalPosition(slot);
+            if(!position){evidence.containers.valid=false;continue;}
+            evidence.contents[position->first-1].Add(position->second-1,slot.id==0);
+        }
+    };
+    recordSlots(inventory->inventory.rows);recordSlots(inventory->inventory.nonStock);
     std::vector<R::Row> rows;std::vector<CharacterIdentity::Address> refresh,automatic;
     RefreshStatus::Aggregate aggregate;
     const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready;
@@ -3970,6 +3995,7 @@ static void RenderStatisticsPage(){
         }
         for(const auto& name:account.characters){
             R::Row row;row.account=account.id;row.label=account.label.empty()?account.name:account.label;row.name=name;
+            S::Stamps stamps{};
             const auto binding=account.bindings.find(name);
             if(binding!=account.bindings.end()){
                 row.id=binding->second.id;
@@ -3981,18 +4007,50 @@ static void RenderStatisticsPage(){
                     if(evidence&&*evidence==binding->second.evidence){
                         const auto core=ch.scope_stamps[S::Index(S::Core)],craft=ch.scope_stamps[S::Index(S::Crafting)];
                         if(core>0&&core<=now){
-                            row.coreStamp=core;row.created=ch.created;row.profession=ch.profession;row.race=ch.race;row.level=ch.level;
+                            row.coreStamp=core;row.created=ch.created;row.profession=ch.profession;row.race=ch.race;row.gender=ch.gender;row.level=ch.level;
                             row.seconds=ch.age>=0?ch.age:-1;row.deaths=ch.deaths>=0?ch.deaths:-1;row.birthday=C::Evaluate(C::Parse(ch.created),today);
                         }
+                        for(auto scope:S::Ordered){
+                            const auto stamp=ch.scope_stamps[S::Index(scope)];
+                            if(stamp>0&&stamp<=now)stamps[S::Index(scope)]=stamp;
+                        }
+                        if(stamps[S::Index(S::Builds)]>0)row.capacity.buildTabs=static_cast<int64_t>(ch.build_tabs.size());
+                        if(stamps[S::Index(S::Tabs)]>0)row.capacity.equipmentTabs=static_cast<int64_t>(ch.equipment_tab_names.size());
                         if(craft>0&&craft<=now&&ch.crafting_cached){
                             row.craftStamp=craft;
-                            for(size_t i=0;i<ch.crafting.size();++i)if(!ch.crafting[i].empty())row.crafts.push_back({ch.crafting[i],i<ch.crafting_levels.size()?ch.crafting_levels[i]:-1});
+                            for(size_t i=0;i<ch.crafting.size();++i)if(!ch.crafting[i].empty())row.crafts.push_back({ch.crafting[i],i<ch.crafting_levels.size()?ch.crafting_levels[i]:-1,i<ch.crafting_active.size()?std::optional<bool>(ch.crafting_active[i]):std::nullopt});
                         }
                         const auto login=CharacterLastLogin(ch);if(login>0&&login<=now)row.login=login;
                     }
                 }
             }
-            S::Stamps stamps{};
+            if(binding!=account.bindings.end()&&account.generation==inventory->credentialEpoch&&!inventory->blockedCredentials.count(account.id)){
+                const auto bindings=inventory->bindings.find(account.id);
+                const auto state=inventory->scopes.find({account.id,"Bags",name});
+                const auto b=bags.find({account.id,name});
+                if(bindings!=inventory->bindings.end()&&CharacterIdentity::AdmittedBinding(bindings->second,name,binding->second)&&
+                   state!=inventory->scopes.end()&&state->second.success>0&&state->second.success<=now&&b!=bags.end()){
+                    const auto& evidence=b->second;
+                    const auto [count,empty]=evidence.containers.Counts();
+                    if(count>=0){
+                        row.capacity.bagSlots=count;row.capacity.equippedBags=count-empty;
+                        int64_t total=0,free=0;bool complete=true;
+                        for(const auto& [position,capacity]:evidence.equipped){
+                            const auto contents=evidence.contents.find(position);
+                            if(contents==evidence.contents.end()){
+                                if(!capacity||*capacity!=0)complete=false;
+                                continue;
+                            }
+                            const auto [slots,available]=contents->second.Counts(capacity);
+                            if(slots<0){complete=false;break;}
+                            total+=slots;free+=available;
+                        }
+                        for(const auto& [position,contents]:evidence.contents)
+                            if(!evidence.equipped.count(position))complete=false;
+                        if(complete){row.capacity.inventory=total;row.capacity.free=free;}
+                    }
+                }
+            }
             stamps[S::Index(S::Core)]=row.coreStamp;
             stamps[S::Index(S::Crafting)]=row.craftStamp;
             const auto inspection=DescribeCharacterRefresh(account.id,name,stamps,S::Statistics,now,binding!=account.bindings.end());
@@ -4036,13 +4094,13 @@ static void RenderStatisticsPage(){
     std::string detail="Verified core: "+std::to_string(coverage.totals.known)+"/"+std::to_string(rows.size())+
         "\nVerified crafting: "+std::to_string(coverage.craftKnown)+"/"+std::to_string(rows.size())+
         "\nAutomatic character refresh: "+(autoEnabled?std::string("Enabled"):std::string("Disabled"))+
-        "\nOnly eligible character details and crafting are requested while this page is visible. Right-click to refresh the roster.";
+        "\nFull character demand uses existing last-seen rules and opportunistic summaries, including bags and equipment. Right-click to refresh the roster.";
     if(rosterScope&&!g_RefreshListNotice.empty())detail+="\nLast roster refresh: "+g_RefreshListNotice;
     if(busy&&kind!=RefreshStatus::Kind::Working&&kind!=RefreshStatus::Kind::Queued)detail+="\nAnother character or roster operation is in progress.";
     detail+=diagnostics;
     const char* why=!ready?"Link or verify an API account in Nexus options.":busy?"A character or roster request is already in progress.":"No verified characters in the selected scope.";
-    if(RefreshUI::Row("statistics",aggregate,"character core and crafting",RefreshUI::StatusState(kind),detail,
-        !ready||busy||refresh.empty(),nullptr,label.c_str(),true,now,why,nullptr,RenderCharacterRosterContext,false,"Refresh character details and crafting for the selected account scope.")){
+    if(RefreshUI::Row("statistics",aggregate,"character data",RefreshUI::StatusState(kind),detail,
+        !ready||busy||refresh.empty(),nullptr,label.c_str(),true,now,why,nullptr,RenderCharacterRosterContext,false,"Refresh full character data for the selected account scope.")){
         GW2API::RequestCharacterRefreshAddresses(refresh,S::Statistics);
     }else if(!automatic.empty()&&!g_RefreshListFetching&&GW2API::GetFetchStatus()!=FetchStatus::InProgress){
         // Explicit visible roster demand, not opportunistic expansion.

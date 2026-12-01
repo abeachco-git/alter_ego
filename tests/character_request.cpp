@@ -5,11 +5,23 @@
 #include "../src/AccountIdentity.h"
 #include "../src/CharacterRequest.h"
 #include "../src/CharacterBatchCore.h"
+#include "../src/StatisticsCore.h"
 #include "../src/RefreshStatusCore.h"
 #include "../src/GameMemoryCore.h"
 #include <cassert>
 int case_character_request(int,char**) {
     using namespace AlterEgo::CharacterRequest;
+    {
+        namespace Stats=AlterEgo::Statistics;
+        Stats::SlotEvidence slots;slots.Add(0,true);slots.Add(1,false);
+        assert(slots.Counts(2)==std::make_pair(int64_t(2),int64_t(1)));
+        assert(slots.Counts(3).first==-1);
+        slots.Add(1,true);assert(slots.Counts().first==-1);
+        Stats::SlotEvidence gap;gap.Add(1,true);assert(gap.Counts().first==-1);
+        Stats::Row known,missing;known.name="Known";missing.name="Missing";known.capacity.free=0;
+        assert(Stats::Value(known,Stats::FreeSlots)==0);assert(!Stats::Value(missing,Stats::FreeSlots));
+        assert(Stats::Less(known,missing,Stats::FreeSlots,true)&&Stats::Less(known,missing,Stats::FreeSlots,false));
+    }
     {
         namespace B=AlterEgo::CharacterBatch;namespace S=AlterEgo::CharacterScopes;
         using J=nlohmann::json;
@@ -17,9 +29,9 @@ int case_character_request(int,char**) {
         assert(B::Path({"Nul Sul","Other"},encode)=="/v2/characters?ids=Nul%20Sul,Other&v=2024-04-01T00:00:00.000Z");
         assert(B::Path({"Other","Other"},encode).empty());
         assert(B::Limit==20);
-        assert(S::Statistics==(S::Core|S::Crafting));
-        assert(!S::OpportunisticSummary(S::Statistics)&&S::OpportunisticSummary(S::All));
-        assert((S::Statistics&S::Permitted(true,false,false))==S::Statistics);
+        assert(S::Statistics==S::All);
+        assert(S::OpportunisticSummary(S::Statistics)&&!S::OpportunisticSummary(S::Core|S::Crafting));
+        assert((S::Statistics&S::Permitted(true,false,false))==(S::Core|S::Crafting));
         assert((S::Statistics&S::Permitted(false,true,true))==0);
         namespace R=AlterEgo::RefreshStatus;
         R::Scope current;current.success=100;current.fresh=true;current.automatic=true;
