@@ -25,7 +25,7 @@ inline uint32_t CatalogId(const std::string& key) {
 // JSON is only the transient adapter for the established in-memory projections
 // and legacy files. Every persisted field uses a typed SQL column.
 void WriteCatalogRows(Database::Connection& db, AchievementDataset d,const Json& data,bool replaceAll=true);
-Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_t stamp);
+Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_t stamp,const ReferenceReadRange& range={});
 // Caller owns the transaction. A partial source observation never removes
 // unrelated rows; complete local data is protected by seed admission.
 inline Json StoreGroupObservation(Database::Connection& db,const Json& incoming,int64_t stamp,bool complete,bool localWins=false){

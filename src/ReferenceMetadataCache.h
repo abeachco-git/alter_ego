@@ -52,7 +52,18 @@ inline int64_t ReferenceChannel(const ReferenceJson& row,const char* key,size_t 
     return n;
 }
 void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const ReferenceJson& rows,bool replaceAll=true);
-ReferenceJson ReadReferenceRows(Database::Connection& db,ReferenceDataset d);
+// Fixed repository projections may be restricted to a typed numeric ID range.
+// SQL identifiers and query text are supplied only by canonical readers.
+using ReferenceReadRange=std::optional<std::pair<uint32_t,uint32_t>>;
+inline std::string ReferenceRangeSql(std::string sql,const ReferenceReadRange& range){
+    if(!range)return sql;
+    const auto at=sql.find(" ORDER BY ");
+    const auto filter=" WHERE id BETWEEN "+std::to_string(range->first)+" AND "+std::to_string(range->second);
+    sql.insert(at==std::string::npos?sql.size():at,filter);
+    return sql;
+}
+enum class ObservationWriteOrigin { Live, SeedImport };
+ReferenceJson ReadReferenceRows(Database::Connection& db,ReferenceDataset d,const ReferenceReadRange& range={});
 inline bool HasReferenceSnapshot(Database::Connection& db,ReferenceDataset d,int64_t* captured=nullptr) {
     auto q=db.Prepare("SELECT captured_at FROM reference_metadata_snapshots WHERE dataset=?");
     q.Bind(1,std::string(ReferenceName(d)));
@@ -82,7 +93,7 @@ inline bool ClaimRecordWatermark(Database::Statement& q,const std::string& datas
     q.Reset();return accepted;
 }
 ReferenceJson StoreReferenceObservations(Database::Connection& db,ReferenceDataset d,
-                                               const ReferenceJson& rows,int64_t stamp);
+                                               const ReferenceJson& rows,int64_t stamp,ObservationWriteOrigin origin=ObservationWriteOrigin::Live);
 inline bool WriteReferenceObservations(const std::string& root,ReferenceDataset d,
                                       const ReferenceJson& rows,int64_t stamp,ReferenceJson& accepted){
     if(root.empty())return false;

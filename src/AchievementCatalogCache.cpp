@@ -102,13 +102,13 @@ void WriteCatalogRows(Database::Connection& db, AchievementDataset d,const Json&
     }
 }
 
-Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_t stamp) {
+Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_t stamp,const ReferenceReadRange& range) {
     Json out=Json::object();
     if(d==AchievementDataset::Names) {
-        auto q=db.Prepare("SELECT id,name FROM achievement_names");
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name FROM achievement_names",range).c_str());
         while(q.Step()) out[std::to_string(q.Integer(0))]=q.Text(1);
     } else if(d==AchievementDataset::Definitions) {
-        auto q=db.Prepare("SELECT id,name,description,requirement,icon_url,type,max_count,total_ap,locked_text,point_cap,tiers_known,rewards_known,bits_state FROM achievement_definitions");
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,description,requirement,icon_url,type,max_count,total_ap,locked_text,point_cap,tiers_known,rewards_known,bits_state FROM achievement_definitions",range).c_str());
         while(q.Step()){
             auto& row=out[std::to_string(q.Integer(0))];
             row={{"id",q.Integer(0)},{"name",q.Text(1)},
@@ -122,9 +122,9 @@ Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_t stamp
             if(q.Integer(10))row["tiers"]=Json::array();
             if(q.Integer(11))row["rewards"]=Json::array();
         }
-        auto tiers=db.Prepare("SELECT id,required_count,points FROM achievement_tiers ORDER BY id,ordinal");
+        auto tiers=db.Prepare(ReferenceRangeSql("SELECT id,required_count,points FROM achievement_tiers ORDER BY id,ordinal",range).c_str());
         while(tiers.Step())out.at(std::to_string(tiers.Integer(0))).at("tiers").push_back({{"count",tiers.Integer(1)},{"points",tiers.Integer(2)}});
-        auto rewards=db.Prepare("SELECT id,type,reward_id,quantity,region FROM achievement_rewards ORDER BY id,ordinal");
+        auto rewards=db.Prepare(ReferenceRangeSql("SELECT id,type,reward_id,quantity,region FROM achievement_rewards ORDER BY id,ordinal",range).c_str());
         while(rewards.Step()){
             Json row={{"type",rewards.Text(1)}};
             if(!rewards.IsNull(2))row["id"]=rewards.Integer(2);
@@ -132,11 +132,11 @@ Json ReadCatalogRows(Database::Connection& db,AchievementDataset d,int64_t stamp
             if(!rewards.IsNull(4))row["region"]=rewards.Text(4);
             out.at(std::to_string(rewards.Integer(0))).at("rewards").push_back(std::move(row));
         }
-        auto flags=db.Prepare("SELECT id,flag FROM achievement_definition_flags ORDER BY id,ordinal");
+        auto flags=db.Prepare(ReferenceRangeSql("SELECT id,flag FROM achievement_definition_flags ORDER BY id,ordinal",range).c_str());
         while(flags.Step()) out.at(std::to_string(flags.Integer(0)))["flags"].push_back(flags.Text(1));
-        auto pre=db.Prepare("SELECT id,prerequisite FROM achievement_prerequisites ORDER BY id,ordinal");
+        auto pre=db.Prepare(ReferenceRangeSql("SELECT id,prerequisite FROM achievement_prerequisites ORDER BY id,ordinal",range).c_str());
         while(pre.Step()) out.at(std::to_string(pre.Integer(0)))["prerequisites"].push_back(pre.Integer(1));
-        auto bits=db.Prepare("SELECT id,type,item_id,text,present_mask FROM achievement_bits ORDER BY id,ordinal");
+        auto bits=db.Prepare(ReferenceRangeSql("SELECT id,type,item_id,text,present_mask FROM achievement_bits ORDER BY id,ordinal",range).c_str());
         while(bits.Step()){
             Json row=Json::object();const auto mask=bits.Integer(4);
             if(mask&1)row["type"]=bits.IsNull(1)?Json(nullptr):Json(bits.Text(1));

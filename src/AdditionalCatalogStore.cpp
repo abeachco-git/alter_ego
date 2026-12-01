@@ -32,21 +32,27 @@ bool Store(Database::Connection& db,const std::string& d,const Json& index,const
     }return changed;
 }
 
-Snapshot Read(Database::Connection& db,const std::string& d){
+Snapshot Read(Database::Connection& db,const std::string& d,std::vector<std::string>* rejected){
     Snapshot out;auto mark=db.Prepare("SELECT observed_us,complete FROM public_additional_snapshots WHERE dataset=?");mark.Bind(1,d);
     if(mark.Step()){out.observed=mark.Integer(0);if(mark.Integer(1)==1)out.stamp=out.observed;else if(mark.Integer(1)!=0)throw std::runtime_error("Invalid catalog completion state");}
     auto q=db.Prepare("SELECT id,observed_us FROM public_additional_definitions WHERE dataset=? ORDER BY id");q.Bind(1,d);
     auto v=db.Prepare("SELECT id,field,ordinal,kind,number_value,text_value,present_mask FROM public_additional_values WHERE dataset=? ORDER BY id,field,ordinal");v.Bind(1,d);
     bool has=v.Step();while(q.Step()){
         Definition def{q.Text(0),{}};
-        const auto stamp=q.Integer(1);if(stamp<=0||stamp>out.observed)throw std::runtime_error("Invalid stored catalog observation time");out.recordStamps.emplace(def.id,stamp);
+        const auto stamp=q.Integer(1);
         while(has&&v.Text(0)==def.id){Value field{v.Text(1),v.Integer(2),v.Text(3),{},{},v.Integer(6)};
             if(!v.IsNull(4))field.number=v.Integer(4);
             if(!v.IsNull(5))field.text=v.Text(5);
             def.values.push_back(std::move(field));has=v.Step();if(def.values.size()>20000)throw std::runtime_error("Stored catalog row too large");}
-        (void)Decode(d,def);out.definitions.push_back(std::move(def));if(out.definitions.size()>250000)throw std::runtime_error("Stored catalog too large");
+        try{
+            if(stamp<=0||stamp>out.observed)throw std::runtime_error("Invalid stored catalog observation time");
+            (void)Decode(d,def);
+        }catch(const std::runtime_error&){if(!rejected)throw;rejected->push_back(def.id);continue;}
+        catch(const Json::exception&){if(!rejected)throw;rejected->push_back(def.id);continue;}
+        out.recordStamps.emplace(def.id,stamp);out.definitions.push_back(std::move(def));
+        if(out.definitions.size()>250000)throw std::runtime_error("Stored catalog too large");
     }
-    if(has||(!out.observed&&!out.definitions.empty())||(out.stamp&&out.definitions.empty()))throw std::runtime_error("Invalid stored catalog coverage");
+    if(has||(!out.observed&&!out.definitions.empty())||(out.stamp&&out.definitions.empty()&&(!rejected||rejected->empty())))throw std::runtime_error("Invalid stored catalog coverage");
     return out;
 }
 

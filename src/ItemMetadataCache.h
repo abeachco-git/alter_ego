@@ -5,7 +5,7 @@
 namespace AlterEgo::Cache {
 enum class ItemDataset { Details, Aliases };
 // Seed observations are not evidence of a successful local retrieval.
-enum class ItemWriteOrigin { Live, SeedImport };
+using ItemWriteOrigin=ObservationWriteOrigin;
 using ItemRequestStamps = std::map<uint32_t,int64_t>;
 // Hold only across durable commit and live adoption, never across HTTP.
 inline std::mutex& ItemPublicationMutex(){static std::mutex mutex;return mutex;}

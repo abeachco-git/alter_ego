@@ -3,7 +3,7 @@
 
 namespace AlterEgo::PublicSeed {
 namespace {
-struct Column {const char* name;const char* type;int key=0;};
+struct Column {const char* name;const char* type;int key=0;bool nonnull=false;};
 
 // All names/projections below are compiled into the client. No SQL is taken
 // from the input, and a view or generated column cannot impersonate a field.
@@ -14,30 +14,93 @@ bool OrdinaryTable(Database::Connection& db,const char* table){
 }
 bool Projection(Database::Connection& db,const char* table,std::initializer_list<Column> required){
     if(!OrdinaryTable(db,table))return false;
-    auto q=db.Prepare("SELECT name,type,pk,hidden FROM pragma_table_xinfo(?, 'main')");
+    auto q=db.Prepare("SELECT name,type,pk,hidden,[notnull] FROM pragma_table_xinfo(?, 'main')");
     q.Bind(1,std::string(table));
     size_t matched=0;
     while(q.Step()){
         auto name=q.Text(0);
         auto field=std::find_if(required.begin(),required.end(),[&](const Column& c){return name==c.name;});
         if(field==required.end()){if(q.Integer(2)!=0)return false;continue;}
-        if(q.Text(1)!=field->type||q.Integer(2)!=field->key||q.Integer(3)!=0)return false;
+        if(q.Text(1)!=field->type||q.Integer(2)!=field->key||q.Integer(3)!=0||(field->nonnull&&q.Integer(4)!=1))return false;
         ++matched;
     }
     return matched==required.size();
 }
-bool ItemsV1(Database::Connection& db,int64_t version){
-    // Published Rev 1 databases predate per-dataset revision declarations.
-    // Future containers may declare the same representation explicitly.
-    auto revision=db.Prepare("SELECT count(*) FROM sqlite_schema WHERE name='public_seed_dataset_revisions'");
-    RequireSeed(revision.Step(),"Missing revision schema result");
-    const auto declared=revision.Integer(0);
-    if(revision.Step())throw std::runtime_error("Unexpected revision schema result");
-    if(declared){
-        if(!Projection(db,"public_seed_dataset_revisions",{{"dataset","TEXT",1},{"revision","INTEGER"}}))return false;
-        auto row=db.Prepare("SELECT revision FROM public_seed_dataset_revisions WHERE dataset='item_details'");
-        if(!row.Step()||row.IsNull(0)||row.Integer(0)!=1||row.Step())return false;
-    }else if(version!=1)return false;
+// Fixed Rev 1 representations, not introspection-derived source SQL.
+bool TableV1(Database::Connection& db,const std::string& table){
+    if(table=="reference_specializations")return Projection(db,"reference_specializations",{{"id","INTEGER",1},{"name","TEXT",0,true},{"icon","TEXT",0,true},{"background","TEXT",0,true},{"profession","TEXT",0,true},{"profession_icon","TEXT",0,true},{"profession_icon_big","TEXT",0,true},{"elite","INTEGER",0,true},{"weapon_trait","INTEGER",0},{"weapon_trait_known","INTEGER",0,true}});
+    if(table=="reference_specializations_minor_traits")return Projection(db,"reference_specializations_minor_traits",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","INTEGER",0,true}});
+    if(table=="reference_specializations_major_traits")return Projection(db,"reference_specializations_major_traits",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","INTEGER",0,true}});
+    if(table=="reference_traits")return Projection(db,"reference_traits",{{"id","INTEGER",1},{"name","TEXT",0,true},{"icon","TEXT",0,true},{"description","TEXT",0,true},{"tier","INTEGER",0,true},{"order","INTEGER",0,true},{"slot","TEXT",0,true},{"facts","TEXT",0},{"optional_metadata","TEXT",0}});
+    if(table=="reference_skills")return Projection(db,"reference_skills",{{"id","INTEGER",1},{"name","TEXT",0,true},{"icon","TEXT",0,true},{"description","TEXT",0,true},{"type","TEXT",0,true},{"specialization","INTEGER",0,true},{"facts","TEXT",0},{"no_underwater","INTEGER",0},{"optional_metadata","TEXT",0}});
+    if(table=="reference_skills_professions")return Projection(db,"reference_skills_professions",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","TEXT",0,true}});
+    if(table=="reference_itemstats")return Projection(db,"reference_itemstats",{{"id","INTEGER",1},{"name","TEXT",0,true},{"formula_kind","INTEGER",0,true}});
+    if(table=="reference_itemstats_attributes")return Projection(db,"reference_itemstats_attributes",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","TEXT",0,true},{"multiplier","REAL",0},{"offset_value","REAL",0},{"present_mask","INTEGER",0,true}});
+    if(table=="reference_dyes")return Projection(db,"reference_dyes",{{"id","INTEGER",1},{"name","TEXT",0,true},{"base_r","INTEGER",0,true},{"base_g","INTEGER",0,true},{"base_b","INTEGER",0,true},{"cloth_r","INTEGER",0,true},{"cloth_g","INTEGER",0,true},{"cloth_b","INTEGER",0,true},{"leather_r","INTEGER",0,true},{"leather_g","INTEGER",0,true},{"leather_b","INTEGER",0,true},{"metal_r","INTEGER",0,true},{"metal_g","INTEGER",0,true},{"metal_b","INTEGER",0,true},{"item_id","INTEGER",0},{"categories_known","INTEGER",0,true},{"materials_known","INTEGER",0,true}});
+    if(table=="reference_dye_categories")return Projection(db,"reference_dye_categories",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","TEXT",0,true}});
+    if(table=="reference_dye_materials")return Projection(db,"reference_dye_materials",{{"id","INTEGER",1,true},{"material","TEXT",2,true},{"brightness","REAL",0},{"contrast","REAL",0},{"hue","REAL",0},{"saturation","REAL",0},{"lightness","REAL",0},{"r","INTEGER",0},{"g","INTEGER",0},{"b","INTEGER",0}});
+    if(table=="reference_record_watermarks")return Projection(db,"reference_record_watermarks",{{"dataset","TEXT",1,true},{"id","INTEGER",2,true},{"request_at","INTEGER",0,true}});
+    if(table=="reference_freshness")return Projection(db,"reference_freshness",{{"dataset","TEXT",1},{"saved_at","INTEGER",0,true}});
+    if(table=="reference_metadata_snapshots")return Projection(db,"reference_metadata_snapshots",{{"dataset","TEXT",1},{"captured_at","INTEGER",0,true}});
+    if(table=="achievement_definitions")return Projection(db,"achievement_definitions",{{"id","INTEGER",1},{"name","TEXT",0,true},{"description","TEXT",0,true},{"requirement","TEXT",0,true},{"icon_url","TEXT",0,true},{"type","TEXT",0,true},{"max_count","INTEGER",0,true},{"total_ap","INTEGER",0,true},{"locked_text","TEXT",0},{"point_cap","INTEGER",0},{"tiers_known","INTEGER",0,true},{"rewards_known","INTEGER",0,true},{"bits_state","INTEGER",0,true}});
+    if(table=="achievement_names")return Projection(db,"achievement_names",{{"id","INTEGER",1},{"name","TEXT",0,true}});
+    if(table=="achievement_tiers")return Projection(db,"achievement_tiers",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"required_count","INTEGER",0,true},{"points","INTEGER",0,true}});
+    if(table=="achievement_rewards")return Projection(db,"achievement_rewards",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"type","TEXT",0,true},{"reward_id","INTEGER",0},{"quantity","INTEGER",0},{"region","TEXT",0}});
+    if(table=="achievement_definition_flags")return Projection(db,"achievement_definition_flags",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"flag","TEXT",0,true}});
+    if(table=="achievement_prerequisites")return Projection(db,"achievement_prerequisites",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"prerequisite","INTEGER",0,true}});
+    if(table=="achievement_bits")return Projection(db,"achievement_bits",{{"id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"type","TEXT",0},{"item_id","INTEGER",0},{"text","TEXT",0},{"present_mask","INTEGER",0,true}});
+    if(table=="achievement_groups")return Projection(db,"achievement_groups",{{"id","TEXT",1},{"ordinal","INTEGER",0,true},{"name","TEXT",0,true},{"description","TEXT",0,true},{"display_order","INTEGER",0,true}});
+    if(table=="achievement_categories")return Projection(db,"achievement_categories",{{"id","INTEGER",1},{"name","TEXT",0,true},{"description","TEXT",0,true},{"display_order","INTEGER",0,true},{"icon_url","TEXT",0,true}});
+    if(table=="achievement_group_categories")return Projection(db,"achievement_group_categories",{{"group_id","TEXT",1,true},{"ordinal","INTEGER",2,true},{"category_id","INTEGER",0,true}});
+    if(table=="achievement_category_members")return Projection(db,"achievement_category_members",{{"category_id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"achievement_id","INTEGER",0,true}});
+    if(table=="public_additional_snapshots")return Projection(db,"public_additional_snapshots",{{"dataset","TEXT",1},{"observed_us","INTEGER",0,true},{"complete","INTEGER",0,true}});
+    if(table=="public_additional_definitions")return Projection(db,"public_additional_definitions",{{"dataset","TEXT",1,true},{"id","TEXT",2,true},{"observed_us","INTEGER",0,true}});
+    if(table=="public_additional_values")return Projection(db,"public_additional_values",{{"dataset","TEXT",1,true},{"id","TEXT",2,true},{"field","TEXT",3,true},{"ordinal","INTEGER",4,true},{"kind","TEXT",0,true},{"number_value","INTEGER",0},{"text_value","TEXT",0},{"present_mask","INTEGER",0,true}});
+    if(table=="native_currencies")return Projection(db,"native_currencies",{{"id","INTEGER",1},{"name","TEXT",0,true},{"description","TEXT",0,true},{"sort_order","INTEGER",0,true},{"icon","TEXT",0,true},{"icon_known","INTEGER",0,true}});
+    if(table=="public_pets")return Projection(db,"public_pets",{{"id","INTEGER",1},{"name","TEXT",0,true},{"icon","TEXT",0,true},{"description","TEXT",0},{"skills_known","INTEGER",0,true}});
+    if(table=="public_pet_skills")return Projection(db,"public_pet_skills",{{"pet_id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"skill_id","INTEGER",0,true}});
+    if(table=="public_legends")return Projection(db,"public_legends",{{"code","INTEGER",1},{"api_id","TEXT",0,true},{"swap_skill","INTEGER",0,true},{"name","TEXT",0,true},{"icon","TEXT",0,true},{"heal","INTEGER",0},{"elite","INTEGER",0},{"utilities_known","INTEGER",0,true}});
+    if(table=="public_legend_utilities")return Projection(db,"public_legend_utilities",{{"code","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"skill_id","INTEGER",0,true}});
+    if(table=="public_vault_objectives")return Projection(db,"public_vault_objectives",{{"id","INTEGER",1},{"title","TEXT",0,true},{"track","TEXT",0,true},{"acclaim","INTEGER",0,true}});
+    if(table=="public_item_index")return Projection(db,"public_item_index",{{"id","INTEGER",1}});
+    if(table=="public_upgrade_items")return Projection(db,"public_upgrade_items",{{"id","INTEGER",1},{"kind","TEXT",0,true}});
+    if(table=="commerce_skin_items")return Projection(db,"commerce_skin_items",{{"skin_id","INTEGER",1,true},{"item_id","INTEGER",2,true},{"ordinal","INTEGER",0,true}});
+    if(table=="commerce_vendor_prices")return Projection(db,"commerce_vendor_prices",{{"skin_id","INTEGER",1},{"copper","INTEGER",0,true}});
+    if(table=="commerce_item_name_ids")return Projection(db,"commerce_item_name_ids",{{"item_id","INTEGER",1}});
+    if(table=="skins")return Projection(db,"skins",{{"id","INTEGER",1},{"name","TEXT",0,true},{"type","TEXT",0,true},{"subtype","TEXT",0,true},{"weight_class","TEXT",0,true},{"rarity","TEXT",0,true},{"icon","TEXT",0,true},{"dye_slot_count","INTEGER",0},{"catalog","INTEGER",0,true},{"fashion","INTEGER",0,true},{"common_verified_at","INTEGER",0,true},{"catalog_verified_at","INTEGER",0,true},{"dye_verified_at","INTEGER",0,true}});
+    if(table=="skin_flags")return Projection(db,"skin_flags",{{"skin_id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","TEXT",0,true}});
+    if(table=="skin_restrictions")return Projection(db,"skin_restrictions",{{"skin_id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","TEXT",0,true}});
+    if(table=="skin_dye_materials")return Projection(db,"skin_dye_materials",{{"skin_id","INTEGER",1,true},{"ordinal","INTEGER",2,true},{"value","TEXT",0,true}});
+    if(table=="skin_extra_snapshots")return Projection(db,"skin_extra_snapshots",{{"skin_id","INTEGER",1,true},{"field","TEXT",2,true},{"observed_at","INTEGER",0,true},{"text_value","TEXT",0}});
+    if(table=="skin_dye_layouts")return Projection(db,"skin_dye_layouts",{{"skin_id","INTEGER",1,true},{"field","TEXT",2,true},{"variant","TEXT",3,true}});
+    if(table=="skin_dye_slots")return Projection(db,"skin_dye_slots",{{"skin_id","INTEGER",1,true},{"field","TEXT",2,true},{"variant","TEXT",3,true},{"ordinal","INTEGER",4,true},{"usable","INTEGER",0,true},{"color_id","INTEGER",0},{"material","TEXT",0}});
+    if(table=="public_professions")return Projection(db,"public_professions",{{"id","TEXT",1},{"code","INTEGER",0,true},{"name","TEXT",0,true},{"icon","TEXT",0,true},{"icon_big","TEXT",0,true},{"schema_version","TEXT",0,true}});
+    if(table=="public_profession_extra_snapshots")return Projection(db,"public_profession_extra_snapshots",{{"profession","TEXT",1,true},{"field","TEXT",2,true},{"observed_at","INTEGER",0,true}});
+    if(table=="public_profession_training")return Projection(db,"public_profession_training",{{"profession","TEXT",1,true},{"ordinal","INTEGER",2,true},{"training_id","INTEGER",0,true},{"category","TEXT",0,true},{"name","TEXT",0,true},{"track_known","INTEGER",0,true}});
+    if(table=="public_profession_training_steps")return Projection(db,"public_profession_training_steps",{{"profession","TEXT",1,true},{"training_ordinal","INTEGER",2,true},{"ordinal","INTEGER",3,true},{"cost","INTEGER",0,true},{"type","TEXT",0,true},{"skill_id","INTEGER",0},{"trait_id","INTEGER",0}});
+    if(table=="public_profession_flags")return Projection(db,"public_profession_flags",{{"profession","TEXT",1,true},{"ordinal","INTEGER",2,true},{"flag","TEXT",0,true}});
+    if(table=="public_profession_skills")return Projection(db,"public_profession_skills",{{"profession","TEXT",1,true},{"ordinal","INTEGER",2,true},{"skill_id","INTEGER",0,true},{"slot","TEXT",0},{"type","TEXT",0},{"source","TEXT",0}});
+    if(table=="public_profession_specs")return Projection(db,"public_profession_specs",{{"profession","TEXT",1,true},{"ordinal","INTEGER",2,true},{"spec","INTEGER",0,true}});
+    if(table=="public_profession_palettes")return Projection(db,"public_profession_palettes",{{"profession","TEXT",1,true},{"ordinal","INTEGER",2,true},{"palette","INTEGER",0,true},{"skill","INTEGER",0,true}});
+    if(table=="public_profession_weapons")return Projection(db,"public_profession_weapons",{{"profession","TEXT",1,true},{"weapon","TEXT",2,true},{"specialization","INTEGER",0,true}});
+    if(table=="public_profession_weapon_flags")return Projection(db,"public_profession_weapon_flags",{{"profession","TEXT",1,true},{"weapon","TEXT",2,true},{"ordinal","INTEGER",3,true},{"flag","TEXT",0,true}});
+    if(table=="public_profession_weapon_skills")return Projection(db,"public_profession_weapon_skills",{{"profession","TEXT",1,true},{"weapon","TEXT",2,true},{"ordinal","INTEGER",3,true},{"skill","INTEGER",0,true},{"slot","TEXT",0,true},{"offhand","TEXT",0,true},{"attunement","TEXT",0,true}});
+    return false;
+}
+bool DatasetV1(Database::Connection& db,const char* key){
+    const auto declared=db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='public_seed_dataset_revisions'");
+    if(!declared)return db.Scalar("PRAGMA user_version")==1;
+    if(!Projection(db,"public_seed_dataset_revisions",{{"dataset","TEXT",1},{"revision","INTEGER"}}))return false;
+    auto q=db.Prepare("SELECT revision FROM public_seed_dataset_revisions WHERE dataset=?");
+    q.Bind(1,std::string(key));
+    return q.Step()&&!q.IsNull(0)&&q.Integer(0)==1&&!q.Step();
+}
+bool TablesV1(Database::Connection& db,std::initializer_list<const char*> tables){
+    for(const auto* table:tables)if(!TableV1(db,table))return false;
+    return true;
+}
+bool ItemsV1(Database::Connection& db){
+    if(!DatasetV1(db,"item_details"))return false;
     return Projection(db,"reference_items",{
         {"id","INTEGER",1},{"name","TEXT"},{"icon","TEXT"},{"rarity","TEXT"},
         {"type","TEXT"},{"description","TEXT"},{"chat_link","TEXT"},{"default_skin","INTEGER"},
@@ -56,25 +119,11 @@ void CheckContainer(Database::Connection& db){
     RequireSeed(db.Scalar("SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type NOT IN ('table')")==0,"Unsupported seed table kind");
     db.Verify();
 }
-}
-ItemImportReport ImportItemDetails(Database::Connection& destination,
-    const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
-    cancel.Checkpoint();
-    RequireSeed(RegularSeedFile(stagedSource,MaxSeedDatabaseBytes),"Invalid seed file");
-    RequireStandaloneSeedFile(stagedSource);
-    const auto bytes=std::filesystem::file_size(stagedSource);
-    const auto digest=DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel);
-    Database::Connection source(stagedSource.u8string(),Database::Connection::OpenMode::ReadOnly);
-    source.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
-    Database::Transaction read(source,Database::Transaction::Mode::Read);
-    CheckContainer(source);
+ItemImportReport ImportItems(Database::Connection& source,Database::Connection& destination,const SeedCancellation& cancel){
     ItemImportReport report;
-    if(!ItemsV1(source,source.Scalar("PRAGMA user_version")))return report;
+    if(!ItemsV1(source))return report;
     report.supported=true;
     RequireSeed(source.Scalar("SELECT count(*) FROM reference_items")<=static_cast<int64_t>(MaxItems),"Item count exceeds seed limit");
-    RequireSeed(destination.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId
-        &&destination.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign destination identity");
-    Database::Transaction write(destination);
     {
         auto q=source.Prepare(R"SQL(
 SELECT i.id,i.name,i.icon,i.rarity,i.type,i.description,i.chat_link,i.default_skin,
@@ -84,7 +133,7 @@ LEFT JOIN native_item_flags f ON f.item_id=i.id
 LEFT JOIN reference_record_watermarks w ON w.dataset='native_item_flags' AND w.id=i.id
 WHERE i.complete=1 ORDER BY i.id
 )SQL");
-        auto previous=destination.Prepare("SELECT complete FROM reference_items WHERE id=?");
+        auto previous=destination.Prepare("SELECT complete,verified_at,type,details,optional_metadata FROM reference_items WHERE id=?");
         Json batch=Json::array();
         Cache::ItemRequestStamps stamps;
         std::set<uint32_t> existing;
@@ -127,22 +176,305 @@ WHERE i.complete=1 ORDER BY i.id
             catch(const std::runtime_error&){++report.rejected;continue;}
             catch(const Json::exception&){++report.rejected;continue;}
             previous.Bind(1,id);
-            if(previous.Step())existing.insert(id);
+            bool retainPartial=false;
+            if(previous.Step()){
+                existing.insert(id);
+                if(previous.Integer(0)==1&&stamp>previous.Integer(1)&&row.at("type")==previous.Text(2)){
+                    if(!previous.IsNull(3)&&!row.contains("details"))retainPartial=true;
+                    if(!previous.IsNull(4)){
+                        const auto local=Untrusted::Parse(previous.Text(4),Untrusted::PublicApi);
+                        for(const auto& [key,value]:local.items()){
+                            (void)value;
+                            if(!row.contains(key))retainPartial=true;
+                        }
+                    }
+                }
+            }
             previous.Reset();
+            if(retainPartial){++report.retained;continue;}
             stamps.emplace(id,stamp);newest=std::max(newest,stamp);
             batch.push_back(std::move(row));
             if(batch.size()>=BatchLimit)flush();
         }
         flush();
     }
-    // Do not publish any changes if cancellation or source replacement is
-    // detected. Import does not change index/Commerce coverage or retry state.
+    return report;
+}
+
+bool ValidStamp(int64_t stamp,int64_t maximum){return stamp>0&&stamp<=maximum;}
+bool LosesPresent(const Json& prior,const Json& incoming){
+    if(!prior.is_object()||!incoming.is_object())return false;
+    for(const auto& [key,value]:prior.items()){
+        if(!incoming.contains(key))return true;
+        if(value.is_object()&&incoming.at(key).is_object()&&LosesPresent(value,incoming.at(key)))return true;
+    }
+    return false;
+}
+int64_t RecordStamp(Database::Statement& q,const std::string& key,uint32_t id){
+    q.Bind(1,key);q.Bind(2,id);const auto at=q.Step()?q.Integer(0):0;q.Reset();return at;
+}
+void ImportMarker(Database::Connection& source,Database::Connection& destination,const char* key,int64_t maximum){
+    if(!TableV1(source,"reference_freshness"))return;
+    const auto at=PublicCatalog::Fresh(source,key);
+    if(ValidStamp(at,maximum/1000000)&&at>PublicCatalog::Fresh(destination,key))PublicCatalog::Mark(destination,key,at);
+}
+// These fixed queries require a coherent ordinal sequence. The runtime
+// readers normalize ordered children, so verify before projecting them.
+std::set<uint32_t> InvalidOrdinals(Database::Connection& source,
+    std::initializer_list<std::pair<const char*,size_t>> children){
+    std::set<uint32_t> bad;
+    for(const auto& [table,bound]:children){
+        auto q=source.Prepare((std::string("SELECT id FROM ")+table+
+            " GROUP BY id HAVING min(ordinal)<>0 OR max(ordinal)<>count(*)-1 OR count(*)>"+std::to_string(bound)).c_str());
+        while(q.Step())bad.insert(Cache::ReferenceId(Json(q.Integer(0))));
+    }
+    return bad;
+}
+using D=Cache::ReferenceDataset;
+void QualifyReference(D d,const Json& row){
+    const auto id=Cache::ReferenceId(row.at("id"));
+    RequireSeed(id||d==D::Dyes,"Invalid reference ID");
+    (void)row.at("name").get<std::string>();
+    if(d==D::Skills||d==D::Traits){
+        if(row.contains("facts"))(void)ReferenceExtras::Project(Json{{"traited_facts",row.at("facts")}},d==D::Skills);
+        (void)ReferenceExtras::Project(row,d==D::Skills);
+        if(d==D::Traits)for(const char* key:{"tier","order"})RequireSeed(Cache::ReferenceInteger(row,key)>=0&&Cache::ReferenceInteger(row,key)<=INT32_MAX,"Invalid trait position");
+        else{(void)Cache::ReferenceId(row.at("specialization"));RequireSeed(row.at("professions").is_array()&&row.at("professions").size()<=256,"Invalid skill professions");}
+    }else if(d==D::Specializations){
+        for(const char* key:{"minor_traits","major_traits"})for(const auto& v:row.at(key))(void)Cache::ReferenceId(v);
+        if(row.contains("weapon_trait"))(void)Cache::SpecializationWeaponTrait(row.at("weapon_trait"));
+    }else if(d==D::Dyes){
+        for(const char* key:{"base","cloth","leather","metal"})for(size_t i=0;i<3;++i)(void)Cache::ReferenceChannel(row,key,i);
+        (void)ReferenceExtras::ProjectDye(row);
+    }else (void)ReferenceExtras::ProjectStatSource(row);
+}
+// Existing readers are reused for bounded ranges; when a malformed row
+// prevents a range projection, retry only that range as single identities.
+template<class Read,class Visit>
+void ReadRange(const std::vector<uint32_t>& ids,Read read,Visit visit,ItemImportReport& report){
+    if(ids.empty())return;
+    Json rows;
+    try{rows=read(ids.front(),ids.back());}
+    catch(const Database::Error&){throw;}
+    catch(const std::exception& e){
+        // Do not treat allocation or other system errors as bad data.
+        if(dynamic_cast<const std::bad_alloc*>(&e))throw;
+        if(ids.size()==1){++report.rejected;return;}
+        for(auto id:ids)ReadRange(std::vector<uint32_t>{id},read,visit,report);
+        return;
+    }
+    for(const auto& row:rows)visit(row);
+}
+ItemImportReport ImportReference(Database::Connection& source,Database::Connection& dest,D d,
+    const char* key,const char* table,std::initializer_list<const char*> tables,
+    std::initializer_list<std::pair<const char*,size_t>> children,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,key)||!TablesV1(source,tables)||!TableV1(source,"reference_record_watermarks"))return report;
+    report.supported=true;
+    const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
+    RequireSeed(source.Scalar((std::string("SELECT count(*) FROM ")+table).c_str())<=static_cast<int64_t>(MaxItems),"Reference row bound");
+    auto bad=InvalidOrdinals(source,children);
+    auto ids=source.Prepare((std::string("SELECT id FROM ")+table+" ORDER BY id").c_str());
+    auto sourceStamp=source.Prepare("SELECT request_at FROM reference_record_watermarks WHERE dataset=? AND id=?");
+    auto localStamp=dest.Prepare("SELECT request_at FROM reference_record_watermarks WHERE dataset=? AND id=?");
+    int64_t localSnapshot=0;Cache::HasReferenceSnapshot(dest,d,&localSnapshot);
+    const auto watermark=std::string(Cache::ReferenceName(d));
+    std::vector<uint32_t> batch;
+    auto flush=[&]{
+        if(batch.empty())return;
+        std::map<uint32_t,Json> prior;
+        for(auto& row:Cache::ReadReferenceRows(dest,d,{{batch.front(),batch.back()}}))prior.emplace(Cache::ReferenceId(row.at("id")),std::move(row));
+        std::map<int64_t,Json> accepted;
+        std::set<uint32_t> observed;
+        auto visit=[&](const Json& row){
+            cancel.Checkpoint();
+            uint32_t id=0;int64_t at=0;
+            try{
+                QualifyReference(d,row);id=Cache::ReferenceId(row.at("id"));
+                if(!std::binary_search(batch.begin(),batch.end(),id))return;
+                observed.insert(id);RequireSeed(!bad.count(id),"Invalid reference children");
+                at=RecordStamp(sourceStamp,watermark,id);RequireSeed(ValidStamp(at,maximum),"Invalid reference source stamp");
+            }catch(const Database::Error&){throw;}
+            catch(const std::runtime_error&){++report.rejected;return;}
+            catch(const Json::exception&){++report.rejected;return;}
+            const auto old=prior.find(id);
+            if(old!=prior.end()){
+                const auto local=RecordStamp(localStamp,watermark,id);
+                if(at<=(local?local:localSnapshot)||LosesPresent(old->second,row)){++report.retained;return;}
+                ++report.updated;
+            }else ++report.inserted;
+            if(!accepted.count(at))accepted[at]=Json::array();
+            accepted[at].push_back(row);
+        };
+        ReadRange(batch,[&](uint32_t first,uint32_t last){return Cache::ReadReferenceRows(source,d,{{first,last}});},visit,report);
+        for(const auto& [at,rows]:accepted)Cache::StoreReferenceObservations(dest,d,rows,at,Cache::ObservationWriteOrigin::SeedImport);
+        batch.clear();
+    };
+    while(ids.Step()){
+        cancel.Checkpoint();const auto raw=ids.Integer(0);
+        if(raw<0||raw>UINT32_MAX||(!raw&&d!=D::Dyes)){++report.rejected;continue;}
+        batch.push_back(static_cast<uint32_t>(raw));if(batch.size()>=BatchLimit)flush();
+    }
+    flush();
+    if(!report.rejected&&(report.inserted+report.updated+report.retained)>0){
+        if(d==D::Dyes)ImportMarker(source,dest,"public_dyes",maximum);
+        if(d==D::ItemStats)ImportMarker(source,dest,"public_stats",maximum);
+    }
+    return report;
+}
+ItemImportReport ImportAchievements(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,"achievements")||!TablesV1(source,{"achievement_definitions","achievement_names","achievement_tiers","achievement_rewards","achievement_definition_flags","achievement_prerequisites","achievement_bits","reference_record_watermarks"}))return report;
+    report.supported=true;
+    const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
+    RequireSeed(source.Scalar("SELECT count(*) FROM achievement_definitions")<=static_cast<int64_t>(MaxItems),"Achievement row bound");
+    auto bad=InvalidOrdinals(source,{{"achievement_tiers",4096},{"achievement_rewards",4096},{"achievement_definition_flags",65536},{"achievement_prerequisites",65536},{"achievement_bits",65536}});
+    auto ids=source.Prepare("SELECT id FROM achievement_definitions ORDER BY id");
+    auto sourceStamp=source.Prepare("SELECT request_at FROM reference_record_watermarks WHERE dataset=? AND id=?");
+    auto localStamp=dest.Prepare("SELECT request_at FROM reference_record_watermarks WHERE dataset=? AND id=?");
+    auto name=source.Prepare("SELECT name FROM achievement_names WHERE id=?");
+    const auto watermark=std::string(Cache::AchievementDefinitionWatermark);
+    std::vector<uint32_t> batch;
+    auto flush=[&]{
+        if(batch.empty())return;
+        const auto prior=Cache::ReadCatalogRows(dest,Cache::AchievementDataset::Definitions,0,{{batch.front(),batch.back()}});
+        std::map<int64_t,Json> accepted;
+        auto visit=[&](const Json& row){
+            cancel.Checkpoint();uint32_t id=0;int64_t at=0;
+            try{
+                id=AchievementNames::Id(row.at("id"));if(!std::binary_search(batch.begin(),batch.end(),id))return;
+                (void)AchievementDefinitions::DecodeStored(row);
+                RequireSeed(!bad.count(id)&&row.contains("tiers"),"Invalid achievement source evidence");
+                int64_t points=0,count=0;for(const auto& tier:row.at("tiers")){points+=tier.at("points").get<int64_t>();count=tier.at("count").get<int64_t>();}
+                RequireSeed(points==row.at("total_ap")&&count==row.at("max_count"),"Invalid achievement totals");
+                at=RecordStamp(sourceStamp,watermark,id);RequireSeed(ValidStamp(at,maximum),"Invalid achievement source stamp");
+                name.Bind(1,id);const bool matches=name.Step()&&name.Text(0)==row.at("name").get<std::string>();name.Reset();RequireSeed(matches,"Invalid achievement name");
+                for(const auto& prerequisite:row.at("prerequisites"))(void)AchievementNames::Id(prerequisite);
+            }catch(const Database::Error&){throw;}
+            catch(const std::runtime_error&){++report.rejected;return;}
+            catch(const Json::exception&){++report.rejected;return;}
+            const auto key=std::to_string(id);
+            if(prior.contains(key)){
+                const auto local=RecordStamp(localStamp,watermark,id);
+                if(!local||local>=at||LosesPresent(prior.at(key),row)){++report.retained;return;}
+                ++report.updated;
+            }else ++report.inserted;
+            if(!accepted.count(at))accepted[at]=Json::object();
+            accepted[at][key]=row;
+        };
+        ReadRange(batch,[&](uint32_t first,uint32_t last){return Cache::ReadCatalogRows(source,Cache::AchievementDataset::Definitions,0,{{first,last}});},visit,report);
+        for(const auto& [at,rows]:accepted)Cache::StoreAchievementObservations(dest,rows,at);
+        batch.clear();
+    };
+    while(ids.Step()){
+        cancel.Checkpoint();const auto raw=ids.Integer(0);if(raw<=0||raw>UINT32_MAX){++report.rejected;continue;}
+        batch.push_back(static_cast<uint32_t>(raw));if(batch.size()>=BatchLimit)flush();
+    }
+    flush();
+    if(!report.rejected&&(report.inserted+report.updated+report.retained)>0&&source.Scalar("SELECT count(*) FROM achievement_names")==source.Scalar("SELECT count(*) FROM achievement_definitions"))ImportMarker(source,dest,"ach_name_index_verified",maximum);
+    return report;
+}
+ItemImportReport ImportGroups(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,"achievement_groups")||!TablesV1(source,{"achievement_groups","achievement_categories","achievement_group_categories","achievement_category_members","reference_freshness"}))return report;
+    report.supported=true;
+    const auto at=PublicCatalog::Fresh(source,"ach_groups"),local=PublicCatalog::Fresh(dest,"ach_groups");
+    const auto total=source.Scalar("SELECT (SELECT count(*) FROM achievement_groups)+(SELECT count(*) FROM achievement_categories)");
+    if(!total)return report;
+    // A legacy partial group projection has no persisted source stamp.
+    // Do not invent an observation timestamp or claim complete membership.
+    if(!ValidStamp(at,(Cache::ReferenceSnapshotTime()+60000000)/1000000)){report.rejected=static_cast<size_t>(total);return report;}
+    if(local>=at){report.retained=static_cast<size_t>(total);return report;}
+    cancel.Checkpoint();VerifyStoredGroupRows(source,true);
+    auto rows=Cache::ReadCatalogRows(source,Cache::AchievementDataset::Groups,at);
+    // Complete groups/categories are a single observed hierarchy. Preserve
+    // unrelated local members via the canonical partial merge helper.
+    Cache::StoreGroupObservation(dest,rows,at,true,true);
+    report.updated=static_cast<size_t>(total);
+    return report;
+}
+ItemImportReport ImportAdditional(Database::Connection& source,Database::Connection& dest,const std::string& key,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,key.c_str())||!TablesV1(source,{"public_additional_snapshots","public_additional_definitions","public_additional_values"}))return report;
+    report.supported=true;
+    std::vector<std::string> rejected;
+    auto snap=AdditionalCatalog::Read(source,key,&rejected);report.rejected=rejected.size();
+    if(!snap.observed)return report;
+    const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
+    if(!ValidStamp(snap.observed,maximum)){report.rejected+=snap.definitions.size();return report;}
+    auto local=AdditionalCatalog::Read(dest,key);
+    std::map<std::string,Json> prior;
+    for(const auto& def:local.definitions)prior.emplace(def.id,AdditionalCatalog::Decode(key,def));
+    Json index=Json::array(),rows=Json::array();
+    std::map<std::string,int64_t> stamps;
+    for(const auto& def:snap.definitions){
+        cancel.Checkpoint();auto row=AdditionalCatalog::Decode(key,def);
+        const auto at=snap.recordStamps.at(def.id);
+        index.push_back(row.at("id"));
+        auto old=local.recordStamps.find(def.id);
+        if(old!=local.recordStamps.end()){
+            if(old->second>=at||LosesPresent(prior.at(def.id),row)){
+                ++report.retained;
+                // Include the original incoming row in completeness evidence,
+                // but don't let Store overwrite a richer local record.
+                row=prior.at(def.id);stamps.emplace(def.id,old->second<=snap.observed?old->second:at);
+                if(old->second>snap.observed)stamps[def.id]=at;
+            }else {++report.updated;stamps.emplace(def.id,at);}
+        }else {++report.inserted;stamps.emplace(def.id,at);}
+        rows.push_back(std::move(row));
+    }
+    if(!rows.empty())AdditionalCatalog::Store(dest,key,index,rows,snap.observed,snap.stamp==snap.observed&&!report.rejected,&stamps);
+    return report;
+}
+
+ImportReport ImportSession(Database::Connection& destination,const std::filesystem::path& stagedSource,
+    const SeedCancellation& cancel,bool itemsOnly){
     cancel.Checkpoint();
+    RequireSeed(RegularSeedFile(stagedSource,MaxSeedDatabaseBytes),"Invalid seed file");
     RequireStandaloneSeedFile(stagedSource);
+    const auto bytes=std::filesystem::file_size(stagedSource);
+    const auto digest=DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel);
+    Database::Connection source(stagedSource.u8string(),Database::Connection::OpenMode::ReadOnly);
+    source.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+    Database::Transaction read(source,Database::Transaction::Mode::Read);
+    CheckContainer(source);
+    RequireSeed(destination.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId
+        &&destination.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign destination identity");
+    Database::Transaction write(destination);
+    ImportReport report;
+    auto run=[&](const std::string& key,auto import){
+        cancel.Checkpoint();
+        destination.Exec("SAVEPOINT seed_dataset");
+        try{report[key]=import();destination.Exec("RELEASE seed_dataset");}
+        catch(const Database::Error&){throw;}
+        catch(const std::runtime_error&){cancel.Checkpoint();destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].rejected=1;}
+        catch(const Json::exception&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].rejected=1;}
+    };
+    run("item_details",[&]{return ImportItems(source,destination,cancel);});
+    if(!itemsOnly){
+        auto reference=[&](D d,const char* key,const char* table,std::initializer_list<const char*> tables,
+                std::initializer_list<std::pair<const char*,size_t>> children){
+            run(key,[&]{return ImportReference(source,destination,d,key,table,tables,children,cancel);});
+        };
+        reference(D::Specializations,"specializations","reference_specializations",{"reference_specializations","reference_specializations_minor_traits","reference_specializations_major_traits"},{{"reference_specializations_minor_traits",256},{"reference_specializations_major_traits",256}});
+        reference(D::Traits,"traits","reference_traits",{"reference_traits"},{});
+        reference(D::Skills,"skills","reference_skills",{"reference_skills","reference_skills_professions"},{{"reference_skills_professions",256}});
+        reference(D::ItemStats,"itemstats","reference_itemstats",{"reference_itemstats","reference_itemstats_attributes"},{{"reference_itemstats_attributes",128}});
+        reference(D::Dyes,"colors","reference_dyes",{"reference_dyes","reference_dye_categories","reference_dye_materials"},{{"reference_dye_categories",256}});
+        run("achievements",[&]{return ImportAchievements(source,destination,cancel);});
+        run("achievement_groups",[&]{return ImportGroups(source,destination,cancel);});
+        for(const auto* key:AdditionalCatalog::Datasets)run(key,[&]{return ImportAdditional(source,destination,key,cancel);});
+    }
+    cancel.Checkpoint();RequireStandaloneSeedFile(stagedSource);
     RequireSeed(RegularSeedFile(stagedSource,MaxSeedDatabaseBytes)
         &&DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during import");
-    read.Commit();
-    cancel.Checkpoint();write.Commit();
-    return report;
+    read.Commit();cancel.Checkpoint();write.Commit();return report;
+}
+}
+ImportReport ImportCompatibleSeed(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
+    return ImportSession(destination,stagedSource,cancel,false);
+}
+ItemImportReport ImportItemDetails(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
+    return ImportSession(destination,stagedSource,cancel,true).at("item_details");
 }
 }

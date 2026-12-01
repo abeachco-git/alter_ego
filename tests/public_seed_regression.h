@@ -242,6 +242,22 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         catch(const std::runtime_error&){cancelled=true;}
         Check(cancelled,"Cancelled import accepted");
     }
+
+    {
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const auto report=ImportCompatibleSeed(target,output/"public.db");
+        for(const char* key:{"item_details","skills","traits","specializations","itemstats","colors","achievements","achievement_groups","mount_types","recipes"})
+            Check(report.at(key).supported&&report.at(key).rejected==0,std::string("Compatible dataset ")+key);
+        for(const char* table:{"reference_items","reference_skills","reference_traits","reference_specializations","reference_itemstats","reference_dyes","achievement_definitions","achievement_groups","public_additional_definitions"}){
+            Database::Connection original((output/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            const auto sql=std::string("SELECT count(*) FROM ")+table;
+            Check(target.Scalar(sql.c_str())==original.Scalar(sql.c_str()),std::string("Imported row parity ")+table);
+        }
+        auto repeat=ImportCompatibleSeed(target,output/"public.db");
+        for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
+            Check(repeat.at(key).inserted==0&&repeat.at(key).updated==0,std::string("Idempotent import ")+key);
+    }
     Json responses=Json::object();
     auto bulk=[&](const std::string& path,const Json& index,const Json& definitions,const std::string& version="",bool batched=false){
         responses[path+version]=index;
