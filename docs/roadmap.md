@@ -6,10 +6,6 @@ Storage Rev 1 remains provisional pending explicit owner finalization. The verif
 
 Priorities below are recommendations for owner review, not expanded implementation approval. Existing approved scope remains approved; proposed features require discussion. Verify current source before implementing, remove resolved items, and follow [AGENTS.md](../AGENTS.md) for exact-commit verification and DLL delivery. No new broad audits.
 
-**Approved remaining work — architecture**
-
-- [ ] **Public seed dependency boundary correction:** isolate private account refresh/inventory and runtime tooltip logic from portable public timing, item fields and definition formatting. Verify actual offline/HTTP seed closure and runtime-only versus shared mutation admission; preserve canonical behavior and exact-commit DLL delivery. Evidence: seed #197 (`RefreshPolicy.h`) and #205 (`TooltipCore.h`). No schema changes, live acquisition, publication, or classifier bypass.
-
 **Approved remaining work — presentation and compatibility**
 
 
