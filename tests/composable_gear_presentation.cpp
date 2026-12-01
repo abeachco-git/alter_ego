@@ -74,7 +74,7 @@ int case_composable_gear_presentation(int, char**) {
     const auto conflict=CompactInstalledLines({{ItemAttributes,"+5 Power"},{ItemEffects,"+7 Power\n+5 Power"},{ItemDescription,"While above 90% health, +5 Power"}});
     assert(conflict.size()==3&&conflict.back().text=="While above 90% health, +5 Power");
     const auto beforeTotal=subtotal;assert(!AccumulateFlatBonuses(subtotal,conflict,2)&&subtotal==beforeTotal);
-    using K=UpgradeKind;
+    using K=AlterEgo::TooltipCore::UpgradeKind;
     const auto grouped=GroupUpgrades({{K::Infusion,9,"A",{}},{K::Infusion,9,"A",{}},{K::Infusion,9,"A","Power"},{K::Infusion,0,"A",{}},{K::Infusion,0,"A",{}},{K::Sigil,9,"A",{}}});
     assert(grouped.size()==5&&grouped[0].count==2&&grouped[1].count==1&&grouped[2].count==1&&grouped[4].entry.kind==K::Sigil);
     assert(DefinitionInfusionSlots(Json{{"infusion_slots",Json::array({Json{{"flags",Json::array({"Infusion"})}},Json{{"flags",Json::array({"Infusion"})}}})}})==2);
