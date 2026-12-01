@@ -11,7 +11,6 @@ add_library(ae_runtime_data_core STATIC
     "${AE_DATA_ROOT}/src/CacheDatabase.cpp"
     "${AE_DATA_ROOT}/src/NativeLibrary.cpp"
     "${AE_DATA_ROOT}/src/NativeLibraryStore.cpp"
-    "${AE_DATA_ROOT}/src/ChatLink.cpp"
     "${AE_DATA_ROOT}/src/SkinOwnershipCache.cpp")
 ae_configure_data_core(ae_runtime_data_core)
 target_link_libraries(ae_runtime_data_core PUBLIC ae_data_core)
