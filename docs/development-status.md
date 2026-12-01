@@ -1,5 +1,8 @@
 # Development status — experimental branch
 
+
+**Proposal C implementation in verification:** canonical Wiki event interpreter/host adapter, coherent per-phase build/runtime evidence, additive local public schema, exact scoped geography qualification and one-snapshot Vault integration implemented on the experimental branch. Final exact-commit gates, matching DLL delivery and live Nexus acceptance remain separate. No live seed publication or bootstrap change authorized.
+
 ## Verified baseline
 
 - Latest verified runtime and native seed source: [`1967d5b`](https://github.com/abeachco-git/alter_ego/commit/1967d5bdd92c3e15920d2642f3cb08e313e4e713), [Windows #1167](https://github.com/abeachco-git/alter_ego/actions/runs/46554800333), [native seed #144](https://github.com/abeachco-git/alter_ego/actions/runs/46554800245). Compatible manual seed import integrated; exact-commit runtime/native regression, sanitizer, SQLite benchmark, UCRT compilation, embedded version/assets, binary and distribution gates passed. Proposal A implementation and automated acceptance complete; live Nexus acceptance remains separate.

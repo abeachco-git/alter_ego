@@ -28,18 +28,21 @@ inline Timers ParseResponse(const std::string& body,bool wrapped) {
     if(!projection.complete)throw std::runtime_error("Incomplete event timer coverage");
     auto timers=projection.Starts();Validate(timers);return timers;
 }
+inline PhaseEvidence EmbeddedEvidence(const PhaseIdentity& phase,int64_t stamp,
+    const std::string& link,const std::string& segment,const std::string& kind,int64_t revision){
+    auto e=BaselineEvidence(phase,stamp,link);
+    e.segment=segment;e.kind=kind;if(revision>0)e.revision=revision;
+    return e;
+}
 inline const Snapshot& Embedded() {
     static const Snapshot value=[]{
         Snapshot s;
         s.timers={
 #include "WikiEventTimers.inc"
         };
-        s.verified=EmbeddedVerifiedAt;s.observed=s.verified;
-        for(const auto& phase:Phases){
-            s.evidence.emplace(phase.label,BaselineEvidence({phase.group,phase.name,phase.label},
-                s.verified,phase.chatlink));
-        }
-        ValidateSnapshot(s,s.verified);
+        s.verified=EmbeddedVerifiedAt;s.observed=EmbeddedObservedAt;s.complete=EmbeddedComplete;
+#include "WikiEventEvidence.inc"
+        ValidateSnapshot(s,s.observed);
         return s;
     }();
     return value;

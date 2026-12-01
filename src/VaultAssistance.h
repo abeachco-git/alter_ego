@@ -33,7 +33,8 @@ inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapsh
         option.scheduleVerified=phase.verified;
         const auto& baseline=WikiEvents::Embedded().evidence.at(option.label);
         auto append=[&](const std::string& note){
-            if(!option.note.empty())option.note+=" ";option.note+=note;
+            if(!option.note.empty())option.note+=" ";
+            option.note+=note;
         };
         const auto* destination=&phase;
         if(!phase.chatlink&&baseline.chatlink){

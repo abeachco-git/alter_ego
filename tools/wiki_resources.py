@@ -249,7 +249,10 @@ def event_tool(mode, raw):
                             str(ROOT / "tools/wiki_event_tool.cpp"),
                             str(ROOT / "src/WikiEventInterpreter.cpp"),
                             str(ROOT / "src/ChatLink.cpp"), "-o", str(binary)],
-                           check=True, timeout=120, capture_output=True)
+                           check=True, timeout=120, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            directory.cleanup()
+            raise RuntimeError("Native event helper compilation failed: " + exc.stderr[-4000:]) from exc
         except Exception:
             directory.cleanup()
             raise
@@ -263,16 +266,16 @@ def event_tool(mode, raw):
 
 def parse_events(raw, wrapped=False):
     result=event_tool("--wrapped" if wrapped else "--raw", raw)
-    if not result["complete"]:
-        raise ValueError("Incomplete event schedule coverage: " + "; ".join(result["issues"])[:300])
-    return result["timers"], result["chatlinks"]
+    if not result["timers"]:
+        raise ValueError("No usable event phases: " + "; ".join(result["issues"])[:300])
+    return result
 
 def fetch_events():
     page="Widget:Event timer/data.json"
     try:
         params=dict(action="parse",page=page,prop="wikitext|revid",format="json")
         data=parse_events(get("/api.php?"+urllib.parse.urlencode(params)),True)
-        print(page+": API payload validated",flush=True)
+        print(page+": API phase projection validated",flush=True)
         return data
     except Exception as exc:
         print(page+": API failed ("+str(exc)[:180]+"); trying raw JSON",flush=True)
@@ -280,6 +283,85 @@ def fetch_events():
 
 def validate_event_links(links):
     event_tool("--validate-links",json.dumps(links,ensure_ascii=True))
+
+# The following operates on normalized observations only. Raw sequence and
+# location interpretation belongs exclusively to the native event tool.
+def normalize_event_entry(entry):
+    last=entry["last_success"]
+    observed=entry.get("last_observed",last)
+    complete=entry.get("complete",True)
+    if (type(observed) is not int or not 0 < last <= observed <= time.time()+300
+            or type(complete) is not bool or complete != (last==observed)):
+        raise ValueError("Invalid event observation coverage")
+    evidence=entry.get("phase_evidence")
+    if evidence is None:
+        if observed!=last:
+            raise ValueError("Partial event observation without phase evidence")
+        # Legacy checked-in snapshots lack segment/revision evidence. Preserve
+        # the original verification time; never manufacture source identity.
+        evidence={label:{"group":group,"name":name,"segment":"","kind":"","verified":last}
+                  for group,name,label in EVENT_PHASES}
+    if not isinstance(evidence,dict) or set(evidence)!={p[2] for p in EVENT_PHASES}:
+        raise ValueError("Invalid phase evidence coverage")
+    for group,name,label in EVENT_PHASES:
+        row=evidence[label]
+        if not isinstance(row,dict) or row.get("group")!=group or row.get("name")!=name:
+            raise ValueError("Invalid phase source identity: "+label)
+        stamp=row.get("verified")
+        if type(stamp) is not int or not 0 < stamp <= observed:
+            raise ValueError("Invalid phase verification time: "+label)
+        for key in ("segment","kind"):
+            text=row.get(key,"")
+            if not isinstance(text,str) or len(text.encode("utf-8"))>128 or any(ord(c)<32 or ord(c)==127 for c in text):
+                raise ValueError("Invalid optional event evidence: "+label)
+        rev=row.get("revision")
+        if rev is not None and (type(rev) is not int or not 0 < rev <= 2**63-1):
+            raise ValueError("Invalid Wiki revision: "+label)
+    entry.update(last_observed=observed,complete=complete,phase_evidence=evidence)
+    return entry
+
+def merge_event_observation(entry,result,now):
+    next_entry=normalize_event_entry(copy.deepcopy(entry))
+    if now<=next_entry["last_observed"]:
+        return next_entry
+    keys=set(result["timers"])
+    expected={p[2] for p in EVENT_PHASES}
+    if (not keys or not keys<=expected or keys!=set(result["phases"]) or keys!=set(result["chatlinks"])
+            or result["complete"]!=(keys==expected)):
+        raise ValueError("Invalid normalized event projection coverage")
+    for label in keys:
+        row=result["phases"][label]
+        evidence={key:row[key] for key in ("group","name","segment","kind")}
+        evidence["verified"]=now
+        if "revision" in result:
+            evidence["revision"]=result["revision"]
+        next_entry["data"][label]=result["timers"][label]
+        # A missing optional location is part of the new observation. Do not
+        # attach an older link to the newer schedule under the same timestamp.
+        next_entry["chatlinks"][label]=result["chatlinks"][label]
+        next_entry["phase_evidence"][label]=evidence
+    next_entry["last_observed"]=now
+    next_entry["complete"]=result["complete"]
+    if result["complete"]:
+        next_entry["last_success"]=now
+    next_entry.update(source="GW2 Wiki (see manifest)",chatlink_source="GW2 Wiki Widget:Event timer/data.json")
+    validate("event_timers",next_entry["data"])
+    validate_event_links(next_entry["chatlinks"])
+    return normalize_event_entry(next_entry)
+
+def merge_event_baselines(checked,restored):
+    out=normalize_event_entry(copy.deepcopy(restored))
+    for _,_,label in EVENT_PHASES:
+        candidate=checked["phase_evidence"][label]
+        if candidate["verified"]>out["phase_evidence"][label]["verified"]:
+            out["phase_evidence"][label]=copy.deepcopy(candidate)
+            out["data"][label]=copy.deepcopy(checked["data"][label])
+            out["chatlinks"][label]=checked["chatlinks"][label]
+    out["last_success"]=max(out["last_success"],checked["last_success"])
+    out["last_observed"]=max(out["last_observed"],checked["last_observed"])
+    out["last_attempt"]=max(out["last_attempt"],checked["last_attempt"])
+    out["complete"]=out["last_success"]==out["last_observed"]
+    return normalize_event_entry(out)
 
 def validate(name, value):
     if name == "raid_bounties":
@@ -344,6 +426,8 @@ def load(path):
         for key in ("last_attempt","last_success"):
             if type(entry[key]) is not int or entry[key] < 0 or entry[key] > time.time()+300:
                 raise ValueError("Invalid resource timestamp")
+        if name=="event_timers":
+            normalize_event_entry(entry)
     return obj
 
 def due(entry, now, days):
@@ -365,10 +449,20 @@ def generate(obj, out):
     policy=json.loads(MANIFEST.read_text())
     write(out/"WikiEventMetadata.inc",
           "inline constexpr int64_t EmbeddedVerifiedAt = "+str(d["event_timers"]["last_success"])+";\n"
+          +"inline constexpr int64_t EmbeddedObservedAt = "+str(d["event_timers"]["last_observed"])+";\n"
+          +"inline constexpr bool EmbeddedComplete = "+("true" if d["event_timers"]["complete"] else "false")+";\n"
           +"inline constexpr int RuntimeDays = "+str(policy["resources"]["event_timers"]["runtime_interval_days"])+";\n"
           +"inline constexpr Phase Phases[] = {\n"
           +"\n".join("    {"+",".join(map(q,[*phase,d["event_timers"]["chatlinks"][phase[2]]]))+"}," for phase in EVENT_PHASES)
           +"\n};\n")
+    rows=[]
+    for group,name,label in EVENT_PHASES:
+        e=d["event_timers"]["phase_evidence"][label]
+        args=",".join(map(q,[group,name,label]))
+        rows.append("    s.evidence.emplace("+q(label)+",EmbeddedEvidence({"+args+"},"+
+                    str(e["verified"])+","+q(d["event_timers"]["chatlinks"][label])+","+
+                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+"));")
+    write(out/"WikiEventEvidence.inc","\n".join(rows)+"\n")
 
 def probe():
     # One bounded sample per unverified source; no full crawl or promotion.
@@ -402,7 +496,9 @@ def main():
         obj=copy.deepcopy(seed)
     # A newer checked-in seed supersedes older restored CI state.
     for name, entry in seed["datasets"].items():
-        if entry["last_success"] > obj["datasets"][name]["last_success"]:
+        if name=="event_timers":
+            obj["datasets"][name]=merge_event_baselines(entry,obj["datasets"][name])
+        elif entry["last_success"] > obj["datasets"][name]["last_success"]:
             obj["datasets"][name] = copy.deepcopy(entry)
     if a.refresh:
         days=json.loads(MANIFEST.read_text())["build_interval_days"]
@@ -415,13 +511,15 @@ def main():
             try:
                 result=refresh(name,entry["data"])
                 if name=="event_timers":
-                    result, links=result
-                    validate_event_links(links)
-                validate(name,result)
-                entry.update(data=result,last_success=now,source="GW2 Wiki (see manifest)")
-                if name=="event_timers":
-                    entry.update(chatlinks=links,chatlink_source="GW2 Wiki Widget:Event timer/data.json")
-                print(name+": LIVE VALIDATED",flush=True)
+                    entry.update(merge_event_observation(entry,result,now))
+                    print(name+": "+("LIVE COMPLETE" if result["complete"] else "LIVE PARTIAL; previous phases retained"),
+                          len(result["timers"]),"phases",flush=True)
+                    for issue in result["issues"]:
+                        print("  "+issue,flush=True)
+                else:
+                    validate(name,result)
+                    entry.update(data=result,last_success=now,source="GW2 Wiki (see manifest)")
+                    print(name+": LIVE VALIDATED",flush=True)
             except Exception as exc:
                 print(name+": RETAINED LAST-KNOWN-GOOD: "+str(exc)[:300],flush=True)
             write(a.state,json.dumps(obj,indent=2,ensure_ascii=True)+"\n")
