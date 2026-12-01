@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining work — presentation and compatibility**
 
+- [ ] **Characters search and sorting:** approved Last Login, Alphabetical and Custom in the shared tab dropdown with direction choices disabled for Custom; anchored search includes cached active elite specialization, race and crafting and roster-only names. Retain shared ordering, selection, custom ranks, account grouping and refresh behavior. Close after exact-commit verification and DLL delivery.
+
 - [ ] **Editor forms and layout:** convert Import from Link/URL, New Fashion wardrobe-link entry and Save as/Create Separate Equipment Set to protected modeless forms. Preserve stable draft targets, shared close/dirty guards, submitted URL/name/palette-retry inputs, cancellation, late-result fencing and input on failed writes. Keep destructive/discard/review confirmations modal and selectors transient. Address concrete clipped warnings, variable owner/match lists, compact Pets sections and useful content-driven initial sizes in the same work; keep display-bounded defaults and resizing. Only the main Alter Ego window may collapse. Preserve current Revenant presentation and typed draft ownership.
 
 

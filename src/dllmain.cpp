@@ -44,6 +44,7 @@
 #include "CharacterActivityStore.h"
 #include "BackupZip.h"
 #include "CharacterOrderCore.h"
+#include "CharacterRosterSearch.h"
 #include "CharacterSelectionCore.h"
 #include "EditorLifecycle.h"
 #include "AutoRefreshPolicy.h"
@@ -772,7 +773,7 @@ struct ThemeGuard {
 
 // Character list sorting
 // Append new modes to preserve values already stored in char_sort.json.
-enum CharSortMode { Sort_Custom = AlterEgo::CharacterOrder::Custom, Sort_Name, Sort_Profession, Sort_Level, Sort_Age, Sort_Birthday, Sort_LastLogin };
+enum CharSortMode { Sort_Custom = AlterEgo::CharacterOrder::Custom, Sort_Name = AlterEgo::CharacterOrder::Name, Sort_LastLogin = AlterEgo::CharacterOrder::LastLogin };
 static int g_CharSortMode = AlterEgo::CharacterOrder::DefaultMode;
 static bool g_CharSortAscending = AlterEgo::CharacterOrder::DefaultDirection;            // true = default direction, false = reversed
 static std::vector<int> g_CharDisplayOrder;        // indices into GetCharacters()
@@ -780,7 +781,6 @@ static uint64_t g_CharOrderPreferenceRevision=0;
 static AlterEgo::CharacterIdentity::Selection g_CharDragSelection;
 static std::shared_ptr<const std::vector<AlterEgo::Character>> g_CharOrderRoster;
 static std::vector<std::string> g_CharOrderAccounts;
-static int g_CharOrderBirthdayDay=-1;
 static bool g_CharLastLoginSortDirty = false;        // rebuild recency sort after Mumble character change
 
 static bool SaveCharSortConfig();
@@ -848,7 +848,7 @@ std::optional<AlterEgo::Character> BoundCharacter(const std::optional<AlterEgo::
 }
 static AlterEgo::CharacterOrder::Entry CharacterOrderEntry(const AlterEgo::Character& ch){
     AlterEgo::CharacterOrder::Entry entry{{ch.account_name,ch.name},ch.profession,ch.created,ch.level,
-        g_CharSortMode==Sort_Birthday?DaysUntilBirthday(ch.created):-1,CharacterLastLogin(ch)};
+        -1,CharacterLastLogin(ch)};
     if(const auto address=CharacterAddressFor(ch))entry.ref=address->Reference();
     return entry;
 }
@@ -898,11 +898,6 @@ std::vector<std::string> OrderedCharacterNames(const std::vector<std::string>& n
     for(const auto& key:OrderedCharacterKeys(keys))out.push_back(key.second);
     return out;
 }
-static int CharacterOrderCalendarDay(){
-    const auto now=std::time(nullptr);
-    const auto* day=std::localtime(&now);
-    return day?day->tm_year*366+day->tm_yday:-1;
-}
 static void ReconcileSelectedCharacter(){
     const auto old=g_SelectedCharacter.name;
     if(ResolveSelection(g_SelectedCharacter)&&old!=g_SelectedCharacter.name)g_DetailsFetched=false;
@@ -933,7 +928,6 @@ static void RebuildCharDisplayOrder(const std::shared_ptr<const std::vector<Alte
     g_CharOrderRoster=charsSnapshot;
     g_CharOrderAccounts=OrderedCharacterAccounts();
     g_CharOrderPreferenceRevision=AlterEgo::NativeAccounts::CustomOrderRevision();
-    g_CharOrderBirthdayDay=g_CharSortMode==Sort_Birthday?CharacterOrderCalendarDay():-1;
     if(g_CharSortMode==Sort_LastLogin)g_CharLastLoginSortDirty=false;
 }
 
@@ -943,16 +937,12 @@ static void EnsureCharDisplayOrder(const std::shared_ptr<const std::vector<Alter
     bool changed=!g_CharOrderRoster||g_CharOrderRoster->size()!=roster->size()||
         g_CharOrderAccounts!=OrderedCharacterAccounts()||
         (g_CharSortMode==Sort_Custom&&g_CharOrderPreferenceRevision!=AlterEgo::NativeAccounts::CustomOrderRevision())||
-        (g_CharSortMode==Sort_Birthday&&g_CharOrderBirthdayDay!=CharacterOrderCalendarDay())||
         (g_CharSortMode==Sort_LastLogin&&g_CharLastLoginSortDirty);
     if(!changed&&g_CharOrderRoster!=roster){
         for(size_t i=0;i<roster->size();++i){
             const auto& a=(*g_CharOrderRoster)[i];const auto& b=(*roster)[i];
             if(a.name!=b.name||a.account_name!=b.account_name||
-                (g_CharSortMode==Sort_Custom&&(a.created!=b.created||a.profession!=b.profession||a.race!=b.race))||
-                (g_CharSortMode==Sort_Profession&&a.profession!=b.profession)||
-                (g_CharSortMode==Sort_Level&&a.level!=b.level)||
-                ((g_CharSortMode==Sort_Age||g_CharSortMode==Sort_Birthday)&&a.created!=b.created)){changed=true;break;}
+                (g_CharSortMode==Sort_Custom&&(a.created!=b.created||a.profession!=b.profession||a.race!=b.race))){changed=true;break;}
         }
     }
     if(!changed){g_CharOrderRoster=roster;return;}
@@ -1270,6 +1260,7 @@ static void LoadCharSortConfig() {
         auto j=std::move(*doc);
         if (j.contains("sort_mode")) g_CharSortMode = j["sort_mode"].get<int>();
         if (j.contains("sort_ascending")) g_CharSortAscending = j["sort_ascending"].get<bool>();
+        AlterEgo::CharacterOrder::NormalizePreference(g_CharSortMode,g_CharSortAscending);
         if(const auto staged=j.find("custom_order_refs");staged!=j.end()){
             const auto ranks=AlterEgo::CharacterOrder::DecodeRanks(*staged);
             if(AlterEgo::NativeAccounts::StageCustomOrder(ranks))
@@ -2354,6 +2345,25 @@ static int GetActiveBuildIndex(const AlterEgo::Character& ch) {
     for (int i = 0; i < (int)ch.build_tabs.size(); ++i)
         if (ch.build_tabs[i].tab == ch.active_build_tab) return i;
     return ch.build_tabs.empty() ? -1 : 0;
+}
+// Search only positively identified cached active specialization metadata.
+static bool MatchesCharacterRoster(const AlterEgo::Character& ch,const std::vector<std::string>& words){
+    if(words.empty())return true;
+    std::string elite;
+    const int index=GetActiveBuildIndex(ch);
+    if(index>=0){
+        const auto& build=ch.build_tabs[index];
+        if(build.is_active||(ch.active_build_tab>0&&build.tab==ch.active_build_tab)){
+            for(const auto& line:build.specializations){
+                if(!line.spec_id)continue;
+                const auto spec=AlterEgo::GW2API::GetSpecInfo(line.spec_id);
+                if(spec&&spec->elite&&spec->profession==ch.profession&&!spec->name.empty()){
+                    elite=spec->name;break;
+                }
+            }
+        }
+    }
+    return AlterEgo::CharacterRosterSearch::Matches(words,ch.name,ch.profession,ch.race,elite,ch.crafting);
 }
 static bool HasLiveSpecCacheMismatch(const AlterEgo::Character& ch) {
     if (!g_WarnStaleSpecialization) return false;
@@ -4175,17 +4185,19 @@ void AddonRender() {
             ImGui::GetID("Inventory    ##ae_inventory_dropdown"),
             ImGui::GetID("Wizard's Vault    ##ae_vault_dropdown"),
             ImGui::GetID("Wizard's Vault")});
-        static TabDropdownState libraryMenu, vaultMenu, clearsMenu, achievementsMenu, skinMenu, inventoryMenu;
+        static TabDropdownState characterMenu, libraryMenu, vaultMenu, clearsMenu, achievementsMenu, skinMenu, inventoryMenu;
 
         ImGuiTabItemFlags charTabFlags = NavigationTabFlags(g_NavigationView,0);
         if (g_ForceCharactersTab) {
             charTabFlags = ImGuiTabItemFlags_SetSelected;
             g_ForceCharactersTab = false;
         }
-        const bool charactersTabVisible = ImGui::BeginTabItem("Characters", nullptr, charTabFlags);
+        ImGuiTabBar* characterBar=GImGui->CurrentTabBar;
+        const ImGuiID beforeCharacter=characterBar?characterBar->SelectedTabId:0;
+        const bool charactersTabVisible = ImGui::BeginTabItem("Characters    ##ae_characters_dropdown", nullptr, charTabFlags);
+        const ImGuiID characterId=characterBar&&characterBar->LastTabItemIdx>=0?characterBar->Tabs[characterBar->LastTabItemIdx].ID:0;
+        HandleTabDropdown(characterMenu,characterBar,beforeCharacter,characterId,ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
         groupGaps.AfterFirstTab(); // only the two group boundaries get extra width
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Live and cached character data from your GW2 account");
         if (charactersTabVisible) {
             g_MainTab = 0;
             const std::string memoryAccount=AlterEgo::GW2API::GetCurrentAccountName();
@@ -4233,29 +4245,6 @@ void AddonRender() {
 
                 AlterEgo::UI::BeginAnchoredListPane("CharList", ImVec2(split.left, 0));
 
-                // Sort mode selector + direction toggle (inside the list child)
-                {
-                    float arrowBtnWidth = (g_CharSortMode != Sort_Custom) ? 24.0f : 0.0f;
-                    float avail = ImGui::GetContentRegionAvail().x;
-                    float comboWidth = avail - arrowBtnWidth - (arrowBtnWidth > 0 ? 4.0f : 0.0f);
-                    ImGui::SetNextItemWidth(comboWidth);
-                    const char* sortLabels[] = { "Custom", "Name", "Class", "Level", "Age", "Birthday", "Last Login" };
-                    if (AlterEgo::UI::Combo("##sort", &g_CharSortMode, sortLabels, IM_ARRAYSIZE(sortLabels))) {
-                        g_CharSortAscending = true; // reset direction on mode change
-                        RebuildCharDisplayOrder(charactersSnapshot);
-                        SaveCharSortConfig();
-                    }
-                    if (g_CharSortMode != Sort_Custom) {
-                        ImGui::SameLine();
-                        if (AlterEgo::UI::SortDirectionButton("##sortdir",g_CharSortAscending,arrowBtnWidth)) {
-                            RebuildCharDisplayOrder(charactersSnapshot);
-                            SaveCharSortConfig();
-                        }
-
-                    }
-                    ImGui::Separator();
-                }
-
                 // Character search bar
                 {
                     AlterEgo::UI::SearchField("characters", "Search characters...", g_CharSearchBuf);
@@ -4293,7 +4282,7 @@ void AddonRender() {
                         continue;
 
                     // Apply search filter
-                    if(!AlterEgo::Search::MatchesFields(charSearchWords,{ch.name,ch.profession}))continue;
+                    if(!MatchesCharacterRoster(ch,charSearchWords))continue;
 
                     // Account group header
                     if (showAcctHeaders && ch.account_name != lastAcctHeader) {
@@ -4896,7 +4885,10 @@ void AddonRender() {
                 // Use same width as normal character list panel
                 const AlterEgo::UI::SplitPanel split(g_CharListWidth,200.f);
 
-                AlterEgo::UI::BeginChild("CharListEmpty", ImVec2(split.left, 0), true);
+                AlterEgo::UI::BeginAnchoredListPane("CharList", ImVec2(split.left, 0));
+                AlterEgo::UI::SearchField("characters", "Search characters...", g_CharSearchBuf);
+                const auto charSearchWords=AlterEgo::Search::Words(g_CharSearchBuf);
+                AlterEgo::UI::BeginAnchoredListResults();
 
                 // Show pending character names grouped by account
                 if (!pendingNames.empty() && AlterEgo::GW2API::IsMultiAccount()) {
@@ -4915,7 +4907,8 @@ void AddonRender() {
                         // Collect chars for this account
                         bool hasChars = false;
                         for (size_t i = 0; i < pendingNames.size(); i++) {
-                            if (AlterEgo::GW2API::GetAccountForCharacter(pendingNames[i]) == acct.name) {
+                            if (AlterEgo::GW2API::GetAccountForCharacter(pendingNames[i]) == acct.name &&
+                                AlterEgo::CharacterRosterSearch::Matches(charSearchWords,pendingNames[i])) {
                                 if (!hasChars) {
                                     hasChars = true;
                                     ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.5f, 1.0f), "%s", acct.display_name.c_str());
@@ -4927,8 +4920,8 @@ void AddonRender() {
                         }
                     }
                 } else if (!pendingNames.empty()) {
-                    ImGui::Separator();
                     for (size_t i = 0; i < pendingNames.size(); i++) {
+                        if(!AlterEgo::CharacterRosterSearch::Matches(charSearchWords,pendingNames[i]))continue;
                         ImGui::PushID((int)i);
                         ImGui::Selectable(pendingNames[i].c_str(), false, 0, ImVec2(0, 20.0f));
                         ImGui::PopID();
@@ -4936,7 +4929,8 @@ void AddonRender() {
                 }
 
                 RenderCharacterRosterBlankContext();
-                ImGui::EndChild();
+                ImGui::EndChild(); // results
+                ImGui::EndChild(); // anchored pane
 
                 // Detail panel placeholder (right side)
                 if(split.Divider("##charlist_empty_splitter",g_CharListWidth))SaveSettings();
@@ -5233,7 +5227,7 @@ void AddonRender() {
             auto* bar=GImGui->CurrentTabBar;
             const ImGuiID next=bar->NextSelectedTabId;
             if(next&&bar->SelectedTabId&&next!=bar->SelectedTabId){
-                const char* names[]={"Characters","Library    ##ae_library_dropdown","Skins    ##ae_skin_dropdown",
+                const char* names[]={"Characters    ##ae_characters_dropdown","Library    ##ae_library_dropdown","Skins    ##ae_skin_dropdown",
                     "Wizard's Vault    ##ae_vault_dropdown","Achievements    ##ae_achievements_dropdown",
                     "Compare",AlterEgo::CompletionUIIds::ClearsTab,"Inventory    ##ae_inventory_dropdown"};
                 for(int page=0;page<8;++page)if(next==ImGui::GetID(names[page])){
@@ -5270,6 +5264,39 @@ void AddonRender() {
         if(g_MainTab==7)
             AlterEgo::NativeAccounts::PollObservedIdentity(g_CurrentCharName,true);
         AlterEgo::NativeAccounts::PollObservedIdentity(g_CurrentCharName);
+
+        if(characterMenu.requestOpen)ImGui::OpenPopup("Characters menu##ae_main");
+        ImGui::SetNextWindowPos(characterMenu.anchor,ImGuiCond_Appearing);
+        if(ImGui::BeginPopup("Characters menu##ae_main")){
+            namespace Order=AlterEgo::CharacterOrder;
+            bool chosen=false;
+            const bool hovered=TabDropdownMenuHovered();
+            ImGui::TextDisabled("Sort by");
+            const std::pair<int,const char*> modes[]={{Sort_LastLogin,"Last Login"},{Sort_Name,"Alphabetical"},{Sort_Custom,"Custom"}};
+            for(const auto& [mode,label]:modes){
+                if(ImGui::MenuItem(label,nullptr,g_CharSortMode==mode)){
+                    if(g_CharSortMode!=mode){
+                        g_CharSortMode=mode;g_CharSortAscending=Order::DefaultDirection;
+                        RebuildCharDisplayOrder();SaveCharSortConfig();
+                    }
+                    chosen=true;
+                }
+            }
+            ImGui::Separator();
+            const bool directionEnabled=g_CharSortMode!=Sort_Custom;
+            const bool ascending=Order::Ascending(g_CharSortMode,g_CharSortAscending);
+            for(const bool asc:{true,false}){
+                if(ImGui::MenuItem(asc?"Ascending":"Descending",nullptr,directionEnabled&&ascending==asc,directionEnabled)){
+                    if(ascending!=asc){
+                        g_CharSortAscending=Order::DirectionForAscending(g_CharSortMode,asc);
+                        RebuildCharDisplayOrder();SaveCharSortConfig();
+                    }
+                    chosen=true;
+                }
+            }
+            FinishTabDropdown(characterMenu,chosen,hovered);ImGui::EndPopup();
+        }
+        SyncTabDropdownOpen(characterMenu,"Characters menu##ae_main");
 
         if(inventoryMenu.requestOpen)ImGui::OpenPopup("Inventory menu##ae_main");
         ImGui::SetNextWindowPos(inventoryMenu.anchor,ImGuiCond_Appearing);

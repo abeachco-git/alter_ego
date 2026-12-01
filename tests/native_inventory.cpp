@@ -14,6 +14,7 @@
 #include "../src/InventorySearchCore.h"
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
+#include "../src/CharacterRosterSearch.h"
 #include "../src/CharacterOrderStore.h"
 #include "../src/NativeProgressCore.h"
 #include "../src/CompletionCache.h"
@@ -933,6 +934,23 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert((order(O::Age,false)==std::vector<int>{1,0,2,3}));
         assert((order(O::Birthday,true)==std::vector<int>{1,0,2,3}));
         assert(O::DefaultMode==O::LastLogin&&O::DefaultDirection);
+        for(int mode:{int(O::Profession),int(O::Level),int(O::Age),int(O::Birthday),-1,99}){
+            bool direction=false;O::NormalizePreference(mode,direction);
+            assert(mode==O::LastLogin&&direction);
+        }
+        for(int mode:{int(O::LastLogin),int(O::Name),int(O::Custom)}){
+            bool direction=false;const int original=mode;O::NormalizePreference(mode,direction);
+            assert(mode==original&&!direction);
+            for(bool asc:{true,false})assert(O::Ascending(mode,O::DirectionForAscending(mode,asc))==asc);
+        }
+        assert(!O::Ascending(O::LastLogin,O::DefaultDirection));
+        assert(O::Ascending(O::Name,O::DefaultDirection));
+        namespace R=AlterEgo::CharacterRosterSearch;
+        auto matches=[](const char* query){return R::Matches(Search::Words(query),"Nul Sul","Necromancer","Asura","Reaper",{"Artificer","Tailor"});};
+        assert(matches("nul reaper")&&matches("asura artificer")&&matches("necromnacer")&&matches("tailor"));
+        assert(!matches("scourge")&&!matches("asura guardian"));
+        assert(R::Matches(Search::Words("nul"),"Nul Sul"));
+        assert(!R::Matches(Search::Words("reaper"),"Nul Sul"));
         assert((order(O::DefaultMode,O::DefaultDirection)==std::vector<int>{0,1,2,3}));
         assert((order(O::LastLogin,true)==std::vector<int>{0,1,2,3}));
         assert((order(O::LastLogin,false)==std::vector<int>{1,0,2,3}));
