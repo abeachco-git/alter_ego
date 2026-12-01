@@ -2,7 +2,7 @@
 // Portable exact-coverage acquisition; transport, cancellation and clock are
 // injected. No periodic scheduler, credentials or UI ownership.
 #include "AdditionalCatalogCore.h"
-#include "RefreshEngine.h"
+#include "RefreshPrimitives.h"
 #include <iterator>
 namespace AlterEgo::AdditionalCatalog {
 struct AcquisitionSpec {

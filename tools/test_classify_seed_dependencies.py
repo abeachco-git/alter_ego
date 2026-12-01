@@ -7,7 +7,8 @@ import tempfile
 import threading
 import unittest
 from classify_seed_dependencies import (classify, classify_and_verify_seed, configure_cmake, dependency_paths, seed_graph,
-                                        PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES)
+                                        PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES, RUNTIME_ONLY_SEED_INPUTS,
+                                        verify_seed_closure)
 
 
 class ClassifierTests(unittest.TestCase):
@@ -320,6 +321,13 @@ endif()
             raise ValueError('fixture unavailable')
         with self.assertRaisesRegex(ValueError, 'fixture unavailable'):
             classify_and_verify_seed(self.root, self.base, head, jobs=2, graph=missing)
+
+    def test_runtime_policy_and_presentation_excluded(self):
+        for path in RUNTIME_ONLY_SEED_INPUTS:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+                verify_seed_closure({path})
+        verify_seed_closure({'src/RefreshPrimitives.h', 'src/PublicItemFields.h',
+                             'src/ItemDefinitionCore.h'})
 
     def test_dispatch(self):
         self.assertTrue(classify(self.root, '', '', force=True)[0])

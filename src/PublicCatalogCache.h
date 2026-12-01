@@ -1,5 +1,5 @@
 #pragma once
-#include "TooltipCore.h"
+#include "ItemDefinitionCore.h"
 #include "ItemMetadataCache.h"
 #include "AdditionalCatalogAcquisition.h"
 #include <algorithm>
@@ -131,7 +131,7 @@ struct Entry {std::string name,bonus,kind,rarity;uint32_t item_id=0;};
 inline std::string Summary(const Json& details,const std::string& description,const std::string& type={},const std::string& rarity={}){
     using namespace TooltipCore;
     std::string out;
-    for(const auto& line:ItemDefinitionLines(type,rarity,description,details,ItemAttributes|ItemEffects|ItemDescription)){
+    for(const auto& line:DefinitionLines(type,rarity,description,details,ItemAttributes|ItemEffects|ItemDescription)){
         if(line.text=="Fixed definition attributes")continue;
         if(!out.empty())out+="; ";
         out+=line.text;

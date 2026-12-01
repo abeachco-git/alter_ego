@@ -1,6 +1,6 @@
 #pragma once
 #include "ReferenceMetadataCache.h"
-#include "NativeInventoryCore.h"
+#include "PublicItemFields.h"
 
 namespace AlterEgo::Cache {
 enum class ItemDataset { Details, Aliases };

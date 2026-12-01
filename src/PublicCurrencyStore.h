@@ -1,6 +1,6 @@
 #pragma once
 #include "ReferenceMetadataCache.h"
-#include "NativeInventoryCore.h"
+#include "PublicItemFields.h"
 #include "PublicSourceRows.h"
 namespace AlterEgo::NativeInventory {
 inline PublicSource::Normalized NormalizeCurrencies(const Json& rows,const std::set<uint32_t>* expected=nullptr){

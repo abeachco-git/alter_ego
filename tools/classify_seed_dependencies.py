@@ -49,6 +49,14 @@ PRIVATE_DATABASE_INPUTS = {
 }
 
 
+# Runtime-only policy, projection and presentation headers must not leak into
+# either actual seed configuration. Shared item/timing/definition primitives
+# remain legitimate compiler dependencies.
+RUNTIME_ONLY_SEED_INPUTS = {
+    'src/RefreshPolicy.h', 'src/RefreshEngine.h', 'src/NativeInventoryCore.h',
+    'src/PrivateObservationCore.h', 'src/TooltipCore.h',
+}
+
 def run(args, cwd):
     return subprocess.check_output(args, cwd=cwd, stderr=subprocess.PIPE)
 
@@ -337,7 +345,7 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
 
 
 def verify_seed_closure(deps):
-    unexpected = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES) & deps
+    unexpected = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES | RUNTIME_ONLY_SEED_INPUTS) & deps
     if unexpected:
         raise ValueError('runtime-only inputs in seed graph: ' + ', '.join(sorted(unexpected)))
     print(f'Seed dependency graph verified: {len(deps)} repository inputs; no private database owner or runtime build inputs')

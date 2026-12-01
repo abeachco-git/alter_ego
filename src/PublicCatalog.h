@@ -1,5 +1,6 @@
 #pragma once
 #include "PublicCatalogCache.h"
+#include "TooltipCore.h"
 #include "AdditionalCatalogStore.h"
 #include "Geography.h"
 #include "UntrustedInput.h"
