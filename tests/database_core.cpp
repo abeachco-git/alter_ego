@@ -1792,13 +1792,14 @@ int case_database_core(int, char**) {
             db.Exec("INSERT INTO activity_scopes VALUES('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Core',101,0,0,0),"
                 "('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Bags',101,0,0,0)");
             db.Exec("INSERT INTO native_roster_state VALUES('A',101); INSERT INTO native_rosters VALUES('A','Hero');"
-                "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',101,101)");
+                "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',101,101),('A','Account profile','','Ready',101,101)");
         }
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Inventory,error));
         assert(Storage::RunStartupMaintenance(root).success);
         {
             Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
-            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Account profile'")==1);
             assert(db.Scalar("SELECT count(*) FROM native_rosters")==1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_access")==0);
@@ -1819,6 +1820,11 @@ int case_database_core(int, char**) {
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::AccountProgress,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!Cache::ReadAchievements(root,"A").has_value());
+        {
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Account profile'")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Roster'")==1);
+        }
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Artwork,error));
         assert(Storage::RunStartupMaintenance(root).success);

@@ -143,13 +143,13 @@ inline void InvalidateAccountDatabase(const fs::path& path,CacheOperation op){
                 "DELETE FROM cache_character_identity_state; DELETE FROM private_observation_snapshots WHERE character<>'';"
                 "DELETE FROM activity_scopes WHERE character<>'';");break;
     case CacheOperation::Inventory:
-        // Retain the roster, independent character projections and public catalogs.
-        db.Exec("DELETE FROM native_inventory_scopes WHERE scope<>'Roster'; DELETE FROM native_wallet;"
+        // Retain the roster, account profile, independent character projections and public catalogs.
+        db.Exec("DELETE FROM native_inventory_scopes WHERE scope NOT IN ('Roster','Account profile'); DELETE FROM native_wallet;"
                 "DELETE FROM native_guild_access; DELETE FROM native_guilds;"
                 "DELETE FROM activity_scopes WHERE scope IN ('Bags','Equipment','Bank','Shared inventory','Materials','Legendary Armory');"
                 "DELETE FROM private_observation_snapshots WHERE field IN ('equipment_physical','equipment_physical_summary','bags_discovery');");break;
     case CacheOperation::AccountProgress:
-        db.Exec("DELETE FROM achievement_snapshots; DELETE FROM verified_achievement_snapshots; DELETE FROM ownership_snapshots; DELETE FROM clears_snapshots; DELETE FROM vault_snapshots; DELETE FROM private_observation_snapshots WHERE character='';");break;
+        db.Exec("DELETE FROM achievement_snapshots; DELETE FROM verified_achievement_snapshots; DELETE FROM ownership_snapshots; DELETE FROM clears_snapshots; DELETE FROM vault_snapshots; DELETE FROM private_observation_snapshots WHERE character=''; DELETE FROM native_inventory_scopes WHERE scope='Account profile';");break;
     default:throw std::runtime_error("Invalid private cache operation");
     }
     db.Verify();tx.Commit();
