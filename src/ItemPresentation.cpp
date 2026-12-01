@@ -7,6 +7,7 @@
 #include "UIControls.h"
 #include "EntityMenuCore.h"
 #include "ItemPresentation.h"
+#include "TooltipCore.h"
 #include "GW2API.h"
 #include "Commerce.h"
 #include "CommercePriceCore.h"

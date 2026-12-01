@@ -155,6 +155,86 @@ def run_revision(commit, revision, tmp):
             shutil.rmtree(build)
 
 
+
+def run_tooltip_revision(commit, revision, tmp):
+    """Profile a bounded common sample plus the extracted implementation."""
+    root, build = tmp / "source", tmp / "build"
+    git("worktree", "add", "--detach", str(root), commit)
+    try:
+        directory, options = CONFIG["ucrt"]
+        configure_cmake(root, root / directory, build, options)
+        units = unit_records(root, build)
+        headers = ("src/TooltipCore.h", "src/AddonShared.h",
+                   "src/ItemPresentation.h", "src/UIControls.h")
+        path = ("src/TooltipCore.h", "src/TooltipCore.cpp")[revision]
+        common = ["src/ItemPresentation.cpp", "src/StatisticsView.cpp",
+                  "src/SettingsView.cpp"]
+        selected_paths = common + (["src/TooltipCore.cpp"] if revision else [])
+        selected = []
+        for source in selected_paths:
+            matches = [u for u in units if u["source"] == source]
+            if len(matches) != 1:
+                raise ValueError(f"expected one tooltip sample object: {source}")
+            selected.append(matches[0])
+        touched = affected(units, path)
+        touched_objects = {u["object"] for u in touched}
+        env = dict(os.environ, CCACHE_DIR=str(tmp / f"ccache-{revision}"),
+                   CCACHE_MAXSIZE="256M", CCACHE_COMPILERCHECK="content")
+        cold = [measure(u, env, root, "tooltip-cold") for u in selected]
+        warm = [measure(u, env, root, "tooltip-warm") for u in selected]
+        if any(row["misses"] != 1 for row in cold):
+            raise ValueError("tooltip cold sample did not produce one miss per object")
+        if any(row["misses"] or row["direct_hits"] + row["preprocessed_hits"] != 1
+               for row in warm):
+            raise ValueError("tooltip warm sample did not produce one hit per object")
+        changed = root / path
+        original = changed.read_bytes()
+        try:
+            changed.write_bytes(mutated(original, "std::string InstalledUpgradeDescription(",
+                                        "tooltip-implementation"))
+            samples = [measure(u, env, root, "tooltip-mutation") for u in selected]
+        finally:
+            changed.write_bytes(original)
+        for row in samples:
+            expected = int(row["object"] in touched_objects)
+            if row["misses"] != expected or row["direct_hits"] + row["preprocessed_hits"] != 1 - expected:
+                raise ValueError("tooltip sample cache result disagrees with compiler dependency evidence")
+        return {"commit": commit, "repository_objects": len(units),
+                "header_fanout": {p: sorted(u["object"] for u in affected(units, p))
+                                  for p in headers},
+                "changed": path, "affected_objects": sorted(touched_objects),
+                "cold": cold, "warm": warm, "mutation": samples,
+                "mutation_aggregate": totals(samples),
+                "common_sample_aggregate": totals([r for r in samples if r["source"] in common])}
+    finally:
+        git("worktree", "remove", "--force", str(root))
+        if build.exists():
+            shutil.rmtree(build)
+
+
+def run_tooltip(base):
+    head = git("rev-parse", "HEAD").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", base) or base == head:
+        raise ValueError("expected a distinct full baseline commit")
+    if git("merge-base", base, head).strip() != base:
+        raise ValueError("measurement baseline must be an ancestor of HEAD")
+    with tempfile.TemporaryDirectory(prefix="ae-paired-tooltip-") as tmp:
+        root = Path(tmp).resolve()
+        baseline = run_tooltip_revision(base, 0, root)
+        candidate = run_tooltip_revision(head, 1, root)
+    report = {"workload": "ucrt", "baseline": baseline, "candidate": candidate,
+              "limitation": "Full compiler graph; measured serial object sample only, not full parallel build or link timing."}
+    out = ROOT / "build-metrics"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "ucrt-tooltip-paired.json").write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for label, row in (("baseline", baseline), ("candidate", candidate)):
+        print(json.dumps({"revision": label,
+                          "tooltip_header_objects": len(row["header_fanout"]["src/TooltipCore.h"]),
+                          "mutation_affected_objects": len(row["affected_objects"]),
+                          "mutation": row["mutation_aggregate"],
+                          "common_sample": row["common_sample_aggregate"]}, sort_keys=True))
+
 def run(base):
     head = git("rev-parse", "HEAD").strip()
     if not re.fullmatch(r"[0-9a-f]{40}", base) or base == head:
@@ -186,4 +266,6 @@ if __name__ == "__main__":
     group.add_argument("--baseline")
     group.add_argument("--from-commit-marker", action="store_true")
     args = parser.parse_args()
-    run(parse_marker(os.environ["AE_COMMIT_MESSAGE"]) if args.from_commit_marker else args.baseline)
+    message = os.environ["AE_COMMIT_MESSAGE"] if args.from_commit_marker else ""
+    base = parse_marker(message) if args.from_commit_marker else args.baseline
+    (run_tooltip if "[tooltip-isolation]" in message else run)(base)

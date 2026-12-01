@@ -82,6 +82,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include <nlohmann/json.hpp>
 #include "AddonShared.h"
 #include "ItemPresentation.h"
+#include "TooltipCore.h"
 #include "InfusionTotalsView.h"
 #include "EquipmentLayout.h"
 #include "CatalogPresentation.h"

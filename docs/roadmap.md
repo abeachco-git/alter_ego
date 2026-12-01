@@ -13,6 +13,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining work — presentation and compatibility**
 
+- [ ] **Targeted tooltip dependency isolation:** narrow `AddonShared.h`, `UIControls.h` and `ItemPresentation.h` to stable types/declarations; compile concrete tooltip helpers in the runtime and native presentation targets. Implementation prepared; exact-commit CI, measured before/after compiler fan-out and incremental mutation, seed boundary and DLL/distribution delivery remain outstanding. No broader build optimization or live seed generation approved.
+
 - [ ] **Seed #219 artwork false positive:** explicitly admit the five known non-compiler shortcut artwork/tool documentation paths for actual before/after seed dependency classification; unknown assets/scripts remain conservative, and runtime verification remains required. Exact-change fixture, mixed public-input and consumed-candidate regressions added; CI verification pending.
 
 - [ ] **Contextual equipment tooltip polish:** shared configured equipment and installed upgrade projections omit identified flavor, installation, Mystic Forge and cosmetic-only sentences while preserving functional and unclassified effects and full standalone inspection. Compact qualified infusion ratio; exact-commit CI, DLL delivery and live acceptance pending.

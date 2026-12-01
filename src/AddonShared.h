@@ -11,7 +11,7 @@
 #include "nexus/Nexus.h"
 #include "imgui.h"
 #include "UIControlTypes.h"
-#include "TooltipCore.h"
+#include "ItemDefinitionTypes.h"
 #include "ChatLink.h"
 #include "CharacterSelectionCore.h"
 

@@ -7,6 +7,7 @@
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "ItemPresentation.h"
+#include "TooltipCore.h"
 #include "IconManager.h"
 #include "EquipmentLayout.h"
 #include "EquipmentTabCore.h"

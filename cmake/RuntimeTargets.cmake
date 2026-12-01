@@ -98,6 +98,7 @@ set(SOURCES
     src/SharedPresentation.cpp
     src/UIControls.cpp
     src/ItemPresentation.cpp
+    src/TooltipCore.cpp
     src/InfusionTotalsView.cpp
     src/LibraryBackupUI.cpp
     src/SkinventoryView.cpp

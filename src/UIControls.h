@@ -7,7 +7,7 @@
 #include "imgui_internal.h"
 #include "SplitPanelCore.h"
 #include "EditorLifecycle.h"
-#include "TooltipCore.h"
+#include "ItemDefinitionTypes.h"
 #include <set>
 #include <string>
 #include <algorithm>

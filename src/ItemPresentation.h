@@ -5,7 +5,9 @@
 #include <string>
 #include "imgui.h"
 #include "EntityMenuCore.h"
-#include "TooltipCore.h"
+#include <cstdint>
+#include <vector>
+namespace AlterEgo::TooltipCore { enum class UpgradeKind; struct UpgradeEntry; }
 namespace AlterEgo { struct ItemInfo; struct SkillInfo; struct TraitInfo; struct BuildGearSlot; }
 void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std::string& fallback,bool editable);
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info);
@@ -24,7 +26,6 @@ void RenderTraitTooltip(const AlterEgo::TraitInfo& trait);
 AlterEgo::EntityMenu::Entity ItemMenuEntity(const char* role,uint32_t id,const std::string& stored={});
 void RenderMenuEntityCopy(const AlterEgo::EntityMenu::Entity& entity);
 
-#include <vector>
 using MenuEntity=AlterEgo::EntityMenu::Entity;
 namespace AlterEgo { struct BuildGearSlot; }
 void RenderMenuEntitySubmenu(const MenuEntity& entity,const std::function<void()>& render);
