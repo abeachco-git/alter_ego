@@ -1,21 +1,10 @@
 #pragma once
 #include "CharacterIdentityStore.h"
-#include "CharacterIdentityRuntime.h"
+#include "AccountCharacterTypes.h"
 #include <nlohmann/json.hpp>
 
 namespace AlterEgo::CharacterOrder {
 using Json=nlohmann::json;
-using Ref=CharacterIdentity::Ref;
-using RanksByRef=std::map<Ref,int64_t>;
-struct PortableRank {
-    std::string account,name;
-    CharacterIdentity::Evidence evidence;
-    int64_t rank=0;
-    bool operator<(const PortableRank& o)const{
-        return std::tie(account,name,evidence,rank)<std::tie(o.account,o.name,o.evidence,o.rank);
-    }
-};
-using PortableRanks=std::set<PortableRank>;
 struct OrderProjection {RanksByRef ranks;PortableRanks pending;};
 inline bool Valid(const PortableRank& r){
     const auto e=CharacterIdentity::Normalize(r.evidence);

@@ -11,10 +11,8 @@
 #include <optional>
 #include <nlohmann/json.hpp>
 #include "CharacterIdentityRuntime.h"
-#include "CharacterPreferenceStore.h"
-#include "CharacterOrderStore.h"
-#include "PetOwnership.h"
-#include "InventoryGroupCore.h"
+#include "AccountCharacterTypes.h"
+#include "InventoryNavigationTypes.h"
 namespace AlterEgo::NativeAccounts {
 struct LinkedAccount {
     std::string id,name,label;
@@ -130,14 +128,6 @@ struct InventoryPreferences {
 InventoryPreferences GetInventoryPreferences();
 void SetInventoryPreferences(const InventoryPreferences& value);
 std::string InventoryContextStorage();
-struct InventoryNavigation {
-    int freshness=0,minQuantity=0,transfer=0;
-    uint32_t item=0;
-    bool currency=false;
-    std::string query,scope,group;
-    std::set<std::string> binding,rarity,type;
-    NativeInventory::CharacterSelections characters;
-};
 void RequestInventorySearchFocus();
 void CancelInventorySearchFocus();
 InventoryNavigation CaptureInventoryNavigation();

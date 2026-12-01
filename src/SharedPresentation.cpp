@@ -3,6 +3,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "AddonShared.h"
+#include "UIControls.h"
 
 // Use one height for every compact mode chip, including the editor header.
 static float CompactGameModeChipHeight() {
@@ -232,5 +233,44 @@ void RenderSpinner(const char* label, ImVec4 color) {
     if (label && *label) {
         ImGui::SameLine(0, 6);
         ImGui::TextColored(color, "%s", label);
+    }
+}
+
+void CopyNameMenuItem(const std::string& name,const char* label,bool icon) {
+    if(!name.empty()&&(icon?AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Copy):ImGui::MenuItem(label)))CopyToClipboard(name);
+}
+
+void CopyNativeLinkMenuItem(const std::string& link,const char* label) {
+    if(!link.empty()&&AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Link))CopyToClipboard(link);
+}
+
+void CopyEntityChatLink(AlterEgo::ChatLinkType kind,uint32_t id,const char* label,
+                              uint32_t skin,uint32_t upgrade1,uint32_t upgrade2) {
+    CopyNativeLinkMenuItem(AlterEgo::ChatLink::EncodeEntity(kind,id,skin,upgrade1,upgrade2),label);
+}
+
+void AchievementReferenceActions(const std::string& name,uint32_t parentId) {
+    CopyNameMenuItem(name);
+    ReferenceWikiSearchAction(name);
+    if(parentId && AlterEgo::UI::MenuAction("Open in Achievements",AlterEgo::UI::MenuIcon::Open))
+        RequestAchievementNavigation(parentId);
+}
+
+void CopyEntityMenu(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id) {
+    CopyNameMenuItem(name,"Copy Name",true);
+    CopyEntityChatLink(kind,id);
+}
+
+void NameOptionContext(const std::string& name) {
+    if(name.empty())return;
+    ImGui::PushID(name.c_str());AlterEgo::UI::EntityContext("##name_actions",[&]{CopyNameMenuItem(name,"Copy Name",true);});ImGui::PopID();
+}
+
+void RenderCharacterIdentityMenuActions(const std::string& character,const std::string& account,
+    bool separateLoad,const char* copyLabel,bool allowLoad) {
+    CopyNameMenuItem(character,copyLabel);
+    if(allowLoad&&FastLoadActionsEnabled()){
+        if(separateLoad&&!character.empty())ImGui::Separator();
+        RenderCharacterLoadMenu("Load Character",character,account);
     }
 }

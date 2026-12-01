@@ -1,20 +1,10 @@
 #pragma once
 #include "CharacterIdentityStore.h"
 #include "CharacterIdentityRuntime.h"
-#include "CharacterLoadoutExpectation.h"
+#include "AccountCharacterTypes.h"
 
 namespace AlterEgo::CharacterLoadout {
 using Json=nlohmann::json;
-struct PortableChoice {
-    std::string account,name;
-    CharacterIdentity::Evidence evidence;
-    Choice choice;
-    bool HasEvidence()const{return !evidence.created.empty();}
-    bool operator<(const PortableChoice& o)const{
-        return std::tie(account,name,evidence,choice.mode,choice.id)<std::tie(o.account,o.name,o.evidence,o.choice.mode,o.choice.id);
-    }
-};
-using PortableChoices=std::set<PortableChoice>;
 struct Projection {
     std::map<CharacterIdentity::Ref,Choice> choices;
     PortableChoices pending;

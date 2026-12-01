@@ -2,6 +2,7 @@
 // Fashion owns its draft, library projection and presentation in a DLL-only
 // module. The existing Native Library database owner remains authoritative.
 #include "AddonShared.h"
+#include "UIControlTypes.h"
 #include "GW2API.h"
 #include "FashionLibrary.h"
 #include "CharacterProvenance.h"

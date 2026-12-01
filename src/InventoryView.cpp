@@ -6,6 +6,8 @@
 #include "InventorySearchCore.h"
 #include "CharacterOrderCore.h"
 #include "AddonShared.h"
+#include "UIControls.h"
+#include "InventoryGroupCore.h"
 #include "CatalogPresentation.h"
 #include "GW2API.h"
 #include "AutoRefreshPolicy.h"

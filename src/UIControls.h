@@ -3,6 +3,7 @@
 // Canonical general-purpose Alter Ego UI controls. Read docs/ui-components.md.
 // Keep Nexus/ImGui 1.80 compatibility; no request or domain logic belongs here.
 #include "imgui.h"
+#include "UIControlTypes.h"
 #include "imgui_internal.h"
 #include "SplitPanelCore.h"
 #include "EditorLifecycle.h"
@@ -16,7 +17,6 @@
 #include <optional>
 
 namespace AlterEgo::UI {
-inline constexpr float ActionHeight = 30.0f;
 inline constexpr float TooltipWidth = 300.0f;
 inline constexpr float ActiveRadius = 3.0f;
 inline const ImVec4 DestructiveText(1.0f, 0.5f, 0.5f, 1.0f);
@@ -210,7 +210,6 @@ bool DisclosureHeading(const char* id,bool expanded,const char* title);
 // chevron opens a flyout. Caller owns popup contents and close policy.
 struct TabFlyoutResult {bool clicked=false;ImVec2 anchor;};
 TabFlyoutResult TabFlyoutRow(const char* label,bool selected,const char* arrowId,const char* popup,float labelWidth=190.f);
-enum class ComboRole { Native, Gold };
 bool BeginCombo(const char* id, const char* preview,
                        ImGuiComboFlags flags = 0, float width = -1.0f,
                        ComboRole role = ComboRole::Native);
@@ -274,19 +273,6 @@ inline bool InputTextMultiline(const char* label, std::string& str, const ImVec2
 void ContentSizedWindow(float preferredWidth,float margin=24.f);
 // Name-only record operations. The caller owns the stable target, validation
 // and commit. Failed transactions leave the modeless draft intact.
-struct NameActionDraft{
-    enum class Mode { Existing, Custom, Automatic };
-    std::string name,error,initialName;
-    Mode mode=Mode::Existing,initialMode=Mode::Existing;
-    bool open=false,pending=false,duplicate=false,closeRequested=false;
-    void Start(const std::string& original,bool copy,Mode origin=Mode::Existing){
-        name=original+(copy?" - Copy":"");initialName=name;error.clear();duplicate=copy;open=true;pending=true;closeRequested=false;
-        mode=initialMode=origin;
-    }
-    void ManualEdit(){mode=Mode::Custom;}
-    void Regenerate(const std::string& generated){name=generated;mode=Mode::Automatic;}
-    bool Dirty() const{return name!=initialName||mode!=initialMode;}
-};
 template<class Commit>
 inline void RenderNameAction(const char* popup,NameActionDraft& draft,bool valid,const char* explanation,Commit commit,
                              const std::function<std::string()>& generate={},const char* category=nullptr){

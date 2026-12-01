@@ -1,3 +1,4 @@
+#include "UIControls.h"
 #include "AccountIdentity.h"
 #include "RecordSelectionCore.h"
 #include "CallbackLifetime.h"

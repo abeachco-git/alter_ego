@@ -6,6 +6,7 @@
 #include "GearEditCore.h"
 #include "SkillEditTypes.h"
 #include "AddonShared.h"
+#include "UIControlTypes.h"
 #include <unordered_set>
 #include <optional>
 namespace AlterEgo::LibraryView {

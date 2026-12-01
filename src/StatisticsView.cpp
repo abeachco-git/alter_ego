@@ -1,5 +1,6 @@
 #include "StatisticsView.h"
 #include "AddonShared.h"
+#include "UIControls.h"
 #include "RefreshStatusCore.h"
 #include "CompletionTheme.h"
 #include <cstdio>

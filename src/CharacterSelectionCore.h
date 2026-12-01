@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterIdentityRuntime.h"
+#include <map>
 #include <nlohmann/json.hpp>
 
 namespace AlterEgo::CharacterIdentity {
@@ -49,3 +50,7 @@ inline std::optional<Selection> DecodeSelection(const nlohmann::json& j){
     }catch(...){return std::nullopt;}
 }
 } // namespace AlterEgo::CharacterIdentity
+
+namespace AlterEgo::NativeInventory {
+using CharacterSelections=std::map<CharacterIdentity::Ref,CharacterIdentity::Selection>;
+}

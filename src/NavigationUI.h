@@ -2,7 +2,7 @@
 #include <windows.h>
 #include "imgui.h"
 #include "NavigationHistory.h"
-#include "NativeAccounts.h"
+#include "InventoryNavigationTypes.h"
 #include "SkinFilters.h"
 #include <cstdint>
 #include <map>

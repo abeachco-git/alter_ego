@@ -5,6 +5,7 @@
 #include "imgui_internal.h"
 #include "CharacterDetailView.h"
 #include "AddonShared.h"
+#include "UIControls.h"
 #include "ItemPresentation.h"
 #include "IconManager.h"
 #include "EquipmentLayout.h"

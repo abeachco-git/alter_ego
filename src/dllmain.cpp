@@ -1,3 +1,4 @@
+#include "UIControls.h"
 #include "AccountIdentity.h"
 #include "RecordSelectionCore.h"
 #include "CallbackLifetime.h"
@@ -114,6 +115,9 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "GameMemory.h"
 #include "FastLoadUIState.h"
 #include "NativeAccounts.h"
+#include "CharacterPreferenceStore.h"
+#include "CharacterOrderStore.h"
+#include "PetOwnership.h"
 #include "BuildInfo.h"
 
 // Version constants

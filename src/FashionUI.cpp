@@ -1,3 +1,4 @@
+#include "UIControls.h"
 #include <windows.h>
 #include "FashionUI.h"
 #include "RecordSelectionCore.h"

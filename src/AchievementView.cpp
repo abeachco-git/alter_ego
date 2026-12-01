@@ -1,6 +1,7 @@
 #include "AchievementView.h"
 #include <windows.h>
 #include "AddonShared.h"
+#include "UIControls.h"
 #include "GW2API.h"
 #include "IconManager.h"
 #include "SkinCache.h"

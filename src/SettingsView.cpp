@@ -6,6 +6,7 @@
 #include "BackgroundWorkers.h"
 #include "SettingsView.h"
 #include "AddonShared.h"
+#include "UIControls.h"
 #include "GW2API.h"
 #include "NativeAccounts.h"
 #include "AutoRefreshPolicy.h"

@@ -29,6 +29,7 @@
 #include "ArenaNetTransport.h"
 #include "HttpClient.h"
 #include "AddonShared.h"
+#include "UIControls.h"
 #include "Clears.h"
 #include "ClearsRotation.h"
 #include "StrikeDisplayName.h"

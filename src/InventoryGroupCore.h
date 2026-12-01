@@ -9,7 +9,6 @@
 #include <tuple>
 #include <vector>
 namespace AlterEgo::NativeInventory {
-using CharacterSelections=std::map<CharacterIdentity::Ref,CharacterIdentity::Selection>;
 // A restricted selection with zero resolved addresses matches nothing,
 // never All. This same projection drives listing, status and manual refresh.
 struct CharacterFilter {

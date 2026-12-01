@@ -21,6 +21,7 @@
 #include "RefreshEngine.h"
 #include "CharacterActivity.h"
 #include "NativeAccounts.h"
+#include "PetOwnership.h"
 #include "CharacterToolsCore.h"
 #include "RefreshProgress.h"
 #include "OwnedSkins.h"

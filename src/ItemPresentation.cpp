@@ -4,6 +4,8 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "AddonShared.h"
+#include "UIControls.h"
+#include "EntityMenuCore.h"
 #include "ItemPresentation.h"
 #include "GW2API.h"
 #include "Commerce.h"

@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "CompareView.h"
 #include "AddonShared.h"
+#include "UIControls.h"
 #include "ItemPresentation.h"
 #include "ComposableSemantics.h"
 #include "InfusionTotalsCore.h"

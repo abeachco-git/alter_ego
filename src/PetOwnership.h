@@ -1,5 +1,5 @@
 #pragma once
-#include "CharacterIdentityRuntime.h"
+#include "AccountCharacterTypes.h"
 #include "Database.h"
 #include <algorithm>
 #include <tuple>
@@ -9,18 +9,6 @@
 #include <nlohmann/json.hpp>
 
 namespace AlterEgo::PetOwnership {
-enum class Manual : int { Unknown=0, Owned=1, NotOwned=2 };
-enum class Status { Unknown, Observed, Owned, NotOwned };
-struct Evidence {
-    bool observed=false;
-    Manual manual=Manual::Unknown;
-    Status State()const{
-        if(manual==Manual::Owned)return Status::Owned;
-        if(observed)return Status::Observed;
-        return manual==Manual::NotOwned?Status::NotOwned:Status::Unknown;
-    }
-};
-using Collection=std::map<uint32_t,Evidence>;
 using Projection=std::map<CharacterIdentity::Ref,Collection>;
 inline Evidence Get(const Collection& collection,uint32_t id){
     const auto it=collection.find(id);return it==collection.end()?Evidence{}:it->second;
@@ -156,17 +144,6 @@ inline bool SetManual(Database::Connection& db,const CharacterIdentity::Ref& ref
 // Portable records carry exact account and creation evidence, not a
 // registry-local ID. Unresolved/conflicting restores remain durable.
 using Json=nlohmann::json;
-struct PortablePet {
-    std::string account,name;
-    CharacterIdentity::Evidence identity;
-    uint32_t pet=0;
-    Evidence ownership;
-    bool operator<(const PortablePet& other)const{
-        return std::tie(account,name,identity,pet,ownership.observed,ownership.manual)<
-            std::tie(other.account,other.name,other.identity,other.pet,other.ownership.observed,other.ownership.manual);
-    }
-};
-using PortablePets=std::set<PortablePet>;
 inline bool ValidPortable(const PortablePet& p){
     const auto identity=CharacterIdentity::Normalize(p.identity);
     return CharacterIdentity::Text(p.account)&&CharacterIdentity::Text(p.name)&&identity&&*identity==p.identity&&
