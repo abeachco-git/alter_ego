@@ -997,7 +997,8 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==72);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==77);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'geography_*'")==5);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         namespace A=AlterEgo::AdditionalCatalog;
         const auto index=A::Json::array({1,2});

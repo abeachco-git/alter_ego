@@ -10,9 +10,9 @@ namespace {
 void Require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 int64_t Number(const Json& v,bool sign=false){
     Require(v.is_number_integer(),"Invalid geography identity");
-    if(v.is_number_unsigned())Require(v.get<uint64_t>()<=UINT32_MAX,"Geography integer out of range");
+    if(v.is_number_unsigned())Require(v.get<uint64_t>()<=static_cast<uint64_t>(INT64_MAX),"Geography integer out of range");
     const auto n=v.get<int64_t>();
-    Require(sign?(n>=INT32_MIN&&n<=INT32_MAX):(n>0&&n<=UINT32_MAX),"Geography integer out of range");
+    Require(sign||n>=0,"Negative unsigned geography identity");
     return n;
 }
 int64_t ParseNumber(const std::string& s,bool sign=false){
@@ -52,7 +52,7 @@ bool LinkValid(const Fact& f){
     if(!f.link||!f.id)return false;
     try{
         const auto id=ParseNumber(*f.id);
-        return ChatLink::EntityIdValid(static_cast<uint32_t>(id))&&
+        return id<=0xffffff&&ChatLink::EntityIdValid(static_cast<uint32_t>(id))&&
             *f.link==ChatLink::EncodeEntity(LINK_MAP,static_cast<uint32_t>(id));
     }catch(const std::exception&){return false;}
 }
@@ -201,6 +201,7 @@ Projection Normalize(const Scope& scope,const Json& raw){
                             f.name=text(r,"name");f.type=text(r,"type");f.floor=integer(r,"floor",true);
                             f.level=integer(r,"level",true);f.detail=text(r,f.kind=="heart"?"objective":"region");
                             point(r,"coord",f);f.link=text(r,"chat_link");
+                            if(f.link&&f.link->empty())f.link.reset();
                             if(f.link&&!LinkValid(f)){issue("Unqualified geography chat link");f.link.reset();}
                             insert(std::move(f),ordinal);
                         });
@@ -232,10 +233,19 @@ CREATE TABLE geography_catalog(singleton INTEGER PRIMARY KEY,observed_us INTEGER
 )SQL");
 }
 void EnsureSchema(Database::Connection& db){
-    const auto n=db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name LIKE 'geography_%'");
-    if(n==7)return;
-    Require(n==0,"Incomplete geography schema; existing database retained");
-    Database::Transaction tx(db);CreateSchema(db);db.Verify();tx.Commit();
+    const auto n=db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'geography_*'");
+    if(n==0){
+        Database::Transaction tx(db);CreateSchema(db);db.Verify();tx.Commit();return;
+    }
+    Database::Connection expected(":memory:",Database::Connection::OpenMode::Create);
+    CreateSchema(expected);
+    const char* sql="SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name GLOB 'geography_*' ORDER BY name";
+    auto actual=db.Prepare(sql),canonical=expected.Prepare(sql);
+    while(canonical.Step()){
+        Require(actual.Step(),"Incomplete geography schema; existing database retained");
+        for(int i=0;i<4;++i)Require(actual.Text(i)==canonical.Text(i),"Incompatible geography schema; existing database retained");
+    }
+    Require(!actual.Step(),"Unexpected geography schema object; existing database retained");
 }
 State ReadState(Database::Connection& db,const Scope& scope){
     auto q=db.Prepare("SELECT observed_us,success_us,complete FROM geography_scopes WHERE scope=?");
