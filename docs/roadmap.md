@@ -40,7 +40,3 @@ Bounded geography qualification, compact typed geography, canonical Wiki event m
 The final schema freeze is an explicit owner decision after remaining storage requirements are reviewed. Manual first-install and mixed-cache seed acceptance, live Nexus acceptance and remote bootstrap approval remain separate; see development status and the regression guide. Do not add fields merely to finish unrelated presentation work.
 
 - [ ] **Nexus settings and Inventory shortcut — live acceptance only:** implementation, automated verification and DLL delivery complete; retain the live navigation, layout, editor guards and shortcut checks in the regression guide. No additional implementation approved absent demonstrated defects.
-
-## Build Efficiency and Maintainability
-
-- [ ] **Package D — CI execution efficiency (approved; next):** measure ordinary end-to-end workflow critical paths separately from opt-in diagnostics; reduce redundant configure/dependency analysis and setup, evaluate a prepared seed environment and bounded parallel regression execution, and preserve all mandatory exact-commit gates, actual consumer isolation and artifact delivery. Demonstrate comparable before/after workflow turnaround and runner costs. Keep diagnostics optional and required verification fail-closed. Packages A–C accepted; evidence and residual live/measurement limitations are in development status. No further source decomposition, production cache retuning, live seed scans/publication or main changes authorized. Close after lead review of exact-commit verification and delivery.
