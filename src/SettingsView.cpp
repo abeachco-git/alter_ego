@@ -287,7 +287,8 @@ void Render(const Context& view) {
     ImGui::TextDisabled("Build assets: 24 hours. Runtime event timers: 30 days; retry: 24h.");
     const auto wikiTimers=AlterEgo::WikiEvents::Get();
     ImGui::Text("Event timer phases: %zu (%s)",wikiTimers->timers.size(),wikiTimers->embedded?"embedded baseline":"runtime cache");
-    ImGui::TextDisabled("Last verified: %lld day(s) ago",static_cast<long long>(std::max<int64_t>(0,AlterEgo::PublicCatalog::Now()-wikiTimers->verified)/86400));
+    ImGui::TextDisabled("Last complete verification: %lld day(s) ago",static_cast<long long>(std::max<int64_t>(0,AlterEgo::PublicCatalog::Now()-wikiTimers->verified)/86400));
+    if(!wikiTimers->complete)ImGui::TextDisabled("Latest observation partial; prior phases retained.");
     if(RenderActionButton("Refresh Wiki event timers")) AlterEgo::WikiEvents::Refresh(AlterEgo::GW2API::GetDataDirectory(),true);
     const auto wikiStatus=AlterEgo::WikiEvents::Status();
     if(!wikiStatus.empty())ImGui::TextDisabled("%s",wikiStatus.c_str());

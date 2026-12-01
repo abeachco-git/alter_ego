@@ -28,6 +28,20 @@ struct Fact {
     std::string Key() const;
     bool Teleportable() const;
 };
+// A shared map association is not a unique floor placement or a recommendation.
+struct QualifiedLocation {
+    int64_t map=0;
+    std::string kind;
+    std::optional<std::string> name,type,mapName;
+    int64_t observedUs=0; // conservative oldest supporting observation
+    bool operator==(const QualifiedLocation& o) const{
+        return map==o.map&&kind==o.kind&&name==o.name&&type==o.type&&
+               mapName==o.mapName&&observedUs==o.observedUs;
+    }
+    bool operator!=(const QualifiedLocation& o) const{return !(*this==o);}
+};
+struct LocationResolution {bool ambiguous=false;std::optional<QualifiedLocation> fact;};
+LocationResolution ResolveLocation(Database::Connection& db,uint32_t id,const std::string& link);
 struct Entry {std::string key;Fact fact;};
 struct Projection {std::vector<Entry> entries;bool complete=true;std::vector<std::string> issues;};
 Projection Normalize(const Scope& scope,const Json& raw);

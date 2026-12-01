@@ -82,7 +82,7 @@ int case_vault_assistance(int, char**) {
     assert(W::ParseResponse(envelope.dump(),true)==parsed);
     assert(W::ParseResponse(raw.dump(),false)==parsed);
     const auto pinned=W::Get();
-    auto modified=W::Embedded();modified.timers=parsed;modified.embedded=false;W::Publish(modified);
+    auto modified=W::Merge(W::Embedded(),projection,W::Embedded().observed+1);W::Publish(modified);
     a=Meta("castora");assert(NextSeconds(a[2],70*60)==5*60);
     assert(a[2].note.find("schedule verified separately")!=std::string::npos);
     const auto oldOptions=ResolveOptions(MetaRaw("castora"),*pinned);

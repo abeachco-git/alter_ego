@@ -14,6 +14,7 @@ inline constexpr int kPublicApplicationId=Storage::Rev1::PublicApplicationId;
 inline constexpr int kPublicSchemaVersion=Storage::Rev1::SchemaVersion;
 void CreatePublicCacheSchema(Database::Connection& db,int version);
 void EnsurePublicGeographySchema(Database::Connection& db);
+void EnsurePublicWikiEventSchema(Database::Connection& db);
 inline std::mutex& PublicCacheMutex(){Database::RequireOutsideRepository();static std::mutex mutex;return mutex;}
 // Session-local invalidation token, NOT a verified retrieval watermark.
 // All runtime catalog mutation and inventory publication share PublicCacheMutex.
@@ -37,6 +38,7 @@ public:
             Database::Migrate(*this,kPublicApplicationId,kPublicSchemaVersion,CreatePublicCacheSchema);
         if(mode!=OpenMode::ReadOnly){
             EnsurePublicGeographySchema(*this);
+            EnsurePublicWikiEventSchema(*this);
             ObserveRowChanges(InventoryPublicChanged);
             ++InventoryPublicEpoch(); // new owner may reference different committed contents
         }

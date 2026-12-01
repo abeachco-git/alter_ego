@@ -9,6 +9,7 @@ add_library(ae_data_core STATIC
     "${AE_DATA_ROOT}/src/PublicCacheSchema.cpp"
     "${AE_DATA_ROOT}/src/Geography.cpp"
     "${AE_DATA_ROOT}/src/WikiEventInterpreter.cpp"
+    "${AE_DATA_ROOT}/src/WikiEventStore.cpp"
     "${AE_DATA_ROOT}/src/AccountCacheSchema.cpp"
     "${AE_DATA_ROOT}/src/NativeLibrarySchema.cpp"
     "${AE_DATA_ROOT}/src/MarketStore.cpp"

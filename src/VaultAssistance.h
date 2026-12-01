@@ -16,26 +16,41 @@ struct Destination {
     std::string label, map, link, note;
     int offset = -1, period = 0;
     std::vector<int> starts;
+    int64_t scheduleVerified=0,destinationVerified=0,geographyVerifiedUs=0;
     Destination(std::string l, std::string m, std::string wp, std::string n,
                 int o = -1, int p = 0, std::vector<int> s = {})
         : label(std::move(l)), map(std::move(m)), link(std::move(wp)),
           note(std::move(n)), offset(o), period(p), starts(std::move(s)) {}
 };
 using Options = std::vector<Destination>;
-// Resolve every destination against the same immutable schedule observation.
-// Embedded destination evidence is currently independent of a runtime refresh;
-// do not present those older links as part of that refreshed observation.
+// All destinations resolve against the caller's immutable evidence snapshot.
 inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapshot) {
     for(auto& option:options){
         const auto it=snapshot.timers.find(option.label);
-        if(it!=snapshot.timers.end()){
-            option.starts=it->second;option.offset=-1;option.period=0;
+        if(it==snapshot.timers.end())continue;
+        option.starts=it->second;option.offset=-1;option.period=0;
+        const auto& phase=snapshot.evidence.at(option.label);
+        option.scheduleVerified=phase.verified;
+        const auto& baseline=WikiEvents::Embedded().evidence.at(option.label);
+        auto append=[&](const std::string& note){
+            if(!option.note.empty())option.note+=" ";option.note+=note;
+        };
+        const auto* destination=&phase;
+        if(!phase.chatlink&&baseline.chatlink){
+            destination=&baseline;
+            append("Destination from embedded Wiki reference; schedule verified separately.");
         }
-        if(const auto* source=WikiEvents::LocationLink(option.label)){
-            option.link=source;
-            if(!snapshot.embedded){
-                if(!option.note.empty())option.note+=" ";
-                option.note+="Destination from embedded Wiki reference; schedule verified separately.";
+        if(destination->chatlink){
+            option.link=*destination->chatlink;option.destinationVerified=destination->verified;
+            if(destination==&phase&&baseline.chatlink&&phase.chatlink!=baseline.chatlink)
+                append("Source destination differs from the embedded approach; static guidance may refer to another location.");
+            if(destination->geography){
+                const auto& g=*destination->geography;
+                option.geographyVerifiedUs=g.observedUs;
+                if(g.mapName&&!g.mapName->empty())option.map=*g.mapName;
+                if(g.name&&!g.name->empty())append("Source destination: "+*g.name+".");
+                if(g.kind=="poi"&&g.type=="waypoint")append("Qualified waypoint.");
+                else if(g.type||g.kind=="heart")append("Map marker; not a qualified teleport waypoint.");
             }
         }
     }

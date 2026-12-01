@@ -401,9 +401,14 @@ int case_database_core(int, char**) {
         AlterEgo::Cache::PublicCacheConnection db(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Create);
         auto first=W::LoadBest(db);
         assert(first.embedded&&first.verified==W::EmbeddedVerifiedAt&&first.timers==W::Embedded().timers);
-        auto older=first;older.verified--;older.embedded=false;
+        auto restamp=[](W::Snapshot s,int64_t stamp){
+            s.verified=stamp;s.observed=stamp;s.embedded=false;
+            for(auto& [label,e]:s.evidence){(void)label;e.verified=stamp;e.embedded=false;}
+            return s;
+        };
+        auto older=restamp(first,first.verified-1);
         assert(W::Select(first,older).embedded);
-        auto newer=first;newer.verified++;newer.embedded=false;
+        auto newer=restamp(first,first.verified+1);
         newer.timers.at("Kaineng Blackout")[0]=1;
         W::Validate(newer.timers);
         {DB::Transaction tx(db);W::Store(db,newer);tx.Commit();}
@@ -419,6 +424,27 @@ int case_database_core(int, char**) {
         assert(failed&&W::Read(db).timers==newer.timers&&W::Read(db).verified==newer.verified);
         failed=false;try{DB::Transaction tx(db);W::Store(db,older);tx.Commit();}catch(...){failed=true;}
         assert(failed&&W::Read(db).timers==newer.timers);
+        W::EventProjection partial;partial.complete=false;partial.revision=123;
+        W::EventObservation fire;fire.group="core-wb";fire.name="Fire Elemental";fire.segment="7";
+        fire.kind="daily_cycle";fire.starts={17,137};fire.chatlink="[&BEcAAAA=]";fire.location=71;
+        partial.phases.emplace("Fire Elemental",fire);
+        auto merged=W::Merge(newer,partial,newer.verified+1);
+        assert(!merged.complete&&merged.verified==newer.verified&&merged.observed==newer.verified+1);
+        assert(merged.evidence.at("Fire Elemental").verified==merged.observed&&
+               merged.evidence.at("Kaineng Blackout").verified==newer.verified);
+        assert(merged.evidence.at("Fire Elemental").revision==123);
+        {DB::Transaction tx(db);W::Store(db,merged);tx.Commit();}
+        auto restored=W::LoadBest(db);
+        assert(restored.timers.at("Fire Elemental")==fire.starts&&!restored.complete&&
+               restored.evidence.at("Fire Elemental").chatlink==fire.chatlink);
+        assert(restored.evidence.at("Kaineng Blackout").verified==newer.verified);
+        assert(W::Merge(restored,partial,merged.observed-1).timers==restored.timers);
+        // Source may omit a previously reported destination. Do not restamp the old link.
+        partial.phases.at("Fire Elemental").chatlink.reset();partial.phases.at("Fire Elemental").location.reset();
+        auto missing=W::Merge(restored,partial,merged.observed+1);
+        assert(!missing.evidence.at("Fire Elemental").chatlink&&missing.timers.at("Fire Elemental")==fire.starts);
+        {DB::Transaction tx(db);W::Store(db,missing);tx.Commit();}
+        assert(!W::Read(db).evidence.at("Fire Elemental").chatlink);
     }
     {
     using namespace AlterEgo::PublicCatalog;

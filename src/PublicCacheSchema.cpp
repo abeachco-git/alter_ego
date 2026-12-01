@@ -1,5 +1,6 @@
 #include "PublicCacheSchema.h"
 #include "Geography.h"
+#include "WikiEventStore.h"
 
 namespace AlterEgo::Cache {
 void CreatePublicCacheSchema(Database::Connection& db,int version){
@@ -261,9 +262,11 @@ CREATE INDEX commerce_item_skins ON commerce_skin_items(item_id);
 CREATE INDEX reference_items_name ON reference_items(name);
 )SQL");
     Geography::CreateSchema(db);
+    WikiEvents::CreateEventSchema(db);
 }
 
 void EnsurePublicGeographySchema(Database::Connection& db){Geography::EnsureSchema(db);}
+void EnsurePublicWikiEventSchema(Database::Connection& db){WikiEvents::EnsureEventSchema(db);}
 
 Database::ConnectionOwner<PublicCacheConnection>& PublicCacheOwner(){
     static Database::ConnectionOwner<PublicCacheConnection> owner;return owner;

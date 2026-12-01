@@ -18,6 +18,13 @@ public:
 };
 inline constexpr char PopupId[]="##vault_assist_options";
 inline float ActionWidth(){return 23.f*ImGui::GetFontSize()/13.f;}
+inline void EvidenceAges(const VaultAssist::Destination& d,int64_t utc){
+    auto days=[utc](int64_t stamp){return static_cast<long long>(std::max<int64_t>(0,utc-stamp)/86400);};
+    if(d.scheduleVerified)ImGui::TextDisabled("Schedule verified: %lldd ago",days(d.scheduleVerified));
+    if(d.destinationVerified&&d.destinationVerified!=d.scheduleVerified)
+        ImGui::TextDisabled("Destination verified separately: %lldd ago",days(d.destinationVerified));
+    if(d.geographyVerifiedUs)ImGui::TextDisabled("Geography evidence: %lldd ago",days(d.geographyVerifiedUs/1000000));
+}
 
 // Native transient popup with injected explicit-copy action. No retrieval
 // or host calls belong to this renderer.
@@ -50,6 +57,7 @@ inline void Render(VaultAssist::Options options,float width,int64_t utc,Copy cop
         if(!first.map.empty())ImGui::TextDisabled("%s",first.map.c_str());
         UI::TooltipLine(first.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),340.f);
         if(next>=0)UI::TooltipLine("Scheduled start; actual map progress can vary.");
+        EvidenceAges(first,utc);
         ImGui::TextDisabled("Click for suggested locations.");
         ImGui::EndTooltip();
     }
@@ -81,6 +89,7 @@ inline void Render(VaultAssist::Options options,float width,int64_t utc,Copy cop
             if(!option.map.empty())ImGui::TextDisabled("%s",option.map.c_str());
             if(time>=0)ImGui::TextColored(UI::WarningText,"%s%s",time==0?"":"Scheduled ",Countdown(time).c_str());
             UI::TooltipLine(option.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),320.f);
+            EvidenceAges(option,utc);
             if(i+1<options.size())ImGui::Separator();
             ImGui::PopID();
         }
