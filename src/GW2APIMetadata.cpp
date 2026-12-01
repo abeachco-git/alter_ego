@@ -1168,6 +1168,11 @@ Definitions ReadCachedDefinitions(const std::vector<uint32_t>& ids){
                 if(const auto it=m.find("traited_facts");it!=m.end()&&it->is_array())for(const auto& fact:*it)
                     if(fact.is_object()&&fact.contains("requires_trait")&&fact["requires_trait"].is_number_unsigned())d.traits.push_back(fact["requires_trait"].get<uint32_t>());
             }
+            // Only the documented alias pair requires a full comparison;
+            // do not serialize every ordinary tooltip on the render path.
+            if(RequiresReferenceEquivalence(id)&&!skill->description.empty()&&skill->facts.is_array()&&
+               !skill->facts.empty()&&skill->optional_metadata.is_object())
+                d.presentationSignature=nlohmann::json::array({skill->description,skill->facts,skill->optional_metadata}).dump();
             definitions.emplace(id,std::move(d));
         }
     return definitions;

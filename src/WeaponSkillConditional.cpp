@@ -19,12 +19,13 @@ struct Rule {
     std::optional<uint32_t> definitionElite;
     uint32_t trait=0;
     bool requiresTrait=false;
+    bool unqualifiedConflict=false;
 };
 constexpr Rule R(uint32_t id,const char* p,const char* w,Env env,int i,EliteMatch match,uint32_t elite,ConditionalKind k){
-    return {id,p,w,env,i,match,elite,k,match==EliteMatch::Exact?std::optional<uint32_t>(elite):std::nullopt,0,false};
+    return {id,p,w,env,i,match,elite,k,match==EliteMatch::Exact?std::optional<uint32_t>(elite):std::nullopt,0,false,false};
 }
-constexpr Rule S(uint32_t id,Env env,int i,uint32_t elite,uint32_t definitionElite,uint32_t trait,bool requiresTrait){
-    return {id,"Necromancer","",env,i,EliteMatch::Exact,elite,ConditionalKind::Shroud,definitionElite,trait,requiresTrait};
+constexpr Rule S(uint32_t id,Env env,int i,uint32_t elite,uint32_t definitionElite,uint32_t trait,bool requiresTrait,bool conflict=false){
+    return {id,"Necromancer","",env,i,EliteMatch::Exact,elite,ConditionalKind::Shroud,definitionElite,trait,requiresTrait,conflict};
 }
 using E=Env;using M=EliteMatch;using K=ConditionalKind;
 constexpr auto Land=E::Land,Water=E::Water,Both=E::Both;
@@ -104,7 +105,10 @@ constexpr Rule rules[]={
     S(62611, Water, 0, 64, 64, 0, false),
     S(62621, Water, 1, 64, 64, 0, false),
     S(62672, Water, 2, 64, 64, 0, false),
-    S(10643, Water, 3, 64, 0, 0, false),
+    // The documented intended underwater skill exists in the API, but
+    // the Wiki records a live bug replacing it with Gathering Plague.
+    S(10643, Water, 3, 64, 0, 0, false, true),
+    S(63448, Water, 3, 64, 64, 0, false, true),
     S(62563, Water, 4, 64, 64, 0, false),
     S(77061, Land, 0, 76, 76, 0, false),
     S(76864, Land, 1, 76, 76, 0, false),
@@ -169,12 +173,13 @@ std::vector<ConditionalBar> ResolveConditional(const Context& c,const Conditiona
     std::vector<ConditionalBar> out;
     for(const auto kind:{K::StealthAttack,K::MirageAmbush,K::UnleashedAmbush,K::Shroud}){
         ConditionalBar result{kind,{}};
-        std::array<bool,5> relevant{},incomplete{},uncertain{};
+        std::array<bool,5> relevant{},incomplete{},uncertain{},conflict{};
         for(const auto& r:rules){
             if(r.kind!=kind||!Relevant(r,c))continue;
             if(r.trait&&state.selectedTraits&&state.selectedTraits->count(r.trait)!=static_cast<size_t>(r.requiresTrait))continue;
             const auto i=static_cast<size_t>(r.index);
             relevant[i]=true;
+            conflict[i]=conflict[i]||r.unqualifiedConflict;
             auto& slot=result.slots[i];
             Candidate candidate;candidate.id=r.id;candidate.environment=c.environment;
             if(r.match!=EliteMatch::Any){candidate.elites.insert(r.elite);candidate.excludesElites=r.match==EliteMatch::Except;}
@@ -186,7 +191,11 @@ std::vector<ConditionalBar> ResolveConditional(const Context& c,const Conditiona
             slot.candidates.push_back(std::move(candidate));
         }
         if(std::none_of(relevant.begin(),relevant.end(),[](bool x){return x;}))continue;
-        for(size_t i=0;i<5;++i)if(relevant[i])Finish(result.slots[i],incomplete[i],uncertain[i],Active(kind,state));
+        for(size_t i=0;i<5;++i)if(relevant[i]){
+            const auto active=Active(kind,state);
+            Finish(result.slots[i],incomplete[i],uncertain[i],active);
+            if(conflict[i]&&!incomplete[i]&&(!active||*active))result.slots[i].evidence=Evidence::Ambiguous;
+        }
         out.push_back(std::move(result));
     }
     return out;
@@ -205,12 +214,19 @@ Bar ResolveBundle(const Context& c,uint32_t parent,std::optional<bool> active,co
     const auto p=defs.find(parent);
     if(p==defs.end()||p->second.verifiedAt<=0||!HasProfession(p->second,c)||
        (c.environment==Environment::Aquatic&&p->second.noUnderwater!=false))return bar;
+    // These explicitly documented source parents contain distinct land and
+    // water members for each of the five slots. Do not apply this to arbitrary
+    // bundles (NoUnderwater=false does not usually prove water-only).
+    const bool avatar=parent==31869&&c.profession=="Ranger";
+    const bool grenades=(parent==5805||parent==6020)&&c.profession=="Engineer";
+    const bool pairedEnvironment=avatar||grenades;
+    if(avatar&&c.elite&&*c.elite!=5)return Bar{};
     bool missingMember=false;
     for(auto id:BundleReferenceIds(parent,defs)){
         const auto it=defs.find(id);
         if(it==defs.end()||it->second.verifiedAt<=0){missingMember=true;continue;}
         const auto& d=it->second;
-        if(!HasProfession(d,c)||(c.environment==Environment::Aquatic&&d.noUnderwater!=false))continue;
+        if(!HasProfession(d,c)||(!pairedEnvironment&&c.environment==Environment::Aquatic&&d.noUnderwater!=false))continue;
         // Only positively identified physical Weapon_ positions. Profession
         // and Downed_ slots are not generic bundle positions.
         if(d.slot.size()!=8||d.slot.compare(0,7,"Weapon_")!=0||d.slot[7]<'1'||d.slot[7]>'5')continue;
@@ -219,8 +235,20 @@ Bar ResolveBundle(const Context& c,uint32_t parent,std::optional<bool> active,co
     }
     for(auto& slot:bar){
         if(missingMember||slot.candidates.empty())continue;
+        if(pairedEnvironment){
+            if(slot.candidates.size()!=2){
+                slot.evidence=slot.candidates.size()>2?Evidence::Ambiguous:Evidence::Missing;continue;
+            }
+            const auto& a=*slot.candidates[0].reference;const auto& b=*slot.candidates[1].reference;
+            if(!a.noUnderwater||!b.noUnderwater||a.name.empty()||b.name.empty())continue;
+            if(a.noUnderwater==b.noUnderwater||a.name!=b.name){slot.evidence=Evidence::Ambiguous;continue;}
+            for(auto& x:slot.candidates)x.environment=*x.reference->noUnderwater?Environment::Terrestrial:Environment::Aquatic;
+            slot.candidates.erase(std::remove_if(slot.candidates.begin(),slot.candidates.end(),[&](const auto& x){
+                return x.environment!=c.environment;
+            }),slot.candidates.end());
+        }
         if(slot.candidates.size()>1)slot.evidence=Evidence::Ambiguous;
-        else slot.evidence=active?Evidence::Resolved:Evidence::Conditional;
+        else slot.evidence=(active&&(!avatar||c.elite))?Evidence::Resolved:Evidence::Conditional;
     }
     return bar;
 }

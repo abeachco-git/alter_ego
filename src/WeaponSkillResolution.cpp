@@ -2,6 +2,7 @@
 #include "EquipmentChoiceCore.h"
 
 namespace AlterEgo::WeaponSkills {
+bool RequiresReferenceEquivalence(uint32_t id){return id==9087||id==15834;}
 uint32_t Slot::UniqueId() const {
     if(evidence!=Evidence::Resolved||candidates.empty())return 0;
     const auto id=candidates.front().id;
@@ -169,8 +170,10 @@ Slot ResolveSlot(const WeaponSlotCandidates& groups,const Context& c,const std::
         // ID is retained. Require both positively matching definitions.
         if(!Verified(defs,9087,c,type,index)||!Verified(defs,15834,c,type,index))return s;
         const auto& a=defs.at(9087);const auto& b=defs.at(15834);
+        if(!a.presentationSignature||!b.presentationSignature)return s;
         if(a.name!="Shield of Judgment"||a.name!=b.name||a.icon.empty()||a.icon!=b.icon||
-           a.noUnderwater!=b.noUnderwater||a.specialization!=b.specialization){
+           a.noUnderwater!=b.noUnderwater||a.specialization!=b.specialization||
+           *a.presentationSignature!=*b.presentationSignature){
             s.evidence=Evidence::Ambiguous;return s;
         }
         Select(s,9087);s.candidates.front().sourceAliases.insert(15834);return s;

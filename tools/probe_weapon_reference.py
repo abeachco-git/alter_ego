@@ -51,6 +51,9 @@ for p in professions:
     print("WEAPON_REFERENCE_PROFESSION",p["id"],sum(x[0]==p["id"] for x in weapon_rows),sum(specs.get(i,{}).get("elite",False) for i in p["specializations"]),flush=True)
 print("WEAPON_REFERENCE_TRAITS",[(i,d.get("name")) for i,d in sorted(traits.items())],flush=True)
 a,b=skills.get(9087,{}),skills.get(15834,{})
-print("WEAPON_REFERENCE_SHIELD_EQUAL",bool(a and b) and {k:v for k,v in a.items() if k!="id"}=={k:v for k,v in b.items() if k!="id"},flush=True)
+diff=sorted(k for k in set(a)|set(b) if k!="id" and a.get(k)!=b.get(k))
+print("WEAPON_REFERENCE_SHIELD_DIFFERENT_FIELDS",diff,flush=True)
+# The self-identifying chat link legitimately differs for distinct IDs.
+print("WEAPON_REFERENCE_SHIELD_NONIDENTITY_EQUAL",bool(a and b) and not (set(diff)-{"chat_link"}),flush=True)
 assert set(skills)==({s["id"] for p,w,s in weapon_rows}|supplemental)
 assert len(specs)==len({i for p in professions for i in p["specializations"]})

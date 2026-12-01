@@ -442,12 +442,15 @@ int case_database_core(int, char**) {
         };
         for(auto id:{9087u,15834u}){
             def(id,"Guardian","Weapon","Shield","Weapon_4",true);
-            defs[id].name="Shield of Judgment";defs[id].icon="same";
+            defs[id].name="Shield of Judgment";defs[id].icon="same";defs[id].presentationSignature="qualified facts";
         }
         WS::Context c{"Guardian","","Shield",WS::Environment::Terrestrial,0,{},{}};
         auto ordinary=WS::Resolve(weapons,c,defs);
         assert(ordinary[3].UniqueId()==9087&&ordinary[3].candidates.front().sourceAliases.count(15834));
         defs[15834].icon="different";assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Ambiguous);
+        defs[15834].icon="same";defs[15834].presentationSignature="different facts";
+        assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Ambiguous);
+        defs[15834].presentationSignature.reset();assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Missing);
         defs.erase(15834);assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Missing);
         WS::ConditionalState state;
         c={"Thief","Dagger",{},WS::Environment::Terrestrial,std::nullopt,{},{}};
@@ -489,6 +492,11 @@ int case_database_core(int, char**) {
         assert(shroud.kind==K::Shroud&&shroud.slots[0].UniqueId()==18504&&shroud.slots[4].UniqueId()==19504);
         state.selectedTraits=std::set<uint32_t>{};assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==10554);
         c.elite=60;assert(WS::ResolveConditional(c,state,defs).empty());
+        c.elite=64;c.environment=WS::Environment::Aquatic;
+        def(10643,"Necromancer","Profession","","Downed_4",false);
+        def(63448,"Necromancer","Profession","","Downed_4",false,64);
+        const auto conflict=WS::ResolveConditional(c,state,defs)[0].slots[3];
+        assert(conflict.evidence==WS::Evidence::Ambiguous&&conflict.candidates.size()==2&&!conflict.UniqueId());
         c={"Engineer","Rifle",{},WS::Environment::Terrestrial,0,{},{}};
         def(5927,"Engineer","Utility","","Utility",true);
         def(5928,"Engineer","Bundle","","Weapon_1",true);def(5931,"Engineer","Bundle","","Weapon_2",true);
@@ -498,6 +506,23 @@ int case_database_core(int, char**) {
         assert(bundle[0].UniqueId()==5928&&bundle[1].UniqueId()==5931);
         assert(WS::ResolveBundle(c,5927,std::nullopt,defs)[0].evidence==WS::Evidence::Conditional);
         defs.erase(5931);assert(WS::ResolveBundle(c,5927,true,defs)[0].evidence==WS::Evidence::Missing);
+        // Druid and Grenade Kit supply paired physical slots, not a shared
+        // universal NoUnderwater rule. Test actual source identity examples.
+        c={"Ranger","Staff",{},WS::Environment::Terrestrial,5,{},{}};
+        def(31869,"Ranger","Profession","","Profession_5",false,5);
+        def(31796,"Ranger","Weapon","","Weapon_1",true);def(33387,"Ranger","Weapon","","Weapon_1",false);
+        defs[31796].name=defs[33387].name="Cosmic Ray";defs[31869].bundles={33387,31796};
+        assert(WS::ResolveBundle(c,31869,true,defs)[0].UniqueId()==31796);
+        c.environment=WS::Environment::Aquatic;assert(WS::ResolveBundle(c,31869,true,defs)[0].UniqueId()==33387);
+        c.elite.reset();assert(WS::ResolveBundle(c,31869,true,defs)[0].evidence==WS::Evidence::Conditional);
+        c.elite=55;assert(WS::ResolveBundle(c,31869,true,defs)[0].evidence==WS::Evidence::Inapplicable);
+        c={"Engineer","Rifle",{},WS::Environment::Terrestrial,0,{},{}};
+        def(5805,"Engineer","Utility","","Utility",false);
+        def(5882,"Engineer","Bundle","","Weapon_1",true);def(6171,"Engineer","Bundle","","Weapon_1",false);
+        defs[5882].name=defs[6171].name="Grenade";defs[5805].bundles={5882,6171};
+        assert(WS::ResolveBundle(c,5805,true,defs)[0].UniqueId()==5882);
+        c.environment=WS::Environment::Aquatic;assert(WS::ResolveBundle(c,5805,true,defs)[0].UniqueId()==6171);
+        defs[6171].noUnderwater.reset();assert(WS::ResolveBundle(c,5805,true,defs)[0].evidence==WS::Evidence::Missing);
     }
 
     {

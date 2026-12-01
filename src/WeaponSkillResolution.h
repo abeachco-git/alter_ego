@@ -24,6 +24,8 @@ struct Definition {
     std::vector<uint32_t> bundles,transforms,traits;
     std::string name,icon;
     uint32_t specialization=0;
+    // Complete canonical tooltip evidence, only for identities requiring alias comparison.
+    std::optional<std::string> presentationSignature;
 };
 using Definitions=std::map<uint32_t,Definition>;
 struct Candidate {
@@ -49,6 +51,7 @@ using Weapons=std::map<std::string,ProfessionWeaponData>;
 // Exact reference demand, including qualified supplementary relationships.
 // Does not imply any skill is currently active or available to the account.
 std::vector<uint32_t> ReferenceIds(const Weapons& weapons,const Context& context);
+bool RequiresReferenceEquivalence(uint32_t id);
 Bar Resolve(const Weapons& weapons,const Context& context,const Definitions& definitions={});
 
 // A conditional replacement is an independent reference, never an automatic
