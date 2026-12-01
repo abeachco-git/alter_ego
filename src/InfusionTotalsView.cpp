@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "AddonShared.h"
+#include "UIControls.h"
 #include "InfusionTotalsView.h"
 #include "GW2API.h"
 #include "BuildCompareCore.h"
