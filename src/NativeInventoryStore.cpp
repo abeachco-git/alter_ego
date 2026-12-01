@@ -343,7 +343,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         const auto put=[&](const std::string& key,int64_t value){facts.emplace(key,AccountFact{data->observedUs,value,{}});};
         if(field=="masteries"){
             int64_t total=0;bool known=true;
-            for(const auto& member:data->members){if(!member.rank||*member.rank>INT64_MAX-total){known=false;break;}total+=*member.rank;}
+            // API levels are zero-based; an observed level zero means one completed tier.
+            for(const auto& member:data->members){if(!member.rank||*member.rank>=INT64_MAX-total){known=false;break;}total+=*member.rank+1;}
             if(known)put("mastery_levels",total);
         }else if(field=="mastery_points"){
             int64_t earned=0,spent=0;bool known=true;

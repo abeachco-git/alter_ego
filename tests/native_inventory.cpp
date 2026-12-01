@@ -36,6 +36,34 @@ int case_native_inventory(int,char**){
         assert(!E::StatisticsAccountScope("Bags")&&!E::StatisticsAccountScope("Wallet"));
         assert(E::InventoryPermitted({"account"},E::AccountProfile)&&!E::InventoryPermitted({"inventories"},E::AccountProfile));
         assert(E::InventorySeconds(E::AccountProfile)==E::BrowseSeconds);
+        namespace P=Cache::PrivateObservations;
+        TestSupport::ScratchDirectory fixture("ae-statistics-profile");
+        const auto root=(fixture.dir/"data").string();
+        const auto initial=P::Account("A",Json{{"id","A"},{"created","2012-08-28T00:00:00Z"},{"age",120},{"build_storage_slots",4}});
+        assert(Record(root,{"A",E::AccountProfile,"","Ready",100,100},nullptr,nullptr,nullptr,0,nullptr,nullptr,100000001,&initial));
+        const auto updated=P::Account("A",Json{{"id","A"},{"created","2012-08-28T00:00:00Z"},{"age",180}});
+        assert(Record(root,{"A",E::AccountProfile,"","Ready",101,101},nullptr,nullptr,nullptr,0,nullptr,nullptr,101000001,&updated));
+        assert(!Record(root,{"A",E::AccountProfile,"","Ready",100,100},nullptr,nullptr,nullptr,0,nullptr,nullptr,100000001,&initial));
+        assert(Record(root,{"A",E::AccountProfile,"","HTTP 503",102,0}));
+        assert(P::CaptureAccountCollection(root,"A","minis",Json::array(),101000002));
+        assert(P::CaptureAccountCollection(root,"B","minis",Json::array({10,20}),101000003));
+        assert(P::CaptureAccountProgress(root,"A","masteries",Json::parse(R"([{"id":1,"level":0},{"id":2,"level":3}])"),101000004));
+        assert(P::CaptureAccountProgress(root,"A","account_progression",Json::parse(R"([{"id":"luck","value":0}])"),101000005));
+        auto v=Read(root);
+        assert(v.accountFacts.at("A").at("age").number==180);
+        assert(v.accountFacts.at("A").at("build_storage_slots").observedUs==100000001);
+        assert(v.accountFacts.at("A").at("minis").number==0&&v.accountFacts.at("B").at("minis").number==2);
+        assert(v.accountFacts.at("A").at("mastery_levels").number==5);
+        assert(v.accountFacts.at("A").at("progression/luck").number==0);
+        assert(!v.accountFacts.at("B").count("age"));
+        const auto findProfile=[](const Projection& x){
+            return *std::find_if(x.states.begin(),x.states.end(),[](const auto& s){return s.account=="A"&&s.scope==E::AccountProfile;});
+        };
+        assert(findProfile(v).success==101&&findProfile(v).status=="HTTP 503");
+        const auto newer=Json{{"id","A"},{"created","2012-08-28T00:00:00Z"},{"age",200}};
+        assert(P::CaptureAccount(root,"A",newer,103000001));
+        v=Read(root);
+        assert(findProfile(v).success==103&&findProfile(v).status=="Ready"&&v.accountFacts.at("A").at("age").number==200);
     }
     {
         Projection p;

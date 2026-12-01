@@ -4037,7 +4037,8 @@ static void RenderStatisticsPage(){
                 }
                 const auto slots=accountStorage.find({account.id,scope});
                 const auto counts=slots==accountStorage.end()?std::make_pair(int64_t(0),int64_t(0)):slots->second.Counts();
-                if(std::string(scope)=="Bank"){profile.bank=counts.first;profile.bankFree=counts.second;profile.bankStamp=stamp;}
+                if(std::string(scope)=="Bank"){profile.bank=counts.first;profile.bankFree=counts.second;profile.bankStamp=stamp;
+                    if(profile.bank>=0&&profile.bank%NativeInventory::BankSlotsPerTab==0)profile.bankTabs=profile.bank/NativeInventory::BankSlotsPerTab;}
                 else {profile.shared=counts.first;profile.sharedFree=counts.second;profile.sharedStamp=stamp;}
             }
             if(account.permissions.count("account")||account.permissions.count("inventories"))

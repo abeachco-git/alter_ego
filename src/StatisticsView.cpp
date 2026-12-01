@@ -184,7 +184,7 @@ static void AccountTable(const std::vector<AccountRow>& accounts,const std::vect
         const auto slots=[&](const char* label,int64_t count,int64_t stamp){
             storage.push_back({label,Count(count),{},stamp});
         };
-        slots("Bank tabs",account.bank>=0&&account.bank%30==0?account.bank/30:-1,account.bankStamp);
+        slots("Bank tabs",account.bankTabs,account.bankStamp);
         slots("Bank slots",account.bank,account.bankStamp);slots("Free bank slots",account.bankFree,account.bankStamp);
         slots("Shared inventory slots",account.shared,account.sharedStamp);slots("Free shared slots",account.sharedFree,account.sharedStamp);
         slots("Legendary armory types",account.armoryTypes,account.armoryStamp);slots("Legendary armory copies",account.armoryCopies,account.armoryStamp);
