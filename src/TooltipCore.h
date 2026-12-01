@@ -9,6 +9,7 @@
 #include <cmath>
 #include <algorithm>
 #include <set>
+#include <map>
 namespace AlterEgo::TooltipCore {
 // Pure, display-only helpers. Never infer exact identities or empty slots.
 inline const char* FriendlyAttribute(const std::string& attr){
@@ -96,6 +97,97 @@ inline std::string InstalledUpgradeDescription(const std::string& raw){
         start=end+1;
     }
     return result;
+}
+// Normalize complete display lines, not substrings. Preserve conditional prose
+// and ordered tier bonuses; only identical lines from distinct source fields
+// are redundant. Keep identical rows within one source (unknown semantics).
+inline std::string TrimLine(const std::string& s){
+    const auto start=s.find_first_not_of(" \t\r");
+    return start==std::string::npos?std::string{}:s.substr(start,s.find_last_not_of(" \t\r")-start+1);
+}
+inline std::vector<ItemDefinitionLine> CompactInstalledLines(const std::vector<ItemDefinitionLine>& lines){
+    std::vector<ItemDefinitionLine> out;
+    std::map<std::string,unsigned> sources;
+    for(const auto& line:lines){
+        auto text=StripGW2Markup(line.text);
+        size_t start=0;
+        while(start<=text.size()){
+            const auto end=text.find('\n',start);
+            auto value=TrimLine(text.substr(start,end==std::string::npos?end:end-start));
+            if(!value.empty()){
+                const auto prior=sources.find(value);
+                if(prior==sources.end()||prior->second==line.part){
+                    out.push_back({line.part,value});sources.emplace(value,line.part);
+                }
+            }
+            if(end==std::string::npos)break;
+            start=end+1;
+        }
+    }
+    return out;
+}
+enum class UpgradeKind { Rune, Sigil, Infusion, Enrichment, Other };
+struct UpgradeEntry {UpgradeKind kind;uint32_t id=0;std::string name,attribute;};
+struct UpgradeGroup {UpgradeEntry entry;size_t count=1;};
+inline std::vector<UpgradeGroup> GroupUpgrades(const std::vector<UpgradeEntry>& entries){
+    std::vector<UpgradeGroup> out;
+    for(const auto& row:entries){
+        // Name-only evidence cannot establish exact identity. A flexible
+        // attribute requirement is grouped only with the identical requirement.
+        auto prior=std::find_if(out.begin(),out.end(),[&](const auto& group){
+            const auto& g=group.entry;
+            return (row.id||!row.attribute.empty())&&g.kind==row.kind&&g.id==row.id&&g.attribute==row.attribute;
+        });
+        if(prior==out.end())out.push_back({row,1});else ++prior->count;
+    }
+    return out;
+}
+template<class Json> std::optional<size_t> DefinitionInfusionSlots(const Json& details){
+    if(!details.is_object())return std::nullopt;
+    const auto slots=details.find("infusion_slots");
+    if(slots==details.end()||!slots->is_array()||slots->size()>128||
+       !std::all_of(slots->begin(),slots->end(),[](const auto& s){return s.is_object();}))return std::nullopt;
+    // An enrichment socket is not an infusion socket.
+    for(const auto& slot:*slots){
+        const auto flags=slot.find("flags");
+        if(flags!=slot.end()){
+            if(!flags->is_array())return std::nullopt;
+            for(const auto& flag:*flags)if(!flag.is_string()||flag=="Enrichment")return std::nullopt;
+        }
+    }
+    return slots->size();
+}
+// Only flat positive, explicitly displayed attribute bonuses participate in
+// the tooltip subtotal; never infer bonuses from the item name or conditional text.
+inline std::optional<std::pair<std::string,int64_t>> FlatBonus(const std::string& line){
+    if(line.size()<4||line[0]!='+')return std::nullopt;
+    const auto end=line.find(' ');if(end==std::string::npos||end<2)return std::nullopt;
+    int64_t n=0;for(size_t i=1;i<end;++i){
+        if(line[i]<'0'||line[i]>'9'||n>(std::numeric_limits<int64_t>::max()-(line[i]-'0'))/10)return std::nullopt;
+        n=n*10+(line[i]-'0');
+    }
+    if(!n)return std::nullopt;
+    const auto attr=line.substr(end+1);
+    static const std::set<std::string> allowed={"Power","Precision","Ferocity","Condition Damage","Expertise","Concentration","Healing Power","Toughness","Vitality","Agony Resistance"};
+    if(!allowed.count(attr))return std::nullopt;
+    return std::make_pair(attr,n);
+}
+inline bool AccumulateFlatBonuses(std::map<std::string,int64_t>& total,const std::vector<ItemDefinitionLine>& lines,size_t count){
+    if(!count||count>static_cast<size_t>(std::numeric_limits<int64_t>::max()))return false;
+    std::map<std::string,int64_t> per;
+    for(const auto& line:lines){
+        const auto bonus=FlatBonus(line.text);
+        // Unknown prose, conditional effects, or conflicting sources cannot
+        // establish a complete subtotal. Do not silently add conflicts.
+        if(!bonus||!per.emplace(bonus->first,bonus->second).second)return false;
+    }
+    if(per.empty())return false;
+    auto next=total;
+    for(const auto& [attr,value]:per){
+        if(value>(std::numeric_limits<int64_t>::max()-next[attr])/static_cast<int64_t>(count))return false;
+        next[attr]+=value*static_cast<int64_t>(count);
+    }
+    total=std::move(next);return true;
 }
 template<class Json> uint32_t PositiveId(const Json& value){
     if(value.is_number_unsigned()){const auto v=value.template get<uint64_t>();return v&&v<=UINT32_MAX?static_cast<uint32_t>(v):0;}
@@ -225,7 +317,7 @@ template<class Json> std::vector<ItemDefinitionLine> ItemDefinitionLines(
     }
     if(legendaryRelic)add(ItemDescription,"The API does not expose which relic effect this legendary relic is emulating.");
     else add(ItemDescription,context==ItemContext::InstalledUpgrade?InstalledUpgradeDescription(description):description);
-    return out;
+    return context==ItemContext::InstalledUpgrade?CompactInstalledLines(out):out;
 }
 // Vendor definition amount, never proof of instance sellability.
 template<class Json> std::optional<uint32_t> VendorValue(const Json& extras,bool equippedLegendary=false){

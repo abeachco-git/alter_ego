@@ -5,13 +5,18 @@
 #include <string>
 #include "imgui.h"
 #include "EntityMenuCore.h"
-namespace AlterEgo { struct ItemInfo; struct SkillInfo; struct TraitInfo; }
+#include "TooltipCore.h"
+namespace AlterEgo { struct ItemInfo; struct SkillInfo; struct TraitInfo; struct BuildGearSlot; }
 void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std::string& fallback,bool editable);
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info);
 void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment=false,bool bound=false);
 void RenderInstalledUpgradeRow(const std::string& name,const AlterEgo::ItemInfo* info);
+void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::UpgradeEntry>& entries,
+    const AlterEgo::ItemInfo* equipment=nullptr,bool showInfusionCapacity=true);
+AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id);
+void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const AlterEgo::ItemInfo* equipment);
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
-    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras);
+    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets=false);
 void RenderSkillTooltip(const AlterEgo::SkillInfo& skill,const char* role=nullptr);
 void RenderTraitTooltip(const AlterEgo::TraitInfo& trait);
 

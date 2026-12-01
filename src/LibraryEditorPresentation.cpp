@@ -2038,11 +2038,16 @@ std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& re
     const auto id="#"+std::to_string(requirement.exactId);
     return item&&!item->name.empty()?"Exact: "+item->name+" ("+id+")":"Exact: "+id+" (metadata pending)";
 }
-bool RenderInfusionPositionSelect(const std::string& label,bool selected) {
+bool RenderInfusionPositionSelect(const std::string& label,bool selected,const AlterEgo::GearEdit::InfusionPosition& requirement) {
     const float width=std::max(1.0f,ImGui::GetContentRegionAvail().x-
         AlterEgo::UI::CompactButtonWidth("X")-ImGui::GetStyle().ItemSpacing.x);
     const bool clicked=ImGui::Selectable(label.c_str(),selected,0,ImVec2(width,0));
-    if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",label.c_str());
+    if(ImGui::IsItemHovered()){
+        const auto info=requirement.attribute.empty()&&requirement.exactId?AlterEgo::GW2API::GetItemInfo(requirement.exactId):nullptr;
+        if(info&&!info->name.empty())RenderInstalledUpgradeTooltip(*info);
+        else if(!requirement.attribute.empty())AlterEgo::UI::DetailTooltip(label.c_str(),"Flexible attribute requirement; no exact item or agony resistance is assumed.");
+        else ImGui::SetTooltip("%s",label.c_str());
+    }
     return clicked;
 }
 bool RenderInfusionRemoveButton() {
@@ -2090,6 +2095,7 @@ void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requireme
             ImGui::PushID(static_cast<int>(entry.second));
             const std::string label=entry.first+" (#"+std::to_string(entry.second)+")";
             if(ImGui::Selectable(label.c_str(),requirement.exactId==entry.second))setExact(entry.second);
+            if(ImGui::IsItemHovered())if(const auto info=AlterEgo::GW2API::GetItemInfo(entry.second))RenderInstalledUpgradeTooltip(*info);
             AlterEgo::UI::EntityContext("##infusion_catalog_actions",[&]{CopyEntityMenu(entry.first,AlterEgo::LINK_ITEM,entry.second);});
             ImGui::PopID();
         }

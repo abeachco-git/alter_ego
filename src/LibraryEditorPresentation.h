@@ -54,7 +54,7 @@ bool RenderConfigureStanceBar(nlohmann::json& data,size_t env,size_t position,
 bool RenderRecordedStanceUtilityActions(nlohmann::json& data,size_t env,bool inactive,
     const std::vector<std::optional<uint32_t>>& ownerThirds);
 std::string InfusionPositionLabel(const AlterEgo::GearEdit::InfusionPosition& requirement);
-bool RenderInfusionPositionSelect(const std::string& label,bool selected);
+bool RenderInfusionPositionSelect(const std::string& label,bool selected,const AlterEgo::GearEdit::InfusionPosition& requirement);
 bool RenderInfusionRemoveButton();
 void RenderInfusionPositionPicker(AlterEgo::GearEdit::InfusionPosition requirement,
         uint32_t& exactInput,const char* query,float resultsHeight,

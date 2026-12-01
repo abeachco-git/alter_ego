@@ -12,6 +12,8 @@
 #include "CommercePriceCore.h"
 #include "SpecDescriptions.h"
 #include "CatalogPresentation.h"
+#include "IconManager.h"
+#include "GearEditCore.h"
 
 AlterEgo::EntityMenu::Entity ItemMenuEntity(const char* role,uint32_t id,const std::string& stored){
     const auto info=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
@@ -123,7 +125,7 @@ void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std:
     ImGui::EndTooltip();
 }
 static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info,unsigned parts,bool tooltip,
-    AlterEgo::TooltipCore::ItemContext context){
+    AlterEgo::TooltipCore::ItemContext context,bool groupedSockets=false){
     using namespace AlterEgo;
     using namespace TooltipCore;
     auto lines=ItemDefinitionLines(info.type,info.rarity,info.description,info.details,parts,context);
@@ -132,6 +134,7 @@ static void RenderItemDefinitionDetailsForContext(const AlterEgo::ItemInfo& info
         lines.insert(lines.end(),extra.begin(),extra.end());
     }
     for(const auto& line:lines){
+        if(groupedSockets&&line.part==ItemUtility&&line.text.rfind("Definition infusion slots:",0)==0)continue;
         const auto text=PlainItemDescription(line.text);
         if(text.empty())continue;
         const auto color=line.part==ItemAttributes?ImVec4(.4f,.9f,.4f,1.f):
@@ -188,9 +191,95 @@ void RenderInstalledUpgradeRow(const std::string& name,const AlterEgo::ItemInfo*
     if(info)RenderInstalledUpgradeDetails(*info);
     ImGui::Unindent(12.f);
 }
+// Upgrade artwork is strictly cache-only; hover does not request metadata or art.
+static void UpgradeIcon(uint32_t id){
+    if(!id)return;
+    const auto* icon=AlterEgo::IconManager::GetIcon(id);
+    if(icon&&icon->Resource){const float size=1.55f*ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(size,size));ImGui::SameLine();}
+}
+AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id){
+    using K=AlterEgo::TooltipCore::UpgradeKind;
+    const auto info=AlterEgo::GW2API::GetItemInfo(id);
+    if(info&&info->details.is_object()){
+        const auto type=info->details.find("type");
+        if(type!=info->details.end()&&type->is_string()){
+            if(*type=="Rune")return K::Rune;
+            if(*type=="Sigil")return K::Sigil;
+            if(*type=="Enrichment")return K::Enrichment;
+            if(*type=="Infusion")return K::Infusion;
+        }
+    }
+    return K::Other;
+}
+void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::UpgradeEntry>& entries,
+    const AlterEgo::ItemInfo* equipment,bool showInfusionCapacity){
+    using namespace AlterEgo;
+    using namespace TooltipCore;
+    using K=UpgradeKind;
+    const auto groups=GroupUpgrades(entries);
+    const auto slots=equipment&&showInfusionCapacity?DefinitionInfusionSlots(equipment->details):std::nullopt;
+    const std::pair<K,const char*> sections[]={{K::Rune,"Runes"},{K::Sigil,"Sigils"},{K::Infusion,"Infusions"},{K::Enrichment,"Enrichment"},{K::Other,"Upgrades"}};
+    for(const auto& [kind,heading]:sections){
+        size_t count=0;for(const auto& group:groups)if(group.entry.kind==kind)count+=group.count;
+        if(!count&&!(kind==K::Infusion&&slots&&*slots))continue;
+        ImGui::Separator();
+        std::string label=heading;
+        if(kind==K::Infusion){
+            label+=" ("+std::to_string(count);
+            if(slots)label+=" / "+std::to_string(*slots)+" definition slots";
+            else label+=" recorded";
+            label+=")";
+        }
+        UI::TooltipLine(label.c_str(),UI::TooltipBody);
+        ImGui::Indent(8.f);
+        std::map<std::string,int64_t> total;
+        bool complete=true;
+        for(const auto& group:groups){
+            const auto& entry=group.entry;if(entry.kind!=kind)continue;
+            const auto info=entry.id&&entry.attribute.empty()?GW2API::GetItemInfo(entry.id):nullptr;
+            auto name=EntityName(info?info->name:std::string{},entry.name);
+            if(!entry.attribute.empty())name=std::string("Attribute requirement: ")+FriendlyAttribute(entry.attribute);
+            else if(name.empty())name=entry.id?"Item #"+std::to_string(entry.id)+" (details unavailable)":"Unresolved upgrade";
+            if(group.count>1)name=std::to_string(group.count)+"x "+name;
+            UpgradeIcon(entry.attribute.empty()?entry.id:0);
+            ImGui::BeginGroup();
+            UI::TooltipLine(name.c_str(),ImVec4(.4f,.7f,.9f,1.f));
+            if(info){
+                const auto lines=ItemDefinitionLines(info->type,info->rarity,info->description,info->details,ItemAttributes|ItemEffects|ItemDescription,ItemContext::InstalledUpgrade);
+                for(const auto& line:lines){
+                    const auto color=line.part==ItemAttributes?ImVec4(.4f,.9f,.4f,1.f):line.part==ItemEffects?ImVec4(.4f,.7f,.9f,1.f):ImVec4(.6f,.8f,.6f,1.f);
+                    const auto text=line.text+(group.count>1&&FlatBonus(line.text)?" each":"");
+                    UI::TooltipLine(text.c_str(),color);
+                }
+                if(kind==K::Infusion&&!AccumulateFlatBonuses(total,lines,group.count))complete=false;
+            }else complete=false;
+            ImGui::EndGroup();
+        }
+        if(kind==K::Infusion&&count>1&&complete&&!total.empty()){
+            ImGui::Spacing();UI::TooltipLine("Listed infusion total",UI::TooltipBody);
+            for(const auto& [attr,value]:total)UI::TooltipLine(("+"+std::to_string(value)+" "+attr).c_str(),ImVec4(.4f,.9f,.4f,1.f));
+        }
+        ImGui::Unindent(8.f);
+    }
+}
+void RenderSavedGearUpgradeGroups(const AlterEgo::BuildGearSlot& gear,const AlterEgo::ItemInfo* equipment){
+    using namespace AlterEgo;
+    using namespace TooltipCore;
+    using K=UpgradeKind;
+    std::vector<UpgradeEntry> entries;
+    const auto add=[&](K kind,uint32_t id,const std::string& name){if(id||!name.empty())entries.push_back({kind,id,name,{}});};
+    add(K::Rune,gear.rune_id,gear.rune);add(K::Sigil,gear.sigil_id,gear.sigil);add(K::Sigil,gear.sigil2_id,gear.sigil2);
+    for(size_t i=0;i<GearEdit::InfusionPositionCount(gear);++i){
+        const auto req=GearEdit::InfusionPositionAt(gear,i);
+        if(req.exactId||!req.attribute.empty())entries.push_back({K::Infusion,req.exactId,{},req.attribute});
+    }
+    if(!gear.infusion.empty()&&GearEdit::InfusionPositionCount(gear)==0)
+        entries.push_back({K::Infusion,0,gear.infusion,{}});
+    RenderInstalledUpgradeGroups(entries,equipment,gear.slot!="Amulet");
+}
 // Shared equipment body; adapters supply only their own verified facts.
 void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
-    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras){
+    const std::function<void()>& stats,const std::function<void()>& upgrades,const std::function<void()>& extras,bool groupedSockets){
     using namespace AlterEgo::TooltipCore;
     if(info){
         AlterEgo::UI::TooltipLine(info->rarity.c_str(),GetRarityColor(info->rarity));
@@ -203,7 +292,7 @@ void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
         ImGui::Spacing();
         const auto context=info->type=="UpgradeComponent"||info->type=="Relic"?
             ItemContext::InstalledUpgrade:ItemContext::Standalone;
-        RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context);
+        RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context,groupedSockets);
     }
     extras();
     if(info)RenderItemPriceFooter(*info,true,bound);

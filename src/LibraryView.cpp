@@ -1949,7 +1949,7 @@ static void RenderGearCustomizeDialog() {
                     });
                 ImGui::EndPopup();
             }
-            if(relicHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(editBuild->relic_id))RenderItemDefinitionTooltip(*info);
+            if(relicHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(editBuild->relic_id))RenderInstalledUpgradeTooltip(*info);
         } else {
             if(RenderGearIdentityCard("##statArea",GearStatFieldLabel(gs.stat_id,gs.stat_name),0,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==0)){
                 AlterEgo::LibraryRuntime::Draft().gearSelectorTab=0;memset(AlterEgo::LibraryRuntime::Draft().gearStatSearch,0,sizeof(AlterEgo::LibraryRuntime::Draft().gearStatSearch));
@@ -2051,7 +2051,7 @@ static void RenderGearCustomizeDialog() {
                         });
                     ImGui::EndPopup();
                 }
-                if(upgradeHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(upgradeId))RenderItemDefinitionTooltip(*info);
+                if(upgradeHovered)if(auto info=AlterEgo::GW2API::GetItemInfo(upgradeId))RenderInstalledUpgradeTooltip(*info);
                 ImGui::PopID();
             }
         }
@@ -2069,7 +2069,7 @@ static void RenderGearCustomizeDialog() {
                 const auto item=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
                 const auto label="Slot "+std::to_string(i+1)+": "+InfusionPositionLabel(req);
                 ImGui::PushID(static_cast<int>(i));
-                if(RenderInfusionPositionSelect(label,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3&&AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex==static_cast<int>(i))){
+                if(RenderInfusionPositionSelect(label,AlterEgo::LibraryRuntime::Draft().gearSelectorTab==3&&AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex==static_cast<int>(i),req)){
                     AlterEgo::LibraryRuntime::Draft().gearSelectorTab = 3;
                     AlterEgo::LibraryRuntime::Draft().gearEditingInfusionIndex = static_cast<int>(i);
                     AlterEgo::LibraryRuntime::Draft().gearExactInfusionId = id;
@@ -2708,20 +2708,6 @@ void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool edita
             textCol, initial);
     }
 
-    // Compact infusion count badge; hover over the gear icon for item names.
-    if (infusionCount > 0) {
-        std::string marker = "Inf " + std::to_string(infusionCount);
-        ImVec2 ts = ImGui::CalcTextSize(marker.c_str());
-        ImVec2 badgePos(pos.x + iconSz - ts.x - 5.0f,
-                        pos.y + iconSz - ts.y - 3.0f);
-        ImDrawList* badgeDraw = ImGui::GetWindowDrawList();
-        badgeDraw->AddRectFilled(
-            ImVec2(badgePos.x - 3.0f, badgePos.y - 1.0f),
-            ImVec2(pos.x + iconSz - 1.0f, pos.y + iconSz - 1.0f),
-            IM_COL32(22, 27, 34, 235), 2.0f);
-        badgeDraw->AddText(badgePos, IM_COL32(160, 225, 255, 255), marker.c_str());
-    }
-
     // Text is wrapped by the same responsive helper as live equipment.
     const bool isRelicSlot = strcmp(slot,"Relic")==0;
 
@@ -2814,25 +2800,8 @@ void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool edita
                 RenderSelectedItemStatDetails(it->second.item_id,it->second.stat_id);
             }
         },[&]{
-            if(!gearSlot)return;
-            const bool hasUpgrade=gearSlot->rune_id||gearSlot->sigil_id||gearSlot->sigil2_id||
-                !gearSlot->rune.empty()||!gearSlot->sigil.empty()||!gearSlot->sigil2.empty()||infusionCount;
-            if(hasUpgrade)ImGui::Separator();
-            const auto upgrade=[](const char* fallback,uint32_t id,const std::string& stored){
-                if(!id&&stored.empty())return;
-                const auto info=AlterEgo::GW2API::GetItemInfo(id);
-                const auto name=AlterEgo::TooltipCore::EntityName(info?info->name:std::string{},stored);
-                RenderInstalledUpgradeRow(name.empty()?fallback:name,info.get());
-            };
-            upgrade("Rune details unavailable",gearSlot->rune_id,gearSlot->rune);
-            upgrade("Sigil details unavailable",gearSlot->sigil_id,gearSlot->sigil);
-            upgrade("Second sigil details unavailable",gearSlot->sigil2_id,gearSlot->sigil2);
-            for(size_t i=0;i<AlterEgo::GearEdit::InfusionPositionCount(*gearSlot);++i){
-                const auto req=AlterEgo::GearEdit::InfusionPositionAt(*gearSlot,i);
-                if(!req.attribute.empty())RenderInstalledUpgradeRow(std::string("Infusion: ")+InfusionAttributeLabel(req.attribute),nullptr);
-                else if(req.exactId)upgrade("Infusion details unavailable",req.exactId,{});
-            }
-        },[]{});
+            if(gearSlot)RenderSavedGearUpgradeGroups(*gearSlot,cachedItem.get());
+        },[]{},true);
         ImGui::EndTooltip();
     } else if (hovered) {
         ImGui::BeginTooltip();

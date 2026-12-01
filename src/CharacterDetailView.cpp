@@ -309,7 +309,6 @@ static void RenderEquipmentContextActions(const AlterEgo::Character& ch,const Al
 static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::EquipmentItem* eq, const char* slotName,
         const Actions& actions,const AlterEgo::UI::EquipmentText* row=nullptr) {
     ImGui::PushID(slotName);
-    const auto iconPos=ImGui::GetCursorScreenPos();
 
     if (!eq || eq->id == 0) {
         // Empty slot
@@ -377,25 +376,6 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
         }
         if(row)row->HitTarget("##equipment_row",false);
 
-        // Same infusion-count badge as the saved Build Library gear view.
-        // This is display-only; all equipment comparison remains separate.
-        size_t infusionCount = 0;
-        for (uint32_t id : eq->infusions)
-            if (id != 0) ++infusionCount;
-        if (infusionCount > 0) {
-            const std::string marker = "Inf " + std::to_string(infusionCount);
-            const ImVec2 ts = ImGui::CalcTextSize(marker.c_str());
-            const ImVec2 pos = iconPos;
-            const ImVec2 badgePos(pos.x + ICON_SIZE - ts.x - 5.0f,
-                                  pos.y + ICON_SIZE - ts.y - 3.0f);
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(
-                ImVec2(badgePos.x - 3.0f, badgePos.y - 1.0f),
-                ImVec2(pos.x + ICON_SIZE - 1.0f, pos.y + ICON_SIZE - 1.0f),
-                IM_COL32(22, 27, 34, 235), 2.0f);
-            dl->AddText(badgePos, IM_COL32(160, 225, 255, 255), marker.c_str());
-        }
-
         // Tooltip
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
@@ -441,15 +421,11 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             }
 
             },[&]{
-            if(infusionCount||std::any_of(eq->upgrades.begin(),eq->upgrades.end(),[](uint32_t id){return id!=0;}))ImGui::Separator();
-            for(auto id:eq->upgrades)if(id){
-                const auto info=AlterEgo::GW2API::GetItemInfo(id);
-                RenderInstalledUpgradeRow(info&&!info->name.empty()?info->name:"Upgrade details unavailable",info.get());
-            }
-            for(auto id:eq->infusions)if(id){
-                const auto info=AlterEgo::GW2API::GetItemInfo(id);
-                RenderInstalledUpgradeRow(info&&!info->name.empty()?info->name:"Infusion details unavailable",info.get());
-            }
+            using namespace AlterEgo::TooltipCore;
+            std::vector<UpgradeEntry> entries;
+            for(auto id:eq->upgrades)if(id)entries.push_back({CachedUpgradeKind(id),id,{},{}});
+            for(auto id:eq->infusions)if(id)entries.push_back({UpgradeKind::Infusion,id,{},{}});
+            RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0);
             },[&]{
             // Transmuted skin — show original item name (the item before reskin)
             if (skin_info && item_info && skin_info->name != item_info->name) {
@@ -492,7 +468,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                 }
             }
 
-            });
+            },true);
             ImGui::EndGroup();
             ImGui::EndTooltip();
         }

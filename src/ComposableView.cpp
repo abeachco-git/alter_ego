@@ -1002,7 +1002,7 @@ static void ComponentNativeInfusionSlots(ComponentJson& part,ComponentJson& data
         const auto req=InfusionPositionAt(value,i);
         const auto label="Slot "+std::to_string(i+1)+": "+InfusionPositionLabel(req);
         const auto key="infusion:"+std::to_string(i);
-        const bool clicked=RenderInfusionPositionSelect(label,panel&&panel->active==key);
+        const bool clicked=RenderInfusionPositionSelect(label,panel&&panel->active==key,req);
         if(panel){
             const bool newSelection=panel->active.empty()||clicked;
             if(panel->Select(key,clicked)){
@@ -1157,7 +1157,7 @@ static void ComponentNativeCatalogChoice(ComponentJson& item,const char* idField
         RenderComponentCatalogPicker(item,idField,nameField,family,query,popup);
     };
     if(!RenderComponentChoiceField("##catalog",idField,shown,selectedId,session.ComponentCatalogSearch,panel,draw,true)){
-        if(info&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*info);
+        if(info&&ImGui::IsItemHovered())RenderInstalledUpgradeTooltip(*info);
         if(ImGui::BeginPopupContextItem("##native_upgrade_context")){
             RenderComponentCatalogContext(item,idField,nameField,family,bulk);
             ImGui::EndPopup();
