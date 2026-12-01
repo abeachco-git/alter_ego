@@ -8,7 +8,7 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved — Package A: canonical weapon skill resolution**
 
-- [ ] Preserve exact candidate groups in the canonical profession projection and stop selecting conflicting IDs by source order. Initial implementation covers the existing typed source qualifiers, deterministic duplicate handling, compatibility scalars, metadata demand and SQLite restoration; exact-commit verification and delivery remain outstanding.
+- [ ] Preserve exact candidate groups in the canonical profession projection and stop selecting conflicting IDs by source order. Initial implementation covers the existing typed source qualifiers, deterministic duplicate handling, compatibility scalars, metadata demand and SQLite restoration; exact-commit native, sanitizer, SQLite, seed and Windows #1220 verification and independently checked DLL delivered.
 - [ ] Qualify the schema-pinned ArenaNet profession/skill/specialization/trait sources for all nine professions, including terrestrial/aquatic spear ambiguity, specialization-dependent replacement identities, Weaver dual attacks, conditional bars and Weaponmaster Training. Complete canonical contextual resolver, runtime adapters, any justified persistence/seed changes, and native/seed/Windows verification. Do not infer eligibility or combat state from specialization provenance or source order. Package B presentation redesign remains unapproved.
 
 **Approved remaining work — presentation and compatibility**

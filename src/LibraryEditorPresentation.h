@@ -75,6 +75,7 @@ void EndGearCustomizeColumns();
 void RenderBuildGearSlot(AlterEgo::SavedBuild& build,const char* slot,bool editable,
         const ComponentGearCardActions* component=nullptr);
 std::array<std::string,4> SavedWeaponTypes(const AlterEgo::SavedBuild& build);
+std::array<std::string,6> SavedWeaponReferenceTypes(const AlterEgo::SavedBuild& build);
 void RenderGearStatChoices(const char* filter,
     uint32_t current,bool cards,const std::function<void(uint32_t,const std::string&)>& choose);
 void RenderSkillEditorBar(

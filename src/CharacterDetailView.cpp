@@ -789,8 +789,8 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
             RenderSectionHeader(label,AlterEgo::UI::SectionGold);
             if(kind>=0){ImGui::PushID(label);RenderLiveComponentSaveMenu(ch,tab,kind,"##save_live_section",actions);ImGui::PopID();}
         },AlterEgo::UI::AllEquipmentSections,[&]{
-            std::array<std::string,4> types;
-            constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2"};
+            std::array<std::string,6> types;
+            constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2","WeaponAquaticA","WeaponAquaticB"};
             for(size_t i=0;i<types.size();++i){
                 const auto* eq=FindEquipment(ch,slots[i],tab);
                 if(!eq||!eq->id)continue;
@@ -798,7 +798,16 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
                 if(info&&info->details.is_object()&&info->details.contains("type")&&info->details["type"].is_string())
                     types[i]=info->details["type"].get<std::string>();
             }
-            actions.weaponSkills(ch.profession,types);
+            // Equipment tabs do not establish their own specialization. Only
+            // the active equipment tab can use the positively active build.
+            std::optional<uint32_t> elite;
+            if(tab==ch.active_equipment_tab){
+                const AlterEgo::BuildTemplate* active=nullptr;bool multiple=false;
+                for(const auto& build:ch.build_tabs)if(build.is_active){if(active)multiple=true;active=&build;}
+                if(active&&!multiple&&active->profession==ch.profession)elite=AlterEgo::GW2API::QualifiedEliteId(ch.profession,
+                    {active->specializations[0].spec_id,active->specializations[1].spec_id,active->specializations[2].spec_id});
+            }
+            actions.weaponSkills(ch.profession,types,elite);
         });
     RenderLiveInfusionTotals(ch, tab, [&]() {
         RenderLiveComponentSaveMenu(ch, tab, 8, "##save_live_infusions",actions);

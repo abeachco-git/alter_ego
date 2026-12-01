@@ -91,6 +91,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "CompletionTheme.h"
 #include "EquipmentTabCore.h"
 #include "EquipmentChoiceCore.h"
+#include "WeaponSkillResolution.h"
 #include "GearEditCore.h"
 #include "ComponentGearEditCore.h"
 #include "SkillEditCore.h"
@@ -2345,73 +2346,6 @@ void RenderGearPickerList(const char* id,const std::function<void()>& draw,ImVec
     draw();
     ImGui::EndChild();
 }
-// Extract the existing terrestrial reference resolution without changing
-// palette selection (Fire by default for Elementalist; Thief dual wield).
-static void ResolveWeaponSkillReference(const std::string& profession,
-        const std::string& mhType,const std::string& ohType,
-        std::vector<uint32_t>& outSkills,std::string& outLabel){
-    outSkills.clear();outLabel.clear();
-    const auto profWeapons=AlterEgo::GW2API::GetProfessionWeapons(profession);
-    if(!profWeapons)return;
-    // Mainhand skills (1-3, or 1-5 for two-handed)
-    if (!mhType.empty()) {
-        auto wit = profWeapons->find(mhType);
-        if (wit != profWeapons->end()) {
-            const auto& wd = wit->second;
-            int count = wd.two_handed ? 5 : 3;
-
-            // Check for attunement skills (Elementalist) — use Fire by default
-            if (!wd.attunement_skills.empty()) {
-                auto attIt = wd.attunement_skills.find("Fire");
-                if (attIt == wd.attunement_skills.end())
-                    attIt = wd.attunement_skills.begin(); // fallback to first
-                for (int i = 0; i < count; i++) {
-                    outSkills.push_back(attIt->second[i]);
-                }
-            } else {
-                for (int i = 0; i < count; i++) {
-                    outSkills.push_back(wd.skills[i]);
-                }
-            }
-
-            // Thief dual wield: replace Weapon_3 if offhand-specific variant exists
-            if (!wd.dual_wield.empty() && !ohType.empty() && count >= 3) {
-                auto dwIt = wd.dual_wield.find(ohType);
-                if (dwIt != wd.dual_wield.end()) {
-                    outSkills[2] = dwIt->second;
-                }
-            }
-
-            outLabel = WeaponDisplayName(mhType);
-            if (wd.two_handed) { return; } // two-handed uses all 5 slots
-        }
-    }
-
-    // Offhand skills (4-5)
-    if (!ohType.empty()) {
-        auto wit = profWeapons->find(ohType);
-        if (wit != profWeapons->end()) {
-            const auto& wd = wit->second;
-            // Pad to 3 if mainhand didn't fill
-            while (outSkills.size() < 3) outSkills.push_back(0);
-
-            // Check for attunement skills (Elementalist offhand)
-            if (!wd.attunement_skills.empty()) {
-                auto attIt = wd.attunement_skills.find("Fire");
-                if (attIt == wd.attunement_skills.end())
-                    attIt = wd.attunement_skills.begin();
-                outSkills.push_back(attIt->second[3]);
-                outSkills.push_back(attIt->second[4]);
-            } else {
-                outSkills.push_back(wd.skills[3]);
-                outSkills.push_back(wd.skills[4]);
-            }
-
-            if (!outLabel.empty()) outLabel += " / ";
-            outLabel += WeaponDisplayName(ohType);
-        }
-    }
-}
 std::array<std::string,4> SavedWeaponTypes(const AlterEgo::SavedBuild& build){
     std::array<std::string,4> types;
     constexpr const char* slots[]={"WeaponA1","WeaponA2","WeaponB1","WeaponB2"};
@@ -2421,46 +2355,70 @@ std::array<std::string,4> SavedWeaponTypes(const AlterEgo::SavedBuild& build){
     }
     return types;
 }
-void RenderWeaponSkillSection(const std::string& profession, const std::array<std::string,4>& types){
-    if(profession.empty()||std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();}))return;
-    std::array<std::vector<uint32_t>,2> skills;
-    std::array<std::string,2> labels;
-    std::vector<uint32_t> demand;
+std::array<std::string,6> SavedWeaponReferenceTypes(const AlterEgo::SavedBuild& build){
+    const auto land=SavedWeaponTypes(build);
+    std::array<std::string,6> types{land[0],land[1],land[2],land[3],{},{}};
     for(size_t i=0;i<2;++i){
-        ResolveWeaponSkillReference(profession,types[2*i],types[2*i+1],skills[i],labels[i]);
-        for(auto id:skills[i])if(id)demand.push_back(id);
+        auto it=build.gear.find(i?"WeaponAquaticB":"WeaponAquaticA");
+        if(it==build.gear.end())it=build.gear.find(i?"AquaticB":"AquaticA");
+        if(it!=build.gear.end())types[4+i]=it->second.weapon_type;
     }
+    return types;
+}
+void RenderWeaponSkillSection(const std::string& profession,const std::array<std::string,6>& types,std::optional<uint32_t> elite){
+    namespace WS=AlterEgo::WeaponSkills;
+    if(profession.empty()||std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();}))return;
+    const auto weapons=AlterEgo::GW2API::GetProfessionWeapons(profession);
+    if(!weapons)AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
+    const WS::Weapons empty;
+    std::array<WS::Bar,4> bars;
+    std::array<std::string,4> labels;
+    std::vector<uint32_t> demand;
+    for(size_t i=0;i<bars.size();++i){
+        const auto mh=types[i<2?2*i:i+2];
+        const auto oh=i<2?types[2*i+1]:std::string{};
+        if(mh.empty()&&oh.empty())continue;
+        WS::Context context{profession,mh,oh,i<2?WS::Environment::Terrestrial:WS::Environment::Aquatic,elite,{},{}};
+        // Preserve the old explicitly labelled example, not an observed combat state.
+        if(profession=="Elementalist")context.primaryAttunement=context.secondaryAttunement="Fire";
+        bars[i]=WS::Resolve(weapons?*weapons:empty,context);
+        if(!mh.empty())labels[i]=WeaponDisplayName(mh);
+        if(!oh.empty()){if(!labels[i].empty())labels[i]+=" / ";labels[i]+=WeaponDisplayName(oh);}
+        for(const auto& slot:bars[i])for(const auto& candidate:slot.candidates)if(candidate.id)demand.push_back(candidate.id);
+    }
+    std::sort(demand.begin(),demand.end());demand.erase(std::unique(demand.begin(),demand.end()),demand.end());
     if(!demand.empty())AlterEgo::GW2API::FetchSkillDetailsAsync(demand);
-    // Keep native per-window expansion storage and the previous tree ID.
     const char* disclosureId="Weapon Skills##reference";
     auto* storage=ImGui::GetStateStorage();
     const ImGuiID key=ImGui::GetID(disclosureId);
     bool expanded=storage->GetBool(key,false);
     if(AlterEgo::UI::DisclosureHeading(disclosureId,expanded,"Weapon Skills")){
-        expanded=!expanded;
-        storage->SetBool(key,expanded);
+        expanded=!expanded;storage->SetBool(key,expanded);
     }
     if(expanded){
-        ImGui::PushID(disclosureId);
-        ImGui::Indent();
-        if(profession=="Elementalist")ImGui::TextDisabled("Fire attunement when available.");
+        ImGui::PushID(disclosureId);ImGui::Indent();
+        if(profession=="Elementalist")ImGui::TextDisabled("Fire / Fire reference only; not live attunement.");
         if(demand.empty())ImGui::TextDisabled("Weapon skill reference unavailable.");
-        for(size_t set=0;set<2;++set){
-            if(skills[set].empty())continue;
+        constexpr const char* setNames[]={"Set I","Set II","Aquatic A","Aquatic B"};
+        for(size_t set=0;set<bars.size();++set){
+            if(labels[set].empty())continue;
             ImGui::PushID(static_cast<int>(set));
-            ImGui::TextColored(AlterEgo::UI::SectionGold,"Set %s - %s",set?"II":"I",labels[set].c_str());
+            ImGui::TextColored(AlterEgo::UI::SectionGold,"%s - %s",setNames[set],labels[set].c_str());
             const auto columns=AlterEgo::SkillEdit::IconColumns(ImGui::GetContentRegionAvail().x,
-                ICON_SIZE,ImGui::GetStyle().ItemSpacing.x,static_cast<int>(skills[set].size()));
-            for(size_t i=0;i<skills[set].size();++i){
+                ICON_SIZE,ImGui::GetStyle().ItemSpacing.x,5);
+            for(size_t i=0;i<5;++i){
                 if(i%columns)ImGui::SameLine();
                 ImGui::PushID(static_cast<int>(i));
-                RenderSkillIcon(skills[set][i],ICON_SIZE);
+                const auto& slot=bars[set][i];
+                RenderSkillIcon(slot.UniqueId(),ICON_SIZE);
+                if(ImGui::IsItemHovered()&&(slot.evidence==WS::Evidence::Ambiguous||slot.evidence==WS::Evidence::Conditional||slot.evidence==WS::Evidence::Missing))
+                    ImGui::SetTooltip("%s",slot.evidence==WS::Evidence::Ambiguous?"Conflicting reference identities":
+                        slot.evidence==WS::Evidence::Conditional?"Multiple contextual variants":"Reference context or metadata incomplete");
                 ImGui::PopID();
             }
             ImGui::PopID();
         }
-        ImGui::Unindent();
-        ImGui::PopID();
+        ImGui::Unindent();ImGui::PopID();
     }
 }
 

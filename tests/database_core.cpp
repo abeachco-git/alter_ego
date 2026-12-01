@@ -12,6 +12,7 @@
 #include "../src/AchievementCatalogCache.h"
 #include "../src/ReferenceObservation.h"
 #include "../src/ProfessionMetadataCore.h"
+#include "../src/WeaponSkillResolution.h"
 #include "../src/ItemMetadataOwner.h"
 #include "../src/PublicCurrencyOwner.h"
 #include <thread>
@@ -361,6 +362,46 @@ int case_database_core(int, char**) {
             assert(restored->weapons.at("Dagger").attunement_skills.at("Fire")[0]==0);
         }
         std::filesystem::remove_all(root);
+    }
+
+    {
+        namespace WS=AlterEgo::WeaponSkills;
+        WS::Weapons weapons;
+        auto& sword=weapons["Sword"];sword.mainhand=true;sword.specialization=57;
+        sword.slot_candidates[{"","",0}]={43476};
+        sword.slot_candidates[{"","",1}]={44110,71121};
+        sword.slot_candidates[{"","",2}]={40160};
+        auto& pistol=weapons["Pistol"];pistol.offhand=true;
+        pistol.slot_candidates[{"","",3}]={100};pistol.slot_candidates[{"","",4}]={101};
+        WS::Context context{"Engineer","Sword","Pistol",WS::Environment::Terrestrial,57,{},{}};
+        auto bar=WS::Resolve(weapons,context);
+        assert(bar[1].UniqueId()==44110&&bar[2].UniqueId()==40160&&bar[3].UniqueId()==100);
+        context.elite=0;bar=WS::Resolve(weapons,context);
+        assert(bar[1].UniqueId()==71121&&bar[2].UniqueId()==69565);
+        context.elite.reset();bar=WS::Resolve(weapons,context);
+        assert(bar[1].evidence==WS::Evidence::Conditional&&bar[1].candidates.size()==2&&!bar[1].UniqueId());
+        sword.slot_candidates[{"","",1}].insert(999);
+        assert(WS::Resolve(weapons,context)[1].evidence==WS::Evidence::Ambiguous);
+        auto& spear=weapons["Harpoon"];spear.two_handed=true;
+        spear.slot_candidates[{"","",0}]={72922,12553};spear.slot_candidates[{"","",1}]={700,701};
+        context={"Ranger","Spear",{},WS::Environment::Terrestrial,std::nullopt,{},{}};
+        bar=WS::Resolve(weapons,context);assert(bar[0].UniqueId()==72922&&bar[1].evidence==WS::Evidence::Ambiguous);
+        context.environment=WS::Environment::Aquatic;
+        assert(WS::Resolve(weapons,context)[0].UniqueId()==12553);
+        context={"Thief","Sword","Pistol",WS::Environment::Terrestrial,0,{},{}};
+        sword.slot_candidates[{"","",2}]={500};sword.slot_candidates[{"","Pistol",2}]={501};
+        assert(WS::Resolve(weapons,context)[2].UniqueId()==501);
+        context.offhand.clear();bar=WS::Resolve(weapons,context);
+        assert(bar[2].UniqueId()==500&&bar[3].evidence==WS::Evidence::Inapplicable);
+        auto& dagger=weapons["Dagger"];dagger.mainhand=true;dagger.offhand=true;
+        dagger.slot_candidates[{"Fire","",0}]={600};dagger.slot_candidates[{"Water","",0}]={601};
+        dagger.slot_candidates[{"Fire","",2}]={602};dagger.slot_candidates[{"Water","",3}]={603};
+        context={"Elementalist","Dagger","Dagger",WS::Environment::Terrestrial,56,"Fire","Water"};
+        bar=WS::Resolve(weapons,context);
+        assert(bar[0].UniqueId()==600&&bar[2].evidence==WS::Evidence::Missing&&bar[3].UniqueId()==603);
+        context.elite=0;context.primaryAttunement.clear();context.secondaryAttunement.clear();
+        assert(WS::Resolve(weapons,context)[0].evidence==WS::Evidence::Conditional);
+        context.profession.clear();assert(WS::Resolve(weapons,context)[0].evidence==WS::Evidence::Inapplicable);
     }
 
     {

@@ -694,7 +694,7 @@ static void RenderComponentGearCards(const std::string& kind,const ComponentJson
     },[](const char* title,int){RenderSectionHeader(title,AlterEgo::UI::SectionGold);},AlterEgo::EquipmentChoice::ComponentSections(kind),[&]{
         // Weapons are normally profession-neutral standalone components.
         // Only an explicit caller context permits the derived preview.
-        if(kind=="weapons"&&!profession.empty())RenderWeaponSkillSection(profession,SavedWeaponTypes(build));
+        if((kind=="weapons"||kind=="aquatic")&&!profession.empty())RenderWeaponSkillSection(profession,SavedWeaponReferenceTypes(build));
     });
 }
 

@@ -14,6 +14,7 @@ add_library(ae_data_core STATIC
     "${AE_DATA_ROOT}/src/AdditionalCatalogStore.cpp"
     "${AE_DATA_ROOT}/src/ReferenceMetadataCache.cpp"
     "${AE_DATA_ROOT}/src/ReferenceObservation.cpp"
+    "${AE_DATA_ROOT}/src/WeaponSkillResolution.cpp"
     "${AE_DATA_ROOT}/src/PublicCatalogCache.cpp"
     "${AE_DATA_ROOT}/src/AchievementDefinitionCore.cpp"
     "${AE_DATA_ROOT}/src/AchievementCatalogCache.cpp"

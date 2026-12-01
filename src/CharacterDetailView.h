@@ -18,7 +18,7 @@ struct Actions {
     void (*equipmentChanged)();
     bool (*canPreview)();
     void (*preview)(const std::string&);
-    void (*weaponSkills)(const std::string&,const std::array<std::string,4>&);
+    void (*weaponSkills)(const std::string&,const std::array<std::string,6>&,std::optional<uint32_t>);
     std::string (*buildLink)(const BuildTemplate&);
     void (*specializations)(const BuildTemplate&);
     void (*companions)(const BuildTemplate&);

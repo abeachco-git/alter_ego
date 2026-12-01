@@ -222,7 +222,7 @@ int GetRetrievedEquipmentTabCount(const AlterEgo::Character& ch) {
 
 void OpenSaveLiveBuildDialog(const AlterEgo::Character& ch, const AlterEgo::BuildTemplate& bt, int equipmentTab, int componentKind);
 // Shared reference preview; callers supply only observed/configured types.
-void RenderWeaponSkillSection(const std::string& profession, const std::array<std::string,4>& types);
+// The shared declaration is in LibraryView.h.
 
 bool DecodeBuildLink(const std::string& link, const std::string& name, AlterEgo::GameMode mode, AlterEgo::SavedBuild& out);
 
@@ -2829,7 +2829,8 @@ static void RenderBuildGearPanel(AlterEgo::SavedBuild& build,bool editable) {
         [](const char* label,int){RenderSectionHeader(label,AlterEgo::UI::SectionGold);},
         AlterEgo::UI::AllEquipmentSections,[&]{
             const auto types=SavedWeaponTypes(build);
-            RenderWeaponSkillSection(build.profession,types);
+            RenderWeaponSkillSection(build.profession,SavedWeaponReferenceTypes(build),AlterEgo::GW2API::QualifiedEliteId(build.profession,
+                {build.specializations[0].spec_id,build.specializations[1].spec_id,build.specializations[2].spec_id}));
             if(std::none_of(types.begin(),types.end(),[](const auto& t){return !t.empty();})&&!build.weapons.empty()){
                 std::string names;
                 for(auto id:build.weapons){
