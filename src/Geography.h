@@ -71,7 +71,7 @@ void Acquire(Fetch fetch,Clock clock,Checkpoint checkpoint,Consume consume,
             },[](const Json& row){return row;});
             if(!normalized.complete)stable=false;
             for(const auto& row:normalized.rows){
-                Scope scope{kind,row.at("id").get<int64_t>(),0};
+                Scope scope{kind,row.at("id").template get<int64_t>(),0};
                 consume(scope,row,stamp);
                 onRow(scope,row);
             }
