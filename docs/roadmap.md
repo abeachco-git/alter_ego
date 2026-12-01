@@ -8,7 +8,6 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining work — presentation and compatibility**
 
-- [ ] **Equipment tooltip polish (approved):** remove Inf count overlays, deduplicate installed upgrade details, group by type/exact configuration and show qualified socket counts and flat bonus subtotals. Cover Characters, Library, graphical component and Loadout edit surfaces, customization/pickers and shared Compare/Inventory tooltip consumers. Preserve exact positions and existing editing behavior; verify exact-commit build and deliver DLL.
 
 - [ ] **Statistics — remaining live presentation acceptance:** sortable character statistics, capacity, account statistics, compact column geometry, true percentage bars, gender distribution and crafting activity are implemented and CI verified. Exercise the page in Nexus at narrow/normal widths, confirm account and character switches and manual/automatic refresh, and assess remaining overview/crafting layout refinements. The account statistics work package is delivered in Windows #1206. Additional private collection acquisition remains gated pending authenticated source qualification; no new endpoint activation.
 
