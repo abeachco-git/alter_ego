@@ -1,7 +1,7 @@
 # Development status — experimental branch
 
 
-**Proposal C implementation in verification:** canonical Wiki event interpreter/host adapter, coherent per-phase build/runtime evidence, additive local public schema, exact scoped geography qualification and one-snapshot Vault integration implemented on the experimental branch. Final exact-commit gates, matching DLL delivery and live Nexus acceptance remain separate. No live seed publication or bootstrap change authorized.
+**Proposal C implementation in verification:** canonical Wiki event interpreter/host adapter, coherent per-phase build/runtime evidence, additive local public schema, exact scoped geography qualification and one-snapshot Vault integration implemented on the experimental branch. Exact source `2e2d87146a0df32686b13371c07163fe73a80672`: [Windows #1173](https://github.com/abeachco-git/alter_ego/actions/runs/46558832346) and [native seed #151](https://github.com/abeachco-git/alter_ego/actions/runs/46558832311) succeeded. [Matching artifact with DLL and notices](https://github.com/abeachco-git/alter_ego/actions/runs/46558832346/artifacts/15444692445) retrieved; PE32+ x64/UCRT, GetAddonDef, embedded commit/build and SHA-256 `c6ab2f4920182993a6e54869e69ad9c7533df9ec9cdfdf15e4adec4a984af4e4` independently verified. Actual published-seed import check pending; live Nexus acceptance not performed. No live seed publication or bootstrap change authorized.
 
 ## Verified baseline
 
