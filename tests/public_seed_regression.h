@@ -247,13 +247,14 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
         Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
         const auto report=ImportCompatibleSeed(target,output/"public.db");
-        for(const char* key:{"item_details","skills","traits","specializations","itemstats","colors","achievements","achievement_groups","mount_types","recipes"})
+        for(const char* key:{"item_details","item_coverage","skills","traits","specializations","itemstats","colors","achievements","achievement_groups","currencies","pets","legends","vault","mount_types","recipes"})
             Check(report.at(key).supported&&report.at(key).rejected==0,std::string("Compatible dataset ")+key);
-        for(const char* table:{"reference_items","reference_skills","reference_traits","reference_specializations","reference_itemstats","reference_dyes","achievement_definitions","achievement_groups","public_additional_definitions"}){
+        for(const char* table:{"reference_items","public_item_index","public_upgrade_items","commerce_skin_items","commerce_vendor_prices","commerce_item_name_ids","reference_skills","reference_traits","reference_specializations","reference_itemstats","reference_dyes","achievement_definitions","achievement_groups","native_currencies","public_pets","public_pet_skills","public_legends","public_legend_utilities","public_vault_objectives","public_additional_definitions"}){
             Database::Connection original((output/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
             const auto sql=std::string("SELECT count(*) FROM ")+table;
             Check(target.Scalar(sql.c_str())==original.Scalar(sql.c_str()),std::string("Imported row parity ")+table);
         }
+        Check(PublicCatalog::Fresh(target,"public_item_discovery")>0&&PublicCatalog::Fresh(target,"public_upgrades")>0&&PublicCatalog::Fresh(target,"commerce_item_map")>0,"Item coverage did not establish incremental readiness");
         auto repeat=ImportCompatibleSeed(target,output/"public.db");
         for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
             Check(repeat.at(key).inserted==0&&repeat.at(key).updated==0,std::string("Idempotent import ")+key);

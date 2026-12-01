@@ -1,4 +1,5 @@
 #include "PublicCatalogCache.h"
+#include "UntrustedInput.h"
 
 namespace AlterEgo::PublicCatalog {
 PublicSource::Normalized NormalizeItems(const Json& rows,const std::set<uint32_t>& expected,bool requireFlags){
@@ -76,6 +77,45 @@ void StoreIncrementalItems(Database::Connection& db,const std::set<uint32_t>& in
     if(refresh)Mark(db,"public_upgrades",stamp);
 }
 
+bool StoreImportedItemCoverage(Database::Connection& db,const std::set<uint32_t>& index,
+    int64_t discovery,int64_t upgrades){
+    if(index.empty()||discovery<=0||upgrades<=0||upgrades>discovery)
+        throw std::runtime_error("Invalid imported item coverage");
+    const auto oldDiscovery=Fresh(db,"public_item_discovery"),oldUpgrades=Fresh(db,"public_upgrades");
+    std::set<uint32_t> prior;
+    auto old=db.Prepare("SELECT id FROM public_item_index");while(old.Step())prior.insert(Id(Json(old.Integer(0))));
+    // The exact index is a snapshot. Retain a newer/equal local membership;
+    // an older seed cannot claim completeness for different newer IDs.
+    if(!prior.empty()&&oldDiscovery>=discovery&&prior!=index)return false;
+    // Require every member's complete definition before publishing readiness.
+    auto exists=db.Prepare("SELECT complete FROM reference_items WHERE id=?");
+    for(auto id:index){exists.Bind(1,id);const bool valid=exists.Step()&&exists.Integer(0)==1;exists.Reset();
+        if(!valid)throw std::runtime_error("Missing committed item definition");}
+    if(prior==index&&oldDiscovery>=discovery&&oldUpgrades>=upgrades)return true;
+    // Reconcile derived upgrade membership from the committed definitions,
+    // including fresher local records. This never rewrites those definitions.
+    std::map<uint32_t,std::string> kinds;
+    auto rows=db.Prepare("SELECT id,type,details FROM reference_items WHERE complete=1 AND type IN ('Relic','UpgradeComponent')");
+    while(rows.Step()){
+        const auto id=Id(Json(rows.Integer(0)));if(!index.count(id))continue;
+        Json row={{"type",rows.Text(1)}};
+        if(row.at("type")=="UpgradeComponent"&&!rows.IsNull(2))row["details"]=Untrusted::Parse(rows.Text(2),Untrusted::PublicApi);
+        auto kind=Kind(row);if(!kind.empty())kinds.emplace(id,std::move(kind));
+    }
+    std::set<std::string> categories;for(const auto& [id,kind]:kinds){(void)id;categories.insert(kind);}
+    if(categories.size()!=5)throw std::runtime_error("Incomplete durable upgrade categories");
+    if(prior!=index){
+        db.Exec("DELETE FROM public_item_index");
+        auto put=db.Prepare("INSERT INTO public_item_index VALUES(?)");for(auto id:index){put.Bind(1,id);put.Execute();put.Reset();}
+    }
+    db.Exec("DELETE FROM public_upgrade_items");
+    auto put=db.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
+    for(const auto& [id,kind]:kinds){put.Bind(1,id);put.Bind(2,kind);put.Execute();put.Reset();}
+    Mark(db,"public_item_discovery",std::max(oldDiscovery,discovery));
+    Mark(db,"public_upgrades",std::max(oldUpgrades,upgrades));
+    return true;
+}
+
 std::map<uint32_t,Objective> ParseObjectives(const Json& rows) {
     if(!rows.is_array()||rows.empty())throw std::runtime_error("Empty Vault catalog");
     std::map<uint32_t,Objective> out;
@@ -87,13 +127,13 @@ std::map<uint32_t,Objective> ParseObjectives(const Json& rows) {
     return out;
 }
 
-void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp,bool complete,int64_t observedUs) {
+void StoreObjectives(Database::Connection& db,const std::map<uint32_t,Objective>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin) {
     if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid Vault snapshot");
     if(!observedUs)observedUs=stamp*1000000;
     auto water=db.Prepare(Cache::RecordWatermarkSql);
     auto q=db.Prepare("INSERT INTO public_vault_objectives VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,track=excluded.track,acclaim=excluded.acclaim");
     for(const auto& [id,o]:rows){if(!Cache::ClaimRecordWatermark(water,"public_vault",id,observedUs))continue;q.Bind(1,id);q.Bind(2,o.title);q.Bind(3,o.track);q.Bind(4,o.acclaim);q.Execute();q.Reset();}
-    CatalogReadiness(db,"public_vault",stamp,complete);
+    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_vault",stamp,complete);
 }
 
 std::vector<Pet> ParsePets(const Json& rows) {
@@ -137,7 +177,7 @@ std::vector<Legend> ParseLegends(const Json& rows,const Json& skills) {
     return out;
 }
 
-void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete,int64_t observedUs) {
+void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin) {
     if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid pet snapshot");
     if(!observedUs)observedUs=stamp*1000000;
     auto water=db.Prepare(Cache::RecordWatermarkSql);
@@ -154,10 +194,10 @@ void StorePets(Database::Connection& db,const std::vector<Pet>& rows,int64_t sta
             skill.Bind(1,r.id);skill.Bind(2,static_cast<int64_t>(i));skill.Bind(3,(*r.skills)[i]);skill.Execute();skill.Reset();
         }
     }
-    CatalogReadiness(db,"public_pets",stamp,complete);
+    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_pets",stamp,complete);
 }
 
-void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete,int64_t observedUs) {
+void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64_t stamp,bool complete,int64_t observedUs,Cache::ObservationWriteOrigin origin) {
     if((complete&&rows.empty())||stamp<=0)throw std::runtime_error("Invalid legend snapshot");
     if(!observedUs)observedUs=stamp*1000000;
     auto water=db.Prepare(Cache::RecordWatermarkSql);
@@ -180,7 +220,7 @@ void StoreLegends(Database::Connection& db,const std::vector<Legend>& rows,int64
             utility.Bind(3,(*r.utilities)[i]);utility.Execute();utility.Reset();
         }
     }
-    CatalogReadiness(db,"public_legends",stamp,complete);
+    if(origin==Cache::ObservationWriteOrigin::Live)CatalogReadiness(db,"public_legends",stamp,complete);
 }
 
 Snapshot Read(Database::Connection& db) {

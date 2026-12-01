@@ -61,6 +61,18 @@ inline bool WriteCommerceMapping(const std::string& root,const Json& data,
         });
     } catch(...) {return false;}
 }
+// Canonical SQL projection shared by startup and compatible seed import.
+inline Json ReadCommerceMappingRows(Database::Connection& db){
+    Json out;
+    out={{"version",2},{"skins",Json::object()},{"names",Json::object()},{"vendors",Json::object()}};
+    auto skin=db.Prepare("SELECT skin_id,item_id FROM commerce_skin_items ORDER BY skin_id,ordinal");
+    while(skin.Step())out["skins"][std::to_string(skin.Integer(0))].push_back(skin.Integer(1));
+    auto name=db.Prepare("SELECT i.id,i.name FROM commerce_item_name_ids m JOIN reference_items i ON i.id=m.item_id");
+    while(name.Step())out["names"][std::to_string(name.Integer(0))]=name.Text(1);
+    auto vendor=db.Prepare("SELECT skin_id,copper FROM commerce_vendor_prices");
+    while(vendor.Step())out["vendors"][std::to_string(vendor.Integer(0))]=vendor.Integer(1);
+    return out;
+}
 inline std::optional<Json> ReadCommerceMapping(const std::string& root) {
     if(root.empty())return std::nullopt;
     std::lock_guard<std::mutex> lock(PublicCacheMutex());
@@ -71,14 +83,7 @@ inline std::optional<Json> ReadCommerceMapping(const std::string& root) {
         Database::Transaction tx(db,Database::Transaction::Mode::Read);
         auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset='commerce_item_map'");
         if(!fresh.Step())return std::nullopt;
-        Json out;
-        out={{"version",2},{"skins",Json::object()},{"names",Json::object()},{"vendors",Json::object()}};
-        auto skin=db.Prepare("SELECT skin_id,item_id FROM commerce_skin_items ORDER BY skin_id,ordinal");
-        while(skin.Step())out["skins"][std::to_string(skin.Integer(0))].push_back(skin.Integer(1));
-        auto name=db.Prepare("SELECT i.id,i.name FROM commerce_item_name_ids m JOIN reference_items i ON i.id=m.item_id");
-        while(name.Step())out["names"][std::to_string(name.Integer(0))]=name.Text(1);
-        auto vendor=db.Prepare("SELECT skin_id,copper FROM commerce_vendor_prices");
-        while(vendor.Step())out["vendors"][std::to_string(vendor.Integer(0))]=vendor.Integer(1);
+        auto out=ReadCommerceMappingRows(db);
         tx.Commit();return out;
     });
 }

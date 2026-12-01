@@ -1,5 +1,6 @@
 #include "PublicSeedImport.h"
 #include "PublicSeedValidation.h"
+#include "CommerceCache.h"
 
 namespace AlterEgo::PublicSeed {
 namespace {
@@ -441,6 +442,138 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
     return report;
 }
 
+ItemImportReport ImportItemCoverage(Database::Connection& source,Database::Connection& dest,const ItemImportReport& details,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,"item_coverage")||!TablesV1(source,{"public_item_index","public_upgrade_items","commerce_skin_items","commerce_item_name_ids","commerce_vendor_prices","reference_freshness"})||!ItemsV1(source))return report;
+    report.supported=true;
+    const auto discovery=PublicCatalog::Fresh(source,"public_item_discovery"),upgrades=PublicCatalog::Fresh(source,"public_upgrades"),mapping=PublicCatalog::Fresh(source,"commerce_item_map");
+    const auto maximum=(Cache::ReferenceSnapshotTime()+60000000)/1000000;
+    // A partial opening index does not establish exact successful coverage.
+    // Import details independently, but do not mark the partial scan ready.
+    if(!discovery&&!upgrades&&!mapping)return report;
+    RequireSeed(ValidStamp(discovery,maximum)&&ValidStamp(upgrades,maximum)&&ValidStamp(mapping,maximum)&&upgrades<=discovery&&mapping<=discovery,"Invalid item coverage times");
+    RequireSeed(details.supported&&!details.rejected,"Incomplete qualified item details");
+    RequireSeed(source.Scalar("SELECT count(*) FROM public_item_index")<=static_cast<int64_t>(MaxItems)
+        &&source.Scalar("SELECT count(*) FROM public_item_index WHERE id NOT IN (SELECT id FROM reference_items WHERE complete=1)")==0
+        &&source.Scalar("SELECT count(*) FROM reference_items WHERE complete<>1 OR id NOT IN (SELECT id FROM public_item_index)")==0,
+        "Invalid item index membership");
+    RequireSeed(source.Scalar("SELECT count(DISTINCT kind) FROM public_upgrade_items")==5&&source.Scalar("SELECT count(*) FROM commerce_skin_items")>0,"Incomplete source item coverage");
+    // Check the source's derived classification and coherent Commerce
+    // mapping with existing verification, never re-fetch public indexes.
+    VerifyStoredItems(source);VerifyStoredCommerce(source);
+    RequireSeed(source.Scalar("SELECT count(*) FROM commerce_skin_items WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR ordinal<0 OR item_id NOT IN (SELECT id FROM public_item_index)")==0
+        &&source.Scalar("SELECT count(*) FROM commerce_vendor_prices WHERE skin_id NOT BETWEEN 1 AND 4294967295 OR copper NOT BETWEEN 0 AND 2147483647")==0,"Invalid source Commerce mapping");
+    std::set<uint32_t> index;auto q=source.Prepare("SELECT id FROM public_item_index ORDER BY id");
+    while(q.Step()){cancel.Checkpoint();index.insert(PublicCatalog::Id(Json(q.Integer(0))));}
+    const auto oldDiscovery=PublicCatalog::Fresh(dest,"public_item_discovery"),oldUpgrades=PublicCatalog::Fresh(dest,"public_upgrades");
+    if(!PublicCatalog::StoreImportedItemCoverage(dest,index,discovery,upgrades)){report.retained=index.size();return report;}
+    if(!oldDiscovery)report.inserted=index.size();else if(discovery>oldDiscovery||upgrades>oldUpgrades)report.updated=index.size();else report.retained=index.size();
+    if(mapping>PublicCatalog::Fresh(dest,"commerce_item_map")){
+        auto data=Cache::ReadCommerceMappingRows(source);
+        // Every mapping name is backed by the exact item observation already
+        // merged above. Existing full observations retain their own name.
+        Cache::StoreCommerceMapping(dest,data,mapping);
+    }
+    return report;
+}
+// Small independently watermarked public records use the same typed
+// normalization and write paths as live requests. A seed is not a retry
+// outcome or a new index observation.
+enum class SmallKind { Currency, Pet, Legend, Vault };
+ItemImportReport ImportSmall(Database::Connection& source,Database::Connection& dest,SmallKind kind,
+    const char* key,const char* table,const char* watermark,std::initializer_list<const char*> tables,const SeedCancellation& cancel){
+    ItemImportReport report;
+    if(!DatasetV1(source,key)||!TablesV1(source,tables)||!TableV1(source,"reference_record_watermarks"))return report;
+    report.supported=true;
+    const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
+    RequireSeed(source.Scalar((std::string("SELECT count(*) FROM ")+table).c_str())<=static_cast<int64_t>(MaxItems),"Small catalogue row bound");
+    const char* sql=kind==SmallKind::Currency?"SELECT id,name,description,sort_order,icon,icon_known FROM native_currencies ORDER BY id":
+        kind==SmallKind::Pet?"SELECT id,name,icon,description,skills_known FROM public_pets ORDER BY id":
+        kind==SmallKind::Legend?"SELECT code,api_id,swap_skill,name,icon,heal,elite,utilities_known FROM public_legends ORDER BY code":
+        "SELECT id,title,track,acclaim FROM public_vault_objectives ORDER BY id";
+    auto rows=source.Prepare(sql);
+    auto stamps=source.Prepare("SELECT request_at FROM reference_record_watermarks WHERE dataset=? AND id=?");
+    auto localStamps=dest.Prepare("SELECT request_at FROM reference_record_watermarks WHERE dataset=? AND id=?");
+    const char* localSql=kind==SmallKind::Currency?"SELECT icon_known FROM native_currencies WHERE id=?":
+        kind==SmallKind::Pet?"SELECT description,skills_known FROM public_pets WHERE id=?":
+        kind==SmallKind::Legend?"SELECT api_id,heal,elite,utilities_known FROM public_legends WHERE code=?":
+        "SELECT id FROM public_vault_objectives WHERE id=?";
+    auto old=dest.Prepare(localSql);
+    while(rows.Step()){
+        cancel.Checkpoint();
+        uint32_t id=0;int64_t at=0;Json row,skills=Json::array();
+        try{
+            id=PublicCatalog::Id(Json(rows.Integer(0)));
+            at=RecordStamp(stamps,watermark,id);RequireSeed(ValidStamp(at,maximum),"Invalid small catalogue timestamp");
+            if(kind==SmallKind::Currency){
+                RequireSeed(rows.Integer(5)==1,"Unqualified currency icon state");
+                row={{"id",id},{"name",rows.Text(1)},{"description",rows.Text(2)},{"order",rows.Integer(3)},{"icon",rows.Text(4)}};
+                RequireSeed(NativeInventory::NormalizeCurrencies(Json::array({row})).rows.size()==1,"Invalid currency row");
+            }else if(kind==SmallKind::Pet){
+                row={{"id",id},{"name",rows.Text(1)},{"icon",rows.Text(2)}};
+                if(!rows.IsNull(3))row["description"]=rows.Text(3);
+                RequireSeed(rows.Integer(4)==0||rows.Integer(4)==1,"Invalid pet evidence");
+                auto child=source.Prepare("SELECT ordinal,skill_id FROM public_pet_skills WHERE pet_id=? ORDER BY ordinal");child.Bind(1,id);
+                if(rows.Integer(4))row["skills"]=Json::array();
+                while(child.Step()){
+                    RequireSeed(row.contains("skills")&&row["skills"].size()<64&&child.Integer(0)==static_cast<int64_t>(row["skills"].size()),"Invalid pet skill evidence");
+                    row["skills"].push_back({{"id",PublicCatalog::Id(Json(child.Integer(1)))}});
+                }
+                (void)PublicCatalog::ParsePets(Json::array({row}));
+            }else if(kind==SmallKind::Legend){
+                RequireSeed(rows.Integer(7)==0||rows.Integer(7)==1,"Invalid legend evidence");
+                const auto swap=PublicCatalog::Id(Json(rows.Integer(2)));
+                row={{"code",id},{"id",rows.Text(1)},{"swap",swap}};
+                if(!rows.IsNull(5))row["heal"]=Cache::ReferenceId(Json(rows.Integer(5)));
+                if(!rows.IsNull(6))row["elite"]=Cache::ReferenceId(Json(rows.Integer(6)));
+                if(rows.Integer(7))row["utilities"]=Json::array();
+                auto child=source.Prepare("SELECT ordinal,skill_id FROM public_legend_utilities WHERE code=? ORDER BY ordinal");child.Bind(1,id);
+                while(child.Step()){
+                    RequireSeed(row.contains("utilities")&&row["utilities"].size()<64&&child.Integer(0)==static_cast<int64_t>(row["utilities"].size()),"Invalid legend utility evidence");
+                    row["utilities"].push_back(PublicCatalog::Id(Json(child.Integer(1))));
+                }
+                RequireSeed(PublicCatalog::SourceStringId(row.at("id"))==rows.Text(1),"Invalid legend identity");
+                // Invocation name/icon are the values retained with the
+                // legend observation, not a potentially newer skill name.
+                auto invocation=dest.Prepare("SELECT 1 FROM reference_skills WHERE id=?");invocation.Bind(1,swap);
+                RequireSeed(invocation.Step(),"Missing independent legend invocation");
+                skills.push_back({{"id",swap},{"name",rows.Text(3)},{"icon",rows.Text(4)}});
+                (void)PublicCatalog::ParseLegends(Json::array({row}),skills);
+                auto identity=dest.Prepare("SELECT code FROM public_legends WHERE api_id=?");identity.Bind(1,rows.Text(1));
+                RequireSeed(!identity.Step()||identity.Integer(0)==id,"Conflicting local legend identity");
+            }else{
+                row={{"id",id},{"title",rows.Text(1)},{"track",rows.Text(2)},{"acclaim",rows.Integer(3)}};
+                (void)PublicCatalog::ParseObjectives(Json::array({row}));
+            }
+        }catch(const Database::Error&){throw;}
+        catch(const std::runtime_error&){++report.rejected;continue;}
+        catch(const Json::exception&){++report.rejected;continue;}
+        const auto local=RecordStamp(localStamps,watermark,id);
+        old.Bind(1,id);const bool exists=old.Step();bool retain=exists&&local>=at;
+        if(exists&&kind==SmallKind::Pet)
+            retain=retain||(!old.IsNull(0)&&!row.contains("description"))||(old.Integer(1)&&!row.contains("skills"));
+        if(exists&&kind==SmallKind::Legend){
+            if(old.Text(0)!=row.at("id").get<std::string>()){old.Reset();++report.rejected;continue;}
+            retain=retain||(!old.IsNull(1)&&!row.contains("heal"))||(!old.IsNull(2)&&!row.contains("elite"))||(old.Integer(3)&&!row.contains("utilities"));
+        }
+        // A legacy local currency without a per-record stamp may be filled
+        // by an independently verified definition; otherwise unknown-age
+        // local observations win rather than being assigned a fictional age.
+        if(exists&&!local&&kind!=SmallKind::Currency)retain=true;
+        old.Reset();if(retain){++report.retained;continue;}
+        const auto batch=Json::array({row});
+        using O=Cache::ObservationWriteOrigin;
+        if(kind==SmallKind::Currency)NativeInventory::StoreCurrencyRows(dest,batch,at);
+        else if(kind==SmallKind::Pet)PublicCatalog::StorePets(dest,PublicCatalog::ParsePets(batch),at/1000000,false,at,O::SeedImport);
+        else if(kind==SmallKind::Legend)PublicCatalog::StoreLegends(dest,PublicCatalog::ParseLegends(batch,skills),at/1000000,false,at,O::SeedImport);
+        else PublicCatalog::StoreObjectives(dest,PublicCatalog::ParseObjectives(batch),at/1000000,false,at,O::SeedImport);
+        if(exists)++report.updated;else ++report.inserted;
+    }
+    if(kind!=SmallKind::Currency&&!report.rejected&&(report.inserted+report.updated+report.retained)>0)
+        ImportMarker(source,dest,watermark,maximum);
+    return report;
+}
+
 ImportReport ImportSession(Database::Connection& destination,const std::filesystem::path& stagedSource,
     const SeedCancellation& cancel,bool itemsOnly){
     cancel.Checkpoint();
@@ -476,6 +609,11 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         reference(D::Skills,"skills","reference_skills",{"reference_skills","reference_skills_professions"},{{"reference_skills_professions",256}});
         reference(D::ItemStats,"itemstats","reference_itemstats",{"reference_itemstats","reference_itemstats_attributes"},{{"reference_itemstats_attributes",128}});
         reference(D::Dyes,"colors","reference_dyes",{"reference_dyes","reference_dye_categories","reference_dye_materials"},{{"reference_dye_categories",256}});
+        run("item_coverage",[&]{return ImportItemCoverage(source,destination,report.at("item_details"),cancel);});
+        run("currencies",[&]{return ImportSmall(source,destination,SmallKind::Currency,"currencies","native_currencies","native_currencies",{"native_currencies"},cancel);});
+        run("pets",[&]{return ImportSmall(source,destination,SmallKind::Pet,"pets","public_pets","public_pets",{"public_pets","public_pet_skills"},cancel);});
+        run("legends",[&]{return ImportSmall(source,destination,SmallKind::Legend,"legends","public_legends","public_legends",{"public_legends","public_legend_utilities"},cancel);});
+        run("vault",[&]{return ImportSmall(source,destination,SmallKind::Vault,"vault","public_vault_objectives","public_vault",{"public_vault_objectives"},cancel);});
         run("achievements",[&]{return ImportAchievements(source,destination,cancel);});
         run("achievement_groups",[&]{return ImportGroups(source,destination,cancel);});
         for(const auto* key:AdditionalCatalog::Datasets)run(key,[&]{return ImportAdditional(source,destination,key,cancel);});
