@@ -1,4 +1,5 @@
 #include "../src/UIControls.h"
+#include "../src/CharacterRosterLayout.h"
 #include "../src/EquipmentLayout.h"
 #include "../src/RefreshUI.h"
 #include "../src/CompletionTheme.h"
@@ -26,6 +27,25 @@ int case_selector_context(int, char**) {
     assert(!IsActive("Other","account","Active","account"));
     assert(!IsActive("Active","other","Active","account"));
     assert(!IsActive("Active","","Active",""));
+    // Compact/expanded, active match and warning lines, and font scaling
+    // all use the same centered block inside the selectable's real bounds.
+    for (bool compact : {false, true}) {
+        for (float text : {10.f, 13.f, 32.f}) {
+            for (int details : {0, 1, 3, 6}) {
+                const bool crafting = !compact && details > 0;
+                const auto g = MeasureCharacterRoster(compact, text, text + 4.f, details, crafting);
+                const float top = g.HeaderTop(100.f, 100.f + g.rowHeight + 4.f);
+                assert(g.rowHeight >= g.contentHeight);
+                assert(top >= 100.f);
+                assert(top - 100.f == 100.f + g.rowHeight + 4.f - (top + g.contentHeight));
+                assert(g.TextTop(top) + text * .5f == g.HeaderCenter(top));
+                assert(g.headerHeight >= text);
+                if (!compact) assert(g.headerHeight >= CharacterRosterLayout::ProfessionIconSize);
+            }
+        }
+    }
+    assert(MeasureCharacterRoster(true, 13.f, 17.f, 0, false).rowHeight == 18.f);
+    assert(MeasureCharacterRoster(false, 13.f, 17.f, 0, false).rowHeight == 28.f);
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=nullptr;io.DisplaySize=ImVec2(800,600);

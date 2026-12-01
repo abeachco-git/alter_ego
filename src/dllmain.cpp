@@ -46,6 +46,7 @@
 #include "BackupZip.h"
 #include "CharacterOrderCore.h"
 #include "CharacterRosterSearch.h"
+#include "CharacterRosterLayout.h"
 #include "StatisticsView.h"
 #include "InventorySource.h"
 #include "CharacterSelectionCore.h"
@@ -4381,9 +4382,13 @@ void AddonRender() {
 
                     // Count extra lines for dynamic row height
                     int extraLines = 0;
+                    namespace Calendar = AlterEgo::CharacterCalendar;
+                    const auto displayAge = !g_CompactCharList && g_ShowAge
+                        ? Calendar::Evaluate(Calendar::Parse(ch.created), Calendar::LocalToday()) : Calendar::Milestone{};
+                    const bool showCrafting = !g_CompactCharList && g_ShowCraftingIcons && !ch.crafting.empty();
                     if (!g_CompactCharList) {
-                        if (g_ShowCraftingIcons && !ch.crafting.empty()) extraLines++;
-                        if (g_ShowAge && !ch.created.empty()) extraLines++;
+                        if (showCrafting) extraLines++;
+                        if (displayAge.days >= 0) extraLines++;
                         if (g_ShowPlaytime && ch.age > 0) extraLines++;
                         if (g_ShowLastLogin && lastLogin>0) extraLines++;
                         if (g_BirthdayMode != 2) {
@@ -4395,21 +4400,15 @@ void AddonRender() {
                     }
                     const float textHeight = ImGui::GetTextLineHeight();
                     const float lineH = ImGui::GetTextLineHeightWithSpacing();
-                    const float professionIconSize = 20.0f;
-                    const float craftingIconSize = 14.0f;
-                    const float headerHeight = g_CompactCharList ? textHeight : ImMax(textHeight, professionIconSize);
                     // Show mismatch even when no library build happens to match.
                     const bool recognizeActive=!memoryAccount.empty()&&ch.account_name==memoryAccount&&ch.name==g_CurrentCharName;
                     const auto* activeMatch = recognizeActive ? &GetLoggedInSavedBuildMatch(ch) : nullptr;
                     const bool specMismatch = recognizeActive && HasLiveSpecCacheMismatch(ch);
                     const int detailLines = extraLines + (specMismatch ? 1 : 0) +
                         (activeMatch && activeMatch->show ? 1 + static_cast<int>(activeMatch->warnings.size()) : 0);
-                    const float craftingExtra = !g_CompactCharList && g_ShowCraftingIcons && !ch.crafting.empty()
-                        ? ImMax(0.0f, craftingIconSize - textHeight) : 0.0f;
-                    const float contentHeight = headerHeight + detailLines * lineH + craftingExtra;
-                    // Preserve existing row density, growing only for larger fonts/icons.
-                    const float rowHeight = ImMax(contentHeight,
-                        (g_CompactCharList ? std::max(18.0f,lineH) : 28.0f) + detailLines * lineH);
+                    const auto rosterLayout = AlterEgo::UI::MeasureCharacterRoster(
+                        g_CompactCharList, textHeight, lineH, detailLines, showCrafting);
+                    const float rowHeight = rosterLayout.rowHeight;
 
                     // Profession-tinted selection highlight
                     ImVec4 selCol(profColor.x * 0.35f, profColor.y * 0.35f, profColor.z * 0.35f, 0.65f);
@@ -4532,33 +4531,30 @@ void AddonRender() {
                     // so save the original layout position for the next row.
                     const ImVec2 nextCharacterPos = ImGui::GetCursorScreenPos();
                     const float contentX = rMin.x + 8.0f;
-                    const float headerTop = rMin.y + ImMax(0.0f, (rMax.y - rMin.y - contentHeight) * 0.5f);
-                    const float headerCenter = headerTop + headerHeight * 0.5f;
-                    const float textTop = headerCenter - textHeight * 0.5f;
+                    const float headerTop = rosterLayout.HeaderTop(rMin.y, rMax.y);
+                    const float headerCenter = rosterLayout.HeaderCenter(headerTop);
+                    const float textTop = rosterLayout.TextTop(headerTop);
                     ImGui::SetCursorScreenPos(ImVec2(contentX, headerTop));
                     ImGui::BeginGroup();
+                    float nameX = contentX;
                     if (!g_CompactCharList) {
-                        const float iconSz = professionIconSize;
-                        uint32_t profIconId = GetProfessionIconId(ch.profession);
+                        const float iconSz = AlterEgo::UI::CharacterRosterLayout::ProfessionIconSize;
+                        const uint32_t profIconId = GetProfessionIconId(ch.profession);
                         const char* profIconUrl = GetProfessionIconUrl(ch.profession);
                         const ImVec2 iconPos(contentX, headerCenter - iconSz * 0.5f);
                         if (profIconId) {
                             if (!profIconUrl)
                                 AlterEgo::GW2API::FetchProfessionInfoAsync(ch.profession);
                             auto* tex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,profIconUrl?profIconUrl:"");
-                            ImGui::SetCursorScreenPos(iconPos);
-                            if (tex && tex->Resource) {
-                                ImGui::Image(tex->Resource, ImVec2(iconSz, iconSz));
-                            } else {
-                                ImGui::Dummy(ImVec2(iconSz, iconSz));
-                            }
-                        } else {
-                            ImGui::SetCursorScreenPos(iconPos);
-                            ImGui::Dummy(ImVec2(iconSz, iconSz));
+                            if (tex && tex->Resource)
+                                ImGui::GetWindowDrawList()->AddImage(tex->Resource, iconPos,
+                                    ImVec2(iconPos.x + iconSz, iconPos.y + iconSz));
                         }
-                        ImGui::SameLine(0, 4);
+                        // The selectable owns the hit target. Drawing the decorative
+                        // icon without an item keeps its taller line size from shifting text.
+                        nameX += iconSz + 4.f;
                     }
-                    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, textTop));
+                    ImGui::SetCursorScreenPos(ImVec2(nameX, textTop));
                     // First line: name + level + green dot
                     RenderProfessionCharacterName(ch.name, ch.profession);
                     ImGui::SameLine();
@@ -4613,7 +4609,7 @@ void AddonRender() {
                         ImGui::Dummy(ImVec2(iconR * 2.0f + 2.0f, 0));
                     }
                     if (detailLines > 0)
-                        ImGui::SetCursorScreenPos(ImVec2(contentX, headerTop + headerHeight + ImGui::GetStyle().ItemSpacing.y));
+                        ImGui::SetCursorScreenPos(ImVec2(contentX, headerTop + rosterLayout.headerHeight + ImGui::GetStyle().ItemSpacing.y));
                     if (recognizeActive) {
                         if (specMismatch) {
                             ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.34f, 1.0f),
@@ -4646,8 +4642,8 @@ void AddonRender() {
                         ImVec4 labelCol = selected ? ImVec4(0.7f, 0.7f, 0.7f, 1.0f) : ImVec4(0.45f, 0.45f, 0.45f, 1.0f);
 
                         // 1. Crafting icons (no prefix, inactive dimmed)
-                        if (g_ShowCraftingIcons && !ch.crafting.empty()) {
-                            const float craftIconSz = craftingIconSize;
+                        if (showCrafting) {
+                            const float craftIconSz = AlterEgo::UI::CharacterRosterLayout::CraftingIconSize;
                             for (size_t ci = 0; ci < ch.crafting.size(); ci++) {
                                 if (ci > 0) ImGui::SameLine(0, 2);
                                 const std::string& disc = ch.crafting[ci];
@@ -4678,8 +4674,7 @@ void AddonRender() {
 
                         // 2. Age: shared calendar projection
                         if(g_ShowAge){
-                            namespace C=AlterEgo::CharacterCalendar;
-                            const auto age=C::Evaluate(C::Parse(ch.created),C::LocalToday());
+                            const auto& age=displayAge;
                             if(age.days>=0){
                                 ImGui::TextColored(labelCol,"Age:");ImGui::SameLine();
                                 if(age.years>0)ImGui::TextColored(dimCol,"%dy %dd",age.years,age.remainder);
