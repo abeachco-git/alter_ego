@@ -1737,8 +1737,10 @@ bool EnabledAction(const char* label,bool enabled,UI::ButtonRole role=UI::Button
 }
 void RenderOptions(){
     auto v=Snapshot();
-    RenderSectionHeader("Account Management",UI::SectionGold);
-    ImGui::TextWrapped("Create a GW2 API key with: Account, Characters, Inventories, Builds, Progression, Unlocks, Wallet, Guilds, Trading Post. PvP is not needed.");
+    if(ImGui::TreeNode("Recommended API permissions")){
+        ImGui::TextWrapped("Account, Characters, Inventories, Builds, Progression, Unlocks, Wallet, Guilds, Trading Post.");
+        ImGui::TreePop();
+    }
     if(RenderActionButton("Create API key"))ShellExecuteA(nullptr,"open","https://account.guildwars2.com/applications",nullptr,nullptr,SW_SHOWNORMAL);
     static char key[256]{},label[128]{};static std::string editing,removing;
     if(!editing.empty())ImGui::TextUnformatted("Editing linked account");
@@ -1789,7 +1791,7 @@ void RenderOptions(){
         RefreshUI::Status(statusState,status);
         ImGui::PopTextWrapPos();
     }
-    ImGui::TextDisabled("Keys are stored in Windows Credential Manager, not exported with the Library.");
+    ImGui::TextWrapped("Keys stay in Windows Credential Manager.");
 }
 // Metadata may be committed by a different public consumer. Reconcile
 // from the existing local stores on visible demand, even with API refresh

@@ -336,3 +336,10 @@ The shared Share menu explains the GW2/AE2 second heal/elite and archive limitat
 Public reference options: **Retry failed reference IDs** uses the existing action-button helper and worker-only public-cache retrieval of recorded failures, with a bounded manual batch per item/skill/trait/specialization dataset. It does not request a complete catalog or add a new scheduler.
 
 Statistics is the final standalone top-level tab, enabled in All Accounts, with no dropdown. The Clears/Vault centered section toggle, large section heading and heading target persist the section expansion mask; native sortable tables and profession-colored horizontal bars show cached character statistics. Use existing qualified identity navigation, shared scoped freshness/status footer (automatic and manual core/crafting), and shared calendar date arithmetic (local date, March 1 for a non-leap-year February 29 anniversary). Unknown data is not zero; current roster coverage is explicit. No historical elite specialization attribution or deleted-character lifetime totals.
+
+
+## Nexus options and Inventory shortcut
+
+Settings uses shared disclosure headings, standard controls and the existing owners. Maintenance and technical diagnostics are collapsed; account warnings remain visible. Font listing uses the joined worker group and an explicit refresh action. The two Quick Access shortcuts are independent preferences; Inventory opens the existing page through a typed editor-safe navigation intent, focuses the canonical search toolbar without clearing its query or filters, and uses the same history and visible-demand policy. Repeated focus on the current Inventory page is not a navigation entry. The Inventory keybind is unassigned by default. The new icon preference is stored as a forward-compatible settings extension (no database schema change).
+
+Nexus settings checkboxes retain the conventional leading checkbox and inline label; label/value controls align on one baseline and wrap at narrow widths. Programmatic search focus accounts for the host ImGui deferred focus frame and selects an already-active query without clearing it.

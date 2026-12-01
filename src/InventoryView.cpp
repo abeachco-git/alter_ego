@@ -20,6 +20,7 @@
 #include <memory>
 #include <map>
 #include <sstream>
+#include <utility>
 
 namespace AlterEgo::NativeAccounts {
 namespace {
@@ -37,6 +38,7 @@ struct InventoryViewState {
     InventoryNavigation navigation;
     std::set<std::string> expandedInventoryGroups;
     bool groupRevealPending=false;
+    int searchFocusFrames=0;
     // Render-thread preferences, persisted in the ordinary settings file.
     InventoryPreferences inventoryPreferences;
     std::string physicalContextStorage;
@@ -170,6 +172,8 @@ void SetInventoryPreferences(const InventoryPreferences& value){
     inventoryView.inventoryPreferences=value;
 }
 std::string InventoryContextStorage(){return inventoryView.inventoryPreferences.presentation==2?inventoryView.physicalContextStorage:std::string{};}
+void RequestInventorySearchFocus(){inventoryView.searchFocusFrames=2;}
+void CancelInventorySearchFocus(){inventoryView.searchFocusFrames=0;}
 InventoryNavigation CaptureInventoryNavigation(){return inventoryView.navigation;}
 void RestoreInventoryNavigation(const InventoryNavigation& state){inventoryView.navigation=state;inventoryView.revealItem=0;inventoryView.groupRevealPending=state.item!=0;}
 std::set<std::string> InventoryExpandedGroups(){return inventoryView.expandedInventoryGroups;}
@@ -217,6 +221,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     AlterEgo::UI::BeginChild("InventoryList",ImVec2(split.left,0),true);
     ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     const auto previousQuery=query;
+    const int focusSearch=inventoryView.searchFocusFrames;
+    if(focusSearch>0)--inventoryView.searchFocusFrames;
     UI::SearchToolbar("native_inventory","Search items, currencies or ID",query,
         [&]{
             UI::FilterChips c;
@@ -254,7 +260,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             const char* transferOptions[]={"All","Potentially transferable"};
             UI::FilterChoice("Transferability",transfer,transferOptions,2);
         },
-        [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();freshness=minQuantity=transfer=0;});
+        [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();freshness=minQuantity=transfer=0;},nullptr,nullptr,focusSearch);
     // Preserve typed selection while it still matches the rebuilt projection.
     if(query!=previousQuery)inventoryView.groupRevealPending=false;
     auto tokens=Skinventory::Search::Words(query);

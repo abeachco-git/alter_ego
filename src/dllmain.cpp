@@ -126,6 +126,10 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #define QA_ID "QA_ALTER_EGO"
 #define TEX_ICON "TEX_ALTER_EGO_ICON"
 #define TEX_ICON_HOVER "TEX_ALTER_EGO_ICON_HOVER"
+#define QA_INVENTORY_ID "QA_ALTER_EGO_INVENTORY"
+#define TEX_INVENTORY_ICON "TEX_ALTER_EGO_INVENTORY"
+#define TEX_INVENTORY_HOVER "TEX_ALTER_EGO_INVENTORY_HOVER"
+#include "InventoryShortcutArtwork.h"
 
 // --- Normal icon ---
 static const unsigned char ICON_NORMAL[] = {
@@ -442,6 +446,8 @@ static AlterEgo::CharacterDetailView::State g_CharacterDetail;
 struct PetBuildNavigation {AlterEgo::CharacterIdentity::Ref character;int tab=0;};
 static std::optional<PetBuildNavigation> g_PetBuildNavigation;
 static bool g_ShowQAIcon = true;
+static bool g_ShowInventoryQAIcon = true;
+static std::atomic<bool> g_InventoryShortcutRequested{false};
 static AlterEgo::Font::Config g_FontConfig; // default = {NexusDefault, "", 16}
 static bool g_CompactCharList = false;
 static AlterEgo::FastLoadUI::Mode g_FastLoadMode=AlterEgo::FastLoadUI::Mode::Enabled;
@@ -1064,6 +1070,7 @@ bool SaveSettings() {
     nlohmann::json j;
     j["window_transparency"] = AlterEgo::UI::WindowTransparencyPercent;
     j["show_qa_icon"] = g_ShowQAIcon;
+    j["show_inventory_qa_icon"] = g_ShowInventoryQAIcon;
     j["compact_char_list"] = g_CompactCharList;
     j["fast_load_mode"] = AlterEgo::FastLoadUI::ModeName(g_FastLoadMode);
     j["show_crafting_icons"] = g_ShowCraftingIcons;
@@ -1121,6 +1128,7 @@ static void LoadSettings() {
     if(j.contains("window_transparency")&&j["window_transparency"].is_number())
         AlterEgo::UI::WindowTransparencyPercent=AlterEgo::UI::ClampWindowTransparency(j["window_transparency"].get<double>());
     getBool("show_qa_icon", g_ShowQAIcon);
+    getBool("show_inventory_qa_icon", g_ShowInventoryQAIcon);
     getBool("compact_char_list", g_CompactCharList);
     if(j.contains("fast_load_mode")&&j["fast_load_mode"].is_string())
         g_FastLoadMode=AlterEgo::FastLoadUI::ParseMode(j["fast_load_mode"].get<std::string>());
@@ -2841,6 +2849,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Load icon textures from embedded PNG data
     APIDefs->Textures_LoadFromMemory(TEX_ICON, (void*)ICON_NORMAL, ICON_NORMAL_size, nullptr);
     APIDefs->Textures_LoadFromMemory(TEX_ICON_HOVER, (void*)ICON_HOVER, ICON_HOVER_size, nullptr);
+    APIDefs->Textures_LoadFromMemory(TEX_INVENTORY_ICON, (void*)InventoryShortcutNormal, sizeof(InventoryShortcutNormal), nullptr);
+    APIDefs->Textures_LoadFromMemory(TEX_INVENTORY_HOVER, (void*)InventoryShortcutHover, sizeof(InventoryShortcutHover), nullptr);
 
     // Load settings, session, and cached data
     LoadSettings();
@@ -2923,6 +2933,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Register keybind
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_TOGGLE", ProcessKeybind, "CTRL+SHIFT+E");
     APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_TRACKER", ProcessKeybind, "(null)");
+    APIDefs->InputBinds_RegisterWithString("KB_ALTER_EGO_INVENTORY", ProcessKeybind, "(null)");
 
     // Register quick access shortcut
     if (g_ShowQAIcon) {
@@ -2935,6 +2946,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Register render functions
     APIDefs->GUI_Register(RT_Render, AddonRender);
     APIDefs->WndProc_Register(NavigationWndProc);
+    if(g_ShowInventoryQAIcon) APIDefs->QuickAccess_Add(QA_INVENTORY_ID, TEX_INVENTORY_ICON, TEX_INVENTORY_HOVER, "KB_ALTER_EGO_INVENTORY", "Alter Ego: Inventory search");
     APIDefs->GUI_Register(RT_OptionsRender, AddonOptions);
 
     APIDefs->Log(LOGL_INFO, "AlterEgo", "Addon loaded successfully");
@@ -2948,11 +2960,13 @@ void AddonUnload() {
     Skinventory::WikiImage::RequestStop();
     APIDefs->GUI_DeregisterCloseOnEscape("Alter Ego");
     APIDefs->QuickAccess_Remove(QA_ID);
+    APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
     APIDefs->GUI_Deregister(AddonOptions);
     APIDefs->GUI_Deregister(AddonRender);
     APIDefs->WndProc_Deregister(NavigationWndProc);
     APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TOGGLE");
     APIDefs->InputBinds_Deregister("KB_ALTER_EGO_TRACKER");
+    APIDefs->InputBinds_Deregister("KB_ALTER_EGO_INVENTORY");
     // Unsubscribe MumbleLink identity
     APIDefs->Events_Unsubscribe("EV_MUMBLE_IDENTITY_UPDATED", OnMumbleIdentityUpdated);
 
@@ -2974,6 +2988,8 @@ void AddonUnload() {
     AlterEgo::Callbacks::Runtime().Drain();
     // Preserve a final tracker toggle in settings; do not import or notify during unload.
     if(g_UiToggles.Take()&2)g_AchView.popoutVisible=!g_AchView.popoutVisible;
+    g_InventoryShortcutRequested=false;
+    AlterEgo::NativeAccounts::CancelInventorySearchFocus();
     (void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();
     // End observation at shutdown, not after a slow HTTP worker joins.
     {std::lock_guard<std::mutex> lock(AlterEgo::CharacterActivity::Mutex());
@@ -3157,6 +3173,7 @@ void ProcessKeybind(const char* aIdentifier, bool aIsRelease) {
     if (aIsRelease || !aIdentifier) return;
     if (strcmp(aIdentifier, "KB_ALTER_EGO_TOGGLE") == 0) g_UiToggles.Toggle(1);
     else if (strcmp(aIdentifier, "KB_ALTER_EGO_TRACKER") == 0) g_UiToggles.Toggle(2);
+    else if (strcmp(aIdentifier, "KB_ALTER_EGO_INVENTORY") == 0) g_InventoryShortcutRequested.store(true);
 }
 
 
@@ -3951,6 +3968,10 @@ static void ApplyUserNavigation(const AlterEgo::EditorLifecycle::NavigationInten
             g_ForceCharactersTab=true;g_AccountFallbackNavigation=true;
         }
         return;
+    case Target::InventorySearch:
+        if(g_MainTab!=7)MarkNavigation();
+        g_NavigationView.pageRequest=7;
+        AlterEgo::NativeAccounts::RequestInventorySearchFocus();return;
     case Target::InventoryItem:
         MarkNavigation();ApplyAccountScope(AlterEgo::NativeAccounts::RevealAccount(intent.record,g_SelectedAccountFilter));
         AlterEgo::NativeAccounts::RevealItem(intent.record);g_SwitchToInventory=true;return;
@@ -4168,6 +4189,7 @@ void AddonRender() {
             wasVisible=visible;
         }
     } vaultDemand;
+    const bool inventoryShortcut=g_InventoryShortcutRequested.exchange(false);
     const auto toggles=g_UiToggles.Take();
     if(toggles&1){
         g_WindowVisible=!g_WindowVisible;
@@ -4221,15 +4243,19 @@ void AddonRender() {
     RenderAchPopout();
 
     ResetNavigationInputScope();
-    if (!g_WindowVisible) { CancelFastLoadUI();ClearNavigationInputRequest(); return; }
+    if(inventoryShortcut){g_WindowVisible=true;ImGui::SetNextWindowFocus();}
+    if (!g_WindowVisible) { AlterEgo::NativeAccounts::CancelInventorySearchFocus();CancelFastLoadUI();ClearNavigationInputRequest(); return; }
 
-    if(g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
+    if(inventoryShortcut||g_EditorNavigation.destination.Valid())ImGui::SetNextWindowCollapsed(false,ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(400, 300), ImVec2(FLT_MAX, FLT_MAX));
     if (!AlterEgo::UI::BeginWindow("Alter Ego", &g_WindowVisible,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         CancelFastLoadUI();ImGui::End();
         return;
     }
+
+    if(inventoryShortcut&&!g_NavigationView.restore)
+        RequestUserNavigation(NavigationIntent::InventorySearch());
 
     // native API status
     auto hoardStatus = AlterEgo::GW2API::GetAccountStatus();
@@ -5617,6 +5643,7 @@ void AddonRender() {
     RenderLibraryEditorsAfterWindow();
 
     RenderEditorNavigationConfirmation();
+    if(g_MainTab!=7&&g_NavigationView.pageRequest!=7)AlterEgo::NativeAccounts::CancelInventorySearchFocus();
     EndNavigationFrame(g_NavigationView,g_MainTab,g_SkinView.activeTab,g_SelectedTab,
         g_SwitchToLibrary||g_SwitchToCompare||g_SwitchToSkinventory||g_SwitchToInventory,
         NavigationBlocked,CaptureNavigation);
@@ -5634,13 +5661,17 @@ void AddonOptions() {
     ThemeGuard themeGuard;
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,
-        g_FastLoadMode, g_ShowQAIcon, g_ChatBuildDetection, g_CompactCharList,
+        g_FastLoadMode, g_ShowQAIcon, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_CompactCharList,
         g_ShowCraftingIcons, g_ShowAge, g_ShowPlaytime, g_ShowLastLogin,
         g_BirthdayMode, g_FontConfig,
         SaveSettings, TickAutomaticPublicCatalogs, CancelFastLoadUI,
         [](bool visible){
             if(visible) APIDefs->QuickAccess_Add(QA_ID, TEX_ICON, TEX_ICON_HOVER, "KB_ALTER_EGO_TOGGLE", "Alter Ego");
             else APIDefs->QuickAccess_Remove(QA_ID);
+        },
+        [](bool visible){
+            if(visible) APIDefs->QuickAccess_Add(QA_INVENTORY_ID, TEX_INVENTORY_ICON, TEX_INVENTORY_HOVER, "KB_ALTER_EGO_INVENTORY", "Alter Ego: Inventory search");
+            else APIDefs->QuickAccess_Remove(QA_INVENTORY_ID);
         },
         [](bool enabled){g_ChatDetectionEnabled.store(enabled);},
         []{g_ToastPosX=-1.0f;g_ToastPosY=100.0f;g_ToastPosInitialized=false;},

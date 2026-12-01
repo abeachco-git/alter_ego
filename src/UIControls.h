@@ -644,15 +644,26 @@ inline bool SearchFieldCore(const char* id, float width, Edit edit, Clear clear,
     ImGui::PopID();
     return changed;
 }
+// Two-frame explicit focus: old host ImGui schedules programmatic focus for
+// the following frame. Also select existing text when already active.
+inline void PrepareSearchFocus(int focus){
+    if(focus==2)ImGui::SetKeyboardFocusHere();
+    if(focus){
+        const auto id=ImGui::GetID("##query");
+        if(GImGui->ActiveId==id)if(auto* state=ImGui::GetInputTextState(id)){
+            state->SelectAll();state->CursorAnimReset();
+        }
+    }
+}
 template<size_t N>
-inline bool SearchField(const char* id, const char* hint, char (&query)[N], float width = -1.0f) {
+inline bool SearchField(const char* id, const char* hint, char (&query)[N], float width = -1.0f, int focus = 0) {
     return SearchFieldCore(id, width,
-        [&] { return InputTextWithHint("##query", hint, query, N); },
+        [&] { PrepareSearchFocus(focus);return InputTextWithHint("##query", hint, query, N, focus?ImGuiInputTextFlags_AutoSelectAll:0); },
         [&] { query[0] = '\0'; }, [&] { return query[0] != '\0'; });
 }
-inline bool SearchField(const char* id, const char* hint, std::string& query, float width = -1.0f) {
+inline bool SearchField(const char* id, const char* hint, std::string& query, float width = -1.0f, int focus = 0) {
     return SearchFieldCore(id, width,
-        [&] { return InputTextWithHint("##query", hint, query); },
+        [&] { PrepareSearchFocus(focus);return InputTextWithHint("##query", hint, query, focus?ImGuiInputTextFlags_AutoSelectAll:0); },
         [&] { query.clear(); }, [&] { return !query.empty(); });
 }
 // Canonical popup field layout. Label comes first, then an aligned input.
@@ -1016,7 +1027,7 @@ template<class Query, class CollectFilters, class DrawFilters, class ResetFilter
 inline bool SearchToolbar(const char* id, const char* hint, Query& query,
                           CollectFilters collectFilters,
                           DrawFilters drawFilters, ResetFilters resetFilters,
-                          const char* actionLabel = nullptr, bool* actionClicked = nullptr) {
+                          const char* actionLabel = nullptr, bool* actionClicked = nullptr, int focusSearch = 0) {
     ImGui::PushID(id);
     const int activeCount = ActiveFilterCount(collectFilters());
     const std::string text = activeCount > 0 ? "Filters (" + std::to_string(activeCount) + ")" : "Filters";
@@ -1034,7 +1045,7 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, pad);
     }
     const bool sameRow = avail >= reserve + ImGui::GetFrameHeight() + gap + ImGui::GetFontSize() * 6.0f;
-    bool changed = SearchField("search", hint, query, sameRow ? avail - reserve : avail);
+    bool changed = SearchField("search", hint, query, sameRow ? avail - reserve : avail, focusSearch);
     if (sameRow) ImGui::SameLine();
     if (Button(filterLabel.c_str(), ImVec2(0, 0), ButtonRole::Compact))
         ImGui::OpenPopup("##filters");

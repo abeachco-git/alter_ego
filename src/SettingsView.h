@@ -23,6 +23,7 @@ struct Context {
     bool& warnStaleSpecialization;
     FastLoadUI::Mode& fastLoadMode;
     bool& showQuickAccess;
+    bool& showInventoryQuickAccess;
     bool& chatBuildDetection;
     bool& compactCharacterList;
     bool& showCraftingIcons;
@@ -35,6 +36,7 @@ struct Context {
     void (*tickPublicCatalogs)();
     void (*cancelFastLoad)();
     void (*setQuickAccess)(bool);
+    void (*setInventoryQuickAccess)(bool);
     void (*syncChatDetection)(bool);
     void (*resetToastPosition)();
     StorageContext storage;

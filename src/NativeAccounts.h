@@ -138,6 +138,8 @@ struct InventoryNavigation {
     std::set<std::string> binding,rarity,type;
     NativeInventory::CharacterSelections characters;
 };
+void RequestInventorySearchFocus();
+void CancelInventorySearchFocus();
 InventoryNavigation CaptureInventoryNavigation();
 void RestoreInventoryNavigation(const InventoryNavigation& state);
 std::set<std::string> InventoryExpandedGroups();
