@@ -4,7 +4,7 @@
 #include "NavigationUI.h"
 #include "PublicCatalog.h"
 #include "GearEditCore.h"
-#include "SkillEditCore.h"
+#include "SkillEditTypes.h"
 #include "AddonShared.h"
 #include <unordered_set>
 #include <optional>

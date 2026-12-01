@@ -1,3 +1,4 @@
+#include "SkillEditCore.h"
 #include <windows.h>
 #include "ComparisonRuntime.h"
 #include "ComposableSemantics.h"

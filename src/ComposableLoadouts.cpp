@@ -1,3 +1,4 @@
+#include "SkillEditCore.h"
 #include "ComposableLoadouts.h"
 
 namespace AlterEgo::Composable {

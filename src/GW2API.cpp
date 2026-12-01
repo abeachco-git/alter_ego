@@ -52,6 +52,31 @@ using json = nlohmann::json;
 
 namespace AlterEgo {
 
+nlohmann::json BuildTemplate::CompanionPayload(bool legend,const std::function<uint32_t(const std::string&)>& code)const {
+        return SkillEdit::CaptureCompanionPayload<nlohmann::json>(
+            {pets.terrestrial[0],pets.terrestrial[1],pets.aquatic[0],pets.aquatic[1]},
+            {legends.terrestrial[0],legends.terrestrial[1],legends.aquatic[0],legends.aquatic[1]},
+            legend,code,legends_empty_slots);
+    }
+
+nlohmann::json SavedBuild::CompanionPayload(bool legend)const {
+        const auto& source=legend?legends_source_slots:pets_source_slots;
+        if(!source.is_array()&&(legend?legends_recorded:pets_recorded))
+            return nlohmann::json(CompanionValues(legend)); // complete decoded native pair block
+        return SkillEdit::OverlayCompanionSlots(source,CompanionValues(legend),legend?255u:UINT32_MAX);
+    }
+
+SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
+        const auto& source=legend?legends_source_slots:pets_source_slots;
+        if(source.is_array()||(legend?legends_recorded:pets_recorded))
+            return SkillEdit::JsonCompanionSlots(CompanionPayload(legend),legend?255u:UINT32_MAX);
+        SkillEdit::CompanionProjection result;
+        const auto values=CompanionValues(legend);
+        for(std::size_t i=0;i<values.size();++i)if(values[i])result.Set(i,values[i]);
+        return result;
+    }
+
+
     // --- Single-shot backoff retry when H&S returns HOARD_STATUS_BUSY ---
     // (proxy queue full / per-addon rate limit). We record a future time and an
     // action; PollRetries() (driven once per frame from AddonRender) fires it

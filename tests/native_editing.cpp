@@ -1,3 +1,4 @@
+#include "../src/SkillEditCore.h"
 #include "../src/NativeLibraryEditing.h"
 #include "../src/ComponentBrowseCore.h"
 #include "../src/ComposableSemantics.h"

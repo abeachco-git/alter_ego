@@ -1,3 +1,4 @@
+#include "SkillEditCore.h"
 #include "NativeLibraryEditing.h"
 
 namespace AlterEgo::NativeLibrary {

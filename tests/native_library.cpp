@@ -1,3 +1,4 @@
+#include "../src/SkillEditCore.h"
 #include "ScratchDirectory.h"
 #include "../src/NativeLibraryPortable.h"
 #include "../src/NativeLibrarySchema.h"

@@ -5,7 +5,7 @@
 #include "EquipmentChoiceCore.h"
 #include "InfusionTotalsCore.h"
 #include "BuildCompareCore.h"
-#include "SkillEditCore.h"
+#include "SkillEditTypes.h"
 #include "ProfessionMetadataTypes.h"
 // Alter Ego v3 composable Loadout model.
 //

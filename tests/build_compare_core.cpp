@@ -1,3 +1,4 @@
+#include "../src/SkillEditCore.h"
 #include "../src/BuildCompareCore.h"
 #include <cassert>
 #include <nlohmann/json.hpp>
