@@ -424,11 +424,17 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             using namespace AlterEgo::TooltipCore;
             std::vector<UpgradeEntry> entries;
             for(auto id:eq->upgrades)if(id)entries.push_back({CachedUpgradeKind(id),id,{},{}});
-            for(auto id:eq->infusions)if(id)entries.push_back({UpgradeKind::Infusion,id,{},{}});
+            for(auto id:eq->infusions)if(id){
+                const auto kind=CachedUpgradeKind(id);
+                entries.push_back({kind==UpgradeKind::Enrichment?kind:UpgradeKind::Infusion,id,{},{}});
+            }
             RenderInstalledUpgradeGroups(entries,item_info.get(),std::strcmp(slotName,"Amulet")!=0);
             },[&]{
-            // Transmuted skin — show original item name (the item before reskin)
+            // Appearance is a separate lightweight section, only when present.
+            bool appearanceHeading=false;
+            const auto appearance=[&]{if(!appearanceHeading){ImGui::Separator();AlterEgo::UI::TooltipLine("Appearance",AlterEgo::UI::TooltipBody);appearanceHeading=true;}};
             if (skin_info && item_info && skin_info->name != item_info->name) {
+                appearance();
                 ImGui::Spacing();
                 ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Transmuted");
                 ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s", item_info->name.c_str());
@@ -437,7 +443,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
             // Skin unlock status — only show if locked (unlocked is implied for equipped items)
             if (eq->skin != 0 && AlterEgo::GW2API::HasSkinUnlockData(eq->skin) &&
                 !AlterEgo::GW2API::IsSkinUnlocked(eq->skin)) {
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Skin Locked");
+                appearance();ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Skin Locked");
             }
 
             // Dyes (limit to skin's actual dye channel count, use material-specific RGB)
@@ -451,7 +457,7 @@ static void RenderEquipmentSlot(const AlterEgo::Character& ch,const AlterEgo::Eq
                     if (eq->dyes[di] == 0) continue;
                     const auto dye = AlterEgo::GW2API::GetDyeColor(eq->dyes[di]);
                     if (dye) {
-                        if (!hasAny) { ImGui::Spacing(); hasAny = true; }
+                        if (!hasAny) { appearance(); hasAny = true; }
                         // Pick material-specific RGB; default to cloth when no skin material info
                         int cr = dye->cloth_r, cg = dye->cloth_g, cb = dye->cloth_b;
                         if (skin_info && di < (int)skin_info->dye_slot_materials.size()) {

@@ -1079,13 +1079,23 @@ void RenderGearCatalogChoices(const std::string& family,const std::string& filte
     const auto searchWords=AlterEgo::Search::Words(filter);
     for(const auto& e:GearCatalog(family)){
         const auto info=AlterEgo::GW2API::GetItemInfo(e.item_id);
-        const auto bonus=info?AlterEgo::PublicCatalog::Summary(info->details,info->description,info->type,info->rarity):e.bonus;
+        // These are equipment choices, not standalone inventory definitions.
+        // Use the same compact source-qualified lines as the equipped hover.
+        std::string bonus=e.bonus;
+        if(info){
+            using namespace AlterEgo::TooltipCore;
+            bonus.clear();
+            for(const auto& line:ItemDefinitionLines(info->type,info->rarity,info->description,info->details,
+                ItemAttributes|ItemEffects|ItemDescription,ItemContext::InstalledUpgrade)){
+                if(!bonus.empty())bonus+="; ";bonus+=line.text;
+            }
+        }
         if(!AlterEgo::Search::MatchesFields(searchWords,{e.name,bonus}))continue;
         ImGui::PushID(static_cast<int>(e.item_id));
         const bool selected=currentId?currentId==e.item_id:currentName==e.name;
         bool clicked=cards?AlterEgo::UI::CatalogCard("##gear_option",e.name.c_str(),bonus.c_str(),selected):
             AlterEgo::UI::CatalogOption(e.name.c_str(),bonus.c_str(),selected);
-        if(info&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*info);
+        if(info&&ImGui::IsItemHovered())RenderInstalledUpgradeTooltip(*info);
         AlterEgo::UI::EntityContext("##catalog_item_actions",[&]{CopyEntityMenu(e.name,AlterEgo::LINK_ITEM,e.item_id);});
         if(clicked)choose(e.item_id,e.name);
         ImGui::PopID();

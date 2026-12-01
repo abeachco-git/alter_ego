@@ -14,6 +14,7 @@
 #include "CatalogPresentation.h"
 #include "IconManager.h"
 #include "GearEditCore.h"
+#include "PublicCatalogCache.h"
 
 AlterEgo::EntityMenu::Entity ItemMenuEntity(const char* role,uint32_t id,const std::string& stored){
     const auto info=id?AlterEgo::GW2API::GetItemInfo(id):nullptr;
@@ -184,13 +185,6 @@ void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment,bool bo
     RenderItemVendorValue(info,equippedLegendary);
     if(quote)RenderItemMarketQuote(*status.price,info.id,true,true);
 }
-void RenderInstalledUpgradeRow(const std::string& name,const AlterEgo::ItemInfo* info){
-    ImGui::Spacing();
-    ImGui::Indent(12.f);
-    AlterEgo::UI::TooltipLine(name.c_str(),ImVec4(.4f,.7f,.9f,1.f));
-    if(info)RenderInstalledUpgradeDetails(*info);
-    ImGui::Unindent(12.f);
-}
 // Upgrade artwork is strictly cache-only; hover does not request metadata or art.
 static void UpgradeIcon(uint32_t id){
     if(!id)return;
@@ -200,14 +194,14 @@ static void UpgradeIcon(uint32_t id){
 AlterEgo::TooltipCore::UpgradeKind CachedUpgradeKind(uint32_t id){
     using K=AlterEgo::TooltipCore::UpgradeKind;
     const auto info=AlterEgo::GW2API::GetItemInfo(id);
-    if(info&&info->details.is_object()){
-        const auto type=info->details.find("type");
-        if(type!=info->details.end()&&type->is_string()){
-            if(*type=="Rune")return K::Rune;
-            if(*type=="Sigil")return K::Sigil;
-            if(*type=="Enrichment")return K::Enrichment;
-            if(*type=="Infusion")return K::Infusion;
-        }
+    if(info){
+        try{
+            const auto kind=AlterEgo::PublicCatalog::Kind(nlohmann::json{{"type",info->type},{"details",info->details}});
+            if(kind=="Rune")return K::Rune;
+            if(kind=="Sigil")return K::Sigil;
+            if(kind=="Enrichment")return K::Enrichment;
+            if(kind=="Infusion")return K::Infusion;
+        }catch(const std::exception&){/* Unqualified or incomplete definition. */}
     }
     return K::Other;
 }
@@ -300,8 +294,11 @@ void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
 void RenderInstalledUpgradeTooltip(const AlterEgo::ItemInfo& info){
     if(info.name.empty())return;
     ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
+    UpgradeIcon(info.id);
+    ImGui::BeginGroup();
     AlterEgo::UI::TooltipLine(info.name.c_str(),GetRarityColor(info.rarity));
     RenderInstalledUpgradeDetails(info);
+    ImGui::EndGroup();
     RenderItemPriceFooter(info,true);
     ImGui::EndTooltip();
 }

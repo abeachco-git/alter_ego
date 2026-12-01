@@ -115,9 +115,11 @@ inline std::vector<ItemDefinitionLine> CompactInstalledLines(const std::vector<I
             const auto end=text.find('\n',start);
             auto value=TrimLine(text.substr(start,end==std::string::npos?end:end-start));
             if(!value.empty()){
-                const auto prior=sources.find(value);
+                std::string key;bool space=false;
+                for(char c:value){if(c==' '||c=='\t'){space=true;continue;}if(space&&!key.empty())key+=' ';space=false;key+=c;}
+                const auto prior=sources.find(key);
                 if(prior==sources.end()||prior->second==line.part){
-                    out.push_back({line.part,value});sources.emplace(value,line.part);
+                    out.push_back({line.part,key});sources.emplace(key,line.part);
                 }
             }
             if(end==std::string::npos)break;

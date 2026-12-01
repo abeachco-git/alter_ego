@@ -67,6 +67,8 @@ int case_composable_gear_presentation(int, char**) {
     const Json infusion={{"type","Infusion"},{"infix_upgrade",{{"attributes",Json::array({Json{{"attribute","ConditionDamage"},{"modifier",5}},Json{{"attribute","AgonyResistance"},{"modifier",9}}})},{"buff",{{"description","<c=@x>+5 Condition Damage</c><br>+9 Agony Resistance"}}}}}};
     lines=ItemDefinitionLines("UpgradeComponent","Ascended","+5 Condition Damage\n+9 Agony Resistance",infusion,ItemAttributes|ItemEffects|ItemDescription,ItemContext::InstalledUpgrade);
     assert(lines.size()==2&&contains("+5 Condition Damage")&&contains("+9 Agony Resistance"));
+    const auto whitespace=CompactInstalledLines({{ItemAttributes,"+5 Precision"},{ItemEffects,"<c=@x> +5  Precision </c>"}});
+    assert(whitespace.size()==1&&whitespace[0].text=="+5 Precision");
     std::map<std::string,int64_t> subtotal;assert(AccumulateFlatBonuses(subtotal,lines,3));
     assert(subtotal.at("Condition Damage")==15&&subtotal.at("Agony Resistance")==27);
     const auto conflict=CompactInstalledLines({{ItemAttributes,"+5 Power"},{ItemEffects,"+7 Power\n+5 Power"},{ItemDescription,"While above 90% health, +5 Power"}});
