@@ -2,17 +2,29 @@
 
 namespace AlterEgo::AdditionalCatalog {
 int64_t Stamp(Database::Connection& db,const std::string& d){
-    (void)Fields(d);auto q=db.Prepare("SELECT CASE WHEN complete=1 THEN observed_us ELSE 0 END FROM public_additional_snapshots WHERE dataset=?");q.Bind(1,d);return q.Step()?q.Integer(0):0;
+    (void)Fields(d);auto q=db.Prepare("SELECT observed_us,complete FROM public_additional_snapshots WHERE dataset=?");q.Bind(1,d);if(!q.Step())return 0;
+    const auto observed=q.Integer(0);if(q.Integer(1)==1)return observed;
+    auto prior=db.Prepare("SELECT captured_at FROM reference_metadata_snapshots WHERE dataset=?");prior.Bind(1,"seed_additional_coverage:"+d);
+    return prior.Step()&&prior.Integer(0)<=observed?prior.Integer(0):0;
+}
+
+void RememberImportedCoverage(Database::Connection& db,const std::string& d,int64_t stamp){
+    (void)Fields(d);if(stamp<=0)return;
+    auto q=db.Prepare("SELECT observed_us,complete FROM public_additional_snapshots WHERE dataset=?");q.Bind(1,d);
+    if(!q.Step()||q.Integer(1)==1||stamp>q.Integer(0))return;
+    auto mark=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=max(captured_at,excluded.captured_at)");
+    mark.Bind(1,"seed_additional_coverage:"+d);mark.Bind(2,stamp);mark.Execute();
 }
 
 bool Store(Database::Connection& db,const std::string& d,const Json& index,const Json& rows,int64_t stamp,bool stable,
-                  const std::map<std::string,int64_t>* sourceStamps){
+                  const std::map<std::string,int64_t>* sourceStamps,bool importing){
     if(stamp<=0)throw std::runtime_error("Invalid catalog timestamp");
     const auto normalized=Normalize(d,index,rows);
     auto prior=db.Prepare("SELECT observed_us FROM public_additional_snapshots WHERE dataset=?");prior.Bind(1,d);
     const auto latest=prior.Step()?prior.Integer(0):0;prior.Reset();
     bool changed=false;
     if(stamp>latest){
+        if(!importing){auto clear=db.Prepare("DELETE FROM reference_metadata_snapshots WHERE dataset=?");clear.Bind(1,"seed_additional_coverage:"+d);clear.Execute();}
         auto mark=db.Prepare("INSERT INTO public_additional_snapshots VALUES(?,?,?) ON CONFLICT(dataset) DO UPDATE SET observed_us=excluded.observed_us,complete=excluded.complete");
         mark.Bind(1,d);mark.Bind(2,stamp);mark.Bind(3,stable&&normalized.complete?1:0);mark.Execute();changed=true;
     }
@@ -74,7 +86,7 @@ Snapshot ReadCached(const std::string& root,const std::string& dataset){
     if(!std::filesystem::exists(path))return {};
     return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
         Database::Transaction tx(db,Database::Transaction::Mode::Read);
-        auto result=Read(db,dataset);tx.Commit();return result;
+        auto result=Read(db,dataset);result.stamp=Stamp(db,dataset);tx.Commit();return result;
     });
 }
 

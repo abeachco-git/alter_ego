@@ -214,8 +214,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check(metadata.at("flags")==rows[5]["flags"]&&metadata.at("game_types")==rows[5]["game_types"],"Item source fields");
     }
 
-    // Compatible item detail adapter is deliberately not wired to runtime
-    // bootstrap until the other datasets and coverage contracts are complete.
+    // Exercise the item-specific adapter independently of coverage.
     {
         const auto candidate=root/"compatible-items.db";
         fs::copy_file(output/"public.db",candidate);
@@ -263,7 +262,13 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             Check(target.Scalar(sql.c_str())==original.Scalar(sql.c_str()),std::string("Imported row parity ")+table);
         }
         Check(PublicCatalog::Fresh(target,"public_item_discovery")>0&&PublicCatalog::Fresh(target,"public_upgrades")>0&&PublicCatalog::Fresh(target,"commerce_item_map")>0,"Item coverage did not establish incremental readiness");
+        auto mount=AdditionalCatalog::Read(target,"mount_types");
+        Check(mount.stamp>0&&!mount.definitions.empty(),"Missing mount fixture");
+        auto localMount=AdditionalCatalog::Decode("mount_types",mount.definitions.front());localMount["name"]="Newer local mount";
+        {Database::Transaction tx(target);AdditionalCatalog::Store(target,"mount_types",Json::array({localMount.at("id")}),Json::array({localMount}),mount.observed+100000,false);tx.Commit();}
         auto repeat=ImportCompatibleSeed(target,output/"public.db");
+        auto after=AdditionalCatalog::Read(target,"mount_types");
+        Check(after.observed==mount.observed+100000&&AdditionalCatalog::Stamp(target,"mount_types")==mount.stamp&&AdditionalCatalog::Decode("mount_types",after.definitions.front()).at("name")=="Newer local mount","Older complete catalog evidence or newer record lost");
         for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
             Check(repeat.at(key).inserted==0&&repeat.at(key).updated==0,std::string("Idempotent import ")+key);
     }

@@ -65,7 +65,6 @@ inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const
             Cache::PublicCacheConnection db(target.u8string(),Database::Connection::OpenMode::Existing);
             report=ImportCompatibleSeed(db,staged,cancel);
             RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
-            db.Verify();
         }else{
             const auto imported=stage/"imported.db";
             {

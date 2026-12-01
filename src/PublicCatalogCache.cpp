@@ -91,7 +91,6 @@ bool StoreImportedItemCoverage(Database::Connection& db,const std::set<uint32_t>
     auto exists=db.Prepare("SELECT complete FROM reference_items WHERE id=?");
     for(auto id:index){exists.Bind(1,id);const bool valid=exists.Step()&&exists.Integer(0)==1;exists.Reset();
         if(!valid)throw std::runtime_error("Missing committed item definition");}
-    if(prior==index&&oldDiscovery>=discovery&&oldUpgrades>=upgrades)return true;
     // Reconcile derived upgrade membership from the committed definitions,
     // including fresher local records. This never rewrites those definitions.
     std::map<uint32_t,std::string> kinds;
@@ -108,9 +107,14 @@ bool StoreImportedItemCoverage(Database::Connection& db,const std::set<uint32_t>
         db.Exec("DELETE FROM public_item_index");
         auto put=db.Prepare("INSERT INTO public_item_index VALUES(?)");for(auto id:index){put.Bind(1,id);put.Execute();put.Reset();}
     }
-    db.Exec("DELETE FROM public_upgrade_items");
-    auto put=db.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
-    for(const auto& [id,kind]:kinds){put.Bind(1,id);put.Bind(2,kind);put.Execute();put.Reset();}
+    std::map<uint32_t,std::string> priorKinds;
+    auto oldKinds=db.Prepare("SELECT id,kind FROM public_upgrade_items");
+    while(oldKinds.Step())priorKinds.emplace(Id(Json(oldKinds.Integer(0))),oldKinds.Text(1));
+    if(priorKinds!=kinds){
+        db.Exec("DELETE FROM public_upgrade_items");
+        auto put=db.Prepare("INSERT INTO public_upgrade_items VALUES(?,?)");
+        for(const auto& [id,kind]:kinds){put.Bind(1,id);put.Bind(2,kind);put.Execute();put.Reset();}
+    }
     Mark(db,"public_item_discovery",std::max(oldDiscovery,discovery));
     Mark(db,"public_upgrades",std::max(oldUpgrades,upgrades));
     return true;
@@ -268,12 +272,7 @@ Snapshot Read(Database::Connection& db) {
     // Additional definitions stay SQL-owned. Publish only their successful
     // age and local attempt evidence, not a second catalog mirror.
     for(const auto& spec:AdditionalCatalog::AcquisitionSpecs)
-        out.freshness.emplace(AdditionalCatalog::OwnerKey(spec.dataset),std::make_pair(0LL,0LL));
-    auto additional=db.Prepare("SELECT dataset,observed_us FROM public_additional_snapshots WHERE complete=1");
-    while(additional.Step()){
-        const auto key=AdditionalCatalog::OwnerKey(additional.Text(0));
-        out.freshness.at(key).first=additional.Integer(1)/1000000;
-    }
+        out.freshness.emplace(AdditionalCatalog::OwnerKey(spec.dataset),std::make_pair(AdditionalCatalog::Stamp(db,spec.dataset)/1000000,0LL));
     auto attempts=db.Prepare("SELECT dataset,saved_at FROM reference_freshness WHERE dataset LIKE 'public_additional_%_attempt'");
     while(attempts.Step()){
         const auto key=attempts.Text(0);

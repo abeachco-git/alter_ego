@@ -433,6 +433,7 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
     const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
     if(!ValidStamp(snap.observed,maximum)){report.rejected+=snap.definitions.size();return report;}
     auto local=AdditionalCatalog::Read(dest,key);
+    const auto priorCoverage=AdditionalCatalog::Stamp(dest,key);
     std::map<std::string,Json> prior;
     for(const auto& def:local.definitions)prior.emplace(def.id,AdditionalCatalog::Decode(key,def));
     Json index=Json::array(),rows=Json::array();
@@ -453,7 +454,11 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
         }else {++report.inserted;stamps.emplace(def.id,at);}
         rows.push_back(std::move(row));
     }
-    if(!rows.empty())AdditionalCatalog::Store(dest,key,index,rows,snap.observed,snap.stamp==snap.observed&&!report.rejected,&stamps);
+    if(!rows.empty()){
+        const bool complete=snap.stamp==snap.observed&&!report.rejected;
+        AdditionalCatalog::Store(dest,key,index,rows,snap.observed,complete,&stamps,true);
+        AdditionalCatalog::RememberImportedCoverage(dest,key,std::max(priorCoverage,complete?snap.stamp:int64_t(0)));
+    }
     return report;
 }
 
@@ -745,7 +750,7 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         cancel.Checkpoint();
         destination.Exec("SAVEPOINT seed_dataset");
         try{report[key]=import();destination.Exec("RELEASE seed_dataset");}
-        catch(const Database::Error&){throw;}
+        catch(const Database::Error& e){if((e.code&255)!=SQLITE_CONSTRAINT)throw;destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const std::runtime_error&){cancel.Checkpoint();destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const Json::exception&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const std::logic_error&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
@@ -776,7 +781,8 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
     cancel.Checkpoint();RequireStandaloneSeedFile(stagedSource);
     RequireSeed(RegularSeedFile(stagedSource,MaxSeedDatabaseBytes)
         &&DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during import");
-    read.Commit();cancel.Checkpoint();write.Commit();return report;
+    if(!itemsOnly&&!HasQualifiedImport(report))return report;
+    destination.Verify();read.Commit();cancel.Checkpoint();write.Commit();return report;
 }
 }
 std::string DescribeImport(const ImportReport& report){
