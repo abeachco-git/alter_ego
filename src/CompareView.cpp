@@ -397,7 +397,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                                 const auto v=AlterEgo::GW2API::GetItemInfo(id);
                                 if(v){
                                     if(v->type=="UpgradeComponent"||v->type=="Relic")RenderInstalledUpgradeTooltip(*v);
-                                    else RenderItemDefinitionTooltip(*v);
+                                    else RenderConfiguredItemTooltip(*v);
                                 }
                             }
                         }

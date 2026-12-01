@@ -9,6 +9,7 @@
 namespace AlterEgo { struct ItemInfo; struct SkillInfo; struct TraitInfo; struct BuildGearSlot; }
 void RenderSpecializationTooltip(const std::string& name,ImVec4 color,const std::string& fallback,bool editable);
 void RenderInstalledUpgradeDetails(const AlterEgo::ItemInfo& info);
+void RenderConfiguredItemTooltip(const AlterEgo::ItemInfo& info);
 void RenderItemPriceFooter(const AlterEgo::ItemInfo& info,bool equipment=false,bool bound=false);
 void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::UpgradeEntry>& entries,
     const AlterEgo::ItemInfo* equipment=nullptr,bool showInfusionCapacity=true);

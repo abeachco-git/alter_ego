@@ -220,7 +220,7 @@ void RenderInstalledUpgradeGroups(const std::vector<AlterEgo::TooltipCore::Upgra
         std::string label=heading;
         if(kind==K::Infusion){
             label+=" ("+std::to_string(count);
-            if(slots)label+=" / "+std::to_string(*slots)+" definition slots";
+            if(slots)label+=" / "+std::to_string(*slots);
             else label+=" recorded";
             label+=")";
         }
@@ -285,7 +285,7 @@ void RenderEquipmentTooltipBody(const AlterEgo::ItemInfo* info,bool bound,
     if(info){
         ImGui::Spacing();
         const auto context=info->type=="UpgradeComponent"||info->type=="Relic"?
-            ItemContext::InstalledUpgrade:ItemContext::Standalone;
+            ItemContext::InstalledUpgrade:ItemContext::ConfiguredEquipment;
         RenderItemDefinitionDetailsForContext(*info,ItemEffects|ItemDescription|ItemUtility,true,context,groupedSockets);
     }
     extras();
@@ -302,13 +302,19 @@ void RenderInstalledUpgradeTooltip(const AlterEgo::ItemInfo& info){
     RenderItemPriceFooter(info,true);
     ImGui::EndTooltip();
 }
-void RenderItemDefinitionTooltip(const AlterEgo::ItemInfo& info){
+static void RenderContextItemTooltip(const AlterEgo::ItemInfo& info,AlterEgo::TooltipCore::ItemContext context){
     if(info.name.empty())return;
     ImGui::BeginTooltipEx(ImGuiWindowFlags_None,ImGuiTooltipFlags_OverridePreviousTooltip);
     AlterEgo::UI::TooltipLine(info.name.c_str(),GetRarityColor(info.rarity));
-    RenderItemDefinitionDetails(info);
+    RenderItemDefinitionDetailsForContext(info,AlterEgo::TooltipCore::ItemAll,true,context);
     RenderItemPriceFooter(info);
     ImGui::EndTooltip();
+}
+void RenderItemDefinitionTooltip(const AlterEgo::ItemInfo& info){
+    RenderContextItemTooltip(info,AlterEgo::TooltipCore::ItemContext::Standalone);
+}
+void RenderConfiguredItemTooltip(const AlterEgo::ItemInfo& info){
+    RenderContextItemTooltip(info,AlterEgo::TooltipCore::ItemContext::ConfiguredEquipment);
 }
 // Shared exact selected-stat presentation. Visible panels own metadata demand.
 static std::vector<std::string> SelectedStatLines(uint32_t itemId,const AlterEgo::ItemStatInfo& stat){

@@ -84,6 +84,36 @@ int case_composable_gear_presentation(int, char**) {
     assert(InstalledUpgradeDescription("Gain 10% damage. "+infusionDescription+" Retain this effect.")=="Gain 10% damage.   Retain this effect.");
     assert(InstalledUpgradeDescription("Double-click to activate a unique effect.")=="Double-click to activate a unique effect.");
     assert(InstalledUpgradeDescription("Element: Unknown<br>Gain a boon.")=="Element: Unknown\nGain a boon.");
+    const std::string cosmetic="Alters the energy color of the right Eikasia, Mists-Grasper hand.";
+    const std::string aura="Infuses character with a cosmic aura.";
+    const std::string forge="Stats may be changed in the Mystic Forge.";
+    const std::string enrichment="Double-click to apply to an unused enrichment slot.";
+    for(const auto& prose:{cosmetic,aura,forge,enrichment}){
+        assert(InstalledUpgradeDescription(prose).empty());
+        lines=ItemDefinitionLines("UpgradeComponent","Ascended",prose,Json::object(),ItemDescription);
+        assert(contains(prose));
+        lines=ItemDefinitionLines("UpgradeComponent","Ascended",prose,Json::object(),ItemDescription,ItemContext::InstalledUpgrade);
+        assert(lines.empty());
+    }
+    auto cosmeticBuff=infusion;
+    cosmeticBuff["infix_upgrade"]["buff"]["description"]=cosmetic+"<br>+9 Agony Resistance";
+    lines=ItemDefinitionLines("UpgradeComponent","Ascended",aura,cosmeticBuff,ItemAttributes|ItemEffects|ItemDescription,ItemContext::InstalledUpgrade);
+    assert(lines.size()==2&&contains("+5 Condition Damage")&&contains("+9 Agony Resistance"));
+    std::map<std::string,int64_t> cleanTotal;assert(AccumulateFlatBonuses(cleanTotal,lines,1));
+    assert(cleanTotal.at("Agony Resistance")==9);
+    lines=ItemDefinitionLines("UpgradeComponent","Ascended",aura,cosmeticBuff,ItemAll);
+    assert(contains(aura)&&contains(cosmetic+"<br>+9 Agony Resistance"));
+    const std::string ringFlavor="Swirls around your finger, a constant reminder of the impact an individual can have.";
+    lines=ItemDefinitionLines("Trinket","Legendary",ringFlavor,Json::object(),ItemDescription,ItemContext::ConfiguredEquipment);
+    assert(lines.empty());
+    lines=ItemDefinitionLines("Trinket","Legendary",ringFlavor,Json::object(),ItemDescription);
+    assert(contains(ringFlavor));
+    lines=ItemDefinitionLines("Armor","Exotic","<c=@flavor>A forgotten hero.</c><br>While in combat, gain a boon.",details,ItemCombat|ItemEffects|ItemDescription,ItemContext::ConfiguredEquipment);
+    assert(contains("While in combat, gain a boon.")&&contains("Buff")&&contains("Defense: 42")&&!contains("A forgotten hero."));
+    lines=ItemDefinitionLines("Relic","Exotic","After using a healing skill, gain might.",Json::object(),ItemDescription,ItemContext::InstalledUpgrade);
+    assert(contains("After using a healing skill, gain might."));
+    lines=ItemDefinitionLines("Weapon","Exotic","Unclassified description.",Json::object(),ItemDescription,ItemContext::ConfiguredEquipment);
+    assert(contains("Unclassified description."));
     lines=ItemDefinitionLines("Relic","Legendary","Misleading effect",details,ItemEffects|ItemDescription,ItemContext::InstalledUpgrade);
     assert(lines.size()==1&&!contains("Misleading effect")&&!contains("Buff"));
     lines=ItemDefinitionLines("Weapon","Exotic","Description",details,ItemCombat);

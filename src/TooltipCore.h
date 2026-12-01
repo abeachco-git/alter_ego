@@ -16,7 +16,7 @@ namespace AlterEgo::TooltipCore {
 inline std::string EntityName(const std::string& known,const std::string& stored={}){
     return known.empty()?stored:known;
 }
-enum class ItemContext { Standalone, InstalledUpgrade };
+enum class ItemContext { Standalone, InstalledUpgrade, ConfiguredEquipment };
 inline std::string StripGW2Markup(const std::string& text) {
     std::string result;
     result.reserve(text.size());
@@ -41,8 +41,22 @@ inline std::string StripGW2Markup(const std::string& text) {
     }
     return result;
 }
+// Remove explicitly marked flavor spans only in an equipment description.
+// Malformed markup and unidentified prose are not evidence of flavor.
+inline std::string WithoutMarkedFlavor(std::string text){
+    const std::string open="<c=@flavor>", close="</c>";
+    size_t at=0;
+    while((at=text.find(open,at))!=std::string::npos){
+        const auto end=text.find(close,at+open.size());
+        if(end==std::string::npos)break;
+        if(text.find("<c=",at+open.size())<end){at+=open.size();continue;}
+        text.erase(at,end+close.size()-at);
+    }
+    return text;
+}
 // Only remove known nonfunctional instructions/classification. Preserve
 // unknown descriptions and effects, even when mixed with known boilerplate.
+// This policy also applies to cosmetic boilerplate stored as a buff description.
 inline std::string InstalledUpgradeDescription(const std::string& raw){
     auto text=StripGW2Markup(raw);
     const auto trim=[](std::string value){
@@ -56,7 +70,12 @@ inline std::string InstalledUpgradeDescription(const std::string& raw){
         "Double-click to apply to a piece of armor.",
         "Double-click to apply to a weapon.",
         "Double-click to apply to an unused upgrade slot.",
-        "Double-click to apply to a gathering tool."
+        "Double-click to apply to a gathering tool.",
+        "Double-click to apply to an unused enrichment slot.",
+        "Stats may be changed in the Mystic Forge.",
+        "Infuses character with a cosmic aura.",
+        "Alters the energy color of the right Eikasia, Mists-Grasper hand.",
+        "Alters the energy color of the left Eikasia, Mists-Grasper hand."
     };
     for(const auto* sentence:boilerplate){
         const std::string known=sentence;
@@ -82,6 +101,19 @@ inline std::string InstalledUpgradeDescription(const std::string& raw){
         start=end+1;
     }
     return result;
+}
+// Ordinary equipment descriptions can contain unmarked flavor. Suppress
+// positively identified text, not arbitrary raw descriptions that may be effects.
+inline std::string ConfiguredEquipmentDescription(const std::string& raw){
+    auto text=WithoutMarkedFlavor(raw);
+    const std::string plain=StripGW2Markup(text);
+    const char* knownFlavor[]={
+        "Swirls around your finger, a constant reminder of the impact an individual can have.",
+        "The fulfillment of a legacy spanning thousands of years flies alongside you.",
+        "This armor attempts to channel the power of the envoys."
+    };
+    for(const auto* flavor:knownFlavor)if(plain==flavor)return {};
+    return InstalledUpgradeDescription(text);
 }
 // Normalize complete display lines, not substrings. Preserve conditional prose
 // and ordered tier bonuses; only identical lines from distinct source fields
@@ -230,9 +262,16 @@ template<class Json> std::vector<ItemDefinitionLine> ItemDefinitionLines(
     const std::string& type,const std::string& rarity,const std::string& description,
     const Json& details,unsigned parts=ItemAll,ItemContext context=ItemContext::Standalone){
     const bool installed=context==ItemContext::InstalledUpgrade;
-    auto out=DefinitionLines(type,rarity,installed?InstalledUpgradeDescription(description):description,
-                             details,parts,!installed);
-    return installed?CompactInstalledLines(out):out;
+    const bool configured=context==ItemContext::ConfiguredEquipment;
+    const auto text=configured?ConfiguredEquipmentDescription(description):
+        installed?InstalledUpgradeDescription(description):description;
+    auto out=DefinitionLines(type,rarity,text,details,parts,!installed);
+    if(!installed&&!configured)return out;
+    // Filter identified nonfunctional sentences from structured effects too:
+    // some cosmetic infusions expose them through infix_upgrade.buff.
+    for(auto& line:out)if(line.part==ItemEffects)
+        line.text=InstalledUpgradeDescription(line.text);
+    return CompactInstalledLines(out);
 }
 // Vendor definition amount, never proof of instance sellability.
 template<class Json> std::optional<uint32_t> VendorValue(const Json& extras,bool equippedLegendary=false){

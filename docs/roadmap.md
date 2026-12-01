@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining work — presentation and compatibility**
 
+- [ ] **Contextual equipment tooltip polish:** shared configured equipment and installed upgrade projections omit identified flavor, installation, Mystic Forge and cosmetic-only sentences while preserving functional and unclassified effects and full standalone inspection. Compact qualified infusion ratio; exact-commit CI, DLL delivery and live acceptance pending.
+
 - [ ] **Completion dropdown and achievement search filter consistency:** invert the three visible-by-default completion menu options without changing stored preferences; relocate the eight existing achievement filters into the canonical anchored SearchToolbar with independent chips and reset. Preserve category-scoped Hide Complete, section layouts, pinned entries, persistence, history and refresh policy. Implementation committed; exact-commit CI, DLL delivery and live presentation acceptance pending.
 
 - [ ] **Active Loadout shortcut — live acceptance only:** implemented, CI verified and delivered in Windows #1215. Test the original main icon's normal/alert/hover transitions, persistent confirmed differences across clicks, refresh and account browsing, verified match/unverified/None and character switching, shortcut suppression/keybind behavior, and actual hidden-window 10-minute eligibility/partial failures in Nexus. Backpack palette-only correction and inactive split-mask PNG/SVG are complete. No additional implementation without demonstrated defects.
