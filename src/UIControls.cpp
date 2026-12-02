@@ -431,8 +431,12 @@ bool MultiFilterChoice(const char* label,std::set<std::string>& selected,
     ImGui::PushID(label);
     FilterFieldLabel(label);
     bool changed=false;
-    const auto preview=selected.empty()?std::string("All"):
-        selected.size()==1?*selected.begin():std::to_string(selected.size())+" selected";
+    std::string preview=selected.empty()?"All":std::to_string(selected.size())+" selected";
+    if(selected.size()==1){
+        const auto& id=*selected.begin();
+        const auto it=std::find_if(options.begin(),options.end(),[&](const auto& option){return option.first==id;});
+        preview=it==options.end()?id:it->second;
+    }
     if(BeginCombo("##value",preview.c_str(),0,FilterFieldWidth())) {
         if(ImGui::Selectable("All",selected.empty(),ImGuiSelectableFlags_DontClosePopups)) {
             if(!selected.empty()){selected.clear();changed=true;}
@@ -450,6 +454,25 @@ bool MultiFilterChoice(const char* label,std::set<std::string>& selected,
     }
     ImGui::PopID();
     return changed;
+}
+
+bool FilterPopupFooter(bool canReset){
+    ImGui::Separator();
+    const float start=ImGui::GetCursorPosX();
+    const float available=ImGui::GetContentRegionAvail().x;
+    const float resetWidth=CompactButtonWidth("Reset filters"),closeWidth=CompactButtonWidth("Close");
+    if(!canReset){
+        ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);
+    }
+    const bool reset=Button("Reset filters",ImVec2(0,0),ButtonRole::Compact);
+    if(!canReset){ImGui::PopStyleVar();ImGui::PopItemFlag();}
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        Hint(canReset?"Reset filters (keep search text)":"No active filters");
+    if(available>=resetWidth+ImGui::GetStyle().ItemSpacing.x+closeWidth)
+        ImGui::SameLine(start+available-closeWidth);
+    if(Button("Close",ImVec2(0,0),ButtonRole::Compact))ImGui::CloseCurrentPopup();
+    return canReset&&reset;
 }
 
 bool TabDropdownHeaderHovered(const ImGuiTabBar* bar,ImVec2 min,ImVec2 max){

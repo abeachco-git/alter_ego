@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <optional>
 #include <cstdint>
+#include <set>
+#include <string>
 
 namespace AlterEgo::AchievementPresentation {
 // Raw authenticated evidence only. Defaults from the optimistic browser
@@ -60,6 +62,17 @@ inline constexpr FilterOption FilterOptions[]={
     {Item,"item","Awards items"},{Repeatable,"repeatable","Repeatable"},
     {Locked,"locked","Locked"},{RemainingAP,"remaining_ap","Has remaining AP"}
 };
+// Adapt the existing persisted AND mask to the shared multiselect control.
+inline std::set<std::string> SelectedFilterIds(unsigned mask){
+    std::set<std::string> ids;
+    for(const auto& option:FilterOptions)if(mask&option.flag)ids.insert(option.id);
+    return ids;
+}
+inline unsigned FilterMaskForIds(const std::set<std::string>& ids){
+    unsigned mask=0;
+    for(const auto& option:FilterOptions)if(ids.count(option.id))mask|=option.flag;
+    return mask;
+}
 inline bool HasReward(const AchievementDefinitions::Definition& d,const char* type){
     if(!d.rewards)return false;
     return std::any_of(d.rewards->begin(),d.rewards->end(),[&](const auto& r){return r.type==type;});

@@ -3301,15 +3301,15 @@ static void RenderAchievements() {
             return chips;
         },
         [] {
-            for(const auto& option:AP::FilterOptions){
-                ImGui::PushID(option.id);
-                bool selected=(g_AchView.detailFilters&option.flag)!=0;
-                if(ImGui::Checkbox(option.label,&selected)){
-                    if(selected)g_AchView.detailFilters|=option.flag;
-                    else g_AchView.detailFilters&=~option.flag;
-                    SaveAchTrackerState();
-                }
-                ImGui::PopID();
+            static const auto options=[]{
+                std::vector<std::pair<std::string,std::string>> values;
+                for(const auto& option:AP::FilterOptions)values.emplace_back(option.id,option.label);
+                return values;
+            }();
+            auto selected=AP::SelectedFilterIds(g_AchView.detailFilters);
+            if(AlterEgo::UI::MultiFilterChoice("Properties",selected,options)){
+                g_AchView.detailFilters=AP::FilterMaskForIds(selected);
+                SaveAchTrackerState();
             }
         },
         [] {g_AchView.detailFilters=0;SaveAchTrackerState();});

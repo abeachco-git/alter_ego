@@ -113,6 +113,17 @@ int case_achievement_names(int,char**) {
         offered|=option.flag;
     }
     assert(offered==AP::AllFilters);
+    // The shared multiselect is a presentation adapter, not a new filter model.
+    for(unsigned mask=0;mask<=AP::AllFilters;++mask){
+        auto ids=AP::SelectedFilterIds(mask);
+        assert(AP::FilterMaskForIds(ids)==mask);
+        ids.insert("unknown_future_filter");
+        assert(AP::FilterMaskForIds(ids)==mask);
+    }
+    auto chosen=AP::SelectedFilterIds(AP::Mastery|AP::Item|AP::Locked);
+    chosen.erase("mastery");
+    assert(AP::FilterMaskForIds(chosen)==(AP::Item|AP::Locked));
+    chosen.clear();assert(AP::FilterMaskForIds(chosen)==0);
     unsigned selected=AP::Mastery|AP::Item|AP::Locked;
     selected&=~AP::FilterOptions[2].flag;
     assert(selected==(AP::Item|AP::Locked));

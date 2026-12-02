@@ -447,6 +447,40 @@ int case_selector_context(int, char**) {
         ImGui::CloseCurrentPopup();ImGui::EndPopup();
     }else assert(false);
     ImGui::End();ImGui::Render();
+    // Shared filter footer: both active and empty filters retain a Close
+    // action. Native mouse release must dismiss only the popup, not reset.
+    {
+        ImVec2 closePoint{};
+        int resets=0;
+        auto footerFrame=[&](ImVec2 mouse,bool down,bool open,bool active){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));
+            ImGui::SetNextWindowSize(ImVec2(400,300));
+            ImGui::Begin("Filter footer test");
+            if(open)ImGui::OpenPopup("filter footer");
+            if(ImGui::BeginPopup("filter footer")){
+                ImGui::Dummy(ImVec2(260,20));
+                if(FilterPopupFooter(active))++resets;
+                const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+                closePoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+                assert(b.x>a.x&&b.y>a.y);
+                ImGui::EndPopup();
+            }
+            const bool stillOpen=ImGui::IsPopupOpen("filter footer");
+            ImGui::End();ImGui::Render();return stillOpen;
+        };
+        for(bool active:{false,true}){
+            footerFrame(outside,false,true,active);
+            assert(footerFrame(outside,false,false,active));
+            const auto click=closePoint;
+            footerFrame(click,false,false,active);
+            footerFrame(click,true,false,active);
+            assert(!footerFrame(click,false,false,active));
+            assert(resets==0);
+        }
+        io.MousePos=outside;io.MouseDown[0]=false;
+    }
     // Optional preview shared by Characters, Skinventory and Fashion.
     // Hidden controls must leave the previous item and layout untouched.
     io.MousePos=outside;io.MouseDown[0]=io.MouseDown[1]=false;

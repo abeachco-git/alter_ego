@@ -10,6 +10,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 Completed implementation and delivery checkpoints, including the weapon skill initiative, shutdown retirement, artwork classifier, tooltips, completion filters, Statistics and Nexus shortcuts, are in [development status](development-status.md). Live acceptance is tracked there, not as additional implementation approval.
 
+- [ ] **Shared filter popup standardization:** owner approved canonical Reset filters/Close footer, existing categorical controls and Achievements Properties multi-select using the original AND mask and chips. Implementation and automated verification/DLL delivery pending; preserve local immediate-apply semantics, existing persistence and search/navigation state. No data or seed changes.
+
 - [ ] **Editor forms and layout:** convert Import from Link/URL, New Fashion wardrobe-link entry and Save as/Create Separate Equipment Set to protected modeless forms. Preserve stable draft targets, shared close/dirty guards, submitted URL/name/palette-retry inputs, cancellation, late-result fencing and input on failed writes. Keep destructive/discard/review confirmations modal and selectors transient. Address concrete clipped warnings, variable owner/match lists, compact Pets sections and useful content-driven initial sizes in the same work; keep display-bounded defaults and resizing. Only the main Alter Ego window may collapse. Preserve current Revenant presentation and typed draft ownership.
 
 **Deferred — evidence or design approval required**

@@ -488,6 +488,9 @@ inline int ActiveFilterCount(const FilterChips& chips) {
 // A chip is one compact click target with its removal x on the right.
 // Use the real filter key for identity, not the changing display value.
 void RenderFilterChips(const FilterChips& chips, const std::function<void()>& reset);
+// Shared immediate-apply popup footer. Reset keeps the popup and query;
+// Close dismisses without changing caller-owned filter state.
+bool FilterPopupFooter(bool canReset);
 template<class Query, class CollectFilters, class DrawFilters, class ResetFilters>
 inline bool SearchToolbar(const char* id, const char* hint, Query& query,
                           CollectFilters collectFilters,
@@ -521,15 +524,16 @@ inline bool SearchToolbar(const char* id, const char* hint, Query& query,
         if (actionClicked) *actionClicked = clicked;
         ImGui::PopStyleVar();
     } else if (actionClicked) *actionClicked = false;
+    if (ImGui::IsPopupOpen("##filters")) {
+        const auto& style=ImGui::GetStyle();
+        const float minWidth=CompactButtonWidth("Reset filters")+CompactButtonWidth("Close")+
+            style.ItemSpacing.x+2.f*(style.WindowPadding.x+style.WindowBorderSize)+2.f;
+        const float displayWidth=std::max(1.f,ImGui::GetIO().DisplaySize.x-2.f*style.DisplaySafeAreaPadding.x);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(minWidth,displayWidth),0.f),ImVec2(displayWidth,FLT_MAX));
+    }
     if (ImGui::BeginPopup("##filters")) {
         drawFilters();
-        const bool canReset=ActiveFilterCount(collectFilters())>0;
-        ImGui::Separator();
-        if(!canReset)ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);
-        const bool resetClicked=Button("Reset filters",ImVec2(0,0),ButtonRole::Compact);
-        if(!canReset)ImGui::PopStyleVar();
-        if(resetClicked&&canReset)resetFilters();
-        if(ImGui::IsItemHovered())Hint(canReset?"Reset filters (keep search text)":"No active filters");
+        if(FilterPopupFooter(ActiveFilterCount(collectFilters())>0))resetFilters();
         ImGui::EndPopup();
     }
     RenderFilterChips(collectFilters(), resetFilters);
