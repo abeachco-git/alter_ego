@@ -54,9 +54,9 @@ jobs:
       - name: Install seed graph transport dependencies
         if: steps.preflight.outputs.required != 'false'
         run: |
-          # Both actual seed configurations need the real HTTP headers and
-          # pkg-config metadata. Translation indexes and recommended extras
-          # are not needed; keep the signed distro package indexes current.
+          # Admission checks both actual configurations; the HTTP graph needs
+          # real libcurl headers and pkg-config metadata. Translation indexes
+          # and recommended extras are unnecessary; retain signed indexes.
           sudo apt-get -o Acquire::Languages=none update
           sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
       - name: Classify actual seed and Data Core dependency impact
