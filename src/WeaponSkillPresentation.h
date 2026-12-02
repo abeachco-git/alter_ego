@@ -57,6 +57,35 @@ inline std::vector<uint32_t> CandidateIds(const Slot& slot){
     for(const auto& c:slot.candidates)ids.push_back(c.id);
     Deduplicate(ids);return ids;
 }
+// Forward reference traversal is a UI preview, never a combat simulation.
+// Prefer no invented ordering: two different forward links remain inspectable
+// through the related-skill menu, but do not become an automatic sequence.
+struct ReferenceCycle {
+    std::vector<uint32_t> ids;
+    bool pending=false;
+    size_t Next(size_t index)const{
+        if(ids.empty()||index>=ids.size())return 0;
+        if(index+1<ids.size())return index+1;
+        return pending?index:0;
+    }
+};
+template<class Lookup>
+ReferenceCycle BuildReferenceCycle(uint32_t root,Lookup lookup){
+    ReferenceCycle out;
+    if(!root)return out;
+    out.ids.push_back(root);
+    // Defensive bound for malformed external relationships, not a game chain length.
+    constexpr size_t maximum=64;
+    while(out.ids.size()<maximum){
+        const auto d=lookup(out.ids.back());
+        if(!d||d->verifiedAt<=0){out.pending=true;break;}
+        if(d->next&&d->flip&&d->next!=d->flip)break;
+        const auto next=d->next?d->next:d->flip;
+        if(!next||std::find(out.ids.begin(),out.ids.end(),next)!=out.ids.end())break;
+        out.ids.push_back(next);
+    }
+    return out;
+}
 // A single qualified conditional artwork retains an explicit evidence marker;
 // never promote it to UniqueId or claim a combat state.
 inline uint32_t ConditionalArtworkId(const Slot& slot){

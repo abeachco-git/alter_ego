@@ -39,6 +39,31 @@ int case_skill_edit_core(int,char**) {
         s.evidence=WS::Evidence::Ambiguous;assert(!s.UniqueId()&&!WP::ConditionalArtworkId(s));
         std::vector<uint32_t> demand={12,0,15};WP::MergeDemand(demand,WP::CandidateIds(s));WP::Deduplicate(demand);
         assert((demand==std::vector<uint32_t>{12,15}));
+        // Two-stage flips, three-stage chains, open/malformed links and wrap.
+        WS::Definitions chain;
+        auto put=[&](uint32_t id,uint32_t next,uint32_t flip,uint32_t previous=0){
+            auto& d=chain[id];d.verifiedAt=1;d.next=next;d.flip=flip;d.previous=previous;
+        };
+        auto find=[&](uint32_t id)->std::optional<WS::Definition>{
+            auto it=chain.find(id);return it==chain.end()?std::nullopt:std::optional<WS::Definition>(it->second);
+        };
+        put(10,0,11);put(11,0,10);
+        auto sequence=WP::BuildReferenceCycle(10,find);
+        assert((sequence.ids==std::vector<uint32_t>{10,11})&&!sequence.pending);
+        assert(sequence.Next(0)==1&&sequence.Next(1)==0);
+        put(20,21,0);put(21,22,0,20);put(22,0,0,21);
+        sequence=WP::BuildReferenceCycle(20,find);
+        assert((sequence.ids==std::vector<uint32_t>{20,21,22})&&!sequence.pending);
+        assert(sequence.Next(0)==1&&sequence.Next(1)==2&&sequence.Next(2)==0);
+        put(30,31,0);sequence=WP::BuildReferenceCycle(30,find);
+        assert((sequence.ids==std::vector<uint32_t>{30,31})&&sequence.pending&&sequence.Next(1)==1);
+        put(31,31,0);sequence=WP::BuildReferenceCycle(30,find);
+        assert(sequence.ids.size()==2&&!sequence.pending&&sequence.Next(1)==0);
+        put(40,41,42);sequence=WP::BuildReferenceCycle(40,find);
+        assert(sequence.ids.size()==1&&!sequence.pending);
+        put(50,0,0,49);assert(WP::BuildReferenceCycle(50,find).ids.size()==1);
+        for(uint32_t id=1000;id<1100;++id)put(id,id+1,0);
+        assert(WP::BuildReferenceCycle(1000,find).ids.size()==64);
         struct Line{uint32_t spec_id=0;int traits[3]={};bool explicitly_empty=false;uint8_t empty_traits=0;};
         Line lines[3]={{1,{-1,105,0},false,4},{0,{},true,0},{0,{},true,0}};
         auto lookup=[](uint32_t)->std::optional<std::vector<uint32_t>>{return std::vector<uint32_t>{101,102,103,104,105,106,107,108,109};};

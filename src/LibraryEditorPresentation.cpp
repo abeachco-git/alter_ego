@@ -2443,7 +2443,23 @@ void RenderRelatedReferences(const WS::Definition* definition){
         ImGui::PopID();
     }
 }
-void RenderReferenceBar(const WS::Bar& bar){
+void DrawReferenceCycleMarker(ImVec2 pos,float size){
+    auto* draw=ImGui::GetWindowDrawList();
+    const float badge=std::min(15.f,size*.42f);
+    const ImVec2 a(pos.x+size-badge,pos.y+size-badge),b(pos.x+size,pos.y+size);
+    draw->AddRectFilled(a,b,IM_COL32(20,20,20,230));
+    const ImVec2 center((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+    const float r=badge*.29f;
+    const auto color=ImGui::GetColorU32(ImGuiCol_Text);
+    // A compact clockwise arrow drawn with host ImGui primitives, no font glyph dependency.
+    const ImVec2 points[]={{center.x+r,center.y},{center.x+r*.7f,center.y-r*.7f},
+        {center.x,center.y-r},{center.x-r*.7f,center.y-r*.7f},{center.x-r,center.y},
+        {center.x-r*.7f,center.y+r*.7f},{center.x,center.y+r},{center.x+r*.7f,center.y+r*.7f}};
+    for(size_t i=1;i<sizeof(points)/sizeof(points[0]);++i)draw->AddLine(points[i-1],points[i],color,1.2f);
+    draw->AddTriangleFilled(ImVec2(center.x+r,center.y+r*.15f),
+        ImVec2(center.x+r*1.2f,center.y+r*1.05f),ImVec2(center.x+r*.2f,center.y+r*.75f),color);
+}
+void RenderReferenceBar(const WS::Bar& bar,std::vector<uint32_t>& demand){
     const auto columns=SkillEdit::IconColumns(ImGui::GetContentRegionAvail().x,
         ICON_SIZE,ImGui::GetStyle().ItemSpacing.x,5);
     for(size_t i=0;i<bar.size();++i){
@@ -2451,14 +2467,47 @@ void RenderReferenceBar(const WS::Bar& bar){
         ImGui::PushID(static_cast<int>(i));
         const auto& slot=bar[i];
         const auto unique=slot.UniqueId();
-        const auto icon=unique?unique:WP::ConditionalArtworkId(slot);
-        const auto idLabel="Weapon skill "+std::to_string(i+1)+(icon&&!unique?" (conditional reference)":"");
-        const WS::Definition* definition=nullptr;
-        for(const auto& c:slot.candidates)if(c.id==icon&&c.reference){definition=&*c.reference;break;}
+        const auto root=unique?unique:WP::ConditionalArtworkId(slot);
+        const WS::Definition* rootDefinition=nullptr;
+        for(const auto& c:slot.candidates)if(c.id==root&&c.reference){rootDefinition=&*c.reference;break;}
+        WS::Definitions related;
+        const auto lookup=[&](uint32_t id)->std::optional<WS::Definition>{
+            if(id==root&&rootDefinition)return *rootDefinition;
+            auto defs=WS::ReadCachedDefinitions({id});
+            const auto it=defs.find(id);
+            if(it==defs.end())return std::nullopt;
+            related.emplace(id,it->second);return it->second;
+        };
+        const auto cycle=root?WP::BuildReferenceCycle(root,lookup):WP::ReferenceCycle{};
+        const bool canCycle=cycle.ids.size()>1;
+        if(canCycle)WP::MergeDemand(demand,cycle.ids);
+        auto* storage=ImGui::GetStateStorage();
+        const auto stageKey=ImGui::GetID("##reference_stage"),rootKey=ImGui::GetID("##reference_root");
+        const auto frameKey=ImGui::GetID("##reference_frame");
+        const int frame=ImGui::GetFrameCount();
+        int stage=storage->GetInt(stageKey,0);
+        if(static_cast<uint32_t>(storage->GetInt(rootKey,0))!=root||
+            storage->GetInt(frameKey,-2)<frame-1||stage<0||static_cast<size_t>(stage)>=cycle.ids.size())stage=0;
+        storage->SetInt(rootKey,static_cast<int>(root));storage->SetInt(frameKey,frame);
+        storage->SetInt(stageKey,stage);
+        const auto icon=canCycle?cycle.ids[static_cast<size_t>(stage)]:root;
+        const WS::Definition* definition=rootDefinition;
+        if(icon!=root){const auto it=related.find(icon);definition=it==related.end()?nullptr:&it->second;}
+        auto idLabel="Weapon skill "+std::to_string(i+1)+(icon&&!unique?" (conditional reference)":"");
+        if(canCycle)idLabel+=" - Preview "+std::to_string(stage+1)+" / "+std::to_string(cycle.ids.size())+
+            (cycle.pending?"+":"")+" (click to cycle)";
         const bool inspect=!unique&&!slot.candidates.empty();
+        bool inspectRequested=false;
         const auto pos=ImGui::GetCursorScreenPos();
         const bool clicked=RenderSkillIconCore(icon,ICON_SIZE,false,true,{},icon?idLabel.c_str():nullptr,
-            false,false,inspect,[&]{RenderRelatedReferences(definition);});
+            false,false,inspect||canCycle,[&]{
+                if(inspect&&canCycle&&ImGui::MenuItem("Inspect reference candidates"))inspectRequested=true;
+                RenderRelatedReferences(definition);
+            });
+        if(canCycle){
+            DrawReferenceCycleMarker(pos,ICON_SIZE);
+            if(clicked)storage->SetInt(stageKey,static_cast<int>(cycle.Next(static_cast<size_t>(stage))));
+        }
         if(!unique){
             const char* marker=slot.evidence==WS::Evidence::Inapplicable?"-":
                 slot.evidence==WS::Evidence::Ambiguous?"!":slot.evidence==WS::Evidence::Missing?"...":"?";
@@ -2470,7 +2519,7 @@ void RenderReferenceBar(const WS::Bar& bar){
             draw->AddText(markerPos,ImGui::GetColorU32(icon?ImGuiCol_Text:ImGuiCol_TextDisabled),marker);
             if(!icon&&ImGui::IsItemHovered())UI::DetailTooltip(ReferenceEvidenceLabel(slot.evidence),
                 inspect?"Inspect reference candidates":nullptr);
-            if(clicked)ImGui::OpenPopup("##reference_candidates");
+            if((clicked&&!canCycle)||inspectRequested)ImGui::OpenPopup("##reference_candidates");
             if(ImGui::BeginPopup("##reference_candidates")){
                 ImGui::TextDisabled("%s",ReferenceEvidenceLabel(slot.evidence));
                 const auto ids=WP::CandidateIds(slot);
@@ -2560,7 +2609,7 @@ void RenderWeaponSkillSection(const std::string& profession,const std::array<std
                 if(WP::WeaponScoped(bar.kind)!=weaponScoped)continue;
                 ImGui::PushID(static_cast<int>(bar.kind));
                 ImGui::TextDisabled("%s",ConditionalReferenceLabel(bar.kind));
-                RenderReferenceBar(bar.slots);ImGui::PopID();
+                RenderReferenceBar(bar.slots,demand);ImGui::PopID();
             }
         }
         for(auto parent:bundleParents){
@@ -2572,7 +2621,7 @@ void RenderWeaponSkillSection(const std::string& profession,const std::array<std
             const auto& parentDef=parentDefs.at(parent);
             const auto name=(parentDef.name.empty()?"Skill #"+std::to_string(parent):parentDef.name)+" reference";
             ImGui::TextDisabled("%s",name.c_str());
-            RenderReferenceBar(WS::ResolveBundle(context,parent,std::nullopt,defs));
+            RenderReferenceBar(WS::ResolveBundle(context,parent,std::nullopt,defs),demand);
             ImGui::PopID();
         }
         ImGui::Unindent();
@@ -2608,7 +2657,7 @@ void RenderWeaponSkillSection(const std::string& profession,const std::array<std
             }
             auto ids=WS::ReferenceIds(source,context);
             WP::MergeDemand(demand,ids);
-            RenderReferenceBar(WS::Resolve(source,context,WS::ReadCachedDefinitions(ids)));
+            RenderReferenceBar(WS::Resolve(source,context,WS::ReadCachedDefinitions(ids)),demand);
             environment=WP::EnvironmentReferenceContext(context);
             supplementary(context,true,nullptr);
             ImGui::PopID();
