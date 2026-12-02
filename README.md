@@ -47,7 +47,7 @@ API keys are stored locally in Windows Credential Manager and are not included i
 
 ### Characters
 
-View your characters without logging into each one. Browse their build and equipment templates, traits, skills, gear, upgrades, infusions, gathering tools and appearance. Inspect weapon skills in supported profession and specialization contexts, including conditional skill references where available.
+View your characters without logging into each one. Browse their build and equipment templates, traits, skills, gear, upgrades, infusions, gathering tools and appearance. Expand **Weapon Skills** to explore the equipped sets, select attunements or supported variants, and inspect conditional skill references. Click a skill marked with a circular arrow to preview its related flip or chain stages. These are reference previews, not live combat-state readings or equipment changes.
 
 Sort and search your roster, personalize character portraits, browse recorded Ranger pets and Revenant stances, and track Ranger pet ownership. **Fast Load** is an optional shortcut for switching to eligible characters.
 
@@ -178,7 +178,7 @@ Alter Ego stores its local data in an `AlterEgo/` folder beside the DLL, normall
 - Use **Storage & Cache** in Nexus options to maintain disposable caches without deleting your saved Library or preferences.
 - For a full local backup, unload Alter Ego and copy its entire data folder. API keys remain separate in Windows Credential Manager.
 
-**Optional public data:** A compatible, maintainer-supplied public reference database can be imported locally to help populate the reference cache. Automatic remote seed download is disabled; ordinary API retrieval works without a seed.
+**Optional public data:** A compatible, maintainer-supplied public reference database can be imported locally to populate or supplement the reference cache. Fresher existing data is preserved. Automatic remote seed download is disabled; ordinary API retrieval works without a seed.
 
 **Experimental upgrades:** Direct migration between incompatible experimental database versions is not supported. Back up your data before replacing a development build; use supported portable exports for moving your saved Library. Incompatible local databases are preserved rather than silently overwritten.
 

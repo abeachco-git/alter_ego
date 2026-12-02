@@ -23,6 +23,11 @@ This is a draft for the experimental branch, not a published or fully validated 
 - Portable library import/export, recovery backups and Storage & Cache maintenance controls.
 - Validated Wiki reference schedules for raid bounties, fractals and selected Vault event timers, with daily-eligible build refresh and an embedded/SQLite fallback for event timers. Opted-in runtime event timer refresh is eligible after 30 days.
 
+- Character and account Statistics, including birthdays, playtime, deaths, profession summaries, progression, storage and collection totals.
+- Read-only contextual weapon references with attunement/Weaver, specialization variants, aquatic skills, conditional mechanics and clickable flip/chain previews.
+- Optional active-character Loadout mismatch indicator and Inventory quick-access shortcut.
+- Offline compatible public seed import into new or existing caches, retaining fresher observations and original timestamps; automatic remote download remains disabled.
+
 ### Changed
 - Group gear, skin, owned-item and Loadout assignment actions by target; share native link/name menus and consistent action icons across viewers and editors.
 - Clarify mixed Character and Loadout context menus with object headings and consistent Share icons; keep actions independently targeted.
@@ -36,11 +41,11 @@ This is a draft for the experimental branch, not a published or fully validated 
 - Recheck active special events after six hours with a 60-minute failure cooldown and cached fallback; refresh skin acquisition metadata on selection after 30 days independently of cached artwork.
 - Retire the single-achievement waypoint catalog and its obsolete controls; preserve Vault assistance and vendor location links.
 - Retrieve achievement names directly from ArenaNet into SQLite, reuse cached definitions, refresh missing names incrementally and support explicit full revalidation without a hosted index.
-- Remove hero point tracking, its unused requests, dormant UI and reference tooling. Cache schema 14 removes only the obsolete hero point tables.
+- Remove hero point tracking, its unused requests, dormant UI and reference tooling.
 - Disabled external one-time-code relay sharing and imports by default; local sharing remains available.
 - Native SQLite storage for durable library data and rebuildable caches.
 - Consistent multi-word and typo-tolerant searches, exact numeric inventory identifiers, persistent group expansion, Library selection reveal, and standard Wallet and Guild Bank catalog rows with sorting and balances.
-- More consistent filters, resizable panels, navigation and refresh feedback.
+- More consistent filters, resizable panels, navigation and refresh feedback; anchored achievement filter chips, completion visibility options and compact configured gear tooltips.
 - Account-aware data retrieval, per-dataset refresh preferences and independent Vault period storage.
 - Independent project documentation, MIT license and third-party notices, including Wiki contributor credit and reference dataset source attribution.
 - Restore aquatic equipment in saved Loadouts, simplify Components context menus and slot disclosures, and allow standalone Equipment Set creation.
