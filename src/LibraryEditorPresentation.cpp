@@ -2538,73 +2538,86 @@ void RenderWeaponSkillSection(const std::string& profession,const std::array<std
     }
     constexpr const char* setNames[]={"Set I","Set II","Aquatic A","Aquatic B"};
     std::vector<uint32_t> demand;
-    std::array<bool,2> environmentSeen{};
-    for(size_t set=0;set<4;++set){
-        auto context=WP::EquipmentContext(profession,types,set,elite);
-        if(context.mainhand.empty()&&context.offhand.empty())continue;
-        ImGui::PushID(static_cast<int>(set));
-        std::string label;
-        if(!context.mainhand.empty())label=WeaponDisplayName(context.mainhand);
-        if(!context.offhand.empty()){if(!label.empty())label+=" / ";label+=WeaponDisplayName(context.offhand);}
-        ImGui::TextColored(UI::SectionGold,"%s - %s",setNames[set],label.c_str());
-        WP::SelectAttunements(context,primary,secondary);
-        if(profession=="Ranger"&&context.mainhand=="Hammer"){
-            const char* choices[]={"Alternatives",elite==WP::UntamedElite?"Untamed / non-unleashed":elite?"Ordinary":"Non-unleashed","Unleashed"};
-            if(ReferenceDisclosure("##hammer_variants","Hammer reference")){
-                ImGui::Indent();
-                for(int slot=1;slot<5;++slot){
-                    ImGui::PushID(slot);
-                    const auto title="Skill "+std::to_string(slot+1);
-                    (void)ReferenceChoice("##hammer_slot",title.c_str(),choices,3);
-                    ImGui::PopID();
-                }
-                ImGui::Unindent();
-            }
-            for(int slot=1;slot<5;++slot){
-                ImGui::PushID(slot);
-                WP::SelectHammer(context,slot,ImGui::GetStateStorage()->GetInt(ImGui::GetID("##hammer_slot"),0));
-                ImGui::PopID();
-            }
-        }
-        auto ids=WS::ReferenceIds(source,context);
-        WP::MergeDemand(demand,ids);
-        RenderReferenceBar(WS::Resolve(source,context,WS::ReadCachedDefinitions(ids)));
-        const size_t env=set<2?0:1;
-        const bool firstInEnvironment=!environmentSeen[env];environmentSeen[env]=true;
+    const auto supplementary=[&](const WS::Context& context,bool weaponScoped,const SkillBar* parentBar){
         const auto conditionalIds=WS::ConditionalReferenceIds(context);
-        const auto parents=firstInEnvironment?WP::ExplicitParents(env?water:land):std::vector<uint32_t>{};
+        WS::ConditionalState state;state.selectedTraits=traits;
+        const auto conditional=WS::ResolveConditional(context,state,WS::ReadCachedDefinitions(conditionalIds));
+        const bool hasConditional=std::any_of(conditional.begin(),conditional.end(),[&](const auto& bar){
+            return WP::WeaponScoped(bar.kind)==weaponScoped;
+        });
+        const auto parents=WP::ExplicitParents(parentBar);
         const auto parentDefs=WS::ReadCachedDefinitions(parents);
         WP::MergeDemand(demand,parents);
         std::vector<uint32_t> bundleParents;
         for(auto parent:parents)if(!WS::BundleReferenceIds(parent,parentDefs).empty())bundleParents.push_back(parent);
-        const bool hasConditional=!conditionalIds.empty()&&(firstInEnvironment||profession!="Necromancer");
-        if((hasConditional||!bundleParents.empty())&&ReferenceDisclosure("##supplementary","Conditional skills")){
-            ImGui::Indent();
-            if(hasConditional){
-                WP::MergeDemand(demand,conditionalIds);
-                WS::ConditionalState state;state.selectedTraits=traits;
-                for(const auto& bar:WS::ResolveConditional(context,state,WS::ReadCachedDefinitions(conditionalIds))){
-                    if(bar.kind==WS::ConditionalKind::Shroud&&!firstInEnvironment)continue;
-                    ImGui::PushID(static_cast<int>(bar.kind));
-                    ImGui::TextDisabled("%s",ConditionalReferenceLabel(bar.kind));
-                    RenderReferenceBar(bar.slots);ImGui::PopID();
+        const char* heading=weaponScoped?"Conditional skills":
+            context.environment==WS::Environment::Aquatic?"Aquatic conditional skills":"Terrestrial conditional skills";
+        if(!(hasConditional||!bundleParents.empty())||!ReferenceDisclosure("##supplementary",heading))return;
+        ImGui::Indent();
+        if(hasConditional){
+            WP::MergeDemand(demand,conditionalIds);
+            for(const auto& bar:conditional){
+                if(WP::WeaponScoped(bar.kind)!=weaponScoped)continue;
+                ImGui::PushID(static_cast<int>(bar.kind));
+                ImGui::TextDisabled("%s",ConditionalReferenceLabel(bar.kind));
+                RenderReferenceBar(bar.slots);ImGui::PopID();
+            }
+        }
+        for(auto parent:bundleParents){
+            ImGui::PushID(static_cast<int>(parent));
+            const auto children=WS::BundleReferenceIds(parent,parentDefs);
+            WP::MergeDemand(demand,children);
+            auto defs=WS::ReadCachedDefinitions(children);
+            defs.insert(parentDefs.begin(),parentDefs.end());
+            const auto& parentDef=parentDefs.at(parent);
+            const auto name=(parentDef.name.empty()?"Skill #"+std::to_string(parent):parentDef.name)+" reference";
+            ImGui::TextDisabled("%s",name.c_str());
+            RenderReferenceBar(WS::ResolveBundle(context,parent,std::nullopt,defs));
+            ImGui::PopID();
+        }
+        ImGui::Unindent();
+    };
+    for(size_t env=0;env<2;++env){
+        std::optional<WS::Context> environment;
+        for(size_t set=env*2;set<env*2+2;++set){
+            auto context=WP::EquipmentContext(profession,types,set,elite);
+            if(context.mainhand.empty()&&context.offhand.empty())continue;
+            ImGui::PushID(static_cast<int>(set));
+            std::string label;
+            if(!context.mainhand.empty())label=WeaponDisplayName(context.mainhand);
+            if(!context.offhand.empty()){if(!label.empty())label+=" / ";label+=WeaponDisplayName(context.offhand);}
+            ImGui::TextColored(UI::SectionGold,"%s - %s",setNames[set],label.c_str());
+            WP::SelectAttunements(context,primary,secondary);
+            if(profession=="Ranger"&&context.mainhand=="Hammer"){
+                const char* choices[]={"Alternatives",elite==WP::UntamedElite?"Untamed / non-unleashed":elite?"Ordinary":"Non-unleashed","Unleashed"};
+                if(ReferenceDisclosure("##hammer_variants","Hammer reference")){
+                    ImGui::Indent();
+                    for(int slot=1;slot<5;++slot){
+                        ImGui::PushID(slot);
+                        const auto title="Skill "+std::to_string(slot+1);
+                        (void)ReferenceChoice("##hammer_slot",title.c_str(),choices,3);
+                        ImGui::PopID();
+                    }
+                    ImGui::Unindent();
+                }
+                for(int slot=1;slot<5;++slot){
+                    ImGui::PushID(slot);
+                    WP::SelectHammer(context,slot,ImGui::GetStateStorage()->GetInt(ImGui::GetID("##hammer_slot"),0));
+                    ImGui::PopID();
                 }
             }
-            for(auto parent:bundleParents){
-                ImGui::PushID(static_cast<int>(parent));
-                const auto children=WS::BundleReferenceIds(parent,parentDefs);
-                WP::MergeDemand(demand,children);
-                auto defs=WS::ReadCachedDefinitions(children);
-                defs.insert(parentDefs.begin(),parentDefs.end());
-                const auto& parentDef=parentDefs.at(parent);
-                const auto name=(parentDef.name.empty()?"Skill #"+std::to_string(parent):parentDef.name)+" reference";
-                ImGui::TextDisabled("%s",name.c_str());
-                RenderReferenceBar(WS::ResolveBundle(context,parent,std::nullopt,defs));
-                ImGui::PopID();
-            }
-            ImGui::Unindent();
+            auto ids=WS::ReferenceIds(source,context);
+            WP::MergeDemand(demand,ids);
+            RenderReferenceBar(WS::Resolve(source,context,WS::ReadCachedDefinitions(ids)));
+            environment=WP::EnvironmentReferenceContext(context);
+            supplementary(context,true,nullptr);
+            ImGui::PopID();
         }
-        ImGui::PopID();
+        if(environment){
+            ImGui::PushID(env?"aquatic_reference":"terrestrial_reference");
+            supplementary(*environment,false,env?water:land);
+            ImGui::PopID();
+        }
     }
     WP::Deduplicate(demand);
     if(!demand.empty())GW2API::FetchSkillDetailsAsync(demand,true);

@@ -28,6 +28,12 @@ inline Context EquipmentContext(const std::string& profession,const std::array<s
     c.offhandKnown=!c.offhand.empty();
     return c;
 }
+// Shroud and explicit bundle parents belong to an environment, not a weapon set.
+inline bool WeaponScoped(ConditionalKind kind){return kind!=ConditionalKind::Shroud;}
+inline Context EnvironmentReferenceContext(const Context& source){
+    Context c=source;c.mainhand.clear();c.offhand.clear();c.offhandKnown=false;
+    c.hammerUnleashed={};return c;
+}
 inline void SelectAttunements(Context& c,int primary,int secondary){
     if(c.profession!="Elementalist")return;
     c.primaryAttunement=Attunements[AttunementIndex(primary)];
