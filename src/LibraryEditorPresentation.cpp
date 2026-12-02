@@ -2452,7 +2452,7 @@ void RenderReferenceBar(const WS::Bar& bar){
         const auto& slot=bar[i];
         const auto unique=slot.UniqueId();
         const auto icon=unique?unique:WP::ConditionalArtworkId(slot);
-        const auto idLabel="Weapon skill "+std::to_string(i+1);
+        const auto idLabel="Weapon skill "+std::to_string(i+1)+(icon&&!unique?" (conditional reference)":"");
         const WS::Definition* definition=nullptr;
         for(const auto& c:slot.candidates)if(c.id==icon&&c.reference){definition=&*c.reference;break;}
         const bool inspect=!unique&&!slot.candidates.empty();
@@ -2488,7 +2488,9 @@ void RenderReferenceBar(const WS::Bar& bar){
                     ImGui::SameLine();ImGui::BeginGroup();
                     const auto name=info&&!info->name.empty()?info->name:"Skill #"+std::to_string(candidateId);
                     ImGui::TextWrapped("%s",name.c_str());
-                    for(const auto& q:qualifications)ImGui::TextDisabled("%s",q.c_str());
+                    ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                    for(const auto& q:qualifications)ImGui::TextWrapped("%s",q.c_str());
+                    ImGui::PopStyleColor();
                     ImGui::EndGroup();ImGui::PopID();
                 }
                 ImGui::EndPopup();
@@ -2527,7 +2529,7 @@ void RenderWeaponSkillSection(const std::string& profession,const std::array<std
     const auto& source=weapons?*weapons:empty;
     ImGui::PushID(profession.c_str());
     const auto eliteKey=elite?std::to_string(*elite):"unknown";ImGui::PushID(eliteKey.c_str());
-    for(const auto& type:types)ImGui::PushID(type.c_str());
+    const auto configuration=WP::ConfigurationScope(types);ImGui::PushID(configuration.c_str());
     int primary=0,secondary=0;
     if(!elite)ImGui::TextDisabled("Specialization unverified");
     if(profession=="Elementalist"){
@@ -2606,7 +2608,7 @@ void RenderWeaponSkillSection(const std::string& profession,const std::array<std
     }
     WP::Deduplicate(demand);
     if(!demand.empty())GW2API::FetchSkillDetailsAsync(demand,true);
-    for(size_t i=0;i<types.size();++i)ImGui::PopID();
+    ImGui::PopID();
     ImGui::PopID();ImGui::PopID();ImGui::Unindent();ImGui::PopID();
 }
 

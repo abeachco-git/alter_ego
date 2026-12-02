@@ -11,6 +11,13 @@ inline int AttunementIndex(int n){return n>=0&&n<4?n:0;}
 inline bool HasWeapon(const std::array<std::string,6>& types){
     return std::any_of(types.begin(),types.end(),[](const auto& t){return !t.empty();});
 }
+// Include every physical position, including absent slots; concatenating only
+// nonempty type strings would share UI selections across different sets.
+inline std::string ConfigurationScope(const std::array<std::string,6>& types){
+    std::string scope;
+    for(const auto& t:types)scope+=std::to_string(t.size())+":"+t+";";
+    return scope;
+}
 inline Context EquipmentContext(const std::string& profession,const std::array<std::string,6>& types,
         size_t set,std::optional<uint32_t> elite){
     Context c;c.profession=profession;c.elite=elite;

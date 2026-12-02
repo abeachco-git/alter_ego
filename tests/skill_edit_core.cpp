@@ -47,6 +47,70 @@ int case_skill_edit_core(int,char**) {
         TestBar bar;bar.heal=12;bar.utilities[0]=12;bar.elite=15;
         assert((WP::ExplicitParents(&bar)==std::vector<uint32_t>{12,15}));
         assert(!WP::HasWeapon({}));
+        assert(WP::ConfigurationScope({"Sword","","Dagger","","",""})!=
+               WP::ConfigurationScope({"Sword","Dagger","","","",""}));
+        assert(WP::ConfigurationScope(types)==WP::ConfigurationScope(types));
+        // Exercise the same projection used by the renderer against the
+        // canonical resolvers, rather than testing selectors in isolation.
+        WS::Weapons engineer;
+        engineer["Sword"].slot_candidates[{"","",0}]={43476,70514};
+        engineer["Sword"].slot_candidates[{"","",1}]={44110,71121};
+        engineer["Sword"].slot_candidates[{"","",2}]={40160,69565};
+        engineer["Shield"].slot_candidates[{"","",3}]={123};
+        auto e=WP::EquipmentContext("Engineer",{"Sword","Shield","","","",""},0,0);
+        auto eb=WS::Resolve(engineer,e);
+        assert(eb[0].UniqueId()==70514&&eb[1].UniqueId()==71121&&eb[2].UniqueId()==69565);
+        assert(eb[3].UniqueId()==123&&eb[4].evidence==WS::Evidence::Missing);
+        e.elite=57;assert(WS::Resolve(engineer,e)[0].UniqueId()==43476);
+        e.elite.reset();eb=WS::Resolve(engineer,e);
+        assert(eb[0].evidence==WS::Evidence::Conditional&&!eb[0].UniqueId()&&WP::CandidateIds(eb[0]).size()==2);
+        engineer["Shield"].slot_candidates[{"","",3}]={123,124};
+        assert(WS::Resolve(engineer,e)[3].evidence==WS::Evidence::Ambiguous);
+        WS::Weapons elementalist;
+        for(int j=0;j<5;++j){
+            elementalist["Staff"].slot_candidates[{"Fire","",j}]={static_cast<uint32_t>(100+j)};
+            elementalist["Staff"].slot_candidates[{"Water","",j}]={static_cast<uint32_t>(200+j)};
+            elementalist["Trident"].slot_candidates[{"Fire","",j}]={static_cast<uint32_t>(300+j)};
+            elementalist["Trident"].slot_candidates[{"Water","",j}]={static_cast<uint32_t>(400+j)};
+        }
+        elementalist["Staff"].two_handed=true;
+        elementalist["Staff"].slot_candidates[{"Fire","",2}].insert(40332);
+        auto el=WP::EquipmentContext("Elementalist",{"Staff","","","","Trident",""},0,0);
+        WP::SelectAttunements(el,1,0);auto elb=WS::Resolve(elementalist,el);
+        for(size_t j=0;j<5;++j)assert(elb[j].UniqueId()==200+j);
+        el.elite=WP::WeaverElite;WP::SelectAttunements(el,0,1);elb=WS::Resolve(elementalist,el);
+        assert(elb[0].UniqueId()==100&&elb[1].UniqueId()==101&&elb[2].UniqueId()==40332&&
+               elb[3].UniqueId()==203&&elb[4].UniqueId()==204);
+        WP::SelectAttunements(el,1,1);assert(WS::Resolve(elementalist,el)[2].UniqueId()==202);
+        auto aq=WP::EquipmentContext("Elementalist",{"Staff","","","","Trident",""},2,0);
+        WP::SelectAttunements(aq,1,1);assert(WS::Resolve(elementalist,aq)[4].UniqueId()==404);
+        WS::Weapons thief;
+        thief["Dagger"].slot_candidates[{"","",0}]={101};
+        thief["Dagger"].slot_candidates[{"","Pistol",2}]={102};
+        thief["Dagger"].slot_candidates[{"","Dagger",2}]={103};
+        auto th=WP::EquipmentContext("Thief",{"Dagger","Pistol","","","",""},0,0);
+        assert(WS::Resolve(thief,th)[2].UniqueId()==102);
+        th=WP::EquipmentContext("Thief",{"Dagger","Dagger","","","",""},0,0);
+        assert(WS::Resolve(thief,th)[2].UniqueId()==103);
+        th=WP::EquipmentContext("Thief",{"Dagger","","","","",""},0,0);
+        assert(WS::Resolve(thief,th)[2].evidence==WS::Evidence::Conditional);
+        assert(WS::Resolve(thief,th)[4].evidence==WS::Evidence::Inapplicable);
+        WS::Definition stealth;stealth.type="Weapon";stealth.weapon="Dagger";
+        stealth.slot="Weapon_1";stealth.professions={"Thief"};stealth.noUnderwater=true;stealth.verifiedAt=1;
+        const auto cb=WS::ResolveConditional(th,{},{{13005,stealth}});
+        assert(cb.size()==1&&cb[0].kind==WS::ConditionalKind::StealthAttack);
+        assert(cb[0].slots[0].evidence==WS::Evidence::Conditional&&WP::ConditionalArtworkId(cb[0].slots[0])==13005);
+        assert(WS::Resolve(thief,th)[0].UniqueId()==101);
+        WS::Weapons ranger;ranger["Hammer"].two_handed=true;
+        ranger["Hammer"].slot_candidates[{"","",1}]={69167};
+        WS::Definition hammer;hammer.type="Weapon";hammer.weapon="Hammer";hammer.slot="Weapon_2";
+        hammer.professions={"Ranger"};hammer.verifiedAt=1;hammer.flip=63335;
+        const WS::Definitions hammerDefs={{69167,hammer},{63366,hammer},{63335,hammer}};
+        auto h=WP::EquipmentContext("Ranger",{"Hammer","","","","",""},0,0);
+        WP::SelectHammer(h,1,1);assert(WS::Resolve(ranger,h,hammerDefs)[1].UniqueId()==69167);
+        h.elite=WP::UntamedElite;assert(WS::Resolve(ranger,h,hammerDefs)[1].UniqueId()==63366);
+        WP::SelectHammer(h,1,2);assert(WS::Resolve(ranger,h,hammerDefs)[1].UniqueId()==63335);
+        WP::SelectHammer(h,1,0);assert(WS::Resolve(ranger,h,hammerDefs)[1].evidence==WS::Evidence::Conditional);
     }
     {
         using namespace AlterEgo;

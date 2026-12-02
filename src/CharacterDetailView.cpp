@@ -807,9 +807,10 @@ void RenderEquipmentPanel(const AlterEgo::Character& ch,State& state,const Actio
                 if(multiple||(active&&active->profession!=ch.profession))active=nullptr;
             }
             ImGui::PushID(ch.name.c_str());ImGui::PushID(ch.created.c_str());ImGui::PushID(tab);
+            ImGui::PushID(active?active->tab:-1);
             actions.weaponSkills(ch.profession,types,active?active->specializations:nullptr,
                 active?&active->terrestrial_skills:nullptr,active?&active->aquatic_skills:nullptr);
-            ImGui::PopID();ImGui::PopID();ImGui::PopID();
+            ImGui::PopID();ImGui::PopID();ImGui::PopID();ImGui::PopID();
         });
     RenderLiveInfusionTotals(ch, tab, [&]() {
         RenderLiveComponentSaveMenu(ch, tab, 8, "##save_live_infusions",actions);
