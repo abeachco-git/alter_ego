@@ -57,3 +57,8 @@ Exact implementation `decfff43d92d1fc1650a66e97cce354f85c03788`, [Windows #1227]
 ## Package B integration (implementation and automated verification complete; live acceptance open)
 
 Shared reference presentation now consumes the canonical ordinary/conditional/bundle interfaces with independent presentation choices, candidate inspection, and actual associated specialization/trait/skill context. Existing unsupported mechanic-parent relationships remain unsupported; the Harbinger underwater conflict is not suppressed. Package A statements that Package B was unapproved describe historical checkpoints, not current authorization. Exact runtime `29f2b88` / Windows #1229 passed all 40 native regressions, sanitizer, benchmark, UCRT binary/distribution checks; verified DLL and full distribution delivered. Seed-impact #237 classified runtime-only, dependency #1075 succeeded. Reference choices use physical-position and active-build scoped UI identity; no mutation of builds/components or combat-state observation. Live Nexus acceptance remains required; full layout and interaction behavior is not established by native projection tests.
+
+
+## Owner closure and bounded refinements
+
+The owner accepted Packages A/B and the subsequent presentation corrections. Windows #1231 (`360ee78`) verified environment-level Shroud/bundle placement and shared click-through flip/chain previews; seed #241 correctly skipped generator work. The preview cycles source-linked forward identities without changing saved equipment or simulating combat. Remaining live acceptance and documented source limitations are not new implementation packages; revisit only demonstrated defects or positively qualified relationships.
