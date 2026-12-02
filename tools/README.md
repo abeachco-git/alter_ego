@@ -76,4 +76,16 @@ The opt-in paired UCRT decomposition probe (`python3 tools/build_decomposition_m
 
 Seed workflow provisioning is stage-specific: unforced docs-only pushes skip all setup; other pushes refresh signed distro indexes without translation downloads and install the actual libcurl development and pkg-config dependencies without optional recommended packages before scanning both modes at both revisions. Ccache is installed only when compilation is required, and strace only for explicitly requested published-seed compatibility verification. These later installs reuse the same invocation's refreshed indexes. No static code/artwork/private-owner skip, persisted graph evidence, package cache or extra prepared image is introduced; failed setup cannot establish a skip. The existing UCRT image lacks HTTP/compatibility dependencies and its measured initialization overlaps ordinary host installation times, so no image change is justified yet.
 
+To reproduce admission locally without building, use an exact ancestor and a clean checkout of the requested HEAD:
+
+```sh
+base=REPLACE_WITH_ANCESTOR_SHA
+head=$(git rev-parse HEAD)
+python3 tools/classify_seed_dependencies.py --preflight --base "$base" --head "$head"
+# Only if required=true, provision the real HTTP development dependencies:
+python3 tools/classify_seed_dependencies.py --jobs 2 --verify-required-seed-graph --base "$base" --head "$head"
+```
+
+Substitute the actual 40-character ancestor SHA for the placeholder. The initial command needs only Git and Python. The second requires the native compiler, CMake, libcurl development headers and pkg-config; it needs neither ccache nor strace. If combined classification fails, the independent `--verify-seed-graph` gate must succeed before building. Explicit verification still forces the required stages; these commands neither compile nor acquire live data.
+
 Package D CI: the classifier accepts `--jobs 1|2` for independent base/head scans (default 1). Experimental CI selects at most two; both actual compiler and CMake closures are still required. Seed CI uses `--verify-required-seed-graph` to reuse its complete HEAD closure only inside that same invocation; explicit or failed admission without HEAD evidence runs a fresh closure and any failed combined step falls back to the mandatory independent verifier. No persisted evidence or successful-test caching is introduced.
