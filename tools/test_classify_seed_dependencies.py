@@ -241,6 +241,66 @@ endif()
         self.write('docs/roadmap.md', 'Edited\n')
         self.result(False)
 
+    def test_preflight_preserves_actual_graph_admission(self):
+        # No toolchain is needed for an unforced docs-only diff. Every
+        # other category must continue through actual closure admission.
+        def unexpected_graph(root, scratch):
+            self.fail('initial preflight must not configure or preprocess')
+        self.append('docs/roadmap.md')
+        head = self.commit()
+        self.assertFalse(classify(self.root, self.base, head, preflight_only=True,
+                                  graph=unexpected_graph)[0])
+        self.assertTrue(classify(self.root, self.base, head, force=True,
+                                 preflight_only=True, graph=unexpected_graph)[0])
+        self.assertTrue(classify(self.root, 'f' * 40, head, preflight_only=True,
+                                 graph=unexpected_graph)[0])
+        for path, requires in (
+                ('src/presentation.cpp', False),
+                ('src/SettingsStore.cpp', False),
+                ('assets/quick-access/split-mask.svg', False),
+                ('src/core_only.h', True),
+                ('tools/public_seed_cli.cpp', True),
+                ('src/live.h', True),
+                ('cmake/DataCore.cmake', True),
+                ('tools/new_unknown.py', True)):
+            with self.subTest(path=path):
+                self.base = head
+                if (self.root / path).exists():
+                    self.append(path)
+                else:
+                    self.write(path, 'fixture\n')
+                head = self.commit()
+                self.assertTrue(classify(self.root, self.base, head,
+                                         preflight_only=True, graph=unexpected_graph)[0])
+                required, reason = classify_and_verify_seed(
+                    self.root, self.base, head, jobs=2)
+                self.assertEqual(required, requires, reason)
+                self.assertNotIn('evidence unavailable', reason)
+
+    def test_offline_and_http_runtime_named_transitive_inputs(self):
+        # A header that looks like presentation code can be a legitimate
+        # indirect seed input in either mode. Change ONLY that header after
+        # installing the dependency, so a source-diff heuristic cannot pass.
+        self.write('src/offline_presentation_fixture.h', '#pragma once\n')
+        self.write('src/http_presentation_fixture.h', '#pragma once\n')
+        self.write('src/mode_fixture.h',
+                   '#ifdef AE_SEED_LIVE_HTTP\n'
+                   '#include "http_presentation_fixture.h"\n'
+                   '#else\n#include "offline_presentation_fixture.h"\n#endif\n')
+        self.append('tools/public_seed_cli.cpp', '#include "../src/mode_fixture.h"\n')
+        self.base = self.commit()
+        for mode in ('offline', 'http'):
+            with self.subTest(mode=mode):
+                self.append(f'src/{mode}_presentation_fixture.h')
+                head = self.commit()
+                self.assertTrue(classify(self.root, self.base, head,
+                                         preflight_only=True)[0])
+                required, reason = classify_and_verify_seed(
+                    self.root, self.base, head, jobs=2)
+                self.assertTrue(required, reason)
+                self.assertIn('compiler/configure dependency changed', reason)
+                self.base = head
+
     def test_missing_baseline(self):
         self.append('src/presentation.cpp')
         head = self.commit()

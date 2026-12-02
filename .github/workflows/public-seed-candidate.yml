@@ -51,9 +51,14 @@ jobs:
           if ! python3 tools/classify_seed_dependencies.py --preflight --base "$AE_BEFORE" --head "$AE_HEAD" "${args[@]}"; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Install host seed transport
+      - name: Install seed graph transport dependencies
         if: steps.preflight.outputs.required != 'false'
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config strace ccache
+        run: |
+          # Both actual seed configurations need the real HTTP headers and
+          # pkg-config metadata. Translation indexes and recommended extras
+          # are not needed; keep the signed distro package indexes current.
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
       - name: Classify actual seed and Data Core dependency impact
         id: impact
         if: steps.preflight.outputs.required != 'false'
@@ -72,6 +77,10 @@ jobs:
       - name: Verify public-only dependency closure (conservative fallback)
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false' && steps.impact.outputs.closure_verified != 'true'
         run: python3 tools/classify_seed_dependencies.py --verify-seed-graph
+      - name: Install seed compilation cache dependency
+        if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
+        # Use the indexes refreshed by the graph transport stage.
+        run: sudo apt-get install -y --no-install-recommends ccache
       - name: Test build measurement and preflight helpers
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: python3 -m unittest discover -s tools -p test_build_metrics.py
@@ -152,6 +161,9 @@ jobs:
               sizes[name] = (root / (name + ".zip")).stat().st_size
           print("Geography compressed ZIP growth:", sizes["sample"] - sizes["baseline"], "bytes")
           PY
+      - name: Install published seed syscall verification dependency
+        if: (github.event_name == 'workflow_dispatch' && inputs.verify_published) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-published-seeds]'))
+        run: sudo apt-get install -y --no-install-recommends strace
       - name: Verify existing published Full and Standard compatibility
         if: (github.event_name == 'workflow_dispatch' && inputs.verify_published) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-published-seeds]'))
         env:
