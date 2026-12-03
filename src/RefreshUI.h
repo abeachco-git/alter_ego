@@ -222,7 +222,6 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
         SummaryTooltip(shortStatus,rows,diagnostics());
     }
 
-    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(1))ImGui::OpenPopup("##refresh_diagnostics");
     // Keep timestamp in the same row even when a long API status is reported.
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorScreenPos(ImVec2(stampX,ImGui::GetCursorScreenPos().y));
@@ -243,17 +242,8 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
         }else if(!coverage&&rows.empty())rows.push_back({source,stamp>0?Age(stamp,now):"Not retrieved"});
         SummaryTooltip("Data freshness",rows,diagnostics());
     }
-    if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(1))ImGui::OpenPopup("##refresh_diagnostics");
-    const auto display=ImGui::GetIO().DisplaySize;
-    if(ImGui::IsPopupOpen("##refresh_diagnostics")){
-        ImGui::SetNextWindowSize(ImVec2(std::min(600.f,display.x*.85f),std::min(440.f,display.y*.75f)),ImGuiCond_Appearing);
-        if(ImGui::BeginPopup("##refresh_diagnostics")){
-            ImGui::TextUnformatted("Refresh diagnostics");
-            ImGui::Separator();
-            ImGui::TextWrapped("%s",diagnostics().c_str());
-            ImGui::EndPopup();
-        }
-    }
+    // Status text is informational only; right-click actions belong to
+    // the existing Refresh and ellipsis context-menu targets.
     ImGui::PopID();
     return clicked;
 }

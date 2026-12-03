@@ -634,12 +634,11 @@ int case_selector_context(int, char**) {
     int freshnessBuilds=0,activityBuilds=0,lastFreshnessValue=0,lastActivityValue=0;
     ImVec2 timestampPoint,activityPoint;
     bool diagnosticsOpen=false;
-    const auto diagnosticFrame=[&](ImVec2 mouse,bool multi,bool right=false,bool dismiss=false){
+    const auto diagnosticFrame=[&](ImVec2 mouse,bool multi,bool right=false){
         io.MousePos=mouse;io.MouseDown[0]=false;io.MouseDown[1]=right;io.MouseWheel=0;
         io.DeltaTime=1.f/60.f;ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,150));
         ImGui::Begin("Deferred refresh diagnostics test",nullptr,ImGuiWindowFlags_NoSavedSettings);
-        if(dismiss)ImGui::ClosePopupToLevel(0,true);
         const auto start=ImGui::GetCursorScreenPos();
         const auto buttonWidth=ImGui::CalcTextSize("Refresh").x+2.f*ImGui::GetStyle().FramePadding.x;
         activityPoint=ImVec2(start.x+buttonWidth+9.f+ImGui::CalcTextSize("Ready").x*.5f,
@@ -684,18 +683,15 @@ int case_selector_context(int, char**) {
         assert(diagnosticBuilds==before+3&&lastDiagnosticValue==3&&activityBuilds==initialActivity+1&&lastActivityValue==3);
         diagnosticFrame(outside,multi);
         assert(diagnosticBuilds==before+3);
-        // Optional right-click still provides a scrollable view of the same details.
+        // Informational text must not open a diagnostic popup.
         for(const auto target:{point,activityTarget}){
             const int prior=diagnosticBuilds;
             diagnosticFrame(target,multi);
             assert(diagnosticBuilds==prior+1&&!diagnosticsOpen);
             diagnosticValue=4;diagnosticFrame(target,multi,true);
-            assert(diagnosticsOpen&&diagnosticBuilds==prior+2&&lastDiagnosticValue==4);
-            diagnosticValue=5;diagnosticFrame(outside,multi);
-            assert(diagnosticsOpen&&diagnosticBuilds==prior+3&&lastDiagnosticValue==5);
-            diagnosticFrame(outside,multi,false,true);
-            assert(!diagnosticsOpen&&diagnosticBuilds==prior+3);
+            assert(!diagnosticsOpen&&diagnosticBuilds==prior+2&&lastDiagnosticValue==4);
             diagnosticFrame(outside,multi);
+            assert(!diagnosticsOpen&&diagnosticBuilds==prior+2);
         }
     }
     // Native disclosure target and independent heading context, stable
