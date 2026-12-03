@@ -8,7 +8,7 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining implementation — presentation and compatibility**
 
-- [ ] **Visible-page lifecycle and Statistics:** owner approved renewal of derived views and appropriate existing freshness demand when reopening the window on a retained page. Verify lifecycle changes, complete Statistics visit-scoped projection and qualified explicit-refresh completion, and deliver exact-commit DLL. Preserve shared caches, controls and refresh policy.
+- [ ] **Visible-page lifecycle and Statistics:** owner approved renewal of derived views and appropriate existing freshness demand when reopening the window on a retained page. Implementation includes shared page/collection entry, Statistics visit-scoped projection and qualified explicit-refresh completion; verify the exact-commit DLL and deliver for live acceptance. Preserve shared caches, controls and refresh policy.
 
 Verified checkpoints are in [development status](development-status.md); [live acceptance](live-acceptance.md) is separate and does not authorize implementation.
 

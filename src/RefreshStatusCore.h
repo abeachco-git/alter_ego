@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <vector>
 #include <map>
 #include <string>
 #include <utility>
@@ -15,7 +16,14 @@ using RefreshEngine::WaitReason;
 enum class Completion { Pending, Updated, NoUpdate };
 using Receipt=std::shared_ptr<std::atomic<Completion>>;
 inline Receipt NewReceipt(){return std::make_shared<std::atomic<Completion>>(Completion::Pending);}
-inline void Finish(const Receipt& receipt,bool updated){if(receipt)receipt->store(updated?Completion::Updated:Completion::NoUpdate);}
+inline void Finish(const Receipt& receipt,bool updated){
+    if(receipt){auto expected=Completion::Pending;receipt->compare_exchange_strong(expected,updated?Completion::Updated:Completion::NoUpdate);}
+}
+inline bool ConsumeUpdated(std::vector<Receipt>& receipts){
+    if(receipts.empty()||std::any_of(receipts.begin(),receipts.end(),[](const auto& r){return r->load()==Completion::Pending;}))return false;
+    const bool updated=std::any_of(receipts.begin(),receipts.end(),[](const auto& r){return r->load()==Completion::Updated;});
+    receipts.clear();return updated;
+}
 enum class Access { Allowed, NoAPI, Unverified, Denied };
 enum class Phase { Idle, Queued, Working };
 enum class Kind { Ready, NoData, NoScopes, Due, Scheduled, Sync, Disabled, Retry, Failed, NoAPI, Unverified, Denied, Queued, Working, Complete };

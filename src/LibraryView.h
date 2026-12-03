@@ -108,6 +108,6 @@ bool LibraryRecordExists(int collection,const std::string& kind,const std::strin
 void OpenLibraryRecord(int collection,const std::string& kind,const std::string& id);
 void OpenLibraryImport();
 void RenderLibraryDialogsBeforeWindow();
-void RenderLibraryCollection();
+void RenderLibraryCollection(uint64_t parentVisit);
 void RenderLibraryEditorsAfterWindow();
 }

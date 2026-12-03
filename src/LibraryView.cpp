@@ -72,6 +72,7 @@
 #include "LibraryView.h"
 #include "LibraryEditorPresentation.h"
 #include "ComposableView.h"
+#include "NavigationHistory.h"
 #include "LibraryHost.h"
 using AlterEgo::CharacterDetailView::FindEquipment;
 using AlterEgo::CharacterDetailView::BuildWardrobeLink;
@@ -4561,7 +4562,16 @@ void RenderLibraryDialogsBeforeWindow(){
     RenderSaveToLibraryDialog();
     FashionController().RenderFashionDialog();
 }
-void RenderLibraryCollection(){
+void RenderLibraryCollection(uint64_t parentVisit){
+    static Navigation::VisiblePageVisit collectionVisit;
+    static uint64_t previousParent=0;
+    if(previousParent!=parentVisit){collectionVisit.EndFrame(false);previousParent=parentVisit;}
+    const int collection=Browse().collection;
+    const bool entered=collectionVisit.Observe(collection);
+    collectionVisit.EndFrame();
+    // Fashion reads its current saved model during rendering; the composable
+    // collections share a derived graph, renewed on entry from the local owner.
+    if(entered&&collection!=1)ComponentUISnapshot(true);
     if (Browse().collection == 0) RenderBuildLibrary();
     else if (Browse().collection == 1) FashionController().RenderFashionLibrary();
     else if(Browse().collection==2) { RenderComponentLibrary(); ProcessComponentUICommand(); }

@@ -3,7 +3,7 @@
 #include "LibraryView.h"
 namespace AlterEgo::LibraryView {
 using ComponentJson=nlohmann::json;
-const ComponentJson& ComponentUISnapshot();
+const ComponentJson& ComponentUISnapshot(bool renew=false);
 const ComponentJson* ComponentUIFind(const ComponentJson& doc,
                                             const std::string& kind,
                                             const std::string& id);

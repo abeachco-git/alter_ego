@@ -4081,7 +4081,11 @@ static void RenderEditorNavigationConfirmation(){
 struct StatisticsPageState {
     AlterEgo::Statistics::VisitProjection<AlterEgo::StatisticsView::Prepared> data;
     std::vector<AlterEgo::RefreshStatus::Receipt> receipts;
-    void Reset(){data.Reset();receipts.clear();}
+    // Only the live freshness footer uses this index. It never invalidates
+    // the displayed visit projection or owns a character source snapshot.
+    std::weak_ptr<const std::vector<AlterEgo::Character>> statusSource;
+    std::map<AlterEgo::CharacterOrder::Key,size_t> statusIndex;
+    void Reset(){data.Reset();receipts.clear();statusSource.reset();statusIndex.clear();}
 };
 static StatisticsPageState g_StatisticsPage;
 static void RenderStatisticsRosterContext(){
@@ -4092,12 +4096,13 @@ static void RenderStatisticsRosterContext(){
 static AlterEgo::StatisticsView::Prepared PrepareStatistics(
     const std::vector<AlterEgo::Character>& snapshotRows,
     const std::shared_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel>& inventory,
-    const std::vector<AlterEgo::NativeAccounts::LinkedAccount>& accounts,int64_t now){
+    int64_t now){
     namespace S=AlterEgo::CharacterScopes;
     namespace C=AlterEgo::CharacterCalendar;
     namespace R=AlterEgo::Statistics;
     using namespace AlterEgo;
     const auto* snapshot=&snapshotRows;
+    const auto& accounts=inventory->accounts;
     const auto today=C::LocalToday();
     R::Projection projection;
     projection.all=g_SelectedAccountFilter.empty()&&GW2API::IsMultiAccount();
@@ -4140,10 +4145,11 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
     recordSlots(inventory->inventory.rows);recordSlots(inventory->inventory.nonStock);
     for(const auto& account:accounts){
         if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
-        const bool qualified=account.generation==inventory->credentialEpoch&&!inventory->blockedCredentials.count(account.id);
-        if(!qualified)continue;
-        R::AccountRow profile;profile.id=account.id;profile.label=account.label.empty()?account.name:account.label;profile.rosterKnown=account.rosterKnown;
-        if(qualified){
+        if(inventory->blockedCredentials.count(account.id))continue;
+        const auto roster=inventory->inventory.rosters.find(account.id);
+        R::AccountRow profile;profile.id=account.id;profile.label=account.label.empty()?account.name:account.label;
+        profile.rosterKnown=roster!=inventory->inventory.rosters.end();
+        {
             const auto facts=inventory->inventory.accountFacts.find(account.id);
             if(facts!=inventory->inventory.accountFacts.end())for(const auto& [field,value]:facts->second){
                 const auto stamp=value.observedUs/1000000;
@@ -4170,12 +4176,15 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
             }
         }
         accountRows.push_back(std::move(profile));
-        if(!account.rosterKnown){++projection.unknownAccounts;continue;}
-        for(const auto& name:account.characters){
+        if(roster==inventory->inventory.rosters.end()){++projection.unknownAccounts;continue;}
+        const auto accountBindings=inventory->bindings.find(account.id);
+        static const CharacterIdentity::Bindings noBindings;
+        const auto& bindings=accountBindings==inventory->bindings.end()?noBindings:accountBindings->second;
+        for(const auto& name:roster->second){
             R::Row row;row.account=account.id;row.label=account.label.empty()?account.name:account.label;row.name=name;
             S::Stamps stamps{};
-            const auto binding=account.bindings.find(name);
-            if(binding!=account.bindings.end()){
+            const auto binding=bindings.find(name);
+            if(binding!=bindings.end()){
                 row.id=binding->second.id;
                 const auto found=cache.find({account.id,name});
                 if(found!=cache.end()){
@@ -4201,11 +4210,10 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
                     }
                 }
             }
-            if(binding!=account.bindings.end()&&account.generation==inventory->credentialEpoch&&!inventory->blockedCredentials.count(account.id)){
-                const auto bindings=inventory->bindings.find(account.id);
+            if(binding!=bindings.end()){
                 const auto state=inventory->scopes.find({account.id,"Bags",name});
                 const auto b=bags.find({account.id,name});
-                if(bindings!=inventory->bindings.end()&&CharacterIdentity::AdmittedBinding(bindings->second,name,binding->second)&&
+                if(CharacterIdentity::AdmittedBinding(bindings,name,binding->second)&&
                    state!=inventory->scopes.end()&&state->second.success>0&&state->second.success<=now&&b!=bags.end()){
                     const auto& evidence=b->second;
                     const auto [count,empty]=evidence.containers.Counts();
@@ -4237,30 +4245,33 @@ static void RenderStatisticsPage(uint64_t visit){
     namespace S=AlterEgo::CharacterScopes;
     namespace R=AlterEgo::Statistics;
     using namespace AlterEgo;
+    // Observe exact completion before acquiring the immutable publications.
+    // Otherwise completion could race an earlier, obsolete source capture.
+    bool refreshed=RefreshStatus::ConsumeUpdated(g_StatisticsPage.receipts);
     const auto snapshot=GW2API::GetCharacters();
     const auto inventory=NativeAccounts::InventorySource::Read();
-    const auto accounts=NativeAccounts::Linked();
+    const auto& accounts=inventory->accounts;
     const auto now=CharacterActivity::Now();
     const auto roster=GW2API::InspectRosterRefresh();
     SyncCharacterRosterRefresh(roster,now);
     R::VisitKey key{visit,inventory->credentialEpoch,g_SelectedAccountFilter,{}};
     for(const auto& account:accounts)if((key.scope.empty()||account.id==key.scope)&&
-        account.generation==inventory->credentialEpoch&&!inventory->blockedCredentials.count(account.id))
+        !inventory->blockedCredentials.count(account.id))
         key.authorized.push_back(account.id);
     std::sort(key.authorized.begin(),key.authorized.end());
-    if(!g_StatisticsPage.data.Matches(key))g_StatisticsPage.receipts.clear();
-    bool refreshed=false;
-    auto& receipts=g_StatisticsPage.receipts;
-    if(!receipts.empty()&&std::none_of(receipts.begin(),receipts.end(),[](const auto& r){return r->load()==RefreshStatus::Completion::Pending;})){
-        refreshed=std::any_of(receipts.begin(),receipts.end(),[](const auto& r){return r->load()==RefreshStatus::Completion::Updated;});
-        receipts.clear();
+    if(!g_StatisticsPage.data.Matches(key)){g_StatisticsPage.receipts.clear();refreshed=false;}
+    auto& prepared=g_StatisticsPage.data.Ensure(key,refreshed,[&]{return PrepareStatistics(*snapshot,inventory,now);});
+    // Freshness and request admission remain live; only displayed statistics
+    // are frozen. Reindex just the live status source on publication, not every frame.
+    if(g_StatisticsPage.statusSource.lock()!=snapshot){
+        auto& index=g_StatisticsPage.statusIndex;index.clear();
+        for(size_t i=0;i<snapshot->size();++i){const auto& ch=(*snapshot)[i];index.emplace(CharacterOrder::Key{ch.account_name,ch.name},i);}
+        g_StatisticsPage.statusSource=snapshot;
     }
-    auto& prepared=g_StatisticsPage.data.Ensure(key,refreshed,[&]{return PrepareStatistics(*snapshot,inventory,accounts,now);});
-    // Freshness and request admission remain live; only the displayed
-    // statistics are frozen. No inventory traversal or character map here.
     const auto currentCharacter=[&](const std::string& account,const std::string& name)->const Character*{
-        const auto found=std::find_if(snapshot->begin(),snapshot->end(),[&](const Character& ch){return ch.account_name==account&&ch.name==name;});
-        return found==snapshot->end()?nullptr:&*found;
+        const auto& index=g_StatisticsPage.statusIndex;
+        const auto found=index.find({account,name});
+        return found==index.end()?nullptr:&(*snapshot)[found->second];
     };
     namespace I=NativeAccounts::InventorySource;
     std::vector<I::Account> accountRefresh;
@@ -4278,7 +4289,7 @@ static void RenderStatisticsPage(uint64_t visit){
         // contribute to status and timestamp coverage.
         if(diagnostics.size()<12000)diagnostics+="\n\n"+entry;
     };
-    const auto storageInspection=[&](const NativeAccounts::LinkedAccount& account,const std::string& scope,const std::string& name,bool qualified){
+    const auto storageInspection=[&](const I::Account& account,const std::string& scope,const std::string& name,bool qualified){
         const I::ScopeKey key{account.id,scope,name};
         const auto stored=inventory->scopes.find(key),live=storageWork.scopes.find(key);
         const auto* state=live!=storageWork.scopes.end()?&live->second:stored!=inventory->scopes.end()?&stored->second:nullptr;
@@ -4293,24 +4304,28 @@ static void RenderStatisticsPage(uint64_t visit){
     };
     for(const auto& account:accounts){
         if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
-        const bool qualified=account.generation==inventory->credentialEpoch&&!inventory->blockedCredentials.count(account.id);
+        const bool qualified=!inventory->blockedCredentials.count(account.id);
         if(qualified&&(account.permissions.count("account")||account.permissions.count("inventories")))
             accountRefresh.push_back({account.id,account.name,account.label,account.permissions});
         for(const char* scope:{RefreshEngine::AccountProfile,"Bank","Shared inventory","Legendary Armory"})
             storageInspection(account,scope,{},qualified);
-        if(!account.rosterKnown){
+        const auto accountRoster=inventory->inventory.rosters.find(account.id);
+        if(accountRoster==inventory->inventory.rosters.end()){
             RefreshStatus::Scope missing;missing.automatic=autoEnabled;
             missing.access=!ready?RefreshStatus::Access::NoAPI:!account.permissions.count("characters")?RefreshStatus::Access::Denied:RefreshStatus::Access::Unverified;
             aggregate.Add(missing,now);
             append((account.label.empty()?account.name:account.label)+": roster not verified; use Refresh Character List.");
             continue;
         }
-        for(const auto& name:account.characters){
+        const auto accountBindings=inventory->bindings.find(account.id);
+        static const CharacterIdentity::Bindings noBindings;
+        const auto& bindings=accountBindings==inventory->bindings.end()?noBindings:accountBindings->second;
+        for(const auto& name:accountRoster->second){
             S::Stamps stamps{};
-            const auto binding=account.bindings.find(name);
-            const bool bound=qualified&&binding!=account.bindings.end();
+            const auto binding=bindings.find(name);
+            const bool bound=qualified&&binding!=bindings.end();
             if(bound){
-                if(account.permissions.count("characters"))refresh.push_back({account.id,name,binding->second,account.generation});
+                if(account.permissions.count("characters"))refresh.push_back({account.id,name,binding->second,inventory->credentialEpoch});
                 if(const auto* ch=currentCharacter(account.id,name)){
                     const auto evidence=CharacterIdentity::Normalize({ch->created,ch->profession,ch->race});
                     if(evidence&&*evidence==binding->second.evidence){
@@ -5439,7 +5454,7 @@ void AddonRender() {
         }
         if (libraryVisible) {
             g_MainTab = 1;pageFrame.Observe(1);
-            RenderLibraryCollection();
+            RenderLibraryCollection(mainPageVisit.Generation());
 
             ImGui::EndTabItem();
         }

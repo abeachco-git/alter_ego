@@ -262,11 +262,11 @@ static ComposableSession session;
 // Reuse the graph already parsed for usage/ownership indexes to qualify
 // reference candidates against exactly the same saved graph as commit.
 
-const ComponentJson& ComponentUISnapshot() {
+const ComponentJson& ComponentUISnapshot(bool renew) {
     static ComponentJson cached = ComponentJson::object();
     static uint64_t previousRevision = 0;
     const uint64_t revision = AlterEgo::GW2API::GetBuildLibraryRevision();
-    if (revision != previousRevision || !cached.contains("loadouts")) {
+    if (renew || revision != previousRevision || !cached.contains("loadouts")) {
         ComponentJson latest;
         if (AlterEgo::GW2API::GetComposableLoadouts(latest))
             cached = std::move(latest);

@@ -85,9 +85,19 @@ static bool CompactTable(const char* id,int cols,float em,ImGuiTableFlags extra=
     return ImGui::BeginTable(id,cols,TableFlags|extra,ImVec2(std::min(ImGui::GetContentRegionAvail().x,Em(em)),0));
 }
 static void Pair(const char* label,const std::string& value){ImGui::TableNextRow();Cell(0,label);Cell(1,value,true);}
-static void Bars(const char* id,std::vector<Group> groups,int64_t total,bool hours,const Actions& a){
+static std::vector<BarDisplay> PrepareBars(std::vector<Group> groups,int64_t total,bool hours){
+    std::vector<BarDisplay> out;
+    if(total<=0)return out;
     const auto value=[&](const Group& g){return hours?g.totals.seconds:int64_t(g.totals.count);};
     std::stable_sort(groups.begin(),groups.end(),[&](const auto& x,const auto& y){return value(x)!=value(y)?value(x)>value(y):x.name<y.name;});
+    for(const auto& g:groups){
+        if(hours&&!g.totals.playCount)continue;
+        const auto n=value(g);
+        out.push_back({g.name,(hours?Hours(n):Count(n))+" / "+Decimal(double(n)*100.0/total)+"%",float(double(n)/total)});
+    }
+    return out;
+}
+static void Bars(const char* id,const std::vector<BarDisplay>& groups,int64_t total,bool hours,const Actions& a){
     if(total<=0){ImGui::TextDisabled("No positive reported values.");return;}
     const float available=ImGui::GetContentRegionAvail().x;
     if(!ImGui::BeginTable(id,3,ImGuiTableFlags_SizingStretchProp,ImVec2(std::min(available,Em(58)),0)))return;
@@ -95,15 +105,14 @@ static void Bars(const char* id,std::vector<Group> groups,int64_t total,bool hou
     ImGui::TableSetupColumn("Share",ImGuiTableColumnFlags_WidthStretch);
     Fixed("Value",hours?12.f:9.f);
     for(const auto& g:groups){
-        if(hours&&!g.totals.playCount)continue;
-        const auto n=value(g);const auto color=hours?a.color(g.name):ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram);
+        const auto color=hours?a.color(g.name):ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram);
         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
         if(hours&&g.name!="Unknown"){a.professionIcon(g.name);ImGui::TextColored(color,"%s",g.name.c_str());}
         else ImGui::TextUnformatted(g.name.c_str());
         ImGui::TableSetColumnIndex(1);ImGui::PushStyleColor(ImGuiCol_PlotHistogram,color);
-        ImGui::ProgressBar(float(double(n)/total),ImVec2(-1,ImGui::GetTextLineHeight()*.65f),"");
+        ImGui::ProgressBar(g.share,ImVec2(-1,ImGui::GetTextLineHeight()*.65f),"");
         ImGui::PopStyleColor();
-        Cell(2,(hours?Hours(n):Count(n))+" / "+Decimal(double(n)*100.0/total)+"%",true);
+        Cell(2,g.value,true);
     }
     ImGui::EndTable();
 }
@@ -160,29 +169,32 @@ static void CapacityTable(Prepared& data,const Actions& a){
     ImGui::EndTable();
     ImGui::TextDisabled("Reported bag slots include unequipped entries. Free means explicitly empty.");
 }
-static void ProfessionTable(std::vector<Group> groups,const Actions& a){
+static void ProfessionTable(Prepared& data,const Actions& a){
+    auto& groups=data.professions;
     std::vector<MeasuredColumn> columns={{"Profession",1},{"Characters",2},
         {"Hours",3,ImGuiTableColumnFlags_DefaultSort|ImGuiTableColumnFlags_PreferSortDescending},
         {"Deaths",4,ImGuiTableColumnFlags_PreferSortDescending},{"Deaths/hr",5,ImGuiTableColumnFlags_PreferSortDescending}};
     const float icon=ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.x;
     columns[0].Include("Necromancer",icon);
     for(const auto& g:groups){
-        const auto& t=g.totals;columns[0].Include(g.name,icon);columns[1].Include(Count(t.count));
-        columns[2].Include(Hours(t.playCount?t.seconds:-1));columns[3].Include(Count(t.deathCount?t.deaths:-1));
-        columns[4].Include(RateText(t.Rate()));
+        columns[0].Include(g.group.name,icon);for(size_t i=0;i<g.cells.size();++i)columns[i+1].Include(g.cells[i]);
     }
     if(!MeasuredTable("##profession_statistics_measured",columns,groups.size()))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(3,false);
     auto metric=[&](const Group& g)->std::optional<double>{const auto& t=g.totals;if(col==2)return double(t.count);if(col==3&&t.playCount)return double(t.seconds);if(col==4&&t.deathCount)return double(t.deaths);if(col==5)return t.Rate();return std::nullopt;};
-    std::stable_sort(groups.begin(),groups.end(),[&](const auto& x,const auto& y){
-        if(col==1)return asc?x.name<y.name:x.name>y.name;
-        const auto xv=metric(x),yv=metric(y);if(bool(xv)!=bool(yv))return bool(xv);
-        if(xv&&*xv!=*yv)return asc?*xv<*yv:*xv>*yv;return x.name<y.name;
-    });
+    if(data.professionColumn!=col||data.professionAscending!=asc){
+        data.professionColumn=col;data.professionAscending=asc;
+        std::stable_sort(groups.begin(),groups.end(),[&](const auto& a,const auto& b){
+            const auto& x=a.group;const auto& y=b.group;
+            if(col==1)return asc?x.name<y.name:x.name>y.name;
+            const auto xv=metric(x),yv=metric(y);if(bool(xv)!=bool(yv))return bool(xv);
+            if(xv&&*xv!=*yv)return asc?*xv<*yv:*xv>*yv;return x.name<y.name;
+        });
+    }
     for(const auto& g:groups){
-        ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);a.professionIcon(g.name);ImGui::TextColored(a.color(g.name),"%s",g.name.c_str());
-        Cell(1,Count(g.totals.count),true);Cell(2,Hours(g.totals.playCount?g.totals.seconds:-1),true);
-        Cell(3,Count(g.totals.deathCount?g.totals.deaths:-1),true);Cell(4,RateText(g.totals.Rate()),true);
+        const auto& name=g.group.name;
+        ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);a.professionIcon(name);ImGui::TextColored(a.color(name),"%s",name.c_str());
+        for(size_t i=0;i<g.cells.size();++i)Cell(int(i+1),g.cells[i],true);
     }ImGui::EndTable();
 }
 static void FactTooltip(int64_t stamp,const std::string& extra={}){
@@ -288,6 +300,18 @@ Prepared Prepare(Statistics::Projection input){
     out.rows=std::move(input.rows);out.unknownAccounts=input.unknownAccounts;out.all=input.all;
     out.report=Summarize(out.rows);const auto& t=out.report.totals;
     for(const auto& account:input.accounts)out.accounts.push_back(PrepareAccount(account,out.rows));
+    out.playtimeBars=PrepareBars(out.report.professions,t.seconds,true);
+    out.raceBars=PrepareBars(out.report.races,int64_t(t.count),false);
+    out.genderBars=PrepareBars(out.report.genders,int64_t(t.count),false);
+    for(const auto& g:out.report.professions){
+        const auto& a=g.totals;
+        out.professions.push_back({g,{Count(a.count),Hours(a.playCount?a.seconds:-1),Count(a.deathCount?a.deaths:-1),RateText(a.Rate())}});
+    }
+    for(size_t r=0;r<out.rows.size();++r)if(out.rows[r].craftStamp>0)
+        for(size_t c=0;c<out.rows[r].crafts.size();++c){
+            const auto& craft=out.rows[r].crafts[c];
+            out.crafts.push_back({r,c,{Count(craft.level),craft.active?(*craft.active?"Yes":"No"):"Unknown"}});
+        }
     std::array<int64_t,6> totals{};
     out.characterCells.reserve(out.rows.size());out.capacityCells.reserve(out.rows.size());
     for(const auto& r:out.rows){
@@ -308,7 +332,7 @@ Prepared Prepare(Statistics::Projection input){
 }
 void Render(Prepared& data,int& expanded,const Actions& a){
     const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
-    const auto unknownAccounts=data.unknownAccounts;const bool all=data.all;
+    const auto unknownAccounts=data.unknownAccounts;
     ImGui::TextDisabled("Roster: %zu/%zu verified | Crafting: %zu/%zu",t.known,t.count,report.craftKnown,t.count);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Current roster only; deleted characters excluded. Login is locally observed. Unknown values excluded from totals.");
     if(unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",unknownAccounts);
@@ -320,31 +344,40 @@ void Render(Prepared& data,int& expanded,const Actions& a){
     if(Section(4,"Character Statistics",expanded,a))CharacterTable(data,a);
     if(Section(1,"Character Capacity",expanded,a))CapacityTable(data,a);
     if(Section(2,"Account Statistics",expanded,a))AccountTable(data.accounts,expanded,a);
-    if(Section(3,"Playtime by Profession",expanded,a))Bars("##playtime",report.professions,t.seconds,true,a);
-    if(Section(5,"Profession Statistics",expanded,a))ProfessionTable(report.professions,a);
+    if(Section(3,"Playtime by Profession",expanded,a))Bars("##playtime",data.playtimeBars,t.seconds,true,a);
+    if(Section(5,"Profession Statistics",expanded,a))ProfessionTable(data,a);
     if(Section(6,"Race and Gender Distribution",expanded,a)){
-        ImGui::TextUnformatted("Race");Bars("##race",report.races,int64_t(t.count),false,a);
-        ImGui::TextUnformatted("Gender");Bars("##gender",report.genders,int64_t(t.count),false,a);
+        ImGui::TextUnformatted("Race");Bars("##race",data.raceBars,int64_t(t.count),false,a);
+        ImGui::TextUnformatted("Gender");Bars("##gender",data.genderBars,int64_t(t.count),false,a);
     }
     if(Section(7,"Crafting Disciplines",expanded,a)){
-        struct CraftRow {const Row* row;const Craft* craft;};std::vector<CraftRow> list;
+        auto& list=data.crafts;
         std::vector<MeasuredColumn> columns={{"Discipline",1,ImGuiTableColumnFlags_DefaultSort},{"Character",2},
             {"Level",3,ImGuiTableColumnFlags_PreferSortDescending},{"Active",4}};
-        for(const auto& r:rows)if(r.craftStamp>0)for(const auto& craft:r.crafts){
-            list.push_back({&r,&craft});columns[0].Include(craft.name);columns[1].Include(CharacterLabel(r,all));
-            columns[2].Include(Count(craft.level));columns[3].Include(craft.active?(*craft.active?"Yes":"No"):"Unknown");
+        for(const auto& cr:list){
+            columns[0].Include(rows[cr.row].crafts[cr.craft].name);columns[1].Include(data.characterCells[cr.row][0]);
+            columns[2].Include(cr.cells[0]);columns[3].Include(cr.cells[1]);
         }
         if(!MeasuredTable("##crafts_measured",columns,list.size()))return;
         ImGui::TableHeadersRow();
         const auto [col,asc]=Sort(1,true);
-        std::stable_sort(list.begin(),list.end(),[&](const auto& x,const auto& y){
-            if(col==3){const auto a=x.craft->level,b=y.craft->level;if((a>=0)!=(b>=0))return a>=0;if(a!=b)return asc?a<b:a>b;}
-            if(col==4){const auto a=x.craft->active,b=y.craft->active;if(bool(a)!=bool(b))return bool(a);if(a&&*a!=*b)return asc?*a<*b:*a>*b;}
-            if(col==2&&x.row->name!=y.row->name)return asc?x.row->name<y.row->name:x.row->name>y.row->name;
-            if(x.craft->name!=y.craft->name)return asc?x.craft->name<y.craft->name:x.craft->name>y.craft->name;
-            return IdentityLess(*x.row,*y.row);
-        });
-        for(const auto& cr:list){ImGui::PushID(cr.craft->name.c_str());ImGui::TableNextRow();Cell(0,cr.craft->name);ImGui::TableSetColumnIndex(1);CharacterName(*cr.row,data.characterCells[size_t(cr.row-rows.data())][0],a);Cell(2,Count(cr.craft->level),true);Cell(3,cr.craft->active?(*cr.craft->active?"Yes":"No"):"Unknown");ImGui::PopID();}
+        if(data.craftColumn!=col||data.craftAscending!=asc){
+            data.craftColumn=col;data.craftAscending=asc;
+            std::stable_sort(list.begin(),list.end(),[&](const auto& x,const auto& y){
+                const auto& xr=rows[x.row];const auto& yr=rows[y.row];
+                const auto& xc=xr.crafts[x.craft];const auto& yc=yr.crafts[y.craft];
+                if(col==3){const auto a=xc.level,b=yc.level;if((a>=0)!=(b>=0))return a>=0;if(a!=b)return asc?a<b:a>b;}
+                if(col==4){const auto a=xc.active,b=yc.active;if(bool(a)!=bool(b))return bool(a);if(a&&*a!=*b)return asc?*a<*b:*a>*b;}
+                if(col==2&&xr.name!=yr.name)return asc?xr.name<yr.name:xr.name>yr.name;
+                if(xc.name!=yc.name)return asc?xc.name<yc.name:xc.name>yc.name;
+                return IdentityLess(xr,yr);
+            });
+        }
+        for(const auto& cr:list){
+            const auto& row=rows[cr.row];const auto& craft=row.crafts[cr.craft];
+            ImGui::PushID(craft.name.c_str());ImGui::TableNextRow();Cell(0,craft.name);ImGui::TableSetColumnIndex(1);
+            CharacterName(row,data.characterCells[cr.row][0],a);Cell(2,cr.cells[0],true);Cell(3,cr.cells[1],true);ImGui::PopID();
+        }
         ImGui::EndTable();
     }
 }

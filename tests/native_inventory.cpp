@@ -20,6 +20,7 @@
 #include "../src/NativeProgressCore.h"
 #include "../src/CompletionCache.h"
 #include "../src/RefreshProgress.h"
+#include "../src/RefreshStatusCore.h"
 #include "../src/RefreshEngine.h"
 #include "../src/CommercePriceCore.h"
 #include "../src/AchievementCatalogCache.h"
@@ -1004,9 +1005,20 @@ INSERT INTO character_identity_pending VALUES('A',1);
         auto build=[&]{++builds;return source;};
         assert(projection.Ensure(key,false,build)==10&&builds==1);
         source=20;
-        for(int i=0;i<120;++i)assert(projection.Ensure(key,false,build)==10);
+        namespace F=AlterEgo::RefreshStatus;
+        auto characters=F::NewReceipt(),storage=F::NewReceipt(),unrelated=F::NewReceipt();
+        std::vector<F::Receipt> receipts{characters,storage};
+        F::Finish(unrelated,true);
+        F::Finish(characters,true);
+        for(int i=0;i<120;++i)assert(projection.Ensure(key,F::ConsumeUpdated(receipts),build)==10);
+        F::Finish(storage,false);
+        F::Finish(storage,true); // terminal rejection cannot be overwritten
+        assert(storage->load()==F::Completion::NoUpdate);
         assert(builds==1);
-        assert(projection.Ensure(key,true,build)==20&&builds==2);
+        assert(projection.Ensure(key,F::ConsumeUpdated(receipts),build)==20&&builds==2);
+        assert(receipts.empty());
+        auto failed=F::NewReceipt();receipts.push_back(failed);F::Finish(failed,false);
+        assert(projection.Ensure(key,F::ConsumeUpdated(receipts),build)==20&&builds==2);
         source=30;key.visit++;
         assert(projection.Ensure(key,false,build)==30&&builds==3);
         source=40;key.scope="B";key.authorized={"B"};

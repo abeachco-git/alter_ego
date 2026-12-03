@@ -19,6 +19,9 @@ struct SortOrder {
     int column=-1;bool ascending=false;
     std::vector<const Statistics::Row*> rows;
 };
+struct BarDisplay {std::string name,value;float share=0;};
+struct ProfessionDisplay {Statistics::Group group;std::array<std::string,4> cells;};
+struct CraftDisplay {size_t row=0,craft=0;std::array<std::string,2> cells;};
 struct Prepared {
     std::vector<Statistics::Row> rows;
     std::vector<AccountDisplay> accounts;
@@ -31,6 +34,11 @@ struct Prepared {
     std::array<size_t,6> capacityKnown{};
     std::vector<Metric> overview;
     SortOrder characterOrder,capacityOrder;
+    std::vector<BarDisplay> playtimeBars,raceBars,genderBars;
+    std::vector<ProfessionDisplay> professions;
+    std::vector<CraftDisplay> crafts;
+    int professionColumn=-1,craftColumn=-1;
+    bool professionAscending=false,craftAscending=false;
 };
 Prepared Prepare(Statistics::Projection input);
 void Render(Prepared& data,int& expanded,const Actions& actions);
