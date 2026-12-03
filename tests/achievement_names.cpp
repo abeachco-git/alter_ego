@@ -1,6 +1,7 @@
 #include "../src/AchievementNamesCore.h"
 #include "../src/AchievementDefinitionCore.h"
 #include "../src/AchievementPresentationCore.h"
+#include "../src/AchievementBrowserProjection.h"
 #include "../src/ArtworkRequest.h"
 #include <cassert>
 #include <map>
@@ -11,6 +12,40 @@ template<class F> static bool rejects(F f) {
     try { f(); return false; } catch (const std::exception&) { return true; }
 }
 int case_achievement_names(int,char**) {
+    {
+        using namespace AlterEgo::AchievementView;
+        AchFrame frame;
+        auto groups=std::make_shared<AchGroupsFrame>();
+        groups->groups={{"daily","Daily","",0,{1,2,3}},{"guide","Character Adventure Guide","",1,{1}}};
+        groups->categories.emplace(1,AchCategoryDef{1,"One","",2,"",{10,11}});
+        groups->categories.emplace(2,AchCategoryDef{2,"Two","",1,"",{12}});
+        groups->categories.emplace(3,AchCategoryDef{3,"Hidden","",0,"",{13}});
+        groups->hiddenCats.insert(3);frame.groups=groups;
+        auto progress=std::make_shared<std::unordered_map<uint32_t,AchProgress>>();
+        (*progress)[12].done=true;frame.progress=progress;
+        frame.activeDaily={3};frame.activeMain={2};
+        BrowserTreeProjection tree;
+        assert(tree.Update(frame,1,false));
+        assert(tree.groups.size()==1&&(tree.groups[0].categories==std::vector<uint32_t>{3,2,1}));
+        assert(tree.groups[0].stats.total==3&&tree.groups[0].stats.done==1);
+        assert(tree.eventStats.done==1&&tree.Stats(3).total==1);
+        for(int i=0;i<100;++i)assert(!tree.Update(frame,1,false));
+        assert(tree.Update(frame,1,true));
+        assert((tree.groups[0].categories==std::vector<uint32_t>{3,1})&&tree.activeMain.empty());
+        assert(tree.Update(frame,2,true));
+        frame.activeDaily.clear();assert(tree.Update(frame,2,true));
+        CategoryMembershipProjection membership;
+        int calls=0;
+        const auto matches=[&](unsigned filters,const AchFrame&,uint32_t id){++calls;return !filters||id==11;};
+        assert(membership.Update(frame,1,1,false,0,matches)&&calls==2);
+        for(int i=0;i<100;++i)assert(!membership.Update(frame,1,1,false,0,matches));
+        assert(calls==2);
+        assert(membership.Update(frame,1,1,false,1,matches)&&membership.ids==std::vector<uint32_t>{11});
+        auto next=std::make_shared<std::unordered_map<uint32_t,AchProgress>>(*progress);
+        (*next)[11].done=true;frame.progress=next;++frame.progressRevision;
+        assert(membership.Update(frame,1,1,true,1,matches)&&membership.ids.empty());
+        assert(tree.Update(frame,2,true));
+    }
     const auto ids=ParseIds(Json::array({3,1,2}));
     assert(ids==std::vector<uint32_t>({1,2,3}));
     const std::map<uint32_t,std::string> names{{1,"Known"},{2,""},{4,"Historical"}};

@@ -207,6 +207,7 @@ struct ComposableSession {
     std::map<std::pair<std::string,std::string>,std::vector<std::string>> ComponentEffectiveLoadouts;
     std::map<std::string,AlterEgo::Composable::SkillProfessionEvidence> ComponentSkillOwners;
     AlterEgo::Composable::Document ComponentReferenceGraph;
+    uint64_t ComponentProjectionGeneration=0;
     std::string ComponentGearSelectedSlot;
     std::string ComponentGearRemovalPending;
     bool ComponentGearOpenRequested=false,ComponentSlotOpen=false;
@@ -290,6 +291,7 @@ const ComponentJson& ComponentUISnapshot(bool renew) {
             for(auto ref=set.at("refs").begin();ref!=set.at("refs").end();++ref)
                 ++session.ComponentUsageIndex[{ref.key(),ref.value().get<std::string>()}];
         previousRevision = revision;
+        ++session.ComponentProjectionGeneration;
     }
     return cached;
 }
@@ -3390,8 +3392,7 @@ void RenderEquipmentSetLibrary() {
     if(!doc.contains("equipment_sets")){ImGui::TextDisabled("Equipment set library unavailable.");return;}
     const ComponentJson* selected=nullptr;
     const auto& sets=doc.at("equipment_sets");
-    std::map<std::string,int> usage;
-    for(const auto& l:doc.at("loadouts"))++usage[l.value("equipment_set_id",std::string())];
+    static ComponentBrowse::EquipmentSetProjection projection;
     const UI::SplitPanel split(Browse().equipmentSetWidth,220.f,130.f,220.f);
     UI::BeginAnchoredListPane("##equipment_set_list",ImVec2(split.left,0));
     UI::SearchField("equipment_sets_search","Search equipment sets...",search);ImGui::Separator();
@@ -3399,10 +3400,13 @@ void RenderEquipmentSetLibrary() {
     bool selectedVisible=false;
     if(sets.empty())ImGui::TextDisabled("No equipment sets. Right-click to create one.");
     const auto searchWords=AlterEgo::Search::Words(search);
-    for(const auto& set:sets) {
+    projection.Update(session.ComponentProjectionGeneration,doc,searchWords);
+    auto& usage=projection.usage;
+    const auto selectedIndex=projection.byId.find(Browse().setSelectedId);
+    if(selectedIndex!=projection.byId.end())selected=&sets[selectedIndex->second];
+    for(const auto index:projection.visible) {
+        const auto& set=sets[index];
         const auto id=set.value("id",std::string()),name=set.value("name",id);
-        if(id==Browse().setSelectedId)selected=&set;
-        if(!AlterEgo::Search::Matches(name,searchWords))continue;
         ImGui::PushID(id.c_str());
         const bool clicked=UI::SelectableOption((name+"###set_row").c_str(),id==Browse().setSelectedId);
         if((clicked||ImGui::IsItemClicked(ImGuiMouseButton_Right))&&id!=Browse().setSelectedId) {
@@ -3447,8 +3451,11 @@ void RenderEquipmentSetLibrary() {
         RunEquipmentSetAction(EquipmentSetAction::Delete,*selected,users);
     ImGui::Separator();
     AlterEgo::UI::BeginChild("##equipment_set_detail_scroll",ImVec2(0,0),false);
-    for(const auto& l:doc.at("loadouts"))if(l.value("equipment_set_id",std::string())==id)
+    const auto usersIt=projection.users.find(id);
+    if(usersIt!=projection.users.end())for(auto index:usersIt->second){
+        const auto& l=doc.at("loadouts")[index];
         ImGui::BulletText("%s",l.at("metadata").value("name",l.value("id",std::string())).c_str());
+    }
     if(ImGui::BeginTable("##equipment_set_refs",2,ImGuiTableFlags_SizingStretchProp)) {
         ReferenceTableColumns();
         const auto refs=ComponentUIRefs(*selected);

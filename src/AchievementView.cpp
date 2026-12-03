@@ -1,4 +1,5 @@
 #include "AchievementView.h"
+#include "AchievementBrowserProjection.h"
 #include <windows.h>
 #include "AddonShared.h"
 #include "UIControls.h"
@@ -506,41 +507,9 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
     }
     {
 
-        // Compute (done, total, hasAny) for a category — cached per progress generation
-        struct CatStats { int done; int total; bool hasAny; };
-        static std::unordered_map<uint32_t, CatStats> s_catStats;
-        static uint64_t s_catStatsGen = (uint64_t)-1, s_catGroupsGen = (uint64_t)-1;
-        if (s_catStatsGen != frame.progressRevision || s_catGroupsGen != frame.groupsRevision) {
-            s_catStats.clear();
-            s_catStatsGen = frame.progressRevision;
-            s_catGroupsGen = frame.groupsRevision;
-        }
-        auto getCatStats = [&](uint32_t catId) -> CatStats {
-            auto it = s_catStats.find(catId);
-            if (it != s_catStats.end()) return it->second;
-            CatStats st{0, 0, false};
-            auto catIt = frame.groups->categories.find(catId);
-            if (catIt != frame.groups->categories.end()) {
-                st.total = (int)catIt->second.achievements.size();
-                for (uint32_t aid : catIt->second.achievements) {
-                    auto pit = (*frame.progress).find(aid);
-                    if (pit != (*frame.progress).end()) {
-                        st.hasAny = true;
-                        if (pit->second.done) st.done++;
-                    }
-                }
-            }
-            s_catStats[catId] = st;
-            return st;
-        };
-
-        // Hide fully completed categories only when every achievement's
-        // completion is known. Unknown/partially loaded categories stay visible.
-        auto hideCompletedCategory = [&](uint32_t catId) {
-            if (!view.state.hideCompletedCats) return false;
-            const CatStats stats = getCatStats(catId);
-            return stats.total > 0 && stats.done == stats.total;
-        };
+        using CatStats=CategoryStats;
+        static BrowserTreeProjection tree;
+        tree.Update(frame,visit,view.state.hideCompletedCats);
 
         // Both native tree nodes and native selectables retain their hit targets.
         // The bounded label reserves the right edge for the same count column.
@@ -581,7 +550,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
         // Render a category row with selection background and the shared count column
         auto renderCatRow = [&](const AchCategoryDef* cat, const std::string& groupId,
                                 bool isSelected) -> bool {
-            CatStats st = getCatStats(cat->id);
+            CatStats st = tree.Stats(cat->id);
             bool complete = (st.done == st.total && st.total > 0 && st.hasAny);
 
             ImGui::PushID((int)cat->id);
@@ -628,17 +597,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
             else if (!view.state.restoreScroll) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
 
             std::string eventLabel = frame.activeEvent.empty() ? "Current Event" : frame.activeEvent;
-            CatStats eventStats{0, 0, false};
-            for (uint32_t catId : frame.activeMain) {
-                auto it = frame.groups->categories.find(catId);
-                if (it == frame.groups->categories.end() || it->second.name.empty() ||
-                    hideCompletedCategory(catId)) continue;
-                const CatStats st = getCatStats(catId);
-                eventStats.done += st.done;
-                eventStats.total += st.total;
-                eventStats.hasAny = eventStats.hasAny || st.hasAny;
-            }
-            if (renderGroupRow(eventLabel, eventLabel, eventStats)) {
+            if (renderGroupRow(eventLabel, eventLabel, tree.eventStats)) {
                 if (frame.activeMain.empty()) {
                     // Recognised event with no tracked achievement category (e.g. a
                     // pure reward-boost event, or one whose category isn't live yet).
@@ -646,79 +605,19 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                     ImGui::TextWrapped("Bonus rewards event - no tracked achievements.");
                     ImGui::PopStyleColor();
                 }
-                for (uint32_t catId : frame.activeMain) {
-                    auto it = frame.groups->categories.find(catId);
-                    if (it == frame.groups->categories.end() || it->second.name.empty() ||
-                        hideCompletedCategory(catId)) continue;
-                    renderCatRow(&it->second, kEventGroupId, view.state.selectedCatId == catId);
-                }
+                for(auto catId:tree.activeMain)
+                    renderCatRow(&frame.groups->categories.at(catId),kEventGroupId,view.state.selectedCatId==catId);
                 ImGui::TreePop();
             }
         }
 
-        // Build set of active daily cat IDs for quick lookup
-        std::unordered_set<uint32_t> activeDailySet(frame.activeDaily.begin(), frame.activeDaily.end());
-
-        for (const auto& group : frame.groups->groups) {
-            if (group.name.empty()) continue;
-            if (group.name == "Character Adventure Guide") continue;
-
-            bool isDaily = (group.name == "Daily");
-
-            // Sort categories by order, skipping hidden categories — and aggregate group stats
-            std::vector<const AchCategoryDef*> sortedCats;
-            int grpDone = 0, grpTotal = 0;
-            bool grpHasAny = false;
-            for (uint32_t catId : group.categories) {
-                if (frame.groups->hiddenCats.count(catId)) continue;
-                auto it = frame.groups->categories.find(catId);
-                if (it != frame.groups->categories.end() && !it->second.name.empty() &&
-                    !hideCompletedCategory(catId)) {
-                    sortedCats.push_back(&it->second);
-                    CatStats st = getCatStats(catId);
-                    grpDone += st.done; grpTotal += st.total;
-                    if (st.hasAny) grpHasAny = true;
-                }
-            }
-            // A group with no remaining categories is not useful while the
-            // filter is enabled. Keep Daily active-event categories in mind.
-            bool hasVisibleActiveDaily = false;
-            if (isDaily) {
-                for (uint32_t activeId : frame.activeDaily) {
-                    auto activeIt = frame.groups->categories.find(activeId);
-                    if (activeIt != frame.groups->categories.end() &&
-                        !activeIt->second.name.empty() &&
-                        !hideCompletedCategory(activeId)) {
-                        hasVisibleActiveDaily = true;
-                        break;
-                    }
-                }
-            }
-            if (view.state.hideCompletedCats && sortedCats.empty() && !hasVisibleActiveDaily)
-                continue;
-
-            std::sort(sortedCats.begin(), sortedCats.end(),
-                [](const AchCategoryDef* a, const AchCategoryDef* b) { return a->order < b->order; });
-
-            // Auto-open the saved group using its stable native tree ID.
-            bool forceOpen = view.state.restoreScroll && (group.id == view.state.selectedGroupId);
-            if (forceOpen) ImGui::SetNextItemOpen(true);
-            const bool groupOpen = renderGroupRow(group.id, group.name, {grpDone, grpTotal, grpHasAny});
-            if (groupOpen) {
-                // For Daily group: show active event dailies first
-                if (isDaily && !frame.activeDaily.empty()) {
-                    for (uint32_t catId : frame.activeDaily) {
-                        auto it = frame.groups->categories.find(catId);
-                        if (it == frame.groups->categories.end() || it->second.name.empty() ||
-                            hideCompletedCategory(catId)) continue;
-                        renderCatRow(&it->second, group.id, view.state.selectedCatId == catId);
-                    }
-                }
-
-                for (const auto* cat : sortedCats) {
-                    if (isDaily && activeDailySet.count(cat->id)) continue;
-                    renderCatRow(cat, group.id, view.state.selectedCatId == cat->id);
-                }
+        for(const auto& row:tree.groups){
+            const auto& group=frame.groups->groups[row.index];
+            const bool forceOpen=view.state.restoreScroll&&(group.id==view.state.selectedGroupId);
+            if(forceOpen)ImGui::SetNextItemOpen(true);
+            if(renderGroupRow(group.id,group.name,row.stats)){
+                for(auto catId:row.categories)
+                    renderCatRow(&frame.groups->categories.at(catId),group.id,view.state.selectedCatId==catId);
                 ImGui::TreePop();
             }
         }
@@ -813,16 +712,12 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                         RenderSpinner("Loading...", ImVec4(1.0f, 0.85f, 0.0f, 1.0f));
                     }
 
-                    int visibleAchievements = 0;
-                    for (uint32_t achId : catIt->second.achievements) {
-                        if (view.state.hideCompletedCats) {
-                            auto pit = (*frame.progress).find(achId);
-                            if (pit != (*frame.progress).end() && pit->second.done) continue;
-                        }
-                        if(!MatchesFilters(view.state.detailFilters,frame,achId))continue;
-                        ++visibleAchievements;
+                    static CategoryMembershipProjection membership;
+                    membership.Update(frame,visit,view.state.selectedCatId,view.state.hideCompletedCats,
+                        view.state.detailFilters,MatchesFilters);
+                    const auto visibleAchievements=membership.ids.size();
+                    for(auto achId:membership.ids)
                         AlterEgo::AchievementView::RenderAchEntry(view,frame,achId,true);
-                    }
                     if(visibleAchievements==0&&view.state.detailFilters)ImGui::TextDisabled("No matching achievements.");
                     else if (view.state.hideCompletedCats && visibleAchievements == 0)
                         ImGui::TextDisabled("All achievements in this category completed.");

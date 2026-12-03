@@ -1,4 +1,5 @@
 #include "../src/SkillEditCore.h"
+#include "../src/ComponentBrowseCore.h"
 #include "ScratchDirectory.h"
 #include "../src/NativeLibraryPortable.h"
 #include "../src/NativeLibrarySchema.h"
@@ -14,6 +15,19 @@ namespace {
 using Scratch=TestSupport::ScratchDirectory;
 }
 int case_native_library(int,char**) {
+    {
+        AlterEgo::ComponentBrowse::EquipmentSetProjection projection;
+        Json doc={{"equipment_sets",Json::array({{{"id","a"},{"name","Alpha"}},{{"id","b"},{"name","Beta"}}})},
+                  {"loadouts",Json::array({{{"equipment_set_id","a"}},{{"equipment_set_id","b"}},{{"equipment_set_id","a"}}})}};
+        assert(projection.Update(1,doc,{})&&(projection.visible==std::vector<size_t>{0,1}));
+        assert(projection.usage.at("a")==2&&(projection.users.at("a")==std::vector<size_t>{0,2}));
+        for(int i=0;i<100;++i)assert(!projection.Update(1,doc,{}));
+        assert(projection.Update(1,doc,{"beta"})&&projection.visible==std::vector<size_t>{1});
+        assert(projection.byId.at("a")==0);
+        doc["equipment_sets"].erase(doc["equipment_sets"].begin());
+        assert(projection.Update(2,doc,{"beta"})&&projection.visible==std::vector<size_t>{0});
+        assert(!projection.byId.count("a")&&projection.byId.at("b")==0);
+    }
     Scratch tmp;
     Json legacy={{"builds",Json::array({
         {{"id","first"},{"name","First"},{"notes","note"},{"game_modes",{"PvE","WvW"}},
