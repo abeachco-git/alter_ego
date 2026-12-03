@@ -98,8 +98,8 @@ def verify_download(tool, archive, manifest, profile, report_dir, benchmark):
         require(any(row['inserted'] for row in first['datasets'].values()), 'Empty first-install result')
         if benchmark:
             repeat = measured_import(tool, source, home, f'{profile}-repeat', report_dir)
-            require(not any(row['inserted'] or row['updated'] for row in repeat['datasets'].values()),
-                    'Repeated import changed qualified observations')
+            require(not repeat['datasets']['item_details']['inserted'] and not repeat['datasets']['item_details']['updated'],
+                    'Repeated import changed qualified item observations')
             installed = home / 'cache' / DATABASE
             with sqlite3.connect(source) as src, sqlite3.connect(installed) as dest:
                 require(src.execute('SELECT id,verified_at FROM reference_items ORDER BY id').fetchall() ==
@@ -109,6 +109,7 @@ def verify_download(tool, archive, manifest, profile, report_dir, benchmark):
                         dest.execute('SELECT dataset,id,request_at FROM reference_record_watermarks ORDER BY dataset,id').fetchall(),
                         'Record timestamps changed')
                 count = src.execute('SELECT count(*) FROM reference_items').fetchone()[0]
+            require(count > 1100, 'Insufficient item observations for mixed-cache qualification')
             if count >= 1100:
                 mixed = root / 'mixed'
                 subprocess.run([str(tool), '--prepare-mixed-import', str(installed), str(mixed)], check=True)

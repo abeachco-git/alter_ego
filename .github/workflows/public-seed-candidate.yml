@@ -50,7 +50,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
+          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -71,7 +71,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
+          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -397,7 +397,7 @@ jobs:
           notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Seed archive format: database + SHA-256. Full and Standard contain public.db and public.db.sha256; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Seed generation: $suffix. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # Resolve the published release by tag; the initial draft already exists.
           api() {
-            curl --fail-with-body --silent --show-error \
+            curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 120 \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'Accept: application/vnd.github+json' \
               --header 'X-GitHub-Api-Version: 2022-11-28' "$@"
@@ -526,7 +526,7 @@ jobs:
             name="public-seed-$profile.zip"
             stage="$name.staged-$suffix"
             cp "packages/$name" "packages/$stage"
-            staged[$profile]=$(curl --fail-with-body --silent --show-error --request POST \
+            staged[$profile]=$(curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 180 --request POST \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'Accept: application/vnd.github+json' \
               --header 'Content-Type: application/zip' \

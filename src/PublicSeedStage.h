@@ -96,6 +96,7 @@ inline void StageFile(const fs::path& root,const fs::path& source,bool remote,co
     fs::permissions(base/"public-seed"/token,fs::perms::owner_all,fs::perm_options::replace);
 #endif
     const auto target=base/"public-seed"/token/"public.db";
+    RequireSeed(RegularSeedFile(source,MaxSeedDatabaseBytes),"Invalid seed source file");
     std::ifstream head(source,std::ios::binary);char magic[4]{};
     RequireSeed(bool(head.read(magic,4)),"Cannot inspect seed file");
     const bool zip=std::string(magic,4)==std::string("PK\x03\x04",4);

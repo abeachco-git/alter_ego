@@ -122,27 +122,41 @@ void ReportImport(const fs::path& root,InstallResult result,const ImportReport& 
     else if(result==InstallResult::Rejected)Finish(root,"Public seed rejected or import failed; normal retrieval available.");
     else Finish(root,"No pending seed.");
 }
-void StageLegacy(const fs::path& root,const SeedCancellation& cancel){
+bool ImportLegacy(const fs::path& root,const SeedCancellation& cancel){
     const auto base=Stage::Root(root);
     const auto relative=fs::path("public-seed")/"public.db";
     Storage::CheckMaintenancePath(base,relative);
     const auto source=base/relative;
-    if(!SeedPathPresent(source))return;
-    // Legacy source is only consumed after successful staging, preserving
-    // the familiar manual README path without bypassing checksum admission.
+    if(!SeedPathPresent(source))return false;
+    auto checksum=source;checksum+=".sha256";
+    ImportReport report;InstallResult result=InstallResult::Rejected;
     try{
-        Stage::StageFile(root,source,false,cancel);
-        std::error_code ec;fs::remove(source,ec);
-        auto checksum=source;checksum+=".sha256";
-        if(!ec&&fs::is_regular_file(fs::symlink_status(checksum)))fs::remove(checksum,ec);
-    }catch(...){
-        if(!IsCancelled(nullptr)&&fs::is_regular_file(fs::symlink_status(source))){
-            // Retain the rejected file for inspection but stop automatic replay.
-            auto rejected=source;rejected+=".rejected";
-            if(!SeedPathPresent(rejected)){std::error_code ec;fs::rename(source,rejected,ec);}
-        }
-        throw;
+        Storage::CheckMaintenancePath(base,fs::path("public-seed")/"public.db.sha256");
+        const auto expected=SeedPathPresent(checksum)?ParseSeedChecksum(Stage::ReadSmall(checksum),"public.db"):std::string{};
+        Progress("Importing manually supplied public seed...");
+        result=InstallSeedFile(base,relative,cancel,&report,nullptr,expected,true);
+    }catch(...){}
+    if(result==InstallResult::Installed&&!SeedPathPresent(source)){
+        std::error_code ec;if(fs::is_regular_file(fs::symlink_status(checksum)))fs::remove(checksum,ec);
+    }else if(result==InstallResult::Rejected&&!IsCancelled(nullptr)){
+        // Preserve the supplied file after a completed failure, without
+        // repeating the same failed import on every startup.
+        try{
+            if(fs::is_regular_file(fs::symlink_status(source))){
+                for(unsigned i=0;i<100;++i){
+                    auto rejected=source;rejected+=".rejected-"+std::to_string(i);
+                    if(SeedPathPresent(rejected))continue;
+                    fs::rename(source,rejected);
+                    if(fs::is_regular_file(fs::symlink_status(checksum))){
+                        auto rejectedChecksum=rejected;rejectedChecksum+=".sha256";
+                        if(!SeedPathPresent(rejectedChecksum))fs::rename(checksum,rejectedChecksum);
+                    }
+                    break;
+                }
+            }
+        }catch(...){}
     }
+    ReportImport(root,result,report);return true;
 }
 }
 Preferences& Preference(){return preferences;}
@@ -157,8 +171,9 @@ void Initialize(const std::string& root,bool publicReset){
         Storage::CheckMaintenancePath(base,"cache/public.db");
         const bool newDatabase=!SeedPathPresent(base/"cache"/"public.db");
         if(!Stage::HasPending(dir)){
-            StageLegacy(dir,cancel);
-            if(!Stage::HasPending(dir)&&preferences.automatic&&(newDatabase||publicReset))
+            Stage::Sweep(base);
+            if(ImportLegacy(dir,cancel))return;
+            if(preferences.automatic&&(newDatabase||publicReset))
                 Acquire(dir,preferences.full,cancel);
         }
         if(Stage::HasPending(dir)){

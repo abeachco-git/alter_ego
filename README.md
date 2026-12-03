@@ -182,12 +182,16 @@ Alter Ego stores its local data in an `AlterEgo/` folder beside the DLL, normall
 
 A public seed can save initial API retrieval time by supplying reference information such as items, skills, traits, skins and achievements. It contains no account or character data and is not required to use Alter Ego.
 
-1. Close GW2 or unload Alter Ego.
-2. Download the [Full seed](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) (broader reference coverage) or [Standard seed](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) (smaller download).
-3. Extract `public.db` from the ZIP into `<GW2>/addons/AlterEgo/public-seed/public.db`. Create the folder if necessary.
-4. Load Alter Ego again. It validates and imports the supplied database at startup, supplementing the existing public cache without replacing fresher local observations.
+Development builds containing hybrid seed support provide **Nexus > Alter Ego > Public reference catalogs**:
 
-No existing cache needs to be deleted. After successful import, Alter Ego removes the unchanged supplied database and its temporary staging files; the original ZIP remains wherever you downloaded it. If the import fails, the supplied database is preserved. The seed does not replace normal refresh or fill in account-specific information. Automatic seed downloading is not currently available.
+- Standard (default) retains the base catalog; Full additionally contains the 20 optional public catalog groups. Changing profile does not download or delete anything.
+- Automatic bootstrap defaults on and attempts the selected profile only when creating a new public database or explicitly resetting the public cache. An existing healthy cache is not periodically replaced.
+- Use **Download seed** to prepare the selected profile or **Import local seed** to select a ZIP or SQLite file. A successful staging operation is applied at the next addon startup; restart the game to merge it. Cancel a running preparation without replacing an already prepared candidate.
+- Downloads use the official [Standard](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) and [Full](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) assets. New archives contain `public.db` and `public.db.sha256`; HTTPS and SHA-256 protect transport and integrity, not independent publisher authentication.
+
+Offline legacy installation remains supported: with the game closed, extract `public.db` (and its checksum if supplied) to `<GW2>/addons/AlterEgo/public-seed/`. Start the game. Historical database-only ZIPs or standalone SQLite files remain acceptable local inputs after validation. The original file selected in the settings picker is never removed. The legacy startup file is consumed only after successful import; a rejected file is retained for inspection under a rejected name where possible.
+
+Seed admission preserves fresher and local-only records, keeps acquisition timestamps and never replaces normal ArenaNet refresh. Failed preparation/import falls back to normal retrieval; no API key is required for public seed use. A successful import cleans the managed stage rather than retaining a duplicate database. Live host acceptance and production publication status are tracked separately in [development status](docs/development-status.md).
 
 **Upgrading:** Back up your data before installing a preview build. Older incompatible experimental databases are not migrated automatically; use supported portable exports for moving your saved Library. Incompatible local databases are preserved rather than silently overwritten.
 
