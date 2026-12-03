@@ -224,22 +224,24 @@ namespace Skinventory {
     void Commerce::FetchPriceForSkin(uint32_t skin_id,bool manual) {
         FetchPricesForSkins({skin_id},manual);
     }
-    SkinPriceStatus Commerce::InspectSkinPrice(uint32_t skin_id){
+    SkinPriceStatus Commerce::InspectSkinPrice(uint32_t skin_id,bool includeDetail){
         SkinPriceStatus out;
         const auto map=GetItemMapStatus();
-        if(map.state!=ItemMapState::Ready){out.detail=map.detail;return out;}
+        if(map.state!=ItemMapState::Ready){if(includeDetail)out.detail=map.detail;return out;}
         std::vector<uint32_t> candidates;
         {std::lock_guard<std::mutex> lock(s_mutex);const auto it=s_skin_to_item.find(skin_id);if(it!=s_skin_to_item.end())candidates=it->second;}
         const auto verified=GetPrice(skin_id,true);
         out.price=verified;out.mapped=!candidates.empty();
-        if(!out.mapped){out.detail="No known Trading Post item";return out;}
+        if(!out.mapped){if(includeDetail)out.detail="No known Trading Post item";return out;}
         const auto now=NowUnix();
         out.coverage=ClassifySkinQuote(verified,now,PriceTTL);
         for(auto id:candidates){const auto s=GetItemPriceStatus(id);out.pending|=s.pending;out.retry_at=std::max(out.retry_at,s.retry_at);}
-        out.detail=DescribePriceStatus(verified,out.pending,out.retry_at,now,PriceTTL);
-        if(!out.pending&&out.retry_at<=now&&out.price&&out.price->fetched_at_unix>0){
-            if(!out.price->tradeable)out.detail="No tradeable listing; "+out.detail;
-            else if(!out.price->sell_price||!out.price->sell_quantity)out.detail="No sell listings; "+out.detail;
+        if(includeDetail){
+            out.detail=DescribePriceStatus(verified,out.pending,out.retry_at,now,PriceTTL);
+            if(!out.pending&&out.retry_at<=now&&out.price&&out.price->fetched_at_unix>0){
+                if(!out.price->tradeable)out.detail="No tradeable listing; "+out.detail;
+                else if(!out.price->sell_price||!out.price->sell_quantity)out.detail="No sell listings; "+out.detail;
+            }
         }
         return out;
     }

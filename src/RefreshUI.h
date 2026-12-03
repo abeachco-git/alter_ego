@@ -93,8 +93,8 @@ struct LazyDetail {
         return {&builder,[](const void* context){return (*static_cast<const Builder*>(context))();}};
     }
 };
-// One shared bottom status row for Characters, Compare, Skinventory, Vault,
-// Clears and Achievements. Status details appear on hover; the last successful
+// One shared bottom status row for Characters, Compare, Inventory, Statistics,
+// Skinventory, Vault, Clears and Achievements. Status details appear on hover; the last successful
 // retrieval time is always right aligned and never replaced by a failure time.
 // The optional ellipsis reuses the Characters multi-character picker.
 inline bool Row(const char* id, std::time_t stamp, const char* source,
@@ -140,14 +140,16 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     const auto now=sampledNow?sampledNow:static_cast<int64_t>(std::time(nullptr));
     const std::string stampLabel = coverage?RefreshStatus::CoverageLabel(*coverage,now):
         stamp > 0 ? "Updated " + Age(stamp,sampledNow) : "Not updated";
-    // Existing callers retain their original path. Only explicit opt-in
-    // consumers defer detail construction (including coverage text).
-    const auto eagerDiagnostics=lazy.build?std::string{}:
-        coverage?RefreshStatus::CoverageDetails(*coverage,now)+(detail.empty()?"":"\n\n"+detail):detail;
-    const auto diagnostics=[&]{
-        if(!lazy.build)return eagerDiagnostics;
-        auto text=lazy.build(lazy.context);
-        return coverage?RefreshStatus::CoverageDetails(*coverage,now)+(text.empty()?"":"\n\n"+text):text;
+    // Neither the coverage explanation nor the page-specific text is
+    // assembled until a tooltip is requested. Memoize within this draw only;
+    // no retained pointer, stale account text or cross-frame timer.
+    std::optional<std::string> tooltipDetail;
+    const auto diagnostics=[&]() -> const std::string& {
+        if(!tooltipDetail){
+            auto text=lazy.build?lazy.build(lazy.context):detail;
+            tooltipDetail=coverage?RefreshStatus::CoverageDetails(*coverage,now)+(text.empty()?"":"\n\n"+text):std::move(text);
+        }
+        return *tooltipDetail;
     };
     const float stampWidth = ImGui::CalcTextSize(stampLabel.c_str()).x;
     const float rightX = start.x + width;

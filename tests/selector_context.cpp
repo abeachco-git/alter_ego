@@ -625,6 +625,43 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).w==base.w);
     assert(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg).w==child.w);
     WindowTransparencyPercent=0;
+    // Exercise the real shared footer. Detailed text must not be evaluated
+    // during ordinary drawing, and hovering uses the current frame's data.
+    namespace RU=AlterEgo::RefreshUI;
+    namespace RS=AlterEgo::RefreshStatus;
+    int diagnosticBuilds=0,diagnosticValue=0,lastDiagnosticValue=0;
+    ImVec2 timestampPoint;
+    const auto diagnosticFrame=[&](ImVec2 mouse,bool multi){
+        io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=0;
+        io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,150));
+        ImGui::Begin("Deferred refresh diagnostics test",nullptr,ImGuiWindowFlags_NoSavedSettings);
+        const auto build=[&]{
+            ++diagnosticBuilds;lastDiagnosticValue=diagnosticValue;
+            return std::string("Page-specific diagnostic ")+std::to_string(diagnosticValue);
+        };
+        RS::Scope scope;scope.success=100;scope.fresh=true;scope.automatic=true;
+        RS::Aggregate aggregate;aggregate.Add(scope,110);
+        if(multi)RU::Row("deferred",aggregate,"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
+            nullptr,nullptr,nullptr,false,nullptr,RU::LazyDetail::From(build));
+        else RU::Row("deferred",std::time_t(100),"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
+            nullptr,nullptr,nullptr,false,nullptr,nullptr,RU::LazyDetail::From(build));
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        timestampPoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+        ImGui::End();ImGui::Render();
+    };
+    for(bool multi:{true,false}){
+        const int before=diagnosticBuilds;
+        for(int frame=0;frame<120;++frame)diagnosticFrame(outside,multi);
+        assert(diagnosticBuilds==before);
+        const auto point=timestampPoint;
+        diagnosticValue=1;diagnosticFrame(point,multi);
+        assert(diagnosticBuilds==before+1&&lastDiagnosticValue==1);
+        diagnosticValue=2;diagnosticFrame(point,multi);
+        assert(diagnosticBuilds==before+2&&lastDiagnosticValue==2);
+        diagnosticFrame(outside,multi);
+        assert(diagnosticBuilds==before+2);
+    }
     // Native disclosure target and independent heading context, stable
     // across expansion and font changes.
     bool sectionOpen=true;int toggles=0,contextOpens=0;

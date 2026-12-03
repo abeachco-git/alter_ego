@@ -35,7 +35,7 @@ namespace Skinventory {
 
         // Fetch TP price for a single skin (async, on-demand)
         static void FetchPriceForSkin(uint32_t skin_id,bool manual=false);
-        static SkinPriceStatus InspectSkinPrice(uint32_t skin_id);
+        static SkinPriceStatus InspectSkinPrice(uint32_t skin_id,bool includeDetail=true);
         static constexpr int64_t PriceTTL=3600;
         static ItemPriceStatus GetItemPriceStatus(uint32_t id);
         static void RequestItemPrices(const std::vector<uint32_t>& ids,bool manual=false);

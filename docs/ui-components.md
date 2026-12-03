@@ -23,6 +23,10 @@ Use `UI::MeasurementCache<Value>` (`UIContentMeasurement.h`) and `UI::CurrentMea
 
 Statistics uses this helper for its sortable character, capacity, profession and crafting tables and account metric widths. Reuse only where repeated measurements are demonstrated. Clears and Vault already share `SectionLayout` and `CompletionTheme`; their compact card layouts and live countdown/progress behavior are approved as-is. Their intrinsic measurement reuse is a proposal only, pending owner review; do not change their page implementation under the Statistics assignment.
 
+## Refresh footer diagnostics
+
+Every main refresh footer uses `RefreshUI::Row` and the synchronous `RefreshUI::LazyDetail::From` provider for page-specific tooltip text. Capture the page's current read-only status evidence, then construct detailed explanations only when the status or retrieval timestamp tooltip needs them. Keep status labels, spinner, countdown, scope, disabled reasons, retrieval coverage and request admission live and unchanged. The helper memoizes tooltip text only within a draw; it does not retain the provider, private text or a global timer. Use longer-lived status sampling only for demonstrated expensive inspection (Statistics already does this); do not make all pages share the same sample key or freshness rules. No API/SQL requests from diagnostic providers.
+
 ## Window appearance and contrast
 
 Nexus Appearance > Window Transparency is an additional 0–80% background transparency, default 0% (existing theme). Persist `window_transparency` in the Settings database on slider release or reset; bound loaded values. Ordinary main, browsing and tracker windows and child panels use `UI::BeginWindow` / `UI::BeginChild`, scaling their current theme background alpha only. Native popups, modals, tooltip windows and their child panels retain current theme opacity. `UI::BackgroundRole::Editor` retains original theme opacity for Save to Library, Save Fashion and Gear Customize, including descendant child panels. Do not change global style alpha, controls, text, artwork, title bars, input behavior or the host style. New ordinary window/child consumers use these same helpers.
@@ -67,7 +71,7 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Skill icons and bars | RenderSkillIcon / RenderEditableSkillIcon → RenderSkillIconCore; RenderSkillBarPreview / RenderSkillEditorSlot | LibraryEditorPresentation.cpp |
 | Trait icons | RenderTraitIcon (read-only/editable) | LibraryEditorPresentation.cpp |
 | Infusion section / totals | RenderInfusionsHeader (shared RenderSectionHeader), RenderInfusionTotals | InfusionTotalsView.cpp |
-| Refresh footer | RefreshUI::Row; UI::Button / UI::ActionButtonHeight | RefreshUI.h (standard button styling; both Refresh and optional ellipsis honor availability and explain disabled states; optional ellipsis anchor for popup placement) |
+| Refresh footer | RefreshUI::Row / RefreshUI::LazyDetail; UI::Button / UI::ActionButtonHeight | RefreshUI.h (standard button styling; both Refresh and optional ellipsis honor availability and explain disabled states; optional ellipsis anchor for popup placement) |
 | Gear summaries / ordering | Composable::Presentation::GearSlotSummary / SortedGearSlots | ComposableGearPresentation.h |
 | Equipment catalogs | RUNE_LIST / SIGIL_LIST / RELIC_LIST, GetSortedStatCombos | LibraryEditorPresentation.cpp; reused by LibraryView and ComposableView |
 | Library editor sessions | LibraryDraft / ComposableView typed entry points | LibraryDraft.cpp / LibraryView.cpp / ComposableView.cpp |

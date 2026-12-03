@@ -874,7 +874,6 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const auto activeAccount=CharacterActivity::ActiveKey().first;
     const auto autoAccount=selectedAccount.empty()&&v->accounts.size()>1?activeAccount:selectedAccount;
     const bool allAuto=!(selectedAccount.empty()&&v->accounts.size()>1);
-    R::Aggregate aggregate;
     const auto work=InventorySource::ReadProgress(v->credentialEpoch);
     const auto& progress=work.scopes;const auto& current=work.current;const auto processed=work.processed;
     const auto& active=work.active;const auto& pending=work.pending;
@@ -885,118 +884,133 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         if(shared!=R::Phase::Idle)return shared;
         return active&&*active==key?R::Phase::Working:pending&&*pending==key?R::Phase::Queued:R::Phase::Idle;
     };
-    std::string detail;
-    const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={},RefreshProgress::Counts* group=nullptr){
-        const ScopeKey key{a.id,dataset,ch};
-        auto it=v->scopes.find(key);auto live=progress.find(key);
-        const auto* state=live!=progress.end()?&live->second:it!=v->scopes.end()?&it->second:nullptr;
-        auto inspected=InventorySource::InspectScope(a.id,dataset,ch,state,ScopePermitted(a,dataset),now,phaseFor(key));
-        inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
-        aggregate.Add(inspected,now);
-        const auto kind=R::Project(inspected,now);
-        if(group){
-            const char* label=kind==R::Kind::Denied?"Permission denied":kind==R::Kind::Working?"Refreshing":
-                kind==R::Kind::Queued?"Queued":inspected.failed?"Failed":inspected.success<=0?"Not retrieved":
-                inspected.fresh?"Ready":"Stale";
-            group->Add(label,inspected.success>0);
-        }else{
-            if(!detail.empty())detail+="\n";
-            detail+=(accounts.size()>1?Display(a)+" / ":"")+dataset+(ch.empty()?"":" / "+ch)+": "+R::Describe(inspected,now);
+    // Reuse the same read-only scope projection for live coverage and the
+    // optional diagnostic pass. Keep diagnostic-only formatting, group
+    // summaries, ordering and selected-item price inspection off ordinary frames.
+    const auto inspect=[&](bool includeDetail){
+        R::Aggregate aggregate;
+        std::string detail;
+        const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={},RefreshProgress::Counts* group=nullptr){
+            const ScopeKey key{a.id,dataset,ch};
+            auto it=v->scopes.find(key);auto live=progress.find(key);
+            const auto* state=live!=progress.end()?&live->second:it!=v->scopes.end()?&it->second:nullptr;
+            auto inspected=InventorySource::InspectScope(a.id,dataset,ch,state,ScopePermitted(a,dataset),now,phaseFor(key));
+            inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
+            aggregate.Add(inspected,now);
+            if(includeDetail&&group){
+                const auto kind=R::Project(inspected,now);
+                const char* label=kind==R::Kind::Denied?"Permission denied":kind==R::Kind::Working?"Refreshing":
+                    kind==R::Kind::Queued?"Queued":inspected.failed?"Failed":inspected.success<=0?"Not retrieved":
+                    inspected.fresh?"Ready":"Stale";
+                group->Add(label,inspected.success>0);
+            }else if(includeDetail){
+                if(!detail.empty())detail+="\n";
+                detail+=(accounts.size()>1?Display(a)+" / ":"")+dataset+(ch.empty()?"":" / "+ch)+": "+R::Describe(inspected,now);
+            }
+            return inspected;
+        };
+        std::map<std::string,R::Scope> guilds;
+        for(const auto& a:accounts){
+            if(scope=="Wallet"){if(includeWallet)mark(a,"Wallet");continue;}
+            if(scope=="Items"&&includeWallet)mark(a,"Wallet");
+            if(scope=="Guild bank"||(scope=="Items"&&includeGuild&&ScopePermitted(a,"Guild access")&&!v->blockedCredentials.count(a.id))){
+                const auto accessStatus=mark(a,"Guild access");auto access=v->inventory.guildAccess.find(a.id);
+                if(includeDetail&&access!=v->inventory.guildAccess.end()&&access->second.empty()&&accessStatus.success>0)
+                    detail+="; no accessible guilds in retained roster";
+                for(const auto& id:AccessibleGuilds(*v,std::vector<Account>{a})){
+                    auto it=guilds.find(id);
+                    if(it==guilds.end()||(it->second.access!=R::Access::Allowed&&accessStatus.access==R::Access::Allowed)||
+                       (accessStatus.access==R::Access::Allowed&&accessStatus.demandAllowed&&
+                       (!it->second.demandAllowed||accessStatus.eligibility.due||
+                        (accessStatus.eligibility.at&&accessStatus.eligibility.at<it->second.eligibility.at))))
+                        guilds[id]=accessStatus;
+                }
+                if(scope=="Guild bank")continue;
+            }
+            for(const auto* dataset:{"Bank","Shared inventory","Materials","Legendary Armory","Delivery box"})
+                if(matches(a.id,dataset,{}))mark(a,dataset);
+            if(scope=="Items"||scope=="Bags"||scope=="Equipment"){
+                auto roster=v->inventory.rosters.find(a.id);
+                if(roster==v->inventory.rosters.end()){
+                    mark(a,"Roster");aggregate.missing=true;continue;
+                }
+                for(const auto* dataset:{"Bags","Equipment"}){
+                    if(scope!="Items"&&scope!=dataset)continue;
+                    RefreshProgress::Counts group;
+                    R::Aggregate groupCoverage;
+                    if(characterFiltered&&includeDetail){
+                        std::set<CharacterOrder::Key> keys;
+                        for(const auto& ch:roster->second)if(matches(a.id,dataset,ch))keys.emplace(a.id,ch);
+                        for(const auto& key:OrderedCharacterKeys(keys))mark(a,dataset,key.second);
+                    }else{
+                        for(const auto& ch:roster->second)if(matches(a.id,dataset,ch)){
+                            const auto inspected=mark(a,dataset,ch,&group);
+                            if(includeDetail)groupCoverage.Add(inspected,now);
+                        }
+                    }
+                    if(includeDetail&&!characterFiltered){
+                        if(!detail.empty())detail+="\n";
+                        detail+=(accounts.size()>1?Display(a)+" / ":"")+dataset+": "+group.Summary()+R::OldestGroupRetrieval(groupCoverage,now);
+                        if(roster->second.empty())detail+=" (verified empty roster)";
+                    }
+                }
+            }
         }
-        return inspected;
+        for(const auto& [id,access]:guilds){
+            auto it=v->inventory.guilds.find(id);
+            ScopeState state{id,"Guild bank",{},"Not retrieved",0,0};
+            std::string name=includeDetail?id:std::string{};
+            if(it!=v->inventory.guilds.end()){
+                state.status=it->second.status;state.success=it->second.success;state.attempted=it->second.attempted;
+                if(includeDetail&&!it->second.name.empty())name=it->second.name;
+            }
+            auto inspected=InventorySource::InspectScope(id,"Guild bank",{},&state,access.access==R::Access::Allowed,now,
+                phaseFor(ScopeKey{id,"Guild bank",{}}));
+            inspected.demandAllowed=access.demandAllowed;
+            // Guild access is the admission gate for a subsequent stash retrieval.
+            if(inspected.eligibility.due&&!access.eligibility.due){
+                inspected.eligibility=access.eligibility;
+                if(inspected.eligibility.reason==R::WaitReason::Current)inspected.eligibility.reason=R::WaitReason::ActiveInterval;
+            }
+            aggregate.Add(inspected,now);
+            if(includeDetail)detail+="\n"+name+": "+R::Describe(inspected,now);
+        }
+        if(includeDetail){
+            if(!guilds.empty())detail+="\nGuild access controls automatic stash retrieval.";
+            auto kind=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
+            if(kind==R::Kind::Working||kind==R::Kind::Queued){
+                if(operationBusy&&((active&&phaseFor(*active)!=R::Phase::Idle)||(pending&&phaseFor(*pending)!=R::Phase::Idle)))
+                    detail=std::to_string(processed)+" storage scopes processed"+(current.empty()?"":"\nCurrent operation: "+current)+"\n\n"+detail;
+                else detail="Matching shared endpoint work is pending or active.\n\n"+detail;
+            }else if(operationBusy)detail+="\nA storage/account operation is in progress; no matching active scope confirmed.";
+            if(!aggregate.count&&characterFiltered)detail="No verified storage scopes match the selected characters and storage filter.";
+            else if(!aggregate.count&&!accounts.empty())detail+="\nNo storage scopes in the current selection.";
+            if(characterFiltered&&aggregate.count)detail+="\n\nTimestamp and manual Refresh cover matching character storage only.";
+            if(v->inventory.privateReadFailed)detail+="\n\nPrivate cache read failed; displayed observations may be incomplete. Committed database retained.";
+            else if(!v->inventory.metadataError.empty())detail+="\n\n"+v->inventory.metadataError+". Private storage observations retained.";
+            else if(v->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))detail+="\n\nLocal public definitions changed; Inventory metadata will reconcile without an API request.";
+            if(inventoryView.inventoryPreferences.presentation!=2&&nav.item&&!nav.currency){
+                const auto p=Skinventory::Commerce::GetItemPriceStatus(nav.item);
+                detail+="\n\nTrading Post price (selected item): ";
+                detail+=Skinventory::DescribePriceStatus(p.price,p.pending,p.retry_at,now,Skinventory::Commerce::PriceTTL);
+                if(p.price)detail+="; updated "+RefreshUI::Age(static_cast<std::time_t>(p.price->fetched_at_unix),now);
+                if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::TradingPrices))detail+="; automatic refresh disabled";
+                detail+="\nPrice refresh is independent of inventory storage.";
+            }
+            if(accounts.empty())detail="Link or select an account.";
+        }
+        return std::make_pair(aggregate,std::move(detail));
     };
-    std::map<std::string,R::Scope> guilds;
-    for(const auto& a:accounts){
-        if(scope=="Wallet"){if(includeWallet)mark(a,"Wallet");continue;}
-        if(scope=="Items"&&includeWallet)mark(a,"Wallet");
-        if(scope=="Guild bank"||(scope=="Items"&&includeGuild&&ScopePermitted(a,"Guild access")&&!v->blockedCredentials.count(a.id))){
-            const auto accessStatus=mark(a,"Guild access");auto access=v->inventory.guildAccess.find(a.id);
-            if(access!=v->inventory.guildAccess.end()&&access->second.empty()&&accessStatus.success>0)
-                detail+="; no accessible guilds in retained roster";
-            for(const auto& id:AccessibleGuilds(*v,std::vector<Account>{a})){
-                auto it=guilds.find(id);
-                if(it==guilds.end()||(it->second.access!=R::Access::Allowed&&accessStatus.access==R::Access::Allowed)||
-                   (accessStatus.access==R::Access::Allowed&&accessStatus.demandAllowed&&
-                   (!it->second.demandAllowed||accessStatus.eligibility.due||
-                    (accessStatus.eligibility.at&&accessStatus.eligibility.at<it->second.eligibility.at))))
-                    guilds[id]=accessStatus;
-            }
-            if(scope=="Guild bank")continue;
-        }
-        for(const auto* dataset:{"Bank","Shared inventory","Materials","Legendary Armory","Delivery box"})
-            if(matches(a.id,dataset,{}))mark(a,dataset);
-        if(scope=="Items"||scope=="Bags"||scope=="Equipment"){
-            auto roster=v->inventory.rosters.find(a.id);
-            if(roster==v->inventory.rosters.end()){
-                mark(a,"Roster");aggregate.missing=true;continue;
-            }
-            for(const auto* dataset:{"Bags","Equipment"}){
-                if(scope!="Items"&&scope!=dataset)continue;
-                RefreshProgress::Counts group;
-                R::Aggregate groupCoverage;
-                if(characterFiltered){
-                    std::set<CharacterOrder::Key> keys;
-                    for(const auto& ch:roster->second)if(matches(a.id,dataset,ch))keys.emplace(a.id,ch);
-                    for(const auto& key:OrderedCharacterKeys(keys))mark(a,dataset,key.second);
-                }else{
-                    for(const auto& ch:roster->second)
-                        if(matches(a.id,dataset,ch))groupCoverage.Add(mark(a,dataset,ch,&group),now);
-                }
-                if(!characterFiltered){
-                    if(!detail.empty())detail+="\n";
-                    detail+=(accounts.size()>1?Display(a)+" / ":"")+dataset+": "+group.Summary()+R::OldestGroupRetrieval(groupCoverage,now);
-                    if(roster->second.empty())detail+=" (verified empty roster)";
-                }
-            }
-        }
-    }
-    for(const auto& [id,access]:guilds){
-        auto it=v->inventory.guilds.find(id);
-        ScopeState state{id,"Guild bank",{},"Not retrieved",0,0};
-        std::string name=id;
-        if(it!=v->inventory.guilds.end()){
-            state.status=it->second.status;state.success=it->second.success;state.attempted=it->second.attempted;
-            if(!it->second.name.empty())name=it->second.name;
-        }
-        auto inspected=InventorySource::InspectScope(id,"Guild bank",{},&state,access.access==R::Access::Allowed,now,
-            phaseFor(ScopeKey{id,"Guild bank",{}}));
-        inspected.demandAllowed=access.demandAllowed;
-        // Guild access is the admission gate for a subsequent stash retrieval.
-        if(inspected.eligibility.due&&!access.eligibility.due){
-            inspected.eligibility=access.eligibility;
-            if(inspected.eligibility.reason==R::WaitReason::Current)inspected.eligibility.reason=R::WaitReason::ActiveInterval;
-        }
-        aggregate.Add(inspected,now);
-        detail+="\n"+name+": "+R::Describe(inspected,now);
-    }
-    if(!guilds.empty())detail+="\nGuild access controls automatic stash retrieval.";
-    auto kind=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
-    if(kind==R::Kind::Working||kind==R::Kind::Queued){
-        if(operationBusy&&((active&&phaseFor(*active)!=R::Phase::Idle)||(pending&&phaseFor(*pending)!=R::Phase::Idle)))
-            detail=std::to_string(processed)+" storage scopes processed"+(current.empty()?"":"\nCurrent operation: "+current)+"\n\n"+detail;
-        else detail="Matching shared endpoint work is pending or active.\n\n"+detail;
-    }else if(operationBusy)detail+="\nA storage/account operation is in progress; no matching active scope confirmed.";
-    if(!aggregate.count&&characterFiltered)detail="No verified storage scopes match the selected characters and storage filter.";
-    else if(!aggregate.count&&!accounts.empty())detail+="\nNo storage scopes in the current selection.";
-    if(characterFiltered&&aggregate.count)detail+="\n\nTimestamp and manual Refresh cover matching character storage only.";
-    if(v->inventory.privateReadFailed)detail+="\n\nPrivate cache read failed; displayed observations may be incomplete. Committed database retained.";
-    else if(!v->inventory.metadataError.empty())detail+="\n\n"+v->inventory.metadataError+". Private storage observations retained.";
-    else if(v->inventory.NeedsLocalProjection(Cache::InventoryPublicGeneration()))detail+="\n\nLocal public definitions changed; Inventory metadata will reconcile without an API request.";
-    if(inventoryView.inventoryPreferences.presentation!=2&&nav.item&&!nav.currency){
-        const auto p=Skinventory::Commerce::GetItemPriceStatus(nav.item);
-        detail+="\n\nTrading Post price (selected item): ";
-        detail+=Skinventory::DescribePriceStatus(p.price,p.pending,p.retry_at,now,Skinventory::Commerce::PriceTTL);
-        if(p.price)detail+="; updated "+RefreshUI::Age(static_cast<std::time_t>(p.price->fetched_at_unix),now);
-        if(!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::TradingPrices))detail+="; automatic refresh disabled";
-        detail+="\nPrice refresh is independent of inventory storage.";
-    }
-    if(accounts.empty())detail="Link or select an account.";
+    const auto aggregate=inspect(false).first;
+    const auto kind=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
+    const auto detailProvider=[&]{return inspect(true).second;};
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
     const auto label=R::Label(kind,now,aggregate.retryAt);
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
     if(RefreshUI::Row("native_inventory_refresh",aggregate,"inventory scope",
-        RefreshUI::StatusState(kind),detail,operationBusy||accounts.empty()||incompatible,nullptr,label.c_str(),true,now,disabledReason))
+        RefreshUI::StatusState(kind),{},operationBusy||accounts.empty()||incompatible,nullptr,label.c_str(),true,now,disabledReason,
+        nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider)))
         InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
 }
 }
