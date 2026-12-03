@@ -89,7 +89,9 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends ccache
       - name: Test build measurement and preflight helpers
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
-        run: python3 -m unittest discover -s tools -p test_build_metrics.py
+        run: |
+          python3 -m unittest discover -s tools -p test_build_metrics.py
+          python3 -m unittest discover -s tools -p test_seed_archive.py
       - name: Restore seed compiler cache
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
@@ -275,7 +277,7 @@ jobs:
           /usr/bin/time -v seed-build/ae_public_seed_items --live-pair live-candidate
           for profile in full standard; do
             seed-build/ae_public_seed_items --verify "live-candidate/$profile/public.db" "live-candidate/$profile/manifest.json"
-            echo "$profile compressed package bytes: $(tar -C "live-candidate/$profile" -czf - public.db | wc -c)"
+            python3 tools/seed_archive.py pack "live-candidate/$profile/public.db" "live-candidate/$profile/public-seed-$profile.zip"
           done
       - name: Upload verified full SQLite seed
         if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
