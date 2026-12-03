@@ -11,17 +11,19 @@ inline bool SeedPathPresent(const std::filesystem::path& p){
     if(ec)throw std::runtime_error("Cannot inspect seed path");
     return std::filesystem::exists(status)||std::filesystem::is_symlink(status);
 }
-inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr){
+inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std::filesystem::path& relative,
+    const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr,
+    const std::string& expectedDigest={},bool consume=true){
     namespace fs=std::filesystem;
     try{
         const auto stagingStarted=ImportTimings::Clock::now();
         cancel.Checkpoint();
         fs::create_directories(root);
-        const auto base=fs::canonical(root),target=base/"cache"/"public.db",source=base/"public-seed"/"public.db";
+        const auto base=fs::canonical(root),target=base/"cache"/"public.db",source=base/relative;
         Storage::CheckMaintenancePath(base,"cache/public.db");
         const bool existing=SeedPathPresent(target);
         if(!existing)RequireStandaloneSeedFile(target);
-        Storage::CheckMaintenancePath(base,"public-seed/public.db");
+        Storage::CheckMaintenancePath(base,relative);
         if(!SeedPathPresent(source))return existing?InstallResult::Existing:InstallResult::Absent;
         RequireSeed(RegularSeedFile(source,MaxSeedDatabaseBytes),"Invalid supplied seed");
         RequireStandaloneSeedFile(source);
@@ -58,6 +60,7 @@ inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const
             out.close();RequireSeed(bool(out),"Cannot close staged seed");
         }
         RequireStandaloneSeedFile(source);
+        if(!expectedDigest.empty())RequireSeed(DigestFile(staged,size,MaxSeedDatabaseBytes,cancel)==expectedDigest,"Staged seed checksum mismatch");
         if(timings)timings->Record("staging",stagingStarted);
         ImportReport report;
         if(existing){
@@ -85,7 +88,7 @@ inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const
         }
         if(diagnostics)*diagnostics=report;
         // Consume only the explicitly supplied file if its bytes still match.
-        try{
+        if(consume)try{
             if(RegularSeedFile(source,MaxSeedDatabaseBytes)&&fs::file_size(source)==size&&
                 DigestFile(source,size,MaxSeedDatabaseBytes)==DigestFile(staged,size,MaxSeedDatabaseBytes)){
                 std::error_code ec;fs::remove(source,ec);
@@ -94,5 +97,8 @@ inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const
         }catch(...){}
         return InstallResult::Installed;
     }catch(...){return InstallResult::Rejected;}
+}
+inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr){
+    return InstallSeedFile(root,"public-seed/public.db",cancel,diagnostics,timings);
 }
 }

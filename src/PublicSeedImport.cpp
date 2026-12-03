@@ -803,6 +803,43 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
     return report;
 }
 }
+void VerifyCompatibleSeedContainer(const std::filesystem::path& file,const SeedCancellation& cancel){
+    cancel.Checkpoint();
+    RequireSeed(RegularSeedFile(file,MaxSeedDatabaseBytes),"Invalid seed database file");
+    RequireStandaloneSeedFile(file);
+    const auto bytes=std::filesystem::file_size(file);
+    const auto digest=DigestFile(file,bytes,MaxSeedDatabaseBytes,cancel);
+    {
+        Database::Connection source(file.u8string(),Database::Connection::OpenMode::ReadOnly);
+        source.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+        Database::Transaction read(source,Database::Transaction::Mode::Read);
+        CheckContainer(source);
+        // At least one recognizable representation must contain observations.
+        // Full per-record admission remains the startup importer's job.
+        bool candidate=ItemsV1(source)&&source.Scalar("SELECT EXISTS(SELECT 1 FROM reference_items)");
+        const std::pair<const char*,const char*> datasets[]={
+            {"skills","reference_skills"},{"traits","reference_traits"},{"specializations","reference_specializations"},
+            {"itemstats","reference_itemstats"},{"colors","reference_dyes"},{"currencies","native_currencies"},
+            {"pets","public_pets"},{"legends","public_legends"},{"vault","public_vault_objectives"},
+            {"achievements","achievement_definitions"},{"achievement_groups","achievement_groups"},
+            {"skins","skins"},{"professions","public_professions"},{"geography","geography_scopes"}};
+        for(const auto& [key,table]:datasets){
+            cancel.Checkpoint();
+            if(DatasetV1(source,key)&&TableV1(source,table)&&source.Scalar(std::string("SELECT EXISTS(SELECT 1 FROM ")+table+")"))candidate=true;
+        }
+        for(const auto* key:AdditionalCatalog::Datasets){
+            cancel.Checkpoint();
+            if(DatasetV1(source,key)&&TablesV1(source,{"public_additional_definitions","public_additional_values","public_additional_snapshots"})){
+                auto q=source.Prepare("SELECT EXISTS(SELECT 1 FROM public_additional_definitions WHERE dataset=?)");
+                q.Bind(1,std::string(key));if(q.Step()&&q.Integer(0))candidate=true;
+            }
+        }
+        RequireSeed(candidate,"No recognizable seed observations");
+        read.Commit();
+    }
+    RequireStandaloneSeedFile(file);
+    RequireSeed(DigestFile(file,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during staging admission");
+}
 std::string DescribeImport(const ImportReport& report){
     size_t supported=0,skipped=0,failed=0,inserted=0,updated=0,retained=0,rejected=0;
     for(const auto& [key,row]:report){

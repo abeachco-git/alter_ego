@@ -28,6 +28,9 @@ inline bool HasQualifiedImport(const ImportReport& report){
     return false;
 }
 std::string DescribeImport(const ImportReport& report);
+// Non-mutating staging admission. Per-dataset observation qualification is
+// repeated by the canonical importer at startup, not by an in-session merge.
+void VerifyCompatibleSeedContainer(const std::filesystem::path& file,const SeedCancellation& cancel={});
 ImportReport ImportCompatibleSeed(Database::Connection& destination,
     const std::filesystem::path& stagedSource,const SeedCancellation& cancel={},ImportTimings* timings=nullptr);
 ItemImportReport ImportItemDetails(Database::Connection& destination,
