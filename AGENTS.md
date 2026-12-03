@@ -8,13 +8,13 @@
 
 ## Read the relevant references
 
-Read [Roadmap](docs/roadmap.md) for current approvals, priorities and restrictions, and [Development status](docs/development-status.md) for verified checkpoints and outstanding acceptance. Read only the technical references relevant to the assignment.
+Start with [Roadmap](docs/roadmap.md) for scope and [Development status](docs/development-status.md) for current checkpoints. Use the task index to read relevant sections only. Search source and existing callers before adding a helper.
 
 | Task | Reference |
 | --- | --- |
-| UI and presentation | [UI components](docs/ui-components.md) |
-| Architecture, APIs, storage, lifecycle and freshness | [Architecture](docs/architecture.md) |
-| Testing, CI and delivery | [Regression testing](docs/regression-testing.md) |
+| UI and presentation | [UI helper index](docs/ui-components.md): choose the canonical control and owning source |
+| Architecture, APIs, storage, lifecycle and freshness | [Architecture task index](docs/architecture.md) |
+| Testing and delivery | [Regression task index](docs/regression-testing.md) |
 | Build links and interchange | [Shared build specification](docs/shared-build-spec.md) |
 | Dataset and asset generation | [Tool inventory](tools/README.md) |
 
@@ -36,5 +36,5 @@ Read [Roadmap](docs/roadmap.md) for current approvals, priorities and restrictio
 ## Repository hygiene
 
 - Keep this file limited to rules relevant across assignments. Put current approvals, suspensions, priorities and open tasks in the roadmap; permanent technical contracts in their owning references; verified checkpoints and live acceptance in development status. Use Git history instead of historical task ledgers.
-- Close completed roadmap items only after required verification and delivery. Preserve unresolved requirements and distinguish proposals from approvals.
+- Close completed items after required verification and delivery. Replace superseded status entries; link historical evidence in Git. Preserve unresolved requirements and distinguish proposals from approvals.
 - Maintain accurate user-facing documentation, privacy, security, dependency inventory, licenses and notices. Remove obsolete temporary artifacts without removing useful compatibility or diagnostics. Do not auto-merge dependency updates.

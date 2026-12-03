@@ -6,7 +6,7 @@ Contributions are welcome. Keep changes focused, explain the user-facing benefit
 
 - Discuss substantial feature, persistence, network or UI changes before implementing them.
 - Develop against `experiment/composable-loadouts`. Main holds reviewed integration checkpoints; merge or synchronize branches only with maintainer authorization. Rev 1 is the shared frozen storage baseline, with independent forward revisions per database owner. Do not assume older pre-freeze experimental databases are compatible.
-- Read [AGENTS.md](AGENTS.md) and the relevant linked developer reference. Preserve original library import compatibility, local data, existing refresh semantics and the Nexus ImGui 1.80 ABI.
+- Read [AGENTS.md](AGENTS.md) and use its task index to locate the relevant source helpers and technical sections; avoid unrelated historical documentation. Preserve original library import compatibility, local data, existing refresh semantics and the Nexus ImGui 1.80 ABI.
 - Do not include API keys, account data, private logs, local databases or generated DLLs in source contributions.
 
 ## Validate changes
