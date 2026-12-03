@@ -825,7 +825,7 @@ void VerifyCompatibleSeedContainer(const std::filesystem::path& file,const SeedC
             {"skins","skins"},{"professions","public_professions"},{"geography","geography_scopes"}};
         for(const auto& [key,table]:datasets){
             cancel.Checkpoint();
-            if(DatasetV1(source,key)&&TableV1(source,table)&&source.Scalar(std::string("SELECT EXISTS(SELECT 1 FROM ")+table+")"))candidate=true;
+            if(DatasetV1(source,key)&&TableV1(source,table)&&source.Scalar((std::string("SELECT EXISTS(SELECT 1 FROM ")+table+")").c_str()))candidate=true;
         }
         for(const auto* key:AdditionalCatalog::Datasets){
             cancel.Checkpoint();

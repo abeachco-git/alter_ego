@@ -135,8 +135,12 @@ std::string ExtractSeedArchive(const std::filesystem::path& archive,const std::f
     bool requireChecksum,const SeedCancellation& cancel){
     cancel.Checkpoint();
     Require(std::filesystem::is_regular_file(std::filesystem::symlink_status(archive)),"Invalid seed archive path");
-    std::string bytes,error;
-    Require(ReadBytes(archive.u8string(),bytes,error,MaxSeedArchiveBytes),"Cannot read bounded seed archive");
+    const auto size=std::filesystem::file_size(archive);
+    Require(size>=22&&size<=MaxSeedArchiveBytes,"Invalid seed archive size");
+    std::string bytes(static_cast<size_t>(size),'\0');
+    std::ifstream file(archive,std::ios::binary);
+    Require(bool(file.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&file.peek()==std::char_traits<char>::eof()&&!file.bad(),
+        "Cannot read bounded seed archive");
     const auto entries=Directory(bytes,requireChecksum);
     std::string expected;
     for(const auto& entry:entries)if(entry.name=="public.db.sha256"){

@@ -125,6 +125,7 @@ inline InstallResult Consume(const fs::path& root,const SeedCancellation& cancel
         pending=ReadPending(base);
         if(!pending){Sweep(base);return InstallResult::Absent;}
         cancel.Checkpoint();
+        RequireSeed(RegularSeedFile(base/pending->Relative(),MaxSeedDatabaseBytes),"Missing staged seed database");
         const auto result=InstallSeedFile(base,pending->Relative(),cancel,report,nullptr,pending->digest,false);
         cancel.Checkpoint();
         std::error_code ec;fs::remove(base/Pointer,ec);

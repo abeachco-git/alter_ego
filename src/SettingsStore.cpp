@@ -8,11 +8,11 @@ const std::map<std::string,Fields>& Schema(){
             for(auto name:names)groups[group].emplace(name,kind);
         };
         const char* g="settings.json";
-        add(g,'b',{"show_qa_icon","compact_char_list","show_crafting_icons","show_age","show_playtime","show_last_login","auto_refresh_enabled","inventory_grouped","inventory_wallet_alphabetical","inventory_combine_bags","inventory_combine_bank","auto_refresh_on_specialization","warn_stale_specialization","chat_build_detection"});
+        add(g,'b',{"show_qa_icon","compact_char_list","show_crafting_icons","show_age","show_playtime","show_last_login","auto_refresh_enabled","seed_auto_bootstrap","inventory_grouped","inventory_wallet_alphabetical","inventory_combine_bags","inventory_combine_bank","auto_refresh_on_specialization","warn_stale_specialization","chat_build_detection"});
         add(g,'i',{"birthday_mode","library_collection","objective_tracking_minutes","inventory_presentation","statistics_expanded"});
         add(g,'u',{"auto_refresh_datasets","auto_refresh_dataset_count"});
         add(g,'r',{"window_transparency","char_list_width","lib_list_width","skin_list_width","inventory_list_width","fashion_list_width","component_list_width","equipment_set_list_width","toast_pos_x","toast_pos_y"});
-        add(g,'s',{"fast_load_mode"});add(g,'U',{"wallet_pins","wallet_favorites"});
+        add(g,'s',{"fast_load_mode","seed_profile"});add(g,'U',{"wallet_pins","wallet_favorites"});
         add(g,'S',{"inventory_expanded_groups","guild_expanded_groups"});
         add(g,'o',{"font"});add(g,'i',{"font.face"});add(g,'s',{"font.path"});add(g,'r',{"font.px"});
         g="session.json";

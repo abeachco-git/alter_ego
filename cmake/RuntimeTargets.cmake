@@ -118,6 +118,7 @@ set(SOURCES
     src/FontManager.cpp
     src/IconManager.cpp
     src/HttpClient.cpp
+    src/PublicSeedRuntime.cpp
     src/ArenaNetTransport.cpp
     src/NativeAccounts.cpp
     src/NativeAccountCredentials.cpp

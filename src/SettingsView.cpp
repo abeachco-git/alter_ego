@@ -22,6 +22,7 @@
 #include "ApiActivity.h"
 #include "ArenaNetTransport.h"
 #include "HttpClient.h"
+#include "PublicSeedRuntime.h"
 
 namespace AlterEgo::SettingsView {
 // List *.ttf filenames in <data>/fonts (created if missing). Returns bare filenames.
@@ -414,7 +415,25 @@ void Render(const Context& view) {
 
     ImGui::Unindent();}
     if(Section("Maintenance & Diagnostics",maintenanceOpen)){
-    if(Section("Reference Catalogs",catalogsOpen)){
+    if(Section("Public reference catalogs",catalogsOpen)){
+    auto& seedPrefs=PublicSeedRuntime::Preference();
+    if(ImGui::Checkbox("Automatically download seed for new or reset public cache",&seedPrefs.automatic))view.savePreferences();
+    int profile=seedPrefs.full?1:0;
+    const char* profiles[]={"Standard (recommended)","Full"};
+    ImGui::SetNextItemWidth(UI::SettingField("Seed profile"));
+    if(UI::Combo("##ae_seed_profile",&profile,profiles,2)){seedPrefs.full=profile==1;view.savePreferences();}
+    if(ImGui::IsItemHovered())UI::Hint("Standard is smaller; Full retains the additional public reference data. The selection affects the next download only.");
+    const auto seedState=PublicSeedRuntime::Status();
+    if(seedState.busy){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*0.5f);}
+    if(RenderActionButton("Download Seed")&&!seedState.busy)PublicSeedRuntime::Download(GW2API::GetDataDirectory());
+    if(ImGui::IsItemHovered())UI::Hint("Downloads the selected public reference seed and prepares it for next startup. Newer local information is preserved.");
+    UI::SameLineIfActionFits("Import Local File");
+    if(RenderActionButton("Import Local File")&&!seedState.busy)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory());
+    if(ImGui::IsItemHovered())UI::Hint("Select a compatible public seed ZIP or SQLite database. It will be merged during the next startup.");
+    if(seedState.busy){ImGui::PopStyleVar();ImGui::PopItemFlag();if(RenderActionButton("Cancel seed operation"))PublicSeedRuntime::Cancel();}
+    if(!seedState.message.empty())ImGui::TextWrapped("%s",seedState.message.c_str());
+    if(seedState.pending)ImGui::TextWrapped("Seed ready - restart the game to merge.");
+    ImGui::Separator();
     const auto publicData=PublicCatalog::Get();
     const auto wikiTimers=WikiEvents::Get();
     auto row=[&](const char* label,int64_t stamp,std::string status,auto action,std::string details={}){

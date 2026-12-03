@@ -60,7 +60,7 @@ inline bool ScheduleMaintenance(const std::string& root,CacheOperation op,std::s
         error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
-struct MaintenanceResult { bool attempted=false,success=false; std::string message; };
+struct MaintenanceResult { bool attempted=false,success=false; std::string message; bool publicReset=false; };
 
 namespace MaintenanceDetail {
 namespace fs=std::filesystem;
@@ -205,6 +205,7 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                 MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
             }
             result.success=true;
+            result.publicReset=*op==CacheOperation::All||*op==CacheOperation::PublicCatalog;
             result.message="Cache maintenance completed. Normal fetches will rebuild missing data. ";
         }catch(const std::exception& e) {
             result.message=std::string("Cache maintenance incomplete: ")+e.what()+". Previously moved files were preserved. ";

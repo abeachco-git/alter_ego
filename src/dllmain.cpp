@@ -1042,6 +1042,9 @@ bool SaveSettings() {
     j["show_playtime"] = g_ShowPlaytime;
     j["show_last_login"] = g_ShowLastLogin;
     j["auto_refresh_enabled"] = g_AutoRefreshEnabled;
+    const auto seedPrefs=AlterEgo::PublicSeedRuntime::Preference();
+    j["seed_auto_bootstrap"]=seedPrefs.automatic;
+    j["seed_profile"]=seedPrefs.full?"full":"standard";
     j["auto_refresh_datasets"] = AlterEgo::AutoRefreshPolicy::GetMask();
     j["auto_refresh_dataset_count"] = static_cast<uint32_t>(AlterEgo::AutoRefreshPolicy::Dataset::Count);
     j["objective_tracking_minutes"] = AlterEgo::RefreshEngine::ObjectiveMinutes();
@@ -1102,6 +1105,9 @@ static void LoadSettings() {
     getBool("show_playtime", g_ShowPlaytime);
     getBool("show_last_login", g_ShowLastLogin);
     getBool("auto_refresh_enabled", g_AutoRefreshEnabled);
+    auto& seedPrefs=AlterEgo::PublicSeedRuntime::Preference();
+    seedPrefs={};getBool("seed_auto_bootstrap",seedPrefs.automatic);
+    if(j.contains("seed_profile")&&j["seed_profile"].is_string())seedPrefs.full=j["seed_profile"]=="full";
     if(j.contains("objective_tracking_minutes")&&j["objective_tracking_minutes"].is_number_integer()){
         try{AlterEgo::RefreshEngine::SetObjectiveMinutes(j["objective_tracking_minutes"].get<int>());}catch(...){}
     }
@@ -2719,8 +2725,9 @@ void AddonLoad(AddonAPI_t* aApi) {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
     if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
-    // Merge an explicitly supplied seed before the normal owner opens the cache.
-    const auto seed=AlterEgo::PublicCatalog::InstallInitialPublicSeed(maintenanceRoot);
+    // Startup-only seed acquisition and merge precede all public consumers.
+    AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);
+    const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
     if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
