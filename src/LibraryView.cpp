@@ -3820,7 +3820,7 @@ static void LoadoutCreationMenu(){
     }
     if(MenuAction("Paste",MenuIcon::Paste,ready,"Finish the current Library editor first."))PastePortableLoadout();
 }
-static void RenderBuildLibrary() {
+static void RenderBuildLibrary(uint64_t visit) {
     const auto& builds = AlterEgo::GW2API::GetSavedBuilds();
 
     // Left panel: build list, Right panel: preview
@@ -3853,15 +3853,8 @@ static void RenderBuildLibrary() {
             ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
                 "No saved Loadouts.\nUse Library > New or\nImport from Link / URL\nto add one.");
         }
-        // Build one visual profession section for every distinct profession.
-        // Existing JSON is still a flat array and retains the original order.
-        struct LibraryGroup {
-            std::string profession;
-            std::vector<int> visible;
-            int total = 0;
-        };
-        std::vector<LibraryGroup> groups;
-        std::unordered_map<std::string, size_t> groupLookup;
+        // Cache group membership only; all existing row/heading hit targets
+        // and deferred reorder operations are still submitted exactly as before.
         auto searchWords=AlterEgo::Search::Words(Browse().search);
         const auto matchesSearch=[&](const auto& b){
             if(searchWords.empty())return true;
@@ -3886,21 +3879,17 @@ static void RenderBuildLibrary() {
             }
         }
         const bool searching=!searchWords.empty();
-        for (int i = 0; i < static_cast<int>(builds.size()); ++i) {
-            const auto& b = builds[i];
-            auto found = groupLookup.find(b.profession);
-            if (found == groupLookup.end()) {
-                const size_t index = groups.size();
-                found = groupLookup.emplace(b.profession, index).first;
-                groups.push_back(LibraryGroup{b.profession, {}, 0});
-            }
-            LibraryGroup& group = groups[found->second];
-            ++group.total;
-            if (!GameModeMatchesFilter(b, Browse().modes)) continue;
-            if(!matchesSearch(b))continue;
-            group.visible.push_back(i);
-            if(b.id==Browse().selectedId)selectedMatches=true;
-        }
+        using Key=std::tuple<uint64_t,uint64_t,uint64_t,std::vector<std::string>,std::set<std::string>>;
+        static AlterEgo::ComponentBrowse::Preparation<Key,AlterEgo::ComponentBrowse::LoadoutRows> preparation;
+        const Key key{visit,AlterEgo::GW2API::GetBuildLibraryRevision(),
+            searching?AlterEgo::GW2API::GetSpecializationNameRevision():0,searchWords,Browse().modes};
+        preparation.Update(key,[&]{
+            return AlterEgo::ComponentBrowse::PrepareLoadouts(builds,
+                [&](const auto& b){return GameModeMatchesFilter(b,Browse().modes);},matchesSearch);
+        });
+        const auto& prepared=preparation.Get();
+        const auto& groups=prepared.groups;
+        selectedMatches=prepared.visibleIds.count(Browse().selectedId)!=0;
 
         bool anyGroupDrawn = false;
         for (const auto& group : groups) {
@@ -4572,7 +4561,7 @@ void RenderLibraryCollection(uint64_t parentVisit){
     // Fashion reads its current saved model during rendering; the composable
     // collections share a derived graph, renewed on entry from the local owner.
     if(entered&&collection!=1)ComponentUISnapshot(true);
-    if (Browse().collection == 0) RenderBuildLibrary();
+    if (Browse().collection == 0) RenderBuildLibrary(collectionVisit.Generation());
     else if (Browse().collection == 1) FashionController().RenderFashionLibrary();
     else if(Browse().collection==2) { RenderComponentLibrary(); ProcessComponentUICommand(); }
     else { RenderEquipmentSetLibrary(); ProcessComponentUICommand(); }

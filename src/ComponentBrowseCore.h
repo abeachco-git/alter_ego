@@ -7,9 +7,50 @@
 #include <map>
 #include <vector>
 #include <cstdint>
+#include <optional>
+#include <unordered_map>
+#include <utility>
 #include "SearchCore.h"
 
 namespace AlterEgo::ComponentBrowse {
+// Render-thread-owned preparation. A key is adopted only after construction
+// succeeds; unchanged controls and source generations perform no rebuild.
+template<class Key,class Value>
+class Preparation {
+    std::optional<Key> key_;
+    Value value_;
+public:
+    template<class Build>
+    bool Update(const Key& key,Build&& build){
+        if(key_&&*key_==key)return false;
+        auto next=build();
+        value_=std::move(next);key_=key;return true;
+    }
+    const Value& Get()const{return value_;}
+};
+struct LoadoutGroup {
+    std::string profession;
+    std::vector<int> visible;
+    int total=0;
+};
+struct LoadoutRows {
+    std::vector<LoadoutGroup> groups;
+    std::set<std::string> visibleIds;
+};
+template<class Builds,class ModeMatches,class SearchMatches>
+LoadoutRows PrepareLoadouts(const Builds& builds,ModeMatches&& modeMatches,SearchMatches&& searchMatches){
+    LoadoutRows rows;
+    std::unordered_map<std::string,size_t> lookup;
+    for(int i=0;i<static_cast<int>(builds.size());++i){
+        const auto& b=builds[i];
+        const auto [found,inserted]=lookup.emplace(b.profession,rows.groups.size());
+        if(inserted)rows.groups.push_back({b.profession,{},0});
+        auto& group=rows.groups[found->second];++group.total;
+        if(!modeMatches(b)||!searchMatches(b))continue;
+        group.visible.push_back(i);rows.visibleIds.insert(b.id);
+    }
+    return rows;
+}
 // Indices borrow no JSON references. Generation identifies the exact
 // composable projection, including same-revision page-entry renewal.
 class EquipmentSetProjection {
@@ -61,5 +102,39 @@ inline bool Less(const SortKey& a,const SortKey& b,bool usage,bool ascending){
     if(usage&&a.loadouts!=b.loadouts)return ascending?a.loadouts<b.loadouts:a.loadouts>b.loadouts;
     if(a.name!=b.name)return !usage&&!ascending?a.name>b.name:a.name<b.name;
     return a.id<b.id;
+}
+struct ComponentEntry {size_t index=0;SortKey key;};
+struct ComponentGroup {std::string kind;std::vector<ComponentEntry> items;};
+struct ComponentRows {
+    std::vector<ComponentGroup> groups;
+    std::set<std::pair<std::string,std::string>> visibleIds;
+    size_t count=0;
+};
+template<class Doc,class Kinds,class Usage,class Effective,class Fields>
+ComponentRows PrepareComponents(const Doc& doc,const Kinds& orderedKinds,const std::set<std::string>& kinds,
+    const std::vector<std::string>& words,bool unused,bool byUsage,bool ascending,
+    Usage&& usage,Effective&& effective,Fields&& fields){
+    ComponentRows rows;
+    const bool filtered=!words.empty()||unused||!kinds.empty();
+    for(const auto& kind:orderedKinds){
+        if(!MatchesKind(kinds,kind))continue;
+        ComponentGroup group{kind,{}};
+        const auto source=doc.at("components").find(kind);
+        if(source!=doc.at("components").end()&&source->is_array())for(size_t i=0;i<source->size();++i){
+            const auto& item=(*source)[i];
+            if(!item.is_object()||!item.contains("data")||!item["data"].is_object())continue;
+            const auto id=item.value("id",std::string()),name=item.value("name",id);
+            if(unused&&usage(kind,id)>0)continue;
+            if(!words.empty()&&!AlterEgo::Search::MatchesFields(words,fields(kind,item,id,name)))continue;
+            group.items.push_back({i,Key(name,id,effective(kind,id))});
+            rows.visibleIds.emplace(kind,id);
+        }
+        if(filtered&&group.items.empty())continue;
+        std::stable_sort(group.items.begin(),group.items.end(),[&](const auto& a,const auto& b){
+            return Less(a.key,b.key,byUsage,ascending);
+        });
+        rows.count+=group.items.size();rows.groups.push_back(std::move(group));
+    }
+    return rows;
 }
 }

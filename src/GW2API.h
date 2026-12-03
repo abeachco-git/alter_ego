@@ -426,6 +426,8 @@ namespace AlterEgo {
         static bool SaveItemNameCache();
         static std::shared_ptr<const SkinInfo> GetSkinInfo(uint32_t skin_id);
         static std::shared_ptr<const SpecializationInfo> GetSpecInfo(uint32_t spec_id);
+        // Cache-only publication signal for specialization-name search fields.
+        static uint64_t GetSpecializationNameRevision();
         static std::shared_ptr<const TraitInfo> GetTraitInfo(uint32_t trait_id);
         static std::shared_ptr<const SkillInfo> GetSkillInfo(uint32_t skill_id);
         static std::optional<std::vector<std::string>> CachedSkillProfessions(uint32_t id) {

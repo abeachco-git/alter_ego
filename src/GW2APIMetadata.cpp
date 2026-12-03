@@ -35,6 +35,9 @@ using json = nlohmann::json;
 
 namespace AlterEgo {
     using namespace GW2APIMetadataState;
+    // Increment under s_mutex at both specialization publication paths.
+    static std::atomic<uint64_t> specializationNameRevision{1};
+    uint64_t GW2API::GetSpecializationNameRevision(){return specializationNameRevision.load();}
 
     template<class Iterator>
     static json ReferenceBatch(Cache::ReferenceDataset dataset,const std::string& response,Iterator first,Iterator last){
@@ -775,7 +778,11 @@ namespace AlterEgo {
                 v.profession_icon_big_url=row.value("profession_icon_big",std::string{});v.elite=row.value("elite",false);
                 v.minor_traits=row.at("minor_traits").get<std::vector<uint32_t>>();
                 v.major_traits=row.at("major_traits").get<std::vector<uint32_t>>();
-                s_spec_cache[id]=std::make_shared<const SpecializationInfo>(std::move(v));break;
+                const auto prior=s_spec_cache.find(id);
+                const bool changed=prior==s_spec_cache.end()||prior->second->name!=v.name;
+                s_spec_cache[id]=std::make_shared<const SpecializationInfo>(std::move(v));
+                if(changed)++specializationNameRevision;
+                break;
             }
             case D::Traits: {
                 TraitInfo v;v.id=id;v.verified_at=stamp;v.name=name;v.icon_url=row.value("icon",std::string{});
@@ -894,7 +901,10 @@ namespace AlterEgo {
                     for (const auto& t : it["minor_traits"]) info.minor_traits.push_back(t.get<uint32_t>());
                 if (it.contains("major_traits"))
                     for (const auto& t : it["major_traits"]) info.major_traits.push_back(t.get<uint32_t>());
+                const auto prior=s_spec_cache.find(info.id);
+                const bool changed=prior==s_spec_cache.end()||prior->second->name!=info.name;
                 s_spec_cache[info.id]=std::make_shared<const SpecializationInfo>(std::move(info));
+                if(changed)++specializationNameRevision;
             }
         }
         if (readReference(Cache::ReferenceDataset::Traits, j)) {

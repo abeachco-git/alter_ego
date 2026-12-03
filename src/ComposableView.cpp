@@ -3080,34 +3080,27 @@ void RenderComponentLibrary() {
     if(ImGui::IsItemHovered())UI::Hint("Only components not used by any Loadout or Equipment Set.");
     if(!session.ComponentStatus.empty())ImGui::TextWrapped("%s",session.ComponentStatus.c_str());
     ImGui::Separator();
-    struct Entry {const ComponentJson* item;ComponentBrowse::SortKey key;};
-    struct Group {std::string kind;std::vector<Entry> items;};
-    std::vector<Group> groups;size_t count=0;
     const auto searchWords=AlterEgo::Search::Words(session.ComponentSearch);
     const bool searching=!searchWords.empty();
-    const bool filtered=searching||session.ComponentUnusedOnly||!session.ComponentKindFilters.empty();
-    for(int n:kComponentGroupOrder){
-        const std::string kind=kComponentKinds[n].kind;
-        if(!ComponentBrowse::MatchesKind(session.ComponentKindFilters,kind))continue;
-        Group g{kind,{}};
-        const auto group=doc["components"].find(kind);
-        if(group!=doc["components"].end()&&group->is_array())for(const auto& item:*group){
-            if(!item.is_object()||!item.contains("data")||!item["data"].is_object())continue;
-            const auto id=item.value("id",std::string()),name=item.value("name",id);
-            const int references=ComponentUIUsage(doc,kind,id);
-            if(session.ComponentUnusedOnly&&references>0)continue;
-            if(!AlterEgo::Search::MatchesFields(searchWords,{name,id,ComponentUIProfession(kind,item["data"],id),ComponentUIShortDescription(kind,item["data"])}))continue;
-            g.items.push_back({&item,ComponentBrowse::Key(name,id,ComponentUIEffectiveLoadoutCount(kind,id))});
-        }
-        if(filtered&&g.items.empty())continue;
-        std::stable_sort(g.items.begin(),g.items.end(),[&](const Entry& a,const Entry& b){
-            return ComponentBrowse::Less(a.key,b.key,session.ComponentSort==1,session.ComponentSortAscending);
-        });
-        count+=g.items.size();groups.push_back(std::move(g));
-    }
-    bool selectedMatches=false;
-    for(const auto& group:groups)if(group.kind==session.ComponentSelectedKind)for(const auto& entry:group.items)
-        if(entry.item->value("id",std::string())==session.ComponentSelectedId)selectedMatches=true;
+    using Key=std::tuple<uint64_t,std::vector<std::string>,std::set<std::string>,bool,int,bool>;
+    static ComponentBrowse::Preparation<Key,ComponentBrowse::ComponentRows> preparation;
+    const Key key{session.ComponentProjectionGeneration,searchWords,session.ComponentKindFilters,
+        session.ComponentUnusedOnly,session.ComponentSort,session.ComponentSortAscending};
+    preparation.Update(key,[&]{
+        std::vector<std::string> kinds;
+        for(int n:kComponentGroupOrder)kinds.emplace_back(kComponentKinds[n].kind);
+        return ComponentBrowse::PrepareComponents(doc,kinds,session.ComponentKindFilters,searchWords,
+            session.ComponentUnusedOnly,session.ComponentSort==1,session.ComponentSortAscending,
+            [&](const auto& kind,const auto& id){return ComponentUIUsage(doc,kind,id);},
+            ComponentUIEffectiveLoadoutCount,
+            [&](const auto& kind,const auto& item,const auto& id,const auto& name){
+                return std::vector<std::string>{name,id,ComponentUIProfession(kind,item["data"],id),ComponentUIShortDescription(kind,item["data"])};
+            });
+    });
+    const auto& prepared=preparation.Get();
+    const auto& groups=prepared.groups;
+    const auto count=prepared.count;
+    bool selectedMatches=prepared.visibleIds.count({session.ComponentSelectedKind,session.ComponentSelectedId})!=0;
     ImGui::TextDisabled("%zu matching component%s",count,count==1?"":"s");
     UI::BeginAnchoredListResults();
     bool first=true;
@@ -3128,7 +3121,7 @@ void RenderComponentLibrary() {
         CompletionTheme::EndHeadingTarget(heading);
         if(toggle&&AlterEgo::GroupBrowse::Toggle(Browse().collapsedKinds,kind,searching))SaveSession();
         if(expanded)for(const auto& entry:g.items){
-            const auto* item=entry.item;
+            const auto* item=&doc.at("components").at(kind).at(entry.index);
             const auto id=item->value("id",std::string()),name=item->value("name",id);
             const int users=entry.key.loadouts;
             ImGui::PushID(id.c_str());

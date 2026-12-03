@@ -16,6 +16,49 @@ using Scratch=TestSupport::ScratchDirectory;
 }
 int case_native_library(int,char**) {
     {
+        namespace B=AlterEgo::ComponentBrowse;
+        struct Build{std::string id,profession;};
+        std::vector<Build> builds{{"a","Guardian"},{"b","Ranger"},{"c","Guardian"}};
+        using Key=std::tuple<uint64_t,uint64_t,uint64_t,std::string>;
+        B::Preparation<Key,B::LoadoutRows> cache;
+        int searches=0;
+        auto build=[&]{return B::PrepareLoadouts(builds,[](const auto&){return true;},
+            [&](const auto& b){++searches;return b.id!="a";});};
+        const Key key{1,1,1,"query"};
+        assert(cache.Update(key,build)&&searches==3);
+        assert(cache.Get().groups.size()==2&&cache.Get().groups[0].total==2);
+        assert(cache.Get().groups[0].visible==std::vector<int>{2});
+        assert(!cache.Get().visibleIds.count("a")&&cache.Get().visibleIds.count("c"));
+        for(int i=0;i<100;++i)assert(!cache.Update(key,build));
+        assert(searches==3);
+        std::swap(builds[0],builds[1]);
+        assert(cache.Update({1,2,1,"query"},build)&&cache.Get().groups[0].profession=="Ranger");
+        assert(cache.Update({1,2,2,"query"},build)); // specialization publication
+        assert(cache.Update({2,2,2,"query"},build)); // page visit
+        Json doc={{"components",{{"skills",Json::array({
+            {{"id","b"},{"name","Beta"},{"data",Json::object()}},
+            {{"id","a"},{"name","Alpha"},{"data",Json::object()}}})}}}};
+        const std::vector<std::string> kinds{"skills","armor"};
+        int fields=0;
+        auto prepare=[&](bool unused,const std::vector<std::string>& words,bool sortUsage){
+            return B::PrepareComponents(doc,kinds,{},words,unused,sortUsage,true,
+                [](const auto&,const auto& id){return id=="b"?1:0;},
+                [](const auto&,const auto& id){return id=="a"?2:1;},
+                [&](const auto&,const auto&,const auto& id,const auto& name){++fields;return std::vector<std::string>{id,name,"description"};});
+        };
+        auto rows=prepare(false,{},false);
+        assert(rows.count==2&&rows.groups.size()==2&&rows.groups[0].items[0].index==1&&fields==0);
+        rows=prepare(false,{},true);
+        assert(rows.groups[0].items[0].index==0);
+        rows=prepare(true,{"description"},false);
+        assert(rows.count==1&&rows.groups.size()==1&&rows.visibleIds.count({"skills","a"})&&fields==1);
+        B::Preparation<int,B::ComponentRows> componentCache;
+        assert(componentCache.Update(1,[&]{return prepare(false,{"description"},false);}));
+        const auto before=fields;
+        for(int i=0;i<100;++i)assert(!componentCache.Update(1,[&]{return prepare(false,{"description"},false);}));
+        assert(fields==before);
+    }
+    {
         AlterEgo::ComponentBrowse::EquipmentSetProjection projection;
         Json doc={{"equipment_sets",Json::array({{{"id","a"},{"name","Alpha"}},{{"id","b"},{"name","Beta"}}})},
                   {"loadouts",Json::array({{{"equipment_set_id","a"}},{{"equipment_set_id","b"}},{{"equipment_set_id","a"}}})}};
