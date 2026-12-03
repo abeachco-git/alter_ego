@@ -15,7 +15,8 @@ def publisher_shell():
     lines = WORKFLOW.read_text().splitlines()
     step = lines.index('      - name: Publish verified pair')
     run = lines.index('        run: |', step)
-    return textwrap.dedent('\n'.join(lines[run + 1:])) + '\n'
+    end = next((i for i in range(run + 1, len(lines)) if lines[i].startswith('      - name:')), len(lines))
+    return textwrap.dedent('\n'.join(lines[run + 1:end])) + '\n'
 
 
 class PublicationRecoveryTest(unittest.TestCase):

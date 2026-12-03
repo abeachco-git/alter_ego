@@ -281,15 +281,35 @@ jobs:
       # An explicitly authorized push may opt in via the [public-seed-live] commit marker.
       # Live scans use the native-only seed regression gate before acquisition.
       - name: Generate and verify live candidates
-        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule')
+        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule')
         run: |
           /usr/bin/time -v seed-build/ae_public_seed_items --live-pair live-candidate
           for profile in full standard; do
             seed-build/ae_public_seed_items --verify "live-candidate/$profile/public.db" "live-candidate/$profile/manifest.json"
             python3 tools/seed_archive.py pack "live-candidate/$profile/public.db" "live-candidate/$profile/public-seed-$profile.zip"
           done
+          python3 tools/seed_publication_verify.py pair seed-build/ae_public_seed_items live-candidate
+          for profile in full standard; do
+            python3 tools/seed_publication_verify.py download seed-build/ae_public_seed_items "live-candidate/$profile/public-seed-$profile.zip" "live-candidate/$profile/manifest.json" "$profile" candidate-import-reports
+          done
+      - name: Upload candidate import measurements
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Candidate-Import
+          path: candidate-import-reports/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exact production native verifier
+        if: success() && github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')))
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Verifier
+          path: seed-build/ae_public_seed_items
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload verified full SQLite seed
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Full
@@ -297,7 +317,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified standard SQLite seed
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Standard
@@ -305,7 +325,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload exact verified distribution archives
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Archives
@@ -315,7 +335,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload development-only coverage diagnostics
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Diagnostics
@@ -330,12 +350,12 @@ jobs:
 
   publish:
     needs: candidate
-    if: github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish))
+    if: github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')))
     concurrency:
       group: public-seed-publication
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
@@ -349,15 +369,25 @@ jobs:
         with:
           name: AlterEgo-Public-Seed-Archives
           path: verified-archives
+      - uses: actions/download-artifact@v8
+        with:
+          name: AlterEgo-Public-Seed-Verifier
+          path: native-verifier
+      - uses: actions/download-artifact@v8
+        with:
+          name: AlterEgo-Public-Seed-Diagnostics
+          path: verified-manifests
       - name: Verify exact candidate archives before publication
         run: |
           set -euo pipefail
           mkdir packages
+          chmod +x native-verifier/ae_public_seed_items
           for profile in full standard; do
             name="public-seed-$profile.zip"
             test -f "verified-archives/$profile/$name"
             cp "verified-archives/$profile/$name" "packages/$name"
             python3 tools/seed_archive.py verify "packages/$name"
+            test -s "verified-manifests/$profile/manifest.json"
           done
       - name: Publish verified pair
         run: |
@@ -390,11 +420,11 @@ jobs:
           delete_asset() { api -X DELETE "$base/releases/assets/$1" >/dev/null; }
           # Validate bytes served by GitHub, not merely the upload response.
           verify_download() {
-            local asset_name="$1" local_file="$2" downloaded
+            local asset_name="$1" local_file="$2" profile="$3" downloaded
             downloaded=$(mktemp)
             if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize 67108864 --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$asset_name" -o "$downloaded" ||
                ! cmp -s "$local_file" "$downloaded" ||
-               ! python3 tools/seed_archive.py verify "$downloaded"; then
+               ! python3 tools/seed_publication_verify.py download native-verifier/ae_public_seed_items "$downloaded" "verified-manifests/$profile/manifest.json" "$profile" production-import-reports --benchmark; then
               rm -f "$downloaded"
               return 1
             fi
@@ -517,7 +547,7 @@ jobs:
           done
           for profile in full standard; do
             name="public-seed-$profile.zip"
-            verify_download "$name" "packages/$name"
+            verify_download "$name" "packages/$name" "$profile"
           done
           payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
           api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
@@ -530,3 +560,11 @@ jobs:
             fi
           done
           api "$base/releases/$release_id" | jq -e '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]} | select(.draft == false)'
+      - name: Upload actual production download verification
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Production-Import
+          path: production-import-reports/
+          if-no-files-found: ignore
+          retention-days: 14
