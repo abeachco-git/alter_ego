@@ -129,6 +129,7 @@ inline int Priority(Kind k){
 struct Aggregate {
     unsigned count=0;
     bool missing=false;
+    unsigned confirmed=0,current=0,failed=0,restricted=0;
     int64_t oldest=0,newest=0,retryAt=0;
     Kind kind=Kind::Ready;
     void Add(const Scope& s,int64_t now){
@@ -138,6 +139,12 @@ struct Aggregate {
             if(!oldest||s.success<oldest)oldest=s.success;
             newest=std::max(newest,s.success);
         }
+        if(s.success>0&&s.success<=now){
+            ++confirmed;
+            if(s.fresh&&s.access==Access::Allowed)++current;
+        }
+        if(s.failed)++failed;
+        if(s.access!=Access::Allowed)++restricted;
         const auto next=Project(s,now);
         if(next==Kind::Retry&&(!retryAt||s.eligibility.at<retryAt))retryAt=s.eligibility.at;
         if(Priority(next)>Priority(kind))kind=next;
@@ -147,6 +154,7 @@ struct Aggregate {
     void Merge(const Aggregate& other){
         if(!other.count)return;
         count+=other.count;missing=missing||other.missing;
+        confirmed+=other.confirmed;current+=other.current;failed+=other.failed;restricted+=other.restricted;
         if(other.oldest&&(!oldest||other.oldest<oldest))oldest=other.oldest;
         newest=std::max(newest,other.newest);
         if(other.retryAt&&(!retryAt||other.retryAt<retryAt))retryAt=other.retryAt;
@@ -163,6 +171,41 @@ inline std::string CoverageLabel(const Aggregate& a,int64_t now){
     if(a.missing)return "Incomplete retrieval";
     if(a.Status()==Kind::Ready)return "All scopes current";
     return "Oldest " + Age(a.oldest,now);
+}
+// Presentation only: pending work and failed attempts do not erase retained data.
+inline std::string FreshnessLabel(const Aggregate& a){
+    if(!a.count)return "No data selected";
+    if(!a.confirmed)return "Not retrieved";
+    if(a.missing||a.confirmed<a.count)return "Incomplete data";
+    if(a.restricted)return "Data unverified";
+    return a.current==a.count?"Up to date":"Refresh due";
+}
+enum class Tone { Normal, Warning };
+struct DisplayRow { std::string label,value; Tone tone=Tone::Normal; };
+using DisplayRows=std::vector<DisplayRow>;
+inline DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now){
+    if(s.access!=Access::Allowed)return {label,AccessLabel(s.access),Tone::Warning};
+    if(s.success<=0||s.success>now)return {label,"Not retrieved",Tone::Warning};
+    if(!s.fresh)return {label,Age(s.success,now)+" (due)",Tone::Warning};
+    return {label,s.periodComplete?"Complete":Age(s.success,now)};
+}
+inline DisplayRow GroupRow(const std::string& label,const Aggregate& a){
+    return {label,FreshnessLabel(a),a.count&&a.current==a.count&&!a.missing?Tone::Normal:Tone::Warning};
+}
+inline std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0){
+    switch(kind){
+    case Kind::Working:return "Refreshing";
+    case Kind::Queued:return "Queued";
+    case Kind::Complete:return "Complete";
+    case Kind::Retry:return retryAt>now?"Retry in "+Duration(retryAt-now):"Retry pending";
+    case Kind::Sync:return "Awaiting sync";
+    case Kind::Disabled:return "Auto-refresh off";
+    case Kind::NoAPI:return "API unavailable";
+    case Kind::Denied:return "Permission denied";
+    case Kind::Unverified:return "Unverified";
+    case Kind::Failed:return "Refresh failed";
+    default:return "Ready";
+    }
 }
 inline std::string CoverageDetails(const Aggregate& a,int64_t now){
     if(!a.count)return "No retrieval scopes";

@@ -887,8 +887,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     // Reuse the same read-only scope projection for live coverage and the
     // optional diagnostic pass. Keep diagnostic-only formatting, group
     // summaries, ordering and selected-item price inspection off ordinary frames.
-    const auto inspect=[&](bool includeDetail){
+    const auto inspect=[&](bool includeDetail,R::DisplayRows* summaries=nullptr){
         R::Aggregate aggregate;
+        std::map<std::string,R::Aggregate> summary;
         std::string detail;
         const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={},RefreshProgress::Counts* group=nullptr){
             const ScopeKey key{a.id,dataset,ch};
@@ -897,6 +898,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             auto inspected=InventorySource::InspectScope(a.id,dataset,ch,state,ScopePermitted(a,dataset),now,phaseFor(key));
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);
+            if(summaries)summary[dataset].Add(inspected,now);
             if(includeDetail&&group){
                 const auto kind=R::Project(inspected,now);
                 const char* label=kind==R::Kind::Denied?"Permission denied":kind==R::Kind::Working?"Refreshing":
@@ -973,6 +975,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
                 if(inspected.eligibility.reason==R::WaitReason::Current)inspected.eligibility.reason=R::WaitReason::ActiveInterval;
             }
             aggregate.Add(inspected,now);
+            if(summaries)summary["Guild bank"].Add(inspected,now);
             if(includeDetail)detail+="\n"+name+": "+R::Describe(inspected,now);
         }
         if(includeDetail){
@@ -999,18 +1002,20 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             }
             if(accounts.empty())detail="Link or select an account.";
         }
+        if(summaries)for(const auto& [name,group]:summary)summaries->push_back(R::GroupRow(name,group));
         return std::make_pair(aggregate,std::move(detail));
     };
     const auto aggregate=inspect(false).first;
     const auto kind=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
     const auto detailProvider=[&]{return inspect(true).second;};
+    const auto freshnessProvider=[&]{R::DisplayRows rows;inspect(false,&rows);return rows;};
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
-    const auto label=R::Label(kind,now,aggregate.retryAt);
+    const auto label=R::ActivityLabel(kind,now,aggregate.retryAt);
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
     if(RefreshUI::Row("native_inventory_refresh",aggregate,"inventory scope",
         RefreshUI::StatusState(kind),{},operationBusy||accounts.empty()||incompatible,nullptr,label.c_str(),true,now,disabledReason,
-        nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider)))
+        nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider)))
         InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
 }
 }

@@ -123,6 +123,18 @@ int case_section_refresh(int, char**) {
         assert(ready.Timestamp()==offline.success&&ready.newest==current.success);
         assert(R::CoverageLabel(ready,now)=="All scopes current");
         assert(R::OldestGroupRetrieval(ready,now)=="; oldest retained: 38m ago");
+        assert(R::FreshnessLabel(ready)=="Up to date");
+        auto working=current;working.phase=R::Phase::Working;
+        R::Aggregate active;active.Add(working,now);
+        assert(active.Status()==R::Kind::Working&&R::FreshnessLabel(active)=="Up to date");
+        working.phase=R::Phase::Idle;working.failed=true;
+        R::Aggregate failedFresh;failedFresh.Add(working,now);
+        assert(failedFresh.failed==1&&R::FreshnessLabel(failedFresh)=="Up to date");
+        R::Aggregate mixed; mixed.Merge(active);mixed.Add(missing,now);
+        assert(R::FreshnessLabel(mixed)=="Incomplete data"&&mixed.confirmed==1&&mixed.count==2);
+        assert(R::FreshnessLabel(all)=="Incomplete data");
+        assert(R::ScopeRow("Builds",current,now).value=="1m ago");
+        assert(R::ActivityLabel(R::Kind::Due)=="Ready");
         R::Aggregate none;assert(none.Status()==R::Kind::NoScopes&&none.Timestamp()==0);
         R::Scope future=current;future.success=now+1;future.fresh=false;
         R::Aggregate invalid;invalid.Add(future,now);assert(!invalid.Timestamp()&&!invalid.newest&&!invalid.oldest);

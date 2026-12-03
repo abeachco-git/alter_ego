@@ -3425,12 +3425,13 @@ void RenderVaultStatusRow() {
         else if(failed||recentSuccess)detail=text;
         return detail;
     };
-    const auto label=R::Label(coverage.Status(),now,coverage.retryAt);
+    const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!pending&&!failed&&!waitingForRollover&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
+    const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i)rows.push_back(R::ScopeRow(VaultSectionName(i),scopes[i],now));return rows;};
     if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
         !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
-        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider)))
+        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider)))
         FetchVaultData();
 }
 
@@ -3478,12 +3479,13 @@ void RenderClearsStatusRow() {
         else if(recentSuccess)detail="Refresh complete"+text;
         return detail;
     };
-    const auto label=R::Label(coverage.Status(),now,coverage.retryAt);
+    const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!fetching&&!failed&&!waitingForDailyRollover&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
+    const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i)rows.push_back(R::ScopeRow(ClearLabels[i],scopes[i],now));return rows;};
     if(U::Row("clears",coverage,"Clears",state,{},fetching,nullptr,
         !fetching&&waitingForDailyRollover?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
-        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider)))
+        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider)))
         FetchClears(true);
 }
 
