@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import urllib.request
 
 BASE = "https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1"
 FIXTURES = {
@@ -47,9 +48,20 @@ def main(exe):
         for profile, (size, digest) in FIXTURES.items():
             name = f"public-seed-{profile}.zip"
             archive = root / name
-            subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
-                            "--retry", "2", "--max-time", "120", "--max-filesize",
-                            str(64*1024*1024), f"{BASE}/{name}", "-o", str(archive)], check=True)
+            # The prepared runtime CI image has Python but not curl.
+            # Stream the immutable fixture with a hard size bound.
+            request = urllib.request.Request(f"{BASE}/{name}",
+                                             headers={"User-Agent": "AlterEgo-offline-benchmark"})
+            with urllib.request.urlopen(request, timeout=60) as response, archive.open("xb") as dest:
+                total = 0
+                while True:
+                    chunk = response.read(1024*1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > size:
+                        raise RuntimeError(f"Published fixture exceeded pinned size: {name}")
+                    dest.write(chunk)
             if archive.stat().st_size != size or hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
                 raise RuntimeError(f"Published fixture changed: {name}")
             db = root / f"{profile}.db"
