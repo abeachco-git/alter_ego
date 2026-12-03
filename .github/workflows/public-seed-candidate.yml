@@ -364,7 +364,7 @@ jobs:
           set -euo pipefail
           tag=public-seed-v1
           suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Seed archive format: database + SHA-256. Full and Standard contain public.db and public.db.sha256; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Seed archive format: database + SHA-256. Full and Standard contain public.db and public.db.sha256; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Seed generation: $suffix. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # Resolve the published release by tag; the initial draft already exists.
           api() {
             curl --fail-with-body --silent --show-error \
@@ -377,13 +377,11 @@ jobs:
           if ! [[ "$release_id" =~ ^[0-9]+$ ]]; then
             release_id=$(api "$base/releases/463866783" | jq -er 'select(.tag_name == "public-seed-v1") | .id' || true)
           fi
-          if ! [[ "$release_id" =~ ^[0-9]+$ ]]; then
-            payload=$(jq -nc --arg tag "$tag" --arg target "$GITHUB_SHA" --arg notes "$notes" '{tag_name:$tag,target_commitish:$target,name:"Alter Ego Public Seed Rev 1",body:$notes,draft:true,prerelease:true,make_latest:"false"}')
-            release_id=$(api -X POST -H 'Content-Type: application/json' -d "$payload" "$base/releases" | jq -er '.id')
-          fi
+          # This is replacement of the established production pair, not
+          # release creation. Fail closed if the production release is missing.
           [[ "$release_id" =~ ^[0-9]+$ ]]
           echo "Publishing to release ID $release_id"
-          api "$base/releases/$release_id" | jq -e --arg tag "$tag" '.tag_name == $tag and .immutable != true'
+          api "$base/releases/$release_id" | jq -e --arg tag "$tag" '.tag_name == $tag and .immutable != true and .draft == false'
           # Stage both new assets before touching either existing public URL.
           # Keep previous assets until both replacements are in place.
           assets() { api "$base/releases/$release_id/assets?per_page=100" | jq -r '.[] | [.name, (.id|tostring)] | @tsv'; }
@@ -402,6 +400,119 @@ jobs:
             fi
             rm -f "$downloaded"
           }
+          # A release-body generation marker is committed only after both
+          # public URLs verify. Backup names permit recovery after runner loss.
+          committed() {
+            api "$base/releases/$release_id" | jq -er '.body // ""'
+          }
+          recover_interrupted() {
+            local body snapshot old_suffix profile name backup current pending
+            body=$(committed)
+            snapshot=$(assets)
+            mapfile -t generations < <(printf '%s\n' "$snapshot" | awk -F '\t' '$1 ~ /^public-seed-(full|standard)\.zip\.previous-[0-9]+-[0-9]+$/ {sub(/^.*\.previous-/, "", $1); print $1}' | sort -u)
+            # Never guess between competing older transactions.
+            if (( ${#generations[@]} > 1 )); then
+              echo "::error::Multiple incomplete publication generations require reconciliation"
+              return 1
+            fi
+            if (( ${#generations[@]} == 1 )); then
+              old_suffix="${generations[0]}"
+              for profile in full standard; do
+                name="public-seed-$profile.zip"
+                backup=$(asset_id "$name.previous-$old_suffix")
+                current=$(asset_id "$name")
+                pending=$(asset_id "$name.staged-$old_suffix")
+                if [[ "$body" == *"Seed generation: $old_suffix."* ]]; then
+                  # Last run committed the verified pair but did not clean up.
+                  [[ -n "$current" ]]
+                  if [[ -n "$backup" ]]; then delete_asset "$backup"; fi
+                elif [[ -n "$backup" ]]; then
+                  # Last run did not commit: restore the previous asset.
+                  if [[ -n "$current" ]]; then
+                    [[ -z "$pending" ]]
+                    rename_asset "$current" "$name.staged-$old_suffix"
+                  fi
+                  rename_asset "$backup" "$name"
+                else
+                  [[ -n "$current" ]]
+                fi
+              done
+            fi
+            # Require both original public names before touching any of them.
+            for profile in full standard; do
+              [[ -n "$(asset_id "public-seed-$profile.zip")" ]]
+            done
+            # Orphan staged uploads are never the committed pair. Remove them
+            # only after recovery has established both canonical names.
+            snapshot=$(assets)
+            while IFS=          rollback() {
+            status=$?
+            if (( status != 0 )); then
+              set +e
+              # If the final PATCH succeeded despite a lost response, the
+              # pair is already committed. If GitHub cannot be reached,
+              # retain backups for the next invocation instead of guessing.
+              body=$(committed) || return "$status"
+              if [[ "$body" == *"Seed generation: $suffix."* ]]; then return "$status"; fi
+              for profile in full standard; do
+                name="public-seed-$profile.zip"
+                if [[ -n "${staged[$profile]:-}" ]]; then
+                  rename_asset "${staged[$profile]}" "$name.staged-$suffix"
+                fi
+                if [[ -n "${previous[$profile]:-}" ]]; then
+                  rename_asset "${previous[$profile]}" "$name"
+                fi
+              done
+            fi
+          }
+          trap rollback EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            stage="$name.staged-$suffix"
+            cp "packages/$name" "packages/$stage"
+            staged[$profile]=$(curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' \
+              --header 'Content-Type: application/zip' \
+              --data-binary "@packages/$stage" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$stage" | jq -er '.id')
+            test -n "${staged[$profile]}"
+            # Confirm the server's recorded size and digest before renaming.
+            expected="sha256:$(sha256sum "packages/$name" | cut -d' ' -f1)"
+            api "$base/releases/assets/${staged[$profile]}" | jq -e --arg digest "$expected" --argjson size "$(stat -c%s "packages/$name")" '.state == "uploaded" and .digest == $digest and .size == $size'
+            previous[$profile]=$(asset_id "$name")
+          done
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            if [[ -n "${previous[$profile]}" ]]; then
+              rename_asset "${previous[$profile]}" "$name.previous-$suffix"
+            fi
+            rename_asset "${staged[$profile]}" "$name"
+          done
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            verify_download "$name" "packages/$name"
+          done
+          payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
+          api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
+          # Do not remove any previous valid assets until BOTH public URLs
+          # independently serve the expected, internally verified ZIP bytes.
+          trap - EXIT INT TERM
+          for profile in full standard; do
+            if [[ -n "${previous[$profile]}" ]]; then
+              delete_asset "${previous[$profile]}" || echo "::warning::Previous asset retained for $profile"
+            fi
+          done
+          api "$base/releases/$release_id" | jq -e '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]} | select(.draft == false)'
+\t' read -r name id; do
+              if [[ "$name" =~ ^public-seed-(full|standard)\.zip\.staged-[0-9]+-[0-9]+$ ]]; then
+                delete_asset "$id"
+              fi
+            done <<< "$snapshot"
+          }
+          recover_interrupted
           declare -A previous staged
           rollback() {
             status=$?
