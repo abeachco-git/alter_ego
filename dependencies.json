@@ -142,6 +142,25 @@
       "policy": "abi-locked",
       "notes": "Modified ImGui copy; exact upstream commit not established.",
       "depends_on": []
+    },
+    {
+      "id": "miniz",
+      "name": "miniz",
+      "version": "3.1.2",
+      "type": "library",
+      "source": "https://github.com/richgel999/miniz",
+      "purl": "pkg:github/richgel999/miniz@3.1.2",
+      "license": "MIT",
+      "paths": [
+        {
+          "path": "lib/miniz",
+          "git_object": "f148e7929d4b9f14ce812a2f85f9aefc8dcffdcb"
+        }
+      ],
+      "upstream_commit": "77d0dce8627735138c51770d1799a1ef48f2117d",
+      "policy": "manual",
+      "notes": "Pinned upstream miniz source subset; local static export header. Runtime public seed raw DEFLATE and CRC only; compression, ZIP APIs and zlib compatibility API disabled.",
+      "depends_on": []
     }
   ]
 }
