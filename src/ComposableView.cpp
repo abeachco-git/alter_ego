@@ -164,6 +164,14 @@ struct ReferenceEditorDraft {
     ReferenceMap refs,originalRefs,inherited,originalInherited;
     std::string originalName,originalSet,originalFashion;
 };
+struct SeparateSetDraft {
+    bool open=false,queued=false;
+    uint64_t revision=0;
+    std::string loadoutId,name,initialName,error;
+    std::set<std::string> kinds,initialKinds;
+    AddonWindowFocusRequest focus;
+    bool Dirty()const{return name!=initialName||kinds!=initialKinds;}
+};
 // Transient composable view/editor state, never a second persistence owner.
 struct ComposableSession {
     ComponentJson ComponentEditorDraft = ComponentJson::object();
@@ -173,6 +181,7 @@ struct ComposableSession {
     std::string ComponentSelectNamePending;
     ComponentUICommand ComponentCommand;
     ReferenceEditorDraft ReferenceEditor;
+    SeparateSetDraft SeparateSet;
     std::string ComponentSearch;
     bool ComponentUnusedOnly = false;
     int ComponentSort = 0;
@@ -2744,10 +2753,6 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         ImGui::EndTable();
     }
     RenderReferenceGroupLabel("Equipment");
-    static std::string setName;
-    static std::set<std::string> setKinds;
-    static uint64_t setDraftRevision=0;
-    bool nameSet=false;
     if(ImGui::BeginTable("##loadout_equipment_refs",2,ImGuiTableFlags_SizingStretchProp)){
         ReferenceTableColumns();
         ImGui::PushID("equipment_set");
@@ -2762,11 +2767,13 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
                 if(actions&&AlterEgo::UI::MenuAction("Detach Set",AlterEgo::UI::MenuIcon::Detach)){if(BeginReferenceEditor(*l,false))DraftSelectEquipmentSet(doc,"");}
                 CopyNameMenuItem(setLabel,"Copy Name",true);
             }
-            if(actions&&AlterEgo::UI::MenuAction(linked?"Create Separate Set":"Save as Equipment Set",AlterEgo::UI::MenuIcon::Duplicate)){
-                setName=(linked?setLabel:l->at("metadata").value("name",loadoutId))+(linked?" - Copy":" - Equipment");
-                setKinds.clear();
-                for(const auto& [kind,id]:(linked?inherited:direct))if(Composable::IsEquipmentKind(kind))setKinds.insert(kind);
-                setDraftRevision=GW2API::GetBuildLibraryRevision();nameSet=true;
+            if(actions&&AlterEgo::UI::MenuAction(linked?"Create Separate Set":"Save as Equipment Set",AlterEgo::UI::MenuIcon::Duplicate,!LibraryDraftOpen(),"Finish the current Library editor first.")){
+                auto& e=session.SeparateSet;e={};
+                e.loadoutId=loadoutId;
+                e.name=(linked?setLabel:l->at("metadata").value("name",loadoutId))+(linked?" - Copy":" - Equipment");
+                for(const auto& [kind,id]:(linked?inherited:direct))if(Composable::IsEquipmentKind(kind))e.kinds.insert(kind);
+                e.initialName=e.name;e.initialKinds=e.kinds;
+                e.revision=GW2API::GetBuildLibraryRevision();e.open=true;e.focus.Request();
             }
             ImGui::EndPopup();
         }
@@ -2792,22 +2799,43 @@ void RenderLoadoutComponentSelectors(const std::string& loadoutId) {
         }
         ImGui::PopID();ImGui::EndTable();
     }
-    if(nameSet)ImGui::OpenPopup("Name equipment set##loadout");
-    if(ImGui::BeginPopupModal("Name equipment set##loadout",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
-        UI::InputText("Name",setName);
+    ImGui::PopID();
+}
+
+void RenderSeparateEquipmentSetEditor(){
+    using namespace AlterEgo;
+    auto& e=session.SeparateSet;
+    if(!e.open)return;
+    UI::ContentSizedWindow(std::max(420.f,ImGui::GetFontSize()*30.f));
+    e.focus.ApplyBeforeBegin();
+    bool windowOpen=true;
+    if(UI::BeginEditorWindow("Name equipment set##loadout",&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
+        const auto& doc=ComponentUISnapshot();
+        const auto* source=ComponentUIFindLoadout(doc,e.loadoutId);
+        const bool stale=!source||e.revision!=GW2API::GetBuildLibraryRevision();
+        if(source)ImGui::TextWrapped("Loadout: %s",source->at("metadata").value("name",e.loadoutId).c_str());
+        if(stale)ImGui::TextWrapped("Source Loadout changed. Cancel and reopen to avoid overwriting newer changes.");
+        ImGui::TextUnformatted("Name");
+        ImGui::SetNextItemWidth(-1);UI::InputText("##separate_set_name",e.name);
         for(const auto& entry:kComponentKinds)if(Composable::IsEquipmentKind(entry.kind)){
-            bool included=setKinds.count(entry.kind)!=0;
-            if(ImGui::Checkbox(entry.label,&included)){if(included)setKinds.insert(entry.kind);else setKinds.erase(entry.kind);}
+            bool included=e.kinds.count(entry.kind)!=0;
+            if(ImGui::Checkbox(entry.label,&included)){if(included)e.kinds.insert(entry.kind);else e.kinds.erase(entry.kind);}
         }
         ImGui::TextWrapped("Save creates and links a separate named set. Existing component payloads remain shared.");
-        const auto action=UI::SaveCancel("new_set",actions&&!setKinds.empty()&&!Composable::ComponentNameKey(setName).empty()&&setDraftRevision==GW2API::GetBuildLibraryRevision());
-        if(action==UI::EditAction::Save){
-            session.ComponentCommand={ComponentUICommand::SaveSet,loadoutId,"","",setName,ComponentJson(setKinds),setDraftRevision};
-            ImGui::CloseCurrentPopup();
-        }else if(action==UI::EditAction::Cancel)ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+        const bool valid=!stale&&!e.kinds.empty()&&!Composable::ComponentNameKey(e.name).empty();
+        const auto action=UI::SaveCancel("new_set",valid,"Save",stale?"Source changed. Cancel and reopen.":"Enter a name and include equipment categories.",e.queued,e.error.c_str());
+        if(windowOpen&&action==UI::EditAction::Save){
+            if(session.ComponentCommand.type==ComponentUICommand::None){
+                session.ComponentCommand={ComponentUICommand::SaveSet,e.loadoutId,"","",e.name,ComponentJson(e.kinds),e.revision};
+                e.queued=true;
+            }else e.error="Another component change is pending. Try again.";
+        }
+        if(UI::DiscardRequested("Discard equipment set changes?",!windowOpen||action==UI::EditAction::Cancel||UI::EditorEscape(),e.Dirty(),e.queued))e={};
     }
-    ImGui::PopID();
+    ImGui::End();
+    // Outside the collection traversal, including when the main window is
+    // hidden. Preserve the common command dispatcher and transaction result.
+    if(e.queued)ProcessComponentUICommand();
 }
 
 static void SourceReviewChanges(const ComponentJson& before,const ComponentJson& after,
@@ -3494,6 +3522,8 @@ void ProcessComponentUICommand() {
     if (session.ComponentCommand.type == ComponentUICommand::None) return;
     const auto command = session.ComponentCommand;
     session.ComponentCommand = ComponentUICommand{};
+    const bool fromSeparateSet=session.SeparateSet.queued&&command.type==ComponentUICommand::SaveSet;
+    if(fromSeparateSet)session.SeparateSet.queued=false;
     const bool fromReferenceEditor=session.ReferenceEditor.queued;
     session.ReferenceEditor.queued=false;
     const bool fromEditor = session.ComponentEditorSaveQueued;
@@ -3504,6 +3534,7 @@ void ProcessComponentUICommand() {
         session.ComponentStatus="Library changed; reopen the editor or review duplicates again.";
         if(fromEditor) {session.ComponentEditorError=session.ComponentStatus;session.ComponentEditorOpen=true;}
         if(fromReferenceEditor){session.ReferenceEditor.error=session.ComponentStatus;session.ReferenceEditor.open=true;}
+        if(fromSeparateSet)session.SeparateSet.error=session.ComponentStatus;
         if(APIDefs) APIDefs->GUI_SendAlert(session.ComponentStatus.c_str());
         return;
     }
@@ -3525,7 +3556,7 @@ void ProcessComponentUICommand() {
         success=API::DetachEquipmentSet(command.loadout_id);
         break;
     case ComponentUICommand::SaveSet:
-        success=API::SaveLoadoutAsEquipmentSet(command.loadout_id,command.name,&Browse().setSelectedId,command.data.get<std::set<std::string>>());
+        success=API::SaveLoadoutAsEquipmentSet(command.loadout_id,command.name,&Browse().setSelectedId,command.data.get<std::set<std::string>>(),command.expected_revision);
         if(success){Browse().collection=3;MarkNavigation();}
         break;
     case ComponentUICommand::DuplicateSet:
@@ -3611,6 +3642,7 @@ void ProcessComponentUICommand() {
     }
     if (success) {
         if(fromReferenceEditor)session.ReferenceEditor={};
+        if(fromSeparateSet)session.SeparateSet={};
         Browse().detailsFetched = false;
         AlterEgo::LibraryRuntime::Draft().draftId.clear();
         session.ComponentStatus.clear();
@@ -3619,6 +3651,7 @@ void ProcessComponentUICommand() {
         // Preserve the draft on a rejected transaction (e.g. the source
         // Loadout was reassigned while Make Private & Edit was open).
         if(fromReferenceEditor){session.ReferenceEditor.error=session.ComponentStatus;session.ReferenceEditor.open=true;}
+        if(fromSeparateSet)session.SeparateSet.error=session.ComponentStatus;
         if (fromEditor) {
             session.ComponentEditorError = session.ComponentStatus;
             session.ComponentEditorOpen = true;
@@ -3631,13 +3664,13 @@ void ProcessComponentUICommand() {
 
 
 
-bool ComposableEditorOpen(){return session.ComponentEditorOpen||session.ComponentEditorSaveQueued||!session.ComponentNameTarget.id.empty()||!session.SetNameTarget.id.empty()||session.ReferenceEditor.open||session.ReferenceEditor.queued;}
-bool ComposableEditorSaving(){return session.ComponentEditorSaveQueued||session.ReferenceEditor.queued;}
-bool ComposableEditorDirty(){return (session.ComponentEditorOpen&&ComponentEditorDirty())||(session.ReferenceEditor.open&&ReferenceEditorDirty(session.ReferenceEditor))||(session.ComponentNameAction.open&&session.ComponentNameAction.Dirty())||(session.SetNameAction.open&&session.SetNameAction.Dirty());}
+bool ComposableEditorOpen(){return session.ComponentEditorOpen||session.ComponentEditorSaveQueued||!session.ComponentNameTarget.id.empty()||!session.SetNameTarget.id.empty()||session.ReferenceEditor.open||session.ReferenceEditor.queued||session.SeparateSet.open||session.SeparateSet.queued;}
+bool ComposableEditorSaving(){return session.ComponentEditorSaveQueued||session.ReferenceEditor.queued||session.SeparateSet.queued;}
+bool ComposableEditorDirty(){return (session.ComponentEditorOpen&&ComponentEditorDirty())||(session.ReferenceEditor.open&&ReferenceEditorDirty(session.ReferenceEditor))||(session.ComponentNameAction.open&&session.ComponentNameAction.Dirty())||(session.SetNameAction.open&&session.SetNameAction.Dirty())||(session.SeparateSet.open&&session.SeparateSet.Dirty());}
 void DiscardComposableEditors(){
     session.ComponentEditorOpen=false;session.ComponentSlotOpen=false;session.ComponentGearOpenRequested=false;
     session.ComponentCloseRequested=false;session.ComponentGearSelectedSlot.clear();session.ComponentGearRemovalPending.clear();
-    session.ReferenceEditor={};session.ComponentNameTarget={};session.ComponentNameAction={};session.SetNameTarget={};session.SetNameAction={};
+    session.ReferenceEditor={};session.SeparateSet={};session.ComponentNameTarget={};session.ComponentNameAction={};session.SetNameTarget={};session.SetNameAction={};
 }
 void RevealCapturedComponent(int kind,const std::string& id,bool clearName){session.ComponentPendingKind=kind;session.ComponentSelectIdPending=id;if(clearName)session.ComponentSelectNamePending.clear();}
 void CaptureComposableNavigation(NavigationSnapshot& s){

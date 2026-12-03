@@ -1318,9 +1318,10 @@ namespace AlterEgo {
             return NativeLibrary::DetachEquipmentSet(doc,loadoutId,error);
         });
     }
-    bool GW2API::SaveLoadoutAsEquipmentSet(const std::string& loadoutId,const std::string& name,std::string* savedId,const std::set<std::string>& kinds) {
+    bool GW2API::SaveLoadoutAsEquipmentSet(const std::string& loadoutId,const std::string& name,std::string* savedId,const std::set<std::string>& kinds,std::optional<uint64_t> expectedRevision) {
         std::string id;
         const bool ok=CommitComposableEdit([&](Composable::Document& doc,std::string& error){
+            if(expectedRevision&&*expectedRevision!=g_buildLibraryRevision.load())return Composable::Fail(error,"Library changed; review again.");
             const std::string prefix="equipment-set:"+loadoutId+":";
             unsigned n=0;do{id=prefix+std::to_string(n++);}while(Composable::FindEquipmentSet(doc,id));
             return NativeLibrary::SaveSetFromLoadout(doc,loadoutId,id,name,error,kinds);

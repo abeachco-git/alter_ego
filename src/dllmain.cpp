@@ -5903,8 +5903,7 @@ void AddonRender() {
         }
 
     }
-    // Import/export dialogs are available from every top-level tab.
-    RenderLibraryImportDialog();
+    // Backup import/export remains available from every top-level tab.
     RenderLibraryBackupUI({LibraryDraftOpen,
         [] { return SaveSettings() && SaveSession() && SaveAchTrackerState() && SaveCharSortConfig(); },
         [] { return SaveCharacterActivity(true); }, LibraryBackupRestoreCurrentState});

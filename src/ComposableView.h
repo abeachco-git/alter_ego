@@ -26,6 +26,7 @@ void RenderReferenceEditor();
 void RenderLoadoutSaveReview();
 void RenderComponentLibrary();
 void RenderEquipmentSetNameEditor();
+void RenderSeparateEquipmentSetEditor();
 void RenderEquipmentSetLibrary();
 void ProcessComponentUICommand();
 bool ComposableEditorOpen();

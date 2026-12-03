@@ -65,4 +65,13 @@ inline bool CanSave(bool valid,bool dirty,bool creating=false,bool pending=false
     return valid&&!pending&&(creating||dirty);
 }
 inline bool CanReplaceEditor(bool open,bool pending=false){return !open&&!pending;}
+// Async work belongs to the exact submitted payload and editor generation.
+// A matching value in a newly opened editor never authorizes an old result.
+template<class Payload> struct Submission {
+    uint64_t generation=0;
+    Payload payload{};
+    bool Current(uint64_t currentGeneration,const Payload& current,bool open)const{
+        return open&&generation==currentGeneration&&payload==current;
+    }
+};
 }

@@ -198,8 +198,11 @@ void Controller::RenderFashionDialog() {
     // Fixed initial dimensions, user-resizable thereafter. Do not combine
     // an appearing-only width with AlwaysAutoResize: that made the window
     // shrink and jump as optional character/duplicate fields changed.
-    ImGui::SetNextWindowSize(ImVec2(495, 350), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(475, 310), ImVec2(FLT_MAX, FLT_MAX));
+    const auto display=ImGui::GetIO().DisplaySize;
+    const ImVec2 maximum(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(std::max(495.f,ImGui::GetFontSize()*34.f),maximum.x),
+        std::min(std::max(350.f,ImGui::GetFontSize()*24.f),maximum.y)),ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(475.f,maximum.x),std::min(310.f,maximum.y)),maximum);
     dialogFocus_.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Save Fashion##ae_fashion", &windowOpen)) {
@@ -377,7 +380,7 @@ void Controller::FashionCreationMenu(){
     const bool ready=!context_.draftOpen();
     const char* reason="Finish the current Library editor first.";
     if(MenuAction("New",MenuIcon::New,ready,reason)){
-        newInput_.clear();newError_.clear();newPending_=true;
+        newInput_.clear();newError_.clear();newOpen_=true;newFocus_.Request();
     }
     if(MenuAction("Paste",MenuIcon::Paste,ready,reason)){
         const char* text=ImGui::GetClipboardText();size_t n=0;
@@ -389,19 +392,27 @@ void Controller::FashionCreationMenu(){
 }
 void Controller::RenderFashionCreationDialog(){
     using namespace AlterEgo::UI;
-    if(newPending_){newPending_=false;ImGui::OpenPopup("New Fashion##wardrobe");}
-    if(!ImGui::BeginPopupModal("New Fashion##wardrobe",nullptr,ImGuiWindowFlags_AlwaysAutoResize))return;
-    ImGui::TextWrapped("Enter a Guild Wars 2 Wardrobe Template chat link.");
-    ImGui::SetNextItemWidth(420.f);InputText("Wardrobe link",newInput_);
-    const auto action=SaveCancel("new_fashion",!context_.draftOpen()&&!newInput_.empty()&&newInput_.size()<4096,"Continue",
-        "Enter a valid Wardrobe Template link.",false,newError_.c_str());
-    if(action==EditAction::Save){
-        if(StartFashionImport(newInput_,"")){newInput_.clear();ImGui::CloseCurrentPopup();}
-        else newError_="Invalid or truncated Wardrobe Template chat link.";
-    }else if(DiscardRequested("Discard Wardrobe link?",action==EditAction::Cancel||EditorEscape(),!newInput_.empty())){
-        newInput_.clear();ImGui::CloseCurrentPopup();
+    if(!newOpen_)return;
+    ContentSizedWindow(std::max(470.f,ImGui::GetFontSize()*32.f));
+    newFocus_.ApplyBeforeBegin();
+    bool windowOpen=true;
+    if(BeginEditorWindow("New Fashion##wardrobe",&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
+        ImGui::TextWrapped("Enter a Guild Wars 2 Wardrobe Template chat link.");
+        ImGui::TextUnformatted("Wardrobe link");
+        ImGui::SetNextItemWidth(-1);InputText("##wardrobe_link",newInput_);
+        const auto action=SaveCancel("new_fashion",!newInput_.empty()&&newInput_.size()<4096,"Continue",
+            "Enter a valid Wardrobe Template link.",false,newError_.c_str());
+        if(windowOpen&&action==EditAction::Save){
+            // Transfer ownership to the typed Fashion editor only on success.
+            // On failure retain the exact wardrobe-link entry and its error.
+            newOpen_=false;
+            if(StartFashionImport(newInput_,""))DiscardCreation();
+            else{newOpen_=true;newError_="Invalid or truncated Wardrobe Template chat link, or another editor is open.";}
+        }
+        if(newOpen_&&DiscardRequested("Discard Wardrobe link?",!windowOpen||action==EditAction::Cancel||EditorEscape(),CreationDirty()))
+            DiscardCreation();
     }
-    ImGui::EndPopup();
+    ImGui::End();
 }
 void Controller::RenderFashionLibrary(uint64_t visit) {
     // Collection-wide actions also appear in the native context menus.
@@ -566,7 +577,6 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
         ImGui::EndChild();
     }
     ImGui::EndChild();
-    RenderFashionCreationDialog();
     const int nameIndex=nameTarget_?AlterEgo::RecordSelection::ById(library_.looks,nameTarget_->id):-1;
     const bool nameValid=nameIndex>=0&&AlterEgo::Fashion::ToJson(library_.looks[nameIndex])==AlterEgo::Fashion::ToJson(*nameTarget_);
     AlterEgo::UI::RenderNameAction("Name Fashion##fashion",nameAction_,nameValid,

@@ -44,6 +44,10 @@ public:
     bool SelectExistingFashion(int index,const Fashion::Look& captured);
     bool SaveNewFashion(const Fashion::Look& look);
     void RenderFashionDialog();
+    void RenderFashionCreationDialog();
+    bool CreationOpen()const{return newOpen_;}
+    bool CreationDirty()const{return newOpen_&&!newInput_.empty();}
+    void DiscardCreation(){newOpen_=false;newInput_.clear();newError_.clear();}
     void RenderFashionClipboardActions(const Fashion::Look& look);
     void RunFashionAction(FashionAction action,const Fashion::Look& look);
     void RenderFashionLibrary(uint64_t visit);
@@ -56,7 +60,8 @@ private:
     std::map<std::string,std::string> deleteUsers_;
     AlterEgo::UI::NameActionDraft nameAction_;
     std::optional<AlterEgo::Fashion::Look> nameTarget_;
-    bool newPending_=false;
+    bool newOpen_=false;
+    AddonWindowFocusRequest newFocus_;
     std::string newInput_,newError_;
     std::string deleteError_;
     AddonWindowFocusRequest dialogFocus_;
@@ -75,6 +80,5 @@ private:
     void CopyFashionWardrobeLink(const Fashion::Look& look);
     void RequestFashionDelete(const Fashion::Look& look);
     void FashionCreationMenu();
-    void RenderFashionCreationDialog();
 };
 }

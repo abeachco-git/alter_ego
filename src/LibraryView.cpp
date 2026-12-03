@@ -137,9 +137,7 @@ static std::string g_NewBuildProfessionPending;
 static std::vector<AlterEgo::GameMode> g_NewBuildModes{AlterEgo::GameMode::PvE};
 static char g_LibImportBuf[4096] = "";
 static char g_LibImportName[128] = "";
-// Auto-retry pending import once the profession palette finishes loading
-static bool g_LibImportPending = false;
-static std::string g_LibImportPendingProfession;
+// The retry belongs to an exact submitted editor payload, not mutable input.
 static void SelectLoadoutAt(int index){
     if(AlterEgo::LibraryRuntime::Draft().mode)return;
     const auto& builds=AlterEgo::GW2API::GetSavedBuilds();
@@ -148,7 +146,21 @@ static void SelectLoadoutAt(int index){
 }
 static std::vector<AlterEgo::GameMode> g_LibImportModes{AlterEgo::GameMode::PvE};
 static bool g_LibShowImport = false;
+static AddonWindowFocusRequest g_LibImportFocus;
 static std::string g_LibImportError;
+struct ImportForm {
+    std::string input,name;
+    std::vector<AlterEgo::GameMode> modes;
+    bool operator==(const ImportForm& other)const{return input==other.input&&name==other.name&&modes==other.modes;}
+};
+using ImportSubmission=AlterEgo::EditorLifecycle::Submission<ImportForm>;
+static uint64_t g_LibImportGeneration=0;
+static std::optional<ImportSubmission> g_LibPaletteSubmission,g_LibSourceSubmission;
+static std::string g_LibImportPendingProfession;
+static ImportForm ImportFormSnapshot(){return {g_LibImportBuf,g_LibImportName,g_LibImportModes};}
+static bool ImportDraftDirty(){return g_LibShowImport&&(g_LibImportBuf[0]||g_LibImportName[0]||g_LibImportModes!=std::vector<AlterEgo::GameMode>{AlterEgo::GameMode::PvE});}
+static void ClearPaletteRetry(){g_LibPaletteSubmission.reset();g_LibImportPendingProfession.clear();}
+static void CloseLibraryImport(){g_LibShowImport=false;ClearPaletteRetry();g_LibImportBuf[0]=0;g_LibImportName[0]=0;g_LibImportError.clear();}
 // A Snow Crows page is fetched and parsed on a worker; the library is only
 // mutated by the main/UI thread after a complete, validated result arrives.
 struct BuildSourceFetchResult {
@@ -3086,6 +3098,7 @@ static void FetchBuildSource(const std::string& url, const std::string& refreshI
     if(!refreshId.empty()&&LibraryDraftOpen()){g_BuildSourceRefreshError="Finish the current Library editor first.";return;}
     const uint64_t revision=AlterEgo::GW2API::GetBuildLibraryRevision();
     g_BuildSourceBusy = true;
+    if(refreshId.empty())g_LibSourceSubmission=ImportSubmission{g_LibImportGeneration,ImportFormSnapshot()};
     g_BuildSourceRefreshError.clear();
     std::string normalized = AlterEgo::SnowCrows::NormalizeUrl(url);
     if (normalized.empty()) normalized = AlterEgo::MetaBattle::NormalizeUrl(url);
@@ -3120,6 +3133,8 @@ static void FetchBuildSource(const std::string& url, const std::string& refreshI
 }
 
 void PollBuildSource() {
+    // A discard decision owns the draft until the user answers it.
+    if(g_LibShowImport&&ImGui::GetTopMostPopupModal())return;
     BuildSourceFetchResult received;
     {
         std::lock_guard<std::mutex> lock(g_BuildSourceResultMutex);
@@ -3128,7 +3143,11 @@ void PollBuildSource() {
         g_BuildSourceResult = {};
     }
     g_BuildSourceBusy = false;
-    if (!received.refresh && !g_LibShowImport) return; // dismissed import
+    std::optional<ImportSubmission> submitted;
+    if(!received.refresh){
+        submitted=std::move(g_LibSourceSubmission);g_LibSourceSubmission.reset();
+        if(!submitted||!submitted->Current(g_LibImportGeneration,ImportFormSnapshot(),g_LibShowImport))return;
+    }
     if (!received.error.empty()) {
         if (received.refresh) g_BuildSourceRefreshError = received.error;
         else g_LibImportError = received.error;
@@ -3198,16 +3217,13 @@ void PollBuildSource() {
         if(APIDefs)APIDefs->GUI_SendAlert("Source changes staged. Review the Loadout and Save or Cancel.");
     } else {
         // Optional user-provided import name overrides the page's full title.
-        if (g_LibImportName[0]) build.name = g_LibImportName;
+        if (!submitted->payload.name.empty()) build.name = submitted->payload.name;
         int idx = SaveImportedBuild(std::move(build),g_LibImportError);
         if (idx >= 0) {
             SelectLoadoutAt(idx);
             NavigateToLibraryCollection(0);
             Browse().detailsFetched = false;
-            g_LibShowImport = false;
-            g_LibImportBuf[0] = '\0';
-            g_LibImportName[0] = '\0';
-            g_LibImportError.clear();
+            CloseLibraryImport();
             if (APIDefs) APIDefs->GUI_SendAlert(
                 received.page.sourceUrl.find("metabattle.com") != std::string::npos
                     ? "MetaBattle build imported." : "Snow Crows build imported.");
@@ -3619,24 +3635,20 @@ static void RenderLoadoutNameEditor(){
     }
 }
 bool OtherLibraryEditorOpen(){
-    return FashionController().view.dialog||ComposableEditorOpen()||!g_LibNameTarget.id.empty()||g_SaveLibDialogOpen||g_NewBuildDialogOpen;
+    return FashionController().view.dialog||FashionController().CreationOpen()||ComposableEditorOpen()||!g_LibNameTarget.id.empty()||g_SaveLibDialogOpen||g_NewBuildDialogOpen||g_LibShowImport;
 }
 bool LibraryDraftOpen(){
-    return AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::LibraryRuntime::Draft().gearDialogOpen||OtherLibraryEditorOpen()||g_LibShowImport;
+    return AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::LibraryRuntime::Draft().gearDialogOpen||OtherLibraryEditorOpen();
 }
 
 void RenderLibraryImportDialog() {
-    // Keep the import form and its asynchronous palette-data retry inside a
-    // modal; it no longer shifts the library list and details while open.
-    if (g_LibShowImport && !ImGui::IsPopupOpen("Import to Library##lib"))
-        ImGui::OpenPopup("Import to Library##lib");
-    const ImVec2 popupDisplay = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(
-        ImVec2(popupDisplay.x * 0.5f, popupDisplay.y * 0.5f),
-        ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(550.0f, 0.0f), ImGuiCond_Appearing);
-    if (ImGui::BeginPopupModal("Import to Library##lib", &g_LibShowImport,
-                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    if(!g_LibShowImport)return;
+    using namespace AlterEgo::UI;
+    ContentSizedWindow(std::max(550.f,ImGui::GetFontSize()*38.f));
+    g_LibImportFocus.ApplyBeforeBegin();
+    bool windowOpen=true;
+    if(BeginEditorWindow("Import to Library##lib",&windowOpen,ImGuiWindowFlags_AlwaysAutoResize)){
+        const auto beforeInput=ImportFormSnapshot();
         ImGui::TextUnformatted("Build, wardrobe chat link, or URL");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         AlterEgo::UI::InputTextMultiline("##import_link", g_LibImportBuf,
@@ -3672,19 +3684,30 @@ void RenderLibraryImportDialog() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Events: Chat integration is optional. Install it from the Nexus addon library to import links shared in GW2 chat.");
 
-        // Auto-retry once the profession's palette data finishes loading
-        bool autoRetry = false;
-        if (g_LibImportPending && !g_LibImportPendingProfession.empty() &&
-            AlterEgo::GW2API::HasPaletteData(g_LibImportPendingProfession)) {
-            g_LibImportPending = false;
-            g_LibImportPendingProfession.clear();
-            autoRetry = true;
+        // Any edit invalidates the outstanding submission, even if the
+        // user later returns to identical input in this editor.
+        const auto current=ImportFormSnapshot();
+        if(!(beforeInput==current)){
+            if(g_LibPaletteSubmission||(g_LibSourceSubmission&&g_LibSourceSubmission->generation==g_LibImportGeneration)){
+                ClearPaletteRetry();
+                if(g_LibSourceSubmission&&g_LibSourceSubmission->generation==g_LibImportGeneration)g_LibSourceSubmission.reset();
+                g_LibImportError="Input changed. Submit again when ready.";
+            }
         }
-
-        ImGui::Spacing();
-        if ((RenderActionButton("Import##libSnow") || autoRetry) && !g_BuildSourceBusy) {
-            std::string input(g_LibImportBuf);
-            std::string name(g_LibImportName);
+        if(g_BuildSourceBusy)ImGui::TextDisabled("Build source download in progress...");
+        else if(g_LibPaletteSubmission)ImGui::TextDisabled("Waiting for profession data...");
+        const auto action=SaveCancel("library_import",!g_BuildSourceBusy&&!current.input.empty(),"Import",
+            g_BuildSourceBusy?"Wait for the current download.":"Enter a link or URL.",false,g_LibImportError.c_str());
+        const bool closing=!windowOpen||action==EditAction::Cancel||EditorEscape();
+        const bool modal=ImGui::GetTopMostPopupModal()!=nullptr;
+        const bool autoRetry=!closing&&!modal&&!g_BuildSourceBusy&&g_LibPaletteSubmission&&
+            g_LibPaletteSubmission->Current(g_LibImportGeneration,current,g_LibShowImport)&&
+            AlterEgo::GW2API::HasPaletteData(g_LibImportPendingProfession);
+        if(!closing&&!modal&&(action==EditAction::Save||autoRetry)&&!g_BuildSourceBusy){
+            const auto submitted=autoRetry?g_LibPaletteSubmission->payload:current;
+            ClearPaletteRetry();
+            const auto& input=submitted.input;
+            const auto& name=submitted.name;
             if (input.empty()) {
                 g_LibImportError = AlterEgo::BuildRelay::EmptyImportError();
             } else if (input.find("://") != std::string::npos) {
@@ -3697,15 +3720,14 @@ void RenderLibraryImportDialog() {
                     g_LibImportError.clear();
                 }
             } else if (AlterEgo::ChatLink::DetectType(input) == AlterEgo::LINK_WARDROBE_TMPL) {
-                if (FashionController().StartFashionImport(input, name)) {
-                    g_LibShowImport = false;
-                    ImGui::CloseCurrentPopup();
-                    NavigateToLibraryCollection(1);
-                    g_LibImportBuf[0] = '\0';
-                    g_LibImportName[0] = '\0';
-                    g_LibImportError.clear();
-                } else {
-                    g_LibImportError = "Invalid or truncated Wardrobe Template chat link.";
+                // The successor Fashion draft acquires the common editor
+                // guard only after the import form releases its ownership.
+                g_LibShowImport=false;
+                if(FashionController().StartFashionImport(input,name)){
+                    CloseLibraryImport();NavigateToLibraryCollection(1);
+                }else{
+                    g_LibShowImport=true;
+                    g_LibImportError="Invalid or truncated Wardrobe Template chat link, or another editor is open.";
                 }
             } else {
                 // Try shared build format (AE2, relay code, or chat link)
@@ -3715,15 +3737,11 @@ void RenderLibraryImportDialog() {
                     // If the user entered a name, honour it (AE2/relay imports
                     // fall back to the profession as a placeholder otherwise).
                     if (!name.empty()) sharedBuild.name = name;
-                    sharedBuild.game_modes = g_LibImportModes;
-                    sharedBuild.game_mode = g_LibImportModes.front();
+                    sharedBuild.game_modes = submitted.modes;
+                    sharedBuild.game_mode = submitted.modes.front();
                     int newIdx = SaveImportedBuild(std::move(sharedBuild),g_LibImportError);
                     if(newIdx>=0){
-                        g_LibShowImport = false;
-                        ImGui::CloseCurrentPopup();
-                        g_LibImportBuf[0] = '\0';
-                        g_LibImportName[0] = '\0';
-                        g_LibImportError.clear();
+                        CloseLibraryImport();
                         SelectLoadoutAt(newIdx); NavigateToLibraryCollection(0);
                         Browse().detailsFetched = false;
                         if (APIDefs) APIDefs->GUI_SendAlert("Shared build imported!");
@@ -3737,7 +3755,7 @@ void RenderLibraryImportDialog() {
                         size_t end = sharedError.find(' ', 8);
                         if (end != std::string::npos) {
                             g_LibImportPendingProfession = sharedError.substr(8, end - 8);
-                            g_LibImportPending = true;
+                            g_LibPaletteSubmission=ImportSubmission{g_LibImportGeneration,submitted};
                         }
                     }
                     g_LibImportError = sharedError;
@@ -3763,15 +3781,11 @@ void RenderLibraryImportDialog() {
                                 } else {
                                     AlterEgo::SavedBuild build;
                                     if (DecodeBuildLink(input, name,
-                                            g_LibImportModes.front(), build)) {
-                                        build.game_modes = g_LibImportModes;
+                                            submitted.modes.front(), build)) {
+                                        build.game_modes = submitted.modes;
                                         int newIdx = SaveImportedBuild(std::move(build),g_LibImportError);
                                         if(newIdx>=0){
-                                            g_LibShowImport = false;
-                                            ImGui::CloseCurrentPopup();
-                                            g_LibImportBuf[0] = '\0';
-                                            g_LibImportName[0] = '\0';
-                                            g_LibImportError.clear();
+                                            CloseLibraryImport();
                                             SelectLoadoutAt(newIdx); NavigateToLibraryCollection(0);
                                             Browse().detailsFetched = false;
                                             if (APIDefs) APIDefs->GUI_SendAlert("Build imported!");
@@ -3787,29 +3801,10 @@ void RenderLibraryImportDialog() {
             }
         }
 
-        ImGui::SameLine();
-        if (RenderActionButton("Cancel##libSnow")) {
-            g_LibShowImport = false;
-            g_LibImportPending = false;
-            g_LibImportPendingProfession.clear();
-            g_LibImportError.clear();
-            ImGui::CloseCurrentPopup();
-        }
-        if (g_BuildSourceBusy)
-            ImGui::TextDisabled("Fetching build source...");
-        if (!g_LibImportError.empty())
-            ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_Text),
-                               "%s", g_LibImportError.c_str());
-        ImGui::EndPopup();
+        if(g_LibShowImport&&DiscardRequested("Discard import input?",closing,ImportDraftDirty()))
+            CloseLibraryImport();
     }
-    if (!g_LibShowImport) {
-        g_LibImportPending = false;
-        g_LibImportPendingProfession.clear();
-    }
-
-    ImGui::Spacing();
-
-
+    ImGui::End();
 }
 
 static void LoadoutCreationMenu(){
@@ -4470,14 +4465,13 @@ static void RenderShareRelayPopups() {
 }
 
 bool EditorNavigationSaving(){
-    return AlterEgo::LibraryRuntime::Draft().savePending||AlterEgo::LibraryRuntime::Draft().reviewPending||ComposableEditorSaving()||
-        g_LibShowImport; // import remains modal until its async ownership audit is complete
+    return AlterEgo::LibraryRuntime::Draft().savePending||AlterEgo::LibraryRuntime::Draft().reviewPending||ComposableEditorSaving();
 }
 
 bool NavigationDraftDirty(){
     return LoadoutDraftDirty()||GearDraftDirty()||
         ComposableEditorDirty()||
-        (FashionController().view.dialog&&FashionController().Dirty())||
+        (FashionController().view.dialog&&FashionController().Dirty())||FashionController().CreationDirty()||ImportDraftDirty()||
         (g_SaveLibDialogOpen&&CaptureFormSnapshot()!=g_SaveLibBaseline)||
         NewBuildFormDirty()||
         (g_LibNameAction.open&&g_LibNameAction.Dirty());
@@ -4488,7 +4482,8 @@ bool DiscardNavigationDrafts(){
         if(AlterEgo::LibraryRuntime::Draft().isNewBuild&&!DiscardProvisionalLoadout(AlterEgo::LibraryRuntime::Draft().draftId,AlterEgo::LibraryRuntime::Draft().draftRevision))return false;
         CloseLoadoutDraft();
     }
-    DiscardComposableEditors();FashionController().view.dialog=false;g_SaveLibDialogOpen=false;
+    DiscardComposableEditors();FashionController().view.dialog=false;FashionController().DiscardCreation();g_SaveLibDialogOpen=false;
+    if(g_LibShowImport)CloseLibraryImport();
     g_NewBuildDialogOpen=false;g_NewBuildError.clear();
     g_LibNameTarget={};g_LibNameAction={};
     return true;
@@ -4534,15 +4529,21 @@ void OpenLibraryRecord(int collection,const std::string& kind,const std::string&
     else if(collection==3)Browse().setSelectedId=id;
 }
 void OpenLibraryImport(){
-    g_LibShowImport = true;
-    g_LibImportBuf[0] = '\0';
-    g_LibImportName[0] = '\0';
-    g_LibImportModes = {AlterEgo::GameMode::PvE};
-    g_LibImportError.clear();
-    g_LibImportPending = false;
-    g_LibImportPendingProfession.clear();
+    if(g_LibShowImport){g_LibImportFocus.Request();return;}
+    if(LibraryDraftOpen())return;
+    ++g_LibImportGeneration;
+    g_LibShowImport=true;g_LibImportFocus.Request();
+    g_LibImportBuf[0]=0;g_LibImportName[0]=0;
+    g_LibImportModes={AlterEgo::GameMode::PvE};
+    g_LibImportError.clear();ClearPaletteRetry();
 }
 void RenderLibraryDialogsBeforeWindow(){
+    RenderLibraryImportDialog();
+    // Import results also retire when the main window is hidden or collapsed;
+    // the ordinary source-refresh poll remains on its existing path.
+    if(g_LibShowImport||g_LibSourceSubmission)PollBuildSource();
+    FashionController().RenderFashionCreationDialog();
+    RenderSeparateEquipmentSetEditor();
     RenderGearCustomizeDialog();
     RenderNewBuildDialog();
     RenderLoadoutNameEditor();

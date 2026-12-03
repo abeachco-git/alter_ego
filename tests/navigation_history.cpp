@@ -111,6 +111,11 @@ int case_navigation_history(int,char**){
     assert(!CanSave(true,false)&&CanSave(true,true)&&CanSave(true,false,true));
     assert(!CanSave(false,true)&&!CanSave(true,true,false,true));
     assert(!CanReplaceEditor(true)&&!CanReplaceEditor(false,true)&&CanReplaceEditor(false));
+    const Submission<std::string> submitted{7,"submitted URL and name"};
+    assert(submitted.Current(7,"submitted URL and name",true));
+    assert(!submitted.Current(8,"submitted URL and name",true));
+    assert(!submitted.Current(7,"changed name",true));
+    assert(!submitted.Current(7,"submitted URL and name",false));
     PendingNavigation pending;
     assert(!pending.Queue({5},true));
     const NavigationIntent destination{1,2};
