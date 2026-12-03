@@ -378,6 +378,9 @@ jobs:
       - name: Exercise untrusted parsers under ASan and UBSan
         if: steps.runtime_impact.outputs.required != 'false'
         run: ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build-tests/untrusted-fuzz
+      - name: Measure existing public seed reference initialization (opt-in)
+        if: steps.runtime_impact.outputs.required != 'false' && github.event_name == 'push' && contains(github.event.head_commit.message, '[reference-init-benchmark]')
+        run: python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence
       - name: Run reproducible SQLite benchmark
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/benchmark_sqlite.py --output sqlite-benchmark.json

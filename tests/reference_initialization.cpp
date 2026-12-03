@@ -5,6 +5,7 @@
 #include <cassert>
 #include <chrono>
 #include <iostream>
+#include <fstream>
 #include <memory>
 #include <tuple>
 #include <unordered_map>
@@ -89,13 +90,23 @@ void Equal(const Projection& a,const Projection& b) {
     for(const auto& entry:a.records)
         assert(entry.second->Fields()==b.records.at(entry.first)->Fields());
 }
+// Linux host RSS after projection, with the immutable cache still alive.
+long SettledRssKiB() {
+    std::ifstream status("/proc/self/status");
+    std::string key;
+    while(status>>key) {
+        if(key=="VmRSS:"){long value=0;status>>value;return value;}
+        std::string line;std::getline(status,line);
+    }
+    return -1;
+}
 template<class F> std::optional<Projection> Measure(const char* label,DB::Connection& db,F read) {
     const auto start=Clock::now();
     auto result=read(db);
     const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     std::cout<<label<<" rows="<<(result?result->records.size():0)
              <<" name_index="<<(result?result->names.size():0)
-             <<" projection_ms="<<ms<<"\n";
+             <<" projection_ms="<<ms<<" settled_rss_kib="<<SettledRssKiB()<<"\n";
     return result;
 }
 }
