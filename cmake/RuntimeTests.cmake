@@ -1,5 +1,6 @@
 # Native runtime regression targets; excluded by AE_SEED_ONLY.
 include("${CMAKE_CURRENT_LIST_DIR}/RuntimeDataCore.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/SeedTransport.cmake")
 find_program(PYTHON3_EXECUTABLE python3 REQUIRED)
 add_test(NAME ci.seed_dependency_classifier COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_classify_seed_dependencies.py")
 set_tests_properties(ci.seed_dependency_classifier PROPERTIES TIMEOUT 120)

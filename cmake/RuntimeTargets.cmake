@@ -47,6 +47,7 @@ configure_file(src/BuildInfo.cpp.in "${CMAKE_BINARY_DIR}/BuildInfo.cpp" @ONLY)
 configure_file(src/BuildVersion.rc.in "${CMAKE_BINARY_DIR}/BuildVersion.rc" @ONLY)
 message(STATUS "Alter Ego file version: ${AE_FILE_VERSION}; commit: ${AE_BUILD_COMMIT}; attempt: ${AE_BUILD_ATTEMPT}")
 include("${CMAKE_CURRENT_LIST_DIR}/RuntimeDataCore.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/SeedTransport.cmake")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -159,6 +160,7 @@ set_target_properties(AlterEgo PROPERTIES
 # Link Windows libraries for Win32 and networking
 target_link_libraries(AlterEgo
     ae_runtime_data_core
+    ae_seed_transport
     gdi32
     wininet
     advapi32
