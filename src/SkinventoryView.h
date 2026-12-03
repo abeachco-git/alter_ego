@@ -49,4 +49,4 @@ struct SkinventoryViewRuntime {
 };
 
 void RevealSkinInBrowser(SkinventoryViewState& state,uint32_t id);
-void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime);
+void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime,uint64_t visit);

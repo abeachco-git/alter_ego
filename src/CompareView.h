@@ -55,5 +55,5 @@ struct Context {
     void (*renderEntitySubmenu)(const std::string&,ChatLinkType,uint32_t);
     std::string (*encodeBuildLink)(const BuildTemplate&);
 };
-void Render(const Context& view);
+void Render(const Context& view,uint64_t visit);
 }

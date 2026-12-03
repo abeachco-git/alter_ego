@@ -12,6 +12,23 @@ struct NavTestState {
     bool SameDestination(const NavTestState& o)const{return page==o.page&&id==o.id;}
 };
 int case_navigation_history(int,char**){
+    // All page IDs: same-tab reopen, continuous rendering and no-tab frames.
+    {
+        AlterEgo::Navigation::VisiblePageVisit visits;
+        for(int page=0;page<9;++page){
+            assert(visits.Observe(page));const auto first=visits.Generation();
+            visits.EndFrame();assert(!visits.Observe(page));
+            assert(visits.Generation()==first);visits.EndFrame();
+            visits.EndFrame(false);assert(visits.Observe(page));
+            assert(visits.Generation()==first+1);visits.EndFrame();
+            assert(!visits.Observe(page));visits.EndFrame(false);
+            assert(visits.Observe(page));visits.EndFrame();
+            visits.EndFrame();assert(visits.Observe(page));visits.EndFrame();
+        }
+        assert(visits.Observe(2));visits.EndFrame();
+        assert(visits.Observe(1));visits.EndFrame();
+        assert(visits.Observe(2));visits.EndFrame();
+    }
     AlterEgo::Navigation::History<NavTestState> h;
     assert(!h.CanMove(-1)&&!h.CanMove(1));
     h.Observe({"library","loadout-a",""},false);

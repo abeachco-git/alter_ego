@@ -404,7 +404,7 @@ bool MatchesFilters(unsigned filters,const AchFrame& frame,uint32_t id){
         p!=frame.progress->end()&&p->second.done,p!=frame.progress->end());
 }
 
-void RenderBrowser(const Context& view,const AchFrame& frame){
+void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
     // Search mode — cached results to avoid iterating 8000+ names every frame
     const auto achievementSearchWords=AlterEgo::Search::Words(view.state.search);
     bool searchActive = !achievementSearchWords.empty();
@@ -420,15 +420,16 @@ void RenderBrowser(const Context& view,const AchFrame& frame){
         // Refresh local search results when names or category visibility change.
         static uint64_t s_achSearchCatalogGen = 0, s_achSearchGroupsGen = 0,s_achSearchProgressGen=0;
         static unsigned s_achSearchFilters=0;
+        static uint64_t lastSearchVisit=0;
         static std::string s_achSearchCache;
         static std::vector<uint32_t> s_achSearchResults;
         static bool s_achSearchTruncated = false;
 
         {
-            if (s_achSearchCache != query || s_achSearchCatalogGen != frame.catalogRevision ||
+            if (lastSearchVisit!=visit || s_achSearchCache != query || s_achSearchCatalogGen != frame.catalogRevision ||
                 s_achSearchGroupsGen != frame.groupsRevision||s_achSearchFilters!=view.state.detailFilters||
                 (view.state.detailFilters&&s_achSearchProgressGen!=frame.progressRevision)) {
-            s_achSearchFilters=view.state.detailFilters;s_achSearchProgressGen=frame.progressRevision;
+            lastSearchVisit=visit;s_achSearchFilters=view.state.detailFilters;s_achSearchProgressGen=frame.progressRevision;
             s_achSearchCache = query;
             s_achSearchCatalogGen = frame.catalogRevision;
             s_achSearchGroupsGen = frame.groupsRevision;
@@ -774,11 +775,11 @@ void RenderBrowser(const Context& view,const AchFrame& frame){
                     }
                     // Recompute selected-category AP totals only on snapshot/selection changes.
                     static uint32_t lastCategory=0;
-                    static uint64_t lastCatalog=0,lastProgress=0,lastGroups=0;
+                    static uint64_t lastCatalog=0,lastProgress=0,lastGroups=0,lastCategoryVisit=0;
                     static AlterEgo::AchievementPresentation::CategoryPoints summary;
-                    if(lastCategory!=view.state.selectedCatId||lastCatalog!=frame.catalogRevision||
+                    if(lastCategoryVisit!=visit||lastCategory!=view.state.selectedCatId||lastCatalog!=frame.catalogRevision||
                        lastProgress!=frame.progressRevision||lastGroups!=frame.groupsRevision){
-                        lastCategory=view.state.selectedCatId;lastCatalog=frame.catalogRevision;
+                        lastCategoryVisit=visit;lastCategory=view.state.selectedCatId;lastCatalog=frame.catalogRevision;
                         lastProgress=frame.progressRevision;lastGroups=frame.groupsRevision;
                         summary={};
                         for(auto id:catIt->second.achievements){

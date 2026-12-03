@@ -49,7 +49,7 @@ static void RenderUnavailableCompareTarget(const std::vector<const AlterEgo::Cha
         ImGui::EndCombo();
     }
 }
-static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const Context& view) {
+static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const Context& view,uint64_t visit) {
     const auto charactersSnapshot = AlterEgo::GW2API::GetCharacters();
     const auto& characters = *charactersSnapshot;
     std::vector<const AlterEgo::Character*> matches;
@@ -94,6 +94,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         std::string characterName,characterAccount;
         uint64_t characterRevision = 0;
         uint64_t libraryRevision = 0;
+        uint64_t visit=0;
         int buildTab = -1;
         int equipmentTab = -1;
         bool exactItems = false;
@@ -105,7 +106,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     const uint64_t characterRevision = AlterEgo::GW2API::GetCharacterDataRevision();
     const uint64_t libraryRevision = AlterEgo::GW2API::GetBuildLibraryRevision();
     const auto now = std::chrono::steady_clock::now();
-    if (cache.savedBuildId != saved.id ||
+    if (cache.visit!=visit || cache.savedBuildId != saved.id ||
         cache.characterName != character->name || cache.characterAccount!=character->account_name ||
         cache.characterRevision != characterRevision ||
         cache.libraryRevision != libraryRevision ||
@@ -122,6 +123,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
             cache.componentDoc=nlohmann::json::object();
             AlterEgo::GW2API::GetComposableLoadouts(cache.componentDoc);
         }
+        cache.visit=visit;
         cache.savedBuildId = saved.id;
         cache.characterName = character->name;
         cache.characterAccount=character->account_name;
@@ -442,7 +444,7 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
 
 // Dedicated top-level Compare tab. Keep the selection by saved build ID so
 // reordering or deleting entries in Build Library doesn't select a wrong build.
-void Render(const Context& view) {
+void Render(const Context& view,uint64_t visit) {
     view.state.renderedSelection={};
     const auto& builds = AlterEgo::GW2API::GetSavedBuilds();
     // Live selectors remain useful even with an empty saved-build library.
@@ -690,7 +692,7 @@ void Render(const Context& view) {
     }
     ImGui::Spacing();
     AlterEgo::UI::BeginChild("##CompareResultScroll", ImVec2(0, 0), false);
-    RenderSavedVsLiveComparison(*saved,view);
+    RenderSavedVsLiveComparison(*saved,view,visit);
     ImGui::EndChild();
 }
 

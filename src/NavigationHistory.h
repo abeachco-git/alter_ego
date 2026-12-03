@@ -1,9 +1,28 @@
 #pragma once
 #include <vector>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 namespace AlterEgo::Navigation {
+// Render-thread visit lifetime, independent of retained navigation selection.
+// Observe only actual rendered pages; EndFrame also runs on hidden/early returns.
+class VisiblePageVisit {
+    int page_=-1;
+    uint64_t generation_=0;
+    bool rendered_=false;
+public:
+    bool Observe(int page){
+        rendered_=true;
+        if(page_==page)return false;
+        page_=page;++generation_;return true;
+    }
+    uint64_t Generation()const{return generation_;}
+    void EndFrame(bool visible=true){
+        if(!visible||!rendered_)page_=-1;
+        rendered_=false;
+    }
+};
 template<class State> class History {
     std::vector<State> entries_;
     std::size_t cursor_=0;

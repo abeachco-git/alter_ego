@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining implementation — presentation and compatibility**
 
+- [ ] **Visible-page lifecycle and Statistics:** owner approved renewal of derived views and appropriate existing freshness demand when reopening the window on a retained page. Verify lifecycle changes, complete Statistics visit-scoped projection and qualified explicit-refresh completion, and deliver exact-commit DLL. Preserve shared caches, controls and refresh policy.
+
 Verified checkpoints are in [development status](development-status.md); [live acceptance](live-acceptance.md) is separate and does not authorize implementation.
 
 - [ ] **Shared filter popup standardization:** owner approved canonical Reset filters/Close footer, existing categorical controls and Achievements Properties multi-select using the original AND mask and chips. Implementation and automated verification passed in Windows #1236; confirm delivery/live acceptance before closing; preserve local immediate-apply semantics, existing persistence and search/navigation state. No data or seed changes.

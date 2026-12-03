@@ -5,6 +5,7 @@
 #include "AddonShared.h"
 #include "UIControls.h"
 #include "SkinventoryView.h"
+#include "NavigationHistory.h"
 #include "ItemPresentation.h"
 #include "CatalogPresentation.h"
 #include "AutoRefreshPolicy.h"
@@ -148,7 +149,7 @@ static void RenderSkinEntityTooltip(const std::string& name,const std::string& r
     ImGui::EndTooltip();
 }
 
-static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime,float width) {
+static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime,float width,uint64_t visit) {
     AlterEgo::UI::BeginChild("SkinList", ImVec2(width, 0), true);
     const auto& data=GetSkinBrowserData();
     const bool hasOwnerData=data.hasOwnership;
@@ -178,9 +179,10 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
     static bool has=false,showOwned=true,showUnowned=true;
     static std::string query;
     const std::string current=Skinventory::Search::Lower(state.search);
-    if(catalog!=data.catalog||owner!=data.ownership||has!=hasOwnerData||previous!=state.browserFilters||
+    static uint64_t lastVisit=0;
+    if(lastVisit!=visit||catalog!=data.catalog||owner!=data.ownership||has!=hasOwnerData||previous!=state.browserFilters||
        query!=current||showOwned!=state.showOwned||showUnowned!=state.showUnowned) {
-        catalog=data.catalog;owner=data.ownership;has=hasOwnerData;previous=state.browserFilters;query=current;
+        lastVisit=visit;catalog=data.catalog;owner=data.ownership;has=hasOwnerData;previous=state.browserFilters;query=current;
         showOwned=state.showOwned;showUnowned=state.showUnowned;
         result=Skinventory::FilterSkins(data.rows,data.owned,previous,Skinventory::Search::Words(query),has,showOwned,showUnowned);
         displaySkins.clear();displaySkins.reserve(result.displayed.size());
@@ -544,7 +546,9 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
     ImGui::EndChild();
 }
 
-static void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime) {
+static void RenderSkinShoppingList(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime,uint64_t visit) {
+    static uint64_t lastVisit=0;
+    if(lastVisit!=visit){lastVisit=visit;state.shopListDirty=true;state.shopNeedsPrices=true;}
     if (!Skinventory::OwnedSkins::HasData()) {
         ImGui::TextWrapped("No ownership data. Link an API key and refresh.");
         return;
@@ -823,7 +827,11 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     }
 }
 
-void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime) {
+void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime,uint64_t visit) {
+    static AlterEgo::Navigation::VisiblePageVisit childVisit;
+    static uint64_t parentVisit=0;
+    if(parentVisit!=visit){parentVisit=visit;childVisit.EndFrame(false);}
+    struct ChildFrame {AlterEgo::Navigation::VisiblePageVisit& visit;~ChildFrame(){visit.EndFrame();}} frame{childVisit};
     auto cacheStatus = Skinventory::SkinCache::GetStatus();
 
     if (cacheStatus == Skinventory::CacheStatus::Loading ||
@@ -856,10 +864,10 @@ void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRunt
         HandleTabDropdown(browserMenu,bar,beforeBrowser,browserId,ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
         if (browserVisible) {
             if(state.activeTab!=0)runtime.markNavigation();
-            state.activeTab = 0;
+            state.activeTab = 0;childVisit.Observe(0);
             ImGui::Spacing();
             const AlterEgo::UI::SplitPanel split(state.listWidth,420.f,200.f,240.f);
-            RenderSkinList(state,runtime,split.left);
+            RenderSkinList(state,runtime,split.left,childVisit.Generation());
             if(split.Divider("##skin_split",state.listWidth))runtime.saveSettings();
             RenderSkinDetailPanel(state,runtime);
             ImGui::EndTabItem();
@@ -868,10 +876,10 @@ void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRunt
         state.switchToShopping=false;
         if (ImGui::BeginTabItem("Shopping List",nullptr,shoppingFlags)) {
             if(state.activeTab!=1)runtime.markNavigation();
-            state.activeTab = 1;
+            state.activeTab = 1;childVisit.Observe(1);
             ImGui::Spacing();
             AlterEgo::NativeAccounts::PollItemDemand(runtime.account());
-            RenderSkinShoppingList(state,runtime);
+            RenderSkinShoppingList(state,runtime,childVisit.Generation());
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

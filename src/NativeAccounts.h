@@ -135,6 +135,6 @@ void RestoreInventoryNavigation(const InventoryNavigation& state);
 std::set<std::string> InventoryExpandedGroups();
 void SetInventoryExpandedGroups(const std::set<std::string>& value);
 std::string RevealAccount(uint32_t id,const std::string& selectedAccount);
-void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth);
+void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth,uint64_t visit);
 void RenderInventoryStatusRow(const std::string& selectedAccount);
 }

@@ -94,7 +94,7 @@ struct Context {
 };
 AchievementPresentation::Progress VerifiedAchievementDetails(const AchFrame& frame,uint32_t id);
 bool MatchesFilters(unsigned filters,const AchFrame& frame,uint32_t id);
-void RenderBrowser(const Context& view,const AchFrame& frame);
+void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit);
 void RenderPopout(const Context& view,const AchFrame& frame);
 void AchievementNameContextMenu(const std::string& name);
 void RenderAchievementObjective(const Context& view,const AchFrame& frame,const AchDef& def,size_t ordinal,bool compact);

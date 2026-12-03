@@ -195,7 +195,7 @@ std::string RevealAccount(uint32_t id,const std::string& selectedAccount){
     }
     return !selectedHas&&otherHas?std::string{}:selectedAccount;
 }
-void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth){
+void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth,uint64_t visit){
     auto v=InventorySource::Read();
     if(!Ready()){RenderSpinner("Loading linked accounts...");return;}
     if(v->accounts.empty()){ImGui::TextDisabled("Link an account in Nexus > Alter Ego options to browse Inventory.");return;}
@@ -286,12 +286,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto currencyName=InventoryCurrencyName;
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
     static std::shared_ptr<const View> previous;static std::string prevKey;static std::vector<Group> groups;
-    static uint64_t projectionRevision=0;
+    static uint64_t projectionRevision=0,lastVisit=0;
     Json selectionKey=Json::array();
     for(const auto& [ref,selection]:characterFilter)selectionKey.push_back(CharacterIdentity::EncodeSelection(selection));
     const auto filterKey=Json::array({showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectionKey,freshness,minQuantity,transfer,(freshness||transfer)?Now()/10:0}).dump();
-    if(previous!=v||prevKey!=filterKey){
-        previous=v;prevKey=filterKey;++projectionRevision;
+    if(lastVisit!=visit||previous!=v||prevKey!=filterKey){
+        lastVisit=visit;previous=v;prevKey=filterKey;++projectionRevision;
         groups=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,freshness,minQuantity,transfer!=0,showResults,physical,allowed,
             [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh);

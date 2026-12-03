@@ -118,3 +118,7 @@ Use stable IDs (not a display name or mutable row index when a persistent ID exi
 - All skin surfaces use RenderSkinContextMenu. The selected Commerce candidate is derived from complete exact-item observations and available sell listings, never rarity; missing candidate coverage is unknown, and the oldest candidate determines freshness. Copy the actual priced item's name for Trading Post search.
 - Every active contextual filter must have a stable removable UI::FilterChip with its own reset callback, except required default context. Clear all preserves search text; search x preserves filters. Both Skinventory views use the shared toolbar and chips. Preserve sorting and compatible selections; changing filters does not refresh prices or make API requests.
 - When a shared control changes, update this guide and migrate affected callers where the scope allows. Preserve established appearance unless a redesign is requested.
+
+### Page and child-tab entry
+
+Use `Navigation::VisiblePageVisit` from `src/NavigationHistory.h` for actual visibility transitions, not the saved selected-tab ID. Follow [visible page visits](runtime-lifecycle.md#visible-page-visits) for projection renewal and freshness demand. Keep UI preferences and drafts intact; do not introduce per-view ad hoc reopening detectors.

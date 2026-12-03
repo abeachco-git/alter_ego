@@ -2496,7 +2496,7 @@ static void RenderCharacterLoadoutSelector(const AlterEgo::Character& ch){
     ImGui::PopID();ImGui::PopID();ImGui::PopID();
 }
 
-static void RenderCompareTab() {
+static void RenderCompareTab(uint64_t visit) {
     AlterEgo::CompareView::Render({
         g_CompareView,g_CurrentCharName,g_LiveSpecialization,
         [](const AlterEgo::CompareView::Roster& roster)->const std::vector<int>&{
@@ -2549,7 +2549,7 @@ static void RenderCompareTab() {
             RenderMenuEntitySubmenu(entity,[&]{ReferenceEntityActions(name,type,id);});
         },
         EncodeBuildTabChatLink
-    });
+    },visit);
 }
 
 #include "LibraryBackupUI.h"
@@ -3282,7 +3282,7 @@ static AlterEgo::AchievementView::Context MakeAchievementViewContext(){
 }
 
 
-static void RenderAchievements() {
+static void RenderAchievements(uint64_t visit) {
     g_AchBrowserRendered=true;
     const int64_t resetEpoch=std::chrono::duration_cast<std::chrono::seconds>(CalcLastDailyReset(std::chrono::system_clock::now()).time_since_epoch()).count();
     g_Achievements.PollBrowser(GetEffectiveAccountName,g_AchView.selectedCatId,resetEpoch);
@@ -3320,7 +3320,7 @@ static void RenderAchievements() {
     const auto frame=CaptureAchFrame();
     const auto view=MakeAchievementViewContext();
 
-    AlterEgo::AchievementView::RenderBrowser(view,frame);
+    AlterEgo::AchievementView::RenderBrowser(view,frame,visit);
 }
 static void RenderAchPopout(){
     if(!g_AchView.popoutVisible||g_CurrentCharName.empty()){
@@ -3344,7 +3344,7 @@ static void TickAutomaticPublicCatalogs(){
     PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),false);
     WikiEvents::Refresh(GW2API::GetDataDirectory());
 }
-static void RenderSkinventory() {
+static void RenderSkinventory(uint64_t visit) {
     // Keep OwnedSkins account in sync with dropdown selection
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
     if(!Skinventory::Commerce::IsItemMapReady())Skinventory::Commerce::BuildItemMapAsync();
@@ -3353,7 +3353,7 @@ static void RenderSkinventory() {
     RenderSkinventoryView(g_SkinView,{MarkNavigation,SaveSession,SaveSettings,CanPreviewInGame,
         PieUI_PreviewChatLink,OpenInventoryItem,
         [](uint32_t id){RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::Skin,id));},
-        GetEffectiveAccountName});
+        GetEffectiveAccountName},visit);
 }
 
 // Read-only projection of the existing scheduler and exact request evidence.
@@ -4326,6 +4326,16 @@ static void RenderStatisticsPage(){
 void AddonRender() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
     if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
+    // Track actual rendered page visits even on hidden-window and collapsed
+    // early returns; retain the navigation destination independently.
+    static AlterEgo::Navigation::VisiblePageVisit mainPageVisit;
+    struct MainPageFrame {
+        AlterEgo::Navigation::VisiblePageVisit& visit;
+        int page=-1;
+        bool entered=false;
+        void Observe(int p){page=p;entered=visit.Observe(p);}
+        ~MainPageFrame(){visit.EndFrame(g_WindowVisible);}
+    } pageFrame{mainPageVisit};
     g_AchBrowserRendered=false;
     struct AchievementDemandFrameEnd{
         ~AchievementDemandFrameEnd(){
@@ -4478,7 +4488,8 @@ void AddonRender() {
         HandleTabDropdown(characterMenu,characterBar,beforeCharacter,characterId,ImGui::GetItemRectMin(),ImGui::GetItemRectMax());
         groupGaps.AfterFirstTab(); // only the two group boundaries get extra width
         if (charactersTabVisible) {
-            g_MainTab = 0;
+            g_MainTab = 0;pageFrame.Observe(0);
+            if(pageFrame.entered)g_CharOrderRoster.reset();
             const std::string memoryAccount=AlterEgo::GW2API::GetCurrentAccountName();
             TickCharacterLoad();
             AlterEgo::UI::BeginChild("##characters_page",
@@ -5359,7 +5370,7 @@ void AddonRender() {
             }else NavigateToLibraryCollection(0);
         }
         if (libraryVisible) {
-            g_MainTab = 1;
+            g_MainTab = 1;pageFrame.Observe(1);
             RenderLibraryCollection();
 
             ImGui::EndTabItem();
@@ -5370,10 +5381,10 @@ void AddonRender() {
             g_SwitchToCompare = false;
         }
         if (ImGui::BeginTabItem("Compare", nullptr, compareTabFlags)) {
-            g_MainTab = 5; // Do not renumber existing session tab IDs.
+            g_MainTab = 5;pageFrame.Observe(5); // Do not renumber existing session tab IDs.
             TickCharacterLoad();
             AlterEgo::UI::BeginChild("##compare_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
-            RenderCompareTab();
+            RenderCompareTab(mainPageVisit.Generation());
             ImGui::EndChild();
             RenderCompareStatusRow();
             ImGui::EndTabItem();
@@ -5394,10 +5405,10 @@ void AddonRender() {
             }else{MarkNavigation();g_SwitchToInventory=true;}
         }
         if(inventoryVisible){
-            g_MainTab=7;
+            g_MainTab=7;pageFrame.Observe(7);
             AlterEgo::UI::BeginChild("##inventory_page",ImVec2(0,-AlterEgo::RefreshUI::RowHeight()),false);
             TickCharacterLoad();
-            AlterEgo::NativeAccounts::RenderInventory(g_SelectedAccountFilter,SaveSettings,g_InventoryListWidth);
+            AlterEgo::NativeAccounts::RenderInventory(g_SelectedAccountFilter,SaveSettings,g_InventoryListWidth,mainPageVisit.Generation());
             ImGui::EndChild();
             AlterEgo::NativeAccounts::RenderInventoryStatusRow(g_SelectedAccountFilter);
             ImGui::EndTabItem();
@@ -5421,9 +5432,9 @@ void AddonRender() {
                 AlterEgo::UI::Hint(acctTabTooltip);
         } else if (g_SkinInitialized) {
             if(ImGui::BeginTabItem("Skins",nullptr,skinTabFlags)) {
-                g_MainTab = 2;
+                g_MainTab = 2;pageFrame.Observe(2);
                 AlterEgo::UI::BeginChild("##skinventory_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
-                RenderSkinventory();
+                RenderSkinventory(mainPageVisit.Generation());
                 ImGui::EndChild();
                 RenderSkinventoryStatusRow();
                 ImGui::EndTabItem();
@@ -5447,7 +5458,7 @@ void AddonRender() {
                 ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (vaultVisible) {
                 vaultDemand.visible=g_WindowVisible;
-                g_MainTab = 3; // Keep original session tab ID.
+                g_MainTab = 3;pageFrame.Observe(3); // Keep original session tab ID.
                 RenderVault();
                 RenderVaultStatusRow();
                 ImGui::EndTabItem();
@@ -5459,7 +5470,7 @@ void AddonRender() {
             HandleTabDropdown(clearsMenu, accountTabBar, beforeClears, clearsId,
                 ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (clearsVisible) {
-                g_MainTab = 6; // New session ID; do not renumber older tabs.
+                g_MainTab = 6;pageFrame.Observe(6); // New session ID; do not renumber older tabs.
                 RenderClears();
                 RenderClearsStatusRow();
                 ImGui::EndTabItem();
@@ -5481,9 +5492,9 @@ void AddonRender() {
             HandleTabDropdown(achievementsMenu, achTabBar, beforeAchievements,
                 achievementsId, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (achievementsVisible) {
-            g_MainTab = 4;
+            g_MainTab = 4;pageFrame.Observe(4);
             AlterEgo::UI::BeginChild("##achievements_page", ImVec2(0, -AlterEgo::RefreshUI::RowHeight()), false);
-            RenderAchievements();
+            RenderAchievements(mainPageVisit.Generation());
             ImGui::EndChild();
             RenderAchievementsStatusRow();
             ImGui::EndTabItem();
@@ -5491,7 +5502,7 @@ void AddonRender() {
         }
 
         if(ImGui::BeginTabItem("Statistics",nullptr,NavigationTabFlags(g_NavigationView,StatisticsPage))){
-            g_MainTab=StatisticsPage;RenderStatisticsPage();ImGui::EndTabItem();
+            g_MainTab=StatisticsPage;pageFrame.Observe(StatisticsPage);RenderStatisticsPage();ImGui::EndTabItem();
         }
 
         // Native tab selection is queued by ImGui until the following frame.
@@ -5521,16 +5532,20 @@ void AddonRender() {
         AlterEgo::UI::TabGroupDividerBefore(GImGui->CurrentTabBar,vaultGroupId);
         AlterEgo::UI::TabGroupDividerBefore(GImGui->CurrentTabBar,ImGui::GetID("Statistics"));
 
-        // ImGui restores the last selected main tab across sessions. Track
-        // actual navigation instead of comparing against the saved tab ID.
+        // Navigation history preserves the selected destination across closure.
+        // Freshness entry is instead driven by actual visible page visits.
         // Trigger after rendering so reset and account-switch checks run first.
-        static int s_previousVisibleMainTab = -1;
-        if (g_MainTab != s_previousVisibleMainTab) {
-            if(s_previousVisibleMainTab>=0&&!g_NavigationView.restore&&!g_AccountFallbackNavigation)MarkNavigation();
-            if(g_MainTab==0)g_AccountFallbackNavigation=false;
-            if (g_MainTab == 3) RefreshVaultOnEntry();
-            else if (g_MainTab == 6) RefreshClearsOnEntry();
-            s_previousVisibleMainTab = g_MainTab;
+        static int s_previousNavigatedMainTab = -1;
+        if (pageFrame.page>=0&&g_WindowVisible) {
+            if(pageFrame.page!=s_previousNavigatedMainTab){
+                if(s_previousNavigatedMainTab>=0&&!g_NavigationView.restore&&!g_AccountFallbackNavigation)MarkNavigation();
+                if(pageFrame.page==0)g_AccountFallbackNavigation=false;
+                s_previousNavigatedMainTab=pageFrame.page;
+            }
+            if(pageFrame.entered){
+                if(pageFrame.page==3)RefreshVaultOnEntry();
+                else if(pageFrame.page==6)RefreshClearsOnEntry();
+            }
         }
         ImGui::EndTabBar();
         // Live identity discovery is visible-window demand, independent of
