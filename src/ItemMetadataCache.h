@@ -1,6 +1,7 @@
 #pragma once
 #include "ReferenceMetadataCache.h"
 #include "PublicItemFields.h"
+#include <vector>
 
 namespace AlterEgo::Cache {
 enum class ItemDataset { Details, Aliases };
@@ -34,7 +35,8 @@ inline bool ItemSnapshotExists(Database::Connection& db,ItemDataset d,int64_t* s
 }
 inline void StoreItemSnapshot(Database::Connection& db,ItemDataset d,const ReferenceJson& data,int64_t stamp,
                               const ItemRequestStamps* requestStamps=nullptr,
-                              ReferenceJson* accepted=nullptr,ItemWriteOrigin origin=ItemWriteOrigin::Live) {
+                              ReferenceJson* accepted=nullptr,ItemWriteOrigin origin=ItemWriteOrigin::Live,
+                              std::vector<uint32_t>* acceptedIds=nullptr) {
     if(d==ItemDataset::Details) {
         if(!data.is_array()||data.empty())throw std::runtime_error("Invalid item detail snapshot");
         auto q=db.Prepare(R"SQL(
@@ -68,6 +70,7 @@ RETURNING id,name
             const auto extras=ReferenceExtras::ProjectItem(row);
             if(extras.empty())q.BindNull(11);else q.Bind(11,extras.dump());
             if(q.Step()){
+                if(acceptedIds)acceptedIds->push_back(id);
                 if(accepted){auto projected=row;projected["name"]=q.Text(1);projected["verified_at"]=verified;accepted->push_back(std::move(projected));}
                 if(q.Step())throw std::runtime_error("Unexpected duplicate item result");
             }

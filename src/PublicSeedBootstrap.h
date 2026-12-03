@@ -11,9 +11,10 @@ inline bool SeedPathPresent(const std::filesystem::path& p){
     if(ec)throw std::runtime_error("Cannot inspect seed path");
     return std::filesystem::exists(status)||std::filesystem::is_symlink(status);
 }
-inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr){
+inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr){
     namespace fs=std::filesystem;
     try{
+        const auto stagingStarted=ImportTimings::Clock::now();
         cancel.Checkpoint();
         fs::create_directories(root);
         const auto base=fs::canonical(root),target=base/"cache"/"public.db",source=base/"public-seed"/"public.db";
@@ -57,20 +58,21 @@ inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const
             out.close();RequireSeed(bool(out),"Cannot close staged seed");
         }
         RequireStandaloneSeedFile(source);
+        if(timings)timings->Record("staging",stagingStarted);
         ImportReport report;
         if(existing){
             // Startup is before PublicCacheOwner::Start. Use its canonical
             // connection contract, including WAL recovery and current schema.
             // No destructive reset or adoption of an incompatible local DB.
             Cache::PublicCacheConnection db(target.u8string(),Database::Connection::OpenMode::Existing);
-            report=ImportCompatibleSeed(db,staged,cancel);
+            report=ImportCompatibleSeed(db,staged,cancel,timings);
             RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
         }else{
             const auto imported=stage/"imported.db";
             {
                 Database::Connection db(imported.u8string(),Database::Connection::OpenMode::Create);
                 Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
-                report=ImportCompatibleSeed(db,staged,cancel);
+                report=ImportCompatibleSeed(db,staged,cancel,timings);
                 RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
                 db.Verify();
             }

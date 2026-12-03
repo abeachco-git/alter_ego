@@ -147,11 +147,12 @@ WHERE i.complete=1 ORDER BY i.id
         const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
         auto flush=[&]{
             if(batch.empty())return;
-            Json accepted=Json::array();
-            Cache::StoreItemSnapshot(destination,Cache::ItemDataset::Details,batch,newest,&stamps,&accepted,
-                Cache::ItemWriteOrigin::SeedImport);
-            for(const auto& row:accepted){
-                if(existing.count(PublicCatalog::ItemIdentity(row)))++report.updated;
+            std::vector<uint32_t> accepted;
+            accepted.reserve(batch.size());
+            Cache::StoreItemSnapshot(destination,Cache::ItemDataset::Details,batch,newest,&stamps,nullptr,
+                Cache::ItemWriteOrigin::SeedImport,&accepted);
+            for(const auto id:accepted){
+                if(existing.count(id))++report.updated;
                 else ++report.inserted;
             }
             report.retained+=batch.size()-accepted.size();
@@ -427,37 +428,45 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
     ItemImportReport report;
     if(!DatasetV1(source,key.c_str())||!TablesV1(source,{"public_additional_snapshots","public_additional_definitions","public_additional_values"}))return report;
     report.supported=true;
-    std::vector<std::string> rejected;
-    auto snap=AdditionalCatalog::Read(source,key,&rejected);report.rejected=rejected.size();
-    if(!snap.observed)return report;
-    const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
-    if(!ValidStamp(snap.observed,maximum)){report.rejected+=snap.definitions.size();return report;}
-    auto local=AdditionalCatalog::Read(dest,key);
-    const auto priorCoverage=AdditionalCatalog::Stamp(dest,key);
-    std::map<std::string,Json> prior;
-    for(const auto& def:local.definitions)prior.emplace(def.id,AdditionalCatalog::Decode(key,def));
     Json index=Json::array(),rows=Json::array();
     std::map<std::string,int64_t> stamps;
-    for(const auto& def:snap.definitions){
-        cancel.Checkpoint();auto row=AdditionalCatalog::Decode(key,def);
-        const auto at=snap.recordStamps.at(def.id);
-        index.push_back(row.at("id"));
-        auto old=local.recordStamps.find(def.id);
-        if(old!=local.recordStamps.end()){
-            if(old->second>=at||LosesPresent(prior.at(def.id),row)){
-                ++report.retained;
-                // Include the original incoming row in completeness evidence,
-                // but don't let Store overwrite a richer local record.
-                row=prior.at(def.id);stamps.emplace(def.id,old->second<=snap.observed?old->second:at);
-                if(old->second>snap.observed)stamps[def.id]=at;
-            }else {++report.updated;stamps.emplace(def.id,at);}
-        }else {++report.inserted;stamps.emplace(def.id,at);}
-        rows.push_back(std::move(row));
-    }
+    int64_t observed=0,priorCoverage=0,sourceCoverage=0;
+    bool complete=false;
+    {
+        std::vector<std::string> rejected;
+        auto snap=AdditionalCatalog::Read(source,key,&rejected);report.rejected=rejected.size();
+        if(!snap.observed)return report;
+        const auto maximum=Cache::ReferenceSnapshotTime()+60000000;
+        if(!ValidStamp(snap.observed,maximum)){report.rejected+=snap.definitions.size();return report;}
+        auto local=AdditionalCatalog::Read(dest,key);
+        priorCoverage=AdditionalCatalog::Stamp(dest,key);
+        observed=snap.observed;sourceCoverage=snap.stamp;
+        complete=sourceCoverage==observed&&!report.rejected;
+        // Read already strictly qualifies all local definitions. Keep only an
+        // identity index here; decode one matched local row at a time.
+        std::map<std::string,const AdditionalCatalog::Definition*> prior;
+        for(const auto& def:local.definitions)prior.emplace(def.id,&def);
+        for(const auto& def:snap.definitions){
+            cancel.Checkpoint();auto row=AdditionalCatalog::Decode(key,def);
+            const auto at=snap.recordStamps.at(def.id);
+            index.push_back(row.at("id"));
+            auto old=local.recordStamps.find(def.id);
+            if(old!=local.recordStamps.end()){
+                auto localRow=AdditionalCatalog::Decode(key,*prior.at(def.id));
+                if(old->second>=at||LosesPresent(localRow,row)){
+                    ++report.retained;
+                    // Retain richer/newer local evidence; still include the
+                    // incoming identity in completeness evidence.
+                    row=std::move(localRow);
+                    stamps.emplace(def.id,old->second<=observed?old->second:at);
+                }else {++report.updated;stamps.emplace(def.id,at);}
+            }else {++report.inserted;stamps.emplace(def.id,at);}
+            rows.push_back(std::move(row));
+        }
+    } // Release both typed snapshots and the identity index before Store normalizes.
     if(!rows.empty()){
-        const bool complete=snap.stamp==snap.observed&&!report.rejected;
-        AdditionalCatalog::Store(dest,key,index,rows,snap.observed,complete,&stamps,true);
-        AdditionalCatalog::RememberImportedCoverage(dest,key,std::max(priorCoverage,complete?snap.stamp:int64_t(0)));
+        AdditionalCatalog::Store(dest,key,index,rows,observed,complete,&stamps,true);
+        AdditionalCatalog::RememberImportedCoverage(dest,key,std::max(priorCoverage,complete?sourceCoverage:int64_t(0)));
     }
     return report;
 }
@@ -732,7 +741,8 @@ ItemImportReport ImportGeography(Database::Connection& source,Database::Connecti
 }
 
 ImportReport ImportSession(Database::Connection& destination,const std::filesystem::path& stagedSource,
-    const SeedCancellation& cancel,bool itemsOnly){
+    const SeedCancellation& cancel,bool itemsOnly,ImportTimings* timings=nullptr){
+    const auto sourceStarted=ImportTimings::Clock::now();
     cancel.Checkpoint();
     RequireSeed(RegularSeedFile(stagedSource,MaxSeedDatabaseBytes),"Invalid seed file");
     RequireStandaloneSeedFile(stagedSource);
@@ -744,9 +754,12 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
     CheckContainer(source);
     RequireSeed(destination.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId
         &&destination.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion,"Foreign destination identity");
+    if(timings)timings->Record("source_validation",sourceStarted);
+    const auto mergeStarted=ImportTimings::Clock::now();
     Database::Transaction write(destination);
     ImportReport report;
     auto run=[&](const std::string& key,auto import){
+        const auto started=ImportTimings::Clock::now();
         cancel.Checkpoint();
         destination.Exec("SAVEPOINT seed_dataset");
         try{report[key]=import();destination.Exec("RELEASE seed_dataset");}
@@ -754,6 +767,7 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         catch(const std::runtime_error&){cancel.Checkpoint();destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const Json::exception&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         catch(const std::logic_error&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
+        if(timings)timings->Record("dataset:"+key,started);
     };
     run("item_details",[&]{return ImportItems(source,destination,cancel);});
     if(!itemsOnly){
@@ -778,11 +792,15 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         run("geography",[&]{return ImportGeography(source,destination,cancel);});
         for(const auto* key:AdditionalCatalog::Datasets)run(key,[&]{return ImportAdditional(source,destination,key,cancel);});
     }
+    if(timings)timings->Record("merge",mergeStarted);
+    const auto verificationStarted=ImportTimings::Clock::now();
     cancel.Checkpoint();RequireStandaloneSeedFile(stagedSource);
     RequireSeed(RegularSeedFile(stagedSource,MaxSeedDatabaseBytes)
         &&DigestFile(stagedSource,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Seed changed during import");
     if(!itemsOnly&&!HasQualifiedImport(report))return report;
-    destination.Verify();read.Commit();cancel.Checkpoint();write.Commit();return report;
+    destination.Verify();read.Commit();cancel.Checkpoint();write.Commit();
+    if(timings)timings->Record("final_verification_and_commit",verificationStarted);
+    return report;
 }
 }
 std::string DescribeImport(const ImportReport& report){
@@ -797,8 +815,8 @@ std::string DescribeImport(const ImportReport& report){
         std::to_string(updated)+" updated, "+std::to_string(retained)+" retained, "+
         std::to_string(rejected)+" rejected. Original source freshness applies.";
 }
-ImportReport ImportCompatibleSeed(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
-    return ImportSession(destination,stagedSource,cancel,false);
+ImportReport ImportCompatibleSeed(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel,ImportTimings* timings){
+    return ImportSession(destination,stagedSource,cancel,false,timings);
 }
 ItemImportReport ImportItemDetails(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
     return ImportSession(destination,stagedSource,cancel,true).at("item_details");

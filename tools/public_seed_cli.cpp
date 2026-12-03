@@ -49,15 +49,16 @@ int SeedToolMain(int argc,char** argv){
             fs::create_directories(root/"public-seed");
             fs::copy_file(source,root/"public-seed"/"public.db");
             ImportReport report;
+            ImportTimings timings;
             const auto started=std::chrono::steady_clock::now();
-            RequireSeed(InstallSuppliedSeed(root,{},&report)==InstallResult::Installed,"Compatible seed import failed");
+            RequireSeed(InstallSuppliedSeed(root,{},&report,&timings)==InstallResult::Installed,"Compatible seed import failed");
             const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
             Json result=Json::object();bool qualified=true;
             for(const auto& [key,r]:report){
                 result[key]={{"supported",r.supported},{"failed",r.failed},{"inserted",r.inserted},{"updated",r.updated},{"retained",r.retained},{"rejected",r.rejected}};
                 if(r.failed||r.rejected)qualified=false;
             }
-            std::cout<<Json({{"seconds",elapsed},{"source_bytes",fs::file_size(source)},{"database_bytes",fs::file_size(root/"cache"/"public.db")},{"datasets",result}}).dump()<<"\n";
+            std::cout<<Json({{"seconds",elapsed},{"source_bytes",fs::file_size(source)},{"database_bytes",fs::file_size(root/"cache"/"public.db")},{"datasets",result},{"phase_ms",timings.milliseconds}}).dump()<<"\n";
             RequireSeed(qualified,"Published fixture contains rejected or failed dataset observations");
             return 0;
         }

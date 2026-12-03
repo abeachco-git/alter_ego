@@ -253,12 +253,18 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         {Database::Transaction tx(target);
          Cache::StoreItemSnapshot(target,Cache::ItemDataset::Details,Json::array({local,only}),newer);
          Cache::StoreItemSnapshot(target,Cache::ItemDataset::Details,Json::array({older}),stamp-1);
+         // Item definitions and flags have independent freshness watermarks.
+         auto flag=target.Prepare("UPDATE reference_record_watermarks SET request_at=? WHERE dataset='native_item_flags' AND id=?");
+         flag.Bind(1,stamp-1);flag.Bind(2,PublicCatalog::ItemIdentity(local));flag.Execute();
          auto retry=target.Prepare("INSERT INTO public_reference_failures VALUES('items',?,?)");
          retry.Bind(1,PublicCatalog::ItemIdentity(rows.at(1)));retry.Bind(2,stamp-1);retry.Execute();tx.Commit();}
         const auto report=ImportItemDetails(target,candidate);
         Check(report.supported&&report.inserted==rows.size()-2&&report.updated==1&&report.retained==1&&report.rejected==0,"Mixed freshness item import");
         Check(target.Scalar("SELECT count(*) FROM reference_items")==static_cast<int64_t>(rows.size()+1),"Missing/local-only item retention");
         Check(target.Scalar(("SELECT count(*) FROM reference_items WHERE name='Newer local' AND verified_at="+std::to_string(newer)).c_str())==1,"Newer local item lost");
+        const auto flagSql="SELECT request_at FROM reference_record_watermarks WHERE dataset='native_item_flags' AND id="+std::to_string(PublicCatalog::ItemIdentity(local));
+        {Database::Connection source(candidate.u8string(),Database::Connection::OpenMode::ReadOnly);
+         Check(target.Scalar(flagSql.c_str())==source.Scalar(flagSql.c_str()),"Retained item lost independent incoming flag evidence");}
         Check(target.Scalar("SELECT count(*) FROM public_reference_failures")==1,"Import cleared local retry");
         Check(target.Scalar("SELECT count(*) FROM public_item_index")==0,"Item detail import claimed index coverage");
         auto repeat=ImportItemDetails(target,candidate);
