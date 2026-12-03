@@ -182,7 +182,9 @@ jobs:
             "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/public-seed-v1" \
             -o compatibility-check/release.json
           python3 - <<'PY'
-          import hashlib, json, pathlib, shutil, subprocess, zipfile, sqlite3, time
+          import hashlib, json, pathlib, shutil, subprocess, zipfile, sqlite3, time, sys
+          sys.path.insert(0, "tools")
+          from seed_archive import verify as verify_archive
           root = pathlib.Path("compatibility-check")
           release = json.loads((root / "release.json").read_text())
           assert release["tag_name"] == "public-seed-v1"
@@ -200,9 +202,16 @@ jobs:
               target = root / f"{profile}.db"
               with zipfile.ZipFile(archive) as z:
                   entries = z.infolist()
-                  assert len(entries) == 1 and entries[0].filename == "public.db"
-                  assert 0 < entries[0].file_size <= 256*1024*1024
-                  with z.open(entries[0]) as source, target.open("xb") as dest:
+                  legacy = len(entries) == 1 and entries[0].filename == "public.db"
+                  if legacy:
+                      assert "Seed archive format: database + SHA-256" not in (release.get("body") or ""), "Missing required distribution checksum"
+                      print("Legacy published fixture: no embedded checksum", flush=True)
+                  else:
+                      db_digest, _ = verify_archive(archive)
+                      print(f"Verified database SHA-256: {db_digest}", flush=True)
+                  entry = z.getinfo("public.db")
+                  assert 0 < entry.file_size <= 256*1024*1024
+                  with z.open(entry) as source, target.open("xb") as dest:
                       shutil.copyfileobj(source, dest)
               print(f"Published fixture {profile}: asset {asset['id']}, archive {digest}, database {target.stat().st_size} bytes", flush=True)
               tool = "seed-build/ae_public_seed_items"
@@ -295,6 +304,16 @@ jobs:
           path: live-candidate/standard/public.db
           if-no-files-found: error
           retention-days: 14
+      - name: Upload exact verified distribution archives
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Archives
+          path: |
+            live-candidate/full/public-seed-full.zip
+            live-candidate/standard/public-seed-standard.zip
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload development-only coverage diagnostics
         if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
@@ -323,29 +342,29 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: AlterEgo-Public-Seed-Full
-          path: full
-      - uses: actions/download-artifact@v8
-        with:
-          name: AlterEgo-Public-Seed-Standard
-          path: standard
-      - name: Package database-only archives
+          name: AlterEgo-Public-Seed-Archives
+          path: verified-archives
+      - name: Verify exact candidate archives before publication
         run: |
           set -euo pipefail
           mkdir packages
           for profile in full standard; do
-            test -s "$profile/public.db"
-            zip -j -q "packages/public-seed-$profile.zip" "$profile/public.db"
-            unzip -t "packages/public-seed-$profile.zip"
+            name="public-seed-$profile.zip"
+            test -f "verified-archives/$profile/$name"
+            cp "verified-archives/$profile/$name" "packages/$name"
+            python3 tools/seed_archive.py verify "packages/$name"
           done
       - name: Publish verified pair
         run: |
           set -euo pipefail
           tag=public-seed-v1
           suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Full and Standard contain only public.db; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Seed archive format: database + SHA-256. Full and Standard contain public.db and public.db.sha256; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # Resolve the published release by tag; the initial draft already exists.
           api() {
             curl --fail-with-body --silent --show-error \
@@ -371,6 +390,18 @@ jobs:
           asset_id() { assets | awk -F '\t' -v n="$1" '$1==n {print $2}'; }
           rename_asset() { api -X PATCH -H 'Content-Type: application/json' -d "$(jq -nc --arg name "$2" '{name:$name}')" "$base/releases/assets/$1" >/dev/null; }
           delete_asset() { api -X DELETE "$base/releases/assets/$1" >/dev/null; }
+          # Validate bytes served by GitHub, not merely the upload response.
+          verify_download() {
+            local asset_name="$1" local_file="$2" downloaded
+            downloaded=$(mktemp)
+            if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize 67108864 --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$asset_name" -o "$downloaded" ||
+               ! cmp -s "$local_file" "$downloaded" ||
+               ! python3 tools/seed_archive.py verify "$downloaded"; then
+              rm -f "$downloaded"
+              return 1
+            fi
+            rm -f "$downloaded"
+          }
           declare -A previous staged
           rollback() {
             status=$?
@@ -388,6 +419,8 @@ jobs:
             fi
           }
           trap rollback EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           for profile in full standard; do
             name="public-seed-$profile.zip"
             stage="$name.staged-$suffix"
@@ -399,6 +432,9 @@ jobs:
               --data-binary "@packages/$stage" \
               "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$stage" | jq -er '.id')
             test -n "${staged[$profile]}"
+            # Confirm the server's recorded size and digest before renaming.
+            expected="sha256:$(sha256sum "packages/$name" | cut -d' ' -f1)"
+            api "$base/releases/assets/${staged[$profile]}" | jq -e --arg digest "$expected" --argjson size "$(stat -c%s "packages/$name")" '.state == "uploaded" and .digest == $digest and .size == $size'
             previous[$profile]=$(asset_id "$name")
           done
           for profile in full standard; do
@@ -410,7 +446,13 @@ jobs:
           done
           payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
           api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
-          trap - EXIT
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            verify_download "$name" "packages/$name"
+          done
+          # Do not remove any previous valid assets until BOTH public URLs
+          # independently serve the expected, internally verified ZIP bytes.
+          trap - EXIT INT TERM
           for profile in full standard; do
             if [[ -n "${previous[$profile]}" ]]; then
               delete_asset "${previous[$profile]}" || echo "::warning::Previous asset retained for $profile"
