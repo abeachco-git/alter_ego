@@ -627,7 +627,7 @@ int case_selector_context(int, char**) {
     WindowTransparencyPercent=0;
     // Exercise both real shared footer overloads. Ordinary drawing does
     // not build diagnostics. Hover either indicator to obtain the compact
-    // summary and current page-specific details, with no click required.
+    // summary, with current page-specific exceptions on the activity side only.
     namespace RU=AlterEgo::RefreshUI;
     namespace RS=AlterEgo::RefreshStatus;
     int diagnosticBuilds=0,diagnosticValue=0,lastDiagnosticValue=0;
@@ -676,22 +676,24 @@ int case_selector_context(int, char**) {
         assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness&&activityBuilds==initialActivity);
         const auto point=timestampPoint,activityTarget=activityPoint;
         diagnosticValue=1;diagnosticFrame(point,multi);
-        assert(diagnosticBuilds==before+1&&lastDiagnosticValue==1&&freshnessBuilds==initialFreshness+1&&lastFreshnessValue==1);
+        assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness+1&&lastFreshnessValue==1&&activityBuilds==initialActivity);
         diagnosticValue=2;diagnosticFrame(point,multi);
-        assert(diagnosticBuilds==before+2&&lastDiagnosticValue==2&&freshnessBuilds==initialFreshness+2&&lastFreshnessValue==2);
+        assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness+2&&lastFreshnessValue==2&&activityBuilds==initialActivity);
         diagnosticValue=3;diagnosticFrame(activityTarget,multi);
-        assert(diagnosticBuilds==before+3&&lastDiagnosticValue==3&&activityBuilds==initialActivity+1&&lastActivityValue==3);
+        assert(diagnosticBuilds==before+1&&lastDiagnosticValue==3&&activityBuilds==initialActivity+1&&lastActivityValue==3&&freshnessBuilds==initialFreshness+2);
         diagnosticFrame(outside,multi);
-        assert(diagnosticBuilds==before+3);
+        assert(diagnosticBuilds==before+1);
         // Informational text must not open a diagnostic popup.
         for(const auto target:{point,activityTarget}){
             const int prior=diagnosticBuilds;
+            const bool left=target.x==activityTarget.x&&target.y==activityTarget.y;
             diagnosticFrame(target,multi);
-            assert(diagnosticBuilds==prior+1&&!diagnosticsOpen);
+            assert(diagnosticBuilds==prior+(left?1:0)&&!diagnosticsOpen);
             diagnosticValue=4;diagnosticFrame(target,multi,true);
-            assert(!diagnosticsOpen&&diagnosticBuilds==prior+2&&lastDiagnosticValue==4);
+            assert(!diagnosticsOpen&&diagnosticBuilds==prior+(left?2:0));
+            if(left)assert(lastDiagnosticValue==4);
             diagnosticFrame(outside,multi);
-            assert(!diagnosticsOpen&&diagnosticBuilds==prior+2);
+            assert(!diagnosticsOpen&&diagnosticBuilds==prior+(left?2:0));
         }
     }
     // Native disclosure target and independent heading context, stable

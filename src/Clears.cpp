@@ -3375,32 +3375,21 @@ void ToggleClearsHideComplete() {
     SaveClearUiSettings();
 }
 
-// Snapshot the existing section/retry observations while holding the owner
-// lock; format diagnostic-only text on hover, after releasing the lock.
-static void AppendCompletionDiagnostic(std::string& text,const char* label,
-    const AlterEgo::RefreshStatus::Scope& scope,int64_t now,long long tick,
-    const ClearsReset::RetryState& retry,const ClearsReset::RetryState* other=nullptr){
-    text+="\n"+std::string(label)+": "+AlterEgo::RefreshStatus::Describe(scope,now);
-    for(const auto* entry:{&retry,other})
-        if(entry&&!entry->reason.empty())text+=" - "+entry->reason+"; retry in "+std::to_string(entry->Remaining(tick))+"s";
-}
+// Snapshot section/retry observations while holding the owner lock.
 void RenderVaultStatusRow() {
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;
     R::Aggregate coverage;const auto now=std::time(nullptr);const auto tick=NowMs();
-    bool showingData, failed, pending, waitingForRollover;
+    bool failed, pending, waitingForRollover;
     std::string status;
     std::array<R::Scope,3> scopes;
-    std::array<ClearsReset::RetryState,3> retries;
     std::chrono::steady_clock::time_point successUntil;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
-        showingData = std::any_of(g_VaultSectionSuccess.begin(),g_VaultSectionSuccess.end(),[](auto stamp){return stamp>0;});
         failed = g_VaultLastAttemptFailed;
         pending = g_VaultFetching.load();
         waitingForRollover = false;
         status = g_VaultStatusMessage;
-        retries = g_VaultSectionRetry;
         for(uint8_t i=0;i<3;++i){
             auto& scope=scopes[i];scope=InspectVaultSectionLocked(i,now,tick);
             coverage.Add(scope,now);
@@ -3416,14 +3405,10 @@ void RenderVaultStatusRow() {
     else if(waitingForRollover)state=U::State::Waiting;
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
-    const auto detailProvider=[&]{
-        auto text=status;
-        for(uint8_t i=0;i<3;++i)AppendCompletionDiagnostic(text,VaultSectionName(i),scopes[i],now,tick,retries[i]);
-        std::string detail=text.empty()?(showingData?"Ready":"No Vault data available - click Refresh"):text;
-        if(pending)detail=text.empty()?"Fetching Vault objectives...":text;
-        else if(waitingForRollover)detail=text.empty()?"Waiting for updated Vault objectives...":text;
-        else if(failed||recentSuccess)detail=text;
-        return detail;
+    const auto detailProvider=[&]() -> std::string {
+        if(pending)return {};
+        if(waitingForRollover)return "Waiting for updated Vault objectives.";
+        return failed?status:std::string{};
     };
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!pending&&!failed&&!waitingForRollover&&state!=U::State::Success)
@@ -3443,16 +3428,13 @@ void RenderClearsStatusRow() {
     R::Aggregate coverage;const auto now=std::time(nullptr);const auto tick=NowMs();
     std::string status;
     long long rolloverAt=0;
-    bool haveData,failed;
+    bool failed;
     std::array<R::Scope,4> scopes;
-    std::array<ClearsReset::RetryState,4> definitionRetries,progressRetries;
     std::chrono::steady_clock::time_point successUntil;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         status = g_ClearsStatusMsg;failed=!status.empty();
-        haveData = g_ClearsFetched;
         rolloverAt=g_ClearsDailyRolloverRetryAtMs.load();
-        definitionRetries=g_ClearsSectionRetry;progressRetries=g_ClearsProgressRetry;
         for(size_t i=0;i<4;++i){
             auto& scope=scopes[i];scope=InspectClearSectionLocked(i,now,tick);
             coverage.Add(scope,now);
@@ -3466,18 +3448,13 @@ void RenderClearsStatusRow() {
     else if(waitingForDailyRollover)state=U::State::Waiting;
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
-    const auto detailProvider=[&]{
-        auto text=status;
-        for(size_t i=0;i<4;++i)AppendCompletionDiagnostic(text,ClearLabels[i],scopes[i],now,tick,definitionRetries[i],&progressRetries[i]);
-        std::string detail=(haveData?"Ready":"No Clears data available - click Refresh")+text;
-        if(fetching)detail=text.empty()?"Querying completion...":text;
-        else if(waitingForDailyRollover){
-            // Normal daily reset propagation remains scheduled, not failed.
+    const auto detailProvider=[&]() -> std::string {
+        if(fetching)return {};
+        if(waitingForDailyRollover){
             const auto remaining=std::max<long long>(0,rolloverAt-tick);
-            detail=(text.empty()?"Daily API delayed":text)+"; retry in "+std::to_string((remaining+999)/1000)+"s";
-        }else if(failed)detail=text;
-        else if(recentSuccess)detail="Refresh complete"+text;
-        return detail;
+            return "Daily API delayed; retry in "+std::to_string((remaining+999)/1000)+"s";
+        }
+        return failed?status:std::string{};
     };
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!fetching&&!failed&&!waitingForDailyRollover&&state!=U::State::Success)

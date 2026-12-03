@@ -139,6 +139,13 @@ int case_section_refresh(int, char**) {
         R::Aggregate eligible;eligible.Add(timed,now);
         assert(eligible.nextEligible==now+60&&eligible.automatic==1);
         assert(R::ActivityRows(eligible,now,true).size()==2);
+        assert(R::CompactIssue("  HTTP 429\n  Retry later\t")=="HTTP 429 Retry later");
+        assert(R::CompactIssue(std::string(180,'x')).size()==120);
+        assert(R::CompactIssue("").empty());
+        R::Scope issue=timed;issue.failed=true;issue.error="HTTP 429";
+        R::Aggregate exception;exception.Add(issue,now);
+        R::Aggregate merged;merged.Merge(exception);
+        assert(merged.firstError=="HTTP 429"&&merged.failed==1);
         timed.demandAllowed=false;R::Aggregate excluded;excluded.Add(timed,now);
         assert(!excluded.nextEligible);
         timed.demandAllowed=true;timed.periodComplete=true;R::Aggregate claimed;claimed.Add(timed,now);

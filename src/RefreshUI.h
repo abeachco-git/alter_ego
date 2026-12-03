@@ -84,7 +84,7 @@ inline float RowHeight() {
     return UI::ActionButtonHeight() + ImGui::GetStyle().ItemSpacing.y + 3.0f;
 }
 
-// Optional synchronous non-owning detail provider, evaluated only on hover.
+// Optional synchronous non-owning activity exception provider, evaluated only on left hover.
 // The callable must outlive Row; it is never retained or run on a worker.
 struct LazyDetail {
     const void* context=nullptr;
@@ -100,7 +100,7 @@ struct LazyRows {
         return {&b,[](const void* c){return (*static_cast<const Builder*>(c))();}};
     }
 };
-inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& rows,const std::string& diagnostics){
+inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& rows){
     ImGui::BeginTooltip();
     UI::TooltipLine(title,UI::TooltipTitle);
     const float width=UI::TooltipWrapWidth(340.f);
@@ -121,10 +121,6 @@ inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& r
         }
     }
     if(limit<rows.size())UI::TooltipLine("Additional summary rows omitted.",UI::TooltipBody);
-    if(!diagnostics.empty()){
-        if(!rows.empty())ImGui::Separator();
-        UI::TooltipLine(diagnostics.c_str(),UI::TooltipBody,width);
-    }
     ImGui::EndTooltip();
 }
 // One shared bottom status row for Characters, Compare, Inventory, Statistics,
@@ -174,23 +170,6 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     const auto now=sampledNow?sampledNow:static_cast<int64_t>(std::time(nullptr));
     const std::string stampLabel = freshnessOverride?freshnessOverride:coverage?RefreshStatus::FreshnessLabel(*coverage):
         stamp > 0 ? "Updated " + Age(stamp,sampledNow) : "Not retrieved";
-    // Neither the coverage explanation nor the page-specific text is
-    // assembled until a tooltip is requested. Memoize within this draw only;
-    // no retained pointer, stale account text or cross-frame timer.
-    std::optional<std::string> tooltipDetail;
-    const auto diagnostics=[&]() -> const std::string& {
-        if(!tooltipDetail){
-            auto text=lazy.build?lazy.build(lazy.context):detail;
-            std::string summary=coverage?RefreshStatus::CoverageDetails(*coverage,now):std::string{};
-            if(coverage&&coverage->newest){
-                summary+="\nLatest confirmed: "+RetrievalLocalTime(static_cast<std::time_t>(coverage->newest));
-                if(coverage->oldest!=coverage->newest)
-                    summary+="\nOldest confirmed: "+RetrievalLocalTime(static_cast<std::time_t>(coverage->oldest));
-            }else if(!coverage&&stamp>0)summary="Last confirmed: "+RetrievalLocalTime(stamp);
-            tooltipDetail=summary.empty()?std::move(text):summary+(text.empty()?"":"\n\n"+text);
-        }
-        return *tooltipDetail;
-    };
     const float stampWidth = ImGui::CalcTextSize(stampLabel.c_str()).x;
     const float rightX = start.x + width;
     const float stampX = std::max(statusX, rightX - stampWidth);
@@ -219,7 +198,10 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
             RefreshStatus::ActivityRows(*coverage,now,state==State::Ready&&!disabled):RefreshStatus::DisplayRows{};
         if(disabled&&disabledReason&&*disabledReason)rows.push_back({"Manual refresh",disabledReason,RefreshStatus::Tone::Warning});
         else if(!disabled&&state!=State::Working&&rows.empty())rows.push_back({"Manual refresh","Available"});
-        SummaryTooltip(shortStatus,rows,diagnostics());
+        const auto issue=RefreshStatus::CompactIssue(lazy.build?lazy.build(lazy.context):detail);
+        const auto fallback=issue.empty()&&coverage?RefreshStatus::CompactIssue(coverage->firstError):issue;
+        if(!fallback.empty())rows.push_back({"Reason",fallback,RefreshStatus::Tone::Warning});
+        SummaryTooltip(shortStatus,rows);
     }
 
     // Keep timestamp in the same row even when a long API status is reported.
@@ -240,7 +222,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
             rows.push_back({"Retrieval age",coverage->oldest==coverage->newest?age:
                 Age(static_cast<std::time_t>(coverage->newest),now)+" - "+age});
         }else if(!coverage&&rows.empty())rows.push_back({source,stamp>0?Age(stamp,now):"Not retrieved"});
-        SummaryTooltip("Data freshness",rows,diagnostics());
+        SummaryTooltip("Data freshness",rows);
     }
     // Status text is informational only; right-click actions belong to
     // the existing Refresh and ellipsis context-menu targets.

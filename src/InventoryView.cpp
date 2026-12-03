@@ -1007,7 +1007,10 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     };
     const auto aggregate=inspect(false).first;
     const auto kind=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
-    const auto detailProvider=[&]{return inspect(true).second;};
+    const auto detailProvider=[&]() -> std::string {
+        if(v->inventory.privateReadFailed)return "Private cache read failed; committed database retained.";
+        return v->inventory.metadataError;
+    };
     const auto freshnessProvider=[&]{R::DisplayRows rows;inspect(false,&rows);return rows;};
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
     const auto label=R::ActivityLabel(kind,now,aggregate.retryAt);

@@ -133,6 +133,7 @@ struct Aggregate {
     int64_t nextEligible=0;
     int64_t oldest=0,newest=0,retryAt=0;
     Kind kind=Kind::Ready;
+    std::string firstError;
     void Add(const Scope& s,int64_t now){
         ++count;
         if(s.success<=0||s.success>now)missing=true;
@@ -153,7 +154,7 @@ struct Aggregate {
            (s.eligibility.reason==WaitReason::Current||s.eligibility.reason==WaitReason::ActiveInterval||
             s.eligibility.reason==WaitReason::Stagger)&&
            (!nextEligible||s.eligibility.at<nextEligible))nextEligible=s.eligibility.at;
-        if(s.failed)++failed;
+        if(s.failed){++failed;if(firstError.empty()&&!s.error.empty())firstError=s.error;}
         if(s.access!=Access::Allowed)++restricted;
         const auto next=Project(s,now);
         if(next==Kind::Retry&&(!retryAt||s.eligibility.at<retryAt))retryAt=s.eligibility.at;
@@ -166,6 +167,7 @@ struct Aggregate {
         count+=other.count;missing=missing||other.missing;
         confirmed+=other.confirmed;current+=other.current;failed+=other.failed;restricted+=other.restricted;
         automatic+=other.automatic;working+=other.working;queued+=other.queued;
+        if(firstError.empty())firstError=other.firstError;
         if(other.nextEligible&&(!nextEligible||other.nextEligible<nextEligible))nextEligible=other.nextEligible;
         if(other.oldest&&(!oldest||other.oldest<oldest))oldest=other.oldest;
         newest=std::max(newest,other.newest);
@@ -195,6 +197,22 @@ inline std::string FreshnessLabel(const Aggregate& a){
 enum class Tone { Normal, Warning };
 struct DisplayRow { std::string label,value; Tone tone=Tone::Normal; };
 using DisplayRows=std::vector<DisplayRow>;
+// A single bounded exception, never a diagnostic transcript.
+inline std::string CompactIssue(const std::string& raw){
+    std::string result;
+    bool space=false;
+    for(unsigned char c:raw){
+        if(c=='\r'||c=='\n'||c=='\t'||c==' '){space=!result.empty();continue;}
+        if(space){result+=' ';space=false;}
+        result+=static_cast<char>(c);
+        if(result.size()>120){
+            size_t end=117;
+            while(end>0&&(static_cast<unsigned char>(result[end])&0xc0)==0x80)--end;
+            result.resize(end);result+="...";break;
+        }
+    }
+    return result;
+}
 inline DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now){
     if(s.access!=Access::Allowed)return {label,AccessLabel(s.access),Tone::Warning};
     if(s.success<=0||s.success>now)return {label,"Not retrieved",Tone::Warning};
