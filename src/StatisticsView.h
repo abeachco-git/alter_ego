@@ -10,5 +10,28 @@ struct Actions {
     std::function<void(const std::string&)> professionIcon;
     std::function<void()> save;
 };
-void Render(const std::vector<Statistics::Row>& rows,const std::vector<Statistics::AccountRow>& accounts,size_t unknownAccounts,bool allAccounts,int& expanded,const Actions& actions);
+struct Metric {std::string label,value,detail;int64_t stamp=0;};
+struct AccountDisplay {
+    std::string id,label;
+    std::vector<Metric> profile,progression,storage,collections;
+};
+struct SortOrder {
+    int column=-1;bool ascending=false;
+    std::vector<const Statistics::Row*> rows;
+};
+struct Prepared {
+    std::vector<Statistics::Row> rows;
+    std::vector<AccountDisplay> accounts;
+    Statistics::Report report;
+    size_t unknownAccounts=0;
+    bool all=false;
+    std::vector<std::array<std::string,9>> characterCells;
+    std::vector<std::array<std::string,7>> capacityCells;
+    std::array<std::string,6> capacityTotals;
+    std::array<size_t,6> capacityKnown{};
+    std::vector<Metric> overview;
+    SortOrder characterOrder,capacityOrder;
+};
+Prepared Prepare(Statistics::Projection input);
+void Render(Prepared& data,int& expanded,const Actions& actions);
 }

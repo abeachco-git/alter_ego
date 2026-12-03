@@ -1,6 +1,8 @@
 #pragma once
 #include "RefreshPolicy.h"
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <map>
 #include <string>
 #include <utility>
@@ -8,6 +10,12 @@
 namespace AlterEgo::RefreshStatus {
 using RefreshEngine::Eligibility;
 using RefreshEngine::WaitReason;
+// Optional request-local receipt: only the admitted worker can mark a
+// verified publication. No global revision or unrelated completion is observed.
+enum class Completion { Pending, Updated, NoUpdate };
+using Receipt=std::shared_ptr<std::atomic<Completion>>;
+inline Receipt NewReceipt(){return std::make_shared<std::atomic<Completion>>(Completion::Pending);}
+inline void Finish(const Receipt& receipt,bool updated){if(receipt)receipt->store(updated?Completion::Updated:Completion::NoUpdate);}
 enum class Access { Allowed, NoAPI, Unverified, Denied };
 enum class Phase { Idle, Queued, Working };
 enum class Kind { Ready, NoData, NoScopes, Due, Scheduled, Sync, Disabled, Retry, Failed, NoAPI, Unverified, Denied, Queued, Working, Complete };

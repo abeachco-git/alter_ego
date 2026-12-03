@@ -403,15 +403,16 @@ std::shared_ptr<const View> Snapshot(){
 }
 void Message(const std::string& msg,RefreshUI::State state=RefreshUI::State::Error){std::lock_guard<std::mutex> lock(viewMutex);message=msg;messageState=state;}
 std::string Status(){std::lock_guard<std::mutex> lock(viewMutex);return message;}
-template<class Job> void Launch(Job job,std::optional<ScopeKey> pending={},uint64_t epoch=0){
-    if(busy.exchange(true))return;
+template<class Job> void Launch(Job job,std::optional<ScopeKey> pending={},uint64_t epoch=0,RefreshStatus::Receipt receipt={}){
+    if(busy.exchange(true)){RefreshStatus::Finish(receipt,false);return;}
     ClearProgress();
     {std::lock_guard<std::mutex> lock(viewMutex);pendingScopeKey=std::move(pending);progressEpoch=epoch;}
     Message("Working...",RefreshUI::State::Working);
-    Background::Workers().Launch([job=std::move(job)]{
+    Background::Workers().Launch([job=std::move(job),receipt]{
         try{job();}catch(const Background::Cancelled&){Message("Operation cancelled.");}catch(...){Message("Operation failed; previous verified data retained.");}
+        if(receipt&&receipt->load()==RefreshStatus::Completion::Pending)RefreshStatus::Finish(receipt,false);
         ClearProgress();busy=false;
-    },[]{Message("Operation cancelled.");ClearProgress();busy=false;});
+    },[receipt]{RefreshStatus::Finish(receipt,false);Message("Operation cancelled.");ClearProgress();busy=false;});
 }
 std::string Error(int code){
     if(code==429)return "Rate limited; retry later";
@@ -759,14 +760,15 @@ bool Fresh(const ReadModel& v,const Row& row){
     const auto& s=row.slot;auto it=v.scopes.find({s.account,s.scope,s.character});
     return it!=v.scopes.end()&&it->second.status=="Ready"&&ScopeFresh(s.account,s.scope,s.character,row.captured);
 }
-void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& onlyScope,bool automatic=false,const std::string& onlyCharacter={},const CharacterFilter& characterFilter={},bool includeWallet=false,bool accountBatch=false,bool includeGuild=false){
+void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& onlyScope,bool automatic=false,const std::string& onlyCharacter={},const CharacterFilter& characterFilter={},bool includeWallet=false,bool accountBatch=false,bool includeGuild=false,RefreshStatus::Receipt receipt={}){
     std::optional<ScopeKey> pending;
     const bool singleKnown=onlyScope=="Wallet"||onlyScope=="Bank"||onlyScope=="Shared inventory"||
         onlyScope=="Materials"||onlyScope=="Legendary Armory"||onlyScope=="Delivery box"||onlyScope=="Roster"||onlyScope=="Guild bank";
     if(!accountBatch&&accounts.size()==1&&(singleKnown||(automatic&&!onlyCharacter.empty()&&(onlyScope=="Bags"||onlyScope=="Equipment"))))
         pending=ScopeKey{accounts.front().id,onlyScope=="Guild bank"?"Guild access":onlyScope,onlyCharacter};
     const auto admitted=Snapshot();
-    Launch([accounts,epoch,onlyScope,automatic,onlyCharacter,characterFilter,includeWallet,accountBatch,includeGuild,admitted]{
+    Launch([accounts,epoch,onlyScope,automatic,onlyCharacter,characterFilter,includeWallet,accountBatch,includeGuild,admitted,receipt]{
+        bool statisticsCommitted=false;
         ApiActivity::ReasonScope reason(automatic?ApiActivity::Reason::Visible:ApiActivity::Reason::Manual);
         const auto previous=Snapshot();
         if(previous->credentialEpoch!=epoch)throw Background::Cancelled{};
@@ -879,7 +881,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         scopeCommit([&]{
                             if(!Record(root,state,nullptr,nullptr,nullptr,0,nullptr,nullptr,observedUs,&profile))throw Background::Cancelled{};
                         });
-                        EndScope(state);publishProgress();return;
+                        statisticsCommitted=true;EndScope(state);publishProgress();return;
                     }
                     if(name=="Legendary Armory")slots=ParseArmory(j,a.id);
                     else if(name=="Delivery box"){
@@ -892,6 +894,7 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                         if(!Record(root,state,&slots,nullptr,nullptr,0,nullptr,deliveryCoins?&*deliveryCoins:nullptr,observedUs))throw Background::Cancelled{};
                         if(ActivityScope(name))CharacterActivity::Success({a.id,character},name,ticket,state.success);
                     });
+                    if(RefreshEngine::StatisticsAccountScope(name))statisticsCommitted=true;
                     CollectItemIds(ids,slots);
                 }catch(const Background::Cancelled&){
                     if(ticket.serial)CharacterActivity::Cancel({a.id,character},name,ticket);
@@ -1020,7 +1023,8 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
         for(auto id:ids){Background::Checkpoint();if(batch.size()==RefreshEngine::PublicBulkIdLimit)flush();batch.push_back(id);}flush();
         {std::lock_guard<std::mutex> gate(credentialMutex);
         Publish("Refresh finished. Check individual storage status for failures or stale data.");}
-    },std::move(pending),epoch);
+        RefreshStatus::Finish(receipt,statisticsCommitted);
+    },std::move(pending),epoch,receipt);
 }
 std::string Active(const View& v,const std::string& ch){
     if(ch.empty())return {};std::string result;
@@ -1886,7 +1890,7 @@ bool IsFresh(const ReadModel& v,const NativeInventory::Row& row){return Fresh(v,
 bool IsGuildFresh(const NativeInventory::GuildRow& g){return GuildFresh(g);}
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,RefreshStatus::Phase phase){return InspectStorageScope(account,scope,character,state,permitted,now,phase);}
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild){PollDemand(selectedAccount,requested,includeWallet,includeGuild);}
-void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild){Refresh(accounts,epoch,scope,false,{},characters,includeWallet,false,includeGuild);}
+void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt){Refresh(accounts,epoch,scope,false,{},characters,includeWallet,false,includeGuild,receipt);}
 }
 
 }

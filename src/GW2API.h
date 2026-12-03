@@ -360,11 +360,11 @@ namespace AlterEgo {
         // --- native API integration ---
         static AccountStatus GetAccountStatus();
         static void RequestCharacterRefresh(const std::string& priorityChar = ""); // Fetch all characters via native API
-        static void RequestCharacterList(const std::string& account={}); // Verify roster identities in the requested account scope
+        static void RequestCharacterList(const std::string& account={},RefreshStatus::Receipt receipt={}); // Verify roster identities in the requested account scope
         static void RequestCharacterRefreshSelected(
             const std::vector<std::string>& names, bool refreshCrafting = true);
         static void RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
-            CharacterScopes::Mask demand=CharacterScopes::All,bool refreshCrafting=true);
+            CharacterScopes::Mask demand=CharacterScopes::All,bool refreshCrafting=true,RefreshStatus::Receipt receipt={});
         static void RequestCharacterActivityRefresh(const std::string& account,const std::string& name,CharacterScopes::Mask demand,bool manual=false);
         static void RequestCharacterActivityRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
             CharacterScopes::Mask demand=CharacterScopes::All);
@@ -718,7 +718,7 @@ namespace AlterEgo {
         // Sub-endpoint fetch for current character (phase 0/1/2)
         static void RequestNativeCharacters(const std::vector<std::string>& names,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly={},CharacterScopes::Mask demand=CharacterScopes::All,bool manual=true,
             const std::vector<CharacterIdentity::Address>& expected={},
-            const std::set<CharacterActivity::Key>& automaticSeeds={});
+            const std::set<CharacterActivity::Key>& automaticSeeds={},RefreshStatus::Receipt receipt={});
     };
 
 }

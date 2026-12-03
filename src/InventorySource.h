@@ -41,7 +41,7 @@ RefreshStatus::Scope InspectScope(const std::string& account,const std::string& 
     RefreshStatus::Phase phase=RefreshStatus::Phase::Idle);
 void PollVisibleDemand(const std::string& selectedAccount,const std::string& requested,bool includeWallet,bool includeGuild);
 void RequestManualRefresh(const std::vector<Account>& accounts,uint64_t epoch,const std::string& scope,
-    const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild);
+    const NativeInventory::CharacterFilter& characters,bool includeWallet,bool includeGuild,RefreshStatus::Receipt receipt={});
 inline int64_t Now(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 inline bool ScopePermitted(const Account& a,const std::string& scope){
     return RefreshEngine::InventoryPermitted(a.permissions,scope);

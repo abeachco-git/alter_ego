@@ -247,17 +247,17 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         }
         return &result;
     }
-    void GW2API::RequestCharacterList(const std::string& account){RequestNativeCharacters({},true,true,{},account);}
+    void GW2API::RequestCharacterList(const std::string& account,RefreshStatus::Receipt receipt){RequestNativeCharacters({},true,true,{},account,CharacterScopes::All,true,{},{},receipt);}
     void GW2API::RequestCharacterRefresh(const std::string& priority){RequestNativeCharacters({},false,true,priority);}
     void GW2API::RequestCharacterRefreshSelected(const std::vector<std::string>& names,bool crafting){
         if(!names.empty())RequestNativeCharacters(names,false,crafting,{});
     }
     void GW2API::RequestCharacterRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,
-            CharacterScopes::Mask demand,bool refreshCrafting){
-        if(addresses.empty()||!demand)return;
+            CharacterScopes::Mask demand,bool refreshCrafting,RefreshStatus::Receipt receipt){
+        if(addresses.empty()||!demand){RefreshStatus::Finish(receipt,false);return;}
         std::vector<std::string> names;names.reserve(addresses.size());
         for(const auto& address:addresses)names.push_back(address.name);
-        RequestNativeCharacters(names,false,refreshCrafting,{},{},demand,true,addresses);
+        RequestNativeCharacters(names,false,refreshCrafting,{},{},demand,true,addresses,{},receipt);
     }
     void GW2API::RequestCharacterActivityRefreshAddresses(const std::vector<CharacterIdentity::Address>& addresses,CharacterScopes::Mask demand){
         namespace S=CharacterScopes;
@@ -348,7 +348,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     }
 
 
-    void GW2API::RequestNativeCharacters(const std::vector<std::string>& selected,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly,CharacterScopes::Mask demand,bool manual,const std::vector<CharacterIdentity::Address>& expected,const std::set<CharacterActivity::Key>& automaticSeeds){
+    void GW2API::RequestNativeCharacters(const std::vector<std::string>& selected,bool listOnly,bool refreshCrafting,const std::string& priority,const std::string& accountOnly,CharacterScopes::Mask demand,bool manual,const std::vector<CharacterIdentity::Address>& expected,const std::set<CharacterActivity::Key>& automaticSeeds,RefreshStatus::Receipt receipt){
         auto accounts=NativeAccounts::Linked();
         if(!accountOnly.empty())accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[&](const auto& a){return a.id!=accountOnly;}),accounts.end());
         if(listOnly)accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[](const auto& a){return !a.permissions.count("characters");}),accounts.end());
@@ -363,17 +363,17 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 a.bindings=std::move(retained);
             }
             accounts.erase(std::remove_if(accounts.begin(),accounts.end(),[](const auto& a){return a.bindings.empty();}),accounts.end());
-            if(accounts.empty())return;
+            if(accounts.empty()){RefreshStatus::Finish(receipt,false);return;}
         }
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            if(s_fetch_status==FetchStatus::InProgress)return;
+            if(s_fetch_status==FetchStatus::InProgress){RefreshStatus::Finish(receipt,false);return;}
             s_character_work.Reset();
             if(listOnly)s_pending_char_names.clear();
             if(accounts.empty()){
                 s_fetch_status=FetchStatus::Error;s_fetch_message=listOnly?"No linked account with character permission in this scope":"Link an account in Nexus options";
                 if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};
-                return;
+                RefreshStatus::Finish(receipt,false);return;
             }
             s_fetch_status=FetchStatus::InProgress;s_fetch_message="Checking character roster...";
             if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};
@@ -382,7 +382,9 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 for(const auto& n:selected)if(a.rosterKnown&&a.characters.count(n))
                     s_character_work.Queue({a.id,n},a.generation,demand);
         }
-        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds]{
+        Background::Workers().Launch([accounts,selected,listOnly,refreshCrafting,priority,accountOnly,demand,manual,expected,automaticSeeds,receipt]{
+            // All early exits, including cancelled/failed admission, resolve the exact receipt.
+            struct ReceiptEnd {RefreshStatus::Receipt receipt;bool updated=false;~ReceiptEnd(){RefreshStatus::Finish(receipt,updated);}} receiptEnd{receipt};
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
             auto fail=[listOnly](const std::string& message){std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=FetchStatus::Error;s_fetch_message=message;if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};s_current_char={};s_character_work.Stop(CharacterActivity::Now(),message);};
             std::vector<std::pair<NativeAccounts::LinkedAccount,std::string>> targets;
@@ -462,7 +464,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             // No second name-only pruning pass.
             if(listOnly){
                 {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=partial?FetchStatus::Error:FetchStatus::Success;s_fetch_message=partial?"Some rosters could not be verified or saved":targets.empty()?"Character list received (empty)":"Character list received";s_roster_refresh={s_fetch_status,s_fetch_message};}
-                return;
+                receiptEnd.updated=!partial;return;
             }
             namespace BS=CharacterScopes;
             // Complete automatic/manual refreshes share bounded same-account
@@ -946,6 +948,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                 std::lock_guard<std::mutex> lock(s_mutex);s_current_char={};
                 s_character_work.Stop(CharacterActivity::Now(),"Refresh stopped before completion");
                 s_fetch_status=partial?FetchStatus::Error:FetchStatus::Success;
+                receiptEnd.updated=s_chars_fetched>0;
                 s_fetch_message=std::to_string(s_chars_fetched)+"/"+std::to_string(s_chars_total)+(partial?" characters refreshed; failed data retained":" characters refreshed");
             }
             // Collect across all admitted characters. The canonical item
@@ -955,7 +958,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
             if(!metadataIds.empty()&&!Background::Workers().Stopping())try{
                 EnrichInventoryItems(std::vector<uint32_t>(metadataIds.begin(),metadataIds.end()),false);
             }catch(...){}
-        },[listOnly]{std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=FetchStatus::Error;s_fetch_message=listOnly?"Character list refresh cancelled":"Character refresh cancelled";if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};s_current_char={};s_character_work.Stop(CharacterActivity::Now(),s_fetch_message);});
+        },[listOnly,receipt]{if(receipt&&receipt->load()==RefreshStatus::Completion::Pending)RefreshStatus::Finish(receipt,false);std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status=FetchStatus::Error;s_fetch_message=listOnly?"Character list refresh cancelled":"Character refresh cancelled";if(listOnly)s_roster_refresh={s_fetch_status,s_fetch_message};s_current_char={};s_character_work.Stop(CharacterActivity::Now(),s_fetch_message);});
     }
 
     // --- Parse helpers ---

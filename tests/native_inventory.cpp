@@ -998,6 +998,23 @@ INSERT INTO character_identity_pending VALUES('A',1);
     }
     {
         namespace C=AlterEgo::CharacterCalendar;namespace S=AlterEgo::Statistics;
+        // Source data changes alone are not projection invalidators.
+        S::VisitProjection<int> projection;int builds=0,source=10;
+        S::VisitKey key{1,5,"A",{"A"}};
+        auto build=[&]{++builds;return source;};
+        assert(projection.Ensure(key,false,build)==10&&builds==1);
+        source=20;
+        for(int i=0;i<120;++i)assert(projection.Ensure(key,false,build)==10);
+        assert(builds==1);
+        assert(projection.Ensure(key,true,build)==20&&builds==2);
+        source=30;key.visit++;
+        assert(projection.Ensure(key,false,build)==30&&builds==3);
+        source=40;key.scope="B";key.authorized={"B"};
+        assert(projection.Ensure(key,false,build)==40&&builds==4);
+        source=0;key.authorized.clear();key.epoch++;
+        assert(projection.Ensure(key,false,build)==0&&builds==5);
+        projection.Reset();assert(!projection.Matches(key));
+        assert(projection.Ensure(key,false,build)==0&&builds==6);
         assert(S::NormalizeSections(255)==S::AllSections);
         assert(S::NormalizeSections(0)==(S::SectionMarker|S::AccountSections));
         assert(S::NormalizeSections(S::SectionMarker|3)==(S::SectionMarker|3));

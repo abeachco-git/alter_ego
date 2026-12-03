@@ -1,6 +1,9 @@
 #pragma once
 #include "CharacterCalendar.h"
 #include <algorithm>
+#include <array>
+#include <string>
+#include <utility>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -99,6 +102,34 @@ inline Report Summarize(const std::vector<Row>& rows){
     for(const auto& [name,t]:genders)out.genders.push_back({name,t});
     return out;
 }
+// Only the visible visit, selected scope, authorization and exact manual
+// completion can replace this projection. Ordinary source publications are
+// deliberately not keys. The render owner releases it on departure.
+struct VisitKey {
+    uint64_t visit=0,epoch=0;
+    std::string scope;
+    std::vector<std::string> authorized;
+    bool operator==(const VisitKey& other)const{
+        return visit==other.visit&&epoch==other.epoch&&scope==other.scope&&authorized==other.authorized;
+    }
+};
+template<class Data> class VisitProjection {
+    std::optional<VisitKey> key_;
+    std::optional<Data> data_;
+public:
+    bool Matches(const VisitKey& key)const{return key_&&data_&&*key_==key;}
+    void Reset(){data_.reset();key_.reset();}
+    template<class Build> Data& Ensure(const VisitKey& key,bool refreshed,Build build){
+        if(!Matches(key)||refreshed){Reset();data_.emplace(build());key_=key;}
+        return *data_;
+    }
+};
+struct Projection {
+    std::vector<Row> rows;
+    std::vector<AccountRow> accounts;
+    size_t unknownAccounts=0;
+    bool all=false;
+};
 enum Column {Name,Profession,Age,Playtime,Deaths,DeathRate,LastLogin,Birthday,Level,BagSlots,EquippedBags,InventorySlots,FreeSlots,BuildTabs,EquipmentTabs};
 inline std::optional<double> Value(const Row& r,int column){
     if(column==LastLogin)return r.login>0?std::optional<double>(double(r.login)):std::nullopt;
