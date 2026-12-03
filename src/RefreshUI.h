@@ -100,7 +100,7 @@ struct LazyRows {
         return {&b,[](const void* c){return (*static_cast<const Builder*>(c))();}};
     }
 };
-inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& rows){
+inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& rows,const std::string& diagnostics){
     ImGui::BeginTooltip();
     UI::TooltipLine(title,UI::TooltipTitle);
     const float width=UI::TooltipWrapWidth(340.f);
@@ -120,7 +120,11 @@ inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& r
             UI::TooltipLine(row.value.c_str(),color,width);
         }
     }
-    if(limit<rows.size())UI::TooltipLine("More: right-click status for diagnostics.",UI::TooltipBody);
+    if(limit<rows.size())UI::TooltipLine("Additional summary rows omitted.",UI::TooltipBody);
+    if(!diagnostics.empty()){
+        if(!rows.empty())ImGui::Separator();
+        UI::TooltipLine(diagnostics.c_str(),UI::TooltipBody,width);
+    }
     ImGui::EndTooltip();
 }
 // One shared bottom status row for Characters, Compare, Inventory, Statistics,
@@ -215,8 +219,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
             RefreshStatus::ActivityRows(*coverage,now,state==State::Ready&&!disabled):RefreshStatus::DisplayRows{};
         if(disabled&&disabledReason&&*disabledReason)rows.push_back({"Manual refresh",disabledReason,RefreshStatus::Tone::Warning});
         else if(!disabled&&state!=State::Working&&rows.empty())rows.push_back({"Manual refresh","Available"});
-        if(rows.empty())rows.push_back({"Details","Right-click status"});
-        SummaryTooltip(shortStatus,rows);
+        SummaryTooltip(shortStatus,rows,diagnostics());
     }
 
     if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(1))ImGui::OpenPopup("##refresh_diagnostics");
@@ -238,7 +241,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
             rows.push_back({"Retrieval age",coverage->oldest==coverage->newest?age:
                 Age(static_cast<std::time_t>(coverage->newest),now)+" - "+age});
         }else if(!coverage&&rows.empty())rows.push_back({source,stamp>0?Age(stamp,now):"Not retrieved"});
-        SummaryTooltip("Data freshness",rows);
+        SummaryTooltip("Data freshness",rows,diagnostics());
     }
     if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(1))ImGui::OpenPopup("##refresh_diagnostics");
     const auto display=ImGui::GetIO().DisplaySize;

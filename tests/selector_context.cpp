@@ -625,9 +625,9 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).w==base.w);
     assert(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg).w==child.w);
     WindowTransparencyPercent=0;
-    // Exercise both real shared footer overloads. Ordinary drawing and
-    // hover must never build advanced diagnostics. Hover evaluates only the
-    // compact summary; explicit right-click opens live advanced details.
+    // Exercise both real shared footer overloads. Ordinary drawing does
+    // not build diagnostics. Hover either indicator to obtain the compact
+    // summary and current page-specific details, with no click required.
     namespace RU=AlterEgo::RefreshUI;
     namespace RS=AlterEgo::RefreshStatus;
     int diagnosticBuilds=0,diagnosticValue=0,lastDiagnosticValue=0;
@@ -677,22 +677,24 @@ int case_selector_context(int, char**) {
         assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness&&activityBuilds==initialActivity);
         const auto point=timestampPoint,activityTarget=activityPoint;
         diagnosticValue=1;diagnosticFrame(point,multi);
-        assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness+1&&lastFreshnessValue==1);
+        assert(diagnosticBuilds==before+1&&lastDiagnosticValue==1&&freshnessBuilds==initialFreshness+1&&lastFreshnessValue==1);
         diagnosticValue=2;diagnosticFrame(point,multi);
-        assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness+2&&lastFreshnessValue==2);
+        assert(diagnosticBuilds==before+2&&lastDiagnosticValue==2&&freshnessBuilds==initialFreshness+2&&lastFreshnessValue==2);
         diagnosticValue=3;diagnosticFrame(activityTarget,multi);
-        assert(diagnosticBuilds==before&&activityBuilds==initialActivity+1&&lastActivityValue==3);
-        // Each of the two status indicators can open the same advanced popup.
+        assert(diagnosticBuilds==before+3&&lastDiagnosticValue==3&&activityBuilds==initialActivity+1&&lastActivityValue==3);
+        diagnosticFrame(outside,multi);
+        assert(diagnosticBuilds==before+3);
+        // Optional right-click still provides a scrollable view of the same details.
         for(const auto target:{point,activityTarget}){
             const int prior=diagnosticBuilds;
             diagnosticFrame(target,multi);
-            assert(diagnosticBuilds==prior&&!diagnosticsOpen);
+            assert(diagnosticBuilds==prior+1&&!diagnosticsOpen);
             diagnosticValue=4;diagnosticFrame(target,multi,true);
-            assert(diagnosticsOpen&&diagnosticBuilds==prior+1&&lastDiagnosticValue==4);
+            assert(diagnosticsOpen&&diagnosticBuilds==prior+2&&lastDiagnosticValue==4);
             diagnosticValue=5;diagnosticFrame(outside,multi);
-            assert(diagnosticsOpen&&diagnosticBuilds==prior+2&&lastDiagnosticValue==5);
+            assert(diagnosticsOpen&&diagnosticBuilds==prior+3&&lastDiagnosticValue==5);
             diagnosticFrame(outside,multi,false,true);
-            assert(!diagnosticsOpen&&diagnosticBuilds==prior+2);
+            assert(!diagnosticsOpen&&diagnosticBuilds==prior+3);
             diagnosticFrame(outside,multi);
         }
     }
