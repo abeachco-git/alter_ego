@@ -7,12 +7,28 @@
 #include <string>
 
 namespace AlterEgo::AchievementPresentation {
-// Raw authenticated evidence only. Defaults from the optimistic browser
-// projection are not observations of optional source fields.
+// Resolved presentation facts. Optional fields remain unknown except
+// for documented sparse full-account absence and positive local observations.
 struct Progress {
     std::optional<int> current,repeated;
     std::optional<bool> done,unlocked;
 };
+// Missing rows in a successful full account response represent unstarted
+// achievements, unlike absent fields in a present row or no snapshot.
+inline Progress ResolveProgress(bool fullSnapshot,const Progress* verified,const Progress* projected){
+    Progress out;
+    if(verified)out=*verified;
+    else if(fullSnapshot){out.done=false;out.current=0;out.repeated=0;}
+    if(projected){
+        if(projected->done&&(*projected->done||out.done.has_value()||projected->current.value_or(0)>0))
+            out.done=projected->done;
+        if(projected->current&&*projected->current>out.current.value_or(0))
+            out.current=projected->current;
+        if(projected->repeated&&*projected->repeated>out.repeated.value_or(0))
+            out.repeated=projected->repeated;
+    }
+    return out;
+}
 struct Points {
     bool applicable=true;
     std::optional<int64_t> earned,remaining,total;
@@ -159,6 +175,17 @@ inline BitState ObjectiveState(const AchievementDefinitions::Definition& d,
         return BitState::Unknown;
     }
     return ObjectiveState(false,listKnown);
+}
+inline BitState ResolvedObjectiveState(const AchievementDefinitions::Definition& d,const Progress& p,
+                                       bool reportedComplete,bool listKnown){
+    const bool zero=p.done.has_value()&&!*p.done&&p.current==0;
+    return ObjectiveState(d,p.done.value_or(false),reportedComplete,listKnown||zero);
+}
+inline std::optional<int> ObjectiveCount(const AchievementDefinitions::Definition& d,const Progress& p,int maximum){
+    if(maximum<=0)return std::nullopt;
+    if(p.done.value_or(false)&&!AchievementDefinitions::HasFlag(d,"Repeatable"))return maximum;
+    if(p.current)return std::clamp(*p.current,0,maximum);
+    return std::nullopt;
 }
 inline BitState TierState(const AchievementDefinitions::Definition& d,const Progress& p,int count){
     if(!AchievementDefinitions::HasFlag(d,"Repeatable")&&p.done.value_or(false))

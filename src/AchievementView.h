@@ -58,6 +58,35 @@ struct AchFrame {
     std::string activeEvent;
 };
 
+// One resolved account-progress interpretation for all presentation consumers.
+inline AchievementPresentation::Progress ResolvedAchievementProgress(const AchFrame& frame,uint32_t id){
+    using P=AlterEgo::Cache::AchievementProgress;
+    using Progress=AchievementPresentation::Progress;
+    Progress source,projection;
+    const Progress* verified=nullptr;
+    const Progress* projected=nullptr;
+    if(frame.verifiedProgress){
+        const auto it=frame.verifiedProgress->entries.find(id);
+        if(it!=frame.verifiedProgress->entries.end()){
+            const auto& p=it->second;source.done=p.done;
+            if(p.sourceFields){
+                if(*p.sourceFields&P::Current)source.current=p.current;
+                if(*p.sourceFields&P::Repeated)source.repeated=p.repeated;
+                if(*p.sourceFields&P::Unlocked)source.unlocked=p.unlocked;
+            }
+            verified=&source;
+        }
+    }
+    if(frame.progress){
+        const auto it=frame.progress->find(id);
+        if(it!=frame.progress->end()){
+            const auto& p=it->second;
+            projection.done=p.done;projection.current=p.current;projection.repeated=p.repeated;
+            projected=&projection;
+        }
+    }
+    return AchievementPresentation::ResolveProgress(frame.verifiedProgress&&frame.verifiedProgress->fetchedAt>0,verified,projected);
+}
 // Render-thread-owned controls; preference persistence and navigation remain
 // with the application coordinator. Render scopes borrow these references.
 struct State {

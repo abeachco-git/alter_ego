@@ -18,7 +18,7 @@ Currency artwork admission fixtures cover absent/reset artwork, loaded and pendi
 
 Development build identity: the Windows workflow verifies the linked RT_VERSION resource against the product version and Actions run number, attempt, run ID and commit SHA. Local builds use build/attempt/run 0 and an available Git commit (marked if dirty or status unknown). Nexus update version remains independent. In game, open Nexus addon options and compare the Build information section with DLL Properties > Details and the CI run.
 
-Achievement presentation in `refresh.achievement_names` covers fixed all-objective completion with omitted/empty bits, partial and missing evidence, completed subset objectives, repeatable/recurring safeguards and tier state. Live acceptance covers the shared header and compact disclosures.
+Achievement presentation in `refresh.achievement_names` covers sparse verified account absence versus missing fields/no snapshot, unstarted AP and tiers, count-only objectives, single-objective counts, category totals, positive projected progress and fixed all-objective completion with omitted/empty bits, partial and missing evidence, completed subset objectives, repeatable/recurring safeguards and tier state. Live acceptance covers the shared header and compact disclosures.
 
 Verified achievement source retention in native_inventory checks absent versus explicitly zero/false/empty progress fields, request-start ordering, round-trip through the verified repository, and isolation from the UI progress projection.
 

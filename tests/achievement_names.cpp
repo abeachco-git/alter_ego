@@ -223,6 +223,36 @@ int case_achievement_names(int,char**) {
     finished.done=false;finished.current=2;
     assert(AP::TierState(all,finished,2)==AP::BitState::Complete);
     assert(AP::TierState(all,finished,4)==AP::BitState::Incomplete);
+    {
+        // Sparse full-account data must not turn known zeroes into unknowns.
+        const auto unstarted=AP::ResolveProgress(true,nullptr,nullptr);
+        assert(unstarted.done==false&&unstarted.current==0&&unstarted.repeated==0&&!unstarted.unlocked);
+        const auto noSnapshot=AP::ResolveProgress(false,nullptr,nullptr);
+        assert(!noSnapshot.done&&!noSnapshot.current);
+        AP::Progress projection;projection.done=false;projection.current=0;
+        assert(!AP::ResolveProgress(false,nullptr,&projection).current);
+        AP::Progress sparseRow;sparseRow.done=false;
+        assert(!AP::ResolveProgress(true,&sparseRow,&projection).current);
+        auto fish=all;fish.bits.clear();fish.max_count=25;fish.total_ap=7;
+        fish.tiers=std::vector<Tier>{{1,1},{5,1},{10,2},{25,3}};
+        assert(AP::ObjectiveCount(fish,unstarted,25)==0);
+        assert(AP::Calculate(fish,unstarted).earned==0&&AP::Calculate(fish,unstarted).remaining==7);
+        for(const auto& tier:*fish.tiers)assert(AP::TierState(fish,unstarted,tier.count)==AP::BitState::Incomplete);
+        auto bee=fish;bee.max_count=1;bee.total_ap=3;bee.tiers=std::vector<Tier>{{1,3}};
+        assert(AP::ObjectiveCount(bee,unstarted,1)==0&&AP::Calculate(bee,unstarted).remaining==3);
+        auto skimming=fish;skimming.max_count=20;skimming.total_ap=2;skimming.tiers=std::vector<Tier>{{1,1},{20,1}};
+        AP::Progress partialProgress;partialProgress.done=false;partialProgress.current=3;
+        const auto observed=AP::ResolveProgress(true,&partialProgress,&projection);
+        assert(AP::ObjectiveCount(skimming,observed,20)==3&&AP::Calculate(skimming,observed).remaining==1);
+        assert(AP::ResolvedObjectiveState(all,unstarted,false,false)==AP::BitState::Incomplete);
+        assert(AP::ResolvedObjectiveState(all,noSnapshot,false,false)==AP::BitState::Unknown);
+        assert(AP::Matches(AP::Incomplete|AP::RemainingAP,&fish,unstarted,false,true));
+        AP::CategoryPoints zeroCategory;zeroCategory.Add(&fish,unstarted);zeroCategory.Add(&bee,unstarted);
+        assert(zeroCategory.unknown==0&&zeroCategory.remaining==10);
+        projection.current=4;projection.done=true;
+        const auto optimistic=AP::ResolveProgress(true,&partialProgress,&projection);
+        assert(optimistic.current==4&&optimistic.done==true);
+    }
     using namespace AlterEgo::ArtworkRequest;
     assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));
     assert(AchievementKey(42)!=(0x40000000u|42)&&MiniatureKey(42)!=(0x40000000u|42));

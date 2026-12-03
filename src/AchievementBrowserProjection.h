@@ -18,6 +18,7 @@ struct BrowserGroup {
 class BrowserTreeProjection {
     std::shared_ptr<const AchGroupsFrame> groups_;
     std::shared_ptr<const std::unordered_map<uint32_t,AchProgress>> progress_;
+    std::shared_ptr<const Cache::AchievementSnapshot> verified_;
     uint64_t visit_=0,groupsRevision_=0,progressRevision_=0;
     bool hide_=false;
     std::vector<uint32_t> main_,daily_;
@@ -29,8 +30,8 @@ class BrowserTreeProjection {
         if(cat!=frame.groups->categories.end()){
             stats.total=static_cast<int>(cat->second.achievements.size());
             for(auto aid:cat->second.achievements){
-                const auto p=frame.progress->find(aid);
-                if(p!=frame.progress->end()){stats.hasAny=true;if(p->second.done)++stats.done;}
+                const auto p=ResolvedAchievementProgress(frame,aid);
+                if(p.done){stats.hasAny=true;if(*p.done)++stats.done;}
             }
         }
         stats_.emplace(id,stats);return stats;
@@ -43,10 +44,10 @@ public:
         const auto it=stats_.find(id);return it==stats_.end()?CategoryStats{}:it->second;
     }
     bool Update(const AchFrame& frame,uint64_t visit,bool hide){
-        if(groups_==frame.groups&&progress_==frame.progress&&visit_==visit&&groupsRevision_==frame.groupsRevision&&
+        if(groups_==frame.groups&&progress_==frame.progress&&verified_==frame.verifiedProgress&&visit_==visit&&groupsRevision_==frame.groupsRevision&&
            progressRevision_==frame.progressRevision&&hide_==hide&&main_==frame.activeMain&&daily_==frame.activeDaily)return false;
         BrowserTreeProjection next;
-        next.groups_=frame.groups;next.progress_=frame.progress;next.visit_=visit;
+        next.groups_=frame.groups;next.progress_=frame.progress;next.verified_=frame.verifiedProgress;next.visit_=visit;
         next.groupsRevision_=frame.groupsRevision;next.progressRevision_=frame.progressRevision;
         next.hide_=hide;next.main_=frame.activeMain;next.daily_=frame.activeDaily;
         const auto visible=[&](uint32_t id){
@@ -98,8 +99,7 @@ public:
         std::vector<uint32_t> next;
         const auto cat=frame.groups->categories.find(category);
         if(cat!=frame.groups->categories.end())for(auto id:cat->second.achievements){
-            const auto p=frame.progress->find(id);
-            if(hide&&p!=frame.progress->end()&&p->second.done)continue;
+            if(hide&&ResolvedAchievementProgress(frame,id).done.value_or(false))continue;
             if(matches(filters,frame,id))next.push_back(id);
         }
         source_={};source_.catalog=frame.catalog;source_.groups=frame.groups;source_.progress=frame.progress;
