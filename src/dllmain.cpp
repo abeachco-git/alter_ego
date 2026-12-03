@@ -4476,8 +4476,15 @@ void AddonRender() {
         AlterEgo::Navigation::VisiblePageVisit& visit;
         int page=-1;
         bool entered=false;
-        void Observe(int p){page=p;entered=visit.Observe(p);}
-        ~MainPageFrame(){if(!g_WindowVisible||page!=StatisticsPage)g_StatisticsPage.Reset();visit.EndFrame(g_WindowVisible);}
+        void Observe(int p){
+            page=p;entered=visit.Observe(p);
+            if(entered&&(p==3||p==6))ResetCompletionMeasurements();
+        }
+        ~MainPageFrame(){
+            if(!g_WindowVisible||page!=StatisticsPage)g_StatisticsPage.Reset();
+            if(!g_WindowVisible||(page!=3&&page!=6))ResetCompletionMeasurements();
+            visit.EndFrame(g_WindowVisible);
+        }
     } pageFrame{mainPageVisit};
     g_AchBrowserRendered=false;
     struct AchievementDemandFrameEnd{

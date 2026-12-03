@@ -18,4 +18,12 @@ inline MeasurementKey CurrentMeasurementKey(uint64_t contentRevision=0){
         style.ItemInnerSpacing.x,style.ItemInnerSpacing.y,style.CellPadding.x,style.CellPadding.y};
     return key;
 }
+// Raw CalcTextSize depends on the effective font, not card padding or
+// item spacing. Ignore those style inputs for text-only measurements; the
+// caller recomputes padding, minimum widths, packing and clipping live.
+inline ImVec2 MeasureIntrinsicText(TextMeasurementCache<ImVec2>& cache,const char* text){
+    auto key=CurrentMeasurementKey();
+    for(size_t i=6;i<key.metrics.size();++i)key.metrics[i]=0.f;
+    return cache.Get(key,text,[&]{return ImGui::CalcTextSize(text);});
+}
 }

@@ -1072,6 +1072,34 @@ INSERT INTO character_identity_pending VALUES('A',1);
         layout.metrics[10]=8;widths.Get(layout,measure);assert(measures==5);
         ++layout.contentRevision;widths.Get(layout,measure);assert(measures==6);
         widths.Reset();widths.Get(layout,measure);assert(measures==7);
+        // Completion text uses exact content, not objective IDs or timestamps.
+        // Changed progress, category, reward, date and title measure immediately;
+        // identical labels remain reusable regardless of completion visibility.
+        UI::TextMeasurementCache<int,8> completionText;
+        int textMeasures=0;
+        const auto widthFor=[&](std::string_view text){
+            return completionText.Get(layout,text,[&]{++textMeasures;return static_cast<int>(text.size());});
+        };
+        for(int frame=0;frame<120;++frame){
+            assert(widthFor("PvE")==3);
+            assert(widthFor("+10")==3);
+            assert(widthFor("9/10")==4);
+        }
+        assert(textMeasures==3);
+        assert(widthFor("10/10")==5&&textMeasures==4);
+        assert(widthFor("WvW")==3&&textMeasures==5);
+        assert(widthFor("+100")==4&&textMeasures==6);
+        assert(widthFor(" - Mon")==6&&textMeasures==7);
+        assert(widthFor(" - Tue")==6&&textMeasures==8);
+        assert(widthFor("New objective")==13&&textMeasures==9);
+        assert(widthFor("New objective")==13&&textMeasures==10); // bounded overflow
+        assert(widthFor("PvE")==3&&textMeasures==10);
+        layout.metrics[0]=20;
+        assert(widthFor("PvE")==3&&textMeasures==11);
+        ++layout.contentRevision;
+        assert(widthFor("PvE")==3&&textMeasures==12);
+        completionText.Reset();
+        assert(widthFor("PvE")==3&&textMeasures==13);
         // Live footer samples are independent of the visit-only projection.
         F::SampleCache<S::FooterKey,int> footer;S::FooterKey footerKey;
         footerKey.second=100;footerKey.ready=true;footerKey.automatic=true;

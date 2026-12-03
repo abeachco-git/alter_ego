@@ -34,6 +34,8 @@ void RenderVault();
 // Render-thread view transition only; no HTTP, no cancellation of in-flight work.
 void EndVaultViewDemand();
 void RenderClears();
+// Render-thread intrinsic metrics only; no completion/freshness state.
+void ResetCompletionMeasurements();
 void SyncCompletionAccountCaches();
 void RenderVaultStatusRow();
 void RenderClearsStatusRow();

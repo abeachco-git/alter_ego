@@ -30,6 +30,7 @@
 #include "HttpClient.h"
 #include "AddonShared.h"
 #include "UIControls.h"
+#include "UIContentMeasurementImGui.h"
 #include "Clears.h"
 #include "ClearsRotation.h"
 #include "StrikeDisplayName.h"
@@ -1413,6 +1414,15 @@ static ImU32 BountyDateColor(const std::string& date,
     return AlterEgo::CompletionTheme::kBountyFuture;
 }
 
+// One bounded, render-thread text cache for the current visible completion
+// page. Actual strings are the content keys; completion data is never cached.
+// The main page lifecycle resets it on entering/leaving Clears or Vault.
+static AlterEgo::UI::TextMeasurementCache<ImVec2> g_CompletionTextMeasurements;
+void ResetCompletionMeasurements(){g_CompletionTextMeasurements.Reset();}
+static ImVec2 MeasureCompletionText(const char* text){
+    return AlterEgo::UI::MeasureIntrinsicText(g_CompletionTextMeasurements,text);
+}
+
 // Shared clear-cell paint: geometry and exact entity actions remain caller-owned.
 static void DrawClearCell(ImDrawList* dl,ImVec2 a,ImVec2 b,const std::string& title,
                           bool verified,bool done,bool secondary,float rounding,float markRadius,
@@ -1425,14 +1435,14 @@ static void DrawClearCell(ImDrawList* dl,ImVec2 a,ImVec2 b,const std::string& ti
     CT::DrawCompleteMark(dl,ImVec2(a.x+8.0f*scale,y),complete,markRadius);
     if(!verified)dl->AddText(ImVec2(a.x+4.0f*scale,textY),CT::kUnknownText,"?");
     const float x=a.x+19.0f*scale;
-    const float metaW=metadata.empty()?0.0f:ImGui::CalcTextSize(metadata.c_str()).x+9.0f*scale;
+    const float metaW=metadata.empty()?0.0f:MeasureCompletionText(metadata.c_str()).x+9.0f*scale;
     const bool showMeta=metaW>0&&b.x-x>=metaW+20.0f*scale;
     if(showMeta)dl->AddText(ImVec2(b.x-metaW+3.0f*scale,textY),CT::kMetaText,metadata.c_str());
     dl->PushClipRect(ImVec2(x,a.y),ImVec2(std::max(x,b.x-(showMeta?metaW:0.0f)),b.y),true);
     dl->AddText(ImVec2(x,textY),verified?CT::Text(complete,secondary):CT::kUnknownText,title.c_str());
     if(!date.empty()){
         const std::string suffix=" - "+date;
-        dl->AddText(ImVec2(x+ImGui::CalcTextSize(title.c_str()).x,textY),BountyDateColor(date,dailyCompleted),suffix.c_str());
+        dl->AddText(ImVec2(x+MeasureCompletionText(title.c_str()).x,textY),BountyDateColor(date,dailyCompleted),suffix.c_str());
     }
     dl->PopClipRect();
 }
@@ -1543,15 +1553,15 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
     const float pad = 7.0f * scale, xgap = 6.0f * scale, ygap = 5.0f * scale;
     const float cardHeight = 27.0f * scale, chipGap = 3.0f * scale;
     const float chipHeight = 20.0f * scale;
-    const float chipWidth = std::max(ImGui::CalcTextSize("T4").x,
-                                     ImGui::CalcTextSize("100").x) + 19.0f * scale;
+    const float chipWidth = std::max(MeasureCompletionText("T4").x,
+                                     MeasureCompletionText("100").x) + 19.0f * scale;
     const char* recLabel=mode==SL::Mode::Narrow?"Recommended":"Rec";
     std::vector<FractalCardLayout::Card> measures;
     for (size_t i = 0; i < cards.size(); ++i) {
         const auto& card = cards[i];
         const int slots = card.recommended ? 3 : 4;
         const char* label = card.recommended ? recLabel : card.title.c_str();
-        const float minimum = ImGui::CalcTextSize(label).x + 23.0f * scale
+        const float minimum = MeasureCompletionText(label).x + 23.0f * scale
             + slots * chipWidth + (slots - 1) * chipGap;
         measures.push_back({i, minimum, card.recommended,
             !hideComplete || !FractalCardComplete(card, fetched)});
@@ -1751,14 +1761,14 @@ static void RenderWingBanner(const std::string& wingShortName,const std::string&
     const float scale=ImGui::GetFontSize()/13.0f,pad=6.0f*scale,gap=4.0f*scale;
     const float rowH=std::max(20.0f*scale,ImGui::GetTextLineHeight()+4.0f*scale),iconSize=16.0f*scale;
     const std::string fraction=fetched?std::to_string(doneCount)+" / "+std::to_string(totalCount):"Unverified";
-    const float fractionW=ImGui::CalcTextSize(fraction.c_str()).x;
+    const float fractionW=MeasureCompletionText(fraction.c_str()).x;
     const int modifiers=int(isEmboldened)+int(isCallOfTheMists);
-    const float gutter=ImGui::CalcTextSize(wingShortName.c_str()).x+gap+modifiers*(iconSize+gap)+gap;
+    const float gutter=MeasureCompletionText(wingShortName.c_str()).x+gap+modifiers*(iconSize+gap)+gap;
     std::vector<SL::Card> measures;
     for(size_t i=0;i<chips.size();++i){
         const auto& c=chips[i];
         const auto label=c.label+(c.bountyDate.empty()?"":" - "+c.bountyDate);
-        float minimum=ImGui::CalcTextSize(label.c_str()).x+24.0f*scale;
+        float minimum=MeasureCompletionText(label.c_str()).x+24.0f*scale;
         measures.push_back({i,minimum,false,true});
     }
     const float inner=std::max(1.0f,width-2*pad);
@@ -1773,7 +1783,7 @@ static void RenderWingBanner(const std::string& wingShortName,const std::string&
     const bool complete=fetched&&totalCount>0&&doneCount==totalCount;
     const float y=origin.y+pad,textY=y+(rowH-ImGui::GetTextLineHeight())*.5f;
     const float fractionX=std::max(origin.x+pad,end.x-pad-fractionW);
-    const float iconStart=compact?origin.x+pad+ImGui::CalcTextSize(wingShortName.c_str()).x+gap:
+    const float iconStart=compact?origin.x+pad+MeasureCompletionText(wingShortName.c_str()).x+gap:
         std::max(origin.x+pad,fractionX-gap-modifiers*(iconSize+gap));
     const float labelEnd=compact?iconStart:iconStart-gap;
     const std::string title=compact?wingShortName:wingShortName+"  "+wingFullName;
@@ -1854,6 +1864,7 @@ static AlterEgo::VaultAssist::Options VaultOptions(const VaultObjective& obj) {
 struct VaultRowMetrics {
     float scale, height, tagWidth, pillWidth, progressWidth;
     bool done;
+    ImVec2 tagSize,pillSize,progressSize;
     std::string pill,progress;
 };
 static VaultRowMetrics MeasureVaultRow(const VaultObjective& obj){
@@ -1861,12 +1872,17 @@ static VaultRowMetrics MeasureVaultRow(const VaultObjective& obj){
     m.scale=ImGui::GetFontSize()/13.f;
     m.height=std::max(26.f*m.scale,ImGui::GetTextLineHeight()+8.f*m.scale);
     m.done=obj.claimed||obj.isDone();
-    m.tagWidth=obj.track.empty()?0.f:ImGui::CalcTextSize(obj.track.c_str()).x+8.f*m.scale;
+    if(!obj.track.empty()){
+        m.tagSize=MeasureCompletionText(obj.track.c_str());
+        m.tagWidth=m.tagSize.x+8.f*m.scale;
+    }
     m.pill="+"+std::to_string(obj.acclaim);
-    m.pillWidth=ImGui::CalcTextSize(m.pill.c_str()).x+10.f*m.scale;
+    m.pillSize=MeasureCompletionText(m.pill.c_str());
+    m.pillWidth=m.pillSize.x+10.f*m.scale;
     if(!m.done&&obj.progress_complete>1){
         m.progress=std::to_string(obj.progress_current)+"/"+std::to_string(obj.progress_complete);
-        m.progressWidth=ImGui::CalcTextSize(m.progress.c_str()).x+6.f*m.scale;
+        m.progressSize=MeasureCompletionText(m.progress.c_str());
+        m.progressWidth=m.progressSize.x+6.f*m.scale;
     }
     return m;
 }
@@ -1894,7 +1910,7 @@ static void RenderVaultObjectiveRow(const VaultObjective& obj,float width,const 
     // Fixed gutter for the completion check: labels do not jump.
     float tagX = cmin.x + 20.0f*scale;
     if (!obj.track.empty()) {
-        ImVec2 tagSz = ImGui::CalcTextSize(obj.track.c_str());
+        const ImVec2 tagSz = metrics.tagSize;
         dl->AddText(ImVec2(tagX, midY - tagSz.y * 0.5f),
                     done ? IM_COL32(122, 146, 125, 230) : VaultTrackColor(obj.track),
                     obj.track.c_str());
@@ -1903,7 +1919,7 @@ static void RenderVaultObjectiveRow(const VaultObjective& obj,float width,const 
 
     // Acclaim pill (right-aligned)
     const char* pill=metrics.pill.c_str();
-    ImVec2 pillSz=ImGui::CalcTextSize(pill);
+    const ImVec2 pillSz=metrics.pillSize;
     float pillPadX=5.0f*scale,pillPadY=2.0f*scale;
     float pillW=metrics.pillWidth;
     float pillH = pillSz.y + pillPadY * 2;
@@ -1939,7 +1955,7 @@ static void RenderVaultObjectiveRow(const VaultObjective& obj,float width,const 
     AlterEgo::UI::DrawEllipsizedText(dl,ImVec2(titleX,midY-line*.5f),
         ImVec2(titleClipEnd,midY+line*.5f),titleCol,obj.title);
     if(!metrics.progress.empty()){
-        const auto pSz=ImGui::CalcTextSize(metrics.progress.c_str());
+        const auto pSz=metrics.progressSize;
         if(titleEndX-pSz.x>=titleX)
             dl->AddText(ImVec2(titleEndX-pSz.x,midY-pSz.y*.5f),IM_COL32(150,142,120,230),metrics.progress.c_str());
     }
@@ -2406,12 +2422,12 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
     std::vector<SL::Card> cards;
     for(size_t i=0;i<tiles.size();++i){
         const auto& tile=tiles[i];
-        float minimum=ImGui::CalcTextSize(tile.name.c_str()).x+2*pad;
-        if(!tile.metadata.empty())minimum+=gap+ImGui::CalcTextSize(tile.metadata.c_str()).x;
+        float minimum=MeasureCompletionText(tile.name.c_str()).x+2*pad;
+        if(!tile.metadata.empty())minimum+=gap+MeasureCompletionText(tile.metadata.c_str()).x;
         // Prefer at least two chips beside the title; remaining chips may
         // wrap. A single recommended scale keeps its natural width.
         for(size_t j=0;j<std::min<size_t>(2,tile.chips.size());++j)
-            minimum+=gap+ImGui::CalcTextSize(tile.chips[j].c_str()).x+2*pad;
+            minimum+=gap+MeasureCompletionText(tile.chips[j].c_str()).x+2*pad;
         cards.push_back({i,minimum,false,true});
     }
     const auto layout=SL::Pack(cards,width,gap,SL::Limit(mode,maxColumns));
@@ -2421,11 +2437,11 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
     for(const auto& item:layout.cards){
         const auto& tile=tiles[item.index];
         const float inner=std::max(1.0f,item.width-2*pad);
-        const float nameW=ImGui::CalcTextSize(tile.name.c_str()).x;
-        const float metaW=tile.metadata.empty()?0.0f:ImGui::CalcTextSize(tile.metadata.c_str()).x+gap;
+        const float nameW=MeasureCompletionText(tile.name.c_str()).x;
+        const float metaW=tile.metadata.empty()?0.0f:MeasureCompletionText(tile.metadata.c_str()).x+gap;
         std::vector<SL::Card> chipMeasures;
         for(size_t j=0;j<tile.chips.size();++j)
-            chipMeasures.push_back({j,ImGui::CalcTextSize(tile.chips[j].c_str()).x+2*pad,true,true});
+            chipMeasures.push_back({j,MeasureCompletionText(tile.chips[j].c_str()).x+2*pad,true,true});
         const float reserved=std::min(inner,nameW+metaW+(tile.chips.empty()?0.f:gap));
         auto cp=SL::Pack(chipMeasures,inner,gap,0,true,reserved);
         float firstChip=inner;
@@ -2461,7 +2477,7 @@ static void RenderForecastTiles(const char* id,const std::vector<ForecastTile>& 
             draw->AddRectFilled(cmin,cmax,CT::kForecastChip,2.0f);
             const auto& text=tile.chips[chip.index];
             draw->PushClipRect(cmin,cmax,true);
-            draw->AddText(ImVec2(cmin.x+std::max(0.0f,(chip.width-ImGui::CalcTextSize(text.c_str()).x)*.5f),cmin.y+(chipH-line)*.5f),CT::kAvailableText,text.c_str());
+            draw->AddText(ImVec2(cmin.x+std::max(0.0f,(chip.width-MeasureCompletionText(text.c_str()).x)*.5f),cmin.y+(chipH-line)*.5f),CT::kAvailableText,text.c_str());
             draw->PopClipRect();
         }
         draw->PopClipRect();
@@ -2517,7 +2533,7 @@ static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode
         rec.push_back({name,tier,"Recommended - "+name+"\n"+tier+" scale "+scale+"\nSpecific scale required; unverified forecast",{scale}});
     }
     const char* recLabel=mode==SL::Mode::Narrow?"Recommended":"Rec";
-    const float gutter=std::max(ImGui::CalcTextSize("Daily").x,ImGui::CalcTextSize(recLabel).x)+8.f*ImGui::GetFontSize()/13.f;
+    const float gutter=std::max(MeasureCompletionText("Daily").x,MeasureCompletionText(recLabel).x)+8.f*ImGui::GetFontSize()/13.f;
     RenderForecastTiles("daily",daily,mode,3,pad,"Daily",gutter);
     RenderForecastTiles("rec",rec,mode,3,pad,recLabel,gutter);
     });
@@ -2732,7 +2748,7 @@ static void RenderDailyBountySection(const std::string& dailyResetStr, const std
             if(name.rfind("Raid Bounty: ",0)==0)name=name.substr(13);
             if(BountyBossToWing(name))name=AlterEgo::RaidEncounterCatalog::Display(name);
             else if(auto strike=BountyToStrikeName(name);!strike.empty())name=AlterEgo::StrikeDisplayName(strike);
-            minBounty=std::max(minBounty,ImGui::CalcTextSize(name.c_str()).x+55.0f*ImGui::GetFontSize()/13.0f);
+            minBounty=std::max(minBounty,MeasureCompletionText(name.c_str()).x+55.0f*ImGui::GetFontSize()/13.0f);
         }
         const int bountyColumns=SL::Columns(g_ClearLayouts[1],availW,minBounty,gapBnty,4);
         float halfWBnty = std::max(1.0f,(availW-gapBnty*(bountyColumns-1))/bountyColumns);
@@ -2821,8 +2837,8 @@ static void RenderWeeklyStrikeSection(const std::string& weeklyResetStr, const C
             if(g_ClearsHideComplete&&strikesVerified&&i<weeklyStrikes.bitDone.size()&&weeklyStrikes.bitDone[i])continue;
             const auto& name=weeklyStrikes.bitNames[i];
             const auto date=UpcomingBountyLabel(ClearsRotation::Normalize(name)=="guardiansglade"?"Kela":name,dailyBounties,utcNow,weeklyEndUtc,bountyVerified);
-            minStrike=std::max(minStrike,ImGui::CalcTextSize(AlterEgo::StrikeDisplayName(name).c_str()).x+
-                (date.empty()?0.0f:ImGui::CalcTextSize((" - "+date).c_str()).x)+30.0f);
+            minStrike=std::max(minStrike,MeasureCompletionText(AlterEgo::StrikeDisplayName(name).c_str()).x+
+                (date.empty()?0.0f:MeasureCompletionText((" - "+date).c_str()).x)+30.0f);
         }
         const int strikeColumns=SL::Columns(g_ClearLayouts[2],gridWidth,minStrike,strikeGap,3);
         const float strikeWidth=std::max(1.f,(gridWidth-strikeGap*(strikeColumns-1))/strikeColumns);
