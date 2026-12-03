@@ -625,42 +625,76 @@ int case_selector_context(int, char**) {
     assert(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).w==base.w);
     assert(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg).w==child.w);
     WindowTransparencyPercent=0;
-    // Exercise the real shared footer. Detailed text must not be evaluated
-    // during ordinary drawing, and hovering uses the current frame's data.
+    // Exercise both real shared footer overloads. Ordinary drawing and
+    // hover must never build advanced diagnostics. Hover evaluates only the
+    // compact summary; explicit right-click opens live advanced details.
     namespace RU=AlterEgo::RefreshUI;
     namespace RS=AlterEgo::RefreshStatus;
     int diagnosticBuilds=0,diagnosticValue=0,lastDiagnosticValue=0;
-    ImVec2 timestampPoint;
-    const auto diagnosticFrame=[&](ImVec2 mouse,bool multi){
-        io.MousePos=mouse;io.MouseDown[0]=io.MouseDown[1]=false;io.MouseWheel=0;
+    int freshnessBuilds=0,activityBuilds=0,lastFreshnessValue=0,lastActivityValue=0;
+    ImVec2 timestampPoint,activityPoint;
+    bool diagnosticsOpen=false;
+    const auto diagnosticFrame=[&](ImVec2 mouse,bool multi,bool right=false,bool dismiss=false){
+        io.MousePos=mouse;io.MouseDown[0]=false;io.MouseDown[1]=right;io.MouseWheel=0;
         io.DeltaTime=1.f/60.f;ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(420,150));
         ImGui::Begin("Deferred refresh diagnostics test",nullptr,ImGuiWindowFlags_NoSavedSettings);
+        if(dismiss)ImGui::ClosePopupToLevel(0,true);
+        const auto start=ImGui::GetCursorScreenPos();
+        const auto buttonWidth=ImGui::CalcTextSize("Refresh").x+2.f*ImGui::GetStyle().FramePadding.x;
+        activityPoint=ImVec2(start.x+buttonWidth+9.f+ImGui::CalcTextSize("Ready").x*.5f,
+                             start.y+ActionButtonHeight()*.5f);
         const auto build=[&]{
             ++diagnosticBuilds;lastDiagnosticValue=diagnosticValue;
             return std::string("Page-specific diagnostic ")+std::to_string(diagnosticValue);
         };
+        const auto freshness=[&]{
+            ++freshnessBuilds;lastFreshnessValue=diagnosticValue;
+            return RS::DisplayRows{{"Freshness",std::to_string(diagnosticValue)}};
+        };
+        const auto activity=[&]{
+            ++activityBuilds;lastActivityValue=diagnosticValue;
+            return RS::DisplayRows{{"Activity",std::to_string(diagnosticValue)}};
+        };
         RS::Scope scope;scope.success=100;scope.fresh=true;scope.automatic=true;
         RS::Aggregate aggregate;aggregate.Add(scope,110);
         if(multi)RU::Row("deferred",aggregate,"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
-            nullptr,nullptr,nullptr,false,nullptr,RU::LazyDetail::From(build));
+            nullptr,nullptr,nullptr,false,nullptr,RU::LazyDetail::From(build),
+            RU::LazyRows::From(freshness),RU::LazyRows::From(activity));
         else RU::Row("deferred",std::time_t(100),"test",RU::State::Ready,{},false,nullptr,nullptr,true,110,
-            nullptr,nullptr,nullptr,false,nullptr,nullptr,RU::LazyDetail::From(build));
+            nullptr,nullptr,nullptr,false,nullptr,nullptr,RU::LazyDetail::From(build),
+            RU::LazyRows::From(freshness),nullptr,RU::LazyRows::From(activity));
         const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
         timestampPoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+        ImGui::PushID("deferred");
+        diagnosticsOpen=ImGui::IsPopupOpen("##refresh_diagnostics");
+        ImGui::PopID();
         ImGui::End();ImGui::Render();
     };
     for(bool multi:{true,false}){
-        const int before=diagnosticBuilds;
+        const int before=diagnosticBuilds,initialFreshness=freshnessBuilds,initialActivity=activityBuilds;
         for(int frame=0;frame<120;++frame)diagnosticFrame(outside,multi);
-        assert(diagnosticBuilds==before);
-        const auto point=timestampPoint;
+        assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness&&activityBuilds==initialActivity);
+        const auto point=timestampPoint,activityTarget=activityPoint;
         diagnosticValue=1;diagnosticFrame(point,multi);
-        assert(diagnosticBuilds==before+1&&lastDiagnosticValue==1);
+        assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness+1&&lastFreshnessValue==1);
         diagnosticValue=2;diagnosticFrame(point,multi);
-        assert(diagnosticBuilds==before+2&&lastDiagnosticValue==2);
-        diagnosticFrame(outside,multi);
-        assert(diagnosticBuilds==before+2);
+        assert(diagnosticBuilds==before&&freshnessBuilds==initialFreshness+2&&lastFreshnessValue==2);
+        diagnosticValue=3;diagnosticFrame(activityTarget,multi);
+        assert(diagnosticBuilds==before&&activityBuilds==initialActivity+1&&lastActivityValue==3);
+        // Each of the two status indicators can open the same advanced popup.
+        for(const auto target:{point,activityTarget}){
+            const int prior=diagnosticBuilds;
+            diagnosticFrame(target,multi);
+            assert(diagnosticBuilds==prior&&!diagnosticsOpen);
+            diagnosticValue=4;diagnosticFrame(target,multi,true);
+            assert(diagnosticsOpen&&diagnosticBuilds==prior+1&&lastDiagnosticValue==4);
+            diagnosticValue=5;diagnosticFrame(outside,multi);
+            assert(diagnosticsOpen&&diagnosticBuilds==prior+2&&lastDiagnosticValue==5);
+            diagnosticFrame(outside,multi,false,true);
+            assert(!diagnosticsOpen&&diagnosticBuilds==prior+2);
+            diagnosticFrame(outside,multi);
+        }
     }
     // Native disclosure target and independent heading context, stable
     // across expansion and font changes.
