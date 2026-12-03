@@ -461,7 +461,15 @@ jobs:
             # Orphan staged uploads are never the committed pair. Remove them
             # only after recovery has established both canonical names.
             snapshot=$(assets)
-            while IFS=          rollback() {
+            while IFS=$'\t' read -r name id; do
+              if [[ "$name" =~ ^public-seed-(full|standard)\.zip\.staged-[0-9]+-[0-9]+$ ]]; then
+                delete_asset "$id"
+              fi
+            done <<< "$snapshot"
+          }
+          recover_interrupted
+          declare -A previous staged
+          rollback() {
             status=$?
             if (( status != 0 )); then
               set +e
@@ -513,70 +521,6 @@ jobs:
           done
           payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
           api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
-          # Do not remove any previous valid assets until BOTH public URLs
-          # independently serve the expected, internally verified ZIP bytes.
-          trap - EXIT INT TERM
-          for profile in full standard; do
-            if [[ -n "${previous[$profile]}" ]]; then
-              delete_asset "${previous[$profile]}" || echo "::warning::Previous asset retained for $profile"
-            fi
-          done
-          api "$base/releases/$release_id" | jq -e '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]} | select(.draft == false)'
-\t' read -r name id; do
-              if [[ "$name" =~ ^public-seed-(full|standard)\.zip\.staged-[0-9]+-[0-9]+$ ]]; then
-                delete_asset "$id"
-              fi
-            done <<< "$snapshot"
-          }
-          recover_interrupted
-          declare -A previous staged
-          rollback() {
-            status=$?
-            if (( status != 0 )); then
-              set +e
-              for profile in full standard; do
-                name="public-seed-$profile.zip"
-                if [[ -n "${staged[$profile]:-}" ]]; then
-                  rename_asset "${staged[$profile]}" "$name.staged-$suffix"
-                fi
-                if [[ -n "${previous[$profile]:-}" ]]; then
-                  rename_asset "${previous[$profile]}" "$name"
-                fi
-              done
-            fi
-          }
-          trap rollback EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-          for profile in full standard; do
-            name="public-seed-$profile.zip"
-            stage="$name.staged-$suffix"
-            cp "packages/$name" "packages/$stage"
-            staged[$profile]=$(curl --fail-with-body --silent --show-error --request POST \
-              --header "Authorization: Bearer $GH_TOKEN" \
-              --header 'Accept: application/vnd.github+json' \
-              --header 'Content-Type: application/zip' \
-              --data-binary "@packages/$stage" \
-              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$stage" | jq -er '.id')
-            test -n "${staged[$profile]}"
-            # Confirm the server's recorded size and digest before renaming.
-            expected="sha256:$(sha256sum "packages/$name" | cut -d' ' -f1)"
-            api "$base/releases/assets/${staged[$profile]}" | jq -e --arg digest "$expected" --argjson size "$(stat -c%s "packages/$name")" '.state == "uploaded" and .digest == $digest and .size == $size'
-            previous[$profile]=$(asset_id "$name")
-          done
-          for profile in full standard; do
-            name="public-seed-$profile.zip"
-            if [[ -n "${previous[$profile]}" ]]; then
-              rename_asset "${previous[$profile]}" "$name.previous-$suffix"
-            fi
-            rename_asset "${staged[$profile]}" "$name"
-          done
-          payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
-          api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
-          for profile in full standard; do
-            name="public-seed-$profile.zip"
-            verify_download "$name" "packages/$name"
-          done
           # Do not remove any previous valid assets until BOTH public URLs
           # independently serve the expected, internally verified ZIP bytes.
           trap - EXIT INT TERM
