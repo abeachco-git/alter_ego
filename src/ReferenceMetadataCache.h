@@ -1,6 +1,7 @@
 #pragma once
 #include "PublicCacheSchema.h"
 #include <map>
+#include <array>
 #include <set>
 #include <vector>
 #include <optional>
@@ -67,6 +68,45 @@ inline std::string ReferenceRangeSql(std::string sql,const ReferenceReadRange& r
     return sql;
 }
 enum class ObservationWriteOrigin { Live, SeedImport };
+// Owned durable rows shared by compatibility JSON and runtime projections.
+struct StoredSpecialization {
+    int64_t id=0;
+    std::string name,icon,background,profession,professionIcon,professionIconBig;
+    bool elite=false,weaponTraitKnown=false;
+    std::optional<int64_t> weaponTrait;
+    std::vector<int64_t> minor,major;
+};
+struct StoredTrait {
+    int64_t id=0,tier=0,order=0;
+    std::string name,icon,description,slot;
+    std::optional<ReferenceJson> facts;
+    ReferenceJson extras=ReferenceJson::object();
+};
+struct StoredSkill {
+    int64_t id=0,specialization=0;
+    std::string name,icon,description,type;
+    std::vector<std::string> professions;
+    std::optional<ReferenceJson> facts;
+    std::optional<bool> noUnderwater;
+    ReferenceJson extras=ReferenceJson::object();
+};
+struct StoredStat {
+    int64_t id=0,formulaKind=0;
+    std::string name;
+    std::vector<std::string> attributes;
+    ReferenceJson coefficients; // complete or partial source, as indicated by kind
+};
+struct StoredDye {
+    int64_t id=0;
+    std::string name;
+    std::array<int64_t,12> rgb{};
+    ReferenceJson extras=ReferenceJson::object();
+};
+std::vector<StoredSpecialization> ReadStoredSpecializations(Database::Connection&,const ReferenceReadRange& range={});
+std::vector<StoredTrait> ReadStoredTraits(Database::Connection&,const ReferenceReadRange& range={});
+std::vector<StoredSkill> ReadStoredSkills(Database::Connection&,const ReferenceReadRange& range={});
+std::vector<StoredStat> ReadStoredStats(Database::Connection&,const ReferenceReadRange& range={});
+std::vector<StoredDye> ReadStoredDyes(Database::Connection&,const ReferenceReadRange& range={});
 ReferenceJson ReadReferenceRows(Database::Connection& db,ReferenceDataset d,const ReferenceReadRange& range={});
 inline bool HasReferenceSnapshot(Database::Connection& db,ReferenceDataset d,int64_t* captured=nullptr) {
     auto q=db.Prepare("SELECT captured_at FROM reference_metadata_snapshots WHERE dataset=?");

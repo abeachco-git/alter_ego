@@ -199,138 +199,172 @@ void WriteReferenceRows(Database::Connection& db,ReferenceDataset d,const Refere
     }
 }
 
+std::vector<StoredSpecialization> ReadStoredSpecializations(Database::Connection& db,const ReferenceReadRange& range) {
+    std::vector<StoredSpecialization> out;
+    std::map<int64_t,size_t> indexes;
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,icon,background,profession,profession_icon,profession_icon_big,elite,weapon_trait,weapon_trait_known FROM reference_specializations ORDER BY id",range).c_str());
+        while(q.Step()) {
+            StoredSpecialization r;
+            r.id=q.Integer(0);r.name=q.Text(1);r.icon=q.Text(2);r.background=q.Text(3);
+            r.profession=q.Text(4);r.professionIcon=q.Text(5);r.professionIconBig=q.Text(6);
+            r.elite=q.Integer(7)!=0;r.weaponTraitKnown=q.Integer(9)!=0;
+            if(r.weaponTraitKnown&&!q.IsNull(8))r.weaponTrait=q.Integer(8);
+            indexes.emplace(r.id,out.size());out.push_back(std::move(r));
+        }
+    }
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_specializations_minor_traits ORDER BY id,ordinal",range).c_str());
+        while(q.Step())out.at(indexes.at(q.Integer(0))).minor.push_back(q.Integer(1));
+    }
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_specializations_major_traits ORDER BY id,ordinal",range).c_str());
+        while(q.Step())out.at(indexes.at(q.Integer(0))).major.push_back(q.Integer(1));
+    }
+    return out;
+}
+std::vector<StoredTrait> ReadStoredTraits(Database::Connection& db,const ReferenceReadRange& range) {
+    std::vector<StoredTrait> out;
+    auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,icon,description,tier,\"order\",slot,facts,optional_metadata FROM reference_traits ORDER BY id",range).c_str());
+    while(q.Step()) {
+        StoredTrait r;
+        r.id=q.Integer(0);r.name=q.Text(1);r.icon=q.Text(2);r.description=q.Text(3);
+        r.tier=q.Integer(4);r.order=q.Integer(5);r.slot=q.Text(6);
+        if(!q.IsNull(7))r.facts=Untrusted::Parse(q.Text(7),Untrusted::PublicApi);
+        if(!q.IsNull(8))r.extras=ReferenceExtras::Project(Untrusted::Parse(q.Text(8),Untrusted::PublicApi),false);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+std::vector<StoredSkill> ReadStoredSkills(Database::Connection& db,const ReferenceReadRange& range) {
+    std::vector<StoredSkill> out;
+    std::map<int64_t,size_t> indexes;
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,icon,description,type,specialization,facts,no_underwater,optional_metadata FROM reference_skills ORDER BY id",range).c_str());
+        while(q.Step()) {
+            StoredSkill r;
+            r.id=q.Integer(0);r.name=q.Text(1);r.icon=q.Text(2);r.description=q.Text(3);
+            r.type=q.Text(4);r.specialization=q.Integer(5);
+            if(!q.IsNull(6))r.facts=Untrusted::Parse(q.Text(6),Untrusted::PublicApi);
+            if(!q.IsNull(7))r.noUnderwater=q.Integer(7)!=0;
+            if(!q.IsNull(8))r.extras=ReferenceExtras::Project(Untrusted::Parse(q.Text(8),Untrusted::PublicApi),true);
+            indexes.emplace(r.id,out.size());out.push_back(std::move(r));
+        }
+    }
+    auto q=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_skills_professions ORDER BY id,ordinal",range).c_str());
+    while(q.Step())out.at(indexes.at(q.Integer(0))).professions.push_back(q.Text(1));
+    return out;
+}
+std::vector<StoredStat> ReadStoredStats(Database::Connection& db,const ReferenceReadRange& range) {
+    std::vector<StoredStat> out;
+    std::map<int64_t,size_t> indexes;
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,formula_kind FROM reference_itemstats ORDER BY id",range).c_str());
+        while(q.Step()) {
+            StoredStat r;r.id=q.Integer(0);r.name=q.Text(1);r.formulaKind=q.Integer(2);
+            if(r.formulaKind==1||r.formulaKind==2)r.coefficients=ReferenceJson::array();
+            indexes.emplace(r.id,out.size());out.push_back(std::move(r));
+        }
+    }
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,ordinal,value,multiplier,offset_value,present_mask FROM reference_itemstats_attributes ORDER BY id,ordinal",range).c_str());
+        while(q.Step()) {
+            auto& r=out.at(indexes.at(q.Integer(0)));
+            if(q.Integer(1)!=static_cast<int64_t>(r.attributes.size()))throw std::runtime_error("Invalid stat ordinal");
+            r.attributes.push_back(q.Text(2));
+            const auto mask=q.Integer(5);
+            if(r.coefficients.is_null()){if(mask)throw std::runtime_error("Unexpected stat coefficients");continue;}
+            ReferenceJson formula={{"attribute",r.attributes.back()}};
+            for(int k=0;k<2;++k)if(mask&(1<<k))
+                formula[k?"value":"multiplier"]=q.IsNull(3+k)?ReferenceJson(nullptr):ReferenceJson(q.Real(3+k));
+            r.coefficients.push_back(std::move(formula));
+        }
+    }
+    // Retain the existing qualification of heterogeneous coefficient data.
+    for(auto& r:out) {
+        if(r.formulaKind==1)r.coefficients=ReferenceExtras::ProjectStatFormulas(ReferenceJson{{"attributes",r.attributes},{"formulas",std::move(r.coefficients)}});
+        else if(r.formulaKind==2)r.coefficients=ReferenceExtras::ProjectStatSource(ReferenceJson{{"attributes",r.attributes},{"source_formulas",std::move(r.coefficients)}});
+    }
+    return out;
+}
+std::vector<StoredDye> ReadStoredDyes(Database::Connection& db,const ReferenceReadRange& range) {
+    std::vector<StoredDye> out;
+    std::map<int64_t,size_t> indexes;
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,base_r,base_g,base_b,cloth_r,cloth_g,cloth_b,leather_r,leather_g,leather_b,metal_r,metal_g,metal_b,item_id,categories_known,materials_known FROM reference_dyes ORDER BY id",range).c_str());
+        while(q.Step()) {
+            StoredDye r;r.id=q.Integer(0);r.name=q.Text(1);
+            for(int i=0;i<12;++i)r.rgb[static_cast<size_t>(i)]=q.Integer(i+2);
+            if(!q.IsNull(14))r.extras["item"]=q.Integer(14);
+            if(q.Integer(15))r.extras["categories"]=ReferenceJson::array();
+            if(q.Integer(16))r.extras["material_properties"]=ReferenceJson::object();
+            indexes.emplace(r.id,out.size());out.push_back(std::move(r));
+        }
+    }
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_dye_categories ORDER BY id,ordinal",range).c_str());
+        while(q.Step())out.at(indexes.at(q.Integer(0))).extras.at("categories").push_back(q.Text(1));
+    }
+    {
+        auto q=db.Prepare(ReferenceRangeSql("SELECT id,material,brightness,contrast,hue,saturation,lightness,r,g,b FROM reference_dye_materials ORDER BY id,material",range).c_str());
+        while(q.Step()) {
+            ReferenceJson v=ReferenceJson::object();int col=2;
+            for(const char* key:{"brightness","contrast","hue","saturation","lightness"}){if(!q.IsNull(col))v[key]=q.Real(col);++col;}
+            if(!q.IsNull(7))v["rgb"]=ReferenceJson::array({q.Integer(7),q.Integer(8),q.Integer(9)});
+            out.at(indexes.at(q.Integer(0))).extras.at("material_properties")[q.Text(1)]=std::move(v);
+        }
+    }
+    for(auto& r:out)ReferenceExtras::Merge(r.extras,ReferenceExtras::ProjectDye(r.extras));
+    return out;
+}
+
 ReferenceJson ReadReferenceRows(Database::Connection& db,ReferenceDataset d,const ReferenceReadRange& range) {
     ReferenceJson out=ReferenceJson::array();
     switch(d) {
-    case ReferenceDataset::Specializations: {
-        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,icon,background,profession,profession_icon,profession_icon_big,elite,weapon_trait,weapon_trait_known FROM reference_specializations ORDER BY id",range).c_str());
-        std::map<int64_t,size_t> indexes;
-        while(q.Step()) {
-            ReferenceJson row={{"id",q.Integer(0)}};
-            indexes.emplace(q.Integer(0),out.size());
-            row["name"]=q.Text(1);
-            row["icon"]=q.Text(2);
-            row["background"]=q.Text(3);
-            row["profession"]=q.Text(4);
-            row["profession_icon"]=q.Text(5);
-            row["profession_icon_big"]=q.Text(6);
-            row["elite"]=q.Integer(7)!=0;
-            if(q.Integer(9))row["weapon_trait"]=q.IsNull(8)?ReferenceJson(nullptr):ReferenceJson(q.Integer(8));
-            row["minor_traits"]=ReferenceJson::array();
-            row["major_traits"]=ReferenceJson::array();
-            out.push_back(std::move(row));
-        }
-        {
-            auto child=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_specializations_minor_traits ORDER BY id,ordinal",range).c_str());
-            while(child.Step())out.at(indexes.at(child.Integer(0)))["minor_traits"].push_back(child.Integer(1));
-        }
-        {
-            auto child=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_specializations_major_traits ORDER BY id,ordinal",range).c_str());
-            while(child.Step())out.at(indexes.at(child.Integer(0)))["major_traits"].push_back(child.Integer(1));
-        }
-        break;
-    }
-    case ReferenceDataset::Traits: {
-        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,icon,description,tier,\"order\",slot,facts,optional_metadata FROM reference_traits ORDER BY id",range).c_str());
-        while(q.Step()) {
-            ReferenceJson row={{"id",q.Integer(0)}};
-            row["name"]=q.Text(1);
-            row["icon"]=q.Text(2);
-            row["description"]=q.Text(3);
-            row["tier"]=q.Integer(4);
-            row["order"]=q.Integer(5);
-            row["slot"]=q.Text(6);
-            if(!q.IsNull(7))row["facts"]=Untrusted::Parse(q.Text(7),Untrusted::PublicApi);
-            if(!q.IsNull(8))ReferenceExtras::Merge(row,ReferenceExtras::Project(Untrusted::Parse(q.Text(8),Untrusted::PublicApi),false));
+    case ReferenceDataset::Specializations:
+        for(auto& r:ReadStoredSpecializations(db,range)) {
+            ReferenceJson row={{"id",r.id},{"name",std::move(r.name)},{"icon",std::move(r.icon)},
+                {"background",std::move(r.background)},{"profession",std::move(r.profession)},
+                {"profession_icon",std::move(r.professionIcon)},{"profession_icon_big",std::move(r.professionIconBig)},
+                {"elite",r.elite},{"minor_traits",std::move(r.minor)},{"major_traits",std::move(r.major)}};
+            if(r.weaponTraitKnown)row["weapon_trait"]=r.weaponTrait?ReferenceJson(*r.weaponTrait):ReferenceJson(nullptr);
             out.push_back(std::move(row));
         }
         break;
-    }
-    case ReferenceDataset::Skills: {
-        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,icon,description,type,specialization,facts,no_underwater,optional_metadata FROM reference_skills ORDER BY id",range).c_str());
-        std::map<int64_t,size_t> indexes;
-        while(q.Step()) {
-            ReferenceJson row={{"id",q.Integer(0)}};
-            indexes.emplace(q.Integer(0),out.size());
-            row["name"]=q.Text(1);
-            row["icon"]=q.Text(2);
-            row["description"]=q.Text(3);
-            row["type"]=q.Text(4);
-            row["specialization"]=q.Integer(5);
-            if(!q.IsNull(6))row["facts"]=Untrusted::Parse(q.Text(6),Untrusted::PublicApi);
-            row["professions"]=ReferenceJson::array();
-            if(!q.IsNull(7))row["no_underwater"]=q.Integer(7)!=0;
-            if(!q.IsNull(8))ReferenceExtras::Merge(row,ReferenceExtras::Project(Untrusted::Parse(q.Text(8),Untrusted::PublicApi),true));
-            out.push_back(std::move(row));
-        }
-        {
-            auto child=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_skills_professions ORDER BY id,ordinal",range).c_str());
-            while(child.Step())out.at(indexes.at(child.Integer(0)))["professions"].push_back(child.Text(1));
+    case ReferenceDataset::Traits:
+        for(auto& r:ReadStoredTraits(db,range)) {
+            ReferenceJson row={{"id",r.id},{"name",std::move(r.name)},{"icon",std::move(r.icon)},
+                {"description",std::move(r.description)},{"tier",r.tier},{"order",r.order},{"slot",std::move(r.slot)}};
+            if(r.facts)row["facts"]=std::move(*r.facts);
+            ReferenceExtras::Merge(row,r.extras);out.push_back(std::move(row));
         }
         break;
-    }
-    case ReferenceDataset::ItemStats: {
-        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,formula_kind FROM reference_itemstats ORDER BY id",range).c_str());
-        std::map<int64_t,size_t> indexes;
-        while(q.Step()) {
-            ReferenceJson row={{"id",q.Integer(0)}};
-            indexes.emplace(q.Integer(0),out.size());
-            row["name"]=q.Text(1);
-            row["attributes"]=ReferenceJson::array();
-            if(q.Integer(2)==1)row["formulas"]=ReferenceJson::array();
-            else if(q.Integer(2)==2)row["source_formulas"]=ReferenceJson::array();
-            out.push_back(std::move(row));
-        }
-        {
-            auto child=db.Prepare(ReferenceRangeSql("SELECT id,ordinal,value,multiplier,offset_value,present_mask FROM reference_itemstats_attributes ORDER BY id,ordinal",range).c_str());
-            while(child.Step()){
-                auto& row=out.at(indexes.at(child.Integer(0)));
-                if(child.Integer(1)!=static_cast<int64_t>(row.at("attributes").size()))throw std::runtime_error("Invalid stat ordinal");
-                row["attributes"].push_back(child.Text(2));
-                const char* key=row.contains("formulas")?"formulas":row.contains("source_formulas")?"source_formulas":nullptr;
-                const auto mask=child.Integer(5);
-                if(!key){if(mask)throw std::runtime_error("Unexpected stat coefficients");continue;}
-                ReferenceJson formula={{"attribute",child.Text(2)}};
-                for(int k=0;k<2;++k)if(mask&(1<<k)){
-                    formula[k?"value":"multiplier"]=child.IsNull(3+k)?ReferenceJson(nullptr):ReferenceJson(child.Real(3+k));
-                }
-                row[key].push_back(std::move(formula));
-            }
-        }
-        for(auto& row:out){
-            if(row.contains("formulas"))row["formulas"]=ReferenceExtras::ProjectStatFormulas(row);
-            if(row.contains("source_formulas"))row["source_formulas"]=ReferenceExtras::ProjectStatSource(row);
+    case ReferenceDataset::Skills:
+        for(auto& r:ReadStoredSkills(db,range)) {
+            ReferenceJson row={{"id",r.id},{"name",std::move(r.name)},{"icon",std::move(r.icon)},
+                {"description",std::move(r.description)},{"type",std::move(r.type)},
+                {"specialization",r.specialization},{"professions",std::move(r.professions)}};
+            if(r.facts)row["facts"]=std::move(*r.facts);
+            if(r.noUnderwater)row["no_underwater"]=*r.noUnderwater;
+            ReferenceExtras::Merge(row,r.extras);out.push_back(std::move(row));
         }
         break;
-    }
-    case ReferenceDataset::Dyes: {
-        auto q=db.Prepare(ReferenceRangeSql("SELECT id,name,base_r,base_g,base_b,cloth_r,cloth_g,cloth_b,leather_r,leather_g,leather_b,metal_r,metal_g,metal_b,item_id,categories_known,materials_known FROM reference_dyes ORDER BY id",range).c_str());
-        std::map<int64_t,size_t> indexes;
-        while(q.Step()) {
-            indexes.emplace(q.Integer(0),out.size());
-            ReferenceJson row={{"id",q.Integer(0)}};
-            row["name"]=q.Text(1);
-            row["base"]=ReferenceJson::array({q.Integer(2),q.Integer(3),q.Integer(4)});
-            row["cloth"]=ReferenceJson::array({q.Integer(5),q.Integer(6),q.Integer(7)});
-            row["leather"]=ReferenceJson::array({q.Integer(8),q.Integer(9),q.Integer(10)});
-            row["metal"]=ReferenceJson::array({q.Integer(11),q.Integer(12),q.Integer(13)});
-            if(!q.IsNull(14))row["item"]=q.Integer(14);
-            if(q.Integer(15))row["categories"]=ReferenceJson::array();
-            if(q.Integer(16))row["material_properties"]=ReferenceJson::object();
+    case ReferenceDataset::ItemStats:
+        for(auto& r:ReadStoredStats(db,range)) {
+            ReferenceJson row={{"id",r.id},{"name",std::move(r.name)},{"attributes",std::move(r.attributes)}};
+            if(r.formulaKind==1)row["formulas"]=std::move(r.coefficients);
+            else if(r.formulaKind==2)row["source_formulas"]=std::move(r.coefficients);
             out.push_back(std::move(row));
         }
-        auto c=db.Prepare(ReferenceRangeSql("SELECT id,value FROM reference_dye_categories ORDER BY id,ordinal",range).c_str());
-        while(c.Step())out.at(indexes.at(c.Integer(0))).at("categories").push_back(c.Text(1));
-        auto m=db.Prepare(ReferenceRangeSql("SELECT id,material,brightness,contrast,hue,saturation,lightness,r,g,b FROM reference_dye_materials ORDER BY id,material",range).c_str());
-        while(m.Step()){
-            ReferenceJson v=ReferenceJson::object();int col=2;
-            for(const char* key:{"brightness","contrast","hue","saturation","lightness"}){if(!m.IsNull(col))v[key]=m.Real(col);++col;}
-            if(!m.IsNull(7))v["rgb"]=ReferenceJson::array({m.Integer(7),m.Integer(8),m.Integer(9)});
-            out.at(indexes.at(m.Integer(0))).at("material_properties")[m.Text(1)]=std::move(v);
-        }
-        for(auto& row:out)ReferenceExtras::Merge(row,ReferenceExtras::ProjectDye(row));
         break;
-    }
+    case ReferenceDataset::Dyes:
+        for(auto& r:ReadStoredDyes(db,range)) {
+            ReferenceJson row={{"id",r.id},{"name",std::move(r.name)}};
+            const char* keys[]={"base","cloth","leather","metal"};
+            for(size_t i=0;i<4;++i)row[keys[i]]=ReferenceJson::array({r.rgb[i*3],r.rgb[i*3+1],r.rgb[i*3+2]});
+            ReferenceExtras::Merge(row,r.extras);out.push_back(std::move(row));
+        }
+        break;
     }
     return out;
 }

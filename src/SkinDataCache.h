@@ -267,50 +267,65 @@ inline bool WriteSkins(const std::string& root,SkinProjection projection,const S
         });
     } catch(...) { return false; }
 }
-inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection projection) {
-    if(root.empty()) return std::nullopt;
+struct StoredSkin {
+    int64_t id=0;
+    std::string name,type,subtype,weightClass,rarity,icon;
+    std::optional<int64_t> dyeSlotCount;
+    std::vector<std::string> flags,restrictions,dyeMaterials;
+};
+inline std::optional<std::vector<StoredSkin>> ReadStoredSkins(Database::Connection& db,SkinProjection projection) {
+    auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
+    fresh.Bind(1,SkinDataset(projection));
+    if(!fresh.Step())return std::nullopt;
+    const bool catalog=projection==SkinProjection::Catalog;
+    std::vector<StoredSkin> out;
+    std::map<int64_t,size_t> indexes;
     {
-        std::lock_guard<std::mutex> lock(PublicCacheMutex());
-        const auto path=Storage::Paths(root).PublicCache();
-        if(std::filesystem::exists(path)) {
-            auto result=WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<SkinJson>{
-            
-                Database::Transaction tx(db,Database::Transaction::Mode::Read);
-                auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
-                fresh.Bind(1,SkinDataset(projection));
-                if(fresh.Step()) {
-                    const bool catalog=projection==SkinProjection::Catalog;
-                    auto q=db.Prepare(catalog?
-                        "SELECT id,name,type,subtype,weight_class,rarity,icon,dye_slot_count FROM skins WHERE catalog=1":
-                        "SELECT id,name,type,subtype,weight_class,rarity,icon,dye_slot_count FROM skins WHERE fashion=1");
-                    SkinJson out=SkinJson::array();
-                    std::map<int64_t,size_t> indexes;
-                    while(q.Step()) {
-                        indexes.emplace(q.Integer(0),out.size());
-                        SkinJson row={{"id",q.Integer(0)},{"name",q.Text(1)},{"type",q.Text(2)},
-                            {"subtype",q.Text(3)},{"weight_class",q.Text(4)},{"rarity",q.Text(5)},{"icon",q.Text(6)}};
-                        if(!q.IsNull(7)) row["dye_slot_count"]=q.Integer(7);
-                        out.push_back(std::move(row));
-                    }
-                    auto children=[&](const char* sql,const char* key) {
-                        auto child=db.Prepare(sql);
-                        while(child.Step()) {
-                            auto it=indexes.find(child.Integer(0));
-                            if(it!=indexes.end()) out.at(it->second)[key].push_back(child.Text(1));
-                        }
-                    };
-                    if(catalog) {
-                        children("SELECT skin_id,value FROM skin_flags ORDER BY skin_id,ordinal","flags");
-                        children("SELECT skin_id,value FROM skin_restrictions ORDER BY skin_id,ordinal","restrictions");
-                    } else children("SELECT skin_id,value FROM skin_dye_materials ORDER BY skin_id,ordinal","dye_slot_materials");
-                    tx.Commit();return out;
-                }
-                return std::nullopt;
-            });
-            if(result)return result;
+        auto q=db.Prepare(catalog?
+            "SELECT id,name,type,subtype,weight_class,rarity,icon,dye_slot_count FROM skins WHERE catalog=1":
+            "SELECT id,name,type,subtype,weight_class,rarity,icon,dye_slot_count FROM skins WHERE fashion=1");
+        while(q.Step()) {
+            StoredSkin r;r.id=q.Integer(0);r.name=q.Text(1);r.type=q.Text(2);
+            r.subtype=q.Text(3);r.weightClass=q.Text(4);r.rarity=q.Text(5);r.icon=q.Text(6);
+            if(!q.IsNull(7))r.dyeSlotCount=q.Integer(7);
+            indexes.emplace(r.id,out.size());out.push_back(std::move(r));
         }
     }
-    return std::nullopt;
+    auto children=[&](const char* sql,std::vector<std::string> StoredSkin::*field) {
+        auto q=db.Prepare(sql);
+        while(q.Step()) {
+            auto it=indexes.find(q.Integer(0));
+            if(it!=indexes.end())(out.at(it->second).*field).push_back(q.Text(1));
+        }
+    };
+    if(catalog) {
+        children("SELECT skin_id,value FROM skin_flags ORDER BY skin_id,ordinal",&StoredSkin::flags);
+        children("SELECT skin_id,value FROM skin_restrictions ORDER BY skin_id,ordinal",&StoredSkin::restrictions);
+    } else children("SELECT skin_id,value FROM skin_dye_materials ORDER BY skin_id,ordinal",&StoredSkin::dyeMaterials);
+    return out;
+}
+inline std::optional<SkinJson> ReadSkins(const std::string& root,SkinProjection projection) {
+    if(root.empty())return std::nullopt;
+    std::lock_guard<std::mutex> lock(PublicCacheMutex());
+    const auto path=Storage::Paths(root).PublicCache();
+    if(!std::filesystem::exists(path))return std::nullopt;
+    return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<SkinJson>{
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+        auto stored=ReadStoredSkins(db,projection);
+        if(!stored)return std::nullopt;
+        SkinJson out=SkinJson::array();
+        for(auto& r:*stored) {
+            SkinJson row={{"id",r.id},{"name",std::move(r.name)},{"type",std::move(r.type)},
+                {"subtype",std::move(r.subtype)},{"weight_class",std::move(r.weightClass)},
+                {"rarity",std::move(r.rarity)},{"icon",std::move(r.icon)}};
+            if(r.dyeSlotCount)row["dye_slot_count"]=*r.dyeSlotCount;
+            if(!r.flags.empty())row["flags"]=std::move(r.flags);
+            if(!r.restrictions.empty())row["restrictions"]=std::move(r.restrictions);
+            if(!r.dyeMaterials.empty())row["dye_slot_materials"]=std::move(r.dyeMaterials);
+            out.push_back(std::move(row));
+        }
+        tx.Commit();return out;
+    });
 }
 struct OwnershipSnapshot {
     int64_t fetchedAt=0;

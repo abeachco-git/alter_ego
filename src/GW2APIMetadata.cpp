@@ -13,6 +13,7 @@
 #include "ReferenceObservation.h"
 #include "ItemMetadataCache.h"
 #include "ItemStartupProjection.h"
+#include "ReferenceStartupProjection.h"
 #include "ItemMetadataOwner.h"
 #include "PublicCatalog.h"
 #include "AutoRefreshPolicy.h"
@@ -832,12 +833,6 @@ namespace AlterEgo {
             }
         });}catch(...){}
 
-        auto readReference = [](Cache::ReferenceDataset dataset, json& out) {
-            auto snapshot=Cache::ReadReference(GetDataDirectory(),dataset,true);
-            if(!snapshot)return false;
-            out=std::move(*snapshot);return out.is_array();
-        };
-        json j;
         {
             // Serialize with committed item adoption, without holding the
             // domain lock across SQLite or a repository wait.
@@ -848,130 +843,39 @@ namespace AlterEgo {
                 ItemStartup::Publish(std::move(*items),s_item_cache,s_item_name_id_cache);
             }
         }
-        if ([&]() {
-            try {
-                auto snapshot=Cache::ReadSkins(GetDataDirectory(),Cache::SkinProjection::Fashion);
-                if(!snapshot)return false;
-                j=std::move(*snapshot);return j.is_array();
-            } catch(...) { return false; }
-        }()) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for (const auto& it : j) {
-                if (!it.contains("id")) continue;
-                SkinInfo info;
-                info.id = it["id"].get<uint32_t>();
-                info.name = it.value("name", "");
-                info.icon_url = it.value("icon", "");
-                info.type = it.value("type", "");
-                info.rarity = it.value("rarity", "");
-                info.weight_class = it.value("weight_class", "");
-                info.dye_slot_count = it.value("dye_slot_count", -1);
-                if (it.contains("dye_slot_materials") && it["dye_slot_materials"].is_array()) {
-                    for (const auto& m : it["dye_slot_materials"])
-                        info.dye_slot_materials.push_back(m.get<std::string>());
-                }
-                s_skin_cache[info.id]=std::make_shared<const SkinInfo>(std::move(info));
+        const auto checkpoint=[] { Background::Checkpoint(); };
+        const auto root=GetDataDirectory();
+        {
+            std::lock_guard<std::mutex> publication(Cache::SkinPublicationMutex());
+            auto staged=ReferenceStartup::Load(root,[&](auto& db){return ReferenceStartup::ReadFashion(db,checkpoint);});
+            if(staged&&!Background::Workers().Stopping()){
+                std::lock_guard<std::mutex> lock(s_mutex);
+                ReferenceStartup::Publish(std::move(*staged),s_skin_cache);
             }
         }
-        if (readReference(Cache::ReferenceDataset::Specializations, j)) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for (const auto& it : j) {
-                if (!it.contains("id")) continue;
-                SpecializationInfo info;
-                info.verified_at=it.value("verified_at",int64_t(0));
-                info.id = it["id"].get<uint32_t>();
-                info.name = it.value("name", "");
-                info.icon_url = it.value("icon", "");
-                info.background_url = it.value("background", "");
-                info.profession = it.value("profession", "");
-                info.profession_icon_url = it.value("profession_icon", "");
-                info.profession_icon_big_url = it.value("profession_icon_big", "");
-                info.elite = it.value("elite", false);
-                if (it.contains("minor_traits"))
-                    for (const auto& t : it["minor_traits"]) info.minor_traits.push_back(t.get<uint32_t>());
-                if (it.contains("major_traits"))
-                    for (const auto& t : it["major_traits"]) info.major_traits.push_back(t.get<uint32_t>());
-                const auto prior=s_spec_cache.find(info.id);
-                const bool changed=prior==s_spec_cache.end()||prior->second->name!=info.name;
-                s_spec_cache[info.id]=std::make_shared<const SpecializationInfo>(std::move(info));
-                if(changed)++specializationNameRevision;
+        using D=Cache::ReferenceDataset;
+        // Each dataset retains its independent snapshot/failure boundary;
+        // never hold the domain mutex during SQLite or repository waits.
+        auto load=[&](auto& target,D dataset,auto reader,auto onReplace) {
+            using T=typename std::decay_t<decltype(target)>::mapped_type::element_type;
+            using Value=std::remove_const_t<T>;
+            std::lock_guard<std::mutex> publication(Cache::ReferencePublicationMutex());
+            auto staged=ReferenceStartup::Load(root,[&](auto& db){
+                return ReferenceStartup::Read<Value>(db,dataset,reader,checkpoint);
+            });
+            if(staged&&!Background::Workers().Stopping()){
+                std::lock_guard<std::mutex> lock(s_mutex);
+                ReferenceStartup::Publish(std::move(*staged),target,onReplace);
             }
-        }
-        if (readReference(Cache::ReferenceDataset::Traits, j)) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for (const auto& it : j) {
-                if (!it.contains("id")) continue;
-                TraitInfo info;
-                info.verified_at=it.value("verified_at",int64_t(0));
-                info.id = it["id"].get<uint32_t>();
-                info.name = it.value("name", "");
-                info.icon_url = it.value("icon", "");
-                info.description = it.value("description", "");
-                info.tier = it.value("tier", 0);
-                info.order = it.value("order", 0);
-                info.slot = it.value("slot", "");
-                if (it.contains("facts")) info.facts = it["facts"];
-                info.optional_metadata=ReferenceExtras::Project(it,false);
-                s_trait_cache[info.id]=std::make_shared<const TraitInfo>(std::move(info));
-            }
-        }
-        if (readReference(Cache::ReferenceDataset::Skills, j)) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for (const auto& it : j) {
-                if (!it.contains("id")) continue;
-                // Legacy cache (pre-professions/specialization) is skipped so the skill
-                // re-fetches on demand with the new fields — needed for racial filtering
-                // and elite-spec gating.
-                if (!it.contains("professions")) continue;
-                SkillInfo info;
-                info.verified_at=it.value("verified_at",int64_t(0));
-                info.id = it["id"].get<uint32_t>();
-                info.name = it.value("name", "");
-                info.icon_url = it.value("icon", "");
-                info.description = it.value("description", "");
-                info.type = it.value("type", "");
-                info.specialization = it.value("specialization", 0u);
-                if (it.contains("professions") && it["professions"].is_array())
-                    for (const auto& p : it["professions"])
-                        if (p.is_string()) info.professions.push_back(p.get<std::string>());
-                if (it.contains("facts")) info.facts = it["facts"];
-                if(it.contains("no_underwater")&&it.at("no_underwater").is_boolean())info.no_underwater=it.at("no_underwater").get<bool>();
-                info.optional_metadata=ReferenceExtras::Project(it,true);
-                s_skill_cache[info.id]=std::make_shared<const SkillInfo>(std::move(info));
-            }
-        }
-        if (readReference(Cache::ReferenceDataset::ItemStats, j)) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for (const auto& it : j) {
-                if (!it.contains("id")) continue;
-                ItemStatInfo info;
-                info.id = it["id"].get<uint32_t>();
-                info.name = it.value("name", "");
-                if (it.contains("attributes") && it["attributes"].is_array())
-                    for (const auto& a : it["attributes"]) info.attributes.push_back(a.get<std::string>());
-                info.formulas=ReferenceExtras::ProjectStatFormulas(it);
-                s_itemstat_cache[info.id]=std::make_shared<const ItemStatInfo>(std::move(info));
-            }
-        }
-        if (readReference(Cache::ReferenceDataset::Dyes, j)) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for (const auto& it : j) {
-                if (!it.contains("id")) continue;
-                DyeColor dc;
-                dc.id = it["id"].get<int>();
-                dc.name = it.value("name", "");
-                auto readRGB = [&](const char* key, int& r, int& g, int& b) {
-                    if (it.contains(key) && it[key].is_array() && it[key].size() >= 3) {
-                        r = it[key][0].get<int>(); g = it[key][1].get<int>(); b = it[key][2].get<int>();
-                    }
-                };
-                readRGB("base", dc.r, dc.g, dc.b);
-                readRGB("cloth", dc.cloth_r, dc.cloth_g, dc.cloth_b);
-                readRGB("leather", dc.leather_r, dc.leather_g, dc.leather_b);
-                readRGB("metal", dc.metal_r, dc.metal_g, dc.metal_b);
-                s_dye_cache[dc.id]=std::make_shared<const DyeColor>(std::move(dc));
-            }
-        }
+        };
+        const auto unchanged=[](const auto*,const auto&){};
+        load(s_spec_cache,D::Specializations,Cache::ReadStoredSpecializations,[](const SpecializationInfo* prior,const SpecializationInfo& next){
+            if(!prior||prior->name!=next.name)++specializationNameRevision;
+        });
+        load(s_trait_cache,D::Traits,Cache::ReadStoredTraits,unchanged);
+        load(s_skill_cache,D::Skills,Cache::ReadStoredSkills,unchanged);
+        load(s_itemstat_cache,D::ItemStats,Cache::ReadStoredStats,unchanged);
+        load(s_dye_cache,D::Dyes,Cache::ReadStoredDyes,unchanged);
         return true;
     }
 
