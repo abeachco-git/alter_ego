@@ -131,6 +131,8 @@ Use stable IDs (not a display name or mutable row index when a persistent ID exi
 
 ### Page and child-tab entry
 
+Achievement tree ordering, visibility and category membership use `AchievementBrowserProjection.h` with immutable group, catalog and account-progress publications, visit/filter/event inputs and stable identities. Native tree nodes, expandable entries, pins and scroll/reveal are unchanged. Equipment Set preparation uses `ComponentBrowse::EquipmentSetProjection` keyed by the existing composable snapshot's actual renewal generation, caching ordered set indices, search matches and direct Loadout usage without retaining JSON pointers.
+
 For collection optimizations, preserve existing row IDs, interaction geometry, drag sources and targets, reordering, scrolling, reveal, context menus and acquisition behavior. Prefer cached preparation over risky clipping. Discuss any observable interaction or visual change with the owner before implementation; do not rewrite specialized row bodies for uniformity. Inventory's filtered aggregate compares typed effective controls and qualified character addresses, its immutable source publication and visit, retaining the existing freshness time bucket. No JSON cache-key serialization is needed.
 
 Use `Navigation::VisiblePageVisit` from `src/NavigationHistory.h` for actual visibility transitions, not the saved selected-tab ID. Follow [visible page visits](runtime-lifecycle.md#visible-page-visits) for projection renewal and freshness demand. Keep UI preferences and drafts intact; do not introduce per-view ad hoc reopening detectors.
