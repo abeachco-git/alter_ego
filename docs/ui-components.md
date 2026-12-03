@@ -129,6 +129,10 @@ Use stable IDs (not a display name or mutable row index when a persistent ID exi
 - Every active contextual filter must have a stable removable UI::FilterChip with its own reset callback, except required default context. Clear all preserves search text; search x preserves filters. Both Skinventory views use the shared toolbar and chips. Preserve sorting and compatible selections; changing filters does not refresh prices or make API requests.
 - When a shared control changes, update this guide and migrate affected callers where the scope allows. Preserve established appearance unless a redesign is requested.
 
+### Achievement presentation
+
+Browser, search results, pinned browser list and tracker share the achievement header in `AchievementView.cpp`: completion theme, disclosure, AP/count badges, partial progress, tooltip and pin action. Tracker retains its compact height and independent expansion preferences. Objective and tier status come from `AchievementPresentationCore.h`; only verified completion of a fixed all-objective achievement justifies inferring omitted bits. Completed subset objectives without individual evidence remain unknown; recurring/repeatable cycles do not inherit inferred completion. Completed tiers and browser objective groups use the canonical disclosure heading; incomplete and unknown objectives remain visible, completed details remain inspectable. The shared objective renderer preserves artwork, stock, navigation and entity actions; the compact tracker retains its completed-step preference. No progress data or acquisition policy changes.
+
 ### Page and child-tab entry
 
 Achievement tree ordering, visibility and category membership use `AchievementBrowserProjection.h` with immutable group, catalog and account-progress publications, visit/filter/event inputs and stable identities. Native tree nodes, expandable entries, pins and scroll/reveal are unchanged. Equipment Set preparation uses `ComponentBrowse::EquipmentSetProjection` keyed by the existing composable snapshot's actual renewal generation, caching ordered set indices, search matches and direct Loadout usage without retaining JSON pointers.

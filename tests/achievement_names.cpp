@@ -204,6 +204,25 @@ int case_achievement_names(int,char**) {
     assert(AP::ObjectiveState(false,false)==AP::BitState::Unknown);
     assert(AP::ObjectiveState(false,true)==AP::BitState::Incomplete);
     assert(AP::ObjectiveState(true,false)==AP::BitState::Complete);
+    // Tropical Explorer: completed fixed-count achievement may have no bits.
+    auto all=ordinary;all.max_count=4;all.bits.resize(4);
+    assert(AP::ObjectiveState(all,true,false,false)==AP::BitState::Complete);
+    assert(AP::ObjectiveState(all,true,false,true)==AP::BitState::Complete);
+    assert(AP::ObjectiveState(all,false,false,true)==AP::BitState::Incomplete);
+    assert(AP::ObjectiveState(all,false,false,false)==AP::BitState::Unknown);
+    auto subset=all;subset.max_count=3;
+    assert(AP::ObjectiveState(subset,true,false,true)==AP::BitState::Unknown);
+    assert(AP::ObjectiveState(subset,true,true,false)==AP::BitState::Complete);
+    auto cyclic=all;cyclic.flags={"Repeatable"};
+    assert(AP::ObjectiveState(cyclic,true,false,true)==AP::BitState::Incomplete);
+    cyclic.flags={"Weekly"};
+    assert(AP::ObjectiveState(cyclic,true,false,false)==AP::BitState::Unknown);
+    AP::Progress finished;finished.done=true;
+    assert(AP::TierState(all,finished,4)==AP::BitState::Complete);
+    assert(AP::TierState(repeat,finished,4)==AP::BitState::Unknown);
+    finished.done=false;finished.current=2;
+    assert(AP::TierState(all,finished,2)==AP::BitState::Complete);
+    assert(AP::TierState(all,finished,4)==AP::BitState::Incomplete);
     using namespace AlterEgo::ArtworkRequest;
     assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));
     assert(AchievementKey(42)!=(0x40000000u|42)&&MiniatureKey(42)!=(0x40000000u|42));

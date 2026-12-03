@@ -148,6 +148,24 @@ enum class BitState { Unknown,Incomplete,Complete };
 inline BitState ObjectiveState(bool reportedComplete,bool listKnown){
     return reportedComplete?BitState::Complete:listKnown?BitState::Incomplete:BitState::Unknown;
 }
+// Completion is sufficient only for a fixed, all-objective achievement.
+// A completed subset achievement may omit its individual source bits.
+inline BitState ObjectiveState(const AchievementDefinitions::Definition& d,
+                               bool verifiedDone,bool reportedComplete,bool listKnown){
+    if(reportedComplete)return BitState::Complete;
+    if(verifiedDone&&!Recurring(d)&&!AchievementDefinitions::HasFlag(d,"Repeatable")){
+        if(d.max_count>0&&static_cast<size_t>(d.max_count)==d.bits.size())
+            return BitState::Complete;
+        return BitState::Unknown;
+    }
+    return ObjectiveState(false,listKnown);
+}
+inline BitState TierState(const AchievementDefinitions::Definition& d,const Progress& p,int count){
+    if(!AchievementDefinitions::HasFlag(d,"Repeatable")&&p.done.value_or(false))
+        return BitState::Complete;
+    if(!p.current)return BitState::Unknown;
+    return *p.current>=count?BitState::Complete:BitState::Incomplete;
+}
 struct CategoryPoints {
     int64_t earned=0,remaining=0,total=0;
     size_t known=0,unknown=0,recurring=0;

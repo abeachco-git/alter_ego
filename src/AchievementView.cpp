@@ -63,23 +63,51 @@ static void AchievementItemActions(const Context& view,uint32_t id,const std::st
     ReferenceWikiSearchAction(name);
     if(AlterEgo::UI::MenuAction("Find in Inventory",AlterEgo::UI::MenuIcon::Search))view.openInventory(id);
 }
-static AlterEgo::AchievementPresentation::BitState AchievementObjectiveState(const AchFrame& frame,uint32_t id,size_t ordinal){
+static AlterEgo::AchievementPresentation::BitState AchievementObjectiveState(const AchFrame& frame,const AchDef& def,size_t ordinal){
+    const auto id=def.id;
     using P=AlterEgo::Cache::AchievementProgress;
     const auto projected=frame.progress->find(id);
     const bool complete=projected!=frame.progress->end()&&projected->second.completed_bits.count(static_cast<uint32_t>(ordinal))>0;
-    bool known=false;
+    bool known=false,verifiedDone=false;
     if(frame.verifiedProgress&&projected!=frame.progress->end()){
         const auto verified=frame.verifiedProgress->entries.find(id);
+        if(verified!=frame.verifiedProgress->entries.end())
+            verifiedDone=verified->second.done&&projected->second.done;
         if(verified!=frame.verifiedProgress->entries.end()&&verified->second.sourceFields&&
            (*verified->second.sourceFields&P::Bits)&&verified->second.current==projected->second.current&&
            verified->second.repeated==projected->second.repeated)known=true;
     }
-    return AlterEgo::AchievementPresentation::ObjectiveState(complete,known);
+    return AlterEgo::AchievementPresentation::ObjectiveState(def,verifiedDone,complete,known);
+}
+static void RenderAchievementStepMark(AchievementPresentation::BitState state){
+    using namespace AchievementPresentation;
+    const float h=ImGui::GetTextLineHeight();
+    const auto p=ImGui::GetCursorScreenPos();
+    auto* draw=ImGui::GetWindowDrawList();
+    const ImVec2 center(p.x+h*.5f,p.y+h*.5f);
+    if(state==BitState::Complete)CompletionTheme::DrawCompleteMark(draw,center,true,h*.28f);
+    else if(state==BitState::Unknown)
+        draw->AddText(ImVec2(p.x+h*.25f,p.y),CompletionTheme::kUnknownText,"?");
+    else {
+        const float r=h*.24f;
+        draw->AddRect(ImVec2(center.x-r,center.y-r),ImVec2(center.x+r,center.y+r),CompletionTheme::kMetaText,1.f);
+    }
+    ImGui::Dummy(ImVec2(h,h));
+    ImGui::SameLine(0.f,4.f);
+}
+static bool AchievementDetailDisclosure(const char* id,const std::string& label,bool defaultOpen=false){
+    auto* storage=ImGui::GetStateStorage();
+    const auto key=ImGui::GetID(id);
+    bool open=storage->GetBool(key,defaultOpen);
+    if(UI::DisclosureHeading(id,open,label.c_str())){
+        open=!open;storage->SetBool(key,open);
+    }
+    return open;
 }
 void RenderAchievementObjective(const Context& view,const AchFrame& frame,const AchDef& def,size_t ordinal,bool compact){
     using namespace AlterEgo;
     using namespace AchievementPresentation;
-    const auto state=AchievementObjectiveState(frame,def.id,ordinal);
+    const auto state=AchievementObjectiveState(frame,def,ordinal);
     if(compact&&!view.state.showCompletedSteps&&state==BitState::Complete)return;
     const auto& bit=def.bits[ordinal];
     const auto objective=ResolveObjective(bit,ordinal,[&](ObjectiveKind kind,uint32_t id)->std::string{
@@ -89,8 +117,8 @@ void RenderAchievementObjective(const Context& view,const AchFrame& frame,const 
         return {};
     },[&](const std::string& label){return FindAchIdByName(frame,label,def.name);});
     const bool complete=state==BitState::Complete;
-    const char* marker=complete?"[x]":state==BitState::Unknown?"[?]":"[ ]";
     ImGui::PushID(static_cast<int>(ordinal));
+    RenderAchievementStepMark(state);
     const auto name=TooltipCore::StripGW2Markup(objective.label);
     const auto color=CompletionTheme::TextColor(complete);
     const auto item=objective.kind==ObjectiveKind::Item&&objective.id?GW2API::GetItemInfo(objective.id):nullptr;
@@ -105,8 +133,8 @@ void RenderAchievementObjective(const Context& view,const AchFrame& frame,const 
     }
     const bool navigate=objective.id&&(objective.kind==ObjectiveKind::Achievement||
         (objective.kind==ObjectiveKind::Skin&&skin.has_value())||objective.kind==ObjectiveKind::Item);
-    const std::string label=std::string(marker)+" "+name;
-    ImGui::PushStyleColor(ImGuiCol_Text,complete?color:!compact&&item?GetRarityColor(item->rarity):color);
+    const std::string& label=name;
+    ImGui::PushStyleColor(ImGuiCol_Text,complete?color:state==BitState::Unknown?ImGui::ColorConvertU32ToFloat4(CompletionTheme::kUnknownText):!compact&&item?GetRarityColor(item->rarity):color);
     if(navigate){
         if(ImGui::Selectable((label+"###objective").c_str())){
             if(objective.kind==ObjectiveKind::Achievement)RequestAchievementNavigation(objective.id);
@@ -136,37 +164,12 @@ void RenderAchievementObjective(const Context& view,const AchFrame& frame,const 
     }
     ImGui::PopID();
 }
-void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bool showPinButton) {
-    auto defIt = frame.catalog->defs.find(achId);
-    auto progIt = (*frame.progress).find(achId);
-
-    // Missing data is not proof of an active request.
-    if (defIt == frame.catalog->defs.end()) {
-        const auto nameIt = frame.catalog->names.find(achId);
-        const auto name=AlterEgo::AchievementNames::DisplayName(achId,
-            nameIt==frame.catalog->names.end()?std::string{}:nameIt->second);
-        const auto status=AlterEgo::RefreshEngine::InspectId(AlterEgo::Cache::AchievementDefinitionWatermark,achId);
-        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s (%s)",name.c_str(),
-            status.pending?"loading...":status.retrySeconds>0?"definition unavailable":"definition not retrieved");
-        return;
-    }
-
-    const AchDef& def = *defIt->second;
-    bool done = progIt != (*frame.progress).end() && progIt->second.done;
-    int current = (progIt != (*frame.progress).end()) ? progIt->second.current : 0;
-    int max = def.max_count > 0 ? def.max_count : ((progIt != (*frame.progress).end()) ? progIt->second.max : 0);
-
-    ImGui::PushID((int)achId);
-
-    const bool hasBits = !def.bits.empty();
-    bool expanded = view.state.expandedInList.count(achId) > 0;
-    bool pinned = view.isPinned(achId);
-    bool inProgress = !done && current > 0 && max > 0;
-
+static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32_t achId,
+    bool done,int current,int max,bool expanded,bool canExpand,bool pinned,bool showPinButton,float rowH){
+    const bool inProgress=!done&&current>0&&max>0;
     // ===== Compact row =====
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float rowH = 30.0f;
-    float availRowW = ImGui::GetContentRegionAvail().x;
+     float availRowW = ImGui::GetContentRegionAvail().x;
     ImVec2 cmin = ImGui::GetCursorScreenPos();
     ImVec2 cmax(cmin.x + availRowW, cmin.y + rowH);
 
@@ -178,7 +181,7 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
 
     // Main row hit area excludes the pin button.
     const float rightReserve = (showPinButton ? 22.0f : 0.0f) + 8.0f;
-    ImGui::InvisibleButton("##achrow", ImVec2(availRowW - rightReserve, rowH));
+    ImGui::InvisibleButton("##achrow", ImVec2(ImMax(1.f,availRowW - rightReserve), rowH));
     bool rowHovered = ImGui::IsItemHovered();
     bool rowClicked = ImGui::IsItemClicked();
 
@@ -186,11 +189,7 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
 
     AchievementNameContextMenu(def.name);
 
-    if (rowClicked) {
-        if (expanded) view.state.expandedInList.erase(achId);
-        else view.state.expandedInList.insert(achId);
-    }
-
+ 
     // Title + AP pill + progress badge — drawn on top of the row
     float padX = 10.0f;
     float midY = cmin.y + rowH * 0.5f;
@@ -244,20 +243,22 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
     // The title conveys remaining work; pin state is shown by the
     // independent gold pin button, not by overriding completion colors.
     // Always reserve the status-mark gutter. Text positions must not shift.
-    AlterEgo::UI::DrawDisclosureChevron(dl,ImVec2(cmin.x+24.f,midY),expanded,
+    if(canExpand) AlterEgo::UI::DrawDisclosureChevron(dl,ImVec2(cmin.x+24.f,midY),expanded,
         AlterEgo::CompletionTheme::Text(done));
     float titleX = cmin.x + padX + 24.0f;
     float titleEndX = rightX - 8.0f;
     const ImU32 titleCol = AlterEgo::CompletionTheme::Text(done);
     const auto displayName=AlterEgo::AchievementNames::DisplayName(achId,def.name);
     ImVec2 tSz = ImGui::CalcTextSize(displayName.c_str());
-    dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleEndX, cmax.y), true);
-    dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, displayName.c_str());
-    dl->PopClipRect();
+    if(titleEndX>titleX){
+        dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleEndX, cmax.y), true);
+        dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, displayName.c_str());
+        dl->PopClipRect();
+    }
 
     // Gold only for genuinely partial progress; a full green strip on every
     // completed row would overpower the few remaining achievements.
-    if (inProgress) {
+    if (inProgress && current<max) {
         const float frac = ImMin(1.0f, (float)current / (float)max);
         const float stripY = cmax.y - 4.0f;
         const ImVec2 stripMin(cmin.x + 4.0f, stripY);
@@ -287,6 +288,40 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
 
     // Restore cursor to below the row
     ImGui::SetCursorScreenPos(ImVec2(cmin.x, cmax.y + 2.0f));
+    return canExpand&&rowClicked;
+
+}
+void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bool showPinButton) {
+    auto defIt = frame.catalog->defs.find(achId);
+    auto progIt = (*frame.progress).find(achId);
+
+    // Missing data is not proof of an active request.
+    if (defIt == frame.catalog->defs.end()) {
+        const auto nameIt = frame.catalog->names.find(achId);
+        const auto name=AlterEgo::AchievementNames::DisplayName(achId,
+            nameIt==frame.catalog->names.end()?std::string{}:nameIt->second);
+        const auto status=AlterEgo::RefreshEngine::InspectId(AlterEgo::Cache::AchievementDefinitionWatermark,achId);
+        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s (%s)",name.c_str(),
+            status.pending?"loading...":status.retrySeconds>0?"definition unavailable":"definition not retrieved");
+        return;
+    }
+
+    const AchDef& def = *defIt->second;
+    bool done = progIt != (*frame.progress).end() && progIt->second.done;
+    int current = (progIt != (*frame.progress).end()) ? progIt->second.current : 0;
+    int max = def.max_count > 0 ? def.max_count : ((progIt != (*frame.progress).end()) ? progIt->second.max : 0);
+
+    ImGui::PushID((int)achId);
+
+    const bool hasBits = !def.bits.empty();
+    bool expanded = view.state.expandedInList.count(achId) > 0;
+    bool pinned = view.isPinned(achId);
+     if(RenderAchievementHeader(view,def,achId,done,current,max,expanded,true,pinned,showPinButton,30.f)){
+        expanded=!expanded;
+        if(expanded)view.state.expandedInList.insert(achId);
+        else view.state.expandedInList.erase(achId);
+    }
+    const auto displayName=AlterEgo::AchievementNames::DisplayName(achId,def.name);
 
     // Details are opt-in and use existing wrapped text, metadata colors,
     // entity context actions and guarded navigation; compact rows stay compact.
@@ -295,9 +330,8 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
         const auto description=TooltipCore::StripGW2Markup(def.description);
         const auto requirement=TooltipCore::StripGW2Markup(def.requirement);
         AchievementInlineArtwork(AlterEgo::ArtworkRequest::AchievementKey(achId),def.icon_url);
-        if(!description.empty())ImGui::TextWrapped("%s",description.c_str());
-        else ImGui::TextUnformatted(displayName.c_str());
-        if(!requirement.empty()&&requirement!=description)ImGui::TextWrapped("%s",requirement.c_str());
+        const auto& summary=done&&!description.empty()?description:!requirement.empty()?requirement:description;
+        ImGui::TextWrapped("%s",summary.empty()?displayName.c_str():summary.c_str());
         using namespace AlterEgo;
         const auto evidence=VerifiedAchievementDetails(frame,achId);
         if(evidence.unlocked&&!*evidence.unlocked){
@@ -316,27 +350,35 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                 const auto name=AchievementNames::DisplayName(prerequisite,named==frame.catalog->names.end()?std::string{}:named->second);
                 const auto p=frame.progress->find(prerequisite);
                 const bool complete=p!=frame.progress->end()&&p->second.done;
-                const std::string label=(complete?"[x] ":p==frame.progress->end()?"[?] ":"[ ] ")+name+"###prerequisite";
+                RenderAchievementStepMark(AchievementPresentation::ObjectiveState(complete,p!=frame.progress->end()));
+                const std::string label=name+"###prerequisite";
+                ImGui::PushStyleColor(ImGuiCol_Text,CompletionTheme::TextColor(complete));
                 if(ImGui::Selectable(label.c_str()))RequestAchievementNavigation(prerequisite);
+                ImGui::PopStyleColor();
                 AchievementNameContextMenu(named==frame.catalog->names.end()?std::string{}:named->second);
                 ImGui::PopID();
             }
         }
         if(def.tiers&&!def.tiers->empty()){
-            ImGui::TextDisabled("Achievement tiers");
-            const bool repeatable=AchievementDefinitions::HasFlag(def,"Repeatable");
-            for(const auto& tier:*def.tiers){
-                const bool completedOnce=!repeatable&&evidence.done.value_or(false);
-                const bool known=completedOnce||evidence.current.has_value();
-                const bool reached=completedOnce||(evidence.current&&*evidence.current>=tier.count);
-                ImGui::TextColored(CompletionTheme::TextColor(reached),"%s %d  /  %d AP",reached?"[x]":known?"[ ]":"[?]",tier.count,tier.points);
+            using namespace AchievementPresentation;
+            const auto reached=std::count_if(def.tiers->begin(),def.tiers->end(),[&](const auto& t){
+                return TierState(def,evidence,t.count)==BitState::Complete;
+            });
+            const std::string label="Achievement tiers ("+std::to_string(reached)+"/"+std::to_string(def.tiers->size())+")";
+            if(AchievementDetailDisclosure("##tiers",label)){
+                ImGui::Indent(12.f);
+                for(const auto& tier:*def.tiers){
+                    const auto state=TierState(def,evidence,tier.count);
+                    RenderAchievementStepMark(state);
+                    ImGui::TextColored(CompletionTheme::TextColor(state==BitState::Complete),"%d / %d AP",tier.count,tier.points);
+                }
+                ImGui::Unindent(12.f);
             }
-            const auto points=AchievementPresentation::Calculate(def,evidence);
-            if(points.applicable&&points.total&&*points.total>0){
-                if(points.earned&&points.remaining)
-                    ImGui::TextDisabled("%lld earned  /  %lld remaining  /  %lld AP total",
-                        (long long)*points.earned,(long long)*points.remaining,(long long)*points.total);
-                else ImGui::TextDisabled("%lld AP total; earned/remaining unknown",(long long)*points.total);
+            const auto points=Calculate(def,evidence);
+            if(points.applicable&&points.total&&*points.total>0&&!done){
+                if(points.earned&&points.remaining&&*points.earned>0)
+                    ImGui::TextDisabled("%lld AP remaining",(long long)*points.remaining);
+                else if(!points.earned||!points.remaining)ImGui::TextDisabled("AP remaining unknown");
             }
         }
         if(AchievementDefinitions::HasFlag(def,"Repeatable")){
@@ -376,13 +418,42 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                 ImGui::PopID();
             }
         }
-        if(hasBits)ImGui::TextDisabled("Objectives");
-        ImGui::Unindent(16.f);
-    }
-    // Completion of a parent is not proof that every collection bit is done.
-    if(hasBits&&expanded){
-        ImGui::Indent(16.f);
-        for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false);
+        if(hasBits){
+            using namespace AchievementPresentation;
+            size_t completed=0,unknown=0;
+            for(size_t i=0;i<def.bits.size();++i){
+                const auto state=AchievementObjectiveState(frame,def,i);
+                completed+=state==BitState::Complete;
+                unknown+=state==BitState::Unknown;
+            }
+            const size_t incomplete=def.bits.size()-completed-unknown;
+            // Finished or optional objectives are still inspectable; only
+            // positively incomplete rows are described as remaining work.
+            if(done){
+                const std::string label=completed==def.bits.size()?"Objectives (all completed)":
+                    "Objectives ("+std::to_string(completed)+" verified, "+std::to_string(unknown)+" unknown)";
+                if(AchievementDetailDisclosure("##finished_objectives",label)){
+                    ImGui::Indent(12.f);
+                    for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false);
+                    ImGui::Unindent(12.f);
+                }
+            }else{
+                if(incomplete||unknown){
+                    if(incomplete)ImGui::TextDisabled("Remaining objectives (%zu)",incomplete);
+                    if(unknown)ImGui::TextDisabled("Unverified objectives (%zu)",unknown);
+                    for(size_t i=0;i<def.bits.size();++i)
+                        if(AchievementObjectiveState(frame,def,i)!=BitState::Complete)
+                            RenderAchievementObjective(view,frame,def,i,false);
+                }
+                if(completed&&AchievementDetailDisclosure("##completed_objectives","Completed objectives ("+std::to_string(completed)+")")){
+                    ImGui::Indent(12.f);
+                    for(size_t i=0;i<def.bits.size();++i)
+                        if(AchievementObjectiveState(frame,def,i)==BitState::Complete)
+                            RenderAchievementObjective(view,frame,def,i,false);
+                    ImGui::Unindent(12.f);
+                }
+            }
+        }
         ImGui::Unindent(16.f);
     }
 
@@ -935,107 +1006,16 @@ void RenderPopout(const Context& view,const AchFrame& frame){
             ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f));
         for (int idx = 0; idx < (int)s_popoutCache.size(); idx++) {
             const auto& disp = s_popoutCache[idx];
-            ImGui::PushID(idx + 80000);
+            ImGui::PushID(static_cast<int>(disp.achId));
             ImGui::BeginGroup();
 
             if (disp.hasDef) {
-                // ===== Compact row (matches main list) =====
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                float rowH = 28.0f;
-                float availRowW = ImGui::GetContentRegionAvail().x;
-                ImVec2 cmin = ImGui::GetCursorScreenPos();
-                ImVec2 cmax(cmin.x + availRowW, cmin.y + rowH);
-
-                bool inProgress = !disp.done && disp.current > 0 && disp.max > 0;
-                ImU32 stateCol = disp.done ? IM_COL32(111, 204, 122, 255)
-                              : inProgress ? IM_COL32(244, 196, 122, 230)
-                                           : IM_COL32(232, 196, 122, 230);
-
-                ImU32 bgCol = disp.done ? IM_COL32(28, 38, 28, 60) : IM_COL32(80, 64, 28, 50);
-                dl->AddRectFilled(cmin, cmax, bgCol, 3.0f);
-                dl->AddRect(cmin, cmax, IM_COL32(0, 0, 0, 130), 3.0f, 0, 1.0f);
-                dl->AddRectFilled(ImVec2(cmin.x, cmin.y + 3),
-                                  ImVec2(cmin.x + 3, cmax.y - 3), stateCol);
-
-                bool expanded = view.state.expandedInPopout[disp.achId];
-
-                // Reserve right side for unpin button
-                const float unpinW = 18.0f;
-                float rowHitW = availRowW - unpinW - 6.0f;
-
-                ImGui::InvisibleButton("##poprow", ImVec2(rowHitW, rowH));
-                bool rowHovered = ImGui::IsItemHovered();
-                bool rowClicked = ImGui::IsItemClicked();
-                const auto displayName=AlterEgo::AchievementNames::DisplayName(disp.achId,disp.name);
-                if(rowHovered&&disp.hasDef)AlterEgo::UI::DetailTooltip(displayName.c_str(),disp.requirement.c_str());
-                AchievementNameContextMenu(disp.name);
-                if (rowHovered)
-                    dl->AddRect(cmin, cmax, IM_COL32(197, 161, 85, 130), 3.0f, 0, 1.0f);
-                if (rowClicked && disp.hasBits) {
-                    view.state.expandedInPopout[disp.achId] = !expanded;
+                bool expanded=view.state.expandedInPopout[disp.achId];
+                if(RenderAchievementHeader(view,*disp.definition,disp.achId,disp.done,disp.current,disp.max,
+                    expanded,disp.hasBits,true,true,28.f)){
+                    view.state.expandedInPopout[disp.achId]=!expanded;
                     view.savePreferences();
                 }
-
-                float padX = 10.0f;
-                float midY = cmin.y + rowH * 0.5f;
-
-                // Progress badge on the right (before unpin)
-                float rightX = cmax.x - unpinW - 6.0f;
-                if (disp.max > 1) {
-                    char progBuf[24];
-                    snprintf(progBuf, sizeof(progBuf), "%d / %d",
-                        disp.done ? disp.max : disp.current, disp.max);
-                    ImVec2 sz = ImGui::CalcTextSize(progBuf);
-                    float bdW = sz.x + 10.0f;
-                    float bdH = 16.0f;
-                    ImVec2 bMin(rightX - bdW, midY - bdH * 0.5f);
-                    ImVec2 bMax(rightX, bMin.y + bdH);
-                    ImU32 bBg, bBorder, bText;
-                    if (disp.done) {
-                        bBg = IM_COL32(40, 60, 40, 180); bBorder = IM_COL32(120, 200, 130, 200);
-                        bText = IM_COL32(160, 220, 170, 255);
-                    } else {
-                        bBg = IM_COL32(0, 0, 0, 110); bBorder = IM_COL32(160, 145, 110, 170);
-                        bText = IM_COL32(220, 210, 180, 240);
-                    }
-                    dl->AddRectFilled(bMin, bMax, bBg, 3.0f);
-                    dl->AddRect(bMin, bMax, bBorder, 3.0f, 0, 1.0f);
-                    dl->AddText(ImVec2(bMin.x + 5.0f, bMin.y + (bdH - sz.y) * 0.5f), bText, progBuf);
-                    rightX = bMin.x - 6.0f;
-                }
-
-                // Title (clipped)
-                float titleX = cmin.x + padX + 4.0f;
-                float titleEndX = rightX - 6.0f;
-                ImU32 titleCol = disp.done
-                    ? IM_COL32(150, 200, 150, 255)
-                    : IM_COL32(245, 220, 150, 255);
-                ImVec2 tSz = ImGui::CalcTextSize(displayName.c_str());
-                dl->PushClipRect(ImVec2(titleX, cmin.y), ImVec2(titleEndX, cmax.y), true);
-                dl->AddText(ImVec2(titleX, midY - tSz.y * 0.5f - 1.0f), titleCol, displayName.c_str());
-                dl->PopClipRect();
-
-                // 2px progress strip at bottom
-                if (disp.max > 0) {
-                    float frac = disp.done ? 1.0f : (float)disp.current / (float)disp.max;
-                    float stripY = cmax.y - 4.0f;
-                    ImVec2 sMin(cmin.x + 4.0f, stripY);
-                    ImVec2 sMax(cmax.x - 4.0f, stripY + 2.0f);
-                    dl->AddRectFilled(sMin, sMax, IM_COL32(255, 255, 255, 18), 1.0f);
-                    float fillEnd = sMin.x + (sMax.x - sMin.x) * frac;
-                    if (fillEnd > sMin.x)
-                        dl->AddRectFilled(sMin, ImVec2(fillEnd, sMax.y), stateCol, 1.0f);
-                }
-
-                // Shared tracker pin button
-                {
-                    float btnH = 18.0f;
-                    ImGui::SetCursorScreenPos(ImVec2(cmax.x - unpinW - 4.0f, midY - btnH * 0.5f));
-                    if(AlterEgo::UI::PinButton("##popunpin",true,"Pin to tracker","Unpin from tracker",btnH))
-                        view.togglePin(disp.achId);
-                }
-
-                ImGui::SetCursorScreenPos(ImVec2(cmin.x, cmax.y + 2.0f));
 
                 if(disp.hasBits&&disp.definition&&view.state.expandedInPopout[disp.achId]){
                     ImGui::Indent(12.f);
