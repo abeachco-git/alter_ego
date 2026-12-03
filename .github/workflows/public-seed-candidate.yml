@@ -91,7 +91,7 @@ jobs:
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
           python3 -m unittest discover -s tools -p test_build_metrics.py
-          python3 -m unittest discover -s tools -p test_seed_archive.py
+          python3 -m unittest discover -s tools -p 'test_seed_*.py'
       - name: Restore seed compiler cache
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
@@ -406,7 +406,8 @@ jobs:
             api "$base/releases/$release_id" | jq -er '.body // ""'
           }
           recover_interrupted() {
-            local body snapshot old_suffix profile name backup current pending
+            local body snapshot old_suffix profile name backup current pending id
+            local -a generations
             body=$(committed)
             snapshot=$(assets)
             mapfile -t generations < <(printf '%s\n' "$snapshot" | awk -F '\t' '$1 ~ /^public-seed-(full|standard)\.zip\.previous-[0-9]+-[0-9]+$/ {sub(/^.*\.previous-/, "", $1); print $1}' | sort -u)
@@ -417,6 +418,21 @@ jobs:
             fi
             if (( ${#generations[@]} == 1 )); then
               old_suffix="${generations[0]}"
+              # Preflight both names before touching either backup. A missing
+              # committed URL or ambiguous interrupted state needs intervention.
+              for profile in full standard; do
+                name="public-seed-$profile.zip"
+                backup=$(asset_id "$name.previous-$old_suffix")
+                current=$(asset_id "$name")
+                pending=$(asset_id "$name.staged-$old_suffix")
+                if [[ "$body" == *"Seed generation: $old_suffix."* ]]; then
+                  [[ -n "$current" ]]
+                elif [[ -n "$backup" ]]; then
+                  [[ -z "$current" || -z "$pending" ]]
+                else
+                  [[ -n "$current" ]]
+                fi
+              done
               for profile in full standard; do
                 name="public-seed-$profile.zip"
                 backup=$(asset_id "$name.previous-$old_suffix")
