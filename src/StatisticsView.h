@@ -1,5 +1,6 @@
 #pragma once
 #include "StatisticsCore.h"
+#include "UIContentMeasurement.h"
 #include "imgui.h"
 #include <functional>
 namespace AlterEgo::StatisticsView {
@@ -14,6 +15,7 @@ struct Metric {std::string label,value,detail;int64_t stamp=0;};
 struct AccountDisplay {
     std::string id,label;
     std::vector<Metric> profile,progression,storage,collections;
+    mutable UI::MeasurementCache<std::array<float,2>> widths;
 };
 struct SortOrder {
     int column=-1;bool ascending=false;
@@ -34,6 +36,10 @@ struct Prepared {
     std::array<size_t,6> capacityKnown{};
     std::vector<Metric> overview;
     SortOrder characterOrder,capacityOrder;
+    UI::MeasurementCache<std::array<float,9>> characterWidths;
+    UI::MeasurementCache<std::array<float,7>> capacityWidths;
+    UI::MeasurementCache<std::array<float,5>> professionWidths;
+    UI::MeasurementCache<std::array<float,4>> craftWidths;
     std::vector<BarDisplay> playtimeBars,raceBars,genderBars;
     std::vector<ProfessionDisplay> professions;
     std::vector<CraftDisplay> crafts;

@@ -105,6 +105,18 @@ inline Report Summarize(const std::vector<Row>& rows){
 // Only the visible visit, selected scope, authorization and exact manual
 // completion can replace this projection. Ordinary source publications are
 // deliberately not keys. The render owner releases it on departure.
+// Independent live footer sampling key. Scheduler times are integer seconds.
+// Source publication and visit changes explicitly reset the sample cache.
+struct FooterKey {
+    int64_t second=0;
+    uint64_t activityRevision=0;
+    uint32_t policyMask=0;
+    bool ready=false,automatic=false,characterBusy=false,storageBusy=false,specSignal=false;
+    bool operator==(const FooterKey& o)const{
+        return std::tie(second,activityRevision,policyMask,ready,automatic,characterBusy,storageBusy,specSignal)==
+            std::tie(o.second,o.activityRevision,o.policyMask,o.ready,o.automatic,o.characterBusy,o.storageBusy,o.specSignal);
+    }
+};
 struct VisitKey {
     uint64_t visit=0,epoch=0;
     std::string scope;

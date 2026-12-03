@@ -3363,7 +3363,7 @@ struct CharacterFooterInspection {
     std::string detail;
     bool busy=false;
 };
-static CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand,int64_t now,bool qualified=true){
+static CharacterFooterInspection DescribeCharacterRefresh(const std::string& account,const std::string& name,const AlterEgo::CharacterScopes::Stamps& stamps,AlterEgo::CharacterScopes::Mask demand,int64_t now,bool qualified=true,bool includeDetail=true){
     namespace A=AlterEgo::CharacterActivity;
     namespace S=AlterEgo::CharacterScopes;
     namespace R=AlterEgo::RefreshStatus;
@@ -3387,9 +3387,11 @@ static CharacterFooterInspection DescribeCharacterRefresh(const std::string& acc
         default:return "Crafting";}
     };
     const auto& core=rows[S::Index(S::Core)];
-    out.detail=(access.label.empty()?std::string{}:access.label+" / ")+name+" - "+(core.active?"Active":"Not active");
-    if(core.lastSeen>0)out.detail+="\nLast observed: "+R::Age(core.lastSeen,now);
-    out.detail+="\nAutomatic character refresh: "+std::string(enabled?"Enabled":"Disabled");
+    if(includeDetail){
+        out.detail=(access.label.empty()?std::string{}:access.label+" / ")+name+" - "+(core.active?"Active":"Not active");
+        if(core.lastSeen>0)out.detail+="\nLast observed: "+R::Age(core.lastSeen,now);
+        out.detail+="\nAutomatic character refresh: "+std::string(enabled?"Enabled":"Disabled");
+    }
     const auto scopeAccess=[&](S::Scope s){
         if(!linked)return R::Access::NoAPI;
         if(!qualified||!access.linked||!access.verified)return R::Access::Unverified;
@@ -3398,13 +3400,13 @@ static CharacterFooterInspection DescribeCharacterRefresh(const std::string& acc
         return R::Access::Allowed;
     };
     int64_t logoutWait=0;
-    for(auto s:S::Ordered)if(demand&s){
+    if(includeDetail)for(auto s:S::Ordered)if(demand&s){
         const auto& row=rows[S::Index(s)];
         if(enabled&&scopeAccess(s)==R::Access::Allowed&&!row.fresh&&
            row.eligibility.reason==W::LogoutGrace&&row.eligibility.at>now)
             logoutWait=std::max(logoutWait,row.eligibility.at);
     }
-    if(logoutWait)out.detail+="\nWaiting for API sync after logout: "+R::Duration(logoutWait-now);
+    if(includeDetail&&logoutWait)out.detail+="\nWaiting for API sync after logout: "+R::Duration(logoutWait-now);
     for(auto s:S::Ordered)if(demand&s){
         const auto& row=rows[S::Index(s)];
         R::Scope scope;scope.success=row.success;scope.attempt=row.attempt;scope.fresh=row.fresh;
@@ -3418,17 +3420,21 @@ static CharacterFooterInspection DescribeCharacterRefresh(const std::string& acc
             else scope.phase=work.phase;
         }
         out.aggregate.Add(scope,now);
-        out.detail+="\n"+std::string(scopeLabel(s))+": "+R::Describe(scope,now,logoutWait);
+        if(includeDetail)out.detail+="\n"+std::string(scopeLabel(s))+": "+R::Describe(scope,now,logoutWait);
     }
     out.kind=out.aggregate.Status();
     if(out.kind==R::Kind::Working||out.kind==R::Kind::Queued){
-        if(out.kind==R::Kind::Working&&!request.message.empty())out.detail+="\nRequest: "+request.message;
-        else if(work.phase==R::Phase::Working)out.detail+="\nSelected scopes are pending in the current character request.";
+        if(includeDetail){
+            if(out.kind==R::Kind::Working&&!request.message.empty())out.detail+="\nRequest: "+request.message;
+            else if(work.phase==R::Phase::Working)out.detail+="\nSelected scopes are pending in the current character request.";
+        }
     }else{
         if(work.finished>0&&now>=work.finished&&now-work.finished<4&&
            (work.verified&demand)==demand&&out.kind==R::Kind::Ready)out.kind=R::Kind::Complete;
-        if(request.busy)out.detail+="\nAnother character or roster operation is in progress.";
-        else if(linked)out.detail+="\nManual Refresh bypasses ordinary waiting periods.";
+        if(includeDetail){
+            if(request.busy)out.detail+="\nAnother character or roster operation is in progress.";
+            else if(linked)out.detail+="\nManual Refresh bypasses ordinary waiting periods.";
+        }
     }
     return out;
 }
@@ -4078,6 +4084,16 @@ static void RenderEditorNavigationConfirmation(){
 
 // Read-only projection of the current roster and existing cached scopes.
 // The Statistics view keeps only compact derived data, not source snapshots.
+struct StatisticsStatusSample {
+    AlterEgo::RefreshStatus::Aggregate aggregate;
+    std::vector<AlterEgo::CharacterIdentity::Address> refresh,automatic;
+    std::vector<AlterEgo::NativeAccounts::InventorySource::Account> accountRefresh;
+    bool recentCompletion=false;
+    std::optional<std::string> diagnostics;
+};
+// Time is in scheduler seconds, not frames. Read-model publications and
+// admission/policy changes invalidate immediately; intermediate worker
+// progress is sampled at the next second if no other key changes.
 struct StatisticsPageState {
     AlterEgo::Statistics::VisitProjection<AlterEgo::StatisticsView::Prepared> data;
     std::vector<AlterEgo::RefreshStatus::Receipt> receipts;
@@ -4085,7 +4101,9 @@ struct StatisticsPageState {
     // the displayed visit projection or owns a character source snapshot.
     std::weak_ptr<const std::vector<AlterEgo::Character>> statusSource;
     std::map<AlterEgo::CharacterOrder::Key,size_t> statusIndex;
-    void Reset(){data.Reset();receipts.clear();statusSource.reset();statusIndex.clear();}
+    std::weak_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel> statusInventory;
+    AlterEgo::RefreshStatus::SampleCache<AlterEgo::Statistics::FooterKey,StatisticsStatusSample> footer;
+    void Reset(){data.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
 };
 static StatisticsPageState g_StatisticsPage;
 static void RenderStatisticsRosterContext(){
@@ -4259,11 +4277,13 @@ static void RenderStatisticsPage(uint64_t visit){
         !inventory->blockedCredentials.count(account.id))
         key.authorized.push_back(account.id);
     std::sort(key.authorized.begin(),key.authorized.end());
-    if(!g_StatisticsPage.data.Matches(key)){g_StatisticsPage.receipts.clear();refreshed=false;}
+    if(!g_StatisticsPage.data.Matches(key)){g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;}
+    if(refreshed)g_StatisticsPage.footer.Reset();
     auto& prepared=g_StatisticsPage.data.Ensure(key,refreshed,[&]{return PrepareStatistics(*snapshot,inventory,now);});
     // Freshness and request admission remain live; only displayed statistics
     // are frozen. Reindex just the live status source on publication, not every frame.
     if(g_StatisticsPage.statusSource.lock()!=snapshot){
+        g_StatisticsPage.footer.Reset();
         auto& index=g_StatisticsPage.statusIndex;index.clear();
         for(size_t i=0;i<snapshot->size();++i){const auto& ch=(*snapshot)[i];index.emplace(CharacterOrder::Key{ch.account_name,ch.name},i);}
         g_StatisticsPage.statusSource=snapshot;
@@ -4274,78 +4294,94 @@ static void RenderStatisticsPage(uint64_t visit){
         return found==index.end()?nullptr:&(*snapshot)[found->second];
     };
     namespace I=NativeAccounts::InventorySource;
-    std::vector<I::Account> accountRefresh;
-    const auto storageWork=I::ReadProgress(inventory->credentialEpoch);
-    std::vector<CharacterIdentity::Address> refresh,automatic;
-    RefreshStatus::Aggregate aggregate;
+    if(g_StatisticsPage.statusInventory.lock()!=inventory){
+        g_StatisticsPage.footer.Reset();g_StatisticsPage.statusInventory=inventory;
+    }
     const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready;
     const bool autoEnabled=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters);
-    const auto active=CharacterActivity::ActiveKey();
     const bool busy=GW2API::GetFetchStatus()==FetchStatus::InProgress||g_RefreshListFetching;
-    bool recentCompletion=false;
-    std::string diagnostics;
-    const auto append=[&](const std::string& entry){
-        // Keep account-wide hover diagnostics bounded; all rows still
-        // contribute to status and timestamp coverage.
-        if(diagnostics.size()<12000)diagnostics+="\n\n"+entry;
-    };
-    const auto storageInspection=[&](const I::Account& account,const std::string& scope,const std::string& name,bool qualified){
-        const I::ScopeKey key{account.id,scope,name};
-        const auto stored=inventory->scopes.find(key),live=storageWork.scopes.find(key);
-        const auto* state=live!=storageWork.scopes.end()?&live->second:stored!=inventory->scopes.end()?&stored->second:nullptr;
-        auto phase=storageWork.sharedWork.Get({inventory->credentialEpoch,key});
-        if(phase==RefreshStatus::Phase::Idle)phase=storageWork.active&&*storageWork.active==key?RefreshStatus::Phase::Working:
-            storageWork.pending&&*storageWork.pending==key?RefreshStatus::Phase::Queued:RefreshStatus::Phase::Idle;
-        auto inspected=I::InspectScope(account.id,scope,name,state,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase);
-        if(!ready)inspected.access=RefreshStatus::Access::NoAPI;
-        else if(!qualified){inspected.access=RefreshStatus::Access::Unverified;inspected.success=0;inspected.fresh=false;}
-        aggregate.Add(inspected,now);
-        append((account.label.empty()?account.name:account.label)+(name.empty()?"":" / "+name)+" / "+scope+": "+RefreshStatus::Describe(inspected,now,0));
-    };
-    for(const auto& account:accounts){
-        if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
-        const bool qualified=!inventory->blockedCredentials.count(account.id);
-        if(qualified&&(account.permissions.count("account")||account.permissions.count("inventories")))
-            accountRefresh.push_back({account.id,account.name,account.label,account.permissions});
-        for(const char* scope:{RefreshEngine::AccountProfile,"Bank","Shared inventory","Legendary Armory"})
-            storageInspection(account,scope,{},qualified);
-        const auto accountRoster=inventory->inventory.rosters.find(account.id);
-        if(accountRoster==inventory->inventory.rosters.end()){
-            RefreshStatus::Scope missing;missing.automatic=autoEnabled;
-            missing.access=!ready?RefreshStatus::Access::NoAPI:!account.permissions.count("characters")?RefreshStatus::Access::Denied:RefreshStatus::Access::Unverified;
-            aggregate.Add(missing,now);
-            append((account.label.empty()?account.name:account.label)+": roster not verified; use Refresh Character List.");
-            continue;
-        }
-        const auto accountBindings=inventory->bindings.find(account.id);
-        static const CharacterIdentity::Bindings noBindings;
-        const auto& bindings=accountBindings==inventory->bindings.end()?noBindings:accountBindings->second;
-        for(const auto& name:accountRoster->second){
-            S::Stamps stamps{};
-            const auto binding=bindings.find(name);
-            const bool bound=qualified&&binding!=bindings.end();
-            if(bound){
-                if(account.permissions.count("characters"))refresh.push_back({account.id,name,binding->second,inventory->credentialEpoch});
-                if(const auto* ch=currentCharacter(account.id,name)){
-                    const auto evidence=CharacterIdentity::Normalize({ch->created,ch->profession,ch->race});
-                    if(evidence&&*evidence==binding->second.evidence){
-                        for(auto scope:S::Ordered){const auto stamp=ch->scope_stamps[S::Index(scope)];
-                            if(stamp>0&&stamp<=now)stamps[S::Index(scope)]=stamp;}
-                        if(!ch->crafting_cached)stamps[S::Index(S::Crafting)]=0;
+    const bool storageBusy=I::Busy();
+    uint64_t activityRevision=0;
+    {
+        std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+        activityRevision=CharacterActivity::State().Revision();
+    }
+    const R::FooterKey statusKey{now,activityRevision,AutoRefreshPolicy::GetMask(),
+        ready,AutoRefreshPolicy::Enabled(),busy,storageBusy,g_AutoRefreshOnSpecialization};
+    const auto inspect=[&](bool includeDiagnostics){
+        StatisticsStatusSample sample;
+        const auto storageWork=I::ReadProgress(inventory->credentialEpoch);
+        std::string diagnostics;
+        const auto append=[&](const std::string& entry){
+            if(diagnostics.size()<12000)diagnostics+="\n\n"+entry;
+        };
+        const auto storageInspection=[&](const I::Account& account,const std::string& scope,const std::string& name,bool qualified){
+            const I::ScopeKey key{account.id,scope,name};
+            const auto stored=inventory->scopes.find(key),live=storageWork.scopes.find(key);
+            const auto* state=live!=storageWork.scopes.end()?&live->second:stored!=inventory->scopes.end()?&stored->second:nullptr;
+            auto phase=storageWork.sharedWork.Get({inventory->credentialEpoch,key});
+            if(phase==RefreshStatus::Phase::Idle)phase=storageWork.active&&*storageWork.active==key?RefreshStatus::Phase::Working:
+                storageWork.pending&&*storageWork.pending==key?RefreshStatus::Phase::Queued:RefreshStatus::Phase::Idle;
+            auto inspected=I::InspectScope(account.id,scope,name,state,RefreshEngine::InventoryPermitted(account.permissions,scope),now,phase);
+            if(!ready)inspected.access=RefreshStatus::Access::NoAPI;
+            else if(!qualified){inspected.access=RefreshStatus::Access::Unverified;inspected.success=0;inspected.fresh=false;}
+            if(!includeDiagnostics)sample.aggregate.Add(inspected,now);
+            if(includeDiagnostics)append((account.label.empty()?account.name:account.label)+(name.empty()?"":" / "+name)+" / "+scope+": "+RefreshStatus::Describe(inspected,now,0));
+        };
+        for(const auto& account:accounts){
+            if(includeDiagnostics&&diagnostics.size()>=12000)break;
+            if(!g_SelectedAccountFilter.empty()&&account.id!=g_SelectedAccountFilter)continue;
+            const bool qualified=!inventory->blockedCredentials.count(account.id);
+            if(!includeDiagnostics&&qualified&&(account.permissions.count("account")||account.permissions.count("inventories")))
+                sample.accountRefresh.push_back({account.id,account.name,account.label,account.permissions});
+            for(const char* scope:{RefreshEngine::AccountProfile,"Bank","Shared inventory","Legendary Armory"})
+                storageInspection(account,scope,{},qualified);
+            const auto accountRoster=inventory->inventory.rosters.find(account.id);
+            if(accountRoster==inventory->inventory.rosters.end()){
+                RefreshStatus::Scope missing;missing.automatic=autoEnabled;
+                missing.access=!ready?RefreshStatus::Access::NoAPI:!account.permissions.count("characters")?RefreshStatus::Access::Denied:RefreshStatus::Access::Unverified;
+                if(!includeDiagnostics)sample.aggregate.Add(missing,now);
+                if(includeDiagnostics)append((account.label.empty()?account.name:account.label)+": roster not verified; use Refresh Character List.");
+                continue;
+            }
+            const auto accountBindings=inventory->bindings.find(account.id);
+            static const CharacterIdentity::Bindings noBindings;
+            const auto& bindings=accountBindings==inventory->bindings.end()?noBindings:accountBindings->second;
+            for(const auto& name:accountRoster->second){
+                if(includeDiagnostics&&diagnostics.size()>=12000)break;
+                S::Stamps stamps{};
+                const auto binding=bindings.find(name);
+                const bool bound=qualified&&binding!=bindings.end();
+                if(bound){
+                    if(!includeDiagnostics&&account.permissions.count("characters"))sample.refresh.push_back({account.id,name,binding->second,inventory->credentialEpoch});
+                    if(const auto* ch=currentCharacter(account.id,name)){
+                        const auto evidence=CharacterIdentity::Normalize({ch->created,ch->profession,ch->race});
+                        if(evidence&&*evidence==binding->second.evidence){
+                            for(auto scope:S::Ordered){const auto stamp=ch->scope_stamps[S::Index(scope)];
+                                if(stamp>0&&stamp<=now)stamps[S::Index(scope)]=stamp;}
+                            if(!ch->crafting_cached)stamps[S::Index(S::Crafting)]=0;
+                        }
                     }
                 }
-            }
-            storageInspection(account,"Bags",name,bound);
-            const auto inspection=DescribeCharacterRefresh(account.id,name,stamps,S::Statistics,now,bound);
-            aggregate.Merge(inspection.aggregate);
-            recentCompletion=recentCompletion||inspection.kind==RefreshStatus::Kind::Complete;
-            append(inspection.detail);
-            if(!busy&&autoEnabled&&bound){
-                if(const auto due=DueCharacterAddress(account.id,name,stamps,S::Statistics))
-                    automatic.push_back(*due);
+                storageInspection(account,"Bags",name,bound);
+                const auto inspection=DescribeCharacterRefresh(account.id,name,stamps,S::Statistics,now,bound,includeDiagnostics);
+                if(includeDiagnostics)append(inspection.detail);
+                else{
+                    sample.aggregate.Merge(inspection.aggregate);
+                    sample.recentCompletion=sample.recentCompletion||inspection.kind==RefreshStatus::Kind::Complete;
+                }
+                if(!includeDiagnostics&&!busy&&autoEnabled&&bound){
+                    if(const auto due=DueCharacterAddress(account.id,name,stamps,S::Statistics))
+                        sample.automatic.push_back(*due);
+                }
             }
         }
-    }
+        if(includeDiagnostics)sample.diagnostics=std::move(diagnostics);
+        return sample;
+    };
+    const bool newSample=!g_StatisticsPage.footer.Matches(statusKey);
+    auto& sample=g_StatisticsPage.footer.Get(statusKey,[&]{return inspect(false);});
+    const auto& aggregate=sample.aggregate;
     const auto open=[&](const R::Row& row){
         const auto address=NativeAccounts::ResolveCharacterAddress(CharacterIdentity::Ref{row.account,row.id});
         const auto* found=currentCharacter(row.account,row.name);
@@ -4368,38 +4404,45 @@ static void RenderStatisticsPage(uint64_t visit){
     // another account's request failed or is refreshing this scope.
     auto kind=aggregate.Status();
     if(!ready&&kind==RefreshStatus::Kind::NoScopes)kind=RefreshStatus::Kind::NoAPI;
-    if(kind==RefreshStatus::Kind::Ready&&recentCompletion)kind=RefreshStatus::Kind::Complete;
+    if(kind==RefreshStatus::Kind::Ready&&sample.recentCompletion)kind=RefreshStatus::Kind::Complete;
     if(rosterRecent&&g_RefreshListFailed&&RefreshStatus::Priority(kind)<RefreshStatus::Priority(RefreshStatus::Kind::Failed))
         kind=RefreshStatus::Kind::Failed;
     if(rosterWorking)kind=RefreshStatus::Kind::Working;
     const auto label=rosterWorking?std::string("Refreshing character list"):RefreshStatus::Label(kind,now,aggregate.retryAt);
-    std::string detail="Verified core: "+std::to_string(coverage.totals.known)+"/"+std::to_string(prepared.rows.size())+
-        "\nVerified crafting: "+std::to_string(coverage.craftKnown)+"/"+std::to_string(prepared.rows.size())+
-        "\nAutomatic character refresh: "+(autoEnabled?std::string("Enabled"):std::string("Disabled"))+
-        "\nFull character demand uses existing last-seen rules and combined summaries. Account profile, storage and bags use the shared owner. Right-click to refresh the roster.";
-    if(rosterScope&&!g_RefreshListNotice.empty())detail+="\nLast roster refresh: "+g_RefreshListNotice;
-    if(busy&&kind!=RefreshStatus::Kind::Working&&kind!=RefreshStatus::Kind::Queued)detail+="\nAnother character or roster operation is in progress.";
-    detail+=diagnostics;
-    const char* why=!ready?"Link or verify an API account in Nexus options.":busy||storageWork.busy?"A character, roster or account request is already in progress.":"No eligible account or character data in this scope.";
-    if(RefreshUI::Row("statistics",aggregate,"account and character data",RefreshUI::StatusState(kind),detail,
-        !ready||busy||storageWork.busy||(refresh.empty()&&accountRefresh.empty()),nullptr,label.c_str(),true,now,why,nullptr,RenderStatisticsRosterContext,false,"Refresh account and character statistics in the selected scope.")){
-        if(!refresh.empty()){
+    const auto detailProvider=[&]{
+        if(!sample.diagnostics)sample.diagnostics=std::move(inspect(true).diagnostics);
+        std::string detail="Verified core: "+std::to_string(coverage.totals.known)+"/"+std::to_string(prepared.rows.size())+
+            "\nVerified crafting: "+std::to_string(coverage.craftKnown)+"/"+std::to_string(prepared.rows.size())+
+            "\nAutomatic character refresh: "+(autoEnabled?std::string("Enabled"):std::string("Disabled"))+
+            "\nFull character demand uses existing last-seen rules and combined summaries. Account profile, storage and bags use the shared owner. Right-click to refresh the roster.";
+        if(rosterScope&&!g_RefreshListNotice.empty())detail+="\nLast roster refresh: "+g_RefreshListNotice;
+        if(busy&&kind!=RefreshStatus::Kind::Working&&kind!=RefreshStatus::Kind::Queued)detail+="\nAnother character or roster operation is in progress.";
+        detail+=*sample.diagnostics;
+        return detail;
+    };
+    const char* why=!ready?"Link or verify an API account in Nexus options.":busy||storageBusy?"A character, roster or account request is already in progress.":"No eligible account or character data in this scope.";
+    if(RefreshUI::Row("statistics",aggregate,"account and character data",RefreshUI::StatusState(kind),{},
+        !ready||busy||storageBusy||(sample.refresh.empty()&&sample.accountRefresh.empty()),nullptr,label.c_str(),true,now,why,nullptr,RenderStatisticsRosterContext,false,
+        "Refresh account and character statistics in the selected scope.",RefreshUI::LazyDetail::From(detailProvider))){
+        if(!sample.refresh.empty()){
             auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
-            GW2API::RequestCharacterRefreshAddresses(refresh,S::Statistics,true,receipt);
+            GW2API::RequestCharacterRefreshAddresses(sample.refresh,S::Statistics,true,receipt);
         }
-        if(!accountRefresh.empty()){
+        if(!sample.accountRefresh.empty()){
             auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
-            I::RequestManualRefresh(accountRefresh,inventory->credentialEpoch,RefreshEngine::StatisticsDemand,{},false,false,receipt);
+            I::RequestManualRefresh(sample.accountRefresh,inventory->credentialEpoch,RefreshEngine::StatisticsDemand,{},false,false,receipt);
         }
-    }else if(!automatic.empty()&&!g_RefreshListFetching&&GW2API::GetFetchStatus()!=FetchStatus::InProgress){
+    }else if(newSample&&!sample.automatic.empty()&&!g_RefreshListFetching&&GW2API::GetFetchStatus()!=FetchStatus::InProgress){
         // Explicit visible roster demand, not opportunistic expansion.
         // Preserve active character priority and cap each automatic job.
+        auto& automatic=sample.automatic;
+        const auto active=CharacterActivity::ActiveKey();
         std::stable_partition(automatic.begin(),automatic.end(),[&](const auto& address){
             return address.account==active.first&&address.name==active.second;
         });
         if(automatic.size()>20)automatic.resize(20);
         GW2API::RequestCharacterActivityRefreshAddresses(automatic,S::Statistics);
-    }else if(!busy){
+    }else if(newSample&&!busy){
         // Full character summaries already provide bags. The existing storage
         // owner may repair independently due bag observations or account scopes.
         I::PollVisibleDemand(g_SelectedAccountFilter,RefreshEngine::StatisticsDemand,false,false);

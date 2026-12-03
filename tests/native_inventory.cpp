@@ -16,6 +16,7 @@
 #include "../src/CharacterOrderCore.h"
 #include "../src/CharacterRosterSearch.h"
 #include "../src/StatisticsCore.h"
+#include "../src/UIContentMeasurement.h"
 #include "../src/CharacterOrderStore.h"
 #include "../src/NativeProgressCore.h"
 #include "../src/CompletionCache.h"
@@ -1027,6 +1028,35 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(projection.Ensure(key,false,build)==0&&builds==5);
         projection.Reset();assert(!projection.Matches(key));
         assert(projection.Ensure(key,false,build)==0&&builds==6);
+        // Intrinsic measurement cache: content, font and effective style
+        // invalidate, while identical frames and responsive packing do not.
+        UI::MeasurementCache<std::array<float,2>> widths;
+        UI::MeasurementKey layout;int measures=0;int fontA=0,fontB=0;
+        layout.font=&fontA;layout.metrics[0]=13;layout.metrics[4]=1;
+        const auto measure=[&]{++measures;return std::array<float,2>{80,42};};
+        for(int frame=0;frame<120;++frame)assert(widths.Get(layout,measure)[0]==80);
+        assert(measures==1);
+        layout.font=&fontB;widths.Get(layout,measure);assert(measures==2);
+        layout.metrics[0]=16;widths.Get(layout,measure);assert(measures==3);
+        layout.metrics[4]=2;widths.Get(layout,measure);assert(measures==4);
+        layout.metrics[10]=8;widths.Get(layout,measure);assert(measures==5);
+        ++layout.contentRevision;widths.Get(layout,measure);assert(measures==6);
+        widths.Reset();widths.Get(layout,measure);assert(measures==7);
+        // Live footer samples are independent of the visit-only projection.
+        F::SampleCache<S::FooterKey,int> footer;S::FooterKey footerKey;
+        footerKey.second=100;footerKey.ready=true;footerKey.automatic=true;
+        int inspections=0;
+        const auto inspect=[&]{return ++inspections;};
+        for(int frame=0;frame<120;++frame)assert(footer.Get(footerKey,inspect)==1);
+        ++footerKey.second;assert(footer.Get(footerKey,inspect)==2);
+        ++footerKey.activityRevision;assert(footer.Get(footerKey,inspect)==3);
+        footerKey.storageBusy=true;assert(footer.Get(footerKey,inspect)==4);
+        footerKey.characterBusy=true;assert(footer.Get(footerKey,inspect)==5);
+        footerKey.automatic=false;assert(footer.Get(footerKey,inspect)==6);
+        footerKey.policyMask=1;assert(footer.Get(footerKey,inspect)==7);
+        footerKey.specSignal=true;assert(footer.Get(footerKey,inspect)==8);
+        footerKey.ready=false;assert(footer.Get(footerKey,inspect)==9);
+        footer.Reset();assert(footer.Get(footerKey,inspect)==10);
         assert(S::NormalizeSections(255)==S::AllSections);
         assert(S::NormalizeSections(0)==(S::SectionMarker|S::AccountSections));
         assert(S::NormalizeSections(S::SectionMarker|3)==(S::SectionMarker|3));

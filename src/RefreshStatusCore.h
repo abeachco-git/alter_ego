@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <vector>
 #include <map>
 #include <string>
@@ -24,6 +25,20 @@ inline bool ConsumeUpdated(std::vector<Receipt>& receipts){
     const bool updated=std::any_of(receipts.begin(),receipts.end(),[](const auto& r){return r->load()==Completion::Updated;});
     receipts.clear();return updated;
 }
+// Short-lived presentation sample, separate from the data projection and
+// refresh owners. The key includes scheduler time and relevant state changes.
+// The caller must still use canonical admission when dispatching requests.
+template<class Key,class Data> class SampleCache {
+    std::optional<Key> key_;
+    std::optional<Data> data_;
+public:
+    void Reset(){data_.reset();key_.reset();}
+    bool Matches(const Key& key)const{return key_&&data_&&*key_==key;}
+    template<class Build> Data& Get(const Key& key,Build&& build){
+        if(!Matches(key)){Reset();data_.emplace(std::forward<Build>(build)());key_=key;}
+        return *data_;
+    }
+};
 enum class Access { Allowed, NoAPI, Unverified, Denied };
 enum class Phase { Idle, Queued, Working };
 enum class Kind { Ready, NoData, NoScopes, Due, Scheduled, Sync, Disabled, Retry, Failed, NoAPI, Unverified, Denied, Queued, Working, Complete };

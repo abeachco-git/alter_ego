@@ -17,6 +17,12 @@ Find the existing equivalent control and follow its caller into the shared helpe
 
 Search `src/UIControls.h` and `src/UIControls.cpp` first for reusable primitives; `src/AddonShared.h` and `src/SharedPresentation.cpp` for app-wide wrappers. Keep domain-specific actions in the owner (see the inventory below). Add a new helper only when the existing vocabulary cannot express the behavior; review equivalent consumers.
 
+## Intrinsic content measurement
+
+Use `UI::MeasurementCache<Value>` (`UIContentMeasurement.h`) and `UI::CurrentMeasurementKey(contentRevision)` (`UIContentMeasurementImGui.h`) for repeated intrinsic text/column/card measurement of stable content. Store the cache with its presentation projection; replace/reset on changed content or supply its revision. The key samples effective font/context/glyph/atlas identity, font size, framebuffer scale and relevant spacing. Never retain host font ownership or unbounded global text caches. Keep actual available width, wrapping, clipping, column count, scroll fallback, hit testing and drawing live; wrapped measurements require an explicit width-dependent content key or separate calculation.
+
+Statistics uses this helper for its sortable character, capacity, profession and crafting tables and account metric widths. Reuse only where repeated measurements are demonstrated. Clears and Vault already share `SectionLayout` and `CompletionTheme`; their compact card layouts and live countdown/progress behavior are approved as-is. Their intrinsic measurement reuse is a proposal only, pending owner review; do not change their page implementation under the Statistics assignment.
+
 ## Window appearance and contrast
 
 Nexus Appearance > Window Transparency is an additional 0–80% background transparency, default 0% (existing theme). Persist `window_transparency` in the Settings database on slider release or reset; bound loaded values. Ordinary main, browsing and tracker windows and child panels use `UI::BeginWindow` / `UI::BeginChild`, scaling their current theme background alpha only. Native popups, modals, tooltip windows and their child panels retain current theme opacity. `UI::BackgroundRole::Editor` retains original theme opacity for Save to Library, Save Fashion and Gear Customize, including descendant child panels. Do not change global style alpha, controls, text, artwork, title bars, input behavior or the host style. New ordinary window/child consumers use these same helpers.

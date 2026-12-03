@@ -84,6 +84,15 @@ inline float RowHeight() {
     return UI::ActionButtonHeight() + ImGui::GetStyle().ItemSpacing.y + 3.0f;
 }
 
+// Optional synchronous non-owning detail provider, evaluated only on hover.
+// The callable must outlive Row; it is never retained or run on a worker.
+struct LazyDetail {
+    const void* context=nullptr;
+    std::string (*build)(const void*)=nullptr;
+    template<class Builder> static LazyDetail From(const Builder& builder){
+        return {&builder,[](const void* context){return (*static_cast<const Builder*>(context))();}};
+    }
+};
 // One shared bottom status row for Characters, Compare, Skinventory, Vault,
 // Clears and Achievements. Status details appear on hover; the last successful
 // retrieval time is always right aligned and never replaced by a failure time.
@@ -93,7 +102,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
                 bool* moreClicked = nullptr, const char* statusOverride = nullptr, bool timestampDetails = false,
                 int64_t sampledNow=0,const char* disabledReason=nullptr,ImVec2* moreAnchor=nullptr,
                 void (*contextMenu)()=nullptr,bool moreEnabledWhenRefreshDisabled=false,
-                const char* refreshHint=nullptr,const RefreshStatus::Aggregate* coverage=nullptr) {
+                const char* refreshHint=nullptr,const RefreshStatus::Aggregate* coverage=nullptr,LazyDetail lazy={}) {
     ImGui::PushID(id);
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
@@ -131,7 +140,15 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     const auto now=sampledNow?sampledNow:static_cast<int64_t>(std::time(nullptr));
     const std::string stampLabel = coverage?RefreshStatus::CoverageLabel(*coverage,now):
         stamp > 0 ? "Updated " + Age(stamp,sampledNow) : "Not updated";
-    const auto diagnostics=coverage?RefreshStatus::CoverageDetails(*coverage,now)+(detail.empty()?"":"\n\n"+detail):detail;
+    // Existing callers retain their original path. Only explicit opt-in
+    // consumers defer detail construction (including coverage text).
+    const auto eagerDiagnostics=lazy.build?std::string{}:
+        coverage?RefreshStatus::CoverageDetails(*coverage,now)+(detail.empty()?"":"\n\n"+detail):detail;
+    const auto diagnostics=[&]{
+        if(!lazy.build)return eagerDiagnostics;
+        auto text=lazy.build(lazy.context);
+        return coverage?RefreshStatus::CoverageDetails(*coverage,now)+(text.empty()?"":"\n\n"+text):text;
+    };
     const float stampWidth = ImGui::CalcTextSize(stampLabel.c_str()).x;
     const float rightX = start.x + width;
     const float stampX = std::max(statusX, rightX - stampWidth);
@@ -156,7 +173,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     UI::AlignTextToActionHeight(buttonH);
     ImGui::TextColored(statusColor, "%s", statusText.c_str());
     if (ImGui::IsItemHovered()){
-        DiagnosticsTooltip(shortStatus,diagnostics);
+        DiagnosticsTooltip(shortStatus,diagnostics());
     }
 
     // Keep timestamp in the same row even when a long API status is reported.
@@ -172,9 +189,9 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
                 if(coverage->oldest!=coverage->newest)
                     body+="\nOldest success: "+RetrievalLocalTime(static_cast<std::time_t>(coverage->oldest));
             }
-            DiagnosticsTooltip("Retrieval coverage",body+"\n\n"+diagnostics);
+            DiagnosticsTooltip("Retrieval coverage",body+"\n\n"+diagnostics());
         }
-        else RetrievalTooltip(stamp,source,(timestampDetails||statusText.empty())?detail:std::string{});
+        else RetrievalTooltip(stamp,source,(timestampDetails||statusText.empty())?diagnostics():std::string{});
     }
     ImGui::PopID();
     return clicked;
@@ -187,10 +204,10 @@ inline bool Row(const char* id,const RefreshStatus::Aggregate& coverage,const ch
                 bool* moreClicked=nullptr,const char* statusOverride=nullptr,bool timestampDetails=false,
                 int64_t sampledNow=0,const char* disabledReason=nullptr,ImVec2* moreAnchor=nullptr,
                 void (*contextMenu)()=nullptr,bool moreEnabledWhenRefreshDisabled=false,
-                const char* refreshHint=nullptr){
+                const char* refreshHint=nullptr,LazyDetail lazy={}){
     return Row(id,static_cast<std::time_t>(coverage.Timestamp()),source,state,detail,disabled,moreClicked,
         statusOverride,timestampDetails,sampledNow,disabledReason,moreAnchor,contextMenu,
-        moreEnabledWhenRefreshDisabled,refreshHint,&coverage);
+        moreEnabledWhenRefreshDisabled,refreshHint,&coverage,lazy);
 }
 
 } // namespace AlterEgo::RefreshUI
