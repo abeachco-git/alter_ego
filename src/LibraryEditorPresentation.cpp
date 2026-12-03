@@ -1762,7 +1762,7 @@ static bool RenderProfessionPairChoice(bool legend,uint32_t current,uint32_t oth
     });
     if(!editable)return false;
     if(!ImGui::BeginPopup("##pair_choice"))return changed;
-    ImGui::TextDisabled("Environment eligibility not verified by catalog.");
+    AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Environment eligibility not verified by catalog.");
     if(AlterEgo::UI::SelectableOption("(None)",current==0)){next=0;changed=true;ImGui::CloseCurrentPopup();}
     static std::string query;
     if(ImGui::IsWindowAppearing())query.clear();

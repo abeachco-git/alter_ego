@@ -221,12 +221,12 @@ void Controller::RenderFashionDialog() {
     AlterEgo::UI::InputTextMultiline("##fashion_notes", notes_, sizeof(notes_), ImVec2(-1, 60));
     if (ImGui::CollapsingHeader("Associated characters")) {
         RenderFashionAssociations(draft_);
-        ImGui::TextDisabled("Optional text labels (not verified character links).");
+        AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Optional text labels (not verified character links).");
         ImGui::SetNextItemWidth(-1);
         AlterEgo::UI::InputText("##fashion_chars", characterNames_, sizeof(characterNames_));
     }
     if (!draft_.complete)
-        ImGui::TextDisabled("Equipment capture may omit outfit and visibility settings.");
+        AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Equipment capture may omit outfit and visibility settings.");
     const int duplicate = !editing_
         ? library_.FindExact(draft_.wardrobe_link) : -1;
     if (duplicate >= 0) {
@@ -414,6 +414,28 @@ void Controller::RenderFashionCreationDialog(){
     }
     ImGui::End();
 }
+void Controller::RenderFashionNameDialog(){
+    if(!nameAction_.open){nameTarget_.reset();return;}
+    const int nameIndex=nameTarget_?AlterEgo::RecordSelection::ById(library_.looks,nameTarget_->id):-1;
+    const bool nameValid=nameIndex>=0&&AlterEgo::Fashion::ToJson(library_.looks[nameIndex])==AlterEgo::Fashion::ToJson(*nameTarget_);
+    AlterEgo::UI::RenderNameAction("Name Fashion##fashion",nameAction_,nameValid,
+        nameAction_.duplicate?"Create an independent appearance. Existing Loadout references stay with the original.":"Only the name will change.",
+        [&](const std::string& name,bool duplicate){
+            if(!nameTarget_)return false;
+            if(duplicate){
+                const int added=library_.DuplicateDraft(*nameTarget_,name);
+                if(added<0)return false;
+                view.selectedId=library_.looks[added].id;
+            }else{
+                auto copy=*nameTarget_;copy.name=name;
+                if(!library_.UpdateDraft(*nameTarget_,copy))return false;
+                view.selectedId=copy.id;
+            }
+            nameTarget_.reset();context_.markNavigation();return true;
+        });
+    if(!nameAction_.open)nameTarget_.reset();
+}
+
 void Controller::RenderFashionLibrary(uint64_t visit) {
     // Collection-wide actions also appear in the native context menus.
     // Keep the shared search/filter toolbar inside the collection sidebar.
@@ -577,23 +599,6 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
         ImGui::EndChild();
     }
     ImGui::EndChild();
-    const int nameIndex=nameTarget_?AlterEgo::RecordSelection::ById(library_.looks,nameTarget_->id):-1;
-    const bool nameValid=nameIndex>=0&&AlterEgo::Fashion::ToJson(library_.looks[nameIndex])==AlterEgo::Fashion::ToJson(*nameTarget_);
-    AlterEgo::UI::RenderNameAction("Name Fashion##fashion",nameAction_,nameValid,
-        nameAction_.duplicate?"Create an independent appearance. Existing Loadout references stay with the original.":"Only the name will change.",
-        [&](const std::string& name,bool duplicate){
-            if(!nameTarget_)return false;
-            if(duplicate){
-                const int added=library_.DuplicateDraft(*nameTarget_,name);
-                if(added<0)return false;
-                view.selectedId=library_.looks[added].id;
-            }else{
-                auto copy=*nameTarget_;copy.name=name;
-                if(!library_.UpdateDraft(*nameTarget_,copy))return false;
-                view.selectedId=copy.id;
-            }
-            nameTarget_.reset();context_.markNavigation();return true;
-        });
     if(deletePending_){deletePending_=false;ImGui::OpenPopup("Delete appearance##fashion");}
     const char* deleteLabel=deleteUsers_.empty()?"Delete":"Delete & Detach";
     if(AlterEgo::UI::BeginConfirmationModal("Delete appearance##fashion",deleteLabel)){
@@ -605,7 +610,7 @@ void Controller::RenderFashionLibrary(uint64_t visit) {
             if(!deleteUsers_.empty()){
                 ImGui::TextWrapped("This appearance will be detached from %d Loadout(s). Builds and equipment will remain unchanged.",static_cast<int>(deleteUsers_.size()));
                 AlterEgo::UI::BeginChild("##fashion_delete_users",ImVec2(0,std::min(140.f,ImGui::GetTextLineHeightWithSpacing()*static_cast<float>(deleteUsers_.size())+8.f)),true);
-                for(const auto& user:deleteUsers_)ImGui::BulletText("%s",user.second.c_str());
+                for(const auto& user:deleteUsers_){ImGui::Bullet();ImGui::TextWrapped("%s",user.second.c_str());}
                 ImGui::EndChild();
             }
             if(!valid)ImGui::TextWrapped("Saved Fashion changed. Cancel and review again.");

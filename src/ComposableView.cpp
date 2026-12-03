@@ -2013,7 +2013,7 @@ void RenderComponentUIEditor() {
     // Initial size targets reflect the full visible graphical editor and
     // shared-owner header. Preserve manual resizing and display bounds.
     const ImVec2 base=kind=="relic"?ImVec2(400,390):kind=="skills"?ImVec2(560,410):
-        kind=="pets"||kind=="legends"?ImVec2(520,580):kind=="base_build"?ImVec2(700,700):
+        kind=="pets"?ImVec2(520,490):kind=="legends"?ImVec2(520,580):kind=="base_build"?ImVec2(700,700):
         kind=="infusions"?ImVec2(670,690):kind=="weapons"||kind=="sigils"?ImVec2(560,530):
         kind=="aquatic"?ImVec2(560,500):ImVec2(480,620);
     const float scale=std::max(1.f,ImGui::GetFontSize()/13.f);
@@ -2048,6 +2048,7 @@ void RenderComponentUIEditor() {
         else if(effective==1)ImGui::TextDisabled("Used by 1 Loadout");
         else ImGui::TextDisabled("Used by 1 Equipment Set");
         if (uses > 0 && ImGui::TreeNode("Affected Loadouts / equipment sets##component_shared_users")) {
+            std::vector<std::pair<std::string,bool>> ownerRows;
             const auto& snapshot = ComponentUISnapshot();
             if (snapshot.contains("loadouts") && snapshot["loadouts"].is_array())
                 for (const auto& loadout : snapshot["loadouts"]) {
@@ -2060,22 +2061,36 @@ void RenderComponentUIEditor() {
                     const std::string label = meta.is_object()
                         ? meta.value("name", loadout.value("id", std::string()))
                         : loadout.value("id", std::string());
-                    ImGui::BulletText("%s", label.c_str());
+                    ownerRows.emplace_back(label,false);
                 }
             if(snapshot.contains("equipment_sets"))for(const auto& set:snapshot.at("equipment_sets"))
                 if(set.at("refs").value(session.ComponentEditorKind,std::string())==session.ComponentEditorId) {
-                    ImGui::BulletText("%s (Equipment Set)",set.value("name",std::string()).c_str());
+                    ownerRows.emplace_back(set.value("name",std::string())+" (Equipment Set)",false);
                     for(const auto& l:snapshot.at("loadouts"))if(l.value("equipment_set_id",std::string())==set.value("id",std::string()))
-                        ImGui::TextDisabled("  %s (via set)",l.at("metadata").value("name",l.value("id",std::string())).c_str());
+                        ownerRows.emplace_back("  "+l.at("metadata").value("name",l.value("id",std::string()))+" (via set)",true);
                 }
+            if(!ownerRows.empty()){
+                const float pitch=ImGui::GetTextLineHeightWithSpacing();
+                const float wrap=std::max(1.f,ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ScrollbarSize-2.f*ImGui::GetFontSize());
+                float height=4.f;
+                for(const auto& row:ownerRows)height+=ImGui::CalcTextSize(row.first.c_str(),nullptr,false,wrap).y+ImGui::GetStyle().ItemSpacing.y;
+                const float cap=std::max(pitch*2.f,std::min(pitch*8.f,ImGui::GetWindowHeight()*.26f));
+                if(AlterEgo::UI::BeginChild("##component_owner_rows",ImVec2(0,std::min(height,cap)),false)){
+                    for(const auto& row:ownerRows){
+                        if(row.second)AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),row.first);
+                        else{ImGui::Bullet();ImGui::TextWrapped("%s",row.first.c_str());}
+                    }
+                }
+                ImGui::EndChild();
+            }
             ImGui::TreePop();
         }
     } else if (session.ComponentEditorMode == "copy_for_loadout") {
         AlterEgo::UI::WrappedColoredText(ImVec4(.73f,.92f,.76f,1.f),
             "PRIVATE COPY: Save creates a detached component for one Loadout.");
-        ImGui::TextDisabled("Cancel keeps the original shared reference unchanged.");
+        AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Cancel keeps the original shared reference unchanged.");
     } else if (session.ComponentEditorMode == "duplicate") {
-        ImGui::TextDisabled("Creates an independent component; the source remains unchanged.");
+        AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Creates an independent component; the source remains unchanged.");
     } else {
         ImGui::TextDisabled("Components may be reused by multiple Loadouts.");
     }
@@ -2157,8 +2172,10 @@ void RenderComponentUIEditor() {
                 Composable::FindLoadout(matchedDocument,matchedLoadout),matchedKind,visibleMatches,GW2API::QualifiedEliteId);
         if (!visibleMatches.empty()) {
             ImGui::TextDisabled("Exact existing component%s", visibleMatches.size() == 1 ? "" : "s");
-            if (AlterEgo::UI::BeginChild("##component_matches", ImVec2(0, std::min(96.0f,
-                    ImGui::GetFrameHeightWithSpacing() * static_cast<float>(visibleMatches.size()) + 4.0f)), false)) {
+            const bool reuseAction=session.ComponentEditorMode=="create"||session.ComponentEditorMode=="copy_for_loadout";
+            const float pitch=ImGui::GetTextLineHeightWithSpacing()+(reuseAction?AlterEgo::UI::ActionButtonHeight()+ImGui::GetStyle().ItemSpacing.y:0.f);
+            const float cap=std::max(pitch,std::min(pitch*4.f,ImGui::GetWindowHeight()*.25f));
+            if (AlterEgo::UI::BeginChild("##component_matches", ImVec2(0,std::min(cap,pitch*static_cast<float>(visibleMatches.size())+4.f)), false)) {
                 for (const auto& match : visibleMatches) {
                     ImGui::PushID(match.id.c_str());
                     const auto* part=ComponentUIFind(ComponentUISnapshot(),matchedKind,match.id);
@@ -2199,7 +2216,7 @@ void RenderComponentUIEditor() {
             else if (session.ComponentEditorMode == "duplicate" || session.ComponentEditorMode == "copy_for_loadout")
                 AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Save creates a separate component instead of reusing a match.");
         } else if (!similarName.empty()) {
-            ImGui::TextDisabled("Similar functional totals: %s", similarName.c_str());
+            AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Similar functional totals: "+similarName);
             if (ImGui::IsItemHovered())
                 AlterEgo::UI::Hint("Exact saved fields differ. Both records remain independent.");
         }
@@ -2878,6 +2895,7 @@ void RenderLoadoutSaveReview(){
         }else if(review.empty()&&!AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft)AlterEgo::LibraryRuntime::Draft().savePending=true;
         else ImGui::OpenPopup("Review Loadout changes##ae_unified_review");
     }
+    if(ImGui::IsPopupOpen("Review Loadout changes##ae_unified_review"))UI::ContentSizedWindow(std::max(580.f,ImGui::GetFontSize()*40.f));
     if(!ImGui::BeginPopupModal("Review Loadout changes##ae_unified_review",nullptr,ImGuiWindowFlags_AlwaysAutoResize))return;
     const bool valid=AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().refsReady&&!AlterEgo::LibraryRuntime::Draft().gearDialogOpen&&
         AlterEgo::LibraryRuntime::Draft().draftRevision==GW2API::GetBuildLibraryRevision()&&error.empty();
@@ -2887,13 +2905,13 @@ void RenderLoadoutSaveReview(){
         if(AlterEgo::LibraryRuntime::Draft().sourceRefreshDraft){
             ImGui::TextWrapped("Confirm the staged source refresh. Omitted fields are retained; no data has been saved yet.");
             ImGui::Text("%zu changed fields",sourceChanges.size());
-            if(AlterEgo::UI::BeginChild("##source_review_diff",ImVec2(520,180),true)){
+            if(AlterEgo::UI::BeginChild("##source_review_diff",ImVec2(0,std::max(ImGui::GetTextLineHeightWithSpacing(),std::min(180.f,ImGui::GetIO().DisplaySize.y*.3f))),true)){
                 for(const auto& row:sourceChanges){
                     ImGui::TextWrapped("%s",row[0].c_str());
-                    ImGui::TextDisabled("Before: %s",row[1].c_str());ImGui::TextWrapped("After: %s",row[2].c_str());
+                    UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Before: "+row[1]);ImGui::TextWrapped("After: %s",row[2].c_str());
                     ImGui::Separator();
                 }
-                for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes)ImGui::BulletText("%s",note.c_str());
+                for(const auto& note:AlterEgo::LibraryRuntime::Draft().sourceRefreshNotes){ImGui::Bullet();ImGui::TextWrapped("%s",note.c_str());}
             }
             ImGui::EndChild();
         }
@@ -2932,7 +2950,7 @@ void RenderLoadoutSaveReview(){
                     ImGui::Bullet();ImGui::TextWrapped("%s",owner.get<std::string>().c_str());
                 }
                 if(row.value("set_users",0)>1&&!useShared)
-                    ImGui::TextDisabled("Private changes may copy the linked Equipment Set.");
+                    UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Private changes may copy the linked Equipment Set.");
             }else if(reference)ImGui::TextWrapped("Replace reference for this Loadout.");
             else if(!reuse.empty())ImGui::TextWrapped("Reuse identical component: %s",reuse.c_str());
             ImGui::PopID();

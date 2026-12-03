@@ -244,9 +244,9 @@ bool BeginActionMenu(const char* label,MenuIcon icon,bool enabled,const char* re
     return open;
 }
 
-bool AvailableActionButton(const char* label,ButtonRole role,bool enabled,const char* reason){
+bool AvailableActionButton(const char* label,ButtonRole role,bool enabled,const char* reason,ImVec2 size){
     if(!enabled){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.45f);}
-    const bool clicked=Button(label,ImVec2(0,0),role)&&enabled;
+    const bool clicked=Button(label,size,role)&&enabled;
     if(!enabled){
         DisabledHint(reason);
         ImGui::PopStyleVar();ImGui::PopItemFlag();

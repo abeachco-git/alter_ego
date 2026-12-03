@@ -172,6 +172,7 @@ struct BuildSourceFetchResult {
     std::string error;
 };
 static bool g_BuildSourceBusy = false; // Main thread only
+static bool g_BuildSourceImportBusy=false; // drain retired import results even with the main window hidden
 static std::mutex g_BuildSourceResultMutex;
 static BuildSourceFetchResult g_BuildSourceResult;
 static std::string g_BuildSourceRefreshError;
@@ -1893,7 +1894,11 @@ static void RenderGearCustomizeDialog() {
         return;
     }
 
-    ImGui::SetNextWindowSize(ImVec2(540, 440), ImGuiCond_FirstUseEver);
+    const auto display=ImGui::GetIO().DisplaySize;
+    const ImVec2 maxSize(std::max(1.f,display.x-24.f),std::max(1.f,display.y-24.f));
+    const float scale=std::max(1.f,ImGui::GetFontSize()/13.f);
+    ImGui::SetNextWindowSize(ImVec2(std::min(540.f*scale,maxSize.x),std::min(440.f*scale,maxSize.y)),ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(340.f,maxSize.x),std::min(240.f,maxSize.y)),maxSize);
     AlterEgo::LibraryRuntime::Draft().gearDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Customize##GearDialog", &windowOpen)) {
@@ -1912,7 +1917,7 @@ static void RenderGearCustomizeDialog() {
     bool isWeapon = IsWeaponSlot(AlterEgo::LibraryRuntime::Draft().gearDialogSlot);
     bool isRelic = (AlterEgo::LibraryRuntime::Draft().gearDialogSlot == "Relic");
 
-    ImGui::TextDisabled("Save applies to the Loadout draft; save the Loadout to persist.");
+    AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Save applies to the Loadout draft; save the Loadout to persist.");
     AlterEgo::UI::BeginChild("##gear_customize_body",ImVec2(0,-AlterEgo::UI::ActionFooterReserve("Apply")),false);
     // Two-column layout: left = current item, right = selector
     float columnsHeight=0.f;
@@ -2243,7 +2248,7 @@ static void RenderGearCustomizeDialog() {
 static void RenderSaveToLibraryDialog() {
     if (!g_SaveLibDialogOpen) return;
 
-    AlterEgo::UI::ContentSizedWindow(420.f);
+    AlterEgo::UI::ContentSizedWindow(std::max(420.f,ImGui::GetFontSize()*30.f));
     g_SaveLibDialogFocus.ApplyBeforeBegin();
     bool windowOpen=true;
     if (!AlterEgo::UI::BeginEditorWindow("Save to Library##SaveLibDialog", &windowOpen,ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -2253,10 +2258,12 @@ static void RenderSaveToLibraryDialog() {
 
     using namespace AlterEgo;
     auto sourceChar=BoundCharacter(g_SaveLibAddress);
-    ImGui::Text("Character: %s (%s)",g_SaveLibCharName.c_str(),
+    ImGui::TextWrapped("Character: %s (%s)",g_SaveLibCharName.c_str(),
         sourceChar?sourceChar->profession.c_str():"unavailable");
     auto field=[](const char* label) {
-        ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(label);ImGui::SameLine(130);
+        const float labelWidth=std::max(130.f,ImGui::GetFontSize()*10.f);
+        ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(label);
+        if(ImGui::GetContentRegionMax().x>=labelWidth+ImGui::GetFontSize()*12.f)ImGui::SameLine(labelWidth);
     };
     auto width=[](){return ImMax(1.0f,ImGui::GetContentRegionAvail().x);};
     field("Save as");
@@ -2404,7 +2411,7 @@ static void RenderSaveToLibraryDialog() {
                 }else if(selectedComponent)UI::EntityContext("##capture_selected_actions",[&]{ComponentRowMenu(snapshot,kind,*selectedComponent,true,false);});
             }
         }
-        ImGui::TextDisabled("Updates the stored fields without changing its existing name or ID.");
+        UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Updates the stored fields without changing its existing name or ID.");
         if(existingComponentUses>0)
             ImGui::TextColored(ImVec4(.95f,.78f,.40f,1),"Affects %d Loadout%s.",existingComponentUses,existingComponentUses==1?"":"s");
         else if(existingDirectOwners>0)
@@ -2485,7 +2492,7 @@ static void RenderSaveToLibraryDialog() {
         (g_SaveLibTarget==2?!existingComponentName.empty():!Composable::ComponentNameKey(g_SaveLibName).empty())&&
         (g_SaveLibTarget!=0||g_SaveLibEquipmentMode!=2||!Composable::ComponentNameKey(g_SaveLibSetName).empty())&&
         (!(entireSet||(g_SaveLibTarget==0&&g_SaveLibEquipmentMode==2))||!g_SaveLibSetKinds.empty());
-    if(!sourceChar)ImGui::TextDisabled("Character source changed or is unavailable. Cancel and reopen capture.");
+    if(!sourceChar)UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Character source changed or is unavailable. Cancel and reopen capture.");
     else if(needsBuild&&!currentBuild())ImGui::TextDisabled("Select a retrieved build tab.");
     else if(needsEquipment&&!hasEquipment(g_SaveLibEquipTab))ImGui::TextDisabled("No retrieved equipment in this tab.");
     ImGui::Spacing();
@@ -2568,15 +2575,23 @@ static void RenderSaveToLibraryDialog() {
     if(g_SaveLibDialogOpen&&UI::DiscardRequested("Discard capture changes?",
         !windowOpen||captureAction==UI::EditAction::Cancel||UI::EditorEscape(),
         CaptureFormSnapshot()!=g_SaveLibBaseline))g_SaveLibDialogOpen=false;
+    if(ImGui::IsPopupOpen("Link matching equipment set"))UI::ContentSizedWindow(std::max(550.f,ImGui::GetFontSize()*36.f));
     if(ImGui::BeginPopupModal("Link matching equipment set",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-        for(const auto& set:g_SaveLibExactSets){ImGui::PushID(set.first.c_str());
-            if(UI::EntityOption((set.second+"##"+set.first).c_str(),set.first==g_SaveLibSelectedSet,[&]{CopyNameMenuItem(set.second,"Copy Name",true);}))g_SaveLibSelectedSet=set.first;
-            ImGui::PopID();
+        const float pitch=ImGui::GetTextLineHeightWithSpacing();
+        const float cap=std::max(pitch,std::min(pitch*9.f,ImGui::GetIO().DisplaySize.y*.32f));
+        if(UI::BeginChild("##matching_equipment_sets",ImVec2(0,std::min(cap,pitch*static_cast<float>(g_SaveLibExactSets.size())+8.f)),true)){
+            for(const auto& set:g_SaveLibExactSets){ImGui::PushID(set.first.c_str());
+                if(UI::EntityOption((set.second+"##"+set.first).c_str(),set.first==g_SaveLibSelectedSet,[&]{CopyNameMenuItem(set.second,"Copy Name",true);}))g_SaveLibSelectedSet=set.first;
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",set.second.c_str());
+                ImGui::PopID();
+            }
         }
+        ImGui::EndChild();
         if(UI::AvailableActionButton("Link & Save",UI::ButtonRole::Standard,sourceChar.has_value(),"Character source changed; reopen capture.")&&finishLoadout(g_SaveLibPendingCapture,g_SaveLibSelectedSet,""))ImGui::CloseCurrentPopup();
-        ImGui::SameLine();
+        UI::SameLineIfActionFits("Use independent components");
         if(UI::AvailableActionButton("Use independent components",UI::ButtonRole::Standard,sourceChar.has_value(),"Character source changed; reopen capture.")&&finishLoadout(g_SaveLibPendingCapture,"",""))ImGui::CloseCurrentPopup();
-        ImGui::SameLine();if(RenderActionButton("Cancel"))ImGui::CloseCurrentPopup();
+        UI::SameLineIfActionFits("Cancel");if(RenderActionButton("Cancel"))ImGui::CloseCurrentPopup();
+        if(!g_SaveLibError.empty())UI::ActionMessage(g_SaveLibError.c_str(),true);
         ImGui::EndPopup();
     }
     if(ImGui::BeginPopupModal("Existing Fashion##save_library",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -2610,7 +2625,7 @@ static void RenderSaveToLibraryDialog() {
         ImGui::TextWrapped("This updates saved fields for ALL Loadouts and equipment sets using "
                            "the component. It does not create a private copy.");
         if(Composable::IsCompanionKind(g_SaveLibPendingKind))
-            ImGui::TextDisabled("Only reported selections replace slots; omitted slots are retained.");
+            UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Only reported selections replace slots; omitted slots are retained.");
         const auto action=UI::ConfirmCancel("replace_shared",sourceChar.has_value()&&!g_SaveLibPendingId.empty(),"Confirm Update",sourceChar?"Select the component to replace.":"Character source changed; reopen capture.",g_SaveLibError.c_str());
         if (action==UI::EditAction::Save) {
             std::string captureError;
@@ -3097,8 +3112,8 @@ static void FetchBuildSource(const std::string& url, const std::string& refreshI
     if (g_BuildSourceBusy) return;
     if(!refreshId.empty()&&LibraryDraftOpen()){g_BuildSourceRefreshError="Finish the current Library editor first.";return;}
     const uint64_t revision=AlterEgo::GW2API::GetBuildLibraryRevision();
-    g_BuildSourceBusy = true;
-    if(refreshId.empty())g_LibSourceSubmission=ImportSubmission{g_LibImportGeneration,ImportFormSnapshot()};
+    g_BuildSourceBusy = true;g_BuildSourceImportBusy=refreshId.empty();
+    if(g_BuildSourceImportBusy)g_LibSourceSubmission=ImportSubmission{g_LibImportGeneration,ImportFormSnapshot()};
     g_BuildSourceRefreshError.clear();
     std::string normalized = AlterEgo::SnowCrows::NormalizeUrl(url);
     if (normalized.empty()) normalized = AlterEgo::MetaBattle::NormalizeUrl(url);
@@ -3142,7 +3157,7 @@ void PollBuildSource() {
         received = std::move(g_BuildSourceResult);
         g_BuildSourceResult = {};
     }
-    g_BuildSourceBusy = false;
+    g_BuildSourceBusy = false;g_BuildSourceImportBusy=false;
     std::optional<ImportSubmission> submitted;
     if(!received.refresh){
         submitted=std::move(g_LibSourceSubmission);g_LibSourceSubmission.reset();
@@ -3502,7 +3517,7 @@ static void RenderSavedBuildPreview(const AlterEgo::SavedBuild& source) {
             if(prior!=next){prior=next;MarkEditDirty();}
         });
     if(AlterEgo::LibraryRuntime::Draft().mode&&AlterEgo::LibraryRuntime::Draft().automaticSkillPruning.HasPending())
-        ImGui::TextDisabled("Some recorded skills have unverified eligibility; rechecked before Save.");
+        AlterEgo::UI::WrappedColoredText(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"Some recorded skills have unverified eligibility; rechecked before Save.");
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -3635,7 +3650,7 @@ static void RenderLoadoutNameEditor(){
     }
 }
 bool OtherLibraryEditorOpen(){
-    return FashionController().view.dialog||FashionController().CreationOpen()||ComposableEditorOpen()||!g_LibNameTarget.id.empty()||g_SaveLibDialogOpen||g_NewBuildDialogOpen||g_LibShowImport;
+    return FashionController().view.dialog||FashionController().CreationOpen()||FashionController().NameEditorOpen()||ComposableEditorOpen()||!g_LibNameTarget.id.empty()||g_SaveLibDialogOpen||g_NewBuildDialogOpen||g_LibShowImport;
 }
 bool LibraryDraftOpen(){
     return AlterEgo::LibraryRuntime::Draft().mode||AlterEgo::LibraryRuntime::Draft().gearDialogOpen||OtherLibraryEditorOpen();
@@ -4471,7 +4486,7 @@ bool EditorNavigationSaving(){
 bool NavigationDraftDirty(){
     return LoadoutDraftDirty()||GearDraftDirty()||
         ComposableEditorDirty()||
-        (FashionController().view.dialog&&FashionController().Dirty())||FashionController().CreationDirty()||ImportDraftDirty()||
+        (FashionController().view.dialog&&FashionController().Dirty())||FashionController().CreationDirty()||FashionController().NameEditorDirty()||ImportDraftDirty()||
         (g_SaveLibDialogOpen&&CaptureFormSnapshot()!=g_SaveLibBaseline)||
         NewBuildFormDirty()||
         (g_LibNameAction.open&&g_LibNameAction.Dirty());
@@ -4482,7 +4497,7 @@ bool DiscardNavigationDrafts(){
         if(AlterEgo::LibraryRuntime::Draft().isNewBuild&&!DiscardProvisionalLoadout(AlterEgo::LibraryRuntime::Draft().draftId,AlterEgo::LibraryRuntime::Draft().draftRevision))return false;
         CloseLoadoutDraft();
     }
-    DiscardComposableEditors();FashionController().view.dialog=false;FashionController().DiscardCreation();g_SaveLibDialogOpen=false;
+    DiscardComposableEditors();FashionController().view.dialog=false;FashionController().DiscardCreation();FashionController().DiscardNameEditor();g_SaveLibDialogOpen=false;
     if(g_LibShowImport)CloseLibraryImport();
     g_NewBuildDialogOpen=false;g_NewBuildError.clear();
     g_LibNameTarget={};g_LibNameAction={};
@@ -4541,8 +4556,9 @@ void RenderLibraryDialogsBeforeWindow(){
     RenderLibraryImportDialog();
     // Import results also retire when the main window is hidden or collapsed;
     // the ordinary source-refresh poll remains on its existing path.
-    if(g_LibShowImport||g_LibSourceSubmission)PollBuildSource();
+    if(g_LibShowImport||g_BuildSourceImportBusy)PollBuildSource();
     FashionController().RenderFashionCreationDialog();
+    FashionController().RenderFashionNameDialog();
     RenderSeparateEquipmentSetEditor();
     RenderGearCustomizeDialog();
     RenderNewBuildDialog();

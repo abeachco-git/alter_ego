@@ -45,6 +45,10 @@ public:
     bool SaveNewFashion(const Fashion::Look& look);
     void RenderFashionDialog();
     void RenderFashionCreationDialog();
+    void RenderFashionNameDialog();
+    bool NameEditorOpen()const{return nameAction_.open;}
+    bool NameEditorDirty()const{return nameAction_.open&&nameAction_.Dirty();}
+    void DiscardNameEditor(){nameAction_={};nameTarget_.reset();}
     bool CreationOpen()const{return newOpen_;}
     bool CreationDirty()const{return newOpen_&&!newInput_.empty();}
     void DiscardCreation(){newOpen_=false;newInput_.clear();newError_.clear();}

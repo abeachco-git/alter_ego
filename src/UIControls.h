@@ -198,7 +198,7 @@ inline bool NativePreviewMenuAction(bool available,bool separate=false){
     return MenuAction(NativePreviewLabel,MenuIcon::Preview,true,nullptr,NativePreviewHint);
 }
 bool BeginActionMenu(const char* label,MenuIcon icon,bool enabled=true,const char* reason=nullptr);
-bool AvailableActionButton(const char* label,ButtonRole role,bool enabled=true,const char* reason=nullptr);
+bool AvailableActionButton(const char* label,ButtonRole role,bool enabled=true,const char* reason=nullptr,ImVec2 size=ImVec2(0,0));
 // Shared outline disclosure geometry for custom collapsible groups.
 void DrawDisclosureChevron(ImDrawList* draw,ImVec2 c,bool expanded,ImU32 color,float s=1.f);
 bool DisclosureToggle(const char* id,bool expanded,const char* title,float height);

@@ -8,8 +8,6 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 Verified checkpoints are in [development status](development-status.md); [live acceptance](live-acceptance.md) is separate and does not authorize implementation.
 
-- [ ] **Editor forms and layout:** convert Import from Link/URL, New Fashion wardrobe-link entry and Save as/Create Separate Equipment Set to protected modeless forms. Preserve stable draft targets, shared close/dirty guards, submitted URL/name/palette-retry inputs, cancellation, late-result fencing and input on failed writes. Keep destructive/discard/review confirmations modal and selectors transient. Address concrete clipped warnings, variable owner/match lists, compact Pets sections and useful content-driven initial sizes in the same work; keep display-bounded defaults and resizing. Only the main Alter Ego window may collapse. Preserve current Revenant presentation and typed draft ownership.
-
 **Approved — hybrid distribution**
 
 - [ ] **DLL promotion (design pending):** establish manual promotion of a tested, exact-commit main CI artifact to a versioned GitHub prerelease/release without rebuilding; include matching notices, checksum and release notes. Do not publish without owner approval. Keep the seed release independent.

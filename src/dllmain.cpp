@@ -1961,7 +1961,8 @@ static void RenderBuildToast() {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.45f, 0.18f, 0.90f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.60f, 0.25f, 0.95f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.30f, 0.70f, 0.30f, 1.00f));
-        if (RenderActionButton("Import to Library", ImVec2(buttonWidth, 32))) {
+        if (AlterEgo::UI::AvailableActionButton("Import to Library",AlterEgo::UI::ButtonRole::Standard,!LibraryDraftOpen(),
+                "Finish the current Library editor first.",ImVec2(buttonWidth,32))) {
             std::string buildName = g_BuildToast.spec_name.empty()
                 ? g_BuildToast.profession
                 : g_BuildToast.spec_name;
