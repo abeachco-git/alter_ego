@@ -2,6 +2,33 @@
 #include "NativeInventoryStore.h"
 #include "InventoryGroupCore.h"
 namespace AlterEgo::NativeInventory {
+// Typed cache inputs for the existing filtered aggregate. Compare the resolved
+// selection, not its persistence encoding; unresolved restrictions remain distinct
+// from All. Source publication and visible visit are checked by the view owner.
+struct InventorySearchKey {
+    bool showResults=false,physical=false;
+    std::string account;
+    std::vector<std::string> tokens;
+    std::string scope;
+    std::set<std::string> binding,rarity,type;
+    CharacterFilter characters;
+    int freshness=0,minQuantity=0,transfer=0;
+    int64_t freshnessBucket=0;
+    bool Matches(bool show,bool phys,const std::string& acct,const std::vector<std::string>& words,
+        const std::string& storage,const std::set<std::string>& bindings,const std::set<std::string>& rarities,
+        const std::set<std::string>& types,const CharacterFilter& selected,int fresh,int quantity,int transferable,
+        int64_t bucket)const{
+        if(std::tie(showResults,physical,account,tokens,scope,binding,rarity,type,freshness,minQuantity,transfer,freshnessBucket)!=
+           std::tie(show,phys,acct,words,storage,bindings,rarities,types,fresh,quantity,transferable,bucket))return false;
+        if(characters.restricted!=selected.restricted||characters.addresses.size()!=selected.addresses.size())return false;
+        auto old=characters.addresses.begin();
+        for(const auto& entry:selected.addresses){
+            if(old->first!=entry.first||!CharacterIdentity::SameAddress(old->second,entry.second))return false;
+            ++old;
+        }
+        return true;
+    }
+};
 struct InventorySearchGroup{uint32_t id=0;int64_t count=0;std::string name;std::vector<const Row*> locations;bool currency=false;std::vector<const WalletRow*> balances;
         int64_t shared=0;std::vector<const Row*> guildLocations;};
 inline bool InventoryNameLess(const InventorySearchGroup& a,const InventorySearchGroup& b){

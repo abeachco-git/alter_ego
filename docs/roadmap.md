@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining implementation — presentation and compatibility**
 
+- [ ] **Collection rendering efficiency (audit findings 02/04):** cache unchanged preparation and safely clip only where interaction and appearance remain equivalent. Inventory typed filter key implemented; exact-commit verification pending. Review other collections and preserve existing drag/drop, reorder, selection, scroll/reveal, layouts and freshness. Defer risky clipping and discuss observable changes before implementation; discuss any changes to Clears and Vault first. No forced uniform algorithm or seed rebuild.
+
 - [ ] **Visible-page lifecycle and Statistics:** owner approved renewal of derived views and appropriate existing freshness demand when reopening the window on a retained page. Implementation includes shared page/collection entry, Statistics visit-scoped projection, qualified explicit-refresh completion, sampled live status with deferred diagnostics, and reusable intrinsic measurement cache; verify the exact-commit DLL and deliver for live acceptance. Preserve shared caches, controls and refresh policy.
 
 Verified checkpoints are in [development status](development-status.md); [live acceptance](live-acceptance.md) is separate and does not authorize implementation.

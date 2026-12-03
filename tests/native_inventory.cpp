@@ -33,6 +33,36 @@ using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
     {
+        InventorySearchKey key;
+        const auto matches=[&](const InventorySearchKey& current){
+            return key.Matches(current.showResults,current.physical,current.account,current.tokens,current.scope,
+                current.binding,current.rarity,current.type,current.characters,current.freshness,current.minQuantity,
+                current.transfer,current.freshnessBucket);
+        };
+        assert(matches(key));
+        auto changed=key;changed.showResults=true;assert(!matches(changed));
+        changed=key;changed.physical=true;assert(!matches(changed));
+        changed=key;changed.account="A";assert(!matches(changed));
+        changed=key;changed.tokens={"42"};assert(!matches(changed));
+        changed=key;changed.scope="Bank";assert(!matches(changed));
+        changed=key;changed.binding={"Unbound"};assert(!matches(changed));
+        changed=key;changed.rarity={"Rare"};assert(!matches(changed));
+        changed=key;changed.type={"Currency"};assert(!matches(changed));
+        changed=key;changed.freshness=1;assert(!matches(changed));
+        changed=key;changed.minQuantity=2;assert(!matches(changed));
+        changed=key;changed.transfer=1;assert(!matches(changed));
+        changed=key;changed.freshnessBucket=1;assert(!matches(changed));
+        changed=key;changed.characters.restricted=true;assert(!matches(changed));
+        key=changed;assert(matches(changed)); // unresolved selection is not All
+        const CharacterIdentity::Evidence evidence{"2015-02-03T04:05:06Z","Necromancer","Asura"};
+        const CharacterIdentity::Address address{"A","Hero",{1,evidence,1},1};
+        changed.characters.addresses.emplace(CharacterFilter::Key{"A","Hero"},address);
+        assert(!matches(changed));key=changed;assert(matches(changed));
+        changed.characters.addresses.begin()->second.credentialGeneration=2;assert(!matches(changed));
+        changed=key;changed.characters.addresses.begin()->second.binding.revision=2;assert(!matches(changed));
+        changed=key;changed.characters.addresses.begin()->second.binding.id=2;assert(!matches(changed));
+    }
+    {
         namespace E=RefreshEngine;
         assert(E::StatisticsAccountScope(E::AccountProfile)&&E::StatisticsAccountScope("Bank")&&E::StatisticsAccountScope("Shared inventory")&&E::StatisticsAccountScope("Legendary Armory"));
         assert(!E::StatisticsAccountScope("Bags")&&!E::StatisticsAccountScope("Wallet"));

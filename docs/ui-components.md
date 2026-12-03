@@ -71,7 +71,7 @@ Nexus Appearance > Window Transparency is an additional 0–80% background trans
 | Gear summaries / ordering | Composable::Presentation::GearSlotSummary / SortedGearSlots | ComposableGearPresentation.h |
 | Equipment catalogs | RUNE_LIST / SIGIL_LIST / RELIC_LIST, GetSortedStatCombos | LibraryEditorPresentation.cpp; reused by LibraryView and ComposableView |
 | Library editor sessions | LibraryDraft / ComposableView typed entry points | LibraryDraft.cpp / LibraryView.cpp / ComposableView.cpp |
-| Inventory projection and view modes | InventorySource / Inventory view | NativeAccounts.cpp / InventorySource.h / InventoryView.cpp |
+| Inventory projection and view modes | InventorySource / Inventory view / InventorySearchKey | NativeAccounts.cpp / InventorySource.h / InventoryView.cpp / InventorySearchCore.h |
 
 All paths are relative to src/. UI:: is AlterEgo::UI. AddonShared.h includes UIControls.h. Use a semantic role, not arbitrary colors. Existing dense widgets may intentionally retain their compact height.
 
@@ -126,5 +126,7 @@ Use stable IDs (not a display name or mutable row index when a persistent ID exi
 - When a shared control changes, update this guide and migrate affected callers where the scope allows. Preserve established appearance unless a redesign is requested.
 
 ### Page and child-tab entry
+
+For collection optimizations, preserve existing row IDs, interaction geometry, drag sources and targets, reordering, scrolling, reveal, context menus and acquisition behavior. Prefer cached preparation over risky clipping. Discuss any observable interaction or visual change with the owner before implementation; do not rewrite specialized row bodies for uniformity. Inventory's filtered aggregate compares typed effective controls and qualified character addresses, its immutable source publication and visit, retaining the existing freshness time bucket. No JSON cache-key serialization is needed.
 
 Use `Navigation::VisiblePageVisit` from `src/NavigationHistory.h` for actual visibility transitions, not the saved selected-tab ID. Follow [visible page visits](runtime-lifecycle.md#visible-page-visits) for projection renewal and freshness demand. Keep UI preferences and drafts intact; do not introduce per-view ad hoc reopening detectors.

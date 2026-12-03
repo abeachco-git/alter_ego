@@ -285,16 +285,18 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto walletFresh=[&](const WalletRow& w){auto it=v->scopes.find({w.account,"Wallet",""});return it!=v->scopes.end()&&it->second.status=="Ready"&&InventorySource::IsScopeFresh(w.account,"Wallet",{},it->second.success);};
     const auto currencyName=InventoryCurrencyName;
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
-    static std::shared_ptr<const View> previous;static std::string prevKey;static std::vector<Group> groups;
+    static std::shared_ptr<const View> previous;static InventorySearchKey prevKey;static std::vector<Group> groups;
     static uint64_t projectionRevision=0,lastVisit=0;
-    Json selectionKey=Json::array();
-    for(const auto& [ref,selection]:characterFilter)selectionKey.push_back(CharacterIdentity::EncodeSelection(selection));
-    const auto filterKey=Json::array({showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectionKey,freshness,minQuantity,transfer,(freshness||transfer)?Now()/10:0}).dump();
-    if(lastVisit!=visit||previous!=v||prevKey!=filterKey){
-        lastVisit=visit;previous=v;prevKey=filterKey;++projectionRevision;
-        groups=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
+    const int64_t freshnessBucket=(freshness||transfer)?Now()/10:0;
+    if(lastVisit!=visit||previous!=v||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
+        binding,rarity,type,selectedCharacters,freshness,minQuantity,transfer,freshnessBucket)){
+        // Keep the previous publication alive until its borrowed results are replaced.
+        auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,freshness,minQuantity,transfer!=0,showResults,physical,allowed,
             [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh);
+        prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
+            freshness,minQuantity,transfer,freshnessBucket};
+        groups=std::move(next);previous=v;lastVisit=visit;++projectionRevision;
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
         const auto it=v->inventory.metadata.find(id);return it==v->inventory.metadata.end()?nullptr:&it->second;
