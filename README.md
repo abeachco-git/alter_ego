@@ -6,7 +6,7 @@ Alter Ego is an in-game addon for [Raidcore Nexus](https://raidcore.gg/Nexus). W
 
 You can link multiple Guild Wars 2 accounts and use the same saved loadouts across them.
 
-> **Experimental version:** This independent fork is under active development and is not yet available through the Nexus addon catalog. Obtain a trusted build from the maintainer. Screenshots illustrate the interface and may not reflect its current layout.
+> **Development preview:** This independent fork is under active development. A public DLL release and Nexus catalog listing are not yet available. Obtain a trusted preview build from the maintainer. Screenshots illustrate the interface and may differ from the current layout.
 
 ![Alter Ego - Characters](screenshots/characters-equipment.png)
 
@@ -14,7 +14,7 @@ You can link multiple Guild Wars 2 accounts and use the same saved loadouts acro
 
 **Requirements:** Guild Wars 2 on 64-bit Windows, [Raidcore Nexus](https://raidcore.gg/Nexus) (addon API v6), and a Guild Wars 2 API key for account features.
 
-1. Install Nexus and obtain the experimental Alter Ego DLL from the maintainer.
+1. Install Nexus and obtain a trusted Alter Ego preview DLL from the maintainer. Check [GitHub Releases](https://github.com/abeachco-git/alter_ego/releases) for published downloads; the public seed archives are data, not the addon itself.
 2. Place `AlterEgo.dll` in your Guild Wars 2 `addons` directory and load it through Nexus. Do not load multiple copies of Alter Ego at once, including the original addon.
 3. Create an API key at the [Guild Wars 2 account website](https://account.guildwars2.com/applications).
 4. Open Alter Ego's addon options in Nexus, enter your API key and link your account. You can link additional accounts here as well.
@@ -178,9 +178,18 @@ Alter Ego stores its local data in an `AlterEgo/` folder beside the DLL, normall
 - Use **Storage & Cache** in Nexus options to maintain disposable caches without deleting your saved Library or preferences.
 - For a full local backup, unload Alter Ego and copy its entire data folder. API keys remain separate in Windows Credential Manager.
 
-**Optional public data:** A compatible, maintainer-supplied public reference database can be imported locally to populate or supplement the reference cache. Fresher existing data is preserved. Automatic remote seed download is disabled; ordinary API retrieval works without a seed.
+### Optional: preload public game data
 
-**Experimental upgrades:** Direct migration between incompatible experimental database versions is not supported. Back up your data before replacing a development build; use supported portable exports for moving your saved Library. Incompatible local databases are preserved rather than silently overwritten.
+A public seed can save initial API retrieval time by supplying reference information such as items, skills, traits, skins and achievements. It contains no account or character data and is not required to use Alter Ego.
+
+1. Close GW2 or unload Alter Ego.
+2. Download the [Full seed](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) (broader reference coverage) or [Standard seed](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) (smaller download).
+3. Extract `public.db` from the ZIP into `<GW2>/addons/AlterEgo/public-seed/public.db`. Create the folder if necessary.
+4. Load Alter Ego again. It validates and imports the supplied database at startup, supplementing the existing public cache without replacing fresher local observations.
+
+No existing cache needs to be deleted. After successful import, Alter Ego removes the unchanged supplied database and its temporary staging files; the original ZIP remains wherever you downloaded it. If the import fails, the supplied database is preserved. The seed does not replace normal refresh or fill in account-specific information. Automatic seed downloading is not currently available.
+
+**Upgrading:** Back up your data before installing a preview build. Older incompatible experimental databases are not migrated automatically; use supported portable exports for moving your saved Library. Incompatible local databases are preserved rather than silently overwritten.
 
 See [Privacy](PRIVACY.md) for how data and credentials are handled.
 
@@ -192,15 +201,13 @@ Alter Ego is a companion for browsing, planning and tracking, not a system for a
 - Skill references and price estimates depend on available source data; unresolved information is not guaranteed to be complete.
 - Fast Load uses a version-sensitive game integration and depends on verified character ownership and compatibility with the current game client.
 - The legacy one-time online build-sharing relay is disabled. Ordinary chat links, supported AE2 codes and portable Library exports remain available.
-- This experimental build still requires in-game validation; automated verification does not guarantee every feature works in every live situation.
+- Preview builds may have bugs or incomplete features; report problems with the addon version and steps to reproduce.
 
 ## Help and development
 
 When reporting an issue, include the addon version, the affected feature and steps to reproduce it. Do not share API keys or private account exports publicly.
 
-Alter Ego is written in C++ using the Nexus addon API, Dear ImGui and SQLite. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Roadmap](docs/roadmap.md).
-
-Developer references: [Architecture](docs/architecture.md), [UI conventions](docs/ui-components.md), [Regression testing](docs/regression-testing.md), [Shared build format](docs/shared-build-spec.md), [Development status](docs/development-status.md), [Release checklist](docs/release-checklist.md) and [Agent instructions](AGENTS.md).
+See [Contributing](CONTRIBUTING.md) for development guidance, [Security](SECURITY.md) for private vulnerability reports, and [Changelog](CHANGELOG.md) for release changes.
 
 ## Credits
 

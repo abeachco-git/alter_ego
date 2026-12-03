@@ -4,7 +4,7 @@ User-facing changes are grouped by release. This file begins with the independen
 
 ## Unreleased — first independent release
 
-This is a draft for the experimental branch, not a published or fully validated release.
+These entries describe the forthcoming independent DLL release. Main integration and successful development CI do not themselves constitute a published release; public data seeds are released separately.
 
 ### Added
 - Automatic API refresh defaults on for new settings but waits for a usable linked account; manual public retrieval and offline Library use remain available without a key.

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-This branch is experimental and has no independent stable release yet. Report vulnerabilities against the latest build you can reproduce them on, identifying its commit or version. Once stable releases exist, support will focus on the latest stable version.
+The independent fork has no published DLL release yet. Main is the reviewed integration branch, and experimental is the active development branch. Report vulnerabilities against the latest build you can reproduce them on, identifying its commit or version. Once stable releases exist, support will focus on the latest stable version.
 
 ## Reporting a vulnerability
 
