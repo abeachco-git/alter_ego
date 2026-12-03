@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 #include "CharacterIdentityRuntime.h"
 #include "AccountCharacterTypes.h"
+#include "AccountScopeCore.h"
 #include "InventoryNavigationTypes.h"
 namespace AlterEgo::NativeAccounts {
 struct LinkedAccount {
@@ -30,6 +31,11 @@ struct Result {
     explicit operator bool() const {return status==200;}
 };
 std::vector<LinkedAccount> Linked();
+// Lightweight browsing projection: no roster, permissions or binding copies.
+AccountScope::Revision SelectionRevision();
+AccountScope::Registry BrowsingRegistry();
+std::size_t LinkedCount();
+std::string EffectiveBrowsingAccount(const std::string& selected);
 // Capture the credential generation at request admission, not after queueing.
 LinkedAccount FindLinked(const std::string& accountId);
 bool Ready();

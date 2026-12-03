@@ -1,5 +1,6 @@
 #include "AutoRefreshPolicy.h"
 #include "WikiImage.h"
+#include "BackgroundWorkers.h"
 #include "WikiArtworkCore.h"
 #include "ApiActivity.h"
 #include "UntrustedInput.h"
@@ -1160,10 +1161,9 @@ namespace Skinventory {
 
             {
                 std::unique_lock<std::mutex> lock(s_mutex);
-                s_queueCV.wait_for(lock, std::chrono::milliseconds(200), [] {
-                    return s_stopWorker.load() || !s_requestQueue.empty() || !s_currencyRequests.empty();
-                });
-                if (s_stopWorker) return;
+                if(!AlterEgo::Background::WaitForQueue(s_queueCV,lock,
+                    []{return s_stopWorker.load();},
+                    []{return !s_requestQueue.empty()||!s_currencyRequests.empty();}))return;
 
                 // Prefer previews, then visible currency artwork, then metadata.
                 auto next=std::find_if(s_requestQueue.begin(),s_requestQueue.end(),[](const auto& r){return !r.metadataOnly;});

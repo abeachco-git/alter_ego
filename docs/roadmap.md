@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 **Approved remaining implementation — presentation and compatibility**
 
+- [ ] **Idle runtime and worker efficiency (Package A):** notification-driven artwork queues, completed-worker reclamation on existing cadence, and revision-driven browsing account normalization. Preserve hidden-window active loadout verification/icon publication and refresh policy. Source implementation and added regressions require exact-commit CI, DLL verification/delivery and live acceptance; see [runtime lifecycle](runtime-lifecycle.md).
+
 - [ ] **Visible-page lifecycle and Statistics:** owner approved renewal of derived views and appropriate existing freshness demand when reopening the window on a retained page. Implementation includes shared page/collection entry, Statistics visit-scoped projection, qualified explicit-refresh completion, sampled live status, shared hover-only page-specific diagnostics across all refresh footers, and reusable intrinsic measurement cache; verify the exact-commit DLL and deliver for live acceptance. Preserve shared caches, controls and refresh policy.
 
 Verified checkpoints are in [development status](development-status.md); [live acceptance](live-acceptance.md) is separate and does not authorize implementation.

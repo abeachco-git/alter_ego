@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <condition_variable>
 #include <list>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -29,9 +30,17 @@ public:
         try{if(!stop_())record_();}catch(...){}
     }
 };
+// Idle queues have no deadline. Admission and shutdown mutate the predicate
+// under the same queue mutex and notify; pacing waits remain timed separately.
+template<class Signal,class Lock,class Stop,class Work>
+bool WaitForQueue(Signal& signal,Lock& lock,Stop stop,Work work){
+    signal.wait(lock,[&]{return stop()||work();});
+    return !stop();
+}
+
 class WorkerGroup {
     struct Entry {
-        std::atomic<bool> done{false};
+        std::future<void> exited;
         std::thread thread;
     };
     std::mutex mutex_;
@@ -41,12 +50,20 @@ class WorkerGroup {
     std::atomic<bool> stopping_{true};
     std::atomic<std::size_t> active_{0}, failures_{0};
 
-    void ReapLocked() {
+    std::size_t ReapLocked() {
+        std::size_t reclaimed=0;
         for (auto it = jobs_.begin(); it != jobs_.end();) {
-            if (!it->done.load()) { ++it; continue; }
+            // Thread-exit readiness (including thread-local destruction), not
+            // merely the end of the job body. Never wait for running work.
+            if (!it->exited.valid() ||
+                it->exited.wait_for(std::chrono::seconds(0))!=std::future_status::ready) {
+                ++it; continue;
+            }
             it->thread.join();
             it = jobs_.erase(it);
+            ++reclaimed;
         }
+        return reclaimed;
     }
 public:
     bool Open() {
@@ -54,6 +71,16 @@ public:
         if (!stopping_ || joining_ || !jobs_.empty() || active_.load() != 0) return false;
         stopping_ = false;
         return true;
+    }
+    // Owner calls on existing bounded maintenance cadence. Same registry
+    // lock as launch/shutdown; a joining registry owns its detached nodes.
+    std::size_t ReapCompleted() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return stopping_||joining_?0:ReapLocked();
+    }
+    std::size_t RetainedCount() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return jobs_.size();
     }
     bool Stopping() const noexcept { return stopping_.load(); }
     std::size_t ActiveCount() const noexcept { return active_.load(); }
@@ -81,7 +108,9 @@ public:
                 auto* entry = &jobs_.back();
                 ++active_;
                 try {
-                    entry->thread = std::thread([this, entry, job = std::move(job), failure]() mutable {
+                    std::promise<void> exited;
+                    entry->exited=exited.get_future();
+                    entry->thread = std::thread([this, job = std::move(job), failure, exited=std::move(exited)]() mutable {
                         try { job(); }
                         catch (const Cancelled&) {
                             try { failure(); } catch (...) { ++failures_; }
@@ -91,7 +120,7 @@ public:
                             try { failure(); } catch (...) { ++failures_; }
                         }
                         --active_;
-                        entry->done = true;
+                        exited.set_value_at_thread_exit();
                     });
                     return true;
                 } catch (...) {

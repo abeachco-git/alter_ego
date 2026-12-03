@@ -3273,9 +3273,9 @@ void SyncCompletionAccountCaches() {
         // migration once after that confirmation rather than losing the old
         // disk snapshot until the next successful network refresh.
         static std::string legacyCheckedAccount;
-        if (!account.empty() && AlterEgo::GW2API::HasAccountsData() &&
-            AlterEgo::GW2API::GetAccountCount() == 1 &&
-            legacyCheckedAccount != account) {
+        if (!account.empty() && legacyCheckedAccount != account &&
+            AlterEgo::GW2API::HasAccountsData() &&
+            AlterEgo::GW2API::GetAccountCount() == 1) {
             legacyCheckedAccount = account;
             const auto root=AlterEgo::GW2API::GetDataDirectory();
             if (!AlterEgo::Cache::HasCompletion(root,AlterEgo::Cache::CompletionDataset::Clears,account))

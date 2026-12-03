@@ -1047,6 +1047,42 @@ std::vector<LinkedAccount> Linked(){
     }
     return out;
 }
+AccountScope::Revision SelectionRevision(){
+    return {registryGeneration.load(),inventoryGeneration.load(),0,registryReady.load()};
+}
+AccountScope::Registry BrowsingRegistry(){
+    AccountScope::Registry result;
+    const auto v=Snapshot();
+    if(!registryReady.load()||v->credentialEpoch!=registryGeneration.load())return result;
+    result.available=true;
+    for(const auto& a:v->accounts)if(!v->blockedCredentials.count(a.id))
+        result.accounts.push_back({a.id,a.name});
+    return result;
+}
+std::size_t LinkedCount(){
+    const auto v=Snapshot();
+    if(v->credentialEpoch!=registryGeneration.load())return 0;
+    return static_cast<std::size_t>(std::count_if(v->accounts.begin(),v->accounts.end(),
+        [&](const auto& a){return !v->blockedCredentials.count(a.id);}));
+}
+std::string EffectiveBrowsingAccount(const std::string& selected){
+    const auto v=Snapshot();
+    // Do not reuse an outgoing private scope while its credential publication
+    // is unavailable. A single qualified linked account is the only implicit
+    // scope; All Accounts never resolves to the active character's account.
+    if(!registryReady.load()||v->credentialEpoch!=registryGeneration.load())return {};
+    const Account* sole=nullptr;
+    for(const auto& a:v->accounts){
+        if(v->blockedCredentials.count(a.id))continue;
+        if(!selected.empty()){
+            if(a.id==selected||a.name==selected)return a.id;
+        }else{
+            if(sole)return {};
+            sole=&a;
+        }
+    }
+    return sole?sole->id:std::string{};
+}
 LinkedAccount FindLinked(const std::string& id){
     for(auto& a:Linked())if(a.id==id)return std::move(a);
     return {};

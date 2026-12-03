@@ -954,36 +954,17 @@ static std::vector<bool> g_RefreshSelection;    // parallel checkbox state
 
 // Multi-account selector state
 static std::string g_SelectedAccountFilter;    // empty = "All Accounts", else specific account GUID
+static AlterEgo::AccountScope::Normalizer g_AccountNormalizer;
 void OpenInventoryItem(uint32_t id){if(id)RequestUserNavigation(NavigationIntent::Entity(NavigationTarget::InventoryItem,id));}
 
 // Returns the account name to use for per-account queries (dropdown selection only)
 std::string GetEffectiveAccountName() {
-    if (!g_SelectedAccountFilter.empty()) return g_SelectedAccountFilter;
-    // "All Accounts" is a valid character/Compare view but never a source
-    // for account-scoped ownership, Vault, Clears or achievement data.
-    if (AlterEgo::GW2API::IsMultiAccount()) return {};
-    const std::string loggedIn = AlterEgo::GW2API::GetCurrentAccountName();
-    if (!loggedIn.empty()) return loggedIn;
-    if (AlterEgo::GW2API::HasAccountsData()) {
-        const auto& accounts = AlterEgo::GW2API::GetAccounts();
-        if (accounts.size() == 1) return accounts.front().name;
-    }
-    return {};
+    return AlterEgo::NativeAccounts::EffectiveBrowsingAccount(g_SelectedAccountFilter);
 }
 
- // Achievement progress is per-account, not per-currently-logged-in character.
- // In multi-account mode the dropdown's selected account is authoritative.
- // In single-account mode, use native API's account name even when the dropdown is empty.
+// Achievement and completion consumers share the same browsing scope.
 static std::string GetAchievementCacheAccount() {
-    if (!g_SelectedAccountFilter.empty()) return g_SelectedAccountFilter;
-    if (AlterEgo::GW2API::IsMultiAccount()) return {};
-    const std::string current = AlterEgo::GW2API::GetCurrentAccountName();
-    if (!current.empty()) return current;
-    if (AlterEgo::GW2API::HasAccountsData()) {
-        const auto& accounts = AlterEgo::GW2API::GetAccounts();
-        if (accounts.size() == 1) return accounts.front().name;
-    }
-    return {};
+    return GetEffectiveAccountName();
 }
 
 bool WriteFileAtomic(const std::string& finalPath,const std::string& content) {
@@ -2730,6 +2711,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_StorageMaintenancePending=AlterEgo::Storage::MaintenancePending(maintenanceRoot);
     g_StorageMaintenanceMessage.clear();
     AlterEgo::Background::Workers().Open();
+    g_AccountNormalizer={};
     g_Achievements.ResetEventCheck();
     APIDefs = aApi;
     if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
@@ -3833,6 +3815,8 @@ static void ObserveCharacterActivity(){
     const auto now=std::chrono::steady_clock::now();
     if(now-last<std::chrono::seconds(1))return;
     last=now;
+    // Existing one-second owner cadence, independent of window visibility.
+    AlterEgo::Background::Workers().ReapCompleted();
     const auto* nexus=APIDefs?static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK)):nullptr;
     if(!nexus){PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
     const auto* identity=static_cast<const MumbleIdentity*>(APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY));
@@ -3932,7 +3916,7 @@ static void ApplyAccountScope(const std::string& account){
     if(g_SelectedAccountFilter==account)return;
     g_SelectedAccountFilter=account;
     if(!account.empty()){
-        Skinventory::OwnedSkins::SetAccountName(account);
+        Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());
         g_ClearsNeedRequery=true;g_VaultNeedRequery=true;g_Achievements.progress.needRequery=true;
     }
 }
@@ -4519,17 +4503,11 @@ void AddonRender() {
     Skinventory::OwnedSkins::Tick();
     // Normalize legacy saved account names to the registry GUID. The active
     // character and the selected browsing account are independent.
-    if(AlterEgo::NativeAccounts::Ready()){
-        const auto accounts=AlterEgo::NativeAccounts::Linked();
-        if(accounts.size()<=1)g_SelectedAccountFilter.clear();
-        else{
-            for(const auto& a:accounts)if(g_SelectedAccountFilter==a.name){g_SelectedAccountFilter=a.id;break;}
-            if(!g_SelectedAccountFilter.empty()&&std::none_of(accounts.begin(),accounts.end(),[](const auto& a){return a.id==g_SelectedAccountFilter;}))g_SelectedAccountFilter.clear();
-            static size_t priorCount=0;
-            if(priorCount<2&&g_SelectedAccountFilter.empty())g_SelectedAccountFilter=AlterEgo::GW2API::GetCurrentAccountName();
-            priorCount=accounts.size();
-        }
-    }
+    auto accountRevision=AlterEgo::NativeAccounts::SelectionRevision();
+    accountRevision.identity=AlterEgo::GW2API::ActiveCharacterRevision();
+    g_AccountNormalizer.Update(accountRevision,g_SelectedAccountFilter,
+        []{return AlterEgo::NativeAccounts::BrowsingRegistry();},
+        []{return AlterEgo::GW2API::GetCurrentAccountName();});
     ObserveCharacterActivity(); // local activity plus approved active-shortcut demand while hidden
     for(const auto& notice:AlterEgo::NativeAccounts::TakeRenameNotices())
         if(APIDefs&&notice.before!=notice.after){

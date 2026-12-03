@@ -1,5 +1,6 @@
 #include "BoundedWait.h"
 #include "../src/BackgroundWorkers.h"
+#include "../src/AccountScopeCore.h"
 #include "../src/RevisionSnapshot.h"
 #include <unordered_map>
 #include <vector>
@@ -75,6 +76,79 @@ int case_background_workers(int, char**) {
     group.RequestStop();
     assert(!group.WaitFor(std::chrono::seconds(30)));
     group.JoinAll();
+    // Retained handles are reclaimed without another launch, including while
+    // another worker is demonstrably running. Thread-exit readiness is required.
+    assert(group.Open());
+    std::promise<void> running,finishRunning,finishedJob;
+    auto finish=finishRunning.get_future();
+    assert(group.Launch([&]{running.set_value();TestSupport::WaitReady(finish);}));
+    TestSupport::WaitReady(running.get_future());
+    assert(group.Launch([&]{finishedJob.set_value();}));
+    TestSupport::WaitReady(finishedJob.get_future());
+    assert(group.RetainedCount()==2); // old idle retention: two handles
+    TestSupport::WaitUntil([&]{group.ReapCompleted();return group.RetainedCount()==1;});
+    assert(group.ActiveCount()==1); // running handle must not be joined
+    finishRunning.set_value();
+    TestSupport::WaitUntil([&]{group.ReapCompleted();return group.RetainedCount()==0;});
+    group.JoinAll();
+    // Concurrent admission and maintenance use the same registry.
+    assert(group.Open());
+    std::atomic<bool> admitted{false};
+    std::thread reaper([&]{while(!admitted.load()){group.ReapCompleted();std::this_thread::yield();}});
+    for(int i=0;i<32;++i)assert(group.Launch([]{}));
+    admitted=true;reaper.join();
+    TestSupport::WaitUntil([&]{group.ReapCompleted();return group.RetainedCount()==0;});
+    group.JoinAll();
+
+    // The same idle wait contract serves IconManager and WikiImage.
+    // A real queue notification admits work; shutdown wakes an empty queue.
+    for(bool cancel:{false,true}){
+        std::mutex queueMutex;std::condition_variable queueSignal;
+        bool stop=false,work=false,first=true;
+        std::promise<void> waitingForQueue;
+        auto queued=std::async(std::launch::async,[&]{
+            std::unique_lock<std::mutex> lock(queueMutex);
+            return AlterEgo::Background::WaitForQueue(queueSignal,lock,
+                [&]{if(first){first=false;waitingForQueue.set_value();}return stop;},
+                [&]{return work;});
+        });
+        TestSupport::WaitReady(waitingForQueue.get_future());
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            assert(queued.wait_for(std::chrono::seconds(0))==std::future_status::timeout);
+            stop=cancel;work=!cancel;
+        }
+        queueSignal.notify_all();
+        TestSupport::WaitReady(queued);
+        assert(queued.get()==!cancel);
+    }
+
+    // Account normalization and lightweight collection construction scale
+    // with observed changes, not the number of ordinary render iterations.
+    namespace Scope=AlterEgo::AccountScope;
+    Scope::Normalizer selection;
+    Scope::Revision revision{1,1,1,true};
+    Scope::Registry registry{true,{{"a","Legacy A"},{"b","Legacy B"}}};
+    unsigned constructions=0,normalizations=0;
+    std::string selected="Legacy B",activeAccount="a";
+    const auto normalize=[&]{
+        if(selection.Update(revision,selected,[&]{++constructions;return registry;},
+            [&]{return activeAccount;}))++normalizations;
+    };
+    normalize();assert(selected=="b");
+    for(int i=0;i<1000;++i)normalize();
+    assert(constructions==1&&normalizations==1); // previously 1001/1001
+    selected.clear();normalize();assert(selected.empty()); // intentional All Accounts
+    ++revision.identity;normalize();assert(selected.empty());
+    selected="b";normalize();assert(selected=="b");
+    registry.available=false;++revision.credentials;normalize();
+    assert(selected=="b"); // do not erase saved intent during publication gap
+    registry={true,{{"a","Legacy A"}}};++revision.publication;normalize();
+    assert(selected.empty());
+    registry.accounts.push_back({"b","Legacy B"});++revision.credentials;normalize();
+    assert(selected=="a"); // single-to-multi transition uses active account
+    selected="missing";normalize();assert(selected.empty());
+    ++revision.publication;normalize();assert(selected.empty());
     // Retry/failure state records only finished non-cancelled operations.
     int recorded=0;bool stopped=false;
     {AlterEgo::Background::CompletedAttempt a([&]{return stopped;},[&]{++recorded;});a.Finish();a.Finish();}

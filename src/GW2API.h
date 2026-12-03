@@ -377,6 +377,7 @@ namespace AlterEgo {
         static uint32_t GetAccountCount();               // Number of configured accounts (0 = unknown)
         static std::vector<AccountInfo> GetAccounts();
         static std::string GetCurrentAccountName(); // Account for the logged-in character
+        static uint64_t ActiveCharacterRevision();
         static void SetCurrentAccountFromCharacter(const std::string& charName); // Map character to account
         static bool IsMultiAccount();                    // account_count > 1
         static bool HasAccountsData();                   // true if accounts have been queried

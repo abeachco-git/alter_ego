@@ -383,11 +383,8 @@ void IconManager::DownloadWorker() {
     while (!s_StopWorker) {
         {
             std::unique_lock<std::mutex> lock(s_Mutex);
-            s_QueueCV.wait_for(lock, std::chrono::milliseconds(REQUEST_DELAY_MS), [] {
-                return s_StopWorker.load() || !s_RequestQueue.empty();
-            });
-            if (s_StopWorker) return;
-            if (s_RequestQueue.empty()) continue;
+            if(!Background::WaitForQueue(s_QueueCV,lock,
+                []{return s_StopWorker.load();},[]{return !s_RequestQueue.empty();}))return;
         }
 
         try {

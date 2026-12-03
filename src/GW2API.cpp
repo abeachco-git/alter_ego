@@ -83,6 +83,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
     // 2 = re-issue the current per-character fetch phase.
     namespace {
         std::atomic<uint64_t> g_characterDataRevision{1};
+        std::atomic<uint64_t> g_activeCharacterRevision{1};
     }
     namespace GW2APILibraryState {
         std::atomic<uint64_t> g_buildLibraryRevision{1};
@@ -216,14 +217,18 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
         }
         return out;
     }
-    uint32_t GW2API::GetAccountCount(){return static_cast<uint32_t>(NativeAccounts::Linked().size());}
+    uint32_t GW2API::GetAccountCount(){return static_cast<uint32_t>(NativeAccounts::LinkedCount());}
     bool GW2API::IsMultiAccount(){return GetAccountCount()>1;}
     bool GW2API::HasAccountsData(){return NativeAccounts::Ready()&&GetAccountCount()>0;}
     std::string GW2API::GetCurrentAccountName(){
         std::string ch;{std::lock_guard<std::mutex> lock(s_mutex);ch=s_active_character;}
         return NativeAccounts::VerifiedAccountForCharacter(ch);
     }
-    void GW2API::SetCurrentAccountFromCharacter(const std::string& name){std::lock_guard<std::mutex> lock(s_mutex);s_active_character=name;}
+    uint64_t GW2API::ActiveCharacterRevision(){return g_activeCharacterRevision.load();}
+    void GW2API::SetCurrentAccountFromCharacter(const std::string& name){
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if(s_active_character!=name){s_active_character=name;++g_activeCharacterRevision;}
+    }
     std::string GW2API::GetAccountForCharacter(const std::string& name){return NativeAccounts::VerifiedAccountForCharacter(name);}
     std::vector<std::string> GW2API::GetAllCharacterNamesFromAccounts(const std::string& filter){
         std::vector<std::string> out;
