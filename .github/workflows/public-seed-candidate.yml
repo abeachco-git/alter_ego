@@ -50,7 +50,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
+          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -71,7 +71,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
+          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -89,7 +89,9 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends ccache
       - name: Test build measurement and preflight helpers
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
-        run: python3 -m unittest discover -s tools -p test_build_metrics.py
+        run: |
+          python3 -m unittest discover -s tools -p test_build_metrics.py
+          python3 -m unittest discover -s tools -p 'test_seed_*.py'
       - name: Restore seed compiler cache
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
@@ -180,7 +182,9 @@ jobs:
             "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/public-seed-v1" \
             -o compatibility-check/release.json
           python3 - <<'PY'
-          import hashlib, json, pathlib, shutil, subprocess, zipfile, sqlite3, time
+          import hashlib, json, pathlib, shutil, subprocess, zipfile, sqlite3, time, sys
+          sys.path.insert(0, "tools")
+          from seed_archive import verify as verify_archive
           root = pathlib.Path("compatibility-check")
           release = json.loads((root / "release.json").read_text())
           assert release["tag_name"] == "public-seed-v1"
@@ -198,9 +202,16 @@ jobs:
               target = root / f"{profile}.db"
               with zipfile.ZipFile(archive) as z:
                   entries = z.infolist()
-                  assert len(entries) == 1 and entries[0].filename == "public.db"
-                  assert 0 < entries[0].file_size <= 256*1024*1024
-                  with z.open(entries[0]) as source, target.open("xb") as dest:
+                  legacy = len(entries) == 1 and entries[0].filename == "public.db"
+                  if legacy:
+                      assert "Seed archive format: database + SHA-256" not in (release.get("body") or ""), "Missing required distribution checksum"
+                      print("Legacy published fixture: no embedded checksum", flush=True)
+                  else:
+                      db_digest, _ = verify_archive(archive)
+                      print(f"Verified database SHA-256: {db_digest}", flush=True)
+                  entry = z.getinfo("public.db")
+                  assert 0 < entry.file_size <= 256*1024*1024
+                  with z.open(entry) as source, target.open("xb") as dest:
                       shutil.copyfileobj(source, dest)
               print(f"Published fixture {profile}: asset {asset['id']}, archive {digest}, database {target.stat().st_size} bytes", flush=True)
               tool = "seed-build/ae_public_seed_items"
@@ -258,15 +269,35 @@ jobs:
       # An explicitly authorized push may opt in via the [public-seed-live] commit marker.
       # Live scans use the native-only seed regression gate before acquisition.
       - name: Generate and verify live candidates
-        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule')
+        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule')
         run: |
           /usr/bin/time -v seed-build/ae_public_seed_items --live-pair live-candidate
           for profile in full standard; do
             seed-build/ae_public_seed_items --verify "live-candidate/$profile/public.db" "live-candidate/$profile/manifest.json"
-            echo "$profile compressed package bytes: $(tar -C "live-candidate/$profile" -czf - public.db | wc -c)"
+            python3 tools/seed_archive.py pack "live-candidate/$profile/public.db" "live-candidate/$profile/public-seed-$profile.zip"
           done
+          python3 tools/seed_publication_verify.py pair seed-build/ae_public_seed_items live-candidate
+          for profile in full standard; do
+            python3 tools/seed_publication_verify.py download seed-build/ae_public_seed_items "live-candidate/$profile/public-seed-$profile.zip" "live-candidate/$profile/manifest.json" "$profile" candidate-import-reports
+          done
+      - name: Upload candidate import measurements
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Candidate-Import
+          path: candidate-import-reports/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exact production native verifier
+        if: success() && github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')))
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Verifier
+          path: seed-build/ae_public_seed_items
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload verified full SQLite seed
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Full
@@ -274,15 +305,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified standard SQLite seed
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Standard
           path: live-candidate/standard/public.db
           if-no-files-found: error
           retention-days: 14
+      - name: Upload exact verified distribution archives
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Archives
+          path: |
+            live-candidate/full/public-seed-full.zip
+            live-candidate/standard/public-seed-standard.zip
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload development-only coverage diagnostics
-        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'schedule'))
+        if: success() && ((github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule'))
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Diagnostics
@@ -297,44 +338,54 @@ jobs:
 
   publish:
     needs: candidate
-    if: github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish))
+    if: github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')))
     concurrency:
       group: public-seed-publication
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: AlterEgo-Public-Seed-Full
-          path: full
+          name: AlterEgo-Public-Seed-Archives
+          path: verified-archives
       - uses: actions/download-artifact@v8
         with:
-          name: AlterEgo-Public-Seed-Standard
-          path: standard
-      - name: Package database-only archives
+          name: AlterEgo-Public-Seed-Verifier
+          path: native-verifier
+      - uses: actions/download-artifact@v8
+        with:
+          name: AlterEgo-Public-Seed-Diagnostics
+          path: verified-manifests
+      - name: Verify exact candidate archives before publication
         run: |
           set -euo pipefail
           mkdir packages
+          chmod +x native-verifier/ae_public_seed_items
           for profile in full standard; do
-            test -s "$profile/public.db"
-            zip -j -q "packages/public-seed-$profile.zip" "$profile/public.db"
-            unzip -t "packages/public-seed-$profile.zip"
+            name="public-seed-$profile.zip"
+            test -f "verified-archives/$profile/$name"
+            cp "verified-archives/$profile/$name" "packages/$name"
+            python3 tools/seed_archive.py verify "packages/$name"
+            test -s "verified-manifests/$profile/manifest.json"
           done
       - name: Publish verified pair
         run: |
           set -euo pipefail
           tag=public-seed-v1
           suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Full and Standard contain only public.db; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Seed archive format: database + SHA-256. Full and Standard contain public.db and public.db.sha256; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Seed generation: $suffix. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # Resolve the published release by tag; the initial draft already exists.
           api() {
-            curl --fail-with-body --silent --show-error \
+            curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 120 \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'Accept: application/vnd.github+json' \
               --header 'X-GitHub-Api-Version: 2022-11-28' "$@"
@@ -344,24 +395,107 @@ jobs:
           if ! [[ "$release_id" =~ ^[0-9]+$ ]]; then
             release_id=$(api "$base/releases/463866783" | jq -er 'select(.tag_name == "public-seed-v1") | .id' || true)
           fi
-          if ! [[ "$release_id" =~ ^[0-9]+$ ]]; then
-            payload=$(jq -nc --arg tag "$tag" --arg target "$GITHUB_SHA" --arg notes "$notes" '{tag_name:$tag,target_commitish:$target,name:"Alter Ego Public Seed Rev 1",body:$notes,draft:true,prerelease:true,make_latest:"false"}')
-            release_id=$(api -X POST -H 'Content-Type: application/json' -d "$payload" "$base/releases" | jq -er '.id')
-          fi
+          # This is replacement of the established production pair, not
+          # release creation. Fail closed if the production release is missing.
           [[ "$release_id" =~ ^[0-9]+$ ]]
           echo "Publishing to release ID $release_id"
-          api "$base/releases/$release_id" | jq -e --arg tag "$tag" '.tag_name == $tag and .immutable != true'
+          api "$base/releases/$release_id" | jq -e --arg tag "$tag" '.tag_name == $tag and .immutable != true and .draft == false'
           # Stage both new assets before touching either existing public URL.
           # Keep previous assets until both replacements are in place.
           assets() { api "$base/releases/$release_id/assets?per_page=100" | jq -r '.[] | [.name, (.id|tostring)] | @tsv'; }
           asset_id() { assets | awk -F '\t' -v n="$1" '$1==n {print $2}'; }
           rename_asset() { api -X PATCH -H 'Content-Type: application/json' -d "$(jq -nc --arg name "$2" '{name:$name}')" "$base/releases/assets/$1" >/dev/null; }
           delete_asset() { api -X DELETE "$base/releases/assets/$1" >/dev/null; }
+          # Validate bytes served by GitHub, not merely the upload response.
+          verify_download() {
+            local asset_name="$1" local_file="$2" profile="$3" downloaded
+            downloaded=$(mktemp)
+            if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize 67108864 --retry 2 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$asset_name" -o "$downloaded" ||
+               ! cmp -s "$local_file" "$downloaded" ||
+               ! python3 tools/seed_publication_verify.py download native-verifier/ae_public_seed_items "$downloaded" "verified-manifests/$profile/manifest.json" "$profile" production-import-reports --benchmark; then
+              rm -f "$downloaded"
+              return 1
+            fi
+            rm -f "$downloaded"
+          }
+          # A release-body generation marker is committed only after both
+          # public URLs verify. Backup names permit recovery after runner loss.
+          committed() {
+            api "$base/releases/$release_id" | jq -er '.body // ""'
+          }
+          recover_interrupted() {
+            local body snapshot old_suffix profile name backup current pending id
+            local -a generations
+            body=$(committed)
+            snapshot=$(assets)
+            mapfile -t generations < <(printf '%s\n' "$snapshot" | awk -F '\t' '$1 ~ /^public-seed-(full|standard)\.zip\.previous-[0-9]+-[0-9]+$/ {sub(/^.*\.previous-/, "", $1); print $1}' | sort -u)
+            # Never guess between competing older transactions.
+            if (( ${#generations[@]} > 1 )); then
+              echo "::error::Multiple incomplete publication generations require reconciliation"
+              return 1
+            fi
+            if (( ${#generations[@]} == 1 )); then
+              old_suffix="${generations[0]}"
+              # Preflight both names before touching either backup. A missing
+              # committed URL or ambiguous interrupted state needs intervention.
+              for profile in full standard; do
+                name="public-seed-$profile.zip"
+                backup=$(asset_id "$name.previous-$old_suffix")
+                current=$(asset_id "$name")
+                pending=$(asset_id "$name.staged-$old_suffix")
+                if [[ "$body" == *"Seed generation: $old_suffix."* ]]; then
+                  [[ -n "$current" ]]
+                elif [[ -n "$backup" ]]; then
+                  [[ -z "$current" || -z "$pending" ]]
+                else
+                  [[ -n "$current" ]]
+                fi
+              done
+              for profile in full standard; do
+                name="public-seed-$profile.zip"
+                backup=$(asset_id "$name.previous-$old_suffix")
+                current=$(asset_id "$name")
+                pending=$(asset_id "$name.staged-$old_suffix")
+                if [[ "$body" == *"Seed generation: $old_suffix."* ]]; then
+                  # Last run committed the verified pair but did not clean up.
+                  [[ -n "$current" ]]
+                  if [[ -n "$backup" ]]; then delete_asset "$backup"; fi
+                elif [[ -n "$backup" ]]; then
+                  # Last run did not commit: restore the previous asset.
+                  if [[ -n "$current" ]]; then
+                    [[ -z "$pending" ]]
+                    rename_asset "$current" "$name.staged-$old_suffix"
+                  fi
+                  rename_asset "$backup" "$name"
+                else
+                  [[ -n "$current" ]]
+                fi
+              done
+            fi
+            # Require both original public names before touching any of them.
+            for profile in full standard; do
+              [[ -n "$(asset_id "public-seed-$profile.zip")" ]]
+            done
+            # Orphan staged uploads are never the committed pair. Remove them
+            # only after recovery has established both canonical names.
+            snapshot=$(assets)
+            while IFS=$'\t' read -r name id; do
+              if [[ "$name" =~ ^public-seed-(full|standard)\.zip\.staged-[0-9]+-[0-9]+$ ]]; then
+                delete_asset "$id"
+              fi
+            done <<< "$snapshot"
+          }
+          recover_interrupted
           declare -A previous staged
           rollback() {
             status=$?
             if (( status != 0 )); then
               set +e
+              # If the final PATCH succeeded despite a lost response, the
+              # pair is already committed. If GitHub cannot be reached,
+              # retain backups for the next invocation instead of guessing.
+              body=$(committed) || return "$status"
+              if [[ "$body" == *"Seed generation: $suffix."* ]]; then return "$status"; fi
               for profile in full standard; do
                 name="public-seed-$profile.zip"
                 if [[ -n "${staged[$profile]:-}" ]]; then
@@ -374,17 +508,22 @@ jobs:
             fi
           }
           trap rollback EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           for profile in full standard; do
             name="public-seed-$profile.zip"
             stage="$name.staged-$suffix"
             cp "packages/$name" "packages/$stage"
-            staged[$profile]=$(curl --fail-with-body --silent --show-error --request POST \
+            staged[$profile]=$(curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 180 --request POST \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header 'Accept: application/vnd.github+json' \
               --header 'Content-Type: application/zip' \
               --data-binary "@packages/$stage" \
               "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$stage" | jq -er '.id')
             test -n "${staged[$profile]}"
+            # Confirm the server's recorded size and digest before renaming.
+            expected="sha256:$(sha256sum "packages/$name" | cut -d' ' -f1)"
+            api "$base/releases/assets/${staged[$profile]}" | jq -e --arg digest "$expected" --argjson size "$(stat -c%s "packages/$name")" '.state == "uploaded" and .digest == $digest and .size == $size'
             previous[$profile]=$(asset_id "$name")
           done
           for profile in full standard; do
@@ -394,12 +533,26 @@ jobs:
             fi
             rename_asset "${staged[$profile]}" "$name"
           done
+          for profile in full standard; do
+            name="public-seed-$profile.zip"
+            verify_download "$name" "packages/$name" "$profile"
+          done
           payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
           api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
-          trap - EXIT
+          # Do not remove any previous valid assets until BOTH public URLs
+          # independently serve the expected, internally verified ZIP bytes.
+          trap - EXIT INT TERM
           for profile in full standard; do
             if [[ -n "${previous[$profile]}" ]]; then
               delete_asset "${previous[$profile]}" || echo "::warning::Previous asset retained for $profile"
             fi
           done
           api "$base/releases/$release_id" | jq -e '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]} | select(.draft == false)'
+      - name: Upload actual production download verification
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: AlterEgo-Public-Seed-Production-Import
+          path: production-import-reports/
+          if-no-files-found: ignore
+          retention-days: 14
