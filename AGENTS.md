@@ -24,7 +24,7 @@ Read [Roadmap](docs/roadmap.md) for current approvals, priorities and restrictio
 - Preserve established architecture, user data, supported compatibility and the Nexus ImGui ABI. Do not change schema, ownership, lifecycle, refresh policy or other established contracts beyond approved scope.
 - Respect thread affinity, lock ordering, cancellation, callback ownership and unload lifetimes. Keep I/O off ordinary render paths. Treat external inputs as untrusted; preserve exact identities, source evidence, and prior valid data. Never invent missing data or silently overwrite incompatible databases.
 - Reuse canonical UI controls and actions; follow the UI reference, including host clipboard and chat-link conventions.
-- Extend existing regression coverage, including equivalent consumers. Never weaken assertions, bypass verification or suppress unknown security findings to obtain a passing build.
+- Extend existing regression coverage, including equivalent consumers. Never weaken assertions, bypass verification or suppress unknown security findings to obtain a passing build. Keep GitHub Actions JavaScript runtimes current (Node.js 24 or later); run the action-runtime guard, qualify new action references against upstream manifests, and never re-enable an obsolete Node runtime.
 
 ## Completion and delivery
 

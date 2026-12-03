@@ -45,30 +45,38 @@ on:
 
 jobs:
   build:
+    if: (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain
     runs-on: ubuntu-latest
-    # Main uses the public stock image until its prepared-image rollout.
-    # Do not pass empty credentials or a GitHub token to Docker Hub.
-    permissions:
+    # Each active branch uses its own smoke-tested GHCR image.
+    permissions: &build_permissions
       contents: read
       packages: read
     container:
-      image: debian:trixie
-    env:
+      image: ${{ format('ghcr.io/{0}/alter-ego-ucrt-toolchain:{1}', github.repository_owner, github.ref_name == 'main' && 'trixie-v1' || 'trixie-exp-v1') }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env: &build_env
       CCACHE_DIR: /tmp/alter-ego-ccache-native
       CCACHE_MAXSIZE: 2G
       AE_PROFILE_SCENARIOS: ${{ inputs.profile_scenarios || contains(github.event.head_commit.message, '[build-scenarios]') }}
       AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
       CCACHE_COMPILERCHECK: content
-    steps:
+    steps: &build_steps
       - name: Check out source
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Install matching UCRT cross-compiler (stock fallback)
+        if: (github.ref_name != 'main' && github.ref_name != 'experiment/composable-loadouts') || inputs.stock_toolchain
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             cmake make file python3 python3-pil ca-certificates ccache g++ g++-mingw-w64-ucrt64             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 git
+      - name: Reject obsolete JavaScript action runtimes
+        run: |
+          python3 tools/check_action_runtime.py
+          python3 -m unittest discover -s tools -p test_check_action_runtime.py
       - name: Verify toolchain and choose safe build parallelism
         run: |
           x86_64-w64-mingw32ucrt-g++ --version
@@ -296,9 +304,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/alter-ego-ccache-native
-          key: ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
+            ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
       - name: Initialize compiler cache statistics
         if: steps.runtime_impact.outputs.required != 'false'
         run: |
@@ -379,7 +387,7 @@ jobs:
         continue-on-error: true
         with:
           path: /tmp/alter-ego-ccache-native
-          key: ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Select independent Windows compiler cache
         id: select_ucrt_cache
         if: steps.runtime_impact.outputs.required != 'false'
@@ -391,9 +399,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/alter-ego-ccache-ucrt
-          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
+            ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
       - name: Initialize Windows compiler cache statistics
         if: steps.runtime_impact.outputs.required != 'false'
         run: ccache --zero-stats
@@ -477,7 +485,7 @@ jobs:
         continue-on-error: true
         with:
           path: /tmp/alter-ego-ccache-ucrt
-          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ (github.ref_name == 'main' || github.ref_name == 'experiment/composable-loadouts') && !inputs.stock_toolchain && 'container' || 'stock' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Measure disposable native object rebuild scenarios
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
         run: python3 tools/build_scenarios.py native
@@ -497,3 +505,13 @@ jobs:
           path: build-metrics/
           if-no-files-found: ignore
           retention-days: 7
+
+  # No credentials on the public Docker Hub image; reuse the exact same gates.
+  build_stock:
+    if: (github.ref_name != 'main' && github.ref_name != 'experiment/composable-loadouts') || inputs.stock_toolchain
+    runs-on: ubuntu-latest
+    permissions: *build_permissions
+    container:
+      image: debian:trixie
+    env: *build_env
+    steps: *build_steps
