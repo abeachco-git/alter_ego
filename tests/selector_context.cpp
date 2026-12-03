@@ -630,6 +630,35 @@ int case_selector_context(int, char**) {
     // summary, with current page-specific exceptions on the activity side only.
     namespace RU=AlterEgo::RefreshUI;
     namespace RS=AlterEgo::RefreshStatus;
+    // Measure real font metrics rather than prescribing cosmetic pixel widths.
+    // Ordinary short rows must shrink; larger values grow; long reasons and
+    // narrow displays stay within the existing screen-aware wrap ceiling.
+    for(float displayWidth:{800.f,220.f}){
+        io.DisplaySize=ImVec2(displayWidth,600.f);
+        for(float fontScale:{1.f,1.5f}){
+            ImGui::NewFrame();
+            ImGui::Begin("Refresh summary width test",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            ImGui::SetWindowFontScale(fontScale);
+            const RS::DisplayRows shortRows{{"Daily Fractals","just now"},{"Daily Raid Bounties","just now"},{"Weekly Raids","just now"},{"Weekly Strikes","just now"}};
+            const float cap=TooltipWrapWidth(340.f);
+            const float natural=std::max(ImGui::CalcTextSize("Data freshness").x,
+                ImGui::CalcTextSize("Daily Raid Bounties").x+RU::SummaryColumnGap()+ImGui::CalcTextSize("just now").x);
+            const float compact=RU::SummaryContentWidth("Data freshness",shortRows,shortRows.size());
+            assert(std::abs(compact-std::min(natural,cap))<.01f);
+            if(natural<cap)assert(compact<cap);
+            auto longer=shortRows;longer[0].value="10m ago (due)";
+            const float grown=RU::SummaryContentWidth("Data freshness",longer,longer.size());
+            assert(grown>=compact&&grown<=cap);
+            auto error=shortRows;error.push_back({"Reason",std::string(120,'W'),RS::Tone::Warning});
+            assert(std::abs(RU::SummaryContentWidth("Data freshness",error,error.size())-cap)<.01f);
+            assert(std::abs(RU::SummaryContentWidth("Ready",{},0)-ImGui::CalcTextSize("Ready").x)<.01f);
+            assert(RU::SummaryContentWidth("Data freshness",shortRows,1)>=
+                std::min(cap,ImGui::CalcTextSize("Additional summary rows omitted.").x));
+            ImGui::SetWindowFontScale(1.f);
+            ImGui::End();ImGui::Render();
+        }
+    }
+    io.DisplaySize=ImVec2(800,600);
     int diagnosticBuilds=0,diagnosticValue=0,lastDiagnosticValue=0;
     int freshnessBuilds=0,activityBuilds=0,lastFreshnessValue=0,lastActivityValue=0;
     ImVec2 timestampPoint,activityPoint;

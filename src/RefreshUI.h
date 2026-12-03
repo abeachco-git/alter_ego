@@ -100,27 +100,47 @@ struct LazyRows {
         return {&b,[](const void* c){return (*static_cast<const Builder*>(c))();}};
     }
 };
+// Intrinsic column widths use the current tooltip font and style. The old
+// target width is now only a ceiling for long messages and small displays.
+inline float SummaryColumnGap(){
+    return std::max(ImGui::GetFontSize(),2.f*ImGui::GetStyle().ItemSpacing.x);
+}
+inline float SummaryContentWidth(const char* title,const RefreshStatus::DisplayRows& rows,size_t limit){
+    limit=std::min(limit,rows.size());
+    float labels=0.f,values=0.f;
+    for(size_t i=0;i<limit;++i){
+        labels=std::max(labels,ImGui::CalcTextSize(rows[i].label.c_str()).x);
+        values=std::max(values,ImGui::CalcTextSize(rows[i].value.c_str()).x);
+    }
+    float desired=ImGui::CalcTextSize(title).x;
+    if(limit)desired=std::max(desired,labels+SummaryColumnGap()+values);
+    if(limit<rows.size())desired=std::max(desired,ImGui::CalcTextSize("Additional summary rows omitted.").x);
+    return std::max(1.f,std::min(desired,UI::TooltipWrapWidth(340.f)));
+}
 inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& rows){
     ImGui::BeginTooltip();
-    UI::TooltipLine(title,UI::TooltipTitle);
-    const float width=UI::TooltipWrapWidth(340.f);
     const auto height=ImGui::GetIO().DisplaySize.y;
     const size_t limit=std::min<size_t>(rows.size(),std::min<size_t>(10,static_cast<size_t>(std::max(1.f,height/(2.f*ImGui::GetTextLineHeightWithSpacing())-3.f))));
+    const float width=SummaryContentWidth(title,rows,limit);
+    // TooltipLine accepts a 13-point base width; the intrinsic width above
+    // is already in current-font pixels, so do not apply scaling twice.
+    const float wrapBase=width*13.f/ImGui::GetFontSize();
+    UI::TooltipLine(title,UI::TooltipTitle,wrapBase);
     for(size_t i=0;i<limit;++i){
         const auto& row=rows[i];
         const auto color=row.tone==RefreshStatus::Tone::Warning?UI::WarningText:UI::TooltipBody;
         const float valueWidth=ImGui::CalcTextSize(row.value.c_str()).x;
         const float left=ImGui::GetCursorPosX();
-        if(ImGui::CalcTextSize(row.label.c_str()).x+valueWidth+ImGui::GetStyle().ItemSpacing.x<=width){
+        if(ImGui::CalcTextSize(row.label.c_str()).x+valueWidth+SummaryColumnGap()<=width){
             ImGui::TextUnformatted(row.label.c_str());
             ImGui::SameLine(left+width-valueWidth);
             ImGui::TextColored(color,"%s",row.value.c_str());
         }else{
-            UI::TooltipLine(row.label.c_str(),UI::TooltipBody,width);
-            UI::TooltipLine(row.value.c_str(),color,width);
+            UI::TooltipLine(row.label.c_str(),UI::TooltipBody,wrapBase);
+            UI::TooltipLine(row.value.c_str(),color,wrapBase);
         }
     }
-    if(limit<rows.size())UI::TooltipLine("Additional summary rows omitted.",UI::TooltipBody);
+    if(limit<rows.size())UI::TooltipLine("Additional summary rows omitted.",UI::TooltipBody,wrapBase);
     ImGui::EndTooltip();
 }
 // One shared bottom status row for Characters, Compare, Inventory, Statistics,
