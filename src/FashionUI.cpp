@@ -5,6 +5,7 @@
 #include "CharacterOrderCore.h"
 #include "EditorLifecycle.h"
 #include "NativeAccounts.h"
+#include "InventorySource.h"
 #include "IconManager.h"
 #include "TooltipCore.h"
 #include "ComposableLoadouts.h"
@@ -402,7 +403,7 @@ void Controller::RenderFashionCreationDialog(){
     }
     ImGui::EndPopup();
 }
-void Controller::RenderFashionLibrary() {
+void Controller::RenderFashionLibrary(uint64_t visit) {
     // Collection-wide actions also appear in the native context menus.
     // Keep the shared search/filter toolbar inside the collection sidebar.
     const char* filters[] = {"All weights", "Light", "Medium", "Heavy", "Any", "Unknown"};
@@ -425,10 +426,12 @@ void Controller::RenderFashionLibrary() {
     if (library_.looks.empty())
         ImGui::TextWrapped("No saved fashion. Capture an Equipment tab or import a Wardrobe Template.");
     const auto searchWords=AlterEgo::Search::Words(view.search);
-    for (int i = 0; i < (int)library_.looks.size(); ++i) {
-        const auto& look = library_.looks[i];
-        if(!searchWords.empty()&&!AlterEgo::Fashion::MatchesSearch(look,searchWords,CurrentFashionNames(look)))continue;
-        if (view.filter && look.weight != filters[view.filter]) continue;
+    const auto identity=searchWords.empty()?std::shared_ptr<const NativeAccounts::InventorySource::ReadModel>{}:
+        NativeAccounts::InventorySource::Read();
+    browseProjection_.Update(library_.Revision(),visit,identity,library_.looks,searchWords,
+        view.filter?filters[view.filter]:"",[&](const auto& look){return CurrentFashionNames(look);});
+    for(auto i:browseProjection_.visible){
+        const auto& look=library_.looks[i];
         ImGui::PushID(look.id.c_str());
         const auto label=look.name+"###fashion_row";
         const bool clicked=ImGui::Selectable(label.c_str(),look.id==view.selectedId);

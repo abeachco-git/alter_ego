@@ -5,15 +5,17 @@
 namespace AlterEgo { namespace Fashion {
 
 class Library {
+    uint64_t revision_=0;
 public:
+    uint64_t Revision()const{return revision_;}
     std::vector<Look> looks;
     std::string directory;
     std::string error;
     bool Load(const std::string& path) {
         directory=path;NativeLibrary::Snapshot state;
         auto& store=NativeLibrary::RuntimeStore();
-        if(!store.Open(path,error)||!store.Read(state,error)){looks.clear();return false;}
-        looks=std::move(state.fashion);return true;
+        if(!store.Open(path,error)||!store.Read(state,error)){looks.clear();++revision_;return false;}
+        looks=std::move(state.fashion);++revision_;return true;
     }
 public:
     int FindExact(const std::string& link) const {
@@ -48,7 +50,7 @@ public:
         if(std::any_of(next.fashion.begin(),next.fashion.end(),[&](const auto& row){return row.id==look.id;})){error="Fashion ID already exists.";return -1;}
         next.fashion.push_back(std::move(look));auto published=next.fashion;
         if(!store.Commit(before,std::move(next),error))return -1;
-        looks=std::move(published);return static_cast<int>(looks.size())-1;
+        looks=std::move(published);++revision_;return static_cast<int>(looks.size())-1;
     }
 
     int DuplicateDraft(const Look& baseline,const std::string& name){
@@ -77,7 +79,7 @@ public:
         *it=std::move(copy);
         auto published=next.fashion;
         if(!store.Commit(before,std::move(next),error))return false;
-        looks=std::move(published);return true;
+        looks=std::move(published);++revision_;return true;
     }
 
     bool RemoveDraft(const Look& baseline,const std::map<std::string,std::string>& reviewedUsers={}){
@@ -92,7 +94,7 @@ public:
         for(auto& l:next.loadouts.loadouts)if(l.fashion_id==baseline.id)l.fashion_id.clear();
         auto published=next.fashion;
         if(!store.Commit(before,std::move(next),error))return false;
-        looks=std::move(published);return true;
+        looks=std::move(published);++revision_;return true;
     }
     bool Remove(int idx) {
         if (idx < 0 || idx >= static_cast<int>(looks.size())) return false;

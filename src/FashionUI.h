@@ -5,6 +5,7 @@
 #include "UIControlTypes.h"
 #include "GW2API.h"
 #include "FashionLibrary.h"
+#include "FashionBrowseCore.h"
 #include "CharacterProvenance.h"
 
 namespace AlterEgo::FashionView {
@@ -45,10 +46,11 @@ public:
     void RenderFashionDialog();
     void RenderFashionClipboardActions(const Fashion::Look& look);
     void RunFashionAction(FashionAction action,const Fashion::Look& look);
-    void RenderFashionLibrary();
+    void RenderFashionLibrary(uint64_t visit);
 private:
     Context context_;
     AlterEgo::Fashion::Library library_;
+    AlterEgo::Fashion::BrowseProjection browseProjection_;
     std::optional<AlterEgo::Fashion::Look> deleteTarget_;
     bool deletePending_=false;
     std::map<std::string,std::string> deleteUsers_;

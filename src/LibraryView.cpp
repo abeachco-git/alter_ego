@@ -4562,7 +4562,7 @@ void RenderLibraryCollection(uint64_t parentVisit){
     // collections share a derived graph, renewed on entry from the local owner.
     if(entered&&collection!=1)ComponentUISnapshot(true);
     if (Browse().collection == 0) RenderBuildLibrary(collectionVisit.Generation());
-    else if (Browse().collection == 1) FashionController().RenderFashionLibrary();
+    else if (Browse().collection == 1) FashionController().RenderFashionLibrary(collectionVisit.Generation());
     else if(Browse().collection==2) { RenderComponentLibrary(); ProcessComponentUICommand(); }
     else { RenderEquipmentSetLibrary(); ProcessComponentUICommand(); }
 }

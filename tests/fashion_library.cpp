@@ -1,5 +1,6 @@
 #include "ScratchDirectory.h"
 #include "../src/FashionLibrary.h"
+#include "../src/FashionBrowseCore.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -73,11 +74,34 @@ int case_fashion_library(int, char**) {
     assert(FromJson(nlohmann::json::object({{"id","abc"}, {"name","Test Wardrobe"},
         {"wardrobe_link",link}, {"characters",look.characters}}), restored));
     assert(restored.characters.size() == 2);
+    {
+        BrowseProjection projection;
+        std::vector<Look> looks{captured,look};
+        auto identity=std::make_shared<int>(1);
+        int calls=0;
+        auto names=[&](const Look& row){++calls;return row.id=="captured"?std::vector<std::string>{"Renamed"}:std::vector<std::string>{};};
+        assert(projection.Update(1,1,identity,looks,{"renamed"},"",names));
+        assert(projection.visible==std::vector<size_t>{0}&&calls==2);
+        for(int i=0;i<100;++i)assert(!projection.Update(1,1,identity,looks,{"renamed"},"",names));
+        assert(calls==2);
+        std::weak_ptr<int> old=identity;identity=std::make_shared<int>(2);
+        assert(old.expired()); // cache does not retain account publication
+        assert(projection.Update(1,1,identity,looks,{"renamed"},"",names));
+        assert(projection.Update(1,1,identity,looks,{},"Heavy",names));
+        assert(projection.visible==std::vector<size_t>{1});
+        const int before=calls;identity=std::make_shared<int>(3);
+        assert(!projection.Update(1,1,identity,looks,{},"Heavy",names)&&calls==before);
+        looks.erase(looks.begin());
+        assert(projection.Update(2,1,identity,looks,{},"Heavy",names)&&projection.visible==std::vector<size_t>{0});
+        assert(projection.Update(2,2,identity,looks,{},"Heavy",names));
+    }
     TestSupport::ScratchDirectory scratch("ae-fashion");
     const std::string file=scratch.path("fashion");
     Library lib;
     assert(lib.Load(file));
+    const auto loadedRevision=lib.Revision();
     int first = lib.Add(look);
+    assert(lib.Revision()!=loadedRevision);
     assert(first == 0);
     assert(lib.FindExact(link) == 0);
     Library reloaded;
