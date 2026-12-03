@@ -97,6 +97,8 @@ void EquipmentLayout(const char* id,bool aquatic,Slot slot,Header header,unsigne
             ImGui::TableNextRow();ImGui::TableNextColumn();slot("WeaponAquaticA");
             ImGui::TableNextColumn();slot("WeaponAquaticB");ImGui::EndTable();
         }
+        // A profession-qualified aquatic-only component has no land section.
+        if(!(sections&WeaponSection)&&afterWeapons)afterWeapons();
     }
     ImGui::PopStyleVar();ImGui::PopID();
 }

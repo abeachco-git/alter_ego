@@ -17,7 +17,7 @@ inline Json StoreGroups(Database::Connection& db,const Json& record){
 inline void VerifyLocalExclusions(Database::Connection& db){
     for(const char* table:{"item_name_aliases","wiki_cache_state","wiki_skin_metadata","wiki_preview_sources",
             "wiki_skin_failures","wiki_currency_failures","wiki_special_event","wiki_event_starts",
-            "wiki_event_snapshot","wiki_skin_freshness","public_vault_season","public_catalog_failures","public_reference_failures"}){
+            "wiki_event_snapshot","wiki_event_phase_evidence","wiki_event_observation","wiki_skin_freshness","public_vault_season","public_catalog_failures","public_reference_failures"}){
         if(db.Scalar((std::string("SELECT count(*) FROM ")+table).c_str())!=0)
             throw std::runtime_error("Local-only data in public candidate");
     }

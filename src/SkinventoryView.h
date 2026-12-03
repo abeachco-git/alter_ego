@@ -1,0 +1,52 @@
+#pragma once
+#include "SkinFilters.h"
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+// All browser/shopping navigation and presentation state is owned by the
+// existing runtime instance and borrowed synchronously by the view.
+// Only shopListDirty is written by an existing cross-thread callback.
+struct SkinventoryViewState {
+    struct ShopEntry {
+        uint32_t skinId;
+        int price;  // copper
+        int source; // 0 = TP, 1 = Vendor, 2 = personal stock
+        std::string name, subtype;
+        uint32_t ownedItem=0;
+    };
+    int activeTab=0; // Browser, Shopping List
+    bool switchToBrowser=false, switchToShopping=false, scrollToSkin=false;
+    Skinventory::SkinFilters browserFilters;
+    float listWidth=420.f;
+    uint32_t selectedId=0;
+    char search[256]="";
+    bool showOwned=true, showUnowned=true;
+    int viewMode=0; // List, Grid
+    std::vector<ShopEntry> shopList;
+    std::atomic<bool> shopListDirty{true};
+    bool shopNeedsPrices=true, shopForcePrices=false;
+    std::size_t shopMissingPrices=0, shopStalePrices=0;
+    std::string shopQuery;
+    Skinventory::SkinFilters shopFilters;
+    int shopSource=0, shopMaxGold=0;
+    bool shopFilterDirty=true;
+};
+
+// Runtime lifecycle/navigation, persistence and game actions remain in the
+// coordinator. The view never retains these callbacks beyond this render.
+struct SkinventoryViewRuntime {
+    void (*markNavigation)();
+    bool (*saveSession)();
+    bool (*saveSettings)();
+    bool (*canPreview)();
+    void (*preview)(const std::string&);
+    void (*openInventory)(uint32_t);
+    void (*openSkin)(uint32_t);
+    std::string (*account)();
+};
+
+void RevealSkinInBrowser(SkinventoryViewState& state,uint32_t id);
+void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRuntime& runtime);

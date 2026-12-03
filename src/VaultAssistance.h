@@ -16,16 +16,47 @@ struct Destination {
     std::string label, map, link, note;
     int offset = -1, period = 0;
     std::vector<int> starts;
+    int64_t scheduleVerified=0,destinationVerified=0,geographyVerifiedUs=0;
     Destination(std::string l, std::string m, std::string wp, std::string n,
                 int o = -1, int p = 0, std::vector<int> s = {})
         : label(std::move(l)), map(std::move(m)), link(std::move(wp)),
-          note(std::move(n)), offset(o), period(p), starts(std::move(s)) {
-        const auto snapshot=WikiEvents::Get();
-        const auto it=snapshot->timers.find(label);
-        if(it!=snapshot->timers.end()){starts=it->second;offset=-1;period=0;}
-    }
+          note(std::move(n)), offset(o), period(p), starts(std::move(s)) {}
 };
 using Options = std::vector<Destination>;
+// All destinations resolve against the caller's immutable evidence snapshot.
+inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapshot) {
+    for(auto& option:options){
+        const auto it=snapshot.timers.find(option.label);
+        if(it==snapshot.timers.end())continue;
+        option.starts=it->second;option.offset=-1;option.period=0;
+        const auto& phase=snapshot.evidence.at(option.label);
+        option.scheduleVerified=phase.verified;
+        const auto& baseline=WikiEvents::StaticApproaches().at(option.label);
+        auto append=[&](const std::string& note){
+            if(!option.note.empty())option.note+=" ";
+            option.note+=note;
+        };
+        const auto* destination=&phase;
+        if(!phase.chatlink&&baseline.chatlink){
+            destination=&baseline;
+            append("Destination from embedded Wiki reference; schedule verified separately.");
+        }
+        if(destination->chatlink){
+            option.link=*destination->chatlink;option.destinationVerified=destination->verified;
+            if(destination==&phase&&baseline.chatlink&&phase.chatlink!=baseline.chatlink)
+                append("Source destination differs from the embedded approach; static guidance may refer to another location.");
+            if(destination->geography){
+                const auto& g=*destination->geography;
+                option.geographyVerifiedUs=g.observedUs;
+                if(g.mapName&&!g.mapName->empty())option.map=*g.mapName;
+                if(g.name&&!g.name->empty())append("Source destination: "+*g.name+".");
+                if(g.kind=="poi"&&g.type=="waypoint")append("Qualified waypoint.");
+                else if(g.type||g.kind=="heart")append("Map marker; not a qualified teleport waypoint.");
+            }
+        }
+    }
+    return options;
+}
 inline std::string Normalize(const std::string& title) {
     std::string out;
     for (unsigned char c : title) {
@@ -81,28 +112,28 @@ inline Options Gather(bool plants, bool wood, bool ore, bool fish) {
     out.emplace_back("Home / guild gathering","","","Use unlocked home instance or homestead nodes and upgraded guild hall synthesizers. Node availability depends on upgrades.");
     return out;
 }
-inline Options Meta(const std::string& t) {
+inline Options MetaRaw(const std::string& t) {
     if (Has(t,"cantha")) return {
-        {"Aetherblade Assault","Seitung Province","[&BGUNAAA=]","Daigo Ward Waypoint; scheduled event chain."},
-        {"Kaineng Blackout","New Kaineng City","[&BBkNAAA=]","Ministry Ward Waypoint; scheduled event chain."},
-        {"Gang War of Echovald","Echovald Wilds","[&BMwMAAA=]","Kropa Waypoint; scheduled event chain."},
-        {"Battle for the Jade Sea","Dragon's End","[&BPEMAAA=]","Frozen Sea Waypoint; battle phase scheduled."},
+        {"Aetherblade Assault","Seitung Province","","Daigo Ward Waypoint; scheduled event chain."},
+        {"Kaineng Blackout","New Kaineng City","","Ministry Ward Waypoint; scheduled event chain."},
+        {"Gang War of Echovald","Echovald Wilds","","Kropa Waypoint; scheduled event chain."},
+        {"Battle for the Jade Sea","Dragon's End","","Battle phase scheduled; arrive early."},
         {"Destroy the Ravenous Wanderer","Gyala Delve","","Map-dependent chain; no fixed start assumed."}};
     if (Has(t,"heart of maguuma")) return {
-        {"Battle in Tarir","Auric Basin","[&BAIIAAA=]","Octovine phase; arrive earlier for preparations."},
-        {"King of the Jungle","Tangled Depths","[&BPUHAAA=]","Ley-Line Confluence Waypoint; Gerent phase."},
-        {"Dragon's Stand","Dragon's Stand","[&BBAIAAA=]","Scheduled map push; arrive early."}};
+        {"Battle in Tarir","Auric Basin","","Octovine phase; arrive earlier for preparations."},
+        {"King of the Jungle","Tangled Depths","","Ley-Line Confluence Waypoint; Gerent phase."},
+        {"Dragon's Stand","Dragon's Stand","","Scheduled map push; arrive early."}};
     if (Has(t,"crystal desert")) return {
-        {"Path to Ascension","Elon Riverlands","[&BFMKAAA=]","Scheduled map meta phase."},
-        {"Maws of Torment","The Desolation","[&BKMKAAA=]","The Darklands Waypoint; scheduled meta phase."},
+        {"Path to Ascension","Elon Riverlands","","Scheduled map meta phase."},
+        {"Maws of Torment","The Desolation","","The Darklands Waypoint; scheduled meta phase."},
         {"Forged with Fire","Domain of Vabbi","","Check the map event chain."}};
     if (Has(t,"horn of maguuma")) return {
-        {"Wizard's Tower","Skywatch Archipelago","[&BOANAAA=]","Unlocking the Wizard's Tower meta; Rata Novus Promenade is a travel starting point."},
+        {"Wizard's Tower","Skywatch Archipelago","","Unlocking the Wizard's Tower meta; scheduled event chain."},
         {"Defense of Amnytas","Amnytas","","Scheduled meta phase."},
         {"The Spider's Lair","Inner Nayos","","Map-dependent chain."}};
     if (Has(t,"janthir")) return {
-        {"Of Mists and Monsters","Janthir Syntri","[&BCoPAAA=]","Stricken Plains Waypoint; travel starting point."},
-        {"A Titanic Voyage","Bava Nisos","[&BGEPAAA=]","Scheduled event chain."}};
+        {"Of Mists and Monsters","Janthir Syntri","","Stricken Plains Waypoint; travel starting point."},
+        {"A Titanic Voyage","Bava Nisos","","Scheduled event chain."}};
     if (Has(t,"castora")) return {
         {"Hammerhart Rumble!","Shipwreck Strand","","Scheduled map meta phase."},
         {"Secrets of the Weald","Starlit Weald","","Scheduled map meta phase."},
@@ -110,29 +141,29 @@ inline Options Meta(const std::string& t) {
         {"Depths of Cruelty","Leyspring Hollows","","Check the map event chain."}};
     return {};
 }
-inline Options Match(const std::string& title,const std::string& track) {
+inline Options MatchRaw(const std::string& title,const std::string& track) {
     const std::string t = Normalize(title), mode = Normalize(track);
     if (!mode.empty() && mode != "pve") return {};
     // Exact/qualified English titles, not inferred rotation or account expansion.
     if (Has(t,"defeat") && Has(t,"world boss")) {
-        if (Has(t,"inquest golem mark ii")) return {{"Inquest Golem Mark II","Mount Maelstrom","[&BNQCAAA=]","Old Sledge Site Waypoint."}};
-        if (Has(t,"claw of jormag")) return {{"Claw of Jormag","Frostgorge Sound","[&BH0CAAA=]","Earthshake Waypoint."}};
-        if (Has(t,"megadestroyer")) return {{"Megadestroyer","Mount Maelstrom","[&BM0CAAA=]","Maelstrom's Waypoint."}};
-        if (Has(t,"shatterer")) return {{"The Shatterer","Blazeridge Steppes","[&BE4DAAA=]","Lowland Burns Waypoint."}};
-        if (Has(t,"great jungle wurm")) return {{"Great Jungle Wurm","Caledon Forest","[&BEEFAAA=]","Scheduled pre-event."}};
-        if (Has(t,"shadow behemoth")) return {{"Shadow Behemoth","Queensdale","[&BPcAAAA=]","Swamplost Haven Waypoint."}};
-        if (Has(t,"svanir shaman")) return {{"Svanir Shaman Chief","Wayfarer Foothills","[&BH4BAAA=]","Vendrake's Homestead Waypoint."}};
-        if (Has(t,"fire elemental")) return {{"Fire Elemental","Metrica Province","[&BEgAAAA=]","Desider Atum Waypoint; travel toward Thaumanova Reactor."}};
+        if (Has(t,"inquest golem mark ii")) return {{"Inquest Golem Mark II","Mount Maelstrom","","Old Sledge Site Waypoint."}};
+        if (Has(t,"claw of jormag")) return {{"Claw of Jormag","Frostgorge Sound","","Earthshake Waypoint."}};
+        if (Has(t,"megadestroyer")) return {{"Megadestroyer","Mount Maelstrom","","Maelstrom's Waypoint."}};
+        if (Has(t,"shatterer")) return {{"The Shatterer","Blazeridge Steppes","","Lowland Burns Waypoint."}};
+        if (Has(t,"great jungle wurm")) return {{"Great Jungle Wurm","Caledon Forest","","Scheduled pre-event."}};
+        if (Has(t,"shadow behemoth")) return {{"Shadow Behemoth","Queensdale","","Swamplost Haven Waypoint."}};
+        if (Has(t,"svanir shaman")) return {{"Svanir Shaman Chief","Wayfarer Foothills","","Travel to the Frozen Maw event chain."}};
+        if (Has(t,"fire elemental")) return {{"Fire Elemental","Metrica Province","","Travel to Thaumanova Reactor from Muridian Waypoint."}};
     }
     if (Has(t,"defeat") && Has(t,"tequatl the sunless"))
-        return {{"Tequatl the Sunless","Sparkfly Fen","[&BNABAAA=]","Splintered Coast Waypoint; arrive early."}};
+        return {{"Tequatl the Sunless","Sparkfly Fen","","Splintered Coast Waypoint; arrive early."}};
     if (Has(t,"meta event") && Has(t,"events in")) {
-        auto m = Meta(t);
+        auto m = MetaRaw(t);
         if (!m.empty()) return m;
     }
     if (Has(t,"meta event")) {
         for (const auto& region : {"cantha","heart of maguuma","crystal desert","horn of maguuma","janthir","castora"})
-            for (const auto& event : Meta(region))
+            for (const auto& event : MetaRaw(region))
                 if (Has(t,Normalize(event.label))) return {event};
     }
     if (t == "complete 3 events" || t == "complete 10 events") return Training();
@@ -173,5 +204,13 @@ inline Options Match(const std::string& title,const std::string& track) {
         return {{"Cragged Vale Waypoint","Domain of Vabbi","[&BKUKAAA=]","Check for Forged packs in the Vehjin Mines during local events."}};
     if (t == "complete a renown heart") return {{"Training Grounds","Seitung Province","[&BL8MAAA=]","EoD: Monastery Training heart; complete training tasks."}};
     return {};
+}
+inline Options Meta(const std::string& t) {
+    const auto snapshot=WikiEvents::Get();
+    return ResolveOptions(MetaRaw(t),*snapshot);
+}
+inline Options Match(const std::string& title,const std::string& track) {
+    const auto snapshot=WikiEvents::Get();
+    return ResolveOptions(MatchRaw(title,track),*snapshot);
 }
 } }

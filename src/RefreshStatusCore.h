@@ -111,6 +111,16 @@ struct Aggregate {
         if(next==Kind::Retry&&(!retryAt||s.eligibility.at<retryAt))retryAt=s.eligibility.at;
         if(Priority(next)>Priority(kind))kind=next;
     }
+    // Compose independent scoped inspections without discarding missing
+    // observations or allowing a newer retrieval to mask an older one.
+    void Merge(const Aggregate& other){
+        if(!other.count)return;
+        count+=other.count;missing=missing||other.missing;
+        if(other.oldest&&(!oldest||other.oldest<oldest))oldest=other.oldest;
+        newest=std::max(newest,other.newest);
+        if(other.retryAt&&(!retryAt||other.retryAt<retryAt))retryAt=other.retryAt;
+        if(Priority(other.kind)>Priority(kind))kind=other.kind;
+    }
     int64_t Timestamp()const{return count&&!missing?oldest:0;}
     Kind Status()const{return count?kind:Kind::NoScopes;}
 };

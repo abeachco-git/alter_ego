@@ -1,6 +1,6 @@
 # Privacy
 
-Alter Ego runs locally inside Guild Wars 2 through Raidcore Nexus. Its account features use the ArenaNet API. This describes the current experimental branch, not the privacy practices of Nexus, ArenaNet or external websites.
+Alter Ego runs locally inside Guild Wars 2 through Raidcore Nexus. Its account features use the ArenaNet API. This describes the current addon, not the privacy practices of Nexus, ArenaNet or external websites.
 
 ## Credentials and local data
 
@@ -19,13 +19,13 @@ Alter Ego runs locally inside Guild Wars 2 through Raidcore Nexus. Its account f
 
 The legacy one-time build-sharing relay is disabled in this build. Its import and upload actions are unavailable; the addon does not contact that service for sharing. Clipboard build codes and portable library exports work locally. If a future build restores the relay, its privacy implications must be reviewed and disclosed.
 
-An explicitly supplied local public seed is validated and merged into the public reference cache at startup. Its retained verified copy and bounded failure/retry markers are local rebuildable data; no credentials, account data, Trading Post quotes, local aliases or retry records are permitted in the candidate. No seed download destination, automatic remote acquisition or publication is enabled.
+An explicitly supplied local public seed is staged, validated offline and merged into the public reference cache at startup, preserving fresher valid local observations. Successful import consumes only the unchanged supplied file and removes the temporary stage; failure or cancellation preserves the supplied file. No persistent duplicate seed is retained. No credentials, account data, Trading Post quotes, local aliases or retry records are permitted in the candidate. Maintainer-published public seed artifacts are separate from the addon; maintainer-side weekly publication is independent of the addon. Automatic runtime seed download is not enabled.
 
 Remote services may receive normal request metadata such as IP addresses and requested URLs or identifiers. Opening wiki or source links in your browser is subject to that site's policies.
 
 ## Your controls
 
-Automatic API refresh defaults on for new settings and is configurable by dataset; it remains dormant until a previously validated linked account has a usable locally stored key. Explicit public requests and key validation remain available independently. Locally supplied or retained public seed admission requires no network or API key; automatic remote seed download is disabled. Unlinking an account removes its registry entry and attempts to remove its credential, but does not erase saved library records or all previously cached data. If credential deletion fails, remove the remaining entry in Windows Credential Manager. Revoke keys at [ArenaNet account management](https://account.guildwars2.com/applications) when they are no longer needed.
+Automatic API refresh defaults on for new settings and is configurable by dataset; it remains dormant until a previously validated linked account has a usable locally stored key. Explicit public requests and key validation remain available independently. Locally supplied public seed admission requires no network or API key; automatic remote seed download is disabled. Unlinking an account removes its registry entry and attempts to remove its credential, but does not erase saved library records or all previously cached data. If credential deletion fails, remove the remaining entry in Windows Credential Manager. Revoke keys at [ArenaNet account management](https://account.guildwars2.com/applications) when they are no longer needed.
 
 Library exports exclude API credentials, account registry links and rebuildable caches. Relink accounts after restoring to a new installation. Depending on your selected collections they can include personal build names, notes, character associations, account GUIDs and character creation/profession/race evidence, login timestamps, settings and custom portraits or fonts. Alter Ego portable Loadout packets can also contain source identity evidence; ordinary in-game build and wardrobe chat links do not contain it. Treat exported files and recovery backups as private unless you have reviewed their contents.
 

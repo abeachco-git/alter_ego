@@ -14,6 +14,8 @@
 #include "../src/InventorySearchCore.h"
 #include "../src/InventoryGroupCore.h"
 #include "../src/CharacterOrderCore.h"
+#include "../src/CharacterRosterSearch.h"
+#include "../src/StatisticsCore.h"
 #include "../src/CharacterOrderStore.h"
 #include "../src/NativeProgressCore.h"
 #include "../src/CompletionCache.h"
@@ -28,6 +30,41 @@
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
+    {
+        namespace E=RefreshEngine;
+        assert(E::StatisticsAccountScope(E::AccountProfile)&&E::StatisticsAccountScope("Bank")&&E::StatisticsAccountScope("Shared inventory")&&E::StatisticsAccountScope("Legendary Armory"));
+        assert(!E::StatisticsAccountScope("Bags")&&!E::StatisticsAccountScope("Wallet"));
+        assert(E::InventoryPermitted({"account"},E::AccountProfile)&&!E::InventoryPermitted({"inventories"},E::AccountProfile));
+        assert(E::InventorySeconds(E::AccountProfile)==E::BrowseSeconds);
+        namespace P=Cache::PrivateObservations;
+        TestSupport::ScratchDirectory fixture("ae-statistics-profile");
+        const auto root=(fixture.dir/"data").string();
+        const auto initial=P::Account("A",Json{{"id","A"},{"created","2012-08-28T00:00:00Z"},{"age",120},{"build_storage_slots",4}});
+        assert(Record(root,{"A",E::AccountProfile,"","Ready",100,100},nullptr,nullptr,nullptr,0,nullptr,nullptr,100000001,&initial));
+        const auto updated=P::Account("A",Json{{"id","A"},{"created","2012-08-28T00:00:00Z"},{"age",180}});
+        assert(Record(root,{"A",E::AccountProfile,"","Ready",101,101},nullptr,nullptr,nullptr,0,nullptr,nullptr,101000001,&updated));
+        assert(!Record(root,{"A",E::AccountProfile,"","Ready",100,100},nullptr,nullptr,nullptr,0,nullptr,nullptr,100000001,&initial));
+        assert(Record(root,{"A",E::AccountProfile,"","HTTP 503",102,0}));
+        assert(P::CaptureAccountCollection(root,"A","minis",Json::array(),101000002));
+        assert(P::CaptureAccountCollection(root,"B","minis",Json::array({10,20}),101000003));
+        assert(P::CaptureAccountProgress(root,"A","masteries",Json::parse(R"([{"id":1,"level":0},{"id":2,"level":3}])"),101000004));
+        assert(P::CaptureAccountProgress(root,"A","account_progression",Json::parse(R"([{"id":"luck","value":0}])"),101000005));
+        auto v=Read(root);
+        assert(v.accountFacts.at("A").at("age").number==180);
+        assert(v.accountFacts.at("A").at("build_storage_slots").observedUs==100000001);
+        assert(v.accountFacts.at("A").at("minis").number==0&&v.accountFacts.at("B").at("minis").number==2);
+        assert(v.accountFacts.at("A").at("mastery_levels").number==5);
+        assert(v.accountFacts.at("A").at("progression/luck").number==0);
+        assert(!v.accountFacts.at("B").count("age"));
+        const auto findProfile=[](const Projection& x){
+            return *std::find_if(x.states.begin(),x.states.end(),[](const auto& s){return s.account=="A"&&s.scope==E::AccountProfile;});
+        };
+        assert(findProfile(v).success==101&&findProfile(v).status=="HTTP 503");
+        const auto newer=Json{{"id","A"},{"created","2012-08-28T00:00:00Z"},{"age",200}};
+        assert(P::CaptureAccount(root,"A",newer,103000001));
+        v=Read(root);
+        assert(findProfile(v).success==103&&findProfile(v).status=="Ready"&&v.accountFacts.at("A").at("age").number==200);
+    }
     {
         Projection p;
         Row row;row.slot.account="a";row.slot.character="Hero";row.slot.scope="Bags";row.slot.id=42;
@@ -933,6 +970,23 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert((order(O::Age,false)==std::vector<int>{1,0,2,3}));
         assert((order(O::Birthday,true)==std::vector<int>{1,0,2,3}));
         assert(O::DefaultMode==O::LastLogin&&O::DefaultDirection);
+        for(int mode:{int(O::Profession),int(O::Level),int(O::Age),int(O::Birthday),-1,99}){
+            bool direction=false;O::NormalizePreference(mode,direction);
+            assert(mode==O::LastLogin&&direction);
+        }
+        for(int mode:{int(O::LastLogin),int(O::Name),int(O::Custom)}){
+            bool direction=false;const int original=mode;O::NormalizePreference(mode,direction);
+            assert(mode==original&&!direction);
+            for(bool asc:{true,false})assert(O::Ascending(mode,O::DirectionForAscending(mode,asc))==asc);
+        }
+        assert(!O::Ascending(O::LastLogin,O::DefaultDirection));
+        assert(O::Ascending(O::Name,O::DefaultDirection));
+        namespace R=AlterEgo::CharacterRosterSearch;
+        auto matches=[](const char* query){return R::Matches(Search::Words(query),"Nul Sul","Necromancer","Asura","Reaper",{"Artificer","Tailor"});};
+        assert(matches("nul reaper")&&matches("asura artificer")&&matches("necromnacer")&&matches("tailor"));
+        assert(!matches("scourge")&&!matches("asura guardian"));
+        assert(R::Matches(Search::Words("nul"),"Nul Sul"));
+        assert(!R::Matches(Search::Words("reaper"),"Nul Sul"));
         assert((order(O::DefaultMode,O::DefaultDirection)==std::vector<int>{0,1,2,3}));
         assert((order(O::LastLogin,true)==std::vector<int>{0,1,2,3}));
         assert((order(O::LastLogin,false)==std::vector<int>{1,0,2,3}));
@@ -941,6 +995,35 @@ INSERT INTO character_identity_pending VALUES('A',1);
         const std::vector<O::Entry> subset={rows[0],rows[2]};
         assert((O::Indices(subset,O::Custom,true,custom,accounts)==std::vector<int>{1,0}));
         assert((O::Indices(subset,O::Name,false,custom,accounts)==std::vector<int>{0,1}));
+    }
+    {
+        namespace C=AlterEgo::CharacterCalendar;namespace S=AlterEgo::Statistics;
+        assert(S::NormalizeSections(255)==S::AllSections);
+        assert(S::NormalizeSections(0)==(S::SectionMarker|S::AccountSections));
+        assert(S::NormalizeSections(S::SectionMarker|3)==(S::SectionMarker|3));
+        assert(S::NormalizeSections(S::AllSections&~(1<<9))==(S::AllSections&~(1<<9)));
+        assert(S::TableMinimumWidth({40.f,70.f,20.f},4.f)==154.f);
+        assert(S::TableScrollHeight(12,16.f,2.f,14.f)==274.f);
+        assert(C::Evaluate(C::Parse("2012-02-29T00:00:00Z"),{2025,2,28}).until==1);
+        const auto leap=C::Evaluate(C::Parse("2012-02-29"),{2025,3,1});
+        assert(leap.years==13&&leap.until==0&&leap.turning==13);
+        assert(C::Evaluate(C::Parse("2020-03-09"),{2026,3,8}).until==1);
+        assert(C::Evaluate(C::Parse("2026-12-02"),{2026,12,1}).days<0);
+        assert(!C::Valid(C::Parse("2025-02-29"))&&C::MonthDays(2026,8)==31&&C::MonthDays(2026,9)==30);
+        assert(C::Evaluate(C::Parse("2012-12-31"),{2026,1,1}).until==364);
+        S::Row a,b,unknown;a.name="Same";a.account="A";a.profession="Necromancer";a.race="Asura";a.coreStamp=1;a.craftStamp=1;a.seconds=3600;a.deaths=0;a.level=80;
+        a.birthday=C::Evaluate(C::Parse("2020-01-01"),{2026,12,1});
+        b=a;b.account="B";b.seconds=7200;b.deaths=9;b.profession="Engineer";
+        unknown.name="Missing";unknown.seconds=0;unknown.deaths=0;
+        std::vector<S::Row> rows{unknown,a,b};const auto report=S::Summarize(rows);
+        assert(report.totals.count==3&&report.totals.known==2&&report.totals.seconds==10800&&report.totals.deaths==9);
+        assert(report.totals.Rate()&&*report.totals.Rate()==3.0&&report.craftKnown==2);
+        assert(S::Ordered(rows,S::Deaths,true).front()->account=="A");
+        assert(S::Ordered(rows,S::Deaths,false).back()->name=="Missing");
+        assert(S::Ordered(rows,S::Deaths,true).back()->name=="Missing");
+        a.created="2020-01-01T02:00:00Z";b.created="2020-01-01T01:00:00Z";
+        assert(S::Less(b,a,S::Age,false)&&S::Less(a,b,S::Age,true));
+        a.seconds=0;assert(!S::Rate(a));assert(!S::Rate(unknown));
     }
     RefreshProgress::Counts scopeProgress;
     scopeProgress.Add("Ready",true);scopeProgress.Add("Refreshing",true);scopeProgress.Add("Missing permissions",true);scopeProgress.Add("Not retrieved",false);

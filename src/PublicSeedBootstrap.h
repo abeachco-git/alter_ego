@@ -1,7 +1,8 @@
 #pragma once
-// Adopt a verified standalone public cache before its normal owner opens it.
+// Merge a manually supplied public seed before the normal owner opens it.
 #include "PublicSeedValidation.h"
-#include "CacheMaintenance.h"
+#include "PublicSeedImport.h"
+#include "CachePathGuard.h"
 namespace AlterEgo::PublicSeed {
 enum class InstallResult { Existing, Absent, Installed, Rejected };
 inline bool SeedPathPresent(const std::filesystem::path& p){
@@ -10,17 +11,17 @@ inline bool SeedPathPresent(const std::filesystem::path& p){
     if(ec)throw std::runtime_error("Cannot inspect seed path");
     return std::filesystem::exists(status)||std::filesystem::is_symlink(status);
 }
-inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={}){
+inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr){
     namespace fs=std::filesystem;
     try{
         cancel.Checkpoint();
         fs::create_directories(root);
         const auto base=fs::canonical(root),target=base/"cache"/"public.db",source=base/"public-seed"/"public.db";
         Storage::CheckMaintenancePath(base,"cache/public.db");
-        if(SeedPathPresent(target))return InstallResult::Existing;
-        RequireStandaloneSeedFile(target);
+        const bool existing=SeedPathPresent(target);
+        if(!existing)RequireStandaloneSeedFile(target);
         Storage::CheckMaintenancePath(base,"public-seed/public.db");
-        if(!SeedPathPresent(source))return InstallResult::Absent;
+        if(!SeedPathPresent(source))return existing?InstallResult::Existing:InstallResult::Absent;
         RequireSeed(RegularSeedFile(source,MaxSeedDatabaseBytes),"Invalid supplied seed");
         RequireStandaloneSeedFile(source);
         fs::create_directories(target.parent_path());
@@ -30,7 +31,11 @@ inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const
             if(fs::create_directory(p)){stage=p;break;}
         }
         RequireSeed(!stage.empty(),"Cannot reserve seed installation stage");
-        struct Cleanup{fs::path dir;~Cleanup(){std::error_code ec;fs::remove(dir/"public.db",ec);fs::remove(dir,ec);}} cleanup{stage};
+        struct Cleanup{fs::path dir;~Cleanup(){
+            std::error_code ec;
+            for(const auto* name:{"public.db","imported.db","imported.db-journal","imported.db-wal","imported.db-shm"})fs::remove(dir/name,ec);
+            fs::remove(dir,ec);
+        }} cleanup{stage};
 #ifndef _WIN32
         fs::permissions(stage,fs::perms::owner_all,fs::perm_options::replace);
 #endif
@@ -52,12 +57,31 @@ inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const
             out.close();RequireSeed(bool(out),"Cannot close staged seed");
         }
         RequireStandaloneSeedFile(source);
-        VerifyStandaloneCandidate(staged,cancel);
-        cancel.Checkpoint();
-        RequireStandaloneSeedFile(target);
-        // Atomic no-clobber installation, even if another creator wins.
-        if(SeedPathPresent(target))return InstallResult::Existing;
-        fs::create_hard_link(staged,target);
+        ImportReport report;
+        if(existing){
+            // Startup is before PublicCacheOwner::Start. Use its canonical
+            // connection contract, including WAL recovery and current schema.
+            // No destructive reset or adoption of an incompatible local DB.
+            Cache::PublicCacheConnection db(target.u8string(),Database::Connection::OpenMode::Existing);
+            report=ImportCompatibleSeed(db,staged,cancel);
+            RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
+        }else{
+            const auto imported=stage/"imported.db";
+            {
+                Database::Connection db(imported.u8string(),Database::Connection::OpenMode::Create);
+                Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+                report=ImportCompatibleSeed(db,staged,cancel);
+                RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
+                db.Verify();
+            }
+            cancel.Checkpoint();
+            RequireStandaloneSeedFile(imported);RequireStandaloneSeedFile(target);
+            // Publish only the new canonical database; never adopt incoming
+            // SQLite schema objects or clobber another existing cache.
+            if(SeedPathPresent(target))return InstallResult::Existing;
+            fs::create_hard_link(imported,target);
+        }
+        if(diagnostics)*diagnostics=report;
         // Consume only the explicitly supplied file if its bytes still match.
         try{
             if(RegularSeedFile(source,MaxSeedDatabaseBytes)&&fs::file_size(source)==size&&

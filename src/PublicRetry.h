@@ -1,5 +1,5 @@
 #pragma once
-#include "CacheDatabase.h"
+#include "PublicCacheSchema.h"
 #include <set>
 #include <vector>
 namespace AlterEgo::Cache::PublicRetry {

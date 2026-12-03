@@ -1,6 +1,10 @@
 #include "../src/AchievementNamesCore.h"
+#include "../src/AchievementDefinitionCore.h"
+#include "../src/AchievementPresentationCore.h"
+#include "../src/ArtworkRequest.h"
 #include <cassert>
 #include <map>
+#include <set>
 using namespace AlterEgo::AchievementNames;
 
 template<class F> static bool rejects(F f) {
@@ -84,5 +88,90 @@ int case_achievement_names(int,char**) {
     assert(Due(100,100+RefreshInterval,0,true));
     assert(!Due(100,100+RefreshInterval,0,false));
     assert(Due(200,100,0,true));
+    using namespace AlterEgo::AchievementDefinitions;
+    const Json source={{"id",7},{"name",""},{"description","Description"},{"requirement","Requirement"},
+        {"flags",Json::array({"Repeatable"})},{"tiers",Json::array({{{"count",1},{"points",2}},{{"count",5},{"points",3}}})},
+        {"point_cap",-1},{"locked_text","Unlock me"},{"prerequisites",Json::array({8})},
+        {"rewards",Json::array({{{"type","Item"},{"id",42},{"count",0}},{{"type","Mastery"},{"region","Tyria"}}})},
+        {"bits",Json::array({Json::object(),{{"type","Item"},{"id",42}}})}};
+    const auto live=ParseApi(source);
+    const auto disk=DecodeStored(EncodeObservation(live,source));
+    assert(live.tiers&&disk.tiers&&disk.tiers->size()==2&&disk.tiers->at(1).points==3);
+    assert(disk.point_cap&&*disk.point_cap==-1&&disk.locked_text&&*disk.locked_text=="Unlock me");
+    assert(disk.rewards&&disk.rewards->size()==2&&disk.rewards->at(0).count==0&&disk.rewards->at(1).region=="Tyria");
+    assert(disk.prerequisites==std::vector<uint32_t>{8}&&disk.bits.size()==2&&disk.bits[0].type.empty());
+    assert(HasFlag(disk,"Repeatable")&&disk.name.empty()&&disk.total_ap==5);
+    auto sparse=source;sparse.erase("rewards");sparse.erase("point_cap");sparse.erase("locked_text");
+    auto missing=DecodeStored(EncodeObservation(ParseApi(sparse),sparse));
+    assert(!missing.rewards&&!missing.point_cap&&!missing.locked_text);
+    namespace AP=AlterEgo::AchievementPresentation;
+    unsigned offered=0;
+    std::set<std::string> chipIds;
+    for(const auto& option:AP::FilterOptions){
+        assert(option.flag && (option.flag&(option.flag-1))==0 && !(offered&option.flag));
+        assert(*option.id && *option.label && chipIds.insert(option.id).second);
+        offered|=option.flag;
+    }
+    assert(offered==AP::AllFilters);
+    // The shared multiselect is a presentation adapter, not a new filter model.
+    for(unsigned mask=0;mask<=AP::AllFilters;++mask){
+        auto ids=AP::SelectedFilterIds(mask);
+        assert(AP::FilterMaskForIds(ids)==mask);
+        ids.insert("unknown_future_filter");
+        assert(AP::FilterMaskForIds(ids)==mask);
+    }
+    auto chosen=AP::SelectedFilterIds(AP::Mastery|AP::Item|AP::Locked);
+    chosen.erase("mastery");
+    assert(AP::FilterMaskForIds(chosen)==(AP::Item|AP::Locked));
+    chosen.clear();assert(AP::FilterMaskForIds(chosen)==0);
+    unsigned selected=AP::Mastery|AP::Item|AP::Locked;
+    selected&=~AP::FilterOptions[2].flag;
+    assert(selected==(AP::Item|AP::Locked));
+    auto ordinary=disk;ordinary.flags.clear();
+    AP::Progress evidence;evidence.done=false;evidence.current=1;
+    auto points=AP::Calculate(ordinary,evidence);
+    assert(points.earned==2&&points.remaining==3&&points.total==5);
+    assert(AP::Calculate(ordinary,{}).remaining==std::nullopt);
+    evidence.done=true;evidence.current.reset();
+    assert(AP::Calculate(ordinary,evidence).earned==5);
+    evidence.done=false;evidence.current=1;evidence.repeated=2;
+    auto repeat=disk;repeat.point_cap=12;
+    points=AP::Calculate(repeat,evidence);
+    assert(points.earned==12&&points.remaining==0&&points.total==12);
+    repeat.point_cap=-1;
+    assert(!AP::Calculate(repeat,evidence).remaining);
+    repeat.flags.push_back("Weekly");
+    assert(!AP::Calculate(repeat,evidence).applicable);
+    evidence.unlocked=false;
+    assert(AP::Matches(AP::Mastery|AP::Item|AP::Locked|AP::RemainingAP,&ordinary,evidence,false,true));
+    assert(!AP::Matches(AP::Locked,&ordinary,{},false,true));
+    assert(!AP::Matches(AP::Title,&ordinary,evidence,false,true));
+    assert(!AP::Matches(AP::RemainingAP,nullptr,evidence,false,true));
+    AP::CategoryPoints category;category.Add(&ordinary,evidence);category.Add(nullptr,{});category.Add(&repeat,evidence);
+    assert(category.known==1&&category.unknown==1&&category.recurring==1&&category.remaining==3);
+    std::map<std::string,uint32_t> reverse;
+    AP::ObserveName(reverse,"Duplicate",2);AP::ObserveName(reverse,"Duplicate",3);
+    AP::ObserveName(reverse,"Parent: Unique",4);
+    assert(AP::UniqueTextMatch(reverse,"Duplicate","Parent")==0);
+    assert(AP::UniqueTextMatch(reverse,"Unique","Parent")==4);
+    AP::ObserveName(reverse,"Unique",5);
+    assert(AP::UniqueTextMatch(reverse,"Unique","Parent")==0);
+    auto lookup=[](AP::ObjectiveKind kind,uint32_t id)->std::string{return kind==AP::ObjectiveKind::Miniature&&id==42?"Mini Name":"";};
+    auto match=[](const std::string& text)->uint32_t{return text=="Unique"?7:0;};
+    const auto mini=AP::ResolveObjective(Bit{"Minipet",42,""},1,lookup,match);
+    assert(mini.kind==AP::ObjectiveKind::Miniature&&mini.id==42&&mini.label=="Mini Name");
+    const auto item=AP::ResolveObjective(Bit{"Item",42,""},1,lookup,match);
+    assert(item.kind==AP::ObjectiveKind::Item&&item.id==42&&item.label=="Item #42");
+    const auto unknown=AP::ResolveObjective(Bit{},2,lookup,match);
+    assert(unknown.kind==AP::ObjectiveKind::Unknown&&unknown.id==0&&unknown.label=="Step 3");
+    const auto related=AP::ResolveObjective(Bit{"Text",0,"Unique"},3,lookup,match);
+    assert(related.kind==AP::ObjectiveKind::Achievement&&related.id==7);
+    assert(AP::ObjectiveState(false,false)==AP::BitState::Unknown);
+    assert(AP::ObjectiveState(false,true)==AP::BitState::Incomplete);
+    assert(AP::ObjectiveState(true,false)==AP::BitState::Complete);
+    using namespace AlterEgo::ArtworkRequest;
+    assert(AchievementKey(42)!=MiniatureKey(42)&&MiniatureKey(42)!=SkinKey(42));
+    assert(AchievementKey(42)!=(0x40000000u|42)&&MiniatureKey(42)!=(0x40000000u|42));
+    assert(AchievementKey(0)==0&&MiniatureKey(0x1000000u)==0);
     return 0;
 }

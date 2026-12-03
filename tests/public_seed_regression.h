@@ -1,6 +1,8 @@
 #pragma once
 // Native regression driver. Fixture JSON contains only test inputs and expected
 // SQL rows; all acquisition, admission and generation run the actual seed tool.
+#include "../src/Geography.h"
+#include "../src/PublicSeedImport.h"
 #include "../tools/public_seed_runner.h"
 #include "ScratchDirectory.h"
 #include <sstream>
@@ -129,11 +131,98 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check((r.code==0)==success,"Build "+dest.u8string()+": "+r.err);
         return r;
     };
+    {
+        namespace G=AlterEgo::Geography;
+        auto floor=[](int fid){
+            Json waypoint={{"id",71},{"type","waypoint"},{"name",""},{"coord",Json::array({1.25,2.5})},{"chat_link","[&BEcAAAA=]"}};
+            Json vista={{"id",72},{"type","vista"},{"coord",Json::array({3,4})},{"chat_link","[&BEgAAAA=]"}};
+            Json map={{"id",91},{"name",""},{"default_floor",-1},{"points_of_interest",{{"71",waypoint},{"72",vista}}},
+                {"skill_challenges",Json::array({Json{{"coord",Json::array({10,20})}},Json{{"id","0-219"},{"coord",Json::array({11,21})}}})},
+                {"mastery_points",Json::array({Json{{"id",5},{"region","Tyria"},{"coord",Json::array({12,22})}}})},
+                {"tasks",Json::array()}};
+            return Json{{"id",fid},{"regions",{{"5",{{"id",5},{"maps",{{"91",map}}}}}}}};
+        };
+        const G::Scope first{"floor",1,-1},second{"floor",1,2};
+        auto p=G::Normalize(first,floor(-1)),q=G::Normalize(second,floor(2));
+        Check(p.complete&&q.complete&&p.entries.size()==8,"Geography source projection");
+        bool waypoint=false,anonymous=false;
+        for(const auto& e:p.entries){if(e.fact.Teleportable())waypoint=true;if(e.fact.kind=="hero"&&!e.fact.id)anonymous=true;}
+        Check(waypoint&&anonymous,"Geography waypoint and anonymous hero");
+        const G::Scope target{"floor_map",1,-1,5,91};
+        auto targeted=G::Normalize(target,floor(-1)["regions"]["5"]["maps"]["91"]);
+        Check(targeted.complete&&targeted.entries.size()==6&&G::ParseScope(target.Key()).Path()==target.Path(),"Targeted geography repair");
+        auto altered=floor(-1);altered["regions"]["5"]["maps"]["91"]["continent_rect"]=Json::array({Json::array({1,2}),Json::array({3,4})});
+        const auto changed=G::Normalize(first,altered);
+        bool rect=false;for(const auto& e:changed.entries)if(e.fact.kind=="floor_map"&&e.fact.continentRect)rect=true;
+        Check(rect,"Compact coordinate transform retained");
+        Database::Connection db(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        {Database::Transaction tx(db);Check(G::Store(db,first,p,stamp),"Geography store");Check(G::Store(db,second,q,stamp+1),"Geography second floor");tx.Commit();}
+        Check(db.Scalar("SELECT count(*) FROM geography_facts")==9&&db.Scalar("SELECT count(*) FROM geography_occurrences")==16,"Geography cross-floor fact deduplication");
+        auto resolved=G::ResolveLocation(db,71,"[&BEcAAAA=]");
+        Check(resolved.fact&&!resolved.ambiguous&&resolved.fact->map==91&&resolved.fact->type=="waypoint"&&
+              resolved.fact->observedUs==stamp&&!resolved.fact->name,"Exact scoped destination qualification");
+        auto vista=G::ResolveLocation(db,72,"[&BEgAAAA=]");
+        Check(vista.fact&&vista.fact->type=="vista"&&!vista.ambiguous,"Vista is not a waypoint");
+        Check(!G::ResolveLocation(db,71,"[&BEgAAAA=]").fact,"Mismatched native identity");
+        // Identical IDs across different map scopes cannot establish a unique destination.
+        auto conflicting=floor(2);
+        auto& maps=conflicting["regions"]["5"]["maps"];
+        auto moved=maps["91"];moved["id"]=92;maps.erase("91");maps["92"]=moved;
+        {Database::Transaction tx(db);
+         Check(G::Store(db,second,G::Normalize(second,conflicting),stamp+2),"Conflicting geography scope");
+         auto ambiguous=G::ResolveLocation(db,71,"[&BEcAAAA=]");
+         Check(ambiguous.ambiguous&&!ambiguous.fact,"Ambiguous location cannot choose a map");}
+        auto partial=floor(-1);partial["regions"]["5"]["maps"]["91"]["points_of_interest"]["72"]["coord"]="malformed";
+        auto r=G::Normalize(first,partial);Check(!r.complete,"Geography malformed optional field");
+        {Database::Transaction tx(db);Check(G::Store(db,first,r,stamp+2),"Geography partial store");Check(!G::Store(db,first,p,stamp),"Geography stale rejection");tx.Commit();}
+        Check(G::Read(db,first).size()==8&&db.Scalar("SELECT count(*) FROM geography_facts WHERE source_id='72' AND x=3")==1,"Geography prior coordinates retained");
+        {Database::Transaction tx(db);G::Store(db,first,p,stamp+3);}
+        Check(G::ReadState(db,first).observed==stamp+2,"Geography rollback");
+        G::Verify(db,stamp+10);
+        {Database::Transaction tx(db);db.Exec("UPDATE geography_facts SET chat_link='[&BEgAAAA=]' WHERE source_id='71'");
+         bool rejected=false;try{G::Verify(db,stamp+10);}catch(const std::exception&){rejected=true;}
+         Check(rejected,"Geography hostile link rejection");}
+        auto data=Json::array({
+            Json{{"kind","geography_scope"},{"scope",first.Key()},{"body",floor(-1)},{"request_us",stamp}},
+            Json{{"kind","geography_scope"},{"scope",second.Key()},{"body",floor(2)},{"request_us",stamp+1}},
+            Json{{"kind","geography_finish"},{"index",Json::array({first.Key(),second.Key()})},{"stable",true},{"request_us",stamp+2}}});
+        for(const auto& record:records)data.push_back(record);
+        const auto dest=root/"geography-seed";
+        build(dest,data,additional);
+        Check(Read(dest/"manifest.json")["coverage"]["geography"]["complete"]==true,"Geography seed coverage");
+        Expect(dest,"SELECT count(*) FROM geography_facts",Json::parse("[[9]]"));
+        {
+            Database::Connection imported(":memory:",Database::Connection::OpenMode::Create);
+            Database::Migrate(imported,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            const auto report=ImportCompatibleSeed(imported,dest/"public.db");
+            Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,"Geography scopes imported");
+            Database::Connection original((dest/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            Check(G::Coverage(imported)==G::Coverage(original),"Geography original scope/occurrence coverage changed");
+        }
+        // Proposal B seed shape: geography exists, event-specific local tables do not.
+        const auto beforeEvents=root/"before-events.db";fs::copy_file(dest/"public.db",beforeEvents);
+        {Sql old(beforeEvents,true);old.Exec("DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");}
+        {
+            Database::Connection imported(":memory:",Database::Connection::OpenMode::Create);
+            Database::Migrate(imported,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            const auto report=ImportCompatibleSeed(imported,beforeEvents);
+            Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,
+                  "Pre-event seed geography admission");
+            Check(imported.Scalar("SELECT count(*) FROM wiki_event_phase_evidence")==0&&
+                  imported.Scalar("SELECT count(*) FROM wiki_event_observation")==0,"Local event evidence never imported");
+        }
+        const auto pair=root/"geography-pair";
+        const auto result=Invoke(tool,{"--from-observations-pair",observationFile.u8string(),pair.u8string()});
+        Check(result.code==0,result.err);
+        Expect(pair/"standard","SELECT count(*) FROM geography_occurrences",Json::parse("[[16]]"));
+        Check(Read(pair/"standard"/"manifest.json")["coverage"]["geography"]==Read(pair/"full"/"manifest.json")["coverage"]["geography"],"Geography profile parity");
+    }
     const auto output=root/"valid";
     const auto initial=build(output,records,additional);
     Check(initial.err.find("Seed coverage achievements: 2/2 complete")!=std::string::npos&&
           initial.err.find("Seed coverage achievement_groups: groups 1/1, categories 1/1 complete")!=std::string::npos&&
-          initial.err.find("Seed catalog totals: 34 complete, 0 partial, 0 unavailable")!=std::string::npos,"Verified coverage report");
+          initial.err.find("Seed catalog totals: 34 complete, 0 partial, 1 unavailable")!=std::string::npos,"Verified coverage report");
     const auto manifest=Read(output/"manifest.json"),coverage=manifest.at("coverage");
     Check(manifest.at("release_eligible")==false&&manifest.at("scope")=="public-reference-catalogs","Manifest scope");
     Check(IndependentHash(cmake,output/"public.db",root)==manifest.at("sha256"),"Independent database digest");
@@ -149,6 +238,92 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         }
         const auto metadata=Json::parse(db.Rows("SELECT optional_metadata FROM reference_items WHERE id=6")[0][0].get<std::string>());
         Check(metadata.at("flags")==rows[5]["flags"]&&metadata.at("game_types")==rows[5]["game_types"],"Item source fields");
+    }
+
+    // Exercise the item-specific adapter independently of coverage.
+    {
+        const auto candidate=root/"compatible-items.db";
+        fs::copy_file(output/"public.db",candidate);
+        {Sql db(candidate,true);db.Exec("ALTER TABLE reference_items ADD COLUMN future_field TEXT; CREATE TABLE future_catalog(id INTEGER PRIMARY KEY) STRICT;");}
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const auto newer=stamp+100000;
+        auto local=rows.at(0);local["name"]="Newer local";auto only=local;only["id"]=999999;only["name"]="Local only";
+        auto older=rows.at(1);older["name"]="Older local";
+        {Database::Transaction tx(target);
+         Cache::StoreItemSnapshot(target,Cache::ItemDataset::Details,Json::array({local,only}),newer);
+         Cache::StoreItemSnapshot(target,Cache::ItemDataset::Details,Json::array({older}),stamp-1);
+         auto retry=target.Prepare("INSERT INTO public_reference_failures VALUES('items',?,?)");
+         retry.Bind(1,PublicCatalog::ItemIdentity(rows.at(1)));retry.Bind(2,stamp-1);retry.Execute();tx.Commit();}
+        const auto report=ImportItemDetails(target,candidate);
+        Check(report.supported&&report.inserted==rows.size()-2&&report.updated==1&&report.retained==1&&report.rejected==0,"Mixed freshness item import");
+        Check(target.Scalar("SELECT count(*) FROM reference_items")==static_cast<int64_t>(rows.size()+1),"Missing/local-only item retention");
+        Check(target.Scalar(("SELECT count(*) FROM reference_items WHERE name='Newer local' AND verified_at="+std::to_string(newer)).c_str())==1,"Newer local item lost");
+        Check(target.Scalar("SELECT count(*) FROM public_reference_failures")==1,"Import cleared local retry");
+        Check(target.Scalar("SELECT count(*) FROM public_item_index")==0,"Item detail import claimed index coverage");
+        auto repeat=ImportItemDetails(target,candidate);
+        Check(repeat.supported&&repeat.inserted==0&&repeat.updated==0&&repeat.retained==rows.size(),"Repeated item import");
+        {Sql db(candidate,true);db.Exec("PRAGMA user_version=2; CREATE TABLE public_seed_dataset_revisions(dataset TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT; INSERT INTO public_seed_dataset_revisions VALUES('item_details',1);");}
+        Check(ImportItemDetails(target,candidate).supported,"Explicit forward representation");
+        {Sql db(candidate,true);db.Exec("UPDATE public_seed_dataset_revisions SET revision=2");}
+        Check(!ImportItemDetails(target,candidate).supported,"Unsupported item representation admitted");
+        {Sql db(candidate,true);db.Exec("UPDATE public_seed_dataset_revisions SET revision=1; UPDATE reference_items SET optional_metadata='invalid' WHERE id="+std::to_string(PublicCatalog::ItemIdentity(rows.at(0))));}
+        repeat=ImportItemDetails(target,candidate);
+        Check(repeat.supported&&repeat.rejected==1&&repeat.retained==rows.size()-1,"Malformed item isolation");
+        bool cancelled=false;
+        try{ImportItemDetails(target,candidate,{[](void*) noexcept{return true;},nullptr});}
+        catch(const std::runtime_error&){cancelled=true;}
+        Check(cancelled,"Cancelled import accepted");
+    }
+
+    {
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const auto report=ImportCompatibleSeed(target,output/"public.db");
+        for(const char* key:{"item_details","item_coverage","skills","traits","specializations","itemstats","colors","achievements","achievement_groups","currencies","pets","legends","vault","skins","professions","geography","mount_types","recipes"})
+            Check(report.at(key).supported&&report.at(key).rejected==0,std::string("Compatible dataset ")+key);
+        for(const char* table:{"reference_items","public_item_index","public_upgrade_items","commerce_skin_items","commerce_vendor_prices","commerce_item_name_ids","reference_skills","reference_traits","reference_specializations","reference_itemstats","reference_dyes","achievement_definitions","achievement_groups","native_currencies","public_pets","public_pet_skills","public_legends","public_legend_utilities","public_vault_objectives","skins","skin_flags","skin_extra_snapshots","public_professions","public_profession_extra_snapshots","public_additional_definitions"}){
+            Database::Connection original((output/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            const auto sql=std::string("SELECT count(*) FROM ")+table;
+            Check(target.Scalar(sql.c_str())==original.Scalar(sql.c_str()),std::string("Imported row parity ")+table);
+        }
+        Check(PublicCatalog::Fresh(target,"public_item_discovery")>0&&PublicCatalog::Fresh(target,"public_upgrades")>0&&PublicCatalog::Fresh(target,"commerce_item_map")>0,"Item coverage did not establish incremental readiness");
+        auto mount=AdditionalCatalog::Read(target,"mount_types");
+        Check(mount.stamp>0&&!mount.definitions.empty(),"Missing mount fixture");
+        auto localMount=AdditionalCatalog::Decode("mount_types",mount.definitions.front());localMount["name"]="Newer local mount";
+        {Database::Transaction tx(target);AdditionalCatalog::Store(target,"mount_types",Json::array({localMount.at("id")}),Json::array({localMount}),mount.observed+100000,false);tx.Commit();}
+        auto repeat=ImportCompatibleSeed(target,output/"public.db");
+        auto after=AdditionalCatalog::Read(target,"mount_types");
+        Check(after.observed==mount.observed+100000&&AdditionalCatalog::Stamp(target,"mount_types")==mount.stamp&&AdditionalCatalog::Decode("mount_types",after.definitions.front()).at("name")=="Newer local mount","Older complete catalog evidence or newer record lost");
+        for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
+            Check(repeat.at(key).inserted==0&&repeat.at(key).updated==0,std::string("Idempotent import ")+key);
+    }
+
+    // Actual old-format shape (no geography), explicit newer representation,
+    // isolated malformed fields, untrusted objects and transaction cancellation.
+    {
+        auto legacy=root/"legacy.db";fs::copy_file(output/"public.db",legacy);
+        {Sql db(legacy,true);db.Exec("DROP TABLE geography_occurrences; DROP TABLE geography_facts; DROP TABLE geography_scopes; DROP TABLE geography_expected; DROP TABLE geography_catalog; DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");}
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        auto report=ImportCompatibleSeed(target,legacy);
+        Check(!report.at("geography").supported&&report.at("item_details").inserted==rows.size()&&report.at("skills").inserted>0,"Legacy missing geography blocked compatible rows");
+        const auto future=root/"future.db";fs::copy_file(output/"public.db",future);
+        {Sql db(future,true);db.Exec("PRAGMA user_version=2; CREATE TABLE public_seed_dataset_revisions(dataset TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT; INSERT INTO public_seed_dataset_revisions VALUES('item_details',1),('skills',1),('traits',2),('future_catalog',1); ALTER TABLE reference_skills ADD COLUMN future_column TEXT; CREATE TABLE future_catalog(id INTEGER PRIMARY KEY) STRICT;");}
+        Database::Connection futureTarget(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(futureTarget,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        report=ImportCompatibleSeed(futureTarget,future);
+        Check(report.at("item_details").inserted==rows.size()&&report.at("skills").inserted>0&&!report.at("traits").supported&&futureTarget.Scalar("SELECT count(*) FROM reference_traits")==0,"Future dataset revision isolation");
+        {Sql db(future,true);db.Exec("CREATE VIEW hostile_seed AS SELECT * FROM reference_items;");}
+        bool hostile=false;try{ImportCompatibleSeed(futureTarget,future);}catch(const std::exception&){hostile=true;}
+        Check(hostile,"Executable seed object admitted");
+        Database::Connection interrupted(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(interrupted,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const SeedCancellation stop{[](void* p)noexcept{
+            try{return static_cast<Database::Connection*>(p)->Scalar("SELECT count(*) FROM reference_items")>0;}catch(...){return true;}
+        },&interrupted};
+        bool cancelled=false;try{ImportCompatibleSeed(interrupted,output/"public.db",stop);}catch(const std::exception&){cancelled=true;}
+        Check(cancelled&&interrupted.Scalar("SELECT count(*) FROM reference_items")==0,"Mid-import cancellation did not roll back");
     }
     Json responses=Json::object();
     auto bulk=[&](const std::string& path,const Json& index,const Json& definitions,const std::string& version="",bool batched=false){
@@ -283,7 +458,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             else r["index"].push_back(3);
         }
         const auto dest=root/"partial-achievements";const auto result=build(dest,data,additional);auto cov=Read(dest/"manifest.json")["coverage"]["achievements"];
-        Check(result.err.find("Seed coverage achievements: 2/3 partial")!=std::string::npos&&result.err.find("Seed catalog totals: 33 complete, 1 partial, 0 unavailable")!=std::string::npos,"Partial coverage report");
+        Check(result.err.find("Seed coverage achievements: 2/3 partial")!=std::string::npos&&result.err.find("Seed catalog totals: 33 complete, 1 partial, 1 unavailable")!=std::string::npos,"Partial coverage report");
         Check(cov["complete"]==false&&cov["observed_ids"]==Json::array({1,2}),"Achievement per-ID isolation");
         Expect(dest,"SELECT id,point_cap FROM achievement_definitions ORDER BY id",Json::parse("[[1,-1],[2,null]]"));
         Expect(dest,"SELECT count(*) FROM reference_freshness WHERE dataset='ach_name_index_verified'",Json::parse("[[0]]"));
@@ -321,20 +496,30 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     auto mislabeled=sm;mislabeled["sha256"]=fm.at("sha256");mislabeled["bytes"]=fm.at("bytes");
     Write(falseStandard/"manifest.json",mislabeled.dump());
     Check(verify(falseStandard).code!=0,"Excluded rows admitted");
-    // Both profiles must install from only the SQLite file, byte-for-byte.
+    // Both profiles must import into the current canonical SQLite schema.
     for(const auto& candidate:{full,standard}){
         const auto home=root/(std::string("install-")+candidate.filename().u8string());
         fs::create_directories(home/"public-seed");
         fs::copy_file(candidate/"public.db",home/"public-seed"/"public.db");
-        const auto sourceHash=IndependentHash(cmake,candidate/"public.db",root);
-        Check(InstallSuppliedSeed(home)==InstallResult::Installed,"Standalone first-install adoption");
+        ImportReport report;
+        Check(InstallSuppliedSeed(home,{},&report)==InstallResult::Installed,"Compatible first-install import");
         const auto installed=home/"cache"/"public.db";
-        Check(IndependentHash(cmake,installed,root)==sourceHash,"Installed seed bytes or timestamps changed");
+        {
+            Sql input(candidate/"public.db"),target(installed);
+            Check(input.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id")==target.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id"),"Imported item identity or timestamp changed");
+            Check(input.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id")==target.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id"),"Imported record stamps changed");
+            Check(input.Rows("SELECT count(*) FROM public_additional_definitions")==target.Rows("SELECT count(*) FROM public_additional_definitions"),"Profile content changed");
+        }
         Check(!fs::exists(home/"public-seed")&&!fs::exists(home/"cache"/"public-seed-retained"),"Unexpected retained copy or sidecar");
+        // Import an older complete seed into a populated cache, preserving
+        // newer local observations and independently learned local-only data.
+        {Sql target(installed,true);target.Exec("UPDATE reference_items SET name='Local newest',verified_at="+std::to_string(stamp+100000)+" WHERE id=1; UPDATE reference_record_watermarks SET request_at="+std::to_string(stamp+100000)+" WHERE dataset='native_item_flags' AND id=1; INSERT INTO item_name_aliases VALUES('Local alias',1); INSERT INTO public_reference_failures VALUES('items',2,"+std::to_string(stamp-1)+");");}
         fs::create_directories(home/"public-seed");
         fs::copy_file(full/"public.db",home/"public-seed"/"public.db");
-        Check(InstallSuppliedSeed(home)==InstallResult::Existing&&IndependentHash(cmake,installed,root)==sourceHash,"Existing cache overwritten");
-        Check(fs::exists(home/"public-seed"/"public.db"),"Unused supplied seed consumed");
+        Check(InstallSuppliedSeed(home,{},&report)==InstallResult::Installed,"Existing cache compatible import");
+        {Sql target(installed);Check(target.Rows("SELECT name,verified_at FROM reference_items WHERE id=1")==Json::array({Json::array({"Local newest",stamp+100000})}),"Newer item overwritten");
+         Check(target.Rows("SELECT count(*) FROM item_name_aliases")==Json::parse("[[1]]")&&target.Rows("SELECT count(*) FROM public_reference_failures")==Json::parse("[[1]]"),"Local alias or retry erased");}
+        Check(!fs::exists(home/"public-seed"/"public.db"),"Processed seed retained");
         Database::Connection db(installed.u8string(),Database::Connection::OpenMode::Existing,{},Database::Connection::JournalMode::Wal,Database::Connection::SyncMode::Normal);
         db.Verify();
     }

@@ -1,8 +1,10 @@
 #include "../src/UIControls.h"
+#include "../src/CharacterRosterLayout.h"
 #include "../src/EquipmentLayout.h"
 #include "../src/RefreshUI.h"
 #include "../src/CompletionTheme.h"
 #include "../src/Clears.h"
+#include "../src/VaultAssistanceUI.h"
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
 #include <cassert>
@@ -25,11 +27,43 @@ int case_selector_context(int, char**) {
     assert(!IsActive("Other","account","Active","account"));
     assert(!IsActive("Active","other","Active","account"));
     assert(!IsActive("Active","","Active",""));
+    // Compact/expanded, active match and warning lines, and font scaling
+    // all use the same centered block inside the selectable's real bounds.
+    for (bool compact : {false, true}) {
+        for (float text : {10.f, 13.f, 32.f}) {
+            for (int details : {0, 1, 3, 6}) {
+                const bool crafting = !compact && details > 0;
+                const auto g = MeasureCharacterRoster(compact, text, text + 4.f, details, crafting);
+                const float top = g.HeaderTop(100.f, 100.f + g.rowHeight + 4.f);
+                assert(g.rowHeight >= g.contentHeight);
+                assert(top >= 100.f);
+                assert(top - 100.f == 100.f + g.rowHeight + 4.f - (top + g.contentHeight));
+                assert(g.TextTop(top) + text * .5f == g.HeaderCenter(top));
+                assert(g.headerHeight >= text);
+                if (!compact) assert(g.headerHeight >= CharacterRosterLayout::ProfessionIconSize);
+            }
+        }
+    }
+    assert(MeasureCharacterRoster(true, 13.f, 17.f, 0, false).rowHeight == 18.f);
+    assert(MeasureCharacterRoster(false, 13.f, 17.f, 0, false).rowHeight == 28.f);
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=nullptr;io.DisplaySize=ImVec2(800,600);
     unsigned char* pixels=nullptr;int width=0,height=0;
     io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    for(float layoutWidth:{240.f,540.f}){
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(layoutWidth,400.f));
+        ImGui::Begin("Aquatic reference callback");
+        int callbacks=0;
+        EquipmentLayout("aquatic_only",true,[](const char*){ImGui::Dummy(ImVec2(20,20));},
+            [](const char*,int){},AquaticSection,[&]{++callbacks;});
+        assert(callbacks==1);
+        EquipmentLayout("combined",true,[](const char*){ImGui::Dummy(ImVec2(20,20));},
+            [](const char*,int){},AllEquipmentSections,[&]{++callbacks;});
+        assert(callbacks==2);
+        ImGui::End();ImGui::Render();
+    }
     int selected=0,context=-1;
     ImVec2 second,preview;
     const ImVec2 outside(-100,-100);
@@ -219,19 +253,26 @@ int case_selector_context(int, char**) {
     ImVec2 tabLabel{},tabArrow{};
     bool labelPressed=false,arrowOpened=false,headerHovered=false;
     ImGuiID selectedTab=0,nextTab=0,firstTab=0,secondTab=0;
+    bool nestedDropdown=false;
     auto dropdownFrame=[&](ImVec2 mouse,bool down,bool cover=false,bool modal=false,bool dismiss=false){
         io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;io.DeltaTime=1.f/60.f;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(760,300));
         ImGui::Begin("Grouped header interaction");
         if(dismiss){if(GImGui->OpenPopupStack.Size>0)ImGui::ClosePopupToLevel(0,true);dropdown={};}
-        if(ImGui::BeginTabBar("main tabs")){
+        if(nestedDropdown){
+            const bool outer=ImGui::BeginTabBar("outer tabs");assert(outer);
+            const bool skin=ImGui::BeginTabItem("Skins");assert(skin);
+        }
+        if(ImGui::BeginTabBar(nestedDropdown?"skin tabs":"main tabs")){
             auto* bar=GImGui->CurrentTabBar;
-            firstTab=ImGui::GetID("Characters");
-            secondTab=ImGui::GetID("Library    ##dropdown");
-            if(ImGui::BeginTabItem("Characters"))ImGui::EndTabItem();
+            const char* first=nestedDropdown?"Shopping List":"Characters";
+            const char* second=nestedDropdown?"Browser    ##ae_skin_browser_dropdown":"Library    ##dropdown";
+            firstTab=ImGui::GetID(first);
+            secondTab=ImGui::GetID(second);
+            if(ImGui::BeginTabItem(first))ImGui::EndTabItem();
             const auto before=bar->SelectedTabId;
-            const bool visible=ImGui::BeginTabItem("Library    ##dropdown");
+            const bool visible=ImGui::BeginTabItem(second);
             const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
             tabLabel=ImVec2(a.x+8,(a.y+b.y)*.5f);
             tabArrow=ImVec2(b.x-13,(a.y+b.y)*.5f);
@@ -250,6 +291,7 @@ int case_selector_context(int, char**) {
             ImGui::EndPopup();
         }
         SyncTabDropdownOpen(dropdown,"test dropdown");
+        if(nestedDropdown){ImGui::EndTabItem();ImGui::EndTabBar();}
         if(modal&&!ImGui::IsPopupOpen("test modal"))ImGui::OpenPopup("test modal");
         if(ImGui::BeginPopupModal("test modal",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
             ImGui::TextUnformatted("Confirmation");ImGui::EndPopup();
@@ -283,6 +325,18 @@ int case_selector_context(int, char**) {
     dropdownFrame(outside,false,false,true);dropdownFrame(tabLabel,false,false,true);
     dropdownFrame(tabLabel,true,false,true);
     assert(!headerHovered&&!arrowOpened&&!labelPressed);
+    dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
+    // The Browser dropdown uses the same handler one tab-bar level deeper.
+    // Its chevron must leave Shopping List selected, while its label navigates.
+    nestedDropdown=true;
+    dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
+    dropdownFrame(tabArrow,false);dropdownFrame(tabArrow,true);
+    assert(arrowOpened&&!labelPressed&&selectedTab==firstTab&&nextTab==firstTab&&dropdown.popupOpen);
+    dropdownFrame(outside,false,false,false,true);
+    dropdownFrame(tabLabel,false);dropdownFrame(tabLabel,true);
+    assert(labelPressed&&!arrowOpened&&nextTab==secondTab);
+    dropdownFrame(outside,false);assert(selectedTab==secondTab);
+    nestedDropdown=false;
     dropdownFrame(outside,false,false,false,true);dropdownFrame(outside,false);
     // Shared frame harness for native scrolling: ordinary split browsing
     // panes and full-width content tabs use the same ImGui input path.
@@ -393,6 +447,40 @@ int case_selector_context(int, char**) {
         ImGui::CloseCurrentPopup();ImGui::EndPopup();
     }else assert(false);
     ImGui::End();ImGui::Render();
+    // Shared filter footer: both active and empty filters retain a Close
+    // action. Native mouse release must dismiss only the popup, not reset.
+    {
+        ImVec2 closePoint{};
+        int resets=0;
+        auto footerFrame=[&](ImVec2 mouse,bool down,bool open,bool active){
+            io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=false;
+            io.DeltaTime=1.f/60.f;ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));
+            ImGui::SetNextWindowSize(ImVec2(400,300));
+            ImGui::Begin("Filter footer test");
+            if(open)ImGui::OpenPopup("filter footer");
+            if(ImGui::BeginPopup("filter footer")){
+                ImGui::Dummy(ImVec2(260,20));
+                if(FilterPopupFooter(active))++resets;
+                const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+                closePoint=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
+                assert(b.x>a.x&&b.y>a.y);
+                ImGui::EndPopup();
+            }
+            const bool stillOpen=ImGui::IsPopupOpen("filter footer");
+            ImGui::End();ImGui::Render();return stillOpen;
+        };
+        for(bool active:{false,true}){
+            footerFrame(outside,false,true,active);
+            assert(footerFrame(outside,false,false,active));
+            const auto click=closePoint;
+            footerFrame(click,false,false,active);
+            footerFrame(click,true,false,active);
+            assert(!footerFrame(click,false,false,active));
+            assert(resets==0);
+        }
+        io.MousePos=outside;io.MouseDown[0]=false;
+    }
     // Optional preview shared by Characters, Skinventory and Fashion.
     // Hidden controls must leave the previous item and layout untouched.
     io.MousePos=outside;io.MouseDown[0]=io.MouseDown[1]=false;
@@ -697,6 +785,56 @@ int case_selector_context(int, char**) {
     ImGui::InvisibleButton("##two",ImVec2(160,26));
     ImGui::PopStyleVar();
     ImGui::End();ImGui::Render();
+    // Use the production assistance renderer and identity scope in a shared
+    // window, including identical source IDs across different periods.
+    namespace V=AlterEgo::VaultAssistUI;
+    namespace A=AlterEgo::VaultAssist;
+    ImGuiID vaultIds[3][5]{};
+    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3];
+    bool vaultOpen[3]{};
+    std::vector<std::string> copied;
+    auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false){
+        io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=false;io.MouseWheel=0;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(450,350));
+        ImGui::Begin("Vault assistance test");
+        if(dismiss&&!GImGui->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+        for(int row=0;row<3;++row){
+            const int period=reverse?2-row:row;
+            V::ObjectiveScope scope(period,4294967295u);
+            const char* labels[]={"##vobj","##assist_hint","##assist_copy","##assist_more",V::PopupId};
+            for(int k=0;k<5;++k){
+                auto id=ImGui::GetID(labels[k]);
+                if(vaultIds[period][k])assert(vaultIds[period][k]==id);
+                vaultIds[period][k]=id;
+            }
+            const auto p=ImGui::GetCursorScreenPos();
+            const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
+            vaultHint[period]=ImVec2(p.x+30,y);
+            vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
+            vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
+            A::Options options={{"Destination "+std::to_string(period),"Map","link"+std::to_string(period),"Note"}};
+            V::Render(options,w,0,[&](const std::string& link){copied.push_back(link);});
+            vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
+        }
+        ImGui::End();ImGui::Render();
+    };
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    for(int i=0;i<3;++i)for(int j=0;j<i;++j)for(int k=0;k<5;++k)assert(vaultIds[i][k]!=vaultIds[j][k]);
+    auto targetVault=vaultHint[1];
+    vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
+    assert(vaultOpen[1]&&!vaultOpen[0]&&!vaultOpen[2]&&copied.empty());
+    vaultFrame(outside,false,true);
+    assert(vaultOpen[1]&&!vaultOpen[0]&&!vaultOpen[2]);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    targetVault=vaultCopy[1];
+    vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
+    assert(copied.size()==1&&copied[0]=="link1");
+    assert(!vaultOpen[0]&&!vaultOpen[1]&&!vaultOpen[2]);
+    targetVault=vaultMore[2];
+    vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
+    assert(vaultOpen[2]&&!vaultOpen[0]&&!vaultOpen[1]&&copied.size()==1);
+    vaultFrame(outside,false,false,true);
     ImGui::DestroyContext();
     return 0;
 }

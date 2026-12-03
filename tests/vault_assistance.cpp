@@ -7,6 +7,23 @@ int case_vault_assistance(int, char**) {
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BL8MAAA=]"; }));
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BP8MAAA=]"; }));
     assert(Match("Complete 3 Events","WvW").empty());
+    a=Match("Defeat the Fire Elemental World Boss or Complete 10 Events in Metrica Province","PvE");
+    assert(a.size()==1&&a[0].link=="[&BEcAAAA=]");
+    a=Match("Defeat the Claw of Jormag World Boss","PvE");
+    assert(a.size()==1&&a[0].link=="[&BHoCAAA=]");
+    a=Match("Defeat the Svanir Shaman Chief World Boss","PvE");
+    assert(a.size()==1&&a[0].link=="[&BMIDAAA=]");
+    for(const auto& phase:AlterEgo::WikiEvents::Phases){
+        const auto options=ResolveOptions({{phase.label,"","incorrect duplicate",""}},
+            AlterEgo::WikiEvents::Embedded());
+        const auto& fallback=AlterEgo::WikiEvents::StaticApproaches().at(phase.label);
+        const std::string expected=*phase.chatlink?phase.chatlink:fallback.chatlink.value_or("incorrect duplicate");
+        assert(options.size()==1&&options[0].link==expected);
+    }
+    a=Meta("cantha");
+    assert(a[3].link=="[&BKIMAAA=]");
+    a=Meta("castora");
+    assert(a[2].link=="[&BPwPAAA=]");
     assert(Match("Salvage 10 Items","PvE").empty());
     assert(Match("Complete 10 Events in Queensdale","PvE").empty());
     assert(!Match("Gather 25 Crafting Resources","PvE").empty());
@@ -49,13 +66,45 @@ int case_vault_assistance(int, char**) {
     }
     for(int i=0;raw["events"].size()<40;++i)raw["events"]["unused"+std::to_string(i)]=W::Json::object();
     raw["events"]["voe-eg"]["sequences"]["partial"]=W::Json::array({{{"r",0},{"d",75}}});
+    auto& fire=raw["events"]["core-wb"]["segments"];
+    for(auto& row:fire)if(row.is_object()&&row.value("name",std::string{})=="Fire Elemental")
+        row["chatlink"]="[&BEcAAAA=]";
+    auto projection=W::Interpret(raw);
+    assert(projection.complete&&projection.phases.at("Fire Elemental").location==71);
+    assert(projection.phases.at("Fire Elemental").chatlink=="[&BEcAAAA=]");
+    assert(!projection.phases.at("Megadestroyer").chatlink);
+    auto malformed=raw;
+    for(auto& row:malformed["events"]["core-wb"]["segments"])if(row.is_object()&&row.value("name",std::string{})=="Fire Elemental"){
+        row["chatlink"]=W::Json::array({1,2});row["unknown_optional_field"]="new value";
+    }
+    const auto tolerant=W::Interpret(malformed);
+    assert(tolerant.complete&&!tolerant.phases.at("Fire Elemental").chatlink&&
+           tolerant.phases.at("Fire Elemental").starts==projection.phases.at("Fire Elemental").starts);
+    assert(!W::DecodeLocation("[&BEcAAAB=]"));
+    auto partial=raw;partial["events"].erase("voe-eg");
+    auto retained=W::Interpret(partial);
+    assert(!retained.complete&&retained.phases.count("Fire Elemental")==1&&
+           retained.phases.count("Shackles of the Ancients")==0);
     auto parsed=W::Parse(raw);
     assert(parsed.at("Shackles of the Ancients")[0]==75);
     W::Json envelope={{"parse",{{"title","Widget:Event timer/data.json"},{"wikitext",{{"*",raw.dump()}}}}}};
     assert(W::ParseResponse(envelope.dump(),true)==parsed);
     assert(W::ParseResponse(raw.dump(),false)==parsed);
-    auto modified=W::Embedded();modified.timers=parsed;modified.embedded=false;W::Publish(modified);
+    const auto pinned=W::Get();
+    auto modified=W::Merge(W::Embedded(),projection,W::Embedded().observed+1);W::Publish(modified);
     a=Meta("castora");assert(NextSeconds(a[2],70*60)==5*60);
+    assert(a[2].note.find("schedule verified separately")!=std::string::npos);
+    const auto oldOptions=ResolveOptions(MetaRaw("castora"),*pinned);
+    for(const auto& option:oldOptions){
+        assert(option.starts==pinned->timers.at(option.label));
+        assert(option.scheduleVerified==pinned->evidence.at(option.label).verified);
+    }
+    for(const auto& option:a)assert(option.starts==modified.timers.at(option.label));
+    a=Match("Complete a Meta-Event or Events in Cantha","PvE");
+    for(const auto& option:a){
+        const auto it=modified.timers.find(option.label);
+        if(it!=modified.timers.end())assert(option.starts==it->second);
+    }
     W::Publish(W::Embedded());
     raw["events"]["voe-eg"]["sequences"]["pattern"][0]["d"]=0;
     bool rejected=false;try{(void)W::Parse(raw);}catch(...){rejected=true;}

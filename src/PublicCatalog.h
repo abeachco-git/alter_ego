@@ -1,6 +1,7 @@
 #pragma once
 #include "PublicCatalogCache.h"
 #include "AdditionalCatalogStore.h"
+#include "Geography.h"
 #include "UntrustedInput.h"
 #include "ArenaNetTransport.h"
 #include "BackgroundWorkers.h"
@@ -219,6 +220,29 @@ inline bool RefreshAdditionalCatalog(const std::string& root,const std::string& 
         (void)CommitAdditionalCatalog(root,dataset,fetched.index,fetched.rows,fetched.stamp,fetched.complete);
         if(fetched.complete)attempt.Dismiss();
         EndDataset(key,fetched.complete);
+    },[key]{EndDataset(key,false);});
+}
+// Explicit consumer demand only; no startup enumeration or render-path I/O.
+inline bool RefreshGeographyScope(const std::string& root,const Geography::Scope& scope,bool visible,bool manual=false){
+    if(!visible||!RetrievalAllowed(manual))return false;
+    const auto key="geography_"+scope.Key();
+    {std::lock_guard<std::mutex> lock(stateMutex);if(!busy.insert(key).second)return false;status[key]="Refreshing...";}
+    return Background::Workers().Launch([root,scope,key,manual]{
+        ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
+        bool due=false;
+        WithDb(root,[&](auto& db){const auto previous=Geography::ReadState(db,scope);due=Due(previous.complete?previous.success/1000000:0,Fresh(db,key+"_attempt"),Now(),manual,Geography::Month);});
+        if(!due||RetrievalPaused(manual)){EndDataset(key,true);return;}
+        const auto started=Now();bool attempted=false;
+        auto record=[&]{if(attempted&&!RetrievalPaused(manual))WithDb(root,[&](auto& db){MarkAttempt(db,key+"_attempt",started);});};
+        Background::CompletedAttempt attempt([&]{return RetrievalPaused(manual);},record);
+        Background::Checkpoint();const auto stamp=Cache::ReferenceSnapshotTime();
+        auto response=ArenaNet::Get(scope.Path());attempted=response.attempted;
+        Background::Checkpoint();if(!attempted&&RetrievalPaused(manual))throw Background::Cancelled{};
+        if(response.status_code!=200||response.body.size()>16u*1024u*1024u)throw std::runtime_error("Geography HTTP response unavailable or oversized");
+        auto projection=Geography::Normalize(scope,Untrusted::Parse(response.body,Untrusted::PublicApi));
+        Background::Checkpoint();WithDb(root,[&](auto& db){Background::Checkpoint();Database::Transaction tx(db);Geography::Store(db,scope,projection,stamp);tx.Commit();});
+        if(projection.complete)attempt.Dismiss();else attempt.Finish();
+        EndDataset(key,projection.complete);
     },[key]{EndDataset(key,false);});
 }
 inline std::string VaultStatus(){std::lock_guard<std::mutex> lock(stateMutex);return vaultStatus;}

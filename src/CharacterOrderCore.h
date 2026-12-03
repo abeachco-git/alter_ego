@@ -12,6 +12,13 @@ namespace AlterEgo::CharacterOrder {
 enum Mode { Custom=0, Name, Profession, Level, Age, Birthday, LastLogin };
 inline constexpr Mode DefaultMode=LastLogin;
 inline constexpr bool DefaultDirection=true; // newest login first
+// Persisted direction means the mode's default ordering, not literal ascending.
+inline constexpr bool SelectableMode(int mode){return mode==LastLogin||mode==Name||mode==Custom;}
+inline void NormalizePreference(int& mode,bool& direction){
+    if(!SelectableMode(mode)){mode=DefaultMode;direction=DefaultDirection;}
+}
+inline constexpr bool Ascending(int mode,bool direction){return mode==LastLogin?!direction:direction;}
+inline constexpr bool DirectionForAscending(int mode,bool ascending){return mode==LastLogin?!ascending:ascending;}
 using Key=std::pair<std::string,std::string>;
 struct Entry {
     Key key;

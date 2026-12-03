@@ -1,0 +1,613 @@
+#include "UIControls.h"
+#include <windows.h>
+#include "FashionUI.h"
+#include "RecordSelectionCore.h"
+#include "CharacterOrderCore.h"
+#include "EditorLifecycle.h"
+#include "NativeAccounts.h"
+#include "IconManager.h"
+#include "TooltipCore.h"
+#include "ComposableLoadouts.h"
+#include "imgui_internal.h"
+#include <cfloat>
+#include <sstream>
+
+namespace AlterEgo::FashionView {
+nlohmann::json Controller::FashionFormSnapshot(){
+    return {{"name",std::string(name_)},{"notes",std::string(notes_)},
+        {"characters",std::string(characterNames_)},{"weight",weightIndex_},
+        {"character_associations",AlterEgo::CharacterIdentity::EncodeAssociations(draft_.associations)}};
+}
+static const char* kFashionWeights[] = {"Unknown", "Light", "Medium", "Heavy", "Any"};
+
+static std::vector<uint32_t> FashionSkinIds(const AlterEgo::DecodedWardrobeLink& w) {
+    return {w.helm_skin,w.shoulders_skin,w.chest_skin,w.gloves_skin,w.leggings_skin,
+            w.boots_skin,w.backpack_skin,w.aquabreather_skin,w.aquatic_weapon_a,
+            w.aquatic_weapon_b,w.weapon_a_main,w.weapon_a_off,w.weapon_b_main,w.weapon_b_off};
+}
+
+static std::string FashionWeightFromSkins(const AlterEgo::DecodedWardrobeLink& w) {
+    bool hasArmor = false, unknown = false;
+    std::string weight;
+    for (const auto id : {w.helm_skin,w.shoulders_skin,w.chest_skin,w.gloves_skin,w.leggings_skin,w.boots_skin}) {
+        if (!id) continue;
+        hasArmor = true;
+        const auto skin = AlterEgo::GW2API::GetSkinInfo(id);
+        if (!skin || skin->weight_class.empty()) { unknown = true; continue; }
+        const auto& candidate = skin->weight_class;
+        if (candidate == "Clothing") continue;
+        if (candidate != "Light" && candidate != "Medium" && candidate != "Heavy") continue;
+        if (!weight.empty() && candidate != weight) return "Unknown";
+        weight = candidate;
+    }
+    if (!hasArmor) return "Any";
+    if (unknown) return "Unknown";
+    return weight.empty() ? "Any" : weight;
+}
+
+bool Controller::StartFashionEdit(const AlterEgo::Fashion::Look& look, int index) {
+    dialogFocus_.Request();
+    // This window is modeless: don't silently replace an existing draft.
+    if(view.dialog){
+        const bool same=editing_==(index>=0)&&draft_.id==look.id&&draft_.wardrobe_link==look.wardrobe_link;
+        if(!same)error_="Save or cancel the current Fashion draft first.";
+        return same;
+    }
+    if(context_.libraryEditing()||context_.otherEditorOpen()){
+        if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return false;
+    }
+    editBaseline_=index>=0&&index<(int)library_.looks.size()?library_.looks[index]:look;
+    draft_ = look;
+    editing_=index>=0;
+    snprintf(name_, sizeof(name_), "%s", look.name.c_str());
+    snprintf(notes_, sizeof(notes_), "%s", look.notes.c_str());
+    std::string names;
+    for (const auto& n : look.characters) {
+        if (!names.empty()) names += ", ";
+        names += n;
+    }
+    snprintf(characterNames_, sizeof(characterNames_), "%s", names.c_str());
+    weightIndex_ = 0;
+    for (int i = 0; i < IM_ARRAYSIZE(kFashionWeights); ++i)
+        if (look.weight == kFashionWeights[i]) weightIndex_ = i;
+    error_.clear();formBaseline_=FashionFormSnapshot();
+    view.dialog = true;
+    return true;
+}
+
+bool Controller::StartFashionImport(const std::string& input, const std::string& title) {
+    AlterEgo::DecodedWardrobeLink w{};
+    if (!AlterEgo::Fashion::DecodeValid(input, w)) return false;
+    AlterEgo::Fashion::Look look;
+    look.name = title.empty() ? "Imported Wardrobe" : title;
+    look.wardrobe_link = AlterEgo::ChatLink::EncodeWardrobe(w);
+    look.complete = true;
+    look.origin = "wardrobe_link";
+    look.weight = FashionWeightFromSkins(w);
+    AlterEgo::GW2API::FetchSkinDetailsAsync(FashionSkinIds(w));
+    return StartFashionEdit(look);
+}
+
+// Capture only on explicit Save, using the chosen equipment tab. The saved
+// Fashion editor remains available for notes, associations and armor weight.
+bool Controller::CaptureLiveFashion(const AlterEgo::Character& ch,int tab,
+    const std::string& name,AlterEgo::Fashion::Look& look) {
+    using namespace AlterEgo;
+    const std::string link=context_.wardrobeLink(ch,tab);
+    const auto address=context_.characterAddress(ch);
+    if(!address||!Fashion::MakeLiveLook(link,name,ch.name,tab,look))return false;
+    look.source_identity=CharacterIdentity::CaptureProvenance(*address);
+    look.characters.clear(); // legacy labels are not live associations
+    if(!Fashion::AssociateVerified(look,*look.source_identity))return false;
+    DecodedWardrobeLink w{};
+    if(!Fashion::DecodeValid(look.wardrobe_link,w))return false;
+    look.weight=FashionWeightFromSkins(w);
+    if(look.weight=="Unknown") {
+        const auto& p=ch.profession;
+        if(p=="Elementalist"||p=="Mesmer"||p=="Necromancer")look.weight="Light";
+        else if(p=="Engineer"||p=="Ranger"||p=="Thief")look.weight="Medium";
+        else if(p=="Guardian"||p=="Warrior"||p=="Revenant")look.weight="Heavy";
+    }
+    GW2API::FetchSkinDetailsAsync(FashionSkinIds(w));
+    return true;
+}
+
+bool Controller::SelectExistingFashion(int index,const AlterEgo::Fashion::Look& captured) {
+    if(index<0||index>=static_cast<int>(library_.looks.size()))return false;
+    auto existing=library_.looks[index];
+    // Reuse the appearance, not its source provenance. Add explicitly
+    // captured/selected identities without rewriting the original source.
+    for(const auto& p:captured.associations)AlterEgo::Fashion::AssociateVerified(existing,p);
+    for(const auto& label:captured.characters)AlterEgo::Fashion::Associate(existing,label);
+    if(AlterEgo::Fashion::ToJson(existing)!=AlterEgo::Fashion::ToJson(library_.looks[index])&&
+       !library_.UpdateDraft(library_.looks[index],existing))return false;
+    view.selectedId=existing.id;
+    context_.navigateCollection(1);
+    return true;
+}
+
+bool Controller::SaveNewFashion(const AlterEgo::Fashion::Look& look) {
+    const int index=library_.Add(look);
+    if(index<0)return false;
+    view.selectedId=library_.looks[index].id;
+    context_.navigateCollection(1);
+    if(APIDefs)APIDefs->GUI_SendAlert("Fashion saved.");
+    return true;
+}
+
+// The same profession-aware character row and account-qualified ordering as
+// Compare/Inventory. An association is an explicit selection, not a filter.
+void Controller::RenderFashionAssociations(AlterEgo::Fashion::Look& draft){
+    using namespace AlterEgo;
+    ImGui::TextUnformatted("Verified characters");
+    const auto preview=draft.associations.empty()?std::string("None"):
+        std::to_string(draft.associations.size())+" associated";
+    ImGui::SetNextItemWidth(-1);
+    if(RenderThemedCombo("##fashion_verified_characters",preview.c_str())){
+        std::map<CharacterOrder::Key,CharacterIdentity::Address> candidates;
+        std::map<std::string,std::string> accountLabels;
+        std::set<CharacterOrder::Key> keys;
+        const auto linked=NativeAccounts::Linked();
+        for(const auto& account:linked){
+            accountLabels.emplace(account.id,account.label.empty()?account.name:account.label);
+            for(const auto& [name,b]:account.bindings){
+                CharacterIdentity::Address address{account.id,name,b,account.generation};
+                const auto source=CharacterIdentity::CaptureProvenance(address);
+                const auto unique=context_.resolveSource(source);
+                if(!unique||!CharacterIdentity::SameAddress(*unique,address))continue;
+                const CharacterOrder::Key key{account.id,name};keys.insert(key);candidates.emplace(key,address);
+            }
+        }
+        for(const auto& key:OrderedCharacterKeys(keys)){
+            const auto& address=candidates.at(key);
+            const auto source=CharacterIdentity::CaptureProvenance(address);
+            const auto it=std::find_if(draft.associations.begin(),draft.associations.end(),
+                [&](const auto& p){return p.SameEvidence(source);});
+            const bool selected=it!=draft.associations.end();
+            ImGui::PushID(address.account.c_str());ImGui::PushID(std::to_string(address.binding.id).c_str());
+            const auto prefix=linked.size()>1?accountLabels.at(address.account)+" / ":std::string{};
+            if(context_.selectCharacterEntry("##association",selected,address.binding.evidence.profession,address.name,
+                prefix.empty()?nullptr:prefix.c_str(),ImGuiSelectableFlags_DontClosePopups,address.account)){
+                if(selected)draft.associations.erase(it);
+                else Fashion::AssociateVerified(draft,source);
+            }
+            ImGui::PopID();ImGui::PopID();
+        }
+        // Archived or ambiguous associations remain removable. Their labels
+        // cannot create a new association through the current roster.
+        for(size_t i=0;i<draft.associations.size();){
+            const auto& p=draft.associations[i];
+            if(context_.resolveSource(p)){++i;continue;}
+            ImGui::PushID(static_cast<int>(i));
+            const bool remove=ImGui::Selectable((p.name+" (unavailable)###unresolved_association").c_str(),true,ImGuiSelectableFlags_DontClosePopups);
+            ImGui::PopID();
+            if(remove)draft.associations.erase(draft.associations.begin()+i);else ++i;
+        }
+        ImGui::EndCombo();
+    }
+}
+std::vector<std::string> Controller::CurrentFashionNames(const AlterEgo::Fashion::Look& look){
+    std::vector<std::string> names;
+    for(const auto& p:look.associations)if(const auto a=context_.resolveSource(p))names.push_back(a->name);
+    if(look.source_identity)if(const auto a=context_.resolveSource(*look.source_identity))names.push_back(a->name);
+    return names;
+}
+void Controller::RenderFashionDialog() {
+    if (!view.dialog) return;
+    // Fixed initial dimensions, user-resizable thereafter. Do not combine
+    // an appearing-only width with AlwaysAutoResize: that made the window
+    // shrink and jump as optional character/duplicate fields changed.
+    ImGui::SetNextWindowSize(ImVec2(495, 350), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(475, 310), ImVec2(FLT_MAX, FLT_MAX));
+    dialogFocus_.ApplyBeforeBegin();
+    bool windowOpen=true;
+    if (!AlterEgo::UI::BeginEditorWindow("Save Fashion##ae_fashion", &windowOpen)) {
+        ImGui::End();
+        return;
+    }
+    // Identical form vocabulary for creating and editing a saved appearance.
+    ImGui::TextUnformatted("Name");
+    ImGui::SetNextItemWidth(-1);
+    AlterEgo::UI::InputTextWithHint("##fashion_name", "Fashion Template Name",
+                             name_, sizeof(name_));
+    ImGui::TextUnformatted("Armor weight");
+    ImGui::SetNextItemWidth(150);
+    AlterEgo::UI::Combo("##fashion_weight", &weightIndex_, kFashionWeights, IM_ARRAYSIZE(kFashionWeights));
+    ImGui::TextUnformatted("Notes");
+    AlterEgo::UI::InputTextMultiline("##fashion_notes", notes_, sizeof(notes_), ImVec2(-1, 60));
+    if (ImGui::CollapsingHeader("Associated characters")) {
+        RenderFashionAssociations(draft_);
+        ImGui::TextDisabled("Optional text labels (not verified character links).");
+        ImGui::SetNextItemWidth(-1);
+        AlterEgo::UI::InputText("##fashion_chars", characterNames_, sizeof(characterNames_));
+    }
+    if (!draft_.complete)
+        ImGui::TextDisabled("Equipment capture may omit outfit and visibility settings.");
+    const int duplicate = !editing_
+        ? library_.FindExact(draft_.wardrobe_link) : -1;
+    if (duplicate >= 0) {
+        ImGui::TextWrapped("Same appearance saved as '%s'.", library_.looks[duplicate].name.c_str());
+        if (RenderActionButton("Select Existing")) {
+            if(SelectExistingFashion(duplicate,draft_))
+                view.dialog=false;
+            else error_="Could not save character association.";
+        }
+        ImGui::SameLine();
+    }
+    // Shared standard-height action buttons, consistent with the existing
+    // Save to Library dialog. Keep the duplicate action explicit.
+    const char* saveLabel = duplicate >= 0 ? "Save Separate Copy" : "Save";
+    const bool dirty=FashionFormSnapshot()!=formBaseline_;
+    const int current=editing_?AlterEgo::RecordSelection::ById(library_.looks,editBaseline_.id):-1;
+    const bool stale=editing_&&(current<0||AlterEgo::Fashion::ToJson(library_.looks[current])!=AlterEgo::Fashion::ToJson(editBaseline_));
+    const bool named=std::string(name_).find_first_not_of(" \t\r\n")!=std::string::npos;
+    const bool ready=AlterEgo::EditorLifecycle::CanSave(named&&!stale,dirty,!editing_);
+    const auto action=AlterEgo::UI::SaveCancel("fashion_edit",ready,saveLabel,
+        stale?"Saved Fashion changed. Cancel and reopen.":!named?"Enter a name.":"No changes to save.",
+        false,error_.c_str());
+    if(action==AlterEgo::UI::EditAction::Save) {
+        AlterEgo::Fashion::Look next = draft_;
+        next.name = name_;
+        next.notes = notes_;
+        next.weight = kFashionWeights[weightIndex_];
+        next.characters.clear();
+        std::stringstream names(characterNames_);
+        std::string n;
+        while (std::getline(names, n, ',')) {
+            auto first = n.find_first_not_of(" \t");
+            if (first == std::string::npos) continue;
+            auto last = n.find_last_not_of(" \t");
+            AlterEgo::Fashion::Associate(next, n.substr(first, last-first+1));
+        }
+        bool ok = false;
+        if (editing_) {
+            ok = library_.UpdateDraft(editBaseline_,next);
+            if(ok)view.selectedId=editBaseline_.id;
+        } else {
+            int added = library_.Add(std::move(next));
+            ok = added >= 0;
+            if(ok)view.selectedId=library_.looks[added].id;
+        }
+        if (ok) {
+            context_.navigateCollection(1);
+            view.dialog = false;
+            if (APIDefs) APIDefs->GUI_SendAlert("Fashion saved.");
+        } else error_ = library_.error.empty()?"Could not save. Check the name and library file permissions.":library_.error;
+    }
+    if(view.dialog&&AlterEgo::UI::DiscardRequested("Discard Fashion changes?",
+        !windowOpen||action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape(),dirty))view.dialog=false;
+    ImGui::End();
+}
+
+static void RenderFashionSlot(const char* label, uint16_t skinID, const uint16_t* dyeIDs = nullptr) {
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(126);
+    const auto skin = skinID ? AlterEgo::GW2API::GetSkinInfo(skinID) : nullptr;
+    if (!skinID) ImGui::TextDisabled("(none)");
+    else {
+        if (skin && !skin->icon_url.empty()) {
+            const auto* tex = AlterEgo::IconManager::GetOrRequestIcon(AlterEgo::ArtworkRequest::SkinKey(skinID),skin->icon_url);
+            if (tex && tex->Resource) {
+                ImGui::Image(tex->Resource, ImVec2(22, 22));
+                AlterEgo::UI::EntityContext("##fashion_skin_icon",[&]{CopyEntityMenu(skin->name,AlterEgo::LINK_SKIN,skinID);});
+                ImGui::SameLine();
+            }
+        }
+        if (skin && !skin->name.empty()) ImGui::TextUnformatted(skin->name.c_str());
+        else ImGui::Text("Skin #%u", skinID);
+        AlterEgo::UI::EntityContext("##fashion_skin_name",[&]{CopyEntityMenu(skin?skin->name:std::string{},AlterEgo::LINK_SKIN,skinID);});
+    }
+    if (dyeIDs) {
+        bool displayed = false;
+        ImGui::Indent(126);
+        for (int i = 0; i < 4; ++i) {
+            if (skin && i < (int)skin->dye_slot_materials.size() &&
+                skin->dye_slot_materials[i].empty()) continue;
+            const int id = dyeIDs[i];
+            if (id == 0 && (!skin || skin->dye_slot_count < 0)) continue;
+            if (displayed) ImGui::SameLine(0, 4);
+            displayed = true;
+            ImGui::PushID(i);
+            const auto dye = id > 1 ? AlterEgo::GW2API::GetDyeColor(id) : nullptr;
+            int r = dye ? dye->r : 65, g = dye ? dye->g : 65, b = dye ? dye->b : 65;
+            if (dye && skin && i < (int)skin->dye_slot_materials.size()) {
+                const auto& mat = skin->dye_slot_materials[i];
+                if (mat == "cloth") { r = dye->cloth_r; g = dye->cloth_g; b = dye->cloth_b; }
+                else if (mat == "leather") { r = dye->leather_r; g = dye->leather_g; b = dye->leather_b; }
+                else if (mat == "metal") { r = dye->metal_r; g = dye->metal_g; b = dye->metal_b; }
+            }
+            ImGui::ColorButton("##fashion_dye", ImVec4(r/255.f, g/255.f, b/255.f, 1.f),
+                ImGuiColorEditFlags_NoDragDrop | ImGuiColorEditFlags_NoTooltip, ImVec2(17, 17));
+            if(ImGui::IsItemHovered())AlterEgo::UI::Hint(AlterEgo::TooltipCore::DyeName(id,dye?dye->name:std::string{}).c_str());
+            ImGui::PopID();
+        }
+        ImGui::Unindent(126);
+    }
+    ImGui::PopID();
+}
+
+// Shared actions for the detail toolbar and the list context menu.
+void Controller::CopyFashionWardrobeLink(const AlterEgo::Fashion::Look& look) {
+    CopyToClipboard(look.wardrobe_link);
+    if (APIDefs) APIDefs->GUI_SendAlert("Wardrobe link copied.");
+}
+
+void Controller::RenderFashionClipboardActions(const AlterEgo::Fashion::Look& look){
+    CopyNameMenuItem(look.name);
+    if(!look.wardrobe_link.empty()&&AlterEgo::UI::MenuAction("Copy Wardrobe Link",AlterEgo::UI::MenuIcon::Link))
+        CopyFashionWardrobeLink(look);
+}
+
+static bool ReadFashionUsers(const std::string& id,std::map<std::string,std::string>& users){
+    nlohmann::json snapshot;AlterEgo::Composable::Document doc;std::string error;
+    if(!AlterEgo::GW2API::GetComposableLoadouts(snapshot)||!AlterEgo::Composable::FromJson(snapshot,doc,error))return false;
+    users=AlterEgo::Composable::FashionUsers(doc,id);return true;
+}
+void Controller::RequestFashionDelete(const AlterEgo::Fashion::Look& look){
+    if(!ReadFashionUsers(look.id,deleteUsers_)){
+        if(APIDefs)APIDefs->GUI_SendAlert("Loadout references unavailable; cannot review deletion.");
+        return;
+    }
+    deleteTarget_=look;deletePending_=true;deleteError_.clear();
+}
+void Controller::RunFashionAction(FashionAction action,const AlterEgo::Fashion::Look& look){
+    if(action==FashionAction::Copy){CopyFashionWardrobeLink(look);return;}
+    if(action==FashionAction::Preview){context_.preview(look.wardrobe_link);return;}
+    if(context_.draftOpen()){if(APIDefs)APIDefs->GUI_SendAlert("Finish the current Library editor first.");return;}
+    const int index=AlterEgo::RecordSelection::ById(library_.looks,look.id);
+    if(index<0)return;
+    switch(action){
+    case FashionAction::Edit:{
+        auto draft=look;AlterEgo::DecodedWardrobeLink w{};
+        if(draft.weight=="Unknown"&&AlterEgo::Fashion::DecodeValid(draft.wardrobe_link,w))draft.weight=FashionWeightFromSkins(w);
+        StartFashionEdit(draft,index);break;
+    }
+    case FashionAction::Rename:
+    case FashionAction::Duplicate:
+        nameTarget_=library_.looks[index];
+        nameAction_.Start(look.name,action==FashionAction::Duplicate);break;
+    case FashionAction::Delete:RequestFashionDelete(library_.looks[index]);break;
+    default:break;
+    }
+}
+void Controller::FashionCreationMenu(){
+    using namespace AlterEgo::UI;
+    const bool ready=!context_.draftOpen();
+    const char* reason="Finish the current Library editor first.";
+    if(MenuAction("New",MenuIcon::New,ready,reason)){
+        newInput_.clear();newError_.clear();newPending_=true;
+    }
+    if(MenuAction("Paste",MenuIcon::Paste,ready,reason)){
+        const char* text=ImGui::GetClipboardText();size_t n=0;
+        if(text)while(n<4096&&text[n])++n;
+        if(!text||n==0||n==4096||!StartFashionImport(std::string(text,n),"")){
+            if(APIDefs)APIDefs->GUI_SendAlert("Clipboard does not contain a valid Wardrobe Template link.");
+        }
+    }
+}
+void Controller::RenderFashionCreationDialog(){
+    using namespace AlterEgo::UI;
+    if(newPending_){newPending_=false;ImGui::OpenPopup("New Fashion##wardrobe");}
+    if(!ImGui::BeginPopupModal("New Fashion##wardrobe",nullptr,ImGuiWindowFlags_AlwaysAutoResize))return;
+    ImGui::TextWrapped("Enter a Guild Wars 2 Wardrobe Template chat link.");
+    ImGui::SetNextItemWidth(420.f);InputText("Wardrobe link",newInput_);
+    const auto action=SaveCancel("new_fashion",!context_.draftOpen()&&!newInput_.empty()&&newInput_.size()<4096,"Continue",
+        "Enter a valid Wardrobe Template link.",false,newError_.c_str());
+    if(action==EditAction::Save){
+        if(StartFashionImport(newInput_,"")){newInput_.clear();ImGui::CloseCurrentPopup();}
+        else newError_="Invalid or truncated Wardrobe Template chat link.";
+    }else if(DiscardRequested("Discard Wardrobe link?",action==EditAction::Cancel||EditorEscape(),!newInput_.empty())){
+        newInput_.clear();ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+void Controller::RenderFashionLibrary() {
+    // Collection-wide actions also appear in the native context menus.
+    // Keep the shared search/filter toolbar inside the collection sidebar.
+    const char* filters[] = {"All weights", "Light", "Medium", "Heavy", "Any", "Unknown"};
+    float avail = ImGui::GetContentRegionAvail().x;
+    const AlterEgo::UI::SplitPanel split(context_.listWidth,220.f,130.f,220.f);
+    AlterEgo::UI::BeginAnchoredListPane("##fashion_list", ImVec2(split.left, 0));
+    view.filter = std::max(0, std::min(view.filter, IM_ARRAYSIZE(filters)-1));
+    AlterEgo::UI::SearchToolbar("fashion", "Search looks / characters...", view.search,
+        [&] {
+            AlterEgo::UI::FilterChips chips;
+            if(view.filter) chips.push_back({"weight",filters[view.filter],[&] {view.filter=0;}});
+            return chips;
+        },
+        [&] { AlterEgo::UI::FilterChoice("Armor weight", view.filter, filters, IM_ARRAYSIZE(filters)); },
+        [&] { view.filter = 0; });
+    ImGui::Separator();
+    AlterEgo::UI::BeginAnchoredListResults();
+    // Defer destructive actions until the details pane owns the confirmation popup.
+    bool selectedVisible=false;
+    if (library_.looks.empty())
+        ImGui::TextWrapped("No saved fashion. Capture an Equipment tab or import a Wardrobe Template.");
+    const auto searchWords=AlterEgo::Search::Words(view.search);
+    for (int i = 0; i < (int)library_.looks.size(); ++i) {
+        const auto& look = library_.looks[i];
+        if(!searchWords.empty()&&!AlterEgo::Fashion::MatchesSearch(look,searchWords,CurrentFashionNames(look)))continue;
+        if (view.filter && look.weight != filters[view.filter]) continue;
+        ImGui::PushID(look.id.c_str());
+        const auto label=look.name+"###fashion_row";
+        const bool clicked=ImGui::Selectable(label.c_str(),look.id==view.selectedId);
+        if((clicked||(!view.dialog&&ImGui::IsItemClicked(ImGuiMouseButton_Right)))&&view.selectedId!=look.id){context_.markNavigation();view.selectedId=look.id;}
+        if(look.id==view.selectedId)selectedVisible=true;
+        if (ImGui::BeginPopupContextItem("##fashion_actions")) {
+            using namespace AlterEgo::UI;
+            const bool ready=!context_.draftOpen();
+            const char* reason="Finish the current Library editor first.";
+            FashionCreationMenu();ImGui::Separator();
+            if(MenuAction("Edit",MenuIcon::Edit,ready,reason))RunFashionAction(FashionAction::Edit,look);
+            if(MenuAction("Rename",MenuIcon::Rename,ready,reason))RunFashionAction(FashionAction::Rename,look);
+            if(MenuAction("Duplicate",MenuIcon::Duplicate,ready,reason))RunFashionAction(FashionAction::Duplicate,look);
+            ImGui::Separator();RenderFashionClipboardActions(look);
+            if(NativePreviewMenuAction(context_.canPreview(),true))RunFashionAction(FashionAction::Preview,look);
+            ImGui::Separator();
+            if(MenuAction("Delete",MenuIcon::Delete,ready,reason))RunFashionAction(FashionAction::Delete,look);
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+    if(ImGui::BeginPopupContextWindow("##fashion_empty_actions",ImGuiPopupFlags_MouseButtonRight|ImGuiPopupFlags_NoOpenOverItems)){
+        FashionCreationMenu();ImGui::EndPopup();
+    }
+    ImGui::EndChild(); // results
+    ImGui::EndChild(); // anchored pane
+    if(split.Divider("##fashion_split",context_.listWidth))context_.saveSettings();
+    AlterEgo::UI::BeginChild("##fashion_detail", ImVec2(0, 0), true);
+    const int selectedIndex=AlterEgo::RecordSelection::ById(library_.looks,view.selectedId);
+    if(selectedIndex<0){view.selectedId.clear();ImGui::TextDisabled("Select a saved appearance.");}
+    else{
+        auto look=library_.looks[selectedIndex];
+        if(!selectedVisible)ImGui::TextDisabled("Selected appearance is outside current filters.");
+        AlterEgo::DecodedWardrobeLink w{};
+        const bool decoded = AlterEgo::Fashion::DecodeValid(look.wardrobe_link, w);
+        if (decoded) {
+            static std::string lastRequested;
+            if (look.id != lastRequested) {
+                lastRequested = look.id;
+                AlterEgo::GW2API::FetchSkinDetailsAsync(FashionSkinIds(w));
+            }
+            if (look.weight == "Unknown") {
+                const auto resolved = FashionWeightFromSkins(w);
+                if (resolved != "Unknown") look.weight = resolved;
+            }
+        }
+        ImGui::TextWrapped("%s",look.name.c_str());
+        ImGui::TextDisabled("%s | %s", look.weight.c_str(),
+            look.complete ? "Wardrobe Template" : "Equipment-derived (partial)");
+        using namespace AlterEgo::UI;
+        const bool ready=!context_.draftOpen();
+        const char* reason="Finish the current Library editor first.";
+        if(AvailableActionButton("Edit##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Edit,look);
+        SameLineIfActionFits("Rename");
+        if(AvailableActionButton("Rename##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Rename,look);
+        SameLineIfActionFits("Duplicate");
+        if(AvailableActionButton("Duplicate##fashion",ButtonRole::Standard,ready,reason))RunFashionAction(FashionAction::Duplicate,look);
+        SameLineIfActionFits("Copy");
+        if(RenderActionButton("Copy##fashion"))RunFashionAction(FashionAction::Copy,look);
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy Wardrobe Link");
+        if(NativePreviewButton(context_.canPreview(),"##fashion"))RunFashionAction(FashionAction::Preview,look);
+        SameLineIfActionFits("Delete");
+        if(AvailableActionButton("Delete##fashion",ButtonRole::Destructive,ready,reason))RunFashionAction(FashionAction::Delete,look);
+        ImGui::Separator();
+        AlterEgo::UI::BeginChild("##fashion_appearance",ImVec2(0,0),false);
+        if (!look.notes.empty()) { ImGui::Spacing(); ImGui::TextWrapped("%s", look.notes.c_str()); }
+        const std::string assocLabel="Associated characters ("+std::to_string(look.associations.size())+")";
+        if(ImGui::TreeNode(assocLabel.c_str())){
+            std::set<AlterEgo::CharacterOrder::Key> keys;
+            std::vector<std::string> unavailable;
+            for(const auto& p:look.associations){
+                const auto address=context_.resolveSource(p);
+                if(address)keys.emplace(address->account,address->name);
+                else unavailable.push_back(p.name);
+            }
+            const auto accounts=AlterEgo::NativeAccounts::Linked();
+            for(const auto& key:OrderedCharacterKeys(keys)){
+                std::string label=key.second;
+                if(accounts.size()>1)for(const auto& a:accounts)if(a.id==key.first){label+=" ("+(a.label.empty()?a.name:a.label)+")";break;}
+                ImGui::BulletText("%s",label.c_str());
+                ImGui::PushID(key.first.c_str());ImGui::PushID(key.second.c_str());
+                NameOptionContext(key.second);ImGui::PopID();ImGui::PopID();
+            }
+            for(const auto& name:unavailable)ImGui::TextDisabled("%s (unavailable)",name.c_str());
+            if(look.associations.empty())ImGui::TextDisabled("(none)");
+            for(const auto& name:look.characters)ImGui::TextDisabled("%s (label only)",name.c_str());
+            if(!look.source_character.empty())ImGui::TextDisabled("Original: %s, equipment %d",
+                look.source_character.c_str(),look.source_tab);
+            ImGui::TreePop();
+        }
+        ImGui::Separator();
+        if (decoded) {
+            ImGui::TextDisabled("Armor, back and outfit");
+            RenderFashionSlot("Head", w.helm_skin, w.helm_dyes);
+            RenderFashionSlot("Shoulders", w.shoulders_skin, w.shoulders_dyes);
+            RenderFashionSlot("Chest", w.chest_skin, w.chest_dyes);
+            RenderFashionSlot("Gloves", w.gloves_skin, w.gloves_dyes);
+            RenderFashionSlot("Legs", w.leggings_skin, w.leggings_dyes);
+            RenderFashionSlot("Boots", w.boots_skin, w.boots_dyes);
+            RenderFashionSlot("Back", w.backpack_skin, w.backpack_dyes);
+            if (w.outfit_id) {
+                ImGui::Text("Outfit #%u", w.outfit_id);
+                AlterEgo::UI::EntityContext("##fashion_outfit",[&]{CopyEntityChatLink(AlterEgo::LINK_OUTFIT,w.outfit_id);});
+                ImGui::Indent(126);
+                for (int i = 0; i < 4; ++i) {
+                    if (i) ImGui::SameLine(0, 4);
+                    ImGui::PushID(100+i);
+                    int id = w.outfit_dyes[i];
+                    const auto dye = id > 1 ? AlterEgo::GW2API::GetDyeColor(id) : nullptr;
+                    ImGui::ColorButton("##outfit_dye", ImVec4(dye ? dye->cloth_r/255.f : .3f,
+                        dye ? dye->cloth_g/255.f : .3f, dye ? dye->cloth_b/255.f : .3f, 1),
+                        ImGuiColorEditFlags_NoTooltip, ImVec2(17,17));
+                    if(ImGui::IsItemHovered())AlterEgo::UI::Hint(AlterEgo::TooltipCore::DyeName(id,dye?dye->name:std::string{}).c_str());
+                    ImGui::PopID();
+                }
+                ImGui::Unindent(126);
+            }
+            ImGui::Spacing();
+            ImGui::TextDisabled("Weapons");
+            RenderFashionSlot("Set 1 main", w.weapon_a_main);
+            RenderFashionSlot("Set 1 off", w.weapon_a_off);
+            RenderFashionSlot("Set 2 main", w.weapon_b_main);
+            RenderFashionSlot("Set 2 off", w.weapon_b_off);
+            if (ImGui::TreeNode("Underwater / visibility")) {
+                RenderFashionSlot("Breather", w.aquabreather_skin);
+                RenderFashionSlot("Aquatic 1", w.aquatic_weapon_a);
+                RenderFashionSlot("Aquatic 2", w.aquatic_weapon_b);
+                ImGui::Text("Visibility: 0x%04X", w.visibility_flags);
+                ImGui::TreePop();
+            }
+        }
+        ImGui::EndChild();
+    }
+    ImGui::EndChild();
+    RenderFashionCreationDialog();
+    const int nameIndex=nameTarget_?AlterEgo::RecordSelection::ById(library_.looks,nameTarget_->id):-1;
+    const bool nameValid=nameIndex>=0&&AlterEgo::Fashion::ToJson(library_.looks[nameIndex])==AlterEgo::Fashion::ToJson(*nameTarget_);
+    AlterEgo::UI::RenderNameAction("Name Fashion##fashion",nameAction_,nameValid,
+        nameAction_.duplicate?"Create an independent appearance. Existing Loadout references stay with the original.":"Only the name will change.",
+        [&](const std::string& name,bool duplicate){
+            if(!nameTarget_)return false;
+            if(duplicate){
+                const int added=library_.DuplicateDraft(*nameTarget_,name);
+                if(added<0)return false;
+                view.selectedId=library_.looks[added].id;
+            }else{
+                auto copy=*nameTarget_;copy.name=name;
+                if(!library_.UpdateDraft(*nameTarget_,copy))return false;
+                view.selectedId=copy.id;
+            }
+            nameTarget_.reset();context_.markNavigation();return true;
+        });
+    if(deletePending_){deletePending_=false;ImGui::OpenPopup("Delete appearance##fashion");}
+    const char* deleteLabel=deleteUsers_.empty()?"Delete":"Delete & Detach";
+    if(AlterEgo::UI::BeginConfirmationModal("Delete appearance##fashion",deleteLabel)){
+        if(deleteTarget_){
+            const auto target=*deleteTarget_;
+            const int index=AlterEgo::RecordSelection::ById(library_.looks,target.id);
+            const bool valid=index>=0&&AlterEgo::Fashion::ToJson(library_.looks[index])==AlterEgo::Fashion::ToJson(target);
+            ImGui::TextWrapped("Delete '%s' from the Fashion Library?",target.name.c_str());
+            if(!deleteUsers_.empty()){
+                ImGui::TextWrapped("This appearance will be detached from %d Loadout(s). Builds and equipment will remain unchanged.",static_cast<int>(deleteUsers_.size()));
+                AlterEgo::UI::BeginChild("##fashion_delete_users",ImVec2(0,std::min(140.f,ImGui::GetTextLineHeightWithSpacing()*static_cast<float>(deleteUsers_.size())+8.f)),true);
+                for(const auto& user:deleteUsers_)ImGui::BulletText("%s",user.second.c_str());
+                ImGui::EndChild();
+            }
+            if(!valid)ImGui::TextWrapped("Saved Fashion changed. Cancel and review again.");
+            const auto action=AlterEgo::UI::ConfirmCancel("fashion_delete",valid,deleteLabel,"Fashion changed; review again.",deleteError_.c_str());
+            if(action==AlterEgo::UI::EditAction::Save){
+                if(library_.RemoveDraft(target,deleteUsers_)){
+                    AlterEgo::GW2API::LoadBuildLibrary();
+                    if(view.selectedId==target.id)view.selectedId.clear();
+                    deleteTarget_.reset();ImGui::CloseCurrentPopup();
+                }else deleteError_=library_.error;
+            }
+            else if(action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape()){deleteTarget_.reset();ImGui::CloseCurrentPopup();}
+        }else if(RenderActionButton("Cancel##delete_fashion"))ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+}

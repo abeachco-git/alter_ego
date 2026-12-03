@@ -2,6 +2,7 @@
 #include "AchievementNamesCore.h"
 #include <memory>
 #include <limits>
+#include <optional>
 #include "ReferenceExtras.h"
 namespace AlterEgo::AchievementDefinitions {
 using Json=nlohmann::json;
@@ -10,6 +11,13 @@ struct Bit {
     uint32_t item_id=0;
     std::string text;
 };
+struct Tier { int count=0,points=0; };
+struct Reward {
+    std::string type;
+    std::optional<uint32_t> id;
+    std::optional<int> count;
+    std::optional<std::string> region;
+};
 struct Definition {
     uint32_t id=0;
     std::string name,description,requirement,icon_url,type;
@@ -17,6 +25,10 @@ struct Definition {
     int max_count=0,total_ap=0;
     std::vector<Bit> bits;
     std::vector<uint32_t> prerequisites;
+    std::optional<std::string> locked_text;
+    std::optional<int> point_cap;
+    std::optional<std::vector<Tier>> tiers;
+    std::optional<std::vector<Reward>> rewards;
 };
 using Ptr=std::shared_ptr<const Definition>;
 inline int Nonnegative(const Json& value){
@@ -64,34 +76,27 @@ inline Bit DisplayBit(const Json& row){
     if(row.contains("text")&&!row.at("text").is_null())b.text=row.at("text").get<std::string>();
     return b;
 }
-inline Definition ParseApi(const Json& row){
-    Definition d;
-    d.id=AchievementNames::Id(row.at("id"));d.name=row.at("name").get<std::string>();
-    d.description=row.at("description").get<std::string>();d.requirement=row.at("requirement").get<std::string>();
-    // Some valid ArenaNet definitions omit the top-level type. The existing
-    // string projection uses empty for unreported type; present non-text is invalid.
-    d.icon_url=row.value("icon","");d.type=row.value("type",std::string{});
-    if(!row.at("flags").is_array()||!row.at("tiers").is_array())
-        throw std::runtime_error("Incomplete achievement definition");
-    for(const auto& flag:row.at("flags"))d.flags.push_back(flag.get<std::string>());
-    if(row.contains("prerequisites")){
-        if(!row.at("prerequisites").is_array())throw std::runtime_error("Invalid achievement prerequisites");
-        for(const auto& id:row.at("prerequisites"))d.prerequisites.push_back(AchievementNames::Id(id));
+inline Json ExtraFields(const Json& row);
+inline void ApplyDetails(Definition& d,const Json& extras){
+    if(extras.contains("locked_text"))d.locked_text=extras.at("locked_text").get<std::string>();
+    if(extras.contains("point_cap"))d.point_cap=extras.at("point_cap").get<int>();
+    if(extras.contains("tiers")){
+        d.tiers.emplace();
+        for(const auto& t:extras.at("tiers"))d.tiers->push_back({t.at("count").get<int>(),t.at("points").get<int>()});
     }
-    if(row.contains("bits")){
-        const auto bits=ProjectBits(row.at("bits"),true);
-        if(bits.is_array())for(const auto& bit:bits)d.bits.push_back(DisplayBit(bit));
+    if(extras.contains("rewards")){
+        d.rewards.emplace();
+        for(const auto& v:extras.at("rewards")){
+            Reward reward;reward.type=v.at("type").get<std::string>();
+            if(v.contains("id"))reward.id=v.at("id").get<uint32_t>();
+            if(v.contains("count"))reward.count=v.at("count").get<int>();
+            if(v.contains("region"))reward.region=v.at("region").get<std::string>();
+            d.rewards->push_back(std::move(reward));
+        }
     }
-    for(const auto& tier:row.at("tiers")){
-        const auto count=Nonnegative(tier.at("count")),points=Nonnegative(tier.at("points"));
-        if(count<d.max_count||points>(std::numeric_limits<int>::max)()-d.total_ap)
-            throw std::runtime_error("Invalid achievement tiers");
-        d.max_count=count;d.total_ap+=points;
-    }
-    return d;
 }
-// Preserve the source definition's additional known fields without adding
-// unused data to the long-lived presentation Definition.
+Definition ParseApi(const Json& row);
+// Preserve the complete validated source observation independently of display.
 inline Json ExtraFields(const Json& row){
     Json out=Json::object();
     if(row.contains("locked_text")){
@@ -128,6 +133,12 @@ inline Json ExtraFields(const Json& row){
     }
     return out;
 }
+// SQL projection uses normalized bit keys and retains the same validated
+// optional details as the live observation. No render-time database access.
+Definition DecodeStored(const Json& row);
+inline bool HasFlag(const Definition& d,const std::string& flag){
+    return std::find(d.flags.begin(),d.flags.end(),flag)!=d.flags.end();
+}
 inline Json Encode(const Definition& d){
     Json bits=Json::array();
     for(const auto& bit:d.bits)bits.push_back({{"type",bit.type},{"item_id",bit.item_id},{"text",bit.text}});
@@ -143,13 +154,6 @@ inline Json EncodeObservation(const Definition& d,const Json& raw){
     return row;
 }
 // Qualify all retained fields within the per-ID isolation boundary.
-inline PublicSource::Normalized NormalizeApiBatch(const std::set<uint32_t>& expected,const Json& raw,
-        std::map<uint32_t,Ptr>* definitions=nullptr){
-    return PublicSource::Normalize("achievements",&expected,raw,AchievementNames::Id,[&](const Json& row){
-        auto d=ParseApi(row);
-        auto projected=EncodeObservation(d,row);
-        if(definitions)definitions->emplace(d.id,std::make_shared<const Definition>(std::move(d)));
-        return projected;
-    });
-}
+PublicSource::Normalized NormalizeApiBatch(const std::set<uint32_t>& expected,const Json& raw,
+        std::map<uint32_t,Ptr>* definitions=nullptr);
 }

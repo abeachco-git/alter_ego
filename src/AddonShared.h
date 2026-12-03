@@ -1,6 +1,6 @@
 #pragma once
 // Declarations shared across multiple addon modules.
-// Implementations live in dllmain.cpp.
+// Implementations live in runtime translation units.
 
 #include <string>
 #include <functional>
@@ -10,10 +10,10 @@
 #include <utility>
 #include "nexus/Nexus.h"
 #include "imgui.h"
-#include "UIControls.h"
-#include "EntityMenuCore.h"
+#include "UIControlTypes.h"
+#include "ItemDefinitionTypes.h"
 #include "ChatLink.h"
-#include "InventoryGroupCore.h"
+#include "CharacterSelectionCore.h"
 
 // A non-modal window can remain open behind its launcher. Request focus at
 // the launch site and consume it immediately before that window's Begin(),
@@ -35,37 +35,21 @@ extern AddonAPI_t* APIDefs;
 void CopyToClipboard(const std::string& text);
 // Explicit verified-name search, shared across game entity menus.
 void ReferenceWikiSearchAction(const std::string& name);
+void ReferenceEntityActions(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id);
 void RequestAchievementNavigation(uint32_t achievementId);
 // Copy plain names without IDs, formatting or chat-link encoding.
-inline void CopyNameMenuItem(const std::string& name,const char* label="Copy Name",bool icon=true){
-    if(!name.empty()&&(icon?AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Copy):ImGui::MenuItem(label)))CopyToClipboard(name);
-}
+void CopyNameMenuItem(const std::string& name,const char* label="Copy Name",bool icon=true);
 
 // Native link copy is distinct from typed equipment/configuration copy. The
 // existing item/simple encoders represent 24-bit IDs; never truncate a target.
 inline bool ChatLinkIdValid(uint32_t id) { return AlterEgo::ChatLink::EntityIdValid(id); }
-inline void CopyNativeLinkMenuItem(const std::string& link,const char* label="Copy Chat Link"){
-    if(!link.empty()&&AlterEgo::UI::MenuAction(label,AlterEgo::UI::MenuIcon::Link))CopyToClipboard(link);
-}
-inline void CopyEntityChatLink(AlterEgo::ChatLinkType kind,uint32_t id,const char* label="Copy Chat Link",
-                              uint32_t skin=0,uint32_t upgrade1=0,uint32_t upgrade2=0){
-    CopyNativeLinkMenuItem(AlterEgo::ChatLink::EncodeEntity(kind,id,skin,upgrade1,upgrade2),label);
-}
+void CopyNativeLinkMenuItem(const std::string& link,const char* label="Copy Chat Link");
+void CopyEntityChatLink(AlterEgo::ChatLinkType kind,uint32_t id,const char* label="Copy Chat Link",
+                              uint32_t skin=0,uint32_t upgrade1=0,uint32_t upgrade2=0);
 // Exact parent identity is independent of a displayed encounter bit or alias.
-inline void AchievementReferenceActions(const std::string& name,uint32_t parentId=0){
-    CopyNameMenuItem(name);
-    ReferenceWikiSearchAction(name);
-    if(parentId && AlterEgo::UI::MenuAction("Open in Achievements",AlterEgo::UI::MenuIcon::Open))
-        RequestAchievementNavigation(parentId);
-}
-inline void CopyEntityMenu(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id){
-    CopyNameMenuItem(name,"Copy Name",true);
-    CopyEntityChatLink(kind,id);
-}
-inline void NameOptionContext(const std::string& name){
-    if(name.empty())return;
-    ImGui::PushID(name.c_str());AlterEgo::UI::EntityContext("##name_actions",[&]{CopyNameMenuItem(name,"Copy Name",true);});ImGui::PopID();
-}
+void AchievementReferenceActions(const std::string& name,uint32_t parentId=0);
+void CopyEntityMenu(const std::string& name,AlterEgo::ChatLinkType kind,uint32_t id);
+void NameOptionContext(const std::string& name);
 // Draw a gradient-backed section header with a colored accent underline.
 // Used by equipment panel, clears, and other tabs.
 void RenderSectionHeader(const char* label, ImVec4 color, const char* suffix = nullptr);
@@ -115,6 +99,7 @@ bool RenderCharacterMultiFilter(const char* label, AlterEgo::NativeInventory::Ch
 void DrawInventoryCharacterLabel(ImDrawList* draw,ImVec2 min,ImVec2 max,const std::string& profession,const std::string& name);
 
 // Common item presentation and actions, shared by Skinventory and native Inventory.
+ImVec4 GetRarityColor(const std::string& rarity);
 ImVec4 GetSkinRarityColor(const std::string& rarity);
 float CoinAmountWidth(int64_t copper);
 void RenderCoins(int64_t copper);
@@ -124,14 +109,8 @@ std::string CharacterLoadUnavailable(const std::string& character,const std::str
 bool RenderCharacterLoadMenu(const char* label,const std::string& character,const std::string& account);
 // Compact identity actions for character headers, rows and inventory holders.
 // The caller owns the surrounding menu and chooses whether a local divider is useful.
-inline void RenderCharacterIdentityMenuActions(const std::string& character,const std::string& account,
-    bool separateLoad=false,const char* copyLabel="Copy Name",bool allowLoad=true){
-    CopyNameMenuItem(character,copyLabel);
-    if(allowLoad&&FastLoadActionsEnabled()){
-        if(separateLoad&&!character.empty())ImGui::Separator();
-        RenderCharacterLoadMenu("Load Character",character,account);
-    }
-}
+void RenderCharacterIdentityMenuActions(const std::string& character,const std::string& account,
+    bool separateLoad=false,const char* copyLabel="Copy Name",bool allowLoad=true);
 void ProcessCharacterLoad();
 std::string PlainItemDescription(const std::string& text);
 namespace AlterEgo { struct ItemInfo; }

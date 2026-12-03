@@ -3,6 +3,14 @@ name: Build Alter Ego Windows DLL (UCRT)
 on:
   workflow_dispatch:
     inputs:
+      profile_scenarios:
+        description: 'Run bounded disposable offline compiler scenarios'
+        type: boolean
+        default: false
+      profile_compile:
+        description: 'Opt-in per-compiler timing and cache diagnostics'
+        type: boolean
+        default: false
       stock_toolchain:
         description: 'Fallback: install toolchain from Debian instead of GHCR'
         type: boolean
@@ -48,19 +56,22 @@ jobs:
         username: ${{ github.ref_name == 'experiment/composable-loadouts' && !inputs.stock_toolchain && github.actor || '' }}
         password: ${{ github.ref_name == 'experiment/composable-loadouts' && !inputs.stock_toolchain && secrets.GITHUB_TOKEN || '' }}
     env:
-      CCACHE_DIR: /tmp/alter-ego-ccache
-      CCACHE_MAXSIZE: 1G
+      CCACHE_DIR: /tmp/alter-ego-ccache-native
+      CCACHE_MAXSIZE: 2G
+      AE_PROFILE_SCENARIOS: ${{ inputs.profile_scenarios || contains(github.event.head_commit.message, '[build-scenarios]') }}
+      AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
       CCACHE_COMPILERCHECK: content
     steps:
       - name: Check out source
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install matching UCRT cross-compiler (stock fallback)
         if: github.ref_name != 'experiment/composable-loadouts' || inputs.stock_toolchain
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             cmake make file python3 python3-pil ca-certificates ccache g++ g++-mingw-w64-ucrt64             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             cmake make file python3 python3-pil ca-certificates ccache g++ g++-mingw-w64-ucrt64             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 git
       - name: Verify toolchain and choose safe build parallelism
         run: |
           x86_64-w64-mingw32ucrt-g++ --version
@@ -94,8 +105,30 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write(f'AE_BUILD_JOBS={jobs}\n')
           PY
+      - name: Classify host-seed-only change against runtime dependency graphs
+        id: runtime_impact
+        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[public-api-probe]') && !contains(github.event.head_commit.message, '[build-profile]') && !contains(github.event.head_commit.message, '[build-scenarios]')
+        env:
+          AE_BEFORE: ${{ github.event.before }}
+          AE_HEAD: ${{ github.sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          graph_jobs=1
+          if [ "$AE_BUILD_JOBS" -ge 2 ]; then graph_jobs=2; fi
+          if ! python3 tools/classify_seed_dependencies.py --runtime --jobs "$graph_jobs" --base "$AE_BEFORE" --head "$AE_HEAD"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify actual UCRT and native dependency closure when classifier changes
+        if: github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && steps.runtime_impact.outputs.required != 'false'
+        env:
+          AE_BEFORE: ${{ github.event.before }}
+          AE_HEAD: ${{ github.sha }}
+        run: |
+          if ! git diff --quiet "$AE_BEFORE" "$AE_HEAD" -- tools/classify_seed_dependencies.py; then
+            python3 tools/classify_seed_dependencies.py --verify-runtime-graph
+          fi
       - name: Diagnose GW2 Wiki connectivity
-        if: github.event_name == 'workflow_dispatch' && inputs.wiki_diagnostic
+        if: steps.runtime_impact.outputs.required != 'false' && (github.event_name == 'workflow_dispatch' && inputs.wiki_diagnostic)
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -136,7 +169,7 @@ jobs:
                   print(f"FAILED: {type(exc).__name__}: {exc}")
           PY
       - name: Verify public catalog API payloads
-        if: (github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]')
+        if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -231,7 +264,12 @@ jobs:
           dyes = get("/v2/colors?ids=all")
           print("Dye sample:",dyes[0]["id"],dyes[0]["name"],dyes[0]["base_rgb"])
           PY
+      - name: Qualify bounded weapon reference identities
+        if: steps.runtime_impact.outputs.required != 'false' && contains(github.event.head_commit.message, '[weapon-reference-probe]')
+        continue-on-error: true
+        run: python3 tools/probe_weapon_reference.py
       - name: Restore Wiki reference state
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
         with:
           path: .wiki-reference-state
@@ -239,58 +277,152 @@ jobs:
           restore-keys: |
             ae-wiki-v2-${{ github.ref_name }}-
       - name: Refresh daily-eligible Wiki build resources
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           mkdir -p .wiki-reference-state
           args=""
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.wiki_refresh }}" = "true" ]; then args="--force"; fi
           python3 tools/wiki_resources.py --state .wiki-reference-state/rotations.json --refresh $args
       - name: Save Wiki reference state
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
           path: .wiki-reference-state
           key: ae-wiki-v2-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Cache compiler outputs, never final executables or test results.
-      - name: Restore compiler cache
+      - name: Test build measurement and preflight helpers
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: python3 -m unittest discover -s tools -p test_build_metrics.py
+      - name: Restore native compiler cache
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/cache/restore@v5
         with:
-          path: /tmp/alter-ego-ccache
-          key: ae-ccache-v1-${{ runner.os }}-${{ runner.arch }}-trixie-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/alter-ego-ccache-native
+          key: ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ae-ccache-v1-${{ runner.os }}-${{ runner.arch }}-trixie-
+            ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
       - name: Initialize compiler cache statistics
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           ccache --version
           ccache --zero-stats
-      - name: Run required offline regression tests
+      - name: Configure native regressions
+        if: steps.runtime_impact.outputs.required != 'false'
+        env:
+          AE_PROFILE_WORKLOAD: native
         run: |
-          cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build-tests --parallel "$AE_BUILD_JOBS"
-          ctest --test-dir build-tests --output-on-failure
+          # Pushes have an independent seed gate; dispatch verifies all.
+          launcher=ccache
+          if [ "$AE_PROFILE_COMPILE" = true ]; then
+            launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
+          fi
+          cmake -S tests -B build-tests -DAE_RUNTIME_ONLY=${{ github.event_name == 'workflow_dispatch' && 'OFF' || 'ON' }} -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"
+      - name: Probe restored native cache identity
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_metrics.py cache-identity native build-tests
+      - name: Compile and link native regressions
+        if: steps.runtime_impact.outputs.required != 'false'
+        env:
+          AE_PROFILE_WORKLOAD: native
+        run: cmake --build build-tests --parallel "$AE_BUILD_JOBS"
+      - name: Report native compiler cache statistics
+        id: native_cache_stats
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: python3 tools/build_metrics.py snapshot native
+      - name: Probe identical native compiler command in isolated cache
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
+        run: python3 tools/build_metrics.py cache-probe build-tests
+      - name: Profile native compiler dependency relationships
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
+        run: python3 tools/build_metrics.py dependencies native build-tests
+      - name: Reset counters before sanitizer compilation
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: ccache --zero-stats
+      - name: Run required offline regression tests
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: |
+          jobs=1
+          if [ "${{ github.ref_name }}" = "experiment/composable-loadouts" ]; then jobs="$AE_BUILD_JOBS"; fi
+          ctest --test-dir build-tests --parallel "$jobs" --output-on-failure
       - name: Probe real Snow Crows markup (optional, no retained source)
-        if: (github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]')
+        if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true
         run: python3 tools/probe_snowcrows.py build-tests/ae_imports
-      - name: Exercise untrusted parsers under ASan and UBSan
+      - name: Compile and link untrusted parser sanitizer executable
+        if: steps.runtime_impact.outputs.required != 'false'
+        env:
+          AE_PROFILE_WORKLOAD: sanitizer
         run: |
+          compile() {
+            if [ "$AE_PROFILE_COMPILE" = true ]; then
+              python3 "$GITHUB_WORKSPACE/tools/build_metrics.py" compile ccache "$@"
+            else
+              ccache "$@"
+            fi
+          }
           flags="-std=c++17 -O1 -g -fno-omit-frame-pointer -fno-pie -fsanitize=address,undefined -fno-sanitize-recover=all -Ilib"
           # Cache compilation units, not the linked executable or test result.
-          ccache g++ $flags -c tests/untrusted_fuzz.cpp -o build-tests/untrusted_fuzz.o
-          ccache g++ $flags -c src/ChatLink.cpp -o build-tests/untrusted_ChatLink.o
+          compile g++ $flags -c tests/untrusted_fuzz.cpp -o build-tests/untrusted_fuzz.o
+          compile g++ $flags -c src/ChatLink.cpp -o build-tests/untrusted_ChatLink.o
           g++ -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all build-tests/untrusted_fuzz.o build-tests/untrusted_ChatLink.o -o build-tests/untrusted-fuzz
-          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build-tests/untrusted-fuzz
+      - name: Report sanitizer compiler cache statistics
+        id: sanitizer_cache_stats
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: python3 tools/build_metrics.py snapshot sanitizer
+      - name: Exercise untrusted parsers under ASan and UBSan
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build-tests/untrusted-fuzz
       - name: Run reproducible SQLite benchmark
+        if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/benchmark_sqlite.py --output sqlite-benchmark.json
-      - name: Report native test and sanitizer compiler cache statistics
+      - name: Save native compiler cache
+        if: steps.runtime_impact.outputs.required != 'false' && (steps.native_cache_stats.outputs.save != 'false' || steps.sanitizer_cache_stats.outputs.save != 'false')
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: /tmp/alter-ego-ccache-native
+          key: ae-ccache-v2-native-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Select independent Windows compiler cache
+        id: select_ucrt_cache
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
-          ccache --show-stats
-          ccache --zero-stats
+          echo "CCACHE_DIR=/tmp/alter-ego-ccache-ucrt" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
+      - name: Restore ucrt compiler cache
+        if: steps.runtime_impact.outputs.required != 'false'
+        uses: actions/cache/restore@v5
+        with:
+          path: /tmp/alter-ego-ccache-ucrt
+          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-
+      - name: Initialize Windows compiler cache statistics
+        if: steps.runtime_impact.outputs.required != 'false'
+        run: ccache --zero-stats
       - name: Configure Windows release build
+        if: steps.runtime_impact.outputs.required != 'false'
+        env:
+          AE_PROFILE_WORKLOAD: ucrt
         run: |
-          cmake -S . -B build -DAE_WIKI_STATE="$PWD/.wiki-reference-state/rotations.json" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
+          launcher=ccache
+          if [ "$AE_PROFILE_COMPILE" = true ]; then
+            launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
+          fi
+          cmake -S . -B build -DAE_WIKI_STATE="$PWD/.wiki-reference-state/rotations.json" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
+      - name: Probe restored ucrt cache identity
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_metrics.py cache-identity ucrt build
       - name: Compile Windows DLL
+        if: steps.runtime_impact.outputs.required != 'false'
+        env:
+          AE_PROFILE_WORKLOAD: ucrt
         run: cmake --build build --parallel "$AE_BUILD_JOBS"
+      - name: Profile ucrt compiler dependency relationships
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_COMPILE == 'true'
+        run: python3 tools/build_metrics.py dependencies ucrt build
       - name: Verify embedded fixed UI assets
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           python3 tools/verify_embedded_icons.py build/AlterEgo.dll
           test -s build/embedded_icons.rc
@@ -302,8 +434,10 @@ jobs:
           test "$(grep -c '^AE_15' build/embedded_icons.rc)" -ge 27
           test "$(grep -c '^AE_20' build/embedded_icons.rc)" -ge 27
       - name: Verify embedded Windows build version
+        if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/verify_build_version.py build/AlterEgo.dll
       - name: Verify Windows x64 UCRT DLL
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           test -s build/AlterEgo.dll
           file build/AlterEgo.dll
@@ -314,9 +448,11 @@ jobs:
             exit 1
           fi
       - name: Report Windows compiler cache statistics
-        if: always()
-        run: ccache --show-stats
+        id: ucrt_cache_stats
+        if: always() && steps.select_ucrt_cache.outcome == 'success'
+        run: python3 tools/build_metrics.py snapshot ucrt
       - name: Verify distribution notices
+        if: steps.runtime_impact.outputs.required != 'false'
         run: |
           test -s LICENSE
           test -s THIRD_PARTY_NOTICES.txt
@@ -325,6 +461,7 @@ jobs:
           test ! -e assets/OFL.txt
           test ! -e src/AlterEgoResources.rc.in
       - name: Upload DLL
+        if: steps.runtime_impact.outputs.required != 'false'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-UCRT-Windows-x64
@@ -337,9 +474,29 @@ jobs:
             THIRD_PARTY_NOTICES.txt
           include-hidden-files: true
           if-no-files-found: error
-      - name: Save compiler cache
+      - name: Save ucrt compiler cache
+        if: steps.runtime_impact.outputs.required != 'false' && steps.ucrt_cache_stats.outputs.save != 'false'
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
-          path: /tmp/alter-ego-ccache
-          key: ae-ccache-v1-${{ runner.os }}-${{ runner.arch }}-trixie-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/alter-ego-ccache-ucrt
+          key: ae-ccache-v2-ucrt-${{ runner.os }}-${{ runner.arch }}-trixie-${{ inputs.stock_toolchain && 'stock' || 'container' }}-${{ hashFiles('.github/ci/Dockerfile.ucrt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Measure disposable native object rebuild scenarios
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_scenarios.py native
+      - name: Measure disposable ucrt object rebuild scenarios
+        if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
+        run: python3 tools/build_scenarios.py ucrt
+      - name: Measure paired UCRT decomposition boundaries
+        if: steps.runtime_impact.outputs.required != 'false' && contains(github.event.head_commit.message, '[build-decomposition:')
+        env:
+          AE_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: python3 tools/build_decomposition_metrics.py --from-commit-marker
+      - name: Upload bounded build measurements
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Build-Metrics-Runtime
+          path: build-metrics/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,9 +1,11 @@
 #pragma once
 #include "ReferenceMetadataCache.h"
-#include "NativeInventoryCore.h"
+#include "PublicItemFields.h"
 
 namespace AlterEgo::Cache {
 enum class ItemDataset { Details, Aliases };
+// Seed observations are not evidence of a successful local retrieval.
+using ItemWriteOrigin=ObservationWriteOrigin;
 using ItemRequestStamps = std::map<uint32_t,int64_t>;
 // Hold only across durable commit and live adoption, never across HTTP.
 inline std::mutex& ItemPublicationMutex(){static std::mutex mutex;return mutex;}
@@ -32,7 +34,7 @@ inline bool ItemSnapshotExists(Database::Connection& db,ItemDataset d,int64_t* s
 }
 inline void StoreItemSnapshot(Database::Connection& db,ItemDataset d,const ReferenceJson& data,int64_t stamp,
                               const ItemRequestStamps* requestStamps=nullptr,
-                              ReferenceJson* accepted=nullptr) {
+                              ReferenceJson* accepted=nullptr,ItemWriteOrigin origin=ItemWriteOrigin::Live) {
     if(d==ItemDataset::Details) {
         if(!data.is_array()||data.empty())throw std::runtime_error("Invalid item detail snapshot");
         auto q=db.Prepare(R"SQL(
@@ -70,7 +72,7 @@ RETURNING id,name
                 if(q.Step())throw std::runtime_error("Unexpected duplicate item result");
             }
             q.Reset();
-            PublicRetry::Clear(clearRetry,"items",id,verified);
+            if(origin==ItemWriteOrigin::Live)PublicRetry::Clear(clearRetry,"items",id,verified);
             // Binding metadata has its own watermark: an older response may
             // fill previously absent flags but cannot regress verified flags.
             if(verified>0&&row.contains("flags")){

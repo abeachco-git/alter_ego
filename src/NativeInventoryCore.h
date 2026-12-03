@@ -16,9 +16,9 @@
 #include "SkinSearchCore.h"
 #include "RefreshPolicy.h"
 #include "PrivateObservationCore.h"
+#include "PublicItemFields.h"
 
 namespace AlterEgo::NativeInventory {
-using Json=nlohmann::json;
 enum class Binding { Unknown, Unbound, Account, Character };
 enum class Access { Unknown, Available, Transferable, Restricted };
 struct Slot {
@@ -124,12 +124,6 @@ inline bool LocationLess(const Slot& a,const Slot& b){
     if(pa.has_value()!=pb.has_value())return pa.has_value();
     if(pa&&pb&&*pa!=*pb)return *pa<*pb;
     return a.position<b.position;
-}
-inline uint32_t ItemId(const Json& j) {
-    if(!j.is_number_integer()) throw std::runtime_error("Invalid item ID");
-    const auto n=j.get<int64_t>();
-    if(n<=0||n>4294967295LL)throw std::runtime_error("Invalid item ID");
-    return static_cast<uint32_t>(n);
 }
 inline Binding ParseBinding(const Json& j,bool reportsBinding) {
     if(j.contains("binding")) {
@@ -380,16 +374,6 @@ inline int64_t FreshSeconds(const std::string& scope){
 }
 inline bool Due(const std::string& scope,int64_t attempted,int64_t success,int64_t now){
     return RefreshEngine::TimedEligibility(success,attempted,now,FreshSeconds(scope)).due;
-}
-struct ItemFlags {bool known=false,accountBound=false,soulbound=false,bindOnUse=false;};
-inline ItemFlags ParseFlags(const Json& flags){
-    if(!flags.is_array())throw std::runtime_error("Invalid flags");
-    ItemFlags f;f.known=true;
-    for(const auto& v:flags){auto s=v.get<std::string>();
-        if(s=="AccountBound")f.accountBound=true;
-        if(s=="SoulbindOnAcquire"||s=="SoulBindOnAcquire")f.soulbound=true;
-        if(s=="AccountBindOnUse"||s=="SoulBindOnUse"||s=="SoulbindOnUse")f.bindOnUse=true;
-    }return f;
 }
 inline bool UsableLoose(const Slot& s,const std::string& account,const std::string& character,
                        const ItemFlags& f,bool fresh,int64_t requestedStat=-1){

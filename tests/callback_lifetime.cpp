@@ -1,5 +1,6 @@
 #include "BoundedWait.h"
 #include "../src/CallbackLifetime.h"
+#include "../src/BackgroundWorkers.h"
 #include "../src/UiCallbackInbox.h"
 #include <cassert>
 #include <future>
@@ -32,6 +33,38 @@ int case_callback_lifetime(int,char**) {
     { Gate::Lease lease(gate); assert(lease); }
     gate.Close();
     gate.Drain();
+    // Model a UI callback that has already crossed its final stop check
+    // and is inside a host shortcut transition when shutdown begins.
+    // New demand is rejected immediately; the host cleanup must follow
+    // callback drainage so a late registration cannot survive retirement.
+    {
+        Gate ui;
+        AlterEgo::Background::WorkerGroup jobs;
+        ui.Open();assert(jobs.Open());
+        std::promise<void> transitioning,finishTransition;
+        auto finish=finishTransition.get_future();
+        bool registered=false;
+        std::thread render([&]{
+            Gate::Lease lease(ui);assert(lease&&!jobs.Stopping());
+            transitioning.set_value();
+            TestSupport::WaitReady(finish);
+            registered=true; // in-progress host call completes
+            assert(!jobs.Launch([]{assert(false);}));
+        });
+        TestSupport::WaitReady(transitioning.get_future());
+        jobs.RequestStop();ui.Close();
+        assert(!Gate::Lease(ui));
+        auto retired=std::async(std::launch::async,[&]{
+            ui.Drain();
+            assert(registered);
+            registered=false; // final host removal, after the callback
+            jobs.JoinAll();
+        });
+        assert(retired.wait_for(std::chrono::milliseconds(10))==std::future_status::timeout);
+        finishTransition.set_value();render.join();
+        TestSupport::WaitReady(retired);retired.get();
+        assert(!registered&&jobs.Stopping()&&jobs.ActiveCount()==0);
+    }
     // Concurrent producers publish owned values; no callback executes UI work.
     AlterEgo::Callbacks::UiInbox<unsigned,256> inbox;
     AlterEgo::Callbacks::UiToggles toggles;

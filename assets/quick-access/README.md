@@ -1,0 +1,2 @@
+# Alternative shortcut artwork
+`split-mask.svg` and `split-mask.png` are retained as an unused alternate primary icon. Original Alter Ego name and original primary icon remain active. The 32×32 PNG is the two-tone mask concept, with transparent background, ivory #DAD9B2 and dark olive #343222; the SVG retains the editable geometry. No runtime selection or asset loading is added for this alternative.

@@ -107,15 +107,22 @@ inline void Project(Record& r){
             const auto& slot=skill.slot;
             if(slot.size()!=8||slot.compare(0,7,"Weapon_")!=0||slot[7]<'1'||slot[7]>'5')continue;
             const int index=slot[7]-'1';hasSlot=true;
-            auto put=[&](uint32_t& projected,const std::string& attunement,const std::string& offhand){
-                if(projected&&projected!=skill.id)r.ambiguousWeaponSlots.emplace(name,attunement,offhand,index);
-                projected=skill.id;
-            };
-            if(!skill.attunement.empty())put(d.attunement_skills[skill.attunement][index],skill.attunement,{});
-            else if(!skill.offhand.empty()&&index==2)put(d.dual_wield[skill.offhand],{},skill.offhand);
-            else put(d.skills[index],{},{});
+            d.slot_candidates[{skill.attunement,skill.offhand,index}].insert(skill.id);
         }
         if(!hasSlot)throw std::runtime_error("Missing weapon slots");
+        // Build compatibility projections only after collecting the complete
+        // candidate groups. Source order and exact duplicates cannot select a
+        // winner. Never erase a qualifier to fit a legacy scalar.
+        for(const auto& [key,ids]:d.slot_candidates){
+            const auto& [attunement,offhand,index]=key;
+            const auto resolved=ResolveExactWeaponSlot(d.slot_candidates,key);
+            if(resolved.evidence==WeaponSlotEvidence::Ambiguous)
+                r.ambiguousWeaponSlots.emplace(name,attunement,offhand,index);
+            const auto id=resolved.UniqueId();
+            if(!attunement.empty()&&offhand.empty())d.attunement_skills[attunement][index]=id;
+            else if(attunement.empty()&&!offhand.empty()&&index==2)d.dual_wield[offhand]=id;
+            else if(attunement.empty()&&offhand.empty())d.skills[index]=id;
+        }
         r.weapons.emplace(name,std::move(d));
     }
 }
@@ -209,7 +216,7 @@ inline Json ReadExtras(Database::Connection& db,const std::string& id){
     return ExtraFields(out);
 }
 // Call within the cache transaction. Existing snapshots survive any failure.
-inline void Store(Database::Connection& db,const Record& record,int64_t stamp){
+inline void Store(Database::Connection& db,const Record& record,int64_t stamp,Cache::ObservationWriteOrigin origin=Cache::ObservationWriteOrigin::Live){
     auto r=record;Project(r);
     if(stamp<=0||stamp<ReadStamps(db,r.id).success)throw std::runtime_error("Older profession snapshot");
     // Replace the mandatory projection without cascading away independently
@@ -234,8 +241,10 @@ inline void Store(Database::Connection& db,const Record& record,int64_t stamp){
     }
     StoreExtras(db,r,stamp);
     PublicCatalog::Mark(db,Key(r.id),stamp);
-    auto clearAttempt=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");
-    clearAttempt.Bind(1,Key(r.id)+"_attempt");clearAttempt.Execute();
+    if(origin==Cache::ObservationWriteOrigin::Live){
+        auto clearAttempt=db.Prepare("DELETE FROM reference_freshness WHERE dataset=?");
+        clearAttempt.Bind(1,Key(r.id)+"_attempt");clearAttempt.Execute();
+    }
 }
 inline std::optional<Record> Read(Database::Connection& db,const std::string& id){
     auto p=db.Prepare("SELECT code,name,icon,icon_big,schema_version FROM public_professions WHERE id=?");p.Bind(1,id);

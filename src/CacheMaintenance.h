@@ -2,6 +2,7 @@
 // Startup-only cache maintenance. No live invalidation, API calls or durable
 // database writes. Archive known cache sources before ordinary cache loading.
 #include "CacheDatabase.h"
+#include "CachePathGuard.h"
 #include <array>
 #include <algorithm>
 
@@ -32,21 +33,6 @@ inline bool MaintenancePending(const std::string& root) {
     if(root.empty())return false;
     std::error_code ec;
     return std::filesystem::exists(Paths(root).CacheMaintenanceRequest(),ec);
-}
-// Reject redirected ancestors before moving a classified path. The root itself
-// may be installed via a link; resolve it once and confine operations below it.
-inline void CheckMaintenancePath(const std::filesystem::path& base,const std::filesystem::path& relative) {
-    namespace fs=std::filesystem;
-    auto current=base;
-    for(const auto& part:relative) {
-        if(part==".."||part=="."||part.empty()||part.has_root_path())
-            throw std::runtime_error("Invalid maintenance path");
-        current/=part;
-        const auto status=fs::symlink_status(current);
-        if(fs::is_symlink(status))throw std::runtime_error("Redirected cache path; no maintenance performed there");
-        if(!fs::exists(status))break;
-        if(fs::canonical(current)!=current)throw std::runtime_error("Redirected cache path");
-    }
 }
 inline bool ScheduleMaintenance(const std::string& root,CacheOperation op,std::string& error) {
     namespace fs=std::filesystem;
@@ -157,13 +143,13 @@ inline void InvalidateAccountDatabase(const fs::path& path,CacheOperation op){
                 "DELETE FROM cache_character_identity_state; DELETE FROM private_observation_snapshots WHERE character<>'';"
                 "DELETE FROM activity_scopes WHERE character<>'';");break;
     case CacheOperation::Inventory:
-        // Retain the roster, independent character projections and public catalogs.
-        db.Exec("DELETE FROM native_inventory_scopes WHERE scope<>'Roster'; DELETE FROM native_wallet;"
+        // Retain the roster, account profile, independent character projections and public catalogs.
+        db.Exec("DELETE FROM native_inventory_scopes WHERE scope NOT IN ('Roster','Account profile'); DELETE FROM native_wallet;"
                 "DELETE FROM native_guild_access; DELETE FROM native_guilds;"
                 "DELETE FROM activity_scopes WHERE scope IN ('Bags','Equipment','Bank','Shared inventory','Materials','Legendary Armory');"
                 "DELETE FROM private_observation_snapshots WHERE field IN ('equipment_physical','equipment_physical_summary','bags_discovery');");break;
     case CacheOperation::AccountProgress:
-        db.Exec("DELETE FROM achievement_snapshots; DELETE FROM verified_achievement_snapshots; DELETE FROM ownership_snapshots; DELETE FROM clears_snapshots; DELETE FROM vault_snapshots; DELETE FROM private_observation_snapshots WHERE character='';");break;
+        db.Exec("DELETE FROM achievement_snapshots; DELETE FROM verified_achievement_snapshots; DELETE FROM ownership_snapshots; DELETE FROM clears_snapshots; DELETE FROM vault_snapshots; DELETE FROM private_observation_snapshots WHERE character=''; DELETE FROM native_inventory_scopes WHERE scope='Account profile';");break;
     default:throw std::runtime_error("Invalid private cache operation");
     }
     db.Verify();tx.Commit();

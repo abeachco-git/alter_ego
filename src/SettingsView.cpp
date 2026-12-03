@@ -1,0 +1,470 @@
+#include <windows.h>
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <mutex>
+#include "BackgroundWorkers.h"
+#include "SettingsView.h"
+#include "AddonShared.h"
+#include "UIControls.h"
+#include "GW2API.h"
+#include "NativeAccounts.h"
+#include "AutoRefreshPolicy.h"
+#include "CharacterActivity.h"
+#include "RefreshEngine.h"
+#include "Commerce.h"
+#include "SkinCache.h"
+#include "PublicCatalog.h"
+#include "WikiEventRuntime.h"
+#include "BuildInfo.h"
+#include "CacheDiagnostics.h"
+#include "CacheMaintenance.h"
+#include "ApiActivity.h"
+#include "ArenaNetTransport.h"
+#include "HttpClient.h"
+
+namespace AlterEgo::SettingsView {
+// List *.ttf filenames in <data>/fonts (created if missing). Returns bare filenames.
+static std::vector<std::string> ScanFontFolder(const std::string& outDir) {
+    std::error_code ec; std::filesystem::create_directories(outDir, ec);
+    std::vector<std::string> out;
+    for (std::filesystem::directory_iterator it(outDir,ec),end;!ec&&it!=end;it.increment(ec)) {
+        const auto& e=*it;
+        std::error_code typeError;if (!e.is_regular_file(typeError)) continue;
+        std::string name = e.path().filename().string();
+        std::string lower = name;
+        for (auto& ch : lower) ch = (char)tolower((unsigned char)ch);
+        if (lower.size() > 4 && lower.substr(lower.size() - 4) == ".ttf")
+            out.push_back(name);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+static void RenderStorageDiagnostics(const StorageContext& storage) {
+    using namespace AlterEgo;
+    static Storage::CacheDiagnostics snapshot;
+    static bool inspected=false;
+    if (RenderActionButton("Inspect Storage##ae_cache_diagnostics")) {
+        snapshot=Storage::InspectStorage(GW2API::GetDataDirectory());
+        inspected=true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        UI::TooltipText("Inspect Storage",
+            "Inspect local storage without making API requests. Saved Loadouts and preferences are separate from rebuildable cache data.");
+        ImGui::EndTooltip();
+    }
+    if(storage.result.attempted)
+        ImGui::TextWrapped("%s",storage.result.message.c_str());
+    if(!storage.message.empty())
+        ImGui::TextWrapped("%s",storage.message.c_str());
+    if(storage.pending) {
+        ImGui::TextDisabled("Cache maintenance scheduled for next addon startup.");
+    } else {
+        static int selected=0;
+        const char* labels[]={"Rebuild all cache (quarantine)","Clear downloaded artwork",
+            "Rebuild characters","Rebuild account progress","Rebuild achievement catalog",
+            "Rebuild public catalogs","Rebuild inventory, wallet and guild bank","Rebuild Trading Post prices"};
+        const char* rebuildLabel="Rebuild##ae_cache_operation";
+        const float avail=std::max(1.0f,ImGui::GetContentRegionAvail().x);
+        const float reserve=UI::CompactButtonWidth(rebuildLabel)+ImGui::GetStyle().ItemSpacing.x;
+        const bool sameRow=avail>=reserve+ImGui::GetFontSize()*6.0f;
+        ImVec2 pad=ImGui::GetStyle().FramePadding;
+        pad.y=std::max(pad.y,(UI::ActionButtonHeight()-ImGui::GetFontSize())*0.5f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,pad);
+        const bool comboOpen=UI::BeginCombo("##ae_cache_operation",labels[selected],0,
+            sameRow?avail-reserve:avail);
+        ImGui::PopStyleVar();
+        if(comboOpen) {
+            for(size_t i=0;i<Storage::kCacheOperations.size();++i)
+                if(UI::SelectableOption(labels[i],selected==static_cast<int>(i)))selected=static_cast<int>(i);
+            ImGui::EndCombo();
+        }
+        if(sameRow)ImGui::SameLine();
+        if(RenderActionButton(rebuildLabel))
+            ImGui::OpenPopup("Confirm cache maintenance##ae_cache_confirm");
+        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Rebuild the selected cache at next addon startup.");
+        if(UI::BeginConfirmationModal("Confirm cache maintenance##ae_cache_confirm","Schedule")) {
+            ImGui::Text("%s",labels[selected]);
+            ImGui::TextWrapped("Runs at next addon startup, before cache readers and workers. Saved library, settings, pins, login history and backups are untouched.");
+            ImGui::TextWrapped("Moved files are quarantined, not deleted. Missing data is rebuilt by normal refreshes.");
+            const auto action=UI::ConfirmCancel("cache_maintenance",true,"Schedule");
+            if(action==UI::EditAction::Save) {
+                storage.scheduleMaintenance(Storage::kCacheOperations[static_cast<size_t>(selected)]);
+                ImGui::CloseCurrentPopup();
+            }
+            if(action==UI::EditAction::Cancel)ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+    if(!inspected)return;
+    auto database=[](const char* label,const Storage::DatabaseDiagnostic& info) {
+        ImGui::Text("%s: %.2f MiB | schema %lld",label,
+            static_cast<double>(info.bytes)/(1024.0*1024.0),static_cast<long long>(info.schema));
+        ImGui::TextWrapped("%s",info.status.c_str());
+    };
+    database("Saved library",snapshot.library);
+    database("Account registry",snapshot.accounts);
+    database("Settings",snapshot.settings);
+    database("Public reference cache",snapshot.publicCache);
+    database("Private account cache",snapshot.accountCache);
+    database("Trading Post cache",snapshot.market);
+    ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",
+        static_cast<double>(snapshot.durableFileBytes)/(1024.0*1024.0),snapshot.durableFilesComplete?"":" (partial)");
+    ImGui::Text("Migration, recovery and other backups: %.2f MiB%s",
+        static_cast<double>(snapshot.backupBytes)/(1024.0*1024.0),snapshot.backupsComplete?"":" (partial)");
+    ImGui::Text("Downloaded artwork: %.2f MiB%s",
+        static_cast<double>(snapshot.artworkBytes)/(1024.0*1024.0),
+        snapshot.artworkComplete?"":" (partial)");
+    if(ImGui::TreeNode("Dataset details##ae_cache_datasets")) {
+        for(const auto& data:snapshot.datasets) {
+            ImGui::Text("%s: %lld",data.label.c_str(),static_cast<long long>(data.records));
+            if(data.refreshedAt>0) {
+                const auto age=std::max<int64_t>(0,snapshot.inspectedAt-data.refreshedAt);
+                ImGui::SameLine();
+                if(age<3600)ImGui::TextDisabled("%lldm ago",static_cast<long long>(age/60));
+                else if(age<86400)ImGui::TextDisabled("%lldh ago",static_cast<long long>(age/3600));
+                else ImGui::TextDisabled("%lldd ago",static_cast<long long>(age/86400));
+            }
+        }
+        ImGui::TreePop();
+    }
+    ImGui::TextDisabled("Snapshot as of last inspection; counts cover all cached accounts.");
+    ImGui::TextDisabled("Quarantined files remain under backups/cache-quarantine until removed manually.");
+}
+
+static void RenderApiActivity(){
+        using namespace ApiActivity;
+        static Snapshot activity;
+        static int64_t sampled=-1;
+        static size_t apiWaiting=0,wikiWaiting=0;
+        const auto now=Now();
+        if(sampled!=now){
+            activity=Session().Read(now);sampled=now;
+            apiWaiting=ArenaNet::Waiting();wikiWaiting=Skinventory::HttpClient::WikiWaiting();
+        }
+        const char* sources[]={"ArenaNet API","Wiki","ArenaNet artwork"};
+        for(size_t source=0;source<SourceCount;++source){
+            Totals totals;
+            for(size_t i=0;i<Count;++i)if(Source(static_cast<Endpoint>(i))==source){
+                const auto& t=activity.endpoints[i];
+                totals.started+=t.started;totals.success+=t.success;totals.failed+=t.failed;
+                totals.limited+=t.limited;totals.active+=t.active;totals.cancelled+=t.cancelled;
+            }
+            ImGui::Text("%s: %llu / %llu / %llu",sources[source],
+                (unsigned long long)activity.last10[source],(unsigned long long)activity.last60[source],
+                (unsigned long long)totals.started);
+            ImGui::TextWrapped("  OK %llu | failed %llu (429: %llu) | cancelled %llu | active %llu | waiting %llu | peak %llu/s",
+                (unsigned long long)totals.success,(unsigned long long)totals.failed,
+                (unsigned long long)totals.limited,(unsigned long long)totals.cancelled,(unsigned long long)totals.active,
+                (unsigned long long)(source==0?apiWaiting:source==1?wikiWaiting:0),(unsigned long long)activity.peak[source]);
+            const auto& reasons=activity.reasons[source];
+            ImGui::TextDisabled("  Manual %llu | objective %llu | visible %llu | background %llu | other %llu",
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Manual)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Objective)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Visible)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Background)],
+                (unsigned long long)reasons[static_cast<size_t>(Reason::Unclassified)]);
+        }
+        ImGui::TextDisabled("Requests: last 10 min / hour / session");
+        ImGui::Text("Achievement broker: %llu cache hits, %llu coalesced",
+            (unsigned long long)activity.sharedHits,(unsigned long long)activity.sharedCoalesced);
+        ImGui::TextWrapped("Metadata IDs: %llu claimed (%llu manual), %llu coalesced, %llu cooldown suppressed",
+            (unsigned long long)activity.metadataOwned,(unsigned long long)activity.metadataManual,
+            (unsigned long long)activity.metadataCoalesced,(unsigned long long)activity.metadataCooldown);
+        if(ImGui::TreeNode("Endpoint groups##ae_api_endpoints")){
+            for(size_t i=0;i<Count;++i){
+                const auto& t=activity.endpoints[i];if(!t.started)continue;
+                ImGui::TextWrapped("%s: %llu requests, %llu OK, %llu failed (%llu 429), %llu cancelled",
+                    Labels[i],(unsigned long long)t.started,(unsigned long long)t.success,
+                    (unsigned long long)t.failed,(unsigned long long)t.limited,(unsigned long long)t.cancelled);
+            }
+            ImGui::TreePop();
+        }
+        ImGui::TextDisabled("Local session only; HTTP success is not dataset validation.");
+}
+
+namespace {
+std::mutex fontListMutex;
+std::vector<std::string> fontList;
+bool fontListReady=false,fontListPending=false;
+bool FontListReady(){std::lock_guard<std::mutex> lock(fontListMutex);return fontListReady;}
+std::vector<std::string> ReadFontList(){std::lock_guard<std::mutex> lock(fontListMutex);return fontList;}
+void RequestFontList(const std::string& path){
+    {std::lock_guard<std::mutex> lock(fontListMutex);if(fontListPending)return;fontListPending=true;}
+    Background::Workers().Launch([path]{
+        auto result=ScanFontFolder(path);
+        std::lock_guard<std::mutex> lock(fontListMutex);
+        fontList=std::move(result);fontListReady=true;fontListPending=false;
+    },[]{std::lock_guard<std::mutex> lock(fontListMutex);fontListPending=false;});
+}
+bool Section(const char* label,bool& open){
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text,UI::SectionGold);
+    if(UI::DisclosureHeading(label,open,label))open=!open;
+    ImGui::PopStyleColor();
+    if(open)ImGui::Indent();
+    return open;
+}
+}
+void Render(const Context& view) {
+    static bool accountsOpen=!NativeAccounts::HasLinkedAccounts(),generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
+    static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false;
+    ImGui::TextDisabled("%s | %s",BuildInfo::Channel(),BuildInfo::FileVersion());
+    if(const auto* warning=view.storage.activityWarning())ImGui::TextWrapped("%s",warning);
+    if(view.storage.pending)ImGui::TextWrapped("Cache maintenance scheduled for restart.");
+    if((!maintenanceOpen||!storageOpen)&&view.storage.result.attempted)ImGui::TextWrapped("%s",view.storage.result.message.c_str());
+    if((!maintenanceOpen||!storageOpen)&&!view.storage.message.empty())ImGui::TextWrapped("%s",view.storage.message.c_str());
+    if(Section("Accounts",accountsOpen)){NativeAccounts::RenderOptions();ImGui::Unindent();}
+    if(Section("General",generalOpen)){
+    ImGui::TextDisabled("Quick Access");
+    if (ImGui::Checkbox("Alter Ego icon", &view.showQuickAccess)) {
+        view.setQuickAccess(view.showQuickAccess);
+        view.savePreferences();
+    }
+    if(ImGui::IsItemHovered())UI::Hint("Toggle the main window.");
+    if(ImGui::Checkbox("Loadout mismatch indicator",&view.loadoutAlertEnabled)){
+        view.setQuickAccess(view.showQuickAccess);view.savePreferences();
+    }
+    if(ImGui::IsItemHovered())UI::Hint("Show a persistent alert for verified active-character differences. While enabled and the main icon is shown, Characters automatic refresh keeps the active character current even when the main window is closed.");
+    if(ImGui::Checkbox("Inventory icon",&view.showInventoryQuickAccess)){
+        view.setInventoryQuickAccess(view.showInventoryQuickAccess);view.savePreferences();
+    }
+    if(ImGui::IsItemHovered())UI::Hint("Open Inventory and focus search.");
+    ImGui::Spacing();
+    {
+        using AlterEgo::FastLoadUI::Mode;
+        const char* labels[]={"Off","On","Confirm first"};
+        const Mode modes[]={Mode::Disabled,Mode::Enabled,Mode::Confirm};
+        const int selected=view.fastLoadMode==Mode::Disabled?0:view.fastLoadMode==Mode::Confirm?2:1;
+        const float fieldWidth=UI::SettingField("Fast Load");
+        const bool comboOpen=UI::BeginCombo("##ae_fast_load_mode",labels[selected],0,fieldWidth);
+        if(ImGui::IsItemHovered())UI::Hint("Controls load actions only; character location sampling remains available.");
+        if(comboOpen){
+            for(int i=0;i<3;++i)if(AlterEgo::UI::SelectableOption(labels[i],selected==i)&&i!=selected){
+                view.fastLoadMode=modes[i];view.cancelFastLoad();view.savePreferences();
+            }
+            ImGui::EndCombo();
+        }
+    }
+    ImGui::Spacing();
+    if (ImGui::Checkbox("Warn about outdated builds##ae_warn_spec",
+                        &view.warnStaleSpecialization))
+        view.savePreferences();
+    if(ImGui::IsItemHovered())UI::Hint("Warn when live specialization differs from the retrieved build.");
+    ImGui::Spacing();
+    if (ImGui::Checkbox("Detect build links in chat", &view.chatBuildDetection)) {
+        view.syncChatDetection(view.chatBuildDetection);
+        view.savePreferences();
+    }
+    if(ImGui::IsItemHovered())UI::Hint("Requires Events: Chat from Nexus.");
+    if (view.chatBuildDetection) {
+        ImGui::Indent(16.0f);
+        if (RenderActionButton("Reset notification position")) {
+            view.resetToastPosition();
+            view.savePreferences();
+        }
+        ImGui::Unindent(16.0f);
+    }
+
+    ImGui::Unindent();}
+    if(Section("Appearance",appearanceOpen)){
+    ImGui::SetNextItemWidth(UI::SettingField("Window transparency"));
+    ImGui::SliderInt("##ae_window_transparency", &AlterEgo::UI::WindowTransparencyPercent,
+        0, AlterEgo::UI::MaxWindowTransparency, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    const bool transparencyEdited=ImGui::IsItemDeactivatedAfterEdit();
+    if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Additional background transparency. Text, controls, tooltips and popups retain their theme opacity.");
+    UI::SameLineIfActionFits("Reset");
+    if(AlterEgo::UI::Button("Reset##ae_window_transparency",ImVec2(0,0),AlterEgo::UI::ButtonRole::Compact)){
+        AlterEgo::UI::WindowTransparencyPercent=0;
+        view.savePreferences();
+    }else if(transparencyEdited)view.savePreferences();
+    ImGui::Spacing();
+    const std::string fontsDir=GW2API::GetDataDirectory()+"/fonts";
+    static bool requestedFonts=false;
+    if(!requestedFonts){RequestFontList(fontsDir);requestedFonts=true;}
+    const auto ttfs=ReadFontList();
+
+    // Current selection label.
+    std::string current;
+    if (view.font.face == AlterEgo::Font::Face::NexusDefault) current = "Nexus default";
+    else {
+        current = view.font.customPath;
+        auto slash = current.find_last_of("/\\");
+        if (slash != std::string::npos) current = current.substr(slash + 1);
+    }
+
+    const float fontWidth=UI::SettingField("Font");
+    if (AlterEgo::UI::BeginCombo("##fontface", current.c_str(),0,fontWidth)) {
+        if (UI::SelectableOption("Nexus default", view.font.face == AlterEgo::Font::Face::NexusDefault)) {
+            view.font.face = AlterEgo::Font::Face::NexusDefault;
+            view.font.customPath.clear();
+            view.savePreferences();
+        }
+        for (const auto& name : ttfs) {
+            std::string full = fontsDir + "/" + name;
+            bool sel = (view.font.face == AlterEgo::Font::Face::Custom && view.font.customPath == full);
+            if (UI::SelectableOption(name.c_str(), sel)) {
+                view.font.face = AlterEgo::Font::Face::Custom;
+                view.font.customPath = full;
+                view.savePreferences();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    UI::SameLineIfActionFits("Refresh fonts");
+    if(RenderActionButton("Refresh fonts"))RequestFontList(fontsDir);
+    if(ImGui::IsItemHovered())UI::Hint(fontsDir.c_str());
+    // Size slider only for TTF faces (the Nexus-default face is unscaled).
+    if (view.font.face != AlterEgo::Font::Face::NexusDefault) {
+        ImGui::SetNextItemWidth(UI::SettingField("Font size (px)"));
+        ImGui::SliderFloat("##ae_font_size", &view.font.px, 10.0f, 32.0f, "%.0f");
+        if (ImGui::IsItemDeactivatedAfterEdit()) view.savePreferences();
+    }
+
+    if(!FontListReady())ImGui::TextDisabled("Custom fonts not loaded.");
+
+    ImGui::Unindent();}
+    if(Section("Character List",charactersOpen)){
+    int layout=view.compactCharacterList?0:1;
+    const char* layouts[]={"Compact","Expanded"};
+    ImGui::SetNextItemWidth(UI::SettingField("Layout"));
+    if(UI::Combo("##ae_character_layout",&layout,layouts,2)){view.compactCharacterList=layout==0;view.savePreferences();}
+    ImGui::TextDisabled("Expanded columns");
+    ImGui::Indent(16.0f);
+    if (view.compactCharacterList) {
+        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.45f);
+    }
+    if (ImGui::Checkbox("Crafting icons", &view.showCraftingIcons)) {
+        view.savePreferences();
+    }
+    if (ImGui::Checkbox("Age", &view.showAge)) {
+        view.savePreferences();
+    }
+    if (ImGui::Checkbox("Playtime", &view.showPlaytime)) {
+        view.savePreferences();
+    }
+    if (ImGui::Checkbox("Last login", &view.showLastLogin)) {
+        view.savePreferences();
+    }
+    const char* birthdays[]={"Always","Within 7 days","Never"};
+    ImGui::SetNextItemWidth(UI::SettingField("Next birthday"));
+    if(UI::Combo("##ae_birthday_mode",&view.birthdayMode,birthdays,3))view.savePreferences();
+    if (view.compactCharacterList) {
+        ImGui::PopStyleVar();
+        ImGui::PopItemFlag();
+    }
+    ImGui::Unindent(16.0f);
+
+
+    ImGui::Unindent();}
+    if(Section("Data Refresh",refreshOpen)){
+    if (ImGui::Checkbox("Automatic refresh##ae_auto", &view.autoRefreshEnabled)) {
+        AlterEgo::AutoRefreshPolicy::SetEnabled(view.autoRefreshEnabled);
+        view.tickPublicCatalogs();
+        view.savePreferences();
+    }
+    ImGui::Indent(16.0f);
+    if (!view.autoRefreshEnabled) {
+        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
+    }
+    if (ImGui::Checkbox("Refresh on specialization change##ae_auto_spec", &view.autoRefreshOnSpecialization)){
+        AlterEgo::CharacterActivity::SpecSignal()=view.autoRefreshOnSpecialization;view.savePreferences();
+    }
+    int objectiveMinutes=AlterEgo::RefreshEngine::ObjectiveMinutes();
+    ImGui::SetNextItemWidth(UI::SettingField("Objective refresh (min)"));
+    if(ImGui::InputInt("##ae_objective_interval",&objectiveMinutes,1,5)){
+        AlterEgo::RefreshEngine::SetObjectiveMinutes(objectiveMinutes);view.savePreferences();
+    }
+    if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Pinned achievements, Clears and daily/weekly Wizard\'s Vault. General browsing and Special: 30 minutes.");
+    if (!view.autoRefreshEnabled) {
+        ImGui::PopStyleVar();
+        ImGui::PopItemFlag();
+    }
+    ImGui::Unindent(16.0f);
+    if(ImGui::TreeNode("Included datasets")){
+        using namespace AlterEgo::AutoRefreshPolicy;
+        ImGui::TextDisabled("Excluded datasets can still be refreshed manually.");
+        for(uint32_t i=0;i<static_cast<uint32_t>(Dataset::Count);++i){
+            const auto dataset=static_cast<Dataset>(i);
+            if(i==0||i==1||i==3||i==4||i==6){
+                ImGui::Spacing();ImGui::TextDisabled("%s",i==0?"Character data":i==1?"Account ownership and achievements":i==3?"Public catalogs":i==4?"Completion trackers":"Inventory");
+            }
+            bool included=Included(dataset);
+            if(ImGui::Checkbox(Labels[i],&included)){
+                SetIncluded(dataset,included);
+                if(dataset==Dataset::PublicCatalog)view.tickPublicCatalogs();
+                view.savePreferences();
+            }
+        }
+        ImGui::TreePop();
+    }
+    if(view.autoRefreshEnabled&&!AlterEgo::AutoRefreshPolicy::AccountAvailable())
+        ImGui::TextWrapped("Automatic refresh paused: link a usable API key.");
+    if(ImGui::TreeNode("Refresh policy")){
+        ImGui::TextWrapped("Active character and visible inventory: 10 min. Browsed characters: 30 min. Armory: 30 min. Trading Post: 60 min, selected item only.");
+        ImGui::TextWrapped("Manual refresh bypasses cooldown. Offline retry: 10 min. Public manual retrieval does not need an API key.");
+        ImGui::TextWrapped("ArenaNet may return cached equipment or builds.");
+        ImGui::TreePop();
+    }
+
+    ImGui::Unindent();}
+    if(Section("Maintenance & Diagnostics",maintenanceOpen)){
+    if(Section("Reference Catalogs",catalogsOpen)){
+    const auto publicData=PublicCatalog::Get();
+    const auto wikiTimers=WikiEvents::Get();
+    auto row=[&](const char* label,int64_t stamp,std::string status,auto action,std::string details={}){
+        ImGui::PushID(label);
+        ImGui::TextUnformatted(label);
+        UI::SameLineIfActionFits("Refresh");
+        if(RenderActionButton("Refresh"))action();
+        if(!details.empty())ImGui::TextDisabled("%s",details.c_str());
+        if(stamp>0)ImGui::TextDisabled("Updated %lldd ago",static_cast<long long>(std::max<int64_t>(0,PublicCatalog::Now()-stamp)/86400));
+        if(!status.empty())ImGui::TextWrapped("%s",status.c_str());
+        ImGui::PopID();
+    };
+    auto reference=[&](const char* label,const char* dataset,auto action){
+        const auto it=publicData->freshness.find(dataset);
+        row(label,it==publicData->freshness.end()?0:it->second.first,PublicCatalog::DatasetStatus(dataset),action);
+    };
+    row("Equipment upgrades",publicData->upgrades,Skinventory::Commerce::GetFetchStatus(),[]{Skinventory::Commerce::RefreshUpgradeCatalogAsync(true);},std::to_string(publicData->entries.size())+" entries");
+    reference("Item discovery","public_item_discovery",[]{Skinventory::Commerce::RefreshUpgradeCatalogAsync(true,true);});
+    reference("Skins","public_skins",[]{Skinventory::SkinCache::UpdateCacheAsync(true);});
+    reference("Item stats","public_stats",[]{GW2API::FetchAllItemStatsAsync(true);});
+    reference("Dyes","public_dyes",[]{GW2API::FetchDyeColorsAsync(true);});
+    reference("Ranger pets","public_pets",[]{PublicCatalog::RefreshPets(GW2API::GetDataDirectory(),true);});
+    reference("Revenant legends","public_legends",[]{PublicCatalog::RefreshLegends(GW2API::GetDataDirectory(),true);});
+    row("Professions",0,GW2API::ProfessionMetadataStatus(),[]{GW2API::RefreshProfessionMetadataAsync();});
+    row("Wizard's Vault",publicData->vault,PublicCatalog::VaultStatus(),[]{PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),true);},std::to_string(publicData->objectives.size())+" objectives");
+    row("Wiki event timers",wikiTimers->verified,WikiEvents::Status(),[]{WikiEvents::Refresh(GW2API::GetDataDirectory(),true);},std::to_string(wikiTimers->timers.size())+" phases ("+(wikiTimers->embedded?"embedded baseline":"runtime cache")+")");
+    if(!wikiTimers->complete)ImGui::TextWrapped("Latest observation partial; prior phases retained.");
+    if(RenderActionButton("Retry failed reference IDs"))GW2API::RetryFailedPublicMetadataAsync();
+    if(ImGui::IsItemHovered())UI::Hint("Retry failed item, skill, trait and specialization IDs (up to 200 per dataset).");
+    if(ImGui::TreeNode("Catalog refresh policy")){
+        ImGui::TextWrapped("Public catalogs: 7 days. Dyes: 30 days. Failed metadata retry: 24h.");
+        ImGui::TextWrapped("Wiki build assets: 24h. Runtime event timers: 30 days; retry: 24h.");
+        ImGui::TreePop();
+    }
+    ImGui::Unindent();
+    }
+
+        if(Section("Storage & Cache",storageOpen)){RenderStorageDiagnostics(view.storage);ImGui::Unindent();}
+        if(Section("API Activity",apiOpen)){RenderApiActivity();ImGui::Unindent();}
+        if(Section("Build Information",buildOpen)){
+
+        ImGui::Text("Product version: %s", AlterEgo::BuildInfo::ProductVersion());
+        ImGui::TextWrapped("Commit: %s", AlterEgo::BuildInfo::Commit());
+        ImGui::TextWrapped("CI build: %s | Attempt: %s | Run: %s",
+            AlterEgo::BuildInfo::RunNumber(), AlterEgo::BuildInfo::RunAttempt(), AlterEgo::BuildInfo::RunId());
+        ImGui::TextDisabled("CI values of 0 indicate a local build.");
+
+
+        ImGui::Unindent();}
+        ImGui::Unindent();
+    }
+}
+}

@@ -12,6 +12,8 @@ class SeedBuilder {
     Catalogs catalogs_;
     References references_;
     Json groups_;
+    bool geographyFinished_=false;
+    std::set<std::string> geographySeen_;
     Sha256 observations_;
     size_t count_=0;
     uintmax_t bytes_=0;
@@ -28,7 +30,19 @@ public:
             if(line.size()>MaxSeedDatabaseBytes-bytes_)throw std::runtime_error("Observation budget exceeded");
             bytes_+=line.size();observations_.Update(line.data(),line.size());
             if(!groups_.is_null())throw std::runtime_error("Unexpected trailing observation");
-            if(kind=="items_unavailable")items_.Skip();
+            if(kind=="geography_scope"){
+                if(geographyFinished_)throw std::runtime_error("Trailing geography observation");
+                const auto scope=Geography::ParseScope(row.at("scope").get<std::string>());
+                if(!geographySeen_.insert(scope.Key()).second)throw std::runtime_error("Duplicate geography scope");
+                auto projection=Geography::Normalize(scope,row.at("body"));
+                for(const auto& issue:projection.issues)std::cerr<<issue<<"\n";
+                Database::Transaction tx(db_);Geography::Store(db_,scope,projection,RequestStamp(row));tx.Commit();
+            }else if(kind=="geography_finish"){
+                if(geographyFinished_)throw std::runtime_error("Duplicate geography coverage");
+                auto expected=Geography::ScopeIndex(row.at("index"));
+                if(!std::includes(expected.begin(),expected.end(),geographySeen_.begin(),geographySeen_.end()))throw std::runtime_error("Unexpected geography observation");
+                Database::Transaction tx(db_);Geography::SetCoverage(db_,expected,RequestStamp(row),row.at("stable").get<bool>());tx.Commit();geographyFinished_=true;
+            }else if(kind=="items_unavailable")items_.Skip();
             else if(kind=="begin")items_.Begin(row.at("index"),row.at("market"),row.at("request_us").get<int64_t>());
             else if(kind=="batch")items_.Batch(row);
             else if(kind=="finish")items_.Finish(row);
@@ -43,10 +57,12 @@ public:
     Json Finish(){
         if(!items_.Finished()||!catalogs_.Finished()||!references_.Finished()||groups_.is_null())
             throw std::runtime_error("Incomplete observation stream");
+        if(!geographySeen_.empty()&&!geographyFinished_)throw std::runtime_error("Missing geography coverage");
         VerifyLocalExclusions(db_);db_.Verify();
         Json coverage=references_.Coverage();coverage["items"]=items_.Coverage();
         for(const auto& [key,value]:catalogs_.Coverage().items())coverage[key]=value;
         coverage["achievement_groups"]=groups_;
+        coverage["geography"]=Geography::Coverage(db_);
         return {{"coverage",coverage},{"observations_sha256",observations_.Finish()}};
     }
 };
@@ -67,6 +83,12 @@ void NumericBatches(const std::string& path,const std::set<uint32_t>& ids,Fetch&
 template<class Fetch,class Clock>
 void AcquireSeed(SeedBuilder& sink,Fetch& get,Clock clock){
     const auto numeric=[](const Json& index){auto ids=PublicCatalog::Index(index);if(ids.size()>MaxItems)throw std::runtime_error("Index too large");return ids;};
+    std::set<std::string> geographyExpected;bool geographyStable=false;
+    Geography::Acquire([&](const std::string& path){return get(path).body;},clock,[]{},
+        [&](const Geography::Scope& scope,const Json& body,int64_t stamp){
+            sink.Store({{"kind","geography_scope"},{"scope",scope.Key()},{"body",body},{"request_us",stamp}});
+        },geographyExpected,geographyStable);
+    if(!geographyExpected.empty())sink.Store({{"kind","geography_finish"},{"index",geographyExpected},{"request_us",clock()},{"stable",geographyStable}});
     // Small catalogs first. The additional-catalog owner already implements
     // opening/closing index checks, schema pins, batch validation and limits.
     for(const auto& spec:AdditionalCatalog::AcquisitionSpecs){

@@ -12,6 +12,7 @@
 #include "../src/AchievementCatalogCache.h"
 #include "../src/ReferenceObservation.h"
 #include "../src/ProfessionMetadataCore.h"
+#include "../src/WeaponSkillResolution.h"
 #include "../src/ItemMetadataOwner.h"
 #include "../src/PublicCurrencyOwner.h"
 #include <thread>
@@ -307,7 +308,30 @@ int case_database_core(int, char**) {
             assert(r.weapons.at("Dagger").dual_wield.at("Pistol")==1003);
             auto alias=raw;alias["weapons"]["Dagger"]["skills"].push_back({{"id",1004},{"slot","Weapon_1"},{"attunement","Fire"}});
             const auto projected=P::Parse("Elementalist",alias);
-            assert(projected.weapons.at("Dagger").attunement_skills.at("Fire")[0]==1004&&projected.ambiguousWeaponSlots.size()==1);
+            using AlterEgo::WeaponSlotEvidence;
+            const auto& dagger=projected.weapons.at("Dagger");
+            const auto fireKey=AlterEgo::WeaponSlotKey{"Fire","",0};
+            const auto fire=AlterEgo::ResolveExactWeaponSlot(dagger.slot_candidates,fireKey);
+            assert(fire.evidence==WeaponSlotEvidence::Ambiguous&&fire.UniqueId()==0);
+            assert((fire.candidates==std::set<uint32_t>{1001,1004}));
+            assert(dagger.attunement_skills.at("Fire")[0]==0&&projected.ambiguousWeaponSlots.size()==1);
+            const auto water=AlterEgo::ResolveExactWeaponSlot(dagger.slot_candidates,{"Water","",0});
+            assert(water.evidence==WeaponSlotEvidence::Resolved&&water.UniqueId()==1002);
+            assert(AlterEgo::ResolveExactWeaponSlot(dagger.slot_candidates,{"Air","",0}).evidence==WeaponSlotEvidence::Missing);
+            auto reversed=alias;
+            auto& reversedRows=reversed["weapons"]["Dagger"]["skills"];
+            std::reverse(reversedRows.begin(),reversedRows.end());
+            reversedRows.push_back(reversedRows.at(0));
+            const auto reversedRecord=P::Parse("Elementalist",reversed);
+            assert(reversedRecord.weapons.at("Dagger").slot_candidates==dagger.slot_candidates);
+            assert(reversedRecord.weapons.at("Dagger").attunement_skills==dagger.attunement_skills);
+            assert(reversedRecord.ambiguousWeaponSlots==projected.ambiguousWeaponSlots);
+            auto combined=alias;
+            combined["weapons"]["Dagger"]["skills"].push_back({{"id",1005},{"slot","Weapon_3"},{"attunement","Fire"},{"offhand","Pistol"}});
+            const auto combinedRecord=P::Parse("Elementalist",combined);
+            const auto& combinedDagger=combinedRecord.weapons.at("Dagger");
+            assert(AlterEgo::ResolveExactWeaponSlot(combinedDagger.slot_candidates,{"Fire","Pistol",2}).UniqueId()==1005);
+            assert(combinedDagger.dual_wield.at("Pistol")==1003&&combinedDagger.attunement_skills.at("Fire")[2]==0);
             {AlterEgo::Database::Transaction tx(db);AlterEgo::PublicCatalog::MarkAttempt(db,P::Key("Elementalist")+"_attempt",100);P::Store(db,r,100);tx.Commit();}
             assert(P::ReadStamps(db,"Elementalist").attempt==0);
             assert(P::ReadExtras(db,"Elementalist")==r.extras);
@@ -330,8 +354,175 @@ int case_database_core(int, char**) {
             assert(!P::Due({100,0},100+AlterEgo::PublicCatalog::Week-1,false));
             assert(P::Due({100,0},100+AlterEgo::PublicCatalog::Week,false));
             assert(!P::Due({0,100},101,false)&&P::Due({0,100},101,true));
+            // Rebuild candidate groups from the existing typed SQLite rows.
+            {DB::Transaction tx(db);P::Store(db,projected,102);tx.Commit();}
+            const auto restored=P::Read(db,"Elementalist");
+            assert(restored&&restored->weapons.at("Dagger").slot_candidates==dagger.slot_candidates);
+            assert(restored->ambiguousWeaponSlots==projected.ambiguousWeaponSlots);
+            assert(restored->weapons.at("Dagger").attunement_skills.at("Fire")[0]==0);
         }
         std::filesystem::remove_all(root);
+    }
+
+    {
+        namespace WS=AlterEgo::WeaponSkills;
+        WS::Weapons weapons;
+        auto& sword=weapons["Sword"];sword.mainhand=true;sword.specialization=57;
+        sword.slot_candidates[{"","",0}]={43476,70514};
+        sword.slot_candidates[{"","",1}]={44110,71121};
+        sword.slot_candidates[{"","",2}]={40160,69565};
+        auto& pistol=weapons["Pistol"];pistol.offhand=true;
+        pistol.slot_candidates[{"","",3}]={100};pistol.slot_candidates[{"","",4}]={101};
+        WS::Context c{"Engineer","Sword","Pistol",WS::Environment::Terrestrial,57,{},{}};
+        auto bar=WS::Resolve(weapons,c);
+        assert(bar[0].UniqueId()==43476&&bar[1].UniqueId()==44110&&bar[2].UniqueId()==40160&&bar[3].UniqueId()==100);
+        c.elite=0;bar=WS::Resolve(weapons,c);
+        assert(bar[0].UniqueId()==70514&&bar[1].UniqueId()==71121&&bar[2].UniqueId()==69565);
+        c.elite.reset();bar=WS::Resolve(weapons,c);
+        assert(bar[1].evidence==WS::Evidence::Conditional&&bar[1].candidates.size()==2&&!bar[1].UniqueId());
+        sword.slot_candidates[{"","",1}].insert(999);
+        assert(WS::Resolve(weapons,c)[1].evidence==WS::Evidence::Ambiguous);
+        sword.slot_candidates[{"","",2}]={40160};c.elite=0;
+        assert(WS::Resolve(weapons,c)[2].evidence==WS::Evidence::Missing);
+        auto& spear=weapons["Spear"];spear.two_handed=true;
+        spear.slot_candidates[{"","",0}]={72922,12553};spear.slot_candidates[{"","",1}]={700,701};
+        WS::Definitions defs;
+        auto def=[&](uint32_t id,const char* prof,const char* weapon,int index,bool dry,uint32_t flip=0){
+            auto& d=defs[id];d.type="Weapon";d.weapon=weapon;d.slot="Weapon_"+std::to_string(index+1);d.professions={prof};d.noUnderwater=dry;d.verifiedAt=1;d.flip=flip;
+        };
+        def(72922,"Ranger","Spear",0,true);def(12553,"Ranger","Spear",0,false);
+        c={"Ranger","Spear",{},WS::Environment::Terrestrial,std::nullopt,{},{}};
+        bar=WS::Resolve(weapons,c,defs);assert(bar[0].UniqueId()==72922&&bar[1].evidence==WS::Evidence::Missing);
+        c.environment=WS::Environment::Aquatic;c.mainhand="Harpoon";
+        assert(WS::Resolve(weapons,c,defs)[0].UniqueId()==12553);
+        defs[12553].noUnderwater.reset();assert(WS::Resolve(weapons,c,defs)[0].evidence==WS::Evidence::Missing);
+        auto& axe=weapons["Axe"];axe.slot_candidates[{"","",1}]={69344,45243};
+        c={"Mesmer","Axe",{},WS::Environment::Terrestrial,66,{},{}};
+        assert(WS::Resolve(weapons,c)[1].UniqueId()==69344);
+        c.elite=73;assert(WS::Resolve(weapons,c)[1].UniqueId()==69344);
+        c.elite=59;assert(WS::Resolve(weapons,c)[1].UniqueId()==45243);
+        c={"Thief","Sword","Pistol",WS::Environment::Terrestrial,0,{},{}};
+        sword.slot_candidates[{"","",2}]={};sword.slot_candidates[{"","Pistol",2}]={80244};sword.slot_candidates[{"","Nothing",2}]={13112};
+        assert(WS::Resolve(weapons,c)[2].UniqueId()==80244);
+        c.offhand.clear();bar=WS::Resolve(weapons,c);
+        assert(bar[2].evidence==WS::Evidence::Conditional&&bar[3].evidence==WS::Evidence::Inapplicable);
+        c.offhandKnown=true;assert(WS::Resolve(weapons,c)[2].UniqueId()==13112);
+        c.offhand="Focus";assert(WS::Resolve(weapons,c)[2].evidence==WS::Evidence::Missing);
+        auto& dagger=weapons["Dagger"];dagger.mainhand=true;dagger.offhand=true;
+        dagger.slot_candidates[{"Fire","",0}]={600};dagger.slot_candidates[{"Water","",0}]={601};
+        dagger.slot_candidates[{"Fire","",2}]={5644,42330};dagger.slot_candidates[{"Water","",2}]={5487};
+        dagger.slot_candidates[{"Water","",3}]={603};
+        c={"Elementalist","Dagger","Dagger",WS::Environment::Terrestrial,56,"Fire","Water"};
+        bar=WS::Resolve(weapons,c);assert(bar[0].UniqueId()==600&&bar[2].UniqueId()==42330&&bar[3].UniqueId()==603);
+        c.primaryAttunement="Water";c.secondaryAttunement="Fire";assert(WS::Resolve(weapons,c)[2].UniqueId()==42330);
+        c.secondaryAttunement="Water";assert(WS::Resolve(weapons,c)[2].UniqueId()==5487);
+        c.elite=0;c.primaryAttunement="Fire";assert(WS::Resolve(weapons,c)[2].UniqueId()==5644);
+        c.elite.reset();c.primaryAttunement.clear();c.secondaryAttunement.clear();
+        assert(WS::Resolve(weapons,c)[0].evidence==WS::Evidence::Conditional);
+        c.profession.clear();assert(WS::Resolve(weapons,c)[0].evidence==WS::Evidence::Inapplicable);
+        auto& hammer=weapons["Hammer"];hammer.two_handed=true;hammer.slot_candidates[{"","",1}]={69167};
+        def(69167,"Ranger","Hammer",1,true,63335);def(63366,"Ranger","Hammer",1,true,63335);def(63335,"Ranger","Hammer",1,true);
+        c={"Ranger","Hammer",{},WS::Environment::Terrestrial,72,{},{}};
+        assert(WS::ReferenceIds(weapons,c).size()==3);
+        assert(WS::Resolve(weapons,c,defs)[1].evidence==WS::Evidence::Conditional);
+        c.hammerUnleashed[1]=false;assert(WS::Resolve(weapons,c,defs)[1].UniqueId()==63366);
+        c.hammerUnleashed[1]=true;assert(WS::Resolve(weapons,c,defs)[1].UniqueId()==63335);
+        c.elite=0;c.hammerUnleashed[1]=false;assert(WS::Resolve(weapons,c,defs)[1].UniqueId()==69167);
+    }
+
+    {
+        namespace WS=AlterEgo::WeaponSkills;
+        using K=WS::ConditionalKind;
+        WS::Weapons weapons;
+        weapons["Shield"].offhand=true;
+        weapons["Shield"].slot_candidates[{"","",3}]={15834,9087};
+        WS::Definitions defs;
+        auto def=[&](uint32_t id,const char* prof,const char* type,const char* weapon,const char* slot,bool dry,uint32_t elite=0){
+            auto& d=defs[id];d.professions={prof};d.type=type;d.weapon=weapon;d.slot=slot;d.noUnderwater=dry;d.verifiedAt=1;d.specialization=elite;
+        };
+        for(auto id:{9087u,15834u}){
+            def(id,"Guardian","Weapon","Shield","Weapon_4",true);
+            defs[id].name="Shield of Judgment";defs[id].icon="same";defs[id].presentationSignature="qualified facts";
+        }
+        WS::Context c{"Guardian","","Shield",WS::Environment::Terrestrial,0,{},{}};
+        auto ordinary=WS::Resolve(weapons,c,defs);
+        assert(ordinary[3].UniqueId()==9087&&ordinary[3].candidates.front().sourceAliases.count(15834));
+        defs[15834].icon="different";assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Ambiguous);
+        defs[15834].icon="same";defs[15834].presentationSignature="different facts";
+        assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Ambiguous);
+        defs[15834].presentationSignature.reset();assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Missing);
+        defs.erase(15834);assert(WS::Resolve(weapons,c,defs)[3].evidence==WS::Evidence::Missing);
+        WS::ConditionalState state;
+        c={"Thief","Dagger",{},WS::Environment::Terrestrial,std::nullopt,{},{}};
+        def(13005,"Thief","Weapon","Dagger","Weapon_1",true);
+        def(50481,"Thief","Weapon","Dagger","Weapon_1",true,58);
+        auto all=WS::ResolveConditional(c,state,defs);
+        assert(all.size()==1&&all[0].kind==K::StealthAttack&&all[0].slots[0].evidence==WS::Evidence::Conditional&&all[0].slots[0].candidates.size()==2);
+        state.stealthAttack=true;c.elite=58;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==50481);
+        c.elite=7;assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==13005);
+        state.stealthAttack=false;assert(WS::ResolveConditional(c,state,defs)[0].slots[0].evidence==WS::Evidence::Inapplicable);
+        state.stealthAttack=true;c.elite=58;defs[50481].verifiedAt=0;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].evidence==WS::Evidence::Missing);
+        c={"Ranger","Spear",{},WS::Environment::Terrestrial,0,{},{}};
+        def(73030,"Ranger","Weapon","Spear","Weapon_2",true);
+        def(72913,"Ranger","Weapon","Spear","Weapon_3",true);
+        def(73150,"Ranger","Weapon","Spear","Weapon_4",true);
+        def(72993,"Ranger","Weapon","Spear","Weapon_5",true);
+        auto land=WS::ResolveConditional(c,state,defs);
+        assert(land.size()==1&&land[0].slots[0].evidence==WS::Evidence::Inapplicable&&land[0].slots[4].UniqueId()==72993);
+        c.environment=WS::Environment::Aquatic;assert(WS::ResolveConditional(c,state,defs).empty());
+        c={"Mesmer","Sword",{},WS::Environment::Terrestrial,59,{},{}};
+        def(45230,"Mesmer","Weapon","Sword","Weapon_1",true,59);state.mirageAmbush=true;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==45230);
+        c.elite=66;assert(WS::ResolveConditional(c,state,defs).empty());
+        c={"Ranger","Hammer",{},WS::Environment::Terrestrial,72,{},{}};
+        def(63438,"Ranger","Weapon","Hammer","Weapon_1",true,72);state.unleashedAmbush=true;
+        assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==63438);
+        c={"Necromancer","Axe",{},WS::Environment::Terrestrial,0,{},{}};
+        def(10554,"Necromancer","Profession","","Downed_1",true);
+        def(18504,"Necromancer","Profession","","Downed_1",true);
+        def(10604,"Necromancer","Profession","","Downed_2",true);
+        def(10588,"Necromancer","Profession","","Downed_3",true);
+        def(10594,"Necromancer","Profession","","Downed_4",true);
+        def(19504,"Necromancer","Profession","","Weapon_5",false);
+        state.shroud=true;assert(WS::ResolveConditional(c,state,defs)[0].slots[0].evidence==WS::Evidence::Conditional);
+        state.selectedTraits=std::set<uint32_t>{905};
+        auto shroud=WS::ResolveConditional(c,state,defs)[0];
+        assert(shroud.kind==K::Shroud&&shroud.slots[0].UniqueId()==18504&&shroud.slots[4].UniqueId()==19504);
+        state.selectedTraits=std::set<uint32_t>{};assert(WS::ResolveConditional(c,state,defs)[0].slots[0].UniqueId()==10554);
+        c.elite=60;assert(WS::ResolveConditional(c,state,defs).empty());
+        c.elite=64;c.environment=WS::Environment::Aquatic;
+        def(10643,"Necromancer","Profession","","Downed_4",false);
+        def(63448,"Necromancer","Profession","","Downed_4",false,64);
+        const auto conflict=WS::ResolveConditional(c,state,defs)[0].slots[3];
+        assert(conflict.evidence==WS::Evidence::Ambiguous&&conflict.candidates.size()==2&&!conflict.UniqueId());
+        c={"Engineer","Rifle",{},WS::Environment::Terrestrial,0,{},{}};
+        def(5927,"Engineer","Utility","","Utility",true);
+        def(5928,"Engineer","Bundle","","Weapon_1",true);def(5931,"Engineer","Bundle","","Weapon_2",true);
+        defs[5927].bundles={5931,5928,5931};
+        assert(WS::BundleReferenceIds(5927,defs).size()==2);
+        auto bundle=WS::ResolveBundle(c,5927,true,defs);
+        assert(bundle[0].UniqueId()==5928&&bundle[1].UniqueId()==5931);
+        assert(WS::ResolveBundle(c,5927,std::nullopt,defs)[0].evidence==WS::Evidence::Conditional);
+        defs.erase(5931);assert(WS::ResolveBundle(c,5927,true,defs)[0].evidence==WS::Evidence::Missing);
+        // Druid and Grenade Kit supply paired physical slots, not a shared
+        // universal NoUnderwater rule. Test actual source identity examples.
+        c={"Ranger","Staff",{},WS::Environment::Terrestrial,5,{},{}};
+        def(31869,"Ranger","Profession","","Profession_5",false,5);
+        def(31796,"Ranger","Weapon","","Weapon_1",true);def(33387,"Ranger","Weapon","","Weapon_1",false);
+        defs[31796].name=defs[33387].name="Cosmic Ray";defs[31869].bundles={33387,31796};
+        assert(WS::ResolveBundle(c,31869,true,defs)[0].UniqueId()==31796);
+        c.environment=WS::Environment::Aquatic;assert(WS::ResolveBundle(c,31869,true,defs)[0].UniqueId()==33387);
+        c.elite.reset();assert(WS::ResolveBundle(c,31869,true,defs)[0].evidence==WS::Evidence::Conditional);
+        c.elite=55;assert(WS::ResolveBundle(c,31869,true,defs)[0].evidence==WS::Evidence::Inapplicable);
+        c={"Engineer","Rifle",{},WS::Environment::Terrestrial,0,{},{}};
+        def(5805,"Engineer","Utility","","Utility",false);
+        def(5882,"Engineer","Bundle","","Weapon_1",true);def(6171,"Engineer","Bundle","","Weapon_1",false);
+        defs[5882].name=defs[6171].name="Grenade";defs[5805].bundles={5882,6171};
+        assert(WS::ResolveBundle(c,5805,true,defs)[0].UniqueId()==5882);
+        c.environment=WS::Environment::Aquatic;assert(WS::ResolveBundle(c,5805,true,defs)[0].UniqueId()==6171);
+        defs[6171].noUnderwater.reset();assert(WS::ResolveBundle(c,5805,true,defs)[0].evidence==WS::Evidence::Missing);
     }
 
     {
@@ -401,9 +592,14 @@ int case_database_core(int, char**) {
         AlterEgo::Cache::PublicCacheConnection db(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Create);
         auto first=W::LoadBest(db);
         assert(first.embedded&&first.verified==W::EmbeddedVerifiedAt&&first.timers==W::Embedded().timers);
-        auto older=first;older.verified--;older.embedded=false;
+        auto restamp=[](W::Snapshot s,int64_t stamp){
+            s.verified=stamp;s.observed=stamp;s.embedded=false;
+            for(auto& [label,e]:s.evidence){(void)label;e.verified=stamp;e.embedded=false;}
+            return s;
+        };
+        auto older=restamp(first,first.verified-1);
         assert(W::Select(first,older).embedded);
-        auto newer=first;newer.verified++;newer.embedded=false;
+        auto newer=restamp(first,first.verified+1);
         newer.timers.at("Kaineng Blackout")[0]=1;
         W::Validate(newer.timers);
         {DB::Transaction tx(db);W::Store(db,newer);tx.Commit();}
@@ -419,6 +615,34 @@ int case_database_core(int, char**) {
         assert(failed&&W::Read(db).timers==newer.timers&&W::Read(db).verified==newer.verified);
         failed=false;try{DB::Transaction tx(db);W::Store(db,older);tx.Commit();}catch(...){failed=true;}
         assert(failed&&W::Read(db).timers==newer.timers);
+        W::EventProjection partial;partial.complete=false;partial.revision=123;
+        W::EventObservation fire;fire.group="core-wb";fire.name="Fire Elemental";fire.segment="7";
+        fire.kind="daily_cycle";fire.starts={17,137};fire.chatlink="[&BEcAAAA=]";fire.location=71;
+        partial.phases.emplace("Fire Elemental",fire);
+        auto merged=W::Merge(newer,partial,newer.verified+1);
+        assert(!merged.complete&&merged.verified==newer.verified&&merged.observed==newer.verified+1);
+        assert(merged.evidence.at("Fire Elemental").verified==merged.observed&&
+               merged.evidence.at("Kaineng Blackout").verified==newer.verified);
+        assert(merged.evidence.at("Fire Elemental").revision==123);
+        {DB::Transaction tx(db);W::Store(db,merged);tx.Commit();}
+        auto restored=W::LoadBest(db);
+        assert(restored.timers.at("Fire Elemental")==fire.starts&&!restored.complete&&
+               restored.evidence.at("Fire Elemental").chatlink==fire.chatlink);
+        assert(restored.evidence.at("Kaineng Blackout").verified==newer.verified);
+        assert(W::Merge(restored,partial,merged.observed-1).timers==restored.timers);
+        // Source may omit a previously reported destination. Do not restamp the old link.
+        partial.phases.at("Fire Elemental").chatlink.reset();partial.phases.at("Fire Elemental").location.reset();
+        auto missing=W::Merge(restored,partial,merged.observed+1);
+        assert(!missing.evidence.at("Fire Elemental").chatlink&&missing.timers.at("Fire Elemental")==fire.starts);
+        {DB::Transaction tx(db);W::Store(db,missing);tx.Commit();}
+        assert(!W::Read(db).evidence.at("Fire Elemental").chatlink);
+        // Previous Rev 1 local cache without the two additive evidence tables.
+        db.Exec("DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");
+        W::EnsureEventSchema(db);
+        auto legacy=W::Read(db);
+        assert(legacy.legacy&&legacy.verified==missing.verified&&!legacy.evidence.at("Fire Elemental").chatlink);
+        assert(W::LoadBest(db).timers==legacy.timers);
+        assert(!W::Read(db).legacy);
     }
     {
     using namespace AlterEgo::PublicCatalog;
@@ -997,7 +1221,9 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==72);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==79);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('wiki_event_phase_evidence','wiki_event_observation')")==2);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'geography_*'")==5);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         namespace A=AlterEgo::AdditionalCatalog;
         const auto index=A::Json::array({1,2});
@@ -1757,13 +1983,14 @@ int case_database_core(int, char**) {
             db.Exec("INSERT INTO activity_scopes VALUES('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Core',101,0,0,0),"
                 "('A','Hero',1,1,'2021-02-03T04:05:06Z','Warrior','Human','Bags',101,0,0,0)");
             db.Exec("INSERT INTO native_roster_state VALUES('A',101); INSERT INTO native_rosters VALUES('A','Hero');"
-                "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',101,101)");
+                "INSERT INTO native_inventory_scopes VALUES('A','Roster','','Ready',101,101),('A','Account profile','','Ready',101,101)");
         }
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Inventory,error));
         assert(Storage::RunStartupMaintenance(root).success);
         {
             Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
-            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==1);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes")==2);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Account profile'")==1);
             assert(db.Scalar("SELECT count(*) FROM native_rosters")==1);
             assert(db.Scalar("SELECT count(*) FROM native_wallet")==0);
             assert(db.Scalar("SELECT count(*) FROM native_guild_access")==0);
@@ -1784,6 +2011,11 @@ int case_database_core(int, char**) {
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::AccountProgress,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!Cache::ReadAchievements(root,"A").has_value());
+        {
+            Cache::AccountCacheConnection db(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Account profile'")==0);
+            assert(db.Scalar("SELECT count(*) FROM native_inventory_scopes WHERE scope='Roster'")==1);
+        }
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Artwork,error));
         assert(Storage::RunStartupMaintenance(root).success);

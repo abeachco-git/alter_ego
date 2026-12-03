@@ -54,10 +54,10 @@ def initialize(path, mode, sync, source, application_id):
 
 
 def seed(cache, public, market, library, mode, sync, scale, durable_sync):
-    initialize(cache, mode, sync, "src/AccountCacheSchema.h", rev1_constant("AccountCacheApplicationId"))
-    initialize(public, mode, sync, "src/PublicCacheSchema.h", rev1_constant("PublicApplicationId"))
-    initialize(market, mode, sync, "src/MarketStore.h", rev1_constant("MarketApplicationId"))
-    initialize(library, mode, durable_sync, "src/NativeLibrarySchema.h", rev1_constant("LibraryApplicationId"))
+    initialize(cache, mode, sync, "src/AccountCacheSchema.cpp", rev1_constant("AccountCacheApplicationId"))
+    initialize(public, mode, sync, "src/PublicCacheSchema.cpp", rev1_constant("PublicApplicationId"))
+    initialize(market, mode, sync, "src/MarketStore.cpp", rev1_constant("MarketApplicationId"))
+    initialize(library, mode, durable_sync, "src/NativeLibrarySchema.cpp", rev1_constant("LibraryApplicationId"))
     with closing(connect(cache, sync)) as db:
         db.execute("BEGIN IMMEDIATE")
         for account in ("Fixture.1001", "Fixture.1002"):

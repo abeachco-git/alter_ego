@@ -109,6 +109,21 @@ int case_navigation_history(int,char**){
     assert(pending.Queue(record,false));
     assert(!pending.Queue(NavigationIntent::Account("account-b"),false));
     assert(pending.TakeRequest()&&pending.TakeDestination()==record);
+    const auto shortcut=NavigationIntent::InventorySearch();
+    assert(shortcut.Valid()&&shortcut.page==7&&!(shortcut==NavigationIntent{7}));
+    assert(!pending.Queue(shortcut,true)&&pending.Queue(shortcut,false));
+    assert(pending.TakeRequest()&&!pending.Queue({0},false));
+    assert(pending.TakeDestination()==shortcut);
+    {
+        AlterEgo::Navigation::History<NavTestState> quick;
+        quick.Observe({"characters","hero","guardian"},false);
+        quick.Observe({"inventory","","old search"},true);
+        quick.Observe({"inventory","","new search"},false);
+        assert(quick.CanMove(-1)&&quick.Move(-1)->filter=="guardian");
+        assert(quick.CanMove(1)&&quick.Move(1)->filter=="new search");
+        quick.Observe({"inventory","","new search"},true);
+        assert(quick.Move(-1)->page=="characters"&&!quick.CanMove(-1));
+    }
     const auto item=NavigationIntent::Entity(NavigationTarget::InventoryItem,42);
     assert(item.Valid()&&!NavigationIntent::Entity(NavigationTarget::Skin,0).Valid());
     assert(pending.Queue(item,false));

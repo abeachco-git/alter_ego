@@ -13,16 +13,10 @@
 #include <string>
 #include <vector>
 namespace AlterEgo::RefreshEngine {
-inline constexpr size_t PublicBulkIdLimit=200;
 inline std::atomic<int>& ObjectiveMinutesValue(){static std::atomic<int> n{15};return n;}
 inline int ObjectiveMinutes(){return ObjectiveMinutesValue().load();}
 inline void SetObjectiveMinutes(int n){ObjectiveMinutesValue()=std::max(5,std::min(60,n));}
 inline int64_t ObjectiveSeconds(){return ObjectiveMinutes()*60LL;}
-inline int64_t Offset(const std::string& key){
-    uint32_t h=2166136261u;
-    for(unsigned char c:key){h^=c;h*=16777619u;}
-    return h%(StaggerMaxSeconds+1); // stable 0-45 second spread on ordinary recurring requests
-}
 inline bool Due(int64_t success,int64_t attempt,int64_t now,int64_t interval,
                 bool manual=false,int64_t minimumEpoch=0,int64_t offset=0,
                 int64_t retry=FailureSeconds){

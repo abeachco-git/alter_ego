@@ -859,7 +859,37 @@
           1200,
           1380
         ]
-      }
+      },
+      "chatlinks": {
+        "Svanir Shaman Chief": "[&BMIDAAA=]",
+        "Megadestroyer": "[&BM0CAAA=]",
+        "Fire Elemental": "[&BEcAAAA=]",
+        "The Shatterer": "[&BE4DAAA=]",
+        "Great Jungle Wurm": "[&BEEFAAA=]",
+        "Shadow Behemoth": "[&BPcAAAA=]",
+        "Claw of Jormag": "[&BHoCAAA=]",
+        "Inquest Golem Mark II": "[&BNQCAAA=]",
+        "Tequatl the Sunless": "[&BNABAAA=]",
+        "Battle in Tarir": "[&BAIIAAA=]",
+        "King of the Jungle": "[&BPUHAAA=]",
+        "Dragon's Stand": "[&BBAIAAA=]",
+        "Path to Ascension": "[&BFMKAAA=]",
+        "Maws of Torment": "[&BKMKAAA=]",
+        "Forged with Fire": "[&BO0KAAA=]",
+        "Aetherblade Assault": "[&BGUNAAA=]",
+        "Kaineng Blackout": "[&BBkNAAA=]",
+        "Gang War of Echovald": "[&BMwMAAA=]",
+        "Battle for the Jade Sea": "[&BKIMAAA=]",
+        "Wizard's Tower": "[&BL4NAAA=]",
+        "Defense of Amnytas": "[&BDQOAAA=]",
+        "Of Mists and Monsters": "[&BCoPAAA=]",
+        "A Titanic Voyage": "[&BGEPAAA=]",
+        "Hammerhart Rumble!": "[&BJEPAAA=]",
+        "Secrets of the Weald": "[&BJ4PAAA=]",
+        "Shackles of the Ancients": "[&BPwPAAA=]",
+        "Depths of Cruelty": "[&BDYQAAA=]"
+      },
+      "chatlink_source": "GW2 Wiki Widget:Event timer/data.json, v5.4; indexed source inspected 2026-11-30"
     }
   }
 }

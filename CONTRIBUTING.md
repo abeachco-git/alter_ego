@@ -23,6 +23,8 @@ Extend the relevant regression cases. For runtime changes, verify the exact-comm
 
 ## Submit changes
 
+Keep README focused on first-time players: installation, setup, current capabilities, practical workflows, limitations, data/backup guidance and credits. Put release changes in CHANGELOG.md, not per-patch README bullets; update screenshots only with current images. Follow the release checklist and provenance/rights guidance before distributing new third-party material. Maintain dependency inventory, notices and evidence-backed vulnerability assessments; retain useful compatibility and diagnostic code.
+
 Keep commits reviewable and document behavior changes where appropriate. Include a concise description, test evidence and screenshots for visual changes. Preserve the existing [MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.txt); contributions are submitted under the project license unless explicitly agreed otherwise.
 
 For security-sensitive reports, follow [SECURITY.md](SECURITY.md), not a public issue.

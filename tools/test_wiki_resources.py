@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,7 @@ class Resources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             w.generate(obj,Path(d))
             self.assertEqual(len((Path(d)/"WikiFractalScales.inc").read_text().splitlines()),100)
+            self.assertEqual(len((Path(d)/"WikiEventEvidence.inc").read_text().splitlines()),len(w.EVENT_PHASES))
     def test_freshness(self):
         self.assertTrue(w.due({"last_attempt":0},1,30))
         self.assertFalse(w.due({"last_attempt":100},100+29*w.DAY,30))
@@ -44,7 +46,19 @@ class Resources(unittest.TestCase):
         raw+="\n"+"\n".join("| "+" | ".join(map(str,ids))+" = "+name for name,ids in groups.items())
         self.assertEqual(w.parse_scales(raw),data["scales"])
     def test_event_snapshot(self):
-        events=w.load(w.SEED)["datasets"]["event_timers"]["data"]
+        entry=w.load(w.SEED)["datasets"]["event_timers"]
+        events=entry["data"]
+        links=entry["chatlinks"]
+        self.assertEqual(links["Fire Elemental"],"[&BEcAAAA=]")
+        self.assertEqual(links["Claw of Jormag"],"[&BHoCAAA=]")
+        self.assertEqual(links["Battle for the Jade Sea"],"[&BKIMAAA=]")
+        invalid=copy.deepcopy(links)
+        invalid["Fire Elemental"]="[&BEcAAAB=]"
+        with self.assertRaises(ValueError):
+            w.validate_event_links(invalid)
+        del invalid["Fire Elemental"]
+        with self.assertRaises(ValueError):
+            w.validate_event_links(invalid)
         self.assertEqual(events["Shackles of the Ancients"][0],75)
         self.assertEqual(events["Forged with Fire"][:3],[0,60,120])
         self.assertEqual(len(events["Depths of Cruelty"]),8)
@@ -52,6 +66,38 @@ class Resources(unittest.TestCase):
         del broken["Tequatl the Sunless"]
         with self.assertRaises(ValueError):
             w.validate("event_timers",broken)
+    def test_native_event_partial_and_build_retention(self):
+        raw={"events":{}}
+        for group,name,label in w.EVENT_PHASES:
+            event=raw["events"].setdefault(group,{"segments":{},"sequences":{"partial":[],"pattern":[]}})
+            key=str(len(event["segments"])+1)
+            event["segments"][key]={"name":name}
+            if label=="Fire Elemental":
+                event["segments"][key]["chatlink"]="[&BEcAAAA=]"
+            event["sequences"]["pattern"].append({"r":int(key),"d":1})
+        for event in raw["events"].values():
+            event["segments"]["0"]={"name":None,"unknown":"retained tolerance"}
+            event["sequences"]["pattern"].append({"r":0,"d":120-len(event["sequences"]["pattern"])})
+        raw["events"]["voe-eg"]["sequences"]["partial"]=[{"r":0,"d":75}]
+        projected=w.parse_events(json.dumps(raw))
+        self.assertTrue(projected["complete"])
+        self.assertEqual(projected["chatlinks"]["Fire Elemental"],"[&BEcAAAA=]")
+        self.assertEqual(projected["phases"]["Fire Elemental"]["location"],71)
+        self.assertEqual(projected["timers"]["Shackles of the Ancients"][0],75)
+        wrapped={"parse":{"title":"Widget:Event timer/data.json","revid":123,"wikitext":{"*":json.dumps(raw)}}}
+        self.assertEqual(w.parse_events(json.dumps(wrapped),True)["timers"],projected["timers"])
+        del raw["events"]["voe-eg"]
+        partial=w.parse_events(json.dumps(raw))
+        self.assertFalse(partial["complete"])
+        old=w.load(w.SEED)["datasets"]["event_timers"]
+        stamp=old["last_observed"]+1
+        merged=w.merge_event_observation(old,partial,stamp)
+        self.assertFalse(merged["complete"])
+        self.assertEqual(merged["last_success"],old["last_success"])
+        self.assertEqual(merged["phase_evidence"]["Shackles of the Ancients"],old["phase_evidence"]["Shackles of the Ancients"])
+        self.assertEqual(merged["phase_evidence"]["Fire Elemental"]["verified"],stamp)
+        self.assertEqual(merged["chatlinks"]["Megadestroyer"],"")
+        self.assertEqual(w.merge_event_baselines(old,merged)["phase_evidence"],merged["phase_evidence"])
     def test_invalid_snapshot(self):
         data=copy.deepcopy(w.load(w.SEED)["datasets"]["fractals"]["data"])
         data["sets"][0]["recommended"][0][0]=100
