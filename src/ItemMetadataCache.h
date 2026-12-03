@@ -99,6 +99,29 @@ RETURNING id,name
     auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at)");
     fresh.Bind(1,std::string(ItemDatasetName(d)));fresh.Bind(2,stamp/1000000);fresh.Execute();
 }
+// Canonical durable item decoder. Keep nullable details distinct from a
+// stored JSON null for compatibility projections. Scalar columns do not need
+// a JSON envelope. The visitor owns each row; exceptions abort the whole read.
+struct StoredItemDetail {
+    int64_t id=0,defaultSkin=0,verifiedAt=0;
+    std::string name,icon,rarity,type,description,chatLink;
+    std::optional<ReferenceJson> details;
+    ReferenceJson extras=ReferenceJson::object();
+};
+template<class Visit>
+inline void VisitItemDetails(Database::Connection& db,Visit&& visit) {
+    auto q=db.Prepare("SELECT id,name,icon,rarity,type,description,chat_link,default_skin,details,verified_at,optional_metadata FROM reference_items WHERE complete=1 ORDER BY id");
+    while(q.Step()) {
+        StoredItemDetail row;
+        row.id=q.Integer(0);row.name=q.Text(1);row.icon=q.Text(2);
+        row.rarity=q.Text(3);row.type=q.Text(4);row.description=q.Text(5);
+        row.chatLink=q.Text(6);row.defaultSkin=q.Integer(7);
+        if(!q.IsNull(8))row.details=ReferenceJson::parse(q.Text(8));
+        row.verifiedAt=q.Integer(9);
+        if(!q.IsNull(10))row.extras=ReferenceExtras::ProjectItem(ReferenceJson::parse(q.Text(10)));
+        visit(std::move(row));
+    }
+}
 inline ReferenceJson ReadItemRows(Database::Connection& db,ItemDataset d,bool withWatermarks=false) {
     if(d==ItemDataset::Aliases) {
         ReferenceJson out=ReferenceJson::object();
@@ -111,17 +134,17 @@ inline ReferenceJson ReadItemRows(Database::Connection& db,ItemDataset d,bool wi
         return out;
     }
     ReferenceJson out=ReferenceJson::array();
-    auto q=db.Prepare("SELECT id,name,icon,rarity,type,description,chat_link,default_skin,details,verified_at,optional_metadata FROM reference_items WHERE complete=1 ORDER BY id");
-    while(q.Step()) {
-        ReferenceJson row={{"id",q.Integer(0)},{"name",q.Text(1)},{"icon",q.Text(2)},{"rarity",q.Text(3)},{"type",q.Text(4)}};
-        if(!q.Text(5).empty())row["description"]=q.Text(5);
-        if(!q.Text(6).empty())row["chat_link"]=q.Text(6);
-        if(q.Integer(7))row["default_skin"]=q.Integer(7);
-        if(!q.IsNull(8))row["details"]=ReferenceJson::parse(q.Text(8));
-        if(withWatermarks)row["verified_at"]=q.Integer(9);
-        if(!q.IsNull(10))ReferenceExtras::Merge(row,ReferenceExtras::ProjectItem(ReferenceJson::parse(q.Text(10))));
+    VisitItemDetails(db,[&](StoredItemDetail item){
+        ReferenceJson row={{"id",item.id},{"name",std::move(item.name)},{"icon",std::move(item.icon)},
+                           {"rarity",std::move(item.rarity)},{"type",std::move(item.type)}};
+        if(!item.description.empty())row["description"]=std::move(item.description);
+        if(!item.chatLink.empty())row["chat_link"]=std::move(item.chatLink);
+        if(item.defaultSkin)row["default_skin"]=item.defaultSkin;
+        if(item.details)row["details"]=std::move(*item.details);
+        if(withWatermarks)row["verified_at"]=item.verifiedAt;
+        ReferenceExtras::Merge(row,item.extras);
         out.push_back(std::move(row));
-    }
+    });
     return out;
 }
 inline bool WriteItems(const std::string& root,ItemDataset d,const ReferenceJson& data,int64_t stamp) {

@@ -6,7 +6,6 @@ regression build timings are not representative of the Windows Release DLL.
 import hashlib
 import json
 import pathlib
-import resource
 import shutil
 import sqlite3
 import statistics
@@ -22,23 +21,15 @@ FIXTURES = {
     "standard": (12565171, "0946f6c85f0854c64b173d90780da04562ae39b0491d0c5229dfbab4bf53a2c4"),
 }
 
-def run_one(exe, mode, db):
-    # Each wrapper has exactly one child, so RUSAGE_CHILDREN is per run.
-    child = subprocess.run([exe, "reference_initialization", mode, db],
+def measure(exe, mode, db):
+    child = subprocess.run([exe, "reference_initialization", mode, str(db)],
                            check=True, capture_output=True, text=True, timeout=180)
     print(child.stdout.strip(), flush=True)
-    print(json.dumps({"peak_rss_kib": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}), flush=True)
-
-def measure(exe, mode, db):
-    p = subprocess.run([sys.executable, __file__, "--child", exe, mode, str(db)],
-                       check=True, capture_output=True, text=True, timeout=200)
-    print(p.stdout.strip(), flush=True)
-    lines = p.stdout.strip().splitlines()
-    fields = dict(field.split("=", 1) for field in lines[0].split()[1:])
+    fields = dict(field.split("=", 1) for field in child.stdout.strip().split()[1:])
     return {"projection_ms": float(fields["projection_ms"]),
             "rows": int(fields["rows"]), "name_index": int(fields["name_index"]),
             "settled_rss_kib": int(fields["settled_rss_kib"]),
-            **json.loads(lines[-1])}
+            "peak_rss_kib": int(fields["peak_rss_kib"])}
 
 def main(exe):
     exe = str(pathlib.Path(exe).resolve())
@@ -95,9 +86,7 @@ def main(exe):
     print(json.dumps({"native_build": "Debug", "scope": "item projection only", "fixtures": report}, indent=2))
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "--child":
-        run_one(*sys.argv[2:])
-    elif len(sys.argv) == 2:
+    if len(sys.argv) == 2:
         main(sys.argv[1])
     else:
         raise SystemExit("usage: benchmark_reference_initialization.py NATIVE_TEST_EXECUTABLE")

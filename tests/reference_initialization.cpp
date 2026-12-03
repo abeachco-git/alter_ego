@@ -1,7 +1,6 @@
-// Offline measurement-only prototype. Do not use the alternate SQL reader
-// in production: qualification and the canonical reader must stay shared.
+// Native comparison of the compatibility JSON and production typed item paths.
 #include "ScratchDirectory.h"
-#include "../src/ItemMetadataCache.h"
+#include "../src/ItemStartupProjection.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -17,8 +16,7 @@ namespace Extras=AlterEgo::ReferenceExtras;
 using J=Cache::ReferenceJson;
 using Clock=std::chrono::steady_clock;
 
-// Mirror the current ItemInfo representation without pulling Nexus headers
-// into the portable measurement. No runtime or seed code is changed.
+// Mirror ItemInfo fields without pulling Nexus headers into native tests.
 struct Record {
     uint32_t id=0,default_skin=0;
     int64_t verified_at=0;
@@ -29,11 +27,7 @@ struct Record {
                         description,chat_link,details,optional_metadata);
     }
 };
-using Records=std::unordered_map<uint32_t,std::shared_ptr<const Record>>;
-struct Projection {
-    Records records;
-    std::unordered_map<std::string,uint32_t> names;
-};
+using Projection=AlterEgo::ItemStartup::Projection<Record>;
 void Add(Projection& out,Record r) {
     if(!r.name.empty())out.names.emplace(r.name,r.id);
     const auto id=r.id;
@@ -63,27 +57,7 @@ std::optional<Projection> Baseline(DB::Connection& db) {
     return out;
 }
 std::optional<Projection> Prototype(DB::Connection& db) {
-    DB::Transaction tx(db,DB::Transaction::Mode::Read);
-    if(!Cache::ItemSnapshotExists(db,Cache::ItemDataset::Details))return std::nullopt;
-    Projection out;
-    {
-        // Measurement only: the production change must share this row
-        // decoder with the existing compatibility projection.
-        auto q=db.Prepare("SELECT id,name,icon,rarity,type,description,chat_link,default_skin,details,verified_at,optional_metadata FROM reference_items WHERE complete=1 ORDER BY id");
-        while(q.Step()) {
-            Record r;
-            r.id=static_cast<uint32_t>(q.Integer(0));r.name=q.Text(1);
-            r.icon_url=q.Text(2);r.rarity=q.Text(3);r.type=q.Text(4);
-            r.description=q.Text(5);r.chat_link=q.Text(6);
-            r.default_skin=static_cast<uint32_t>(q.Integer(7));
-            if(!q.IsNull(8))r.details=J::parse(q.Text(8));
-            r.verified_at=q.Integer(9);
-            r.optional_metadata=q.IsNull(10)?J::object():Extras::ProjectItem(J::parse(q.Text(10)));
-            Add(out,std::move(r));
-        }
-    }
-    tx.Commit();
-    return out;
+    return AlterEgo::ItemStartup::Read<Record>(db,[]{});
 }
 void Equal(const Projection& a,const Projection& b) {
     assert(a.names==b.names&&a.records.size()==b.records.size());
@@ -91,11 +65,11 @@ void Equal(const Projection& a,const Projection& b) {
         assert(entry.second->Fields()==b.records.at(entry.first)->Fields());
 }
 // Linux host RSS after projection, with the immutable cache still alive.
-long SettledRssKiB() {
+long ProcessRssKiB(const char* field) {
     std::ifstream status("/proc/self/status");
     std::string key;
     while(status>>key) {
-        if(key=="VmRSS:"){long value=0;status>>value;return value;}
+        if(key==field){long value=0;status>>value;return value;}
         std::string line;std::getline(status,line);
     }
     return -1;
@@ -106,7 +80,7 @@ template<class F> std::optional<Projection> Measure(const char* label,DB::Connec
     const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     std::cout<<label<<" rows="<<(result?result->records.size():0)
              <<" name_index="<<(result?result->names.size():0)
-             <<" projection_ms="<<ms<<" settled_rss_kib="<<SettledRssKiB()<<"\n";
+             <<" projection_ms="<<ms<<" settled_rss_kib="<<ProcessRssKiB("VmRSS:")<<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")<<"\n";
     return result;
 }
 }
@@ -156,6 +130,25 @@ int case_reference_initialization(int argc,char** argv) {
     assert(!b->records.count(999)&&!b->names.count("Partial name"));
     assert(b->names.at("Item 1")==1);
     auto again=Prototype(db);assert(again);Equal(*b,*again);
+    // Cancellation at any row must leave prior published data intact and
+    // unwind the read transaction. Test the real staged adapter.
+    unsigned checkpoints=0;bool cancelled=false;
+    try{(void)AlterEgo::ItemStartup::Read<Record>(db,[&]{
+        if(++checkpoints==100)throw std::runtime_error("Cancelled fixture");
+    });}catch(const std::runtime_error&){cancelled=true;}
+    assert(cancelled);db.RequireIdle();
+    auto staged=Prototype(db);assert(staged);
+    auto held=b->records.at(1);
+    b->names["Item 1"]=12345; // explicit alias takes precedence
+    b->records.emplace(9000,std::make_shared<const Record>());
+    AlterEgo::ItemStartup::Publish(std::move(*staged),b->records,b->names);
+    assert(b->names.at("Item 1")==12345&&b->records.count(9000));
+    assert(held->Fields()==b->records.at(1)->Fields());
+    assert(held!=b->records.at(1)); // previously held immutable pointer survives
+    auto repeat=Prototype(db);assert(repeat);
+    AlterEgo::ItemStartup::Publish(std::move(*repeat),b->records,b->names);
+    assert(b->records.size()==513&&b->names.at("Item 1")==12345);
+
     db.Exec("UPDATE reference_items SET optional_metadata='{invalid' WHERE id=512");
     bool oldRejected=false,newRejected=false;
     try{(void)Baseline(db);}catch(const J::exception&){oldRejected=true;}

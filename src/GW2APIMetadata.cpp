@@ -12,6 +12,7 @@
 #include "ReferenceMetadataCache.h"
 #include "ReferenceObservation.h"
 #include "ItemMetadataCache.h"
+#include "ItemStartupProjection.h"
 #include "ItemMetadataOwner.h"
 #include "PublicCatalog.h"
 #include "AutoRefreshPolicy.h"
@@ -837,25 +838,14 @@ namespace AlterEgo {
             out=std::move(*snapshot);return out.is_array();
         };
         json j;
-        if (auto items=Cache::ReadItems(GetDataDirectory(),Cache::ItemDataset::Details,true);items&&items->is_array()) {
-            j=std::move(*items);
-            std::lock_guard<std::mutex> lock(s_mutex);
-            for (const auto& it : j) {
-                if (!it.contains("id")) continue;
-                ItemInfo info;
-                info.verified_at=it.value("verified_at",int64_t(0));
-                info.id = it["id"].get<uint32_t>();
-                info.name = it.value("name", "");
-                info.icon_url = it.value("icon", "");
-                info.rarity = it.value("rarity", "");
-                info.type = it.value("type", "");
-                info.description = it.value("description", "");
-                info.chat_link = it.value("chat_link", "");
-                info.default_skin = it.value("default_skin", 0u);
-                if (it.contains("details")) info.details = it["details"];
-                info.optional_metadata=ReferenceExtras::ProjectItem(it);
-                if(!info.name.empty())s_item_name_id_cache.emplace(info.name,info.id);
-                s_item_cache[info.id]=std::make_shared<const ItemInfo>(std::move(info));
+        {
+            // Serialize with committed item adoption, without holding the
+            // domain lock across SQLite or a repository wait.
+            std::lock_guard<std::mutex> publication(Cache::ItemPublicationMutex());
+            auto items=ItemStartup::Load<ItemInfo>(GetDataDirectory(),[]{Background::Checkpoint();});
+            if(items&&!Background::Workers().Stopping()){
+                std::lock_guard<std::mutex> lock(s_mutex);
+                ItemStartup::Publish(std::move(*items),s_item_cache,s_item_name_id_cache);
             }
         }
         if ([&]() {

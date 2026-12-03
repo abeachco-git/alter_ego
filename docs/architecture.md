@@ -46,6 +46,8 @@ This is the living architecture reference for Alter Ego, not a rollout plan. See
 
 ## Runtime and integration
 
+Eager item startup uses `ItemStartupProjection.h` with the canonical `ItemMetadataCache.h` durable row decoder. Scalar fields move directly into immutable `ItemInfo` records; only stored heterogeneous details/extras are parsed. The public owner returns an owned staged projection after its read transaction; the item publication gate spans read and adoption, and the API mutex is acquired only for in-memory publication. Existing aliases win, unrelated items remain, cancellation or failed reads discard staging. The compatibility JSON reader shares the decoder. Startup availability, schema, persisted qualification and seed merge remain unchanged.
+
 Alter Ego is a Windows x64 UCRT DLL loaded by Raidcore Nexus. Nexus supplies the ImGui 1.80 context and allocator; preserve the ABI. The entry point in `src/dllmain.cpp` coordinates Nexus lifecycle, application dispatch, cross-page navigation and account/character roster integration. Runtime view and editor state belongs to the compiled modules above. `src/AddonShared.h` exposes shared UI utilities and the Nexus API handle.
 
 `src/GW2API.h/.cpp` manages character data, retrieved build and equipment tabs, accounts, caches and library integration. Character snapshots use native authenticated ArenaNet requests through `NativeAccounts` and `ArenaNetTransport`. Public GW2 catalog GETs use the same transport via `HttpClient`. MumbleLink provides identity and specialization observations, not live equipment contents.
