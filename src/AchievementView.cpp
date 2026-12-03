@@ -273,6 +273,11 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
     // Hover tooltip with requirement text (so the row stays one line)
     if (rowHovered) {
         std::string cleanReq = TooltipCore::StripGW2Markup(def.requirement);
+        const auto description=TooltipCore::StripGW2Markup(def.description);
+        if(!description.empty()&&description!=cleanReq){
+            if(!cleanReq.empty())cleanReq+="\n";
+            cleanReq+=description;
+        }
         AlterEgo::UI::DetailTooltip(displayName.c_str(),cleanReq.c_str());
     }
 
@@ -364,7 +369,11 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
             const auto reached=std::count_if(def.tiers->begin(),def.tiers->end(),[&](const auto& t){
                 return TierState(def,evidence,t.count)==BitState::Complete;
             });
-            const std::string label="Achievement tiers ("+std::to_string(reached)+"/"+std::to_string(def.tiers->size())+")";
+            const auto unknownTiers=std::count_if(def.tiers->begin(),def.tiers->end(),[&](const auto& t){
+                return TierState(def,evidence,t.count)==BitState::Unknown;
+            });
+            const std::string label=unknownTiers?"Achievement tiers (progress unverified)":
+                "Achievement tiers ("+std::to_string(reached)+"/"+std::to_string(def.tiers->size())+")";
             if(AchievementDetailDisclosure("##tiers",label)){
                 ImGui::Indent(12.f);
                 for(const auto& tier:*def.tiers){
@@ -431,18 +440,23 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
             // positively incomplete rows are described as remaining work.
             if(done){
                 const std::string label=completed==def.bits.size()?"Objectives (all completed)":
-                    "Objectives ("+std::to_string(completed)+" verified, "+std::to_string(unknown)+" unknown)";
+                    "Objectives ("+std::to_string(completed)+"/"+std::to_string(def.bits.size())+" verified complete)";
                 if(AchievementDetailDisclosure("##finished_objectives",label)){
                     ImGui::Indent(12.f);
                     for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false);
                     ImGui::Unindent(12.f);
                 }
             }else{
-                if(incomplete||unknown){
-                    if(incomplete)ImGui::TextDisabled("Remaining objectives (%zu)",incomplete);
-                    if(unknown)ImGui::TextDisabled("Unverified objectives (%zu)",unknown);
+                if(incomplete){
+                    ImGui::TextDisabled("Remaining objectives (%zu)",incomplete);
                     for(size_t i=0;i<def.bits.size();++i)
-                        if(AchievementObjectiveState(frame,def,i)!=BitState::Complete)
+                        if(AchievementObjectiveState(frame,def,i)==BitState::Incomplete)
+                            RenderAchievementObjective(view,frame,def,i,false);
+                }
+                if(unknown){
+                    ImGui::TextDisabled("Unverified objectives (%zu)",unknown);
+                    for(size_t i=0;i<def.bits.size();++i)
+                        if(AchievementObjectiveState(frame,def,i)==BitState::Unknown)
                             RenderAchievementObjective(view,frame,def,i,false);
                 }
                 if(completed&&AchievementDetailDisclosure("##completed_objectives","Completed objectives ("+std::to_string(completed)+")")){
