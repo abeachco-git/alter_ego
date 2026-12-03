@@ -3413,7 +3413,7 @@ void RenderVaultStatusRow() {
     const bool recentSuccess=std::chrono::steady_clock::now()<successUntil;
     U::State state = U::State::Ready;
     if(pending)state=U::State::Working;
-    else if(waitingForRollover)state=U::State::Ready;
+    else if(waitingForRollover)state=U::State::Waiting;
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
     const auto detailProvider=[&]{
@@ -3463,7 +3463,7 @@ void RenderClearsStatusRow() {
     const bool recentSuccess=std::chrono::steady_clock::now()<successUntil;
     U::State state = U::State::Ready;
     if(fetching)state=U::State::Working;
-    else if(waitingForDailyRollover)state=U::State::Ready;
+    else if(waitingForDailyRollover)state=U::State::Waiting;
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
     const auto detailProvider=[&]{

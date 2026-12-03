@@ -129,10 +129,10 @@ inline void SummaryTooltip(const char* title,const RefreshStatus::DisplayRows& r
 // The optional ellipsis reuses the Characters multi-character picker.
 inline bool Row(const char* id, std::time_t stamp, const char* source,
                 State state, const std::string& detail, bool disabled = false,
-                bool* moreClicked = nullptr, const char* statusOverride = nullptr, bool timestampDetails = false,
+                bool* moreClicked = nullptr, const char* statusOverride = nullptr, bool /*legacyTimestampDetails*/ = false,
                 int64_t sampledNow=0,const char* disabledReason=nullptr,ImVec2* moreAnchor=nullptr,
                 void (*contextMenu)()=nullptr,bool moreEnabledWhenRefreshDisabled=false,
-                const char* refreshHint=nullptr,const RefreshStatus::Aggregate* coverage=nullptr,LazyDetail lazy={},LazyRows freshness={},const char* freshnessOverride=nullptr) {
+                const char* refreshHint=nullptr,const RefreshStatus::Aggregate* coverage=nullptr,LazyDetail lazy={},LazyRows freshness={},const char* freshnessOverride=nullptr,LazyRows activity={}) {
     ImGui::PushID(id);
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
@@ -169,7 +169,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     const float statusX = ImGui::GetCursorScreenPos().x;
     const auto now=sampledNow?sampledNow:static_cast<int64_t>(std::time(nullptr));
     const std::string stampLabel = freshnessOverride?freshnessOverride:coverage?RefreshStatus::FreshnessLabel(*coverage):
-        stamp > 0 ? "Updated " + Age(stamp,sampledNow) : "Not updated";
+        stamp > 0 ? "Updated " + Age(stamp,sampledNow) : "Not retrieved";
     // Neither the coverage explanation nor the page-specific text is
     // assembled until a tooltip is requested. Memoize within this draw only;
     // no retained pointer, stale account text or cross-frame timer.
@@ -177,7 +177,13 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     const auto diagnostics=[&]() -> const std::string& {
         if(!tooltipDetail){
             auto text=lazy.build?lazy.build(lazy.context):detail;
-            tooltipDetail=coverage?RefreshStatus::CoverageDetails(*coverage,now)+(text.empty()?"":"\n\n"+text):std::move(text);
+            std::string summary=coverage?RefreshStatus::CoverageDetails(*coverage,now):std::string{};
+            if(coverage&&coverage->newest){
+                summary+="\nLatest confirmed: "+RetrievalLocalTime(static_cast<std::time_t>(coverage->newest));
+                if(coverage->oldest!=coverage->newest)
+                    summary+="\nOldest confirmed: "+RetrievalLocalTime(static_cast<std::time_t>(coverage->oldest));
+            }else if(!coverage&&stamp>0)summary="Last confirmed: "+RetrievalLocalTime(stamp);
+            tooltipDetail=summary.empty()?std::move(text):summary+(text.empty()?"":"\n\n"+text);
         }
         return *tooltipDetail;
     };
@@ -187,11 +193,11 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     const float maxStatus = std::max(0.0f, stampX - statusX - 8.0f);
     const char* shortStatus = state == State::Working ? "Refreshing" :
                               state == State::Success ? "Complete" :
-                              state == State::Error ? "Failed" :
+                              state == State::Error ? "Refresh failed" :
                               state == State::Waiting ? "Waiting for API" : "Ready";
     if(statusOverride&&*statusOverride)shortStatus=statusOverride;
     std::string statusText(shortStatus);
-    if(sampledNow&&state==State::Working){
+    if(state==State::Working){
         constexpr char spinner[]="|/-\\\\";
         statusText=std::string(1,spinner[static_cast<int>(ImGui::GetTime()*8.0)%4])+" "+statusText;
     }
@@ -205,14 +211,12 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     UI::AlignTextToActionHeight(buttonH);
     ImGui::TextColored(statusColor, "%s", statusText.c_str());
     if (ImGui::IsItemHovered()){
-        RefreshStatus::DisplayRows rows;
-        rows.push_back({"Status",shortStatus});
-        if(disabled&&disabledReason&&*disabledReason)rows.push_back({"Refresh",disabledReason,RefreshStatus::Tone::Warning});
-        else if(!disabled&&state!=State::Working)rows.push_back({"Manual refresh","Available"});
-        if(coverage&&coverage->failed)rows.push_back({"Failed retrievals",std::to_string(coverage->failed),RefreshStatus::Tone::Warning});
-        if(coverage&&coverage->restricted)rows.push_back({"Unavailable datasets",std::to_string(coverage->restricted),RefreshStatus::Tone::Warning});
-        rows.push_back({"Details","Right-click status"});
-        SummaryTooltip("Refresh status",rows);
+        auto rows=activity.build?activity.build(activity.context):coverage?
+            RefreshStatus::ActivityRows(*coverage,now,state==State::Ready&&!disabled):RefreshStatus::DisplayRows{};
+        if(disabled&&disabledReason&&*disabledReason)rows.push_back({"Manual refresh",disabledReason,RefreshStatus::Tone::Warning});
+        else if(!disabled&&state!=State::Working&&rows.empty())rows.push_back({"Manual refresh","Available"});
+        if(rows.empty())rows.push_back({"Details","Right-click status"});
+        SummaryTooltip(shortStatus,rows);
     }
 
     if(ImGui::IsItemHovered()&&ImGui::IsMouseClicked(1))ImGui::OpenPopup("##refresh_diagnostics");
@@ -220,14 +224,16 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorScreenPos(ImVec2(stampX,ImGui::GetCursorScreenPos().y));
     UI::AlignTextToActionHeight(buttonH);
-    ImGui::TextColored(UI::ReadableMetadataColor(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),UI::WindowTransparencyPercent),"%s", stampLabel.c_str());
+    const bool freshnessWarning=coverage?coverage->count&&(coverage->missing||coverage->current<coverage->count):
+        stampLabel=="Incomplete data"||stampLabel=="Refresh due"||stampLabel=="Not retrieved";
+    ImGui::TextColored(freshnessWarning?UI::WarningText:UI::ReadableMetadataColor(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),UI::WindowTransparencyPercent),"%s", stampLabel.c_str());
     if(ImGui::IsItemHovered()){
         RefreshStatus::DisplayRows rows=freshness.build?freshness.build(freshness.context):RefreshStatus::DisplayRows{};
         if(rows.empty()&&coverage){
             rows.push_back({source,RefreshStatus::FreshnessLabel(*coverage)});
             if(coverage->count)rows.push_back({"Confirmed",std::to_string(coverage->confirmed)+"/"+std::to_string(coverage->count)});
         }
-        if(coverage&&coverage->newest&&rows.size()<8){
+        if(coverage&&coverage->newest&&!freshness.build){
             const auto age=Age(static_cast<std::time_t>(coverage->oldest),now);
             rows.push_back({"Retrieval age",coverage->oldest==coverage->newest?age:
                 Age(static_cast<std::time_t>(coverage->newest),now)+" - "+age});
@@ -256,10 +262,10 @@ inline bool Row(const char* id,const RefreshStatus::Aggregate& coverage,const ch
                 bool* moreClicked=nullptr,const char* statusOverride=nullptr,bool timestampDetails=false,
                 int64_t sampledNow=0,const char* disabledReason=nullptr,ImVec2* moreAnchor=nullptr,
                 void (*contextMenu)()=nullptr,bool moreEnabledWhenRefreshDisabled=false,
-                const char* refreshHint=nullptr,LazyDetail lazy={},LazyRows freshness={}){
+                const char* refreshHint=nullptr,LazyDetail lazy={},LazyRows freshness={},LazyRows activity={}){
     return Row(id,static_cast<std::time_t>(coverage.Timestamp()),source,state,detail,disabled,moreClicked,
         statusOverride,timestampDetails,sampledNow,disabledReason,moreAnchor,contextMenu,
-        moreEnabledWhenRefreshDisabled,refreshHint,&coverage,lazy,freshness);
+        moreEnabledWhenRefreshDisabled,refreshHint,&coverage,lazy,freshness,nullptr,activity);
 }
 
 } // namespace AlterEgo::RefreshUI

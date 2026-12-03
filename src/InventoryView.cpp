@@ -1002,7 +1002,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
             }
             if(accounts.empty())detail="Link or select an account.";
         }
-        if(summaries)for(const auto& [name,group]:summary)summaries->push_back(R::GroupRow(name,group));
+        if(summaries)for(const auto& [name,group]:summary)summaries->push_back(R::GroupRow(name,group,now));
         return std::make_pair(aggregate,std::move(detail));
     };
     const auto aggregate=inspect(false).first;

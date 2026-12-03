@@ -610,7 +610,8 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.10f, 0.10f, 0.13f, 1.0f));
         ImGui::ProgressBar(frac, ImVec2(-1, 3.0f), "");
         ImGui::PopStyleColor(2);
-        ImGui::TextColored(ImVec4(0.85f, 0.74f, 0.40f, 1.0f), "%s", fetchMsg.c_str());
+        const auto progressLabel=totN>0?"Fetching prices: "+std::to_string(curN)+"/"+std::to_string(totN):std::string("Fetching prices");
+        ImGui::TextColored(AlterEgo::UI::WarningText,"%s",progressLabel.c_str());
     }
 
     ImGui::Separator();
@@ -624,7 +625,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     if(!isFetching) {
         const auto status=Skinventory::Commerce::GetPriceFetchStatus();
         if(status.find("Some prices could not be retrieved")==0)
-            ImGui::TextColored(AlterEgo::UI::WarningText,"%s",status.c_str());
+            ImGui::TextColored(AlterEgo::UI::WarningText,"Some prices unavailable");
     }
 
     // Build the unfiltered acquisition list only on data changes. Local

@@ -135,6 +135,16 @@ int case_section_refresh(int, char**) {
         assert(R::FreshnessLabel(all)=="Incomplete data");
         assert(R::ScopeRow("Builds",current,now).value=="1m ago");
         assert(R::ActivityLabel(R::Kind::Due)=="Ready");
+        R::Scope timed=current;timed.eligibility={F::WaitReason::Current,now+60,false};
+        R::Aggregate eligible;eligible.Add(timed,now);
+        assert(eligible.nextEligible==now+60&&eligible.automatic==1);
+        assert(R::ActivityRows(eligible,now,true).size()==2);
+        timed.demandAllowed=false;R::Aggregate excluded;excluded.Add(timed,now);
+        assert(!excluded.nextEligible);
+        timed.demandAllowed=true;timed.periodComplete=true;R::Aggregate claimed;claimed.Add(timed,now);
+        assert(!claimed.nextEligible);
+        assert(R::ScopeRow("Weekly",timed,now).value=="Complete");
+        assert(R::GroupRow("Bank",eligible,now).value=="1m ago");
         R::Aggregate none;assert(none.Status()==R::Kind::NoScopes&&none.Timestamp()==0);
         R::Scope future=current;future.success=now+1;future.fresh=false;
         R::Aggregate invalid;invalid.Add(future,now);assert(!invalid.Timestamp()&&!invalid.newest&&!invalid.oldest);

@@ -12,6 +12,7 @@
 #include "AutoRefreshPolicy.h"
 #include "CharacterActivity.h"
 #include "RefreshEngine.h"
+#include "RefreshStatusCore.h"
 #include "Commerce.h"
 #include "SkinCache.h"
 #include "PublicCatalog.h"
@@ -442,7 +443,7 @@ void Render(const Context& view) {
         UI::SameLineIfActionFits("Refresh");
         if(RenderActionButton("Refresh"))action();
         if(!details.empty())ImGui::TextDisabled("%s",details.c_str());
-        if(stamp>0)ImGui::TextDisabled("Updated %lldd ago",static_cast<long long>(std::max<int64_t>(0,PublicCatalog::Now()-stamp)/86400));
+        if(stamp>0)ImGui::TextDisabled("Updated %s",RefreshStatus::Age(stamp,PublicCatalog::Now()).c_str());
         if(!status.empty())ImGui::TextWrapped("%s",status.c_str());
         ImGui::PopID();
     };

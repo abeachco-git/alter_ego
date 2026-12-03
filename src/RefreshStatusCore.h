@@ -129,7 +129,8 @@ inline int Priority(Kind k){
 struct Aggregate {
     unsigned count=0;
     bool missing=false;
-    unsigned confirmed=0,current=0,failed=0,restricted=0;
+    unsigned confirmed=0,current=0,failed=0,restricted=0,automatic=0,working=0,queued=0;
+    int64_t nextEligible=0;
     int64_t oldest=0,newest=0,retryAt=0;
     Kind kind=Kind::Ready;
     void Add(const Scope& s,int64_t now){
@@ -143,6 +144,15 @@ struct Aggregate {
             ++confirmed;
             if(s.fresh&&s.access==Access::Allowed)++current;
         }
+        if(s.automatic)++automatic;
+        if(s.phase==Phase::Working)++working;
+        if(s.phase==Phase::Queued)++queued;
+        // Eligibility is not a promise of dispatch.
+        if(s.automatic&&s.demandAllowed&&s.access==Access::Allowed&&s.phase==Phase::Idle&&
+           !s.failed&&!s.periodComplete&&!s.eligibility.due&&s.eligibility.at>now&&
+           (s.eligibility.reason==WaitReason::Current||s.eligibility.reason==WaitReason::ActiveInterval||
+            s.eligibility.reason==WaitReason::Stagger)&&
+           (!nextEligible||s.eligibility.at<nextEligible))nextEligible=s.eligibility.at;
         if(s.failed)++failed;
         if(s.access!=Access::Allowed)++restricted;
         const auto next=Project(s,now);
@@ -155,6 +165,8 @@ struct Aggregate {
         if(!other.count)return;
         count+=other.count;missing=missing||other.missing;
         confirmed+=other.confirmed;current+=other.current;failed+=other.failed;restricted+=other.restricted;
+        automatic+=other.automatic;working+=other.working;queued+=other.queued;
+        if(other.nextEligible&&(!nextEligible||other.nextEligible<nextEligible))nextEligible=other.nextEligible;
         if(other.oldest&&(!oldest||other.oldest<oldest))oldest=other.oldest;
         newest=std::max(newest,other.newest);
         if(other.retryAt&&(!retryAt||other.retryAt<retryAt))retryAt=other.retryAt;
@@ -189,8 +201,23 @@ inline DisplayRow ScopeRow(const std::string& label,const Scope& s,int64_t now){
     if(!s.fresh)return {label,Age(s.success,now)+" (due)",Tone::Warning};
     return {label,s.periodComplete?"Complete":Age(s.success,now)};
 }
-inline DisplayRow GroupRow(const std::string& label,const Aggregate& a){
-    return {label,FreshnessLabel(a),a.count&&a.current==a.count&&!a.missing?Tone::Normal:Tone::Warning};
+inline DisplayRow GroupRow(const std::string& label,const Aggregate& a,int64_t now=0){
+    const bool current=a.count&&a.current==a.count&&!a.missing;
+    std::string value=FreshnessLabel(a);
+    if(current&&now&&a.oldest)value=a.oldest==a.newest?Age(a.oldest,now):"Oldest "+Age(a.oldest,now);
+    return {label,value,current?Tone::Normal:Tone::Warning};
+}
+inline DisplayRows ActivityRows(const Aggregate& a,int64_t now,bool idle){
+    DisplayRows rows;
+    if(a.count)rows.push_back({"Automatic refresh",a.automatic==a.count?"Enabled":a.automatic?"Partially enabled":"Off"});
+    if(a.working||a.queued){
+        if(a.working)rows.push_back({"Active retrievals",std::to_string(a.working)});
+        if(a.queued)rows.push_back({"Queued retrievals",std::to_string(a.queued)});
+    }else if(idle&&a.nextEligible>now)
+        rows.push_back({"Next eligible",Duration(a.nextEligible-now)});
+    if(a.failed)rows.push_back({"Failed retrievals",std::to_string(a.failed),Tone::Warning});
+    if(a.restricted)rows.push_back({"Unavailable datasets",std::to_string(a.restricted),Tone::Warning});
+    return rows;
 }
 inline std::string ActivityLabel(Kind kind,int64_t now=0,int64_t retryAt=0){
     switch(kind){
