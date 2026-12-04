@@ -10,6 +10,7 @@ A rolling checkpoint, not a development log. Replace superseded entries; keep un
 
 | Checkpoint | Verification | Status |
 | --- | --- | --- |
+| Inventory shortcut artwork refinement | Exact-commit CI pending | Centered 24×24 silhouette on existing 32×32 texture, warm palette with subtle hover brightening referenced to primary Alter Ego artwork. Both embedded PNGs structurally checked; identical pixel geometry and transparency. Nexus registration and tooltip ownership unchanged; DLL delivery and live visual acceptance pending. |
 | Vault objective tooltip facts | Windows #1276 failed new parser regression; corrected regex pending exact-commit CI | Initial expansion requirement facts from Wiki build resource, exact period/track/title/reward, offline fallback and focused regressions. Live Wiki returned HTTP 403; checked-in fallback retained. Live source table layout, broader descriptions, DLL verification and host acceptance outstanding. |
 | Achievement progress reconciliation | Exact-commit CI pending | Correct sparse full-account progress interpretation, unify header/tier/objective/filter/category facts, restore count-only and single-objective detail; independent DLL verification and live acceptance pending. |
 | Achievement presentation consolidation | Exact-commit CI pending | Shared browser/tracker header, verified fixed-count objective completion, compact tier and objective disclosures and portable regression fixtures. Independent DLL delivery and live host acceptance outstanding. |
