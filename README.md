@@ -228,3 +228,7 @@ Alter Ego's source code is licensed under the [MIT License](LICENSE).
 See [Third-Party Notices](THIRD_PARTY_NOTICES.txt) for bundled dependencies, artwork and applicable third-party content licenses.
 
 Alter Ego is an unofficial fan project and is not affiliated with or endorsed by ArenaNet, NCSOFT or Raidcore.
+
+## Comparison report
+
+[Original vs. Forked — December 4, 2026 (PDF)](docs/alter-ego-comparison-2026-12-04.pdf)
