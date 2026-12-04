@@ -440,7 +440,7 @@ def parse_vault_facts(raw, old):
             description=next_row[0]
             # Only explicit access requirements, not guessed title patterns.
             match=re.fullmatch(r".{1,100} can be accessed with the ("+
-                "|".join(map(re.escape,VAULT_EXPANSIONS))+r") expansion\\.",description)
+                "|".join(map(re.escape,VAULT_EXPANSIONS))+r") expansion\.",description)
             if match:
                 rows.append(dict(period=period,track=track,title=title,
                                  acclaim=int(reward),expansion=match[1]))
