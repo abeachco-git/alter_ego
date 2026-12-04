@@ -49,7 +49,7 @@ API keys are stored locally in Windows Credential Manager and are not included i
 
 View your characters without logging into each one. Browse their build and equipment templates, traits, skills, gear, upgrades, infusions, gathering tools and appearance. Expand **Weapon Skills** to explore the equipped sets, select attunements or supported variants, and inspect conditional skill references. Click a skill marked with a circular arrow to preview its related flip or chain stages. These are reference previews, not live combat-state readings or equipment changes.
 
-Sort and search your roster, personalize character portraits, browse recorded Ranger pets and Revenant stances, and track Ranger pet ownership. **Fast Load** is an optional shortcut for switching to eligible characters.
+Sort and search your roster, personalize character portraits, and browse gathering tools, fishing equipment and Jade Bot upgrades. Explore recorded Ranger pets and Revenant stances; the Ranger pet browser tracks ownership from retrieved builds and manual entries, not a complete game unlock list. **Fast Load** is an optional shortcut for switching to eligible characters.
 
 | Character Builds | Gathering Tools |
 | --- | --- |
@@ -66,7 +66,7 @@ Build a personal collection of reusable character configurations. Save a build o
 | **Equipment Sets** | Groups of equipment components that can be shared between loadouts. |
 | **Fashion** | Saved appearances that can be managed independently of combat equipment. |
 
-For example, reuse the same armor and trinkets in a damage loadout and a support loadout, while keeping their traits, skills and weapons separate. Changes to shared components can affect the loadouts that reference them; create a separate copy when you want a variation instead.
+For example, reuse the same armor and trinkets in a damage loadout and a support loadout, while keeping their traits, skills and weapons separate. Changes to shared components can affect the loadouts that reference them; create a separate copy when you want a variation instead. Customize individual equipment slots, including infusions, and review agony resistance and attribute totals for each land and underwater weapon setup. Save skins and dyes in the separate Fashion library.
 
 Use **Library → Import from Link / URL** to import supported [Snow Crows](https://snowcrows.com/) or [MetaBattle](https://metabattle.com/) build URLs, Guild Wars 2 build or wardrobe chat links, or Alter Ego AE2 codes. Supported source builds can be checked for updates and reviewed before changing saved configurations.
 
@@ -78,7 +78,7 @@ Use **Library → Import from Link / URL** to import supported [Snow Crows](http
 
 ### Compare
 
-Compare a character against a saved loadout to identify differences in traits, skills, equipment and upgrades. Check which relevant items you already own and use the results as a guide while gearing your character.
+Compare a character against a saved loadout to identify differences in traits, skills, equipment, upgrades and infusions. Check which relevant items you already own and where they are located, then use the results as a guide while gearing your character. Unverified information is distinguished from confirmed differences.
 
 Assign an **Expected Loadout** to a character to track the configuration you intend to use. The main Alter Ego quick-access icon can display a red exclamation mark when confirmed differences are detected. This optional indicator uses retrieved data, not a continuous live inspection of your equipment.
 
@@ -92,7 +92,8 @@ Find items across your linked accounts without switching characters or opening e
 
 - Search character bags, equipped items, bank, shared inventory, material storage, Legendary Armory and accessible guild storage.
 - Browse wallet balances and uncollected Trading Post deliveries.
-- Filter and group results by location and inspect known quantities, item information and available price estimates.
+- Switch between List, Groups and physical Inventory views. Browse bags with their recorded slot positions, or search and filter by storage, character, binding, rarity and other properties.
+- Inspect quantities, exact reported item locations and available price estimates. Right-click an eligible character-owned item to use **Fast Load** and switch directly to its holder.
 - Open Inventory directly from its separate Nexus quick-access shortcut, with the search field ready for use.
 
 Trading Post estimates are based on available cached prices and do not guarantee a sale. An item being owned does not necessarily mean it can be transferred or equipped by another character.
@@ -103,7 +104,7 @@ Trading Post estimates are based on available cached prices and do not guarantee
 
 ### Skins
 
-Explore your wardrobe in list or grid view, find unlocked or missing skins, inspect collection progress and keep a shopping list of skins you want to acquire. View available Trading Post price estimates for eligible acquisition items.
+Explore your wardrobe in list or grid view, find unlocked or missing skins, inspect collection progress and keep a shopping list of skins you want to acquire. The item-to-skin catalog matches multiple eligible acquisition items to the same skin and compares available Trading Post listings to find the cheapest known option. Search and filter by armor weight, weapon type, rarity and ownership; inspect available vendor links and cached acquisition prices.
 
 Native in-game appearance preview is available when the optional compatible [Pie UI](https://github.com/PieOrCake/pie_ui) integration is present.
 
@@ -113,9 +114,9 @@ Native in-game appearance preview is available when the optional compatible [Pie
 
 Keep track of your objectives and recurring content:
 
-- **Wizard's Vault:** View daily, weekly and special objectives, with additional guidance for supported objectives.
-- **Clears:** Track daily fractals, raid bounties, weekly strikes and raid encounters.
-- **Achievements:** Search achievements, review completion progress and pin goals to a compact tracker.
+- **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives.
+- **Clears:** Track daily fractals, raid bounties, weekly strikes and raid encounters. Preview upcoming fractal and raid bounty rotations; forecasts are marked unverified until confirmed. Both Clears and Vault support collapsible sections, completion filters and adjustable section layouts.
+- **Achievements:** Search achievements, review saved progress, tier and objective details, earned and remaining achievement points, rewards and category counts. Filter goals and pin them to a compact tracker.
 
 | Wizard's Vault | Clears |
 | --- | --- |
@@ -145,7 +146,7 @@ Character statistics describe the known current roster. Account lifetime playtim
 | Work toward a long-term achievement | Find it in Achievements and pin it to the tracker. |
 | Find my most-played character or next birthday | Open Statistics. |
 
-Right-click supported items, skills, skins and other game entities for available actions, including copying names or in-game chat links. You can also share supported build configurations through clipboard codes and portable Library exports.
+Use the shared dropdowns, search and filter controls to tailor each view. Right-click supported items, skills, skins and other game entities for contextual actions, including copying names or in-game chat links, finding items, comparing loadouts and editing saved records. Back and Forward help you return to previous views. You can also share supported build configurations through clipboard codes and portable Library exports.
 
 ## Settings and customization
 
