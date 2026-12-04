@@ -375,6 +375,11 @@ Sources for the embedded raid bounty, fractal and event timer schedules
   https://wiki.guildwars2.com/wiki/Template:Daily_Recommended_Fractal_Schedule
   https://wiki.guildwars2.com/wiki/Template:Fractal_info
   https://wiki.guildwars2.com/wiki/Widget:Event_timer/data.json
+  https://wiki.guildwars2.com/wiki/Wizard%27s_Vault/List_of_objectives
+
+Vault objective facts retain selected expansion access requirements and
+objective identities only. Tooltip prose is independently authored; no
+original game or Wiki description prose is included in this dataset.
 
 The linked pages and their MediaWiki histories identify source contributors
 and revisions. The checked-in normalized snapshot and build resource

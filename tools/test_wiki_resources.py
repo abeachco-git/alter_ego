@@ -19,6 +19,22 @@ class Resources(unittest.TestCase):
             w.generate(obj,Path(d))
             self.assertEqual(len((Path(d)/"WikiFractalScales.inc").read_text().splitlines()),100)
             self.assertEqual(len((Path(d)/"WikiEventEvidence.inc").read_text().splitlines()),len(w.EVENT_PHASES))
+    def test_vault_objective_facts(self):
+        old=w.load(w.SEED)["datasets"][w.VAULT_FACTS]["data"]
+        raw="<h2>Daily</h2><h3>PvE</h3><table>"+ "".join(
+            "<tr><td>"+r["title"]+"</td><td>10</td></tr>"
+            "<tr><td>Region can be accessed with the "+r["expansion"]+
+            " expansion.</td><td></td></tr>" for r in old)+"</table>"
+        self.assertEqual(w.parse_vault_facts(raw,old),old)
+        with self.assertRaises(ValueError):
+            w.parse_vault_facts(raw.replace("PvE","WvW"),old)
+        with self.assertRaises(ValueError):
+            w.parse_vault_facts(raw.replace("Visions of Eternity","unknown"),old)
+        with self.assertRaises(ValueError):
+            w.validate_vault_facts(old+old)
+        with tempfile.TemporaryDirectory() as d:
+            w.generate(w.load(w.SEED),Path(d))
+            self.assertIn("Visions of Eternity",(Path(d)/"WikiVaultObjectiveFacts.inc").read_text())
     def test_freshness(self):
         self.assertTrue(w.due({"last_attempt":0},1,30))
         self.assertFalse(w.due({"last_attempt":100},100+29*w.DAY,30))

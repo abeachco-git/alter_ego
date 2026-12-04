@@ -1,6 +1,41 @@
 {
   "schema": 1,
   "datasets": {
+    "vault_objective_facts": {
+      "last_success": 1796256000,
+      "last_attempt": 0,
+      "source": "GW2 Wiki Wizard's Vault/List of objectives; manually reviewed 2026-12-03; factual expansion requirements",
+      "data": [
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in Cantha",
+          "acclaim": 10,
+          "expansion": "End of Dragons"
+        },
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in the Castora Region",
+          "acclaim": 10,
+          "expansion": "Visions of Eternity"
+        },
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in the Crystal Desert",
+          "acclaim": 10,
+          "expansion": "Path of Fire"
+        },
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in the Heart of Maguuma",
+          "acclaim": 10,
+          "expansion": "Heart of Thorns"
+        }
+      ]
+    },
     "raid_bounties": {
       "last_success": 1795620600,
       "last_attempt": 1795620600,

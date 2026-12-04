@@ -1,8 +1,14 @@
 #include "../src/VaultAssistance.h"
+#include "../src/VaultObjectiveFacts.h"
 #include <cassert>
 #include <algorithm>
 int case_vault_assistance(int, char**) {
     using namespace AlterEgo::VaultAssist;
+    namespace F=AlterEgo::VaultObjectiveFacts;
+    assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",10)=="Requires the Visions of Eternity expansion.");
+    assert(F::Description(1,"PvE","Defeat 10 Enemies in the Castora Region",10).empty());
+    assert(F::Description(0,"WvW","Defeat 10 Enemies in the Castora Region",10).empty());
+    assert(F::Description(0,"PvE","Defeat 10 Enemies in the Castora Region",50).empty());
     auto a = Match("Complete 3 Events","PvE");
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BL8MAAA=]"; }));
     assert(std::any_of(a.begin(), a.end(), [](const auto& option) { return option.link == "[&BP8MAAA=]"; }));

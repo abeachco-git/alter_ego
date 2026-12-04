@@ -363,8 +363,96 @@ def merge_event_baselines(checked,restored):
     out["complete"]=out["last_success"]==out["last_observed"]
     return normalize_event_entry(out)
 
+
+# Only retain structured, independently renderable facts; never copy game/Wiki
+# description prose into the distributed snapshot. Exact period/track/title/
+# reward keys are required. Unrecognized descriptions remain unsupported.
+VAULT_PAGE = "Wizard's Vault/List of objectives"
+VAULT_EXPANSIONS = ["End of Dragons","Visions of Eternity","Path of Fire","Heart of Thorns","Secrets of the Obscure","Janthir Wilds"]
+VAULT_FACTS = "vault_objective_facts"
+
+class VaultTables(Tables):
+    def __init__(self):
+        super().__init__()
+        self.period = None
+        self.track = None
+        self.heading = None
+        self.context = []
+        self.scoped = []
+    def handle_starttag(self, tag, attrs):
+        if tag in ("h2","h3"):
+            self.heading = [tag, []]
+        if tag == "table":
+            self.context.append((self.period,self.track))
+        super().handle_starttag(tag,attrs)
+    def handle_data(self, data):
+        if self.heading is not None:
+            self.heading[1].append(data)
+        super().handle_data(data)
+    def handle_endtag(self, tag):
+        if self.heading is not None and tag == self.heading[0]:
+            heading = " ".join("".join(self.heading[1]).split()).removesuffix("[edit]").strip()
+            if tag == "h2":
+                self.period = {"Daily":0,"Weekly":1,"Special":2}.get(heading)
+                self.track = None
+            else:
+                self.track = heading if heading in ("PvE","PvP","WvW") else None
+            self.heading = None
+        closing = tag == "table" and bool(self.stack)
+        super().handle_endtag(tag)
+        if closing:
+            self.scoped.append((*self.context.pop(), self.tables[-1]))
+
+def validate_vault_facts(rows):
+    if not isinstance(rows,list) or not rows or len(rows)>2000:
+        raise ValueError("Missing or excessive Vault fact coverage")
+    keys=set()
+    for r in rows:
+        if set(r)!={"period","track","title","acclaim","expansion"}:
+            raise ValueError("Unexpected Vault fact fields")
+        if (type(r["period"]) is not int or r["period"] not in (0,1,2)
+                or r["track"] not in ("PvE","PvP","WvW")
+                or not isinstance(r["title"],str) or not 0<len(r["title"])<=240
+                or any(ord(c)<32 for c in r["title"])
+                or type(r["acclaim"]) is not int or not 0<r["acclaim"]<=10000
+                or r["expansion"] not in VAULT_EXPANSIONS):
+            raise ValueError("Invalid Vault fact")
+        key=(r["period"],r["track"],r["title"],r["acclaim"])
+        if key in keys:
+            raise ValueError("Ambiguous Vault fact identity")
+        keys.add(key)
+    return keys
+
+def parse_vault_facts(raw, old):
+    parser=VaultTables()
+    parser.feed(raw)
+    rows=[]
+    for period,track,table in parser.scoped:
+        if period is None or track is None:
+            continue
+        for i,row in enumerate(table[:-1]):
+            if len(row)!=2 or not row[1].isdigit():
+                continue
+            title,reward=row
+            next_row=table[i+1]
+            if len(next_row) not in (1,2) or (len(next_row)==2 and next_row[1]):
+                continue
+            description=next_row[0]
+            # Only explicit access requirements, not guessed title patterns.
+            match=re.fullmatch(r".{1,100} can be accessed with the ("+
+                "|".join(map(re.escape,VAULT_EXPANSIONS))+r") expansion\\.",description)
+            if match:
+                rows.append(dict(period=period,track=track,title=title,
+                                 acclaim=int(reward),expansion=match[1]))
+    keys=validate_vault_facts(rows)
+    if not validate_vault_facts(old)<=keys:
+        raise ValueError("Previously verified Vault fact coverage missing")
+    return rows
+
 def validate(name, value):
-    if name == "raid_bounties":
+    if name == VAULT_FACTS:
+        validate_vault_facts(value)
+    elif name == "raid_bounties":
         if len(value) != 4 or any(len(col) != 12 for col in value):
             raise ValueError("Invalid raid rotation")
         for col in value:
@@ -400,6 +488,8 @@ def validate(name, value):
         raise ValueError("Unknown dataset")
 
 def refresh(name, old):
+    if name == VAULT_FACTS:
+        return fetch_page(VAULT_PAGE, lambda raw: parse_vault_facts(raw,old))
     if name == "event_timers":
         return fetch_events()
     if name == "raid_bounties":
@@ -417,8 +507,14 @@ def refresh(name, old):
 
 def load(path):
     obj = json.loads(path.read_text(encoding="utf-8"))
-    if obj["schema"] != 1 or set(obj["datasets"]) != {"raid_bounties","fractals","event_timers"}:
+    required={"raid_bounties","fractals","event_timers"}
+    if obj["schema"] != 1 or set(obj["datasets"]) not in (required,required|{VAULT_FACTS}):
         raise ValueError("Unknown resource schema")
+    # Older restored state is compatible; only the new dataset uses the baseline.
+    if VAULT_FACTS not in obj["datasets"]:
+        if path == SEED:
+            raise ValueError("Missing checked-in Vault fact baseline")
+        obj["datasets"][VAULT_FACTS]=copy.deepcopy(load(SEED)["datasets"][VAULT_FACTS])
     for name, entry in obj["datasets"].items():
         validate(name,entry["data"])
         if name=="event_timers":
@@ -436,6 +532,9 @@ def due(entry, now, days):
 def generate(obj, out):
     q = cpp_string
     d = obj["datasets"]
+    write(out/"WikiVaultObjectiveFacts.inc","\n".join(
+        "    {"+str(r["period"])+","+q(r["track"])+","+q(r["title"])+","+
+        str(r["acclaim"])+","+q(r["expansion"])+"}," for r in d[VAULT_FACTS]["data"])+"\n")
     raid = d["raid_bounties"]["data"]
     fractals = d["fractals"]["data"]
     write(out/"WikiRaidBounties.inc", "\n".join("    {"+",".join(map(q,col))+"}," for col in raid)+"\n")

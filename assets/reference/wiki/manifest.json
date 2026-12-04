@@ -44,6 +44,12 @@
     "festival_reference": {
       "enabled": false,
       "reason": "Validate mappings first"
+    },
+    "vault_objective_facts": {
+      "enabled": true,
+      "source": "Wizard's Vault/List of objectives",
+      "format": "MediaWiki parsed HTML table facts; direct rendered HTML fallback",
+      "scope": "Explicit expansion access requirements only; no copied description prose"
     }
   },
   "runtime": {

@@ -47,6 +47,7 @@
 #include "RefreshUI.h"
 #include "IconManager.h"
 #include "VaultAssistanceUI.h"
+#include "VaultObjectiveFacts.h"
 #include "WikiEventRuntime.h"
 #include "PublicCatalog.h"
 #include "StoragePaths.h"
@@ -1890,7 +1891,7 @@ static float VaultRowMinimum(const VaultRowMetrics& m){
     return 36.f*m.scale+m.tagWidth+m.pillWidth+m.progressWidth+100.f*m.scale;
 }
 // Compact single-line objective card, independent of period.
-static void RenderVaultObjectiveRow(const VaultObjective& obj,float width,const VaultRowMetrics& metrics) {
+static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float width,const VaultRowMetrics& metrics) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 cmin = ImGui::GetCursorScreenPos();
     const float scale=metrics.scale,h=metrics.height;
@@ -1972,6 +1973,11 @@ static void RenderVaultObjectiveRow(const VaultObjective& obj,float width,const 
         else {
             ImGui::TextDisabled("Not completed");
             if(!metrics.progress.empty())ImGui::TextDisabled("Progress: %s",metrics.progress.c_str());
+        }
+        const auto description=AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim);
+        if(!description.empty()){
+            ImGui::Separator();
+            AlterEgo::UI::TooltipLine(description.c_str());
         }
         ImGui::EndTooltip();
         // Hover never changes an unfinished row into a bordered cell.
@@ -2056,7 +2062,7 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
             const auto& obj = period.objectives[index];
             ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),origin.y));
             AlterEgo::VaultAssistUI::ObjectiveScope objectiveScope(sectionIndex,obj.id);
-            RenderVaultObjectiveRow(obj,cellW,metrics[i+column]);
+            RenderVaultObjectiveRow(sectionIndex,obj,cellW,metrics[i+column]);
             auto options = VaultOptions(obj);
             if (!options.empty()) {
                 ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
