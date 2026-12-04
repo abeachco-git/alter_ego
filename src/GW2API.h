@@ -369,6 +369,8 @@ namespace AlterEgo {
         // Fetch detail data on-demand (direct HTTP — no auth needed)
         static void FetchItemDetails(const std::vector<uint32_t>& item_ids, bool forceRefetch = false); // synchronous
         static void FetchItemDetailsAsync(const std::vector<uint32_t>& item_ids, bool forceRefetch = false);
+        // Visible fallback: retrieve missing definitions only, not age revalidation.
+        static void FetchMissingItemDetailsAsync(const std::vector<uint32_t>& item_ids);
         // Worker-only shared item consumers. Catalog batches require exact raw
         // coverage; Inventory may retain verified partial metadata.
         static void EnrichInventoryItems(const std::vector<uint32_t>& ids,bool manual);
