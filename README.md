@@ -55,6 +55,15 @@ Sort and search your roster, personalize character portraits, and browse gatheri
 | --- | --- |
 | [![Character Builds](screenshots/characters-build.png)](screenshots/characters-build.png) | [![Gathering Tools](screenshots/characters-tools.png)](screenshots/characters-tools.png) |
 
+<details>
+<summary>More character views: weapon skills and Ranger pets</summary>
+
+| Conditional weapon skill preview | Ranger pet browser |
+| --- | --- |
+| [![Conditional weapon skill preview](screenshots/characters-weapon-skills.png)](screenshots/characters-weapon-skills.png) | [![Ranger pet browser](screenshots/characters-pets.png)](screenshots/characters-pets.png) |
+
+</details>
+
 ### Library
 
 Build a personal collection of reusable character configurations. Save a build or equipment configuration from a character, create your own from scratch, or import a supported community build.
@@ -73,8 +82,23 @@ Use **Library → Import from Link / URL** to import supported [Snow Crows](http
 | Loadouts | Components |
 | --- | --- |
 | [![Loadouts](screenshots/library-loadouts.png)](screenshots/library-loadouts.png) | [![Components](screenshots/library-components.png)](screenshots/library-components.png) |
-| **Equipment Sets** | **Equipment Customization** |
+
+<details>
+<summary>More library views: equipment sets, customization, infusions and Fashion</summary>
+
+| Equipment Sets | Equipment Customization |
+| --- | --- |
 | [![Equipment Sets](screenshots/library-equipment-sets.png)](screenshots/library-equipment-sets.png) | [![Equipment Customization](screenshots/equipment-customization.png)](screenshots/equipment-customization.png) |
+
+| Loadout Components | Infusion Totals |
+| --- | --- |
+| [![Loadout Components](screenshots/library-loadout-components.png)](screenshots/library-loadout-components.png) | [![Infusion Totals](screenshots/library-infusion-totals.png)](screenshots/library-infusion-totals.png) |
+
+**Fashion library — save skins and dyes independently of equipment**
+
+[![Fashion library](screenshots/library-fashion.png)](screenshots/library-fashion.png)
+
+</details>
 
 ### Compare
 
@@ -98,9 +122,16 @@ Find items across your linked accounts without switching characters or opening e
 
 Trading Post estimates are based on available cached prices and do not guarantee a sale. An item being owned does not necessarily mean it can be transferred or equipped by another character.
 
-| Item Locations | Inventory Filters |
+| Find Items and Fast Load | Physical Inventory |
 | --- | --- |
-| [![Item Locations](screenshots/inventory-item-locations.png)](screenshots/inventory-item-locations.png) | [![Inventory Filters](screenshots/inventory-filters.png)](screenshots/inventory-filters.png) |
+| [![Find Items and Fast Load](screenshots/inventory-item-locations.png)](screenshots/inventory-item-locations.png) | [![Physical Inventory](screenshots/inventory-physical.png)](screenshots/inventory-physical.png) |
+
+<details>
+<summary>Inventory filter controls</summary>
+
+[![Inventory Filters](screenshots/inventory-filters.png)](screenshots/inventory-filters.png)
+
+</details>
 
 ### Skins
 
@@ -108,7 +139,9 @@ Explore your wardrobe in list or grid view, find unlocked or missing skins, insp
 
 Native in-game appearance preview is available when the optional compatible [Pie UI](https://github.com/PieOrCake/pie_ui) integration is present.
 
-![Skin Browser](screenshots/skins-browser.png)
+| Skin Browser | Shopping List |
+| --- | --- |
+| [![Skin Browser](screenshots/skins-browser.png)](screenshots/skins-browser.png) | [![Shopping List](screenshots/skins-shopping.png)](screenshots/skins-shopping.png) |
 
 ### Wizard's Vault, Clears and Achievements
 
@@ -134,6 +167,11 @@ Discover more about your account and how you play, either for one linked account
 - Browse available account profile, progression, storage, armory and collection statistics.
 
 Character statistics describe the known current roster. Account lifetime playtime is reported separately where available. Information that has not been retrieved or verified is shown as unknown rather than treated as zero.
+
+
+| Character and Account Statistics | Profession Statistics |
+| --- | --- |
+| [![Character and Account Statistics](screenshots/statistics-overview.png)](screenshots/statistics-overview.png) | [![Profession Statistics](screenshots/statistics-professions.png)](screenshots/statistics-professions.png) |
 
 ## Everyday use
 
