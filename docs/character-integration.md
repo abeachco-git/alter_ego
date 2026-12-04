@@ -23,7 +23,7 @@ lookup nor hover performs synchronous HTTP or SQL. On an unsupported game
 build, loading fails closed; roster location availability is independent.
 The Nexus Fast Load preference controls UI admission only (Disabled, Enabled,
 Enabled with confirmation); missing settings preserve Enabled. Characters,
-Inventory and Compare use the same existing page-visible Tick and deferred
+Inventory, Compare and Statistics use the same existing page-visible Tick and deferred
 Process handlers. Confirmation is scoped to the active identity, verified
 account and browsing account; cancellation never submits a native request.
 Disabled hides load actions but intentionally retains native roster sampling and
