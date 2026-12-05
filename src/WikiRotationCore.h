@@ -57,14 +57,16 @@ inline void Publish(Raid raid,Fractals fractals){
 // Legacy reference/pointer-returning helpers remain safe: each consumer
 // captures one immutable snapshot for its complete operation. Unscoped
 // portable compatibility helpers read the permanent generated fallback.
-inline thread_local std::shared_ptr<const Snapshot> active;
+// Constant-initialized TLS pointer only: the root scope owns the snapshot.
+inline const Snapshot*& Active(){static thread_local const Snapshot* active=nullptr;return active;}
 class ReadScope {
-    std::shared_ptr<const Snapshot> prior_;
+    const Snapshot* prior_;
+    std::shared_ptr<const Snapshot> owned_;
 public:
-    ReadScope():prior_(active){if(!active)active=Get();}
-    ~ReadScope(){active=std::move(prior_);}
+    ReadScope():prior_(Active()){if(!prior_){owned_=Get();Active()=owned_.get();}}
+    ~ReadScope(){Active()=prior_;}
     ReadScope(const ReadScope&)=delete;
     ReadScope& operator=(const ReadScope&)=delete;
 };
-inline const Snapshot& Current(){return active?*active:Embedded();}
+inline const Snapshot& Current(){const auto* active=Active();return active?*active:Embedded();}
 }
