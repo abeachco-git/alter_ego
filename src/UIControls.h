@@ -238,7 +238,10 @@ inline void ExpansionItemContext(const char* id,bool all,bool enabled,const Appl
 }
 template<class Apply>
 inline void ExpansionWindowContext(const char* id,bool enabled,const Apply& apply) {
-    if(ImGui::BeginPopupContextWindow(id,ImGuiPopupFlags_MouseButtonRight|ImGuiPopupFlags_NoOpenOverItems)){
+    // Text-only headings have no HoveredId in the host ImGui. Do not let
+    // a background popup displace their (or any existing entity) popup.
+    if(ImGui::BeginPopupContextWindow(id,ImGuiPopupFlags_MouseButtonRight|
+            ImGuiPopupFlags_NoOpenOverItems|ImGuiPopupFlags_NoOpenOverExistingPopup)){
         ExpansionActions(true,enabled,apply);ImGui::EndPopup();
     }
 }

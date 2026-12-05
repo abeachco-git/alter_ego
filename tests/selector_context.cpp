@@ -953,7 +953,9 @@ int case_selector_context(int, char**) {
             ++existingActions;ImGui::MenuItem("Existing item action");ImGui::EndPopup();
         }
         entityMenu=ImGui::IsPopupOpen("##entity");
-        ImGui::Selectable("Character group");
+        // A text-only disclosure label has no hovered item ID. It must
+        // still take precedence over the generic window context.
+        ImGui::TextUnformatted("Character group");
         groupHit=center();
         if(ImGui::BeginPopupContextItem("##group")){
             ++existingActions;ImGui::MenuItem("Load Character");

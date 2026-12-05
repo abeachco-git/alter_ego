@@ -49,6 +49,8 @@ Published #81 archives contain only public.db; Full and Standard share the schem
 
 ## Outstanding artifact delivery
 
+- Collection disclosure actions: right-click-only implementation; exact-commit Windows CI, independent matching DLL delivery and live interaction verification pending. The shared recursive operations, pane/branch scoping, and existing context action precedence are covered by the UI contract and expanded regression cases.
+
 - Consolidate delivery on the integrated Windows #1260 runtime checkpoint (`fde68982ff1d01bc2196d1724f0e5413f11d96dc`), containing the earlier idle-worker, Statistics and filter changes plus UI Package A. Exact-commit CI passed and uploaded [artifact 15750964030](https://github.com/abeachco-git/alter_ego/actions/runs/47157491984/artifacts/15750964030), 5,642,433 bytes (ZIP), GitHub SHA-256 `ad329c1c331e967e4b8b1b214c9f09bcce7dd71f2b3ceea6c6144173654183c2`. CI verified version 1.1.2.1260 and exact commit. Independent archive extraction, digest/identity checks and DLL/notices delivery remain outstanding in this audit; raw DLL size not established. No need to separately rebuild older completed implementation packages. Do not confuse successful CI or archive metadata with independent retrieval. Later runtime checkpoints require their own delivery gates.
 
 ## Outstanding acceptance and limitations
@@ -72,6 +74,3 @@ Initial reconciliation at `6674f9e`: B1 and collection rendering verified/delive
 
 Runtime checkpoint `4ac856f2`: [Windows #1263](https://github.com/abeachco-git/alter_ego/actions/runs/47184702721), [seed #296](https://github.com/abeachco-git/alter_ego/actions/runs/47184702784), [dependency #1134](https://github.com/abeachco-git/alter_ego/actions/runs/47184702722) passed. This is automated build/regression evidence, not a fresh live acquisition or Nexus acceptance. Includes bounded native ZIP/checksum validation, private pending pointer, canonical startup consumption and failure recovery, default Standard/optional Full and first-install/reset-only automatic bootstrap, settings actions and status. Production workflow and follow-up legacy failure preservation are being integrated separately. Existing published #81 archives remain historical until the replacement run succeeds. Independent exact DLL extraction/delivery and live acceptance remain open.
 
-### Collection disclosure actions
-
-Right-click-only implementation; exact-commit Windows CI, independent matching DLL delivery and live interaction verification pending. Shared recursive operations, pane and branch scoping, and existing context actions are covered by the UI contract and expanded native regressions.
