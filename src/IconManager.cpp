@@ -79,8 +79,6 @@ void IconManager::Initialize(AddonAPI_t* api) {
     try {
         // Resolve the directory before either render or download can use it.
         GetIconsDir();
-        if(!ArtworkIndex::Owner().Start(Storage::Paths(GW2API::GetDataDirectory()).ArtworkCache())&&api)
-            api->Log(LOGL_WARNING,"AlterEgo","Artwork index owner unavailable; cached files remain available.");
         LoadArtworkState();
         s_StopWorker = false;
         s_DownloadThread = std::thread(DownloadWorker);
@@ -104,8 +102,6 @@ void IconManager::Shutdown() {
         s_DownloadThread.join();
     }
 
-    if(!ArtworkIndex::Owner().Close()&&s_API)
-        s_API->Log(LOGL_WARNING,"AlterEgo","Artwork checkpoint incomplete; committed cache/WAL retained.");
     std::lock_guard<std::mutex> lock(s_Mutex);
     s_IconCache.clear();
     s_DiskCheckedMissing.clear();

@@ -67,7 +67,7 @@ static void RenderStorageDiagnostics(const StorageContext& storage) {
         static int selected=0;
         const char* labels[]={"Rebuild all cache (quarantine)","Clear downloaded artwork",
             "Rebuild characters","Rebuild account progress","Rebuild achievement catalog",
-            "Rebuild public catalogs","Rebuild inventory, wallet and guild bank","Rebuild Trading Post prices"};
+            "Rebuild public catalogs","Rebuild inventory, wallet and guild bank","Rebuild Trading Post prices","Rebuild artwork index (keep images)"};
         const char* rebuildLabel="Rebuild##ae_cache_operation";
         const float avail=std::max(1.0f,ImGui::GetContentRegionAvail().x);
         const float reserve=UI::CompactButtonWidth(rebuildLabel)+ImGui::GetStyle().ItemSpacing.x;

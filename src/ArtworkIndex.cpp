@@ -2,6 +2,10 @@
 #include "ArtworkRequest.h"
 #include "CachePathGuard.h"
 #include "ExternalResourceSafety.h"
+#include "StoragePaths.h"
+#include "PublicCacheSchema.h"
+#include "WikiArtworkCore.h"
+#include "WikiPreviewStore.h"
 #include <fstream>
 #include <sstream>
 #include <unordered_set>
@@ -18,6 +22,8 @@ CREATE INDEX icon_files_owner ON icon_files(owner);
 CREATE TABLE icon_latest(owner INTEGER PRIMARY KEY CHECK(owner BETWEEN 1 AND 4294967295),key TEXT NOT NULL REFERENCES icon_files(key) ON DELETE CASCADE) STRICT;
 CREATE TABLE icon_failures(key TEXT PRIMARY KEY,failed_at INTEGER NOT NULL CHECK(failed_at>0)) STRICT;
 CREATE TABLE artwork_state(name TEXT PRIMARY KEY) STRICT;
+CREATE TABLE wiki_preview_files(skin_id INTEGER NOT NULL CHECK(skin_id BETWEEN 1 AND 4294967295),revision TEXT NOT NULL,PRIMARY KEY(skin_id,revision)) STRICT;
+CREATE TABLE wiki_currency_files(currency TEXT PRIMARY KEY CHECK(length(currency)>0)) STRICT;
 CREATE TABLE wiki_preview_sources(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),file TEXT NOT NULL,url TEXT NOT NULL,page TEXT NOT NULL,revision TEXT NOT NULL,verified_at INTEGER NOT NULL CHECK(verified_at>0),selection_version INTEGER NOT NULL CHECK(selection_version BETWEEN 1 AND 2147483647)) STRICT;
 CREATE TABLE wiki_skin_failures(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),failed_at INTEGER NOT NULL CHECK(failed_at>=0)) STRICT;
 CREATE TABLE wiki_currency_failures(currency TEXT PRIMARY KEY CHECK(length(currency)>0),failed_at INTEGER NOT NULL CHECK(failed_at>=0)) STRICT;
@@ -30,7 +36,20 @@ void Mark(Database::Connection& db,const std::string& name) {
     auto q=db.Prepare("INSERT OR IGNORE INTO artwork_state VALUES(?)");q.Bind(1,name);q.Execute();
 }
 bool NumericKey(const std::string& key) {
-    return ArtworkRequest::VersionOwner(key)||ArtworkRequest::VersionOwner(key+"_"+std::string(64,'0'));
+    return key.size()<=75&&(ArtworkRequest::VersionOwner(key)||ArtworkRequest::VersionOwner(key+"_"+std::string(64,'0')));
+}
+uint32_t PlainId(const std::string& key) {
+    return key.size()<=10?ArtworkRequest::VersionOwner(key+"_"+std::string(64,'0')):0;
+}
+fs::path ValidWikiFile(const fs::path& cache,const std::string& filename){
+    try{
+        const auto base=fs::canonical(cache.parent_path());
+        const auto relative=cache.filename()/"wiki_images"/filename;
+        Storage::CheckMaintenancePath(base,relative);
+        const auto file=base/relative;
+        if(ExternalResource::LocalAssetValid(file))return file;
+    }catch(...){}
+    return {};
 }
 bool ValidExtension(const std::string& ext){return ext==".png"||ext==".jpg";}
 bool LiveFailure(int64_t stamp,int64_t now){return stamp>0&&stamp<=now&&now-stamp<RetrySeconds;}
@@ -181,6 +200,173 @@ bool ReconstructIcons(const fs::path& cache,const fs::path& dbPath,const std::at
     WithDb(dbPath,[](auto& db){
         Database::Transaction tx(db);AdoptUnique(db);Mark(db,"icons-reconstructed");tx.Commit();
     });
+    return true;
+}
+bool Start(const fs::path& root){
+    try{
+        fs::create_directories(root);
+        const auto base=fs::canonical(root);
+        Storage::CheckMaintenancePath(base,"cache/artwork.db");
+        fs::create_directories(base/"cache");
+        return Owner().Start(Storage::Paths(root.u8string()).ArtworkCache());
+    }catch(...){return false;}
+}
+fs::path FindPreview(const fs::path& cache,uint32_t id,const std::string& revision){
+    if(!id||(!revision.empty()&&!WikiArtwork::SafeRevision(revision)))return {};
+    return ValidWikiFile(cache,std::to_string(id)+(revision.empty()?"":"_"+revision)+".jpg");
+}
+fs::path FindCurrency(const fs::path& cache,const std::string& key){
+    if(!ExternalResource::SafeCacheKey(key))return {};
+    return ValidWikiFile(cache,"currency_"+key+".png");
+}
+void StorePreviewFile(Database::Connection& db,uint32_t id,const std::string& revision){
+    if(!id||(!revision.empty()&&!WikiArtwork::SafeRevision(revision)))return;
+    auto q=db.Prepare("INSERT OR IGNORE INTO wiki_preview_files VALUES(?,?)");q.Bind(1,id);q.Bind(2,revision);q.Execute();
+}
+void StoreCurrencyFile(Database::Connection& db,const std::string& key){
+    if(!ExternalResource::SafeCacheKey(key))return;
+    auto q=db.Prepare("INSERT OR IGNORE INTO wiki_currency_files VALUES(?)");q.Bind(1,key);q.Execute();
+}
+void ForgetPreviewFile(Database::Connection& db,uint32_t id,const std::string& revision){
+    Database::Transaction tx(db);
+    auto q=db.Prepare("DELETE FROM wiki_preview_files WHERE skin_id=? AND revision=?");
+    q.Bind(1,id);q.Bind(2,revision);q.Execute();
+    auto source=db.Prepare("DELETE FROM wiki_preview_sources WHERE skin_id=? AND revision=?");
+    source.Bind(1,id);source.Bind(2,revision);source.Execute();tx.Commit();
+}
+void SetWikiSkinFailure(Database::Connection& db,uint32_t id,int64_t stamp){
+    if(!id||stamp<0)return;
+    if(stamp){
+        auto q=db.Prepare("INSERT INTO wiki_skin_failures VALUES(?,?) ON CONFLICT(skin_id) DO UPDATE SET failed_at=MAX(failed_at,excluded.failed_at)");
+        q.Bind(1,id);q.Bind(2,stamp);q.Execute();
+    }else{auto q=db.Prepare("DELETE FROM wiki_skin_failures WHERE skin_id=?");q.Bind(1,id);q.Execute();}
+}
+void SetWikiCurrencyFailure(Database::Connection& db,const std::string& key,int64_t stamp){
+    if(!ExternalResource::SafeCacheKey(key)||stamp<0)return;
+    if(stamp){
+        auto q=db.Prepare("INSERT INTO wiki_currency_failures VALUES(?,?) ON CONFLICT(currency) DO UPDATE SET failed_at=MAX(failed_at,excluded.failed_at)");
+        q.Bind(1,key);q.Bind(2,stamp);q.Execute();
+    }else{auto q=db.Prepare("DELETE FROM wiki_currency_failures WHERE currency=?");q.Bind(1,key);q.Execute();}
+}
+bool ImportLegacyWiki(const fs::path& root,int64_t now){
+    const Storage::Paths paths(root.u8string());
+    if(WithDb(paths.ArtworkCache(),[](auto& db){return State(db,"legacy-wiki");}))return true;
+    const auto base=fs::canonical(root);
+    Storage::CheckMaintenancePath(base,"cache/public.db");
+    Cache::Wiki::PreviewSources sources;
+    std::vector<std::pair<uint32_t,int64_t>> skins;
+    std::vector<std::pair<std::string,int64_t>> currencies;
+    const bool present=fs::exists(paths.PublicCache());
+    if(present){
+        // Read before any public seed adoption or public runtime connection.
+        Database::Connection old(paths.PublicCache().u8string(),Database::Connection::OpenMode::ReadOnly,
+            Database::Connection::ExpectedSchema{Cache::kPublicApplicationId,Cache::kPublicSchemaVersion});
+        Database::Transaction tx(old,Database::Transaction::Mode::Read);
+        if(old.Scalar("SELECT count(*) FROM wiki_preview_sources")>250000||
+           old.Scalar("SELECT count(*) FROM wiki_skin_failures")>250000||
+           old.Scalar("SELECT count(*) FROM wiki_currency_failures")>250000)
+            return false;
+        sources=Cache::Wiki::ReadPreviewSources(old);
+        auto s=old.Prepare("SELECT skin_id,failed_at FROM wiki_skin_failures");
+        while(s.Step()){
+            const auto id=s.Integer(0),stamp=s.Integer(1);
+            if(id>0&&id<=UINT32_MAX&&LiveFailure(stamp,now))skins.emplace_back(static_cast<uint32_t>(id),stamp);
+        }
+        auto c=old.Prepare("SELECT currency,failed_at FROM wiki_currency_failures");
+        while(c.Step()){
+            auto key=c.Text(0);const auto stamp=c.Integer(1);
+            if(ExternalResource::SafeCacheKey(key)&&LiveFailure(stamp,now))currencies.emplace_back(std::move(key),stamp);
+        }
+        tx.Commit();
+    }
+    for(auto it=sources.begin();it!=sources.end();){
+        if(it->second.verified>now||FindPreview(paths.CacheDirectory(),it->first,it->second.revision).empty())
+            it=sources.erase(it);
+        else ++it;
+    }
+    WithDb(paths.ArtworkCache(),[&](auto& db){
+        Database::Transaction tx(db);
+        if(!State(db,"legacy-wiki")){
+            for(const auto& [id,stamp]:skins)SetWikiSkinFailure(db,id,stamp);
+            for(const auto& [key,stamp]:currencies)SetWikiCurrencyFailure(db,key,stamp);
+            auto q=db.Prepare("INSERT INTO wiki_preview_sources VALUES(?,?,?,?,?,?,?) ON CONFLICT(skin_id) DO UPDATE SET file=excluded.file,url=excluded.url,page=excluded.page,revision=excluded.revision,verified_at=excluded.verified_at,selection_version=excluded.selection_version WHERE excluded.verified_at>=wiki_preview_sources.verified_at");
+            for(const auto& [id,s]:sources){
+                q.Bind(1,id);q.Bind(2,s.file);q.Bind(3,s.url);q.Bind(4,s.page);q.Bind(5,s.revision);q.Bind(6,s.verified);q.Bind(7,s.version);q.Execute();q.Reset();
+                StorePreviewFile(db,id,s.revision);SetWikiSkinFailure(db,id,0);
+            }
+            Mark(db,"legacy-wiki");
+        }
+        tx.Commit();
+    });
+    // Keep finalized public DDL. Retire only the adopted local artwork rows.
+    // A failed cleanup leaves inert compatibility data rather than losing files.
+    if(present)try{
+        Cache::PublicCacheConnection old(paths.PublicCache().u8string(),Database::Connection::OpenMode::Existing);
+        Database::Transaction tx(old);
+        old.Exec("DELETE FROM wiki_preview_sources; DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; DELETE FROM wiki_cache_state WHERE kind='failures'");
+        tx.Commit();
+        (void)old.Checkpoint();
+    }catch(...){}
+    return true;
+}
+bool WikiReconstructionNeeded(Database::Connection& db){return !State(db,"wiki-reconstructed");}
+std::unordered_map<uint32_t,std::string> ReadPreviewFallbacks(Database::Connection& db){
+    std::unordered_map<uint32_t,std::string> out;
+    auto q=db.Prepare("SELECT skin_id,MIN(revision) FROM wiki_preview_files GROUP BY skin_id HAVING COUNT(*)=1");
+    while(q.Step()){
+        const auto id=q.Integer(0);auto rev=q.Text(1);
+        if(id>0&&id<=UINT32_MAX&&(rev.empty()||WikiArtwork::SafeRevision(rev)))out.emplace(static_cast<uint32_t>(id),std::move(rev));
+    }
+    return out;
+}
+bool ReconstructWiki(const fs::path& cache,const fs::path& dbPath,const std::atomic<bool>& stop){
+    if(!WithDb(dbPath,WikiReconstructionNeeded))return true;
+    const auto base=fs::canonical(cache.parent_path());
+    const auto relative=cache.filename()/"wiki_images";
+    Storage::CheckMaintenancePath(base,relative);
+    const auto dir=base/relative;
+    auto known=WithDb(dbPath,[](auto& db){
+        std::unordered_set<std::string> files;
+        auto previews=db.Prepare("SELECT skin_id,revision FROM wiki_preview_files");
+        while(previews.Step()){
+            auto rev=previews.Text(1);
+            files.insert(std::to_string(previews.Integer(0))+(rev.empty()?"":"_"+rev)+".jpg");
+        }
+        auto currencies=db.Prepare("SELECT currency FROM wiki_currency_files");
+        while(currencies.Step())files.insert("currency_"+currencies.Text(0)+".png");
+        return files;
+    });
+    std::vector<std::pair<uint32_t,std::string>> previews;
+    std::vector<std::string> currencies;
+    const auto flush=[&]{
+        if(previews.empty()&&currencies.empty())return;
+        WithDb(dbPath,[&](auto& db){
+            Database::Transaction tx(db);
+            for(const auto& [id,rev]:previews)StorePreviewFile(db,id,rev);
+            for(const auto& key:currencies){StoreCurrencyFile(db,key);SetWikiCurrencyFailure(db,key,0);}
+            tx.Commit();
+        });
+        previews.clear();currencies.clear();
+    };
+    size_t examined=0;
+    if(fs::exists(dir))for(const auto& entry:fs::directory_iterator(dir)){
+        if(stop||++examined>250000){flush();return false;}
+        const auto name=entry.path().filename().u8string(),stem=entry.path().stem().u8string(),ext=entry.path().extension().u8string();
+        if(known.count(name))continue;
+        if(ext==".png"&&stem.rfind("currency_",0)==0){
+            auto key=stem.substr(9);
+            if(!FindCurrency(cache,key).empty())currencies.push_back(std::move(key));
+        }else if(ext==".jpg"){
+            const auto split=stem.find('_');
+            const auto id=PlainId(stem.substr(0,split));
+            const auto rev=split==std::string::npos?std::string{}:stem.substr(split+1);
+            if(id&&(split==std::string::npos||WikiArtwork::SafeRevision(rev))&&!FindPreview(cache,id,rev).empty())previews.emplace_back(id,rev);
+        }
+        if(previews.size()+currencies.size()>=128)flush();
+    }
+    flush();
+    if(stop)return false;
+    WithDb(dbPath,[](auto& db){Mark(db,"wiki-reconstructed");});
     return true;
 }
 }

@@ -73,7 +73,6 @@ namespace Skinventory {
         static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void LoadWikiDataCache();
-        static void SaveFailedCache();
         static void LoadFailedCache();
         static void RecordFailure(uint32_t skinId,bool confirmedMissing,const std::string& reason);
         static void FetchCurrencyIcons(const std::vector<std::string>& keys);
@@ -91,6 +90,10 @@ namespace Skinventory {
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
         static std::unordered_map<uint32_t,AlterEgo::WikiArtwork::Source> s_sources;
+        static std::unordered_map<uint32_t,std::string> s_localRevisions;
+        static std::unordered_map<uint32_t,std::chrono::steady_clock::time_point> s_localChecked;
+        // Called with s_mutex held.
+        static std::string LocalRevision(uint32_t id);
         static std::unordered_map<uint32_t,std::string> s_textureRevision;
         static std::unordered_map<uint32_t, WikiSkinData> s_wikiDataCache;
         static std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> s_metadataFreshness;

@@ -108,10 +108,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Currency definitions","SELECT count(*) FROM native_currencies",nullptr},
                 {"Wiki event timer starts","SELECT count(*) FROM wiki_event_starts","wiki_event_timers"},
                 {"Wiki special event source","SELECT count(*) FROM wiki_special_event WHERE success>0",nullptr},
-                {"Wiki acquisition metadata","SELECT count(*) FROM wiki_skin_metadata",nullptr},
-                {"Wiki preview sources","SELECT count(*) FROM wiki_preview_sources",nullptr},
-                {"Wiki skin failures","SELECT count(*) FROM wiki_skin_failures",nullptr},
-                {"Wiki currency failures","SELECT count(*) FROM wiki_currency_failures",nullptr}
+                {"Wiki acquisition metadata","SELECT count(*) FROM wiki_skin_metadata",nullptr}
             };
             auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
             for(const auto& e:entries) {
@@ -167,6 +164,11 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
         if(identity==ArtworkIndex::ApplicationId){
             datasets.push_back({"Indexed icon versions",db.Scalar("SELECT count(*) FROM icon_files"),0});
             datasets.push_back({"Icon retry records",db.Scalar("SELECT count(*) FROM icon_failures"),0});
+            datasets.push_back({"Wiki preview sources",db.Scalar("SELECT count(*) FROM wiki_preview_sources"),0});
+            datasets.push_back({"Indexed Wiki preview files",db.Scalar("SELECT count(*) FROM wiki_preview_files"),0});
+            datasets.push_back({"Indexed Wiki currency files",db.Scalar("SELECT count(*) FROM wiki_currency_files"),0});
+            datasets.push_back({"Wiki skin failures",db.Scalar("SELECT count(*) FROM wiki_skin_failures"),0});
+            datasets.push_back({"Wiki currency failures",db.Scalar("SELECT count(*) FROM wiki_currency_failures"),0});
         }
         db.Exec("COMMIT");
         result.status="Quick check passed";result.healthy=true;

@@ -2574,6 +2574,7 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
 }
 
 #include "CacheMaintenance.h"
+#include "ArtworkIndex.h"
 static AlterEgo::Storage::MaintenanceResult g_StorageMaintenanceResult;
 static bool g_StorageMaintenancePending=false;
 static std::string g_StorageMaintenanceMessage;
@@ -2725,6 +2726,13 @@ void AddonLoad(AddonAPI_t* aApi) {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
     if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
+    // Migrate local artwork observations before seed adoption can replace public data.
+    if(!AlterEgo::ArtworkIndex::Start(std::filesystem::u8path(maintenanceRoot)))
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Artwork index owner unavailable; cached files retained.");
+    else try{
+        if(!AlterEgo::ArtworkIndex::ImportLegacyWiki(std::filesystem::u8path(maintenanceRoot),static_cast<int64_t>(std::time(nullptr))))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");
+    }catch(...){APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");}
     // Startup-only seed acquisition and merge precede all public consumers.
     AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);
     const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
@@ -2925,6 +2933,8 @@ void AddonUnload() {
     // Dedicated artwork workers also finish before shared cache/state reset.
     Skinventory::WikiImage::Shutdown();
     AlterEgo::IconManager::Shutdown();
+    if(!AlterEgo::ArtworkIndex::Owner().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Artwork checkpoint incomplete; committed cache/WAL retained.");
 
     // Persist achievement progress before shutting down the data subsystem,
     // including updates received while the Achievements tab was not visible.

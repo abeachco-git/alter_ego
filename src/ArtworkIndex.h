@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <optional>
 
 namespace AlterEgo::ArtworkIndex {
 inline constexpr int ApplicationId=0x41453157; // AE1W
@@ -34,6 +35,19 @@ void ClearIconFailure(Database::Connection& db,const std::string& key);
 // return. The source is never removed here. A failed migration rolls back.
 bool ImportLegacyIcons(const std::filesystem::path& cache,const std::filesystem::path& dbPath,int64_t now);
 bool ReconstructionNeeded(Database::Connection& db);
+bool Start(const std::filesystem::path& root);
+// Must precede public seed import; copies only locally qualified artwork.
+bool ImportLegacyWiki(const std::filesystem::path& root,int64_t now);
+void SetWikiSkinFailure(Database::Connection& db,uint32_t id,int64_t stamp);
+void SetWikiCurrencyFailure(Database::Connection& db,const std::string& key,int64_t stamp);
+std::filesystem::path FindPreview(const std::filesystem::path& cache,uint32_t id,const std::string& revision);
+std::filesystem::path FindCurrency(const std::filesystem::path& cache,const std::string& key);
+void StorePreviewFile(Database::Connection& db,uint32_t id,const std::string& revision);
+void StoreCurrencyFile(Database::Connection& db,const std::string& key);
+void ForgetPreviewFile(Database::Connection& db,uint32_t id,const std::string& revision);
+bool WikiReconstructionNeeded(Database::Connection& db);
+bool ReconstructWiki(const std::filesystem::path& cache,const std::filesystem::path& dbPath,const std::atomic<bool>& stop);
+std::unordered_map<uint32_t,std::string> ReadPreviewFallbacks(Database::Connection& db);
 // Existing artwork worker calls this, not render or startup. Batches commit
 // independently; interrupted scans retain prior qualified work. A unique
 // version can be an offline fallback; multiple versions do not imply recency.
