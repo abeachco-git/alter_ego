@@ -249,7 +249,9 @@ bool Start(const fs::path& root){
 }
 bool CanWriteWiki(const fs::path& cache,const std::string& filename){
     try{
-        if(!ExternalResource::SafeCacheKey(filename)||filename.size()<5)return false;
+        if(filename.rfind("currency_",0)==0){
+            if(filename.size()<14||filename.substr(filename.size()-4)!=".png"||!ExternalResource::SafeCacheKey(filename.substr(9,filename.size()-13)))return false;
+        }else if(!ExternalResource::SafeCacheKey(filename)||filename.size()<5)return false;
         const auto base=fs::canonical(cache.parent_path());
         const auto relative=cache.filename()/"wiki_images"/filename;
         Storage::CheckMaintenancePath(base,relative);

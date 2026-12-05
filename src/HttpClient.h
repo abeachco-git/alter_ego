@@ -30,7 +30,7 @@ namespace Skinventory {
         static HttpResponse PostJson(const std::string& url, const std::string& jsonBody, const std::string& headers);
 
         // Download a URL to a file on disk. Returns true on success.
-        static bool DownloadToFile(const std::string& url, const std::string& filePath);
+        static bool DownloadToFile(const std::string& url, const std::string& filePath, bool* remoteFailure=nullptr);
     };
 
 }

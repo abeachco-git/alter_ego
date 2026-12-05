@@ -968,7 +968,10 @@ namespace Skinventory {
                 eligible=AlterEgo::WikiFreshness::CurrencyArtworkDue(false,false,stamp(s_currencyAttempts,key),stamp(s_currencyFailedPersistent,key),nowTs);
             }
             if(expired)PersistCurrencyFailure(key,0);
-            if(eligible)toFetch.push_back(key);
+            if(eligible){
+                toFetch.push_back(key);
+                std::lock_guard<std::mutex> lock(s_mutex);s_currencyAttempts[key]=nowTs;
+            }
         }
         if (toFetch.empty()) return;
 
@@ -1042,7 +1045,8 @@ namespace Skinventory {
             }
             if(!AlterEgo::ExternalResource::SafeCacheKey(key)||!AlterEgo::ArtworkIndex::CanWriteWiki(cache,"currency_"+key+".png"))continue;
             std::string path = CurrencyIconCachePath(key);
-            if (HttpClient::DownloadToFile(imageUrl, path)) {
+            bool remoteFailure=false;
+            if (HttpClient::DownloadToFile(imageUrl, path,&remoteFailure)) {
                 if(s_stopWorker)return;
                 const auto qualified=AlterEgo::ArtworkIndex::FindCurrency(cache,key);
                 if(qualified.empty())continue;
@@ -1053,8 +1057,11 @@ namespace Skinventory {
                 if(s_stopWorker)return;
                 s_currencyFailedPersistent.erase(key);s_currencyReadyQueue.emplace_back(key,qualified.u8string());
             }
-            // Transport, local write and cancelled failures remain session
-            // attempts; only confirmed missing source evidence is durable.
+            else if(remoteFailure&&!s_stopWorker&&!AlterEgo::Background::Workers().Stopping()){
+                {std::lock_guard<std::mutex> lock(s_mutex);s_currencyFailedPersistent[key]=nowTs;}
+                PersistCurrencyFailure(key,nowTs);
+            }
+            // Local write and cancelled failures remain session attempts.
         }
     }
 
@@ -1172,11 +1179,7 @@ namespace Skinventory {
                 try{FetchCurrencyIcons(currencies);}catch(...){}
                 std::unique_lock<std::mutex> lock(s_mutex);
                 if(s_stopWorker)return;
-                const auto now=static_cast<int64_t>(std::time(nullptr));
-                for(const auto& key:currencies){
-                    s_currencyPending.erase(key);
-                    if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))s_currencyAttempts[key]=now;
-                }
+                for(const auto& key:currencies)s_currencyPending.erase(key);
                 if(s_queueCV.wait_for(lock,std::chrono::milliseconds(500),[]{return s_stopWorker.load();}))return;
                 continue;
             }
