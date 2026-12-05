@@ -48,9 +48,9 @@ std::vector<Entry> Directory(const std::string& b,bool strict){
             (mode==0||mode==0100000u)&&!(Get32(b,p+38)&0x10u)&&
             nl+xl+cl<=e-p-46,"Unsupported ZIP entry");
         const auto name=b.substr(p+46,nl);
-        Require(name=="public.db"||name=="public.db.sha256","Unexpected ZIP entry");
+        Require(name=="public_anet.db"||name=="public_anet.db.sha256","Unexpected ZIP entry");
         Require(std::none_of(entries.begin(),entries.end(),[&](const auto& x){return x.name==name;}),"Duplicate ZIP entry");
-        Require(original>0&&original<=(name=="public.db"?MaxSeedPayloadBytes:1024u)&&
+        Require(original>0&&original<=(name=="public_anet.db"?MaxSeedPayloadBytes:1024u)&&
             compressed>0&&(method!=0||compressed==original),"Invalid ZIP payload size");
         Extra(b,p+46+nl,xl);
         Require(local<=start&&start-local>=30&&Get32(b,local)==0x04034b50u&&
@@ -74,7 +74,7 @@ std::vector<Entry> Directory(const std::string& b,bool strict){
         entries.push_back({name,local,data,compressed,original,end,crc,method});
         p+=46+nl+xl+cl;
     }
-    Require(p==e&&std::any_of(entries.begin(),entries.end(),[](const auto& x){return x.name=="public.db";}),
+    Require(p==e&&std::any_of(entries.begin(),entries.end(),[](const auto& x){return x.name=="public_anet.db";}),
         "Missing database or unexpected ZIP directory data");
     std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){return a.local<b.local;});
     size_t next=0;
@@ -143,10 +143,10 @@ std::string ExtractSeedArchive(const std::filesystem::path& archive,const std::f
         "Cannot read bounded seed archive");
     const auto entries=Directory(bytes,requireChecksum);
     std::string expected;
-    for(const auto& entry:entries)if(entry.name=="public.db.sha256"){
+    for(const auto& entry:entries)if(entry.name=="public_anet.db.sha256"){
         std::string checksum;
         Decode(bytes,entry,[&](const char* p,size_t n){checksum.append(p,n);},cancel);
-        expected=ParseSeedChecksum(checksum,"public.db");
+        expected=ParseSeedChecksum(checksum,"public_anet.db");
     }
     Require(!requireChecksum||!expected.empty(),"Missing distribution checksum");
     Require(!std::filesystem::exists(std::filesystem::symlink_status(database))&&
@@ -154,7 +154,7 @@ std::string ExtractSeedArchive(const std::filesystem::path& archive,const std::f
     struct Cleanup{std::filesystem::path p;bool done=false;~Cleanup(){if(!done){std::error_code ec;std::filesystem::remove(p,ec);}}} cleanup{database};
     std::ofstream output(database,std::ios::binary);
     Require(bool(output),"Cannot open seed extraction stage");
-    const auto entry=std::find_if(entries.begin(),entries.end(),[](const auto& x){return x.name=="public.db";});
+    const auto entry=std::find_if(entries.begin(),entries.end(),[](const auto& x){return x.name=="public_anet.db";});
     const auto digest=Decode(bytes,*entry,[&](const char* p,size_t n){
         Require(bool(output.write(p,static_cast<std::streamsize>(n))),"Cannot write seed extraction stage");
     },cancel);

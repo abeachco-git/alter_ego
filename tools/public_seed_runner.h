@@ -230,7 +230,7 @@ inline void ReportSeedStorage(const fs::path& file){
     else std::cerr<<"SQLite dbstat unavailable in this build\n";
 }
 inline void WriteVerifiedSeedManifest(const fs::path& stage,Json m){
-    const auto db=stage/"public.db",manifest=stage/"manifest.json";
+    const auto db=stage/"public_anet.db",manifest=stage/"manifest.json";
     RequireSeed(RegularSeedFile(db,MaxSeedDatabaseBytes),"Invalid standalone seed size");
     RequireStandaloneSeedFile(db);
     const auto bytes=fs::file_size(db);
@@ -245,7 +245,7 @@ inline void WriteVerifiedSeedManifest(const fs::path& stage,Json m){
 template<class Generate>
 void BuildCandidate(const fs::path& output,Generate generate){
     StageSeedOutput(output,[&](const fs::path& stage){
-        const auto db=stage/"public.db";
+        const auto db=stage/"public_anet.db";
         Json evidence;
         {SeedBuilder sink(db);generate(sink);evidence=sink.Finish();}
         {Database::Connection compact(db.u8string(),Database::Connection::OpenMode::Existing);compact.Exec("VACUUM");}
@@ -260,7 +260,7 @@ void BuildCandidate(const fs::path& output,Generate generate){
 // the 20 currently inactive additional datasets. No second API scan.
 inline void DeriveStandardSeed(const fs::path& full,const fs::path& output){
     StageSeedOutput(output,[&](const fs::path& stage){
-        const auto source=full/"public.db",sourceManifest=full/"manifest.json",db=stage/"public.db";
+        const auto source=full/"public_anet.db",sourceManifest=full/"manifest.json",db=stage/"public_anet.db";
         VerifyCandidateFile(source,sourceManifest);
         std::ifstream in(sourceManifest,std::ios::binary);
         const std::string body((std::istreambuf_iterator<char>(in)),{});
@@ -282,8 +282,8 @@ void BuildSeedPair(const fs::path& output,Generate generate){
     StageSeedOutput(output,[&](const fs::path& stage){
         BuildCandidate(stage/"full",generate);
         DeriveStandardSeed(stage/"full",stage/"standard");
-        std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/"public.db")
-            <<", standard "<<fs::file_size(stage/"standard"/"public.db")<<"\n";
+        std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/"public_anet.db")
+            <<", standard "<<fs::file_size(stage/"standard"/"public_anet.db")<<"\n";
     });
 }
 }

@@ -81,8 +81,13 @@ namespace Skinventory {
         }catch(...){
             // A failed index/migration retains local legacy data; do not
             // publish unqualified source provenance or overwrite it.
-            try{s_sources=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),
-                [](auto& db){return AlterEgo::Cache::Wiki::ReadPreviewSources(db);});}catch(...){}
+            try{
+                const AlterEgo::Storage::Paths paths(AlterEgo::GW2API::GetDataDirectory());
+                if(AlterEgo::Cache::Wiki::LegacyArtworkAvailable(paths)){
+                    auto old=AlterEgo::Cache::Wiki::OpenRetiredArtwork(paths);
+                    s_sources=AlterEgo::Cache::Wiki::ReadPreviewSources(old);
+                }
+            }catch(...){}
         }
 
         try {

@@ -46,7 +46,6 @@ struct Entry {std::string key;Fact fact;};
 struct Projection {std::vector<Entry> entries;bool complete=true;std::vector<std::string> issues;};
 Projection Normalize(const Scope& scope,const Json& raw);
 void CreateSchema(Database::Connection& db);
-void EnsureSchema(Database::Connection& db);
 struct State {int64_t observed=0,success=0;bool complete=false;};
 State ReadState(Database::Connection& db,const Scope& scope);
 std::vector<Entry> Read(Database::Connection& db,const Scope& scope);

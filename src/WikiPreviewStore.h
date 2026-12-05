@@ -1,6 +1,8 @@
 #pragma once
 #include "WikiArtworkCore.h"
-#include "WikiMetadataCache.h"
+#include "Database.h"
+#include "StoragePaths.h"
+#include "CachePathGuard.h"
 #include <unordered_map>
 
 namespace AlterEgo::Cache::Wiki {
@@ -18,6 +20,18 @@ inline PreviewSources ReadPreviewSources(Database::Connection& db){
             result.emplace(static_cast<uint32_t>(id),std::move(source));
     }
     return result;
+}
+// Retired reference files are read-only. A destructive artwork reset fences
+// legacy provenance even if the independent artwork index is rebuilt later.
+inline bool LegacyArtworkAvailable(const Storage::Paths& paths){
+    const auto base=std::filesystem::canonical(paths.base);
+    Storage::CheckMaintenancePath(base,paths.RetiredArtworkReset().lexically_relative(paths.base));
+    Storage::CheckMaintenancePath(base,paths.RetiredPublicCache().lexically_relative(paths.base));
+    return !std::filesystem::exists(paths.RetiredArtworkReset())&&std::filesystem::exists(paths.RetiredPublicCache());
+}
+inline Database::Connection OpenRetiredArtwork(const Storage::Paths& paths){
+    return Database::Connection(paths.RetiredPublicCache().u8string(),Database::Connection::OpenMode::ReadOnly,
+        Database::Connection::ExpectedSchema{Storage::Rev1::RetiredPublicApplicationId,Storage::Rev1::SchemaVersion});
 }
 // Download owner calls only after the revision-qualified file is available.
 // A failed commit must not replace the previous published pointer.

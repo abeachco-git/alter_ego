@@ -10,7 +10,7 @@ inline void SetStatus(const std::string& s){std::lock_guard<std::mutex> lock(sta
 inline std::string Status(){std::lock_guard<std::mutex> lock(statusMutex);return status;}
 inline void Load(const std::string& root) {
     Publish(Embedded());busy=false;SetStatus("");
-    try{PublicCatalog::WithDb(root,[](auto& db){Publish(LoadBest(db));});}
+    try{Publish(LoadBest(root));}
     catch(...){SetStatus("SQLite unavailable; using embedded timers");}
 }
 inline EventProjection Fetch() {
@@ -39,7 +39,7 @@ inline void Refresh(const std::string& root,bool manual=false) {
         if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))throw Background::Cancelled{};
         const auto attempt=PublicCatalog::Now();
         Background::CompletedAttempt outcome([manual]{return PublicCatalog::RetrievalPaused(manual);},[&]{
-            PublicCatalog::WithDb(root,[&](auto& db){
+            Cache::Wiki::WithDb(root,[&](auto& db){
                 if(PublicCatalog::RetrievalPaused(manual))return;
                 PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
                 auto existing=*Get();existing.attempt=PublicCatalog::Fresh(db,AttemptDataset);Publish(std::move(existing));
@@ -47,15 +47,16 @@ inline void Refresh(const std::string& root,bool manual=false) {
         });
         auto projection=Fetch();
         Background::Checkpoint();
-        bool complete=false;
-        PublicCatalog::WithDb(root,[&](auto& db){
+        auto next=Merge(*Get(),projection,PublicCatalog::Now());next.attempt=attempt;
+        QualifyFromArenaNet(root,next);
+        const bool complete=next.complete;
+        Cache::Wiki::WithDb(root,[&](auto& db){
             Background::Checkpoint();
             if(PublicCatalog::RetrievalPaused(manual))throw Background::Cancelled{};
-            auto next=Merge(*Get(),projection,PublicCatalog::Now());next.attempt=attempt;
             Database::Transaction tx(db);
-            QualifyLocations(db,next);Store(db,next);PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
+            Store(db,next);PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
             Background::Checkpoint();tx.Commit();
-            complete=next.complete;Publish(std::move(next));
+            Publish(std::move(next));
         });
         outcome.Dismiss();SetStatus(complete?"Event timers up to date":"Partial event coverage; prior phases retained");busy=false;
     },[]{SetStatus(Background::Workers().Stopping()?"Event timer refresh cancelled":"Event timer refresh failed; previous snapshot retained");busy=false;});

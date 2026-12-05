@@ -2,6 +2,13 @@
 
 A rolling checkpoint, not a development log. Replace superseded entries; keep unresolved acceptance and the current verified evidence. The [roadmap](roadmap.md) lists implementation work; [live acceptance](live-acceptance.md) owns the detailed pending scenarios.
 
+## Package A — public database foundation
+
+Implementation started at `4b3e15657fdc7f32fb4b8cea9744363a8a63fe69`. ArenaNet AE1N and Wiki AE1K have independent Rev 1 files and workers. The [ownership audit and Package B seed inventory](wiki-ownership-foundation-audit.md), [unloaded reset procedure](storage.md#clean-public-cache-reset-and-rollback) and [seed compatibility contract](public-seed.md) describe the handoff. Production seed publication and live Nexus acceptance remain open.
+
+Native Debug, same host and offline observations: seven alternating paired runs, median process times. Retired → new Full/Standard pair generation 356.68 → 317.93 ms, first Standard import 124.83 → 110.85 ms, first Full import 126.67 → 122.97 ms. Standard size 626,688 → 565,248 bytes, Full 634,880 → 573,440. Each real generator/client rejected the other generation’s Standard and Full first import with no target installed. Fifteen local direct connection trials measured median combined create/close 8.98 → 8.11 ms and reopen/close 2.73 → 2.38 ms (old mixed owner versus both new owners). These small synthetic measurements do not estimate game startup or production seed throughput. Locally, all 46 native regression cases, eight archive/publication cases and the SQLite benchmark passed. The actual offline and HTTP-enabled seed graph contained 120 repository inputs and excluded runtime-only owners. Exact-commit CI and independent DLL delivery are separate gates.
+
+
 ## Current baseline — 2026-12-03
 
 - Active development: `experiment/composable-loadouts`; main contains the previously integrated code; subsequent experimental work has not been merged. Owner approves merges and explicit publication, not automatic releases.

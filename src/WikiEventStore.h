@@ -36,9 +36,8 @@ PhaseEvidence BaselineEvidence(const PhaseIdentity& phase,int64_t stamp,
 Snapshot Select(const Snapshot& baseline,const Snapshot& cached);
 Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t stamp);
 void CreateEventSchema(Database::Connection& db);
-void EnsureEventSchema(Database::Connection& db);
 Snapshot ReadStored(Database::Connection& db,int64_t now);
-// Caller owns the transaction and the public cache owner.
+// Caller owns the transaction and the Wiki cache owner.
 void StoreSnapshot(Database::Connection& db,const Snapshot& value,int64_t now);
 // Local geography is independent source evidence; does not advance Wiki age.
 bool QualifyLocations(Database::Connection& db,Snapshot& value);

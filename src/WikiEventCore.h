@@ -1,6 +1,7 @@
 #pragma once
 #include "WikiEventStore.h"
 #include <algorithm>
+#include <ctime>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -64,7 +65,8 @@ inline std::shared_ptr<const Snapshot> Get(){
     std::lock_guard<std::mutex> lock(StateMutex());return State();
 }
 inline void Publish(Snapshot value){
-    ValidateSnapshot(value,std::max(value.observed,value.attempt)+300);
+    // Geography can be newer than the last Wiki attempt. Validate both against the clock.
+    ValidateSnapshot(value,static_cast<int64_t>(std::time(nullptr))+300);
     auto next=std::make_shared<const Snapshot>(std::move(value));
     std::lock_guard<std::mutex> lock(StateMutex());State()=std::move(next);
 }

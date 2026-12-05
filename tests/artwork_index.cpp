@@ -153,7 +153,12 @@ int case_artwork_index(int,char**){
     };
     writeWiki("42_abc123.jpg");writeWiki("currency_Karma.png");
     {
-        AlterEgo::Cache::PublicCacheConnection db(paths.PublicCache().u8string(),D::Connection::OpenMode::Create);
+        D::Connection db(paths.RetiredPublicCache().u8string(),D::Connection::OpenMode::Create);
+        D::Migrate(db,AlterEgo::Storage::Rev1::RetiredPublicApplicationId,1,[](auto& old,int){
+            old.Exec("CREATE TABLE wiki_preview_sources(skin_id INTEGER PRIMARY KEY,file TEXT,url TEXT,page TEXT,revision TEXT,verified_at INTEGER,selection_version INTEGER) STRICT;"
+                     "CREATE TABLE wiki_skin_failures(skin_id INTEGER PRIMARY KEY,failed_at INTEGER) STRICT;"
+                     "CREATE TABLE wiki_currency_failures(currency TEXT PRIMARY KEY,failed_at INTEGER) STRICT;");
+        });
         AlterEgo::WikiArtwork::Source source{"File:Hero.jpg","https://wiki.guildwars2.com/images/a/ab/Hero.jpg","Hero","abc123",now-1,3};
         assert(AlterEgo::Cache::Wiki::StorePreviewSource(db,42,source));
         assert(AlterEgo::Cache::Wiki::StorePreviewSource(db,43,source)); // missing file
@@ -212,15 +217,15 @@ int case_artwork_index(int,char**){
              <<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<" us\n";
     assert(A::Owner().Close());
     {
-        D::Connection db(paths.PublicCache().u8string(),D::Connection::OpenMode::ReadOnly);
-        assert(db.Scalar("SELECT COUNT(*) FROM wiki_preview_sources")==0);
-        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures")==0);
-        assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_failures")==0);
+        D::Connection db(paths.RetiredPublicCache().u8string(),D::Connection::OpenMode::ReadOnly);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_preview_sources")==2);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures")==1);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_failures")==1);
     }
     std::string error;
     assert(AlterEgo::Storage::ScheduleMaintenance(scratch.dir.u8string(),AlterEgo::Storage::CacheOperation::ArtworkIndex,error));
     assert(AlterEgo::Storage::RunStartupMaintenance(scratch.dir.u8string()).success);
-    assert(!fs::exists(path)&&fs::exists(paths.PublicCache()));
+    assert(!fs::exists(path)&&fs::exists(paths.RetiredPublicCache()));
     assert(fs::exists(cache/"wiki_images"/"42_abc123.jpg")&&fs::exists(cache/"textures"/(first+".png")));
     {std::ofstream bad(path,std::ios::binary);bad<<"not a SQLite database";}
     assert(A::Start(scratch.dir));

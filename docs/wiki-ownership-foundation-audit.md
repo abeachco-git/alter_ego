@@ -2,6 +2,16 @@
 
 Status: **preliminary source audit; implementation and qualification remain open.** Pinned experimental HEAD `a4c54ec84df47eef4a50aa584518bbb6a5f3c570`, three commits ahead of roadmap checkpoint `3f4b7d75ab2c739110e5ab9854520f22d5c5bb7e`. This is evidence for the approved foundation, not an implemented eight-owner contract. Do not mark Package A complete. No DDL, runtime changes, live acquisition, publication, release or main synchronization in this checkpoint.
 
+## Implementation follow-through
+
+The implementation started from `4b3e15657fdc7f32fb4b8cea9744363a8a63fe69`. A local checkout allowed a complete tracked-tree search for every table, Wiki freshness key, path, cache adapter and owner lifecycle call. The table below records the pre-split state. Current layouts and unloaded reset instructions are in [storage](storage.md).
+
+- `AchievementRuntime::Coordinator::FetchActiveSpecialEvent` is the production reader and writer of the bounded special-event body. It retains verified data on HTTP or parser failure and applies date windows when presenting stale evidence.
+- `WikiImage` loads skin metadata and retry evidence, schedules the acquisition worker, and publishes fields to Skinventory details and the Copy Waypoint action. Its separate local and network artwork workers use the artwork DB. Commerce prices and public skin/item identities remain ArenaNet-owned. Library and Composable view includes introduce no independent SQL.
+- The DLL initializes timers before dependent views. Clears, Vault and Settings request refresh or consume an immutable projection. Startup and refresh now resolve distinct exact location ID/link pairs through the ArenaNet owner, in one read transaction, with separate Wiki selection and persistence commands. Neither owner waits inside the other.
+- Cache inspection, startup maintenance, reset/quarantine and shutdown were followed through their actual entry points. Retired artwork fallback/adoption is read-only and fenced by a destructive artwork reset. The full-cache operation moves the whole cache with sidecars. A partial selective reset reports which owner completed.
+- Native generator, archive tools, staging, optional published-fixture verification, benchmark, importer and both CMake partitions retain their existing responsibilities. New clients reject AE1P databases and retired archive members. The pinned #81 projection benchmark is explicitly historical and read-only. The unchanged published distribution remains an integration gate for E.
+
 ## Ownership classification
 
 | Existing public data | Source/authority and disposition | Existing implementation and consumers |
@@ -60,9 +70,6 @@ Skin metadata currently accepts nonempty normalized records; `WikiImage::Refresh
 
 The filename contract is duplicated at literal call sites: `StoragePaths.h`, `PublicSeedBootstrap.h`, `PublicSeedStage.h` (manual/staged database and checksum, pending pointer), `PublicSeedRuntime.cpp` (manual source and cache readiness), `SeedArchive.cpp`, `tools/public_seed_runner.h`, `tools/public_seed_cli.cpp`, `tools/seed_archive.py`, publication verification/workflow, regression fixtures, geography tooling and benchmarks. Audit remaining actual uses; distinguish retired fixture/path references from active new names. Do not mechanically change the published old #81 fixture to claim it is compatible: test old seed rejection, new seed rejection by retired identity, and new offline Full/Standard success using fresh synthetic fixtures. Old manual/staged files must not be consumed as compatible. Existing public release URL points to old archives until E; explicitly report rejection and retain normal retrieval, without modifying main or publishing unqualified files. Decide coordinated release URL/asset identity in the already scoped distribution work; no new network acquisition to verify A.
 
-## Gates and remaining work
+## Verification and handoff
 
-- A1: classification and reuse map recorded; complete pinned-tree consumer audit, confirm special-event production route and review material legacy artwork/reset behavior before DDL.
-- A2–A6: not implemented. Implement both owners and all callers, exact compatibility/recovery, lifecycle/maintenance/diagnostics, cross-owner projection and minimal coordinated ArenaNet seed adaptation; preserve six other owners.
-- A7: not performed. Extend existing database_core, artwork_index, seed regression, archive/publication and dependency fixtures; prove new/retired identities, clean/restart/mixed/foreign rejection, shutdown, cross-owner re-entry and freshness, reset/fallback and offline profile parity. Verify exact-commit Windows native/sanitizer/SQLite/UCRT/binary/asset/notices, independent seed and dependency workflows. Independently retrieve matching DLL and notices and verify archive/DLL identity/hash. No live Nexus acceptance yet.
-- Packages B–E remain open and out of scope; do not generate or publish Wiki or production seeds, expand acquisition, merge main, or reconcile final README prematurely.
+[Development status](development-status.md) tracks the implementation, automated checks and remaining host acceptance. The seed inventory above is the Package B reuse map. B can extend the existing producer, staging, merge, compiler/configure dependency classification and archive verification boundaries. The runtime Wiki owner introduces no ArenaNet generator dependency.

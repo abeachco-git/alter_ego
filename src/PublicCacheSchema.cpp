@@ -1,12 +1,12 @@
 #include "PublicCacheSchema.h"
 #include "Geography.h"
-#include "WikiEventStore.h"
+#include "DatabaseLayout.h"
 
 namespace AlterEgo::Cache {
 void CreatePublicCacheSchema(Database::Connection& db,int version){
     if(version!=kPublicSchemaVersion)throw Database::Error(SQLITE_ERROR,"Unknown public cache schema");
     db.Exec(R"SQL(
-CREATE TABLE reference_freshness(dataset TEXT PRIMARY KEY, saved_at INTEGER NOT NULL) STRICT;
+CREATE TABLE reference_freshness(dataset TEXT PRIMARY KEY CHECK(dataset NOT GLOB 'wiki_*'), saved_at INTEGER NOT NULL) STRICT;
 -- Local operational diagnostics, never part of distributable reference data.
 CREATE TABLE public_catalog_failures(dataset TEXT PRIMARY KEY CHECK(dataset IN ('public_item_discovery','public_upgrades')),
     attempted_us INTEGER NOT NULL CHECK(attempted_us>0), stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 7),
@@ -161,19 +161,6 @@ CREATE TABLE reference_items(id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 42949
 CREATE TABLE item_name_aliases(name TEXT PRIMARY KEY CHECK(length(name)>0),
     item_id INTEGER NOT NULL REFERENCES reference_items(id)) STRICT;
 CREATE TABLE commerce_item_name_ids(item_id INTEGER PRIMARY KEY REFERENCES reference_items(id)) STRICT;
-CREATE TABLE wiki_cache_state(kind TEXT PRIMARY KEY CHECK(kind IN ('metadata','failures'))) STRICT;
-CREATE TABLE wiki_skin_metadata(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),
-    acquisition TEXT NOT NULL, collection TEXT NOT NULL, set_name TEXT NOT NULL,
-    vendor_name TEXT NOT NULL, vendor_location TEXT NOT NULL, vendor_waypoint TEXT NOT NULL,
-    vendor_cost TEXT NOT NULL, vendor_cost_keys TEXT NOT NULL) STRICT;
--- Local-only validated image provenance; never include in public seeds.
-CREATE TABLE wiki_preview_sources(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),
-    file TEXT NOT NULL, url TEXT NOT NULL, page TEXT NOT NULL, revision TEXT NOT NULL,
-    verified_at INTEGER NOT NULL CHECK(verified_at>0), selection_version INTEGER NOT NULL CHECK(selection_version BETWEEN 1 AND 2147483647)) STRICT;
-CREATE TABLE wiki_skin_failures(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),
-    failed_at INTEGER NOT NULL CHECK(failed_at>=0)) STRICT;
-CREATE TABLE wiki_currency_failures(currency TEXT PRIMARY KEY CHECK(length(currency)>0),
-    failed_at INTEGER NOT NULL CHECK(failed_at>=0)) STRICT;
 CREATE TABLE native_currencies(id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,sort_order INTEGER NOT NULL,
     icon TEXT NOT NULL DEFAULT '',
     icon_known INTEGER NOT NULL DEFAULT 0 CHECK(icon_known IN (0,1))) STRICT;
@@ -193,16 +180,6 @@ CREATE TABLE public_legends(code INTEGER PRIMARY KEY CHECK(code BETWEEN 1 AND 25
     heal INTEGER CHECK(heal BETWEEN 0 AND 4294967295),
     elite INTEGER CHECK(elite BETWEEN 0 AND 4294967295),
     utilities_known INTEGER NOT NULL DEFAULT 0 CHECK(utilities_known IN (0,1))) STRICT;
-CREATE TABLE wiki_special_event(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    success INTEGER NOT NULL CHECK(success>=0), attempt INTEGER NOT NULL CHECK(attempt>=0),
-    body TEXT NOT NULL CHECK(length(CAST(body AS BLOB))<=4194304),
-    CHECK((success=0 AND body='') OR (success>0 AND length(body)>0))) STRICT;
-CREATE TABLE wiki_event_starts(label TEXT NOT NULL CHECK(length(label)>0),
-    minute INTEGER NOT NULL CHECK(minute BETWEEN 0 AND 1439), PRIMARY KEY(label,minute)) STRICT;
-CREATE TABLE wiki_event_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    embedded INTEGER NOT NULL CHECK(embedded IN (0,1))) STRICT;
-CREATE TABLE wiki_skin_freshness(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWEEN 1 AND 4294967295),
-    success INTEGER NOT NULL CHECK(success>=0), attempt INTEGER NOT NULL CHECK(attempt>=0)) STRICT;
 CREATE TABLE public_vault_season(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     verified_at INTEGER NOT NULL CHECK(verified_at>0),
@@ -262,11 +239,11 @@ CREATE INDEX commerce_item_skins ON commerce_skin_items(item_id);
 CREATE INDEX reference_items_name ON reference_items(name);
 )SQL");
     Geography::CreateSchema(db);
-    WikiEvents::CreateEventSchema(db);
 }
 
-void EnsurePublicGeographySchema(Database::Connection& db){Geography::EnsureSchema(db);}
-void EnsurePublicWikiEventSchema(Database::Connection& db){WikiEvents::EnsureEventSchema(db);}
+void VerifyPublicLayout(Database::Connection& db){
+    Database::VerifyLayout<CreatePublicCacheSchema>(db);
+}
 
 Database::ConnectionOwner<PublicCacheConnection>& PublicCacheOwner(){
     static Database::ConnectionOwner<PublicCacheConnection> owner;return owner;

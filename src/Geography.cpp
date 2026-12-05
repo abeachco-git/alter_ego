@@ -284,21 +284,6 @@ CREATE TABLE geography_expected(scope TEXT PRIMARY KEY) STRICT;
 CREATE TABLE geography_catalog(singleton INTEGER PRIMARY KEY,observed_us INTEGER NOT NULL,stable INTEGER NOT NULL) STRICT;
 )SQL");
 }
-void EnsureSchema(Database::Connection& db){
-    const auto n=db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'geography_*'");
-    if(n==0){
-        Database::Transaction tx(db);CreateSchema(db);db.Verify();tx.Commit();return;
-    }
-    Database::Connection expected(":memory:",Database::Connection::OpenMode::Create);
-    CreateSchema(expected);
-    const char* sql="SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name GLOB 'geography_*' ORDER BY name";
-    auto actual=db.Prepare(sql),canonical=expected.Prepare(sql);
-    while(canonical.Step()){
-        Require(actual.Step(),"Incomplete geography schema; existing database retained");
-        for(int i=0;i<4;++i)Require(actual.Text(i)==canonical.Text(i),"Incompatible geography schema; existing database retained");
-    }
-    Require(!actual.Step(),"Unexpected geography schema object; existing database retained");
-}
 LocationResolution ResolveLocation(Database::Connection& db,uint32_t id,const std::string& link){
     LocationResolution out;
     if(!ChatLink::EntityIdValid(id)||ChatLink::EncodeEntity(LINK_MAP,id)!=link)return out;

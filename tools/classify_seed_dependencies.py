@@ -68,6 +68,8 @@ RUNTIME_ONLY_SEED_INPUTS = {
     'src/RefreshPolicy.h', 'src/RefreshEngine.h', 'src/NativeInventoryCore.h',
     'src/PrivateObservationCore.h', 'src/TooltipCore.h', 'src/SkinSearchCore.h',
     'src/ApiActivity.h', 'src/BackgroundWorkers.h',
+    'src/WikiCacheSchema.h', 'src/WikiCacheSchema.cpp', 'src/WikiMetadataCache.h',
+    'src/WikiEventStore.h', 'src/WikiEventStore.cpp', 'src/WikiEventInterpreter.cpp',
 }
 
 def run(args, cwd):

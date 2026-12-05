@@ -4,15 +4,14 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import re
 import stat
 import tempfile
 import zipfile
 
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_DATABASE = 256 * 1024 * 1024
-DATABASE = 'public.db'
-CHECKSUM = 'public.db.sha256'
+DATABASE = 'public_anet.db'
+CHECKSUM = DATABASE + '.sha256'
 
 
 def hash_stream(stream, limit):
@@ -46,16 +45,14 @@ def verify(archive):
                 raise ValueError('Unsupported archive entry')
         db = z.getinfo(DATABASE)
         check = z.getinfo(CHECKSUM)
-        if not 0 < db.file_size <= MAX_DATABASE or check.file_size != 75:
+        checksum_size = 64 + len(DATABASE.encode('ascii')) + 2
+        if not 0 < db.file_size <= MAX_DATABASE or check.file_size != checksum_size:
             raise ValueError('Invalid payload size')
         with z.open(check) as source:
-            checksum = source.read(76)
-        match = re.fullmatch(rb'([0-9a-f]{64}) public\.db\n', checksum)
-        if match is None:
-            raise ValueError('Invalid checksum format')
+            checksum = source.read(checksum_size + 1)
         with z.open(db) as source:
             digest, count = hash_stream(source, MAX_DATABASE)
-        if count != db.file_size or digest.encode('ascii') != match[1]:
+        if count != db.file_size or checksum != f'{digest} {DATABASE}\n'.encode('ascii'):
             raise ValueError('Database checksum mismatch')
         return digest, count
 

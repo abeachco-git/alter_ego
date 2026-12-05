@@ -1,17 +1,7 @@
 #include "PublicSeedValidation.h"
 
 namespace AlterEgo::PublicSeed {
-void VerifyExactSchema(Database::Connection& db){
-    Database::Connection expected(":memory:",Database::Connection::OpenMode::Create);
-    Database::Migrate(expected,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
-    constexpr auto sql="SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema ORDER BY type,name";
-    auto actual=db.Prepare(sql),canonical=expected.Prepare(sql);
-    while(canonical.Step()){
-        RequireSeed(actual.Step(),"Missing seed schema object");
-        for(int i=0;i<4;++i)RequireSeed(actual.Text(i)==canonical.Text(i),"Unexpected seed schema object");
-    }
-    RequireSeed(!actual.Step(),"Extra seed schema object");
-}
+void VerifyExactSchema(Database::Connection& db){Cache::VerifyPublicLayout(db);}
 
 std::set<uint32_t> SeedIds(const Json& rows,bool zero,bool empty){
     RequireSeed(rows.is_array()&&rows.size()<=MaxItems&&(empty||!rows.empty()),"Invalid manifest IDs");

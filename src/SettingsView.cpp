@@ -109,7 +109,8 @@ static void RenderStorageDiagnostics(const StorageContext& storage) {
     database("Saved library",snapshot.library);
     database("Account registry",snapshot.accounts);
     database("Settings",snapshot.settings);
-    database("Public reference cache",snapshot.publicCache);
+    database("ArenaNet reference cache",snapshot.publicCache);
+    database("Wiki reference cache",snapshot.wikiCache);
     database("Private account cache",snapshot.accountCache);
     database("Trading Post cache",snapshot.market);
     database("Artwork index",snapshot.artworkIndex);

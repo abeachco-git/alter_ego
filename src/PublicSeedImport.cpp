@@ -117,6 +117,7 @@ bool ItemsV1(Database::Connection& db){
 void CheckContainer(Database::Connection& db){
     RequireSeed(db.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId
         &&db.Scalar("PRAGMA user_version")>0,"Foreign seed identity");
+    RequireSeed(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE lower(name) GLOB 'wiki_*'")==0,"Retired mixed public seed layout");
     auto journal=db.Prepare("PRAGMA journal_mode");
     RequireSeed(journal.Step()&&journal.Text(0)=="delete"&&!journal.Step(),"Seed must be standalone DELETE journal");
     // Unknown ordinary tables and indexes may be ignored. Executable schema

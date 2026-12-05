@@ -14,7 +14,9 @@ namespace Rev1 {
 inline constexpr int AccountsApplicationId=0x41453141; // AE1A
 inline constexpr int SettingsApplicationId=0x41453153; // AE1S
 inline constexpr int LibraryApplicationId=0x4145314c; // AE1L
-inline constexpr int PublicApplicationId=0x41453150; // AE1P
+inline constexpr int RetiredPublicApplicationId=0x41453150; // AE1P
+inline constexpr int PublicApplicationId=0x4145314e; // AE1N
+inline constexpr int WikiApplicationId=0x4145314b; // AE1K
 inline constexpr int AccountCacheApplicationId=0x41453143; // AE1C
 inline constexpr int MarketApplicationId=0x4145314d; // AE1M
 inline constexpr int SchemaVersion=1;
@@ -30,7 +32,10 @@ struct Paths {
     std::filesystem::path Accounts() const { return ConfigDirectory()/"accounts.db"; }
     std::filesystem::path Library() const { return LibraryDirectory()/"library.db"; }
     std::filesystem::path Settings() const { return ConfigDirectory()/"settings.db"; }
-    std::filesystem::path PublicCache() const { return CacheDirectory()/"public.db"; }
+    std::filesystem::path PublicCache() const { return CacheDirectory()/"public_anet.db"; }
+    std::filesystem::path WikiCache() const { return CacheDirectory()/"public_wiki.db"; }
+    std::filesystem::path RetiredPublicCache() const { return CacheDirectory()/"public.db"; }
+    std::filesystem::path RetiredArtworkReset() const { return CacheDirectory()/"retired-artwork-reset"; }
     std::filesystem::path PublicSeedInput() const { return base/"public-seed"; }
     std::filesystem::path AccountCache() const { return CacheDirectory()/"private.db"; }
     std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }

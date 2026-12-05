@@ -66,7 +66,7 @@ public:
     enum class SyncMode { Normal=1, Full=2 };
     // Opt-in exact schema preflight for clean baseline owners. Check before
     // configuring a writable journal; never adopt an existing blank file.
-    struct ExpectedSchema { int applicationId; int version; bool verify = true; };
+    struct ExpectedSchema { int applicationId; int version; bool verify = true; void (*validateLayout)(Connection&) = nullptr; };
     explicit Connection(const std::string& utf8Path, OpenMode mode,
                         std::optional<ExpectedSchema> expected = std::nullopt,
                         JournalMode journalMode = JournalMode::Delete,

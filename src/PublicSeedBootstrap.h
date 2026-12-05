@@ -19,8 +19,8 @@ inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std
         const auto stagingStarted=ImportTimings::Clock::now();
         cancel.Checkpoint();
         fs::create_directories(root);
-        const auto base=fs::canonical(root),target=base/"cache"/"public.db",source=base/relative;
-        Storage::CheckMaintenancePath(base,"cache/public.db");
+        const auto base=fs::canonical(root),target=base/"cache"/"public_anet.db",source=base/relative;
+        Storage::CheckMaintenancePath(base,"cache/public_anet.db");
         const bool existing=SeedPathPresent(target);
         if(!existing)RequireStandaloneSeedFile(target);
         Storage::CheckMaintenancePath(base,relative);
@@ -36,13 +36,13 @@ inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std
         RequireSeed(!stage.empty(),"Cannot reserve seed installation stage");
         struct Cleanup{fs::path dir;~Cleanup(){
             std::error_code ec;
-            for(const auto* name:{"public.db","imported.db","imported.db-journal","imported.db-wal","imported.db-shm"})fs::remove(dir/name,ec);
+            for(const auto* name:{"public_anet.db","imported.db","imported.db-journal","imported.db-wal","imported.db-shm"})fs::remove(dir/name,ec);
             fs::remove(dir,ec);
         }} cleanup{stage};
 #ifndef _WIN32
         fs::permissions(stage,fs::perms::owner_all,fs::perm_options::replace);
 #endif
-        const auto staged=stage/"public.db";
+        const auto staged=stage/"public_anet.db";
         const auto size=fs::file_size(source);
         RequireSeed(size>0&&size<=MaxSeedDatabaseBytes,"Invalid seed size");
         {
@@ -99,6 +99,6 @@ inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std
     }catch(...){return InstallResult::Rejected;}
 }
 inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr){
-    return InstallSeedFile(root,"public-seed/public.db",cancel,diagnostics,timings);
+    return InstallSeedFile(root,"public-seed/public_anet.db",cancel,diagnostics,timings);
 }
 }

@@ -422,16 +422,11 @@ void SetWikiCurrencyFailure(Database::Connection& db,const std::string& key,int6
 bool ImportLegacyWiki(const fs::path& root,int64_t now){
     const Storage::Paths paths(root.u8string());
     if(WithDb(paths.ArtworkCache(),[](auto& db){return State(db,"legacy-wiki");}))return true;
-    const auto base=fs::canonical(root);
-    Storage::CheckMaintenancePath(base,"cache/public.db");
     Cache::Wiki::PreviewSources sources;
     std::vector<std::pair<uint32_t,int64_t>> skins;
     std::vector<std::pair<std::string,int64_t>> currencies;
-    const bool present=fs::exists(paths.PublicCache());
-    if(present){
-        // Read before any public seed adoption or public runtime connection.
-        Database::Connection old(paths.PublicCache().u8string(),Database::Connection::OpenMode::ReadOnly,
-            Database::Connection::ExpectedSchema{Cache::kPublicApplicationId,Cache::kPublicSchemaVersion});
+    if(Cache::Wiki::LegacyArtworkAvailable(paths)){
+        auto old=Cache::Wiki::OpenRetiredArtwork(paths);
         Database::Transaction tx(old,Database::Transaction::Mode::Read);
         if(old.Scalar("SELECT count(*) FROM wiki_preview_sources")>250000||
            old.Scalar("SELECT count(*) FROM wiki_skin_failures")>250000||
@@ -469,15 +464,6 @@ bool ImportLegacyWiki(const fs::path& root,int64_t now){
         }
         tx.Commit();
     });
-    // Keep finalized public DDL. Retire only the adopted local artwork rows.
-    // A failed cleanup leaves inert compatibility data rather than losing files.
-    if(present)try{
-        Cache::PublicCacheConnection old(paths.PublicCache().u8string(),Database::Connection::OpenMode::Existing);
-        Database::Transaction tx(old);
-        old.Exec("DELETE FROM wiki_preview_sources; DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; DELETE FROM wiki_cache_state WHERE kind='failures'");
-        tx.Commit();
-        (void)old.Checkpoint();
-    }catch(...){}
     return true;
 }
 bool WikiReconstructionNeeded(Database::Connection& db){return !State(db,"wiki-reconstructed");}

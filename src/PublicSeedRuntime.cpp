@@ -126,7 +126,7 @@ void ReportImport(const fs::path& root,InstallResult result,const ImportReport& 
 }
 bool ImportLegacy(const fs::path& root,const SeedCancellation& cancel){
     const auto base=Stage::Root(root);
-    const auto relative=fs::path("public-seed")/"public.db";
+    const auto relative=fs::path("public-seed")/"public_anet.db";
     Storage::CheckMaintenancePath(base,relative);
     const auto source=base/relative;
     if(!SeedPathPresent(source))return false;
@@ -167,8 +167,8 @@ void Initialize(const std::string& root,bool publicReset){
     try{
         const auto base=Stage::Root(dir);
         Stage::RemoveInterruptedDownload(base);
-        Storage::CheckMaintenancePath(base,"cache/public.db");
-        const bool newDatabase=!SeedPathPresent(base/"cache"/"public.db");
+        Storage::CheckMaintenancePath(base,"cache/public_anet.db");
+        const bool newDatabase=!SeedPathPresent(base/"cache"/"public_anet.db");
         if(!Stage::HasPending(dir)){
             Stage::Sweep(base);
             if(ImportLegacy(dir,cancel))return;

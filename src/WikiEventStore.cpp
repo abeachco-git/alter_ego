@@ -115,20 +115,6 @@ CREATE TABLE wiki_event_phase_evidence(label TEXT PRIMARY KEY,source_group TEXT 
 CREATE TABLE wiki_event_observation(singleton INTEGER PRIMARY KEY,observed_at INTEGER NOT NULL,complete INTEGER NOT NULL) STRICT;
 )SQL");
 }
-void EnsureEventSchema(Database::Connection& db){
-    constexpr auto sql="SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name IN ('wiki_event_phase_evidence','wiki_event_observation') ORDER BY name";
-    if(!db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('wiki_event_phase_evidence','wiki_event_observation')")){
-        Database::Transaction tx(db);CreateEventSchema(db);db.Verify();tx.Commit();return;
-    }
-    Database::Connection expected(":memory:",Database::Connection::OpenMode::Create);
-    CreateEventSchema(expected);
-    auto actual=db.Prepare(sql),canonical=expected.Prepare(sql);
-    while(canonical.Step()){
-        Require(actual.Step(),"Incomplete Wiki event schema; existing database retained");
-        for(int i=0;i<4;++i)Require(actual.Text(i)==canonical.Text(i),"Incompatible Wiki event schema; existing database retained");
-    }
-    Require(!actual.Step(),"Unexpected Wiki event schema object; existing database retained");
-}
 Snapshot ReadStored(Database::Connection& db,int64_t now){
     Snapshot out;
     out.attempt=PublicCatalog::Fresh(db,AttemptDataset);
@@ -209,12 +195,25 @@ void StoreSnapshot(Database::Connection& db,const Snapshot& s,int64_t now){
 }
 bool QualifyLocations(Database::Connection& db,Snapshot& value){
     bool changed=false;
+    const auto maximumStamp=PublicCatalog::Now()+300;
+    using Key=std::pair<uint32_t,std::string>;
+    std::map<Key,Geography::LocationResolution> resolved;
+    Database::Transaction read(db,Database::Transaction::Mode::Read);
+    for(const auto& entry:value.evidence){
+        const auto& e=entry.second;
+        if(!e.location||!e.chatlink)continue;
+        const Key key{*e.location,*e.chatlink};
+        if(!resolved.count(key))resolved.emplace(key,Geography::ResolveLocation(db,key.first,key.second));
+    }
+    read.Commit();
     for(auto& [label,e]:value.evidence){
         (void)label;
         if(!e.location||!e.chatlink)continue;
-        auto result=Geography::ResolveLocation(db,*e.location,*e.chatlink);
+        const auto& result=resolved.at({*e.location,*e.chatlink});
         if(result.ambiguous){if(e.geography){e.geography.reset();changed=true;}continue;}
-        if(result.fact&&e.geography!=result.fact){e.geography=std::move(result.fact);changed=true;}
+        if(result.fact&&result.fact->observedUs/1000000<=maximumStamp&&(!e.geography||result.fact->observedUs>=e.geography->observedUs)&&e.geography!=result.fact){
+            e.geography=result.fact;changed=true;
+        }
     }
     return changed;
 }

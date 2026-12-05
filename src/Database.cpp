@@ -136,6 +136,7 @@ Connection::Connection(const std::string& utf8Path, OpenMode mode,
             const auto id = Scalar("PRAGMA application_id");
             const auto version = Scalar("PRAGMA user_version");
             if (id == expected->applicationId && version == expected->version) {
+                if (expected->validateLayout) expected->validateLayout(*this);
                 if (expected->verify) Verify();
             } else if (!(mayInitialize && id == 0 && version == 0 &&
                          Scalar("SELECT count(*) FROM sqlite_schema") == 0)) {

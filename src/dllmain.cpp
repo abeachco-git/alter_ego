@@ -2748,6 +2748,8 @@ void AddonLoad(AddonAPI_t* aApi) {
     if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
+    if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");
     ImGui::SetCurrentContext((ImGuiContext*)APIDefs->ImguiContext);
@@ -2976,6 +2978,8 @@ void AddonUnload() {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry checkpoint incomplete; committed database/WAL retained.");
     if(!AlterEgo::Cache::PublicCacheOwner().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public checkpoint incomplete; committed cache/WAL retained.");
+    if(!AlterEgo::Cache::WikiCacheOwner().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki checkpoint incomplete; committed cache/WAL retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account checkpoint incomplete; committed cache/WAL retained.");
     if(!AlterEgo::NativeLibrary::RuntimeStore().Close()&&APIDefs)

@@ -10,8 +10,8 @@
 namespace AlterEgo::PublicSeed {
 namespace Stage {
 namespace fs=std::filesystem;
-inline constexpr const char* Pointer="public-seed/pending.seed";
-struct Pending {std::string digest,token;fs::path Relative()const{return fs::path("public-seed")/token/"public.db";}};
+inline constexpr const char* Pointer="public-seed/pending-anet.seed";
+struct Pending {std::string digest,token;fs::path Relative()const{return fs::path("public-seed")/token/"public_anet.db";}};
 inline bool Token(const std::string& value){
     return value.rfind("candidate-",0)==0&&value.size()>10&&value.size()<=80&&
         std::all_of(value.begin()+10,value.end(),[](char c){return (c>='0'&&c<='9')||c=='-';});
@@ -59,7 +59,7 @@ inline std::optional<Pending> ReadPending(const fs::path& base){
     if(!SeedPathPresent(base/Pointer))return std::nullopt;
     auto value=ReadSmall(base/Pointer);
     RequireSeed(value.size()>65&&value[64]==' ',"Invalid pending seed metadata");
-    Pending p{ParseSeedChecksum(value.substr(0,64),"public.db"),value.substr(65)};
+    Pending p{ParseSeedChecksum(value.substr(0,64),"public_anet.db"),value.substr(65)};
     RequireSeed(Token(p.token),"Invalid pending seed identifier");
     Storage::CheckMaintenancePath(base,p.Relative());return p;
 }
@@ -68,8 +68,8 @@ inline void RemoveCandidate(const fs::path& base,const std::string& token) noexc
     try{
         const auto dir=fs::path("public-seed")/token;
         Storage::CheckMaintenancePath(base,dir);
-        Storage::CheckMaintenancePath(base,dir/"public.db");
-        std::error_code ec;fs::remove(base/dir/"public.db",ec);
+        Storage::CheckMaintenancePath(base,dir/"public_anet.db");
+        std::error_code ec;fs::remove(base/dir/"public_anet.db",ec);
         fs::remove(base/dir,ec);
     }catch(...){}
 }
@@ -121,7 +121,7 @@ inline void StageFile(const fs::path& root,const fs::path& source,bool remote,co
 #ifndef _WIN32
     fs::permissions(base/"public-seed"/token,fs::perms::owner_all,fs::perm_options::replace);
 #endif
-    const auto target=base/"public-seed"/token/"public.db";
+    const auto target=base/"public-seed"/token/"public_anet.db";
     RequireSeed(RegularSeedFile(source,MaxSeedDatabaseBytes),"Invalid seed source file");
     std::ifstream head(source,std::ios::binary);char magic[4]{};
     RequireSeed(bool(head.read(magic,4)),"Cannot inspect seed file");
@@ -144,11 +144,11 @@ inline void StageFile(const fs::path& root,const fs::path& source,bool remote,co
 inline InstallResult InstallLegacy(const fs::path& base,const SeedCancellation& cancel,
     ImportReport* report=nullptr){
     PruneOnExit prune{base};
-    const auto relative=fs::path("public-seed")/"public.db";
+    const auto relative=fs::path("public-seed")/"public_anet.db";
     const auto source=base/relative;
     auto checksum=source;checksum+=".sha256";
-    Storage::CheckMaintenancePath(base,fs::path("public-seed")/"public.db.sha256");
-    const auto expected=SeedPathPresent(checksum)?ParseSeedChecksum(ReadSmall(checksum),"public.db"):std::string{};
+    Storage::CheckMaintenancePath(base,fs::path("public-seed")/"public_anet.db.sha256");
+    const auto expected=SeedPathPresent(checksum)?ParseSeedChecksum(ReadSmall(checksum),"public_anet.db"):std::string{};
     const auto result=InstallSeedFile(base,relative,cancel,report,nullptr,expected,true);
     if(result==InstallResult::Installed&&!SeedPathPresent(source)){
         std::error_code ec;

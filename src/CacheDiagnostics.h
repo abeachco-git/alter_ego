@@ -1,5 +1,6 @@
 #pragma once
 #include "CacheDatabase.h"
+#include "WikiCacheSchema.h"
 #include "ArtworkIndex.h"
 #include "NativeLibrarySchema.h"
 #include <chrono>
@@ -20,7 +21,7 @@ struct DatabaseDiagnostic {
     bool healthy=false;
 };
 struct CacheDiagnostics {
-    DatabaseDiagnostic library,publicCache,accounts,settings,market,accountCache,artworkIndex;
+    DatabaseDiagnostic library,publicCache,wikiCache,accounts,settings,market,accountCache,artworkIndex;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
     uintmax_t artworkBytes=0;
@@ -73,6 +74,8 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
             result.status="Schema differs from current version";return result;
         }
         db.Exec("BEGIN");
+        if(identity==Rev1::PublicApplicationId)Cache::VerifyPublicLayout(db);
+        if(identity==Rev1::WikiApplicationId)Cache::VerifyWikiLayout(db);
         auto check=db.Prepare("PRAGMA quick_check");
         if(!check.Step()||check.Text(0)!="ok"||check.Step()) {
             result.status="Quick check failed";return result;
@@ -105,10 +108,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Specializations","SELECT count(*) FROM reference_specializations","spec_cache"},
                 {"Item stats","SELECT count(*) FROM reference_itemstats","itemstat_cache"},
                 {"Dyes","SELECT count(*) FROM reference_dyes","dye_cache"},
-                {"Currency definitions","SELECT count(*) FROM native_currencies",nullptr},
-                {"Wiki event timer starts","SELECT count(*) FROM wiki_event_starts","wiki_event_timers"},
-                {"Wiki special event source","SELECT count(*) FROM wiki_special_event WHERE success>0",nullptr},
-                {"Wiki acquisition metadata","SELECT count(*) FROM wiki_skin_metadata",nullptr}
+                {"Currency definitions","SELECT count(*) FROM native_currencies",nullptr}
             };
             auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
             for(const auto& e:entries) {
@@ -118,13 +118,18 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                     fresh.Bind(1,std::string(e.freshness));
                     if(fresh.Step())row.refreshedAt=fresh.Integer(0);
                     fresh.Reset();
-                } else if(row.label=="Wiki special event source") {
-                    row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(success),0) FROM wiki_special_event");
                 } else if(row.label=="Public Vault season") {
                     row.refreshedAt=db.Scalar("SELECT COALESCE(MAX(verified_at),0) FROM public_vault_season");
                 }
                 datasets.push_back(std::move(row));
             }
+        }
+        if(identity==Rev1::WikiApplicationId){
+            datasets.push_back({"Wiki event timer starts",db.Scalar("SELECT count(*) FROM wiki_event_starts"),
+                db.Scalar("SELECT COALESCE(MAX(saved_at),0) FROM reference_freshness WHERE dataset='wiki_event_timers'")});
+            datasets.push_back({"Wiki special event source",db.Scalar("SELECT count(*) FROM wiki_special_event WHERE success>0"),
+                db.Scalar("SELECT COALESCE(MAX(success),0) FROM wiki_special_event")});
+            datasets.push_back({"Wiki acquisition metadata",db.Scalar("SELECT count(*) FROM wiki_skin_metadata"),0});
         }
         if(identity==Rev1::AccountsApplicationId){
             datasets.push_back({"Pending credential updates",db.Scalar("SELECT count(*) FROM credential_link_pending"),0});
@@ -196,6 +201,7 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
         out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::SchemaVersion,false,out.datasets);
     }
+    out.wikiCache=InspectDatabase(paths.WikiCache(),Rev1::WikiApplicationId,Rev1::SchemaVersion,false,out.datasets);
     out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);
     out.artworkIndex=InspectDatabase(paths.ArtworkCache(),ArtworkIndex::ApplicationId,ArtworkIndex::SchemaVersion,false,out.datasets);
     out.artworkBytes=ArtworkSize(paths.Textures(),out.artworkComplete)+

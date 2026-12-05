@@ -165,7 +165,7 @@ jobs:
           sizes = {}
           for name in ("baseline", "sample"):
               with zipfile.ZipFile(root / (name + ".zip"), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-                  archive.write(root / (name + ".db"), "public.db")
+                  archive.write(root / (name + ".db"), "public_anet.db")
               sizes[name] = (root / (name + ".zip")).stat().st_size
           print("Geography compressed ZIP growth:", sizes["sample"] - sizes["baseline"], "bytes")
           PY
@@ -202,14 +202,11 @@ jobs:
               target = root / f"{profile}.db"
               with zipfile.ZipFile(archive) as z:
                   entries = z.infolist()
-                  legacy = len(entries) == 1 and entries[0].filename == "public.db"
-                  if legacy:
-                      assert "Seed archive format: database + SHA-256" not in (release.get("body") or ""), "Missing required distribution checksum"
-                      print("Legacy published fixture: no embedded checksum", flush=True)
-                  else:
-                      db_digest, _ = verify_archive(archive)
-                      print(f"Verified database SHA-256: {db_digest}", flush=True)
-                  entry = z.getinfo("public.db")
+                  if any(e.filename == "public.db" for e in entries):
+                      raise ValueError("Retired public.db distribution; new ArenaNet release qualification required")
+                  db_digest, _ = verify_archive(archive)
+                  print(f"Verified database SHA-256: {db_digest}", flush=True)
+                  entry = z.getinfo("public_anet.db")
                   assert 0 < entry.file_size <= 256*1024*1024
                   with z.open(entry) as source, target.open("xb") as dest:
                       shutil.copyfileobj(source, dest)
@@ -223,7 +220,7 @@ jobs:
                   with out.open("w") as stream:
                       proc = subprocess.Popen(["/usr/bin/time", "-v", "-o", str(metrics), tool, "--import-db", str(target), str(home)], stdout=stream)
                       while proc.poll() is None:
-                          paths = list(home.glob("public-seed/public.db")) + list(home.glob("cache/.ae-install-seed-*/*")) + list(home.glob("cache/public.db-*"))
+                          paths = list(home.glob("public-seed/public_anet.db")) + list(home.glob("cache/.ae-install-seed-*/*")) + list(home.glob("cache/public_anet.db-*"))
                           sizes = []
                           for path in paths:
                               try: sizes.append(path.stat().st_size)
@@ -242,7 +239,7 @@ jobs:
               repeated = measured("repeat", clean)
               assert repeated["datasets"]["item_details"]["inserted"] == repeated["datasets"]["item_details"]["updated"] == 0
               source_db = sqlite3.connect(str(target))
-              installed = sqlite3.connect(str(clean / "cache/public.db"))
+              installed = sqlite3.connect(str(clean / "cache/public_anet.db"))
               for table in ("reference_items","reference_skills","reference_traits","reference_specializations","reference_itemstats","reference_dyes","achievement_definitions","achievement_names","skins","native_currencies","public_pets","public_legends","public_professions","public_vault_objectives","public_additional_definitions","public_additional_values"):
                   before = source_db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                   after = installed.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
@@ -252,23 +249,23 @@ jobs:
               assert source_db.execute("SELECT id,verified_at FROM reference_items ORDER BY id").fetchall() == installed.execute("SELECT id,verified_at FROM reference_items ORDER BY id").fetchall(), "Item acquisition timestamps changed"
               assert source_db.execute("SELECT dataset,id,request_at FROM reference_record_watermarks ORDER BY dataset,id").fetchall() == installed.execute("SELECT dataset,id,request_at FROM reference_record_watermarks ORDER BY dataset,id").fetchall(), "Record timestamps changed"
               source_db.close(); installed.close()
-              subprocess.run([tool, "--prepare-mixed-import", str(clean / "cache/public.db"), str(mixed)], check=True)
+              subprocess.run([tool, "--prepare-mixed-import", str(clean / "cache/public_anet.db"), str(mixed)], check=True)
               mixture = measured("mixed", mixed)
               item = mixture["datasets"]["item_details"]
               assert item["inserted"] == expected_items - 1100 and item["updated"] == 100 and item["retained"] == 1000, (profile, item)
-              with sqlite3.connect(str(mixed / "cache/public.db")) as db:
+              with sqlite3.connect(str(mixed / "cache/public_anet.db")) as db:
                   assert db.execute("SELECT count(*) FROM reference_items").fetchone()[0] == expected_items + 1
                   assert db.execute("SELECT count(*) FROM reference_items WHERE name='Mixed fixture newer local'").fetchone()[0] == 1000
                   assert db.execute("SELECT count(*) FROM reference_items WHERE name='Mixed fixture local-only'").fetchone()[0] == 1
               # Preserve a complete cache with newer item detail observations.
               newer = root / f"{profile}-newer"
               (newer / "cache").mkdir(parents=True)
-              with sqlite3.connect(str(clean / "cache/public.db")) as original, sqlite3.connect(str(newer / "cache/public.db")) as db:
+              with sqlite3.connect(str(clean / "cache/public_anet.db")) as original, sqlite3.connect(str(newer / "cache/public_anet.db")) as db:
                   original.backup(db)
                   db.execute("UPDATE reference_items SET verified_at=verified_at+1 WHERE complete=1")
               newest = measured("newer", newer)["datasets"]["item_details"]
               assert newest["inserted"] == newest["updated"] == newest["rejected"] == 0 and newest["retained"] == expected_items, (profile, newest)
-              with sqlite3.connect(str(target)) as original, sqlite3.connect(str(newer / "cache/public.db")) as db:
+              with sqlite3.connect(str(target)) as original, sqlite3.connect(str(newer / "cache/public_anet.db")) as db:
                   assert original.execute("SELECT id,verified_at+1 FROM reference_items WHERE complete=1 ORDER BY id").fetchall() == db.execute("SELECT id,verified_at FROM reference_items WHERE complete=1 ORDER BY id").fetchall()
               # Independent syscall oracle: the import must not perform any
               # networking. Trace a complete repeat import, not acquisition.
@@ -285,8 +282,8 @@ jobs:
         run: |
           /usr/bin/time -v seed-build/ae_public_seed_items --live-pair live-candidate
           for profile in full standard; do
-            seed-build/ae_public_seed_items --verify "live-candidate/$profile/public.db" "live-candidate/$profile/manifest.json"
-            python3 tools/seed_archive.py pack "live-candidate/$profile/public.db" "live-candidate/$profile/public-seed-$profile.zip"
+            seed-build/ae_public_seed_items --verify "live-candidate/$profile/public_anet.db" "live-candidate/$profile/manifest.json"
+            python3 tools/seed_archive.py pack "live-candidate/$profile/public_anet.db" "live-candidate/$profile/public-seed-$profile.zip"
           done
           python3 tools/seed_publication_verify.py pair seed-build/ae_public_seed_items live-candidate
           for profile in full standard; do
@@ -313,7 +310,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Full
-          path: live-candidate/full/public.db
+          path: live-candidate/full/public_anet.db
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified standard SQLite seed
@@ -321,7 +318,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: AlterEgo-Public-Seed-Standard
-          path: live-candidate/standard/public.db
+          path: live-candidate/standard/public_anet.db
           if-no-files-found: error
           retention-days: 14
       - name: Upload exact verified distribution archives
@@ -394,7 +391,7 @@ jobs:
           set -euo pipefail
           tag=public-seed-v1
           suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Seed archive format: database + SHA-256. Full and Standard contain public.db and public.db.sha256; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Seed generation: $suffix. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          notes="Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Seed archive format: database + SHA-256. Full and Standard contain public_anet.db and public_anet.db.sha256; no player data. Partial source coverage is permitted; native verification is mandatory. See repository LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights. Seed generation: $suffix. Generation and diagnostics: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # Resolve the published release by tag; the initial draft already exists.
           api() {
             curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 120 \
