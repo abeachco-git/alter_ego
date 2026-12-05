@@ -29,16 +29,6 @@ namespace Skinventory {
         s_data_dir = dir;
     }
 
-    bool SkinCache::EnsureDataDirectory() {
-        if (s_data_dir.empty()) return false;
-        try {
-            std::filesystem::create_directories(s_data_dir);
-            return true;
-        } catch (...) {
-            return false;
-        }
-    }
-
     CacheStatus SkinCache::GetStatus() {
         return s_status.load();
     }
@@ -172,7 +162,7 @@ namespace Skinventory {
         try {
             std::lock_guard<std::mutex> publication(AlterEgo::Cache::SkinPublicationMutex());
             auto snapshot=AlterEgo::Cache::ReadSkins(
-                AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),
+                s_data_dir,
                 AlterEgo::Cache::SkinProjection::Catalog);
             if(!snapshot)return false;
             auto& j=*snapshot;
@@ -272,7 +262,7 @@ namespace Skinventory {
 
     void SkinCache::FetchWorker() {
         using namespace AlterEgo;
-        const auto root=Cache::RootFromLegacySkinDirectory(s_data_dir);
+        const auto root=s_data_dir;
         try {
             PublicCatalog::DatasetAttempt attempt(root,"public_skins");
             // Step 1: Get all skin IDs
@@ -331,7 +321,7 @@ namespace Skinventory {
 
     void SkinCache::UpdateWorker() {
         using namespace AlterEgo;
-        const auto root=Cache::RootFromLegacySkinDirectory(s_data_dir);
+        const auto root=s_data_dir;
         try {
             PublicCatalog::DatasetAttempt attempt(root,"public_skins");
             // Step 1: Get current API skin IDs

@@ -35,7 +35,7 @@ namespace Skinventory {
 
     class SkinCache {
     public:
-        // Set the data directory for cache files
+        // Set the canonical application data root (not a legacy cache folder)
         static void SetDataDirectory(const std::string& dir);
 
         // Begin async fetch of all skin data from /v2/skins (first-time only)
@@ -78,7 +78,6 @@ namespace Skinventory {
     private:
         static void FetchWorker();
         static void UpdateWorker();
-        static bool EnsureDataDirectory();
 
         static std::string s_data_dir;
         static std::atomic<CacheStatus> s_status;

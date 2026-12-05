@@ -51,7 +51,7 @@ namespace Skinventory {
                           const AlterEgo::Cache::OwnershipSnapshot& snapshot) {
         if(dir.empty()||account.empty())return false;
         try{return AlterEgo::Cache::WriteOwnership(
-            AlterEgo::Cache::RootFromLegacySkinDirectory(dir),account,snapshot);}
+            dir,account,snapshot);}
         catch(...){return false;}
     }
     }
@@ -75,7 +75,7 @@ namespace Skinventory {
         AlterEgo::Background::Workers().Launch([name,epoch,dir]{
             try{
                 std::lock_guard<std::mutex> saving(ownershipSaveMutex);
-                auto snapshot=AlterEgo::Cache::ReadOwnership(AlterEgo::Cache::RootFromLegacySkinDirectory(dir),name);
+                auto snapshot=AlterEgo::Cache::ReadOwnership(dir,name);
                 if(!snapshot)return;
                 std::lock_guard<std::mutex> lock(s_mutex);
                 if(epoch!=accountEpoch||s_account_name!=name||s_has_data||AlterEgo::Background::Workers().Stopping())return;
@@ -145,7 +145,7 @@ namespace Skinventory {
             // UI's optimistic local unlock marks. The existing account/epoch
             // gate above qualified this response; no new retrieval or age.
             (void)AlterEgo::Cache::PrivateObservations::CaptureAccountCollection(
-                AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),account,
+                s_data_dir,account,
                 AlterEgo::Cache::PrivateObservations::VerifiedSkinOwnership.field,result.data,result.observedUs);
             if(!PersistOwnership(s_data_dir,account,snapshot)){
                 std::lock_guard<std::mutex> lock(s_mutex);

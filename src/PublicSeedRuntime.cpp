@@ -89,6 +89,8 @@ void GetArchive(bool full,const fs::path& path,const SeedCancellation& cancel){
 }
 void Acquire(const fs::path& root,bool full,const SeedCancellation& cancel){
     const auto base=Stage::Root(root);
+    Stage::PruneOnExit prune{base};
+    Stage::Ensure(base);
     Storage::CheckMaintenancePath(base,"public-seed/download.tmp");
     const auto tmp=base/"public-seed"/"download.tmp";
     // Only the exclusive seed operation may own this path; a previous
@@ -131,14 +133,10 @@ bool ImportLegacy(const fs::path& root,const SeedCancellation& cancel){
     auto checksum=source;checksum+=".sha256";
     ImportReport report;InstallResult result=InstallResult::Rejected;
     try{
-        Storage::CheckMaintenancePath(base,fs::path("public-seed")/"public.db.sha256");
-        const auto expected=SeedPathPresent(checksum)?ParseSeedChecksum(Stage::ReadSmall(checksum),"public.db"):std::string{};
         Progress("Importing manually supplied public seed...");
-        result=InstallSeedFile(base,relative,cancel,&report,nullptr,expected,true);
+        result=Stage::InstallLegacy(base,cancel,&report);
     }catch(...){}
-    if(result==InstallResult::Installed&&!SeedPathPresent(source)){
-        std::error_code ec;if(fs::is_regular_file(fs::symlink_status(checksum)))fs::remove(checksum,ec);
-    }else if(result==InstallResult::Rejected&&!IsCancelled(nullptr)){
+    if(result==InstallResult::Rejected&&!IsCancelled(nullptr)){
         // Preserve the supplied file after a completed failure, without
         // repeating the same failed import on every startup.
         try{
@@ -168,6 +166,7 @@ void Initialize(const std::string& root,bool publicReset){
     const auto cancel=Cancellation();
     try{
         const auto base=Stage::Root(dir);
+        Stage::RemoveInterruptedDownload(base);
         Storage::CheckMaintenancePath(base,"cache/public.db");
         const bool newDatabase=!SeedPathPresent(base/"cache"/"public.db");
         if(!Stage::HasPending(dir)){

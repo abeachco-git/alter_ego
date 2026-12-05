@@ -157,9 +157,6 @@ inline SkinJson CommittedSkin(Database::Connection& db,uint32_t id){
 inline std::string SkinDataset(SkinProjection p) {
     return p==SkinProjection::Catalog?"skin_catalog":"skin_fashion";
 }
-inline std::string RootFromLegacySkinDirectory(const std::string& dir) {
-    return std::filesystem::u8path(dir).parent_path().u8string();
-}
 // Common metadata is stored once. Catalog and Fashion own their distinct
 // completeness flags and child fields. Missing values from a narrower
 // projection never erase known details from the other projection.

@@ -84,9 +84,11 @@ int case_seed_transport(int,char**){
     S::ImportReport report;
     assert(S::Stage::Consume(home,{},&report)==S::InstallResult::Installed);
     assert(!S::Stage::HasPending(home)&&fs::exists(home/"cache"/"public.db"));
+    assert(!fs::exists(home/"public-seed"));
     assert(report.at("currencies").inserted==1);
     S::Stage::StageFile(home,seed,false);
     assert(S::Stage::Consume(home,{},&report)==S::InstallResult::Installed&&report.at("currencies").retained==1);
+    assert(!fs::exists(home/"public-seed"));
     {
         C::PublicCacheConnection active((home/"cache"/"public.db").u8string(),D::Connection::OpenMode::Existing);
         auto q=active.Prepare("SELECT name FROM native_currencies WHERE id=1");assert(q.Step()&&q.Text(0)=="Newer");
@@ -95,10 +97,54 @@ int case_seed_transport(int,char**){
     const auto pending=S::Stage::ReadPending(fs::canonical(home));assert(pending);
     Write(home/pending->Relative(),"tampered");
     assert(S::Stage::Consume(home)==S::InstallResult::Rejected&&!S::Stage::HasPending(home));
+    assert(!fs::exists(home/"public-seed"));
     assert(S::Stage::Consume(home)==S::InstallResult::Absent);
+    assert(!fs::exists(home/"public-seed"));
     S::Stage::StageFile(home,seed,false);
     S::SeedCancellation stopped{[](void*)noexcept{return true;},nullptr};
     assert(S::Stage::Consume(home,stopped)==S::InstallResult::Rejected&&S::Stage::HasPending(home));
     assert(S::Stage::Consume(home)==S::InstallResult::Installed&&!S::Stage::HasPending(home));
+    assert(!fs::exists(home/"public-seed"));
+    // Ordinary startup checks and old empty stages never leave a directory.
+    const auto base=S::Stage::Root(home);
+    assert(!fs::exists(home/"public-seed"));
+    fs::create_directories(home/"public-seed");
+    S::Stage::Sweep(base);assert(!fs::exists(home/"public-seed"));
+    S::Stage::Sweep(base);assert(!fs::exists(home/"public-seed"));
+    // Failed staging without a pending candidate also leaves no empty folder.
+    Rejected([&]{S::Stage::StageFile(home,root/"missing.db",false);});
+    assert(!fs::exists(home/"public-seed"));
+    // Interrupted download cleanup must never remove a pending candidate.
+    S::Stage::StageFile(home,seed,false);
+    Write(home/"public-seed"/"download.tmp","interrupted");
+    S::Stage::RemoveInterruptedDownload(base);
+    assert(S::Stage::HasPending(home)&&!fs::exists(home/"public-seed"/"download.tmp"));
+    assert(S::Stage::Consume(home)==S::InstallResult::Installed);
+    assert(!fs::exists(home/"public-seed"));
+    // Legacy checksum-bearing import and empty-parent cleanup.
+    fs::create_directories(home/"public-seed");
+    fs::copy_file(seed,home/"public-seed"/"public.db");
+    Write(home/"public-seed"/"public.db.sha256",
+        S::DigestFile(seed,fs::file_size(seed),S::MaxSeedDatabaseBytes)+" public.db\n");
+    assert(S::Stage::InstallLegacy(base,{})==S::InstallResult::Installed);
+    assert(!fs::exists(home/"public-seed"));
+    // Unrelated or retained rejected seed data are never deleted.
+    fs::create_directories(home/"public-seed");
+    Write(home/"public-seed"/"public.db.rejected-0","preserved");
+    S::Stage::StageFile(home,seed,false);
+    assert(S::Stage::Consume(home)==S::InstallResult::Installed);
+    assert(Read(home/"public-seed"/"public.db.rejected-0")=="preserved");
+    // The same guarded empty-only removal used for retired Skinventory.
+    const auto legacy=home/"Skinventory";
+    fs::create_directories(legacy);
+    AlterEgo::Storage::RemoveEmptyMaintenanceDirectory(base,"Skinventory");
+    assert(!fs::exists(legacy));
+    fs::create_directories(legacy);Write(legacy/"legacy.json","retain");
+    AlterEgo::Storage::RemoveEmptyMaintenanceDirectory(base,"Skinventory");
+    assert(Read(legacy/"legacy.json")=="retain");
+    fs::remove(legacy/"legacy.json");fs::remove(legacy);
+    Write(legacy,"not a directory");
+    AlterEgo::Storage::RemoveEmptyMaintenanceDirectory(base,"Skinventory");
+    assert(Read(legacy)=="not a directory");
     return 0;
 }

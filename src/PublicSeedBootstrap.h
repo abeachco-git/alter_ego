@@ -92,7 +92,7 @@ inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std
             if(RegularSeedFile(source,MaxSeedDatabaseBytes)&&fs::file_size(source)==size&&
                 DigestFile(source,size,MaxSeedDatabaseBytes)==DigestFile(staged,size,MaxSeedDatabaseBytes)){
                 std::error_code ec;fs::remove(source,ec);
-                fs::remove(source.parent_path(),ec);
+                Storage::RemoveEmptyMaintenanceDirectory(base,relative.parent_path());
             }
         }catch(...){}
         return InstallResult::Installed;

@@ -27,8 +27,32 @@ inline std::string ReadSmall(const fs::path& path){
 inline fs::path Root(const fs::path& root){
     RequireSeed(!root.empty(),"Missing seed data directory");
     fs::create_directories(root);const auto base=fs::canonical(root);
-    Storage::CheckMaintenancePath(base,"public-seed");fs::create_directories(base/"public-seed");
+    Storage::CheckMaintenancePath(base,"public-seed");
     return base;
+}
+// Root inspection must not create the transient directory.
+inline void Ensure(const fs::path& base){
+    Storage::CheckMaintenancePath(base,"public-seed");
+    fs::create_directories(base/"public-seed");
+}
+inline void Prune(const fs::path& base) noexcept{
+    Storage::RemoveEmptyMaintenanceDirectory(base,"public-seed");
+}
+struct PruneOnExit{
+    fs::path base;
+    ~PruneOnExit(){Prune(base);}
+};
+// Startup exclusively owns interrupted download remnants; never sweep an
+// active download from StageFile or delete unknown files.
+inline void RemoveInterruptedDownload(const fs::path& base) noexcept{
+    try{
+        const auto relative=fs::path("public-seed")/"download.tmp";
+        Storage::CheckMaintenancePath(base,relative);
+        std::error_code ec;
+        if(fs::is_regular_file(fs::symlink_status(base/relative,ec))&&!ec)
+            fs::remove(base/relative,ec);
+    }catch(...){}
+    Prune(base);
 }
 inline std::optional<Pending> ReadPending(const fs::path& base){
     Storage::CheckMaintenancePath(base,Pointer);
@@ -59,6 +83,7 @@ inline void Sweep(const fs::path& base,const std::string& keep={}) noexcept{
             if(name!=keep&&Token(name))RemoveCandidate(base,name);
         }
     }catch(...){}
+    Prune(base);
 }
 inline std::string CopyLocal(const fs::path& source,const fs::path& target,const SeedCancellation& cancel){
     RequireSeed(RegularSeedFile(source,MaxSeedDatabaseBytes),"Invalid local seed database");
@@ -81,7 +106,8 @@ inline std::string CopyLocal(const fs::path& source,const fs::path& target,const
     RequireSeed(expected.empty()||expected==digest,"Local seed checksum mismatch");return digest;
 }
 inline void StageFile(const fs::path& root,const fs::path& source,bool remote,const SeedCancellation& cancel={}){
-    const auto base=Root(root);cancel.Checkpoint();
+    const auto base=Root(root);PruneOnExit prune{base};cancel.Checkpoint();
+    Ensure(base);
     std::optional<Pending> previous;
     try{previous=ReadPending(base);}catch(...){} // only a successful replacement supersedes it
     static std::atomic<uint64_t> seq{0};
@@ -112,6 +138,23 @@ inline void StageFile(const fs::path& root,const fs::path& source,bool remote,co
     cleanup.keep=true;
     if(previous&&previous->token!=token)RemoveCandidate(base,previous->token);
     Sweep(base,token);
+}
+// The legacy source is consumed by the canonical importer only after a
+// successful merge. Remove its checksum before pruning the parent.
+inline InstallResult InstallLegacy(const fs::path& base,const SeedCancellation& cancel,
+    ImportReport* report=nullptr){
+    PruneOnExit prune{base};
+    const auto relative=fs::path("public-seed")/"public.db";
+    const auto source=base/relative;
+    auto checksum=source;checksum+=".sha256";
+    Storage::CheckMaintenancePath(base,fs::path("public-seed")/"public.db.sha256");
+    const auto expected=SeedPathPresent(checksum)?ParseSeedChecksum(ReadSmall(checksum),"public.db"):std::string{};
+    const auto result=InstallSeedFile(base,relative,cancel,report,nullptr,expected,true);
+    if(result==InstallResult::Installed&&!SeedPathPresent(source)){
+        std::error_code ec;
+        if(fs::is_regular_file(fs::symlink_status(checksum,ec))&&!ec)fs::remove(checksum,ec);
+    }
+    return result;
 }
 inline bool HasPending(const fs::path& root) noexcept{
     try{return SeedPathPresent(root/Pointer);}catch(...){return false;}

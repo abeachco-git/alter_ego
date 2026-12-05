@@ -30,7 +30,7 @@ namespace Skinventory {
     };
     class Commerce {
     public:
-        // Set data directory for item map cache
+        // Set the canonical application data root (not a legacy cache folder)
         static void SetDataDirectory(const std::string& dir);
 
         // Fetch TP price for a single skin (async, on-demand)

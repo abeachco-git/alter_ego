@@ -2818,13 +2818,13 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Initialize Skinventory subsystems
     {
         std::string dataDir = AlterEgo::GW2API::GetDataDirectory();
-        std::string skinDataDir = dataDir + "\\Skinventory";
-        try { std::filesystem::create_directories(skinDataDir); } catch (...) {}
+        AlterEgo::Storage::RemoveEmptyMaintenanceDirectory(
+            std::filesystem::u8path(dataDir),"Skinventory");
         std::string wikiCacheDir = AlterEgo::Storage::Paths(dataDir).WikiImages().u8string();
 
-        Skinventory::SkinCache::SetDataDirectory(skinDataDir);
-        Skinventory::Commerce::SetDataDirectory(skinDataDir);
-        Skinventory::OwnedSkins::SetDataDirectory(skinDataDir);
+        Skinventory::SkinCache::SetDataDirectory(dataDir);
+        Skinventory::Commerce::SetDataDirectory(dataDir);
+        Skinventory::OwnedSkins::SetDataDirectory(dataDir);
         Skinventory::OwnedSkins::Initialize(APIDefs);
         Skinventory::WikiImage::Initialize(APIDefs, wikiCacheDir);
 
