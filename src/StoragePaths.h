@@ -34,6 +34,7 @@ struct Paths {
     std::filesystem::path PublicSeedInput() const { return base/"public-seed"; }
     std::filesystem::path AccountCache() const { return CacheDirectory()/"private.db"; }
     std::filesystem::path MarketCache() const { return CacheDirectory()/"market.db"; }
+    std::filesystem::path ArtworkCache() const { return CacheDirectory()/"artwork.db"; }
     std::filesystem::path Textures() const { return CacheDirectory()/"textures"; }
     std::filesystem::path WikiImages() const { return CacheDirectory()/"wiki_images"; }
     std::filesystem::path Migration() const { return base/"backups"/"migration"; }

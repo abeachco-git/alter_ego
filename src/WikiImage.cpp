@@ -9,6 +9,8 @@
 #include "GW2API.h"
 #include "HttpClient.h"
 #include "WikiPreviewStore.h"
+#include "ArtworkIndex.h"
+#include "ArtworkScheduling.h"
 
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -29,6 +31,8 @@ namespace Skinventory {
     std::string WikiImage::s_cacheDir;
     std::unordered_map<uint32_t, Texture_t*> WikiImage::s_imageCache;
     std::unordered_map<uint32_t,AlterEgo::WikiArtwork::Source> WikiImage::s_sources;
+    std::unordered_map<uint32_t,std::string> WikiImage::s_localRevisions;
+    std::unordered_map<uint32_t,std::chrono::steady_clock::time_point> WikiImage::s_localChecked;
     std::unordered_map<uint32_t,std::string> WikiImage::s_textureRevision;
     std::unordered_map<uint32_t, WikiSkinData> WikiImage::s_wikiDataCache;
     std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> WikiImage::s_metadataFreshness;
@@ -39,15 +43,17 @@ namespace Skinventory {
     std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> WikiImage::s_failed;
     std::unordered_map<uint32_t, int64_t> WikiImage::s_failedPersistent;
     std::unordered_map<std::string, int64_t> WikiImage::s_currencyFailedPersistent;
-    std::vector<WikiImage::QueuedRequest> WikiImage::s_requestQueue;
-    std::vector<uint32_t> WikiImage::s_readyQueue;
+    std::vector<WikiImage::QueuedRequest> WikiImage::s_requestQueue,WikiImage::s_remoteRequests;
+    AlterEgo::ArtworkIndex::WikiFiles WikiImage::s_indexedFiles;
+    std::vector<WikiImage::ReadyPreview> WikiImage::s_readyQueue;
     std::mutex WikiImage::s_mutex;
-    std::thread WikiImage::s_workerThread;
+    std::thread WikiImage::s_workerThread,WikiImage::s_localThread;
     std::condition_variable WikiImage::s_queueCV;
     std::atomic<bool> WikiImage::s_stopWorker{true};
     std::unordered_map<std::string, Texture_t*> WikiImage::s_currencyIcons;
-    std::vector<std::string> WikiImage::s_currencyReadyQueue;
-    std::vector<std::string> WikiImage::s_currencyRequests;
+    std::vector<std::pair<std::string,std::string>> WikiImage::s_currencyReadyQueue;
+    std::unordered_map<std::string,std::chrono::steady_clock::time_point> WikiImage::s_currencyLocalChecks;
+    std::vector<std::string> WikiImage::s_currencyRequests,WikiImage::s_remoteCurrencies;
     std::unordered_set<std::string> WikiImage::s_currencyPending;
     std::unordered_map<std::string,int64_t> WikiImage::s_currencyAttempts;
     std::unordered_map<std::string,std::chrono::steady_clock::time_point> WikiImage::s_currencyTexturePending;
@@ -64,12 +70,21 @@ namespace Skinventory {
         try {s_metadataFreshness=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),[](auto& db){return AlterEgo::Cache::Wiki::ReadFreshness(db);});}catch(...){}
         LoadFailedCache();
         try{
-            s_sources=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),
+            const auto path=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).ArtworkCache();
+            s_sources=AlterEgo::ArtworkIndex::WithDb(path,
                 [](auto& db){return AlterEgo::Cache::Wiki::ReadPreviewSources(db);});
-        }catch(...){s_sources.clear();}
+            s_localRevisions=AlterEgo::ArtworkIndex::WithDb(path,AlterEgo::ArtworkIndex::ReadPreviewFallbacks);
+            s_indexedFiles=AlterEgo::ArtworkIndex::WithDb(path,AlterEgo::ArtworkIndex::ReadWikiFiles);
+        }catch(...){
+            // A failed index/migration retains local legacy data; do not
+            // publish unqualified source provenance or overwrite it.
+            try{s_sources=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),
+                [](auto& db){return AlterEgo::Cache::Wiki::ReadPreviewSources(db);});}catch(...){}
+        }
 
         try {
             s_stopWorker = false;
+            s_localThread = std::thread(LocalWorker);
             s_workerThread = std::thread(DownloadWorker);
         } catch (...) {
             RequestStop();
@@ -87,17 +102,18 @@ namespace Skinventory {
 
     void WikiImage::Shutdown() {
         RequestStop();
+        if(s_localThread.joinable())s_localThread.join();
         if (s_workerThread.joinable()) {
             s_workerThread.join();
         }
 
         std::lock_guard<std::mutex> lock(s_mutex);
-        s_imageCache.clear();s_sources.clear();s_textureRevision.clear();
+        s_imageCache.clear();s_sources.clear();s_textureRevision.clear();s_localRevisions.clear();s_localChecked.clear();
         s_loading.clear();s_imageErrors.clear();s_texturePending.clear();
-        s_requestQueue.clear();
+        s_requestQueue.clear();s_remoteRequests.clear();s_remoteCurrencies.clear();s_indexedFiles={};
         s_readyQueue.clear();
         s_currencyReadyQueue.clear();
-        s_currencyRequests.clear();s_currencyPending.clear();s_currencyAttempts.clear();s_currencyTexturePending.clear();
+        s_currencyRequests.clear();s_currencyPending.clear();s_currencyAttempts.clear();s_currencyTexturePending.clear();s_currencyLocalChecks.clear();
         s_currencyIcons.clear();
         s_wikiDataCache.clear();
         s_metadataFreshness.clear();
@@ -133,10 +149,10 @@ namespace Skinventory {
             std::lock_guard<std::mutex> lock(s_mutex);
             if(s_stopWorker||!W::Due(s_metadataFreshness[skinId],now,W::SkinInterval,W::SkinRetry)||
                 !s_metadataPending.insert(skinId).second)return;
-            try{s_requestQueue.push_back({skinId,skinName,weightClass,true});}
+            try{s_remoteRequests.push_back({skinId,skinName,weightClass,true});}
             catch(...){s_metadataPending.erase(skinId);return;}
         }
-        s_queueCV.notify_one();
+        s_queueCV.notify_all();
     }
 
     void WikiImage::LoadWikiDataCache() {
@@ -162,47 +178,36 @@ namespace Skinventory {
         } catch (...) {}
     }
 
-    void WikiImage::SaveFailedCache() {
-        static std::mutex saveMutex;
-        std::lock_guard<std::mutex> saving(saveMutex);
-        try {
-            json j = json::object();
-            {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                json skins = json::object();
-                for (const auto& [id, ts] : s_failedPersistent) {
-                    skins[std::to_string(id)] = ts;
-                }
-                json currs = json::object();
-                for (const auto& [k, ts] : s_currencyFailedPersistent) {
-                    currs[k] = ts;
-                }
-                j["skins"] = skins;
-                j["currencies"] = currs;
-            }
-            if (!AlterEgo::Cache::Wiki::Write(AlterEgo::GW2API::GetDataDirectory(),
-                    AlterEgo::Cache::Wiki::Kind::Failures,j) && s_API)
-                s_API->Log(LOGL_WARNING,"AlterEgo","Could not persist wiki failures cache.");
-        } catch (...) {}
+    static std::filesystem::path ArtworkDbPath(){
+        return AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).ArtworkCache();
     }
-
+    static void PersistSkinFailure(uint32_t id,int64_t stamp){
+        try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){AlterEgo::ArtworkIndex::SetWikiSkinFailure(db,id,stamp);});}catch(...){}
+    }
+    static void PersistCurrencyFailure(const std::string& key,int64_t stamp){
+        try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){AlterEgo::ArtworkIndex::SetWikiCurrencyFailure(db,key,stamp);});}catch(...){}
+    }
     void WikiImage::LoadFailedCache() {
         try {
-            // Rev 1 stores only confirmed missing artwork as persistent
-            // failures. No experimental policy migration or flat JSON path.
-            auto j=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),[](auto& db){
+            const auto now=static_cast<int64_t>(std::time(nullptr));
+            auto j=AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                AlterEgo::Database::Transaction tx(db);
+                for(const char* sql:{"DELETE FROM wiki_skin_failures WHERE failed_at>? OR failed_at<=?","DELETE FROM wiki_currency_failures WHERE failed_at>? OR failed_at<=?"}){
+                    auto q=db.Prepare(sql);q.Bind(1,now);q.Bind(2,now-AlterEgo::ArtworkIndex::RetrySeconds);q.Execute();
+                }
+                tx.Commit();
                 return AlterEgo::Cache::Wiki::Project(db,AlterEgo::Cache::Wiki::Kind::Failures);
             });
             std::lock_guard<std::mutex> lock(s_mutex);
             for(const auto& [key,val]:j.at("skins").items())
                 s_failedPersistent[static_cast<uint32_t>(std::stoul(key))]=val.get<int64_t>();
             for(const auto& [key,val]:j.at("currencies").items())
-                s_currencyFailedPersistent[key]=val.get<int64_t>();
+                if(AlterEgo::ExternalResource::SafeCacheKey(key))s_currencyFailedPersistent[key]=val.get<int64_t>();
         } catch (...) {}
     }
 
     void WikiImage::RecordFailure(uint32_t skinId,bool confirmedMissing,const std::string& reason) {
-        bool persist=false;
+        bool persist=false;int64_t stamp=0;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_loading.erase(skinId);
@@ -210,10 +215,10 @@ namespace Skinventory {
                 !AlterEgo::AutoRefreshPolicy::AllowRequest(AlterEgo::ApiActivity::CurrentReason()==AlterEgo::ApiActivity::Reason::Manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
             s_failed[skinId]=std::chrono::steady_clock::now();
             s_imageErrors[skinId]=reason;
-            if(confirmedMissing){s_failedPersistent[skinId]=static_cast<int64_t>(std::time(nullptr));persist=true;}
+            if(confirmedMissing){stamp=static_cast<int64_t>(std::time(nullptr));s_failedPersistent[skinId]=stamp;persist=true;}
             else persist=s_failedPersistent.erase(skinId)>0;
         }
-        if(persist)SaveFailedCache();
+        if(persist)PersistSkinFailure(skinId,stamp);
     }
 
     // Static map of known vendor locations → nearest waypoint chat link
@@ -606,18 +611,20 @@ namespace Skinventory {
         return data;
     }
 
-    bool WikiImage::LoadFromDisk(uint32_t id) {
-        if(!s_API)return false;
-        std::string rev;
-        {std::lock_guard<std::mutex> lock(s_mutex);auto it=s_sources.find(id);if(it!=s_sources.end())rev=it->second.revision;}
-        const auto path=GetCacheFilePath(id,rev);
-        if(!PreviewFileExists(path)||!AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path)))return false;
+    std::string WikiImage::LocalRevision(uint32_t id){
+        const auto verified=s_sources.find(id);
+        if(verified!=s_sources.end())return verified->second.revision;
+        const auto fallback=s_localRevisions.find(id);
+        return fallback==s_localRevisions.end()?std::string{}:fallback->second;
+    }
+    bool WikiImage::LoadFromDisk(uint32_t id,const std::string& rev,const std::string& path) {
+        if(!s_API||path.empty())return false;
+        {std::lock_guard<std::mutex> lock(s_mutex);if(LocalRevision(id)!=rev)return true;}
         const auto identifier=TextureId(id,rev);
         try{
             auto* tex=s_API->Textures_GetOrCreateFromFile(identifier.c_str(),path.c_str());
             std::lock_guard<std::mutex> lock(s_mutex);
-            auto source=s_sources.find(id);
-            if((source==s_sources.end()?std::string{}:source->second.revision)!=rev)return true;
+            if(LocalRevision(id)!=rev)return true;
             if(tex&&tex->Resource){s_imageCache[id]=tex;s_textureRevision[id]=rev;s_texturePending.erase(id);}
             else s_texturePending[id]=std::chrono::steady_clock::now();
         }catch(...){
@@ -628,35 +635,37 @@ namespace Skinventory {
     }
     void WikiImage::RequestImage(uint32_t id,const std::string& name,const std::string& weight,bool manual){
         if(!s_API||s_stopWorker||name.empty()||!id)return;
-        bool load=false;
+        const bool allowed=AlterEgo::AutoRefreshPolicy::AllowRequest(manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            load=!s_imageCache.count(id)&&!s_texturePending.count(id)&&!s_loading.count(id);
-        }
-        const bool missingFile=load&&!LoadFromDisk(id);
-        if(!AlterEgo::AutoRefreshPolicy::AllowRequest(manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
+            if(s_stopWorker||s_loading.count(id))return;
+            const auto steady=std::chrono::steady_clock::now();
+            const auto checked=s_localChecked.find(id);
+            const bool localDue=!s_imageCache.count(id)&&!s_texturePending.count(id)&&
+                (manual||checked==s_localChecked.end()||AlterEgo::ArtworkIndex::LocalProbeDue(steady,checked->second,std::chrono::seconds(RETRY_COOLDOWN_SEC)));
             const auto now=static_cast<int64_t>(std::time(nullptr));
             const auto it=s_sources.find(id);
-            const bool due=missingFile||it==s_sources.end()||AlterEgo::WikiArtwork::Due(it->second,now);
+            const bool due=it==s_sources.end()||AlterEgo::WikiArtwork::Due(it->second,now);
             const auto fail=s_failed.find(id);const auto persistent=s_failedPersistent.find(id);
-            const bool cooling=fail!=s_failed.end()&&std::chrono::steady_clock::now()-fail->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
+            const bool cooling=fail!=s_failed.end()&&steady-fail->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
             const bool missing=persistent!=s_failedPersistent.end()&&AlterEgo::WikiFreshness::ArtworkRemaining(persistent->second,now,true)>0;
-            if(!s_stopWorker&&!s_loading.count(id)&&(manual||(due&&!cooling&&!missing))){
-                try{s_loading[id]=true;s_requestQueue.push_back({id,name,weight,false,manual});}
-                catch(...){s_loading.erase(id);}
+            if(localDue||(allowed&&(manual||(due&&!cooling&&!missing)))){
+                try{
+                    s_loading[id]=true;
+                    s_requestQueue.push_back({id,name,weight,false,manual,localDue});
+                    if(localDue)s_localChecked[id]=steady;
+                }catch(...){s_loading.erase(id);}
             }
         }
-        s_queueCV.notify_one();
-        RequestMetadata(id,name,weight);
+        s_queueCV.notify_all();
+        if(allowed)RequestMetadata(id,name,weight);
     }
     Texture_t* WikiImage::GetImage(uint32_t id){
         if(!s_API)return nullptr;
         std::string rev;Texture_t* old=nullptr;bool pending=false;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            auto source=s_sources.find(id);if(source!=s_sources.end())rev=source->second.revision;
+            rev=LocalRevision(id);
             auto it=s_imageCache.find(id);
             if(it!=s_imageCache.end()&&it->second&&it->second->Resource){
                 old=it->second;auto actual=s_textureRevision.find(id);
@@ -668,8 +677,7 @@ namespace Skinventory {
         Texture_t* tex=nullptr;
         try{tex=s_API->Textures_Get(TextureId(id,rev).c_str());}catch(...){}
         std::lock_guard<std::mutex> lock(s_mutex);
-        auto source=s_sources.find(id);
-        if((source==s_sources.end()?std::string{}:source->second.revision)!=rev)return old;
+        if(LocalRevision(id)!=rev)return old;
         if(tex&&tex->Resource){s_imageCache[id]=tex;s_textureRevision[id]=rev;s_texturePending.erase(id);return tex;}
         auto it=s_texturePending.find(id);
         if(it!=s_texturePending.end()&&std::chrono::steady_clock::now()-it->second>=std::chrono::seconds(15)){
@@ -689,9 +697,13 @@ namespace Skinventory {
         std::string message=reason==s_imageErrors.end()?(s_sources.count(skinId)?"Preview cached":"Preview not verified"):reason->second;
         const auto p=s_failedPersistent.find(skinId);
         const auto f=s_failed.find(skinId);
+        const auto cached=s_imageCache.find(skinId);
+        const bool usable=cached!=s_imageCache.end()&&cached->second&&cached->second->Resource;
+        if(usable&&(reason==s_imageErrors.end()||reason->second!="Cached preview could not be loaded"))
+            message=s_sources.count(skinId)?"Preview cached":"Preview cached; source not verified";
         if(p!=s_failedPersistent.end()){
             const auto remaining=AlterEgo::WikiFreshness::ArtworkRemaining(p->second,static_cast<int64_t>(std::time(nullptr)),true);
-            if(remaining>0)return "No preview found; retry in "+std::to_string((remaining+3599)/3600)+"h";
+            if(remaining>0)return (usable?std::string("Preview cached; source verification retry in "):std::string("No preview found; retry in "))+std::to_string((remaining+3599)/3600)+"h";
         }
         if(f!=s_failed.end()){
             const auto remaining=RETRY_COOLDOWN_SEC-std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-f->second).count();
@@ -701,31 +713,37 @@ namespace Skinventory {
     }
 
     void WikiImage::Tick() {
-        if (!s_API) return;
-
-        std::vector<uint32_t> ready;
-        {
+        if(!s_API)return;
+        namespace S=AlterEgo::ArtworkScheduling;
+        const auto now=[]{return std::chrono::steady_clock::now();};
+        const auto stop=[]{return s_stopWorker.load();};
+        S::PublishFrame(s_readyQueue,s_mutex,S::PreviewFrame,S::WikiFrameTime,stop,[](const auto& entry){
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                if(LocalRevision(entry.id)!=entry.revision)return;
+                const auto loaded=s_imageCache.find(entry.id);
+                if((loaded!=s_imageCache.end()&&loaded->second&&loaded->second->Resource&&
+                    s_textureRevision[entry.id]==entry.revision)||s_texturePending.count(entry.id))return;
+            }
+            try{if(LoadFromDisk(entry.id,entry.revision,entry.path))return;}catch(...){}
             std::lock_guard<std::mutex> lock(s_mutex);
-            ready.swap(s_readyQueue);
-        }
-        for (uint32_t skinId : ready) {
-            try {
-                if(LoadFromDisk(skinId))continue;
-            } catch (...) {}
-            // Texture publication can be deferred by Nexus. Release the HTTP
-            // loading marker without recording a persistent network failure.
+            s_imageErrors[entry.id]="Cached preview could not be loaded";
+        },now);
+        S::PublishFrame(s_currencyReadyQueue,s_mutex,S::CurrencyFrame,S::WikiFrameTime,stop,[](const auto& entry){
+            const auto& [key,path]=entry;
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                const auto loaded=s_currencyIcons.find(key);
+                if((loaded!=s_currencyIcons.end()&&loaded->second&&loaded->second->Resource)||
+                    (s_currencyTexturePending.count(key)&&!AlterEgo::ArtworkScheduling::PendingExpired<std::chrono::steady_clock>(
+                        s_currencyTexturePending.at(key),std::chrono::steady_clock::now())))return;
+            }
+            Texture_t* tex=nullptr;
+            try{tex=s_API->Textures_GetOrCreateFromFile(CurrencyIconTexId(key).c_str(),path.c_str());}catch(...){}
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_imageErrors[skinId]="Cached preview could not be loaded";
-        }
-
-        // Load currency icons that have been downloaded
-        std::vector<std::string> currReady;
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            currReady.swap(s_currencyReadyQueue);
-            for(const auto& key:currReady)s_currencyTexturePending.erase(key);
-        }
-        for(const auto& key:currReady)(void)GetCurrencyIcon(key);
+            if(tex&&tex->Resource){s_currencyIcons[key]=tex;s_currencyTexturePending.erase(key);}
+            else s_currencyTexturePending[key]=std::chrono::steady_clock::now();
+        },now);
     }
 
     // URL-encode a string for use in wiki API queries
@@ -750,7 +768,8 @@ namespace Skinventory {
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             auto it=s_sources.find(id);
-            if(it!=s_sources.end()){out.imageUrl=it->second.url;page=it->second.page;rev=it->second.revision;}
+            rev=LocalRevision(id);
+            if(it!=s_sources.end()){out.imageUrl=it->second.url;page=it->second.page;}
         }
         if(AlterEgo::WikiArtwork::PlainTitle(page)){
             auto encoded=UrlEncode(page);std::replace(encoded.begin(),encoded.end(),'+','_');
@@ -909,89 +928,87 @@ namespace Skinventory {
             return tex;
         }
 
-        // Bound repeat local validation while Nexus publishes a texture or a
-        // rejected file awaits replacement. New worker results clear this wait.
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            const auto it=s_currencyTexturePending.find(key);
-            if(it!=s_currencyTexturePending.end()&&std::chrono::steady_clock::now()-it->second<std::chrono::seconds(15))return nullptr;
-            s_currencyTexturePending[key]=std::chrono::steady_clock::now();
-        }
-        // Try loading from disk if cached
-        std::string path = CurrencyIconCachePath(key);
-        DWORD attrs = GetFileAttributesA(path.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES && AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path))) {
-            try {
-                tex = s_API->Textures_GetOrCreateFromFile(texId.c_str(), path.c_str());
-                if (tex && tex->Resource) {
-                    std::lock_guard<std::mutex> lock(s_mutex);
-                    s_currencyIcons[key] = tex;s_currencyTexturePending.erase(key);
-                    return tex;
-                }
-            } catch (...) {}
-        } else {
-            // Cached acquisition metadata may outlive a selective artwork
-            // reset. Do not refresh it just to recover a visible icon.
-            DownloadCurrencyIcons(key);
-        }
-
+        // Local validation and HTTP admission belong to the existing Wiki
+        // worker. Host texture publication still happens in Tick.
+        DownloadCurrencyIcons(key);
         return nullptr;
     }
 
     void WikiImage::DownloadCurrencyIcons(const std::string& keys) {
-        if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
-        const auto now=static_cast<int64_t>(std::time(nullptr));
+        const auto now=std::chrono::steady_clock::now();
         std::istringstream iss(keys);
         std::string key;
         bool queued=false;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             if(s_stopWorker)return;
-            const auto timestamp=[](const auto& map,const auto& k)->int64_t{
-                const auto it=map.find(k);return it==map.end()?0:it->second;
-            };
             while(std::getline(iss,key,',')){
-                if(!AlterEgo::ExternalResource::SafeCacheKey(key))continue;
-                if(!AlterEgo::WikiFreshness::CurrencyArtworkDue(
-                    s_currencyIcons.count(key)!=0,s_currencyPending.count(key)!=0,
-                    timestamp(s_currencyAttempts,key),timestamp(s_currencyFailedPersistent,key),now))continue;
-                s_currencyPending.insert(key);
-                s_currencyRequests.push_back(key);
-                queued=true;
+                if(!AlterEgo::ExternalResource::SafeCacheKey(key)||s_currencyIcons.count(key)||s_currencyPending.count(key))continue;
+                const auto checked=s_currencyLocalChecks.find(key);
+                if(checked!=s_currencyLocalChecks.end()&&now-checked->second<std::chrono::seconds(RETRY_COOLDOWN_SEC))continue;
+                try{
+                    s_currencyPending.insert(key);s_currencyRequests.push_back(key);s_currencyLocalChecks[key]=now;queued=true;
+                }catch(...){s_currencyPending.erase(key);}
             }
         }
-        if(queued)s_queueCV.notify_one();
+        if(queued)s_queueCV.notify_all();
     }
 
-    void WikiImage::FetchCurrencyIcons(const std::vector<std::string>& keyList) {
-        if(s_stopWorker)return;
+    std::vector<std::string> WikiImage::QualifyCurrencyIcons(const std::vector<std::string>& keyList) {
+        if(s_stopWorker)return {};
         // Phase 1: filter to keys that need network lookup.
         std::vector<std::string> toFetch;
         toFetch.reserve(keyList.size());
         int64_t nowTs = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
-        for (const auto& key : keyList) {
-            std::string path = CurrencyIconCachePath(key);
-            DWORD attrs = GetFileAttributesA(path.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES && AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path))) {
+        const auto cache=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).CacheDirectory();
+        for(const auto& key:keyList){
+            if(s_stopWorker)return {};
+            const auto local=AlterEgo::ArtworkIndex::FindCurrency(cache,key);
+            if(!local.empty()){
+                bool change=false;
+                {std::lock_guard<std::mutex> lock(s_mutex);change=!s_indexedFiles.currencies.count(key)||s_currencyFailedPersistent.count(key);}
+                if(change)try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                    AlterEgo::Database::Transaction tx(db);
+                    AlterEgo::ArtworkIndex::StoreCurrencyFile(db,key);AlterEgo::ArtworkIndex::SetWikiCurrencyFailure(db,key,0);tx.Commit();
+                });std::lock_guard<std::mutex> lock(s_mutex);s_indexedFiles.currencies.insert(key);}catch(...){}
                 std::lock_guard<std::mutex> lock(s_mutex);
-                if (s_currencyIcons.find(key) == s_currencyIcons.end()) {
-                    s_currencyReadyQueue.push_back(key);
-                }
+                s_currencyFailedPersistent.erase(key);
+                if(!s_currencyIcons.count(key))s_currencyReadyQueue.emplace_back(key,local.u8string());
                 continue;
             }
+            bool indexed=false;
+            {std::lock_guard<std::mutex> lock(s_mutex);indexed=s_indexedFiles.currencies.count(key)!=0;}
+            if(indexed)try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){AlterEgo::ArtworkIndex::ForgetCurrencyFile(db,key);});
+                std::lock_guard<std::mutex> lock(s_mutex);s_indexedFiles.currencies.erase(key);}catch(...){}
+            if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))continue;
+            bool expired=false,eligible=false;
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
-                auto fit = s_currencyFailedPersistent.find(key);
-                if (fit != s_currencyFailedPersistent.end()) {
-                    int64_t ageSec = nowTs - fit->second;
-                    if (ageSec >= 0 && ageSec < PERSISTENT_RETRY_DAYS * 86400) continue;
-                    s_currencyFailedPersistent.erase(fit);
+                auto fit=s_currencyFailedPersistent.find(key);
+                if(fit!=s_currencyFailedPersistent.end()&&AlterEgo::WikiFreshness::ArtworkRemaining(fit->second,nowTs,true)==0){
+                    s_currencyFailedPersistent.erase(fit);expired=true;
                 }
+                const auto stamp=[](const auto& map,const auto& k)->int64_t{
+                    const auto it=map.find(k);return it==map.end()?0:it->second;
+                };
+                eligible=AlterEgo::WikiFreshness::CurrencyArtworkDue(false,false,stamp(s_currencyAttempts,key),stamp(s_currencyFailedPersistent,key),nowTs);
             }
-            toFetch.push_back(key);
+            if(expired)PersistCurrencyFailure(key,0);
+            if(eligible)toFetch.push_back(key);
         }
-        if (toFetch.empty()) return;
+        return toFetch;
+    }
+
+    void WikiImage::FetchCurrencyIcons(const std::vector<std::string>& keyList) {
+        if(s_stopWorker||keyList.empty()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
+        // A file may have appeared while waiting behind another HTTP request.
+        // Recheck locally and start the session attempt only at remote admission.
+        const auto toFetch=QualifyCurrencyIcons(keyList);
+        if(s_stopWorker||toFetch.empty())return;
+        const auto nowTs=static_cast<int64_t>(std::time(nullptr));
+        {std::lock_guard<std::mutex> lock(s_mutex);for(const auto& key:toFetch)s_currencyAttempts[key]=nowTs;}
+        const auto cache=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).CacheDirectory();
 
         // Phase 2: batched URL resolution (up to 50 titles per wiki API call).
         std::unordered_map<std::string, std::string> resolved; // key -> imageUrl ("" if missing)
@@ -1042,7 +1059,6 @@ namespace Skinventory {
         }
 
         // Phase 3: per-key download / negative-cache update.
-        bool failedDirty = false;
         for (const auto& key : toFetch) {
             if(s_stopWorker)return;
             auto rit = resolved.find(key);
@@ -1059,25 +1075,29 @@ namespace Skinventory {
                     if(s_stopWorker||AlterEgo::Background::Workers().Stopping())return;
                     s_currencyFailedPersistent[key] = nowTs;
                 }
-                failedDirty = true;
+                PersistCurrencyFailure(key,nowTs);
                 continue;
             }
-            if(!AlterEgo::ExternalResource::SafeCacheKey(key))continue;
+            if(!AlterEgo::ExternalResource::SafeCacheKey(key)||!AlterEgo::ArtworkIndex::CanWriteWiki(cache,"currency_"+key+".png"))continue;
             std::string path = CurrencyIconCachePath(key);
-            if (HttpClient::DownloadToFile(imageUrl, path)) {
+            bool remoteFailure=false;
+            if (HttpClient::DownloadToFile(imageUrl, path,&remoteFailure)) {
+                if(s_stopWorker)return;
+                const auto qualified=AlterEgo::ArtworkIndex::FindCurrency(cache,key);
+                if(qualified.empty())continue;
+                try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                    AlterEgo::ArtworkIndex::StoreCurrencyFile(db,key);AlterEgo::ArtworkIndex::SetWikiCurrencyFailure(db,key,0);
+                });}catch(...){}
                 std::lock_guard<std::mutex> lock(s_mutex);
                 if(s_stopWorker)return;
-                s_currencyReadyQueue.push_back(key);
-            } else {
-                {
-                    std::lock_guard<std::mutex> lock(s_mutex);
-                    if(s_stopWorker||AlterEgo::Background::Workers().Stopping())return;
-                    s_currencyFailedPersistent[key] = nowTs;
-                }
-                failedDirty = true;
+                s_indexedFiles.currencies.insert(key);s_currencyFailedPersistent.erase(key);s_currencyReadyQueue.emplace_back(key,qualified.u8string());
             }
+            else if(remoteFailure&&!s_stopWorker&&!AlterEgo::Background::Workers().Stopping()){
+                {std::lock_guard<std::mutex> lock(s_mutex);s_currencyFailedPersistent[key]=nowTs;}
+                PersistCurrencyFailure(key,nowTs);
+            }
+            // Local write and cancelled failures remain session attempts.
         }
-        if (failedDirty) SaveFailedCache();
     }
 
     void WikiImage::RefreshMetadata(uint32_t id,const std::string& name,const std::string& weight) {
@@ -1154,7 +1174,130 @@ namespace Skinventory {
         if(!data.vendor_cost_keys.empty()&&!s_stopWorker)DownloadCurrencyIcons(data.vendor_cost_keys);
     }
 
-    void WikiImage::DownloadWorker() {
+    void WikiImage::LocalWorker(){
+        try{
+            const auto paths=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory());
+            if(AlterEgo::ArtworkIndex::WithDb(paths.ArtworkCache(),AlterEgo::ArtworkIndex::WikiReconstructionNeeded)){
+                AlterEgo::ArtworkIndex::ReconstructWiki(paths.CacheDirectory(),paths.ArtworkCache(),s_stopWorker);
+                if(!s_stopWorker){
+                    auto fallback=AlterEgo::ArtworkIndex::WithDb(paths.ArtworkCache(),AlterEgo::ArtworkIndex::ReadPreviewFallbacks);
+                    auto files=AlterEgo::ArtworkIndex::WithDb(paths.ArtworkCache(),AlterEgo::ArtworkIndex::ReadWikiFiles);
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    s_indexedFiles=std::move(files);s_localRevisions=std::move(fallback);s_localChecked.clear();
+                }
+            }
+        }catch(...){}
+        while(!s_stopWorker){
+            QueuedRequest req{};
+            std::vector<std::string> currencies;
+            {
+                std::unique_lock<std::mutex> lock(s_mutex);
+                if(!AlterEgo::Background::WaitForQueue(s_queueCV,lock,[]{return s_stopWorker.load();},
+                    []{return !s_requestQueue.empty()||!s_currencyRequests.empty();}))return;
+                if(!s_requestQueue.empty()){
+                    req=std::move(s_requestQueue.front());s_requestQueue.erase(s_requestQueue.begin());
+                }else currencies=AlterEgo::ArtworkScheduling::Take(s_currencyRequests,50);
+            }
+            if(!currencies.empty()){
+                std::vector<std::string> fetch;
+                try{fetch=QualifyCurrencyIcons(currencies);}catch(...){}
+                {std::lock_guard<std::mutex> lock(s_mutex);
+                    if(s_stopWorker)return;
+                    for(const auto& key:currencies)
+                        if(std::find(fetch.begin(),fetch.end(),key)==fetch.end())s_currencyPending.erase(key);
+                    s_remoteCurrencies.insert(s_remoteCurrencies.end(),fetch.begin(),fetch.end());
+                }
+                s_queueCV.notify_all();continue;
+            }
+            try{
+            const auto cache=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).CacheDirectory();
+            bool missingFile=false;
+            if(req.localCheck){
+                std::string rev;
+                {std::lock_guard<std::mutex> lock(s_mutex);rev=LocalRevision(req.skinId);}
+                auto local=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,rev);
+                if(local.empty()){
+                    bool indexed=false;
+                    {std::lock_guard<std::mutex> lock(s_mutex);const auto src=s_sources.find(req.skinId);
+                        indexed=s_indexedFiles.HasPreview(req.skinId,rev)||(src!=s_sources.end()&&src->second.revision==rev);}
+                    if(indexed)try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                        AlterEgo::ArtworkIndex::ForgetPreviewFile(db,req.skinId,rev);
+                    });std::lock_guard<std::mutex> lock(s_mutex);s_indexedFiles.previews[req.skinId].erase(rev);}catch(...){}
+                    {
+                        std::lock_guard<std::mutex> lock(s_mutex);
+                        auto current=s_sources.find(req.skinId);
+                        if(current!=s_sources.end()&&current->second.revision==rev)s_sources.erase(current);
+                        auto fallback=s_localRevisions.find(req.skinId);
+                        if(fallback!=s_localRevisions.end()&&fallback->second==rev)s_localRevisions.erase(fallback);
+                        rev=LocalRevision(req.skinId);
+                    }
+                    local=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,rev);
+                    if(local.empty()&&!rev.empty()){
+                        rev.clear();local=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,rev);
+                    }
+                }
+                if(local.empty()&&!s_stopWorker){
+                    auto discovered=AlterEgo::ArtworkIndex::DiscoverVersions(cache,req.skinId,true,s_stopWorker);
+                    if(!s_stopWorker){
+                        try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                            AlterEgo::Database::Transaction tx(db);
+                            for(const auto& entry:discovered.candidates)
+                                AlterEgo::ArtworkIndex::StorePreviewFile(db,req.skinId,entry.version);
+                            tx.Commit();
+                        });std::lock_guard<std::mutex> lock(s_mutex);
+                            for(const auto& entry:discovered.candidates)s_indexedFiles.previews[req.skinId].insert(entry.version);
+                        }catch(...){}
+                        if(discovered.complete&&discovered.candidates.size()==1){
+                            rev=discovered.candidates.front().version;local=discovered.candidates.front().path;
+                        }
+                    }
+                }
+                missingFile=local.empty();
+                if(!missingFile&&!s_stopWorker){
+                    bool qualifiedSource=false;
+                    {
+                        std::lock_guard<std::mutex> lock(s_mutex);
+                        const auto source=s_sources.find(req.skinId);
+                        qualifiedSource=source!=s_sources.end()&&source->second.revision==rev&&
+                            !Artwork::Due(source->second,static_cast<int64_t>(std::time(nullptr)));
+                    }
+                    bool change=false;
+                    {std::lock_guard<std::mutex> lock(s_mutex);change=!s_indexedFiles.HasPreview(req.skinId,rev)||
+                        (qualifiedSource&&s_failedPersistent.count(req.skinId));}
+                    if(change)try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                        AlterEgo::ArtworkIndex::AdoptLocalPreview(db,req.skinId,rev,qualifiedSource);
+                    });std::lock_guard<std::mutex> lock(s_mutex);s_indexedFiles.previews[req.skinId].insert(rev);}catch(...){}
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    if(!s_sources.count(req.skinId))s_localRevisions[req.skinId]=rev;
+                    // Preserve remote verification cooldown for an unverified
+                    // fallback, but never describe a usable file as missing.
+                    if(qualifiedSource){s_failedPersistent.erase(req.skinId);s_failed.erase(req.skinId);}
+                    s_imageErrors.erase(req.skinId);
+                    if(!s_stopWorker&&(!s_imageCache.count(req.skinId)||s_textureRevision[req.skinId]!=rev)&&
+                        !s_texturePending.count(req.skinId)&&std::none_of(s_readyQueue.begin(),s_readyQueue.end(),[&](const auto& ready){return ready.id==req.skinId&&ready.revision==rev;}))
+                        s_readyQueue.push_back({req.skinId,rev,local.u8string()});
+                }
+            }
+                req.missingLocal=missingFile;req.localCheck=false;
+                {
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    if(s_stopWorker)return;
+                    const auto now=static_cast<int64_t>(std::time(nullptr));
+                    const auto source=s_sources.find(req.skinId);
+                    const bool due=missingFile||source==s_sources.end()||Artwork::Due(source->second,now);
+                    const auto f=s_failed.find(req.skinId);const auto p=s_failedPersistent.find(req.skinId);
+                    const bool cooling=f!=s_failed.end()&&std::chrono::steady_clock::now()-f->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
+                    const bool missing=p!=s_failedPersistent.end()&&AlterEgo::WikiFreshness::ArtworkRemaining(p->second,now,true)>0;
+                    if((req.manual||(due&&!cooling&&!missing))&&AlterEgo::AutoRefreshPolicy::AllowRequest(req.manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))
+                        s_remoteRequests.push_back(std::move(req));
+                    else s_loading.erase(req.skinId);
+                }
+                s_queueCV.notify_all();
+            }catch(...){std::lock_guard<std::mutex> lock(s_mutex);s_loading.erase(req.skinId);}
+        }
+    }
+
+    void WikiImage::DownloadWorker(){
         while (!s_stopWorker) {
             QueuedRequest req{};
             std::vector<std::string> currencies;
@@ -1163,40 +1306,33 @@ namespace Skinventory {
                 std::unique_lock<std::mutex> lock(s_mutex);
                 if(!AlterEgo::Background::WaitForQueue(s_queueCV,lock,
                     []{return s_stopWorker.load();},
-                    []{return !s_requestQueue.empty()||!s_currencyRequests.empty();}))return;
+                    []{return !s_remoteRequests.empty()||!s_remoteCurrencies.empty();}))return;
 
                 // Prefer previews, then visible currency artwork, then metadata.
-                auto next=std::find_if(s_requestQueue.begin(),s_requestQueue.end(),[](const auto& r){return !r.metadataOnly;});
-                if(next==s_requestQueue.end()&&!s_currencyRequests.empty()){
-                    const auto count=std::min<size_t>(50,s_currencyRequests.size());
-                    currencies.assign(s_currencyRequests.begin(),s_currencyRequests.begin()+count);
-                    s_currencyRequests.erase(s_currencyRequests.begin(),s_currencyRequests.begin()+count);
+                auto next=std::find_if(s_remoteRequests.begin(),s_remoteRequests.end(),[](const auto& r){return !r.metadataOnly;});
+                if(next==s_remoteRequests.end()&&!s_remoteCurrencies.empty()){
+                    const auto count=std::min<size_t>(50,s_remoteCurrencies.size());
+                    currencies.assign(s_remoteCurrencies.begin(),s_remoteCurrencies.begin()+count);
+                    s_remoteCurrencies.erase(s_remoteCurrencies.begin(),s_remoteCurrencies.begin()+count);
                 }else{
-                    if(s_requestQueue.empty())continue;
-                    if(next==s_requestQueue.end())next=s_requestQueue.begin();
-                    req=std::move(*next);s_requestQueue.erase(next);
+                    if(s_remoteRequests.empty())continue;
+                    if(next==s_remoteRequests.end())next=s_remoteRequests.begin();
+                    req=std::move(*next);s_remoteRequests.erase(next);
                 }
             }
 
             if(!currencies.empty()){
-                if(!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
-                    std::lock_guard<std::mutex> lock(s_mutex);for(const auto& key:currencies)s_currencyPending.erase(key);continue;
-                }
                 AlterEgo::ApiActivity::ReasonScope reason(AlterEgo::ApiActivity::Reason::Visible);
                 try{FetchCurrencyIcons(currencies);}catch(...){}
                 std::unique_lock<std::mutex> lock(s_mutex);
                 if(s_stopWorker)return;
-                const auto now=static_cast<int64_t>(std::time(nullptr));
-                for(const auto& key:currencies){
-                    s_currencyPending.erase(key);
-                    if(AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))s_currencyAttempts[key]=now;
-                }
-                if(s_queueCV.wait_for(lock,std::chrono::milliseconds(500),[]{return s_stopWorker.load();}))return;
+                for(const auto& key:currencies)s_currencyPending.erase(key);
+                if(!AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,lock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;
                 continue;
             }
 
-            if(!AlterEgo::AutoRefreshPolicy::AllowRequest(req.manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
-                std::lock_guard<std::mutex> lock(s_mutex);s_metadataPending.erase(req.skinId);s_loading.erase(req.skinId);continue;
+            if(req.metadataOnly&&!AlterEgo::AutoRefreshPolicy::AllowRequest(req.manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
+                std::lock_guard<std::mutex> lock(s_mutex);s_metadataPending.erase(req.skinId);continue;
             }
             AlterEgo::ApiActivity::ReasonScope reason(req.manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
             if(req.metadataOnly){
@@ -1204,46 +1340,80 @@ namespace Skinventory {
                 {std::lock_guard<std::mutex> lock(s_mutex);s_metadataPending.erase(req.skinId);}
                 {
                     std::unique_lock<std::mutex> delayLock(s_mutex);
-                    if(s_queueCV.wait_for(delayLock,std::chrono::milliseconds(500),[]{return s_stopWorker.load();}))return;
+                    if(!AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,delayLock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;
                 }
                 continue;
             }
             try {
+            const auto cache=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).CacheDirectory();
+            bool eligible=false;
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                const auto now=static_cast<int64_t>(std::time(nullptr));
+                const auto source=s_sources.find(req.skinId);
+                const bool due=req.missingLocal||source==s_sources.end()||Artwork::Due(source->second,now);
+                const auto failure=s_failed.find(req.skinId);const auto persistent=s_failedPersistent.find(req.skinId);
+                const bool cooling=failure!=s_failed.end()&&std::chrono::steady_clock::now()-failure->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
+                const bool missing=persistent!=s_failedPersistent.end()&&AlterEgo::WikiFreshness::ArtworkRemaining(persistent->second,now,true)>0;
+                eligible=!s_stopWorker&&(req.manual||(due&&!cooling&&!missing));
+            }
+            if(!eligible||!AlterEgo::AutoRefreshPolicy::AllowRequest(req.manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
+                std::lock_guard<std::mutex> lock(s_mutex);s_loading.erase(req.skinId);continue;
+            }
+            // Failed/empty discovery also consumes remote pacing. The guard
+            // is destroyed on continue, exception or normal completion.
+            AlterEgo::Background::CompletedAttempt paced([]{return s_stopWorker.load();},[]{
+                std::unique_lock<std::mutex> lock(s_mutex);
+                AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,lock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();});
+            });
             auto source=DiscoverPreview(req.skinName,req.weightClass);
             if(s_stopWorker)return;
             if(!source){RecordFailure(req.skinId,true,"No preview found on Wiki");continue;}
             Artwork::Source previous;
             {std::lock_guard<std::mutex> lock(s_mutex);auto it=s_sources.find(req.skinId);if(it!=s_sources.end())previous=it->second;}
             const auto path=GetCacheFilePath(req.skinId,source->revision);
-            const bool unchanged=Artwork::SameRevision(previous,*source)&&PreviewFileExists(path)&&AlterEgo::ExternalResource::LocalAssetValid(std::filesystem::u8path(path));
-            if(!unchanged&&!HttpClient::DownloadToFile(source->url,path)){
-                RecordFailure(req.skinId,false,"Wiki image download failed");continue;
+            auto qualified=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,source->revision);
+            const bool unchanged=Artwork::SameRevision(previous,*source)&&!qualified.empty();
+            if(qualified.empty()){
+                if(!AlterEgo::ArtworkIndex::CanWriteWiki(cache,std::filesystem::u8path(path).filename().u8string())||
+                   !HttpClient::DownloadToFile(source->url,path)){
+                    RecordFailure(req.skinId,false,"Wiki image download failed");continue;
+                }
+                qualified=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,source->revision);
+                if(qualified.empty()){RecordFailure(req.skinId,false,"Cached preview could not be validated");continue;}
             }
             if(s_stopWorker)return;
             // The image is atomically written by the existing HTTP handler.
             // Commit its pointer only after successful download; previous
             // files/texture identities are retained, including on failure.
-            bool saved=false;
+            bool saved=true;
             try{
-                saved=AlterEgo::Cache::Wiki::WithDb(AlterEgo::GW2API::GetDataDirectory(),[&](auto& db){
+                saved=AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                    AlterEgo::ArtworkIndex::StorePreviewFile(db,req.skinId,source->revision);
                     return AlterEgo::Cache::Wiki::StorePreviewSource(db,req.skinId,*source);
                 });
-            }catch(...){}
+            }catch(...){
+                // Index failure must not hide a locally qualified image.
+                if(s_API)s_API->Log(LOGL_WARNING,"AlterEgo","Preview index unavailable; using qualified local file.");
+            }
             if(!saved){
-                RecordFailure(req.skinId,false,"Preview metadata could not be saved");continue;
+                RecordFailure(req.skinId,false,"Older preview source was rejected");continue;
             }
             bool persist=false;
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 if(s_stopWorker)return;
-                s_sources[req.skinId]=*source;
+                s_indexedFiles.previews[req.skinId].insert(source->revision);
+                s_sources[req.skinId]=*source;s_localChecked[req.skinId]=std::chrono::steady_clock::now();
                 s_loading.erase(req.skinId);s_failed.erase(req.skinId);s_imageErrors.erase(req.skinId);
                 persist=s_failedPersistent.erase(req.skinId)>0;
                 if(!unchanged||!s_imageCache.count(req.skinId)||s_textureRevision[req.skinId]!=source->revision){
-                    s_texturePending.erase(req.skinId);s_readyQueue.push_back(req.skinId);
+                    const bool alreadyQueued=std::any_of(s_readyQueue.begin(),s_readyQueue.end(),[&](const auto& ready){return ready.id==req.skinId&&ready.revision==source->revision;});
+                    if(!unchanged)s_texturePending.erase(req.skinId);
+                    if(!alreadyQueued&&!s_texturePending.count(req.skinId))s_readyQueue.push_back({req.skinId,source->revision,qualified.u8string()});
                 }
             }
-            if(persist)SaveFailedCache();
+            if(persist)PersistSkinFailure(req.skinId,0);
 
             } catch(const std::exception& e) {
                 // Report bounded, fixed diagnostics (never raw remote data).
@@ -1254,11 +1424,7 @@ namespace Skinventory {
             } catch (...) {
                 try{RecordFailure(req.skinId,false,"Wiki image lookup failed");}catch(...){std::lock_guard<std::mutex> lock(s_mutex);s_loading.erase(req.skinId);}
             }
-            // Rate limit
-            {
-                    std::unique_lock<std::mutex> delayLock(s_mutex);
-                    if(s_queueCV.wait_for(delayLock,std::chrono::milliseconds(500),[]{return s_stopWorker.load();}))return;
-                }
+            // Remote discovery is paced by the scoped completion guard.
         }
     }
 

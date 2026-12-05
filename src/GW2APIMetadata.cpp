@@ -455,13 +455,13 @@ namespace AlterEgo {
 
     // --- Async wrappers ---
 
-    void GW2API::FetchItemDetailsAsync(const std::vector<uint32_t>& item_ids, bool forceRefetch) {
+    static void FetchVisibleItemDetailsAsync(const std::vector<uint32_t>& item_ids,bool forceRefetch,bool allowStale) {
         if(!AutoRefreshPolicy::AllowRequest(forceRefetch,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         std::vector<uint32_t> due;
-        for(auto id:item_ids)if(ItemDefinitionDue(id,forceRefetch,true))due.push_back(id);
+        for(auto id:item_ids)if(ItemDefinitionDue(id,forceRefetch,allowStale))due.push_back(id);
         if(due.empty())return;
         auto job=ItemMetadata::Admit(due,ItemMetadata::Demand::Details,forceRefetch,
-            [forceRefetch](uint32_t id){return ItemDefinitionDue(id,forceRefetch,true);});
+            [forceRefetch,allowStale](uint32_t id){return ItemDefinitionDue(id,forceRefetch,allowStale);});
         // Coalesced asynchronous consumers merge persistence demand into the
         // active observation. They do not need an additional waiting worker.
         if(job->owned.empty())return;
@@ -469,6 +469,13 @@ namespace AlterEgo {
             ApiActivity::ReasonScope reason(forceRefetch?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);
             FetchOwnedItems(*job);
         });
+    }
+
+    void GW2API::FetchItemDetailsAsync(const std::vector<uint32_t>& item_ids,bool forceRefetch) {
+        FetchVisibleItemDetailsAsync(item_ids,forceRefetch,true);
+    }
+    void GW2API::FetchMissingItemDetailsAsync(const std::vector<uint32_t>& item_ids) {
+        if(!item_ids.empty())FetchVisibleItemDetailsAsync(item_ids,false,false);
     }
 
     void GW2API::FetchSkinDetailsAsync(const std::vector<uint32_t>& skin_ids) {

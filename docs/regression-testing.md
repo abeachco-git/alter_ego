@@ -46,4 +46,4 @@ comparisons and uploads the report.
 
 For runtime changes, the exact-commit Windows workflow must pass required native regressions, ASan/UBSan, synthetic SQLite benchmark, UCRT compilation, embedded asset/version and binary/distribution checks. Retrieve the exact artifact, verify its integrity and DLL identity, and deliver the binary and notices per [AGENTS](../AGENTS.md). A CI pass alone does not establish live acceptance. For seed changes, verify the independent native seed workflow; no live acquisition for routine verification. Documentation-only changes require no DLL. Preserve failing evidence and diagnose within scope; do not weaken checks.
 
-See [CI maintenance](ci.md) for implementation and optimization details; see [release checklist](release-checklist.md) for publication gates.
+See [repository workflow](repository-workflow.md) for checkout-independent source access, atomic commits, exact-commit Actions inspection and independent artifact retrieval. See [CI maintenance](ci.md) for implementation and optimization details; see [release checklist](release-checklist.md) for publication gates.

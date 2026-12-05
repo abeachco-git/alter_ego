@@ -112,7 +112,7 @@ static bool AchievementDetailDisclosure(const char* id,const std::string& label,
     }
     return open;
 }
-void RenderAchievementObjective(const Context& view,const AchFrame& frame,const AchDef& def,size_t ordinal,bool compact){
+void RenderAchievementObjective(const Context& view,const AchFrame& frame,const AchDef& def,size_t ordinal,bool compact,VisibleItemDemand& itemDemand){
     using namespace AlterEgo;
     using namespace AchievementPresentation;
     const auto state=AchievementObjectiveState(frame,def,ordinal);
@@ -151,6 +151,8 @@ void RenderAchievementObjective(const Context& view,const AchFrame& frame,const 
         }
     }else ImGui::TextWrapped("%s",label.c_str());
     ImGui::PopStyleColor();
+    if(objective.kind==ObjectiveKind::Item)
+        itemDemand.Observe(objective.id,ImGui::IsItemVisible(),static_cast<bool>(item));
     if(ImGui::IsItemHovered()){
         if(item)RenderItemDefinitionTooltip(*item);
         else if(state==BitState::Unknown)UI::Hint("Individual objective completion is not reported.");
@@ -308,7 +310,7 @@ static bool RenderAchievementHeader(const Context& view,const AchDef& def,uint32
     return canExpand&&rowClicked;
 
 }
-void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bool showPinButton) {
+void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bool showPinButton,VisibleItemDemand& itemDemand) {
     auto defIt = frame.catalog->defs.find(achId);
     auto progIt = (*frame.progress).find(achId);
 
@@ -425,6 +427,7 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                     label=name.empty()?"Item #"+std::to_string(*reward.id):name;
                     if(reward.count)label+=" x"+std::to_string(*reward.count);
                     ImGui::TextColored(item?GetRarityColor(item->rarity):UI::TooltipBody,"%s",label.c_str());
+                    itemDemand.Observe(*reward.id,ImGui::IsItemVisible(),static_cast<bool>(item));
                     if(item&&ImGui::IsItemHovered())RenderItemDefinitionTooltip(*item);
                     UI::EntityContext("##reward",[&]{AchievementItemActions(view,*reward.id,name);});
                 }else{
@@ -461,7 +464,7 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                     "Objectives ("+std::to_string(completed)+"/"+std::to_string(def.bits.size())+" verified complete)";
                 if(AchievementDetailDisclosure("##finished_objectives",label)){
                     ImGui::Indent(12.f);
-                    for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false);
+                    for(size_t i=0;i<def.bits.size();++i)RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                     ImGui::Unindent(12.f);
                 }
             }else{
@@ -469,19 +472,19 @@ void RenderAchEntry(const Context& view,const AchFrame& frame,uint32_t achId, bo
                     ImGui::TextDisabled("Remaining objectives (%zu)",incomplete);
                     for(size_t i=0;i<def.bits.size();++i)
                         if(AchievementObjectiveState(frame,def,i)==BitState::Incomplete)
-                            RenderAchievementObjective(view,frame,def,i,false);
+                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                 }
                 if(unknown){
                     ImGui::TextDisabled("Unverified objectives (%zu)",unknown);
                     for(size_t i=0;i<def.bits.size();++i)
                         if(AchievementObjectiveState(frame,def,i)==BitState::Unknown)
-                            RenderAchievementObjective(view,frame,def,i,false);
+                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                 }
                 if(completed&&AchievementDetailDisclosure("##completed_objectives","Completed objectives ("+std::to_string(completed)+")")){
                     ImGui::Indent(12.f);
                     for(size_t i=0;i<def.bits.size();++i)
                         if(AchievementObjectiveState(frame,def,i)==BitState::Complete)
-                            RenderAchievementObjective(view,frame,def,i,false);
+                            RenderAchievementObjective(view,frame,def,i,false,itemDemand);
                     ImGui::Unindent(12.f);
                 }
             }
@@ -508,6 +511,7 @@ bool MatchesFilters(unsigned filters,const AchFrame& frame,uint32_t id){
 }
 
 void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
+    VisibleItemDemand itemDemand;
     // Search mode — cached results to avoid iterating 8000+ names every frame
     const auto achievementSearchWords=AlterEgo::Search::Words(view.state.search);
     bool searchActive = !achievementSearchWords.empty();
@@ -570,7 +574,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
 
             // If we have the full def, render it
             if (frame.catalog->defs.count(id)) {
-                AlterEgo::AchievementView::RenderAchEntry(view,frame,id,true);
+                AlterEgo::AchievementView::RenderAchEntry(view,frame,id,true,itemDemand);
             } else {
                 auto nameIt = frame.catalog->names.find(id);
                 const auto name=AlterEgo::AchievementNames::DisplayName(id,nameIt!=frame.catalog->names.end()?nameIt->second:std::string{});
@@ -594,6 +598,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
             ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "No results");
         }
         ImGui::EndChild();
+        GW2API::FetchMissingItemDetailsAsync(itemDemand.Ids());
         return;
     }
 
@@ -819,7 +824,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                         view.state.detailFilters,MatchesFilters);
                     const auto visibleAchievements=membership.ids.size();
                     for(auto achId:membership.ids)
-                        AlterEgo::AchievementView::RenderAchEntry(view,frame,achId,true);
+                        AlterEgo::AchievementView::RenderAchEntry(view,frame,achId,true,itemDemand);
                     if(visibleAchievements==0&&view.state.detailFilters)ImGui::TextDisabled("No matching achievements.");
                     else if (view.state.hideCompletedCats && visibleAchievements == 0)
                         ImGui::TextDisabled("All achievements in this category completed.");
@@ -924,7 +929,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
 
                     ImGui::SameLine(0, 4);
 
-                    AlterEgo::AchievementView::RenderAchEntry(view,frame,id,true);
+                    AlterEgo::AchievementView::RenderAchEntry(view,frame,id,true,itemDemand);
 
                     ImGui::PopID();
                 }
@@ -937,6 +942,7 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
         }
     }
     ImGui::EndChild(); // ##AchRight
+    GW2API::FetchMissingItemDetailsAsync(itemDemand.Ids());
 }
 
 
@@ -1006,6 +1012,7 @@ static void RebuildPopoutCache(const AchFrame& frame) {
 }
 
 void RenderPopout(const Context& view,const AchFrame& frame){
+    VisibleItemDemand itemDemand;
     if (s_popoutCacheDirty || frame.pinned != s_popoutLastPinned ||
         frame.progressRevision != s_popoutLastProgressGen || s_popoutLastCatalogGen != frame.catalogRevision) {
         RebuildPopoutCache(frame);
@@ -1053,7 +1060,7 @@ void RenderPopout(const Context& view,const AchFrame& frame){
                     ImGui::Indent(12.f);
                     if(disp.definition->bits.empty())
                         RenderAchievementCounter(*disp.definition,ResolvedAchievementProgress(frame,disp.achId),disp.max);
-                    else for(size_t i=0;i<disp.definition->bits.size();++i)AlterEgo::AchievementView::RenderAchievementObjective(view,frame,*disp.definition,i,true);
+                    else for(size_t i=0;i<disp.definition->bits.size();++i)AlterEgo::AchievementView::RenderAchievementObjective(view,frame,*disp.definition,i,true,itemDemand);
                     ImGui::Unindent(12.f);
                 }
             } else {
@@ -1070,5 +1077,6 @@ void RenderPopout(const Context& view,const AchFrame& frame){
         ImGui::PopStyleVar();
     }
     ImGui::End();
+    GW2API::FetchMissingItemDetailsAsync(itemDemand.Ids());
 }
 }

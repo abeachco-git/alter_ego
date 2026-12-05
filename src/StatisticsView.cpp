@@ -28,7 +28,7 @@ static void CharacterName(const Row& r,const std::string& label,const Actions& a
         ImGui::PopStyleColor();
     }else ImGui::TextUnformatted(label.c_str());
     if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",label.c_str());
-    UI::EntityContext("##stat_character",[&]{CopyNameMenuItem(r.name);});
+    UI::EntityContext("##stat_character",[&]{a.characterActions(r);});
     ImGui::PopID();ImGui::PopID();
 }
 static void Cell(int col,const std::string& s,bool right=false){

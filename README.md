@@ -217,20 +217,29 @@ Alter Ego stores its local data in an `AlterEgo/` folder beside the DLL, normall
 - Use **Storage & Cache** in Nexus options to maintain disposable caches without deleting your saved Library or preferences.
 - For a full local backup, unload Alter Ego and copy its entire data folder. API keys remain separate in Windows Credential Manager.
 
-### Optional: preload public game data
+**Artwork cache:** Alter Ego downloads artwork from the Guild Wars 2 API, Wiki and other supported sources, retaining it locally in accordance with Alter Ego's freshness policies. This reduces repeated downloads and improves image loading speeds. The cache is managed automatically and does not normally require user maintenance. Disk usage may grow as more items and skins are explored.
 
-A public seed can save initial API retrieval time by supplying reference information such as items, skills, traits, skins and achievements. It contains no account or character data and is not required to use Alter Ego.
+### Public game data
 
-Development builds containing hybrid seed support provide **Nexus > Alter Ego > Public reference catalogs**:
+Alter Ego automatically downloads a public reference database on first use, reducing initial public data retrieval from **approximately 20 minutes to 15 seconds**.
 
-- Standard (default) retains the base catalog; Full additionally contains the 20 optional public catalog groups. Changing profile does not download or delete anything.
-- Automatic bootstrap defaults on and attempts the selected profile only when creating a new public database or explicitly resetting the public cache. An existing healthy cache is not periodically replaced.
-- Use **Download seed** to prepare the selected profile or **Import local seed** to select a ZIP or SQLite file. A successful staging operation is applied at the next addon startup; restart the game to merge it. Cancel a running preparation without replacing an already prepared candidate.
-- Downloads use the official [Standard](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) and [Full](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) assets. New archives contain `public.db` and `public.db.sha256`; HTTPS and SHA-256 protect transport and integrity, not independent publisher authentication.
+The database includes items, skills, traits, skins, achievements and other game reference information. It contains no personal account or character data, and normal API refreshes keep the information current.
 
-Offline legacy installation remains supported: with the game closed, extract `public.db` (and its checksum if supplied) to `<GW2>/addons/AlterEgo/public-seed/`. Start the game. Historical database-only ZIPs or standalone SQLite files remain acceptable local inputs after validation. The original file selected in the settings picker is never removed. The legacy startup file is consumed only after successful import; a rejected file is retained for inspection under a rejected name where possible.
+<details>
+<summary>Advanced seed options and offline installation</summary>
 
-Seed admission preserves fresher and local-only records, keeps acquisition timestamps and never replaces normal ArenaNet refresh. Failed preparation/import falls back to normal retrieval; no API key is required for public seed use. A successful import cleans the managed stage rather than retaining a duplicate database. Live host acceptance and production publication status are tracked separately in [development status](docs/development-status.md).
+Public reference catalogs can be managed through Alter Ego's Nexus options.
+
+- Choose between Standard (default) and Full catalogs.
+- Download or import a seed manually, or disable automatic downloading.
+- Manually prepared seeds are merged at the next addon startup, preserving newer and locally retrieved information.
+- Downloads are verified using SHA-256 checksums.
+
+For offline installation, download the [Standard](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) or [Full](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) archive and extract it into the `AlterEgo/public-seed/` directory while the game is closed.
+
+If seed retrieval or import fails, Alter Ego falls back to normal API retrieval.
+
+</details>
 
 **Upgrading:** Back up your data before installing a preview build. Older incompatible experimental databases are not migrated automatically; use supported portable exports for moving your saved Library. Incompatible local databases are preserved rather than silently overwritten.
 
@@ -245,6 +254,8 @@ Alter Ego is a companion for browsing, planning and tracking, not a system for a
 - Fast Load uses a version-sensitive game integration and depends on verified character ownership and compatibility with the current game client.
 - The legacy one-time online build-sharing relay is disabled. Ordinary chat links, supported AE2 codes and portable Library exports remain available.
 - Preview builds may have bugs or incomplete features; report problems with the addon version and steps to reproduce.
+
+**Artwork and memory usage:** Nexus manages loaded artwork textures and retains them until Guild Wars 2 is closed. Extended browsing of items, skins and other artwork may gradually increase graphics memory usage. Restarting the game releases these resources.
 
 ## Help and development
 

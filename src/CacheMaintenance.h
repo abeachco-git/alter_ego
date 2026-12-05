@@ -7,7 +7,7 @@
 #include <algorithm>
 
 namespace AlterEgo::Storage {
-enum class CacheOperation { All, Artwork, Characters, AccountProgress, AchievementCatalog, PublicCatalog, Inventory, Market };
+enum class CacheOperation { All, Artwork, Characters, AccountProgress, AchievementCatalog, PublicCatalog, Inventory, Market, ArtworkIndex };
 inline const char* OperationName(CacheOperation op) {
     switch(op) {
     case CacheOperation::All: return "all";
@@ -18,12 +18,13 @@ inline const char* OperationName(CacheOperation op) {
     case CacheOperation::PublicCatalog: return "public-catalog";
     case CacheOperation::Inventory: return "inventory";
     case CacheOperation::Market: return "market";
+    case CacheOperation::ArtworkIndex: return "artwork-index";
     }
     throw std::runtime_error("Unknown cache operation");
 }
-inline constexpr std::array<CacheOperation,8> kCacheOperations={
+inline constexpr std::array<CacheOperation,9> kCacheOperations={
     CacheOperation::All,CacheOperation::Artwork,CacheOperation::Characters,
-    CacheOperation::AccountProgress,CacheOperation::AchievementCatalog,CacheOperation::PublicCatalog,CacheOperation::Inventory,CacheOperation::Market
+    CacheOperation::AccountProgress,CacheOperation::AchievementCatalog,CacheOperation::PublicCatalog,CacheOperation::Inventory,CacheOperation::Market,CacheOperation::ArtworkIndex
 };
 inline std::optional<CacheOperation> ParseCacheOperation(const std::string& name) {
     for(auto op:kCacheOperations)if(name==OperationName(op))return op;
@@ -87,8 +88,15 @@ struct Archive {
         for(const auto& name:names)Move(relative/name);
     }
 };
+inline void ArtworkIndexFiles(Archive& a) {
+    for(const auto* name:{"cache/artwork.db","cache/artwork.db-wal","cache/artwork.db-shm","cache/artwork.db-journal"})
+        CheckMaintenancePath(a.base,name);
+    for(const auto* name:{"cache/artwork.db","cache/artwork.db-wal","cache/artwork.db-shm","cache/artwork.db-journal"})
+        a.Move(name);
+}
 inline void Artwork(Archive& a) {
     const Paths paths(a.base.u8string());
+    ArtworkIndexFiles(a);
     a.Move(paths.Textures().lexically_relative(a.base));
     auto image=[](const std::string& name){
         const auto dot=name.find_last_of('.');
@@ -106,7 +114,7 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     Database::Transaction tx(db);
     switch(op) {
     case CacheOperation::Artwork:
-        db.Exec("DELETE FROM wiki_preview_sources; DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; UPDATE wiki_skin_freshness SET attempt=0; INSERT OR IGNORE INTO wiki_cache_state VALUES('failures');");break;
+        db.Exec("DELETE FROM wiki_preview_sources; DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; INSERT OR IGNORE INTO wiki_cache_state VALUES('failures');");break;
     case CacheOperation::AchievementCatalog:
         db.Exec("DELETE FROM achievement_names;"
                 "DELETE FROM achievement_definitions; DELETE FROM achievement_groups; DELETE FROM achievement_categories;"
@@ -196,8 +204,12 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
             } else if(MaintenanceDetail::PrivateOperation(*op)){
                 CheckMaintenancePath(base,paths.AccountCache().lexically_relative(paths.base));
                 MaintenanceDetail::InvalidateAccountDatabase(paths.AccountCache(),*op);
+            } else if(*op==CacheOperation::ArtworkIndex) {
+                MaintenanceDetail::ArtworkIndexFiles(archive);
             } else if(*op==CacheOperation::Artwork) {
                 MaintenanceDetail::Artwork(archive);
+                // An upgrade may have a pending legacy reset before migration.
+                // Only retire legacy artwork rows, not acquisition freshness.
                 CheckMaintenancePath(base,"cache/public.db");
                 MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
             } else {

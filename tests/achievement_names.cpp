@@ -3,6 +3,7 @@
 #include "../src/AchievementPresentationCore.h"
 #include "../src/AchievementBrowserProjection.h"
 #include "../src/ArtworkRequest.h"
+#include "../src/VisibleItemDemand.h"
 #include <cassert>
 #include <map>
 #include <set>
@@ -197,6 +198,18 @@ int case_achievement_names(int,char**) {
     assert(mini.kind==AP::ObjectiveKind::Miniature&&mini.id==42&&mini.label=="Mini Name");
     const auto item=AP::ResolveObjective(Bit{"Item",42,""},1,lookup,match);
     assert(item.kind==AP::ObjectiveKind::Item&&item.id==42&&item.label=="Item #42");
+    // Cold/partial seed: visible reward and item objective IDs share a batch.
+    AlterEgo::VisibleItemDemand itemDemand;
+    itemDemand.Observe(84450,true,false); // reward
+    itemDemand.Observe(item.id,true,false); // objective
+    itemDemand.Observe(84450,true,false); // same item in another expanded entry
+    itemDemand.Observe(104470,false,false); // clipped or hidden
+    itemDemand.Observe(104492,true,true); // already cached
+    itemDemand.Observe(0,true,false); // no exact identity
+    assert((itemDemand.Ids()==std::vector<uint32_t>{84450,42}));
+    AlterEgo::VisibleItemDemand nextFrame;
+    nextFrame.Observe(84450,true,true); // published metadata ends missing demand
+    assert(nextFrame.Ids().empty());
     const auto unknown=AP::ResolveObjective(Bit{},2,lookup,match);
     assert(unknown.kind==AP::ObjectiveKind::Unknown&&unknown.id==0&&unknown.label=="Step 3");
     const auto related=AP::ResolveObjective(Bit{"Text",0,"Unique"},3,lookup,match);

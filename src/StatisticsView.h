@@ -10,6 +10,7 @@ struct Actions {
     std::function<ImVec4(const std::string&)> color;
     std::function<void(const std::string&)> professionIcon;
     std::function<void()> save;
+    std::function<void(const Statistics::Row&)> characterActions;
 };
 struct Metric {std::string label,value,detail;int64_t stamp=0;};
 struct AccountDisplay {

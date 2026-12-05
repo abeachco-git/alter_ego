@@ -6,6 +6,7 @@
 #include <map>
 #include "WikiFreshness.h"
 #include "WikiArtworkCore.h"
+
 #include <mutex>
 #include <atomic>
 #include <vector>
@@ -14,6 +15,7 @@
 #include <condition_variable>
 #include "nexus/Nexus.h"
 
+namespace AlterEgo::ArtworkIndex {struct WikiFiles;}
 namespace Skinventory {
 
     // Acquisition info scraped from wiki Skin infobox + set page
@@ -65,17 +67,18 @@ namespace Skinventory {
 
     private:
         static void DownloadWorker();
+        static void LocalWorker();
         static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(const std::string& skinName,const std::string& weightClass);
         static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
-        static bool LoadFromDisk(uint32_t skinId);
+        static bool LoadFromDisk(uint32_t skinId,const std::string& revision,const std::string& path);
         static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void LoadWikiDataCache();
-        static void SaveFailedCache();
         static void LoadFailedCache();
         static void RecordFailure(uint32_t skinId,bool confirmedMissing,const std::string& reason);
+        static std::vector<std::string> QualifyCurrencyIcons(const std::vector<std::string>& keys);
         static void FetchCurrencyIcons(const std::vector<std::string>& keys);
 
         static AddonAPI_t* s_API;
@@ -87,10 +90,16 @@ namespace Skinventory {
             std::string weightClass;
             bool metadataOnly=false;
             bool manual=false;
+            bool localCheck=false;
+            bool missingLocal=false;
         };
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
         static std::unordered_map<uint32_t,AlterEgo::WikiArtwork::Source> s_sources;
+        static std::unordered_map<uint32_t,std::string> s_localRevisions;
+        static std::unordered_map<uint32_t,std::chrono::steady_clock::time_point> s_localChecked;
+        // Called with s_mutex held.
+        static std::string LocalRevision(uint32_t id);
         static std::unordered_map<uint32_t,std::string> s_textureRevision;
         static std::unordered_map<uint32_t, WikiSkinData> s_wikiDataCache;
         static std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> s_metadataFreshness;
@@ -104,17 +113,20 @@ namespace Skinventory {
         static const int RETRY_COOLDOWN_SEC = AlterEgo::WikiFreshness::ArtworkRetry;
         static const int64_t PERSISTENT_RETRY_DAYS = 7;
 
-        static std::vector<QueuedRequest> s_requestQueue;
-        static std::vector<uint32_t> s_readyQueue;  // Downloaded, waiting for texture load
+        static std::vector<QueuedRequest> s_requestQueue,s_remoteRequests;
+        static AlterEgo::ArtworkIndex::WikiFiles s_indexedFiles;
+        struct ReadyPreview {uint32_t id;std::string revision,path;};
+        static std::vector<ReadyPreview> s_readyQueue;  // Qualified, waiting for texture load
         static std::mutex s_mutex;
-        static std::thread s_workerThread;
+        static std::thread s_workerThread,s_localThread;
         static std::condition_variable s_queueCV;
         static std::atomic<bool> s_stopWorker;
 
         // Currency icon cache
         static std::unordered_map<std::string, Texture_t*> s_currencyIcons;
-        static std::vector<std::string> s_currencyReadyQueue; // Downloaded, waiting for texture load
-        static std::vector<std::string> s_currencyRequests;
+        static std::vector<std::pair<std::string,std::string>> s_currencyReadyQueue; // Qualified, waiting for texture load
+        static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_currencyLocalChecks;
+        static std::vector<std::string> s_currencyRequests,s_remoteCurrencies;
         static std::unordered_set<std::string> s_currencyPending;
         static std::unordered_map<std::string,int64_t> s_currencyAttempts;
         static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_currencyTexturePending;

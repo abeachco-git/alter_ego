@@ -252,7 +252,8 @@ namespace Skinventory {
         return complete ? result : HttpResponse{};
     }
 
-    bool HttpClient::DownloadToFile(const std::string& url, const std::string& filePath) {
+    bool HttpClient::DownloadToFile(const std::string& url, const std::string& filePath, bool* remoteFailure) {
+        if(remoteFailure)*remoteFailure=false;
         if(!R::ArtworkUrl(url))return false;
         if (AlterEgo::Background::Workers().Stopping()) return {};
         WikiLease wiki(url);
@@ -281,9 +282,11 @@ namespace Skinventory {
 
         if(complete)activity.Complete();
 
-        if (!complete || AlterEgo::Background::Workers().Stopping() || status<200 || status>=300 || buffer.empty()) return false;
-
-        if(!R::ImageContainer(std::string_view(buffer.data(),buffer.size())))return false;
+        if(AlterEgo::Background::Workers().Stopping())return false;
+        if(!complete||status<200||status>=300||buffer.empty()||!R::ImageContainer(std::string_view(buffer.data(),buffer.size()))){
+            if(remoteFailure)*remoteFailure=true;
+            return false;
+        }
         const auto temporary=filePath+".part";
         std::ofstream file(temporary, std::ios::binary|std::ios::trunc);
         if (!file.is_open()) return false;

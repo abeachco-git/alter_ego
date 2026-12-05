@@ -1,5 +1,6 @@
 #pragma once
 #include "CacheDatabase.h"
+#include "ArtworkIndex.h"
 #include "NativeLibrarySchema.h"
 #include <chrono>
 #include <filesystem>
@@ -19,7 +20,7 @@ struct DatabaseDiagnostic {
     bool healthy=false;
 };
 struct CacheDiagnostics {
-    DatabaseDiagnostic library,publicCache,accounts,settings,market,accountCache;
+    DatabaseDiagnostic library,publicCache,accounts,settings,market,accountCache,artworkIndex;
     uintmax_t durableFileBytes=0,backupBytes=0;
     bool durableFilesComplete=true,backupsComplete=true;
     uintmax_t artworkBytes=0;
@@ -107,10 +108,7 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
                 {"Currency definitions","SELECT count(*) FROM native_currencies",nullptr},
                 {"Wiki event timer starts","SELECT count(*) FROM wiki_event_starts","wiki_event_timers"},
                 {"Wiki special event source","SELECT count(*) FROM wiki_special_event WHERE success>0",nullptr},
-                {"Wiki acquisition metadata","SELECT count(*) FROM wiki_skin_metadata",nullptr},
-                {"Wiki preview sources","SELECT count(*) FROM wiki_preview_sources",nullptr},
-                {"Wiki skin failures","SELECT count(*) FROM wiki_skin_failures",nullptr},
-                {"Wiki currency failures","SELECT count(*) FROM wiki_currency_failures",nullptr}
+                {"Wiki acquisition metadata","SELECT count(*) FROM wiki_skin_metadata",nullptr}
             };
             auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset=?");
             for(const auto& e:entries) {
@@ -163,6 +161,15 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
             datasets.push_back({"Trading Post item prices",db.Scalar("SELECT count(*) FROM commerce_latest_prices"),
                 db.Scalar("SELECT COALESCE(MAX(fetched_at),0) FROM commerce_latest_prices")});
         }
+        if(identity==ArtworkIndex::ApplicationId){
+            datasets.push_back({"Indexed icon versions",db.Scalar("SELECT count(*) FROM icon_files"),0});
+            datasets.push_back({"Icon retry records",db.Scalar("SELECT count(*) FROM icon_failures"),0});
+            datasets.push_back({"Wiki preview sources",db.Scalar("SELECT count(*) FROM wiki_preview_sources"),0});
+            datasets.push_back({"Indexed Wiki preview files",db.Scalar("SELECT count(*) FROM wiki_preview_files"),0});
+            datasets.push_back({"Indexed Wiki currency files",db.Scalar("SELECT count(*) FROM wiki_currency_files"),0});
+            datasets.push_back({"Wiki skin failures",db.Scalar("SELECT count(*) FROM wiki_skin_failures"),0});
+            datasets.push_back({"Wiki currency failures",db.Scalar("SELECT count(*) FROM wiki_currency_failures"),0});
+        }
         db.Exec("COMMIT");
         result.status="Quick check passed";result.healthy=true;
     }catch(const std::exception& e){result.status=e.what();}
@@ -190,6 +197,7 @@ inline CacheDiagnostics InspectStorage(const std::string& root) {
         out.accountCache=InspectDatabase(paths.AccountCache(),Rev1::AccountCacheApplicationId,Rev1::SchemaVersion,false,out.datasets);
     }
     out.market=InspectDatabase(paths.MarketCache(),Rev1::MarketApplicationId,Rev1::SchemaVersion,false,out.datasets);
+    out.artworkIndex=InspectDatabase(paths.ArtworkCache(),ArtworkIndex::ApplicationId,ArtworkIndex::SchemaVersion,false,out.datasets);
     out.artworkBytes=ArtworkSize(paths.Textures(),out.artworkComplete)+
         ArtworkSize(paths.WikiImages(),out.artworkComplete);
     out.inspectedAt=std::chrono::duration_cast<std::chrono::seconds>(

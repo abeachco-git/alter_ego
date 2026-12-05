@@ -67,7 +67,7 @@ static void RenderStorageDiagnostics(const StorageContext& storage) {
         static int selected=0;
         const char* labels[]={"Rebuild all cache (quarantine)","Clear downloaded artwork",
             "Rebuild characters","Rebuild account progress","Rebuild achievement catalog",
-            "Rebuild public catalogs","Rebuild inventory, wallet and guild bank","Rebuild Trading Post prices"};
+            "Rebuild public catalogs","Rebuild inventory, wallet and guild bank","Rebuild Trading Post prices","Rebuild artwork index (keep images)"};
         const char* rebuildLabel="Rebuild##ae_cache_operation";
         const float avail=std::max(1.0f,ImGui::GetContentRegionAvail().x);
         const float reserve=UI::CompactButtonWidth(rebuildLabel)+ImGui::GetStyle().ItemSpacing.x;
@@ -112,6 +112,7 @@ static void RenderStorageDiagnostics(const StorageContext& storage) {
     database("Public reference cache",snapshot.publicCache);
     database("Private account cache",snapshot.accountCache);
     database("Trading Post cache",snapshot.market);
+    database("Artwork index",snapshot.artworkIndex);
     ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",
         static_cast<double>(snapshot.durableFileBytes)/(1024.0*1024.0),snapshot.durableFilesComplete?"":" (partial)");
     ImGui::Text("Migration, recovery and other backups: %.2f MiB%s",

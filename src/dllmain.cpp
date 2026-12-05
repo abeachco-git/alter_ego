@@ -2574,6 +2574,7 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
 }
 
 #include "CacheMaintenance.h"
+#include "ArtworkIndex.h"
 static AlterEgo::Storage::MaintenanceResult g_StorageMaintenanceResult;
 static bool g_StorageMaintenancePending=false;
 static std::string g_StorageMaintenanceMessage;
@@ -2725,6 +2726,13 @@ void AddonLoad(AddonAPI_t* aApi) {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
     if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
+    // Migrate local artwork observations before seed adoption can replace public data.
+    if(!AlterEgo::ArtworkIndex::Start(std::filesystem::u8path(maintenanceRoot)))
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Artwork index owner unavailable; cached files retained.");
+    else try{
+        if(!AlterEgo::ArtworkIndex::ImportLegacyWiki(std::filesystem::u8path(maintenanceRoot),static_cast<int64_t>(std::time(nullptr))))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");
+    }catch(...){APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");}
     // Startup-only seed acquisition and merge precede all public consumers.
     AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);
     const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
@@ -2925,6 +2933,8 @@ void AddonUnload() {
     // Dedicated artwork workers also finish before shared cache/state reset.
     Skinventory::WikiImage::Shutdown();
     AlterEgo::IconManager::Shutdown();
+    if(!AlterEgo::ArtworkIndex::Owner().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Artwork checkpoint incomplete; committed cache/WAL retained.");
 
     // Persist achievement progress before shutting down the data subsystem,
     // including updates received while the Achievements tab was not visible.
@@ -4420,19 +4430,30 @@ static void RenderStatisticsPage(uint64_t visit){
     const bool newSample=!g_StatisticsPage.footer.Matches(statusKey);
     auto& sample=g_StatisticsPage.footer.Get(statusKey,[&]{return inspect(false);});
     const auto& aggregate=sample.aggregate;
-    const auto open=[&](const R::Row& row){
+    // A visit projection can outlive a roster publication. Requalify its
+    // stable identity against the current roster for both explicit actions.
+    const auto qualifiedCharacter=[&](const R::Row& row)->const Character*{
         const auto address=NativeAccounts::ResolveCharacterAddress(CharacterIdentity::Ref{row.account,row.id});
         const auto* found=currentCharacter(row.account,row.name);
-        if(!address||address->name!=row.name||!found)return;
+        if(!address||address->name!=row.name||!found)return nullptr;
         const auto actual=CharacterAddressFor(*found);
-        if(actual&&CharacterIdentity::SameAddress(*actual,*address))RequestUserNavigation(NavigationIntent::Character(SelectCharacterIdentity(*found)));
+        return actual&&CharacterIdentity::SameAddress(*actual,*address)?found:nullptr;
+    };
+    const auto open=[&](const R::Row& row){
+        if(const auto* found=qualifiedCharacter(row))
+            RequestUserNavigation(NavigationIntent::Character(SelectCharacterIdentity(*found)));
+    };
+    const auto characterActions=[&](const R::Row& row){
+        const auto* found=qualifiedCharacter(row);
+        RenderCharacterIdentityMenuActions(row.name,row.account,false,"Copy Name",
+            found&&!LibraryDraftOpen()&&!CaptureOpen());
     };
     UI::BeginChild("##statistics_page",ImVec2(0,-RefreshUI::RowHeight()),false);
     StatisticsView::Render(prepared,g_StatisticsExpanded,
         {open,[](const std::string& p){return GetProfessionColor(p);},
          [](const std::string& p){const auto id=GetProfessionIconId(p);if(!id)return;const auto* icon=IconManager::GetIcon(id);
             if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
-         []{SaveSettings();}});
+         []{SaveSettings();},characterActions});
     ImGui::EndChild();
     const auto& coverage=prepared.report;
     const bool rosterScope=g_RefreshListAccount.empty()||g_SelectedAccountFilter.empty()||g_RefreshListAccount==g_SelectedAccountFilter;
@@ -5669,7 +5690,10 @@ void AddonRender() {
         }
 
         if(ImGui::BeginTabItem("Statistics",nullptr,NavigationTabFlags(g_NavigationView,StatisticsPage))){
-            g_MainTab=StatisticsPage;pageFrame.Observe(StatisticsPage);RenderStatisticsPage(mainPageVisit.Generation());ImGui::EndTabItem();
+            g_MainTab=StatisticsPage;pageFrame.Observe(StatisticsPage);
+            TickCharacterLoad();
+            RenderStatisticsPage(mainPageVisit.Generation());ImGui::EndTabItem();
+            ProcessCharacterLoad();
         }
 
         // Native tab selection is queued by ImGui until the following frame.
