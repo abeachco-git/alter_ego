@@ -2,6 +2,7 @@
 // Portable runtime admission/qualification contract. Dataset parsers and
 // durable observation merge belong to the Wiki reference persistence owner.
 #include "AutoRefreshPolicy.h"
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 namespace AlterEgo::WikiAcquisition {
@@ -12,8 +13,8 @@ inline constexpr Policy For(Dataset d){
     switch(d){
     case Dataset::Vendors:case Dataset::Containers:case Dataset::Collections:
     case Dataset::SkinItemAcquisition:return {30LL*86400,86400};
-    case Dataset::EventSchedules:case Dataset::RaidFractalRotations:
-    case Dataset::VaultReference:return {7LL*86400,86400};
+    case Dataset::EventSchedules:case Dataset::RaidBounties:case Dataset::DailyFractals:
+    case Dataset::RecommendedFractals:case Dataset::FractalScales:case Dataset::VaultReference:return {7LL*86400,86400};
     case Dataset::SpecialEvents:return {6*3600,3600};
     default:return {0,0};
     }
@@ -38,8 +39,13 @@ inline bool Meaningful(Demand demand,F::ScopeKind kind){
 inline std::shared_ptr<F::ScopeClaim> Admit(const F::ReferenceScope& scope,Demand demand,EvidenceAge age,int64_t now,bool visible){
     const bool manual=demand==Demand::Manual;
     if(scope.source!=F::ReferenceSource::Wiki||!scope.Valid()||!visible||!Meaningful(demand,scope.kind)||
-       Background::Workers().Stopping()||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog)||
-       !Eligibility(scope.dataset,age,now,manual).due)return {};
+       Background::Workers().Stopping()||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return {};
+    const auto eligibility=Eligibility(scope.dataset,age,now,manual);
+    if(!eligibility.due){
+        if(eligibility.reason==F::WaitReason::Retry)
+            ApiActivity::Session().ScopeAdmission(static_cast<size_t>(scope.source),0,0,1,0);
+        return {};
+    }
     return F::ClaimScope(scope,manual,For(scope.dataset).retry);
 }
 // Conservative offline/runtime ceilings; not bulk source pacing or page sizes.
@@ -50,6 +56,8 @@ struct Limits {
 class Budget {
     Limits limits_;
     size_t requests_=0,continuations_=0,dependencies_=0,bytes_=0;
+    std::optional<uint64_t> nextOffset_;
+    std::set<std::string> tokens_;
 public:
     explicit Budget(Limits limits={}):limits_(limits){}
     bool Request(size_t bytes,bool continuation=false,bool dependency=false){
@@ -57,6 +65,17 @@ public:
            (continuation&&continuations_>=limits_.continuations)||
            (dependency&&dependencies_>=limits_.dependencies))return false;
         ++requests_;if(continuation)++continuations_;if(dependency)++dependencies_;return true;
+    }
+    // SMW offsets and MediaWiki opaque tokens are different continuation
+    // contracts. Neither may loop or mix within one acquisition budget.
+    bool ContinueOffset(size_t bytes,uint64_t current,uint64_t next){
+        if(!tokens_.empty()||next<=current||(nextOffset_&&*nextOffset_!=current)||
+           !Request(bytes,true))return false;
+        nextOffset_=next;return true;
+    }
+    bool ContinueToken(size_t bytes,const std::string& token){
+        if(nextOffset_||!F::ValidExactText(token)||tokens_.count(token)||!Request(bytes,true))return false;
+        tokens_.insert(token);return true;
     }
     bool Response(size_t bytes){
         if(bytes>limits_.responseBytes||bytes>limits_.totalResponseBytes-bytes_)return false;
@@ -68,15 +87,20 @@ enum class Qualification { Complete, Partial, Empty, Unavailable, Invalid, Cance
 // Absence/removal authority is false until the dataset contract proves it.
 struct SourceEvidence {
     bool attempted=false,cancelled=false,transportComplete=false;
-    bool envelope=false,bounded=false,scope=false,consistent=false,noErrors=false;
+    bool envelope=false,bounded=false,scope=false,consistent=false,noErrors=false,warningsQualified=false;
     bool paginationComplete=false,dependenciesComplete=false,coverageProven=false;
-    bool hasQualifiedFacts=false,authoritativeEmpty=false,authoritativeRemoval=false;
+    bool hasQualifiedFacts=false,authoritativeEmpty=false;
+    enum class Removal { None, ExplicitFact, CompleteScope } removal=Removal::None;
 };
+inline bool ValidEnvelope(const SourceEvidence& e){
+    return e.attempted&&!e.cancelled&&e.transportComplete&&e.envelope&&e.bounded&&e.scope&&
+        e.consistent&&e.noErrors&&e.warningsQualified;
+}
 inline Qualification Qualify(const SourceEvidence& e){
     if(e.cancelled)return Qualification::Cancelled;
     if(!e.attempted)return Qualification::Unattempted;
     if(!e.transportComplete)return Qualification::Unavailable;
-    if(!e.envelope||!e.bounded||!e.scope||!e.consistent||!e.noErrors)return Qualification::Invalid;
+    if(!ValidEnvelope(e))return Qualification::Invalid;
     const bool complete=e.paginationComplete&&e.dependenciesComplete&&e.coverageProven;
     if(e.hasQualifiedFacts)return complete?Qualification::Complete:Qualification::Partial;
     return complete&&e.authoritativeEmpty?Qualification::Empty:Qualification::Invalid;
@@ -88,8 +112,49 @@ inline bool AdvanceCoverage(Qualification q,int64_t observed,int64_t prior){
 inline bool ApplyFact(Qualification q,int64_t observed,int64_t prior,bool unambiguous){
     return (q==Qualification::Complete||q==Qualification::Partial)&&unambiguous&&observed>0&&observed>prior;
 }
+// A qualified Wiki fact can be retained without a resolved ArenaNet mapping.
+// Only a qualified exact association can replace a previous qualified mapping.
+enum class Association { Unresolved, Qualified, Ambiguous };
+inline bool ApplyAssociation(Qualification q,int64_t observed,int64_t prior,Association association){
+    return association==Association::Qualified&&ApplyFact(q,observed,prior,true);
+}
 inline bool AllowRemoval(const SourceEvidence& evidence,int64_t observed,int64_t prior){
-    return evidence.authoritativeRemoval&&AdvanceCoverage(Qualify(evidence),observed,prior);
+    const auto q=Qualify(evidence);
+    if(evidence.removal==SourceEvidence::Removal::ExplicitFact)return ApplyFact(q,observed,prior,true);
+    return evidence.removal==SourceEvidence::Removal::CompleteScope&&AdvanceCoverage(q,observed,prior);
+}
+// MediaWiki revision IDs, not SMW query hashes or modification timestamps.
+// The caller proves exact canonical page identity and the dependency set.
+// This predicate never stamps an observation; the observed request time
+// must be used by the persistence owner when the proof is accepted.
+struct PageRevision {
+    uint64_t pageId=0,revisionId=0;
+    std::string exactTitle;
+    bool Valid() const {return pageId&&revisionId&&F::ValidExactText(exactTitle);}
+    bool operator==(const PageRevision& b) const {
+        return std::tie(pageId,revisionId,exactTitle)==std::tie(b.pageId,b.revisionId,b.exactTitle);
+    }
+};
+struct RevisionSet {
+    PageRevision primary;
+    std::vector<PageRevision> dependencies{};
+    bool dependenciesComplete=false;
+    bool Valid() const {
+        if(!primary.Valid()||!dependenciesComplete||dependencies.size()>16)return false;
+        std::set<uint64_t> ids{primary.pageId};
+        std::set<std::string> titles{primary.exactTitle};
+        for(const auto& d:dependencies)
+            if(!d.Valid()||!ids.insert(d.pageId).second||!titles.insert(d.exactTitle).second)return false;
+        return true;
+    }
+};
+inline bool CanReverifyUnchangedPage(Qualification priorQualification,const F::ReferenceScope& priorScope,
+    const RevisionSet& prior,const F::ReferenceScope& observedScope,const RevisionSet& observed,const SourceEvidence& e){
+    return CompleteCoverage(priorQualification)&&priorScope.Valid()&&observedScope.Valid()&&
+        !(priorScope<observedScope)&&!(observedScope<priorScope)&&prior.Valid()&&observed.Valid()&&
+        ValidEnvelope(e)&&e.paginationComplete&&e.dependenciesComplete&&
+        prior.primary==observed.primary&&prior.dependencies.size()==observed.dependencies.size()&&
+        std::is_permutation(prior.dependencies.begin(),prior.dependencies.end(),observed.dependencies.begin());
 }
 inline ApiActivity::ScopeOutcome Outcome(Qualification q){
     using O=ApiActivity::ScopeOutcome;

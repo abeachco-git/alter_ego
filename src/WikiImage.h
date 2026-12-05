@@ -97,7 +97,7 @@ namespace Skinventory {
             bool manual=false;
             bool localCheck=false;
             bool missingLocal=false;
-            std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim> metadataClaim;
+            std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim> metadataClaim{};
         };
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
