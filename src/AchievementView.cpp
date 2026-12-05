@@ -617,6 +617,9 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
         using CatStats=CategoryStats;
         static BrowserTreeProjection tree;
         tree.Update(frame,visit,view.state.hideCompletedCats);
+        const auto setGroupOpen=[](const std::string& id,bool open){
+            ImGui::GetStateStorage()->SetInt(ImGui::GetID(id.c_str()),open?1:0);
+        };
 
         // Both native tree nodes and native selectables retain their hit targets.
         // The bounded label reserves the right edge for the same count column.
@@ -646,11 +649,17 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                                            : AlterEgo::CompletionTheme::TextColor(false);
             // Native arrow, keyboard navigation and stable tree ID; only the
             // bounded text is custom drawn (before any children are submitted).
+            auto* storage=ImGui::GetStateStorage();
+            const auto nodeId=ImGui::GetID(id.c_str());
             ImGui::PushStyleColor(ImGuiCol_Text, textCol);
             const bool open = ImGui::TreeNodeEx(id.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "%s", "");
             ImGui::PopStyleColor();
             drawCountRow(ImVec2(origin.x + ImGui::GetTreeNodeToLabelSpacing(), origin.y),
                          ImVec2(right, ImGui::GetItemRectMax().y), name, st, false, textCol);
+            const std::string popupId="##achievement_group_expansion/"+id;
+            AlterEgo::UI::ExpansionItemContext(popupId.c_str(),false,true,[&](bool value){
+                storage->SetInt(nodeId,value?1:0);
+            });
             return open;
         };
 
@@ -727,6 +736,13 @@ void RenderBrowser(const Context& view,const AchFrame& frame,uint64_t visit){
                     renderCatRow(&frame.groups->categories.at(catId),group.id,view.state.selectedCatId==catId);
                 ImGui::TreePop();
             }
+        }
+        int bulk=-1;
+        AlterEgo::UI::ExpansionWindowContext("##achievement_tree_expansion",true,[&](bool value){bulk=value?1:0;});
+        if(bulk>=0){
+            if(!frame.activeMain.empty()||!frame.activeEvent.empty())
+                setGroupOpen(frame.activeEvent.empty()?"Current Event":frame.activeEvent,bulk!=0);
+            for(const auto& row:tree.groups)setGroupOpen(frame.groups->groups[row.index].id,bulk!=0);
         }
     }
     view.state.treeScrollY = ImGui::GetScrollY();

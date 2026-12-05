@@ -935,6 +935,52 @@ int case_selector_context(int, char**) {
     vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
     assert(vaultOpen[2]&&!vaultOpen[0]&&!vaultOpen[1]&&copied.size()==1);
     vaultFrame(outside,false,false,true);
+    // Existing entity actions and new expansion actions coexist in the same
+    // popup; blank-space actions must not intercept a right-clicked entity.
+    ImVec2 entityHit,groupHit,blankHit;
+    bool entityMenu=false,groupMenu=false,blankMenu=false;
+    int existingActions=0,bulkActions=0;
+    auto expansionFrame=[&](ImVec2 mouse,bool right,bool dismiss=false){
+        io.MousePos=mouse;io.MouseDown[0]=false;io.MouseDown[1]=right;io.MouseWheel=0;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(450,350));
+        ImGui::Begin("Collection expansion context test");
+        if(dismiss&&!GImGui->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+        const auto center=[](){const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();return ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);};
+        ImGui::Selectable("Item");
+        entityHit=center();
+        if(ImGui::BeginPopupContextItem("##entity")){
+            ++existingActions;ImGui::MenuItem("Existing item action");ImGui::EndPopup();
+        }
+        entityMenu=ImGui::IsPopupOpen("##entity");
+        ImGui::Selectable("Character group");
+        groupHit=center();
+        if(ImGui::BeginPopupContextItem("##group")){
+            ++existingActions;ImGui::MenuItem("Load Character");
+            ImGui::Separator();
+            ExpansionActions(false,true,[&](bool){++bulkActions;});
+            ImGui::EndPopup();
+        }
+        groupMenu=ImGui::IsPopupOpen("##group");
+        const auto cursor=ImGui::GetCursorScreenPos();
+        blankHit=ImVec2(cursor.x+30.f,cursor.y+80.f);
+        ExpansionWindowContext("##all",true,[&](bool){++bulkActions;});
+        blankMenu=ImGui::IsPopupOpen("##all");
+        ImGui::End();ImGui::Render();
+    };
+    expansionFrame(outside,false,true);expansionFrame(outside,false);
+    auto hit=entityHit;
+    expansionFrame(hit,false);expansionFrame(hit,true);expansionFrame(hit,false);
+    assert(entityMenu&&!groupMenu&&!blankMenu&&existingActions>0&&bulkActions==0);
+    expansionFrame(outside,false,true);expansionFrame(outside,false);
+    hit=groupHit;
+    expansionFrame(hit,false);expansionFrame(hit,true);expansionFrame(hit,false);
+    assert(groupMenu&&!entityMenu&&!blankMenu&&bulkActions==0);
+    expansionFrame(outside,false,true);expansionFrame(outside,false);
+    hit=blankHit;
+    expansionFrame(hit,false);expansionFrame(hit,true);expansionFrame(hit,false);
+    assert(blankMenu&&!entityMenu&&!groupMenu&&bulkActions==0);
+    expansionFrame(outside,false,true);
     ImGui::DestroyContext();
     return 0;
 }

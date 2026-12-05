@@ -34,6 +34,21 @@ using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
     {
+        GroupTree tree;
+        tree.Add({"account","character","Bags"},"Account",true,{{1,1}});
+        tree.Add({"account","","Bank"},"Account",true,{{2,1}});
+        std::set<std::string> expansion{"physical-other"};
+        const auto eligible=[](const GroupNode&){return true;};
+        assert(tree.SetAll(expansion,true,eligible));
+        assert(tree.Flatten(expansion).size()==6);
+        assert(tree.SetAll(expansion,false,eligible));
+        assert(tree.Flatten(expansion).size()==1&&expansion==std::set<std::string>{"physical-other"});
+        const auto navigationOnly=[](const GroupNode& node){return node.leaves.empty();};
+        assert(tree.SetAll(expansion,true,navigationOnly));
+        assert(expansion.count(GroupKey({"account","character","Bags"}))==0);
+        assert(expansion.count(GroupKey({"account","","Bank"}))==0);
+    }
+    {
         namespace A=AlterEgo::Acquisition;
         TestSupport::ScratchDirectory fixture("ae-acquisition-query");
         const auto root=fixture.dir.string();

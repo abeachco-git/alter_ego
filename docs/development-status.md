@@ -71,3 +71,7 @@ Initial reconciliation at `6674f9e`: B1 and collection rendering verified/delive
 ### Hybrid seed Package B implementation
 
 Runtime checkpoint `4ac856f2`: [Windows #1263](https://github.com/abeachco-git/alter_ego/actions/runs/47184702721), [seed #296](https://github.com/abeachco-git/alter_ego/actions/runs/47184702784), [dependency #1134](https://github.com/abeachco-git/alter_ego/actions/runs/47184702722) passed. This is automated build/regression evidence, not a fresh live acquisition or Nexus acceptance. Includes bounded native ZIP/checksum validation, private pending pointer, canonical startup consumption and failure recovery, default Standard/optional Full and first-install/reset-only automatic bootstrap, settings actions and status. Production workflow and follow-up legacy failure preservation are being integrated separately. Existing published #81 archives remain historical until the replacement run succeeds. Independent exact DLL extraction/delivery and live acceptance remain open.
+
+### Collection disclosure actions
+
+Right-click-only implementation; exact-commit Windows CI, independent matching DLL delivery and live interaction verification pending. Shared recursive operations, pane and branch scoping, and existing context actions are covered by the UI contract and expanded native regressions.

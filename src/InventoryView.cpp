@@ -328,8 +328,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         }
         return out;
     };
+    int bulkExpansion=-1;
+    const bool forceExpand=catalogLink.active||!tokens.empty();
     if(showResults){
-        ImGui::Text("%zu matching results",groups.size());ImGui::Separator();
+        ImGui::Text("%zu matching results",groups.size());
+        if(grouped)UI::ExpansionItemContext("##inventory_count_expansion",true,!forceExpand,[&](bool open){bulkExpansion=open?1:0;});
+        ImGui::Separator();
         if(groups.empty())ImGui::TextDisabled("%s",InventorySource::Busy()?"Refreshing inventory...":"No matching cached items or currencies.");
     }
     auto selected=std::find_if(groups.begin(),groups.end(),[&](const Group& x){return x.id==nav.item&&x.currency==nav.currency;});
@@ -352,7 +356,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     static uint64_t visibleRevision=0;
     static std::set<std::string> visibleExpansion;
     static bool visibleForced=false;
-    const bool forceExpand=catalogLink.active||!tokens.empty();
+    const auto eligibleBranch=[&](const GroupNode& node){return !physical||!physicalPaths.count(node.key);};
+    const auto setAllGroups=[&](bool open){if(tree.SetAll(inventoryView.expandedInventoryGroups,open,eligibleBranch))saveSettings();};
     if(grouped){
         if(candidateProjection!=projectionRevision){
             candidateProjection=projectionRevision;candidateCharacters.clear();
@@ -449,6 +454,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(!nav.group.empty()&&(inventoryView.groupRevealPending||nav.group!=previousGroup||visibleRevision!=treeRevision))
                 tree.Expand(nav.group,inventoryView.expandedInventoryGroups);
         }
+        if(bulkExpansion>=0&&!forceExpand)setAllGroups(bulkExpansion!=0);
         if(visibleRevision!=treeRevision||visibleExpansion!=inventoryView.expandedInventoryGroups||visibleForced!=forceExpand){
             visibleRevision=treeRevision;visibleExpansion=inventoryView.expandedInventoryGroups;visibleForced=forceExpand;
             visibleLines=tree.Flatten(inventoryView.expandedInventoryGroups,forceExpand);
@@ -522,14 +528,21 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(!profession.empty())decorate=[&](ImDrawList* d,ImVec2 a,ImVec2 b){DrawInventoryCharacterLabel(d,a,b,profession,node.label);};
                 const bool open=GroupBrowse::Expanded(inventoryView.expandedInventoryGroups,node.key,false,forceExpand);
                 if(UI::CatalogBranchRow(i,open,node.label,decorate)&&GroupBrowse::Toggle(inventoryView.expandedInventoryGroups,node.key,forceExpand))expansionChanged=true;
-                if(!node.character.empty())UI::EntityContext("##inventory_character_group",[&]{
-                    RenderCharacterIdentityMenuActions(node.character,node.account,true,"Copy Character Name");
+                UI::EntityContext("##inventory_character_group",[&]{
+                    if(!node.character.empty()){
+                        RenderCharacterIdentityMenuActions(node.character,node.account,true,"Copy Character Name");
+                        ImGui::Separator();
+                    }
+                    UI::ExpansionActions(false,!forceExpand,[&](bool open){
+                        expansionChanged=GroupBrowse::SetBranch(inventoryView.expandedInventoryGroups,node,open,eligibleBranch)||expansionChanged;
+                    });
                 });
             }
             ImGui::PopID();
             if(indent>0)ImGui::Unindent(indent);
         });
         if(expansionChanged)saveSettings();
+        UI::ExpansionWindowContext("##inventory_groups_expansion",!forceExpand,setAllGroups);
     }
     ImGui::EndChild();ImGui::EndChild();
     if(split.Divider("##inventory_split",listWidth))saveSettings();
@@ -645,6 +658,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(found!=section.cells.end())GroupBrowse::Reveal(inventoryView.expandedInventoryGroups,expansion,true);
                 const bool open=GroupBrowse::Expanded(inventoryView.expandedInventoryGroups,expansion,true);
                 if(UI::DisclosureHeading("##section",open,label.c_str())&&GroupBrowse::Toggle(inventoryView.expandedInventoryGroups,expansion))saveSettings();
+                UI::ExpansionItemContext("##physical_group_expansion",false,true,[&](bool value){
+                    if(GroupBrowse::SetExpanded(inventoryView.expandedInventoryGroups,expansion,true,value))saveSettings();
+                });
                 if(open){
                     const int cols=UI::CatalogGridColumns(ImGui::GetContentRegionAvail().x,size,gap);
                     const int rows=(static_cast<int>(section.cells.size())+cols-1)/cols;
@@ -663,6 +679,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::PopID();
             }
             if(layout.empty())ImGui::TextDisabled("No reported slots or items.");
+            if(!layout.empty())UI::ExpansionWindowContext("##physical_all_expansion",true,[&](bool open){
+                bool changed=false;
+                for(const auto& section:layout)changed=GroupBrowse::SetExpanded(inventoryView.expandedInventoryGroups,
+                    GroupBrowse::PathKey({"physical",nav.group,section.key}),true,open)||changed;
+                if(changed)saveSettings();
+            });
         }
         ImGui::PopID();ImGui::EndChild();return;
     }

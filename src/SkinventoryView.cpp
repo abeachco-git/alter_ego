@@ -216,10 +216,15 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
         if(state.viewMode==Browser::Groups)roots=Browser::BuildGroups(data.rows,result);
     }
     const int ownedCount=result.scope.owned,totalCount=result.scope.total;
+    const auto eligibleBranch=[](const Browser::Node&){return true;};
+    const auto setAllGroups=[&](bool open){
+        if(AlterEgo::GroupBrowse::SetTree(state.expandedGroups,roots,open,eligibleBranch))runtime.saveSession();
+    };
     if(!prepared.show)ImGui::TextWrapped("Enter at least 3 characters or select a filter to browse skins.");
     else {
         if(prepared.shortQuery)ImGui::TextDisabled("Enter 3 characters to narrow these results.");
         ImGui::TextDisabled("%d matches / %d shown",result.searchMatches,(int)displaySkins.size());
+        if(state.viewMode==Browser::Groups)AlterEgo::UI::ExpansionItemContext("##skin_count_expansion",true,!prepared.HasQuery(),setAllGroups);
     }
     ImGui::Separator();
 
@@ -342,11 +347,15 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
                 const auto label=node.label+(hasOwnerData?" ("+std::to_string(node.count.owned)+"/"+std::to_string(node.count.total)+")":" ("+std::to_string(node.count.total)+")");
                 if(AlterEgo::UI::CatalogBranchRow(row,open,label)&&
                     AlterEgo::GroupBrowse::Toggle(state.expandedGroups,node.key,forceExpand))expansionChanged=true;
+                AlterEgo::UI::ExpansionItemContext("##skin_group_expansion",false,!forceExpand,[&](bool value){
+                    expansionChanged=AlterEgo::GroupBrowse::SetBranch(state.expandedGroups,node,value,eligibleBranch)||expansionChanged;
+                });
             }
             ImGui::PopID();
             if(indent>0)ImGui::Unindent(indent);
         });
         if(expansionChanged)runtime.saveSession();
+        AlterEgo::UI::ExpansionWindowContext("##skin_groups_expansion",!forceExpand,setAllGroups);
     } else {
         // Compact list retains the same clipper and exact selection behavior.
         if(state.scrollToSkin){

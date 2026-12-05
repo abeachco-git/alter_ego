@@ -3935,6 +3935,10 @@ static void RenderBuildLibrary(uint64_t visit) {
                     profession.c_str());
             if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##profession_actions")) {
                 if (AlterEgo::UI::MenuAction("New",AlterEgo::UI::MenuIcon::New,!OtherLibraryEditorOpen(),"Finish the current Library editor first.")) g_NewBuildProfessionPending = profession;
+                ImGui::Separator();
+                AlterEgo::UI::ExpansionActions(false,!searching,[&](bool open){
+                    if(AlterEgo::GroupBrowse::SetExpanded(Browse().collapsedProfessions,profession,true,open))SaveSession();
+                });
                 ImGui::EndPopup();
             }
             if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
@@ -4181,7 +4185,14 @@ static void RenderBuildLibrary(uint64_t visit) {
         if(Browse().revealId==revealId)Browse().revealId.clear();
         if (!AlterEgo::LibraryRuntime::Draft().mode&&ImGui::BeginPopupContextWindow("##loadout_empty_actions",
                 ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-            LoadoutCreationMenu();ImGui::EndPopup();
+            LoadoutCreationMenu();ImGui::Separator();
+            AlterEgo::UI::ExpansionActions(true,!searching,[&](bool open){
+                bool changed=false;
+                for(const auto& group:groups)if(!group.visible.empty())
+                    changed=AlterEgo::GroupBrowse::SetExpanded(Browse().collapsedProfessions,group.profession,true,open)||changed;
+                if(changed)SaveSession();
+            });
+            ImGui::EndPopup();
         }
     }
 

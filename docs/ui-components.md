@@ -118,6 +118,10 @@ Use stable IDs (not a display name or mutable row index when a persistent ID exi
 
 - Individual filter removal must preserve other compatible filters, search text, sorting and view settings. Skinventory Shopping marks only its local filter results dirty; no price refresh. The Browser ownership chip resets to All without changing list/grid. Component kind chips remove only that kind; an empty set means all categories. Preserve compatible selection. Keep both Skinventory views and all other filter toolbars in sync through `RenderFilterChips`.
 
+## Collection disclosure actions
+
+Right-click only: results counts (where present) and empty collection space expose Expand All / Collapse All; group headings expose Expand Group / Collapse Group, recursively for that branch. Append to existing heading menus with a separator; preserve entity actions, left-click, dragging and hover. Use UI::ExpansionActions, ExpansionItemContext and ExpansionWindowContext with GroupBrowse::SetExpanded / SetBranch / SetTree for persisted group states; native tree/header owners retain ImGui storage and Statistics retains its bitmask. Apply only to the filtered projection and pane. Inventory physical navigation and selected storage sections are independent; storage destinations are not disclosures. Inventory Groups, Skins Groups, Loadouts, Components, Statistics, Achievement category navigation and Compare component sections participate. Search-forced expansion is unchanged (actions disabled while text search forces branches open); filters and selection are preserved. List/Grid, achievement details/tracker, Clears/Vault, Settings and editors are excluded. No new buttons, icons, dropdown entries, or direct acquisition requests.
+
 ## Canonical-control guardrails
 
 - Preserve dropdown active/auto semantics and keyboard navigation; always pair a successful BeginCombo with EndCombo.

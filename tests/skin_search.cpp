@@ -9,6 +9,28 @@
 #include "../src/LibraryModeFilter.h"
 #include <cassert>
 int case_skin_search(int, char**) {
+    {
+        using AlterEgo::GroupBrowse::SetBranch;
+        using AlterEgo::GroupBrowse::SetTree;
+        using AlterEgo::GroupBrowse::SetExpanded;
+        using Skinventory::Browser::Node;
+        std::vector<Node> roots(2);
+        roots[0].key="armor";roots[0].children.resize(1);roots[0].children[0].key="helm";
+        roots[1].key="weapon";roots[1].children.resize(1);roots[1].children[0].key="sword";
+        std::set<std::string> state{"unrelated"};
+        const auto eligible=[](const Node&){return true;};
+        assert(SetBranch(state,roots[0],true,eligible));
+        assert(state==std::set<std::string>({"armor","helm","unrelated"}));
+        assert(SetTree(state,roots,true,eligible));
+        assert(state.size()==5);
+        assert(SetBranch(state,roots[0],false,eligible));
+        assert(state==std::set<std::string>({"weapon","sword","unrelated"}));
+        assert(SetTree(state,roots,false,eligible)&&state==std::set<std::string>{"unrelated"});
+        assert(!SetExpanded(state,"weapon",false,true,true));
+        assert(SetExpanded(state,"default-open",true,false));
+        assert(SetExpanded(state,"default-open",true,true));
+        assert(!SetExpanded(state,"default-open",true,true));
+    }
     using Skinventory::SkinQuoteCoverage;
     using Skinventory::ClassifySkinQuote;
     assert(ClassifySkinQuote({},100,3600)==SkinQuoteCoverage::Missing);
