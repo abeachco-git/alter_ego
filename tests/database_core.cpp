@@ -6,6 +6,7 @@
 #include "../src/WikiEventCache.h"
 #include "../src/WikiPreviewStore.h"
 #include "../src/WikiMetadataCache.h"
+#include "../src/WikiAcquisition.h"
 #include "../src/Database.h"
 #include "../src/SettingsStore.h"
 #include "../src/ExternalResourceSafety.h"
@@ -572,9 +573,64 @@ int case_database_core(int, char**) {
         failed=false;
         try{W::StoreVerified(db,42,{{"acquisition","Partial"}},now+2);}catch(...){failed=true;}
         assert(failed&&W::ReadFreshness(db).at(42).success==now+1);
-        W::MarkAttempt(db,42,now+F::SkinInterval+2);
+        namespace R=AlterEgo::RefreshEngine;
+        namespace A=AlterEgo::WikiAcquisition;
+        using O=ApiActivity::ScopeOutcome;
+        const R::ReferenceScope scope{R::ReferenceSource::Wiki,R::ReferenceDataset::SkinItemAcquisition,
+            R::ScopeKind::Relationship,{R::ScopeIdentity::Numeric(R::EntityType::Skin,42)}};
+        const auto due=now+F::SkinInterval+2;
+        bool paused=false;unsigned recorded=0;
+        auto stop=[&]{return paused;};
+        auto record=[&]{++recorded;W::MarkAttempt(db,42,due);};
+        Skinventory::HttpResponse rejected; // local admission rejection
+        Skinventory::HttpResponse entered;entered.MarkTransportEntry();entered.status_code=503;entered.body="partial";
+        assert(!rejected.attempted&&entered.Incomplete().attempted&&entered.Incomplete().body.empty()&&entered.Incomplete().status_code==0);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+        }
+        assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered.Incomplete());
+            outcome.Observe(rejected);paused=true;
+        }
+        paused=false;assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            // Failed first attempt followed by local rejection must retain
+            // the real attempt; partial replacement of accepted metadata fails.
+            entered.AccumulateAttempt(outcome.Attempted());rejected.AccumulateAttempt(outcome.Attempted());
+            bool rejectedPartial=false;
+            try{W::StoreVerified(db,42,{{"acquisition","Partial"}},due);}catch(...){rejectedPartial=true;}
+            assert(rejectedPartial);
+        }
+        assert(recorded==1&&!R::ClaimScope(scope,false,F::SkinRetry));
+        {
+            auto claim=R::ClaimScope(scope,true,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+        }
+        assert(recorded==1&&!R::ClaimScope(scope,false,F::SkinRetry));
+        {
+            Cache::WikiCacheConnection reopened(scratch.path("wiki-freshness.db"),DB::Connection::OpenMode::Existing);
+            const auto durable=W::ReadFreshness(reopened).at(42);
+            assert(durable.success==now+1&&durable.attempt==due);
+            assert(!F::Due(durable,due+F::SkinRetry-1,F::SkinInterval,F::SkinRetry));
+            assert(F::Due(durable,due+F::SkinRetry,F::SkinInterval,F::SkinRetry));
+            assert(W::Project(reopened,W::Kind::Metadata).at("42").at("vendor")=="New");
+        }
         stamp=W::ReadFreshness(db).at(42);
-        assert(stamp.success==now+1&&stamp.attempt==now+F::SkinInterval+2);
+        assert(stamp.success==now+1&&stamp.attempt==due);
+        {
+            auto claim=R::ClaimScope(scope,true,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered);
+            W::StoreVerified(db,42,{{"vendor","New"}},due+1);
+            outcome.Complete(O::LegacyAccepted);
+        }
+        assert(recorded==1&&R::ClaimScope(scope,false,F::SkinRetry));
+        assert(W::ReadFreshness(db).at(42).success==due+1);
+        R::ResetMetadata();
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="New");
         assert(W::ReadSpecialEvent(db,now).stamp.success==0);
         W::MarkSpecialEventAttempt(db,now);
@@ -633,7 +689,60 @@ int case_database_core(int, char**) {
         assert(merged.evidence.at("Fire Elemental").verified==merged.observed&&
                merged.evidence.at("Kaineng Blackout").verified==newer.verified);
         assert(merged.evidence.at("Fire Elemental").revision==123);
-        {DB::Transaction tx(db);W::Store(db,merged);tx.Commit();}
+        namespace R=AlterEgo::RefreshEngine;namespace A=AlterEgo::WikiAcquisition;
+        using O=AlterEgo::ApiActivity::ScopeOutcome;
+        const R::ReferenceScope eventScope{R::ReferenceSource::Wiki,R::ReferenceDataset::EventSchedules,R::ScopeKind::Dataset,{}};
+        const auto attempt=newer.verified+11;
+        bool paused=false;unsigned recorded=0;
+        auto stop=[&]{return paused;};
+        auto record=[&]{++recorded;AlterEgo::PublicCatalog::MarkAttempt(db,W::AttemptDataset,attempt);};
+        Skinventory::HttpResponse rejected,entered;entered.MarkTransportEntry();entered.status_code=429;
+        {
+            auto claim=R::ClaimScope(eventScope);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+        }
+        assert(recorded==0&&load().attempt==newer.verified+10);
+        {
+            auto claim=R::ClaimScope(eventScope);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered);
+            paused=true;
+        }
+        paused=false;assert(recorded==0&&load().attempt==newer.verified+10);
+        {
+            auto claim=R::ClaimScope(eventScope,false,AlterEgo::PublicCatalog::Retry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            entered.AccumulateAttempt(outcome.Attempted());rejected.AccumulateAttempt(outcome.Attempted());
+        }
+        assert(recorded==1&&!R::ClaimScope(eventScope));
+        {
+            AlterEgo::Cache::WikiCacheConnection reopened(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Existing);
+            const auto durable=W::SelectStored(reopened).snapshot;
+            assert(durable.verified==newer.verified&&durable.attempt==attempt&&durable.timers==newer.timers);
+            assert(!W::Due(durable,attempt,false)&&W::Due(durable,attempt,true));
+        }
+        {
+            auto claim=R::ClaimScope(eventScope,true,AlterEgo::PublicCatalog::Retry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+        }
+        assert(recorded==1&&!R::ClaimScope(eventScope));
+        {
+            auto claim=R::ClaimScope(eventScope,true,AlterEgo::PublicCatalog::Retry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            Skinventory::HttpResponse partialResponse{200,"qualified partial",true};
+            outcome.Observe(partialResponse);
+            merged.attempt=attempt+1;
+            {DB::Transaction tx(db);W::Store(db,merged);AlterEgo::PublicCatalog::MarkAttempt(db,W::AttemptDataset,merged.attempt);tx.Commit();}
+            outcome.Complete(O::Partial,true);
+        }
+        assert(recorded==1&&!R::ClaimScope(eventScope));
+        {
+            AlterEgo::Cache::WikiCacheConnection reopened(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Existing);
+            const auto durable=W::SelectStored(reopened).snapshot;
+            assert(durable.attempt==attempt+1&&durable.verified==newer.verified&&!durable.complete);
+            assert(durable.timers.at("Fire Elemental")==fire.starts);
+            assert(durable.evidence.at("Kaineng Blackout").verified==newer.verified);
+        }
+        R::ResetMetadata();
         auto restored=load();
         assert(restored.timers.at("Fire Elemental")==fire.starts&&!restored.complete&&
                restored.evidence.at("Fire Elemental").chatlink==fire.chatlink);

@@ -1,5 +1,6 @@
 #include "AutoRefreshPolicy.h"
 #include "WikiImage.h"
+#include "WikiAcquisition.h"
 #include "BackgroundWorkers.h"
 #include "WikiArtworkCore.h"
 #include "ApiActivity.h"
@@ -812,7 +813,7 @@ namespace Skinventory {
         std::string searchUrl = "https://wiki.guildwars2.com/api.php?action=query&list=search"
                                 "&srsearch=" + UrlEncode(query) +
                                 "&srnamespace=0&srlimit=1&format=json";
-        auto response=HttpClient::GetEx(searchUrl);attempted=attempted||response.attempted;
+        auto response=HttpClient::GetEx(searchUrl);response.AccumulateAttempt(attempted);
         if(response.status_code<200||response.status_code>=300)return "";
         const auto& searchResp=response.body;
         if (searchResp.empty()) return "";
@@ -852,7 +853,7 @@ namespace Skinventory {
         std::string url = "https://wiki.guildwars2.com/api.php?action=parse"
                           "&page=" + UrlEncode(pageTitle) +
                           "&prop=wikitext&format=json";
-        auto response=HttpClient::GetEx(url);attempted=attempted||response.attempted;
+        auto response=HttpClient::GetEx(url);response.AccumulateAttempt(attempted);
         if(response.status_code<200||response.status_code>=300)return {};
         const auto& resp=response.body;
         if (resp.empty()) return {};
@@ -1130,14 +1131,8 @@ namespace Skinventory {
         const auto root=AlterEgo::GW2API::GetDataDirectory();
         const auto attempt=static_cast<int64_t>(std::time(nullptr));
         auto stopped=[] {return s_stopWorker.load()||AlterEgo::Background::Workers().Stopping()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);};
-        bool attempted=false;
         using O=AlterEgo::ApiActivity::ScopeOutcome;
-        AlterEgo::Background::CompletedAttempt outcome([&]{
-            if(stopped()){claim->Finish(O::Cancelled,true);return true;}
-            if(!attempted){claim->Finish(O::Unattempted,true);return true;}
-            return false;
-        },[&]{
-            claim->Finish(O::Failed,true);
+        AlterEgo::WikiAcquisition::LegacyAttempt outcome(claim,stopped,[&]{
             W::WithDb(root,[&](auto& db){if(!stopped())W::MarkAttempt(db,id,attempt);});
             if(!stopped()){
                 std::lock_guard<std::mutex> lock(s_mutex);
@@ -1145,6 +1140,7 @@ namespace Skinventory {
             }
         });
         if(stopped())return;
+        auto& attempted=outcome.Attempted();
         std::vector<std::string> candidates;
         if(!weight.empty()){
             auto wc=weight;
@@ -1170,7 +1166,7 @@ namespace Skinventory {
         if(!data.set_name.empty()){
             if(s_stopWorker)return;
             auto response=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(data.set_name)+"&prop=wikitext&format=json");
-            attempted=attempted||response.attempted;
+            response.AccumulateAttempt(attempted);
             if(response.status_code!=200)return;
             auto parsed=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
             auto body=parsed.at("parse").at("wikitext").at("*").get<std::string>();
@@ -1198,13 +1194,12 @@ namespace Skinventory {
                   {"vendor_cost",data.vendor_cost},{"vendor_cost_keys",data.vendor_cost_keys}};
         const auto verified=static_cast<int64_t>(std::time(nullptr));
         W::WithDb(root,[&](auto& db){if(stopped())throw AlterEgo::Background::Cancelled{};W::StoreVerified(db,id,row,verified);});
-        outcome.Dismiss();
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_wikiDataCache[id]=data;
             s_metadataFreshness[id]={verified,verified};
         }
-        claim->Finish(O::LegacyAccepted);
+        outcome.Complete(O::LegacyAccepted);
         if(!data.vendor_cost_keys.empty()&&!s_stopWorker)DownloadCurrencyIcons(data.vendor_cost_keys);
     }
 

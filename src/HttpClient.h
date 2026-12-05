@@ -11,6 +11,10 @@ namespace Skinventory {
         std::string body;
         // GET transport entered the actual network operation; local admission rejection is not an attempt.
         bool attempted=false;
+        // Called at transport entry, not queue admission or local setup.
+        void MarkTransportEntry() noexcept {attempted=true;}
+        void AccumulateAttempt(bool& prior) const noexcept {prior=prior||attempted;}
+        HttpResponse Incomplete() const {return {0,{},attempted};}
     };
 
     class HttpClient {

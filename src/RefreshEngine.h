@@ -198,6 +198,8 @@ public:
     ScopeClaim(const ScopeClaim&)=delete;
     ScopeClaim& operator=(const ScopeClaim&)=delete;
     ~ScopeClaim(){Finish(ApiActivity::ScopeOutcome::Unattempted);}
+    // Owner-thread query; acquisition sessions and their budgets are not shared concurrently.
+    bool Active() const noexcept {return owned_;}
     // Sole owner completes the claim after publication, or on failure.
     void Finish(ApiActivity::ScopeOutcome outcome,bool retained=false){
         if(!owned_)return;

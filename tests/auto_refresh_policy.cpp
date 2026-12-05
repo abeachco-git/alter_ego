@@ -111,9 +111,47 @@ int case_auto_refresh_policy(int, char**) {
         assert(!W::Admit(item,W::Demand::Selected,{now-1,0},now,true));
         auto selected=W::Admit(item,W::Demand::Selected,{0,0},now,true);assert(selected);
         assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true));
-        workers.RequestStop();selected->Finish(O::Cancelled);selected.reset();
-        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true));workers.JoinAll();
+        selected->Finish(O::Complete);selected.reset();
         SetEnabled(false);SetAccountAvailable(false);
+        auto child=item;child.kind=K::Dependent;child.identities.push_back(F::ScopeIdentity::Page("Exact dependency"));
+        auto second=child;second.identities.back()=F::ScopeIdentity::Page("Second dependency");
+        auto unrelated=child;unrelated.identities.front()=F::ScopeIdentity::Numeric(E::Item,777);
+        using Auth=W::Authorization;
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true));
+        assert(!W::Admit(child,W::Demand::Dependent,{0,0},now,true,Auth::Manual));
+        assert(!W::Admit(item,W::Demand::Browsing,{0,0},now,true,Auth::Manual));
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,false,Auth::Manual,{child}));
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true,Auth::Manual,{unrelated}));
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true,Auth::Manual,{child,child}));
+        auto root=W::Admit(item,W::Demand::Selected,{0,now-1},now,true,Auth::Manual,{child,second},
+                          {3,1,2,100,100,300});
+        assert(root&&root->Reason()==AlterEgo::ApiActivity::Reason::Manual&&root->Request(20,true));
+        assert(!root->AdmitDependent(unrelated,{0,0},now,true,20));
+        assert(!root->AdmitDependent(child,{0,0},now,false,20));
+        assert(!root->AdmitDependent(child,{now-1,0},now,true,20));
+        assert(!root->AdmitDependent(child,{0,now-1},now,true,20));
+        auto busyChild=F::ClaimScope(child);assert(busyChild);
+        assert(!root->AdmitDependent(child,{0,0},now,true,20));
+        busyChild->Finish(O::Failed);
+        assert(!root->AdmitDependent(child,{0,0},now,true,20)); // inherited permission does not bypass child cooldown
+        auto clear=F::ClaimScope(child,true);assert(clear);clear->Finish(O::Complete);
+        assert(!root->AdmitDependent(child,{0,0},now,true,101));
+        auto authorized=root->AdmitDependent(child,{0,0},now,true,20);assert(authorized);
+        authorized->Finish(O::Complete);assert(!root->AdmitDependent(child,{0,0},now,true,20));
+        assert(root->ContinueOffset(20,0,10,true));
+        assert(!root->AdmitDependent(second,{0,0},now,true,20)); // shared request budget exhausted
+        root->Finish(O::Complete);assert(!root->Allowed(true));
+        assert(!root->AdmitDependent(second,{0,0},now,true,20));
+        root.reset();authorized.reset();busyChild.reset();clear.reset();
+        auto datasetChild=F::ReferenceScope{S::Wiki,D::RaidBounties,K::Dependent,
+            {F::ScopeIdentity::Page("Template:Daily Raid Bounties"),F::ScopeIdentity::Page("Template:Anchor")}};
+        auto datasetRoot=W::Admit(raid,W::Demand::DatasetRefresh,{0,0},now,true,Auth::Manual,{datasetChild});
+        assert(datasetRoot&&datasetRoot->Request(20,true));
+        workers.RequestStop();
+        assert(!datasetRoot->AdmitDependent(datasetChild,{0,0},now,true,20));
+        datasetRoot->Finish(O::Cancelled);datasetRoot.reset();
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true,Auth::Manual));workers.JoinAll();
+        SetEnabled(false);SetAccountAvailable(false);F::ResetMetadata();
         W::Budget budget({3,1,1,10,20,30});
         assert(!budget.Request(11));assert(budget.Request(10));assert(budget.Request(5,true));
         assert(!budget.Request(5,true));assert(budget.Request(5,false,true));assert(!budget.Request(1));
@@ -140,12 +178,18 @@ int case_auto_refresh_policy(int, char**) {
         assert(!W::AllowRemoval(ev,now,now-1));ev.removal=W::SourceEvidence::Removal::None;
         ev.paginationComplete=ev.dependenciesComplete=ev.coverageProven=true;
         assert(W::AdvanceCoverage(W::Qualify(ev),now,now-1)&&!W::AllowRemoval(ev,now,now-1));
-        W::RevisionSet before{{1,101,"Template:Primary"},{{2,202,"Template:Anchor"},{3,303,"Template:Scales"}},true};
+        W::RevisionSet before{{1,101,"Template:Primary"},{{2,202,"Template:Anchor"},{3,303,"Template:Scales"}},true,1};
         auto after=before;std::reverse(after.dependencies.begin(),after.dependencies.end());
         assert(W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,raid,after,ev));
         assert(!W::CanReverifyUnchangedPage(W::Qualification::Partial,raid,before,raid,after,ev));
         assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,fractal,after,ev));
-        after.dependencies.pop_back();assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,raid,after,ev));
+        after.qualificationContract=2;
+        assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,raid,after,ev));
+        after=before;after.qualificationContract=0;
+        assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,raid,after,ev));
+        auto unknown=before;unknown.qualificationContract=0;
+        assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,unknown,raid,unknown,ev));
+        after=before;after.dependencies.pop_back();assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,raid,after,ev));
         after=before;after.dependencies[0].revisionId++;assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,raid,after,ev));
         after=before;after.dependenciesComplete=false;assert(!W::CanReverifyUnchangedPage(W::Qualification::Complete,raid,before,raid,after,ev));
         ev.hasQualifiedFacts=false;assert(W::Qualify(ev)==W::Qualification::Invalid);
@@ -156,9 +200,32 @@ int case_auto_refresh_policy(int, char**) {
         const auto start=std::chrono::steady_clock::now();
         for(unsigned i=0;i<10000;++i){auto owned=F::ClaimScope(item);assert(owned);assert(!F::ClaimScope(item));owned->Finish(O::Complete);}
         const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
-        std::cout<<"reference registry legacy key bytes="<<sizeof(F::LegacyKey)<<" shared key bytes="<<sizeof(F::RegistryKey)
-                 <<" 10000 claim/coalesce/release cycles us="<<elapsed<<" retained="<<F::Metadata().records.size()<<"\n";
-        assert(F::Metadata().records.empty());F::ResetMetadata();
+        assert(F::Metadata().records.empty());
+        // Compare identical legacy numeric lookup workloads against the old
+        // pair-only map and current variant-key map; allocation outside timing.
+        using Entry=F::MetadataRegistry::Entry;
+        std::map<F::LegacyKey,Entry> legacy;
+        std::map<F::RegistryKey,Entry> mixed;
+        std::vector<F::LegacyKey> probes;std::vector<F::RegistryKey> mixedProbes;
+        for(uint32_t id=1;id<=10000;++id){
+            F::LegacyKey k{"items",id};legacy.emplace(k,Entry{true,{}});mixed.emplace(k,Entry{true,{}});
+            F::LegacyKey probe{"items",1+(id*7919)%10000};probes.push_back(probe);mixedProbes.emplace_back(probe);
+        }
+        auto measure=[](const auto& map,const auto& keys){
+            const auto start=std::chrono::steady_clock::now();size_t hits=0;
+            for(int repeat=0;repeat<20;++repeat)for(const auto& key:keys){
+                const auto it=map.find(key);if(it!=map.end()&&it->second.pending)++hits;
+            }
+            const auto micros=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+            assert(hits==200000);return micros;
+        };
+        const auto legacyUs=measure(legacy,probes),mixedUs=measure(mixed,mixedProbes);
+        std::cout<<"wiki_registry: legacy key bytes="<<sizeof(F::LegacyKey)<<" shared key bytes="<<sizeof(F::RegistryKey)
+                 <<" legacy value bytes="<<sizeof(decltype(legacy)::value_type)
+                 <<" shared value bytes="<<sizeof(decltype(mixed)::value_type)
+                 <<" 10000 claim/coalesce/release cycles us="<<elapsed<<" retained="<<F::Metadata().records.size()
+                 <<" 200000 legacy lookup us="<<legacyUs<<" shared lookup us="<<mixedUs<<"\n";
+        F::ResetMetadata();
     }
     using namespace std::chrono;
     AlterEgo::ArenaNet::Admission queue(2);

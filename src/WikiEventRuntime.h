@@ -18,7 +18,7 @@ inline EventProjection Fetch(bool& attempted) {
     auto request=[&attempted](const char* url,bool wrapped){
         Background::Checkpoint();
         auto response=Skinventory::HttpClient::GetEx(url);
-        attempted=attempted||response.attempted;
+        response.AccumulateAttempt(attempted);
         Background::Checkpoint();
         if(response.status_code!=200)throw std::runtime_error("Wiki HTTP "+std::to_string(response.status_code));
         auto result=InterpretResponse(response.body,wrapped);
@@ -44,20 +44,14 @@ inline void Refresh(const std::string& root,bool manual=false) {
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))throw Background::Cancelled{};
         const auto attempt=PublicCatalog::Now();
-        bool attempted=false;
-        Background::CompletedAttempt outcome([&]{
-            if(PublicCatalog::RetrievalPaused(manual)){claim->Finish(ApiActivity::ScopeOutcome::Cancelled,true);return true;}
-            if(!attempted){claim->Finish(ApiActivity::ScopeOutcome::Unattempted,true);return true;}
-            return false;
-        },[&]{
-            claim->Finish(ApiActivity::ScopeOutcome::Failed,true);
+        WikiAcquisition::LegacyAttempt outcome(claim,[manual]{return PublicCatalog::RetrievalPaused(manual);},[&]{
             Cache::Wiki::WithDb(root,[&](auto& db){
                 if(PublicCatalog::RetrievalPaused(manual))return;
                 PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
                 auto existing=*Get();existing.attempt=PublicCatalog::Fresh(db,AttemptDataset);Publish(std::move(existing));
             });
         });
-        auto projection=Fetch(attempted);
+        auto projection=Fetch(outcome.Attempted());
         Background::Checkpoint();
         auto next=Merge(*Get(),projection,PublicCatalog::Now());next.attempt=attempt;
         QualifyFromArenaNet(root,next);
@@ -70,7 +64,7 @@ inline void Refresh(const std::string& root,bool manual=false) {
             Background::Checkpoint();tx.Commit();
             Publish(std::move(next));
         });
-        outcome.Dismiss();claim->Finish(complete?ApiActivity::ScopeOutcome::Complete:ApiActivity::ScopeOutcome::Partial,!complete);SetStatus(complete?"Event timers up to date":"Partial event coverage; prior phases retained");busy=false;
+        outcome.Complete(complete?ApiActivity::ScopeOutcome::Complete:ApiActivity::ScopeOutcome::Partial,!complete);SetStatus(complete?"Event timers up to date":"Partial event coverage; prior phases retained");busy=false;
     },[]{SetStatus(Background::Workers().Stopping()?"Event timer refresh cancelled":"Event timer refresh failed; previous snapshot retained");busy=false;});
 }
 } // namespace AlterEgo::WikiEvents
