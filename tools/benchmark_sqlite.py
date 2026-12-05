@@ -17,20 +17,29 @@ from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_IDENTITIES = ROOT / "src/PublicDatabaseIdentity.h"
 
 
-def rev1_constant(name):
-    source = (ROOT / "src/StoragePaths.h").read_text(encoding="utf-8")
+def rev1_constant(name, header=ROOT / "src/StoragePaths.h"):
+    source = header.read_text(encoding="utf-8")
     match = re.search(r"\b" + re.escape(name) + r"\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*;", source)
     if not match:
         raise RuntimeError(f"Missing Storage Rev 1 constant: {name}")
     return int(match[1], 0)
 
 
+def public_application_id(owner):
+    source = PUBLIC_IDENTITIES.read_text(encoding="utf-8")
+    match = re.search(r"\bPublicDatabaseIdentity\s+" + re.escape(owner) + r"\s*\{\s*(0x[0-9a-fA-F]+|\d+)\s*,", source)
+    if not match:
+        raise RuntimeError(f"Missing Storage Rev 1 public owner: {owner}")
+    return int(match[1], 0)
+
+
 def schema(path):
     source = (ROOT / path).read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    version = rev1_constant("SchemaVersion")
+    version = rev1_constant("SchemaVersion", PUBLIC_IDENTITIES)
     if version != 1 or len(blocks) != 1:
         raise RuntimeError(f"Rev 1 schema layout changed: {path}")
     return version, blocks
@@ -55,7 +64,7 @@ def initialize(path, mode, sync, source, application_id):
 
 def seed(cache, public, market, library, mode, sync, scale, durable_sync):
     initialize(cache, mode, sync, "src/AccountCacheSchema.cpp", rev1_constant("AccountCacheApplicationId"))
-    initialize(public, mode, sync, "src/PublicCacheSchema.cpp", rev1_constant("PublicApplicationId"))
+    initialize(public, mode, sync, "src/PublicCacheSchema.cpp", public_application_id("ArenaNet"))
     initialize(market, mode, sync, "src/MarketStore.cpp", rev1_constant("MarketApplicationId"))
     initialize(library, mode, durable_sync, "src/NativeLibrarySchema.cpp", rev1_constant("LibraryApplicationId"))
     with closing(connect(cache, sync)) as db:
