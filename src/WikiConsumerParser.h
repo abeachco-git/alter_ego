@@ -62,7 +62,8 @@ inline Page ReadPage(const std::string& body,const Source& source){
     while((pos=text.find("<!--",pos))!=std::string::npos){
         const auto end=text.find("-->",pos+4);
         if(end==std::string::npos){text.resize(pos);break;}
-        std::fill(text.begin()+pos,text.begin()+end+3,' ');pos=end+3;
+        for(size_t i=pos;i<end+3;++i)if(text[i]!='\n'&&text[i]!='\r')text[i]=' ';
+        pos=end+3;
     }
     return {std::move(text),revision};
 }
@@ -104,14 +105,20 @@ inline Fields TemplateFields(std::string_view block,std::string_view name){
     size_t i=rest.find_first_not_of(" \t\r\n");
     if(rest[i]!='|')return {};
     Fields fields;
+    std::set<std::string> ambiguous;
+    size_t fieldCount=0;
     size_t start=i+1;
     int links=0,braces=0;
     auto field=[&](size_t end){
         auto s=rest.substr(start,end-start);const auto eq=s.find('=');
-        if(eq==std::string_view::npos)return false;
+        if(++fieldCount>24)return false;
+        if(eq==std::string_view::npos)return true; // unsupported optional field
         auto key=Trim(s.substr(0,eq));auto val=Trim(s.substr(eq+1));
-        if(key.empty()||key.size()>80||val.size()>4096||fields.count(key))return false;
-        fields.emplace(std::move(key),std::move(val));return fields.size()<=24;
+        if(key.empty()||key.size()>80)return true;
+        if(val.size()>4096||fields.count(key)||ambiguous.count(key)){
+            fields.erase(key);ambiguous.insert(std::move(key));return true;
+        }
+        fields.emplace(std::move(key),std::move(val));return true;
     };
     for(i=start;i<rest.size();++i){
         auto pair=rest.substr(i,2);

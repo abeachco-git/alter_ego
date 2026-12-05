@@ -50,6 +50,7 @@
 #include "VaultObjectiveFacts.h"
 #include "WikiEventRuntime.h"
 #include "WikiConsumerRuntime.h"
+#include "WeeklyRaidModifiers.h"
 #include "PublicCatalog.h"
 #include "StoragePaths.h"
 #include "CompletionCache.h"
@@ -1705,53 +1706,13 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
 }
 
 // ============================================================
-// Weekly raid wing rotations (Emboldened / Call of the Mists)
-// ============================================================
-//
-// Both rotations advance every Monday at 08:30 UTC through the 8 wings
-// in release order. Call of the Mists sits one slot ahead of Emboldened.
-// Anchor: Monday 2026-05-18 08:30 UTC → Salvation Pass is emboldened
-//                                       Stronghold has Call of the Mists.
-// Verified against wiki.guildwars2.com/wiki/Emboldened and Call_of_the_Mists.
-
-static constexpr int64_t kRotationAnchorUnix = 1779093000; // 2026-05-18 08:30 UTC
-static constexpr int     kRotationAnchorEmboldenedIndex = 1; // W2 Salvation Pass
-static constexpr int64_t kWeekSeconds = 7 * 24 * 3600;
-
-// Wing IDs in rotation order (W1..W8).
-static uint32_t WingIdByRotationIndex(int idx) {
-    static const uint32_t kWingByIdx[8] = {
-        9128, // W1 Spirit Vale
-        9147, // W2 Salvation Pass
-        9182, // W3 Stronghold of the Faithful
-        9144, // W4 Bastion of the Penitent
-        9111, // W5 Hall of Chains
-        9120, // W6 Mythwright Gambit
-        9156, // W7 The Key of Ahdashim
-        9181, // W8 Mount Balrior
-    };
-    if (idx < 0 || idx >= 8) return 0;
-    return kWingByIdx[idx];
-}
-
-static int CurrentEmboldenedRotationIndex() {
-    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    int64_t diff = now - kRotationAnchorUnix;
-    int64_t weeks = diff / kWeekSeconds;
-    if (diff < 0 && (diff % kWeekSeconds) != 0) weeks -= 1; // floor toward -inf
-    int idx = (int)(((weeks + kRotationAnchorEmboldenedIndex) % 8 + 8) % 8);
-    return idx;
-}
-
+// Existing weekly modifier fallback (Monday 08:30 UTC).
 static uint32_t CurrentEmboldenedWingId() {
-    return WingIdByRotationIndex(CurrentEmboldenedRotationIndex());
+    return AlterEgo::WeeklyRaidModifiers::Emboldened(ClearPublicNow());
 }
-
 static uint32_t CurrentCallOfTheMistsWingId() {
-    return WingIdByRotationIndex((CurrentEmboldenedRotationIndex() + 1) % 8);
+    return AlterEgo::WeeklyRaidModifiers::CallOfTheMists(ClearPublicNow());
 }
-
 
 static void RenderWingBanner(const std::string& wingShortName,const std::string& wingFullName,
                              uint32_t wingId,int doneCount,int totalCount,bool fetched,

@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 namespace AlterEgo::VaultObjectiveFacts {
-struct Fact { int period; std::string_view track,title; int acclaim; std::string_view expansion; };
+struct Fact { int period; std::string_view track,title; int acclaim; std::string_view expansion; int64_t observed; };
 inline constexpr Fact Facts[] = {
 #include "WikiVaultObjectiveFacts.inc"
 };
@@ -14,7 +14,7 @@ inline const Snapshot& Embedded(){
     static const Snapshot result=[]{
         Snapshot rows;
         for(const auto& f:Facts)rows.push_back({f.period,std::string(f.track),std::string(f.title),
-            f.acclaim,std::string(f.expansion),0,EmbeddedVerifiedAt,0,true});
+            f.acclaim,std::string(f.expansion),0,f.observed,0,true});
         return rows;
     }();
     return result;

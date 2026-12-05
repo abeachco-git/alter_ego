@@ -449,7 +449,7 @@ def validate_vault_facts(rows):
         keys.add(key)
     return keys
 
-def parse_vault_facts(raw, old):
+def extract_vault_facts(raw):
     parser=VaultTables()
     parser.feed(raw)
     rows=[]
@@ -468,12 +468,69 @@ def parse_vault_facts(raw, old):
             match=re.fullmatch(r".{1,100} can be accessed with the ("+
                 "|".join(map(re.escape,VAULT_EXPANSIONS))+r") expansion\.",description)
             if match:
-                rows.append(dict(period=period,track=track,title=title,
-                                 acclaim=int(reward),expansion=match[1]))
+                if not reward.isascii() or len(reward)>5:
+                    continue
+                fact=dict(period=period,track=track,title=title,
+                          acclaim=int(reward),expansion=match[1])
+                try:
+                    validate_vault_facts([fact])
+                except ValueError:
+                    continue
+                rows.append(fact)
+                if len(rows)>2000:
+                    raise ValueError("Excessive Vault fact coverage")
+    # Preserve useful neighboring rows, but don't guess between conflicting
+    # expansion facts with the same contextual identity.
+    candidates,conflicts={},set()
+    for row in rows:
+        key=vault_key(row)
+        if key in candidates and candidates[key]!=row:
+            conflicts.add(key)
+        candidates[key]=row
+    return [row for key,row in candidates.items() if key not in conflicts]
+
+def parse_vault_facts(raw, old):
+    rows=extract_vault_facts(raw)
     keys=validate_vault_facts(rows)
     if not validate_vault_facts(old)<=keys:
         raise ValueError("Previously verified Vault fact coverage missing")
     return rows
+
+def vault_key(row):
+    return (row["period"],row["track"],row["title"],row["acclaim"])
+
+def normalize_vault_entry(entry):
+    keys=validate_vault_facts(entry["data"])
+    # Legacy checked-in and restored snapshots were qualified as one unit.
+    if "fact_ages" not in entry:
+        entry["fact_ages"]=[entry["last_success"]]*len(entry["data"])
+    ages=entry["fact_ages"]
+    if (not isinstance(ages,list) or len(ages)!=len(keys)
+            or any(type(age) is not int or not 0<age<=time.time()+300 for age in ages)):
+        raise ValueError("Invalid Vault per-fact age")
+    return entry
+
+def merge_vault_entries(prior, observed):
+    prior=normalize_vault_entry(copy.deepcopy(prior))
+    observed=normalize_vault_entry(copy.deepcopy(observed))
+    facts={vault_key(row):(row,age) for row,age in zip(prior["data"],prior["fact_ages"])}
+    for row,age in zip(observed["data"],observed["fact_ages"]):
+        key=vault_key(row)
+        if key not in facts or age>facts[key][1]:
+            facts[key]=(row,age)
+    prior.update(data=[row for row,age in facts.values()],
+                 fact_ages=[age for row,age in facts.values()],
+                 last_success=max(prior["last_success"],observed["last_success"]),
+                 last_attempt=max(prior["last_attempt"],observed["last_attempt"]))
+    normalize_vault_entry(prior)
+    return prior
+
+def merge_vault_observation(entry, rows, now):
+    keys=validate_vault_facts(rows)
+    complete=validate_vault_facts(entry["data"])<=keys
+    result=merge_vault_entries(entry,dict(data=rows,fact_ages=[now]*len(rows),
+                last_success=now if complete else entry["last_success"],last_attempt=now))
+    return result,complete
 
 def validate(name, value):
     if name == VAULT_FACTS:
@@ -515,7 +572,7 @@ def validate(name, value):
 
 def refresh(name, old):
     if name == VAULT_FACTS:
-        return fetch_page(VAULT_PAGE, lambda raw: parse_vault_facts(raw,old))
+        return fetch_page(VAULT_PAGE, extract_vault_facts)
     if name == "event_timers":
         return fetch_events()
     if name == "raid_bounties":
@@ -550,6 +607,8 @@ def load(path):
                 raise ValueError("Invalid resource timestamp")
         if name=="event_timers":
             normalize_event_entry(entry)
+        elif name==VAULT_FACTS:
+            normalize_vault_entry(entry)
     return obj
 
 def due(entry, now, days):
@@ -558,9 +617,11 @@ def due(entry, now, days):
 def generate(obj, out):
     q = cpp_string
     d = obj["datasets"]
+    vault=normalize_vault_entry(copy.deepcopy(d[VAULT_FACTS]))
     write(out/"WikiVaultObjectiveFacts.inc","\n".join(
         "    {"+str(r["period"])+","+q(r["track"])+","+q(r["title"])+","+
-        str(r["acclaim"])+","+q(r["expansion"])+"}," for r in d[VAULT_FACTS]["data"])+"\n")
+        str(r["acclaim"])+","+q(r["expansion"])+","+str(age)+"},"
+        for r,age in zip(vault["data"],vault["fact_ages"]))+"\n")
     write(out/"WikiVaultFactMetadata.inc","inline constexpr int64_t EmbeddedVerifiedAt = "+str(d[VAULT_FACTS]["last_success"])+";\n")
     write(out/"WikiRotationMetadata.inc",
           "inline constexpr int64_t RaidVerifiedAt = "+str(d["raid_bounties"]["last_success"])+";\n"+
@@ -574,6 +635,16 @@ def generate(obj, out):
         lines.append("    {{{"+",".join(map(q,row["daily"]))+"}}, {{"+",".join(str(x[0]) for x in rec)+"}}, {{"+",".join(q(x[1]) for x in rec)+"}}},")
     write(out/"WikiFractalSets.inc","\n".join(lines)+"\n")
     write(out/"WikiFractalScales.inc","\n".join("    "+q(x)+"," for x in fractals["scales"])+"\n")
+    # Existing authored eight-wing fallback, not a newly acquired Wiki dataset.
+    weekly=json.loads(MANIFEST.read_text())["resources"]["weekly_raid_rotations"]["embedded"]
+    if (weekly["anchor_utc"]!=1779093000 or weekly["anchor_index"]!=1
+            or weekly["call_offset"]!=1 or weekly["wing_ids"]!=[9128,9147,9182,9144,9111,9120,9156,9181]):
+        raise ValueError("Unqualified change to weekly raid fallback")
+    write(out/"WikiWeeklyRaidModifiers.inc",
+          "inline constexpr int64_t AnchorUtc = "+str(weekly["anchor_utc"])+";\n"+
+          "inline constexpr int AnchorIndex = "+str(weekly["anchor_index"])+";\n"+
+          "inline constexpr int CallOffset = "+str(weekly["call_offset"])+";\n"+
+          "inline constexpr std::array<uint32_t,8> Wings{{"+",".join(map(str,weekly["wing_ids"]))+"}};\n")
     write(out/"WikiEventTimers.inc","\n".join("    {"+q(label)+",{"+",".join(map(str,starts))+"}}," for label,starts in sorted(d["event_timers"]["data"].items()))+"\n")
     policy=json.loads(MANIFEST.read_text())
     write(out/"WikiEventMetadata.inc",
@@ -642,6 +713,8 @@ def main():
     for name, entry in seed["datasets"].items():
         if name=="event_timers":
             obj["datasets"][name]=merge_event_baselines(entry,obj["datasets"][name])
+        elif name==VAULT_FACTS:
+            obj["datasets"][name]=merge_vault_entries(entry,obj["datasets"][name])
         elif entry["last_success"] > obj["datasets"][name]["last_success"]:
             obj["datasets"][name] = copy.deepcopy(entry)
     if a.refresh:
@@ -660,6 +733,10 @@ def main():
                           len(result["timers"]),"phases",flush=True)
                     for issue in result["issues"]:
                         print("  "+issue,flush=True)
+                elif name==VAULT_FACTS:
+                    merged,complete=merge_vault_observation(entry,result,now)
+                    entry.update(merged)
+                    print(name+": "+("LIVE COMPLETE" if complete else "LIVE PARTIAL; prior facts retained"),flush=True)
                 else:
                     validate(name,result)
                     entry.update(data=result,last_success=now,source="GW2 Wiki (see manifest)")

@@ -35,7 +35,13 @@
     },
     "weekly_raid_rotations": {
       "enabled": false,
-      "reason": "Validate source and anchor first"
+      "reason": "Validate source and anchor first",
+      "embedded": {
+        "anchor_utc": 1779093000,
+        "anchor_index": 1,
+        "call_offset": 1,
+        "wing_ids": [9128, 9147, 9182, 9144, 9111, 9120, 9156, 9181]
+      }
     },
     "specialization_descriptions": {
       "enabled": false,

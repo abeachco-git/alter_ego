@@ -1,4 +1,5 @@
 #include "../src/ClearsRotation.h"
+#include "../src/WeeklyRaidModifiers.h"
 #include "../src/ClearsReset.h"
 #include "../src/SectionRefresh.h"
 #include "../src/ClearsPublicEpoch.h"
@@ -346,6 +347,17 @@ int case_clears_rotation(int, char**) {
         attemptTime=repeated.at;
     }
     repeated.Reset();assert(repeated.failures==0&&repeated.at==0);
+    {
+        namespace W=AlterEgo::WeeklyRaidModifiers;
+        constexpr uint32_t original[]={9128,9147,9182,9144,9111,9120,9156,9181};
+        assert(W::Emboldened(1779093000)==9147&&W::CallOfTheMists(1779093000)==9182);
+        for(int week=-16;week<=16;++week){
+            const auto now=W::AnchorUtc+week*W::Week;
+            const auto index=((week+1)%8+8)%8;
+            assert(W::Emboldened(now)==original[index]&&W::CallOfTheMists(now)==original[(index+1)%8]);
+            assert(W::Emboldened(now-1)==original[(index+7)%8]);
+        }
+    }
     constexpr int64_t nov21 = 1795219200;
     assert(BountySet(nov21) == 1);
     // Sun Nov 22: game day has already rolled over at 7 PM Eastern,

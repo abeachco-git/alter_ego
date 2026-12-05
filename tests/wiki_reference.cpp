@@ -478,6 +478,8 @@ int case_wiki_reference(int,char**){
 | description = The Castora Region can be accessed with the Visions of Eternity expansion.
 | astral acclaim = 10
 | id = 276
+| notes = a
+| notes = b
 }}
 {{Wizard's Vault objective table row
 | name = malformed
@@ -493,6 +495,10 @@ int case_wiki_reference(int,char**){
         auto page=C::ReadPage(envelope.dump(),source);
         auto vault=C::Vault(page,100);
         assert(vault.size()==2&&vault[0].sourceId==276&&vault[1].sourceId==276&&vault[0].title!=vault[1].title);
+        auto missingId=page;const auto where=missingId.text.find("| id = 276");
+        missingId.text.replace(where,10,"| id = bad");
+        const auto unresolved=C::Vault(missingId,101);
+        assert(unresolved.size()==2&&unresolved.front().sourceId==0&&unresolved.back().sourceId==276);
         envelope["warnings"]={{"parse","unknown warning"}};
         bool rejected=false;try{C::ReadPage(envelope.dump(),source);}catch(const std::runtime_error&){rejected=true;}assert(rejected);
         auto scales=C::Rotation({"| Aetherblade = 14,45,65,92\n| 14 | 45 | 65 | 92 = Aetherblade\n| Invalid = 1,2,3,4\n",3195627},D::FractalScales,100);

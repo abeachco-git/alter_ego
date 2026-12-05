@@ -35,6 +35,27 @@ class Resources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             w.generate(w.load(w.SEED),Path(d))
             self.assertIn("Visions of Eternity",(Path(d)/"WikiVaultObjectiveFacts.inc").read_text())
+    def test_vault_partial_fact_ages(self):
+        entry=w.load(w.SEED)["datasets"][w.VAULT_FACTS]
+        old=entry["data"]
+        now=entry["last_success"]+1
+        raw="<h2>Daily</h2><h3>PvE</h3><table>"+ "".join(
+            "<tr><td>"+r["title"]+"</td><td>10</td></tr>"
+            "<tr><td>Region can be accessed with the "+r["expansion"]+
+            " expansion.</td><td></td></tr>" for r in old[:1])+"</table>"
+        rows=w.extract_vault_facts(raw)
+        self.assertEqual(rows,old[:1])
+        merged,complete=w.merge_vault_observation(entry,rows,now)
+        self.assertFalse(complete)
+        self.assertEqual(merged["data"],old)
+        self.assertEqual(merged["last_success"],entry["last_success"])
+        self.assertEqual(merged["fact_ages"],[now]+entry["fact_ages"][1:])
+        obj=w.load(w.SEED)
+        obj["datasets"][w.VAULT_FACTS]=merged
+        with tempfile.TemporaryDirectory() as d:
+            w.generate(obj,Path(d))
+            self.assertIn(str(now),(Path(d)/"WikiVaultObjectiveFacts.inc").read_text().splitlines()[0])
+            self.assertIn("1779093000",(Path(d)/"WikiWeeklyRaidModifiers.inc").read_text())
     def test_freshness(self):
         self.assertTrue(w.due({"last_attempt":0},1,30))
         self.assertFalse(w.due({"last_attempt":100},100+29*w.DAY,30))

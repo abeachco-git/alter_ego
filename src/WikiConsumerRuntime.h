@@ -27,9 +27,7 @@ inline void PublishAge(Dataset kind,Age age){
 inline Age CurrentAge(Dataset kind){return {success[Index(kind)].load(),attempts[Index(kind)].load()};}
 struct Anchor {int64_t observed=0;std::vector<std::string> names;};
 inline void PublishStored(Database::Connection& db,int64_t now){
-    auto raid=WikiRotations::ReadRaid(db,now).value_or(WikiRotations::Embedded().raid);
-    auto fractals=WikiRotations::ReadFractals(db,now).value_or(WikiRotations::Embedded().fractals);
-    auto next=WikiRotations::Snapshot(std::move(raid),std::move(fractals));
+    auto next=WikiRotations::ReadBest(db,now);
     // Independent evidence remains available without inventing coherent
     // forecast coverage. New disagreement suppresses that forecast.
     for(const auto& f:ReadFacts(db,Dataset::RaidBounties,now))
@@ -43,20 +41,22 @@ inline void PublishStored(Database::Connection& db,int64_t now){
         next.displayScales[f.row]=f.name;
         if(f.name!=next.fractals.scales[f.row])next.fractalForecastSafe=false;
     }
-    auto vault=VaultObjectiveFacts::Read(db,now);
-    for(const auto& fact:VaultObjectiveFacts::Embedded()){
-        if(std::none_of(vault.begin(),vault.end(),[&](const auto& o){return VaultObjectiveFacts::Identity(o)==VaultObjectiveFacts::Identity(fact);}))
-            vault.push_back(fact);
-    }
+    auto vault=VaultObjectiveFacts::ReadBest(db,now);
     WikiRotations::Publish(std::move(next));
     VaultObjectiveFacts::Publish(std::move(vault));
 }
 inline void Load(const std::string& root){
     SetDemand(-1);
+    WikiRotations::Publish(WikiRotations::Embedded().raid,WikiRotations::Embedded().fractals);
+    VaultObjectiveFacts::Publish(VaultObjectiveFacts::Embedded());
     for(const auto& s:Sources)PublishAge(s.dataset,{});
     try{
         Cache::Wiki::WithDb(root,[](auto& db){
             auto now=PublicCatalog::Now()+300;
+            Database::Transaction tx(db);
+            WikiRotations::MergeEmbedded(db,now);
+            VaultObjectiveFacts::MergeEmbedded(db,now);
+            tx.Commit();
             for(const auto& s:Sources){
                 auto age=ReadAge(db,s.dataset);
                 if(age.qualified>now)age.qualified=0;
