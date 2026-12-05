@@ -5,6 +5,9 @@
 #include "../src/AdditionalCatalogAcquisition.h"
 #include "../src/WikiEventCache.h"
 #include "../src/VaultObjectiveFacts.h"
+#include "../src/WikiRotationCore.h"
+#include "../src/ClearsRotation.h"
+#include "../src/FractalScales.h"
 #include "../src/WikiPreviewStore.h"
 #include "../src/WikiMetadataCache.h"
 #include "../src/WikiAcquisition.h"
@@ -57,6 +60,38 @@ void Upgrade(DB::Connection& db, int version) {
 }
 
 int case_database_core(int, char**) {
+    {
+        namespace R=AlterEgo::WikiRotations;
+        namespace Q=AlterEgo::WikiAcquisition;
+        Scratch tmp("wiki-rotations");
+        AlterEgo::Cache::WikiCacheConnection db(tmp.path("wiki.db"),DB::Connection::OpenMode::Create);
+        const auto& baseline=R::Embedded();const auto now=std::max(baseline.raid.observed,baseline.fractals.observed)+100;
+        {DB::Transaction tx(db);assert(R::MergeRaid(db,baseline.raid,Q::Qualification::Complete,now));
+         assert(R::MergeFractals(db,baseline.fractals,Q::Qualification::Complete,now));tx.Commit();}
+        auto raid=R::ReadRaid(db,now);auto fractals=R::ReadFractals(db,now);
+        assert(raid&&fractals&&raid->names==baseline.raid.names&&fractals->scales==baseline.fractals.scales);
+        auto bad=*raid;bad.observed=now;bad.names[0][6]="Broken repeat";
+        auto wrong=*fractals;wrong.observed=now;wrong.sets[0].recNames[0]="Wrong";
+        {DB::Transaction tx(db);assert(!R::MergeRaid(db,bad,Q::Qualification::Complete,now));
+         assert(!R::MergeFractals(db,wrong,Q::Qualification::Complete,now));
+         assert(!R::MergeFractals(db,*fractals,Q::Qualification::Partial,now));tx.Commit();}
+        assert(R::ReadRaid(db,now)->observed==raid->observed&&R::ReadFractals(db,now)->observed==fractals->observed);
+        auto candidate=*raid;candidate.embedded=false;candidate.revision=10;candidate.observed=now;
+        candidate.anchorUtc=now-now%86400;candidate.anchorObserved=candidate.anchorUtc+60;
+        candidate.anchorSet=3;
+        std::vector<std::string> members;for(const auto& c:candidate.names)members.push_back(c[3]);
+        {DB::Transaction tx(db);assert(!R::MergeRaid(db,candidate,Q::Qualification::Complete,now,{"Wrong"}));
+         assert(R::MergeRaid(db,candidate,Q::Qualification::Complete,now,members));tx.Commit();}
+        auto stored=R::ReadRaid(db,now);assert(stored&&stored->anchorSet==3);
+        R::Publish(*stored,*fractals);
+        {R::ReadScope held;assert(ClearsRotation::BountySet(candidate.anchorUtc)==3);
+         R::Publish(baseline.raid,baseline.fractals);
+         assert(ClearsRotation::BountySet(candidate.anchorUtc)==3);}
+        {R::ReadScope held;assert(ClearsRotation::BountySet(ClearsRotation::kAnchorUtc)==1);}
+        auto gated=*fractals;gated.embedded=false;gated.observed=now;gated.dailyRevision=1;gated.recommendedRevision=2;gated.scalesRevision=3;
+        {DB::Transaction tx(db);assert(!R::MergeFractals(db,gated,Q::Qualification::Complete,now));tx.Commit();}
+    }
+
     {
         namespace V=AlterEgo::VaultObjectiveFacts;
         namespace Q=AlterEgo::WikiAcquisition;

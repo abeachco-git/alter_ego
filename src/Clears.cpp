@@ -1257,6 +1257,7 @@ static const char* FractalNameForScale(int scale) {
 
 // Helper: strip fractal achievement name to short form
 static std::string ShortenFractalName(const std::string& name) {
+    AlterEgo::WikiRotations::ReadScope rotation;
     // "Daily Recommended Fractal—Swampland" → "Swampland"
     auto pos = name.find("Fractal");
     if (pos != std::string::npos && pos + 7 < name.size()) {
@@ -2528,7 +2529,7 @@ static void RenderForecastGroup(const char* id,const std::string& label,bool* ex
 static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
     RenderForecastGroup("fractal_forecast",label,expanded,[&](float pad){
     std::vector<ForecastTile> daily,rec;
-    for(const char* name:set.dailies){
+    for(const auto& name:set.dailies){
         ForecastTile tile{name,"",FractalScales::DailyTooltip(name)+"\nUnverified forecast",{}};
         for(int value:FractalScales::AllScales(name))tile.chips.push_back(std::to_string(value));
         if(tile.chips.empty())tile.chips.push_back("?");
@@ -2588,6 +2589,11 @@ static std::string UpcomingBountyLabel(const std::string& encounter,
                                        bool dailyProgressVerified,
                                        bool* dailyCompletedToday = nullptr) {
     if (dailyCompletedToday) *dailyCompletedToday = false;
+    if(dailyProgressVerified){
+        std::vector<std::string> names;for(const auto& entry:daily)names.push_back(entry.name);
+        const int matched=ClearsRotation::FindDailyBountySet(names);
+        if(matched<0||matched!=ClearsRotation::BountySet(utcNow))return "";
+    }
     const std::string date = ClearsRotation::NextBountyDate(
         encounter, utcNow, weeklyEndUtc);
     if (date.empty()) return "";
@@ -3052,6 +3058,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
 }
 
 static void RenderClearsShared(bool showVault) {
+    AlterEgo::WikiRotations::ReadScope rotation;
     auto now = std::chrono::system_clock::now();
 
     auto dailyReset  = CalcLastDailyReset(now);
