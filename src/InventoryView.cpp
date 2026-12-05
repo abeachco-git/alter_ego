@@ -226,7 +226,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto previousQuery=query;
     const int focusSearch=inventoryView.searchFocusFrames;
     if(focusSearch>0)--inventoryView.searchFocusFrames;
-    UI::SearchToolbar("native_inventory","Search items, currencies or ID",query,
+    UI::SearchToolbar("native_inventory","Search items, currencies, ID or link",query,
         [&]{
             UI::FilterChips c;
             for(const auto& [ref,selection]:characterFilter)
@@ -266,9 +266,10 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();freshness=minQuantity=transfer=0;},nullptr,nullptr,focusSearch);
     // Preserve typed selection while it still matches the rebuilt projection.
     if(query!=previousQuery)inventoryView.groupRevealPending=false;
-    auto tokens=Skinventory::Search::Words(query);
+    const auto catalogLink=AlterEgo::Search::ParseCatalogLink(query);
+    auto tokens=catalogLink.active?std::vector<std::string>{}:Skinventory::Search::Words(query);
     // Explicit Find in Inventory inventoryView.navigation can reveal even an unusually short ID.
-    const bool canSearch=Skinventory::Search::HasMinimumQuery(tokens)||
+    const bool canSearch=catalogLink.active||Skinventory::Search::HasMinimumQuery(tokens)||
         (nav.item!=0&&query==std::to_string(nav.item));
     const auto selectedCharacters=ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     const bool canBrowse=CanBrowseItems(selectedCharacters.restricted,!scope.empty(),
@@ -289,13 +290,13 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     static uint64_t projectionRevision=0,lastVisit=0;
     const int64_t freshnessBucket=(freshness||transfer)?Now()/10:0;
     if(lastVisit!=visit||previous!=v||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
-        binding,rarity,type,selectedCharacters,freshness,minQuantity,transfer,freshnessBucket)){
+        binding,rarity,type,selectedCharacters,freshness,minQuantity,transfer,freshnessBucket,catalogLink)){
         // Keep the previous publication alive until its borrowed results are replaced.
         auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
             tokens,freshness,minQuantity,transfer!=0,showResults,physical,allowed,
-            [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh);
+            [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink);
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
-            freshness,minQuantity,transfer,freshnessBucket};
+            freshness,minQuantity,transfer,freshnessBucket,catalogLink};
         groups=std::move(next);previous=v;lastVisit=visit;++projectionRevision;
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
@@ -333,7 +334,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     static uint64_t visibleRevision=0;
     static std::set<std::string> visibleExpansion;
     static bool visibleForced=false;
-    const bool forceExpand=!tokens.empty();
+    const bool forceExpand=catalogLink.active||!tokens.empty();
     if(grouped){
         if(candidateProjection!=projectionRevision){
             candidateProjection=projectionRevision;candidateCharacters.clear();
@@ -380,7 +381,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto path=GuildGroupPath(id);
                 if(g==v->inventory.guilds.end())continue;
                 guildLabels[path.account]="Guild Bank / "+GuildLabel(g->second);
-                if(physical||(tokens.empty()&&binding.empty()&&rarity.empty()&&type.empty()&&!freshness&&!minQuantity))
+                if(physical||(!catalogLink.active&&tokens.empty()&&binding.empty()&&rarity.empty()&&type.empty()&&!freshness&&!minQuantity))
                     buckets.try_emplace(path);
             }
             for(const auto& [key,label]:guildLabels){accountOrder.emplace(key,accountOrder.size());accountLabels[key]=label;}
@@ -545,7 +546,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(guild)for(const auto* row:group.guildLocations)if(row->slot.account==guildRow->id)matches.insert(row);
             if(path.storage=="Wallet")for(const auto* w:group.balances)if(w->account==path.account)matchingWallet.insert(w);
         }
-        const bool filtering=!tokens.empty()||!binding.empty()||!rarity.empty()||!type.empty()||freshness||minQuantity||transfer;
+        const bool filtering=catalogLink.active||!tokens.empty()||!binding.empty()||!rarity.empty()||!type.empty()||freshness||minQuantity||transfer;
         ImGui::PushID(nav.group.c_str());
         if(path.storage=="Wallet"){
             std::vector<const WalletRow*> visible;

@@ -302,6 +302,39 @@ bool ChatLink::DecodeItem(const std::string& link, DecodedItemLink& out) {
     return true;
 }
 
+bool ChatLink::DecodeCatalogIdentity(const std::string& link,ChatLinkType& type,uint32_t& id){
+    type=static_cast<ChatLinkType>(0);id=0;
+    if(link.size()<4||link.size()>4100||link.compare(0,2,"[&")!=0||
+        link.find(']')!=link.size()-1)return false;
+    std::string payload;
+    if(!ExtractPayload(link,payload))return false;
+    const auto bytes=Base64Decode(payload);
+    if(bytes.empty())return false;
+    // Reject noncanonical padding bits while retaining valid unpadded links.
+    auto canonical=Base64Encode(bytes.data(),bytes.size());
+    auto unpadded=canonical;while(!unpadded.empty()&&unpadded.back()=='=')unpadded.pop_back();
+    if(payload!=canonical&&payload!=unpadded)return false;
+    uint32_t candidate=0;
+    if(bytes[0]==LINK_SKIN){
+        if(bytes.size()!=5||bytes[4]!=0)return false;
+        candidate=ReadU24LE(&bytes[1]);
+    }else if(bytes[0]==LINK_ITEM){
+        if(bytes.size()<6||bytes[1]==0)return false;
+        const auto flags=bytes[5];
+        // Only layouts supported by the existing item decoder are qualified.
+        if(flags&~(ITEM_FLAG_SKINNED|ITEM_FLAG_UPGRADE1|ITEM_FLAG_UPGRADE2))return false;
+        size_t expected=6;
+        for(auto flag:{ITEM_FLAG_SKINNED,ITEM_FLAG_UPGRADE1,ITEM_FLAG_UPGRADE2})
+            if(flags&flag)expected+=4;
+        if(bytes.size()!=expected)return false;
+        DecodedItemLink item{};
+        if(!DecodeItem(link,item))return false;
+        candidate=item.item_id;
+    }else return false;
+    if(!EntityIdValid(candidate))return false;
+    type=static_cast<ChatLinkType>(bytes[0]);id=candidate;return true;
+}
+
 // --- Build template decoding ---
 
 bool ChatLink::DecodeBuild(const std::string& link, DecodedBuildLink& out) {

@@ -81,6 +81,21 @@ int case_skin_search(int, char**) {
  lines.clear();B::Flatten(roots,expansion,false,lines);assert(lines.size()==8);
  const auto match=FilterSkins(rows,owned,{},Search::Words("4"),true,true,true,true);
  const auto matchingGroups=B::BuildGroups(rows,match);
+ const auto skinLink=AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_SKIN,4);
+ for(int mode:{B::List,B::Groups,B::Grid}){
+     const auto prepared=B::Prepare(mode,skinLink,false,0);
+     assert(prepared.show&&prepared.HasQuery()&&prepared.words.empty());
+     const auto exact=FilterSkins(rows,owned,{},prepared.words,true,true,true,true,prepared.link);
+     assert(exact.displayed.size()==1&&exact.displayed.front().first==4);
+     const auto wrong=B::Prepare(mode,AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,4),false,0);
+     assert(FilterSkins(rows,owned,{},wrong.words,true,true,true,true,wrong.link).displayed.empty());
+     const auto malformed=B::Prepare(mode,"[&?",false,0);
+     assert(malformed.show&&malformed.HasQuery());
+     assert(FilterSkins(rows,owned,{},malformed.words,true,true,true,true,malformed.link).displayed.empty());
+     SkinFilters armorOnly;armorOnly.category={"Armor"};
+     assert(FilterSkins(rows,owned,armorOnly,prepared.words,true,true,true,true,prepared.link).displayed.empty());
+     assert(FilterSkins(rows,owned,{},prepared.words,true,true,false,true,prepared.link).displayed.empty());
+ }
  assert(match.displayed.size()==1&&match.displayed.front().first==4&&matchingGroups.size()==1&&matchingGroups[0].label=="Weapons");
  // A fractional font size must not introduce cumulative clipper/cursor drift.
  assert(AlterEgo::UI::CatalogRowPitch(13.f)==22.f);

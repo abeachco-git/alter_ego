@@ -1,6 +1,7 @@
 #pragma once
 #include "NativeInventoryStore.h"
 #include "InventoryGroupCore.h"
+#include "CatalogLinkSearch.h"
 namespace AlterEgo::NativeInventory {
 // Typed cache inputs for the existing filtered aggregate. Compare the resolved
 // selection, not its persistence encoding; unresolved restrictions remain distinct
@@ -14,10 +15,12 @@ struct InventorySearchKey {
     CharacterFilter characters;
     int freshness=0,minQuantity=0,transfer=0;
     int64_t freshnessBucket=0;
+    Search::CatalogLink link;
     bool Matches(bool show,bool phys,const std::string& acct,const std::vector<std::string>& words,
         const std::string& storage,const std::set<std::string>& bindings,const std::set<std::string>& rarities,
         const std::set<std::string>& types,const CharacterFilter& selected,int fresh,int quantity,int transferable,
-        int64_t bucket)const{
+        int64_t bucket,const Search::CatalogLink& catalogLink={})const{
+        if(link!=catalogLink)return false;
         if(std::tie(showResults,physical,account,tokens,scope,binding,rarity,type,freshness,minQuantity,transfer,freshnessBucket)!=
            std::tie(show,phys,acct,words,storage,bindings,rarities,types,fresh,quantity,transferable,bucket))return false;
         if(characters.restricted!=selected.restricted||characters.addresses.size()!=selected.addresses.size())return false;
@@ -43,7 +46,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
     const std::set<std::string>& accessibleGuilds,const CharacterFilter& selectedCharacters,
     const std::string& scope,const std::set<std::string>& binding,const std::set<std::string>& rarity,
     const std::set<std::string>& type,const std::vector<std::string>& tokens,int freshness,int minQuantity,
-    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh){
+    bool transfer,bool showResults,bool physical,Allowed allowed,ItemFresh itemFresh,GuildFreshFn guildFresh,WalletFresh walletFresh,const Search::CatalogLink& link={}){
     std::vector<InventorySearchGroup> groups;
     const auto facet=[](const auto& values,const std::string& value){return values.empty()||values.count(value)!=0;};
     const auto currencyName=InventoryCurrencyName;
@@ -53,7 +56,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         const auto itemMatches=[&](const Row& row){
             const auto& s=row.slot;
             return MatchesStorageView(scope,{},s.scope,s.character)&&facet(binding,BindingName(s.binding))&&
-                facet(rarity,row.rarity)&&facet(type,row.type)&&Match(row.name,s.id,tokens);
+                facet(rarity,row.rarity)&&facet(type,row.type)&&link.Matches(LINK_ITEM,s.id)&&Match(row.name,s.id,tokens);
         };
         const auto freshnessMatches=[&](bool fresh){return (freshness!=1||fresh)&&(freshness!=2||!fresh);};
         const auto addItem=[&](const Row& row,bool shared){
@@ -82,7 +85,7 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
             if(g==projection.guilds.end()||!freshnessMatches(guildFresh(g->second)))continue;
             for(const auto& row:g->second.rows)if(itemMatches(row))addItem(row,true);
         }
-        if(showResults&&walletEligible)for(const auto& w:projection.wallet){
+        if(showResults&&walletEligible&&!link.active)for(const auto& w:projection.wallet){
             if(!allowed(w.account)||!WalletMatchesBalance(w.value,walletFresh(w),freshness,physical)||!Match(currencyName(w),w.id,tokens))continue;
             const SearchIdentity key{true,w.id};
             auto it=index.find(key);

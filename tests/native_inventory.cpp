@@ -37,7 +37,7 @@ int case_native_inventory(int,char**){
         const auto matches=[&](const InventorySearchKey& current){
             return key.Matches(current.showResults,current.physical,current.account,current.tokens,current.scope,
                 current.binding,current.rarity,current.type,current.characters,current.freshness,current.minQuantity,
-                current.transfer,current.freshnessBucket);
+                current.transfer,current.freshnessBucket,current.link);
         };
         assert(matches(key));
         auto changed=key;changed.showResults=true;assert(!matches(changed));
@@ -45,6 +45,9 @@ int case_native_inventory(int,char**){
         changed=key;changed.account="A";assert(!matches(changed));
         changed=key;changed.tokens={"42"};assert(!matches(changed));
         changed=key;changed.scope="Bank";assert(!matches(changed));
+        changed=key;changed.link=AlterEgo::Search::ParseCatalogLink(AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,42));assert(!matches(changed));
+        key=changed;assert(matches(changed));changed.link=AlterEgo::Search::ParseCatalogLink(AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_SKIN,42));assert(!matches(changed));
+        key={};
         changed=key;changed.binding={"Unbound"};assert(!matches(changed));
         changed=key;changed.rarity={"Rare"};assert(!matches(changed));
         changed=key;changed.type={"Currency"};assert(!matches(changed));
@@ -117,6 +120,20 @@ int case_native_inventory(int,char**){
         const auto all=search({},"",0,false,{"a","b"});
         assert(all.size()==2&&!all[0].currency&&all[0].count==2&&all[0].shared==5&&all[0].guildLocations.size()==1);
         assert(all[1].currency&&all[1].count==9&&all[1].shared==0);
+        const auto linked=[&](const std::string& query,bool physical,const std::string& scope=""){
+            return SearchInventory(p,VerifiedGuildIds(p,{"a"}),{},scope,{},{},{},{},0,0,false,
+                true,physical,[](const std::string& account){return account=="a";},
+                [](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;},
+                AlterEgo::Search::ParseCatalogLink(query));
+        };
+        const auto itemLink=AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,42,55,67,89);
+        for(bool physical:{false,true}){
+            const auto exact=linked(itemLink,physical);
+            assert(exact.size()==1&&!exact[0].currency&&exact[0].id==42&&exact[0].count==2&&exact[0].shared==5);
+            assert(linked(itemLink,physical,"Wallet").empty());
+            assert(linked(AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_SKIN,42),physical).empty());
+            assert(linked("[&???]",physical).empty());
+        }
         const auto shared=search({},"Guild bank",0,false,{"a"});
         assert(shared.size()==1&&shared[0].count==0&&shared[0].shared==5);
         const auto minimum=search({},"",3,false,{"a"});

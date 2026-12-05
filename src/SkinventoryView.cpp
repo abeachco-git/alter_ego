@@ -94,7 +94,9 @@ static void DrawSkinFilters(Skinventory::SkinFilters& filters,const SkinBrowserD
 void RevealSkinInBrowser(SkinventoryViewState& state,uint32_t id) {
     const auto skin=Skinventory::SkinCache::GetSkin(id);
     if(skin && !state.browserFilters.Matches(*skin)) state.browserFilters={};
-    if(skin&&!Skinventory::Search::MatchesId(skin->name,skin->id,Skinventory::Search::Words(state.search)))state.search[0]='\0';
+    const auto link=Skinventory::Search::ParseCatalogLink(state.search);
+    if(skin&&(link.active?!link.Matches(AlterEgo::LINK_SKIN,id):
+        !Skinventory::Search::MatchesId(skin->name,skin->id,Skinventory::Search::Words(state.search))))state.search[0]='\0';
     if(Skinventory::OwnedSkins::HasData()) {
         const bool owned=Skinventory::OwnedSkins::IsOwned(id);
         if((owned&&!state.showOwned)||(!owned&&!state.showUnowned))state.showOwned=state.showUnowned=true;
@@ -160,7 +162,7 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
     const auto& data=GetSkinBrowserData();
     const bool hasOwnerData=data.hasOwnership;
     const auto changed=[&runtime] {runtime.saveSession();};
-    AlterEgo::UI::SearchToolbar("skin_browser","Search all skins...",state.search,
+    AlterEgo::UI::SearchToolbar("skin_browser","Search skins, ID or link...",state.search,
         [&] {
             auto chips=SkinFilterChips(state.browserFilters,changed);
             if(hasOwnerData&&state.showOwned!=state.showUnowned)
@@ -187,23 +189,24 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
     static int previousMode=-1;
     static bool previousShow=false;
     static std::vector<std::string> previousWords;
+    static Skinventory::Search::CatalogLink previousLink;
     static Skinventory::FilterResult result;
     static Skinventory::SkinFilters previous;
     static uint64_t catalog=uint64_t(-1),owner=uint64_t(-1);
     static bool has=false,showOwned=true,showUnowned=true;
     static std::string query;
-    const std::string current=Skinventory::Search::Lower(state.search);
+    const std::string current=state.search;
     static uint64_t lastVisit=0;
     const auto prepared=Browser::Prepare(state.viewMode,current,
         Browser::HasFilter(state.browserFilters,hasOwnerData,state.showOwned,state.showUnowned),state.selectedId);
     const bool projectionChanged=lastVisit!=visit||catalog!=data.catalog||owner!=data.ownership||has!=hasOwnerData||
         previous!=state.browserFilters||query!=current||showOwned!=state.showOwned||showUnowned!=state.showUnowned||
-        previousMode!=state.viewMode||previousShow!=prepared.show||previousWords!=prepared.words;
+        previousMode!=state.viewMode||previousShow!=prepared.show||previousWords!=prepared.words||previousLink!=prepared.link;
     if(projectionChanged) {
-        previousMode=state.viewMode;previousShow=prepared.show;previousWords=prepared.words;
+        previousMode=state.viewMode;previousShow=prepared.show;previousWords=prepared.words;previousLink=prepared.link;
         lastVisit=visit;catalog=data.catalog;owner=data.ownership;has=hasOwnerData;previous=state.browserFilters;query=current;
         showOwned=state.showOwned;showUnowned=state.showUnowned;
-        result=Skinventory::FilterSkins(data.rows,data.owned,previous,prepared.words,has,showOwned,showUnowned,true);
+        result=Skinventory::FilterSkins(data.rows,data.owned,previous,prepared.words,has,showOwned,showUnowned,true,prepared.link);
         displaySkins.clear();
         if(prepared.show){
             displaySkins.reserve(result.displayed.size());
@@ -310,7 +313,7 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
                 // Dummy here would add spacing not represented in the clipper.
         });
     } else if(state.viewMode==Browser::Groups) {
-        const bool forceExpand=!prepared.words.empty();
+        const bool forceExpand=prepared.HasQuery();
         bool revealChanged=false;
         size_t revealIndex=displaySkins.size();
         if(state.scrollToSkin){

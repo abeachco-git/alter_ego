@@ -13,9 +13,13 @@ inline bool HasFilter(const SkinFilters& f,bool ownershipKnown,bool showOwned,bo
 struct Query {
     std::vector<std::string> words;
     bool show=true,shortQuery=false;
+    Search::CatalogLink link;
+    bool HasQuery()const{return link.active||!words.empty();}
 };
 inline Query Prepare(int mode,const std::string& text,bool filtered,uint32_t selected){
-    Query q;q.words=Search::Words(text);
+    Query q;q.link=Search::ParseCatalogLink(text);
+    if(q.link.active)return q;
+    q.words=Search::Words(text);
     const bool exactReveal=selected&&q.words.size()==1&&q.words.front()==std::to_string(selected);
     const bool valid=Search::HasMinimumQuery(q.words)||exactReveal;
     q.show=mode!=List||filtered||valid;
