@@ -117,7 +117,10 @@ static void RenderSkinContextMenu(const SkinventoryViewRuntime& runtime,const Sk
         CopyEntityChatLink(AlterEgo::LINK_SKIN,skin.id);
         if(NativePreviewMenuAction(runtime.canPreview()))
             runtime.preview(AlterEgo::ChatLink::EncodeSkin(skin.id));
-        ReferenceWikiSearchAction(skin.name);
+        if(MenuAction("Search Wiki",MenuIcon::Link)){
+            const auto link=Skinventory::WikiImage::GetPreviewLinks(skin.id,skin.name).wikiUrl;
+            if(!link.empty())ShellExecuteA(NULL,"open",link.c_str(),NULL,NULL,SW_SHOWNORMAL);
+        }
     }
     if(priced){
         const auto name=Skinventory::Commerce::GetItemName(priced);
@@ -523,7 +526,7 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
     }
     ImGui::EndGroup();
     if(ImGui::BeginPopupContextItem("##preview_actions")){
-        if(AlterEgo::UI::MenuAction("Refresh Preview",AlterEgo::UI::MenuIcon::Regenerate,!WikiImage::IsLoading(state.selectedId)))
+        if(AlterEgo::UI::MenuAction("Refresh Preview",AlterEgo::UI::MenuIcon::Regenerate,!WikiImage::IsLoading(state.selectedId)&&WikiImage::ManualRetryRemaining(state.selectedId)==0))
             WikiImage::RequestImage(state.selectedId,skin.name,skin.weight_class,true);
         ImGui::Separator();
         const auto links=WikiImage::GetPreviewLinks(state.selectedId,skin.name);
@@ -537,10 +540,21 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
 
     // Action buttons
     ImGui::Separator();
+    const auto remaining=WikiImage::ManualRetryRemaining(state.selectedId);
+    const bool loading=WikiImage::IsLoading(state.selectedId);
+    if(!wikiTex||!wikiTex->Resource){
+        ImGui::BeginDisabled(loading||remaining>0);
+        if(RenderActionButton("Try again now"))
+            WikiImage::RequestImage(state.selectedId,skin.name,skin.weight_class,true);
+        ImGui::EndDisabled();
+        if(remaining>0){
+            ImGui::SameLine();
+            ImGui::TextDisabled("Available in %lld:%02lld",static_cast<long long>(remaining/60),static_cast<long long>(remaining%60));
+        }
+    }
     if (RenderActionButton("Open Wiki Page")) {
-        std::string wikiUrl = "https://wiki.guildwars2.com/wiki/" + skin.name;
-        std::replace(wikiUrl.begin(), wikiUrl.end(), ' ', '_');
-        ShellExecuteA(NULL, "open", wikiUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
+        const auto wikiUrl=WikiImage::GetPreviewLinks(state.selectedId,skin.name).wikiUrl;
+        if(!wikiUrl.empty())ShellExecuteA(NULL, "open", wikiUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
     }
 
     ImGui::EndChild();

@@ -169,7 +169,28 @@ inline std::vector<std::string> RankedFiles(const Json& j,const std::string& ski
 inline std::string BestFile(const Json& j,const std::string& skinName){
     auto files=RankedFiles(j,skinName);return files.empty()?std::string{}:files.front();
 }
-inline constexpr int SelectionVersion=3;
+// Semantic MediaWiki uses typed game IDs; never accept a name-only search hit.
+inline std::vector<std::string> SemanticTitles(const Json& j,size_t limit){
+    if(!j.is_object()||j.contains("error")||j.contains("warnings"))throw std::runtime_error("Invalid Wiki identity response");
+    const auto& results=j.at("query").at("results");
+    if(results.is_array()&&results.empty())return {};
+    if(!results.is_object()||results.size()>limit)throw std::runtime_error("Invalid Wiki identity results");
+    std::vector<std::string> out;
+    for(const auto& entry:results){
+        const auto title=entry.at("fulltext").get<std::string>();
+        if(entry.at("namespace").get<int>()!=0||!PlainTitle(title))throw std::runtime_error("Invalid Wiki identity title");
+        if(std::find(out.begin(),out.end(),title)==out.end())out.push_back(title);
+    }
+    std::sort(out.begin(),out.end());return out;
+}
+inline std::string SkinIdentityQuery(uint32_t id){
+    return "[[:+]] [[Has game id::"+std::to_string(id)+"]] [[Has context::Skin]]|limit=5";
+}
+inline std::string AssociatedItemQuery(const std::string& page){
+    if(!PlainTitle(page))throw std::runtime_error("Invalid Wiki skin title");
+    return "[[Has skin::"+page+"]] [[Has context::Item]]|limit=8";
+}
+inline constexpr int SelectionVersion=4;
 struct Source {
     std::string file,url,page,revision;
     int64_t verified=0;
