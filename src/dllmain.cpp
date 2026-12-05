@@ -1250,6 +1250,9 @@ bool SaveSession() {
     j["skin_show_owned"] = g_SkinView.showOwned;
     j["skin_show_unowned"] = g_SkinView.showUnowned;
     j["skin_view_mode"] = g_SkinView.viewMode;
+    // Retain as a bounded session extension so older builds can still read
+    // the session; no storage-schema or typed registry revision is needed.
+    j["skin_expanded_groups"] = g_SkinView.expandedGroups;
 
     return SavePreferenceFile(path,j);
 }
@@ -1328,7 +1331,13 @@ static void LoadSession() {
         if (j.contains("skin_selected_id")) g_SkinView.selectedId = j["skin_selected_id"].get<uint32_t>();
         if (j.contains("skin_show_owned")) g_SkinView.showOwned = j["skin_show_owned"].get<bool>();
         if (j.contains("skin_show_unowned")) g_SkinView.showUnowned = j["skin_show_unowned"].get<bool>();
-        if (j.contains("skin_view_mode")) g_SkinView.viewMode = j["skin_view_mode"].get<int>();
+        if (j.contains("skin_view_mode")) g_SkinView.viewMode = Skinventory::Browser::NormalizeMode(j["skin_view_mode"].get<int>());
+        if(j.contains("skin_expanded_groups")&&j["skin_expanded_groups"].is_array()&&j["skin_expanded_groups"].size()<=4096){
+            try{
+                const auto keys=j["skin_expanded_groups"].get<std::set<std::string>>();
+                for(const auto& key:keys)if(!key.empty()&&key.size()<=1024)g_SkinView.expandedGroups.insert(key);
+            }catch(...){}
+        }
     } catch (...) {}
 }
 
@@ -3977,14 +3986,14 @@ static void RestoreNavigation(const NavigationSnapshot& s){
 
         case 2:g_SkinView.selectedId=s.record;
             if(s.sub==0){
-                g_SkinView.browserFilters=s.skins;g_SkinView.showOwned=s.first;g_SkinView.showUnowned=s.other;g_SkinView.viewMode=s.view;
+                g_SkinView.browserFilters=s.skins;g_SkinView.showOwned=s.first;g_SkinView.showUnowned=s.other;g_SkinView.viewMode=Skinventory::Browser::NormalizeMode(s.view);
                 snprintf(g_SkinView.search,sizeof(g_SkinView.search),"%s",s.search.c_str());
             }else{
                 g_SkinView.shopQuery=s.search;g_SkinView.shopFilters=s.skins;
                 g_SkinView.shopSource=s.category;g_SkinView.shopMaxGold=s.sort;
                 g_SkinView.shopFilterDirty=true;
             }
-            g_SkinView.scrollToSkin=false;break;
+            g_SkinView.scrollToSkin=s.sub==0&&s.record!=0;break;
         case 4:{
             const bool changed=g_AchView.selectedCatId!=s.record;
             g_AchView.selectedCatId=s.record;g_AchView.selectedGroupId=s.id;g_NavAchievementId=s.achievement;

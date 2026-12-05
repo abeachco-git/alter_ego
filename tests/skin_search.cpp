@@ -3,6 +3,7 @@
 #include "../src/WikiArtworkCore.h"
 #include "../src/WikiFreshness.h"
 #include "../src/SkinFilters.h"
+#include "../src/SkinBrowserCore.h"
 #include "../src/SplitPanelCore.h"
 #include "../src/CatalogRowCore.h"
 #include "../src/LibraryModeFilter.h"
@@ -51,6 +52,36 @@ int case_skin_search(int, char**) {
  filters.weapon={"Short Bow"};assert(filters.Matches(bow)&&!filters.Matches(heavy));
  filters.weight={"Heavy"};assert(filters.Matches(bow)&&filters.Matches(heavy)&&!filters.Matches(light));
  filters.category={"Armor"};filters.Prune();assert(filters.weapon.empty());
+ // Browser presentation: existing encodings, new default, search admission,
+ // direct reveal, filtered groups and temporary search expansion.
+ namespace B=Skinventory::Browser;
+ assert(B::NormalizeMode(0)==B::List&&B::NormalizeMode(1)==B::Grid&&B::NormalizeMode(2)==B::Groups&&B::NormalizeMode(-1)==B::Groups);
+ assert(!B::Prepare(B::List,"",false,0).show);
+ assert(!B::Prepare(B::List,"ab",false,0).show);
+ assert(B::Prepare(B::List,"a b c",false,0).show);
+ assert(B::Prepare(B::List,"ab",true,0).show&&B::Prepare(B::List,"ab",true,0).words.empty());
+ assert(B::Prepare(B::Groups,"",false,0).show&&B::Prepare(B::Groups,"ab",false,0).words.empty());
+ assert(B::Prepare(B::Grid,"ab",false,0).show&&!B::Prepare(B::Grid,"ab",false,0).words.empty());
+ assert(B::Prepare(B::List,"1",false,1).show&&!B::Prepare(B::List,"1",false,0).show);
+ assert(!B::HasFilter({},false,false,true)&&B::HasFilter({},true,false,true));
+ assert(B::HasFilter(filters,false,true,true));
+ SkinInfo back=heavy;back.id=6;back.type="Back";back.subtype="Back";back.name="Back skin";
+ SkinInfo gather=heavy;gather.id=7;gather.type="Gathering";gather.subtype="Logging";gather.name="Axe skin";
+ rows.push_back(back);rows.push_back(gather);
+ auto all=FilterSkins(rows,owned,{}, {},true,true,true,true);
+ auto roots=B::BuildGroups(rows,all);
+ assert(roots.size()==4&&roots[0].label=="Armor"&&roots[1].label=="Weapons"&&roots[2].label=="Back"&&roots[3].label=="Gathering");
+ assert(roots[0].count.total==3&&roots[0].count.owned==1&&roots[0].children.size()==1);
+ assert(roots[0].children[0].label=="Helm"&&roots[1].children[0].label=="Short Bow");
+ assert(roots[2].children.empty()&&roots[2].leaves.size()==1&&roots[3].children[0].label=="Logging Axe");
+ std::set<std::string> expansion;std::vector<B::Line> lines;
+ B::Flatten(roots,expansion,false,lines);assert(lines.size()==4);
+ lines.clear();B::Flatten(roots,expansion,true,lines);assert(lines.size()==13&&expansion.empty());
+ assert(B::Reveal(roots,0,expansion)&&expansion.size()==2);
+ lines.clear();B::Flatten(roots,expansion,false,lines);assert(lines.size()==8);
+ const auto match=FilterSkins(rows,owned,{},Search::Words("4"),true,true,true,true);
+ const auto matchingGroups=B::BuildGroups(rows,match);
+ assert(match.displayed.size()==1&&match.displayed.front().first==4&&matchingGroups.size()==1&&matchingGroups[0].label=="Weapons");
  // A fractional font size must not introduce cumulative clipper/cursor drift.
  assert(AlterEgo::UI::CatalogRowPitch(13.f)==22.f);
  assert(AlterEgo::UI::CatalogRowPitch(16.f)==22.f);

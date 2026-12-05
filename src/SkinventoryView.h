@@ -1,5 +1,5 @@
 #pragma once
-#include "SkinFilters.h"
+#include "SkinBrowserCore.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +24,8 @@ struct SkinventoryViewState {
     uint32_t selectedId=0;
     char search[256]="";
     bool showOwned=true, showUnowned=true;
-    int viewMode=0; // List, Grid
+    int viewMode=Skinventory::Browser::Groups;
+    std::set<std::string> expandedGroups;
     std::vector<ShopEntry> shopList;
     std::atomic<bool> shopListDirty{true};
     bool shopNeedsPrices=true, shopForcePrices=false;

@@ -41,14 +41,14 @@ struct FilterResult {
 };
 inline FilterResult FilterSkins(const std::vector<SkinInfo>& rows,const std::unordered_set<uint32_t>& owned,
                          const SkinFilters& filters,const std::vector<std::string>& words,
-                         bool hasOwnership,bool showOwned,bool showUnowned) {
+                         bool hasOwnership,bool showOwned,bool showUnowned,bool searchIds=false) {
     FilterResult out;
     std::unordered_set<uint32_t> seen;
     for(const auto& s:rows) {
         if(!EligibleSkin(s)||!filters.Matches(s)||!seen.insert(s.id).second) continue;
         const bool have=hasOwnership&&owned.count(s.id)!=0;
         out.scope.Add(have);
-        if(!Search::Matches(s.name,words))continue;
+        if(!(searchIds?Search::MatchesId(s.name,s.id,words):Search::Matches(s.name,words)))continue;
         ++out.searchMatches;
         if(hasOwnership&&((have&&!showOwned)||(!have&&!showUnowned)))continue;
         out.displayed.emplace_back(s.id,have);

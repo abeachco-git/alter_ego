@@ -94,11 +94,17 @@ static void DrawSkinFilters(Skinventory::SkinFilters& filters,const SkinBrowserD
 void RevealSkinInBrowser(SkinventoryViewState& state,uint32_t id) {
     const auto skin=Skinventory::SkinCache::GetSkin(id);
     if(skin && !state.browserFilters.Matches(*skin)) state.browserFilters={};
-    if(skin&&!Skinventory::Search::Matches(skin->name,Skinventory::Search::Words(state.search)))state.search[0]='\0';
+    if(skin&&!Skinventory::Search::MatchesId(skin->name,skin->id,Skinventory::Search::Words(state.search)))state.search[0]='\0';
     if(Skinventory::OwnedSkins::HasData()) {
         const bool owned=Skinventory::OwnedSkins::IsOwned(id);
         if((owned&&!state.showOwned)||(!owned&&!state.showUnowned))state.showOwned=state.showUnowned=true;
     }
+    // Direct navigation must remain visible in the search-first list.
+    if(state.viewMode==Skinventory::Browser::List&&
+        !Skinventory::Browser::Prepare(state.viewMode,state.search,
+            Skinventory::Browser::HasFilter(state.browserFilters,Skinventory::OwnedSkins::HasData(),
+                state.showOwned,state.showUnowned),id).show)
+        snprintf(state.search,sizeof(state.search),"%u",id);
 }
 // All Skinventory surfaces use this same menu, scoped to the actual row/skin.
 static void RenderSkinContextMenu(const SkinventoryViewRuntime& runtime,const Skinventory::SkinInfo& skin,uint32_t stockItem=0) {
@@ -172,7 +178,15 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
             } else ImGui::TextDisabled("Ownership data not loaded");
         },[&]{state.browserFilters={};state.showOwned=state.showUnowned=true;changed();});
     struct SkinDisplayEntry {uint32_t id;bool owned;};
+    namespace Browser=Skinventory::Browser;
     static std::vector<SkinDisplayEntry> displaySkins;
+    static std::vector<Browser::Node> roots;
+    static std::vector<Browser::Line> visibleLines;
+    static std::set<std::string> visibleExpansion;
+    static bool visibleForced=false;
+    static int previousMode=-1;
+    static bool previousShow=false;
+    static std::vector<std::string> previousWords;
     static Skinventory::FilterResult result;
     static Skinventory::SkinFilters previous;
     static uint64_t catalog=uint64_t(-1),owner=uint64_t(-1);
@@ -180,16 +194,30 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
     static std::string query;
     const std::string current=Skinventory::Search::Lower(state.search);
     static uint64_t lastVisit=0;
-    if(lastVisit!=visit||catalog!=data.catalog||owner!=data.ownership||has!=hasOwnerData||previous!=state.browserFilters||
-       query!=current||showOwned!=state.showOwned||showUnowned!=state.showUnowned) {
+    const auto prepared=Browser::Prepare(state.viewMode,current,
+        Browser::HasFilter(state.browserFilters,hasOwnerData,state.showOwned,state.showUnowned),state.selectedId);
+    const bool projectionChanged=lastVisit!=visit||catalog!=data.catalog||owner!=data.ownership||has!=hasOwnerData||
+        previous!=state.browserFilters||query!=current||showOwned!=state.showOwned||showUnowned!=state.showUnowned||
+        previousMode!=state.viewMode||previousShow!=prepared.show||previousWords!=prepared.words;
+    if(projectionChanged) {
+        previousMode=state.viewMode;previousShow=prepared.show;previousWords=prepared.words;
         lastVisit=visit;catalog=data.catalog;owner=data.ownership;has=hasOwnerData;previous=state.browserFilters;query=current;
         showOwned=state.showOwned;showUnowned=state.showUnowned;
-        result=Skinventory::FilterSkins(data.rows,data.owned,previous,Skinventory::Search::Words(query),has,showOwned,showUnowned);
-        displaySkins.clear();displaySkins.reserve(result.displayed.size());
-        for(const auto& e:result.displayed)displaySkins.push_back({e.first,e.second});
+        result=Skinventory::FilterSkins(data.rows,data.owned,previous,prepared.words,has,showOwned,showUnowned,true);
+        displaySkins.clear();
+        if(prepared.show){
+            displaySkins.reserve(result.displayed.size());
+            for(const auto& e:result.displayed)displaySkins.push_back({e.first,e.second});
+        }
+        visibleLines.clear();roots.clear();
+        if(state.viewMode==Browser::Groups)roots=Browser::BuildGroups(data.rows,result);
     }
     const int ownedCount=result.scope.owned,totalCount=result.scope.total;
-    ImGui::TextDisabled("%d matches / %d shown",result.searchMatches,(int)displaySkins.size());
+    if(!prepared.show)ImGui::TextWrapped("Enter at least 3 characters or select a filter to browse skins.");
+    else {
+        if(prepared.shortQuery)ImGui::TextDisabled("Enter 3 characters to narrow these results.");
+        ImGui::TextDisabled("%d matches / %d shown",result.searchMatches,(int)displaySkins.size());
+    }
     ImGui::Separator();
 
     bool showStatus = hasOwnerData;
@@ -203,7 +231,19 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
         Skinventory::WikiImage::RequestImage(skin.id,skin.name,skin.weight_class);
         Skinventory::Commerce::FetchPriceForSkin(skin.id); // Explicit selection; the owner coalesces with visible detail demand.
     };
-    if (state.viewMode == 1) {
+    // One compact-row renderer for List and Groups; preserve the existing
+    // click, hover, context-menu and selected-skin request semantics.
+    const float rowH=AlterEgo::UI::CatalogRowHeight();
+    const auto renderSkinRow=[&](int row,size_t index){
+        const auto& entry=displaySkins[index];auto skinOpt=Skinventory::SkinCache::GetSkin(entry.id);
+        if(!skinOpt){ImGui::Dummy(ImVec2(0,rowH));return;}
+        const auto& skin=*skinOpt;
+        ImGui::PushID((int)entry.id);
+        const auto hit=AlterEgo::UI::CatalogRow(row,state.selectedId==entry.id,AlterEgo::ArtworkRequest::SkinKey(entry.id),skin.icon_url,skin.name,skin.rarity,{},hasOwnerData&&!entry.owned,hasOwnerData?int(entry.owned):-1,[&]{RenderSkinEntityTooltip(skin.name,skin.rarity,hasOwnerData,entry.owned);});
+        RenderSkinContextMenu(runtime,skin);ImGui::PopID();
+        if(hit.clicked)selectSkin(skin);
+    };
+    if (state.viewMode == Browser::Grid) {
         // ===== Grid view =====
         const float tileSize = 36.0f;
         const float tileGap  = 3.0f;
@@ -269,23 +309,49 @@ static void RenderSkinList(SkinventoryViewState& state,const SkinventoryViewRunt
                 // The last tile already advances to the next line. An extra
                 // Dummy here would add spacing not represented in the clipper.
         });
+    } else if(state.viewMode==Browser::Groups) {
+        const bool forceExpand=!prepared.words.empty();
+        bool revealChanged=false;
+        size_t revealIndex=displaySkins.size();
+        if(state.scrollToSkin){
+            for(size_t i=0;i<displaySkins.size();++i)if(displaySkins[i].id==state.selectedId){revealIndex=i;break;}
+            if(revealIndex<displaySkins.size()&&!forceExpand)
+                revealChanged=Browser::Reveal(roots,revealIndex,state.expandedGroups);
+        }
+        if(projectionChanged||revealChanged||visibleExpansion!=state.expandedGroups||visibleForced!=forceExpand){
+            visibleExpansion=state.expandedGroups;visibleForced=forceExpand;
+            visibleLines.clear();Browser::Flatten(roots,visibleExpansion,forceExpand,visibleLines);
+        }
+        if(state.scrollToSkin&&revealIndex<displaySkins.size()){
+            for(size_t i=0;i<visibleLines.size();++i)if(visibleLines[i].isLeaf&&visibleLines[i].leaf==revealIndex){
+                AlterEgo::UI::CatalogScrollToRow(static_cast<int>(i),rowH);state.scrollToSkin=false;break;
+            }
+        }
+        bool expansionChanged=false;
+        AlterEgo::UI::CatalogRows(static_cast<int>(visibleLines.size()),[&](int row){
+            const auto& line=visibleLines[row];const auto& node=*line.node;
+            const float indent=static_cast<float>(line.depth)*14.f;
+            if(indent>0)ImGui::Indent(indent);
+            ImGui::PushID(node.key.c_str());
+            if(line.isLeaf)renderSkinRow(row,line.leaf);
+            else {
+                const bool open=AlterEgo::GroupBrowse::Expanded(state.expandedGroups,node.key,false,forceExpand);
+                const auto label=node.label+(hasOwnerData?" ("+std::to_string(node.count.owned)+"/"+std::to_string(node.count.total)+")":" ("+std::to_string(node.count.total)+")");
+                if(AlterEgo::UI::CatalogBranchRow(row,open,label)&&
+                    AlterEgo::GroupBrowse::Toggle(state.expandedGroups,node.key,forceExpand))expansionChanged=true;
+            }
+            ImGui::PopID();
+            if(indent>0)ImGui::Unindent(indent);
+        });
+        if(expansionChanged)runtime.saveSession();
     } else {
-        // ===== Compact list view =====
-        const float rowH=AlterEgo::UI::CatalogRowHeight();
+        // Compact list retains the same clipper and exact selection behavior.
         if(state.scrollToSkin){
             for(int i=0;i<(int)displaySkins.size();++i)if(displaySkins[i].id==state.selectedId){
                 AlterEgo::UI::CatalogScrollToRow(i,rowH);state.scrollToSkin=false;break;
             }
         }
-        AlterEgo::UI::CatalogRows(static_cast<int>(displaySkins.size()),[&](int row){
-            const auto& entry=displaySkins[row];auto skinOpt=Skinventory::SkinCache::GetSkin(entry.id);
-            if(!skinOpt){ImGui::Dummy(ImVec2(0,rowH));return;}
-            const auto& skin=*skinOpt;
-            ImGui::PushID((int)entry.id);
-            const auto hit=AlterEgo::UI::CatalogRow(row,state.selectedId==entry.id,AlterEgo::ArtworkRequest::SkinKey(entry.id),skin.icon_url,skin.name,skin.rarity,{},hasOwnerData&&!entry.owned,hasOwnerData?int(entry.owned):-1,[&]{RenderSkinEntityTooltip(skin.name,skin.rarity,hasOwnerData,entry.owned);});
-            RenderSkinContextMenu(runtime,skin);ImGui::PopID();
-            if(hit.clicked)selectSkin(skin);
-        });
+        AlterEgo::UI::CatalogRows(static_cast<int>(displaySkins.size()),[&](int row){renderSkinRow(row,static_cast<size_t>(row));});
     }
     ImGui::EndChild();
 
@@ -900,11 +966,22 @@ void RenderSkinventoryView(SkinventoryViewState& state,const SkinventoryViewRunt
         ImGui::SetNextWindowPos(browserMenu.anchor,ImGuiCond_Appearing);
         if(ImGui::BeginPopup("Browser menu##ae_skins")){
             const bool hovered=TabDropdownMenuHovered();
-            const bool chosen=ImGui::MenuItem("View as Grid",nullptr,state.viewMode==1);
-            if(chosen){
-                state.viewMode=state.viewMode==1?0:1;
-                runtime.saveSession();
-            }
+            namespace Browser=Skinventory::Browser;
+            bool chosen=false;
+            const auto choose=[&](const char* label,int mode){
+                if(ImGui::MenuItem(label,nullptr,state.viewMode==mode)){
+                    chosen=true;
+                    if(state.viewMode!=mode){
+                        state.viewMode=mode;
+                        state.scrollToSkin=state.selectedId!=0;
+                        runtime.saveSession();
+                    }
+                }
+            };
+            choose("View as Groups",Browser::Groups);
+            choose("View as List",Browser::List);
+            ImGui::Separator();
+            choose("View as Grid",Browser::Grid);
             FinishTabDropdown(browserMenu,chosen,hovered);
             ImGui::EndPopup();
         }
