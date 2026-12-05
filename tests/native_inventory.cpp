@@ -24,6 +24,7 @@
 #include "../src/RefreshStatusCore.h"
 #include "../src/RefreshEngine.h"
 #include "../src/CommercePriceCore.h"
+#include "../src/AcquisitionQuery.h"
 #include "../src/AchievementCatalogCache.h"
 #include "../src/AchievementDefinitionOwner.h"
 #include <cassert>
@@ -32,6 +33,61 @@
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
+    {
+        namespace A=AlterEgo::Acquisition;
+        TestSupport::ScratchDirectory fixture("ae-acquisition-query");
+        const auto root=fixture.dir.string();
+        const auto path=Storage::Paths(root).PublicCache();
+        assert(!A::ReadCached(root,4256));
+        std::filesystem::create_directories(path.parent_path());
+        Cache::PublicCacheConnection db(path.string(),Database::Connection::OpenMode::Create);
+        // Facts, not whole-record readiness. Include known incomplete and
+        // account-bound items, deterministic unlocks, and overlapping IDs.
+        db.Exec(R"SQL(
+INSERT INTO reference_items(id,name,type,default_skin,complete) VALUES
+(101,'Sword A','Weapon',4256,1),(102,'Sword B','Weapon',4256,0),
+(103,'Other sword','Weapon',4257,1),(104,'','Weapon',4256,0),
+(105,'Unlock','Consumable',0,1),(106,'Random','Consumable',0,1),
+(107,'Malformed','Consumable',0,1),(108,'Other unlock','Consumable',0,1),
+(109,'Wrong type','Weapon',0,1),(110,'Two facts','Consumable',4256,0);
+UPDATE reference_items SET details='{"type":"Unlock","skins":[4256,4256]}' WHERE id IN (105,109,110);
+UPDATE reference_items SET details='{"type":"RandomUnlock","skins":[4256]}' WHERE id=106;
+UPDATE reference_items SET details='{"type":42,"skins":[4256]}' WHERE id=107;
+UPDATE reference_items SET details='{"type":"Transmutation","skins":[4257]}' WHERE id=108;
+INSERT INTO native_item_flags VALUES(101,1,0,0);
+INSERT INTO commerce_skin_items VALUES(4256,105,0),(4256,999,1);
+INSERT INTO achievement_definitions(id,name,description,requirement,icon_url,type,max_count,total_ap)
+VALUES(20,'Reward','','','','Default',1,0),(21,'Objective','','','','Default',1,0);
+INSERT INTO achievement_rewards(id,ordinal,type,reward_id,quantity) VALUES
+(20,0,'Item',102,1),(20,1,'Title',101,1),(20,2,'Item',103,1),(20,3,'Item',105,NULL);
+INSERT INTO achievement_bits(id,ordinal,type,item_id,present_mask) VALUES(21,0,'Item',101,3);
+)SQL");
+        const auto initial=A::ReadRows(db,4256);
+        assert(initial.items.size()==5&&initial.items.count(101)&&initial.items.count(102)&&initial.items.count(104));
+        assert(initial.items.at(104).name.empty()&&initial.items.at(102).defaultSkin);
+        assert(initial.items.at(105).explicitUnlock&&!initial.items.at(105).defaultSkin);
+        assert(initial.items.at(110).defaultSkin&&initial.items.at(110).explicitUnlock);
+        assert(!initial.items.count(106)&&!initial.items.count(107)&&!initial.items.count(109));
+        assert(initial.marketCandidates.size()==2&&initial.marketCandidates.count(999)&&!initial.items.count(999));
+        assert(initial.recipes.empty()&&!initial.recipeRowsPresent&&!initial.recipeCoverage);
+        assert(initial.rewards.size()==2&&initial.rewards[0].itemId==102&&initial.rewards[0].quantity==1);
+        assert(initial.rewards[1].itemId==105&&!initial.rewards[1].quantity);
+        // Partial recipe observations remain useful; no completeness gate.
+        {
+            Database::Transaction tx(db);
+            const nlohmann::json recipes=nlohmann::json::array({
+                {{"id",301},{"type","Sword"},{"output_item_id",101}},
+                {{"id",302},{"type","Sword"},{"output_item_id",102}},
+                {{"id",303},{"type","Sword"},{"output_item_id",103}}});
+            assert(AdditionalCatalog::Store(db,"recipes",nlohmann::json::array({301,302,303,304}),recipes,100,false));
+            tx.Commit();
+        }
+        const auto full=A::ReadRows(db,4256);
+        assert(full.recipeRowsPresent&&!full.recipeCoverage&&full.recipes.size()==2);
+        assert(full.recipes[0].recipeId=="301"&&full.recipes[0].itemId==101);
+        assert(full.recipes[1].recipeId=="302"&&full.recipes[1].itemId==102);
+        assert(A::ReadRows(db,0).items.empty()&&A::ReadRows(db,9999).items.empty());
+    }
     {
         InventorySearchKey key;
         const auto matches=[&](const InventorySearchKey& current){
