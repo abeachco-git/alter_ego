@@ -18,7 +18,7 @@ int case_artwork_index(int,char**){
     assert(F::ManualPreviewRemaining(301)==0);
     assert(W::SkinIdentityQuery(3860).find("[[Has game id::3860]] [[Has context::Skin]]")!=std::string::npos);
     assert(W::AssociatedItemQuery("Short Bow (skin)").find("[[Has skin::Short Bow (skin)]]")!=std::string::npos);
-    const auto identity=W::Json::parse(R"({"query":{"results":{"Short Bow (skin)":{"fulltext":"Short Bow (skin)","namespace":0}}}})");
+    const auto identity=W::Json::parse(R"JSON({"query":{"results":{"Short Bow (skin)":{"fulltext":"Short Bow (skin)","namespace":0}}}})JSON");
     assert(W::SemanticTitles(identity,5)==std::vector<std::string>{"Short Bow (skin)"});
     assert(W::SemanticTitles(W::Json::parse(R"({"query":{"results":[]}})"),5).empty());
     bool rejected=false;
