@@ -7,6 +7,12 @@
 - Develop on `experiment/composable-loadouts` by default. `main` is the tested integration/release branch; merge reviewed checkpoints into main or synchronize main back into experimental only with owner authorization. Main alone publishes scheduled public seeds. Do not publish a DLL or initiate a new experimental live scan without explicit owner approval.
 - Check HEAD, existing implementations and the roadmap before starting. Coordinate with concurrent agents; close the approved scope without speculative expansion or unrelated refactors.
 
+## Repository access and commits
+
+- A local checkout is preferred when available, not mandatory. Use the authenticated GitHub connector to inspect, edit, commit, verify and retrieve artifacts when local Git or direct network access is unavailable. Follow [repository workflow](docs/repository-workflow.md) for the supported procedures and concrete tool examples.
+- Pin reads to the authorized branch's exact HEAD, preserve concurrent changes, review the complete candidate diff and advance the branch only with expected-HEAD/fast-forward protection. Reconcile intervening changes before retrying.
+- Lack of a local checkout or compiler alone is not a blocker. Discover and attempt the available authenticated repository operations and use established CI for required verification. Report the exact failed or unavailable capability and continue feasible authorized work; do not weaken delivery gates.
+
 ## Read the relevant references
 
 Start with [Roadmap](docs/roadmap.md) for scope and [Development status](docs/development-status.md) for current checkpoints. Use the task index to read relevant sections only. Search source and existing callers before adding a helper.
@@ -16,7 +22,8 @@ Start with [Roadmap](docs/roadmap.md) for scope and [Development status](docs/de
 | UI and presentation | [UI helper index](docs/ui-components.md): choose the canonical control and owning source |
 | Architecture, APIs, storage, lifecycle and freshness | [Architecture task index](docs/architecture.md) |
 | Testing and delivery | [Regression task index](docs/regression-testing.md) |
-| Build links and interchange | [Shared build specification](docs/shared-build-spec.md) |
+| Repository access, commits and artifact delivery | [Repository workflow](docs/repository-workflow.md) |
+| AE2 build links and interchange | [Shared build specification](docs/shared-build-spec.md) |
 | Dataset and asset generation | [Tool inventory](tools/README.md) |
 
 ## Engineering rules
