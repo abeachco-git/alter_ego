@@ -75,12 +75,7 @@ namespace Skinventory {
     }
 
     std::vector<std::string> SkinCache::GetWeaponTypes() {
-        return {
-            "Axe", "Dagger", "Mace", "Pistol", "Scepter", "Sword",
-            "Focus", "Shield", "Torch", "Warhorn",
-            "Greatsword", "Hammer", "Longbow", "Rifle", "Short Bow", "Staff",
-            "Harpoon Gun", "Spear", "Trident"
-        };
+        return AlterEgo::CatalogEquipment::WeaponTypes();
     }
 
     size_t SkinCache::GetTotalSkinCount() {

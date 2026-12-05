@@ -84,8 +84,8 @@ static void DrawSkinFilters(Skinventory::SkinFilters& filters,const SkinBrowserD
     };
     draw("Category",filters.category,data.facets.category,{"Armor","Weapon","Back","Gathering"});
     if(Skinventory::Allows(filters.category,"Armor")) {
-        draw("Armor weight",filters.weight,data.facets.weight,{"Heavy","Medium","Light"});
-        draw("Armor slot",filters.slot,data.facets.slot,{"Helm","HelmAquatic","Shoulders","Coat","Gloves","Leggings","Boots"});
+        draw("Armor weight",filters.weight,data.facets.weight,AlterEgo::CatalogEquipment::ArmorWeights());
+        draw("Armor type",filters.slot,data.facets.slot,AlterEgo::CatalogEquipment::ArmorTypes());
     }
     if(Skinventory::Allows(filters.category,"Weapon"))
         draw("Weapon type",filters.weapon,data.facets.weapon,Skinventory::SkinCache::GetWeaponTypes());

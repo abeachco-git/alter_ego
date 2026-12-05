@@ -447,6 +447,12 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
         auto i=definitions.items.find(r.slot.id);
         if(i==definitions.items.end())return;
         r.name=i->second.name;r.rarity=i->second.rarity;r.type=i->second.type;r.chat=i->second.chat;
+        const auto& details=i->second.presentation.details;
+        if(i->second.presentation.complete&&details.is_object()){
+            const auto field=[&](const char* key){auto f=details.find(key);return f!=details.end()&&f->is_string()?f->get<std::string>():std::string{};};
+            if(r.type=="Armor"||r.type=="Weapon")r.subtype=field("type");
+            if(r.type=="Armor")r.armorWeight=field("weight_class");
+        }
     };
     for(auto& r:out.rows)apply(r);
     for(auto& r:out.nonStock)apply(r);

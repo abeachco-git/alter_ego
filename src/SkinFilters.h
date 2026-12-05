@@ -8,7 +8,7 @@
 #include <tuple>
 namespace Skinventory {
 using Choices = std::set<std::string>;
-inline bool Allows(const Choices& s,const std::string& v) {return s.empty()||s.count(v)!=0;}
+using AlterEgo::CatalogEquipment::Allows;
 struct SkinFilters {
     Choices category,weight,slot,weapon,rarity;
     bool operator==(const SkinFilters& o) const {
@@ -16,20 +16,9 @@ struct SkinFilters {
     }
     bool operator!=(const SkinFilters& o) const {return !(*this==o);}
     bool Matches(const SkinInfo& s) const {
-        if (!Allows(category,s.type)||!Allows(rarity,s.rarity)) return false;
-        // With no explicit category, subtype filters imply their respective
-        // categories. With explicit mixed categories, constrain each branch.
-        const bool armor=!weight.empty()||!slot.empty(), weapons=!weapon.empty();
-        if(category.empty()&&(armor||weapons)&&
-           !((armor&&s.type=="Armor")||(weapons&&s.type=="Weapon"))) return false;
-        if(s.type=="Armor") return Allows(weight,s.weight_class)&&Allows(slot,s.subtype);
-        if(s.type=="Weapon") return Allows(weapon,SkinCategorySubtype(s.type,s.subtype));
-        return true;
+        return Allows(rarity,s.rarity)&&AlterEgo::CatalogEquipment::Matches(category,weight,slot,weapon,s.type,s.subtype,s.weight_class);
     }
-    void Prune() {
-        if(!Allows(category,"Armor")) {weight.clear();slot.clear();}
-        if(!Allows(category,"Weapon")) weapon.clear();
-    }
+    void Prune() {AlterEgo::CatalogEquipment::Prune(category,weight,slot,weapon);}
 };
 inline bool EligibleSkin(const SkinInfo& s) {
     return s.id!=0&&!s.name.empty()&&(s.type=="Armor"||s.type=="Weapon"||s.type=="Back"||s.type=="Gathering");

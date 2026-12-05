@@ -37,7 +37,7 @@ int case_native_inventory(int,char**){
         const auto matches=[&](const InventorySearchKey& current){
             return key.Matches(current.showResults,current.physical,current.account,current.tokens,current.scope,
                 current.binding,current.rarity,current.type,current.characters,current.freshness,current.minQuantity,
-                current.transfer,current.freshnessBucket,current.link);
+                current.transfer,current.freshnessBucket,current.link,current.equipment);
         };
         assert(matches(key));
         auto changed=key;changed.showResults=true;assert(!matches(changed));
@@ -51,6 +51,9 @@ int case_native_inventory(int,char**){
         changed=key;changed.binding={"Unbound"};assert(!matches(changed));
         changed=key;changed.rarity={"Rare"};assert(!matches(changed));
         changed=key;changed.type={"Currency"};assert(!matches(changed));
+        changed=key;changed.equipment.weight={"Heavy"};assert(!matches(changed));
+        changed=key;changed.equipment.armorType={"Coat"};assert(!matches(changed));
+        changed=key;changed.equipment.weaponType={"Sword"};assert(!matches(changed));
         changed=key;changed.freshness=1;assert(!matches(changed));
         changed=key;changed.minQuantity=2;assert(!matches(changed));
         changed=key;changed.transfer=1;assert(!matches(changed));
@@ -133,6 +136,29 @@ int case_native_inventory(int,char**){
             assert(linked(itemLink,physical,"Wallet").empty());
             assert(linked(AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_SKIN,42),physical).empty());
             assert(linked("[&???]",physical).empty());
+        }
+        // Personal and guild stock use the same equipment predicate; wallet is not equipment.
+        {
+            Projection eq=p;
+            eq.rows[0].type="Armor";eq.rows[0].subtype="Coat";eq.rows[0].armorWeight="Heavy";
+            eq.guilds["g"].rows[0].type="Armor";eq.guilds["g"].rows[0].subtype="Coat";eq.guilds["g"].rows[0].armorWeight="Heavy";
+            auto other=eq.rows[0];other.slot.id=43;other.armorWeight="Light";eq.rows.push_back(other);
+            other.slot.id=44;other.type="Weapon";other.subtype="ShortBow";other.armorWeight.clear();eq.rows.push_back(other);
+            other.slot.id=45;other.subtype="Axe";eq.rows.push_back(other);
+            other.slot.id=46;other.type="Armor";other.subtype.clear();eq.rows.push_back(other);
+            CatalogEquipment::Filters f;f.weight={"Heavy"};f.armorType={"Coat"};f.weaponType={"Short Bow"};
+            for(bool physical:{false,true}){
+                const auto run=[&](const std::set<std::string>& categories){
+                    return SearchInventory(eq,VerifiedGuildIds(eq,{"a"}),{},"",{},{},categories,{},0,0,false,
+                        true,physical,[](const std::string& a){return a=="a";},
+                        [](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;},{},f);
+                };
+                auto mixed=run({});assert(mixed.size()==2&&mixed[0].id==42&&mixed[1].id==44&&mixed[0].guildLocations.size()==1);
+                auto armor=run({"Armor"});assert(armor.size()==1&&armor[0].id==42);
+                auto weapon=run({"Weapon"});assert(weapon.size()==1&&weapon[0].id==44);
+                auto wallet=run({"Currency"});assert(wallet.size()==1&&wallet[0].currency);
+            }
+            f.Prune({"Armor"});assert(f.weaponType.empty()&&f.Active());
         }
         const auto shared=search({},"Guild bank",0,false,{"a"});
         assert(shared.size()==1&&shared[0].count==0&&shared[0].shared==5);
