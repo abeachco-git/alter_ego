@@ -395,6 +395,16 @@ void ForgetPreviewFile(Database::Connection& db,uint32_t id,const std::string& r
     auto source=db.Prepare("DELETE FROM wiki_preview_sources WHERE skin_id=? AND revision=?");
     source.Bind(1,id);source.Bind(2,revision);source.Execute();tx.Commit();
 }
+// Invalidate old discovery misses once; preserve all other artwork evidence.
+void InvalidateLegacySkinFailures(Database::Connection& db){
+    Database::Transaction tx(db);
+    const std::string state="wiki_skin_identity_v5";
+    if(!State(db,state)){
+        db.Exec("DELETE FROM wiki_skin_failures");
+        Mark(db,state);
+    }
+    tx.Commit();
+}
 void SetWikiSkinFailure(Database::Connection& db,uint32_t id,int64_t stamp){
     if(!id||stamp<0)return;
     if(stamp){

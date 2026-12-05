@@ -69,7 +69,7 @@ namespace Skinventory {
     private:
         static void DownloadWorker();
         static void LocalWorker();
-        static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(uint32_t skinId,const std::string& skinName);
+        static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
@@ -78,6 +78,8 @@ namespace Skinventory {
         static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void LoadWikiDataCache();
         static void LoadFailedCache();
+        // Caller holds s_mutex.
+        static int64_t ManualRetryRemainingLocked(uint32_t skinId,std::chrono::steady_clock::time_point now);
         static void RecordFailure(uint32_t skinId,bool confirmedMissing,const std::string& reason);
         static std::vector<std::string> QualifyCurrencyIcons(const std::vector<std::string>& keys);
         static void FetchCurrencyIcons(const std::vector<std::string>& keys);

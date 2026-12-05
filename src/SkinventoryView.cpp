@@ -117,10 +117,7 @@ static void RenderSkinContextMenu(const SkinventoryViewRuntime& runtime,const Sk
         CopyEntityChatLink(AlterEgo::LINK_SKIN,skin.id);
         if(NativePreviewMenuAction(runtime.canPreview()))
             runtime.preview(AlterEgo::ChatLink::EncodeSkin(skin.id));
-        if(MenuAction("Search Wiki",MenuIcon::Link)){
-            const auto link=Skinventory::WikiImage::GetPreviewLinks(skin.id,skin.name).wikiUrl;
-            if(!link.empty())ShellExecuteA(NULL,"open",link.c_str(),NULL,NULL,SW_SHOWNORMAL);
-        }
+        ReferenceWikiSearchAction(AlterEgo::ChatLink::EncodeSkin(skin.id));
     }
     if(priced){
         const auto name=Skinventory::Commerce::GetItemName(priced);

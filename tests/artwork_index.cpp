@@ -16,14 +16,37 @@ int case_artwork_index(int,char**){
     assert(F::ManualPreviewRemaining(299)==1);
     assert(F::ManualPreviewRemaining(300)==0);
     assert(F::ManualPreviewRemaining(301)==0);
-    assert(W::SkinIdentityQuery(3860).find("[[Has game id::3860]] [[Has context::Skin]]")!=std::string::npos);
-    assert(W::AssociatedItemQuery("Short Bow (skin)").find("[[Has skin::Short Bow (skin)]]")!=std::string::npos);
-    const auto identity=W::Json::parse(R"JSON({"query":{"results":{"Short Bow (skin)":{"fulltext":"Short Bow (skin)","namespace":0}}}})JSON");
-    assert(W::SemanticTitles(identity,5)==std::vector<std::string>{"Short Bow (skin)"});
-    assert(W::SemanticTitles(W::Json::parse(R"({"query":{"results":[]}})"),5).empty());
-    bool rejected=false;
-    try{W::SemanticTitles(W::Json::parse(R"({"query":{"results":{"Category:Short bows":{"fulltext":"Category:Short bows","namespace":14}}}})"),5);}catch(...){rejected=true;}
-    assert(rejected);
+    // Actual owner-supplied Wiki skin article. The filename is not the skin name.
+    const auto gallery=W::ReadGallery(R"WIKI({{otheruses|the [[skin]] unlocked in the [[wardrobe]]|the weapon|Basic Short Bow}}
+{{Skin infobox
+| name = Short Bow
+| icon = Basic Short Bow.png
+| type = Short Bow
+| set = Basic weapons
+| id = 3860
+| gallery1 = Basic Short Bow.jpg
+}}
+[[Short Bow (skin)| Short Bow]] is a [[skin]] that is part of the [[Basic weapon]] set.
+== Acquisition ==
+{{skin list}}
+)WIKI");
+    assert(W::SkinIdentityMatches(gallery,3860));
+    assert(!W::SkinIdentityMatches(gallery,3861));
+    assert(W::PreviewArticleEligible(gallery,3860,true));
+    assert(!W::PreviewArticleEligible(gallery,3861,false));
+    const auto category=W::ReadGallery("== Short bow ==\n<gallery>\nShort Bow.jpg\n</gallery>");
+    assert(!W::PreviewArticleEligible(category,3860,true));
+    assert((W::PreviewCandidates("Short Bow","")==std::vector<std::string>{"Short Bow (skin)","Short Bow"}));
+    assert((W::PreviewCandidates("Armor","Heavy")==std::vector<std::string>{"Armor (heavy skin)","Armor (heavy)","Armor (skin)","Armor"}));
+    const auto page=W::Json::parse(R"JSON({"query":{"pages":{"1":{"pageid":1,"title":"Short Bow (skin)","images":[{"title":"File:Basic Short Bow.png"},{"title":"File:Basic Short Bow.jpg"}]}}}})JSON");
+    const auto ranked=W::RankedFiles(page,"Short Bow",gallery);
+    assert(!ranked.empty()&&ranked.front()=="File:Basic Short Bow.jpg");
+    const auto file=W::Json::parse(R"JSON({"query":{"pages":{"2":{"pageid":2,"title":"File:Basic Short Bow.jpg","imageinfo":[{"url":"https://wiki.guildwars2.com/images/a/ab/Basic_Short_Bow.jpg","width":308,"height":1563,"sha1":"abc123"}]}}}})JSON");
+    const auto source=W::ImageSource(file,"Short Bow (skin)",100);
+    assert(source&&source->file=="File:Basic Short Bow.jpg"&&source->page=="Short Bow (skin)");
+    const auto legacy=W::ReadGallery("{{Armor gallery\n| set = Hero armor\n}}");
+    assert(W::PreviewArticleEligible(legacy,42,false));
+    assert(legacy.set=="Hero armor");
     namespace A=AlterEgo::ArtworkIndex;
     namespace D=AlterEgo::Database;
     namespace fs=std::filesystem;
@@ -158,6 +181,15 @@ int case_artwork_index(int,char**){
         assert(!AlterEgo::Cache::Wiki::ReadPreviewSources(db).count(44));
         A::ForgetPreviewFile(db,42,"abc123");
         assert(AlterEgo::Cache::Wiki::ReadPreviewSources(db).empty());
+        A::SetWikiCurrencyFailure(db,"Karma",now-1);
+        A::InvalidateLegacySkinFailures(db);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures")==0);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_failures")==1);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_files")==1);
+        A::SetWikiSkinFailure(db,44,now);
+        A::InvalidateLegacySkinFailures(db);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures")==1);
+        A::SetWikiCurrencyFailure(db,"Karma",0);
     });
     writeWiki("55_newrev.jpg");
     auto preview=A::DiscoverVersions(cache,55,true,stop);

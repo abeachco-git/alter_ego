@@ -12,6 +12,7 @@
 #include "ArtworkIndex.h"
 #include "ArtworkScheduling.h"
 #include "ChatLink.h"
+#include "CatalogRowCore.h"
 
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -193,12 +194,8 @@ namespace Skinventory {
         try {
             const auto now=static_cast<int64_t>(std::time(nullptr));
             auto j=AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                AlterEgo::ArtworkIndex::InvalidateLegacySkinFailures(db);
                 AlterEgo::Database::Transaction tx(db);
-                // Old missing results may have come from unrelated name matches.
-                // One-time data invalidation; no schema change or file deletion.
-                if(!db.Scalar("SELECT COUNT(*) FROM artwork_state WHERE name='wiki_skin_identity_v4'")){
-                    db.Exec("DELETE FROM wiki_skin_failures; INSERT INTO artwork_state VALUES('wiki_skin_identity_v4')");
-                }
                 for(const char* sql:{"DELETE FROM wiki_skin_failures WHERE failed_at>? OR failed_at<=?","DELETE FROM wiki_currency_failures WHERE failed_at>? OR failed_at<=?"}){
                     auto q=db.Prepare(sql);q.Bind(1,now);q.Bind(2,now-AlterEgo::ArtworkIndex::RetrySeconds);q.Execute();
                 }
@@ -640,11 +637,14 @@ namespace Skinventory {
         }
         return true;
     }
-    int64_t WikiImage::ManualRetryRemaining(uint32_t id){
-        std::lock_guard<std::mutex> lock(s_mutex);
+    int64_t WikiImage::ManualRetryRemainingLocked(uint32_t id,std::chrono::steady_clock::time_point now){
         const auto it=s_manualAttempts.find(id);
         return it==s_manualAttempts.end()?0:AlterEgo::WikiFreshness::ManualPreviewRemaining(
-            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-it->second).count());
+            std::chrono::duration_cast<std::chrono::seconds>(now-it->second).count());
+    }
+    int64_t WikiImage::ManualRetryRemaining(uint32_t id){
+        std::lock_guard<std::mutex> lock(s_mutex);
+        return ManualRetryRemainingLocked(id,std::chrono::steady_clock::now());
     }
     void WikiImage::RequestImage(uint32_t id,const std::string& name,const std::string& weight,bool manual){
         if(!s_API||s_stopWorker||name.empty()||!id)return;
@@ -653,12 +653,7 @@ namespace Skinventory {
             std::lock_guard<std::mutex> lock(s_mutex);
             if(s_stopWorker||s_loading.count(id))return;
             const auto steady=std::chrono::steady_clock::now();
-            if(manual){
-                if(!allowed)return;
-                const auto attempt=s_manualAttempts.find(id);
-                if(attempt!=s_manualAttempts.end()&&AlterEgo::WikiFreshness::ManualPreviewRemaining(
-                    std::chrono::duration_cast<std::chrono::seconds>(steady-attempt->second).count()))return;
-            }
+            if(manual&&(!allowed||ManualRetryRemainingLocked(id,steady)>0))return;
             const auto checked=s_localChecked.find(id);
             const bool localDue=!s_imageCache.count(id)&&!s_texturePending.count(id)&&
                 (manual||checked==s_localChecked.end()||AlterEgo::ArtworkIndex::LocalProbeDue(steady,checked->second,std::chrono::seconds(RETRY_COOLDOWN_SEC)));
@@ -784,19 +779,15 @@ namespace Skinventory {
     }
 
     WikiImage::PreviewLinks WikiImage::GetPreviewLinks(uint32_t id,const std::string& name){
-        PreviewLinks out;std::string page,rev;
+        PreviewLinks out;std::string rev;
         (void)name;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             auto it=s_sources.find(id);
             rev=LocalRevision(id);
-            if(it!=s_sources.end()){out.imageUrl=it->second.url;if(it->second.version==AlterEgo::WikiArtwork::SelectionVersion)page=it->second.page;}
+            if(it!=s_sources.end())out.imageUrl=it->second.url;
         }
-        if(AlterEgo::WikiArtwork::PlainTitle(page)){
-            auto encoded=UrlEncode(page);std::replace(encoded.begin(),encoded.end(),'+','_');
-            out.wikiUrl="https://wiki.guildwars2.com/wiki/"+encoded;
-        }
-        if(out.wikiUrl.empty()&&id)out.wikiUrl="https://wiki.guildwars2.com/index.php?search="+UrlEncode(AlterEgo::ChatLink::EncodeSkin(id));
+        if(id)out.wikiUrl=AlterEgo::UI::CatalogWikiSearchUrl(AlterEgo::ChatLink::EncodeSkin(id));
         auto path=GetCacheFilePath(id,rev);
         if(PreviewFileExists(path))out.localPath=path;else out.imageUrl.clear();
         return out;
@@ -804,6 +795,24 @@ namespace Skinventory {
     static json ArtworkQuery(const std::string& params){
         auto r=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=query&format=json&"+params);
         return AlterEgo::WikiArtwork::Query(r.status_code,r.body);
+    }
+
+    // Helper: search wiki for a page title by name. Returns empty if not found.
+    static std::string WikiSearchPageTitle(const std::string& query) {
+        std::string searchUrl = "https://wiki.guildwars2.com/api.php?action=query&list=search"
+                                "&srsearch=" + UrlEncode(query) +
+                                "&srnamespace=0&srlimit=1&format=json";
+        std::string searchResp = HttpClient::Get(searchUrl);
+        if (searchResp.empty()) return "";
+
+        try {
+            json j = AlterEgo::Untrusted::Parse(searchResp,AlterEgo::Untrusted::Wiki);
+            if (j.contains("query") && j["query"].contains("search") &&
+                j["query"]["search"].is_array() && !j["query"]["search"].empty()) {
+                return j["query"]["search"][0].value("title", "");
+            }
+        } catch (...) {}
+        return "";
     }
 
     namespace Artwork=AlterEgo::WikiArtwork;
@@ -820,16 +829,11 @@ namespace Skinventory {
         return Artwork::ReadGallery(j.at("parse").at("wikitext").at("*").get<std::string>());
     }
 
-    static std::vector<std::string> SemanticPages(const std::string& query,size_t limit){
-        const auto response=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=ask&format=json&query="+UrlEncode(query));
-        if(response.status_code!=200)throw std::runtime_error("Wiki identity lookup failed");
-        const auto j=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
-        return Artwork::SemanticTitles(j,limit);
-    }
-    static std::string SkinPage(uint32_t id){
-        auto titles=SemanticPages(Artwork::SkinIdentityQuery(id),5);
-        if(titles.size()>1)throw std::runtime_error("Ambiguous Wiki skin identity");
-        return titles.empty()?std::string{}:titles.front();
+    static std::string ArtworkSearchTitle(const std::string& name){
+        auto j=ArtworkQuery("list=search&srsearch="+UrlEncode(name)+"&srnamespace=0&srlimit=1");
+        const auto& matches=j.at("query").at("search");
+        if(!matches.is_array())throw std::runtime_error("Invalid Wiki search");
+        return matches.empty()?std::string{}:matches.at(0).at("title").get<std::string>();
     }
 
     WikiSkinData WikiImage::ScrapeAcquisitionFromPage(const std::string& pageTitle) {
@@ -853,49 +857,50 @@ namespace Skinventory {
         return {};
     }
 
-    std::optional<Artwork::Source> WikiImage::DiscoverPreview(uint32_t id,const std::string& name){
-        const auto title=SkinPage(id);
-        if(title.empty()||s_stopWorker)return std::nullopt;
-        const auto j=ArtworkPage(title);const auto& p=Artwork::SinglePage(j);
-        if(!Artwork::EligiblePage(p))throw std::runtime_error("Unverified Wiki skin page");
-        const auto actual=p.at("title").get<std::string>();
-        if(Artwork::Lower(actual)!=Artwork::Lower(title))throw std::runtime_error("Wiki skin identity redirected");
-        auto gallery=PageGallery(actual);
+    std::optional<Artwork::Source> WikiImage::DiscoverPreview(uint32_t id,const std::string& name,const std::string& weight){
+        // Retain the proven exact weapon fast path. The size and revision
+        // come from the Wiki, not from a guessed CDN address.
+        if(weight.empty())if(auto s=ResolvePreview("File:"+name+".jpg",name))return s;
+        const auto candidates=Artwork::PreviewCandidates(name,weight);
         std::unordered_set<std::string> tried;
         unsigned fileLookups=0;
-        const auto resolve=[&](const std::vector<std::string>& files)->std::optional<Artwork::Source>{
-            for(const auto& file:files){
-                if(s_stopWorker)return std::nullopt;
-                if(!tried.insert(Artwork::Lower(file)).second)continue;
-                if(++fileLookups>12)throw std::runtime_error("Wiki preview candidate limit");
-                if(auto src=ResolvePreview(file,actual))return src;
+        const auto inspect=[&](const std::string& title)->std::optional<Artwork::Source>{
+            if(s_stopWorker||!Artwork::PlainTitle(title))return std::nullopt;
+            const auto j=ArtworkPage(title);const auto& p=Artwork::SinglePage(j);
+            if(!Artwork::EligiblePage(p))return std::nullopt;
+            const auto actual=p.at("title").get<std::string>();
+            auto gallery=PageGallery(actual);
+            const bool newDisambiguation=Artwork::Lower(title)==Artwork::Lower(name+" (skin)");
+            if(!Artwork::PreviewArticleEligible(gallery,id,newDisambiguation))return std::nullopt;
+            const auto resolve=[&](const std::vector<std::string>& files)->std::optional<Artwork::Source>{
+                for(const auto& file:files){
+                    if(s_stopWorker)return std::nullopt;
+                    if(!tried.insert(Artwork::Lower(file)).second)continue;
+                    if(++fileLookups>12)throw std::runtime_error("Wiki preview candidate limit");
+                    if(auto src=ResolvePreview(file,actual))return src;
+                }
+                return std::nullopt;
+            };
+            if(auto src=resolve(Artwork::RankedFiles(j,name,gallery)))return src;
+            if(!gallery.set.empty()&&Artwork::Lower(gallery.set)!=Artwork::Lower(actual)){
+                const auto setPage=ArtworkPage(gallery.set);
+                if(Artwork::EligiblePage(Artwork::SinglePage(setPage))){
+                    // Only the verified associated set's named gallery files.
+                    Artwork::Gallery setGallery;setGallery.set=gallery.set;
+                    if(auto src=resolve(Artwork::RankedFiles(setPage,name,setGallery)))return src;
+                    if(setPage.contains("continue"))throw std::runtime_error("Incomplete set gallery");
+                }
             }
+            if(j.contains("continue"))throw std::runtime_error("Incomplete Wiki gallery");
             return std::nullopt;
         };
-        if(auto src=resolve(Artwork::RankedFiles(j,name,gallery)))return src;
-        if(!gallery.set.empty()&&Artwork::Lower(gallery.set)!=Artwork::Lower(actual)){
-            const auto setPage=ArtworkPage(gallery.set);
-            if(Artwork::EligiblePage(Artwork::SinglePage(setPage))){
-                Artwork::Gallery setGallery;setGallery.set=gallery.set;
-                if(auto src=resolve(Artwork::RankedFiles(setPage,name,setGallery)))return src;
-                if(setPage.contains("continue"))throw std::runtime_error("Incomplete set gallery");
-            }
-        }
+        for(const auto& title:candidates)if(auto s=inspect(title))return s;
         if(s_stopWorker)return std::nullopt;
-        // Only items explicitly associated with the verified skin are eligible.
-        const auto items=SemanticPages(Artwork::AssociatedItemQuery(actual),8);
-        for(const auto& item:items){
-            if(s_stopWorker)return std::nullopt;
-            if(Artwork::Lower(item)==Artwork::Lower(actual))continue;
-            const auto related=ArtworkPage(item);const auto& row=Artwork::SinglePage(related);
-            if(!Artwork::EligiblePage(row))continue;
-            const auto itemTitle=row.at("title").get<std::string>();
-            if(Artwork::Lower(itemTitle)!=Artwork::Lower(item))continue;
-            const auto itemGallery=PageGallery(itemTitle);
-            if(auto src=resolve(Artwork::RankedFiles(related,itemTitle,itemGallery)))return src;
-            if(related.contains("continue"))throw std::runtime_error("Incomplete item gallery");
-        }
-        if(j.contains("continue")||items.size()>=8)throw std::runtime_error("Incomplete Wiki gallery");
+        auto found=ArtworkSearchTitle(name);
+        // An unrelated fuzzy result must not lend its gallery to this skin.
+        if(!found.empty()&&Artwork::Lower(found).rfind(Artwork::Lower(name)+" (",0)==0&&
+            std::find(candidates.begin(),candidates.end(),found)==candidates.end())
+            if(auto s=inspect(found))return s;
         return std::nullopt;
     }
 
@@ -1118,11 +1123,27 @@ namespace Skinventory {
             }
         });
         if(stopped())return;
-        (void)name;(void)weight;
-        const auto page=SkinPage(id);
-        if(stopped()||page.empty())return;
-        auto data=ScrapeAcquisitionFromPage(page);
+        std::vector<std::string> candidates;
+        if(!weight.empty()){
+            auto wc=weight;
+            std::transform(wc.begin(),wc.end(),wc.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+            candidates.push_back(name+" ("+wc+" skin)");
+            candidates.push_back(name+" ("+wc+")");
+        }
+        candidates.push_back(name);
+        WikiSkinData data;
         auto usable=[](const WikiSkinData& d){return !d.acquisition.empty()||!d.collection.empty()||!d.set_name.empty();};
+        for(const auto& page:candidates){
+            if(s_stopWorker)return;
+            data=ScrapeAcquisitionFromPage(page);
+            if(usable(data))break;
+        }
+        if(!usable(data)){
+            if(s_stopWorker)return;
+            auto page=WikiSearchPageTitle(name);
+            if(!page.empty()&&std::find(candidates.begin(),candidates.end(),page)==candidates.end())
+                data=ScrapeAcquisitionFromPage(page);
+        }
         if(!usable(data))return;
         if(!data.set_name.empty()){
             if(s_stopWorker)return;
@@ -1355,7 +1376,7 @@ namespace Skinventory {
                 std::unique_lock<std::mutex> lock(s_mutex);
                 AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,lock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();});
             });
-            auto source=DiscoverPreview(req.skinId,req.skinName);
+            auto source=DiscoverPreview(req.skinId,req.skinName,req.weightClass);
             if(s_stopWorker)return;
             if(!source){RecordFailure(req.skinId,true,"No preview found on Wiki");continue;}
             Artwork::Source previous;
