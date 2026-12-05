@@ -543,10 +543,9 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
     const auto remaining=WikiImage::ManualRetryRemaining(state.selectedId);
     const bool loading=WikiImage::IsLoading(state.selectedId);
     if(!wikiTex||!wikiTex->Resource){
-        ImGui::BeginDisabled(loading||remaining>0);
-        if(RenderActionButton("Try again now"))
+        if(AlterEgo::UI::AvailableActionButton("Try again now",AlterEgo::UI::ButtonRole::Standard,
+                !loading&&remaining==0,loading?"Preview request in progress.":"Manual retry cooldown."))
             WikiImage::RequestImage(state.selectedId,skin.name,skin.weight_class,true);
-        ImGui::EndDisabled();
         if(remaining>0){
             ImGui::SameLine();
             ImGui::TextDisabled("Available in %lld:%02lld",static_cast<long long>(remaining/60),static_cast<long long>(remaining%60));
