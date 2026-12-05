@@ -1,0 +1,41 @@
+#pragma once
+#include "ConnectionOwner.h"
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+
+namespace AlterEgo::ArtworkIndex {
+inline constexpr int ApplicationId=0x41453157; // AE1W
+inline constexpr int SchemaVersion=1;
+inline constexpr int64_t RetrySeconds=7LL*86400;
+class Connection final : public Database::Connection {
+public:
+    Connection(const std::string& path,OpenMode mode);
+};
+Database::ConnectionOwner<Connection>& Owner();
+template<class Fn> auto WithDb(const std::filesystem::path& path,Fn fn) {
+    return Owner().Call(path,Database::Connection::OpenMode::Create,std::move(fn));
+}
+struct Icons {
+    std::unordered_map<uint32_t,std::string> latest;
+    std::unordered_map<std::string,int64_t> failures;
+};
+// Validates only deterministic filenames below the designated texture directory.
+// Empty means no usable local file; no network requests or database operations.
+std::filesystem::path FindIcon(const std::filesystem::path& cache,const std::string& key);
+Icons ReadIcons(Database::Connection& db,int64_t now);
+bool StoreIcon(Database::Connection& db,const std::string& key,const std::string& extension,bool promote);
+void ForgetIcon(Database::Connection& db,const std::string& key);
+void RecordIconFailure(Database::Connection& db,const std::string& key,int64_t stamp);
+void ClearIconFailure(Database::Connection& db,const std::string& key);
+// Copy only qualified records; caller may remove legacy source after successful
+// return. The source is never removed here. A failed migration rolls back.
+bool ImportLegacyIcons(const std::filesystem::path& cache,const std::filesystem::path& dbPath,int64_t now);
+bool ReconstructionNeeded(Database::Connection& db);
+// Existing artwork worker calls this, not render or startup. Batches commit
+// independently; interrupted scans retain prior qualified work. A unique
+// version can be an offline fallback; multiple versions do not imply recency.
+bool ReconstructIcons(const std::filesystem::path& cache,const std::filesystem::path& dbPath,const std::atomic<bool>& stop);
+}
