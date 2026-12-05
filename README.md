@@ -246,6 +246,8 @@ Alter Ego is a companion for browsing, planning and tracking, not a system for a
 - The legacy one-time online build-sharing relay is disabled. Ordinary chat links, supported AE2 codes and portable Library exports remain available.
 - Preview builds may have bugs or incomplete features; report problems with the addon version and steps to reproduce.
 
+**Artwork and memory usage:** Nexus manages loaded artwork textures and retains them until Guild Wars 2 is closed. Extended browsing of items, skins and other artwork may gradually increase graphics memory usage. Restarting the game releases these resources. Locally cached artwork is preserved for faster loading in subsequent sessions.
+
 ## Help and development
 
 When reporting an issue, include the addon version, the affected feature and steps to reproduce it. Do not share API keys or private account exports publicly.
