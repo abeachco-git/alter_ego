@@ -84,6 +84,9 @@ Observation ParseSmw(const std::string& body,const Scope&,int64_t observed);
 void CreateSchema(Database::Connection&);
 bool ValidScope(const Scope&);
 inline bool ValidCostType(const ScopeIdentity& i){return i.Valid()&&(i.type==EntityType::Item||i.type==EntityType::Currency);}
+// Complete-list evidence is independent of component/mapping ages.
+// A newer observation of an unchanged component may preserve completeness.
+bool CoherentCompleteCosts(const Relationship&);
 bool ValidRelationship(const Relationship&,const Scope&,int64_t maximumObserved);
 MergeResult Merge(Database::Connection&,const Observation&,int64_t observed,Origin origin=Origin::Live);
 // Typed staged-database merge only; transport, publication and reports are host concerns.

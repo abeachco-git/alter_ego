@@ -189,6 +189,148 @@ void Alternatives(const std::string& path){
     assert(!po.object.id&&po.object.candidates.size()==2);
     assert(W::ByEndpoint(db,K::Vendor,false,Id(E::Item,1)).empty());
 }
+void PartialAlternatives(const std::string& path,const std::string& stagePath){
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    AlterEgo::Cache::WikiCacheConnection stage(stagePath,DB::Connection::OpenMode::Create);
+    const auto partial=[&](const std::string& key,int which,int64_t stamp){
+        auto j=Fixture(WikiFixtures::VendorFixture);
+        auto row=Row(j);
+        auto& costs=row["printouts"]["Has item cost"];
+        // Preserve one source-supported component and make its neighbor invalid.
+        costs[which==0?1:0]["Has item value"]["item"]=Json::array({"unknown"});
+        Results(j)=Json::object();AddRow(j,row,key);
+        auto o=Parse(j,Vendor,stamp);
+        assert(o.relationships.size()==1&&o.relationships.front().costs.size()==1&&!o.relationships.front().costsCompleteAt);
+        return o;
+    };
+    const auto check=[&](size_t count){
+        auto rows=W::ByEndpoint(db,K::Vendor,true,Page(VendorPage));
+        assert(rows.size()==count);
+        for(const auto& row:rows)assert(row.costs.size()==1&&!row.costsCompleteAt);
+    };
+    W::Merge(db,partial(VendorKey,0,100),100);
+    W::Merge(db,partial(VendorPage+"#vendor16",1,200),200);
+    check(2);
+    // Even a reused ordinal cannot establish a compound from disjoint costs.
+    W::Merge(db,partial(VendorKey,1,300),300);
+    check(3);
+    W::Merge(db,partial(VendorKey,1,310),310);
+    check(3);
+    auto rows=W::ByEndpoint(db,K::Vendor,true,Page(VendorPage));
+    auto coin=std::find_if(rows.begin(),rows.end(),[](const auto& v){return v.costs.front().reference=="Coin";});
+    assert(coin!=rows.end()&&coin->costs.front().observed==100);
+    // Staged partial data with a fresh ordinal also cannot union components.
+    W::Merge(stage,partial(VendorPage+"#vendor17",0,400),400);
+    W::MergePortable(db,stage,500);check(4);
+    W::MergePortable(db,stage,500);check(4);
+    db.Verify();
+}
+void CompetingAlternatives(const std::string& path){
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    auto j=Fixture(WikiFixtures::VendorFixture);
+    auto row=Row(j);
+    row["printouts"]["Has item cost"][1]["Has item value"]["item"]=Json::array({"500"});
+    AddRow(j,row,VendorPage+"#vendor16");
+    W::Merge(db,Parse(j,Vendor,100),100);
+    // First incoming row is an exact full alternative. Reserving it must
+    // not make the remaining ambiguous partial row uniquely identifiable.
+    auto ambiguous=j;
+    auto& p=Results(ambiguous)[VendorPage+"#vendor16"]["printouts"];
+    p["Has item cost"][1]["Has item value"]["item"]=Json::array({"invalid"});
+    W::Merge(db,Parse(ambiguous,Vendor,200),200);
+    auto rows=W::ByEndpoint(db,K::Vendor,true,Page(VendorPage));
+    assert(rows.size()==3);
+    size_t partial=0,full=0;
+    for(const auto& r:rows){
+        if(!r.costsCompleteAt){assert(r.costs.size()==1&&r.costs.front().reference=="Coin");++partial;}
+        else{
+            assert(r.costs.size()==2);++full;
+            if(Cost(r,"Magnetite Shard").amount==500)assert(Cost(r,"Coin").observed==100);
+            else assert(Cost(r,"Magnetite Shard").amount==250);
+        }
+    }
+    assert(partial==1&&full==2);
+    W::Merge(db,Parse(ambiguous,Vendor,210),210);
+    assert(W::ByEndpoint(db,K::Vendor,true,Page(VendorPage)).size()==3);
+    db.Verify();
+}
+void CrossContextStaged(const std::string& localPath,const std::string& stagePath){
+    AlterEgo::Cache::WikiCacheConnection local(localPath,DB::Connection::OpenMode::Create);
+    AlterEgo::Cache::WikiCacheConnection stage(stagePath,DB::Connection::OpenMode::Create);
+    const W::Scope other{D::Collections,R::Group,"Synthetic other collection",0};
+    auto make=[&](const W::Scope& scope,int64_t stamp){
+        auto j=Fixture(WikiFixtures::CollectionFixture);
+        auto row=Row(j);auto& f=row["printouts"];
+        f["Has context"]=Json::array({"Item"});
+        f["Has game id"]=Json::array({67798});
+        f["Is part of collection"][0]["fulltext"]=scope.page;
+        f["Has skin"]=Json::array({Json{{"fulltext","Luminescent Boots"},{"namespace",0},{"exists","1"}}});
+        Results(j)=Json::object();AddRow(j,row,"Luminescent Boots Skin");
+        return Parse(j,scope,stamp);
+    };
+    W::Merge(local,make(Collection,300),300);
+    W::Merge(stage,make(Collection,100),100);
+    W::Merge(stage,make(other,200),200);
+    assert(W::ByEndpoint(stage,K::SkinAssociation,true,Id(E::Item,67798)).size()==2);
+    auto a=One(local,K::SkinAssociation,true,Id(E::Item,67798));
+    assert(W::AssociateEndpoint(local,a.rowId,false,"Luminescent Boots",Id(E::Skin,5731),310,"qualified synthetic local mapping"));
+    W::MergePortable(local,stage,500);
+    auto verify=[&]{
+        const auto links=W::ByEndpoint(local,K::SkinAssociation,true,Id(E::Item,67798));
+        assert(links.size()==2);
+        for(const auto& link:links){
+            if(link.sourceContext==Collection.page){
+                assert(link.rowId==a.rowId&&link.observed==300&&link.object.id==5731&&link.object.observed==310);
+            }else{assert(link.sourceContext==other.page&&link.observed==200&&!link.object.id);}
+        }
+        assert(W::ReadAge(local,Collection).qualified==300&&W::ReadAge(local,Collection).attempt==300);
+        assert(W::ReadAge(local,other).qualified==200&&W::ReadAge(local,other).attempt==0);
+        assert(W::ByEndpoint(local,K::Collection,true,Page(other.page)).size()==1);
+    };
+    verify();W::MergePortable(local,stage,500);verify();
+    local.Verify();
+}
+void CompleteListEvidence(const std::string& localPath,const std::string& stagePath){
+    AlterEgo::Cache::WikiCacheConnection local(localPath,DB::Connection::OpenMode::Create);
+    AlterEgo::Cache::WikiCacheConnection stage(stagePath,DB::Connection::OpenMode::Create);
+    auto j=Fixture(WikiFixtures::VendorFixture);
+    W::Merge(local,Parse(j,Vendor,100),100);
+    auto one=j;Fields(one)["Has item cost"].erase(1);
+    auto complete=Parse(one,Vendor,200);
+    assert(complete.relationships.size()==1&&W::CoherentCompleteCosts(complete.relationships.front()));
+    W::Merge(stage,complete,200);
+    // SQLite-valid but impossible list evidence must not erase the omitted
+    // currency. Its independently valid component can still be observed.
+    stage.Exec("UPDATE wiki_relationship_cost SET observed=150");
+    auto staged=One(stage,K::Vendor,true,Page(VendorPage));
+    assert(!staged.costsCompleteAt&&staged.costs.front().observed==150);
+    W::MergePortable(local,stage,300);
+    auto kept=One(local,K::Vendor,true,Page(VendorPage));
+    assert(kept.costs.size()==2&&Cost(kept,"Coin").observed==150&&Cost(kept,"Magnetite Shard").observed==100);
+    // Fully coherent newer replacement may remove the omitted component.
+    W::Merge(local,complete,200);
+    auto replaced=One(local,K::Vendor,true,Page(VendorPage));
+    assert(replaced.costs.size()==1&&replaced.costsCompleteAt==200&&W::CoherentCompleteCosts(replaced));
+    // An independently restamped equal component is not a new complete list.
+    auto later=Parse(one,Vendor,250);
+    later.relationships.front().costsCompleteAt=0;
+    W::Merge(local,later,250);
+    auto renewed=One(local,K::Vendor,true,Page(VendorPage));
+    assert(renewed.costsCompleteAt==200&&renewed.costs.front().observed==250&&W::CoherentCompleteCosts(renewed));
+    // Staged list older than a retained component cannot replace membership.
+    auto mixed=Parse(j,Vendor,220);
+    W::Merge(local,mixed,220,W::Origin::Seed);
+    assert(One(local,K::Vendor,true,Page(VendorPage)).costs.size()==1);
+    // A mixed-provenance marker is also downgraded, not allowed to remove.
+    auto bad=Parse(j,Vendor,400);
+    bad.relationships.front().costs[0].sourceKey=VendorPage+"#vendor99";
+    assert(!W::CoherentCompleteCosts(bad.relationships.front()));
+    assert(!W::ValidRelationship(bad.relationships.front(),Vendor,400));
+    W::Merge(local,bad,400);
+    for(const auto& r:W::ByEndpoint(local,K::Vendor,true,Page(VendorPage)))
+        if(r.costs.size()==2)assert(!r.costsCompleteAt);
+    local.Verify();
+}
 void DirectSkinAssociations(const std::string& path){
     AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
     auto j=Fixture(WikiFixtures::CollectionFixture);
@@ -317,6 +459,10 @@ int case_wiki_reference(int,char**){
      assert(One(db,K::Vendor,false,Id(E::Item,86151)).object.candidateAt==400);
      assert(W::ByCost(db,Id(E::Currency,1)).size()==1&&W::ReadAge(db,Vendor).coverage==0);}
     Alternatives(scratch.path("alternatives.db"));
+    PartialAlternatives(scratch.path("partial-alternatives.db"),scratch.path("partial-stage.db"));
+    CompetingAlternatives(scratch.path("competing-alternatives.db"));
+    CrossContextStaged(scratch.path("context-local.db"),scratch.path("context-stage.db"));
+    CompleteListEvidence(scratch.path("list-local.db"),scratch.path("list-stage.db"));
     DirectSkinAssociations(scratch.path("skin-association.db"));
     PortableMerge(scratch.path("local.db"),scratch.path("stage.db"));
     try{LegacyAndBenchmark(scratch.path("legacy.db"));}catch(const std::exception& e){throw std::runtime_error(std::string("LegacyAndBenchmark: ")+e.what());}

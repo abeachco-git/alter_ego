@@ -314,3 +314,6 @@ Reduced projections of owner-supplied live responses, not complete wire bodies. 
 | Cold offline/partial DB | All existing embedded fallback functionality survives; no extra acquisition embedded |
 | Seed import and failed source refresh | Original ages, fresher local wins; independent ArenaNet/Wiki operations |
 | Browse hundreds of records | No per-item Wiki request storm; bounded meaningful demand and coalescing |
+
+
+C2b corrective synthetic cases extend `persistence.wiki_reference`: disjoint partial costs across and within reused ordinals must remain separately qualified, exact reservation cannot resolve competing partial alternatives, two source collection contexts sharing endpoint pages survive a repeated staged merge with independent ages, and stale/mixed-provenance cost-list markers cannot remove valid components. These are regression mutations, not new live source evidence.

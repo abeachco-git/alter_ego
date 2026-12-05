@@ -255,6 +255,13 @@ bool ValidScope(const Scope& s){
          (s.dataset==D::Containers&&s.role==F::Child)||
          (s.dataset==D::Collections&&s.role==F::Group));
 }
+bool CoherentCompleteCosts(const Relationship& r){
+    if(r.costsCompleteAt<=0||r.costsCompleteAt>r.observed||r.costs.empty())return false;
+    const auto& source=r.costs.front().sourceKey;
+    return Exact(source)&&std::all_of(r.costs.begin(),r.costs.end(),[&](const auto& c){
+        return c.observed>=r.costsCompleteAt&&c.observed<=r.observed&&c.sourceKey==source;
+    });
+}
 bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
     if(!ValidScope(s)||!Exact(r.sourceKey)||!Stamp(r.observed,max)||!ValidId(r.subject,max)||!ValidId(r.object,max)||
         r.costsCompleteAt<0||r.costsCompleteAt>r.observed||r.facts.size()>7||r.costs.size()>512||r.locations.size()>512)return false;
@@ -266,7 +273,7 @@ bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
          r.sourceKey==r.subject.page&&r.sourceContext==s.page);
     if(r.kind!=Kind::SkinAssociation&&!r.sourceContext.empty())return false;
     if(!kind||((!r.costs.empty()||r.costsCompleteAt||!r.locations.empty())&&r.kind!=Kind::Vendor)||
-        (r.costsCompleteAt&&r.costs.empty()))return false;
+        (r.costsCompleteAt&&!CoherentCompleteCosts(r)))return false;
     std::set<Field> fields;
     for(const auto& f:r.facts){
         if(!ValidField(f,max)||!fields.insert(f.field).second)return false;

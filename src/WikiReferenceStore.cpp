@@ -43,6 +43,9 @@ std::optional<Relationship> ReadOne(Database::Connection& db,int64_t id){
     }
     auto l=db.Prepare("SELECT page,observed,source_key FROM wiki_relationship_location WHERE relationship=? ORDER BY page");
     l.Bind(1,id);while(l.Step())r.locations.push_back({l.Text(0),l.Integer(1),l.Text(2)});
+    // A staged or legacy row may contain valid component facts but an
+    // unsupported completeness marker. Never expose that marker as proof.
+    if(r.costsCompleteAt&&!CoherentCompleteCosts(r))r.costsCompleteAt=0;
     return r;
 }
 const Fact* Get(const Relationship& r,Field f){
@@ -53,7 +56,7 @@ const Fact* Get(const Relationship& r,Field f){
 // can move between ordinals. A partial observation cannot establish a new
 // alternative among multiple compatible existing offers.
 bool SamePair(const Relationship& old,const Relationship& now){
-    if(old.kind!=now.kind||old.subject.page!=now.subject.page||old.object.page!=now.object.page||
+    if(old.kind!=now.kind||old.sourceContext!=now.sourceContext||old.subject.page!=now.subject.page||old.object.page!=now.object.page||
         old.subject.type!=now.subject.type||(old.object.type!=now.object.type&&old.object.type!=E::WikiPage&&now.object.type!=E::WikiPage))return false;
     return true;
 }
@@ -72,12 +75,32 @@ bool Compatible(const Relationship& old,const Relationship& now){
     return true;
 }
 bool ExactOffer(const Relationship& a,const Relationship& b){
+    // Partial equality across different ordinals is not semantic identity.
+    // Full, semantically identical cost lists can survive ordinal changes.
+    if(a.kind==Kind::Vendor&&(!CoherentCompleteCosts(a)||!CoherentCompleteCosts(b))&&a.sourceKey!=b.sourceKey)return false;
     if(!Compatible(a,b)||a.facts.size()!=b.facts.size()||a.costs.size()!=b.costs.size()||
         a.locations.size()!=b.locations.size()||bool(a.costsCompleteAt)!=bool(b.costsCompleteAt))return false;
     for(const auto& f:a.facts){auto other=Get(b,f.field);if(!other||other->value!=f.value)return false;}
     for(const auto& c:a.costs)if(std::none_of(b.costs.begin(),b.costs.end(),[&](const auto& v){return v.reference==c.reference&&v.amount==c.amount;}))return false;
     for(const auto& l:a.locations)if(std::none_of(b.locations.begin(),b.locations.end(),[&](const auto& v){return v.page==l.page;}))return false;
     return true;
+}
+// A singleton with a matching ordinal can update its qualified fields,
+// but an ordinal alone never joins disjoint or newly introduced partial
+// cost components. Multiple competing rows require exact evidence.
+bool CanUpdateVendor(const Relationship& old,const Relationship& now){
+    if(!SamePair(old,now)||old.sourceKey!=now.sourceKey)return false;
+    for(auto field:{Field::Quantity,Field::Section,Field::Condition}){
+        const auto* a=Get(old,field);const auto* b=Get(now,field);
+        if(a&&b&&a->value!=b->value)return false;
+    }
+    if(old.costs.empty()||now.costs.empty())return true;
+    const auto known=[&](const Cost& c){
+        return std::any_of(old.costs.begin(),old.costs.end(),[&](const auto& a){return a.reference==c.reference;});
+    };
+    if(CoherentCompleteCosts(now))
+        return std::any_of(now.costs.begin(),now.costs.end(),known);
+    return std::all_of(now.costs.begin(),now.costs.end(),known);
 }
 void MergeIdentity(Identity& old,const Identity& incoming,Qualification q){
     if(old.type==E::WikiPage&&incoming.type!=E::WikiPage)old.type=incoming.type;
@@ -107,8 +130,9 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
     }
     // A complete cost list is a qualified field, not complete query coverage.
     // Only replace its membership if newer than every retained price.
-    const bool replace=incoming.costsCompleteAt>old.costsCompleteAt&&
+    const bool replace=CoherentCompleteCosts(incoming)&&incoming.costsCompleteAt>old.costsCompleteAt&&
         std::all_of(old.costs.begin(),old.costs.end(),[&](const auto& c){return incoming.costsCompleteAt>c.observed;});
+    const bool initiallyEmpty=old.costs.empty();
     bool costChanged=false;
     if(replace){
         const auto priorSize=old.costs.size();
@@ -120,7 +144,9 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
     for(const auto& c:incoming.costs){
         auto i=std::find_if(old.costs.begin(),old.costs.end(),[&](const auto& x){return x.reference==c.reference;});
         if(i==old.costs.end()){
-            if(old.costsCompleteAt>=c.observed&&!replace)continue;
+            // Defensive: no reconciliation path may manufacture a union
+            // of cost components from different incomplete observations.
+            if(!replace&&!initiallyEmpty)continue;
             old.costs.push_back(c);costChanged=true;
         }
         else {
@@ -140,7 +166,8 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
         if(i==old.locations.end())old.locations.push_back(l);
         else if(WikiAcquisition::ApplyFact(q,l.observed,i->observed,true))*i=l;
     }
-    if(incoming.observed>old.observed){old.sourceKey=incoming.sourceKey;old.sourceContext=incoming.sourceContext;old.observed=incoming.observed;}
+    if(incoming.observed>old.observed){old.sourceKey=incoming.sourceKey;old.observed=incoming.observed;}
+    if(old.costsCompleteAt&&!CoherentCompleteCosts(old))old.costsCompleteAt=0;
 }
 void BindIdentity(Database::Statement& q,int n,const Identity& i){
     q.Bind(n,N(i.type));q.Bind(n+1,i.page);BindOptional(q,n+2,i.id);
@@ -238,15 +265,18 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
     if(!WikiAcquisition::ApplyFact(o.qualification,observed,0,true))return result;
     // Reserve semantic matches across the batch before using source keys.
     // Swapped ordinals and reordered costs do not manufacture new offers.
-    std::map<std::tuple<Kind,std::string,std::string>,std::vector<Relationship>> groups;
-    for(const auto& r:o.relationships){
+    std::map<std::tuple<Kind,std::string,std::string,std::string>,std::vector<Relationship>> groups;
+    for(auto r:o.relationships){
+        // Downgrade only the unsupported completeness claim, retaining
+        // independently valid fields. Invalid component data still fails validation.
+        if(r.costsCompleteAt>0&&!CoherentCompleteCosts(r))r.costsCompleteAt=0;
         if(!ValidRelationship(r,o.scope,observed)){++result.conflicts;continue;}
-        groups[{r.kind,r.subject.page,r.object.page}].push_back(r);
+        groups[{r.kind,r.subject.page,r.object.page,r.sourceContext}].push_back(std::move(r));
     }
     int64_t accepted=0;
     for(auto& [key,incoming]:groups){
-        auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=?");
-        q.Bind(1,N(std::get<0>(key)));q.Bind(2,std::get<1>(key));q.Bind(3,std::get<2>(key));
+        auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=? AND source_context=?");
+        q.Bind(1,N(std::get<0>(key)));q.Bind(2,std::get<1>(key));q.Bind(3,std::get<2>(key));q.Bind(4,std::get<3>(key));
         auto prior=Results(db,q);
         const auto baseline=prior.size();
         std::vector<int64_t> match(incoming.size(),0);
@@ -259,6 +289,14 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
         for(size_t n=0;n<incoming.size();++n){
             if(match[n])continue;
             const auto& r=incoming[n];
+            if(r.kind==Kind::Vendor){
+                // Do not shrink the candidate set after exact matches: a
+                // matched competing alternative is still a competing identity.
+                if(prior.size()==1&&incoming.size()==1&&!used.count(prior.front().rowId)&&CanUpdateVendor(prior.front(),r)){
+                    match[n]=prior.front().rowId;used.insert(match[n]);
+                }
+                continue;
+            }
             std::vector<int64_t> compatible;
             for(const auto& old:prior)if(!used.count(old.rowId)&&Compatible(old,r))compatible.push_back(old.rowId);
             if(compatible.size()==1){
@@ -287,12 +325,12 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
                     MergeFields(*identical,r,o.qualification);Save(db,*identical);++result.retained;
                 }else{
                     const bool ambiguous=std::any_of(prior.begin(),prior.begin()+static_cast<std::ptrdiff_t>(baseline),[&](const auto& old){
-                        return !used.count(old.rowId)&&Compatible(old,r);
+                        return (r.kind==Kind::Vendor||!used.count(old.rowId))&&Compatible(old,r);
                     });
                     const bool collision=std::any_of(prior.begin(),prior.begin()+static_cast<std::ptrdiff_t>(baseline),[&](const auto& old){
-                        return !used.count(old.rowId)&&old.sourceKey==r.sourceKey;
+                        return (r.kind==Kind::Vendor||!used.count(old.rowId))&&old.sourceKey==r.sourceKey;
                     });
-                    if(ambiguous||collision){
+                    if((ambiguous||collision)&&r.kind!=Kind::Vendor){
                         // Vendor-wide/location facts and exact endpoint
                         // associations are independent of ambiguous offer
                         // economics. Preserve those safe observations.
@@ -307,6 +345,11 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
                         }
                         ++result.conflicts;continue;
                     }
+                    // For unresolved vendor matches retain the actual
+                    // independently observed source row, not a synthetic
+                    // joined price. Partial rows remain partial, and may
+                    // describe alternatives or an unresolved identity.
+                    if(r.kind==Kind::Vendor&&(ambiguous||collision))++result.conflicts;
                     auto fresh=r;fresh.rowId=0;fresh.rowId=Save(db,fresh);prior.push_back(std::move(fresh));++result.merged;
                 }
             }
@@ -348,7 +391,7 @@ MergeResult MergePortable(Database::Connection& destination,Database::Connection
         total.merged+=merged.merged;total.retained+=merged.retained;total.conflicts+=merged.conflicts;
         batch.relationships.clear();
     };
-    auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,id");
+    auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,source_context,id");
     while(rows.Step()){
         auto r=ReadOne(source,rows.Integer(0));
         if(!r)throw std::runtime_error("Missing staged Wiki relationship");
@@ -356,7 +399,7 @@ MergeResult MergePortable(Database::Connection& destination,Database::Connection
         if(!ValidRelationship(*r,scope,maximumObserved))throw std::runtime_error("Invalid staged Wiki relationship");
         if(!batch.relationships.empty()){
             const auto& first=batch.relationships.front();
-            if(r->kind!=first.kind||r->subject.page!=first.subject.page||r->object.page!=first.object.page)flush();
+            if(r->kind!=first.kind||r->subject.page!=first.subject.page||r->object.page!=first.object.page||r->sourceContext!=first.sourceContext)flush();
         }
         if(batch.relationships.size()>=4096)throw std::runtime_error("Wiki relationship group exceeds merge budget");
         batch.scope=scope;r->rowId=0;batch.relationships.push_back(std::move(*r));
