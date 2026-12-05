@@ -147,12 +147,27 @@ int wiki_fixture(){return 0;}
 ''')
         self.write('tools/wiki_seed_http.h', '#pragma once\n')
         self.write('tests/wiki_seed_regression.cpp', 'int main(){return 0;}\n')
+        self.write('tools/seed_difference_report.h', '#pragma once\n')
+        self.write('tools/anet_seed_difference.h', '#include "seed_difference_report.h"\n')
+        self.append('tools/public_seed_cli.cpp', '#include "anet_seed_difference.h"\n')
+        self.append('tools/wiki_seed_cli.cpp', '#include "seed_difference_report.h"\n')
+        self.write('tests/public_seed_regression.h', '#include "../tools/anet_seed_difference.h"\n')
+        self.append('tests/public_seed_regression.cpp', '#include "public_seed_regression.h"\n')
+        self.write('tools/publish_seed_release.sh', '# host publisher\n')
+        self.write('tools/test_seed_publication.py', '# host fixture\n')
+        self.write('.github/workflows/public-seed-candidate.yml', '# host workflow\n')
         base = self.commit()
         for path, expected in (('src/presentation.cpp', (False, False, True)),
                                ('src/SettingsStore.cpp', (False, False, True)),
                                ('tools/public_seed_cli.cpp', (True, False, False)),
                                ('tools/wiki_seed_cli.cpp', (False, True, False)),
                                ('tools/wiki_seed_http.h', (False, True, False)),
+                               ('tools/anet_seed_difference.h', (True, False, False)),
+                               ('tools/seed_difference_report.h', (True, True, False)),
+                               ('tests/public_seed_regression.h', (True, False, False)),
+                               ('tools/publish_seed_release.sh', (True, True, False)),
+                               ('tools/test_seed_publication.py', (True, True, False)),
+                               ('.github/workflows/public-seed-candidate.yml', (True, True, False)),
                                ('cmake/WikiSeedTargets.cmake', (False, True, False)),
                                ('src/shared.h', (True, True, True)),
                                ('docs/roadmap.md', (False, False, False)),
@@ -421,6 +436,19 @@ int wiki_fixture(){return 0;}
         self.write('src/presentation.cpp', '#include "../tools/public_seed_cli.h"\n')
         self.base = self.commit()
         self.append('tools/public_seed_cli.h')
+        self.runtime_result(True)
+
+    def test_reporting_inputs_consumed_by_runtime(self):
+        self.write('tools/seed_difference_report.h', '#pragma once\n')
+        self.write('src/presentation.cpp', '#include "../tools/seed_difference_report.h"\n')
+        self.write('tools/publish_seed_release.sh', '# host script\n')
+        self.append('cmake/RuntimeTargets.cmake',
+                    'configure_file(tools/publish_seed_release.sh report-copy.sh COPYONLY)\n')
+        self.base = self.commit()
+        self.append('tools/seed_difference_report.h')
+        self.runtime_result(True)
+        self.base = self.git('rev-parse', 'HEAD')
+        self.append('tools/publish_seed_release.sh', '# edited\n')
         self.runtime_result(True)
 
     def test_runtime_gate_missing_baseline(self):

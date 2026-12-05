@@ -77,6 +77,21 @@ public:
             data["changes"].push_back(std::move(row));
         }
     }
+    // Keep the actual retained baseline counts if reconciliation is discarded.
+    // No staged content changes or advances are attributed to a publication.
+    void RetainBaseline(){
+        for(auto& [key,counts]:data.at("datasets").items()){
+            (void)key;
+            counts["retained"]=counts.at("retained").get<size_t>()+
+                counts.at("modified").get<size_t>()+counts.at("reverified").get<size_t>()+
+                counts.at("removed").get<size_t>();
+            for(const char* field:{"added","modified","removed","reverified"})counts[field]=0;
+        }
+        data["changes"]=Json::array();
+        data["omitted_details"]=0;
+        data["omitted_by_dataset"]=Json::object();
+        detailBytes_=0;
+    }
     void Failed(const char* stage){
         data["outcome"]="failed";
         data["failure_stage"]=stage;

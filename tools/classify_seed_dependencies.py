@@ -21,8 +21,17 @@ SEED_EXCLUSIVE_CANDIDATES = {
     'tools/public_seed_http.h', 'tests/public_seed_regression.cpp',
     'tests/public_seed_regression.h', 'cmake/SeedTargets.cmake',
     'tools/anet_seed_refresh.cpp', 'tools/anet_seed_refresh.h', 'tools/seed_candidate_stage.h', 'tools/seed_refresh_evidence.h',
+    'tools/anet_seed_difference.h', 'tools/seed_difference_report.h',
     'cmake/ArenaNetSeedTargets.cmake', 'cmake/WikiSeedTargets.cmake',
     'tools/wiki_seed_cli.cpp', 'tools/wiki_seed_http.h', 'tests/wiki_seed_regression.cpp',
+}
+
+# These exact host publication/reporting inputs must still run seed verification
+# (including the publisher fixtures); runtime exclusion is conditional on both
+# actual compiler/configure graphs. Classifier changes themselves stay conservative.
+SEED_PUBLICATION_CANDIDATES = {
+    'tools/publish_seed_release.sh', 'tools/test_seed_publication.py',
+    '.github/workflows/public-seed-candidate.yml', 'tools/README.md',
 }
 
 SEED_SOURCE_TARGETS = {
@@ -343,7 +352,7 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
             return False, 'no build inputs changed'
         if preflight_only:
             return True, 'compiler/configure evidence or other verification required'
-        if consumer == 'runtime' and any(p not in SEED_EXCLUSIVE_CANDIDATES
+        if consumer == 'runtime' and any(p not in (SEED_EXCLUSIVE_CANDIDATES | SEED_PUBLICATION_CANDIDATES)
                                          and not docs_only(p, consumer) for p in changes):
             return True, 'not exclusively known host-seed compiler inputs'
         # Only explicitly partitioned opposite-consumer CMake modules qualify
@@ -351,7 +360,7 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
         # build definitions and other non-compiler inputs stay conservative.
         config_candidates = ((RUNTIME_BUILD_CANDIDATES | RUNTIME_ASSET_CANDIDATES)
                              | set(SEED_SOURCE_BUILD_MODULES.values()) if consumer == 'seed' else
-                             {'cmake/SeedTargets.cmake', *SEED_SOURCE_BUILD_MODULES.values()})
+                             ({'cmake/SeedTargets.cmake', *SEED_SOURCE_BUILD_MODULES.values()} | SEED_PUBLICATION_CANDIDATES))
         unknown = sorted(p for p in changes if not ordinary_code(p) and not docs_only(p, consumer)
                          and p not in config_candidates)
         if unknown:

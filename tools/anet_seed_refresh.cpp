@@ -87,6 +87,15 @@ Json DurableEvidence(const fs::path& file,bool standard,const SeedCancellation& 
     return coverage;
 }
 
+// Format 2 manifests already authenticate every byte via SHA-256. Keep their
+// coverage representation compatible, but include independent skin watermarks
+// in the generation decision. A newer common/dye observation can be accepted
+// even if the catalog timestamp and every other summary field are unchanged.
+bool HasIndependentSkinAdvance(Database::Connection& db){
+    return db.Scalar("SELECT EXISTS(SELECT 1 FROM main.skins n JOIN prior.skins p USING(id) "
+        "WHERE n.common_verified_at>p.common_verified_at OR n.dye_verified_at>p.dye_verified_at)")!=0;
+}
+
 bool Complete(const Json& observation){
     return observation.is_object()&&observation.at("complete")==true;
 }
@@ -279,10 +288,13 @@ bool ReconcileArenaNetSeed(const fs::path& prior,const fs::path& observed,const 
                 reconcile.Commit();
             }
             after=DurableEvidence(db,false,cancel);
+            const bool changed=before!=after||HasIndependentSkinAdvance(db);
             if(difference)TrySeedReport(*difference,[&]{
                 const auto started=std::chrono::steady_clock::now();
                 ReportPeakRss(*difference,"process_peak_rss_kib_before");
                 ArenaNetDifference::CompareCatalogs(db,*difference,cancel);
+                // A discarded staging database is never the new public state.
+                if(!changed)difference->RetainBaseline();
                 ReportPeakRss(*difference,"process_peak_rss_kib_after");
                 difference->data["historical_comparison"]=true;
                 difference->data["comparison_ms"]=std::chrono::duration<double,std::milli>(
@@ -291,7 +303,7 @@ bool ReconcileArenaNetSeed(const fs::path& prior,const fs::path& observed,const 
             });
             cancel.Checkpoint();
             db.Exec("DETACH DATABASE scan; DETACH DATABASE prior");
-            if(before==after){
+            if(!changed){
                 std::cerr<<"No newer qualified ArenaNet evidence; preserve the current publication\n";
                 return false;
             }

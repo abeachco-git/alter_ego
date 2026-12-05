@@ -509,9 +509,9 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             if(row.at("dataset")==dataset&&row.at("id")==id&&row.at("change")==change)return true;
         return false;
     };
-    const auto initial=reportFor(pair);
-    Check(initial.at("outcome")=="candidate"&&initial.at("historical_comparison")==false&&initial.at("changes").empty()&&
-        initial.at("profiles").at("full")==fm.at("sha256")&&initial.at("profiles").at("standard")==sm.at("sha256"),
+    const auto initialReport=reportFor(pair);
+    Check(initialReport.at("outcome")=="candidate"&&initialReport.at("historical_comparison")==false&&initialReport.at("changes").empty()&&
+        initialReport.at("profiles").at("full")==fm.at("sha256")&&initialReport.at("profiles").at("standard")==sm.at("sha256"),
         "Initial difference report invented history or lost profile identity");
     {
         const auto baselineDigest=fm.at("sha256").get<std::string>();
@@ -651,6 +651,67 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Expect(retired/"full","SELECT count(*) FROM reference_items WHERE id=7",Json::array({Json::array({0})}));
         auto older=refresh(records,additional,degraded/"full",root/"older-refresh");
         Check(older.code==SeedUnchangedExit&&!fs::exists(root/"older-refresh"),"Older refresh replaced evidence: "+older.err);
+        Check(reportFor(root/"older-refresh").at("changes").empty(),"Discarded older refresh reported changes");
+
+        // Model a valid format-2 baseline with independently aged skin common
+        // metadata, as allowed by the typed importer. Keep the later catalog
+        // evidence and all independent dye/extra stamps unchanged.
+        const auto independent=root/"independent-skin-baseline";
+        fs::copy(degraded/"full",independent,fs::copy_options::recursive);
+        const auto independentDb=independent/"public_anet.db";
+        {Sql db(independentDb,true);db.Exec("UPDATE skins SET common_verified_at=common_verified_at-1,name='Earlier skin name' WHERE id=42");}
+        auto independentProof=Read(independent/"manifest.json");
+        independentProof["sha256"]=IndependentHash(cmake,independentDb,root);
+        independentProof["bytes"]=fs::file_size(independentDb);
+        Write(independent/"manifest.json",independentProof.dump());
+        Check(verify(independent).code==0,"Independent skin baseline not qualified");
+        const auto commonRefresh=root/"refresh-skin-common";
+        auto common=refresh(data,extras,independent,commonRefresh);
+        Check(common.code==0,"Independent common stamp discarded: "+common.err);
+        Check(verify(commonRefresh/"full").code==0&&verify(commonRefresh/"standard").code==0,"Independent skin candidate verification");
+        Check(hasChange(reportFor(commonRefresh),"skins",42,"modified"),"Independent common change missing");
+        Expect(commonRefresh/"full","SELECT name FROM skins WHERE id=42",Json::parse("[[\"Armor\"]]"));
+        Check(Read(commonRefresh/"full"/"manifest.json").at("coverage")==independentProof.at("coverage"),
+            "Fixture did not isolate independent skin evidence");
+        Check(IndependentHash(cmake,independentDb,root)==independentProof.at("sha256"),"Independent baseline changed");
+
+        // Equal-age conflicts cannot overwrite qualified nonempty content.
+        auto equalConflict=data;
+        for(auto& row:equalConflict){
+            if(row.at("kind")=="reference_batch"&&row.at("dataset")=="skins")row["rows"][0]["name"]="Conflicting equal-age skin";
+            if(row.at("kind")=="professions")row["rows"][0]["name"]="Conflicting equal-age profession";
+            if(row.at("kind")=="achievement_groups")row["categories"][0]["name"]="Conflicting equal-age category";
+        }
+        const auto conflict=root/"refresh-equal-conflict";
+        auto conflictResult=refresh(equalConflict,extras,degraded/"full",conflict);
+        Check(conflictResult.code==SeedUnchangedExit&&!fs::exists(conflict)&&reportFor(conflict).at("changes").empty(),
+            "Equal-age content replaced qualified seed: "+conflictResult.err);
+
+        // Independently qualified newer ordered relationships and profession
+        // fields must appear in a real verified paired refresh.
+        auto relationship=data;
+        for(auto& row:relationship){
+            const auto kind=row.at("kind");
+            if(kind=="professions"){
+                row["request_us"]=row.at("request_us").get<int64_t>()+offset;
+                row["rows"][0]["training"][0]["name"]="Changed training";
+            }else if(kind=="achievement_groups"){
+                for(const auto* key:{"request_us","category_request_us"})row[key]=row.at(key).get<int64_t>()+offset;
+                row["categories"][0]["name"]="Changed category";
+            }
+        }
+        const auto relationships=root/"refresh-relationships";
+        auto relationshipResult=refresh(relationship,extras,degraded/"full",relationships);
+        Check(relationshipResult.code==0&&verify(relationships/"full").code==0&&verify(relationships/"standard").code==0,
+            "Qualified relationship refresh failed: "+relationshipResult.err);
+        const auto relationshipReport=reportFor(relationships);
+        Check(hasChange(relationshipReport,"achievement_categories",1,"modified"),"Category modification missing");
+        bool professionChanged=false;
+        for(const auto& change:relationshipReport.at("changes"))
+            if(change.at("dataset")=="professions"&&change.at("id")=="Guardian"&&change.at("change")=="modified")
+                professionChanged=std::find(change.at("fields").begin(),change.at("fields").end(),Json("training"))!=change.at("fields").end();
+        Check(professionChanged,"Profession child change missing");
+
         auto outage=Json::array({Json{{"kind","items_unavailable"}}});
         for(const auto& row:data){
             const auto kind=row.at("kind").get<std::string>();
@@ -696,6 +757,12 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             wikiReport.data.at("omitted_details").get<size_t>()>0&&
             wikiReport.data.at("changes").size()+wikiReport.data.at("omitted_details").get<size_t>()==600&&
             wikiReport.data.at("datasets").at("fixture").at("added")==600&&wikiReport.data.dump().size()<=5*1024*1024,"Bounded reusable report");
+        DifferenceCounts discarded;discarded.added=2;discarded.modified=3;discarded.removed=4;discarded.reverified=5;discarded.retained=6;
+        wikiReport.Dataset("fixture",discarded);
+        wikiReport.RetainBaseline();
+        Check(wikiReport.data.at("changes").empty()&&wikiReport.data.at("omitted_details")==0&&
+            wikiReport.data.at("datasets").at("fixture")==Json{{"added",0},{"modified",0},{"removed",0},{"reverified",0},{"retained",18}},
+            "Discarded report did not preserve baseline identity totals");
 
         // Exercise content semantics separately from source qualification.
         const auto priorRows=root/"comparison-prior.db",nextRows=root/"comparison-next.db";
