@@ -637,7 +637,7 @@ namespace Skinventory {
             const auto steady=std::chrono::steady_clock::now();
             const auto checked=s_localChecked.find(id);
             const bool localDue=!s_imageCache.count(id)&&!s_texturePending.count(id)&&
-                (manual||checked==s_localChecked.end()||steady-checked->second>=std::chrono::seconds(RETRY_COOLDOWN_SEC));
+                (manual||checked==s_localChecked.end()||AlterEgo::ArtworkIndex::LocalProbeDue(steady,checked->second,std::chrono::seconds(RETRY_COOLDOWN_SEC)));
             const auto now=static_cast<int64_t>(std::time(nullptr));
             const auto it=s_sources.find(id);
             const bool due=it==s_sources.end()||AlterEgo::WikiArtwork::Due(it->second,now);

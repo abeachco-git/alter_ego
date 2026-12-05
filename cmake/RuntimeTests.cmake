@@ -4,6 +4,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/SeedTransport.cmake")
 find_program(PYTHON3_EXECUTABLE python3 REQUIRED)
 add_test(NAME ci.seed_dependency_classifier COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_classify_seed_dependencies.py")
 set_tests_properties(ci.seed_dependency_classifier PROPERTIES TIMEOUT 120)
+add_test(NAME persistence.artwork_comparative_benchmark COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/benchmark_artwork_index.py")
+set_tests_properties(persistence.artwork_comparative_benchmark PROPERTIES TIMEOUT 120 LABELS persistence)
 set(AE_WIKI_STATE "${CMAKE_CURRENT_SOURCE_DIR}/../assets/reference/wiki/rotations.json" CACHE FILEPATH "Validated Wiki snapshot")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/wiki-generated")
 execute_process(COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/wiki_resources.py"

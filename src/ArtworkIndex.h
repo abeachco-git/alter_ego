@@ -7,11 +7,15 @@
 #include <unordered_map>
 #include <optional>
 #include <vector>
+#include <chrono>
 
 namespace AlterEgo::ArtworkIndex {
 inline constexpr int ApplicationId=0x41453157; // AE1W
 inline constexpr int SchemaVersion=1;
 inline constexpr int64_t RetrySeconds=7LL*86400;
+inline bool LocalProbeDue(std::chrono::steady_clock::time_point now,std::chrono::steady_clock::time_point last,std::chrono::seconds interval){
+    return now<last||now-last>=interval;
+}
 class Connection final : public Database::Connection {
 public:
     Connection(const std::string& path,OpenMode mode);

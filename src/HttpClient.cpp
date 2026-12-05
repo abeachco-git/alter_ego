@@ -284,7 +284,8 @@ namespace Skinventory {
 
         if(AlterEgo::Background::Workers().Stopping())return false;
         if(!complete||status<200||status>=300||buffer.empty()||!R::ImageContainer(std::string_view(buffer.data(),buffer.size()))){
-            if(remoteFailure)*remoteFailure=true;return false;
+            if(remoteFailure)*remoteFailure=true;
+            return false;
         }
         const auto temporary=filePath+".part";
         std::ofstream file(temporary, std::ios::binary|std::ios::trunc);

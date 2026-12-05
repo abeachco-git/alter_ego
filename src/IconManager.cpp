@@ -342,7 +342,7 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
         const auto fail=s_FailedIcons.find(key);
         const bool hostCooling=fail!=s_FailedIcons.end()&&steady-fail->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
         const auto local=s_DiskCheckedMissing.find(key);
-        const bool localCooling=local!=s_DiskCheckedMissing.end()&&steady-local->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
+        const bool localCooling=local!=s_DiskCheckedMissing.end()&&!ArtworkIndex::LocalProbeDue(steady,local->second,std::chrono::seconds(RETRY_COOLDOWN_SEC));
         if(hostCooling||(localCooling&&(!canNetwork||remoteCooling)))return;
         try{
             s_LoadingIcons[key]=true;

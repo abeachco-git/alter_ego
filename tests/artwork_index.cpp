@@ -82,11 +82,19 @@ int case_artwork_index(int,char**){
         assert(!p.latest.count(42)); // two source versions: never guess the latest
         assert(p.latest.at(43)==third);
     });
+    // Same cooldown predicate as the two runtime demand owners; repeated
+    // missing demand cannot perform directory discovery every frame.
+    const auto lastProbe=std::chrono::steady_clock::now();
+    assert(!A::LocalProbeDue(lastProbe,lastProbe,std::chrono::seconds(300)));
+    assert(!A::LocalProbeDue(lastProbe+std::chrono::seconds(299),lastProbe,std::chrono::seconds(300)));
+    assert(A::LocalProbeDue(lastProbe+std::chrono::seconds(300),lastProbe,std::chrono::seconds(300)));
     const auto added=AlterEgo::ArtworkRequest::VersionKey(55,std::string(64,'a'));
     const auto added2=AlterEgo::ArtworkRequest::VersionKey(55,std::string(64,'b'));
     write(added);
     A::WithDb(path,[&](auto& db){A::RecordIconFailure(db,added,now-1);});
+    const auto discoverStart=std::chrono::steady_clock::now();
     auto discovered=A::DiscoverVersions(cache,55,false,stop);
+    std::cout<<"artwork_index external candidate discovery: "<<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-discoverStart).count()<<" us\n";
     assert(discovered.complete&&discovered.candidates.size()==1&&discovered.candidates.front().version==added);
     A::WithDb(path,[&](auto& db){
         assert(A::StoreIcon(db,added,discovered.candidates.front().path.extension().u8string(),true));
@@ -172,6 +180,29 @@ int case_artwork_index(int,char**){
     assert(A::Start(scratch.dir));
     assert(A::ReconstructWiki(cache,path,stop));
     A::WithDb(path,[&](auto& db){assert(A::ReadPreviewFallbacks(db).at(42)=="abc123");});
+    assert(A::Owner().Close());
+    // Native populated reconstruction fixture; no unstable time assertions.
+    TestSupport::ScratchDirectory populated("ae-artwork-populated");
+    const auto bulkCache=populated.dir/"cache",bulkDb=bulkCache/"artwork.db";
+    fs::create_directories(bulkCache/"textures");
+    constexpr uint32_t records=2048;
+    for(uint32_t id=1;id<=records;++id){
+        const auto name=AlterEgo::ArtworkRequest::VersionKey(id,std::string(64,'a'));
+        std::ofstream f(bulkCache/"textures"/(name+".png"),std::ios::binary);
+        f.write(reinterpret_cast<const char*>(png),sizeof(png));assert(f.good());
+    }
+    assert(A::Start(populated.dir));
+    const auto rebuildStart=std::chrono::steady_clock::now();
+    assert(A::ReconstructIcons(bulkCache,bulkDb,stop));
+    const auto rebuilt=A::WithDb(bulkDb,[&](auto& db){return A::ReadIcons(db,now);});
+    assert(rebuilt.latest.size()==records);
+    std::cout<<"artwork_index reconstruction: "<<records<<" records; "<<(records+127)/128
+        <<" batch transactions plus completion; "<<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-rebuildStart).count()<<" us\n";
+    assert(A::Owner().Close());
+    const auto reopenStart=std::chrono::steady_clock::now();
+    assert(A::Start(populated.dir));
+    A::WithDb(bulkDb,[&](auto& db){assert(!A::ReconstructionNeeded(db));assert(A::ReadIcons(db,now).latest.size()==records);});
+    std::cout<<"artwork_index healthy reopen/projection: "<<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-reopenStart).count()<<" us; no reconstruction\n";
     assert(A::Owner().Close());
     return 0;
 }
