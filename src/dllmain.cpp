@@ -69,6 +69,7 @@
 #include "WikiEventRuntime.h"
 #include "WikiVaultFactCache.h"
 #include "WikiRotationCache.h"
+#include "WikiConsumerRuntime.h"
 #include "SkinSearchCore.h"
 #include "SkinFilters.h"
 #include "SkinventoryView.h"
@@ -2775,6 +2776,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     AlterEgo::WikiEvents::Load(AlterEgo::GW2API::GetDataDirectory());
     AlterEgo::VaultObjectiveFacts::Load(AlterEgo::GW2API::GetDataDirectory());
     AlterEgo::WikiRotations::Load(AlterEgo::GW2API::GetDataDirectory());
+    AlterEgo::WikiConsumers::Load(AlterEgo::GW2API::GetDataDirectory());
     if(!AlterEgo::PublicCatalog::Get()->upgrades)SeedItemNameCache();
     AlterEgo::GW2API::RepairPendingLibraryNames();
     LoadCharacterActivity();
@@ -4539,11 +4541,13 @@ void AddonRender() {
         bool entered=false;
         void Observe(int p){
             page=p;entered=visit.Observe(p);
+            AlterEgo::WikiConsumers::SetDemand(p);
             if(entered&&(p==3||p==6))ResetCompletionMeasurements();
         }
         ~MainPageFrame(){
             if(!g_WindowVisible||page!=StatisticsPage)g_StatisticsPage.Reset();
             if(!g_WindowVisible||(page!=3&&page!=6))ResetCompletionMeasurements();
+            AlterEgo::WikiConsumers::SetDemand(g_WindowVisible?page:-1);
             visit.EndFrame(g_WindowVisible);
         }
     } pageFrame{mainPageVisit};

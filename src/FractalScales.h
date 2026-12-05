@@ -10,7 +10,7 @@
 
 namespace FractalScales {
 inline const char* NameForScale(int scale) {
-    return scale>=1&&scale<=100?AlterEgo::WikiRotations::Current().fractals.scales[scale].c_str():nullptr;
+    return scale>=1&&scale<=100?AlterEgo::WikiRotations::Current().displayScales[scale].c_str():nullptr;
 }
 inline std::string Normalized(const std::string& name) {
     std::string result;

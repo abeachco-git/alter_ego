@@ -39,7 +39,7 @@ inline const auto& SortedBountyMembership(){return AlterEgo::WikiRotations::Curr
 // Match exact unordered current four-bounty membership; reject ambiguous or
 // incomplete membership rather than silently trusting an absolute date anchor.
 inline int FindDailyBountySet(const std::vector<std::string>& current) {
-    if(current.size()!=4) return -1;
+    if(!AlterEgo::WikiRotations::Current().raidForecastSafe||current.size()!=4) return -1;
     std::array<std::string,4> live{};
     for(size_t i=0;i<live.size();++i)live[i]=Normalize(current[i]);
     std::sort(live.begin(),live.end());
@@ -96,7 +96,7 @@ inline std::string NextBountyDate(const std::string& encounter,
                                   int64_t nextWeeklyResetUtc) {
     const std::string needle = Normalize(encounter);
     const int64_t todayUtc = FloorDay(nowUtc) * kDay;
-    if (needle.empty() || nextWeeklyResetUtc <= nowUtc) return "";
+    if (!AlterEgo::WikiRotations::Current().raidForecastSafe || needle.empty() || nextWeeklyResetUtc <= nowUtc) return "";
     for (int daysAhead = 0; daysAhead <= 8; ++daysAhead) {
         const int64_t start = todayUtc + static_cast<int64_t>(daysAhead) * kDay;
         if (start >= nextWeeklyResetUtc) break;
@@ -115,7 +115,7 @@ inline const auto& NormalizedFractalMembership(){return AlterEgo::WikiRotations:
 // actual daily fractal names returned by H&S before forecasting tomorrow.
 // We require exactly three unique names and exactly one matching set.
 inline int FindDailyFractalSet(const std::vector<std::string>& currentDailyNames) {
-    if (currentDailyNames.size() != 3) return -1;
+    if (!AlterEgo::WikiRotations::Current().fractalForecastSafe || currentDailyNames.size() != 3) return -1;
     std::array<std::string, 3> live{};
     for (size_t i = 0; i < live.size(); ++i) {
         live[i] = Normalize(currentDailyNames[i]);

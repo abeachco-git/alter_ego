@@ -2,6 +2,7 @@
 #include "WikiEventSchema.h"
 #include "WikiVaultFactStore.h"
 #include "WikiRotationStore.h"
+#include "WikiConsumerStore.h"
 #include "WikiReferenceStore.h"
 #include "DatabaseLayout.h"
 #include "PublicDatabaseIdentity.h"
@@ -42,9 +43,16 @@ void CreateVaultWikiSchema(Database::Connection& db,int version){
     CreateEventWikiSchema(db,version);
     VaultObjectiveFacts::CreateSchema(db);
 }
-void CreateWikiSchema(Database::Connection& db,int version){
+void CreateRotationWikiSchema(Database::Connection& db,int version){
     CreateVaultWikiSchema(db,version);
     WikiRotations::CreateSchema(db);
+}
+void CreateWikiSchema(Database::Connection& db,int version){
+    CreateRotationWikiSchema(db,version);
+    WikiConsumers::CreateSchema(db);
+}
+bool HasConsumerFacts(Database::Connection& db){
+    return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_consumer_age'")!=0;
 }
 bool HasRotationSchema(Database::Connection& db){
     return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_raid_rotation'")!=0;
@@ -59,11 +67,12 @@ bool HasRelationshipSchema(Database::Connection& db){
     return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;
 }
 }
-// During the experimental Rev 1 transition, admit only the five exact layouts.
+// During the experimental Rev 1 transition, admit only the six exact layouts.
 // Read-only inspection never migrates; writable opens add the complete schema
 // transactionally. A partial/corrupt layout cannot pass either exact check.
 void VerifyWikiLayout(Database::Connection& db){
-    if(HasRotationSchema(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    if(HasConsumerFacts(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    else if(HasRotationSchema(db))Database::VerifyLayout<CreateRotationWikiSchema>(db);
     else if(HasVaultSchema(db))Database::VerifyLayout<CreateVaultWikiSchema>(db);
     else if(HasConsumerSchema(db))Database::VerifyLayout<CreateEventWikiSchema>(db);
     else if(HasRelationshipSchema(db))Database::VerifyLayout<CreateRelationshipWikiSchema>(db);
@@ -74,7 +83,7 @@ WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode)
           true,VerifyWikiLayout},JournalMode::Wal,SyncMode::Normal){
     if(Scalar("PRAGMA application_id")==0)
         Database::Migrate(*this,Storage::Rev1::Wiki.applicationId,Storage::Rev1::SchemaVersion,CreateWikiSchema);
-    else if(mode!=OpenMode::ReadOnly&&!HasRotationSchema(*this)){
+    else if(mode!=OpenMode::ReadOnly&&!HasConsumerFacts(*this)){
         Database::Transaction tx(*this);
         // Another writable opener may have upgraded while waiting for the lock.
         VerifyWikiLayout(*this);
@@ -82,6 +91,7 @@ WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode)
         if(!HasConsumerSchema(*this))WikiEvents::CreateConsumerSchema(*this);
         if(!HasVaultSchema(*this))VaultObjectiveFacts::CreateSchema(*this);
         if(!HasRotationSchema(*this))WikiRotations::CreateSchema(*this);
+        if(!HasConsumerFacts(*this))WikiConsumers::CreateSchema(*this);
         Database::VerifyLayout<CreateWikiSchema>(*this);Verify();tx.Commit();
     }
 }

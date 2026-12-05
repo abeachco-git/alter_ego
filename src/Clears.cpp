@@ -49,6 +49,7 @@
 #include "VaultAssistanceUI.h"
 #include "VaultObjectiveFacts.h"
 #include "WikiEventRuntime.h"
+#include "WikiConsumerRuntime.h"
 #include "PublicCatalog.h"
 #include "StoragePaths.h"
 #include "CompletionCache.h"
@@ -2547,7 +2548,7 @@ static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode
 }
 static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
     RenderForecastGroup("bounty_forecast",label,expanded,[&](float pad){
-    if(set<0){ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");return;}
+    if(set<0||!AlterEgo::WikiRotations::Current().raidForecastSafe){ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");return;}
     std::vector<ForecastTile> tiles;
     for(int col=0;col<4;++col){
         const std::string name=ClearsRotation::BountyName(set,col);
@@ -3389,6 +3390,17 @@ void ToggleClearsHideComplete() {
 }
 
 // Snapshot section/retry observations while holding the owner lock.
+// Reuse the public epoch cache, not private completion or a guessed reset.
+static AlterEgo::WikiConsumers::Anchor RaidAnchor(){
+    const auto now=ClearPublicNow(),epoch=now-now%86400;
+    const auto category=g_ClearsPublicEpochs.GetCategory(1,epoch);
+    const auto section=g_ClearsPublicEpochs.GetSection(1,epoch);
+    if(!category||!section||!ClearsPublicEpoch::SectionUsable(*section,1,*category,category->ids,now)||
+       !ClearsPublicEpoch::CategoryUsable(*category,1,epoch,now,{},true))return {};
+    AlterEgo::WikiConsumers::Anchor anchor;anchor.observed=section->started;
+    for(const auto& def:section->definitions)anchor.names.push_back(def.name);
+    return anchor;
+}
 void RenderVaultStatusRow() {
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;
@@ -3429,8 +3441,10 @@ void RenderVaultStatusRow() {
     const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i)rows.push_back(R::ScopeRow(VaultSectionName(i),scopes[i],now));return rows;};
     if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
         !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
-        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider)))
+        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
+        AlterEgo::WikiConsumers::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),true);
         FetchVaultData();
+    }
 }
 
 void RenderClearsStatusRow() {
@@ -3475,14 +3489,17 @@ void RenderClearsStatusRow() {
     const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i)rows.push_back(R::ScopeRow(ClearLabels[i],scopes[i],now));return rows;};
     if(U::Row("clears",coverage,"Clears",state,{},fetching,nullptr,
         !fetching&&waitingForDailyRollover?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
-        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider)))
+        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
+        AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),true,RaidAnchor());
         FetchClears(true);
+    }
 }
 
 // Called AFTER tab rendering: account changes and UTC reset invalidation
 // have already run. Navigation itself is the trigger; manual Refresh
 // intentionally continues to force a full request.
 void RefreshVaultOnEntry() {
+    AlterEgo::WikiConsumers::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),false);
     AlterEgo::WikiEvents::Refresh(AlterEgo::GW2API::GetDataDirectory());
     if (!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)) return;
     if (g_VaultNeedRequery || g_VaultFetching.load()) return;
@@ -3499,6 +3516,7 @@ void RefreshVaultOnEntry() {
 }
 
 void RefreshClearsOnEntry() {
+    AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),false,RaidAnchor());
     if (!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)) return;
     if (g_ClearsNeedRequery || g_ClearsFetching ||
         g_ClearsCompletionInFlight.load() ||

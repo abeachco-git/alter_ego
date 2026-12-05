@@ -7,9 +7,11 @@ namespace AlterEgo::WikiRotations {
 struct Snapshot {
     Raid raid;
     Fractals fractals;
+    std::array<std::string,101> displayScales{};
+    bool raidForecastSafe=true,fractalForecastSafe=true;
     std::array<std::array<std::string,4>,12> normalizedBounties{},sortedBounties{};
     std::array<std::array<std::string,3>,15> sortedFractals{};
-    Snapshot(Raid r,Fractals f):raid(std::move(r)),fractals(std::move(f)){
+    Snapshot(Raid r,Fractals f):raid(std::move(r)),fractals(std::move(f)),displayScales(fractals.scales){
         for(size_t s=0;s<12;++s){
             for(size_t c=0;c<4;++c)normalizedBounties[s][c]=ClearsRotation::Normalize(raid.names[c][s]);
             sortedBounties[s]=normalizedBounties[s];std::sort(sortedBounties[s].begin(),sortedBounties[s].end());
@@ -50,10 +52,11 @@ inline std::shared_ptr<const Snapshot>& State(){
 inline std::shared_ptr<const Snapshot> Get(){
     std::lock_guard<std::mutex> lock(StateMutex());return State();
 }
-inline void Publish(Raid raid,Fractals fractals){
-    auto next=std::make_shared<const Snapshot>(std::move(raid),std::move(fractals));
+inline void Publish(Snapshot snapshot){
+    auto next=std::make_shared<const Snapshot>(std::move(snapshot));
     std::lock_guard<std::mutex> lock(StateMutex());State()=std::move(next);
 }
+inline void Publish(Raid raid,Fractals fractals){Publish(Snapshot(std::move(raid),std::move(fractals)));}
 // Legacy reference/pointer-returning helpers remain safe: each consumer
 // captures one immutable snapshot for its complete operation. Unscoped
 // portable compatibility helpers read the permanent generated fallback.

@@ -2,6 +2,7 @@
 #include "WikiReferenceFixtures.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiReferenceStore.h"
+#include "../src/WikiConsumerStore.h"
 #include "../src/UntrustedInput.h"
 #include "../src/PublicDatabaseIdentity.h"
 #include <cassert>
@@ -399,7 +400,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
         db.Exec("INSERT INTO wiki_skin_freshness VALUES(7,11,12)");
-        db.Exec("DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
+        db.Exec("DROP TABLE wiki_rotation_fact;DROP TABLE wiki_consumer_age;DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Checkpoint();
     }
     {
@@ -410,7 +411,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_destination_evidence'")==1);
-        db.Exec("DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
+        db.Exec("DROP TABLE wiki_rotation_fact;DROP TABLE wiki_consumer_age;DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Exec("DROP TABLE wiki_relationship_candidate;DROP TABLE wiki_relationship_fact;DROP TABLE wiki_relationship_cost;DROP TABLE wiki_relationship_location;DROP TABLE wiki_relationship_age;DROP TABLE wiki_relationship;");
         db.Checkpoint();
     }
@@ -463,6 +464,55 @@ void LegacyAndBenchmark(const std::string& path){
 }
 }
 int case_wiki_reference(int,char**){
+    {
+        namespace C=AlterEgo::WikiConsumers;
+        const auto& source=C::Spec(D::VaultReference);
+        const std::string raw=R"WIKI(== Daily ==
+=== PvE ===
+{{Wizard's Vault objective table header
+| title = Daily
+| game mode = PvE
+}}
+{{Wizard's Vault objective table row
+| name = Defeat 10 Enemies in the [[Castora]] Region
+| description = The Castora Region can be accessed with the Visions of Eternity expansion.
+| astral acclaim = 10
+| id = 276
+}}
+{{Wizard's Vault objective table row
+| name = malformed
+| description = missing closing braces
+{{Wizard's Vault objective table row
+| name = Defeat 10 Enemies in the [[Janthir]] Region
+| description = The Janthir Region can be accessed with the Janthir Wilds expansion.
+| astral acclaim = 10
+| id = 276
+}}
+|})WIKI";
+        Json envelope={{"parse",{{"title",source.title},{"pageid",source.pageId},{"revid",3218121},{"wikitext",{{"*",raw}}}}}};
+        auto page=C::ReadPage(envelope.dump(),source);
+        auto vault=C::Vault(page,100);
+        assert(vault.size()==2&&vault[0].sourceId==276&&vault[1].sourceId==276&&vault[0].title!=vault[1].title);
+        envelope["warnings"]={{"parse","unknown warning"}};
+        bool rejected=false;try{C::ReadPage(envelope.dump(),source);}catch(const std::runtime_error&){rejected=true;}assert(rejected);
+        auto scales=C::Rotation({"| Aetherblade = 14,45,65,92\n| 14 | 45 | 65 | 92 = Aetherblade\n| Invalid = 1,2,3,4\n",3195627},D::FractalScales,100);
+        assert(scales.size()==4);
+        TestSupport::ScratchDirectory temp("wiki-consumer-facts");
+        AlterEgo::Cache::WikiCacheConnection db(temp.path("consumer.db"),DB::Connection::OpenMode::Create);
+        {DB::Transaction tx(db);assert(C::MergeFacts(db,scales,100)==4);
+         AlterEgo::VaultObjectiveFacts::Merge(db,vault,Q::Partial,100);C::Mark(db,D::VaultReference,{0,100});tx.Commit();}
+        auto later=scales.front();later.observed=200;later.revision=3195628;
+        auto conflict=later;conflict.name="Different";
+        {DB::Transaction tx(db);assert(C::MergeFacts(db,{later,conflict},200)==0);tx.Commit();}
+        const auto old=C::ReadFacts(db,D::FractalScales,200);
+        assert(old.size()==4&&old.front().observed==100);
+        {DB::Transaction tx(db);assert(C::MergeFacts(db,{later},200)==1);tx.Commit();}
+        const auto next=C::ReadFacts(db,D::FractalScales,200);
+        assert(next.size()==4&&std::count_if(next.begin(),next.end(),[](const auto& f){return f.observed==200;})==1);
+        assert(C::ReadAge(db,D::VaultReference).qualified==0&&C::ReadAge(db,D::VaultReference).attempt==100);
+        assert(AlterEgo::VaultObjectiveFacts::Read(db,200).size()==2);
+    }
+
     TestSupport::ScratchDirectory scratch("ae-wiki-reference");
     auto path=scratch.path("wiki.db");
     try{ParsingAndMerge(path);}catch(const std::exception& e){throw std::runtime_error(std::string("ParsingAndMerge: ")+e.what());}
