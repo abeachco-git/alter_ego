@@ -69,7 +69,7 @@ namespace Skinventory {
         static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
-        static bool LoadFromDisk(uint32_t skinId);
+        static bool LoadFromDisk(uint32_t skinId,const std::string& revision,const std::string& path);
         static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
         static void LoadWikiDataCache();
@@ -86,6 +86,7 @@ namespace Skinventory {
             std::string weightClass;
             bool metadataOnly=false;
             bool manual=false;
+            bool localCheck=false;
         };
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
@@ -108,7 +109,8 @@ namespace Skinventory {
         static const int64_t PERSISTENT_RETRY_DAYS = 7;
 
         static std::vector<QueuedRequest> s_requestQueue;
-        static std::vector<uint32_t> s_readyQueue;  // Downloaded, waiting for texture load
+        struct ReadyPreview {uint32_t id;std::string revision,path;};
+        static std::vector<ReadyPreview> s_readyQueue;  // Qualified, waiting for texture load
         static std::mutex s_mutex;
         static std::thread s_workerThread;
         static std::condition_variable s_queueCV;
@@ -116,7 +118,8 @@ namespace Skinventory {
 
         // Currency icon cache
         static std::unordered_map<std::string, Texture_t*> s_currencyIcons;
-        static std::vector<std::string> s_currencyReadyQueue; // Downloaded, waiting for texture load
+        static std::vector<std::pair<std::string,std::string>> s_currencyReadyQueue; // Qualified, waiting for texture load
+        static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_currencyLocalChecks;
         static std::vector<std::string> s_currencyRequests;
         static std::unordered_set<std::string> s_currencyPending;
         static std::unordered_map<std::string,int64_t> s_currencyAttempts;

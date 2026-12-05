@@ -1,6 +1,7 @@
 #include "ArtworkIndex.h"
 #include "ArtworkRequest.h"
 #include "CachePathGuard.h"
+#include "CacheMaintenance.h"
 #include "ExternalResourceSafety.h"
 #include "StoragePaths.h"
 #include "PublicCacheSchema.h"
@@ -206,9 +207,55 @@ bool Start(const fs::path& root){
     try{
         fs::create_directories(root);
         const auto base=fs::canonical(root);
+        const Storage::Paths paths(root.u8string());
         Storage::CheckMaintenancePath(base,"cache/artwork.db");
         fs::create_directories(base/"cache");
-        return Owner().Start(Storage::Paths(root.u8string()).ArtworkCache());
+        for(const auto* name:{"cache/artwork.db-wal","cache/artwork.db-shm","cache/artwork.db-journal"})
+            Storage::CheckMaintenancePath(base,name);
+        const auto open=[&]{
+            if(!Owner().Start(paths.ArtworkCache()))return false;
+            WithDb(paths.ArtworkCache(),[](auto& db){(void)db.Scalar("SELECT count(*) FROM artwork_state");});
+            return true;
+        };
+        try{return open();}
+        catch(const Database::Error&){
+            (void)Owner().Close();
+            // Distinguish unreadable/corrupt artwork from a valid but foreign,
+            // newer, blank or otherwise incompatible classified database.
+            bool damaged=false;
+            if(fs::is_regular_file(paths.ArtworkCache()))try{
+                Database::Connection inspect(paths.ArtworkCache().u8string(),Database::Connection::OpenMode::ReadOnly);
+                if(inspect.Scalar("PRAGMA application_id")==ApplicationId&&inspect.Scalar("PRAGMA user_version")==SchemaVersion)
+                    inspect.Verify();
+            }catch(const Database::Error& e){
+                const auto code=e.code&0xff;
+                damaged=code==SQLITE_CORRUPT||code==SQLITE_NOTADB||code==SQLITE_CONSTRAINT;
+            }
+            if(!damaged)return false;
+            Storage::CheckMaintenancePath(base,"backups/cache-quarantine");
+            fs::create_directories(paths.CacheQuarantine());
+            fs::path destination;
+            for(unsigned n=0;n<100;++n){
+                auto candidate=paths.CacheQuarantine()/("artwork-"+std::to_string(
+                    std::chrono::system_clock::now().time_since_epoch().count())+"-"+std::to_string(n));
+                if(fs::create_directory(candidate)){destination=std::move(candidate);break;}
+            }
+            if(destination.empty())return false;
+            Storage::MaintenanceDetail::Archive archive{base,destination};
+            Storage::MaintenanceDetail::ArtworkIndexFiles(archive);
+            return open();
+        }
+    }catch(...){(void)Owner().Close();return false;}
+}
+bool CanWriteWiki(const fs::path& cache,const std::string& filename){
+    try{
+        if(!ExternalResource::SafeCacheKey(filename)||filename.size()<5)return false;
+        const auto base=fs::canonical(cache.parent_path());
+        const auto relative=cache.filename()/"wiki_images"/filename;
+        Storage::CheckMaintenancePath(base,relative);
+        auto temporary=relative;temporary+=".part";
+        Storage::CheckMaintenancePath(base,temporary);
+        return true;
     }catch(...){return false;}
 }
 fs::path FindPreview(const fs::path& cache,uint32_t id,const std::string& revision){
@@ -226,6 +273,10 @@ void StorePreviewFile(Database::Connection& db,uint32_t id,const std::string& re
 void StoreCurrencyFile(Database::Connection& db,const std::string& key){
     if(!ExternalResource::SafeCacheKey(key))return;
     auto q=db.Prepare("INSERT OR IGNORE INTO wiki_currency_files VALUES(?)");q.Bind(1,key);q.Execute();
+}
+void ForgetCurrencyFile(Database::Connection& db,const std::string& key){
+    if(!ExternalResource::SafeCacheKey(key))return;
+    auto q=db.Prepare("DELETE FROM wiki_currency_files WHERE currency=?");q.Bind(1,key);q.Execute();
 }
 void ForgetPreviewFile(Database::Connection& db,uint32_t id,const std::string& revision){
     Database::Transaction tx(db);

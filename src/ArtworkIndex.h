@@ -44,6 +44,8 @@ std::filesystem::path FindPreview(const std::filesystem::path& cache,uint32_t id
 std::filesystem::path FindCurrency(const std::filesystem::path& cache,const std::string& key);
 void StorePreviewFile(Database::Connection& db,uint32_t id,const std::string& revision);
 void StoreCurrencyFile(Database::Connection& db,const std::string& key);
+void ForgetCurrencyFile(Database::Connection& db,const std::string& key);
+bool CanWriteWiki(const std::filesystem::path& cache,const std::string& filename);
 void ForgetPreviewFile(Database::Connection& db,uint32_t id,const std::string& revision);
 bool WikiReconstructionNeeded(Database::Connection& db);
 bool ReconstructWiki(const std::filesystem::path& cache,const std::filesystem::path& dbPath,const std::atomic<bool>& stop);
