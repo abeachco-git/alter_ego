@@ -46,6 +46,12 @@ int case_seed_transport(int,char**){
     Rejected([&]{S::ParseSeedChecksum(digest+" other.db\n","public_anet.db");});
     assert(B::WriteStored({{"public_anet.db",db},{"public_anet.db.sha256",checksum}},zip.u8string(),error));
     assert(S::ExtractSeedArchive(zip,dest,true)==digest&&Read(dest)==db);fs::remove(dest);
+    const auto wiki=AlterEgo::Storage::Rev1::Wiki;
+    Rejected([&]{S::ExtractSeedArchive(zip,dest,wiki,true);});
+    const std::string wikiName=wiki.filename;
+    assert(B::WriteStored({{wikiName,db},{wikiName+".sha256",digest+" "+wikiName+"\n"}},zip.u8string(),error));
+    Rejected([&]{S::ExtractSeedArchive(zip,dest,true);});
+    assert(S::ExtractSeedArchive(zip,dest,wiki,true)==digest&&Read(dest)==db);fs::remove(dest);
     assert(B::WriteStored({{"public_anet.db",db}},zip.u8string(),error));
     Rejected([&]{S::ExtractSeedArchive(zip,dest,true);});assert(!fs::exists(dest));
     assert(S::ExtractSeedArchive(zip,dest,false)==digest);fs::remove(dest);

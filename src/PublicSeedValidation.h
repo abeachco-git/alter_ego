@@ -3,14 +3,11 @@
 // bootstrap. No destination database or runtime publication is touched here.
 // Checksum integrity and externally qualified authenticity are separate gates.
 #include "PublicSeedGroups.h"
-#include "SeedChecksum.h"
+#include "SeedFileValidation.h"
 #include "Geography.h"
 #include <fstream>
 #include <atomic>
 namespace AlterEgo::PublicSeed {
-inline void RequireSeed(bool ok,const char* reason){
-    if(!ok)throw std::runtime_error(reason);
-}
 inline void ExactKeys(const Json& obj,std::initializer_list<const char*> keys){
     RequireSeed(obj.is_object()&&obj.size()==keys.size(),"Unexpected manifest fields");
     for(auto key:keys)RequireSeed(obj.contains(key),"Missing manifest field");
@@ -63,12 +60,6 @@ struct AdmissionEvidence{
     std::string trustedManifestDigest;
     SeedCancellation cancellation;
 };
-inline constexpr uintmax_t MaxSeedDatabaseBytes=256ull*1024*1024,MaxSeedManifestBytes=32ull*1024*1024;
-inline bool RegularSeedFile(const std::filesystem::path& p,uintmax_t max){
-    namespace fs=std::filesystem;
-    return fs::is_regular_file(fs::symlink_status(p))&&fs::file_size(p)>0&&fs::file_size(p)<=max;
-}
-void RequireStandaloneSeedFile(const std::filesystem::path& file);
 void VerifyCandidateFile(const std::filesystem::path& file,const std::filesystem::path& manifest,
                                 const AdmissionEvidence& evidence={});
 

@@ -2,11 +2,34 @@
 #include "public_seed_runner.h"
 #include "public_seed_http.h"
 #include "public_seed_cli.h"
+#include "anet_seed_refresh.h"
+#include <csignal>
 #include <fstream>
 #include <iostream>
 namespace fs=std::filesystem;
+namespace {
+volatile std::sig_atomic_t refreshStopped=0;
+void StopRefresh(int){refreshStopped=1;}
+struct RefreshSignals {
+    decltype(std::signal(SIGTERM,StopRefresh)) term,interrupt;
+    RefreshSignals():term(std::signal(SIGTERM,StopRefresh)),interrupt(std::signal(SIGINT,StopRefresh)){refreshStopped=0;}
+    ~RefreshSignals(){
+        if(term!=SIG_ERR)std::signal(SIGTERM,term);
+        if(interrupt!=SIG_ERR)std::signal(SIGINT,interrupt);
+    }
+    AlterEgo::PublicSeed::SeedCancellation cancellation{[](void*) noexcept{return refreshStopped!=0;},nullptr};
+};
+}
 int SeedToolMain(int argc,char** argv){
     try{
+        if(argc==2&&std::string(argv[1])=="--seed-contract"){
+            using namespace AlterEgo;
+            constexpr auto owner=Storage::Rev1::ArenaNet;
+            std::cout<<PublicSeed::Json({{"database",owner.filename},{"application_id",owner.applicationId},
+                {"schema",owner.schemaVersion},{"default_profile","standard"},
+                {"profiles",{{"full",PublicSeed::FullSeedScope},{"standard",PublicSeed::StandardSeedScope}}}}).dump()<<'\n';
+            return 0;
+        }
         if(argc==2&&std::string(argv[1])=="--acquisition-plan"){
             using namespace AlterEgo;
             PublicSeed::Json additional=PublicSeed::Json::array();
@@ -20,7 +43,7 @@ int SeedToolMain(int argc,char** argv){
         if((argc==4||argc==5)&&std::string(argv[1])=="--verify"){
             AlterEgo::PublicSeed::AdmissionEvidence evidence;
             if(argc==5){evidence.remote=true;evidence.trustedManifestDigest=argv[4];}
-            AlterEgo::PublicSeed::VerifyCandidateFile(fs::u8path(argv[2]),fs::u8path(argv[3]),evidence);
+            AlterEgo::PublicSeed::VerifyArenaNetSeed(fs::u8path(argv[2]),fs::u8path(argv[3]),evidence);
             return 0;
         }
         if(argc==3&&std::string(argv[1])=="--verify-db"){
@@ -84,6 +107,13 @@ int SeedToolMain(int argc,char** argv){
         if(argc==4&&std::string(argv[1])=="--from-observations-pair"){
             BuildSeedPair(fs::u8path(argv[3]),[&](SeedBuilder& sink){ReadSeedObservations(fs::u8path(argv[2]),sink);});
             return 0;
+        }
+        if(argc==5&&std::string(argv[1])=="--refresh-from-observations-pair"){
+            const RefreshSignals signals;
+            const bool changed=RefreshArenaNetPair(fs::u8path(argv[2]),fs::u8path(argv[4]),[&](const fs::path& stage){
+                BuildCandidate(stage,[&](SeedBuilder& sink){ReadSeedObservations(fs::u8path(argv[3]),sink);},signals.cancellation);
+            },signals.cancellation);
+            return changed?0:SeedUnchangedExit;
         }
         if(argc==4&&std::string(argv[1])=="--from-observations"){
             BuildCandidate(fs::u8path(argv[3]),[&](SeedBuilder& sink){ReadSeedObservations(fs::u8path(argv[2]),sink);});
@@ -166,7 +196,19 @@ int SeedToolMain(int argc,char** argv){
             throw std::runtime_error("Live HTTP transport not built; configure AE_SEED_LIVE_HTTP=ON");
 #endif
         }
-        throw std::runtime_error("usage: ae_public_seed_items --live[-pair] NEW_DIRECTORY | --from-observations[-pair] INPUT NEW_DIRECTORY | --verify-db DB | --verify DB MANIFEST");
+        if(argc==4&&std::string(argv[1])=="--refresh-live-pair"){
+#ifdef AE_SEED_LIVE_HTTP
+            const RefreshSignals signals;
+            const bool changed=RefreshArenaNetPair(fs::u8path(argv[2]),fs::u8path(argv[3]),[&](const fs::path& stage){
+                SeedHttp get(signals.cancellation);
+                BuildCandidate(stage,[&](SeedBuilder& sink){AcquireSeed(sink,get,[]{return AlterEgo::Cache::ReferenceSnapshotTime();});},signals.cancellation);
+            },signals.cancellation);
+            return changed?0:SeedUnchangedExit;
+#else
+            throw std::runtime_error("Live HTTP transport not built; configure AE_SEED_LIVE_HTTP=ON");
+#endif
+        }
+        throw std::runtime_error("usage: ae_public_seed_items --live[-pair] OUTPUT | --from-observations[-pair] INPUT OUTPUT | --refresh-live-pair BASELINE OUTPUT | --refresh-from-observations-pair BASELINE INPUT OUTPUT | --verify-db DB | --verify DB MANIFEST");
     }catch(const std::exception& e){std::cerr<<"Seed generation rejected: "<<e.what()<<"\n";return 1;}
 }
 

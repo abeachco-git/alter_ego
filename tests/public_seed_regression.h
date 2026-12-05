@@ -4,6 +4,8 @@
 #include "../src/Geography.h"
 #include "../src/PublicSeedImport.h"
 #include "../tools/public_seed_runner.h"
+#include "../tools/anet_seed_refresh.h"
+#include "../tools/seed_refresh_evidence.h"
 #include "ScratchDirectory.h"
 #include <sstream>
 #include <cstdlib>
@@ -496,6 +498,121 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         else Check(sv==value,"Base coverage drift: "+key);
     }
     Check(excluded==20,"Standard catalog exclusion count");
+    {
+        const auto baselineDigest=fm.at("sha256").get<std::string>();
+        auto old=Invoke(tool,{"--refresh-from-observations-pair",full.u8string(),observationFile.u8string(),(root/"unchanged").u8string()});
+        Check(old.code==SeedUnchangedExit&&!fs::exists(root/"unchanged"),"Equal observations replaced the seed: "+old.err);
+        auto refresh=[&](const Json& data,const Json& extras,const fs::path& baseline,const fs::path& dest){
+            std::string body;
+            bool inserted=false;
+            for(const auto& row:data){
+                if(!inserted&&(row.at("kind")=="reference_begin"||row.at("kind")=="reference_unavailable")){
+                    for(const auto& extra:extras)body+=extra.dump()+"\n";
+                    inserted=true;
+                }
+                body+=row.dump()+"\n";
+            }
+            Write(observationFile,body);
+            return Invoke(tool,{"--refresh-from-observations-pair",baseline.u8string(),observationFile.u8string(),dest.u8string()});
+        };
+        auto data=records;
+        constexpr int64_t offset=60000000;
+        for(auto& row:data)for(const char* field:{"request_us","skills_request_us","category_request_us"})
+            if(row.contains(field)&&row.at(field).get<int64_t>()>0)row[field]=row.at(field).get<int64_t>()+offset;
+        auto extras=additional;
+        for(auto& row:extras)row={{"kind",row.at("kind")},{"unavailable",true}};
+        data[1]["rows"][0]["name"]="New qualified rune";
+        data[1]["rows"][1].erase("details");
+        data[1]["rows"].erase(data[1]["rows"].end()-1);
+        data[2]["stable"]=false;
+        const auto degraded=root/"refresh-degraded";
+        auto result=refresh(data,extras,full,degraded);
+        Check(result.code==0,"Degraded refresh failed: "+result.err);
+        for(const auto* profile:{"full","standard"}){
+            const auto dir=degraded/profile;
+            Check(verify(dir).code==0,"Refreshed seed verification failed");
+            Expect(dir,"SELECT name,verified_at FROM reference_items WHERE id IN (1,2,7) ORDER BY id",Json::array({
+                Json::array({"New qualified rune",stamp+offset+1}),
+                Json::array({records[1]["rows"][1]["name"],stamp+1}),
+                Json::array({records[1]["rows"][6]["name"],stamp+1})}));
+            Expect(dir,"SELECT saved_at FROM reference_freshness WHERE dataset='public_item_discovery'",Json::array({Json::array({stamp/1000000})}));
+            const auto home=root/(std::string("degraded-import-")+profile);
+            const auto installed=Invoke(tool,{"--import-db",(dir/"public_anet.db").u8string(),home.u8string()});
+            Check(installed.code==0,"Degraded seed import: "+installed.err);
+        }
+        Expect(degraded/"full","SELECT observed_us FROM public_additional_snapshots ORDER BY observed_us LIMIT 1",
+            Sql(full/"public_anet.db").Rows("SELECT observed_us FROM public_additional_snapshots ORDER BY observed_us LIMIT 1"));
+        Check(IndependentHash(cmake,full/"public_anet.db",root)==baselineDigest,"Baseline was modified");
+        Check(refresh(data,extras,standard,root/"wrong-profile").code==1&&!fs::exists(root/"wrong-profile"),"Standard baseline was accepted");
+        Check(refresh(data,extras,root/"missing-baseline",root/"missing-result").code==1&&!fs::exists(root/"missing-result"),"Refresh without baseline");
+        const auto foreign=root/"foreign-baseline";
+        fs::copy(full,foreign,fs::copy_options::recursive);
+        const auto foreignDb=foreign/"public_anet.db";
+        {Sql mutated(foreignDb,true);mutated.Exec("PRAGMA application_id="+std::to_string(Storage::Rev1::Wiki.applicationId));}
+        auto foreignProof=fm;
+        foreignProof["sha256"]=IndependentHash(cmake,foreignDb,root);
+        Write(foreign/"manifest.json",foreignProof.dump());
+        Check(refresh(data,extras,foreign,root/"wrong-owner").code==1&&!fs::exists(root/"wrong-owner"),"Foreign owner was accepted as baseline");
+        auto complete=data;
+        complete[0]["index"]=complete[1]["ids"]=complete[2]["index"]=Range(1,6);
+        complete[2]["stable"]=true;
+        complete[1]["rows"][1]=records[1]["rows"][1];
+        const auto retired=root/"refresh-retired";
+        auto removal=refresh(complete,extras,full,retired);
+        Check(removal.code==0,"Authoritative removal: "+removal.err);
+        Expect(retired/"full","SELECT count(*) FROM reference_items WHERE id=7",Json::array({Json::array({0})}));
+        auto older=refresh(records,additional,degraded/"full",root/"older-refresh");
+        Check(older.code==SeedUnchangedExit&&!fs::exists(root/"older-refresh"),"Older refresh replaced evidence: "+older.err);
+        auto outage=Json::array({Json{{"kind","items_unavailable"}}});
+        for(const auto& row:data){
+            const auto kind=row.at("kind").get<std::string>();
+            if(kind=="begin"||kind=="batch"||kind=="finish")continue;
+            if(kind=="achievement_groups"){
+                auto groups=row;
+                for(auto field:{"groups","categories","group_ids","category_ids"})groups[field]=Json::array();
+                groups["stable"]=false;
+                outage.push_back(std::move(groups));
+            }else if(kind=="reference_begin")outage.push_back({{"kind","reference_unavailable"},{"dataset",row.at("dataset")}});
+            else if(kind.compare(0,10,"reference_")!=0)outage.push_back({{"kind",kind},{"unavailable",true}});
+        }
+        auto unavailable=refresh(outage,extras,full,root/"outage");
+        Check(unavailable.code==SeedUnchangedExit&&!fs::exists(root/"outage"),"Outage replaced qualified seed: "+unavailable.err);
+        auto malformed=data;
+        malformed.insert(malformed.begin()+2,malformed[1]);
+        Check(refresh(malformed,extras,full,root/"interrupted-result").code==1&&!fs::exists(root/"interrupted-result"),"Duplicate batch promoted");
+        unsigned checks=0;
+        const SeedCancellation cancel{[](void* p) noexcept{return ++*static_cast<unsigned*>(p)>=3;},&checks};
+        bool rejected=false;
+        try{(void)RefreshArenaNetPair(full,root/"cancelled-refresh",[](const fs::path&){},cancel);}
+        catch(const std::runtime_error&){rejected=true;}
+        Check(rejected&&!fs::exists(root/"cancelled-refresh"),"Cancelled refresh published");
+        // Independent synthetic owner exercises the shared orchestration with
+        // source-qualified empty coverage and independent expiry. No Wiki
+        // dataset or relationship schema is assumed here.
+        constexpr auto wiki=Storage::Rev1::Wiki;
+        const auto wikiBaseline=root/"wiki-baseline";
+        fs::create_directory(wikiBaseline);
+        Write(wikiBaseline/wiki.filename,"qualified test baseline");
+        Write(wikiBaseline/"manifest.json","{}");
+        bool observed=false;
+        const auto wikiResult=root/"wiki-complete-empty";
+        const bool wikiChanged=StageSeedRefresh(wikiBaseline,wikiResult,wiki,
+            [&](const fs::path& prior){Check(fs::exists(prior/wiki.filename),"Wrong Wiki baseline staged");},
+            [&](const fs::path& observation){fs::create_directory(observation);observed=true;},
+            [&](const fs::path&,const fs::path&,const fs::path& out){
+                Check(observed,"Wiki observation was not independently staged");
+                const SeedCoverageEvidence completeEmpty{SeedCoverage::Complete,20};
+                const SeedCoverageEvidence partialEmpty{SeedCoverage::Partial,20};
+                Check(completeEmpty.CanRetire(10)&&!completeEmpty.CanRetire(20)&&!partialEmpty.CanRetire(10),"Empty coverage retirement");
+                Check(IsCurrentSeedObservation(19,10,20)&&!IsCurrentSeedObservation(20,10,20),"Retained expired observation considered current");
+                Write(out/wiki.filename,"qualified empty");
+                return true;
+            });
+        Check(wikiChanged&&fs::exists(wikiResult/wiki.filename)&&IndependentHash(cmake,full/"public_anet.db",root)==baselineDigest,
+            "Independent Wiki generation changed the ArenaNet baseline");
+        Check(!StageSeedRefresh(wikiBaseline,root/"wiki-unavailable",wiki,[](const fs::path&){},[](const fs::path&){},
+            [](const fs::path&,const fs::path&,const fs::path&){return false;})&&!fs::exists(root/"wiki-unavailable"),"Wiki outage published");
+    }
     {
         Sql f(full/"public_anet.db"),sdb(standard/"public_anet.db");
         Check(sdb.Rows("SELECT count(*) FROM public_additional_snapshots")==Json::parse("[[0]]")&&

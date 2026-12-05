@@ -29,8 +29,9 @@ class SeedHttp {
         }catch(...){return 0;}
     }
     CURL* handle_=nullptr;
+    SeedCancellation cancel_;
 public:
-    SeedHttp(){
+    explicit SeedHttp(const SeedCancellation& cancel={}):cancel_(cancel){
         if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)throw std::runtime_error("Cannot initialize seed HTTP");
         handle_=curl_easy_init();
         if(!handle_){curl_global_cleanup();throw std::runtime_error("Cannot allocate seed HTTP");}
@@ -41,6 +42,7 @@ public:
         if(path.rfind("/v2/",0)!=0)throw std::runtime_error("Invalid seed endpoint");
         const auto url=std::string("https://api.guildwars2.com")+path;
         for(unsigned attempt=0;attempt<3;++attempt){
+            cancel_.Checkpoint();
             Response response;
             curl_easy_reset(handle_);
             auto set=[&](CURLoption option,auto value){if(curl_easy_setopt(handle_,option,value)!=CURLE_OK)throw std::runtime_error("Cannot configure seed HTTP");};
@@ -50,8 +52,15 @@ public:
             set(CURLOPT_USERAGENT,"AlterEgo-PublicSeed/1.0");
             set(CURLOPT_WRITEFUNCTION,&Write);set(CURLOPT_WRITEDATA,&response);
             set(CURLOPT_HEADERFUNCTION,&Header);set(CURLOPT_HEADERDATA,&response);
+            set(CURLOPT_NOPROGRESS,0L);
+            set(CURLOPT_XFERINFOFUNCTION,+[](void* context,curl_off_t,curl_off_t,curl_off_t,curl_off_t) noexcept{
+                const auto& cancel=*static_cast<const SeedCancellation*>(context);
+                return cancel.cancelled&&cancel.cancelled(cancel.context)?1:0;
+            });
+            set(CURLOPT_XFERINFODATA,&cancel_);
             const auto stamp=Cache::ReferenceSnapshotTime();
             const auto code=curl_easy_perform(handle_);
+            cancel_.Checkpoint();
             long status=0;curl_easy_getinfo(handle_,CURLINFO_RESPONSE_CODE,&status);
             if(code==CURLE_OK&&PublicSource::ResponseStatusForRequest(static_cast<int>(status),path)){
                 auto body=Untrusted::Parse(response.body,Untrusted::PublicApi);

@@ -33,6 +33,10 @@ std::string DescribeImport(const ImportReport& report);
 void VerifyCompatibleSeedContainer(const std::filesystem::path& file,const SeedCancellation& cancel={});
 ImportReport ImportCompatibleSeed(Database::Connection& destination,
     const std::filesystem::path& stagedSource,const SeedCancellation& cancel={},ImportTimings* timings=nullptr);
+// Host generation only. Preserves older qualified fields when a new source
+// row lacks the observations needed to replace them coherently.
+ImportReport ImportSeedRefreshObservations(Database::Connection& destination,
+    const std::filesystem::path& stagedSource,const SeedCancellation& cancel={});
 ItemImportReport ImportItemDetails(Database::Connection& destination,
     const std::filesystem::path& stagedSource,const SeedCancellation& cancel={});
 }

@@ -157,6 +157,10 @@ Portable exports and preference/restore writes use a shared exclusive same-volum
 Wiki skin previews use revision-specific artwork files and validated local-only `wiki_preview_sources` rows in `cache/artwork.db`. A revision pointer is committed only after its artwork file is available; the render projection does not open per-preview JSON or execute SQL. Artwork maintenance archives files and invalidates their source/failure rows; public catalog reset preserves provenance. Unknown provenance is due for revalidation; valid artwork uses a 30-day verification TTL, source selection version and Wiki imageinfo revision. Only explicit gallery or verified skin/set-related filenames qualify, with minimum preview dimensions. Exact weapon JPEG lookup remains fast. Failed retrieval keeps prior file/texture and verification, and uses existing failure cooldowns. Same revision skips binary retrieval; changed revision uses a distinct Nexus identifier to avoid stale textures. Prior revision files are retained until artwork maintenance to avoid invalidating host-owned textures. No startup bulk retrieval.
 
 
+### Bulk public seed verification evidence
+
+The generator stores verification manifests beside release ZIPs so it can qualify prior seed generations even after CI artifacts expire. Those manifests stay outside the database and ZIP. Startup consumes the same two-member owner-specific SQLite ZIP and merges observations with the existing client rules. Database layout, client freshness and retention policy do not depend on release verification metadata. [Bulk refresh contract](public-seed.md#bulk-refresh-and-last-verified-baseline)
+
 ### Clean public cache reset and rollback
 
 1. Exit Guild Wars 2 or unload the addon and confirm every database handle is closed. Keep the previous DLL and matching seed if rollback may be needed. Use a new backup directory outside the active `cache/` and `public-seed/` directories.

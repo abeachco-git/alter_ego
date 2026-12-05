@@ -2,21 +2,17 @@
 from pathlib import Path
 import subprocess
 import tempfile
-import textwrap
 import unittest
+from seed_publication_verify import baseline_assets
 
-WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/public-seed-candidate.yml'
+PUBLISHER = Path(__file__).with_name('publish_seed_release.sh')
 FULL = 'public-seed-full.zip'
 STANDARD = 'public-seed-standard.zip'
 SUFFIX = '123-1'
 
 
 def publisher_shell():
-    lines = WORKFLOW.read_text().splitlines()
-    step = lines.index('      - name: Publish verified pair')
-    run = lines.index('        run: |', step)
-    end = next((i for i in range(run + 1, len(lines)) if lines[i].startswith('      - name:')), len(lines))
-    return textwrap.dedent('\n'.join(lines[run + 1:end])) + '\n'
+    return PUBLISHER.read_text()
 
 
 class PublicationRecoveryTest(unittest.TestCase):
@@ -36,6 +32,8 @@ class PublicationRecoveryTest(unittest.TestCase):
             body.write_text(committed_body)
             fake = '''
 set -euo pipefail
+profile_names=(full standard)
+asset_prefix=public-seed
 registry="$1"
 body_file="$2"
 assets() { cat "$registry"; }
@@ -105,6 +103,27 @@ delete_asset() {
             STANDARD + '.previous-' + SUFFIX: '2',
         }
         self.assertEqual(self.recovery(entries, 'Seed generation: 123-1.', success=False), entries)
+
+    def test_baseline_reads_committed_generation_during_interrupted_swap(self):
+        proof = 'public-seed-full.manifest-122-1.json'
+        old_full = FULL + '.previous-' + SUFFIX
+        names = [FULL, old_full, STANDARD, proof, 'public-seed-full.manifest-123-1.json']
+        release = {'body': 'Seed generation: 122-1.', 'assets': [{'name': n} for n in names]}
+        self.assertEqual(baseline_assets(release), ('122-1', old_full, proof))
+        release['body'] = 'Seed generation: 123-1.'
+        self.assertEqual(baseline_assets(release), ('123-1', FULL, names[-1]))
+        release['assets'].pop()
+        with self.assertRaisesRegex(ValueError, 'No durable baseline manifest'):
+            baseline_assets(release)
+
+    def test_different_release_has_independent_baseline(self):
+        proof = 'wiki-seed-reference.manifest-321-1.json'
+        archive = 'wiki-seed-reference.zip'
+        release = {'body': 'Seed generation: 321-1.', 'assets': [{'name': n} for n in (archive, proof)]}
+        with self.assertRaises(ValueError):
+            baseline_assets(release)
+        self.assertEqual(baseline_assets(release, prefix='wiki-seed', profiles=('reference',), primary='reference'),
+                         ('321-1', archive, proof))
 
 
 if __name__ == '__main__':

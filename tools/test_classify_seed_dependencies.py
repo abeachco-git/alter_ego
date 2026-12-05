@@ -123,6 +123,51 @@ endif()
         self.append('src/transitive.h')
         self.result(True)
 
+    def test_independent_arena_net_and_wiki_workloads(self):
+        self.git('mv', 'cmake/SeedTargets.cmake', 'cmake/ArenaNetSeedTargets.cmake')
+        self.write('cmake/SeedTargets.cmake', '''if(AE_SEED_SOURCE STREQUAL "wiki")
+  include("${CMAKE_CURRENT_LIST_DIR}/WikiSeedTargets.cmake")
+else()
+  include("${CMAKE_CURRENT_LIST_DIR}/ArenaNetSeedTargets.cmake")
+endif()
+''')
+        self.write('cmake/WikiSeedTargets.cmake', '''add_library(wiki_seed STATIC ../tools/wiki_seed_cli.cpp)
+target_link_libraries(wiki_seed PRIVATE ae_data_core)
+add_executable(wiki_seed_fixture wiki_seed_regression.cpp)
+target_link_libraries(wiki_seed_fixture PRIVATE wiki_seed)
+if(AE_SEED_LIVE_HTTP)
+  target_compile_definitions(wiki_seed PRIVATE WIKI_HTTP)
+endif()
+''')
+        self.write('tools/wiki_seed_cli.cpp', '''#include "../src/shared.h"
+#ifdef WIKI_HTTP
+#include "wiki_seed_http.h"
+#endif
+int wiki_fixture(){return 0;}
+''')
+        self.write('tools/wiki_seed_http.h', '#pragma once\n')
+        self.write('tests/wiki_seed_regression.cpp', 'int main(){return 0;}\n')
+        base = self.commit()
+        for path, expected in (('src/presentation.cpp', (False, False, True)),
+                               ('src/SettingsStore.cpp', (False, False, True)),
+                               ('tools/public_seed_cli.cpp', (True, False, False)),
+                               ('tools/wiki_seed_cli.cpp', (False, True, False)),
+                               ('tools/wiki_seed_http.h', (False, True, False)),
+                               ('cmake/WikiSeedTargets.cmake', (False, True, False)),
+                               ('src/shared.h', (True, True, True)),
+                               ('docs/roadmap.md', (False, False, False)),
+                               ('tools/unclassified-input.dat', (True, True, True))):
+            with self.subTest(path=path):
+                self.git('reset', '--hard', base)
+                self.append(path, '# changed\n' if path.endswith('.cmake') else '// changed\n')
+                head = self.commit()
+                for source, affected in zip(('anet', 'wiki'), expected):
+                    required, reason = classify(self.root, base, head, seed_source=source, jobs=2)
+                    self.assertEqual(affected, required, reason)
+                    self.assertNotIn('evidence unavailable', reason)
+                required, reason = classify(self.root, base, head, consumer='runtime', graph=self.runtime_fixture_graph)
+                self.assertEqual(expected[2], required, reason)
+
     def test_core_archive_dependency(self):
         self.append('src/core_only.h')
         self.result(True)

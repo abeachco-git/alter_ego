@@ -43,6 +43,7 @@ struct QualifiedLocation {
 struct LocationResolution {bool ambiguous=false;std::optional<QualifiedLocation> fact;};
 LocationResolution ResolveLocation(Database::Connection& db,uint32_t id,const std::string& link);
 struct Entry {std::string key;Fact fact;};
+bool LosesEvidence(const Fact& prior,const Fact& incoming);
 struct Projection {std::vector<Entry> entries;bool complete=true;std::vector<std::string> issues;};
 Projection Normalize(const Scope& scope,const Json& raw);
 void CreateSchema(Database::Connection& db);

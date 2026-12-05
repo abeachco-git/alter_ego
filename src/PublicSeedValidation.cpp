@@ -388,15 +388,6 @@ void VerifySeedCoverage(Database::Connection& db,const Json& coverage,bool stand
     MatchStrings(db,"SELECT DISTINCT dataset FROM reference_record_watermarks",watermarks);
 }
 
-void RequireStandaloneSeedFile(const std::filesystem::path& file){
-    namespace fs=std::filesystem;
-    for(const auto* suffix:{"-wal","-shm","-journal"}){
-        auto side=file;side+=suffix;
-        const auto status=fs::symlink_status(side);
-        RequireSeed(!fs::exists(status)&&!fs::is_symlink(status),"Unexpected seed sidecar");
-    }
-}
-
 void VerifyCandidateFile(const std::filesystem::path& file,const std::filesystem::path& manifest,
                                 const AdmissionEvidence& evidence){
     const auto& cancel=evidence.cancellation;cancel.Checkpoint();
