@@ -696,10 +696,10 @@ int case_database_core(int, char**) {
         bool paused=false;unsigned recorded=0;
         auto stop=[&]{return paused;};
         auto record=[&]{++recorded;AlterEgo::PublicCatalog::MarkAttempt(db,W::AttemptDataset,attempt);};
-        Skinventory::HttpResponse rejected,entered;entered.MarkTransportEntry();entered.status_code=429;
+        Skinventory::HttpResponse localRejection,entered;entered.MarkTransportEntry();entered.status_code=429;
         {
             auto claim=R::ClaimScope(eventScope);assert(claim);
-            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(localRejection);
         }
         assert(recorded==0&&load().attempt==newer.verified+10);
         {
@@ -711,7 +711,7 @@ int case_database_core(int, char**) {
         {
             auto claim=R::ClaimScope(eventScope,false,AlterEgo::PublicCatalog::Retry);assert(claim);
             A::LegacyAttempt outcome(claim,stop,record);
-            entered.AccumulateAttempt(outcome.Attempted());rejected.AccumulateAttempt(outcome.Attempted());
+            entered.AccumulateAttempt(outcome.Attempted());localRejection.AccumulateAttempt(outcome.Attempted());
         }
         assert(recorded==1&&!R::ClaimScope(eventScope));
         {
@@ -722,7 +722,7 @@ int case_database_core(int, char**) {
         }
         {
             auto claim=R::ClaimScope(eventScope,true,AlterEgo::PublicCatalog::Retry);assert(claim);
-            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(localRejection);
         }
         assert(recorded==1&&!R::ClaimScope(eventScope));
         {
