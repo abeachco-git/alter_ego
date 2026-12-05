@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <optional>
 #include <vector>
 #include <chrono>
@@ -66,6 +67,14 @@ void ForgetPreviewFile(Database::Connection& db,uint32_t id,const std::string& r
 bool WikiReconstructionNeeded(Database::Connection& db);
 bool ReconstructWiki(const std::filesystem::path& cache,const std::filesystem::path& dbPath,const std::atomic<bool>& stop);
 std::unordered_map<uint32_t,std::string> ReadPreviewFallbacks(Database::Connection& db);
+struct WikiFiles {
+    std::unordered_map<uint32_t,std::unordered_set<std::string>> previews;
+    std::unordered_set<std::string> currencies;
+    bool HasPreview(uint32_t id,const std::string& revision)const{
+        const auto it=previews.find(id);return it!=previews.end()&&it->second.count(revision);
+    }
+};
+WikiFiles ReadWikiFiles(Database::Connection& db);
 // Existing artwork worker calls this, not render or startup. Batches commit
 // independently; interrupted scans retain prior qualified work. A unique
 // version can be an offline fallback; multiple versions do not imply recency.

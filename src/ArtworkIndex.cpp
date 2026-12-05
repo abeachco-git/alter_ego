@@ -347,6 +347,19 @@ fs::path FindCurrency(const fs::path& cache,const std::string& key){
     if(!ExternalResource::SafeCacheKey(key))return {};
     return ValidWikiFile(cache,"currency_"+key+".png");
 }
+WikiFiles ReadWikiFiles(Database::Connection& db){
+    WikiFiles out;
+    auto previews=db.Prepare("SELECT skin_id,revision FROM wiki_preview_files");
+    while(previews.Step()){
+        const auto id=previews.Integer(0);auto rev=previews.Text(1);
+        if(id>0&&id<=UINT32_MAX&&(rev.empty()||WikiArtwork::SafeRevision(rev)))out.previews[static_cast<uint32_t>(id)].insert(std::move(rev));
+    }
+    auto currencies=db.Prepare("SELECT currency FROM wiki_currency_files");
+    while(currencies.Step()){
+        auto key=currencies.Text(0);if(ExternalResource::SafeCacheKey(key))out.currencies.insert(std::move(key));
+    }
+    return out;
+}
 void StorePreviewFile(Database::Connection& db,uint32_t id,const std::string& revision){
     if(!id||(!revision.empty()&&!WikiArtwork::SafeRevision(revision)))return;
     auto q=db.Prepare("INSERT OR IGNORE INTO wiki_preview_files VALUES(?,?)");q.Bind(1,id);q.Bind(2,revision);q.Execute();

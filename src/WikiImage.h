@@ -6,6 +6,8 @@
 #include <map>
 #include "WikiFreshness.h"
 #include "WikiArtworkCore.h"
+#include "ArtworkIndex.h"
+#include "ArtworkScheduling.h"
 #include <mutex>
 #include <atomic>
 #include <vector>
@@ -65,6 +67,7 @@ namespace Skinventory {
 
     private:
         static void DownloadWorker();
+        static void LocalWorker();
         static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(const std::string& skinName,const std::string& weightClass);
         static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
@@ -75,6 +78,7 @@ namespace Skinventory {
         static void LoadWikiDataCache();
         static void LoadFailedCache();
         static void RecordFailure(uint32_t skinId,bool confirmedMissing,const std::string& reason);
+        static std::vector<std::string> QualifyCurrencyIcons(const std::vector<std::string>& keys);
         static void FetchCurrencyIcons(const std::vector<std::string>& keys);
 
         static AddonAPI_t* s_API;
@@ -87,6 +91,7 @@ namespace Skinventory {
             bool metadataOnly=false;
             bool manual=false;
             bool localCheck=false;
+            bool missingLocal=false;
         };
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
@@ -108,11 +113,12 @@ namespace Skinventory {
         static const int RETRY_COOLDOWN_SEC = AlterEgo::WikiFreshness::ArtworkRetry;
         static const int64_t PERSISTENT_RETRY_DAYS = 7;
 
-        static std::vector<QueuedRequest> s_requestQueue;
+        static std::vector<QueuedRequest> s_requestQueue,s_remoteRequests;
+        static AlterEgo::ArtworkIndex::WikiFiles s_indexedFiles;
         struct ReadyPreview {uint32_t id;std::string revision,path;};
         static std::vector<ReadyPreview> s_readyQueue;  // Qualified, waiting for texture load
         static std::mutex s_mutex;
-        static std::thread s_workerThread;
+        static std::thread s_workerThread,s_localThread;
         static std::condition_variable s_queueCV;
         static std::atomic<bool> s_stopWorker;
 
@@ -120,7 +126,7 @@ namespace Skinventory {
         static std::unordered_map<std::string, Texture_t*> s_currencyIcons;
         static std::vector<std::pair<std::string,std::string>> s_currencyReadyQueue; // Qualified, waiting for texture load
         static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_currencyLocalChecks;
-        static std::vector<std::string> s_currencyRequests;
+        static std::vector<std::string> s_currencyRequests,s_remoteCurrencies;
         static std::unordered_set<std::string> s_currencyPending;
         static std::unordered_map<std::string,int64_t> s_currencyAttempts;
         static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_currencyTexturePending;
