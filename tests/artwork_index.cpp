@@ -1,9 +1,9 @@
-#include "ArtworkIndex.h"
-#include "ArtworkRequest.h"
+#include "../src/ArtworkIndex.h"
+#include "../src/ArtworkRequest.h"
 #include "ScratchDirectory.h"
-#include "CacheMaintenance.h"
-#include "WikiPreviewStore.h"
-#include "StoragePaths.h"
+#include "../src/CacheMaintenance.h"
+#include "../src/WikiPreviewStore.h"
+#include "../src/StoragePaths.h"
 #include <chrono>
 #include <iostream>
 #include <cassert>
@@ -40,6 +40,8 @@ int case_artwork_index(int,char**){
     A::WithDb(path,[&](auto& db){
         assert(db.Scalar("PRAGMA application_id")==A::ApplicationId);
         assert(db.Scalar("PRAGMA user_version")==A::SchemaVersion);
+        assert(db.Scalar("PRAGMA synchronous")==1);
+        {auto q=db.Prepare("PRAGMA journal_mode");assert(q.Step()&&q.Text(0)=="wal");}
         assert(A::ReconstructionNeeded(db));
         A::RecordIconFailure(db,second,now-1);
         assert(A::StoreIcon(db,first,".png",true));
@@ -80,6 +82,22 @@ int case_artwork_index(int,char**){
         assert(!p.latest.count(42)); // two source versions: never guess the latest
         assert(p.latest.at(43)==third);
     });
+    const auto added=AlterEgo::ArtworkRequest::VersionKey(55,std::string(64,'a'));
+    const auto added2=AlterEgo::ArtworkRequest::VersionKey(55,std::string(64,'b'));
+    write(added);
+    A::WithDb(path,[&](auto& db){A::RecordIconFailure(db,added,now-1);});
+    auto discovered=A::DiscoverVersions(cache,55,false,stop);
+    assert(discovered.complete&&discovered.candidates.size()==1&&discovered.candidates.front().version==added);
+    A::WithDb(path,[&](auto& db){
+        assert(A::StoreIcon(db,added,discovered.candidates.front().path.extension().u8string(),true));
+        const auto p=A::ReadIcons(db,now);assert(p.latest.at(55)==added&&!p.failures.count(added));
+    });
+    write(added2);
+    discovered=A::DiscoverVersions(cache,55,false,stop);
+    assert(discovered.complete&&discovered.candidates.size()==2);
+    fs::remove(cache/"textures"/(added+".png"));
+    discovered=A::DiscoverVersions(cache,55,false,stop);
+    assert(discovered.complete&&discovered.candidates.size()==1&&discovered.candidates.front().version==added2);
     assert(A::Owner().Close());
     // Independent Wiki source adoption, public compatibility rows, and local reconstruction.
     const AlterEgo::Storage::Paths paths(scratch.dir.u8string());
@@ -108,9 +126,23 @@ int case_artwork_index(int,char**){
         assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_failures")==0);
         assert(A::ReadPreviewFallbacks(db).at(42)=="abc123");
         assert(!A::WikiReconstructionNeeded(db));
+        A::SetWikiSkinFailure(db,42,now-1);
+        A::AdoptLocalPreview(db,42,"abc123",true);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures WHERE skin_id=42")==0);
+        assert(AlterEgo::Cache::Wiki::ReadPreviewSources(db).at(42).verified==now-1);
+        A::SetWikiSkinFailure(db,44,now-1);
+        A::AdoptLocalPreview(db,44,"local",false);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures WHERE skin_id=44")==1);
+        assert(!AlterEgo::Cache::Wiki::ReadPreviewSources(db).count(44));
         A::ForgetPreviewFile(db,42,"abc123");
         assert(AlterEgo::Cache::Wiki::ReadPreviewSources(db).empty());
     });
+    writeWiki("55_newrev.jpg");
+    auto preview=A::DiscoverVersions(cache,55,true,stop);
+    assert(preview.complete&&preview.candidates.size()==1&&preview.candidates.front().version=="newrev");
+    writeWiki("55_other.jpg");
+    preview=A::DiscoverVersions(cache,55,true,stop);
+    assert(preview.complete&&preview.candidates.size()==2);
     // Report a small deterministic incremental-write workload; no wall-clock assertion.
     const auto started=std::chrono::steady_clock::now();
     for(uint32_t i=1000;i<1100;++i){

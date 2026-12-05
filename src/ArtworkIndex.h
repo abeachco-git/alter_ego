@@ -26,6 +26,12 @@ struct Icons {
 // Validates only deterministic filenames below the designated texture directory.
 // Empty means no usable local file; no network requests or database operations.
 std::filesystem::path FindIcon(const std::filesystem::path& cache,const std::string& key);
+// Only worker-side unknown-version recovery. A complete, bounded match set
+// is necessary before choosing a unique candidate. No mtime ordering.
+struct LocalCandidate {std::string version;std::filesystem::path path;};
+struct Discovery {bool complete=false;std::vector<LocalCandidate> candidates;};
+Discovery DiscoverVersions(const std::filesystem::path& cache,uint32_t id,bool preview,const std::atomic<bool>& stop);
+void AdoptLocalPreview(Database::Connection& db,uint32_t id,const std::string& revision,bool supersedesMissing);
 Icons ReadIcons(Database::Connection& db,int64_t now);
 bool StoreIcon(Database::Connection& db,const std::string& key,const std::string& extension,bool promote);
 void ForgetIcon(Database::Connection& db,const std::string& key);

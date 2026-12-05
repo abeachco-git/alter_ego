@@ -78,6 +78,7 @@ private:
     struct QueuedRequest {
         uint32_t id;
         std::string key,iconUrl;
+        bool offline=false;
     };
     static std::vector<QueuedRequest> s_RequestQueue;
     static std::chrono::steady_clock::time_point s_LastRequestTime;

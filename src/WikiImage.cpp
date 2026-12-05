@@ -692,9 +692,11 @@ namespace Skinventory {
         std::string message=reason==s_imageErrors.end()?(s_sources.count(skinId)?"Preview cached":"Preview not verified"):reason->second;
         const auto p=s_failedPersistent.find(skinId);
         const auto f=s_failed.find(skinId);
+        const bool usable=s_imageCache.count(skinId)!=0;
+        if(usable)message=s_sources.count(skinId)?"Preview cached":"Preview cached; source not verified";
         if(p!=s_failedPersistent.end()){
             const auto remaining=AlterEgo::WikiFreshness::ArtworkRemaining(p->second,static_cast<int64_t>(std::time(nullptr)),true);
-            if(remaining>0)return "No preview found; retry in "+std::to_string((remaining+3599)/3600)+"h";
+            if(remaining>0)return (usable?std::string("Preview cached; source verification retry in "):std::string("No preview found; retry in "))+std::to_string((remaining+3599)/3600)+"h";
         }
         if(f!=s_failed.end()){
             const auto remaining=RETRY_COOLDOWN_SEC-std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-f->second).count();
@@ -1221,13 +1223,37 @@ namespace Skinventory {
                         rev.clear();local=AlterEgo::ArtworkIndex::FindPreview(cache,req.skinId,rev);
                     }
                 }
+                if(local.empty()&&!s_stopWorker){
+                    auto discovered=AlterEgo::ArtworkIndex::DiscoverVersions(cache,req.skinId,true,s_stopWorker);
+                    if(!s_stopWorker){
+                        try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
+                            AlterEgo::Database::Transaction tx(db);
+                            for(const auto& entry:discovered.candidates)
+                                AlterEgo::ArtworkIndex::StorePreviewFile(db,req.skinId,entry.version);
+                            tx.Commit();
+                        });}catch(...){}
+                        if(discovered.complete&&discovered.candidates.size()==1){
+                            rev=discovered.candidates.front().version;local=discovered.candidates.front().path;
+                        }
+                    }
+                }
                 missingFile=local.empty();
-                if(!missingFile){
+                if(!missingFile&&!s_stopWorker){
+                    bool qualifiedSource=false;
+                    {
+                        std::lock_guard<std::mutex> lock(s_mutex);
+                        const auto source=s_sources.find(req.skinId);
+                        qualifiedSource=source!=s_sources.end()&&source->second.revision==rev;
+                    }
                     try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
-                        AlterEgo::ArtworkIndex::StorePreviewFile(db,req.skinId,rev);
+                        AlterEgo::ArtworkIndex::AdoptLocalPreview(db,req.skinId,rev,qualifiedSource);
                     });}catch(...){}
                     std::lock_guard<std::mutex> lock(s_mutex);
                     if(!s_sources.count(req.skinId))s_localRevisions[req.skinId]=rev;
+                    // Preserve remote verification cooldown for an unverified
+                    // fallback, but never describe a usable file as missing.
+                    if(qualifiedSource)s_failedPersistent.erase(req.skinId);
+                    s_imageErrors.erase(req.skinId);
                     if(!s_stopWorker&&(!s_imageCache.count(req.skinId)||s_textureRevision[req.skinId]!=rev))
                         s_readyQueue.push_back({req.skinId,rev,local.u8string()});
                 }

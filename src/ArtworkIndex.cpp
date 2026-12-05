@@ -11,6 +11,12 @@
 #include <sstream>
 #include <unordered_set>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace AlterEgo::ArtworkIndex {
 namespace fs=std::filesystem;
@@ -86,6 +92,56 @@ fs::path FindIcon(const fs::path& cache,const std::string& key) {
         }
     }catch(...){}
     return {};
+}
+Discovery DiscoverVersions(const fs::path& cache,uint32_t id,bool preview,const std::atomic<bool>& stop){
+    Discovery result;
+    if(!id||stop)return result;
+    try{
+        const auto base=fs::canonical(cache.parent_path());
+        const auto relative=cache.filename()/(preview?"wiki_images":"textures");
+        Storage::CheckMaintenancePath(base,relative);
+        const auto dir=base/relative;
+        if(!fs::exists(dir)){result.complete=true;return result;}
+        const auto prefix=std::to_string(id)+"_";
+        std::unordered_set<std::string> seen;
+        size_t matches=0;
+        const auto inspect=[&](const fs::path& filename){
+            const auto stem=filename.stem().u8string(),ext=filename.extension().u8string();
+            if(stem.rfind(prefix,0)!=0)return true;
+            if(++matches>64||stop)return false;
+            if(preview?ext!=".jpg":!ValidExtension(ext))return true;
+            const auto version=preview?stem.substr(prefix.size()):stem;
+            if(preview?!WikiArtwork::SafeRevision(version):ArtworkRequest::VersionOwner(version)!=id)return true;
+            if(!seen.insert(version).second)return true;
+            const auto path=preview?FindPreview(cache,id,version):FindIcon(cache,version);
+            if(!path.empty())result.candidates.push_back({version,path});
+            return true;
+        };
+#ifdef _WIN32
+        // Win32 filename-prefix search returns only matching names; no
+        // application-level walk of every unrelated texture on routine demand.
+        WIN32_FIND_DATAW data{};
+        const auto pattern=dir/fs::u8path(prefix+"*");
+        const HANDLE search=FindFirstFileW(pattern.c_str(),&data);
+        if(search==INVALID_HANDLE_VALUE){
+            const auto error=GetLastError();
+            result.complete=error==ERROR_FILE_NOT_FOUND||error==ERROR_NO_MORE_FILES;
+            return result;
+        }
+        struct CloseSearch{HANDLE handle;~CloseSearch(){FindClose(handle);}} close{search};
+        do{if(!inspect(fs::path(data.cFileName)))return result;}while(FindNextFileW(search,&data));
+        result.complete=GetLastError()==ERROR_NO_MORE_FILES&&!stop;
+#else
+        // Portable native regression backend: bounded traversal, never used
+        // by the Windows addon. Fail closed if the cap prevents uniqueness.
+        size_t examined=0;
+        for(const auto& entry:fs::directory_iterator(dir)){
+            if(stop||++examined>250000||!inspect(entry.path().filename()))return result;
+        }
+        result.complete=!stop;
+#endif
+    }catch(...){}
+    return result;
 }
 Icons ReadIcons(Database::Connection& db,int64_t now) {
     Icons out;
@@ -275,6 +331,14 @@ void StorePreviewFile(Database::Connection& db,uint32_t id,const std::string& re
 void StoreCurrencyFile(Database::Connection& db,const std::string& key){
     if(!ExternalResource::SafeCacheKey(key))return;
     auto q=db.Prepare("INSERT OR IGNORE INTO wiki_currency_files VALUES(?)");q.Bind(1,key);q.Execute();
+}
+void AdoptLocalPreview(Database::Connection& db,uint32_t id,const std::string& revision,bool supersedesMissing){
+    Database::Transaction tx(db);
+    StorePreviewFile(db,id,revision);
+    // Only clear a failure if the local image satisfies the same source
+    // identity. An unverified fallback does not resolve remote verification.
+    if(supersedesMissing)SetWikiSkinFailure(db,id,0);
+    tx.Commit();
 }
 void ForgetCurrencyFile(Database::Connection& db,const std::string& key){
     if(!ExternalResource::SafeCacheKey(key))return;

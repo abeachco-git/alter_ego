@@ -329,7 +329,7 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
         if(s_LoadingIcons.count(key)){
             for(auto it=s_RequestQueue.begin();it!=s_RequestQueue.end();++it)
                 if(it->key==key){
-                    if(it->iconUrl.empty()&&canNetwork)it->iconUrl=url;
+                    if(!url.empty()){it->offline=false;if(it->iconUrl.empty()&&canNetwork)it->iconUrl=url;}
                     if(priority)std::rotate(s_RequestQueue.begin(),it,it+1);
                     break;
                 }
@@ -346,7 +346,7 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
         if(hostCooling||(localCooling&&(!canNetwork||remoteCooling)))return;
         try{
             s_LoadingIcons[key]=true;
-            QueuedRequest req{id,key,canNetwork?url:std::string{}};
+            QueuedRequest req{id,key,canNetwork?url:std::string{},url.empty()};
             if(priority)s_RequestQueue.insert(s_RequestQueue.begin(),std::move(req));
             else s_RequestQueue.push_back(std::move(req));
         }catch(...){s_LoadingIcons.erase(key);return;}
@@ -386,6 +386,31 @@ void IconManager::ProcessRequestQueue(){
         std::lock_guard<std::mutex> lock(s_Mutex);
         auto it=s_LatestKeys.find(request.id);
         if(it!=s_LatestKeys.end()&&it->second==key)s_LatestKeys.erase(it);
+    }
+    if(request.offline&&!s_StopWorker){
+        // A stale pointer may disappear, or files may have been copied after
+        // reconstruction. Never substitute a different version for a known URL.
+        auto discovered=ArtworkIndex::DiscoverVersions(paths.CacheDirectory(),request.id,false,s_StopWorker);
+        if(!s_StopWorker){
+            const bool unique=discovered.complete&&discovered.candidates.size()==1;
+            for(const auto& candidate:discovered.candidates)try{
+                ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){
+                    ArtworkIndex::StoreIcon(db,candidate.version,candidate.path.extension().u8string(),unique);
+                });
+            }catch(...){}
+            std::lock_guard<std::mutex> lock(s_Mutex);
+            for(const auto& candidate:discovered.candidates)s_NetworkFailures.erase(candidate.version);
+            if(unique){
+                const auto& candidate=discovered.candidates.front();
+                s_LatestKeys[request.id]=candidate.version;
+                s_DiskCheckedMissing.erase(candidate.version);
+                s_FailedIcons.erase(candidate.version);
+                s_ReadyQueue.emplace_back(candidate.version,candidate.path.u8string());
+                s_LoadingIcons[candidate.version]=true;
+                if(candidate.version!=key)s_LoadingIcons.erase(key);
+                return;
+            }
+        }
     }
     bool networkAllowed=false;
     {
