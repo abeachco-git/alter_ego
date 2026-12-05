@@ -112,6 +112,7 @@ static void RenderStorageDiagnostics(const StorageContext& storage) {
     database("Public reference cache",snapshot.publicCache);
     database("Private account cache",snapshot.accountCache);
     database("Trading Post cache",snapshot.market);
+    database("Artwork index",snapshot.artworkIndex);
     ImGui::Text("Preferences, library auxiliary files and custom assets: %.2f MiB%s",
         static_cast<double>(snapshot.durableFileBytes)/(1024.0*1024.0),snapshot.durableFilesComplete?"":" (partial)");
     ImGui::Text("Migration, recovery and other backups: %.2f MiB%s",

@@ -53,15 +53,15 @@ private:
     static std::string ResolveKey(uint32_t id,const std::string& url);
     static Texture_t* GetByKey(const std::string& key,uint32_t embeddedId=0);
     static void RequestKey(uint32_t id,const std::string& key,const std::string& url,bool priority);
-    static bool DownloadToFile(const std::string& url, const std::string& filePath);
-    static bool LoadIconFromDisk(const std::string& key);
+    enum class DownloadResult { Success, RemoteFailure, LocalFailure, Cancelled };
+    static DownloadResult DownloadToFile(const std::string& url, const std::string& filePath);
+    static bool LoadIconFromDisk(const std::string& key,const std::string& path);
     static void LoadArtworkState();
-    static void SaveArtworkState();
 
     static AddonAPI_t* s_API;
     static std::unordered_map<std::string, Texture_t*> s_IconCache;
-    // One-time negative disk lookups prevent filesystem stats on every frame.
-    static std::unordered_set<std::string> s_DiskCheckedMissing;
+    // Local misses are bounded independently of remote retry history.
+    static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_DiskCheckedMissing;
     static std::unordered_map<std::string, bool> s_LoadingIcons;
     static std::unordered_map<std::string, std::chrono::steady_clock::time_point> s_FailedIcons;
     // Texture publication has a short session cooldown; failed HTTP artwork
@@ -89,7 +89,7 @@ private:
     static std::atomic<bool> s_StopWorker;
 
     // Ready queue: items downloaded to disk, waiting for render-thread texture load
-    static std::vector<std::string> s_ReadyQueue;
+    static std::vector<std::pair<std::string,std::string>> s_ReadyQueue;
 };
 
 } // namespace AlterEgo

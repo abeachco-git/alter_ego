@@ -57,9 +57,9 @@ Database::ConnectionOwner<Connection>& Owner(){static Database::ConnectionOwner<
 fs::path FindIcon(const fs::path& cache,const std::string& key) {
     if(!NumericKey(key))return {};
     try{
-        const auto base=fs::canonical(cache);
+        const auto base=fs::canonical(cache.parent_path());
         for(const auto* ext:{".png",".jpg"}){
-            const auto relative=fs::path("textures")/(key+ext);
+            const auto relative=cache.filename()/"textures"/(key+ext);
             Storage::CheckMaintenancePath(base,relative);
             const auto file=base/relative;
             if(ExternalResource::LocalAssetValid(file))return file;
@@ -109,8 +109,8 @@ void ClearIconFailure(Database::Connection& db,const std::string& key) {
 }
 bool ImportLegacyIcons(const fs::path& cache,const fs::path& dbPath,int64_t now) {
     if(WithDb(dbPath,[](auto& db){return State(db,"legacy-icons");}))return true;
-    const auto base=fs::canonical(cache);
-    const auto relative=fs::path("textures")/"artwork_state.txt";
+    const auto base=fs::canonical(cache.parent_path());
+    const auto relative=cache.filename()/"textures"/"artwork_state.txt";
     Storage::CheckMaintenancePath(base,relative);
     const auto path=base/relative;
     std::vector<std::pair<std::string,std::string>> positives;
@@ -144,9 +144,10 @@ bool ImportLegacyIcons(const fs::path& cache,const fs::path& dbPath,int64_t now)
 bool ReconstructionNeeded(Database::Connection& db){return !State(db,"icons-reconstructed");}
 bool ReconstructIcons(const fs::path& cache,const fs::path& dbPath,const std::atomic<bool>& stop) {
     if(!WithDb(dbPath,ReconstructionNeeded))return true;
-    const auto base=fs::canonical(cache);
-    Storage::CheckMaintenancePath(base,"textures");
-    const auto dir=base/"textures";
+    const auto base=fs::canonical(cache.parent_path());
+    const auto relative=cache.filename()/"textures";
+    Storage::CheckMaintenancePath(base,relative);
+    const auto dir=base/relative;
     // Reopening after interruption skips the already-qualified entries.
     auto known=WithDb(dbPath,[](auto& db){
         std::unordered_set<std::string> keys;

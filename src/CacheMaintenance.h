@@ -89,6 +89,10 @@ struct Archive {
 };
 inline void Artwork(Archive& a) {
     const Paths paths(a.base.u8string());
+    for(const auto* name:{"cache/artwork.db","cache/artwork.db-wal","cache/artwork.db-shm","cache/artwork.db-journal"})
+        CheckMaintenancePath(a.base,name);
+    for(const auto* name:{"cache/artwork.db","cache/artwork.db-wal","cache/artwork.db-shm","cache/artwork.db-journal"})
+        a.Move(name);
     a.Move(paths.Textures().lexically_relative(a.base));
     auto image=[](const std::string& name){
         const auto dot=name.find_last_of('.');
