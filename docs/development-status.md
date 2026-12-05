@@ -148,4 +148,6 @@ Corrected runtime commit `74008308a14ec3daef108daed8b3ce2c452197bf` resolves all
 
 Accepted C2b handoff `1d153e38e5c8d91a00fb35e8dd5a75bdb7f8f0f7`. Event slice implements separate destination ages, bounded exact discovery separated from classification, seven-day freshness, normalized persistence and existing fallback preservation. Regression mutations added to existing native and generator cases. Verification and independent delivery remain pending; no C2c completion claim.
 
+Vault slice: embedded expansion requirements enter a normalized Wiki table at their original generated age; contextual objective identity includes period, track, exact title, reward and optional source ID. Immutable startup publication and actual tooltip lookup retain existing authored assistance. Runtime Vault source acquisition, exact live source semantics, per-fact build observation ages, and verification remain open.
+
 Remaining checklist: raid/fractal data-backed snapshots, anchor/dependency qualification and reset/membership reconciliation; Vault contextual fact persistence and exact matching; generated fallback parity including weekly modifiers and authored assistance; all consumer/caching and partial-evidence regressions; documentation reconciliation, exact-commit CI, independently retrieved DLL and notices. No C3/D, production publication, main merge or bulk acquisition.

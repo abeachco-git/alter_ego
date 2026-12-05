@@ -399,7 +399,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
         db.Exec("INSERT INTO wiki_skin_freshness VALUES(7,11,12)");
-        db.Exec("DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
+        db.Exec("DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Checkpoint();
     }
     {
@@ -410,7 +410,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_destination_evidence'")==1);
-        db.Exec("DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
+        db.Exec("DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Exec("DROP TABLE wiki_relationship_candidate;DROP TABLE wiki_relationship_fact;DROP TABLE wiki_relationship_cost;DROP TABLE wiki_relationship_location;DROP TABLE wiki_relationship_age;DROP TABLE wiki_relationship;");
         db.Checkpoint();
     }

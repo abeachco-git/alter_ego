@@ -561,6 +561,7 @@ def generate(obj, out):
     write(out/"WikiVaultObjectiveFacts.inc","\n".join(
         "    {"+str(r["period"])+","+q(r["track"])+","+q(r["title"])+","+
         str(r["acclaim"])+","+q(r["expansion"])+"}," for r in d[VAULT_FACTS]["data"])+"\n")
+    write(out/"WikiVaultFactMetadata.inc","inline constexpr int64_t EmbeddedVerifiedAt = "+str(d[VAULT_FACTS]["last_success"])+";\n")
     raid = d["raid_bounties"]["data"]
     fractals = d["fractals"]["data"]
     write(out/"WikiRaidBounties.inc", "\n".join("    {"+",".join(map(q,col))+"}," for col in raid)+"\n")

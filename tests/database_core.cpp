@@ -4,6 +4,7 @@
 #include "../src/AdditionalCatalogStore.h"
 #include "../src/AdditionalCatalogAcquisition.h"
 #include "../src/WikiEventCache.h"
+#include "../src/VaultObjectiveFacts.h"
 #include "../src/WikiPreviewStore.h"
 #include "../src/WikiMetadataCache.h"
 #include "../src/WikiAcquisition.h"
@@ -56,6 +57,31 @@ void Upgrade(DB::Connection& db, int version) {
 }
 
 int case_database_core(int, char**) {
+    {
+        namespace V=AlterEgo::VaultObjectiveFacts;
+        namespace Q=AlterEgo::WikiAcquisition;
+        Scratch tmp("vault-reference");
+        AlterEgo::Cache::WikiCacheConnection db(tmp.path("wiki.db"),DB::Connection::OpenMode::Create);
+        const auto now=V::EmbeddedVerifiedAt+100;
+        {DB::Transaction tx(db);V::Merge(db,V::Embedded(),Q::Qualification::Partial,now);tx.Commit();}
+        auto original=V::Read(db,now);
+        assert(original.size()==V::Embedded().size());
+        V::Observation castora{0,"PvE","Defeat 10 Enemies in the Castora Region",10,"Visions of Eternity",276,now-2,1,false};
+        V::Observation janthir{0,"PvE","Defeat 10 Enemies in the Janthir Region",10,"Janthir Wilds",276,now-1,1,false};
+        {DB::Transaction tx(db);V::Merge(db,{castora,janthir},Q::Qualification::Partial,now);tx.Commit();}
+        auto rows=V::Read(db,now);
+        assert(V::Description(rows,0,"PvE",castora.title,10,276)=="Requires the Visions of Eternity expansion.");
+        assert(V::Description(rows,0,"PvE",janthir.title,10,276)=="Requires the Janthir Wilds expansion.");
+        assert(V::Description(rows,1,"PvE",janthir.title,10,276).empty());
+        janthir.expansion="";janthir.observed=now;
+        {DB::Transaction tx(db);V::Merge(db,{janthir},Q::Qualification::Partial,now);tx.Commit();}
+        assert(V::Description(V::Read(db,now),0,"PvE",janthir.title,10,276)=="Requires the Janthir Wilds expansion.");
+        assert(db.Scalar("SELECT observed_at FROM wiki_vault_fact WHERE title LIKE '%Janthir%' AND source_id=276")==now-1);
+        V::Publish(rows);auto held=V::Get();V::Publish(original);
+        assert(V::Description(*held,0,"PvE",janthir.title,10,276)=="Requires the Janthir Wilds expansion.");
+        V::Publish(V::Embedded());
+    }
+
     {
         // Exercise the common void completion path with owned noncopyable
         // results/callables, simultaneous callers and non-std exceptions.

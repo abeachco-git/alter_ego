@@ -1974,7 +1974,7 @@ static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float w
             ImGui::TextDisabled("Not completed");
             if(!metrics.progress.empty())ImGui::TextDisabled("Progress: %s",metrics.progress.c_str());
         }
-        const auto description=AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim);
+        const auto description=AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim,obj.id);
         if(!description.empty()){
             ImGui::Separator();
             AlterEgo::UI::TooltipLine(description.c_str());

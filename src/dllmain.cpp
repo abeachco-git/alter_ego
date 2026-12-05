@@ -67,6 +67,7 @@
 #include "PublicCatalog.h"
 #include "PublicSeedRuntime.h"
 #include "WikiEventRuntime.h"
+#include "WikiVaultFactCache.h"
 #include "SkinSearchCore.h"
 #include "SkinFilters.h"
 #include "SkinventoryView.h"
@@ -2771,6 +2772,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     AlterEgo::GW2API::LoadReferenceCaches();
     AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());
     AlterEgo::WikiEvents::Load(AlterEgo::GW2API::GetDataDirectory());
+    AlterEgo::VaultObjectiveFacts::Load(AlterEgo::GW2API::GetDataDirectory());
     if(!AlterEgo::PublicCatalog::Get()->upgrades)SeedItemNameCache();
     AlterEgo::GW2API::RepairPendingLibraryNames();
     LoadCharacterActivity();
