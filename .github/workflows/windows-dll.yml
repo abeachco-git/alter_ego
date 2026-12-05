@@ -373,7 +373,8 @@ jobs:
           # Cache compilation units, not the linked executable or test result.
           compile g++ $flags -c tests/untrusted_fuzz.cpp -o build-tests/untrusted_fuzz.o
           compile g++ $flags -c src/ChatLink.cpp -o build-tests/untrusted_ChatLink.o
-          g++ -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all build-tests/untrusted_fuzz.o build-tests/untrusted_ChatLink.o -o build-tests/untrusted-fuzz
+          compile g++ $flags -c src/WikiReferenceParser.cpp -o build-tests/untrusted_WikiReferenceParser.o
+          g++ -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all build-tests/untrusted_fuzz.o build-tests/untrusted_ChatLink.o build-tests/untrusted_WikiReferenceParser.o -o build-tests/untrusted-fuzz
       - name: Report sanitizer compiler cache statistics
         id: sanitizer_cache_stats
         if: steps.runtime_impact.outputs.required != 'false'

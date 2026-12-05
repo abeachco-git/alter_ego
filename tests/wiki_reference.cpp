@@ -70,7 +70,7 @@ void ParsingAndMerge(const std::string& path){
     Fields(partial)["Item ID"]=Json::array();
     Fields(partial).erase("Location");Fields(partial).erase("Vendor availability");
     Fields(partial)["Has item quantity"]=Json::array({"1"});
-    Fields(partial)["Has item cost"][0]["Has item value"]["item"]=Json::array({"160000"});
+    Fields(partial)["Has item cost"][0]["Has item value"]["item"]=Json::array({" 160,000 "});
     Fields(partial)["Has item cost"][1]["Has item value"]["item"]=Json::array({"not a number"});
     AddRow(partial,Json{{"printouts",5},{"namespace",0},{"exists","1"}},"Malformed neighbor");
     auto p=Parse(partial,Vendor,200);
@@ -189,6 +189,43 @@ void Alternatives(const std::string& path){
     assert(!po.object.id&&po.object.candidates.size()==2);
     assert(W::ByEndpoint(db,K::Vendor,false,Id(E::Item,1)).empty());
 }
+void DirectSkinAssociations(const std::string& path){
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    auto j=Fixture(WikiFixtures::CollectionFixture);
+    auto item=Row(j);
+    // Direct refs and chained IDs from the retained owner-supplied C1
+    // collection capture (Luminescent Boots Skin); never pair by position.
+    auto& f=item["printouts"];
+    f["Has context"]=Json::array({"Item"});f["Has game id"]=Json::array({67798});
+    f["Has skin"]=Json::array();
+    for(const auto* page:{"Luminescent Greaves","Luminescent Boots","Luminescent Shoes"})
+        f["Has skin"].push_back(Json{{"fulltext",page},{"namespace",0},{"exists","1"}});
+    f["Skin ID"]=Json::array({5723,5731,5718});
+    AddRow(j,item,"Luminescent Boots Skin");
+    auto observed=Parse(j,Collection,100);
+    assert(observed.relationships.size()==5&&observed.qualification==Q::Partial);
+    W::Merge(db,observed,100);
+    auto links=W::ByEndpoint(db,K::SkinAssociation,true,Id(E::Item,67798));
+    assert(links.size()==3);
+    assert(W::ByEndpoint(db,K::SkinAssociation,false,Id(E::Skin,5731)).empty());
+    auto boots=One(db,K::SkinAssociation,false,Page("Luminescent Boots"));
+    assert(boots.subject.id==67798&&!boots.object.id&&boots.sourceContext==Collection.page);
+    assert(W::AssociateEndpoint(db,boots.rowId,false,"Luminescent Boots",Id(E::Skin,5731),110,
+        "synthetic independent exact skin identity proof"));
+    // A malformed neighbor and reordered, incomplete chained IDs do not
+    // destroy the direct associations or restamp the independent mapping.
+    auto altered=j;auto& fields=Results(altered)["Luminescent Boots Skin"]["printouts"];
+    fields["Skin ID"]=Json::array({5718,5731});
+    fields["Has skin"].push_back(77);
+    std::reverse(fields["Has skin"].begin(),fields["Has skin"].end());
+    W::Merge(db,Parse(altered,Collection,200),200);
+    assert(W::ByEndpoint(db,K::SkinAssociation,true,Id(E::Item,67798)).size()==3);
+    boots=One(db,K::SkinAssociation,false,Id(E::Skin,5731));
+    assert(boots.object.observed==110&&boots.observed==200);
+    assert(W::ByEndpoint(db,K::SkinAssociation,false,Id(E::Item,5731)).empty());
+    assert(W::ByEndpoint(db,K::AchievementRequirement,false,Id(E::Skin,5731)).empty());
+    db.Verify();
+}
 void PortableMerge(const std::string& localPath,const std::string& stagePath){
     AlterEgo::Cache::WikiCacheConnection local(localPath,DB::Connection::OpenMode::Create);
     AlterEgo::Cache::WikiCacheConnection stage(stagePath,DB::Connection::OpenMode::Create);
@@ -257,9 +294,10 @@ void LegacyAndBenchmark(const std::string& path){
     const auto reversed=Clock::now();
     assert(W::Merge(db,p,100,W::Origin::Seed).retained==500);
     const auto merged=Clock::now();
-    auto plan=db.Prepare("EXPLAIN QUERY PLAN SELECT id FROM wiki_relationship WHERE kind=0 AND object_type=0 AND object_id=86151");
-    assert(plan.Step()&&plan.Text(3).find("wiki_relationship_object_id")!=std::string::npos);
-    while(plan.Step()){}
+    {
+        auto plan=db.Prepare("EXPLAIN QUERY PLAN SELECT id FROM wiki_relationship WHERE kind=0 AND object_type=0 AND object_id=86151");
+        assert(plan.Step()&&plan.Text(3).find("wiki_relationship_object_id")!=std::string::npos);
+    }
     assert(db.Checkpoint());
     const auto bytes=std::filesystem::file_size(std::filesystem::u8path(path));
     const auto micros=[](auto duration){return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();};
@@ -273,13 +311,14 @@ void LegacyAndBenchmark(const std::string& path){
 int case_wiki_reference(int,char**){
     TestSupport::ScratchDirectory scratch("ae-wiki-reference");
     auto path=scratch.path("wiki.db");
-    ParsingAndMerge(path);
+    try{ParsingAndMerge(path);}catch(const std::exception& e){throw std::runtime_error(std::string("ParsingAndMerge: ")+e.what());}
     {AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
      assert(W::ByEndpoint(db,K::Container,true,Id(E::Item,86151)).size()==1);
      assert(One(db,K::Vendor,false,Id(E::Item,86151)).object.candidateAt==400);
      assert(W::ByCost(db,Id(E::Currency,1)).size()==1&&W::ReadAge(db,Vendor).coverage==0);}
     Alternatives(scratch.path("alternatives.db"));
+    DirectSkinAssociations(scratch.path("skin-association.db"));
     PortableMerge(scratch.path("local.db"),scratch.path("stage.db"));
-    LegacyAndBenchmark(scratch.path("legacy.db"));
+    try{LegacyAndBenchmark(scratch.path("legacy.db"));}catch(const std::exception& e){throw std::runtime_error(std::string("LegacyAndBenchmark: ")+e.what());}
     return 0;
 }

@@ -329,11 +329,10 @@ def runtime_graph(root, scratch):
         if not expected <= mode_deps:
             raise ValueError('runtime graph missing required build targets')
         deps.update(mode_deps)
-    # These two standalone compilation units are not in the native CMake
-    # graph. Match the sanitizer workflow's compile options.
+    # Match the standalone sanitizer workflow's actual compiler closure.
     flags = shlex.split('-std=c++17 -O1 -g -fno-omit-frame-pointer -fno-pie '
                         '-fsanitize=address,undefined -fno-sanitize-recover=all -Ilib')
-    for unit in ('tests/untrusted_fuzz.cpp', 'src/ChatLink.cpp'):
+    for unit in ('tests/untrusted_fuzz.cpp', 'src/ChatLink.cpp', 'src/WikiReferenceParser.cpp'):
         deps.update(dependency_paths({'directory': str(root), 'file': unit,
                                       'arguments': ['g++', *flags, '-c', unit,
                                                     '-o', 'unused.o']}, root))

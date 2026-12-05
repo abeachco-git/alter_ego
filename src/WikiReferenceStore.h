@@ -1,11 +1,11 @@
 #pragma once
 // Canonical portable Wiki-only relationships. No transport or UI dependencies.
-#include "Database.h"
 #include "WikiQualification.h"
-#include <map>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
+namespace AlterEgo::Database {class Connection;}
 namespace AlterEgo::WikiReference {
 using RefreshEngine::EntityType;
 using RefreshEngine::ReferenceDataset;
@@ -14,7 +14,7 @@ using RefreshEngine::ScopeIdentity;
 using WikiAcquisition::Association;
 using WikiAcquisition::Qualification;
 
-enum class Kind { Vendor, Container, Collection, Set, Acquisition, AchievementRequirement, AchievementReward };
+enum class Kind { Vendor, Container, Collection, Set, SkinAssociation, AchievementRequirement, AchievementReward };
 enum class Field { Quantity, VendorAvailability, Availability, Section, Selection, Notes, Condition };
 enum class Availability { Unknown, Current, Historical };
 enum class Selection { Unknown, Choice, Random, Guaranteed };
@@ -49,6 +49,8 @@ struct Relationship {
     Kind kind=Kind::Vendor;
     int64_t rowId=0; // assigned by repository, not a source ID
     std::string sourceKey;
+    // The independently qualified collection group that supplied a direct Has skin link.
+    std::string sourceContext;
     Identity subject,object; // vendor -> sold item, container -> child, group -> member
     int64_t observed=0;
     std::vector<Fact> facts;
@@ -81,6 +83,7 @@ Observation ParseSmw(const std::string& body,const Scope&,int64_t observed);
 // Schema is installed by the sole Wiki owner, not by individual consumers.
 void CreateSchema(Database::Connection&);
 bool ValidScope(const Scope&);
+inline bool ValidCostType(const ScopeIdentity& i){return i.Valid()&&(i.type==EntityType::Item||i.type==EntityType::Currency);}
 bool ValidRelationship(const Relationship&,const Scope&,int64_t maximumObserved);
 MergeResult Merge(Database::Connection&,const Observation&,int64_t observed,Origin origin=Origin::Live);
 // Typed staged-database merge only; transport, publication and reports are host concerns.

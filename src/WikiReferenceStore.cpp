@@ -1,6 +1,7 @@
 #include "WikiReferenceStore.h"
 #include "WikiDatabase.h"
 #include "PublicDatabaseIdentity.h"
+#include <map>
 #include <set>
 #include <stdexcept>
 namespace AlterEgo::WikiReference {
@@ -8,25 +9,6 @@ namespace {
 using E=EntityType;using D=ReferenceDataset;using F=ScopeRole;
 template<class T> int64_t N(T v){return static_cast<int64_t>(v);}
 bool Exact(const std::string& s){return RefreshEngine::ValidExactText(s);}
-bool Stamp(int64_t value,int64_t max){return value>0&&value<=max;}
-bool ValidId(const Identity& i,int64_t max){
-    return i.type<E::Count&&Exact(i.page)&&Stamp(i.observed,max)&&
-        i.association>=Association::Unresolved&&i.association<=Association::Ambiguous&&
-        (i.association!=Association::Ambiguous||i.candidates.size()>1)&&
-        (i.id?Exact(i.associationSource):i.associationSource.empty())&&
-        (i.candidateAt?Stamp(i.candidateAt,max)&&Exact(i.candidateSource)&&!i.candidates.empty():i.candidates.empty()&&i.candidateSource.empty())&&
-        i.candidates.size()<=512&&std::is_sorted(i.candidates.begin(),i.candidates.end())&&
-        std::adjacent_find(i.candidates.begin(),i.candidates.end())==i.candidates.end()&&
-        std::all_of(i.candidates.begin(),i.candidates.end(),[](auto id){return id>0;})&&
-        (i.id?*i.id>0&&i.association==Association::Qualified&&i.type!=E::WikiPage&&i.type!=E::ReferenceContext:i.association!=Association::Qualified);
-}
-bool ValidCostType(const ScopeIdentity& i){return i.Valid()&&(i.type==E::Item||i.type==E::Currency);}
-bool ValidField(const Fact& f,int64_t max){
-    if(f.field<Field::Quantity||f.field>Field::Condition||!Exact(f.value)||!Exact(f.sourceKey)||!Stamp(f.observed,max))return false;
-    if(f.field==Field::Availability||f.field==Field::VendorAvailability)return f.value=="Current"||f.value=="Historical";
-    if(f.field==Field::Selection)return f.value=="Choice";
-    return true;
-}
 void BindOptional(Database::Statement& q,int i,const std::optional<uint32_t>& v){if(v)q.Bind(i,*v);else q.BindNull(i);}
 bool HasSchema(Database::Connection& db){return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;}
 void ScopeBind(Database::Statement& q,const Scope& s){q.Bind(1,N(s.dataset));q.Bind(2,N(s.role));q.Bind(3,s.page);}
@@ -35,7 +17,7 @@ void SetAge(Database::Connection& db,const Scope& s,int64_t fact,int64_t attempt
     ScopeBind(q,s);q.Bind(4,fact);q.Bind(5,attempt);q.Execute();
 }
 std::optional<Relationship> ReadOne(Database::Connection& db,int64_t id){
-    auto q=db.Prepare("SELECT kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at FROM wiki_relationship WHERE id=?");
+    auto q=db.Prepare("SELECT kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at,source_context FROM wiki_relationship WHERE id=?");
     q.Bind(1,id);if(!q.Step())return {};
     Relationship r;r.rowId=id;r.kind=static_cast<Kind>(q.Integer(0));r.sourceKey=q.Text(1);
     const auto read=[&](int n){
@@ -43,10 +25,12 @@ std::optional<Relationship> ReadOne(Database::Connection& db,int64_t id){
         if(!q.IsNull(n+2))i.id=static_cast<uint32_t>(q.Integer(n+2));
         i.association=static_cast<Association>(q.Integer(n+3));i.observed=q.Integer(n+4);i.associationSource=q.Text(n+5);return i;
     };
-    r.subject=read(2);r.object=read(8);r.observed=q.Integer(14);r.costsCompleteAt=q.Integer(15);
+    r.subject=read(2);r.object=read(8);r.observed=q.Integer(14);r.costsCompleteAt=q.Integer(15);r.sourceContext=q.Text(16);
     auto a=db.Prepare("SELECT side,candidate,observed,source_key FROM wiki_relationship_candidate WHERE relationship=? ORDER BY side,candidate");
     a.Bind(1,id);while(a.Step()){
         auto& i=a.Integer(0)==0?r.subject:r.object;
+        if(i.candidateAt&&(i.candidateAt!=a.Integer(2)||i.candidateSource!=a.Text(3)))
+            throw std::runtime_error("Inconsistent stored Wiki candidate evidence");
         i.candidates.push_back(static_cast<uint32_t>(a.Integer(1)));i.candidateAt=a.Integer(2);i.candidateSource=a.Text(3);
     }
     auto f=db.Prepare("SELECT field,value,observed,source_key FROM wiki_relationship_fact WHERE relationship=? ORDER BY field");
@@ -156,17 +140,17 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
         if(i==old.locations.end())old.locations.push_back(l);
         else if(WikiAcquisition::ApplyFact(q,l.observed,i->observed,true))*i=l;
     }
-    if(incoming.observed>old.observed){old.sourceKey=incoming.sourceKey;old.observed=incoming.observed;}
+    if(incoming.observed>old.observed){old.sourceKey=incoming.sourceKey;old.sourceContext=incoming.sourceContext;old.observed=incoming.observed;}
 }
 void BindIdentity(Database::Statement& q,int n,const Identity& i){
     q.Bind(n,N(i.type));q.Bind(n+1,i.page);BindOptional(q,n+2,i.id);
     q.Bind(n+3,N(i.association));q.Bind(n+4,i.observed);q.Bind(n+5,i.associationSource);
 }
 int64_t Save(Database::Connection& db,const Relationship& r){
-    auto q=db.Prepare("INSERT INTO wiki_relationship(id,kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_key=excluded.source_key,subject_type=excluded.subject_type,subject_id=excluded.subject_id,subject_association=excluded.subject_association,subject_at=excluded.subject_at,subject_source=excluded.subject_source,object_type=excluded.object_type,object_id=excluded.object_id,object_association=excluded.object_association,object_at=excluded.object_at,object_source=excluded.object_source,observed=excluded.observed,costs_complete_at=excluded.costs_complete_at");
+    auto q=db.Prepare("INSERT INTO wiki_relationship(id,kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at,source_context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_key=excluded.source_key,subject_type=excluded.subject_type,subject_id=excluded.subject_id,subject_association=excluded.subject_association,subject_at=excluded.subject_at,subject_source=excluded.subject_source,object_type=excluded.object_type,object_id=excluded.object_id,object_association=excluded.object_association,object_at=excluded.object_at,object_source=excluded.object_source,observed=excluded.observed,costs_complete_at=excluded.costs_complete_at,source_context=excluded.source_context");
     if(r.rowId)q.Bind(1,r.rowId);else q.BindNull(1);
     q.Bind(2,N(r.kind));q.Bind(3,r.sourceKey);BindIdentity(q,4,r.subject);BindIdentity(q,10,r.object);
-    q.Bind(16,r.observed);q.Bind(17,r.costsCompleteAt);q.Execute();
+    q.Bind(16,r.observed);q.Bind(17,r.costsCompleteAt);q.Bind(18,r.sourceContext);q.Execute();
     const auto id=r.rowId?r.rowId:db.Scalar("SELECT last_insert_rowid()");
     auto clear=db.Prepare("DELETE FROM wiki_relationship_candidate WHERE relationship=?");
     clear.Bind(1,id);clear.Execute();
@@ -212,7 +196,7 @@ subject_at INTEGER NOT NULL CHECK(subject_at>0),subject_source TEXT NOT NULL,
 object_type INTEGER NOT NULL CHECK(object_type BETWEEN 0 AND 14),object_page TEXT NOT NULL CHECK(length(object_page)>0),
 object_id INTEGER CHECK(object_id BETWEEN 1 AND 4294967295),object_association INTEGER NOT NULL CHECK(object_association BETWEEN 0 AND 2),
 object_at INTEGER NOT NULL CHECK(object_at>0),object_source TEXT NOT NULL,observed INTEGER NOT NULL CHECK(observed>0),
-costs_complete_at INTEGER NOT NULL CHECK(costs_complete_at>=0 AND costs_complete_at<=observed),
+costs_complete_at INTEGER NOT NULL CHECK(costs_complete_at>=0 AND costs_complete_at<=observed),source_context TEXT NOT NULL,
 CHECK((subject_id IS NOT NULL)=(subject_association=1)),CHECK((object_id IS NOT NULL)=(object_association=1))) STRICT;
 CREATE INDEX wiki_relationship_subject_id ON wiki_relationship(kind,subject_type,subject_id);
 CREATE INDEX wiki_relationship_object_id ON wiki_relationship(kind,object_type,object_id);
@@ -244,29 +228,6 @@ role INTEGER NOT NULL CHECK(role BETWEEN 0 AND 8),page TEXT NOT NULL CHECK(lengt
 qualified INTEGER NOT NULL CHECK(qualified>=0),coverage INTEGER NOT NULL CHECK(coverage>=0),
 attempt INTEGER NOT NULL CHECK(attempt>=0),PRIMARY KEY(dataset,role,page)) STRICT;
 )SQL");
-}
-bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
-    if(!ValidScope(s)||!Exact(r.sourceKey)||!Stamp(r.observed,max)||!ValidId(r.subject,max)||!ValidId(r.object,max)||
-        r.costsCompleteAt<0||r.costsCompleteAt>r.observed||r.facts.size()>7||r.costs.size()>512||r.locations.size()>512)return false;
-    const bool kind=(s.dataset==D::Vendors&&r.kind==Kind::Vendor&&r.subject.type==E::Vendor&&r.object.type==E::Item&&r.object.page==s.page)||
-        (s.dataset==D::Containers&&r.kind==Kind::Container&&r.subject.type==E::Item&&r.object.type==E::Item&&r.object.page==s.page)||
-        (s.dataset==D::Collections&&r.kind==Kind::Collection&&r.subject.type==E::Collection&&r.subject.page==s.page&&
-         (r.object.type==E::Item||r.object.type==E::Skin||r.object.type==E::WikiPage));
-    if(!kind||((!r.costs.empty()||r.costsCompleteAt||!r.locations.empty())&&r.kind!=Kind::Vendor)||
-        (r.costsCompleteAt&&r.costs.empty()))return false;
-    std::set<Field> fields;
-    for(const auto& f:r.facts){
-        if(!ValidField(f,max)||!fields.insert(f.field).second)return false;
-        const bool allowed=(r.kind==Kind::Vendor&&(f.field==Field::Quantity||f.field==Field::VendorAvailability||f.field==Field::Availability||f.field==Field::Section))||
-            (r.kind==Kind::Container&&(f.field==Field::Quantity||f.field==Field::Availability||f.field==Field::Selection||f.field==Field::Notes));
-        if(!allowed)return false;
-    }
-    std::set<std::string> references;
-    for(const auto& c:r.costs)if(!Exact(c.reference)||!Exact(c.sourceKey)||c.amount<0||!Stamp(c.observed,max)||
-        !references.insert(c.reference).second||(c.mapped?(!ValidCostType(*c.mapped)||!Stamp(c.mappedAt,max)||!Exact(c.mappingSource)):c.mappedAt!=0||!c.mappingSource.empty()))return false;
-    std::set<std::string> pages;
-    for(const auto& l:r.locations)if(!Exact(l.page)||!Exact(l.sourceKey)||!Stamp(l.observed,max)||!pages.insert(l.page).second)return false;
-    return true;
 }
 namespace {
 MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t observed,Origin origin){
@@ -341,7 +302,7 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
                             shared.facts.erase(std::remove_if(shared.facts.begin(),shared.facts.end(),[](const auto& f){
                                 return f.field!=Field::VendorAvailability;
                             }),shared.facts.end());
-                            shared.observed=old.observed;shared.sourceKey=old.sourceKey;
+                            shared.observed=old.observed;shared.sourceKey=old.sourceKey;shared.sourceContext=old.sourceContext;
                             MergeFields(old,shared,o.qualification);Save(db,old);
                         }
                         ++result.conflicts;continue;
@@ -359,6 +320,7 @@ Scope ScopeFor(const Relationship& r){
     if(r.kind==Kind::Vendor)return {D::Vendors,F::SoldItem,r.object.page,0};
     if(r.kind==Kind::Container)return {D::Containers,F::Child,r.object.page,0};
     if(r.kind==Kind::Collection)return {D::Collections,F::Group,r.subject.page,0};
+    if(r.kind==Kind::SkinAssociation)return {D::Collections,F::Group,r.sourceContext,0};
     throw std::runtime_error("Unqualified Wiki relationship dataset");
 }
 }
@@ -419,7 +381,8 @@ bool AssociateCost(Database::Connection& db,int64_t relationship,const std::stri
 }
 bool AssociateEndpoint(Database::Connection& db,int64_t relationship,bool subject,const std::string& page,
                        const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey){
-    if(relationship<=0||!Exact(page)||!qualified.Valid()||!qualified.id||observed<=0||!Exact(sourceKey))return false;
+    if(relationship<=0||!Exact(page)||!qualified.Valid()||!qualified.id||
+        (qualified.type!=E::Item&&qualified.type!=E::Skin)||observed<=0||!Exact(sourceKey))return false;
     Database::Transaction tx(db);
     auto r=ReadOne(db,relationship);
     if(!r)return false;

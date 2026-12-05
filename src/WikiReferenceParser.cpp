@@ -1,6 +1,6 @@
 #include "WikiReferenceStore.h"
 #include "UntrustedInput.h"
-#include <array>
+#include <map>
 #include <limits>
 #include <set>
 
@@ -31,6 +31,28 @@ std::optional<int64_t> Number(const Json& v,int64_t max=std::numeric_limits<int6
         if(s.empty()||s.size()>20)return {};
         for(unsigned char c:s){if(c<'0'||c>'9'||n>(max-(c-'0'))/10)return {};n=n*10+c-'0';}
         return n;
+    }
+    return {};
+}
+// Costs/quantities may use ordinary English thousands separators or
+// surrounding whitespace. Never apply this formatting rule to identities.
+std::optional<int64_t> Amount(const Json& value,int64_t max=std::numeric_limits<int64_t>::max()){
+    if(auto n=Number(value,max))return n;
+    if(!value.is_string())return {};
+    const auto raw=value.get<std::string>();
+    const auto first=raw.find_first_not_of(" \t"),last=raw.find_last_not_of(" \t");
+    if(first==std::string::npos)return {};
+    const auto text=raw.substr(first,last-first+1);
+    if(text.find(',')==std::string::npos)return Number(Json(text),max);
+    if(text.size()>27)return {};
+    std::string digits;size_t start=0;bool initial=true;
+    while(start<text.size()){
+        auto end=text.find(',',start);if(end==std::string::npos)end=text.size();
+        const auto count=end-start;
+        if(initial?(count<1||count>3):count!=3)return {};
+        digits.append(text,start,count);initial=false;
+        if(end==text.size())return Number(Json(digits),max);
+        start=end+1;
     }
     return {};
 }
@@ -84,7 +106,7 @@ public:
     const Json* Single(const char* name) const {const auto* a=Array(name);return a&&a->size()==1?&a->front():nullptr;}
     std::optional<std::string> PageValue(const char* name) const {const auto* v=Single(name);return v?Page(*v):std::nullopt;}
     std::optional<std::string> TextValue(const char* name) const {const auto* v=Single(name);return v?Text(*v):std::nullopt;}
-    std::optional<int64_t> NumValue(const char* name,int64_t max) const {const auto* v=Single(name);return v?Number(*v,max):std::nullopt;}
+    std::optional<int64_t> NumValue(const char* name,int64_t max) const {const auto* v=Single(name);return v?Amount(*v,max):std::nullopt;}
     Identity Id(E type,const std::string& page,const char* name,int64_t stamp) const {
         Identity out;out.type=type;out.page=page;out.observed=stamp;
         const auto* a=Array(name);if(!a||a->empty())return out;
@@ -131,7 +153,7 @@ void Costs(Relationship& r,const Fields& f){
     for(const auto& c:*a){
         const auto* v=Nested(c,"Has item value","Has_item_value");
         const auto* k=Nested(c,"Has item currency","Has_item_currency");
-        const auto amount=v?Number(*v):std::nullopt;
+        const auto amount=v?Amount(*v):std::nullopt;
         const auto ref=k?Text(*k):std::nullopt;
         if(!amount||!ref){complete=false;continue;}
         costs[*ref].push_back(*amount);
@@ -189,13 +211,32 @@ std::optional<Relationship> ParseRow(const Scope& scope,const std::string& key,c
         else if(context&&*context=="Item")r.object=f.Id(E::Item,key,"Has game id",stamp);
         else r.object=PageId(E::WikiPage,key,stamp);
         // Collection ID and chained skin arrays do not establish paired
-        // achievement/skin mappings or requirement/reward semantics.
+        // achievement/skin mappings or requirement/reward semantics. Direct
+        // Has skin page relationships are qualified separately below.
     }else return {};
     for(auto* i:{&r.subject,&r.object}){
         if(i->id)i->associationSource=key;
         if(i->candidateAt)i->candidateSource=key;
     }
     return r;
+}
+bool Stamp(int64_t value,int64_t max){return value>0&&value<=max;}
+bool ValidId(const Identity& i,int64_t max){
+    return i.type<E::Count&&Exact(i.page)&&Stamp(i.observed,max)&&
+        i.association>=Association::Unresolved&&i.association<=Association::Ambiguous&&
+        (i.association!=Association::Ambiguous||i.candidates.size()>1)&&
+        (i.id?Exact(i.associationSource):i.associationSource.empty())&&
+        (i.candidateAt?Stamp(i.candidateAt,max)&&Exact(i.candidateSource)&&!i.candidates.empty():i.candidates.empty()&&i.candidateSource.empty())&&
+        i.candidates.size()<=512&&std::is_sorted(i.candidates.begin(),i.candidates.end())&&
+        std::adjacent_find(i.candidates.begin(),i.candidates.end())==i.candidates.end()&&
+        std::all_of(i.candidates.begin(),i.candidates.end(),[](auto id){return id>0;})&&
+        (i.id?*i.id>0&&i.association==Association::Qualified&&(i.type==E::Item||i.type==E::Skin):i.association!=Association::Qualified);
+}
+bool ValidField(const Fact& f,int64_t max){
+    if(f.field<Field::Quantity||f.field>Field::Condition||!Exact(f.value)||!Exact(f.sourceKey)||!Stamp(f.observed,max))return false;
+    if(f.field==Field::Availability||f.field==Field::VendorAvailability)return f.value=="Current"||f.value=="Historical";
+    if(f.field==Field::Selection)return f.value=="Choice";
+    return true;
 }
 bool WarningsAllowed(const Json& root){
     const auto* w=Find(root,"warnings");if(!w)return true;
@@ -213,6 +254,32 @@ bool ValidScope(const Scope& s){
         ((s.dataset==D::Vendors&&s.role==F::SoldItem)||
          (s.dataset==D::Containers&&s.role==F::Child)||
          (s.dataset==D::Collections&&s.role==F::Group));
+}
+bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
+    if(!ValidScope(s)||!Exact(r.sourceKey)||!Stamp(r.observed,max)||!ValidId(r.subject,max)||!ValidId(r.object,max)||
+        r.costsCompleteAt<0||r.costsCompleteAt>r.observed||r.facts.size()>7||r.costs.size()>512||r.locations.size()>512)return false;
+    const bool kind=(s.dataset==D::Vendors&&r.kind==Kind::Vendor&&r.subject.type==E::Vendor&&r.object.type==E::Item&&r.object.page==s.page)||
+        (s.dataset==D::Containers&&r.kind==Kind::Container&&r.subject.type==E::Item&&r.object.type==E::Item&&r.object.page==s.page)||
+        (s.dataset==D::Collections&&r.kind==Kind::Collection&&r.subject.type==E::Collection&&r.subject.page==s.page&&
+         (r.object.type==E::Item||r.object.type==E::Skin||r.object.type==E::WikiPage))||
+        (s.dataset==D::Collections&&r.kind==Kind::SkinAssociation&&r.subject.type==E::Item&&r.object.type==E::Skin&&
+         r.sourceKey==r.subject.page&&r.sourceContext==s.page);
+    if(r.kind!=Kind::SkinAssociation&&!r.sourceContext.empty())return false;
+    if(!kind||((!r.costs.empty()||r.costsCompleteAt||!r.locations.empty())&&r.kind!=Kind::Vendor)||
+        (r.costsCompleteAt&&r.costs.empty()))return false;
+    std::set<Field> fields;
+    for(const auto& f:r.facts){
+        if(!ValidField(f,max)||!fields.insert(f.field).second)return false;
+        const bool allowed=(r.kind==Kind::Vendor&&(f.field==Field::Quantity||f.field==Field::VendorAvailability||f.field==Field::Availability||f.field==Field::Section))||
+            (r.kind==Kind::Container&&(f.field==Field::Quantity||f.field==Field::Availability||f.field==Field::Selection||f.field==Field::Notes));
+        if(!allowed)return false;
+    }
+    std::set<std::string> references;
+    for(const auto& c:r.costs)if(!Exact(c.reference)||!Exact(c.sourceKey)||c.amount<0||!Stamp(c.observed,max)||
+        !references.insert(c.reference).second||(c.mapped?(!ValidCostType(*c.mapped)||!Stamp(c.mappedAt,max)||!Exact(c.mappingSource)):c.mappedAt!=0||!c.mappingSource.empty()))return false;
+    std::set<std::string> pages;
+    for(const auto& l:r.locations)if(!Exact(l.page)||!Exact(l.sourceKey)||!Stamp(l.observed,max)||!pages.insert(l.page).second)return false;
+    return true;
 }
 Observation ParseSmw(const std::string& body,const Scope& scope,int64_t observed){
     Observation out;out.scope=scope;
@@ -233,8 +300,24 @@ Observation ParseSmw(const std::string& body,const Scope& scope,int64_t observed
         // not retention of independently verified rows in the current page.
         for(const auto& [key,row]:results->items()){
             auto r=ParseRow(scope,key,row,descriptors,observed);
-            if(r&&ValidRelationship(*r,scope,observed))out.relationships.push_back(std::move(*r));
-            else ++out.rejected;
+            if(r&&ValidRelationship(*r,scope,observed)){
+                // Direct page-valued Has skin references are useful without
+                // zipping the independent chained ID array. This is not
+                // evidence of the method, condition or existence of an unlock.
+                if(r->kind==Kind::Collection&&r->object.type==E::Item){
+                    Fields fields(*Find(row,"printouts"),descriptors);
+                    if(const auto* skins=fields.Array("Has skin")){
+                        std::set<std::string> seen;
+                        for(const auto& value:*skins)if(auto skin=Page(value);skin&&seen.insert(*skin).second){
+                            Relationship link;link.kind=Kind::SkinAssociation;link.sourceKey=key;
+                            link.sourceContext=scope.page;link.observed=observed;link.subject=r->object;
+                            link.object=PageId(E::Skin,*skin,observed);
+                            if(ValidRelationship(link,scope,observed))out.relationships.push_back(std::move(link));
+                        }
+                    }
+                }
+                out.relationships.push_back(std::move(*r));
+            }else ++out.rejected;
         }
         const auto* count=meta?Find(*meta,"count"):nullptr;
         const auto* offset=meta?Find(*meta,"offset"):nullptr;
