@@ -75,10 +75,20 @@ int case_vault_assistance(int, char**) {
     auto& fire=raw["events"]["core-wb"]["segments"];
     for(auto& row:fire)if(row.is_object()&&row.value("name",std::string{})=="Fire Elemental")
         row["chatlink"]="[&BEcAAAA=]";
+    raw["events"]["day-night"]["category"]="Core Tyria";
+    raw["events"]["day-night"]["segments"]["1"]={{"name","Day"},{"chatlink","[&BEcAAAA=]"}};
     auto projection=W::Interpret(raw);
+    assert(projection.phases.count("Day")==0);
+    const auto found=std::find_if(projection.discovered.begin(),projection.discovered.end(),[](const auto& e){return e.group=="day-night";});
+    assert(found!=projection.discovered.end()&&found->name=="Day"&&found->starts.empty()&&found->location==71);
     assert(projection.complete&&projection.phases.at("Fire Elemental").location==71);
     assert(projection.phases.at("Fire Elemental").chatlink=="[&BEcAAAA=]");
     assert(!projection.phases.at("Megadestroyer").chatlink);
+    auto duplicate=raw;
+    duplicate["events"]["core-wb"]["segments"]["999"]={{"name","Fire Elemental"}};
+    const auto ambiguous=W::Interpret(duplicate);
+    assert(!ambiguous.complete&&ambiguous.phases.count("Fire Elemental")==0&&
+        std::find(ambiguous.ambiguousLabels.begin(),ambiguous.ambiguousLabels.end(),"Fire Elemental")!=ambiguous.ambiguousLabels.end());
     auto malformed=raw;
     for(auto& row:malformed["events"]["core-wb"]["segments"])if(row.is_object()&&row.value("name",std::string{})=="Fire Elemental"){
         row["chatlink"]=W::Json::array({1,2});row["unknown_optional_field"]="new value";

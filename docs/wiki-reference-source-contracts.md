@@ -81,6 +81,10 @@ Event source contains 45 groups/151 segments, including non-event and downtime p
 
 Vault objective page: 128 rows, 13 explicit IDs, 12 distinct values. ID 276 is shared by Castora and Janthir enemy objectives. Qualify period/track/title/reward/optional ID against ArenaNet definitions; do not collapse variants, infer entitlement or assume Special coverage from Daily/Weekly headings. Source explicit expansion facts and qualified event/geography links supplement ArenaNet; independently authored destination advice is not replaceable by mere membership. Current HTML parser and four expansion facts remain fallback. Recognize newly qualified labels without guessing expansions.
 
+## C2c event integration (implementation in progress)
+
+The existing event interpreter now separates exact segment discovery from the 27-phase presentation registry; unsupported schedule semantics retain independently qualified identities and destinations but are never admitted as timers. Runtime maintains independent destination evidence (original age, segment, revision and origin), retains previously qualified locations on omission, and persists normalized discovery from the same bounded event response. Existing immutable classified snapshots and authored approaches remain the presentation interface. Writable Wiki Rev 1 opens upgrade the two previous exact layouts; no other owner changes. C2a's seven-day interval applies to runtime events. This is an implementation checkpoint only, not verified delivery or full C2c completion; rotation/Vault facts, source qualification, offline equivalence and exact-commit verification remain open. C3 seed publication remains excluded.
+
 ## Exact existing embedded fallback inventory (preserve)
 
 Audited checked-in assets/reference/wiki/manifest.json and rotations.json, tools/wiki_resources.py generated outputs and consuming headers/source. Existing four enabled datasets:

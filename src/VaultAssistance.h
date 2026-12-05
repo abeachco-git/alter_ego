@@ -42,7 +42,11 @@ inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapsh
             append("Destination from embedded Wiki reference; schedule verified separately.");
         }
         if(destination->chatlink){
-            option.link=*destination->chatlink;option.destinationVerified=destination->verified;
+            option.link=*destination->chatlink;option.destinationVerified=destination->destinationVerified;
+            if(destination==&phase&&phase.destinationVerified!=phase.verified){
+                append(phase.destinationEmbedded?"Destination from embedded Wiki reference; schedule verified separately.":
+                    "Previously verified destination; schedule verified separately.");
+            }
             if(destination==&phase&&baseline.chatlink&&phase.chatlink!=baseline.chatlink)
                 append("Source destination differs from the embedded approach; static guidance may refer to another location.");
             if(destination->geography){

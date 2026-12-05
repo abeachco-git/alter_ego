@@ -20,9 +20,13 @@ struct EventObservation {
     std::vector<int> starts;
     std::optional<std::string> chatlink;
     std::optional<uint32_t> location;
+    std::string category;
 };
 struct EventProjection {
     std::map<std::string,EventObservation> phases;
+    // Exact source segment discovery is independent of the UI phase registry.
+    std::vector<EventObservation> discovered;
+    std::vector<std::string> ambiguousLabels;
     bool complete=true; // schedule coverage, not destination completeness
     std::vector<std::string> issues;
     std::optional<int64_t> revision;

@@ -34,6 +34,10 @@ void ValidateEvidence(const std::string& label,const PhaseEvidence& e,int64_t ma
             "Invalid Wiki phase observation time or revision");
     Require(bool(e.chatlink)==bool(e.location)&&(!e.chatlink||DecodeLocation(*e.chatlink)==e.location),
             "Invalid Wiki phase location identity");
+    Require((e.chatlink&&e.destinationVerified>0&&e.destinationVerified<=maximumStamp&&
+        Untrusted::DisplayText(e.destinationSegment,false,128)&&(!e.destinationRevision||*e.destinationRevision>0))||
+        (!e.chatlink&&!e.destinationVerified&&!e.destinationRevision&&e.destinationSegment.empty()),
+        "Invalid independent Wiki destination evidence");
     if(e.geography){
         const auto& g=*e.geography;
         Require(e.location&&g.map>=0&&(g.kind=="poi"||g.kind=="heart")&&
@@ -41,6 +45,15 @@ void ValidateEvidence(const std::string& label,const PhaseEvidence& e,int64_t ma
         for(const auto& v:{g.name,g.type,g.mapName})
             Require(!v||Untrusted::DisplayText(*v,false,8192),"Invalid geography display text");
     }
+}
+void CopyDestination(PhaseEvidence& target,const PhaseEvidence& source){
+    target.chatlink=source.chatlink;target.location=source.location;
+    target.destinationVerified=source.destinationVerified;target.destinationSegment=source.destinationSegment;
+    target.destinationRevision=source.destinationRevision;target.destinationEmbedded=source.destinationEmbedded;
+    target.geography=source.geography;
+}
+bool HasDestinationSchema(Database::Connection& db){
+    return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_event_destination_evidence'")!=0;
 }
 }
 void Validate(const Timers& timers){
@@ -58,14 +71,15 @@ void ValidateSnapshot(const Snapshot& value,int64_t maximumStamp){
         value.observed<=maximumStamp&&value.attempt>=0&&value.attempt<=maximumStamp&&
         (!value.complete||value.observed==value.verified),"Invalid Wiki event observation coverage");
     for(const auto& [label,e]:value.evidence){
-        Require(value.timers.count(label)==1&&e.verified>=value.verified&&e.verified<=value.observed,"Mismatched Wiki phase observation");
+        Require(value.timers.count(label)==1&&e.verified>=value.verified&&e.verified<=value.observed&&
+            e.destinationVerified<=value.observed,"Mismatched Wiki phase observation");
         ValidateEvidence(label,e,maximumStamp);
     }
     Require(value.embedded==AllEmbedded(value),"Mismatched Wiki snapshot origin");
 }
 PhaseEvidence BaselineEvidence(const PhaseIdentity& phase,int64_t stamp,const std::string& link){
     PhaseEvidence e;e.group=phase.group;e.name=phase.name;e.verified=stamp;
-    if(auto id=DecodeLocation(link)){e.chatlink=link;e.location=id;}
+    if(auto id=DecodeLocation(link)){e.chatlink=link;e.location=id;e.destinationVerified=stamp;}
     return e;
 }
 Snapshot Select(const Snapshot& baseline,const Snapshot& cached){
@@ -73,11 +87,19 @@ Snapshot Select(const Snapshot& baseline,const Snapshot& cached){
     out.attempt=std::max(baseline.attempt,cached.attempt);
     if(!cached.verified)return out;
     for(const auto& [label,e]:cached.evidence){
-        const auto& old=out.evidence.at(label);
+        const auto old=out.evidence.at(label);
+        auto& selected=out.evidence.at(label);
         if(e.verified>old.verified||(e.verified==old.verified&&
             (!cached.legacy||!e.embedded||cached.timers.at(label)!=out.timers.at(label)))){
-            out.evidence[label]=e;out.timers[label]=cached.timers.at(label);
+            selected=e;out.timers[label]=cached.timers.at(label);
         }
+        const auto& destination=e.destinationVerified>old.destinationVerified||
+            (e.destinationVerified==old.destinationVerified&&!e.destinationEmbedded)?e:old;
+        CopyDestination(selected,destination);
+        if(e.chatlink==selected.chatlink&&e.geography&&
+           (!selected.geography||e.geography->observedUs>selected.geography->observedUs))selected.geography=e.geography;
+        if(old.chatlink==selected.chatlink&&old.geography&&
+           (!selected.geography||old.geography->observedUs>selected.geography->observedUs))selected.geography=old.geography;
     }
     out.verified=std::max(baseline.verified,cached.verified);
     out.observed=std::max(baseline.observed,cached.observed);
@@ -86,18 +108,34 @@ Snapshot Select(const Snapshot& baseline,const Snapshot& cached){
     return out;
 }
 Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t stamp){
-    if(stamp<=prior.observed||projection.phases.empty())return prior;
+    if(stamp<=prior.observed||(projection.phases.empty()&&projection.discovered.empty()))return prior;
     auto out=prior;
     for(const auto& [label,p]:projection.phases){
         auto& e=out.evidence.at(label);
         if(stamp<=e.verified)continue;
         auto previous=e;
         e=PhaseEvidence{};e.group=p.group;e.name=p.name;e.segment=p.segment;e.kind=p.kind;
-        e.verified=stamp;e.embedded=false;e.revision=projection.revision;e.chatlink=p.chatlink;e.location=p.location;
-        // Geography is independently observed; preserve its original age only
-        // when the newly qualified source link identifies the exact same location.
-        if(e.chatlink&&e.chatlink==previous.chatlink)e.geography=previous.geography;
+        e.verified=stamp;e.embedded=false;e.revision=projection.revision;
+        CopyDestination(e,previous);
         out.timers[label]=p.starts;
+    }
+    // Destination facts remain useful even if the source schedule is unsupported.
+    for(const auto& phase:PhaseIdentities){
+        const EventObservation* match=nullptr;
+        bool ambiguous=false;
+        for(const auto& fact:projection.discovered){
+            if(fact.group!=phase.group||fact.name!=phase.name)continue;
+            if(match){ambiguous=true;break;}
+            match=&fact;
+        }
+        if(ambiguous||std::find(projection.ambiguousLabels.begin(),projection.ambiguousLabels.end(),phase.label)!=projection.ambiguousLabels.end())continue;
+        if(!match){auto i=projection.phases.find(phase.label);if(i!=projection.phases.end())match=&i->second;}
+        if(!match||!match->chatlink||!match->location||DecodeLocation(*match->chatlink)!=match->location)continue;
+        auto& e=out.evidence.at(phase.label);
+        if(stamp<=e.destinationVerified)continue;
+        if(e.chatlink!=match->chatlink)e.geography.reset();
+        e.chatlink=match->chatlink;e.location=match->location;e.destinationVerified=stamp;
+        e.destinationSegment=match->segment;e.destinationRevision=projection.revision;e.destinationEmbedded=false;
     }
     out.observed=stamp;
     out.complete=projection.complete&&projection.phases.size()==out.timers.size();
@@ -150,6 +188,27 @@ Snapshot ReadStored(Database::Connection& db,int64_t now){
             Require(out.evidence.emplace(rows.Text(0),std::move(e)).second,"Duplicate Wiki phase evidence");
         }
     }
+    const bool independentDestinations=HasDestinationSchema(db);
+    if(independentDestinations){
+        auto facts=db.Prepare("SELECT label,observed_at,segment,revision,embedded FROM wiki_event_destination_evidence");
+        while(facts.Step()){
+            auto& e=out.evidence.at(facts.Text(0));
+            Require(e.chatlink&&!e.destinationVerified,"Invalid independent destination row");
+            e.destinationVerified=facts.Integer(1);e.destinationSegment=facts.Text(2);
+            e.destinationRevision=Integer(facts,3);
+            const auto origin=facts.Integer(4);Require(origin==0||origin==1,"Invalid destination origin");
+            e.destinationEmbedded=origin==1;
+        }
+    }
+    // Older exact layouts had a single observation age for both fields.
+    for(auto& [label,e]:out.evidence){
+        (void)label;
+        if(e.chatlink&&!e.destinationVerified){
+            Require(!independentDestinations,"Missing independent destination evidence");
+            e.destinationVerified=e.verified;e.destinationSegment=e.segment;
+            e.destinationRevision=e.revision;e.destinationEmbedded=e.embedded;
+        }
+    }
     ValidateSnapshot(out,now+300);
     return out;
 }
@@ -161,10 +220,16 @@ void StoreSnapshot(Database::Connection& db,const Snapshot& s,int64_t now){
         auto old=db.Prepare("SELECT label,verified_at FROM wiki_event_phase_evidence");
         while(old.Step())Require(s.evidence.at(old.Text(0)).verified>=old.Integer(1),"Older Wiki phase observation");
     }
+    {
+        auto old=db.Prepare("SELECT label,observed_at FROM wiki_event_destination_evidence");
+        while(old.Step())Require(s.evidence.at(old.Text(0)).destinationVerified>=old.Integer(1),"Older Wiki destination observation");
+    }
+    db.Exec("DELETE FROM wiki_event_destination_evidence");
     db.Exec("DELETE FROM wiki_event_starts");
     db.Exec("DELETE FROM wiki_event_phase_evidence");
     auto put=db.Prepare("INSERT INTO wiki_event_starts VALUES(?,?)");
     auto row=db.Prepare("INSERT INTO wiki_event_phase_evidence VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    auto destination=db.Prepare("INSERT INTO wiki_event_destination_evidence VALUES(?,?,?,?,?)");
     for(const auto& [label,starts]:s.timers){
         for(auto minute:starts){put.Bind(1,label);put.Bind(2,minute);put.Execute();put.Reset();}
         const auto& e=s.evidence.at(label);
@@ -177,12 +242,52 @@ void StoreSnapshot(Database::Connection& db,const Snapshot& s,int64_t now){
             Bind(row,16,g.mapName);row.Bind(17,g.observedUs);
         }else for(int i=12;i<=17;++i)row.BindNull(i);
         row.Execute();row.Reset();
+        if(e.chatlink){
+            destination.Bind(1,label);destination.Bind(2,e.destinationVerified);destination.Bind(3,e.destinationSegment);
+            Bind(destination,4,e.destinationRevision);destination.Bind(5,e.destinationEmbedded?1:0);
+            destination.Execute();destination.Reset();
+        }
     }
     auto origin=db.Prepare("INSERT INTO wiki_event_snapshot VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET embedded=excluded.embedded");
     origin.Bind(1,s.embedded?1:0);origin.Execute();
     auto observation=db.Prepare("INSERT INTO wiki_event_observation VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET observed_at=excluded.observed_at,complete=excluded.complete");
     observation.Bind(1,s.observed);observation.Bind(2,s.complete?1:0);observation.Execute();
     PublicCatalog::Mark(db,Dataset,s.verified);
+}
+void StoreDiscovery(Database::Connection& db,const EventProjection& projection,int64_t stamp){
+    Require(stamp>0&&(!projection.revision||*projection.revision>0),"Invalid discovery observation");
+    auto identity=db.Prepare("INSERT INTO wiki_event_discovery(source_group,segment,source_name,observed_at,revision) VALUES(?,?,?,?,?) ON CONFLICT(source_group,segment,source_name) DO UPDATE SET observed_at=excluded.observed_at,revision=excluded.revision WHERE excluded.observed_at>wiki_event_discovery.observed_at");
+    auto category=db.Prepare("UPDATE wiki_event_discovery SET category=?,category_at=? WHERE source_group=? AND segment=? AND source_name=? AND category_at<?");
+    auto scheduleAge=db.Prepare("SELECT schedule_at FROM wiki_event_discovery WHERE source_group=? AND segment=? AND source_name=?");
+    auto schedule=db.Prepare("UPDATE wiki_event_discovery SET schedule_kind=?,schedule_at=?,schedule_revision=? WHERE source_group=? AND segment=? AND source_name=?");
+    auto erase=db.Prepare("DELETE FROM wiki_event_discovery_start WHERE source_group=? AND segment=? AND source_name=?");
+    auto start=db.Prepare("INSERT INTO wiki_event_discovery_start VALUES(?,?,?,?)");
+    auto destination=db.Prepare("UPDATE wiki_event_discovery SET chat_link=?,location_id=?,destination_at=?,destination_revision=? WHERE source_group=? AND segment=? AND source_name=? AND destination_at<?");
+    for(const auto& e:projection.discovered){
+        Require(!e.group.empty()&&!e.segment.empty()&&!e.name.empty()&&Untrusted::DisplayText(e.group,false,128)&&
+            Untrusted::DisplayText(e.segment,false,128)&&Untrusted::DisplayText(e.name,false,512),"Invalid discovered identity");
+        auto key=[&](Database::Statement& q,int first){q.Bind(first,e.group);q.Bind(first+1,e.segment);q.Bind(first+2,e.name);};
+        key(identity,1);identity.Bind(4,stamp);Bind(identity,5,projection.revision);identity.Execute();identity.Reset();
+        if(!e.category.empty()&&Untrusted::DisplayText(e.category,false,128)){
+            category.Bind(1,e.category);category.Bind(2,stamp);key(category,3);category.Bind(6,stamp);category.Execute();category.Reset();
+        }
+        if(!e.starts.empty()){
+            Require((e.kind=="daily_cycle"||e.kind=="daily_sequence")&&e.starts.front()>=0&&e.starts.back()<1440&&
+                std::is_sorted(e.starts.begin(),e.starts.end())&&std::adjacent_find(e.starts.begin(),e.starts.end())==e.starts.end(),
+                "Invalid discovered schedule");
+            key(scheduleAge,1);Require(scheduleAge.Step(),"Missing discovered identity");
+            const auto age=scheduleAge.Integer(0);scheduleAge.Reset();
+            if(stamp>age){
+                schedule.Bind(1,e.kind);schedule.Bind(2,stamp);Bind(schedule,3,projection.revision);key(schedule,4);schedule.Execute();schedule.Reset();
+                key(erase,1);erase.Execute();erase.Reset();
+                for(auto minute:e.starts){key(start,1);start.Bind(4,minute);start.Execute();start.Reset();}
+            }
+        }
+        if(e.chatlink&&e.location&&DecodeLocation(*e.chatlink)==e.location){
+            destination.Bind(1,*e.chatlink);destination.Bind(2,*e.location);destination.Bind(3,stamp);
+            Bind(destination,4,projection.revision);key(destination,5);destination.Bind(8,stamp);destination.Execute();destination.Reset();
+        }
+    }
 }
 bool QualifyLocations(Database::Connection& db,Snapshot& value){
     bool changed=false;
@@ -201,7 +306,7 @@ bool QualifyLocations(Database::Connection& db,Snapshot& value){
         (void)label;
         if(!e.location||!e.chatlink)continue;
         const auto& result=resolved.at({*e.location,*e.chatlink});
-        if(result.ambiguous){if(e.geography){e.geography.reset();changed=true;}continue;}
+        if(result.ambiguous)continue; // unresolved evidence cannot erase a prior exact mapping
         if(result.fact&&result.fact->observedUs/1000000<=maximumStamp&&(!e.geography||result.fact->observedUs>=e.geography->observedUs)&&e.geography!=result.fact){
             e.geography=result.fact;changed=true;
         }

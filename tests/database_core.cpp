@@ -672,8 +672,8 @@ int case_database_core(int, char**) {
         AlterEgo::PublicCatalog::Mark(db,W::AttemptDataset,newer.verified+10);
         auto cached=load();
         assert(cached.verified==newer.verified&&cached.attempt==newer.verified+10);
-        assert(!W::Due(cached,newer.verified+29*86400LL,false));
-        assert(W::Due(cached,newer.verified+30*86400LL,false));
+        assert(!W::Due(cached,newer.verified+7*86400LL-1,false));
+        assert(W::Due(cached,newer.verified+7*86400LL,false));
         assert(W::Due(cached,newer.verified+10,true));
         auto broken=newer;broken.verified++;broken.timers.erase("Kaineng Blackout");
         bool failed=false;try{DB::Transaction tx(db);W::Store(db,broken);tx.Commit();}catch(...){failed=true;}
@@ -751,11 +751,23 @@ int case_database_core(int, char**) {
         // Source may omit a previously reported destination. Do not restamp the old link.
         partial.phases.at("Fire Elemental").chatlink.reset();partial.phases.at("Fire Elemental").location.reset();
         auto missing=W::Merge(restored,partial,merged.observed+1);
-        assert(!missing.evidence.at("Fire Elemental").chatlink&&missing.timers.at("Fire Elemental")==fire.starts);
+        assert(missing.evidence.at("Fire Elemental").chatlink==fire.chatlink&&missing.timers.at("Fire Elemental")==fire.starts);
+        assert(missing.evidence.at("Fire Elemental").destinationVerified==restored.evidence.at("Fire Elemental").destinationVerified);
         {DB::Transaction tx(db);W::Store(db,missing);tx.Commit();}
-        assert(!W::Read(db).evidence.at("Fire Elemental").chatlink);
+        assert(W::Read(db).evidence.at("Fire Elemental").destinationVerified==restored.evidence.at("Fire Elemental").destinationVerified);
+        W::EventProjection discovery;
+        auto unknown=fire;unknown.group="unknown-group";unknown.name="Unclassified phase";unknown.category="Test region";
+        discovery.discovered.push_back(unknown);
+        {DB::Transaction tx(db);W::StoreDiscovery(db,discovery,missing.observed);tx.Commit();}
+        assert(db.Scalar("SELECT count(*) FROM wiki_event_discovery WHERE source_name='Unclassified phase'")==1);
+        assert(db.Scalar("SELECT count(*) FROM wiki_event_discovery_start")==2);
+        discovery.discovered.front().starts.clear();discovery.discovered.front().chatlink.reset();discovery.discovered.front().location.reset();
+        {DB::Transaction tx(db);W::StoreDiscovery(db,discovery,missing.observed+1);tx.Commit();}
+        assert(db.Scalar("SELECT schedule_at FROM wiki_event_discovery")==missing.observed);
+        assert(db.Scalar("SELECT destination_at FROM wiki_event_discovery")==missing.observed);
+        assert(W::Read(db).timers.count("Unclassified phase")==0);
         // A timer-only observation has no independently qualified phase facts.
-        db.Exec("DELETE FROM wiki_event_phase_evidence; DELETE FROM wiki_event_observation;");
+        db.Exec("DELETE FROM wiki_event_destination_evidence; DELETE FROM wiki_event_phase_evidence; DELETE FROM wiki_event_observation;");
         auto legacy=W::Read(db);
         assert(legacy.legacy&&legacy.verified==missing.verified&&!legacy.evidence.at("Fire Elemental").chatlink);
         assert(load().timers==legacy.timers);

@@ -19,6 +19,11 @@ struct PhaseEvidence {
     std::optional<std::string> chatlink;
     std::optional<uint32_t> location;
     std::optional<Geography::QualifiedLocation> geography;
+    // The link and schedule can have different source observation ages.
+    int64_t destinationVerified=0;
+    std::string destinationSegment;
+    std::optional<int64_t> destinationRevision;
+    bool destinationEmbedded=true;
 };
 struct Snapshot {
     Timers timers;
@@ -38,6 +43,9 @@ Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t s
 Snapshot ReadStored(Database::Connection& db,int64_t now);
 // Caller owns the transaction and the Wiki cache owner.
 void StoreSnapshot(Database::Connection& db,const Snapshot& value,int64_t now);
+// Unclassified observations remain source-qualified discovery, never timers in UI.
+// Caller owns the same Wiki write transaction as the classified snapshot.
+void StoreDiscovery(Database::Connection& db,const EventProjection&,int64_t stamp);
 // Local geography is independent source evidence; does not advance Wiki age.
 bool QualifyLocations(Database::Connection& db,Snapshot& value);
 }

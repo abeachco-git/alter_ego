@@ -15,14 +15,17 @@ inline void Load(const std::string& root) {
     catch(...){SetStatus("SQLite unavailable; using embedded timers");}
 }
 inline EventProjection Fetch(bool& attempted) {
-    auto request=[&attempted](const char* url,bool wrapped){
+    WikiAcquisition::Budget budget;
+    auto request=[&attempted,&budget](const char* url,bool wrapped){
         Background::Checkpoint();
+        if(!budget.Request(std::char_traits<char>::length(url)))throw std::runtime_error("Wiki event request budget");
         auto response=Skinventory::HttpClient::GetEx(url);
         response.AccumulateAttempt(attempted);
         Background::Checkpoint();
         if(response.status_code!=200)throw std::runtime_error("Wiki HTTP "+std::to_string(response.status_code));
+        if(!budget.Response(response.body.size()))throw std::runtime_error("Wiki event response budget");
         auto result=InterpretResponse(response.body,wrapped);
-        if(result.phases.empty())throw std::runtime_error("No usable Wiki event phases");
+        if(result.discovered.empty())throw std::runtime_error("No usable Wiki event phases");
         return result;
     };
     try{
@@ -53,14 +56,15 @@ inline void Refresh(const std::string& root,bool manual=false) {
         });
         auto projection=Fetch(outcome.Attempted());
         Background::Checkpoint();
-        auto next=Merge(*Get(),projection,PublicCatalog::Now());next.attempt=attempt;
+        const auto observed=PublicCatalog::Now();
+        auto next=Merge(*Get(),projection,observed);next.attempt=attempt;
         QualifyFromArenaNet(root,next);
         const bool complete=next.complete;
         Cache::Wiki::WithDb(root,[&](auto& db){
             Background::Checkpoint();
             if(PublicCatalog::RetrievalPaused(manual))throw Background::Cancelled{};
             Database::Transaction tx(db);
-            Store(db,next);PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
+            Store(db,next);StoreDiscovery(db,projection,observed);PublicCatalog::MarkAttempt(db,AttemptDataset,attempt);
             Background::Checkpoint();tx.Commit();
             Publish(std::move(next));
         });

@@ -28,19 +28,27 @@ CREATE TABLE wiki_skin_freshness(skin_id INTEGER PRIMARY KEY CHECK(skin_id BETWE
 )SQL");
     WikiEvents::CreateEventSchema(db);
 }
-void CreateWikiSchema(Database::Connection& db,int version){
+void CreateRelationshipWikiSchema(Database::Connection& db,int version){
     CreateLegacyWikiSchema(db,version);
     WikiReference::CreateSchema(db);
+}
+void CreateWikiSchema(Database::Connection& db,int version){
+    CreateRelationshipWikiSchema(db,version);
+    WikiEvents::CreateConsumerSchema(db);
+}
+bool HasConsumerSchema(Database::Connection& db){
+    return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_event_destination_evidence'")!=0;
 }
 bool HasRelationshipSchema(Database::Connection& db){
     return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;
 }
 }
-// During the experimental Rev 1 transition, admit only the two exact layouts.
+// During the experimental Rev 1 transition, admit only the three exact layouts.
 // Read-only inspection never migrates; writable opens add the complete schema
 // transactionally. A partial/corrupt layout cannot pass either exact check.
 void VerifyWikiLayout(Database::Connection& db){
-    if(HasRelationshipSchema(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    if(HasConsumerSchema(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    else if(HasRelationshipSchema(db))Database::VerifyLayout<CreateRelationshipWikiSchema>(db);
     else Database::VerifyLayout<CreateLegacyWikiSchema>(db);
 }
 WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode)
@@ -48,11 +56,12 @@ WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode)
           true,VerifyWikiLayout},JournalMode::Wal,SyncMode::Normal){
     if(Scalar("PRAGMA application_id")==0)
         Database::Migrate(*this,Storage::Rev1::Wiki.applicationId,Storage::Rev1::SchemaVersion,CreateWikiSchema);
-    else if(mode!=OpenMode::ReadOnly&&!HasRelationshipSchema(*this)){
+    else if(mode!=OpenMode::ReadOnly&&!HasConsumerSchema(*this)){
         Database::Transaction tx(*this);
         // Another writable opener may have upgraded while waiting for the lock.
         VerifyWikiLayout(*this);
         if(!HasRelationshipSchema(*this))WikiReference::CreateSchema(*this);
+        if(!HasConsumerSchema(*this))WikiEvents::CreateConsumerSchema(*this);
         Database::VerifyLayout<CreateWikiSchema>(*this);Verify();tx.Commit();
     }
 }

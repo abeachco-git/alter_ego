@@ -112,7 +112,10 @@ class Resources(unittest.TestCase):
         self.assertEqual(merged["last_success"],old["last_success"])
         self.assertEqual(merged["phase_evidence"]["Shackles of the Ancients"],old["phase_evidence"]["Shackles of the Ancients"])
         self.assertEqual(merged["phase_evidence"]["Fire Elemental"]["verified"],stamp)
-        self.assertEqual(merged["chatlinks"]["Megadestroyer"],"")
+        self.assertEqual(merged["chatlinks"]["Megadestroyer"],old["chatlinks"]["Megadestroyer"])
+        if old["chatlinks"]["Megadestroyer"]:
+            self.assertEqual(merged["phase_evidence"]["Megadestroyer"]["destination_verified"],
+                             old["phase_evidence"]["Megadestroyer"]["destination_verified"])
         self.assertEqual(w.merge_event_baselines(old,merged)["phase_evidence"],merged["phase_evidence"])
     def test_invalid_snapshot(self):
         data=copy.deepcopy(w.load(w.SEED)["datasets"]["fractals"]["data"])

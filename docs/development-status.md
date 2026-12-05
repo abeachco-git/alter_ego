@@ -142,3 +142,10 @@ Corrected runtime commit `74008308a14ec3daef108daed8b3ce2c452197bf` resolves all
 - Independently downloaded [artifact 15955939357](https://github.com/abeachco-git/alter_ego/actions/runs/47575899971/artifacts/15955939357); ZIP 5,857,729 bytes, SHA-256 `64bb5f20454ea3840b328578b6f0f2d86504b6bbe0edf6f92ccd9a459f576ca8` matches GitHub. Extracted actual DLL 8,920,064 bytes, SHA-256 `fb541087d2356aa2e4af4f9097f54d77da088032bc214c12973ddec67197cc43`; independently verified PE32+ x64 DLL, UCRT import without MSVCRT, GetAddonDef export, fixed/string version 1.1.2.1312 and exact embedded commit/run/attempt. LICENSE and THIRD_PARTY_NOTICES match the exact repository Git blobs. Repackaged verified binary and notices for owner delivery.
 - C2b closed with lead acceptance and verified delivery. Live Nexus acceptance and source-specific production qualification remain outstanding as previously documented. No additional implementation, build dispatch, live acquisition, publication, main merge or C2c work authorized or initiated.
 
+
+
+### Package C2c — existing consumers (implementation in progress)
+
+Accepted C2b handoff `1d153e38e5c8d91a00fb35e8dd5a75bdb7f8f0f7`. Event slice implements separate destination ages, bounded exact discovery separated from classification, seven-day freshness, normalized persistence and existing fallback preservation. Regression mutations added to existing native and generator cases. Verification and independent delivery remain pending; no C2c completion claim.
+
+Remaining checklist: raid/fractal data-backed snapshots, anchor/dependency qualification and reset/membership reconciliation; Vault contextual fact persistence and exact matching; generated fallback parity including weekly modifiers and authored assistance; all consumer/caching and partial-evidence regressions; documentation reconciliation, exact-commit CI, independently retrieved DLL and notices. No C3/D, production publication, main merge or bulk acquisition.

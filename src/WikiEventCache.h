@@ -2,6 +2,7 @@
 #include "WikiEventCore.h"
 #include "WikiCacheSchema.h"
 #include "PublicCatalogCache.h"
+#include "WikiAcquisition.h"
 namespace AlterEgo::WikiEvents {
 inline Snapshot Read(Database::Connection& db){return ReadStored(db,PublicCatalog::Now());}
 // Caller owns the Wiki write transaction.
@@ -19,7 +20,9 @@ inline Selection SelectStored(Database::Connection& db){
     bool changed=!cached.verified||cached.legacy||chosen.verified!=cached.verified||
         chosen.observed!=cached.observed||chosen.complete!=cached.complete;
     if(!changed)for(const auto& [label,e]:chosen.evidence)
-        if(e.verified!=cached.evidence.at(label).verified){changed=true;break;}
+        if(e.verified!=cached.evidence.at(label).verified||
+           e.destinationVerified!=cached.evidence.at(label).destinationVerified||
+           e.chatlink!=cached.evidence.at(label).chatlink){changed=true;break;}
     return {std::move(chosen),changed,true};
 }
 inline bool QualifyFromArenaNet(const std::string& root,Snapshot& snapshot){
@@ -40,6 +43,8 @@ inline Snapshot LoadBest(const std::string& root){
     return std::move(next);
 }
 inline bool Due(const Snapshot& s,int64_t now,bool manual){
-    return PublicCatalog::Due(s.verified,s.attempt,now,manual,RuntimeDays*86400LL);
+    static_assert(RuntimeDays*86400LL==WikiAcquisition::For(RefreshEngine::ReferenceDataset::EventSchedules).interval,
+        "Generated event cadence must match the approved Wiki policy");
+    return WikiAcquisition::Eligibility(RefreshEngine::ReferenceDataset::EventSchedules,{s.verified,s.attempt},now,manual).due;
 }
 }

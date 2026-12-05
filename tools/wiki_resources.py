@@ -317,6 +317,18 @@ def normalize_event_entry(entry):
         rev=row.get("revision")
         if rev is not None and (type(rev) is not int or not 0 < rev <= 2**63-1):
             raise ValueError("Invalid Wiki revision: "+label)
+        if entry["chatlinks"][label]:
+            dest=row.setdefault("destination_verified",stamp)
+            segment=row.setdefault("destination_segment",row.get("segment",""))
+            revision=row.setdefault("destination_revision",rev)
+            if (type(dest) is not int or not 0 < dest <= observed or not isinstance(segment,str) or
+                len(segment.encode("utf-8"))>128 or any(ord(c)<32 or ord(c)==127 for c in segment) or
+                (revision is not None and (type(revision) is not int or not 0 < revision <= 2**63-1))):
+                raise ValueError("Invalid independent destination evidence: "+label)
+        else:
+            for field in ("destination_verified","destination_segment","destination_revision"):
+                if field in row:
+                    raise ValueError("Destination evidence without link: "+label)
     entry.update(last_observed=observed,complete=complete,phase_evidence=evidence)
     return entry
 
@@ -336,9 +348,15 @@ def merge_event_observation(entry,result,now):
         if "revision" in result:
             evidence["revision"]=result["revision"]
         next_entry["data"][label]=result["timers"][label]
-        # A missing optional location is part of the new observation. Do not
-        # attach an older link to the newer schedule under the same timestamp.
-        next_entry["chatlinks"][label]=result["chatlinks"][label]
+        # Destination qualification is independent of schedule qualification.
+        if result["chatlinks"][label]:
+            next_entry["chatlinks"][label]=result["chatlinks"][label]
+            evidence.update(destination_verified=now,destination_segment=row["segment"],
+                            destination_revision=result.get("revision"))
+        elif next_entry["chatlinks"][label]:
+            prior=next_entry["phase_evidence"][label]
+            for field in ("destination_verified","destination_segment","destination_revision"):
+                evidence[field]=prior[field]
         next_entry["phase_evidence"][label]=evidence
     next_entry["last_observed"]=now
     next_entry["complete"]=result["complete"]
@@ -351,12 +369,20 @@ def merge_event_observation(entry,result,now):
 
 def merge_event_baselines(checked,restored):
     out=normalize_event_entry(copy.deepcopy(restored))
+    checked=normalize_event_entry(copy.deepcopy(checked))
     for _,_,label in EVENT_PHASES:
         candidate=checked["phase_evidence"][label]
-        if candidate["verified"]>out["phase_evidence"][label]["verified"]:
+        previous=out["phase_evidence"][label]
+        dest=candidate if candidate.get("destination_verified",0)>previous.get("destination_verified",0) else previous
+        if candidate["verified"]>previous["verified"]:
             out["phase_evidence"][label]=copy.deepcopy(candidate)
             out["data"][label]=copy.deepcopy(checked["data"][label])
-            out["chatlinks"][label]=checked["chatlinks"][label]
+        out["chatlinks"][label]=checked["chatlinks"][label] if dest is candidate else out["chatlinks"][label]
+        for field in ("destination_verified","destination_segment","destination_revision"):
+            if field in dest:
+                out["phase_evidence"][label][field]=dest[field]
+            else:
+                out["phase_evidence"][label].pop(field,None)
     out["last_success"]=max(out["last_success"],checked["last_success"])
     out["last_observed"]=max(out["last_observed"],checked["last_observed"])
     out["last_attempt"]=max(out["last_attempt"],checked["last_attempt"])
@@ -560,7 +586,9 @@ def generate(obj, out):
         args=",".join(map(q,[group,name,label]))
         rows.append("    s.evidence.emplace("+q(label)+",EmbeddedEvidence({"+args+"},"+
                     str(e["verified"])+","+q(d["event_timers"]["chatlinks"][label])+","+
-                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+"));")
+                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+","+
+                    str(e.get("destination_verified",0))+","+q(e.get("destination_segment",""))+","+
+                    str(e.get("destination_revision") or 0)+"));")
     write(out/"WikiEventEvidence.inc","\n".join(rows)+"\n")
     # Preserve the independently qualified checked-in approach even when the
     # current source omits its link. It never inherits the new schedule date.
@@ -571,7 +599,9 @@ def generate(obj, out):
         args=",".join(map(q,[group,name,label]))
         rows.append("    result.emplace("+q(label)+",EmbeddedEvidence({"+args+"},"+
                     str(e["verified"])+","+q(fallback["chatlinks"][label])+","+
-                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+"));")
+                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+","+
+                    str(e.get("destination_verified",0))+","+q(e.get("destination_segment",""))+","+
+                    str(e.get("destination_revision") or 0)+"));")
     write(out/"WikiEventFallback.inc","\n".join(rows)+"\n")
 
 def probe():

@@ -34,22 +34,25 @@ std::string SegmentKey(const Json& row){
     }
     return std::to_string(BoundedInt(value,0,1000000));
 }
-EventObservation InterpretPhase(const Json& events,const PhaseIdentity& phase){
-    const auto& event=events.at(phase.group);
-    const auto& segments=event.at("segments");
-    if(!segments.is_object()||segments.empty())throw std::runtime_error("Missing event segments");
-    std::string target;
-    for(auto it=segments.begin();it!=segments.end();++it){
-        if(!it.value().is_object())continue;
-        const auto name=it.value().find("name");
-        if(name!=it.value().end()&&name->is_string()&&name->get_ref<const std::string&>()==phase.name){
-            if(!target.empty())throw std::runtime_error("Ambiguous event phase");
-            if(it.key().empty()||!Untrusted::DisplayText(it.key(),false,128))
-                throw std::runtime_error("Invalid event phase identity");
-            target=it.key();
-        }
+EventObservation DescribeSegment(const Json& event,const std::string& group,const std::string& target,const Json& segment){
+    EventObservation out;
+    out.group=group;out.segment=target;out.name=segment.at("name").get<std::string>();
+    if(group.empty()||target.empty()||out.name.empty()||!Untrusted::DisplayText(group,false,128)||
+        !Untrusted::DisplayText(target,false,128)||!Untrusted::DisplayText(out.name,false,512))
+        throw std::runtime_error("Invalid event segment identity");
+    if(auto category=event.find("category");category!=event.end()&&category->is_string()&&
+       Untrusted::DisplayText(category->get_ref<const std::string&>(),false,128))
+        out.category=category->get<std::string>();
+    const auto link=segment.find("chatlink");
+    if(link!=segment.end()&&link->is_string()){
+        const auto& value=link->get_ref<const std::string&>();
+        if(auto location=DecodeLocation(value)){out.chatlink=value;out.location=location;}
     }
-    if(target.empty())throw std::runtime_error("Missing event phase");
+    return out;
+}
+EventObservation InterpretSchedule(const Json& event,EventObservation out){
+    const auto& segments=event.at("segments");
+    const auto& target=out.segment;
     const auto& seq=event.at("sequences");
     const auto& partial=seq.at("partial");
     const auto& pattern=seq.at("pattern");
@@ -64,8 +67,7 @@ EventObservation InterpretPhase(const Json& events,const PhaseIdentity& phase){
         return total;
     };
     const int prefix=duration(partial),cycle=duration(pattern);
-    EventObservation out;
-    out.group=phase.group;out.name=phase.name;out.segment=target;out.kind=cycle?"daily_cycle":"daily_sequence";
+    out.kind=cycle?"daily_cycle":"daily_sequence";
     int t=cycle?prefix:0;
     if(cycle){
         if(cycle>1440||1440%cycle)throw std::runtime_error("Non-daily event cycle");
@@ -84,12 +86,6 @@ EventObservation InterpretPhase(const Json& events,const PhaseIdentity& phase){
     std::sort(out.starts.begin(),out.starts.end());
     out.starts.erase(std::unique(out.starts.begin(),out.starts.end()),out.starts.end());
     if(out.starts.empty())throw std::runtime_error("Missing event starts");
-    const auto& segment=segments.at(target);
-    const auto link=segment.find("chatlink");
-    if(link!=segment.end()&&link->is_string()){
-        const auto& text=link->get_ref<const std::string&>();
-        if(auto location=DecodeLocation(text)){out.chatlink=text;out.location=location;}
-    }
     return out;
 }
 }
@@ -102,22 +98,60 @@ EventProjection Interpret(const Json& raw){
     const auto& events=raw.at("events");
     if(!events.is_object())throw std::runtime_error("Invalid event groups");
     EventProjection out;
-    for(const auto& phase:PhaseIdentities){
-        try{
-            auto observation=InterpretPhase(events,phase);
-            if(!observation.chatlink)out.issues.emplace_back(std::string(phase.label)+": missing or invalid optional destination");
-            out.phases.emplace(phase.label,std::move(observation));
-        }catch(const std::bad_alloc&){throw;}
-        catch(const std::exception& e){
-            out.complete=false;out.issues.emplace_back(std::string(phase.label)+": "+e.what());
+    if(events.size()>512)throw std::runtime_error("Oversized event group discovery");
+    for(auto group=events.begin();group!=events.end();++group){
+        if(!group.value().is_object())continue;
+        const auto segments=group.value().find("segments");
+        if(segments==group.value().end()||!segments->is_object())continue;
+        if(segments->size()>512)throw std::runtime_error("Oversized event segment discovery");
+        for(auto segment=segments->begin();segment!=segments->end();++segment){
+            if(!segment.value().is_object())continue;
+            try{
+                auto observation=DescribeSegment(group.value(),group.key(),segment.key(),segment.value());
+                try{observation=InterpretSchedule(group.value(),observation);}
+                catch(const std::bad_alloc&){throw;}
+                catch(const std::exception&){/* identity and optional destination remain useful */}
+                if(out.discovered.size()>=4096)throw std::length_error("Oversized event discovery");
+                out.discovered.push_back(std::move(observation));
+            }catch(const std::bad_alloc&){throw;}
+            catch(const std::length_error&){throw;}
+            catch(const std::exception&){/* malformed neighboring identity */}
         }
+    }
+    for(const auto& phase:PhaseIdentities){
+        const EventObservation* match=nullptr;
+        bool ambiguous=false;
+        for(const auto& observation:out.discovered){
+            if(observation.group!=phase.group||observation.name!=phase.name)continue;
+            if(match){ambiguous=true;break;}
+            match=&observation;
+        }
+        // Even an invalid segment key cannot make two exact source names unambiguous.
+        const auto group=events.find(phase.group);
+        size_t exactNames=0;
+        if(group!=events.end()&&group->is_object()){
+            const auto segments=group->find("segments");
+            if(segments!=group->end()&&segments->is_object())for(const auto& segment:*segments){
+                if(!segment.is_object())continue;
+                const auto name=segment.find("name");
+                if(name!=segment.end()&&name->is_string()&&name->get_ref<const std::string&>()==phase.name)++exactNames;
+            }
+        }
+        ambiguous=ambiguous||exactNames>1;
+        if(ambiguous)out.ambiguousLabels.emplace_back(phase.label);
+        if(ambiguous||!match||match->starts.empty()){
+            out.complete=false;out.issues.emplace_back(std::string(phase.label)+": missing, ambiguous or unsupported schedule");
+            continue;
+        }
+        if(!match->chatlink)out.issues.emplace_back(std::string(phase.label)+": missing or invalid optional destination");
+        out.phases.emplace(phase.label,*match);
     }
     return out;
 }
 EventProjection InterpretResponse(const std::string& body,bool wrapped){
     auto data=Untrusted::Parse(body,Untrusted::Wiki);
     if(!wrapped)return Interpret(data);
-    if(data.contains("error"))throw std::runtime_error("Wiki API error");
+    if(data.contains("error")||data.contains("warnings"))throw std::runtime_error("Wiki API error or unqualified warning");
     const auto& parse=data.at("parse");
     if(parse.at("title").get<std::string>()!="Widget:Event timer/data.json")
         throw std::runtime_error("Unexpected Wiki page");

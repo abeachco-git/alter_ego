@@ -9,4 +9,21 @@ CREATE TABLE wiki_event_phase_evidence(label TEXT PRIMARY KEY,source_group TEXT 
 CREATE TABLE wiki_event_observation(singleton INTEGER PRIMARY KEY,observed_at INTEGER NOT NULL,complete INTEGER NOT NULL) STRICT;
 )SQL");
 }
+void CreateConsumerSchema(Database::Connection& db){
+    db.Exec(R"SQL(
+CREATE TABLE wiki_event_destination_evidence(label TEXT PRIMARY KEY REFERENCES wiki_event_phase_evidence(label) ON DELETE CASCADE,
+    observed_at INTEGER NOT NULL CHECK(observed_at>0),segment TEXT NOT NULL,revision INTEGER,
+    embedded INTEGER NOT NULL CHECK(embedded IN (0,1))) STRICT;
+INSERT INTO wiki_event_destination_evidence SELECT label,verified_at,segment,revision,embedded
+    FROM wiki_event_phase_evidence WHERE chat_link IS NOT NULL;
+CREATE TABLE wiki_event_discovery(source_group TEXT NOT NULL,segment TEXT NOT NULL,source_name TEXT NOT NULL,
+    observed_at INTEGER NOT NULL CHECK(observed_at>0),revision INTEGER,category TEXT NOT NULL DEFAULT '',
+    category_at INTEGER NOT NULL DEFAULT 0,schedule_kind TEXT NOT NULL DEFAULT '',schedule_at INTEGER NOT NULL DEFAULT 0,
+    schedule_revision INTEGER,chat_link TEXT,location_id INTEGER,destination_at INTEGER NOT NULL DEFAULT 0,destination_revision INTEGER,
+    PRIMARY KEY(source_group,segment,source_name)) STRICT;
+CREATE TABLE wiki_event_discovery_start(source_group TEXT NOT NULL,segment TEXT NOT NULL,source_name TEXT NOT NULL,
+    minute INTEGER NOT NULL CHECK(minute BETWEEN 0 AND 1439),PRIMARY KEY(source_group,segment,source_name,minute),
+    FOREIGN KEY(source_group,segment,source_name) REFERENCES wiki_event_discovery(source_group,segment,source_name) ON DELETE CASCADE) STRICT;
+)SQL");
+}
 }
