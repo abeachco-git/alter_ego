@@ -65,12 +65,13 @@ int SeedToolMain(int argc,char** argv){
             return 0;
         }
         using namespace AlterEgo::PublicSeed;
+        constexpr auto databaseFilename=AlterEgo::Storage::Rev1::ArenaNet.filename;
 
         if(argc==4&&std::string(argv[1])=="--import-db"){
             const auto source=fs::u8path(argv[2]),root=fs::u8path(argv[3]);
             RequireSeed(RegularSeedFile(source,MaxSeedDatabaseBytes),"Invalid import fixture");
             fs::create_directories(root/"public-seed");
-            fs::copy_file(source,root/"public-seed"/"public_anet.db");
+            fs::copy_file(source,root/"public-seed"/databaseFilename);
             ImportReport report;
             ImportTimings timings;
             const auto started=std::chrono::steady_clock::now();
@@ -81,14 +82,14 @@ int SeedToolMain(int argc,char** argv){
                 result[key]={{"supported",r.supported},{"failed",r.failed},{"inserted",r.inserted},{"updated",r.updated},{"retained",r.retained},{"rejected",r.rejected}};
                 if(r.failed||r.rejected)qualified=false;
             }
-            std::cout<<Json({{"seconds",elapsed},{"source_bytes",fs::file_size(source)},{"database_bytes",fs::file_size(root/"cache"/"public_anet.db")},{"datasets",result},{"phase_ms",timings.milliseconds}}).dump()<<"\n";
+            std::cout<<Json({{"seconds",elapsed},{"source_bytes",fs::file_size(source)},{"database_bytes",fs::file_size(root/"cache"/databaseFilename)},{"datasets",result},{"phase_ms",timings.milliseconds}}).dump()<<"\n";
             RequireSeed(qualified,"Published fixture contains rejected or failed dataset observations");
             return 0;
         }
         if(argc==4&&std::string(argv[1])=="--prepare-mixed-import"){
             using namespace AlterEgo;
             const auto source=fs::u8path(argv[2]),root=fs::u8path(argv[3]);
-            fs::create_directories(root/"cache");const auto target=root/"cache"/"public_anet.db";
+            fs::create_directories(root/"cache");const auto target=root/"cache"/databaseFilename;
             RequireSeed(!fs::exists(target),"Mixed import fixture already exists");
             Database::Connection input(source.u8string(),Database::Connection::OpenMode::ReadOnly);
             Database::Connection db(target.u8string(),Database::Connection::OpenMode::Create);

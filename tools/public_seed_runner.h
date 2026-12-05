@@ -270,8 +270,9 @@ void BuildSeedPair(const fs::path& output,Generate generate){
     StageSeedOutput(output,[&](const fs::path& stage){
         BuildCandidate(stage/"full",generate);
         DeriveStandardSeed(stage/"full",stage/"standard");
-        std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/"public_anet.db")
-            <<", standard "<<fs::file_size(stage/"standard"/"public_anet.db")<<"\n";
+        const auto filename=Storage::Rev1::ArenaNet.filename;
+        std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/filename)
+            <<", standard "<<fs::file_size(stage/"standard"/filename)<<"\n";
     });
 }
 }
