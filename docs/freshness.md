@@ -37,6 +37,8 @@ Public catalog cadence: item and skin ID discovery have independent seven-day ve
 
 ### Wiki resource freshness policy
 
+**Approved future C2/C3 direction (not yet implemented):** Wiki is a first-class participant in the existing freshness engine. See the [C1 source contract](wiki-reference-source-contracts.md#owner-approved-freshness-and-acquisition-coordination) for the owner-approved dataset intervals, bounded demand, source-independent budgets, qualification and fallback rules. The following paragraphs describe the current implementation until C2/C3 verify its replacement. Preserve all existing fallback coverage, including authored advice; do not embed new acquisition datasets.
+
 Keep public ArenaNet catalogs in the existing SQLite cache. Wiki reference datasets have a separate build-time resource policy, not an account refresh policy. The default is 24 hours between build-time refresh attempts per dataset, including failed attempts. A normal build with a fresh resource makes no Wiki requests. Persist last-success and last-attempt timestamps across builds; retain validated last-known-good snapshots in source control, including provenance and schema version. A transient CI cache alone is not a durable fallback. Only publish independently validated observations; partial event retrieval may replace qualified phases without restamping retained phases. Failed or incomplete retrieval must not overwrite good data or prevent offline compilation. Use a suitable structured Semantic MediaWiki JSON query or MediaWiki JSON API first, direct HTML scraping only on primary failure. Normalize the relevant fields instead of embedding whole pages. Explicit refresh/diagnostic is opt-in.
 
 | Resource class | Policy |

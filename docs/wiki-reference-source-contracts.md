@@ -1,0 +1,224 @@
+# Wiki Reference — approved source and qualification contracts
+
+Owner-approved C1 design, 2026-12-05. Investigation pinned to e5eefbb08c5afa888258a3b6792c16ff384dd37d. This specifies logical contracts, not an implemented schema, authorized live scan or qualified production dataset. Implementation and deployment gates are tracked in [roadmap](roadmap.md); evidence and mutations are in [representative fixtures](wiki-reference-fixtures.md). Existing implementation remains documented in [freshness](freshness.md) and [ownership audit](wiki-ownership-foundation-audit.md).
+
+## Ownership and approved dataset classification
+
+Wiki is a first-class reference source with independent AE1K Rev 1 ownership in cache/public_wiki.db. ArenaNet AE1N is authoritative for its own definitions; cross-owner associations use exact typed identities. Retain the other six owners, artwork separation and private account contracts. Live Wiki is discovery authority; ordinary reads use qualified local observations, including imported seed data, with stale-while-revalidate. Preserve all existing embedded fallback coverage; do not embed new acquisition datasets or the whole seed. Approval of intended inclusion is not proof of source qualification or distribution eligibility.
+
+| Dataset | Disposition and benefit | Source/qualification |
+| --- | --- | --- |
+| Vendor offers, currency and item exchanges | Seed + on-demand refresh; Items, Skins, Shopping, reverse currency lookup | SMW offers; identities, conditions, full costs and availability; representative evidence only |
+| Containers | Seed qualified relations + on-demand refresh; contents and origins | SMW contains; choice confirmed, guaranteed/random and parent mappings still need qualification |
+| Skin and item acquisition | Seed qualified supplementary relations + demand refresh | SMW and bounded existing page parsing; exact typed mapping; ArenaNet unlock/recipe/reward definitions stay authoritative |
+| Collections and sets | Seed qualified membership + demand refresh | SMW context and page membership; collection ID mapping and objective semantics outstanding |
+| Supplementary achievement acquisition/requirements | Seed qualified Wiki-only relations + demand refresh | Distinguish requirement, reward and membership; use existing ArenaNet achievements when available |
+| Event schedules and destinations | Seed + dataset refresh; Clears/Vault | Structured timer JSON; existing parser only recognizes known phases |
+| Daily raid bounties | Seed + dataset refresh; forecasts | Template switches, anchors and dependencies |
+| Daily/recommended fractals and scales | Seed + dataset refresh; forecasts, scale lookup | Template arrays, paired scale map and anchors |
+| Vault objective facts and qualified destinations | Seed + dataset refresh; objective assistance | Scoped objective template facts, event/geography relationships; preserve authored guidance |
+| Active special events | Runtime only; Achievements | Existing dated-window source, six-hour success policy |
+| Weekly raid rotations | Defer seed until qualified; preserve existing compiled rotation | Underlying templates/anchor outstanding |
+| Mystic Forge, miscellaneous drops | Defer until qualified | Source semantics not established |
+| ArenaNet recipes/definitions, artwork | Existing owners | No duplicated definitions or image payloads |
+| General article mirroring | Exclude | Not required for actionable reference |
+
+All included datasets target compact, normalized useful facts during Wiki outages; no comprehensive crafting planner, mirrored pages or stored full acquisition paths. Normal attribution in existing THIRD_PARTY_NOTICES.txt; applicable redistribution requirements remain a distribution gate, addressed proportionately when enabling datasets, not a broad C1 research blocker.
+
+## Owner-approved freshness and acquisition coordination
+
+| Dataset | Success interval | Failure retry |
+| --- | --- | --- |
+| Vendor offers/exchanges | 30 days | 24 hours |
+| Containers | 30 days | 24 hours |
+| Collections/sets | 30 days | 24 hours |
+| Skin/item acquisition | 30 days | 24 hours |
+| Event schedules | 7 days | 24 hours |
+| Raid/fractal rotations | 7 days | 24 hours |
+| Vault reference facts | 7 days | 24 hours |
+| Active special events | 6 hours | 1 hour |
+
+These are target runtime policies, not claims that the code already implements them. Wiki bulk seed every 30 days; ArenaNet Standard default and Full optional every seven days. Schedules, budgets, publication and success/coverage evidence are independent; no matching generation date required.
+
+C2a reuses RefreshPrimitives.h (TimedEligibility, RetryUntil, stagger), RefreshEngine.h (ClaimIds, coalescing, release, retry restoration), AutoRefreshPolicy.h (account/automatic admission, manual intent and view demand), BackgroundWorkers.h (cancellation and unload), ApiActivity.h (already separates Wiki and ArenaNet traffic) and PublicCatalogCache.h timing wrappers. WikiFreshness::Due has different retry behavior; consolidate only with equivalence tests, not a mechanical substitution. Existing Wiki event busy/status and WikiImage metadata worker admission are overlap candidates; artwork policy remains independent. Registry currently keys dataset+uint32; use exact typed source/dataset/entity or scope keys without hashing names into fake game IDs. Preserve existing public/manual/keyless admission, cancellation and idle policy. A paused/cancelled-before-transport claim is not a failed attempt. Independent Wiki budget must not block ArenaNet, and vice versa. No second freshness engine, unconditional polling, render I/O or new work while idle outside authorized policy.
+
+Distinguish bounded dataset discovery, selected-entity relationship refresh and dependent identity resolution. Ordinary browsing/filtering hundreds of items/skins must not initiate one request each. Meaningful selection/explicit demand, batching, bounded request and response limits, coalescing and cooldowns are mandatory. A seed with qualified recent facts satisfies demand. A rotation mismatch may trigger earlier bounded revalidation subject to cooldown/coalescing; no repeated per-frame attempts. Source revisions may reverify an unchanged directly sourced scope only if previously qualified, exact source identity and all material dependencies are unchanged; source modification time is not observation time. SMW query hash is not a revision token. Avoid two requests for already-small datasets when one is cheaper.
+
+## Source contracts: SMW
+
+GET https://wiki.guildwars2.com/api.php with action=ask, format=json and URL-encoded query. Exact tested queries:
+
+```text
+[[Sells item::Chest of Raider's One-Handed Weapons]]|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section|limit=20
+[[Contains item::Assaulter's Blade]]|?Contains item|?Contains item.Has game id=Item ID|?Has contained item quantity|?Has contained item chance|?Has contained item notes|?Has availability|limit=20
+[[Is part of collection::Bioluminescence]]|?Has context|?Has game id|?Is part of collection|?Is part of collection.Has game id=Collection ID|?Has skin|?Has skin.Has game id=Skin ID|limit=20
+```
+
+Validate query.printrequests labels/types/keys, query.results keyed by exact source fulltext/subobject, printout arrays, namespace/existence, bounded IDs and values, query.meta.count/offset, warnings/errors and top-level query-continue-offset. Follow returned continuation only within approved scope/budget; detect duplicate/conflicting identities, repeated/nonprogressing offsets and scope drift. No continuation and count consistency are necessary but not sufficient proof of authoritative complete coverage. Missing fields, explicit empty arrays, malformed data, explicit qualified empty scope and unknown coverage are different. Redirects require qualified canonical page identity; display names are not IDs. Do not zip independent chained arrays. Subobject ordinals may change with edits; preserve exact source evidence and semantic relation identity, canonicalize unordered costs, distinguish independent conditional offers and avoid false changes from reordering.
+
+Vendor: exact offer/source scope, sold item and vendor page refs, independently reported vendor and offer availability, positive quantity, complete paired cost components, section/conditions and locations where present. _num game IDs/quantity; _rec costs contain nested _txt item arrays for Has item value and Has item currency. Components within one offer are AND; offers are alternatives. Coin units require qualified mapping. Validate amount syntax and currency/item typed identity; retain unresolved cost reference. Missing vendor location/status for portable exchange is not proof of historical or current vendor. Retain source-reported historical offers when useful, not archived prices/versions/previous payloads. Distinguish current, historical, unknown independently. Never infer coordinates. Forward item→offers, reverse vendor/currency/item→offers. Five sample offers for 86151; all five current offers, two physical vendors current, three portable exchanges with absent vendor status/location; reordered costs equivalent.
+
+Container: exact parent source page/subobject and child page/typed identity, quantity text, explicit selection/chance and optional notes/availability. Sample parent Chest of Raider's One-Handed Weapons#contains29, child Assaulter's Blade 85825, quantity "1", chance "Choice"; parent 86151 supported by independent vendor sold-item page observation, not directly provided by container response. Choice is not guaranteed. Random/guaranteed shapes and quantity variants require additional qualification; no inferred probability. Forward parent→contents and reverse child→origins. A child-filter response is not complete parent contents.
+
+Collections/sets: exact member page and Has context, numeric ID only within confirmed type, collection/set page and independent mapping to ArenaNet achievement when supported. Sample 20 rows (15 Skin, five Item), continuation 20, every Collection ID empty; Luminescent Boots Skin item 67798 and multiple armor skin IDs. Membership does not imply required objective, objective ordinal or unlock. Preserve distinct typed relations; no joining by guessed title or pairing independently returned arrays. Forward/reverse membership; unknown association is not missing membership. Set identity and supplemental achievement semantics require qualification. Preserve ArenaNet default skin/unlock, recipe and typed reward associations via AcquisitionQuery.h; Skinventory shopping uses Commerce evidence, not assumed Wiki purchasability. WikiImage's legacy text acquisition/set/vendor parser and WikiMetadataCache remain usable until equivalent qualification and UI coverage; do not treat guessed name page search as typed evidence.
+
+## Source contracts: existing reference datasets
+
+The owner supplied one batched MediaWiki GET action=query, format=json, formatversion=2, prop=revisions, rvprop=ids|timestamp|content, rvslots=main, redirects=1, six titles. Validate exact requested page identity or qualified redirect, namespace, revision and content slot, no missing/invalid page or API errors. Existing action=parse and raw JSON/wikitext/rendered-table fallbacks remain usable when qualified. No page revision can certify an unobserved dependency or partial parse.
+
+| Page | Page ID / revision | Contract |
+| --- | --- | --- |
+| Template:Daily Raid Bounties | 412854 / 3222810 | Enumerate ordered switch columns and modulo, verify contiguous sets and date anchor/current membership |
+| Template:Daily Fractal Schedule | 200492 / 3222797 | Enumerate ordered daily sets and declared cycle |
+| Template:Daily Recommended Fractal Schedule | 227687 / 3222811 | Enumerate ordered sets/tier slots; align with daily sets and scale map |
+| Template:Fractal info | 276231 / 3195627 | Bidirectional scale/name mapping, supported tiers and bounds; reject incoherent duplicates |
+| Widget:Event timer/data.json | 386688 / 3217039 | Discover groups/categories/segments and bounded sequence steps; independently qualify schedule and destination |
+| Wizard's Vault/List of objectives | 368905 / 3218121 | Scoped objective template rows, period/track/title/reward, optional ID, supplemental requirements |
+
+Raid source has four 6/12-day columns; fractal sources 15 triples, scales 1–100, four scales/name. Current parsers and ClearsRotation.h/FractalScales.h use fixed sizes and compiled normalized caches. Qualify actual shape, dependencies (day of year index not retrieved), resets and anchors; preserve unique current ArenaNet membership reconciliation and suppress ambiguous forecasts; no silently truncating new shapes. Immutable snapshots and derived-cache invalidation after publication; no changed presentation. Weekly raid effects currently rely on compiled eight-wing order and anchor, source still deferred. C2c must retain equivalent capability.
+
+Event source contains 45 groups/151 segments, including non-event and downtime phases; 103 links/89 chatlinks. Existing WikiEventInterpreter.cpp uses 27 registered phases, checks bounded step duration and references, daily cycles; extend discovery separately from classification/presentation, preserve unknown supported observations without automatically showing all phases. Exact group/segment/name/source, schedule kind and source revision, independently qualified optional chatlink/location and ArenaNet geography timestamps; no inferred waypoint/teleport. Internal version v5.4 does not establish every minor change. Existing source/phase merge, partial retention and embedded baseline in WikiEventStore/WikiEventCache remain canonical. Unsupported schedule semantics do not become valid timers.
+
+Vault objective page: 128 rows, 13 explicit IDs, 12 distinct values. ID 276 is shared by Castora and Janthir enemy objectives. Qualify period/track/title/reward/optional ID against ArenaNet definitions; do not collapse variants, infer entitlement or assume Special coverage from Daily/Weekly headings. Source explicit expansion facts and qualified event/geography links supplement ArenaNet; independently authored destination advice is not replaceable by mere membership. Current HTML parser and four expansion facts remain fallback. Recognize newly qualified labels without guessing expansions.
+
+## Exact existing embedded fallback inventory (preserve)
+
+Audited checked-in assets/reference/wiki/manifest.json and rotations.json, tools/wiki_resources.py generated outputs and consuming headers/source. Existing four enabled datasets:
+
+| Capability | Baseline and generated interfaces | Consumer |
+| --- | --- | --- |
+| Daily raid bounty forecast | raid_bounties: four columns, twelve normalized days (two six-day cycles repeated); WikiRaidBounties.inc | ClearsRotation.h / Clears.cpp |
+| Daily and recommended fractal forecast | fractals: 15 sets, three daily names and three recommended scale/name pairs each; WikiFractalSets.inc | ClearsRotation.h / Clears.cpp |
+| Fractal scale/tier lookup | same fractals snapshot: scales 1–100; WikiFractalScales.inc | FractalScales.h / Clears.cpp |
+| World boss/meta start times and destinations | event_timers: 27 phases, start lists and source chatlinks, metadata/evidence and fallback outputs WikiEventTimers.inc, WikiEventMetadata.inc, WikiEventEvidence.inc, WikiEventFallback.inc; WikiEventPhaseIdentities.inc exact mapping | WikiEventCore, WikiEventStore, Clears, VaultAssistance |
+| Vault explicit expansion access | vault_objective_facts: four rows; WikiVaultObjectiveFacts.inc | VaultObjectiveFacts.h / Clears.cpp |
+| Weekly raid modifiers | compiled eight-wing rotation, Monday 08:30 UTC, anchor 2026-05-18 and next-wing offset | Clears.cpp Emboldened / Call of the Mists (preserve even though new seed source deferred) |
+| Authored Vault assistance | Training, Gather, MetaRaw, MatchRaw in VaultAssistance.h: training/hero challenges, gathering/fishing/home/guild, regional events and meta approaches including unscheduled chains, world bosses, group events, defiance/dodge/combo, jumping puzzles, mini-dungeons, rifts, regional enemies and renown hearts; exact existing notes, links and alternatives | VaultAssistanceUI and Clears |
+
+Exact 27 event labels: Svanir Shaman Chief; Megadestroyer; Fire Elemental; The Shatterer; Great Jungle Wurm; Shadow Behemoth; Claw of Jormag; Inquest Golem Mark II; Tequatl the Sunless; Battle in Tarir; King of the Jungle; Dragon's Stand; Path to Ascension; Maws of Torment; Forged with Fire; Aetherblade Assault; Kaineng Blackout; Gang War of Echovald; Battle for the Jade Sea; Wizard's Tower; Defense of Amnytas; Of Mists and Monsters; A Titanic Voyage; Hammerhart Rumble!; Secrets of the Weald; Shackles of the Ancients; Depths of Cruelty.
+
+The manifest's skin_acquisition, currency_acquisition, weekly_raid_rotations, specialization_descriptions and festival_reference entries are disabled as generated datasets; do not mistake them for existing generated fallbacks. Active special events are retained runtime dated observations, not embedded current-event data. Existing fixed artwork, raid encounter aliases/catalog, ArenaNet data and application logic remain outside this migration; preserve all functional behavior. C2c establishes generated fallback interfaces for existing coverage only, preserves authored assistance even where new structured information is less capable, preserves original observation ages, and verifies equivalent coverage before retiring any mechanism. C3 generates those same fallback scopes offline from qualified normalized reference data, not a complete embedded seed. No newly introduced vendor/container/collection/set/general item acquisition embedded copy. Eventually remove ordinary DLL build's live Wiki dependency only after verified offline equivalence; any reduction requires explicit owner approval.
+
+## Qualification and persistence
+
+| Observation | Acceptance |
+| --- | --- |
+| Qualified complete | Add/replace qualified facts and advance applicable success/coverage |
+| Qualified partial | Add/replace individually supported facts; retain missing prior fields and ages, no complete-scope advance |
+| Explicitly empty | Accept only when source proves authoritative intended scope and absence; SMW removal/empty gate still open |
+| Unavailable, invalid or cancelled | Keep prior content/success/coverage; actual attempted transport follows approved cooldown; cancellation before transport is not an attempt |
+| Qualified fact with unresolved ArenaNet association | May be seed-eligible if useful and source itself qualified; retain exact Wiki identity/candidates and separate mapping state |
+| Ambiguous or insufficiently qualified observation | Not automatically distributable; never overwrite qualified mapping or invent ID; keep minimal host qualification evidence |
+| Authoritative removal | Explicit qualified removal/availability or independently qualified newer replacement scope with established removal semantics; until established no absence-based deletion |
+
+Historical availability is a useful current source fact, not a version archive. Retain explicit source-reported historical routes; unknown/missing is neither historical nor deletion. If one record stamp covers several fields and incomplete update loses facts, preserve prior record and stamp; independent field/relation times only where materially useful. Keep attempts separate from success, scope coverage and source revisions. Share portable parsers, validators, writers and typed merge between runtime and host. Indexed forward/reverse queries; independent cross-owner transactions, no extra owner or duplicate full paths. Host detailed observation evidence, manifests and difference reports stay host-only; lightweight client metadata only. Use Package B StageSeedRefresh, typed merge, owner-specific verifier, archive/checksum and publication recovery; newer qualified local observations win. No production schema or acquisition implemented here.
+
+## Evidence and cost
+
+Four owner-run responses on December 5, 2026 in wiki-audit.zip (SHA-256 1b16de4d10954d4a3b1467adab1d56060c40bc90d59ffcdde7aedeee4988a193), independently parsed offline. Vendor 7913 bytes, 5 rows, HTTP 200, 0.715591 s end-to-end (SMW 0.165094 s); container 1518 bytes, 1 row, SMW 0.045134 s; collection 11960 bytes, 20 rows continuation 20, SMW 0.041962 s; revision batch 120526 bytes, six pages, no continuation. Total 141917 response bytes. Other end-to-end timings unavailable. These are not production cost/throughput or normalized storage measurements. See representative reduced source fixtures; no additional Wiki requests.
+
+## Outstanding qualification and assigned gates
+
+- C2a: bounded request scopes, source-specific limits/backoff and admission; source-specific completeness/error/empty contracts (no authoritative SMW absence without evidence); shared freshness equivalence, typed claims and cancellation.
+- C2b: qualified identities/redirects, collection achievement associations and set semantics; guaranteed/random container shapes, currency units, ambiguity and exact typed associations; source-specific removal and merge regression. Unresolved facts and unqualified observations must remain distinct. Use existing fixtures and defer unproved behaviors rather than inventing evidence.
+- C2c: rotation anchor and template dependencies, complete dynamic discovery/classification, contextual duplicate Vault IDs, actual consumer and fallback equivalence. Weekly raid rotation source remains deferred until qualified.
+- C3: explicitly authorized bounded pilot before bulk enablement; cap requests/pages, serial pacing, stop on throttling and respect cancellation; measure actual elapsed time/bytes/coverage, pagination stability, rate limits, retry budgets, normalized size and compressed archive size. No assumption that 500 rows is optimum or production coverage. Complete source-specific gates not resolved earlier, applicable notices/redistribution requirements, offline/independent seed validation and actual dependency isolation. No production source enabled solely because classification approved. No pilot authorized in C1.
+- E: integrated production qualification and authorized deployment under existing release gates, no repeated unnecessary scans.
+
+Regression targets: actual shape and synthetic mutations in [fixtures](wiki-reference-fixtures.md), malformed/warning/empty/partial responses, availability and costs, source/identity conflicts, explicit qualified absence, retained original age, independent source failure, claim release/restart cooldown/manual retry, bounded browsing, forward/reverse query correctness, seed import priority, embedded offline equivalence, changed rotations and unsupported anchors, new event classification and duplicate Vault variants. Extend tests/clears_rotation.cpp, tests/vault_assistance.cpp, tests/section_refresh.cpp, tests/auto_refresh_policy.cpp, tools/test_wiki_resources.py and tests/public_seed_regression.h as appropriate. C1 fixtures are evidence, not executed production regressions.
+
+## Retained earlier exploratory SMW evidence
+
+The following preserves the useful original handoff measurements, shapes and limitations. The earlier broad scan bodies and exact full filter have not been independently recovered; targeted examples above now independently establish vendor and choice response shapes, but random containment remains exploratory. This evidence is not approval of full-catalog access.
+
+## Evidence and provenance
+
+The owner supplied live Semantic MediaWiki (SMW) action=ask JSON samples during the December 5, 2026 design discussion. The vendor samples below were re-parsed from the original supplied files, not estimated from screenshots. Original supplied filenames/hashes are for identification, not repository paths. The large payload need not be committed to the repository; use minimal representative fixtures.
+
+| Supplied file | Bytes (including supplied formatting) | SHA-256 |
+| --- | ---: | --- |
+| Pasted text(10).txt | 12761 | c545314ff2c5a96d450aaa4449178d5ed2e741458cd1736884abe8eeb1b3fcb5 |
+| Pasted markdown.md | 583868 | fb0e232d8fc639d2af534ef422811f1023c143f575fe119ba1c3b50713992bec |
+
+The second file is a JSON response in a Markdown fence; the first is raw JSON. Both had a nonfatal main warning about unrecognized parameter utm_source. Do not send tracking parameters. Do not equate a nonfatal warning with a complete successful observation; qualify transport, structure, pagination and scope independently.
+
+## Previously discussed targeted relationship cases
+
+These are the design-discussion findings already recorded in the roadmap; the original targeted JSON bodies were not available for independent re-parsing in this handoff. Treat them as leads and reconstruct minimal fixtures only after checking the actual payload/source.
+
+- Assaulter's Blade (85825): explicit container choice relation; preserve the exact item ID and choice/guarantee distinction.
+- Chest of Raider's One-Handed Weapons (86151): five vendor offers were observed; retain separate offer identities and the 150000 copper + 250 Magnetite Shards cost components as jointly required costs.
+- Glorious Raiders Cache: random containment; do not equate a possible drop with a deterministic unlock.
+- Broad container response: earlier discussion established paginated container relationship output, but bulk coverage, exact parent-item identity, quantities, guaranteed versus choice versus chance, and deletion/completeness semantics still require source qualification. Do not invent a schema based on a single example.
+
+## Vendor bulk query — verified response findings
+
+The endpoint under investigation was https://wiki.guildwars2.com/api.php (action=ask, JSON). The 10-result response had continuation offset 10, query meta count 10, offset 0 and reported server query time 0.148579 seconds. The 500-result response had continuation offset 500, count 500, offset 0, reported query time 6.265515 seconds, and query hash 543a50b3717d34b988c4d15f45dca59b. These are server-reported query times, not end-to-end timings, sustained throughput or an estimate of full-catalog cost.
+
+The following printout specification reconstructs the useful part of the larger query from its returned printrequests; the original full request URL and filter expression were not independently recovered. Verify exact query syntax/filters before using it. Use URL encoding rather than concatenating unsafe inputs.
+
+```text
+?Sells item
+?Sells item.Has game id=Item ID
+?Has vendor
+?Has vendor.Located in=Location
+?Has vendor.Has availability=Vendor availability
+?Has availability=Offer availability
+?Has item quantity
+?Has item cost
+?Has vendor section
+limit=500
+offset=0
+```
+
+SMW result objects are keyed by exact subobject identity, e.g. `"Assassin"#vendor1` through `#vendor3`. Each contains printouts (arrays), fulltext, fullurl, namespace, exists, displaytitle. In printrequests, page-valued fields are _wpg, IDs and quantities are _num, availability/section are _txt, costs are _rec. Chained properties use mode 4. In the first response both direct offer and chained vendor availability had the identical label "Has availability"; this obscured which value came from which relationship. Explicit distinct labels in the larger response resolved that collision.
+
+| Observation in 500-result page | Count |
+| --- | ---: |
+| Offers (SMW subobjects) | 500 |
+| Distinct vendor page references | 23 |
+| Distinct sold-item page references | 430 |
+| Distinct returned game IDs | 431 |
+| Current vendor AND current offer | 441 |
+| Current vendor BUT historical offer | 59 |
+| Exactly one game ID (all offers) | 441 |
+| Missing game ID (all offers) | 58 |
+| Multiple game IDs (all offers) | 1 |
+| Exactly one game ID (current offers only) | 412 |
+| Missing game ID (current offers only) | 28 |
+| Multiple game IDs (current offers only) | 1 |
+| Distinct sold-item page references among current offers | 414 |
+| Offers with multiple cost components (all / current) | 177 / 164 |
+| Total cost components | 723 |
+| Rows lacking quantity / cost | 0 / 0 |
+
+These counts cover only a single page, not the Wiki as a whole. No population extrapolation. The final key in this page was Adisa#vendor37. Pagination must use the returned continuation, detect repeated/nonprogressing offsets, and never treat this page as full coverage.
+
+All 500 vendor availability values were Current, but 59 corresponding offers were Historical. Filtering or qualifying only the vendor would therefore admit obsolete offers. Do not silently treat missing availability as Current; preserve independent vendor and offer states. Multiple location references may exist, and a page/location is not by itself proof of a particular in-game vendor ID or coordinate.
+
+## Representative field shapes (abbreviated projections of actual observations)
+
+These deliberately omit unrelated fullurl/namespace/displaytitle fields and nested metadata on some examples; not full wire fixtures.
+
+Historical offer example: `"Assassin"#vendor1`, sold item Child's Trick-or-Treat Bag, ID 67389, vendor Current, offer Historical, quantity 1, cost 10 Piece of Candy Corn, section General, two location refs (Trader's Forum and Village of Smokestead). Distinct subobjects on the same page must not be collapsed.
+
+Current multi-component offer: `"Gravedigger" Fim#vendor1`, Petite Statue of Joko the Immortal, ID 85826, quantity 1, Pact Vanguard, both availability values Current. Its actual nested cost field is:
+
+```json
+[
+  {
+    "Has item value": {"label":"Has item value","key":"Has_item_value","typeid":"_txt","item":["50000"]},
+    "Has item currency": {"label":"Has item currency","key":"Has_item_currency","typeid":"_txt","item":["Coin"]}
+  },
+  {
+    "Has item value": {"label":"Has item value","key":"Has_item_value","typeid":"_txt","item":["625"]},
+    "Has item currency": {"label":"Has item currency","key":"Has_item_currency","typeid":"_txt","item":["Volatile Magic"]}
+  }
+]
+```
+
+Interpret nested records without flattening or losing currency/value pairing. Values are text arrays here, unlike numeric game IDs/quantities. Validate exact bounded nonnegative quantities and currency/item identity, normalize Coin units only with qualified evidence, and preserve raw evidence for unresolved cost types. Treat the cost list for one offer as AND, subject to source qualification.
+
+Missing ID: Abella#vendor2 offers Bell Pepper, Item ID [], quantity 1, cost 6 Karma, current vendor/offer. Abella#vendor10 refers to the same exact sold-item page and returns [12235]. Across this particular page, all 28 current offers missing an ID had a single candidate ID elsewhere for the same exact fulltext reference (including any observed candidates from the page). This is a promising identity reconciliation approach, not proof of correct resolution: verify exact canonical page identity/redirects, unambiguous qualified item mapping and ArenaNet evidence; do not join on guessed display names or propagate historical/ambiguous mappings. Never claim the 28 are already resolved.
+
+Ambiguous ID: Acolyte of Balance Dexx#vendor3 offers Local Writ of Renown with Item ID [102833,105849], quantity 1, cost 1 Leyspring Hollows Renown Token; both availability values Current. Do not choose the first ID or duplicate the offer to both items without independent qualification. Retain unresolved evidence and both candidates.
