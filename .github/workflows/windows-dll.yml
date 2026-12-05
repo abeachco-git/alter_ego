@@ -350,6 +350,7 @@ jobs:
           jobs=1
           if [ "${{ github.ref_name }}" = "main" ] || [ "${{ github.ref_name }}" = "experiment/composable-loadouts" ]; then jobs="$AE_BUILD_JOBS"; fi
           ctest --test-dir build-tests --parallel "$jobs" --output-on-failure
+          grep -F "artwork_pipeline:" build-tests/Testing/Temporary/LastTest.log
       - name: Probe real Snow Crows markup (optional, no retained source)
         if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true

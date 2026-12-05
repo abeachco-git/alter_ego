@@ -342,11 +342,9 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
         }
         if(s_LoadingIcons.count(key)){
             for(auto* queue:{&s_RequestQueue,&s_RemoteQueue}){
-                auto it=std::find_if(queue->begin(),queue->end(),[&](const auto& r){return r.key==key;});
-                if(it==queue->end())continue;
-                if(!url.empty()){it->offline=false;if(it->iconUrl.empty()&&canNetwork)it->iconUrl=url;}
-                if(priority)std::rotate(queue->begin(),it,it+1);
-                break;
+                if(ArtworkScheduling::Promote(*queue,[&](const auto& r){return r.key==key;},[&](auto& req){
+                    if(!url.empty()){req.offline=false;if(req.iconUrl.empty()&&canNetwork)req.iconUrl=url;}
+                },priority))break;
             }
             return;
         }
@@ -411,7 +409,11 @@ void IconManager::ProcessRequestQueue(bool remote){
             std::lock_guard<std::mutex> lock(s_Mutex);
             if(versioned&&promote)s_Index.latest[request.id]=key;
             s_Index.failures.erase(key);s_DiskCheckedMissing.erase(key);s_FailedIcons.erase(key);
-            if(!s_StopWorker)s_ReadyQueue.emplace_back(key,file.u8string());else s_LoadingIcons.erase(key);
+            if(!s_StopWorker){
+                if(!s_IconCache.count(key)&&!s_TexturePending.count(key)&&
+                    std::none_of(s_ReadyQueue.begin(),s_ReadyQueue.end(),[&](const auto& ready){return ready.first==key;}))
+                    s_ReadyQueue.emplace_back(key,file.u8string());
+            }else s_LoadingIcons.erase(key);
         }
     };
     auto local=ArtworkIndex::FindIcon(paths.CacheDirectory(),key);
@@ -441,10 +443,15 @@ void IconManager::ProcessRequestQueue(bool remote){
                 s_Index.latest[request.id]=candidate.version;
                 s_DiskCheckedMissing.erase(candidate.version);
                 s_FailedIcons.erase(candidate.version);
-                if(!s_LoadingIcons.count(candidate.version)||candidate.version==key){
+                if(!s_IconCache.count(candidate.version)&&!s_TexturePending.count(candidate.version)&&
+                    std::none_of(s_ReadyQueue.begin(),s_ReadyQueue.end(),[&](const auto& ready){return ready.first==candidate.version;})){
                     s_ReadyQueue.emplace_back(candidate.version,candidate.path.u8string());
                     s_LoadingIcons[candidate.version]=true;
                 }
+                // A newly qualified version no longer needs a queued download.
+                s_RemoteQueue.erase(std::remove_if(s_RemoteQueue.begin(),s_RemoteQueue.end(),[&](const auto& pending){
+                    return pending.key==candidate.version;
+                }),s_RemoteQueue.end());
                 if(candidate.version!=key)s_LoadingIcons.erase(key);
                 return;
             }
@@ -475,8 +482,13 @@ void IconManager::ProcessRequestQueue(bool remote){
         result=DownloadResult::LocalFailure;
     }
     int64_t stamp=0;
+    std::lock_guard<std::mutex> indexLock(s_IndexMutex);
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
+        // An independent local recovery may already have qualified this key.
+        // Do not replace a positive ready/pending texture with remote failure.
+        if(s_IconCache.count(key)||s_TexturePending.count(key)||
+            std::any_of(s_ReadyQueue.begin(),s_ReadyQueue.end(),[&](const auto& ready){return ready.first==key;}))return;
         s_LoadingIcons.erase(key);
         if(!s_StopWorker&&!Background::Workers().Stopping()&&AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog)){
             if(result==DownloadResult::RemoteFailure){stamp=static_cast<int64_t>(std::time(nullptr));s_Index.failures[key]=stamp;}

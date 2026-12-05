@@ -12,6 +12,15 @@ inline constexpr std::size_t LocalBatch=64,IconFrame=16,PreviewFrame=4,CurrencyF
 inline constexpr auto IconDelay=std::chrono::milliseconds(100);
 inline constexpr auto WikiDelay=std::chrono::milliseconds(500);
 inline constexpr auto HostPending=std::chrono::seconds(15);
+// Caller holds its queue lock. Preserve visible-request promotion without
+// duplicating the queued request or losing its updated source metadata.
+template<class T,class Match,class Update> bool Promote(std::vector<T>& queue,Match match,Update update,bool priority){
+    auto it=std::find_if(queue.begin(),queue.end(),match);
+    if(it==queue.end())return false;
+    update(*it);
+    if(priority)std::rotate(queue.begin(),it,it+1);
+    return true;
+}
 template<class T> std::vector<T> Take(std::vector<T>& queue,std::size_t limit){
     const auto count=std::min(limit,queue.size());
     auto end=queue.begin()+count;
