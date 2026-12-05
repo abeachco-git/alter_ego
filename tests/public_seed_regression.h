@@ -675,10 +675,36 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             "Fixture did not isolate independent skin evidence");
         Check(IndependentHash(cmake,independentDb,root)==independentProof.at("sha256"),"Independent baseline changed");
 
+        // A separately aged dye observation can advance without advancing
+        // the catalog or the already-qualified default-dye extra fields.
+        const auto dyeBaseline=root/"independent-dye-baseline";
+        fs::copy(degraded/"full",dyeBaseline,fs::copy_options::recursive);
+        const auto dyeDb=dyeBaseline/"public_anet.db";
+        {Sql db(dyeDb,true);db.Exec("UPDATE skins SET dye_verified_at=dye_verified_at-1 WHERE id=42");}
+        auto dyeProof=Read(dyeBaseline/"manifest.json");
+        dyeProof["sha256"]=IndependentHash(cmake,dyeDb,root);
+        dyeProof["bytes"]=fs::file_size(dyeDb);
+        Write(dyeBaseline/"manifest.json",dyeProof.dump());
+        Check(verify(dyeBaseline).code==0,"Independent dye baseline not qualified");
+        const auto dyeRefresh=root/"refresh-skin-dye";
+        auto dyeResult=refresh(data,extras,dyeBaseline,dyeRefresh);
+        Check(dyeResult.code==0&&verify(dyeRefresh/"full").code==0&&verify(dyeRefresh/"standard").code==0,
+            "Independent dye reverification discarded: "+dyeResult.err);
+        const auto dyeReport=reportFor(dyeRefresh);
+        Check(dyeReport.at("changes").empty()&&dyeReport.at("datasets").at("skins").at("reverified")==1&&
+            Read(dyeRefresh/"full"/"manifest.json").at("coverage")==dyeProof.at("coverage"),
+            "Independent dye advance misclassified or not isolated");
+        Check(IndependentHash(cmake,dyeDb,root)==dyeProof.at("sha256"),"Independent dye baseline changed");
+
         // Equal-age conflicts cannot overwrite qualified nonempty content.
+        // The existing typed skin writer may fill a blank icon at equal age,
+        // but without a qualified evidence advance that draft is discarded.
         auto equalConflict=data;
         for(auto& row:equalConflict){
-            if(row.at("kind")=="reference_batch"&&row.at("dataset")=="skins")row["rows"][0]["name"]="Conflicting equal-age skin";
+            if(row.at("kind")=="reference_batch"&&row.at("dataset")=="skins"){
+                row["rows"][0]["name"]="Conflicting equal-age skin";
+                row["rows"][0]["icon"]="https://render.guildwars2.com/file/fixture/42.png";
+            }
             if(row.at("kind")=="professions")row["rows"][0]["name"]="Conflicting equal-age profession";
             if(row.at("kind")=="achievement_groups")row["categories"][0]["name"]="Conflicting equal-age category";
         }
@@ -698,6 +724,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             }else if(kind=="achievement_groups"){
                 for(const auto* key:{"request_us","category_request_us"})row[key]=row.at(key).get<int64_t>()+offset;
                 row["categories"][0]["name"]="Changed category";
+                row["categories"][0]["achievements"]=Json::array({2,1});
             }
         }
         const auto relationships=root/"refresh-relationships";
@@ -706,11 +733,54 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             "Qualified relationship refresh failed: "+relationshipResult.err);
         const auto relationshipReport=reportFor(relationships);
         Check(hasChange(relationshipReport,"achievement_categories",1,"modified"),"Category modification missing");
+        for(const auto& change:relationshipReport.at("changes"))
+            if(change.at("dataset")=="achievement_categories"&&change.at("id")==1)
+                Check(std::find(change.at("fields").begin(),change.at("fields").end(),Json("achievements"))!=change.at("fields").end(),
+                    "Ordered category membership change missing");
         bool professionChanged=false;
         for(const auto& change:relationshipReport.at("changes"))
             if(change.at("dataset")=="professions"&&change.at("id")=="Guardian"&&change.at("change")=="modified")
                 professionChanged=std::find(change.at("fields").begin(),change.at("fields").end(),Json("training"))!=change.at("fields").end();
         Check(professionChanged,"Profession child change missing");
+
+        // Real successive observations: the mandatory profession projection
+        // advances, but a missing training field retains its original age.
+        // An intermediate-age training observation must then update only that
+        // independently stamped field, not the newer mandatory projection.
+        auto withoutTraining=relationship;
+        for(auto& row:withoutTraining)if(row.at("kind")=="professions"){
+            row["request_us"]=row.at("request_us").get<int64_t>()+offset;
+            row["rows"][0].erase("training");
+            row["rows"][0]["name"]="Later Guardian";
+        }
+        const auto laterProfession=root/"refresh-profession-without-training";
+        auto laterResult=refresh(withoutTraining,extras,relationships/"full",laterProfession);
+        Check(laterResult.code==0&&verify(laterProfession/"full").code==0,
+            "Missing training observation erased prior qualification: "+laterResult.err);
+        Expect(laterProfession/"full","SELECT name FROM public_profession_training WHERE profession='Guardian'",Json::parse("[[\"Changed training\"]]"));
+        auto intermediate=relationship;
+        for(auto& row:intermediate)if(row.at("kind")=="professions"){
+            row["request_us"]=row.at("request_us").get<int64_t>()+offset/2;
+            row["rows"][0]["name"]="Older Guardian";
+            row["rows"][0]["training"][0]["name"]="Intermediate training";
+        }
+        const auto independentProfession=root/"refresh-profession-training";
+        auto intermediateResult=refresh(intermediate,extras,laterProfession/"full",independentProfession);
+        Check(intermediateResult.code==0&&verify(independentProfession/"full").code==0&&verify(independentProfession/"standard").code==0,
+            "Independent profession field discarded: "+intermediateResult.err);
+        for(const auto* profile:{"full","standard"}){
+            Expect(independentProfession/profile,"SELECT name FROM public_professions WHERE id='Guardian'",Json::parse("[[\"Later Guardian\"]]"));
+            Expect(independentProfession/profile,"SELECT name FROM public_profession_training WHERE profession='Guardian'",Json::parse("[[\"Intermediate training\"]]"));
+        }
+        const auto ipReport=reportFor(independentProfession);
+        bool trainingOnly=false;
+        for(const auto& change:ipReport.at("changes"))
+            if(change.at("dataset")=="professions"&&change.at("id")=="Guardian"&&change.at("change")=="modified")
+                trainingOnly=change.at("fields")==Json::array({"training"});
+        Check(trainingOnly,"Independent profession training change not isolated");
+        Check(Read(independentProfession/"full"/"manifest.json").at("coverage").at("professions")==
+            Read(laterProfession/"full"/"manifest.json").at("coverage").at("professions"),
+            "Older mandatory profession projection advanced");
 
         auto outage=Json::array({Json{{"kind","items_unavailable"}}});
         for(const auto& row:data){

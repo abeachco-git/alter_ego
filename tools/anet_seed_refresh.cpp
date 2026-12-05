@@ -87,7 +87,7 @@ Json DurableEvidence(const fs::path& file,bool standard,const SeedCancellation& 
     return coverage;
 }
 
-// Format 2 manifests already authenticate every byte via SHA-256. Keep their
+// Format 2 manifests already bind the database bytes via SHA-256. Keep their
 // coverage representation compatible, but include independent skin watermarks
 // in the generation decision. A newer common/dye observation can be accepted
 // even if the catalog timestamp and every other summary field are unchanged.
