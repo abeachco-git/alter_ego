@@ -77,10 +77,19 @@ inline unsigned Priority(Reason r){
 inline int64_t Now(){return std::chrono::duration_cast<std::chrono::seconds>(
     std::chrono::steady_clock::now().time_since_epoch()).count();}
 struct Totals {uint64_t started=0,success=0,failed=0,limited=0,active=0,cancelled=0;};
+// Logical reference work is separate from HTTP status. Legacy acceptance is
+// not a claim of C1 source qualification.
+enum class ScopeOutcome : size_t { Complete, Partial, Empty, Failed, Invalid, Cancelled, Unattempted, LegacyAccepted, Count };
+inline constexpr size_t ScopeOutcomeCount=static_cast<size_t>(ScopeOutcome::Count);
+struct ScopeTotals {
+    uint64_t owned=0,coalesced=0,cooldown=0,bounded=0,retained=0;
+    std::array<uint64_t,ScopeOutcomeCount> outcomes{};
+};
 struct Snapshot {
     std::array<Totals,Count> endpoints{};
     std::array<uint64_t,SourceCount> last10{},last60{},peak{};
     std::array<std::array<uint64_t,ReasonCount>,SourceCount> reasons{};
+    std::array<ScopeTotals,SourceCount> scopes{};
     uint64_t sharedHits=0,sharedCoalesced=0;
     uint64_t metadataOwned=0,metadataCoalesced=0,metadataCooldown=0,metadataManual=0;
 };
@@ -115,6 +124,16 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         session_.metadataOwned+=owned;session_.metadataCoalesced+=coalesced;
         session_.metadataCooldown+=cooldown;if(manual)session_.metadataManual+=owned;
+    }
+    void ScopeAdmission(size_t source,uint64_t owned,uint64_t coalesced,uint64_t cooldown,uint64_t bounded){
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& t=session_.scopes.at(source);t.owned+=owned;t.coalesced+=coalesced;
+        t.cooldown+=cooldown;t.bounded+=bounded;
+    }
+    void ScopeFinished(size_t source,ScopeOutcome outcome,bool retained){
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& t=session_.scopes.at(source);++t.outcomes.at(static_cast<size_t>(outcome));
+        if(retained)++t.retained;
     }
     Snapshot Read(int64_t now=Now()){
         std::lock_guard<std::mutex> lock(mutex_);

@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <map>
 #include "WikiFreshness.h"
+#include "RefreshEngine.h"
 #include "WikiArtworkCore.h"
 
 #include <mutex>
@@ -70,12 +71,13 @@ namespace Skinventory {
         static void DownloadWorker();
         static void LocalWorker();
         static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
-        static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle);
+        static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle,bool& attempted);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
         static bool LoadFromDisk(uint32_t skinId,const std::string& revision,const std::string& path);
         static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
-        static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
+        static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass,
+                                    const std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim>& claim);
         static void LoadWikiDataCache();
         static void LoadFailedCache();
         // Caller holds s_mutex.
@@ -95,6 +97,7 @@ namespace Skinventory {
             bool manual=false;
             bool localCheck=false;
             bool missingLocal=false;
+            std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim> metadataClaim;
         };
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
@@ -106,7 +109,6 @@ namespace Skinventory {
         static std::unordered_map<uint32_t,std::string> s_textureRevision;
         static std::unordered_map<uint32_t, WikiSkinData> s_wikiDataCache;
         static std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> s_metadataFreshness;
-        static std::unordered_set<uint32_t> s_metadataPending;
         static std::unordered_map<uint32_t, bool> s_loading;
         static std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> s_failed;
         static std::unordered_map<uint32_t,std::chrono::steady_clock::time_point> s_manualAttempts;

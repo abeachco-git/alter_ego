@@ -38,7 +38,6 @@ namespace Skinventory {
     std::unordered_map<uint32_t,std::string> WikiImage::s_textureRevision;
     std::unordered_map<uint32_t, WikiSkinData> WikiImage::s_wikiDataCache;
     std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> WikiImage::s_metadataFreshness;
-    std::unordered_set<uint32_t> WikiImage::s_metadataPending;
     std::unordered_map<uint32_t, bool> WikiImage::s_loading;
     std::unordered_map<uint32_t,std::string> WikiImage::s_imageErrors;
     std::unordered_map<uint32_t,std::chrono::steady_clock::time_point> WikiImage::s_texturePending;
@@ -125,7 +124,6 @@ namespace Skinventory {
         s_currencyIcons.clear();
         s_wikiDataCache.clear();
         s_metadataFreshness.clear();
-        s_metadataPending.clear();
         s_failed.clear();s_manualAttempts.clear();
         s_failedPersistent.clear();
         s_currencyFailedPersistent.clear();
@@ -155,10 +153,17 @@ namespace Skinventory {
         const auto now=static_cast<int64_t>(std::time(nullptr));
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            if(s_stopWorker||!W::Due(s_metadataFreshness[skinId],now,W::SkinInterval,W::SkinRetry)||
-                !s_metadataPending.insert(skinId).second)return;
-            try{s_remoteRequests.push_back({skinId,skinName,weightClass,true});}
-            catch(...){s_metadataPending.erase(skinId);return;}
+            const auto it=s_metadataFreshness.find(skinId);
+            const auto age=it==s_metadataFreshness.end()?W::Stamp{}:it->second;
+            if(s_stopWorker||!W::Due(age,now,W::SkinInterval,W::SkinRetry))return;
+            namespace F=AlterEgo::RefreshEngine;
+            auto claim=F::ClaimScope({F::ReferenceSource::Wiki,F::ReferenceDataset::SkinItemAcquisition,
+                F::ScopeKind::Relationship,{F::ScopeIdentity::Numeric(F::EntityType::Skin,skinId)}},false,W::SkinRetry);
+            if(!claim)return;
+            try{
+                QueuedRequest request{skinId,skinName,weightClass,true};
+                request.metadataClaim=std::move(claim);s_remoteRequests.push_back(std::move(request));
+            }catch(...){return;}
         }
         s_queueCV.notify_all();
     }
@@ -803,11 +808,13 @@ namespace Skinventory {
     }
 
     // Helper: search wiki for a page title by name. Returns empty if not found.
-    static std::string WikiSearchPageTitle(const std::string& query) {
+    static std::string WikiSearchPageTitle(const std::string& query,bool& attempted) {
         std::string searchUrl = "https://wiki.guildwars2.com/api.php?action=query&list=search"
                                 "&srsearch=" + UrlEncode(query) +
                                 "&srnamespace=0&srlimit=1&format=json";
-        std::string searchResp = HttpClient::Get(searchUrl);
+        auto response=HttpClient::GetEx(searchUrl);attempted=attempted||response.attempted;
+        if(response.status_code<200||response.status_code>=300)return "";
+        const auto& searchResp=response.body;
         if (searchResp.empty()) return "";
 
         try {
@@ -841,11 +848,13 @@ namespace Skinventory {
         return matches.empty()?std::string{}:matches.at(0).at("title").get<std::string>();
     }
 
-    WikiSkinData WikiImage::ScrapeAcquisitionFromPage(const std::string& pageTitle) {
+    WikiSkinData WikiImage::ScrapeAcquisitionFromPage(const std::string& pageTitle,bool& attempted) {
         std::string url = "https://wiki.guildwars2.com/api.php?action=parse"
                           "&page=" + UrlEncode(pageTitle) +
                           "&prop=wikitext&format=json";
-        std::string resp = HttpClient::Get(url);
+        auto response=HttpClient::GetEx(url);attempted=attempted||response.attempted;
+        if(response.status_code<200||response.status_code>=300)return {};
+        const auto& resp=response.body;
         if (resp.empty()) return {};
 
         try {
@@ -1115,12 +1124,20 @@ namespace Skinventory {
         }
     }
 
-    void WikiImage::RefreshMetadata(uint32_t id,const std::string& name,const std::string& weight) {
+    void WikiImage::RefreshMetadata(uint32_t id,const std::string& name,const std::string& weight,
+                                    const std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim>& claim) {
         namespace W=AlterEgo::Cache::Wiki;
         const auto root=AlterEgo::GW2API::GetDataDirectory();
         const auto attempt=static_cast<int64_t>(std::time(nullptr));
         auto stopped=[] {return s_stopWorker.load()||AlterEgo::Background::Workers().Stopping()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);};
-        AlterEgo::Background::CompletedAttempt outcome(stopped,[&]{
+        bool attempted=false;
+        using O=AlterEgo::ApiActivity::ScopeOutcome;
+        AlterEgo::Background::CompletedAttempt outcome([&]{
+            if(stopped()){claim->Finish(O::Cancelled,true);return true;}
+            if(!attempted){claim->Finish(O::Unattempted,true);return true;}
+            return false;
+        },[&]{
+            claim->Finish(O::Failed,true);
             W::WithDb(root,[&](auto& db){if(!stopped())W::MarkAttempt(db,id,attempt);});
             if(!stopped()){
                 std::lock_guard<std::mutex> lock(s_mutex);
@@ -1140,19 +1157,20 @@ namespace Skinventory {
         auto usable=[](const WikiSkinData& d){return !d.acquisition.empty()||!d.collection.empty()||!d.set_name.empty();};
         for(const auto& page:candidates){
             if(s_stopWorker)return;
-            data=ScrapeAcquisitionFromPage(page);
+            data=ScrapeAcquisitionFromPage(page,attempted);
             if(usable(data))break;
         }
         if(!usable(data)){
             if(s_stopWorker)return;
-            auto page=WikiSearchPageTitle(name);
+            auto page=WikiSearchPageTitle(name,attempted);
             if(!page.empty()&&std::find(candidates.begin(),candidates.end(),page)==candidates.end())
-                data=ScrapeAcquisitionFromPage(page);
+                data=ScrapeAcquisitionFromPage(page,attempted);
         }
         if(!usable(data))return;
         if(!data.set_name.empty()){
             if(s_stopWorker)return;
             auto response=HttpClient::GetEx("https://wiki.guildwars2.com/api.php?action=parse&page="+UrlEncode(data.set_name)+"&prop=wikitext&format=json");
+            attempted=attempted||response.attempted;
             if(response.status_code!=200)return;
             auto parsed=AlterEgo::Untrusted::Parse(response.body,AlterEgo::Untrusted::Wiki);
             auto body=parsed.at("parse").at("wikitext").at("*").get<std::string>();
@@ -1186,6 +1204,7 @@ namespace Skinventory {
             s_wikiDataCache[id]=data;
             s_metadataFreshness[id]={verified,verified};
         }
+        claim->Finish(O::LegacyAccepted);
         if(!data.vendor_cost_keys.empty()&&!s_stopWorker)DownloadCurrencyIcons(data.vendor_cost_keys);
     }
 
@@ -1347,12 +1366,12 @@ namespace Skinventory {
             }
 
             if(req.metadataOnly&&!AlterEgo::AutoRefreshPolicy::AllowRequest(req.manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
-                std::lock_guard<std::mutex> lock(s_mutex);s_metadataPending.erase(req.skinId);continue;
+                req.metadataClaim->Finish(AlterEgo::ApiActivity::ScopeOutcome::Cancelled);continue;
             }
             AlterEgo::ApiActivity::ReasonScope reason(req.manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Visible);
             if(req.metadataOnly){
-                try{RefreshMetadata(req.skinId,req.skinName,req.weightClass);}catch(...){}
-                {std::lock_guard<std::mutex> lock(s_mutex);s_metadataPending.erase(req.skinId);}
+                try{RefreshMetadata(req.skinId,req.skinName,req.weightClass,req.metadataClaim);}catch(...){}
+                req.metadataClaim.reset();
                 {
                     std::unique_lock<std::mutex> delayLock(s_mutex);
                     if(!AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,delayLock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;

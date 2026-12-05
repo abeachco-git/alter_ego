@@ -58,11 +58,12 @@ namespace Skinventory {
         if(R::Classify(url)==R::Origin::SnowCrows||R::Classify(url)==R::Origin::MetaBattle)return 3u*1024u*1024u;
         return 64u*1024u*1024u;
     }
-    HINTERNET OpenChecked(HINTERNET session,const std::string& initial,const char* headers,DWORD headerSize,DWORD flags,AlterEgo::HttpSafety::Deadline deadline) {
+    HINTERNET OpenChecked(HINTERNET session,const std::string& initial,const char* headers,DWORD headerSize,DWORD flags,AlterEgo::HttpSafety::Deadline deadline,bool* attempted=nullptr) {
         if(R::Classify(initial)==R::Origin::Unknown)return nullptr;
         auto url=initial;
         for(unsigned hop=0;hop<=4;++hop){
             if(!AlterEgo::HttpSafety::Ready(deadline)||!PublicDownloadAllowed(url))return nullptr;
+            if(attempted)*attempted=true;
             AlterEgo::HttpSafety::Handle h(InternetOpenUrlA(session,url.c_str(),headers,headerSize,flags|INTERNET_FLAG_NO_AUTO_REDIRECT,0));
             if(!h||!AlterEgo::HttpSafety::Ready(deadline))return nullptr;
             const int status=StatusCode(h);
@@ -142,7 +143,7 @@ namespace Skinventory {
         }
         wiki.Starting();
         AlterEgo::ApiActivity::Attempt activity(ArtworkEndpoint(url),TrackedArtwork(url));
-        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, NULL, 0, flags,deadline));
+        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, NULL, 0, flags,deadline,&result.attempted));
         if (!hUrl || !AlterEgo::HttpSafety::Ready(deadline)) {
             return result;
         }
@@ -157,7 +158,7 @@ namespace Skinventory {
         const bool complete = AlterEgo::HttpSafety::ReadBody(hUrl, [&](const char* data, DWORD count) { result.body.append(data, count); },LimitFor(url),deadline);
 
         if(complete)activity.Complete();
-        return complete ? result : HttpResponse{};
+        return complete ? result : HttpResponse{0,{},result.attempted};
     }
 
     HttpResponse HttpClient::GetEx(const std::string& url, const std::string& headers) {
@@ -180,7 +181,7 @@ namespace Skinventory {
         }
         wiki.Starting();
         AlterEgo::ApiActivity::Attempt activity(ArtworkEndpoint(url),TrackedArtwork(url));
-        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, headers.c_str(), (DWORD)headers.size(), flags,deadline));
+        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, headers.c_str(), (DWORD)headers.size(), flags,deadline,&result.attempted));
         if (!hUrl || !AlterEgo::HttpSafety::Ready(deadline)) {
             return result;
         }
@@ -195,7 +196,7 @@ namespace Skinventory {
         const bool complete = AlterEgo::HttpSafety::ReadBody(hUrl, [&](const char* data, DWORD count) { result.body.append(data, count); },LimitFor(url),deadline);
 
         if(complete)activity.Complete();
-        return complete ? result : HttpResponse{};
+        return complete ? result : HttpResponse{0,{},result.attempted};
     }
 
     HttpResponse HttpClient::PostJson(const std::string& url, const std::string& jsonBody, const std::string& headers) {

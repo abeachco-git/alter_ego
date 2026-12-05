@@ -2,6 +2,8 @@
 #include "../src/AutoRefreshPolicy.h"
 #include <cassert>
 #include "../src/ArenaNetAdmission.h"
+#include "../src/WikiAcquisition.h"
+#include <iostream>
 #include <thread>
 #include <atomic>
 #include <vector>
@@ -50,6 +52,81 @@ int case_auto_refresh_policy(int, char**) {
         auto newer=ClaimIds("commerce_item_prices",{21});assert(newer->ids.size()==1);
         batch.reset();assert(InspectId("commerce_item_prices",21).pending&&!InspectId("commerce_item_prices",22).pending);
         newer.reset();ResetMetadata();
+    }
+    {
+        namespace F=AlterEgo::RefreshEngine;namespace W=AlterEgo::WikiAcquisition;
+        using O=AlterEgo::ApiActivity::ScopeOutcome;
+        using D=F::ReferenceDataset;using K=F::ScopeKind;using E=F::EntityType;using S=F::ReferenceSource;
+        auto item=F::ReferenceScope{S::Wiki,D::Vendors,K::Relationship,{F::ScopeIdentity::Numeric(E::Item,17)}};
+        auto skin=item;skin.identities[0]=F::ScopeIdentity::Numeric(E::Skin,17);
+        auto anet=item;anet.source=S::ArenaNet;
+        auto dataset=item;dataset.dataset=D::Containers;
+        auto page=item;page.identities[0]=F::ScopeIdentity::Page("Exact_Page");
+        auto other=page;other.identities[0]=F::ScopeIdentity::Page("Exact Page");
+        auto compound=item;compound.kind=K::Compound;compound.identities.push_back(skin.identities[0]);
+        auto reversed=compound;std::reverse(reversed.identities.begin(),reversed.identities.end());
+        auto claim=F::ClaimScope(item);assert(claim&&!F::ClaimScope(item,true));
+        auto c1=F::ClaimScope(skin),c2=F::ClaimScope(anet),c3=F::ClaimScope(dataset);
+        auto c4=F::ClaimScope(page),c5=F::ClaimScope(other),c6=F::ClaimScope(compound),c7=F::ClaimScope(reversed);
+        assert(c1&&c2&&c3&&c4&&c5&&c6&&c7);
+        assert(F::ClaimIds("vendors",{17})->ids.size()==1);
+        claim->Finish(O::Failed,true);assert(!F::ClaimScope(item));
+        auto manual=F::ClaimScope(item,true);assert(manual);manual->Finish(O::Cancelled);
+        assert(!F::ClaimScope(item));manual=F::ClaimScope(item,true);assert(manual);
+        manual->Finish(O::Complete);assert(F::ClaimScope(item));
+        c1.reset();assert(F::ClaimScope(skin));
+        c2.reset();c3.reset();c4.reset();c5.reset();c6.reset();c7.reset();claim.reset();manual.reset();
+        F::ResetMetadata();
+        std::vector<std::shared_ptr<F::ScopeClaim>> pending;
+        for(uint32_t id=1;id<=F::ScopedPendingLimit;++id){
+            item.identities[0]=F::ScopeIdentity::Numeric(E::Item,id);
+            pending.push_back(F::ClaimScope(item));assert(pending.back());
+        }
+        item.identities[0]=F::ScopeIdentity::Numeric(E::Item,9999);
+        assert(!F::ClaimScope(item));assert(F::ClaimScope(anet));
+        pending.clear();assert(F::ClaimScope(item));F::ResetMetadata();
+        assert(W::For(D::SpecialEvents).retry==3600&&W::For(D::EventSchedules).interval==7*86400);
+        assert(W::For(D::Vendors).interval==30*86400&&W::For(D::Containers).retry==86400);
+        const int64_t now=4000000;
+        assert(!W::Eligibility(D::Vendors,{now-1,0},now).due);
+        assert(W::Eligibility(D::Vendors,{0,0},now).due);
+        assert(!W::Eligibility(D::Vendors,{0,now-1},now).due);
+        assert(W::Eligibility(D::Vendors,{0,now-1},now,true).due);
+        assert(!W::Eligibility(D::SpecialEvents,{0,now-3599},now).due);
+        assert(W::Eligibility(D::SpecialEvents,{0,now-3600},now).due);
+        auto& workers=AlterEgo::Background::Workers();
+        assert(workers.Open());SetEnabled(true);SetAccountAvailable(true);
+        for(int i=0;i<1000;++i)assert(!W::Admit(item,W::Demand::Browsing,{0,0},now,true));
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,false));
+        assert(!W::Admit(item,W::Demand::Selected,{now-1,0},now,true));
+        auto selected=W::Admit(item,W::Demand::Selected,{0,0},now,true);assert(selected);
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true));
+        workers.RequestStop();selected->Finish(O::Cancelled);selected.reset();
+        assert(!W::Admit(item,W::Demand::Selected,{0,0},now,true));workers.JoinAll();
+        SetEnabled(false);SetAccountAvailable(false);
+        W::Budget budget({3,1,1,10,20,30});
+        assert(!budget.Request(11));assert(budget.Request(10));assert(budget.Request(5,true));
+        assert(!budget.Request(5,true));assert(budget.Request(5,false,true));assert(!budget.Request(1));
+        assert(budget.Response(20)&&budget.Response(10)&&!budget.Response(1));
+        W::SourceEvidence ev;ev.attempted=true;ev.transportComplete=true;
+        assert(W::Qualify(ev)==W::Qualification::Invalid);
+        ev.envelope=ev.bounded=ev.scope=ev.consistent=ev.noErrors=true;
+        ev.hasQualifiedFacts=true;auto q=W::Qualify(ev);
+        assert(q==W::Qualification::Partial&&!W::AdvanceCoverage(q,now,now-1));
+        assert(W::ApplyFact(q,now,now-1,true)&&!W::ApplyFact(q,now,now-1,false)&&!W::ApplyFact(q,now-2,now-1,true));
+        ev.paginationComplete=ev.dependenciesComplete=ev.coverageProven=true;
+        assert(W::AdvanceCoverage(W::Qualify(ev),now,now-1)&&!W::AllowRemoval(ev,now,now-1));
+        ev.hasQualifiedFacts=false;assert(W::Qualify(ev)==W::Qualification::Invalid);
+        ev.authoritativeEmpty=true;assert(W::Qualify(ev)==W::Qualification::Empty);
+        assert(!W::AllowRemoval(ev,now,now-1));ev.authoritativeRemoval=true;assert(W::AllowRemoval(ev,now,now-1));
+        ev.cancelled=true;assert(W::Qualify(ev)==W::Qualification::Cancelled);
+        ev.cancelled=false;ev.attempted=false;assert(W::Qualify(ev)==W::Qualification::Unattempted);
+        const auto start=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<10000;++i){auto owned=F::ClaimScope(item);assert(owned);assert(!F::ClaimScope(item));owned->Finish(O::Complete);}
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+        std::cout<<"reference registry legacy key bytes="<<sizeof(F::LegacyKey)<<" shared key bytes="<<sizeof(F::RegistryKey)
+                 <<" 10000 claim/coalesce/release cycles us="<<elapsed<<" retained="<<F::Metadata().records.size()<<"\n";
+        assert(F::Metadata().records.empty());F::ResetMetadata();
     }
     using namespace std::chrono;
     AlterEgo::ArenaNet::Admission queue(2);
