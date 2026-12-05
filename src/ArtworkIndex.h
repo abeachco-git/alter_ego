@@ -26,6 +26,11 @@ template<class Fn> auto WithDb(const std::filesystem::path& path,Fn fn) {
 }
 struct Icons {
     std::unordered_map<uint32_t,std::string> latest;
+    std::unordered_map<std::string,std::string> files;
+    bool NeedsStore(const std::string& key,const std::string& extension,uint32_t id,bool promote)const{
+        const auto file=files.find(key);const auto last=latest.find(id);
+        return file==files.end()||file->second!=extension||failures.count(key)||(promote&&(last==latest.end()||last->second!=key));
+    }
     std::unordered_map<std::string,int64_t> failures;
 };
 // Validates only deterministic filenames below the designated texture directory.

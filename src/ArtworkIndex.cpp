@@ -166,6 +166,14 @@ Icons ReadIcons(Database::Connection& db,int64_t now) {
         q.Bind(1,now);q.Bind(2,now-RetrySeconds);q.Execute();
     }
     {
+        auto q=db.Prepare("SELECT key,owner,extension FROM icon_files");
+        while(q.Step()){
+            auto key=q.Text(0),ext=q.Text(2);const auto id=q.Integer(1);
+            if(id>0&&id<=UINT32_MAX&&ArtworkRequest::VersionOwner(key)==static_cast<uint32_t>(id)&&ValidExtension(ext))
+                out.files.emplace(std::move(key),std::move(ext));
+        }
+    }
+    {
         auto q=db.Prepare("SELECT owner,key FROM icon_latest");
         while(q.Step()){
             const auto owner=q.Integer(0);auto key=q.Text(1);

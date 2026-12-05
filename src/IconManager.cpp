@@ -23,13 +23,13 @@ std::unordered_map<std::string,std::chrono::steady_clock::time_point> IconManage
 std::unordered_map<std::string, bool> IconManager::s_LoadingIcons;
 std::unordered_map<std::string, std::chrono::steady_clock::time_point> IconManager::s_FailedIcons;
 std::mutex IconManager::s_Mutex;
-std::unordered_map<std::string,int64_t> IconManager::s_NetworkFailures;
-std::unordered_map<uint32_t,std::string> IconManager::s_LatestKeys;
+ArtworkIndex::Icons IconManager::s_Index;
+std::unordered_map<std::string,std::chrono::steady_clock::time_point> IconManager::s_TexturePending;
+std::mutex IconManager::s_IndexMutex;
 std::unordered_map<uint32_t,std::pair<std::string,std::string>> IconManager::s_KeyMemo;
-std::vector<IconManager::QueuedRequest> IconManager::s_RequestQueue;
-std::chrono::steady_clock::time_point IconManager::s_LastRequestTime = std::chrono::steady_clock::now();
+std::vector<IconManager::QueuedRequest> IconManager::s_RequestQueue,IconManager::s_RemoteQueue;
 std::string IconManager::s_IconsDir;
-std::thread IconManager::s_DownloadThread;
+std::thread IconManager::s_DownloadThread,IconManager::s_LocalThread;
 std::condition_variable IconManager::s_QueueCV;
 std::atomic<bool> IconManager::s_StopWorker{true};
 std::vector<std::pair<std::string,std::string>> IconManager::s_ReadyQueue;
@@ -81,6 +81,7 @@ void IconManager::Initialize(AddonAPI_t* api) {
         GetIconsDir();
         LoadArtworkState();
         s_StopWorker = false;
+        s_LocalThread = std::thread(LocalWorker);
         s_DownloadThread = std::thread(DownloadWorker);
     } catch (...) {
         RequestStop();
@@ -98,6 +99,7 @@ void IconManager::RequestStop() {
 
 void IconManager::Shutdown() {
     RequestStop();
+    if(s_LocalThread.joinable())s_LocalThread.join();
     if (s_DownloadThread.joinable()) {
         s_DownloadThread.join();
     }
@@ -107,10 +109,9 @@ void IconManager::Shutdown() {
     s_DiskCheckedMissing.clear();
     s_LoadingIcons.clear();
     s_ReadyQueue.clear();
-    s_RequestQueue.clear();
+    s_RequestQueue.clear();s_RemoteQueue.clear();s_TexturePending.clear();
     s_FailedIcons.clear();
-    s_NetworkFailures.clear();
-    s_LatestKeys.clear();
+    s_Index={};
     s_KeyMemo.clear();
     s_API=nullptr;
 }
@@ -161,8 +162,8 @@ std::string IconManager::ResolveKey(uint32_t id,const std::string& url){
     if(EmbeddedResource(id))return std::to_string(id);
     if(url.empty()){
         std::lock_guard<std::mutex> lock(s_Mutex);
-        const auto it=s_LatestKeys.find(id);
-        return ArtworkRequest::OfflineKey(id,it==s_LatestKeys.end()?std::string{}:it->second);
+        const auto it=s_Index.latest.find(id);
+        return ArtworkRequest::OfflineKey(id,it==s_Index.latest.end()?std::string{}:it->second);
     }
     if(!ExternalResource::ArtworkUrl(url))return {};
     auto key=ArtworkRequest::VersionKey(id,ArtworkDigest(url));
@@ -182,7 +183,7 @@ void IconManager::LoadArtworkState(){
         auto index=ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){return ArtworkIndex::ReadIcons(db,now);});
         {
             std::lock_guard<std::mutex> lock(s_Mutex);
-            s_NetworkFailures=std::move(index.failures);s_LatestKeys=std::move(index.latest);
+            s_Index=std::move(index);
         }
         if(adopted){
             const auto base=std::filesystem::canonical(paths.base);
@@ -207,8 +208,8 @@ void IconManager::LoadArtworkState(){
             std::istringstream in(line);char kind=0;std::string key,extra;int64_t value=0;
             if(!(in>>kind>>key>>value)||(in>>extra))continue;
             const auto owner=ArtworkRequest::VersionOwner(key);if(!owner)continue;
-            if(kind=='L'&&value==owner)s_LatestKeys.emplace(owner,key);
-            else if(kind=='F'&&value>0&&value<=now&&now-value<NETWORK_RETRY_SECONDS)s_NetworkFailures.emplace(key,value);
+            if(kind=='L'&&value==owner)s_Index.latest.emplace(owner,key);
+            else if(kind=='F'&&value>0&&value<=now&&now-value<NETWORK_RETRY_SECONDS)s_Index.failures.emplace(key,value);
         }
     }catch(...){}
 }
@@ -257,13 +258,18 @@ bool IconManager::LoadIconFromDisk(const std::string& key,const std::string& pat
             s_IconCache[key]=tex;s_LoadingIcons.erase(key);s_FailedIcons.erase(key);
             return true;
         }
+        // Nexus can publish asynchronously. Do not turn pending into a
+        // five-minute local failure, and do not issue duplicate create calls.
+        std::lock_guard<std::mutex> lock(s_Mutex);
+        s_TexturePending[key]=std::chrono::steady_clock::now();
+        return true;
     }catch(...){}
     return false;
 }
 void IconManager::Tick(){
     if(!s_API)return;
     std::vector<std::pair<std::string,std::string>> ready;
-    {std::lock_guard<std::mutex> lock(s_Mutex);ready.swap(s_ReadyQueue);}
+    {std::lock_guard<std::mutex> lock(s_Mutex);ready=ArtworkScheduling::Take(s_ReadyQueue,ArtworkScheduling::IconFrame);}
     for(const auto& [key,path]:ready){
         try{if(LoadIconFromDisk(key,path))continue;}catch(...){}
         std::lock_guard<std::mutex> lock(s_Mutex);
@@ -286,7 +292,7 @@ Texture_t* IconManager::GetByKey(const std::string& key,uint32_t embeddedId){
     try{tex=s_API->Textures_Get(identifier.c_str());}catch(...){return nullptr;}
     if(tex&&tex->Resource){
         std::lock_guard<std::mutex> lock(s_Mutex);
-        s_IconCache[key]=tex;s_LoadingIcons.erase(key);s_FailedIcons.erase(key);
+        s_IconCache[key]=tex;s_LoadingIcons.erase(key);s_FailedIcons.erase(key);s_TexturePending.erase(key);
         return tex;
     }
     if(embeddedId&&key==std::to_string(embeddedId)&&EmbeddedResource(embeddedId)){
@@ -326,19 +332,26 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
         if(s_StopWorker||s_IconCache.count(key))return;
+        if(auto pending=s_TexturePending.find(key);pending!=s_TexturePending.end()){
+            const auto now=std::chrono::steady_clock::now();
+            if(!ArtworkScheduling::PendingExpired<std::chrono::steady_clock>(pending->second,now))return;
+            s_TexturePending.erase(pending);s_LoadingIcons.erase(key);s_FailedIcons[key]=now;
+            return;
+        }
         if(s_LoadingIcons.count(key)){
-            for(auto it=s_RequestQueue.begin();it!=s_RequestQueue.end();++it)
-                if(it->key==key){
-                    if(!url.empty()){it->offline=false;if(it->iconUrl.empty()&&canNetwork)it->iconUrl=url;}
-                    if(priority)std::rotate(s_RequestQueue.begin(),it,it+1);
-                    break;
-                }
+            for(auto* queue:{&s_RequestQueue,&s_RemoteQueue}){
+                auto it=std::find_if(queue->begin(),queue->end(),[&](const auto& r){return r.key==key;});
+                if(it==queue->end())continue;
+                if(!url.empty()){it->offline=false;if(it->iconUrl.empty()&&canNetwork)it->iconUrl=url;}
+                if(priority)std::rotate(queue->begin(),it,it+1);
+                break;
+            }
             return;
         }
         const auto now=static_cast<int64_t>(std::time(nullptr));
         const auto steady=std::chrono::steady_clock::now();
-        const auto network=s_NetworkFailures.find(key);
-        const bool remoteCooling=network!=s_NetworkFailures.end()&&now>=network->second&&now-network->second<NETWORK_RETRY_SECONDS;
+        const auto network=s_Index.failures.find(key);
+        const bool remoteCooling=network!=s_Index.failures.end()&&now>=network->second&&now-network->second<NETWORK_RETRY_SECONDS;
         const auto fail=s_FailedIcons.find(key);
         const bool hostCooling=fail!=s_FailedIcons.end()&&steady-fail->second<std::chrono::seconds(RETRY_COOLDOWN_SEC);
         const auto local=s_DiskCheckedMissing.find(key);
@@ -351,62 +364,75 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
             else s_RequestQueue.push_back(std::move(req));
         }catch(...){s_LoadingIcons.erase(key);return;}
     }
-    s_QueueCV.notify_one();
+    s_QueueCV.notify_all();
 }
-void IconManager::ProcessRequestQueue(){
+void IconManager::ProcessRequestQueue(bool remote){
     QueuedRequest request{};
     {
         std::lock_guard<std::mutex> lock(s_Mutex);
-        if(s_RequestQueue.empty())return;
-        request=std::move(s_RequestQueue.front());s_RequestQueue.erase(s_RequestQueue.begin());
+        auto& queue=remote?s_RemoteQueue:s_RequestQueue;
+        if(queue.empty()||s_StopWorker)return;
+        request=std::move(queue.front());queue.erase(queue.begin());
     }
     const auto& key=request.key;
     const Storage::Paths paths(GW2API::GetDataDirectory());
     const bool versioned=ArtworkRequest::VersionOwner(key)==request.id;
+    // Only workers take this mutex. Durable state transitions from the two
+    // lanes are serialized without holding the render/state mutex across SQL.
+    const auto persist=[&](const std::string& found,const std::filesystem::path& file,bool promote){
+        const auto extension=file.extension().u8string();
+        bool needed=false;
+        {std::lock_guard<std::mutex> lock(s_Mutex);needed=s_Index.NeedsStore(found,extension,request.id,promote);}
+        if(!needed)return;
+        bool saved=false;
+        try{saved=ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){return ArtworkIndex::StoreIcon(db,found,extension,promote);});}catch(...){}
+        if(saved){std::lock_guard<std::mutex> lock(s_Mutex);s_Index.files[found]=extension;}
+    };
     const auto publish=[&](const std::filesystem::path& file){
+        std::lock_guard<std::mutex> indexLock(s_IndexMutex);
         bool promote=false;
         {
             std::lock_guard<std::mutex> lock(s_Mutex);
             const auto current=s_KeyMemo.find(request.id);
             promote=current!=s_KeyMemo.end()&&current->second.second==key;
-            if(versioned&&promote)s_LatestKeys[request.id]=key;
-            s_NetworkFailures.erase(key);s_DiskCheckedMissing.erase(key);s_FailedIcons.erase(key);
+        }
+        if(versioned)persist(key,file,promote);
+        {
+            std::lock_guard<std::mutex> lock(s_Mutex);
+            if(versioned&&promote)s_Index.latest[request.id]=key;
+            s_Index.failures.erase(key);s_DiskCheckedMissing.erase(key);s_FailedIcons.erase(key);
             if(!s_StopWorker)s_ReadyQueue.emplace_back(key,file.u8string());else s_LoadingIcons.erase(key);
         }
-        if(versioned)try{
-            ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){
-                ArtworkIndex::StoreIcon(db,key,file.extension().u8string(),promote);
-            });
-        }catch(...){}
     };
     auto local=ArtworkIndex::FindIcon(paths.CacheDirectory(),key);
     if(!local.empty()){publish(local);return;}
-    if(versioned){
-        try{ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){ArtworkIndex::ForgetIcon(db,key);});}catch(...){}
+    if(!remote&&versioned){
+        std::lock_guard<std::mutex> indexLock(s_IndexMutex);
+        bool indexed=false;
+        {std::lock_guard<std::mutex> lock(s_Mutex);indexed=s_Index.files.count(key)!=0;}
+        if(indexed)try{ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){ArtworkIndex::ForgetIcon(db,key);});}catch(...){}
         std::lock_guard<std::mutex> lock(s_Mutex);
-        auto it=s_LatestKeys.find(request.id);
-        if(it!=s_LatestKeys.end()&&it->second==key)s_LatestKeys.erase(it);
+        s_Index.files.erase(key);
+        auto it=s_Index.latest.find(request.id);
+        if(it!=s_Index.latest.end()&&it->second==key)s_Index.latest.erase(it);
     }
-    if(request.offline&&!s_StopWorker){
-        // A stale pointer may disappear, or files may have been copied after
-        // reconstruction. Never substitute a different version for a known URL.
+    if(!remote&&request.offline&&!s_StopWorker){
         auto discovered=ArtworkIndex::DiscoverVersions(paths.CacheDirectory(),request.id,false,s_StopWorker);
         if(!s_StopWorker){
+            std::lock_guard<std::mutex> indexLock(s_IndexMutex);
             const bool unique=discovered.complete&&discovered.candidates.size()==1;
-            for(const auto& candidate:discovered.candidates)try{
-                ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){
-                    ArtworkIndex::StoreIcon(db,candidate.version,candidate.path.extension().u8string(),unique);
-                });
-            }catch(...){}
+            for(const auto& candidate:discovered.candidates)persist(candidate.version,candidate.path,unique);
             std::lock_guard<std::mutex> lock(s_Mutex);
-            for(const auto& candidate:discovered.candidates)s_NetworkFailures.erase(candidate.version);
+            for(const auto& candidate:discovered.candidates)s_Index.failures.erase(candidate.version);
             if(unique){
                 const auto& candidate=discovered.candidates.front();
-                s_LatestKeys[request.id]=candidate.version;
+                s_Index.latest[request.id]=candidate.version;
                 s_DiskCheckedMissing.erase(candidate.version);
                 s_FailedIcons.erase(candidate.version);
-                s_ReadyQueue.emplace_back(candidate.version,candidate.path.u8string());
-                s_LoadingIcons[candidate.version]=true;
+                if(!s_LoadingIcons.count(candidate.version)||candidate.version==key){
+                    s_ReadyQueue.emplace_back(candidate.version,candidate.path.u8string());
+                    s_LoadingIcons[candidate.version]=true;
+                }
                 if(candidate.version!=key)s_LoadingIcons.erase(key);
                 return;
             }
@@ -417,15 +443,18 @@ void IconManager::ProcessRequestQueue(){
         std::lock_guard<std::mutex> lock(s_Mutex);
         s_DiskCheckedMissing[key]=std::chrono::steady_clock::now();
         const auto now=static_cast<int64_t>(std::time(nullptr));
-        auto failure=s_NetworkFailures.find(key);
-        if(failure!=s_NetworkFailures.end()&&(now<failure->second||now-failure->second>=NETWORK_RETRY_SECONDS))
-            failure=s_NetworkFailures.erase(failure);
-        networkAllowed=versioned&&!request.iconUrl.empty()&&failure==s_NetworkFailures.end()&&!s_StopWorker;
+        auto failure=s_Index.failures.find(key);
+        if(failure!=s_Index.failures.end()&&(now<failure->second||now-failure->second>=NETWORK_RETRY_SECONDS))
+            failure=s_Index.failures.erase(failure);
+        networkAllowed=versioned&&!request.iconUrl.empty()&&failure==s_Index.failures.end()&&!s_StopWorker;
     }
     if(!networkAllowed||!AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog)){
         std::lock_guard<std::mutex> lock(s_Mutex);s_LoadingIcons.erase(key);return;
     }
-    try{ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){ArtworkIndex::ClearIconFailure(db,key);});}catch(...){}
+    if(!remote){
+        {std::lock_guard<std::mutex> lock(s_Mutex);if(s_StopWorker){s_LoadingIcons.erase(key);return;}s_RemoteQueue.push_back(std::move(request));}
+        s_QueueCV.notify_all();return;
+    }
     auto result=DownloadResult::LocalFailure;
     try{result=DownloadToFile(request.iconUrl,GetIconFilePath(key));}catch(...){}
     if(result==DownloadResult::Success){
@@ -438,14 +467,14 @@ void IconManager::ProcessRequestQueue(){
         std::lock_guard<std::mutex> lock(s_Mutex);
         s_LoadingIcons.erase(key);
         if(!s_StopWorker&&!Background::Workers().Stopping()&&AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog)){
-            if(result==DownloadResult::RemoteFailure){stamp=static_cast<int64_t>(std::time(nullptr));s_NetworkFailures[key]=stamp;}
+            if(result==DownloadResult::RemoteFailure){stamp=static_cast<int64_t>(std::time(nullptr));s_Index.failures[key]=stamp;}
             else if(result==DownloadResult::LocalFailure)s_FailedIcons[key]=std::chrono::steady_clock::now();
         }
     }
     if(stamp)try{ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){ArtworkIndex::RecordIconFailure(db,key,stamp);});}catch(...){}
 }
 
-void IconManager::DownloadWorker() {
+void IconManager::LocalWorker() {
     try{
         const Storage::Paths paths(GW2API::GetDataDirectory());
         if(ArtworkIndex::WithDb(paths.ArtworkCache(),ArtworkIndex::ReconstructionNeeded)){
@@ -455,7 +484,7 @@ void IconManager::DownloadWorker() {
                     return ArtworkIndex::ReadIcons(db,static_cast<int64_t>(std::time(nullptr)));
                 });
                 std::lock_guard<std::mutex> lock(s_Mutex);
-                s_LatestKeys=std::move(projection.latest);s_NetworkFailures=std::move(projection.failures);
+                s_Index=std::move(projection);
             }
         }
     }catch(...){}
@@ -466,12 +495,22 @@ void IconManager::DownloadWorker() {
                 []{return s_StopWorker.load();},[]{return !s_RequestQueue.empty();}))return;
         }
 
-        try {
-            ProcessRequestQueue();
-        } catch (...) {}
-
-        std::unique_lock<std::mutex> delayLock(s_Mutex);
-        if(s_QueueCV.wait_for(delayLock,std::chrono::milliseconds(REQUEST_DELAY_MS),[]{return s_StopWorker.load();}))return;
+        for(std::size_t n=0;n<ArtworkScheduling::LocalBatch&&!s_StopWorker;++n){
+            {std::lock_guard<std::mutex> lock(s_Mutex);if(s_RequestQueue.empty())break;}
+            try{ProcessRequestQueue(false);}catch(...){}
+        }
+        std::this_thread::yield();
+    }
+}
+void IconManager::DownloadWorker(){
+    while(!s_StopWorker){
+        {
+            std::unique_lock<std::mutex> lock(s_Mutex);
+            if(!Background::WaitForQueue(s_QueueCV,lock,[]{return s_StopWorker.load();},[]{return !s_RemoteQueue.empty();}))return;
+        }
+        try{ProcessRequestQueue(true);}catch(...){}
+        std::unique_lock<std::mutex> lock(s_Mutex);
+        if(s_QueueCV.wait_for(lock,ArtworkScheduling::IconDelay,[]{return s_StopWorker.load();}))return;
     }
 }
 

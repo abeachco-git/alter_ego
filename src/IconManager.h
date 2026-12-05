@@ -13,6 +13,8 @@
 #include <utility>
 #include "nexus/Nexus.h"
 #include "ArtworkRequest.h"
+#include "ArtworkIndex.h"
+#include "ArtworkScheduling.h"
 
 namespace AlterEgo {
 
@@ -44,7 +46,8 @@ public:
     static bool IsIconLoaded(uint32_t id);
 
 private:
-    static void ProcessRequestQueue();
+    static void ProcessRequestQueue(bool remote);
+    static void LocalWorker();
     static void DownloadWorker();
 
     // Disk cache helpers
@@ -66,8 +69,9 @@ private:
     static std::unordered_map<std::string, std::chrono::steady_clock::time_point> s_FailedIcons;
     // Texture publication has a short session cooldown; failed HTTP artwork
     // has a separate durable seven-day retry policy.
-    static std::unordered_map<std::string,int64_t> s_NetworkFailures;
-    static std::unordered_map<uint32_t,std::string> s_LatestKeys;
+    static ArtworkIndex::Icons s_Index;
+    static std::unordered_map<std::string,std::chrono::steady_clock::time_point> s_TexturePending;
+    static std::mutex s_IndexMutex; // serializes worker-side index transitions only
     static std::unordered_map<uint32_t,std::pair<std::string,std::string>> s_KeyMemo;
     static constexpr int64_t NETWORK_RETRY_SECONDS=7LL*86400;
     static const int RETRY_COOLDOWN_SEC = 300;
@@ -80,12 +84,10 @@ private:
         std::string key,iconUrl;
         bool offline=false;
     };
-    static std::vector<QueuedRequest> s_RequestQueue;
-    static std::chrono::steady_clock::time_point s_LastRequestTime;
-    static const int REQUEST_DELAY_MS = 100;
+    static std::vector<QueuedRequest> s_RequestQueue,s_RemoteQueue;
 
     // Background download thread
-    static std::thread s_DownloadThread;
+    static std::thread s_DownloadThread,s_LocalThread;
     static std::condition_variable s_QueueCV;
     static std::atomic<bool> s_StopWorker;
 
