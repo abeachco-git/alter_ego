@@ -1,7 +1,7 @@
 #pragma once
 #include "WikiEventInterpreter.h"
 #include "Geography.h"
-#include "Database.h"
+#include "WikiEventSchema.h"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -35,7 +35,6 @@ PhaseEvidence BaselineEvidence(const PhaseIdentity& phase,int64_t stamp,
                                const std::string& link={});
 Snapshot Select(const Snapshot& baseline,const Snapshot& cached);
 Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t stamp);
-void CreateEventSchema(Database::Connection& db);
 Snapshot ReadStored(Database::Connection& db,int64_t now);
 // Caller owns the transaction and the Wiki cache owner.
 void StoreSnapshot(Database::Connection& db,const Snapshot& value,int64_t now);

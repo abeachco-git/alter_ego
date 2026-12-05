@@ -352,6 +352,7 @@ jobs:
           ctest --test-dir build-tests --parallel "$jobs" --output-on-failure
           grep -F "artwork_pipeline:" build-tests/Testing/Temporary/LastTest.log
           grep -F "wiki_registry:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "wiki_reference:" build-tests/Testing/Temporary/LastTest.log
       - name: Probe real Snow Crows markup (optional, no retained source)
         if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true

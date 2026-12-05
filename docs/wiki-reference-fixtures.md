@@ -1,6 +1,6 @@
 # C1 representative source fixtures
 
-Reduced projections of owner-supplied live responses, not complete wire bodies and not executed parser regression tests. Original full capture was independently parsed during C1; projection omissions are intentional, not examples of source omission. Preserve exact field types and source keys in later wire fixtures; these small examples are sufficient for offline contract development, not completeness claims. Synthetic mutations are labeled separately. No production code or CI inputs are changed in C1. C2 agents may turn these into runnable fixtures under tests when implementing.
+Reduced projections of owner-supplied live responses, not complete wire bodies. C2b reconstructs minimal executable envelopes in `tests/WikiReferenceFixtures.h`, preserving source descriptors/fields and adjusting fixture counts; synthetic mutations run in `persistence.wiki_reference`. Original full capture was independently parsed during C1; projection omissions are intentional, not examples of source omission. Preserve exact field types and source keys in later wire fixtures; these small examples are sufficient for offline contract development, not completeness claims. Synthetic mutations are labeled separately. No production code or CI inputs are changed in C1. C2c reference-resource projections remain separate from the C2b relationship fixtures.
 
 ## Vendor offer and container projection
 
@@ -289,7 +289,7 @@ Reduced projections of owner-supplied live responses, not complete wire bodies a
 }
 ```
 
-## Synthetic regression cases (planned, not executed)
+## Synthetic regression cases and qualification gates
 
 | Mutation or case | Expected |
 | --- | --- |

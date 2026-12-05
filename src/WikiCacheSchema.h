@@ -1,13 +1,9 @@
 #pragma once
+#include "WikiDatabase.h"
 #include "ConnectionOwner.h"
 #include "StoragePaths.h"
 
 namespace AlterEgo::Cache {
-void VerifyWikiLayout(Database::Connection& db);
-class WikiCacheConnection final : public Database::Connection {
-public:
-    WikiCacheConnection(const std::string& path,OpenMode mode);
-};
 Database::ConnectionOwner<WikiCacheConnection>& WikiCacheOwner();
 namespace Wiki {
 template<class Fn> auto WithDb(const std::string& root,Fn fn) {

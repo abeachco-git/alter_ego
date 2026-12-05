@@ -1,0 +1,463 @@
+#include "WikiReferenceStore.h"
+#include "WikiDatabase.h"
+#include "PublicDatabaseIdentity.h"
+#include <set>
+#include <stdexcept>
+namespace AlterEgo::WikiReference {
+namespace {
+using E=EntityType;using D=ReferenceDataset;using F=ScopeRole;
+template<class T> int64_t N(T v){return static_cast<int64_t>(v);}
+bool Exact(const std::string& s){return RefreshEngine::ValidExactText(s);}
+bool Stamp(int64_t value,int64_t max){return value>0&&value<=max;}
+bool ValidId(const Identity& i,int64_t max){
+    return i.type<E::Count&&Exact(i.page)&&Stamp(i.observed,max)&&
+        i.association>=Association::Unresolved&&i.association<=Association::Ambiguous&&
+        (i.association!=Association::Ambiguous||i.candidates.size()>1)&&
+        (i.id?Exact(i.associationSource):i.associationSource.empty())&&
+        (i.candidateAt?Stamp(i.candidateAt,max)&&Exact(i.candidateSource)&&!i.candidates.empty():i.candidates.empty()&&i.candidateSource.empty())&&
+        i.candidates.size()<=512&&std::is_sorted(i.candidates.begin(),i.candidates.end())&&
+        std::adjacent_find(i.candidates.begin(),i.candidates.end())==i.candidates.end()&&
+        std::all_of(i.candidates.begin(),i.candidates.end(),[](auto id){return id>0;})&&
+        (i.id?*i.id>0&&i.association==Association::Qualified&&i.type!=E::WikiPage&&i.type!=E::ReferenceContext:i.association!=Association::Qualified);
+}
+bool ValidCostType(const ScopeIdentity& i){return i.Valid()&&(i.type==E::Item||i.type==E::Currency);}
+bool ValidField(const Fact& f,int64_t max){
+    if(f.field<Field::Quantity||f.field>Field::Condition||!Exact(f.value)||!Exact(f.sourceKey)||!Stamp(f.observed,max))return false;
+    if(f.field==Field::Availability||f.field==Field::VendorAvailability)return f.value=="Current"||f.value=="Historical";
+    if(f.field==Field::Selection)return f.value=="Choice";
+    return true;
+}
+void BindOptional(Database::Statement& q,int i,const std::optional<uint32_t>& v){if(v)q.Bind(i,*v);else q.BindNull(i);}
+bool HasSchema(Database::Connection& db){return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;}
+void ScopeBind(Database::Statement& q,const Scope& s){q.Bind(1,N(s.dataset));q.Bind(2,N(s.role));q.Bind(3,s.page);}
+void SetAge(Database::Connection& db,const Scope& s,int64_t fact,int64_t attempt){
+    auto q=db.Prepare("INSERT INTO wiki_relationship_age VALUES(?,?,?, ?,0,?) ON CONFLICT(dataset,role,page) DO UPDATE SET qualified=max(qualified,excluded.qualified),attempt=max(attempt,excluded.attempt)");
+    ScopeBind(q,s);q.Bind(4,fact);q.Bind(5,attempt);q.Execute();
+}
+std::optional<Relationship> ReadOne(Database::Connection& db,int64_t id){
+    auto q=db.Prepare("SELECT kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at FROM wiki_relationship WHERE id=?");
+    q.Bind(1,id);if(!q.Step())return {};
+    Relationship r;r.rowId=id;r.kind=static_cast<Kind>(q.Integer(0));r.sourceKey=q.Text(1);
+    const auto read=[&](int n){
+        Identity i;i.type=static_cast<E>(q.Integer(n));i.page=q.Text(n+1);
+        if(!q.IsNull(n+2))i.id=static_cast<uint32_t>(q.Integer(n+2));
+        i.association=static_cast<Association>(q.Integer(n+3));i.observed=q.Integer(n+4);i.associationSource=q.Text(n+5);return i;
+    };
+    r.subject=read(2);r.object=read(8);r.observed=q.Integer(14);r.costsCompleteAt=q.Integer(15);
+    auto a=db.Prepare("SELECT side,candidate,observed,source_key FROM wiki_relationship_candidate WHERE relationship=? ORDER BY side,candidate");
+    a.Bind(1,id);while(a.Step()){
+        auto& i=a.Integer(0)==0?r.subject:r.object;
+        i.candidates.push_back(static_cast<uint32_t>(a.Integer(1)));i.candidateAt=a.Integer(2);i.candidateSource=a.Text(3);
+    }
+    auto f=db.Prepare("SELECT field,value,observed,source_key FROM wiki_relationship_fact WHERE relationship=? ORDER BY field");
+    f.Bind(1,id);while(f.Step())r.facts.push_back({static_cast<Field>(f.Integer(0)),f.Text(1),f.Integer(2),f.Text(3)});
+    auto c=db.Prepare("SELECT reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source FROM wiki_relationship_cost WHERE relationship=? ORDER BY reference");
+    c.Bind(1,id);while(c.Step()){
+        Cost v;v.reference=c.Text(0);v.amount=c.Integer(1);v.observed=c.Integer(2);
+        if(!c.IsNull(3))v.mapped=ScopeIdentity::Numeric(static_cast<E>(c.Integer(3)),static_cast<uint32_t>(c.Integer(4)));
+        v.mappedAt=c.Integer(5);v.sourceKey=c.Text(6);v.mappingSource=c.Text(7);r.costs.push_back(std::move(v));
+    }
+    auto l=db.Prepare("SELECT page,observed,source_key FROM wiki_relationship_location WHERE relationship=? ORDER BY page");
+    l.Bind(1,id);while(l.Step())r.locations.push_back({l.Text(0),l.Integer(1),l.Text(2)});
+    return r;
+}
+const Fact* Get(const Relationship& r,Field f){
+    for(const auto& v:r.facts)if(v.field==f)return &v;
+    return nullptr;
+}
+// The source subobject ordinal is not a durable identity. Equivalent facts
+// can move between ordinals. A partial observation cannot establish a new
+// alternative among multiple compatible existing offers.
+bool SamePair(const Relationship& old,const Relationship& now){
+    if(old.kind!=now.kind||old.subject.page!=now.subject.page||old.object.page!=now.object.page||
+        old.subject.type!=now.subject.type||(old.object.type!=now.object.type&&old.object.type!=E::WikiPage&&now.object.type!=E::WikiPage))return false;
+    return true;
+}
+bool Compatible(const Relationship& old,const Relationship& now){
+    if(!SamePair(old,now))return false;
+    for(auto field:{Field::Quantity,Field::Section,Field::Selection,Field::Condition}){
+        auto a=Get(old,field),b=Get(now,field);
+        if(a&&b&&a->value!=b->value)return false;
+    }
+    for(const auto& a:old.costs)for(const auto& b:now.costs)
+        if(a.reference==b.reference&&a.amount!=b.amount)return false;
+    if(old.costsCompleteAt&&now.costsCompleteAt){
+        if(old.costs.size()!=now.costs.size())return false;
+        for(const auto& a:old.costs)if(std::none_of(now.costs.begin(),now.costs.end(),[&](const auto& b){return a.reference==b.reference;}))return false;
+    }
+    return true;
+}
+bool ExactOffer(const Relationship& a,const Relationship& b){
+    if(!Compatible(a,b)||a.facts.size()!=b.facts.size()||a.costs.size()!=b.costs.size()||
+        a.locations.size()!=b.locations.size()||bool(a.costsCompleteAt)!=bool(b.costsCompleteAt))return false;
+    for(const auto& f:a.facts){auto other=Get(b,f.field);if(!other||other->value!=f.value)return false;}
+    for(const auto& c:a.costs)if(std::none_of(b.costs.begin(),b.costs.end(),[&](const auto& v){return v.reference==c.reference&&v.amount==c.amount;}))return false;
+    for(const auto& l:a.locations)if(std::none_of(b.locations.begin(),b.locations.end(),[&](const auto& v){return v.page==l.page;}))return false;
+    return true;
+}
+void MergeIdentity(Identity& old,const Identity& incoming,Qualification q){
+    if(old.type==E::WikiPage&&incoming.type!=E::WikiPage)old.type=incoming.type;
+    if(old.type!=incoming.type)return;
+    if(incoming.id&&old.id&&incoming.id!=old.id&&incoming.observed>old.observed&&incoming.observed>old.candidateAt){
+        // Conflicting exact observations are evidence, not authority to pick
+        // a different numeric identity. Preserve the prior mapping and its age.
+        old.candidates={*old.id,*incoming.id};
+        std::sort(old.candidates.begin(),old.candidates.end());
+        old.candidateAt=incoming.observed;old.candidateSource=incoming.associationSource;
+    }else if(WikiAcquisition::ApplyAssociation(q,incoming.observed,old.id?old.observed:0,incoming.association)){
+        const auto candidates=old.candidates;const auto age=old.candidateAt;const auto source=old.candidateSource;
+        old=incoming;
+        if(age>=incoming.observed){old.candidates=candidates;old.candidateAt=age;old.candidateSource=source;}
+    }
+    if(incoming.candidateAt>old.candidateAt&&incoming.candidateAt>=old.observed){
+        old.candidates=incoming.candidates;old.candidateAt=incoming.candidateAt;old.candidateSource=incoming.candidateSource;
+        if(!old.id){old.association=incoming.association;old.observed=incoming.observed;}
+    }
+}
+void MergeFields(Relationship& old,const Relationship& incoming,Qualification q){
+    MergeIdentity(old.subject,incoming.subject,q);MergeIdentity(old.object,incoming.object,q);
+    for(const auto& f:incoming.facts){
+        auto i=std::find_if(old.facts.begin(),old.facts.end(),[&](const auto& x){return x.field==f.field;});
+        if(i==old.facts.end())old.facts.push_back(f);
+        else if(WikiAcquisition::ApplyFact(q,f.observed,i->observed,true))*i=f;
+    }
+    // A complete cost list is a qualified field, not complete query coverage.
+    // Only replace its membership if newer than every retained price.
+    const bool replace=incoming.costsCompleteAt>old.costsCompleteAt&&
+        std::all_of(old.costs.begin(),old.costs.end(),[&](const auto& c){return incoming.costsCompleteAt>c.observed;});
+    bool costChanged=false;
+    if(replace){
+        const auto priorSize=old.costs.size();
+        old.costs.erase(std::remove_if(old.costs.begin(),old.costs.end(),[&](const auto& c){
+            return std::none_of(incoming.costs.begin(),incoming.costs.end(),[&](const auto& v){return v.reference==c.reference;});
+        }),old.costs.end());
+        costChanged=priorSize!=old.costs.size();
+    }
+    for(const auto& c:incoming.costs){
+        auto i=std::find_if(old.costs.begin(),old.costs.end(),[&](const auto& x){return x.reference==c.reference;});
+        if(i==old.costs.end()){
+            if(old.costsCompleteAt>=c.observed&&!replace)continue;
+            old.costs.push_back(c);costChanged=true;
+        }
+        else {
+            if(WikiAcquisition::ApplyFact(q,c.observed,i->observed,true)){
+                costChanged|=i->amount!=c.amount;
+                i->amount=c.amount;i->observed=c.observed;i->sourceKey=c.sourceKey;
+            }
+            if(c.mapped&&WikiAcquisition::ApplyAssociation(q,c.mappedAt,i->mappedAt,Association::Qualified)&&(!i->mapped||(i->mapped->type==c.mapped->type&&i->mapped->id==c.mapped->id))){
+                i->mapped=c.mapped;i->mappedAt=c.mappedAt;i->mappingSource=c.mappingSource;
+            }
+        }
+    }
+    if(replace)old.costsCompleteAt=incoming.costsCompleteAt;
+    else if(costChanged)old.costsCompleteAt=0;
+    for(const auto& l:incoming.locations){
+        auto i=std::find_if(old.locations.begin(),old.locations.end(),[&](const auto& x){return x.page==l.page;});
+        if(i==old.locations.end())old.locations.push_back(l);
+        else if(WikiAcquisition::ApplyFact(q,l.observed,i->observed,true))*i=l;
+    }
+    if(incoming.observed>old.observed){old.sourceKey=incoming.sourceKey;old.observed=incoming.observed;}
+}
+void BindIdentity(Database::Statement& q,int n,const Identity& i){
+    q.Bind(n,N(i.type));q.Bind(n+1,i.page);BindOptional(q,n+2,i.id);
+    q.Bind(n+3,N(i.association));q.Bind(n+4,i.observed);q.Bind(n+5,i.associationSource);
+}
+int64_t Save(Database::Connection& db,const Relationship& r){
+    auto q=db.Prepare("INSERT INTO wiki_relationship(id,kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_key=excluded.source_key,subject_type=excluded.subject_type,subject_id=excluded.subject_id,subject_association=excluded.subject_association,subject_at=excluded.subject_at,subject_source=excluded.subject_source,object_type=excluded.object_type,object_id=excluded.object_id,object_association=excluded.object_association,object_at=excluded.object_at,object_source=excluded.object_source,observed=excluded.observed,costs_complete_at=excluded.costs_complete_at");
+    if(r.rowId)q.Bind(1,r.rowId);else q.BindNull(1);
+    q.Bind(2,N(r.kind));q.Bind(3,r.sourceKey);BindIdentity(q,4,r.subject);BindIdentity(q,10,r.object);
+    q.Bind(16,r.observed);q.Bind(17,r.costsCompleteAt);q.Execute();
+    const auto id=r.rowId?r.rowId:db.Scalar("SELECT last_insert_rowid()");
+    auto clear=db.Prepare("DELETE FROM wiki_relationship_candidate WHERE relationship=?");
+    clear.Bind(1,id);clear.Execute();
+    auto candidate=db.Prepare("INSERT INTO wiki_relationship_candidate VALUES(?,?,?,?,?)");
+    for(int side=0;side<2;++side){
+        const auto& identity=side==0?r.subject:r.object;
+        for(auto v:identity.candidates){candidate.Bind(1,id);candidate.Bind(2,side);candidate.Bind(3,v);
+            candidate.Bind(4,identity.candidateAt);candidate.Bind(5,identity.candidateSource);candidate.Execute();candidate.Reset();}
+    }
+    auto f=db.Prepare("INSERT INTO wiki_relationship_fact VALUES(?,?,?,?,?) ON CONFLICT(relationship,field) DO UPDATE SET value=excluded.value,observed=excluded.observed,source_key=excluded.source_key WHERE excluded.observed>wiki_relationship_fact.observed");
+    for(const auto& v:r.facts){f.Bind(1,id);f.Bind(2,N(v.field));f.Bind(3,v.value);f.Bind(4,v.observed);f.Bind(5,v.sourceKey);f.Execute();f.Reset();}
+    auto c=db.Prepare("INSERT INTO wiki_relationship_cost VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(relationship,reference) DO UPDATE SET amount=excluded.amount,observed=excluded.observed,mapped_type=excluded.mapped_type,mapped_id=excluded.mapped_id,mapped_at=excluded.mapped_at,source_key=excluded.source_key,mapping_source=excluded.mapping_source");
+    for(const auto& v:r.costs){
+        c.Bind(1,id);c.Bind(2,v.reference);c.Bind(3,v.amount);c.Bind(4,v.observed);
+        if(v.mapped){c.Bind(5,N(v.mapped->type));c.Bind(6,v.mapped->id);}else{c.BindNull(5);c.BindNull(6);}
+        c.Bind(7,v.mappedAt);c.Bind(8,v.sourceKey);c.Bind(9,v.mappingSource);c.Execute();c.Reset();
+    }
+    // Save receives the reconciled list, so only an explicitly qualified
+    // replacement (never a missing or malformed source field) can omit a cost.
+    std::vector<std::string> removed;
+    {auto existing=db.Prepare("SELECT reference FROM wiki_relationship_cost WHERE relationship=?");
+     existing.Bind(1,id);while(existing.Step()){
+        const auto ref=existing.Text(0);
+        if(std::none_of(r.costs.begin(),r.costs.end(),[&](const auto& v){return v.reference==ref;}))removed.push_back(ref);
+     }}
+    auto erase=db.Prepare("DELETE FROM wiki_relationship_cost WHERE relationship=? AND reference=?");
+    for(const auto& ref:removed){erase.Bind(1,id);erase.Bind(2,ref);erase.Execute();erase.Reset();}
+    auto l=db.Prepare("INSERT INTO wiki_relationship_location VALUES(?,?,?,?) ON CONFLICT(relationship,page) DO UPDATE SET observed=excluded.observed,source_key=excluded.source_key WHERE excluded.observed>wiki_relationship_location.observed");
+    for(const auto& v:r.locations){l.Bind(1,id);l.Bind(2,v.page);l.Bind(3,v.observed);l.Bind(4,v.sourceKey);l.Execute();l.Reset();}
+    return id;
+}
+std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q){
+    std::vector<Relationship> out;while(q.Step())if(auto r=ReadOne(db,q.Integer(0)))out.push_back(std::move(*r));return out;
+}
+}
+void CreateSchema(Database::Connection& db){
+    db.Exec(R"SQL(
+CREATE TABLE wiki_relationship(id INTEGER PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 6),
+source_key TEXT NOT NULL CHECK(length(source_key)>0),
+subject_type INTEGER NOT NULL CHECK(subject_type BETWEEN 0 AND 14),subject_page TEXT NOT NULL CHECK(length(subject_page)>0),
+subject_id INTEGER CHECK(subject_id BETWEEN 1 AND 4294967295),subject_association INTEGER NOT NULL CHECK(subject_association BETWEEN 0 AND 2),
+subject_at INTEGER NOT NULL CHECK(subject_at>0),subject_source TEXT NOT NULL,
+object_type INTEGER NOT NULL CHECK(object_type BETWEEN 0 AND 14),object_page TEXT NOT NULL CHECK(length(object_page)>0),
+object_id INTEGER CHECK(object_id BETWEEN 1 AND 4294967295),object_association INTEGER NOT NULL CHECK(object_association BETWEEN 0 AND 2),
+object_at INTEGER NOT NULL CHECK(object_at>0),object_source TEXT NOT NULL,observed INTEGER NOT NULL CHECK(observed>0),
+costs_complete_at INTEGER NOT NULL CHECK(costs_complete_at>=0 AND costs_complete_at<=observed),
+CHECK((subject_id IS NOT NULL)=(subject_association=1)),CHECK((object_id IS NOT NULL)=(object_association=1))) STRICT;
+CREATE INDEX wiki_relationship_subject_id ON wiki_relationship(kind,subject_type,subject_id);
+CREATE INDEX wiki_relationship_object_id ON wiki_relationship(kind,object_type,object_id);
+CREATE INDEX wiki_relationship_subject_page ON wiki_relationship(kind,subject_page);
+CREATE INDEX wiki_relationship_object_page ON wiki_relationship(kind,object_page);
+CREATE INDEX wiki_relationship_pair ON wiki_relationship(kind,subject_page,object_page);
+CREATE TABLE wiki_relationship_candidate(relationship INTEGER NOT NULL REFERENCES wiki_relationship(id) ON DELETE CASCADE,
+side INTEGER NOT NULL CHECK(side IN (0,1)),candidate INTEGER NOT NULL CHECK(candidate BETWEEN 1 AND 4294967295),
+observed INTEGER NOT NULL CHECK(observed>0),source_key TEXT NOT NULL CHECK(length(source_key)>0),
+PRIMARY KEY(relationship,side,candidate)) STRICT;
+CREATE TABLE wiki_relationship_fact(relationship INTEGER NOT NULL REFERENCES wiki_relationship(id) ON DELETE CASCADE,
+field INTEGER NOT NULL CHECK(field BETWEEN 0 AND 6),value TEXT NOT NULL CHECK(length(value)>0),
+observed INTEGER NOT NULL CHECK(observed>0),source_key TEXT NOT NULL CHECK(length(source_key)>0),
+PRIMARY KEY(relationship,field)) STRICT;
+CREATE TABLE wiki_relationship_cost(relationship INTEGER NOT NULL REFERENCES wiki_relationship(id) ON DELETE CASCADE,
+reference TEXT NOT NULL CHECK(length(reference)>0),amount INTEGER NOT NULL CHECK(amount>=0),
+observed INTEGER NOT NULL CHECK(observed>0),mapped_type INTEGER CHECK(mapped_type IN (0,3)),
+mapped_id INTEGER CHECK(mapped_id BETWEEN 1 AND 4294967295),mapped_at INTEGER NOT NULL CHECK(mapped_at>=0),
+source_key TEXT NOT NULL CHECK(length(source_key)>0),mapping_source TEXT NOT NULL,
+CHECK((mapped_type IS NULL)=(mapped_id IS NULL)),CHECK((mapped_id IS NOT NULL)=(mapped_at>0)),
+PRIMARY KEY(relationship,reference)) STRICT;
+CREATE INDEX wiki_relationship_cost_id ON wiki_relationship_cost(mapped_type,mapped_id);
+CREATE INDEX wiki_relationship_cost_reference ON wiki_relationship_cost(reference);
+CREATE TABLE wiki_relationship_location(relationship INTEGER NOT NULL REFERENCES wiki_relationship(id) ON DELETE CASCADE,
+page TEXT NOT NULL CHECK(length(page)>0),observed INTEGER NOT NULL CHECK(observed>0),
+source_key TEXT NOT NULL CHECK(length(source_key)>0),PRIMARY KEY(relationship,page)) STRICT;
+CREATE TABLE wiki_relationship_age(dataset INTEGER NOT NULL CHECK(dataset BETWEEN 0 AND 2),
+role INTEGER NOT NULL CHECK(role BETWEEN 0 AND 8),page TEXT NOT NULL CHECK(length(page)>0),
+qualified INTEGER NOT NULL CHECK(qualified>=0),coverage INTEGER NOT NULL CHECK(coverage>=0),
+attempt INTEGER NOT NULL CHECK(attempt>=0),PRIMARY KEY(dataset,role,page)) STRICT;
+)SQL");
+}
+bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
+    if(!ValidScope(s)||!Exact(r.sourceKey)||!Stamp(r.observed,max)||!ValidId(r.subject,max)||!ValidId(r.object,max)||
+        r.costsCompleteAt<0||r.costsCompleteAt>r.observed||r.facts.size()>7||r.costs.size()>512||r.locations.size()>512)return false;
+    const bool kind=(s.dataset==D::Vendors&&r.kind==Kind::Vendor&&r.subject.type==E::Vendor&&r.object.type==E::Item&&r.object.page==s.page)||
+        (s.dataset==D::Containers&&r.kind==Kind::Container&&r.subject.type==E::Item&&r.object.type==E::Item&&r.object.page==s.page)||
+        (s.dataset==D::Collections&&r.kind==Kind::Collection&&r.subject.type==E::Collection&&r.subject.page==s.page&&
+         (r.object.type==E::Item||r.object.type==E::Skin||r.object.type==E::WikiPage));
+    if(!kind||((!r.costs.empty()||r.costsCompleteAt||!r.locations.empty())&&r.kind!=Kind::Vendor)||
+        (r.costsCompleteAt&&r.costs.empty()))return false;
+    std::set<Field> fields;
+    for(const auto& f:r.facts){
+        if(!ValidField(f,max)||!fields.insert(f.field).second)return false;
+        const bool allowed=(r.kind==Kind::Vendor&&(f.field==Field::Quantity||f.field==Field::VendorAvailability||f.field==Field::Availability||f.field==Field::Section))||
+            (r.kind==Kind::Container&&(f.field==Field::Quantity||f.field==Field::Availability||f.field==Field::Selection||f.field==Field::Notes));
+        if(!allowed)return false;
+    }
+    std::set<std::string> references;
+    for(const auto& c:r.costs)if(!Exact(c.reference)||!Exact(c.sourceKey)||c.amount<0||!Stamp(c.observed,max)||
+        !references.insert(c.reference).second||(c.mapped?(!ValidCostType(*c.mapped)||!Stamp(c.mappedAt,max)||!Exact(c.mappingSource)):c.mappedAt!=0||!c.mappingSource.empty()))return false;
+    std::set<std::string> pages;
+    for(const auto& l:r.locations)if(!Exact(l.page)||!Exact(l.sourceKey)||!Stamp(l.observed,max)||!pages.insert(l.page).second)return false;
+    return true;
+}
+namespace {
+MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t observed,Origin origin){
+    MergeResult result;
+    if(!ValidScope(o.scope)||observed<=0)return result;
+    if(origin==Origin::Live&&o.qualification!=Qualification::Cancelled&&o.qualification!=Qualification::Unattempted)
+        SetAge(db,o.scope,0,observed);
+    if(!WikiAcquisition::ApplyFact(o.qualification,observed,0,true))return result;
+    // Reserve semantic matches across the batch before using source keys.
+    // Swapped ordinals and reordered costs do not manufacture new offers.
+    std::map<std::tuple<Kind,std::string,std::string>,std::vector<Relationship>> groups;
+    for(const auto& r:o.relationships){
+        if(!ValidRelationship(r,o.scope,observed)){++result.conflicts;continue;}
+        groups[{r.kind,r.subject.page,r.object.page}].push_back(r);
+    }
+    int64_t accepted=0;
+    for(auto& [key,incoming]:groups){
+        auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=?");
+        q.Bind(1,N(std::get<0>(key)));q.Bind(2,std::get<1>(key));q.Bind(3,std::get<2>(key));
+        auto prior=Results(db,q);
+        const auto baseline=prior.size();
+        std::vector<int64_t> match(incoming.size(),0);
+        std::set<int64_t> used;
+        for(size_t n=0;n<incoming.size();++n){
+            std::vector<int64_t> exact;
+            for(const auto& old:prior)if(!used.count(old.rowId)&&ExactOffer(old,incoming[n]))exact.push_back(old.rowId);
+            if(exact.size()==1){match[n]=exact.front();used.insert(match[n]);}
+        }
+        for(size_t n=0;n<incoming.size();++n){
+            if(match[n])continue;
+            const auto& r=incoming[n];
+            std::vector<int64_t> compatible;
+            for(const auto& old:prior)if(!used.count(old.rowId)&&Compatible(old,r))compatible.push_back(old.rowId);
+            if(compatible.size()==1){
+                auto it=std::find_if(prior.begin(),prior.end(),[&](const auto& x){return x.rowId==compatible.front();});
+                bool competing=false;
+                for(size_t m=0;m<incoming.size();++m)
+                    if(m!=n&&!match[m]&&!ExactOffer(incoming[m],r)&&Compatible(*it,incoming[m]))competing=true;
+                if(!competing){match[n]=compatible.front();used.insert(match[n]);continue;}
+            }
+            // A lone exact source subobject with the same endpoint pair may
+            // update economics; do not use ordinal alone across alternatives.
+            if(prior.size()==1&&incoming.size()==1&&!used.count(prior.front().rowId)&&
+                SamePair(prior.front(),r)&&prior.front().sourceKey==r.sourceKey){
+                match[n]=prior.front().rowId;used.insert(match[n]);
+            }
+        }
+        for(size_t n=0;n<incoming.size();++n){
+            const auto& r=incoming[n];
+            if(match[n]){
+                auto it=std::find_if(prior.begin(),prior.end(),[&](const auto& x){return x.rowId==match[n];});
+                if(r.observed<=it->observed)++result.retained;else ++result.merged;
+                MergeFields(*it,r,o.qualification);Save(db,*it);
+            }else{
+                auto identical=std::find_if(prior.begin(),prior.end(),[&](const auto& old){return ExactOffer(old,r);});
+                if(identical!=prior.end()){
+                    MergeFields(*identical,r,o.qualification);Save(db,*identical);++result.retained;
+                }else{
+                    const bool ambiguous=std::any_of(prior.begin(),prior.begin()+static_cast<std::ptrdiff_t>(baseline),[&](const auto& old){
+                        return !used.count(old.rowId)&&Compatible(old,r);
+                    });
+                    const bool collision=std::any_of(prior.begin(),prior.begin()+static_cast<std::ptrdiff_t>(baseline),[&](const auto& old){
+                        return !used.count(old.rowId)&&old.sourceKey==r.sourceKey;
+                    });
+                    if(ambiguous||collision){
+                        // Vendor-wide/location facts and exact endpoint
+                        // associations are independent of ambiguous offer
+                        // economics. Preserve those safe observations.
+                        for(auto& old:prior)if(SamePair(old,r)){
+                            Relationship shared=r;
+                            shared.costs.clear();shared.costsCompleteAt=0;
+                            shared.facts.erase(std::remove_if(shared.facts.begin(),shared.facts.end(),[](const auto& f){
+                                return f.field!=Field::VendorAvailability;
+                            }),shared.facts.end());
+                            shared.observed=old.observed;shared.sourceKey=old.sourceKey;
+                            MergeFields(old,shared,o.qualification);Save(db,old);
+                        }
+                        ++result.conflicts;continue;
+                    }
+                    auto fresh=r;fresh.rowId=0;fresh.rowId=Save(db,fresh);prior.push_back(std::move(fresh));++result.merged;
+                }
+            }
+            accepted=std::max(accepted,r.observed);
+        }
+    }
+    if(accepted)SetAge(db,o.scope,accepted,origin==Origin::Live?observed:0);
+    return result;
+}
+Scope ScopeFor(const Relationship& r){
+    if(r.kind==Kind::Vendor)return {D::Vendors,F::SoldItem,r.object.page,0};
+    if(r.kind==Kind::Container)return {D::Containers,F::Child,r.object.page,0};
+    if(r.kind==Kind::Collection)return {D::Collections,F::Group,r.subject.page,0};
+    throw std::runtime_error("Unqualified Wiki relationship dataset");
+}
+}
+MergeResult Merge(Database::Connection& db,const Observation& o,int64_t observed,Origin origin){
+    Database::Transaction tx(db);auto result=MergeRows(db,o,observed,origin);tx.Commit();return result;
+}
+MergeResult MergePortable(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved){
+    if(&destination==&source||maximumObserved<=0)throw std::invalid_argument("Invalid Wiki merge owners");
+    Database::Transaction input(source,Database::Transaction::Mode::Read);
+    if(source.Scalar("PRAGMA application_id")!=Storage::Rev1::Wiki.applicationId||
+        source.Scalar("PRAGMA user_version")!=Storage::Rev1::Wiki.schemaVersion)
+        throw Database::Error(SQLITE_NOTADB,"Unexpected Wiki merge source identity");
+    Cache::VerifyWikiLayout(source);source.Verify();
+    if(!HasSchema(source)){input.Commit();return {};}
+    Database::Transaction output(destination);
+    if(destination.Scalar("PRAGMA application_id")!=Storage::Rev1::Wiki.applicationId||
+        destination.Scalar("PRAGMA user_version")!=Storage::Rev1::Wiki.schemaVersion||!HasSchema(destination))
+        throw Database::Error(SQLITE_NOTADB,"Unexpected Wiki merge destination identity");
+    Cache::VerifyWikiLayout(destination);
+    MergeResult total;
+    Observation batch;batch.qualification=Qualification::Partial;
+    auto flush=[&]{
+        if(batch.relationships.empty())return;
+        const auto merged=MergeRows(destination,batch,maximumObserved,Origin::Seed);
+        total.merged+=merged.merged;total.retained+=merged.retained;total.conflicts+=merged.conflicts;
+        batch.relationships.clear();
+    };
+    auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,id");
+    while(rows.Step()){
+        auto r=ReadOne(source,rows.Integer(0));
+        if(!r)throw std::runtime_error("Missing staged Wiki relationship");
+        const auto scope=ScopeFor(*r);
+        if(!ValidRelationship(*r,scope,maximumObserved))throw std::runtime_error("Invalid staged Wiki relationship");
+        if(!batch.relationships.empty()){
+            const auto& first=batch.relationships.front();
+            if(r->kind!=first.kind||r->subject.page!=first.subject.page||r->object.page!=first.object.page)flush();
+        }
+        if(batch.relationships.size()>=4096)throw std::runtime_error("Wiki relationship group exceeds merge budget");
+        batch.scope=scope;r->rowId=0;batch.relationships.push_back(std::move(*r));
+    }
+    flush();input.Commit();output.Commit();return total;
+}
+Age ReadAge(Database::Connection& db,const Scope& s){
+    if(!ValidScope(s)||!HasSchema(db))return {};
+    auto q=db.Prepare("SELECT qualified,coverage,attempt FROM wiki_relationship_age WHERE dataset=? AND role=? AND page=?");
+    ScopeBind(q,s);if(!q.Step())return {};
+    return {q.Integer(0),q.Integer(1),q.Integer(2)};
+}
+void RecordAttempt(Database::Connection& db,const Scope& s,int64_t observed){
+    if(ValidScope(s)&&observed>0)SetAge(db,s,0,observed);
+}
+bool AssociateCost(Database::Connection& db,int64_t relationship,const std::string& reference,const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey){
+    if(relationship<=0||!Exact(reference)||!ValidCostType(qualified)||observed<=0||!Exact(sourceKey))return false;
+    auto q=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=? WHERE relationship=? AND reference=? AND mapped_at<? AND (mapped_id IS NULL OR (mapped_type=? AND mapped_id=?))");
+    q.Bind(1,N(qualified.type));q.Bind(2,qualified.id);q.Bind(3,observed);q.Bind(4,sourceKey);q.Bind(5,relationship);
+    q.Bind(6,reference);q.Bind(7,observed);q.Bind(8,N(qualified.type));q.Bind(9,qualified.id);q.Execute();
+    return db.Scalar("SELECT changes()")>0;
+}
+bool AssociateEndpoint(Database::Connection& db,int64_t relationship,bool subject,const std::string& page,
+                       const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey){
+    if(relationship<=0||!Exact(page)||!qualified.Valid()||!qualified.id||observed<=0||!Exact(sourceKey))return false;
+    Database::Transaction tx(db);
+    auto r=ReadOne(db,relationship);
+    if(!r)return false;
+    auto& i=subject?r->subject:r->object;
+    if(i.page!=page||i.type!=qualified.type||(i.id&&*i.id!=qualified.id)||
+        observed<=i.candidateAt||(i.id&&observed<=i.observed))return false;
+    i.id=qualified.id;i.association=Association::Qualified;i.observed=observed;i.associationSource=sourceKey;
+    i.candidates.clear();i.candidateAt=0;i.candidateSource.clear();
+    Save(db,*r);tx.Commit();return true;
+}
+std::vector<Relationship> ByEndpoint(Database::Connection& db,Kind k,bool subject,const ScopeIdentity& i){
+    if(!i.Valid()||k>Kind::AchievementReward||i.type==E::ReferenceContext||!HasSchema(db))return {};
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    const bool page=i.type==E::WikiPage;
+    const char* sql=subject?(page?"SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=?":"SELECT id FROM wiki_relationship WHERE kind=? AND subject_type=? AND subject_id=?"):
+        (page?"SELECT id FROM wiki_relationship WHERE kind=? AND object_page=?":"SELECT id FROM wiki_relationship WHERE kind=? AND object_type=? AND object_id=?");
+    auto q=db.Prepare(sql);q.Bind(1,N(k));
+    if(page)q.Bind(2,i.text);else{q.Bind(2,N(i.type));q.Bind(3,i.id);}
+    auto out=Results(db,q);tx.Commit();return out;
+}
+std::vector<Relationship> ByCost(Database::Connection& db,const ScopeIdentity& i){
+    if(!ValidCostType(i)||!HasSchema(db))return {};
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    auto q=db.Prepare("SELECT DISTINCT relationship FROM wiki_relationship_cost WHERE mapped_type=? AND mapped_id=?");
+    q.Bind(1,N(i.type));q.Bind(2,i.id);auto out=Results(db,q);tx.Commit();return out;
+}
+std::vector<Relationship> ByCostReference(Database::Connection& db,const std::string& reference){
+    if(!Exact(reference)||!HasSchema(db))return {};
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    auto q=db.Prepare("SELECT relationship FROM wiki_relationship_cost WHERE reference=?");
+    q.Bind(1,reference);auto out=Results(db,q);tx.Commit();return out;
+}
+Availability ReadAvailability(const Relationship& r,Field f){
+    if(f!=Field::Availability&&f!=Field::VendorAvailability)return Availability::Unknown;
+    auto v=Get(r,f);if(v){if(v->value=="Current")return Availability::Current;if(v->value=="Historical")return Availability::Historical;}
+    return Availability::Unknown;
+}
+Selection ReadSelection(const Relationship& r){
+    auto v=Get(r,Field::Selection);return v&&v->value=="Choice"?Selection::Choice:Selection::Unknown;
+}
+}

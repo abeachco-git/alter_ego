@@ -130,6 +130,8 @@ inline DatabaseDiagnostic InspectDatabase(const std::filesystem::path& path,int 
             datasets.push_back({"Wiki special event source",db.Scalar("SELECT count(*) FROM wiki_special_event WHERE success>0"),
                 db.Scalar("SELECT COALESCE(MAX(success),0) FROM wiki_special_event")});
             datasets.push_back({"Wiki acquisition metadata",db.Scalar("SELECT count(*) FROM wiki_skin_metadata"),0});
+            if(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'"))
+                datasets.push_back({"Wiki reference relationships",db.Scalar("SELECT count(*) FROM wiki_relationship"),0});
         }
         if(identity==Rev1::AccountsApplicationId){
             datasets.push_back({"Pending credential updates",db.Scalar("SELECT count(*) FROM credential_link_pending"),0});

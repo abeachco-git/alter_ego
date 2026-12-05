@@ -8,7 +8,7 @@ import threading
 import unittest
 from classify_seed_dependencies import (classify, classify_and_verify_seed, configure_cmake, dependency_paths, seed_graph,
                                         PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES, RUNTIME_ONLY_SEED_INPUTS,
-                                        RUNTIME_ASSET_CANDIDATES,
+                                        RUNTIME_ASSET_CANDIDATES, WIKI_PORTABLE_INPUTS,
                                         verify_seed_closure)
 
 
@@ -517,6 +517,14 @@ int wiki_fixture(){return 0;}
             raise ValueError('fixture unavailable')
         with self.assertRaisesRegex(ValueError, 'fixture unavailable'):
             classify_and_verify_seed(self.root, self.base, head, jobs=2, graph=missing)
+
+    def test_wiki_portable_partition(self):
+        verify_seed_closure(WIKI_PORTABLE_INPUTS, 'wiki')
+        with self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+            verify_seed_closure(WIKI_PORTABLE_INPUTS, 'anet')
+        for path in ('src/WikiCacheOwner.cpp', 'src/WikiCacheSchema.h', 'src/WikiEventStore.cpp', 'src/CacheDatabase.cpp'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+                verify_seed_closure({path}, 'wiki')
 
     def test_runtime_policy_and_presentation_excluded(self):
         for path in RUNTIME_ONLY_SEED_INPUTS:

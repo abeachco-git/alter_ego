@@ -83,13 +83,18 @@ PRIVATE_DATABASE_INPUTS = {
 # Runtime-only policy, projection and presentation headers must not leak into
 # either actual seed configuration. Shared item/timing/definition primitives
 # remain legitimate compiler dependencies.
+WIKI_PORTABLE_INPUTS = {
+    'src/WikiCacheSchema.cpp', 'src/WikiDatabase.h', 'src/WikiEventSchema.h',
+    'src/WikiEventSchema.cpp', 'src/WikiReferenceStore.h', 'src/WikiReferenceStore.cpp',
+    'src/WikiReferenceParser.cpp', 'src/WikiEventInterpreter.cpp',
+}
 RUNTIME_ONLY_SEED_INPUTS = {
     'src/RefreshPolicy.h', 'src/RefreshEngine.h', 'src/NativeInventoryCore.h',
     'src/PrivateObservationCore.h', 'src/TooltipCore.h', 'src/SkinSearchCore.h',
     'src/ApiActivity.h', 'src/BackgroundWorkers.h',
-    'src/WikiCacheSchema.h', 'src/WikiCacheSchema.cpp', 'src/WikiMetadataCache.h',
-    'src/WikiEventStore.h', 'src/WikiEventStore.cpp', 'src/WikiEventInterpreter.cpp',
-}
+    'src/WikiCacheSchema.h', 'src/WikiCacheOwner.cpp', 'src/WikiMetadataCache.h',
+    'src/WikiEventStore.h', 'src/WikiEventStore.cpp',
+} | WIKI_PORTABLE_INPUTS
 
 def run(args, cwd):
     return subprocess.check_output(args, cwd=cwd, stderr=subprocess.PIPE)
@@ -394,7 +399,7 @@ def verify_seed_closure(deps, source='anet'):
     opposite = 'wiki' if source == 'anet' else 'anet'
     # Wiki persistence and source qualification stay outside the ArenaNet
     # closure. Package C can move canonical Wiki codecs to a portable target.
-    wiki_seed_allowed = {'src/WikiCacheSchema.cpp', 'src/WikiCacheSchema.h', 'src/WikiEventInterpreter.cpp'}
+    wiki_seed_allowed = WIKI_PORTABLE_INPUTS
     runtime_only = RUNTIME_ONLY_SEED_INPUTS if source == 'anet' else RUNTIME_ONLY_SEED_INPUTS - wiki_seed_allowed
     forbidden = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES | runtime_only |
                  SEED_SOURCE_TARGETS[opposite] | {SEED_SOURCE_BUILD_MODULES[opposite]})
