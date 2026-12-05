@@ -144,7 +144,7 @@ Corrected runtime commit `74008308a14ec3daef108daed8b3ce2c452197bf` resolves all
 
 
 
-### Package C2c — existing consumers (verification in progress)
+### Package C2c — existing consumers (verified DLL delivery; lead audit pending)
 
 Accepted C2b handoff `1d153e38e5c8d91a00fb35e8dd5a75bdb7f8f0f7`. Event discovery and classification are separate; independent destination ages and prior qualified geography are preserved. Normalized raid and fractal snapshots and per-fact supplementary Vault storage use the exact Wiki owner, bounded source pages, source revisions, and durable retry tracking. New conflicting source facts suppress unsupported forecasts without losing the last coherent table. Current ArenaNet membership and exact contextual objective identities retain authority; current views consume immutable snapshots, and manual authorization expires with the initiating visit. No ordinary render I/O.
 
@@ -152,6 +152,10 @@ Existing compiled fallback coverage remains: 27 event phases/destinations, raid 
 
 - `881b766c`: [Windows](https://github.com/abeachco-git/alter_ego/actions/runs/47578752202), seed and dependency workflows succeeded.
 - `2c664ebc`: native gates passed; Windows link failed on MinGW TLS initialization. Corrected `53fe0230`: [Windows](https://github.com/abeachco-git/alter_ego/actions/runs/47580225355), seed and dependency workflows succeeded. No waived checks.
-- `8dc926ba`: bounded consumer runtime integrated; [exact-commit Windows workflow](https://github.com/abeachco-git/alter_ego/actions/runs/47582356927).
+- `8dc926ba`: bounded consumer runtime integrated; [exact-commit Windows #1317](https://github.com/abeachco-git/alter_ego/actions/runs/47582356927), seed and dependency workflows succeeded. Final fallback and startup consolidation runtime commit `339866bdaf235e8474acdbeb55daf1b951e3b4f3` supersedes this checkpoint.
 
-Outstanding gates: final exact-commit CI and independent DLL retrieval; live Nexus acceptance is not established by offline fixtures. Current raw day-of-year dependency revision and changed index/cycle semantics remain explicit source promotion gates; no production source qualification claimed. No C3/D, production publication, main merge or bulk acquisition.
+- Final exact-commit [Windows #1318, attempt 1](https://github.com/abeachco-git/alter_ego/actions/runs/47582797338): 46/46 native cases, ASan/UBSan, SQLite benchmark, UCRT compilation, embedded assets/version, binary and distribution verification passed. [Seed #386](https://github.com/abeachco-git/alter_ego/actions/runs/47582797697) and [dependency #1224](https://github.com/abeachco-git/alter_ego/actions/runs/47582797364) passed.
+- Independent retrieval [artifact 15959386361](https://github.com/abeachco-git/alter_ego/actions/runs/47582797338/artifacts/15959386361): archive 5,926,961 bytes, SHA-256 `901efa683b87afe177a4c2f586bb4b2bedf64ac68dbc2022fb1ebb38b4456920`, matched GitHub. Actual DLL 9,041,408 bytes, SHA-256 `9640289a158d69c364b69cffa50fec31f4b1e5bc412fec7aa87716f3c832dba6`; PE32+ x64 DLL, UCRT import without MSVCRT, GetAddonDef export, fixed/string version 1.1.2.1318 and exact commit/run/attempt verified independently. LICENSE and THIRD_PARTY_NOTICES match exact repository Git blobs. Repackaged actual binary and notices for owner delivery.
+- Native synthetic relationship benchmark: 225,280-byte schema baseline, 684,032-byte populated DB, 458,752-byte delta for 500 offers/1,000 costs; write 135.113 ms, 500 indexed lookups 60.789 ms, two 500-row reverse queries 79.491 ms, repeat merge 205.431 ms. This is the existing synthetic persistence workload, not a production consumer/render benchmark.
+
+Lead audit pending; roadmap remains open until reviewed. Exact raw day-of-year dependency revision and changed index/cycle semantics are unresolved source promotion gates: no changed live coherent schedule is admitted without qualification. Existing fallback remains and newer contradictory facts suppress unsupported forecasts. Live Windows/Nexus acceptance not performed. No C3/D, production publication, main merge or bulk acquisition.
