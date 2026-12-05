@@ -83,8 +83,12 @@ private:
         uint32_t id;
         std::string key,iconUrl;
         bool offline=false;
+        bool priority=false;
+        uint64_t order=0;
     };
     static std::vector<QueuedRequest> s_RequestQueue,s_RemoteQueue;
+    static uint64_t s_AdmissionOrder;
+    static unsigned s_LocalUrgent,s_RemoteUrgent;
 
     // Background download thread
     static std::thread s_DownloadThread,s_LocalThread;

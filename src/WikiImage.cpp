@@ -714,25 +714,36 @@ namespace Skinventory {
 
     void WikiImage::Tick() {
         if(!s_API)return;
-        std::vector<ReadyPreview> ready;
-        std::vector<std::pair<std::string,std::string>> currencies;
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            ready=AlterEgo::ArtworkScheduling::Take(s_readyQueue,AlterEgo::ArtworkScheduling::PreviewFrame);
-            currencies=AlterEgo::ArtworkScheduling::Take(s_currencyReadyQueue,AlterEgo::ArtworkScheduling::CurrencyFrame);
-        }
-        for(const auto& entry:ready){
-            try{if(LoadFromDisk(entry.id,entry.revision,entry.path))continue;}catch(...){}
+        namespace S=AlterEgo::ArtworkScheduling;
+        const auto now=[]{return std::chrono::steady_clock::now();};
+        const auto stop=[]{return s_stopWorker.load();};
+        S::PublishFrame(s_readyQueue,s_mutex,S::PreviewFrame,S::WikiFrameTime,stop,[](const auto& entry){
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                if(LocalRevision(entry.id)!=entry.revision)return;
+                const auto loaded=s_imageCache.find(entry.id);
+                if((loaded!=s_imageCache.end()&&loaded->second&&loaded->second->Resource&&
+                    s_textureRevision[entry.id]==entry.revision)||s_texturePending.count(entry.id))return;
+            }
+            try{if(LoadFromDisk(entry.id,entry.revision,entry.path))return;}catch(...){}
             std::lock_guard<std::mutex> lock(s_mutex);
             s_imageErrors[entry.id]="Cached preview could not be loaded";
-        }
-        for(const auto& [key,path]:currencies){
+        },now);
+        S::PublishFrame(s_currencyReadyQueue,s_mutex,S::CurrencyFrame,S::WikiFrameTime,stop,[](const auto& entry){
+            const auto& [key,path]=entry;
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                const auto loaded=s_currencyIcons.find(key);
+                if((loaded!=s_currencyIcons.end()&&loaded->second&&loaded->second->Resource)||
+                    (s_currencyTexturePending.count(key)&&!AlterEgo::ArtworkScheduling::PendingExpired<std::chrono::steady_clock>(
+                        s_currencyTexturePending.at(key),std::chrono::steady_clock::now())))return;
+            }
             Texture_t* tex=nullptr;
             try{tex=s_API->Textures_GetOrCreateFromFile(CurrencyIconTexId(key).c_str(),path.c_str());}catch(...){}
             std::lock_guard<std::mutex> lock(s_mutex);
             if(tex&&tex->Resource){s_currencyIcons[key]=tex;s_currencyTexturePending.erase(key);}
             else s_currencyTexturePending[key]=std::chrono::steady_clock::now();
-        }
+        },now);
     }
 
     // URL-encode a string for use in wiki API queries
@@ -984,17 +995,19 @@ namespace Skinventory {
                 eligible=AlterEgo::WikiFreshness::CurrencyArtworkDue(false,false,stamp(s_currencyAttempts,key),stamp(s_currencyFailedPersistent,key),nowTs);
             }
             if(expired)PersistCurrencyFailure(key,0);
-            if(eligible){
-                toFetch.push_back(key);
-                std::lock_guard<std::mutex> lock(s_mutex);s_currencyAttempts[key]=nowTs;
-            }
+            if(eligible)toFetch.push_back(key);
         }
         return toFetch;
     }
 
-    void WikiImage::FetchCurrencyIcons(const std::vector<std::string>& toFetch) {
-        if(s_stopWorker||toFetch.empty()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
+    void WikiImage::FetchCurrencyIcons(const std::vector<std::string>& keyList) {
+        if(s_stopWorker||keyList.empty()||!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog))return;
+        // A file may have appeared while waiting behind another HTTP request.
+        // Recheck locally and start the session attempt only at remote admission.
+        const auto toFetch=QualifyCurrencyIcons(keyList);
+        if(s_stopWorker||toFetch.empty())return;
         const auto nowTs=static_cast<int64_t>(std::time(nullptr));
+        {std::lock_guard<std::mutex> lock(s_mutex);for(const auto& key:toFetch)s_currencyAttempts[key]=nowTs;}
         const auto cache=AlterEgo::Storage::Paths(AlterEgo::GW2API::GetDataDirectory()).CacheDirectory();
 
         // Phase 2: batched URL resolution (up to 50 titles per wiki API call).

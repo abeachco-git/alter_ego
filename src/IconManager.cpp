@@ -29,6 +29,8 @@ std::unordered_map<std::string,std::chrono::steady_clock::time_point> IconManage
 std::mutex IconManager::s_IndexMutex;
 std::unordered_map<uint32_t,std::pair<std::string,std::string>> IconManager::s_KeyMemo;
 std::vector<IconManager::QueuedRequest> IconManager::s_RequestQueue,IconManager::s_RemoteQueue;
+uint64_t IconManager::s_AdmissionOrder=0;
+unsigned IconManager::s_LocalUrgent=0,IconManager::s_RemoteUrgent=0;
 std::string IconManager::s_IconsDir;
 std::thread IconManager::s_DownloadThread,IconManager::s_LocalThread;
 std::condition_variable IconManager::s_QueueCV;
@@ -111,6 +113,7 @@ void IconManager::Shutdown() {
     s_LoadingIcons.clear();
     s_ReadyQueue.clear();
     s_RequestQueue.clear();s_RemoteQueue.clear();s_TexturePending.clear();
+    s_AdmissionOrder=0;s_LocalUrgent=s_RemoteUrgent=0;
     s_FailedIcons.clear();
     s_Index={};
     s_KeyMemo.clear();
@@ -269,15 +272,15 @@ bool IconManager::LoadIconFromDisk(const std::string& key,const std::string& pat
 }
 void IconManager::Tick(){
     if(!s_API)return;
-    std::vector<std::pair<std::string,std::string>> ready;
-    {std::lock_guard<std::mutex> lock(s_Mutex);ready=ArtworkScheduling::Take(s_ReadyQueue,ArtworkScheduling::IconFrame);}
-    for(const auto& [key,path]:ready){
-        {std::lock_guard<std::mutex> lock(s_Mutex);if(s_IconCache.count(key)||s_TexturePending.count(key))continue;}
-        try{if(LoadIconFromDisk(key,path))continue;}catch(...){}
+    ArtworkScheduling::PublishFrame(s_ReadyQueue,s_Mutex,ArtworkScheduling::IconFrame,ArtworkScheduling::IconFrameTime,
+        []{return s_StopWorker.load();},[](const auto& entry){
+        const auto& [key,path]=entry;
+        {std::lock_guard<std::mutex> lock(s_Mutex);if(s_IconCache.count(key)||s_TexturePending.count(key))return;}
+        try{if(LoadIconFromDisk(key,path))return;}catch(...){}
         std::lock_guard<std::mutex> lock(s_Mutex);
         s_LoadingIcons.erase(key);s_FailedIcons[key]=std::chrono::steady_clock::now();
         s_DiskCheckedMissing[key]=std::chrono::steady_clock::now();
-    }
+    },[]{return std::chrono::steady_clock::now();});
 }
 Texture_t* IconManager::GetByKey(const std::string& key,uint32_t embeddedId){
     if(!s_API||key.empty())return nullptr;
@@ -344,6 +347,7 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
             for(auto* queue:{&s_RequestQueue,&s_RemoteQueue}){
                 if(ArtworkScheduling::Promote(*queue,[&](const auto& r){return r.key==key;},[&](auto& req){
                     if(!url.empty()){req.offline=false;if(req.iconUrl.empty()&&canNetwork)req.iconUrl=url;}
+                    req.priority=req.priority||priority;
                 },priority))break;
             }
             return;
@@ -359,7 +363,7 @@ void IconManager::RequestKey(uint32_t id,const std::string& key,const std::strin
         if(hostCooling||(localCooling&&(!canNetwork||remoteCooling)))return;
         try{
             s_LoadingIcons[key]=true;
-            QueuedRequest req{id,key,canNetwork?url:std::string{},url.empty()};
+            QueuedRequest req{id,key,canNetwork?url:std::string{},url.empty(),priority,++s_AdmissionOrder};
             if(priority)s_RequestQueue.insert(s_RequestQueue.begin(),std::move(req));
             else s_RequestQueue.push_back(std::move(req));
         }catch(...){s_LoadingIcons.erase(key);return;}
@@ -372,7 +376,7 @@ void IconManager::ProcessRequestQueue(bool remote){
         std::lock_guard<std::mutex> lock(s_Mutex);
         auto& queue=remote?s_RemoteQueue:s_RequestQueue;
         if(queue.empty()||s_StopWorker)return;
-        request=std::move(queue.front());queue.erase(queue.begin());
+        request=ArtworkScheduling::PopFair(queue,remote?s_RemoteUrgent:s_LocalUrgent);
     }
     const auto& key=request.key;
     try{
@@ -471,7 +475,9 @@ void IconManager::ProcessRequestQueue(bool remote){
         std::lock_guard<std::mutex> lock(s_Mutex);s_LoadingIcons.erase(key);return;
     }
     if(!remote){
-        {std::lock_guard<std::mutex> lock(s_Mutex);if(s_StopWorker){s_LoadingIcons.erase(key);return;}s_RemoteQueue.push_back(std::move(request));}
+        {std::lock_guard<std::mutex> lock(s_Mutex);if(s_StopWorker){s_LoadingIcons.erase(key);return;}
+            if(request.priority)s_RemoteQueue.insert(s_RemoteQueue.begin(),std::move(request));
+            else s_RemoteQueue.push_back(std::move(request));}
         s_QueueCV.notify_all();return;
     }
     auto result=DownloadResult::LocalFailure;

@@ -84,10 +84,12 @@ int case_artwork_pipeline(int,char**){
         assert(!remoteComplete&&ready.size()==n&&localChecks==n&&writes==0);
         std::unordered_set<std::string> loaded;
         std::size_t frames=0;
+        std::mutex frameMutex;
+        const auto frameClock=Clock::now();
         while(!ready.empty()){
-            auto frame=S::Take(ready,S::IconFrame);
-            assert(frame.size()<=S::IconFrame);++frames;
-            loaded.insert(frame.begin(),frame.end());
+            const auto frame=S::PublishFrame(ready,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
+                [&](const auto& key){loaded.insert(key);},[&]{return frameClock;});
+            assert(frame<=S::IconFrame&&frame>0);++frames;
         }
         assert(frames==(n+S::IconFrame-1)/S::IconFrame);
         start=Clock::now();
@@ -105,6 +107,17 @@ int case_artwork_pipeline(int,char**){
     assert(S::Promote(requests,[](int x){return x==3;},[&](int&){++upgrades;},true));
     assert((requests==std::vector<int>{3,1,2})&&upgrades==1);
     assert(!S::Promote(requests,[](int x){return x==4;},[](int&){},true));
+    struct Queued{uint64_t order;bool priority;};
+    std::vector<Queued> urgent{{1,false}};
+    for(uint64_t id=2;id<12;++id)urgent.insert(urgent.begin(),{id,true});
+    unsigned streak=0;
+    for(unsigned n=0;n<S::UrgentBurst;++n)assert(S::PopFair(urgent,streak).priority);
+    assert(S::PopFair(urgent,streak).order==1);
+    std::vector<int> burst(100,1);std::mutex frameMutex;
+    auto fakeNow=Clock::now();unsigned calls=0;
+    const auto published=S::PublishFrame(burst,frameMutex,S::IconFrame,S::IconFrameTime,[]{return false;},
+        [&](int){++calls;fakeNow+=milliseconds(1);},[&]{return fakeNow;});
+    assert(published==2&&calls==2&&burst.size()==98);
     FakeWait wait;int lock=0;
     assert(S::WaitRemote(wait,lock,S::IconDelay,[]{return false;})&&wait.delay==milliseconds(100));
     assert(S::WaitRemote(wait,lock,S::WikiDelay,[]{return false;})&&wait.delay==milliseconds(500));

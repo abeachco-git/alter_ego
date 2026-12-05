@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <iterator>
 #include <mutex>
+#include <optional>
+#include <utility>
 #include <vector>
 namespace AlterEgo::ArtworkScheduling {
 // Local work is never paced by remote transport. Each owner has a single
@@ -12,6 +14,38 @@ inline constexpr std::size_t LocalBatch=64,IconFrame=16,PreviewFrame=4,CurrencyF
 inline constexpr auto IconDelay=std::chrono::milliseconds(100);
 inline constexpr auto WikiDelay=std::chrono::milliseconds(500);
 inline constexpr auto HostPending=std::chrono::seconds(15);
+inline constexpr auto IconFrameTime=std::chrono::milliseconds(2);
+inline constexpr auto WikiFrameTime=std::chrono::milliseconds(1);
+inline constexpr unsigned UrgentBurst=8;
+// Urgent work normally leads. After a bounded urgent burst admit the oldest
+// queued request so continuously visible work cannot indefinitely starve it.
+template<class T> T PopFair(std::vector<T>& queue,unsigned& urgent){
+    auto next=queue.begin();
+    if(urgent>=UrgentBurst){
+        next=std::min_element(queue.begin(),queue.end(),[](const auto& a,const auto& b){return a.order<b.order;});
+        urgent=0;
+    }else if(next->priority)++urgent;
+    else urgent=0;
+    T item=std::move(*next);queue.erase(next);return item;
+}
+// Time is checked between host calls; one host call cannot be interrupted.
+// The count cap still applies when host calls complete very quickly.
+template<class T,class Mutex,class Stop,class Publish,class Now>
+std::size_t PublishFrame(std::vector<T>& queue,Mutex& mutex,std::size_t limit,
+    std::chrono::milliseconds budget,Stop stop,Publish publish,Now now){
+    const auto start=now();
+    std::size_t count=0;
+    while(count<limit&&!stop()&&(count==0||now()-start<budget)){
+        std::optional<T> entry;
+        {
+            std::lock_guard<Mutex> lock(mutex);
+            if(queue.empty())break;
+            entry.emplace(std::move(queue.front()));queue.erase(queue.begin());
+        }
+        publish(*entry);++count;
+    }
+    return count;
+}
 // Caller holds its queue lock. Preserve visible-request promotion without
 // duplicating the queued request or losing its updated source metadata.
 template<class T,class Match,class Update> bool Promote(std::vector<T>& queue,Match match,Update update,bool priority){
