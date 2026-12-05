@@ -1,9 +1,21 @@
 #include "anet_seed_refresh.h"
 #include "seed_refresh_evidence.h"
+#include "anet_seed_difference.h"
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 namespace AlterEgo::PublicSeed {
 namespace {
 constexpr auto owner=Storage::Rev1::ArenaNet;
+void ReportPeakRss(SeedDifferenceReport& report,const char* key){
+#ifdef __linux__
+    rusage usage{};
+    if(getrusage(RUSAGE_SELF,&usage)==0)report.data[key]=usage.ru_maxrss;
+#else
+    (void)report;(void)key;
+#endif
+}
 
 Json Rows(Database::Connection& db,const char* sql){
     auto rows=db.Prepare(sql);
@@ -222,19 +234,31 @@ void VerifyArenaNetSeed(const fs::path& db,const fs::path& manifest,const Admiss
     RequireSeed(DigestFile(db,bytes,MaxSeedDatabaseBytes,cancel)==expected,"Refresh candidate changed during verification");
 }
 
-bool ReconcileArenaNetSeed(const fs::path& prior,const fs::path& observed,const fs::path& output,const SeedCancellation& cancel){
+bool ReconcileArenaNetSeed(const fs::path& prior,const fs::path& observed,const fs::path& output,const SeedCancellation& cancel,SeedDifferenceReport* difference){
     return StageSeedOutputIfChanged(output,[&](const fs::path& stage){
         const auto baseline=prior/owner.filename,scan=observed/owner.filename,target=stage/owner.filename;
         const auto priorManifest=ReadCandidateManifest(prior/"manifest.json");
         const auto observation=ReadCandidateManifest(observed/"manifest.json");
         RequireSeed(observation.at("scope")==FullSeedScope,"Refresh requires one Full acquisition");
         VerifyCandidateFile(scan,observed/"manifest.json",{false,{},cancel});
+        if(difference)TrySeedReport(*difference,[&]{
+            difference->Coverage(SummarizeArenaNetSourceCoverage(observation.at("coverage")));
+            difference->data["observations_sha256"]=observation.at("observations_sha256");
+            difference->data["observation_database_sha256"]=observation.at("sha256");
+        });
         const auto before=DurableEvidence(baseline,false,cancel);
         fs::copy_file(baseline,target);
         Json after;
         {
             Database::Connection db(target.u8string(),Database::Connection::OpenMode::Existing);
             const auto imported=ImportSeedRefreshObservations(db,scan,cancel);
+            if(difference)TrySeedReport(*difference,[&]{
+                Json counts=Json::object();
+                for(const auto& [key,result]:imported)counts[key]={{"supported",result.supported},
+                    {"failed",result.failed},{"inserted",result.inserted},{"updated",result.updated},
+                    {"retained",result.retained},{"rejected",result.rejected}};
+                difference->data["merge_diagnostics"]=std::move(counts);
+            });
             RequireImportQualified(imported);
             Attach(db,baseline,"ATTACH DATABASE ? AS prior");
             Attach(db,scan,"ATTACH DATABASE ? AS scan");
@@ -255,6 +279,17 @@ bool ReconcileArenaNetSeed(const fs::path& prior,const fs::path& observed,const 
                 reconcile.Commit();
             }
             after=DurableEvidence(db,false,cancel);
+            if(difference)TrySeedReport(*difference,[&]{
+                const auto started=std::chrono::steady_clock::now();
+                ReportPeakRss(*difference,"process_peak_rss_kib_before");
+                ArenaNetDifference::CompareCatalogs(db,*difference,cancel);
+                ReportPeakRss(*difference,"process_peak_rss_kib_after");
+                difference->data["historical_comparison"]=true;
+                difference->data["comparison_ms"]=std::chrono::duration<double,std::milli>(
+                    std::chrono::steady_clock::now()-started).count();
+                std::cerr<<"Seed comparison: "<<difference->data.at("comparison_ms")<<" ms\n";
+            });
+            cancel.Checkpoint();
             db.Exec("DETACH DATABASE scan; DETACH DATABASE prior");
             if(before==after){
                 std::cerr<<"No newer qualified ArenaNet evidence; preserve the current publication\n";

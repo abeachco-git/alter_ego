@@ -3,6 +3,7 @@
 // acquisition, projection and persistence primitives. No player databases.
 #include "../src/PublicSeedBootstrap.h"
 #include "seed_candidate_stage.h"
+#include "seed_difference_report.h"
 #include <fstream>
 #include <iostream>
 namespace AlterEgo::PublicSeed {
@@ -265,14 +266,37 @@ inline void DeriveStandardSeed(const fs::path& full,const fs::path& output){
         WriteVerifiedSeedManifest(stage,std::move(m));
     });
 }
+// Attach profile digests only after both native verifiers have passed.
+inline void RecordArenaNetReportProfiles(SeedDifferenceReport& report,const fs::path& pair){
+    const auto full=ReadCandidateManifest(pair/"full"/"manifest.json");
+    const auto standard=ReadCandidateManifest(pair/"standard"/"manifest.json");
+    report.data["candidate_sha256"]=full.at("sha256");
+    report.data["profiles"]={{"full",full.at("sha256")},{"standard",standard.at("sha256")}};
+    report.data["standard_excluded"]=AdditionalCatalog::Datasets;
+}
 template<class Generate>
 void BuildSeedPair(const fs::path& output,Generate generate){
-    StageSeedOutput(output,[&](const fs::path& stage){
-        BuildCandidate(stage/"full",generate);
-        DeriveStandardSeed(stage/"full",stage/"standard");
-        const auto filename=Storage::Rev1::ArenaNet.filename;
-        std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/filename)
-            <<", standard "<<fs::file_size(stage/"standard"/filename)<<"\n";
+    SeedDifferenceReport report(Storage::Rev1::ArenaNet);
+    try{
+        StageSeedOutput(output,[&](const fs::path& stage){
+            BuildCandidate(stage/"full",generate);
+            DeriveStandardSeed(stage/"full",stage/"standard");
+            const auto filename=Storage::Rev1::ArenaNet.filename;
+            std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/filename)
+                <<", standard "<<fs::file_size(stage/"standard"/filename)<<"\n";
+        });
+    }catch(...){
+        report.Failed("initial_generation");
+        WriteSeedDifferenceReport(output,report);
+        throw;
+    }
+    TrySeedReport(report,[&]{
+        const auto full=ReadCandidateManifest(output/"full"/"manifest.json");
+        report.Coverage(SummarizeArenaNetSourceCoverage(full.at("coverage")));
+        report.data["observations_sha256"]=full.at("observations_sha256");
+        RecordArenaNetReportProfiles(report,output);
     });
+    report.data["outcome"]="candidate";
+    WriteSeedDifferenceReport(output,report);
 }
 }

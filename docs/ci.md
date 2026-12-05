@@ -42,6 +42,8 @@ The optional paired UCRT decomposition probe compares an explicit ancestor commi
 
 The host selector configures ArenaNet independently through `cmake/ArenaNetSeedTargets.cmake`. The classifier's `--seed-source` selects the compiler and CMake closures for the workload. A disposable Git/CMake fixture exercises both ArenaNet and Wiki inputs in offline and HTTP modes and reverse runtime isolation. Package C supplies the actual Wiki targets and their independent workflow. Unknown inputs, graph failures and explicit verification remain conservative.
 
+The optional maintainer difference report is uploaded separately for each attempted generator run (14-day artifact retention, including no-candidate outcomes). Report artifact upload/download failure is non-fatal; only an owner/profile-digest-bound report for an already committed generation may be published. Older reports for that owner are pruned after successful served-byte verification of the new report. Existing seed/archive verification is not a report-dependent gate. See [difference reporting](public-seed.md#maintainer-refresh-and-difference-diagnostics).
+
 Only a qualified, changed seed reaches publication. The normal ArenaNet run uses the last committed Full ZIP and its durable verification manifest. Explicit `initialize_rev1` dispatch accompanies approved first-generation acquisition. Recovery can restore interrupted asset swaps even when a later run produces no new candidate. The publisher rechecks the baseline generation before changing the active assets and verifies the actual downloaded ZIPs and manifests before committing the release generation. Routine pushes use offline fixtures and never activate a live scan.
 
 ## Bounded CI scheduling

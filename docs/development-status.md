@@ -26,6 +26,10 @@ Verified implementation [`28438e0`](https://github.com/abeachco-git/alter_ego/co
 
 Independently retrieved [artifact 15946724011](https://github.com/abeachco-git/alter_ego/actions/runs/47554829740/artifacts/15946724011). ZIP size 5802581 bytes and SHA-256 `c496c2186589d45dbe090280ad08b9f30e0780ba0b7d64896ed36c1f795e84c9`. The extracted DLL is 8833536 bytes, SHA-256 `0b0430adc9a3919a6a2ecf52a3d8ebea7c0ea2ffa950bc076e91f34644e34a1b`, PE32+ x64/UCRT, with the `GetAddonDef` export and exact version 1.1.2.1302, attempt 1, run 47554829740 and implementation commit. All 104 fixed icons and both notices matched the source. The verified DLL and notices were delivered together. The independent lead audit is the gate before Package C. Live Nexus acceptance and production distribution qualification remain open.
 
+### Package B corrective follow-up (B8)
+
+Owner narrowed reporting to substantive additions, modifications and removals (ID, name, changed field names), aggregate source/retention/reverification counts, and latest published report per owner. The [maintainer report contract](public-seed.md#maintainer-refresh-and-difference-diagnostics) describes host-only comparison and optional publication; the existing archive and client contracts remain unchanged. Implementation verification is pending: run exact-commit native seed regression and dependency isolation, inspect actual synthetic report measurements, and independently audit before C. No production acquisition, release or branch synchronization is authorized for B8.
+
 ## Current experimental baseline — 2026-12-05
 
 - Active development: `experiment/composable-loadouts`; main contains the previously integrated code; subsequent experimental work has not been merged. Owner approves merges and explicit publication, not automatic releases.

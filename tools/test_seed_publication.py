@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import json
+import shutil
 from seed_publication_verify import baseline_assets
 
 PUBLISHER = Path(__file__).with_name('publish_seed_release.sh')
@@ -125,6 +127,82 @@ delete_asset() {
         self.assertEqual(baseline_assets(release, prefix='wiki-seed', profiles=('reference',), primary='reference'),
                          ('321-1', archive, proof))
 
+    @unittest.skipUnless(shutil.which('jq'), 'publisher requires jq')
+    def test_optional_difference_report_is_bound_to_committed_generation(self):
+        script = publisher_shell()
+        begin = script.index('publish_difference_report() {')
+        end = script.index('\nfor profile in "', begin)
+        function = script[begin:end]
+        fake = '''
+set -euo pipefail
+cd "$1"
+asset_prefix=public-seed
+suffix=123-1
+profile_names=(full standard)
+tag=public-seed-v1
+GITHUB_REPOSITORY=fixture/repo
+AE_SEED_VERIFIER=./contract
+AE_DIFFERENCE_REPORT=report.json
+assets() { cat assets.txt; }
+committed() { cat body.txt; }
+upload_asset() {
+    [[ ! -f fail-upload ]] || return 1
+    printf '%s\\t3\\n' "$2" >> assets.txt
+    printf '3\\n'
+}
+delete_asset() {
+    awk -F '\\t' -v id="$1" '$2!=id' assets.txt > next.txt
+    mv next.txt assets.txt
+}
+curl() {
+    while [[ $# -gt 0 ]]; do
+        if [[ "$1" == "-o" ]]; then
+            if [[ -f fail-download ]]; then printf 'wrong' > "$2"; else cp report.json "$2"; fi
+            return 0
+        fi
+        shift
+    done
+    return 1
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            contract = root / 'contract'
+            contract.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"database":"public_anet.db"}\'\n')
+            contract.chmod(0o755)
+            for profile in ('full', 'standard'):
+                dest = root / 'verified-manifests' / profile
+                dest.mkdir(parents=True)
+                (dest / 'manifest.json').write_text(json.dumps({'sha256': profile}))
+            registry = root / 'assets.txt'
+            old = 'public-seed-difference-122-1.json\t1\npublic-seed-full.zip\t2\n'
+            report = {'format': 1, 'owner': 'public_anet.db', 'outcome': 'candidate',
+                      'profiles': {'full': 'full', 'standard': 'standard'}}
+            def invoke(body, data, failure=None):
+                registry.write_text(old)
+                (root / 'body.txt').write_text(body)
+                (root / 'report.json').write_text(json.dumps(data))
+                for flag in ('fail-upload', 'fail-download'):
+                    (root / flag).unlink(missing_ok=True)
+                if failure:
+                    (root / failure).touch()
+                result = subprocess.run(['bash', '-s', '--', str(root)],
+                    input=fake + function + '\npublish_difference_report\n', text=True,
+                    capture_output=True, timeout=10)
+                return result.returncode, registry.read_text()
+            for body, data, failure in (
+                ('Seed generation: 122-1.', report, None),
+                ('Seed generation: 123-1.', dict(report, outcome='failed'), None),
+                ('Seed generation: 123-1.', dict(report, profiles={'full': 'wrong'}), None),
+                ('Seed generation: 123-1.', report, 'fail-upload'),
+                ('Seed generation: 123-1.', report, 'fail-download'),
+            ):
+                status, entries = invoke(body, data, failure)
+                self.assertNotEqual(status, 0)
+                self.assertEqual(entries, old)
+            status, entries = invoke('Seed generation: 123-1.', report)
+            self.assertEqual(status, 0)
+            self.assertEqual(entries, 'public-seed-full.zip\t2\npublic-seed-difference-123-1.json\t3\n')
 
 if __name__ == '__main__':
     unittest.main()

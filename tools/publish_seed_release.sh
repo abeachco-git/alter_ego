@@ -162,6 +162,43 @@ upload_asset() {
     '.state == "uploaded" and .digest == $digest and .size == $size' >/dev/null || return
   printf '%s\n' "$id"
 }
+# Optional maintainer report: publish only after the seed generation commits.
+# A stale report is identifiable by its generation name and cannot affect
+# the canonical archive/manifest transaction.
+publish_difference_report() {
+  local file="${AE_DIFFERENCE_REPORT:-}" owner profile digest body name id downloaded snapshot old_name old_id
+  [[ -n "$file" ]] || return 0
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  [[ "$(stat -c%s "$file")" -le 5242880 ]] || return 1
+  body=$(committed) || return 1
+  [[ "$body" == *"Seed generation: $suffix."* ]] || return 1
+  owner=$("$AE_SEED_VERIFIER" --seed-contract | jq -er '.database') || return 1
+  jq -e --arg owner "$owner" '.format == 1 and .owner == $owner and .outcome == "candidate" and .report_error != true' "$file" >/dev/null || return 1
+  for profile in "${profile_names[@]}"; do
+    digest=$(jq -er '.sha256' "verified-manifests/$profile/manifest.json") || return 1
+    jq -e --arg profile "$profile" --arg digest "$digest" '.profiles[$profile] == $digest' "$file" >/dev/null || return 1
+  done
+  name="$asset_prefix-difference-$suffix.json"
+  id=$(upload_asset "$file" "$name" application/json) || return 1
+  downloaded=$(mktemp) || return 1
+  if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 120 --max-filesize 5242880 --retry 2 \
+    "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$name" -o "$downloaded" ||
+    ! cmp -s "$file" "$downloaded"; then
+    rm -f "$downloaded"
+    delete_asset "$id" || true
+    return 1
+  fi
+  rm -f "$downloaded"
+  snapshot=$(assets) || return 1
+  while IFS=$'\t' read -r old_name old_id; do
+    if [[ "$old_name" != "$name" && "$old_name" == "$asset_prefix-difference-"* &&
+          "${old_name#"$asset_prefix-difference-"}" =~ ^[0-9]+-[0-9]+\.json$ ]]; then
+      delete_asset "$old_id" || echo "::warning::Older difference report retained for $old_name"
+    fi
+  done <<< "$snapshot"
+  return 0
+}
 for profile in "${profile_names[@]}"; do
   name="$asset_prefix-$profile.zip"
   stage="$name.staged-$suffix"
@@ -210,4 +247,7 @@ while IFS=$'\t' read -r name id; do
     fi
   done
 done <<< "$snapshot"
+if ! publish_difference_report; then
+  echo "::warning::Difference report unavailable; the verified seed generation remains committed"
+fi
 api "$base/releases/$release_id" | jq -e '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]} | select(.draft == false)'

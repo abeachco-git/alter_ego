@@ -144,7 +144,7 @@ jobs:
       - name: Validate synthetic seed
         if: steps.preflight.outputs.required != 'false' && steps.impact.outputs.required != 'false'
         run: |
-          ctest --test-dir seed-build -R '^persistence.public_seed_items$' --output-on-failure
+          ctest --test-dir seed-build -R '^persistence.public_seed_items$' --verbose --output-on-failure
           python3 tools/test_seed_archive.py
           python3 tools/test_seed_publication.py
       - name: Save seed compiler cache
@@ -378,9 +378,18 @@ jobs:
             live-candidate/standard/manifest.json
           if-no-files-found: error
           retention-days: 14
+      - name: Upload optional maintainer difference report
+        if: always() && (steps.live_candidates.outcome == 'success' || steps.live_candidates.outcome == 'failure')
+        uses: actions/upload-artifact@v7.0.2
+        continue-on-error: true
+        with:
+          name: AlterEgo-Public-Seed-Difference
+          path: live-candidate.diagnostics/report.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Clean local candidate staging
         if: always()
-        run: rm -rf live-candidate compatibility-check geography-sample seed-baseline seed-baseline-1 seed-baseline-2 seed-baseline-assets seed-release.json
+        run: rm -rf live-candidate live-candidate.diagnostics compatibility-check geography-sample seed-baseline seed-baseline-1 seed-baseline-2 seed-baseline-assets seed-release.json
 
   publish:
     needs: candidate
@@ -416,6 +425,12 @@ jobs:
         with:
           name: AlterEgo-Public-Seed-Diagnostics
           path: verified-manifests
+      - uses: actions/download-artifact@v8
+        if: env.AE_RELEASE_CANDIDATE == 'true'
+        continue-on-error: true
+        with:
+          name: AlterEgo-Public-Seed-Difference
+          path: verified-difference
       - name: Verify exact candidate archives before publication
         if: env.AE_RELEASE_CANDIDATE == 'true'
         run: |
@@ -433,6 +448,7 @@ jobs:
         env:
           AE_SEED_VERIFIER: native-verifier/ae_public_seed_items
           AE_SEED_DOWNLOAD_VERIFIER: tools/seed_publication_verify.py
+          AE_DIFFERENCE_REPORT: verified-difference/report.json
           AE_RELEASE_FALLBACK_ID: '463866783'
           AE_RELEASE_NOTES: >-
             Public Guild Wars 2 catalog for Alter Ego, Storage Rev 1. Full and Standard contain public_anet.db

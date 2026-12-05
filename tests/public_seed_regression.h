@@ -6,6 +6,7 @@
 #include "../tools/public_seed_runner.h"
 #include "../tools/anet_seed_refresh.h"
 #include "../tools/seed_refresh_evidence.h"
+#include "../tools/anet_seed_difference.h"
 #include "ScratchDirectory.h"
 #include <sstream>
 #include <cstdlib>
@@ -498,10 +499,28 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         else Check(sv==value,"Base coverage drift: "+key);
     }
     Check(excluded==20,"Standard catalog exclusion count");
+    auto reportFor=[&](const fs::path& path){
+        auto report=Read(SeedDiagnosticsDirectory(path)/"report.json");
+        Check(!report.value("report_error",false),"Difference report comparison failed: "+report.dump());
+        return report;
+    };
+    auto hasChange=[](const Json& report,const char* dataset,int id,const char* change){
+        for(const auto& row:report.at("changes"))
+            if(row.at("dataset")==dataset&&row.at("id")==id&&row.at("change")==change)return true;
+        return false;
+    };
+    const auto initial=reportFor(pair);
+    Check(initial.at("outcome")=="candidate"&&initial.at("historical_comparison")==false&&initial.at("changes").empty()&&
+        initial.at("profiles").at("full")==fm.at("sha256")&&initial.at("profiles").at("standard")==sm.at("sha256"),
+        "Initial difference report invented history or lost profile identity");
     {
         const auto baselineDigest=fm.at("sha256").get<std::string>();
         auto old=Invoke(tool,{"--refresh-from-observations-pair",full.u8string(),observationFile.u8string(),(root/"unchanged").u8string()});
         Check(old.code==SeedUnchangedExit&&!fs::exists(root/"unchanged"),"Equal observations replaced the seed: "+old.err);
+        const auto unchanged=reportFor(root/"unchanged");
+        Check(unchanged.at("outcome")=="no_newer_evidence"&&unchanged.at("historical_comparison")==true&&
+            unchanged.at("changes").empty()&&unchanged.at("retained_sha256")==baselineDigest,
+            "Equal acquisition not distinguished from outage");
         auto refresh=[&](const Json& data,const Json& extras,const fs::path& baseline,const fs::path& dest){
             std::string body;
             bool inserted=false;
@@ -528,6 +547,24 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         const auto degraded=root/"refresh-degraded";
         auto result=refresh(data,extras,full,degraded);
         Check(result.code==0,"Degraded refresh failed: "+result.err);
+        const auto degradedReport=reportFor(degraded);
+        const auto& itemCounts=degradedReport.at("datasets").at("items");
+        Check(degradedReport.at("outcome")=="candidate"&&degradedReport.at("historical_comparison")==true&&
+            degradedReport.at("source_coverage").at("items").at("state")=="partial"&&
+            itemCounts.at("modified")==1&&itemCounts.at("removed")==0&&itemCounts.at("added")==0&&
+            itemCounts.at("retained").get<size_t>()>=2&&itemCounts.at("reverified").get<size_t>()>0&&
+            hasChange(degradedReport,"items",1,"modified"),"Degraded difference classifications");
+        for(const auto& row:degradedReport.at("changes"))
+            if(row.at("dataset")=="items"&&row.at("id")==1)
+                Check(row.at("fields")==Json::array({"name"})&&row.at("name")=="New qualified rune","Changed field names");
+        Check(degradedReport.at("source_coverage").at("recipes").at("state")=="unavailable"&&
+            degradedReport.at("datasets").at("recipes").at("modified")==0,"Unavailable catalog misreported");
+        std::cout<<"Representative seed difference (synthetic fixture): "
+            <<Json{{"items",itemCounts},{"source_items",degradedReport.at("source_coverage").at("items")},
+                {"comparison_ms",degradedReport.at("comparison_ms")},
+                {"report_bytes",fs::file_size(SeedDiagnosticsDirectory(degraded)/"report.json")},
+                {"peak_rss_kib_before",degradedReport.value("process_peak_rss_kib_before",int64_t(-1))},
+                {"peak_rss_kib_after",degradedReport.value("process_peak_rss_kib_after",int64_t(-1))}}.dump()<<"\n";
         for(const auto* profile:{"full","standard"}){
             const auto dir=degraded/profile;
             Check(verify(dir).code==0,"Refreshed seed verification failed");
@@ -560,6 +597,57 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         const auto retired=root/"refresh-retired";
         auto removal=refresh(complete,extras,full,retired);
         Check(removal.code==0,"Authoritative removal: "+removal.err);
+        const auto retiredReport=reportFor(retired);
+        Check(retiredReport.at("datasets").at("items").at("removed")==1&&hasChange(retiredReport,"items",7,"removed"),
+            "Authoritative removal missing from difference");
+        auto newItem=data;
+        newItem[0]["index"]=newItem[1]["ids"]=newItem[2]["index"]=Range(1,8);
+        auto addition=records[1]["rows"][6];addition["id"]=8;addition["name"]="New fixture item";
+        newItem[1]["rows"].push_back(addition);
+        const auto added=root/"refresh-added";
+        const auto addedResult=refresh(newItem,extras,full,added);
+        Check(addedResult.code==0,"Independent new item refresh: "+addedResult.err);
+        const auto addedReport=reportFor(added);
+        Check(addedReport.at("datasets").at("items").at("added")==1&&hasChange(addedReport,"items",8,"added"),
+            "New item missing from difference");
+        auto sameContent=records;
+        for(auto& row:sameContent)for(const char* field:{"request_us","skills_request_us","category_request_us"})
+            if(row.contains(field)&&row.at(field).get<int64_t>()>0)row[field]=row.at(field).get<int64_t>()+offset;
+        const auto reverified=root/"refresh-reverified";
+        auto reverifiedResult=refresh(sameContent,additional,full,reverified);
+        Check(reverifiedResult.code==0,"Newer equivalent observation: "+reverifiedResult.err);
+        const auto reverifiedReport=reportFor(reverified);
+        const auto& reverifiedItems=reverifiedReport.at("datasets").at("items");
+        Check(reverifiedItems.at("modified")==0&&reverifiedItems.at("added")==0&&
+            reverifiedItems.at("removed")==0&&reverifiedItems.at("reverified").get<size_t>()>0,
+            "Timestamp-only changes counted as substantive");
+        // A diagnostic destination collision cannot invalidate a seed.
+        const auto noReport=root/"refresh-report-collision";
+        fs::create_directory(SeedDiagnosticsDirectory(noReport));
+        Write(SeedDiagnosticsDirectory(noReport)/"report.json","preserve existing diagnostics");
+        const auto noReportResult=refresh(complete,extras,full,noReport);
+        Check(noReportResult.code==0&&verify(noReport/"full").code==0&&
+            noReportResult.err.find("difference report unavailable")!=std::string::npos&&
+            fs::file_size(SeedDiagnosticsDirectory(noReport)/"report.json")==29,
+            "Reporting failure blocked or overwrote a qualified result");
+        // Re-run the read-only comparison against the final verified bytes.
+        const auto finalDigest=IndependentHash(cmake,degraded/"full"/"public_anet.db",root);
+        SeedDifferenceReport repeated(Storage::Rev1::ArenaNet);
+        {
+            Database::Connection db((degraded/"full"/"public_anet.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            auto attach=[&](const fs::path& path,const char* sql){
+                auto q=db.Prepare(sql);q.Bind(1,path.u8string());q.Execute();
+            };
+            attach(full/"public_anet.db","ATTACH DATABASE ? AS prior");
+            attach(full/"public_anet.db","ATTACH DATABASE ? AS scan");
+            db.Exec("PRAGMA query_only=ON");
+            ArenaNetDifference::CompareCatalogs(db,repeated,{});
+        }
+        Check(repeated.data.at("datasets")==degradedReport.at("datasets")&&
+            repeated.data.at("changes")==degradedReport.at("changes")&&
+            IndependentHash(cmake,degraded/"full"/"public_anet.db",root)==finalDigest&&
+            IndependentHash(cmake,full/"public_anet.db",root)==baselineDigest,"Read-only deterministic comparison or digest stability");
+
         Expect(retired/"full","SELECT count(*) FROM reference_items WHERE id=7",Json::array({Json::array({0})}));
         auto older=refresh(records,additional,degraded/"full",root/"older-refresh");
         Check(older.code==SeedUnchangedExit&&!fs::exists(root/"older-refresh"),"Older refresh replaced evidence: "+older.err);
@@ -577,9 +665,17 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         }
         auto unavailable=refresh(outage,extras,full,root/"outage");
         Check(unavailable.code==SeedUnchangedExit&&!fs::exists(root/"outage"),"Outage replaced qualified seed: "+unavailable.err);
+        const auto outageReport=reportFor(root/"outage");
+        Check(outageReport.at("outcome")=="no_qualified_observations"&&outageReport.at("changes").empty()&&
+            outageReport.at("source_coverage").at("items").at("state")=="unavailable"&&
+            outageReport.at("datasets").at("items").at("retained").get<size_t>()>0,
+            "Outage was not distinguished from successful unchanged acquisition");
         auto malformed=data;
         malformed.insert(malformed.begin()+2,malformed[1]);
         Check(refresh(malformed,extras,full,root/"interrupted-result").code==1&&!fs::exists(root/"interrupted-result"),"Duplicate batch promoted");
+        const auto failedReport=reportFor(root/"interrupted-result");
+        Check(failedReport.at("outcome")=="failed"&&!failedReport.contains("candidate_sha256")&&failedReport.at("changes").empty(),
+            "Failed generation represented as a candidate");
         unsigned checks=0;
         const SeedCancellation cancel{[](void* p) noexcept{return ++*static_cast<unsigned*>(p)>=3;},&checks};
         bool rejected=false;
@@ -590,6 +686,48 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         // source-qualified empty coverage and independent expiry. No Wiki
         // dataset or relationship schema is assumed here.
         constexpr auto wiki=Storage::Rev1::Wiki;
+        SeedDifferenceReport wikiReport(wiki);
+        wikiReport.Coverage(Json{{"fixture",{{"state","complete"},{"observed",1},{"expected",1}}}});
+        DifferenceCounts wikiCounts;wikiCounts.added=600;
+        wikiReport.Dataset("fixture",wikiCounts);
+        for(int id=0;id<600;++id)
+            wikiReport.Change("fixture",Json::array({"typed-id",id}),std::string(8192,'x'),"added");
+        Check(wikiReport.data.at("owner")==wiki.filename&&wikiReport.HasObservations()&&
+            wikiReport.data.at("omitted_details").get<size_t>()>0&&
+            wikiReport.data.at("changes").size()+wikiReport.data.at("omitted_details").get<size_t>()==600&&
+            wikiReport.data.at("datasets").at("fixture").at("added")==600&&wikiReport.data.dump().size()<=5*1024*1024,"Bounded reusable report");
+
+        // Exercise content semantics separately from source qualification.
+        const auto priorRows=root/"comparison-prior.db",nextRows=root/"comparison-next.db";
+        {
+            Database::Connection db(priorRows.u8string(),Database::Connection::OpenMode::Create);
+            db.Exec(R"SQL(CREATE TABLE fixture(id INTEGER PRIMARY KEY,name TEXT,stamp INTEGER,optional_metadata TEXT);
+INSERT INTO fixture VALUES(1,'missing to empty',10,NULL),(2,'unordered flags',10,'{"flags":["a","b"]}'),
+(3,'unchanged JSON',10,'{"a":1,"b":2}'),(4,'retained',10,NULL),(5,'removed',10,NULL);
+CREATE TABLE fixture_order(id INTEGER,ordinal INTEGER,value TEXT,PRIMARY KEY(id,ordinal));
+INSERT INTO fixture_order VALUES(3,0,'first'),(3,1,'second');)SQL");
+        }
+        {
+            Database::Connection db(nextRows.u8string(),Database::Connection::OpenMode::Create);
+            db.Exec(R"SQL(CREATE TABLE fixture(id INTEGER PRIMARY KEY,name TEXT,stamp INTEGER,optional_metadata TEXT);
+INSERT INTO fixture VALUES(1,'missing to empty',20,'{}'),(2,'unordered flags',20,'{"flags":["b","a"]}'),
+(3,'unchanged JSON',20,'{"b":2,"a":1}'),(4,'retained',10,NULL),(6,'added',20,NULL);
+CREATE TABLE fixture_order(id INTEGER,ordinal INTEGER,value TEXT,PRIMARY KEY(id,ordinal));
+INSERT INTO fixture_order VALUES(3,0,'second'),(3,1,'first');)SQL");
+        }
+        {
+            Database::Connection db(nextRows.u8string(),Database::Connection::OpenMode::ReadOnly);
+            {auto q=db.Prepare("ATTACH DATABASE ? AS prior");q.Bind(1,priorRows.u8string());q.Execute();}
+            db.Exec("PRAGMA query_only=ON");
+            SeedDifferenceReport typed(wiki);
+            auto fields=ArenaNetDifference::Columns({"name"});
+            ArenaNetDifference::Structured(fields,"optional_metadata");
+            ArenaNetDifference::Child(fields,"ordered","fixture_order","id","ordinal,value");
+            ArenaNetDifference::Compare(db,typed,"fixture","SELECT * FROM @.fixture",fields,{});
+            Check(typed.data.at("datasets").at("fixture")==Json{{"added",1},{"modified",2},{"removed",1},{"reverified",1},{"retained",1}}&&
+                hasChange(typed.data,"fixture",1,"modified")&&hasChange(typed.data,"fixture",3,"modified")&&
+                !hasChange(typed.data,"fixture",2,"modified"),"Canonical empty/ordered/unordered difference");
+        }
         const auto wikiBaseline=root/"wiki-baseline";
         fs::create_directory(wikiBaseline);
         Write(wikiBaseline/wiki.filename,"qualified test baseline");
