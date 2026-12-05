@@ -143,6 +143,11 @@ int case_artwork_index(int,char**){
     writeWiki("55_other.jpg");
     preview=A::DiscoverVersions(cache,55,true,stop);
     assert(preview.complete&&preview.candidates.size()==2);
+    stop=true;
+    assert(!A::DiscoverVersions(cache,55,true,stop).complete);
+    stop=false;
+    for(int n=0;n<65;++n)writeWiki("56_rev"+std::to_string(n)+".jpg");
+    assert(!A::DiscoverVersions(cache,56,true,stop).complete);
     // Report a small deterministic incremental-write workload; no wall-clock assertion.
     const auto started=std::chrono::steady_clock::now();
     for(uint32_t i=1000;i<1100;++i){

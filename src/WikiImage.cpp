@@ -692,8 +692,10 @@ namespace Skinventory {
         std::string message=reason==s_imageErrors.end()?(s_sources.count(skinId)?"Preview cached":"Preview not verified"):reason->second;
         const auto p=s_failedPersistent.find(skinId);
         const auto f=s_failed.find(skinId);
-        const bool usable=s_imageCache.count(skinId)!=0;
-        if(usable)message=s_sources.count(skinId)?"Preview cached":"Preview cached; source not verified";
+        const auto cached=s_imageCache.find(skinId);
+        const bool usable=cached!=s_imageCache.end()&&cached->second&&cached->second->Resource;
+        if(usable&&(reason==s_imageErrors.end()||reason->second!="Cached preview could not be loaded"))
+            message=s_sources.count(skinId)?"Preview cached":"Preview cached; source not verified";
         if(p!=s_failedPersistent.end()){
             const auto remaining=AlterEgo::WikiFreshness::ArtworkRemaining(p->second,static_cast<int64_t>(std::time(nullptr)),true);
             if(remaining>0)return (usable?std::string("Preview cached; source verification retry in "):std::string("No preview found; retry in "))+std::to_string((remaining+3599)/3600)+"h";
@@ -1243,7 +1245,8 @@ namespace Skinventory {
                     {
                         std::lock_guard<std::mutex> lock(s_mutex);
                         const auto source=s_sources.find(req.skinId);
-                        qualifiedSource=source!=s_sources.end()&&source->second.revision==rev;
+                        qualifiedSource=source!=s_sources.end()&&source->second.revision==rev&&
+                            !Artwork::Due(source->second,static_cast<int64_t>(std::time(nullptr)));
                     }
                     try{AlterEgo::ArtworkIndex::WithDb(ArtworkDbPath(),[&](auto& db){
                         AlterEgo::ArtworkIndex::AdoptLocalPreview(db,req.skinId,rev,qualifiedSource);
@@ -1252,7 +1255,7 @@ namespace Skinventory {
                     if(!s_sources.count(req.skinId))s_localRevisions[req.skinId]=rev;
                     // Preserve remote verification cooldown for an unverified
                     // fallback, but never describe a usable file as missing.
-                    if(qualifiedSource)s_failedPersistent.erase(req.skinId);
+                    if(qualifiedSource){s_failedPersistent.erase(req.skinId);s_failed.erase(req.skinId);}
                     s_imageErrors.erase(req.skinId);
                     if(!s_stopWorker&&(!s_imageCache.count(req.skinId)||s_textureRevision[req.skinId]!=rev))
                         s_readyQueue.push_back({req.skinId,rev,local.u8string()});

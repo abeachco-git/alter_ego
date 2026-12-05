@@ -105,6 +105,7 @@ Discovery DiscoverVersions(const fs::path& cache,uint32_t id,bool preview,const 
         const auto prefix=std::to_string(id)+"_";
         std::unordered_set<std::string> seen;
         size_t matches=0;
+        uintmax_t validationBytes=0;
         const auto inspect=[&](const fs::path& filename){
             const auto stem=filename.stem().u8string(),ext=filename.extension().u8string();
             if(stem.rfind(prefix,0)!=0)return true;
@@ -113,6 +114,20 @@ Discovery DiscoverVersions(const fs::path& cache,uint32_t id,bool preview,const 
             const auto version=preview?stem.substr(prefix.size()):stem;
             if(preview?!WikiArtwork::SafeRevision(version):ArtworkRequest::VersionOwner(version)!=id)return true;
             if(!seen.insert(version).second)return true;
+            // Bound total candidate validation independently of file count.
+            // Conservative accounting includes both possible icon extensions.
+            for(const auto* suffix: {".png",".jpg"}){
+                if(preview&&std::string_view(suffix)!=".jpg")continue;
+                const auto name=preview?prefix+version+suffix:version+suffix;
+                const auto relativeFile=relative/name;
+                Storage::CheckMaintenancePath(base,relativeFile);
+                std::error_code ec;
+                const auto size=fs::file_size(base/relativeFile,ec);
+                if(!ec&&size<=ExternalResource::ArtworkBytes){
+                    validationBytes+=size;
+                    if(validationBytes>128u*1024u*1024u)return false;
+                }
+            }
             const auto path=preview?FindPreview(cache,id,version):FindIcon(cache,version);
             if(!path.empty())result.candidates.push_back({version,path});
             return true;

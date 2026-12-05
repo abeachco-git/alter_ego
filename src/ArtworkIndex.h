@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 #include <optional>
+#include <vector>
 
 namespace AlterEgo::ArtworkIndex {
 inline constexpr int ApplicationId=0x41453157; // AE1W
