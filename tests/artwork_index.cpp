@@ -1,6 +1,11 @@
 #include "ArtworkIndex.h"
 #include "ArtworkRequest.h"
 #include "ScratchDirectory.h"
+#include "CacheMaintenance.h"
+#include "WikiPreviewStore.h"
+#include "StoragePaths.h"
+#include <chrono>
+#include <iostream>
 #include <cassert>
 #include <fstream>
 
@@ -75,6 +80,61 @@ int case_artwork_index(int,char**){
         assert(!p.latest.count(42)); // two source versions: never guess the latest
         assert(p.latest.at(43)==third);
     });
+    assert(A::Owner().Close());
+    // Independent Wiki source adoption, public compatibility rows, and local reconstruction.
+    const AlterEgo::Storage::Paths paths(scratch.dir.u8string());
+    fs::create_directories(paths.CacheDirectory()/"wiki_images");
+    const auto writeWiki=[&](const std::string& name){
+        std::ofstream f(cache/"wiki_images"/name,std::ios::binary);
+        f.write(reinterpret_cast<const char*>(png),sizeof(png));assert(f.good());
+    };
+    writeWiki("42_abc123.jpg");writeWiki("currency_Karma.png");
+    {
+        AlterEgo::Cache::PublicCacheConnection db(paths.PublicCache().u8string(),D::Connection::OpenMode::Create);
+        AlterEgo::WikiArtwork::Source source{"File:Hero.jpg","https://wiki.guildwars2.com/images/a/ab/Hero.jpg","Hero","abc123",now-1,3};
+        assert(AlterEgo::Cache::Wiki::StorePreviewSource(db,42,source));
+        assert(AlterEgo::Cache::Wiki::StorePreviewSource(db,43,source)); // missing file
+        db.Exec("INSERT INTO wiki_skin_failures VALUES(44,1999999);INSERT INTO wiki_currency_failures VALUES('Karma',1999999)");
+    }
+    assert(A::Start(scratch.dir));
+    assert(A::ImportLegacyWiki(scratch.dir,now));
+    assert(A::ImportLegacyWiki(scratch.dir,now));
+    assert(A::ReconstructWiki(cache,path,stop));
+    A::WithDb(path,[&](auto& db){
+        const auto src=AlterEgo::Cache::Wiki::ReadPreviewSources(db);
+        assert(src.size()==1&&src.at(42).revision=="abc123");
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures")==1);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_files")==1);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_failures")==0);
+        assert(A::ReadPreviewFallbacks(db).at(42)=="abc123");
+        assert(!A::WikiReconstructionNeeded(db));
+        A::ForgetPreviewFile(db,42,"abc123");
+        assert(AlterEgo::Cache::Wiki::ReadPreviewSources(db).empty());
+    });
+    // Report a small deterministic incremental-write workload; no wall-clock assertion.
+    const auto started=std::chrono::steady_clock::now();
+    for(uint32_t i=1000;i<1100;++i){
+        const auto key=AlterEgo::ArtworkRequest::VersionKey(i,std::string(64,'e'));
+        A::WithDb(path,[&](auto& db){assert(A::StoreIcon(db,key,".png",true));});
+    }
+    std::cout<<"artwork_index 100 incremental transactions: "
+             <<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<" us\n";
+    assert(A::Owner().Close());
+    {
+        D::Connection db(paths.PublicCache().u8string(),D::Connection::OpenMode::ReadOnly);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_preview_sources")==0);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_skin_failures")==0);
+        assert(db.Scalar("SELECT COUNT(*) FROM wiki_currency_failures")==0);
+    }
+    std::string error;
+    assert(AlterEgo::Storage::ScheduleMaintenance(scratch.dir.u8string(),AlterEgo::Storage::CacheOperation::ArtworkIndex,error));
+    assert(AlterEgo::Storage::RunStartupMaintenance(scratch.dir.u8string()).success);
+    assert(!fs::exists(path)&&fs::exists(paths.PublicCache()));
+    assert(fs::exists(cache/"wiki_images"/"42_abc123.jpg")&&fs::exists(cache/"textures"/(first+".png")));
+    {std::ofstream bad(path,std::ios::binary);bad<<"not a SQLite database";}
+    assert(A::Start(scratch.dir));
+    assert(A::ReconstructWiki(cache,path,stop));
+    A::WithDb(path,[&](auto& db){assert(A::ReadPreviewFallbacks(db).at(42)=="abc123");});
     assert(A::Owner().Close());
     return 0;
 }
