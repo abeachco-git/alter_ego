@@ -6,8 +6,7 @@
 #include <map>
 #include "WikiFreshness.h"
 #include "WikiArtworkCore.h"
-#include "ArtworkIndex.h"
-#include "ArtworkScheduling.h"
+
 #include <mutex>
 #include <atomic>
 #include <vector>
@@ -16,6 +15,7 @@
 #include <condition_variable>
 #include "nexus/Nexus.h"
 
+namespace AlterEgo::ArtworkIndex {struct WikiFiles;}
 namespace Skinventory {
 
     // Acquisition info scraped from wiki Skin infobox + set page

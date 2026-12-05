@@ -44,6 +44,8 @@ struct Discovery {bool complete=false;std::vector<LocalCandidate> candidates;};
 Discovery DiscoverVersions(const std::filesystem::path& cache,uint32_t id,bool preview,const std::atomic<bool>& stop);
 void AdoptLocalPreview(Database::Connection& db,uint32_t id,const std::string& revision,bool supersedesMissing);
 Icons ReadIcons(Database::Connection& db,int64_t now);
+struct IconUpdate {std::string key,extension;bool promote=false;};
+bool StoreIcons(Database::Connection& db,const std::vector<IconUpdate>& changes);
 bool StoreIcon(Database::Connection& db,const std::string& key,const std::string& extension,bool promote);
 void ForgetIcon(Database::Connection& db,const std::string& key);
 void RecordIconFailure(Database::Connection& db,const std::string& key,int64_t stamp);

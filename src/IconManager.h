@@ -13,10 +13,10 @@
 #include <utility>
 #include "nexus/Nexus.h"
 #include "ArtworkRequest.h"
-#include "ArtworkIndex.h"
-#include "ArtworkScheduling.h"
+
 
 namespace AlterEgo {
+namespace ArtworkIndex {struct Icons;}
 
 inline constexpr uint32_t kEmboldenedIcon=9300001;
 inline constexpr uint32_t kCallOfTheMistsIcon=9300002;

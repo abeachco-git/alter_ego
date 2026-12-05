@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <iterator>
+#include <mutex>
 #include <vector>
 namespace AlterEgo::ArtworkScheduling {
 // Local work is never paced by remote transport. Each owner has a single
@@ -16,6 +17,15 @@ template<class T> std::vector<T> Take(std::vector<T>& queue,std::size_t limit){
     auto end=queue.begin()+count;
     std::vector<T> result(std::make_move_iterator(queue.begin()),std::make_move_iterator(end));
     queue.erase(queue.begin(),end);return result;
+}
+// Process at most one bounded local batch before yielding. The callback
+// owns the queue lock and returns false when there is no work.
+template<class Stop,class Process> void DrainLocal(Stop stop,Process process){
+    for(std::size_t n=0;n<LocalBatch&&!stop();++n)if(!process())break;
+}
+template<class Signal,class Lock,class Stop>
+bool WaitRemote(Signal& signal,Lock& lock,std::chrono::milliseconds interval,Stop stop){
+    return !signal.wait_for(lock,interval,stop);
 }
 template<class Clock> bool PendingExpired(typename Clock::time_point start,typename Clock::time_point now){
     return now-start>=HostPending;

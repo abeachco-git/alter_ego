@@ -190,9 +190,17 @@ Icons ReadIcons(Database::Connection& db,int64_t now) {
     }
     tx.Commit();return out;
 }
+bool StoreIcons(Database::Connection& db,const std::vector<IconUpdate>& changes){
+    if(changes.empty())return true;
+    if(changes.size()>128)return false;
+    for(const auto& change:changes)
+        if(!ArtworkRequest::VersionOwner(change.key)||!ValidExtension(change.extension))return false;
+    Database::Transaction tx(db);
+    for(const auto& change:changes)PutIcon(db,change.key,change.extension,change.promote);
+    tx.Commit();return true;
+}
 bool StoreIcon(Database::Connection& db,const std::string& key,const std::string& extension,bool promote) {
-    if(!ArtworkRequest::VersionOwner(key)||!ValidExtension(extension))return false;
-    Database::Transaction tx(db);PutIcon(db,key,extension,promote);tx.Commit();return true;
+    return StoreIcons(db,{{key,extension,promote}});
 }
 void ForgetIcon(Database::Connection& db,const std::string& key) {
     if(!ArtworkRequest::VersionOwner(key))return;

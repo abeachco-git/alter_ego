@@ -10,6 +10,7 @@
 #include "HttpClient.h"
 #include "WikiPreviewStore.h"
 #include "ArtworkIndex.h"
+#include "ArtworkScheduling.h"
 
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -1259,7 +1260,8 @@ namespace Skinventory {
                     // fallback, but never describe a usable file as missing.
                     if(qualifiedSource){s_failedPersistent.erase(req.skinId);s_failed.erase(req.skinId);}
                     s_imageErrors.erase(req.skinId);
-                    if(!s_stopWorker&&(!s_imageCache.count(req.skinId)||s_textureRevision[req.skinId]!=rev))
+                    if(!s_stopWorker&&(!s_imageCache.count(req.skinId)||s_textureRevision[req.skinId]!=rev)&&
+                        !s_texturePending.count(req.skinId)&&std::none_of(s_readyQueue.begin(),s_readyQueue.end(),[&](const auto& ready){return ready.id==req.skinId&&ready.revision==rev;}))
                         s_readyQueue.push_back({req.skinId,rev,local.u8string()});
                 }
             }
@@ -1312,7 +1314,7 @@ namespace Skinventory {
                 std::unique_lock<std::mutex> lock(s_mutex);
                 if(s_stopWorker)return;
                 for(const auto& key:currencies)s_currencyPending.erase(key);
-                if(s_queueCV.wait_for(lock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;
+                if(!AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,lock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;
                 continue;
             }
 
@@ -1325,7 +1327,7 @@ namespace Skinventory {
                 {std::lock_guard<std::mutex> lock(s_mutex);s_metadataPending.erase(req.skinId);}
                 {
                     std::unique_lock<std::mutex> delayLock(s_mutex);
-                    if(s_queueCV.wait_for(delayLock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;
+                    if(!AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,delayLock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;
                 }
                 continue;
             }
@@ -1345,6 +1347,12 @@ namespace Skinventory {
             if(!eligible||!AlterEgo::AutoRefreshPolicy::AllowRequest(req.manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog)){
                 std::lock_guard<std::mutex> lock(s_mutex);s_loading.erase(req.skinId);continue;
             }
+            // Failed/empty discovery also consumes remote pacing. The guard
+            // is destroyed on continue, exception or normal completion.
+            AlterEgo::Background::CompletedAttempt paced([]{return s_stopWorker.load();},[]{
+                std::unique_lock<std::mutex> lock(s_mutex);
+                AlterEgo::ArtworkScheduling::WaitRemote(s_queueCV,lock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();});
+            });
             auto source=DiscoverPreview(req.skinName,req.weightClass);
             if(s_stopWorker)return;
             if(!source){RecordFailure(req.skinId,true,"No preview found on Wiki");continue;}
@@ -1387,7 +1395,9 @@ namespace Skinventory {
                 s_loading.erase(req.skinId);s_failed.erase(req.skinId);s_imageErrors.erase(req.skinId);
                 persist=s_failedPersistent.erase(req.skinId)>0;
                 if(!unchanged||!s_imageCache.count(req.skinId)||s_textureRevision[req.skinId]!=source->revision){
-                    s_texturePending.erase(req.skinId);s_readyQueue.push_back({req.skinId,source->revision,qualified.u8string()});
+                    const bool alreadyQueued=std::any_of(s_readyQueue.begin(),s_readyQueue.end(),[&](const auto& ready){return ready.id==req.skinId&&ready.revision==source->revision;});
+                    if(!unchanged)s_texturePending.erase(req.skinId);
+                    if(!alreadyQueued&&!s_texturePending.count(req.skinId))s_readyQueue.push_back({req.skinId,source->revision,qualified.u8string()});
                 }
             }
             if(persist)PersistSkinFailure(req.skinId,0);
@@ -1401,11 +1411,7 @@ namespace Skinventory {
             } catch (...) {
                 try{RecordFailure(req.skinId,false,"Wiki image lookup failed");}catch(...){std::lock_guard<std::mutex> lock(s_mutex);s_loading.erase(req.skinId);}
             }
-            // Rate limit
-            {
-                    std::unique_lock<std::mutex> delayLock(s_mutex);
-                    if(s_queueCV.wait_for(delayLock,AlterEgo::ArtworkScheduling::WikiDelay,[]{return s_stopWorker.load();}))return;
-                }
+            // Remote discovery is paced by the scoped completion guard.
         }
     }
 
