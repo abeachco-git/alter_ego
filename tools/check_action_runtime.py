@@ -18,6 +18,7 @@ APPROVED = {
     "actions/upload-artifact@v7.0.2": "actions/upload-artifact/v7.0.2/action.yml",
     "actions/download-artifact@v8": "actions/download-artifact/v8/action.yml",
 }
+LOCAL_APPROVED = {"./tools/wiki_checkpoint_action": ("tools/wiki_checkpoint_action/action.yml", "index.cjs")}
 ALLOWED_RUNTIMES = {"node24", "node26"}
 USES_TOKEN = re.compile(r"""(?<![\w-])(?:uses|["']uses["'])\s*:""")
 USES_LINE = re.compile(r"""^\s*(?:-\s+)?uses:\s*(['"]?)([A-Za-z0-9_./@-]+)\1\s*(?:#.*)?$""")
@@ -36,7 +37,7 @@ def references(source, label):
             if match is None:
                 raise ValueError(f"{label}:{number}: unsupported action reference syntax")
             ref = match.group(2)
-            if ref not in APPROVED:
+            if ref not in APPROVED and ref not in LOCAL_APPROVED:
                 raise ValueError(f"{label}:{number}: unqualified action {ref}; verify upstream runtime first")
             found.add(ref)
     return found
@@ -52,6 +53,32 @@ def declared_runtime(manifest, ref):
     if len(matches) != 1 or matches[0][1] not in ALLOWED_RUNTIMES:
         raise ValueError(f"{ref}: unsupported or ambiguous action runtime: {matches}")
     return matches[0][1]
+
+
+def verify_local(root, ref):
+    # Admit only explicitly reviewed repository-local actions. Check the
+    # actual manifest and exact executable on every workflow invocation.
+    manifest_name, entry = LOCAL_APPROVED[ref]
+    root = root.resolve()
+    manifest = root / manifest_name
+    if manifest.is_symlink() or manifest.resolve() != manifest or not manifest.is_file():
+        raise ValueError(f"{ref}: invalid local action manifest")
+    with manifest.open("rb") as stream:
+        data = stream.read(131073)
+    if len(data) > 131072:
+        raise ValueError(f"{ref}: local action manifest exceeds size limit")
+    source = data.decode("utf-8")
+    runtime = declared_runtime(source, ref)
+    block = re.search(r"(?m)^runs:\s*\n((?:[ \t]+[^\n]*\n|[ \t]*\n)*)",
+                      source.replace("\r\n", "\n") + "\n")
+    mains = re.findall(r"""(?m)^[ \t]+main:\s*(['"]?)([A-Za-z0-9_.-]+)\1[ \t]*(?:#.*)?$""",
+                       block.group(1))
+    if len(mains) != 1 or mains[0][1] != entry or re.search(r"(?m)^[ \t]+(?:pre|post):", block.group(1)):
+        raise ValueError(f"{ref}: unexpected local action executable")
+    executable = manifest.parent / entry
+    if executable.is_symlink() or executable.resolve() != executable or not executable.is_file():
+        raise ValueError(f"{ref}: missing or unsafe local action executable")
+    return runtime
 
 
 def verify_upstream(ref):
@@ -75,10 +102,14 @@ def main():
     if not refs:
         raise ValueError("no workflow action references found")
     for ref in sorted(refs):
-        print(f"Qualified action: {ref}")
+        if ref in LOCAL_APPROVED:
+            print(f"Verified local {ref}: {verify_local(root, ref)}")
+        else:
+            print(f"Qualified action: {ref}")
     if args.verify_upstream:
+        upstream = sorted(refs & APPROVED.keys())
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            for ref, runtime in zip(sorted(refs), pool.map(verify_upstream, sorted(refs))):
+            for ref, runtime in zip(upstream, pool.map(verify_upstream, upstream)):
                 print(f"Verified {ref}: {runtime}")
 
 
