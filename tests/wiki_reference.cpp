@@ -1004,6 +1004,38 @@ void ShoppingRelevantBudget(const std::string& path){
     auto plan=db.Prepare("EXPLAIN QUERY PLAN SELECT id FROM wiki_relationship WHERE kind=0 AND object_type=0 AND object_id IN (86151,123) ORDER BY object_id,id");
     bool indexed=false;while(plan.Step()){std::cout<<"shopping relevance plan: "<<plan.Text(3)<<"\n";indexed|=plan.Text(3).find("wiki_relationship_object_id")!=std::string::npos;}
     assert(indexed);
+    // Same ordered host scan can reach beyond the old global offer bound.
+    int64_t after=0;size_t count=0;bool more=false;
+    do{
+        auto page=W::VendorQualificationPage(db,after,256,more);
+        if(page.empty())break;
+        assert(page.front().rowId>after&&page.size()<=256);
+        after=page.back().rowId;count+=page.size();
+    }while(more);
+    assert(count==16386&&after==20000);
+}
+void HostCostBudget(const std::string& path){
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    W::Merge(db,Parse(Fixture(WikiFixtures::VendorFixture),Vendor,100),100);
+    auto row=One(db,K::Vendor,false,Id(E::Item,86151));
+    const auto coin=Cost(row,"Coin");
+    auto unresolved=coin;unresolved.reference="Unknown test token";
+    row.costs.assign(8192,unresolved);row.costs.push_back(coin);
+    W::LocalCostScan scan;
+    const std::vector<W::Relationship> rows{row};
+    const auto first=W::GatherLocalCostCandidates(db,rows,8192,{},&scan);
+    assert(first.empty()&&scan.examined==8192&&scan.skipped==0&&scan.deferred==1);
+    const auto interrupted=scan;
+    auto resumed=interrupted;
+    const auto second=W::GatherLocalCostCandidates(db,rows,8192,{},&resumed);
+    assert(second.size()==1&&second.front().reference=="Coin"&&second.front().observed==100);
+    assert(resumed.examined==1&&resumed.deferred==0);
+    const auto replay=W::GatherLocalCostCandidates(db,rows,8192,{},&scan);
+    assert(replay.size()==1&&replay.front().observed==second.front().observed);
+    W::LocalCostScan skipped;
+    row.costs={coin};row.costs.front().mapped=Id(E::Currency,1);
+    assert(W::GatherLocalCostCandidates(db,{row},8192,{},&skipped).empty());
+    assert(skipped.examined==0&&skipped.skipped==1&&skipped.deferred==0);
 }
 void ShoppingLifecycle(){
     namespace A=AlterEgo::Acquisition;
@@ -1146,6 +1178,7 @@ int case_wiki_reference(int,char**){
     ShoppingOfferFixtures();
     ShoppingNoDemandAndBenchmark();
     ShoppingLifecycle();
+    {TestSupport::ScratchDirectory temp("host-cost-budget");HostCostBudget(temp.path("wiki.db"));}
     {TestSupport::ScratchDirectory temp("shopping-relevance");ShoppingRelevantBudget(temp.path("wiki.db"));}
     {TestSupport::ScratchDirectory temp("parsed-cost-associations");ParsedCostAssociation(temp.path("source.db"),temp.path("target.db"));}
     {TestSupport::ScratchDirectory temp("contextual-costs");LocalContextualCosts(temp.path("source.db"),temp.path("target.db"));}
@@ -1211,7 +1244,7 @@ int case_wiki_reference(int,char**){
     try{ParsingAndMerge(path);}catch(const std::exception& e){throw std::runtime_error(std::string("ParsingAndMerge: ")+e.what());}
     {AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
      assert(W::ByEndpoint(db,K::Container,true,Id(E::Item,86151)).size()==1);
-     assert(One(db,K::Vendor,false,Id(E::Item,86151)).object.candidateAt==400);
+     assert(One(db,K::Vendor,false,Id(E::Item,86151)).object.observed==401);
      assert(W::ByCost(db,Id(E::Currency,1)).size()==1&&W::ReadAge(db,Vendor).coverage==0);}
     Alternatives(scratch.path("alternatives.db"));
     PartialAlternatives(scratch.path("partial-alternatives.db"),scratch.path("partial-stage.db"));

@@ -735,7 +735,7 @@ bool AssociateEndpoint(Database::Connection& db,int64_t relationship,bool subjec
     auto r=ReadOne(db,relationship);
     if(!r)return false;
     auto& i=subject?r->subject:r->object;
-    if(i.page!=page||i.type!=qualified.type||(i.id&&*i.id!=qualified.id)||
+    if(i.page!=page||i.type!=qualified.type||(i.id&&*i.id!=qualified.id&&!EndpointContradicted(i))||
         observed<=i.candidateAt||(i.id&&observed<=i.observed))return false;
     i.id=qualified.id;i.association=Association::Qualified;i.observed=observed;i.associationSource=sourceKey;
     i.candidates.clear();i.candidateAt=0;i.candidateSource.clear();
@@ -766,6 +766,16 @@ std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,size_t 
     rows.erase(std::remove_if(rows.begin(),rows.end(),[](const auto& row){
         return !QualifiedEndpoint(row.object);
     }),rows.end());
+    tx.Commit();return rows;
+}
+std::vector<Relationship> VendorQualificationPage(Database::Connection& db,int64_t after,size_t limit,bool& more){
+    more=false;
+    if(!limit||after<0||!HasSchema(db))return {};
+    limit=std::min<size_t>(limit,16384);
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE id>? AND kind=? ORDER BY id LIMIT ?");
+    q.Bind(1,after);q.Bind(2,N(Kind::Vendor));q.Bind(3,static_cast<int64_t>(limit+1));
+    auto rows=Results(db,q,true);more=rows.size()>limit;if(more)rows.resize(limit);
     tx.Commit();return rows;
 }
 std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,const std::set<uint32_t>& items,size_t limit,bool& truncated){

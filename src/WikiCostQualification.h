@@ -19,8 +19,13 @@ inline bool CurrentVendorOffer(const Relationship& r){
 // A literal name in a qualified current vendor row can be corroborated by
 // an independently typed item sold by that SAME vendor. Another vendor or
 // an ANet name alone is not proof. Coin has a documented copper convention.
+// A deterministic cursor belongs to one unchanged, row-ID ordered host page.
+// The runtime's existing bounded selected-detail call need not supply one.
+struct LocalCostScan {
+    size_t row=0,component=0,examined=0,skipped=0,deferred=0;
+};
 inline std::vector<LocalCostCandidate> GatherLocalCostCandidates(Database::Connection& wiki,
-        const std::vector<Relationship>& rows,size_t limit,const std::set<std::string>& reserved={}){
+        const std::vector<Relationship>& rows,size_t limit,const std::set<std::string>& reserved={},LocalCostScan* progress=nullptr){
     std::vector<LocalCostCandidate> out;
     std::map<std::pair<std::string,std::string>,VendorResourceWitness> witnesses;
     std::map<std::tuple<std::string,std::string,ScopeIdentity>,bool> conflicts;
@@ -29,12 +34,22 @@ inline std::vector<LocalCostCandidate> GatherLocalCostCandidates(Database::Conne
     std::map<std::string,std::vector<WalletResource>> wallet;
     for(auto f:ReadWalletResources(wiki,std::numeric_limits<int64_t>::max()))
         wallet[f.reference].push_back(std::move(f));
-    size_t examined=0;
-    for(const auto& row:rows){
-        if(!row.rowId||!CurrentVendorOffer(row))continue;
-        for(const auto& cost:row.costs){
-            if(cost.mapped||reserved.count(cost.reference))continue;
-            if(++examined>limit)return out;
+    LocalCostScan local;
+    auto& scan=progress?*progress:local;
+    scan.examined=scan.skipped=scan.deferred=0;
+    if(scan.row>=rows.size())return out;
+    for(size_t n=scan.row;n<rows.size();++n)
+        scan.deferred+=rows[n].costs.size()-(n==scan.row?scan.component:0);
+    for(;scan.row<rows.size();++scan.row,scan.component=0){
+        const auto& row=rows[scan.row];
+        const bool eligible=row.rowId&&CurrentVendorOffer(row);
+        for(;scan.component<row.costs.size();++scan.component){
+            const auto& cost=row.costs[scan.component];
+            if(!eligible||cost.mapped||reserved.count(cost.reference)){
+                ++scan.skipped;--scan.deferred;continue;
+            }
+            if(scan.examined>=limit)return out;
+            ++scan.examined;--scan.deferred;
             LocalCostCandidate c;c.relationship=row.rowId;c.vendor=row.subject.page;
             c.reference=cost.reference;c.observed=cost.observed;
             c.catalogueName=c.reference;

@@ -189,6 +189,9 @@ std::vector<Relationship> ByEndpoint(Database::Connection&,Kind,bool subject,con
 std::vector<Relationship> ByCost(Database::Connection&,const ScopeIdentity&);
 // Local-only bounded projection of explicitly associated sold items.
 std::vector<Relationship> QualifiedVendorOffers(Database::Connection&,size_t limit,bool& truncated);
+// Host-only keyset page; includes page-only offers, whose cost identities
+// can qualify independently of the sold-item numeric association.
+std::vector<Relationship> VendorQualificationPage(Database::Connection&,int64_t after,size_t limit,bool& more);
 // Shopping: exact deterministic sold-item IDs are selected before the offer budget.
 std::vector<Relationship> QualifiedVendorOffers(Database::Connection&,const std::set<uint32_t>& items,size_t limit,bool& truncated);
 std::vector<Relationship> ByCostReference(Database::Connection&,const std::string& exactReference);
