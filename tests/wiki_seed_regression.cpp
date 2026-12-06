@@ -538,6 +538,53 @@ int main(int argc,char** argv){
         resumed.back()=wrongBoundary;Save(input,resumed);
         Check(Run({"test","--replay",input.string(),(root/"multi-invalid").string()})==1,
             "Unapproved continuation rejected");
+        // A failed vendor scope may be deferred once, with the identical
+        // offset revisited after three positive independent vendor pages.
+        auto collectionVendor=[&](char letter,uint64_t offset,const Json& response){
+            auto record=largeRecord(letter,offset,response);
+            record["scope"]="wiki-collection-page";record["dataset"]="vendor";record["boundary"]=false;
+            return record;
+        };
+        auto deferral=cRecord;
+        deferral.erase("response");deferral.erase("source_sha256");
+        deferral["scope"]="wiki-collection-deferral";deferral["reason"]="transport_or_http";
+        deferral["http_status"]=403;deferral["consecutive_failures"]=3;
+        deferral["explicit_denial"]=false;deferral["retry_header_present"]=false;
+        deferral["retry_after"]=0;deferral["not_before"]=older;deferral["deferred_at"]=older+60;
+        auto deferReplay=wideRecords;
+        deferReplay.push_back(revisionsRecord);deferReplay.push_back(containerRecord);deferReplay.push_back(groupRecord);
+        deferReplay.push_back(deferral);
+        for(char letter:{'M','T','R'})deferReplay.push_back(collectionVendor(letter,0,partitionResponse(letter)));
+        deferReplay.push_back(cRecord);
+        Save(input,deferReplay);
+        const auto deferredSeed=root/"multi-deferred";
+        Check(!Run({"test","--replay",input.string(),deferredSeed.string()}),"Deferral followed by exact scheduled revisit");
+        {
+            const auto capture=PublicSeed::ReadCandidateManifest(deferredSeed/"manifest.json").at("observations").at("collection_capture");
+            Check(capture.at("deferral").at("revisit_scheduled")==true&&
+                capture.at("deferral").at("good_pages_before_revisit")==3&&
+                capture.at("scope_states").at("vendor:[\"C\"]").at("state")=="terminal",
+                "Revisit after three good vendor pages, original cursor consumed");
+        }
+        auto secondDeferral=deferral;
+        const auto dRecord=collectionVendor('D',0,partitionResponse('D'));
+        for(const char* key:{"prefixes","offset","page_limit","boundary","request_query"})secondDeferral[key]=dRecord.at(key);
+        deferReplay.push_back(secondDeferral);Save(input,deferReplay);
+        Check(Run({"test","--replay",input.string(),(root/"multi-second-deferral").string()})==1,
+            "A second exhausted scope cannot defer");
+        deferReplay.pop_back();
+        auto deniedDeferral=deferral;deniedDeferral["explicit_denial"]=true;
+        deferReplay[wideRecords.size()+3]=deniedDeferral;Save(input,deferReplay);
+        Check(Run({"test","--replay",input.string(),(root/"multi-denied-deferral").string()})==1,
+            "Explicit permission denial cannot defer");
+        auto headerDeferral=deferral;headerDeferral["retry_header_present"]=true;
+        deferReplay[wideRecords.size()+3]=headerDeferral;Save(input,deferReplay);
+        Check(Run({"test","--replay",input.string(),(root/"multi-header-deferral").string()})==1,
+            "Server cooldown response cannot defer");
+        auto earlyDeferral=deferral;earlyDeferral["deferred_at"]=older+59;
+        deferReplay[wideRecords.size()+3]=earlyDeferral;Save(input,deferReplay);
+        Check(Run({"test","--replay",input.string(),(root/"multi-early-deferral").string()})==1,
+            "Deferral requires quiet interval");
         // Plan's fixed groups cannot overlap even across group boundaries.
         WikiSeedHost::VendorPrefixGroup seenPrefixes;
         for(const auto& group:WikiSeedHost::VendorPartitionPlan()){

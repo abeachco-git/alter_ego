@@ -76,6 +76,12 @@ public:
     bool BudgetRemaining() const noexcept{return used_<budget_;}
     void AcceptedPage() noexcept{retryProgress_.AcceptedPage();}
     void RestoreAcceptedHistory(bool accepted,unsigned failures=0) noexcept{retryProgress_.RestoreAcceptedHistory(accepted,failures);}
+    void ResumeAfterScopeDeferral(){
+        if(!suspended_||retryProgress_.Failures()!=3||!authenticated_)
+            throw std::runtime_error("No exhausted authenticated collection scope");
+        retryProgress_.DeferredScope();
+        suspended_=false;
+    }
 private:
     Response Request(const std::string& fixedQuery,bool post=false,bool auth=false){
         using Clock=std::chrono::steady_clock;

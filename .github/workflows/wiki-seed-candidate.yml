@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: error
 
       - name: Retain exact offline host verifier for independent candidate assembly
-        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]'))
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]'))
         run: |
           mkdir build/wiki-host-delivery
           cp build/wiki-offline/ae_wiki_seed build/wiki-host-delivery/
@@ -91,7 +91,7 @@ jobs:
           git rev-parse HEAD > build/wiki-host-delivery/commit.txt
           (cd build/wiki-host-delivery && sha256sum ae_wiki_seed LICENSE THIRD_PARTY_NOTICES.txt commit.txt > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]'))
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]'))
         with:
           name: Wiki-Reference-E-offline-host-verifier
           path: build/wiki-host-delivery/
@@ -159,7 +159,8 @@ jobs:
       github.ref == 'refs/heads/experiment/composable-loadouts' &&
       github.event_name == 'push' && github.run_attempt == 1 &&
       (contains(github.event.head_commit.message, '[wiki-e-collect-all]') ||
-       contains(github.event.head_commit.message, '[wiki-e-resume-63]'))
+       contains(github.event.head_commit.message, '[wiki-e-resume-63]') ||
+       contains(github.event.head_commit.message, '[wiki-e-resume-64]'))
     needs: offline
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -204,16 +205,30 @@ jobs:
           unzip -q build/retained-63.zip 'wiki-journal/*' -d build
           build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
           echo '9fb397e06077401f58423afcac988d81c31ba53fc0252540e1c257c424677379  build/wiki-resume-check/observations.json' | sha256sum -c -
+      - name: Restore checksum-pinned #64 journal for authorized continuation
+        if: contains(github.event.head_commit.message, '[wiki-e-resume-64]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 16777216 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16009489473/zip" -o build/retained-64.zip
+          echo '107f2af99ba56d3ab9edbf6ff42396a07d9e7d95961986518baf7c02ee0d23b0  build/retained-64.zip' | sha256sum -c -
+          unzip -q build/retained-64.zip 'wiki-journal/*' -d build
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
+          echo 'd7354ca5b1e637d82930ed320e18ce5aa7265c892b5cd8a72572b5165e8d1a42  build/wiki-resume-check/observations.json' | sha256sum -c -
       - name: Collect real vendor, container, collection and reference observations
         env:
-          AE_WIKI_RESUME_63: ${{ contains(github.event.head_commit.message, '[wiki-e-resume-63]') }}
+          AE_WIKI_RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') }}
           AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
           AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
         run: |
           set -euo pipefail
           set +e
           command=--capture-wiki-reference
-          if [[ "$AE_WIKI_RESUME_63" == true ]]; then command=--resume-wiki-reference; fi
+          if [[ "$AE_WIKI_RESUME" == true ]]; then command=--resume-wiki-reference; fi
           build/wiki-http/ae_wiki_seed "$command" build/prior-observations.json build/wiki-journal 2>&1 | tee build/multi-logs/requests.log
           result=${PIPESTATUS[0]}
           set -e

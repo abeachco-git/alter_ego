@@ -37,6 +37,9 @@ public:
         accepted_=accepted;failures_=std::min(failures,3u);
     }
     unsigned Failures() const noexcept{return failures_;}
+    // The caller has durably recorded a single query-scope deferral.
+    // This is a new independent query, not a renewed attempt at the failed one.
+    void DeferredScope() noexcept{failures_=0;}
     RetryDecision Failure(long status,bool transient,bool temporary,bool denied,bool hardFailure,
             bool retryHeaderPresent,std::optional<uint64_t> retryAfter,bool authenticated){
         if(failures_<3)++failures_;
