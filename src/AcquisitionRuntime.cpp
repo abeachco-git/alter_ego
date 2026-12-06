@@ -93,25 +93,26 @@ void StartShop(){
             // Read only locally cached, qualified vendor rows. No network
             // requests, no per-skin catalog scans, no nested owner locks.
             std::vector<W::Relationship> rows;
-            if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
-                rows=Cache::Wiki::WithDb(root,[&](auto& db){
-                    return W::QualifiedVendorOffers(db,16384,next->truncated);
-                });
-            else next->unavailable=true;
-            if(!allowed())return;
             std::map<uint32_t,std::set<uint32_t>> skins;
             const auto path=Storage::Paths(root).PublicCache();
-            if(!rows.empty()&&std::filesystem::exists(path)){
+            if(!root.empty()&&std::filesystem::exists(path)){
                 std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
                 Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
                     Database::Transaction tx(db,Database::Transaction::Mode::Read);
-                    std::set<uint32_t> ids;
-                    for(const auto& row:rows)ids.insert(*row.object.id);
                     if(!allowed())throw Background::Cancelled{};
-                    skins=ReadAssociatedSkins(db,ids);
+                    skins=ReadDeterministicSkinItems(db);
                     tx.Commit();
                 });
-            }else if(!rows.empty())next->unavailable=true;
+            }else next->unavailable=true;
+            if(!allowed())return;
+            std::set<uint32_t> ids;
+            for(const auto& [item,links]:skins)ids.insert(item);
+            if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
+                rows=Cache::Wiki::WithDb(root,[&](auto& db){
+                    return W::QualifiedVendorOffers(db,ids,16384,next->truncated);
+                });
+            else next->unavailable=true;
+            if(!allowed())return;
             for(const auto& row:rows){
                 if(!allowed())return;
                 const auto id=*row.object.id;
@@ -838,6 +839,7 @@ void RenderPurchaseDetails(const PurchaseOffer& offer){
     UI::TooltipLine(offer.label.c_str());
     if(offer.stale)UI::TooltipLine("Retained observation; refresh due");
     if(offer.historical)UI::TooltipLine("Historical offer; not a current purchase");
+    else if(offer.availabilityUnknown)UI::TooltipLine("Current vendor availability unverified; quoted cost only");
     if(offer.stockCount>0)ImGui::Text("Verified loose stock: %lld",(long long)offer.stockCount);
     if(!offer.detail.empty())UI::TooltipLine(offer.detail.c_str());
     if(offer.goldProgress&&offer.gold){

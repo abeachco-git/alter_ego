@@ -73,7 +73,7 @@ struct PurchaseOffer {
     // Most pre-existing Shopping routes are single-coin offers. Keep them
     // compact instead of allocating a full typed cost vector for each skin.
     std::optional<StockProgress> goldProgress;
-    bool goldOnly=false,stale=false,historical=false;
+    bool goldOnly=false,stale=false,historical=false,availabilityUnknown=false;
     Decision affordable=Decision::Unknown,requirements=Decision::Unknown;
 };
 inline std::string ResourceKey(const Component& c){
@@ -89,6 +89,7 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     PurchaseSource source,bool fresh,Stock stock){
     PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
     out.stale=!fresh;out.historical=m.availability==Availability::Historical;
+    out.availabilityUnknown=source==PurchaseSource::Vendor&&m.availability==Availability::Unknown;
     bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;
     if(known&&m.components.size()==1){
         const auto& c=m.components.front();
@@ -158,7 +159,7 @@ inline bool MatchesSkinOffer(const PurchaseOffer& o,const std::vector<PurchaseOf
     if(o.source!=PurchaseSource::Stock||(source!=1&&source!=2)||!filters.resources.empty())return false;
     const auto wanted=source==1?PurchaseSource::TradingPost:PurchaseSource::Vendor;
     return MatchesOffer(o,0,maxGold,filters)&&std::any_of(offers.begin(),offers.end(),[&](const auto& route){
-        return route.source==wanted&&!route.historical;
+        return route.source==wanted&&!route.historical&&!route.availabilityUnknown;
     });
 }
 // Preserve the old gold-only winner and totals; do not rank non-gold
@@ -182,9 +183,11 @@ template<class Search> MatchingOffers GroupOffers(const std::vector<PurchaseOffe
     for(size_t i=0;i<offers.size();++i){
         const auto& offer=offers[i];
         if(!search(i)||!MatchesSkinOffer(offer,offers,source,maxGold,filters))continue;
-        if(result.indices.empty()||(!result.counted&&offers[result.representative].historical&&!offer.historical))result.representative=i;
+        if(result.indices.empty()||(!result.counted&&
+            (offers[result.representative].historical&&!offer.historical||
+             offers[result.representative].availabilityUnknown&&!offer.historical&&!offer.availabilityUnknown)))result.representative=i;
         result.indices.push_back(i);
-        if(offer.goldOnly&&!offer.historical&&(!result.counted||PreferGold(offer,offers[result.representative]))){
+        if(offer.goldOnly&&!offer.historical&&!offer.availabilityUnknown&&(!result.counted||PreferGold(offer,offers[result.representative]))){
             result.representative=i;result.counted=true;
         }
     }

@@ -101,6 +101,30 @@ struct ReverseIndex {
     int64_t recipeCoverage=0;
     bool recipeRowsPresent=false;
 };
+// Shared typed association scan, used by selected-entity indexing and the
+// Shopping worker. No names, market inference, or per-skin catalogue scans.
+inline std::vector<ReverseIndex::Skin> ReadSkinAssociations(Database::Connection& db){
+    std::vector<ReverseIndex::Skin> out;
+    auto skins=db.Prepare("SELECT id,default_skin,type,details FROM reference_items WHERE default_skin>0 OR (type='Consumable' AND details IS NOT NULL)");
+    while(skins.Step()){
+        const auto id=static_cast<uint32_t>(skins.Integer(0));
+        if(!skins.IsNull(1)&&skins.Integer(1)>0&&skins.Integer(1)<=UINT32_MAX)
+            out.push_back({static_cast<uint32_t>(skins.Integer(1)),id,true});
+        if(skins.Text(2)=="Consumable"&&!skins.IsNull(3)){
+            const auto details=CommerceMapping::Json::parse(skins.Text(3),nullptr,false);
+            if(details.is_object())try{CommerceMapping::VisitUnlockSkins(details,[&](uint32_t skin){if(skin)out.push_back({skin,id,false});});}
+            catch(const CommerceMapping::Json::exception&){}
+        }
+    }
+    return out;
+}
+inline std::map<uint32_t,std::set<uint32_t>> ReadDeterministicSkinItems(Database::Connection& db){
+    std::map<uint32_t,std::set<uint32_t>> out;
+    for(const auto& link:ReadSkinAssociations(db))if(link.item&&link.skin)out[link.item].insert(link.skin);
+    for(auto it=out.begin();it!=out.end();)
+        if(it->second.size()!=1)it=out.erase(it);else ++it;
+    return out;
+}
 inline ReverseIndex BuildReverseIndex(Database::Connection& db){
     ReverseIndex result;
     result.recipeCoverage=AdditionalCatalog::Stamp(db,"recipes");
@@ -109,17 +133,7 @@ inline ReverseIndex BuildReverseIndex(Database::Connection& db){
     while(recipes.Step())result.recipes.push_back({static_cast<uint32_t>(recipes.Integer(1)),recipes.Text(0),recipes.Integer(2)});
     auto rewards=db.Prepare("SELECT reward_id,id,ordinal FROM achievement_rewards WHERE type='Item' AND reward_id BETWEEN 1 AND 4294967295");
     while(rewards.Step())result.rewards.push_back({static_cast<uint32_t>(rewards.Integer(0)),static_cast<uint32_t>(rewards.Integer(1)),rewards.Integer(2)});
-    auto skins=db.Prepare("SELECT id,default_skin,type,details FROM reference_items WHERE default_skin>0 OR (type='Consumable' AND details IS NOT NULL)");
-    while(skins.Step()){
-        const auto id=static_cast<uint32_t>(skins.Integer(0));
-        if(!skins.IsNull(1)&&skins.Integer(1)>0&&skins.Integer(1)<=UINT32_MAX)
-            result.skins.push_back({static_cast<uint32_t>(skins.Integer(1)),id,true});
-        if(skins.Text(2)=="Consumable"&&!skins.IsNull(3)){
-            const auto details=CommerceMapping::Json::parse(skins.Text(3),nullptr,false);
-            if(details.is_object())try{CommerceMapping::VisitUnlockSkins(details,[&](uint32_t skin){if(skin)result.skins.push_back({skin,id,false});});}
-            catch(const CommerceMapping::Json::exception&){}
-        }
-    }
+    result.skins=ReadSkinAssociations(db);
     std::sort(result.recipes.begin(),result.recipes.end(),[](const auto& a,const auto& b){return std::tie(a.item,a.id)<std::tie(b.item,b.id);});
     std::sort(result.rewards.begin(),result.rewards.end(),[](const auto& a,const auto& b){return std::tie(a.item,a.id,a.ordinal)<std::tie(b.item,b.id,b.ordinal);});
     std::sort(result.skins.begin(),result.skins.end(),[](const auto& a,const auto& b){return std::tie(a.skin,a.item,a.direct)<std::tie(b.skin,b.item,b.direct);});

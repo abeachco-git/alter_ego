@@ -133,6 +133,29 @@ void ParsingAndMerge(const std::string& path){
     assert(after.object.id==86151&&after.object.observed==100&&after.object.candidates.size()==2);
     assert(after.object.candidateAt==400&&W::ByEndpoint(db,K::Vendor,false,Id(E::Item,99999)).empty());
     assert(Cost(after,"Coin").observed==400&&after.costsCompleteAt==400);
+    assert(W::ByEndpoint(db,K::Vendor,false,Id(E::Item,86151)).empty());
+    assert(A::WikiMethods(db,selected).alternatives.empty());
+    assert(W::QualifiedVendorOffers(db,10,truncated).empty());
+    const auto pageTarget=A::Endpoint(after.object);
+    assert(pageTarget.identity==Page(Vendor.page)&&A::WikiMethods(db,pageTarget).alternatives.size()==1);
+    const auto disputedReverse=A::WikiMethods(db,A::Numeric(E::Currency,1));
+    assert(disputedReverse.alternatives.size()==1&&disputedReverse.alternatives.front().components.front().target->identity==Page(Vendor.page));
+    {
+        AlterEgo::Cache::WikiCacheConnection copy(path+".dispute",DB::Connection::OpenMode::Create);
+        W::MergePortable(copy,db,400);
+    }
+    {
+        AlterEgo::Cache::WikiCacheConnection copy(path+".dispute",DB::Connection::OpenMode::Existing);
+        const auto row=One(copy,K::Vendor,false,Page(Vendor.page));
+        assert(row.object.id==86151&&row.object.observed==100&&row.object.candidateAt==400&&row.object.candidates.size()==2);
+        assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).empty()&&W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).empty());
+        assert(Cost(row,"Coin").observed==400);
+        assert(!W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,86151),400,"equal evidence"));
+        assert(W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,86151),401,"independent identity fixture"));
+        assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).size()==1&&W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).empty());
+        assert(W::QualifiedVendorOffers(copy,10,truncated).size()==1);
+    }
+    assert(W::AssociateEndpoint(db,after.rowId,false,Vendor.page,Id(E::Item,86151),401,"independent identity fixture"));
     // Exact descriptor mismatch invalidates only that field.
     auto descriptor=vendor;
     for(auto& d:descriptor["query"]["printrequests"])if(d["label"]=="Item ID")d["typeid"]="_txt";
@@ -583,6 +606,7 @@ void ShoppingOfferFixtures(){
     const auto coin=A::Numeric(E::Currency,1,"Coin"),karma=A::Numeric(E::Currency,2,"Karma");
     const auto shards=A::Numeric(E::Currency,28,"Magnetite Shard"),egg=A::Numeric(E::Item,28,"Chak Egg");
     A::MethodEvidence method;method.key="mixed";method.label="Vendor";method.method=A::Method::Vendor;
+    method.availability=A::Availability::Current;
     method.outputQuantity=1;method.componentsComplete=true;method.conditional=true;
     method.components={A::Required("coin",coin,12000),A::Required("karma",karma,100),A::Required("shard",shards,3),A::Required("egg",egg,4)};
     std::map<A::ScopeIdentity,int64_t> available{{coin.identity,50000},{karma.identity,200},{shards.identity,4},{egg.identity,4}};
@@ -654,6 +678,26 @@ void ShoppingOfferFixtures(){
     auto multiple=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
     assert(multiple.costs.front().required==300); // one purchase batch, not a fractional price
 
+    // Independently qualified quote is visible but does not win a confirmed
+    // current purchase comparison until both source states are Current.
+    W::Relationship availabilityRow;
+    availabilityRow.kind=K::Vendor;availabilityRow.subject.page="Fixture vendor";
+    availabilityRow.facts={{F::Availability,"Current",100,"fixture"},{F::Quantity,"1",100,"fixture"}};
+    availabilityRow.costs={{"Coin",1000,100,Id(E::Currency,1),100,"fixture","fixture"}};
+    availabilityRow.costsCompleteAt=100;availabilityRow.observed=100;
+    const auto quote=[&]{return A::PurchaseFromMethod(A::WikiMethod(availabilityRow),123,A::PurchaseSource::Vendor,true,stock);};
+    auto unknownQuote=quote();assert(unknownQuote.availabilityUnknown&&unknownQuote.gold==1000);
+    const std::vector<A::PurchaseOffer> compared{unknownQuote,tp};
+    auto pick=A::GroupOffers(compared,0,0,{},[](size_t){return true;});
+    assert(pick.counted&&pick.representative==1&&pick.indices.size()==2);
+    pick=A::GroupOffers({unknownQuote},0,0,{},[](size_t){return true;});
+    assert(!pick.counted&&pick.indices.size()==1);
+    availabilityRow.facts[0].field=F::VendorAvailability;
+    assert(quote().availabilityUnknown);
+    availabilityRow.facts.push_back({F::Availability,"Current",100,"fixture"});
+    assert(!quote().availabilityUnknown&&!quote().historical);
+    availabilityRow.facts[0].value="Historical";assert(quote().historical);
+    availabilityRow.facts[0].value="Current";availabilityRow.facts.back().value="Historical";assert(quote().historical);
     const auto grouped=A::GroupOffers(offers,0,0,{},[](size_t){return true;});
     assert(grouped.indices.size()==5&&grouped.counted&&offers[grouped.representative].source==A::PurchaseSource::Stock);
     filters.resources={"item:28"};const auto selected=A::GroupOffers(offers,0,0,filters,[](size_t){return true;});
@@ -942,6 +986,25 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
     assert(!Cost(conflict,"Trade Contracts").mapped&&Cost(conflict,"Trade Contracts").amount==4&&Cost(conflict,"Research Note").mapped);
     assert(local.Scalar("PRAGMA user_version")==1);
 }
+void ShoppingRelevantBudget(const std::string& path){
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    W::Merge(db,Parse(Fixture(WikiFixtures::VendorFixture),Vendor,100),100);
+    // Synthetic unrelated rows ahead of the single relevant item. These
+    // are query-only fixtures, not valid seed import observations.
+    db.Exec(R"SQL(INSERT INTO wiki_relationship SELECT 20000,kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,
+        object_type,object_page,object_id,object_association,object_at,object_source,observed,0,source_context FROM wiki_relationship WHERE id=1;
+        UPDATE wiki_relationship SET object_id=90000001 WHERE id=1;
+        WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM seq WHERE n<16385)
+        INSERT INTO wiki_relationship SELECT n,kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,
+        object_type,object_page,90000000+n,object_association,object_at,object_source,observed,0,source_context
+        FROM seq CROSS JOIN wiki_relationship WHERE id=20000)SQL");
+    bool truncated=false;
+    const auto rows=W::QualifiedVendorOffers(db,std::set<uint32_t>{86151},16384,truncated);
+    assert(!truncated&&rows.size()==1&&rows.front().object.id==86151);
+    auto plan=db.Prepare("EXPLAIN QUERY PLAN SELECT id FROM wiki_relationship WHERE kind=0 AND object_type=0 AND object_id IN (86151,123) ORDER BY object_id,id");
+    bool indexed=false;while(plan.Step()){std::cout<<"shopping relevance plan: "<<plan.Text(3)<<"\n";indexed|=plan.Text(3).find("wiki_relationship_object_id")!=std::string::npos;}
+    assert(indexed);
+}
 void ShoppingLifecycle(){
     namespace A=AlterEgo::Acquisition;
     A::SelectedDemand demand;
@@ -982,6 +1045,7 @@ void ShoppingNoDemandAndBenchmark(){
     auto cost=A::Numeric(E::Currency,1,"Coin");
     auto karma=A::Numeric(E::Currency,2,"Karma");
     A::MethodEvidence method;method.method=A::Method::Market;method.outputQuantity=1;method.componentsComplete=true;
+    method.availability=A::Availability::Current;
     const auto evidence=[](const A::Target&,std::optional<int64_t> required){return A::CompareStock(500000,required,true);};
     struct Legacy {uint32_t skin;int tp,vendor;bool stock;};
     std::vector<Legacy> old;old.reserve(count);
@@ -1082,6 +1146,7 @@ int case_wiki_reference(int,char**){
     ShoppingOfferFixtures();
     ShoppingNoDemandAndBenchmark();
     ShoppingLifecycle();
+    {TestSupport::ScratchDirectory temp("shopping-relevance");ShoppingRelevantBudget(temp.path("wiki.db"));}
     {TestSupport::ScratchDirectory temp("parsed-cost-associations");ParsedCostAssociation(temp.path("source.db"),temp.path("target.db"));}
     {TestSupport::ScratchDirectory temp("contextual-costs");LocalContextualCosts(temp.path("source.db"),temp.path("target.db"));}
     {TestSupport::ScratchDirectory temp("monetary-costs");MonetaryCostUnits(temp.path("source.db"),temp.path("target.db"));}

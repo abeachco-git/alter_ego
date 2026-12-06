@@ -181,19 +181,30 @@ bool CanUpdateVendor(const Relationship& old,const Relationship& now){
 void MergeIdentity(Identity& old,const Identity& incoming,Qualification q){
     if(old.type==E::WikiPage&&incoming.type!=E::WikiPage)old.type=incoming.type;
     if(old.type!=incoming.type)return;
-    if(incoming.id&&old.id&&incoming.id!=old.id&&incoming.observed>old.observed&&incoming.observed>old.candidateAt){
-        // Conflicting exact observations are evidence, not authority to pick
-        // a different numeric identity. Preserve the prior mapping and its age.
-        old.candidates={*old.id,*incoming.id};
-        std::sort(old.candidates.begin(),old.candidates.end());
-        old.candidateAt=incoming.observed;old.candidateSource=incoming.associationSource;
+    if(incoming.id&&old.id&&incoming.id!=old.id){
+        // Even equal-age conflicting exact observations veto the typed join.
+        // Never fall through and replace the retained mapping with a dispute.
+        if(incoming.observed>=old.observed&&incoming.observed>=old.candidateAt){
+            if(incoming.observed>old.candidateAt)old.candidates.clear();
+            old.candidates.push_back(*old.id);old.candidates.push_back(*incoming.id);
+            std::sort(old.candidates.begin(),old.candidates.end());
+            old.candidates.erase(std::unique(old.candidates.begin(),old.candidates.end()),old.candidates.end());
+            if(incoming.observed>old.candidateAt||old.candidateSource.empty())old.candidateSource=incoming.associationSource;
+            old.candidateAt=incoming.observed;
+        }
     }else if(WikiAcquisition::ApplyAssociation(q,incoming.observed,old.id?old.observed:0,incoming.association)){
         const auto candidates=old.candidates;const auto age=old.candidateAt;const auto source=old.candidateSource;
         old=incoming;
         if(age>=incoming.observed){old.candidates=candidates;old.candidateAt=age;old.candidateSource=source;}
     }
-    if(incoming.candidateAt>old.candidateAt&&incoming.candidateAt>=old.observed){
-        old.candidates=incoming.candidates;old.candidateAt=incoming.candidateAt;old.candidateSource=incoming.candidateSource;
+    if(incoming.candidateAt>0&&incoming.candidateAt>=old.candidateAt&&incoming.candidateAt>=old.observed){
+        if(incoming.candidateAt>old.candidateAt){
+            old.candidates=incoming.candidates;old.candidateAt=incoming.candidateAt;old.candidateSource=incoming.candidateSource;
+        }else{
+            old.candidates.insert(old.candidates.end(),incoming.candidates.begin(),incoming.candidates.end());
+            std::sort(old.candidates.begin(),old.candidates.end());
+            old.candidates.erase(std::unique(old.candidates.begin(),old.candidates.end()),old.candidates.end());
+        }
         if(!old.id){old.association=incoming.association;old.observed=incoming.observed;}
     }
 }
@@ -300,7 +311,8 @@ int64_t Save(Database::Connection& db,const Relationship& r){
     for(const auto& v:r.locations){l.Bind(1,id);l.Bind(2,v.page);l.Bind(3,v.observed);l.Bind(4,v.sourceKey);l.Execute();l.Reset();}
     return id;
 }
-std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q,bool projection=false){
+std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q,bool projection=false,
+        size_t limit=std::numeric_limits<size_t>::max(),bool soldOnly=false){
     std::vector<Relationship> out;RelationshipReader reader(db);
     // Only consumer projections suppress contradicted contract-wide proof.
     // Storage/reconciliation retains independent evidence and original ages.
@@ -308,7 +320,12 @@ std::vector<Relationship> Results(Database::Connection& db,Database::Statement& 
     std::map<std::tuple<std::string,std::string,ScopeIdentity>,bool> contextual;
     std::map<std::string,bool> walletConflicts;
     const bool amountSchema=reader.amountSchema;
-    while(q.Step())if(auto r=reader.Read(q.Integer(0))){
+    while(out.size()<limit&&q.Step())if(auto r=reader.Read(q.Integer(0))){
+        if(projection){
+            for(auto* identity:{&r->subject,&r->object})
+                if(EndpointContradicted(*identity))identity->association=Association::Ambiguous;
+            if(soldOnly&&!QualifiedEndpoint(r->object))continue;
+        }
         if(projection)for(auto& c:r->costs)if(c.mapped){
             bool conflict=!ValidCostUnits(c.reference,*c.mapped,c.unitMultiplier);
             if(!conflict&&TokenProof(c.mappingSource)){
@@ -732,7 +749,11 @@ std::vector<Relationship> ByEndpoint(Database::Connection& db,Kind k,bool subjec
         (page?"SELECT id FROM wiki_relationship WHERE kind=? AND object_page=?":"SELECT id FROM wiki_relationship WHERE kind=? AND object_type=? AND object_id=?");
     auto q=db.Prepare(sql);q.Bind(1,N(k));
     if(page)q.Bind(2,i.text);else{q.Bind(2,N(i.type));q.Bind(3,i.id);}
-    auto out=Results(db,q,true);tx.Commit();return out;
+    auto out=Results(db,q,true);
+    if(!page)out.erase(std::remove_if(out.begin(),out.end(),[&](const auto& r){
+        return !QualifiedEndpoint(subject?r.subject:r.object);
+    }),out.end());
+    tx.Commit();return out;
 }
 std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,size_t limit,bool& truncated){
     truncated=false;
@@ -743,8 +764,30 @@ std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,size_t 
     q.Bind(1,N(Kind::Vendor));q.Bind(2,N(E::Item));q.Bind(3,static_cast<int64_t>(limit+1));
     auto rows=Results(db,q,true);truncated=rows.size()>limit;if(truncated)rows.resize(limit);
     rows.erase(std::remove_if(rows.begin(),rows.end(),[](const auto& row){
-        return row.object.association!=Association::Qualified||!row.object.id;
+        return !QualifiedEndpoint(row.object);
     }),rows.end());
+    tx.Commit();return rows;
+}
+std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,const std::set<uint32_t>& items,size_t limit,bool& truncated){
+    truncated=false;
+    if(!limit||items.empty()||!HasSchema(db))return {};
+    limit=std::min<size_t>(limit,16384);
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    constexpr size_t batch=128;
+    std::string sql="SELECT id FROM wiki_relationship WHERE kind=? AND object_type=? AND object_id IN (";
+    for(size_t n=0;n<batch;++n){if(n)sql+=",";sql+="?";}
+    sql+=") ORDER BY object_id,id";
+    auto q=db.Prepare(sql.c_str());
+    std::vector<Relationship> rows;
+    auto it=items.begin();
+    while(it!=items.end()&&rows.size()<=limit){
+        q.Bind(1,N(Kind::Vendor));q.Bind(2,N(E::Item));
+        for(size_t n=0;n<batch;++n)q.Bind(static_cast<int>(n+3),it==items.end()?0:*it++);
+        auto part=Results(db,q,true,limit+1-rows.size(),true);
+        q.Reset();
+        for(auto& row:part)rows.push_back(std::move(row));
+    }
+    truncated=rows.size()>limit;if(truncated)rows.resize(limit);
     tx.Commit();return rows;
 }
 std::vector<Relationship> ByCost(Database::Connection& db,const ScopeIdentity& i){

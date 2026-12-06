@@ -10,13 +10,13 @@ inline Target Numeric(EntityType type,uint32_t id,std::string label={}){
     return {ScopeIdentity::Numeric(type,id),type,std::move(label)};
 }
 inline Target Endpoint(const W::Identity& i){
-    if(i.association==W::Association::Qualified&&i.id)return Numeric(i.type,*i.id,i.page);
+    if(W::QualifiedEndpoint(i))return Numeric(i.type,*i.id,i.page);
     return {ScopeIdentity::Page(i.page),i.type,i.page};
 }
 inline bool MatchesEndpoint(const Target& t,const W::Identity& i){
     if(t.identity.type==EntityType::WikiPage)
         return t.pageType==i.type&&t.identity.text==i.page;
-    return i.association==W::Association::Qualified&&i.id&&i.type==t.identity.type&&*i.id==t.identity.id;
+    return W::QualifiedEndpoint(i)&&i.type==t.identity.type&&*i.id==t.identity.id;
 }
 inline std::optional<int64_t> Quantity(const W::Relationship& r){
     for(const auto& f:r.facts)if(f.field==W::Field::Quantity){
@@ -103,7 +103,7 @@ inline MethodEvidence WikiMethod(const W::Relationship& r,bool reverse=false){
     const auto availability=W::ReadAvailability(r,W::Field::Availability);
     const auto vendor=W::ReadAvailability(r,W::Field::VendorAvailability);
     m.availability=(availability==W::Availability::Historical||vendor==W::Availability::Historical)?Availability::Historical:
-        availability==W::Availability::Current?Availability::Current:Availability::Unknown;
+        availability==W::Availability::Current&&(r.kind!=W::Kind::Vendor||vendor==W::Availability::Current)?Availability::Current:Availability::Unknown;
     const auto appendCosts=[&]{
         m.componentsComplete=W::CoherentCompleteCosts(r);
         for(const auto& cost:r.costs){
@@ -165,8 +165,8 @@ inline Target ResolvePageTarget(Database::Connection& db,const Target& target){
     for(const auto kind:{W::Kind::Vendor,W::Kind::Container,W::Kind::Collection}){
         for(const auto& row:W::ByEndpoint(db,kind,false,target.identity)){
             if(row.object.type!=EntityType::Item||row.object.page!=target.identity.text)continue;
-            if(row.object.association==W::Association::Ambiguous||row.object.candidates.size()>1)ambiguous=true;
-            if(row.object.association==W::Association::Qualified&&row.object.id)ids.insert(*row.object.id);
+            if(row.object.association==W::Association::Ambiguous||W::EndpointContradicted(row.object))ambiguous=true;
+            if(W::QualifiedEndpoint(row.object))ids.insert(*row.object.id);
         }
     }
     return !ambiguous&&ids.size()==1?Numeric(EntityType::Item,*ids.begin(),target.label):target;

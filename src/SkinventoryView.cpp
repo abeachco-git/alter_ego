@@ -835,6 +835,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             m.label=source==A::PurchaseSource::TradingPost?"Trading Post":"Cultural armor vendor";
             m.method=source==A::PurchaseSource::TradingPost?A::Method::Market:A::Method::Vendor;
             m.outputQuantity=1;m.componentsComplete=true;m.conditional=true;
+            m.availability=A::Availability::Current; // existing cultural/TP comparison, not Wiki evidence
             m.components.push_back({"coin","Coin",A::Target{A::ScopeIdentity::Numeric(A::EntityType::Currency,1),A::EntityType::Currency,"Coin"},copper});
             entry.offers.push_back(evaluation.Evaluate(m,item,source,fresh));
         };
@@ -1013,7 +1014,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                     if(entry.matching.size()>limit)ImGui::TextDisabled("Additional offers: %zu; inspect skin for details",entry.matching.size()-limit);
                     ImGui::EndTooltip();
                 };
-                const std::string sourceText=std::string(entry.source==2?"Stock":entry.source==1?(offer.historical?"Historic":"Vendor"):"TP")+
+                const std::string sourceText=std::string(entry.source==2?"Stock":entry.source==1?(offer.historical?"Historic":offer.availabilityUnknown?"Vendor?":"Vendor"):"TP")+
                     (entry.matching.size()>1?" +"+std::to_string(entry.matching.size()-1):"");
                 ImGui::TextUnformatted(sourceText.c_str());
                 if(ImGui::IsItemHovered())hoverOffers();

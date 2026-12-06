@@ -2,6 +2,7 @@
 // Canonical portable Wiki-only relationships. No transport or UI dependencies.
 #include "WikiQualification.h"
 #include <cstddef>
+#include <set>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -32,6 +33,15 @@ struct Identity {
     int64_t candidateAt=0;
     std::string associationSource,candidateSource;
 };
+// A retained ID remains stored evidence, not an active join during a dispute.
+inline bool EndpointContradicted(const Identity& i){
+    if(!i.id||i.candidateAt<i.observed)return false;
+    for(auto candidate:i.candidates)if(candidate!=*i.id)return true;
+    return false;
+}
+inline bool QualifiedEndpoint(const Identity& i){
+    return i.association==Association::Qualified&&i.id&&!EndpointContradicted(i);
+}
 struct Fact {
     Field field=Field::Quantity;
     std::string value;
@@ -179,6 +189,8 @@ std::vector<Relationship> ByEndpoint(Database::Connection&,Kind,bool subject,con
 std::vector<Relationship> ByCost(Database::Connection&,const ScopeIdentity&);
 // Local-only bounded projection of explicitly associated sold items.
 std::vector<Relationship> QualifiedVendorOffers(Database::Connection&,size_t limit,bool& truncated);
+// Shopping: exact deterministic sold-item IDs are selected before the offer budget.
+std::vector<Relationship> QualifiedVendorOffers(Database::Connection&,const std::set<uint32_t>& items,size_t limit,bool& truncated);
 std::vector<Relationship> ByCostReference(Database::Connection&,const std::string& exactReference);
 Availability ReadAvailability(const Relationship&,Field);
 Selection ReadSelection(const Relationship&);
