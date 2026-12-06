@@ -17,6 +17,23 @@ public:
     ObjectiveScope& operator=(const ObjectiveScope&)=delete;
 };
 inline constexpr char PopupId[]="##vault_assist_options";
+inline constexpr char LocationContextId[]="##vault_location_actions";
+// Explicit identity is required for groups (their last item ID can be zero or
+// the active child). A changed destination must not retarget an open menu.
+template<class Copy>
+inline void LocationContext(const char* surface,const VaultAssist::Destination& d,const Copy& copy){
+    if(d.link.empty())return;
+    ImGui::PushID(surface);
+    ImGui::PushID(d.label.c_str());
+    ImGui::PushID(d.link.c_str());
+    if(ImGui::BeginPopupContextItem(LocationContextId)){
+        if(UI::MenuAction("Copy Chat Link",UI::MenuIcon::Link))copy(d.link);
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+    ImGui::PopID();
+}
 inline float ActionWidth(){return 23.f*ImGui::GetFontSize()/13.f;}
 inline void EvidenceAges(const VaultAssist::Destination& d,int64_t utc){
     auto days=[utc](int64_t stamp){return static_cast<long long>(std::max<int64_t>(0,utc-stamp)/86400);};
@@ -26,13 +43,13 @@ inline void EvidenceAges(const VaultAssist::Destination& d,int64_t utc){
     if(d.geographyVerifiedUs)ImGui::TextDisabled("Geography evidence: %lldd ago",days(d.geographyVerifiedUs/1000000));
 }
 
-// Native transient popup with injected explicit-copy action. No retrieval
-// or host calls belong to this renderer.
+// Native transient popup with injected explicit-copy action. The caller sorts
+// once before rendering the objective and its helper. No retrieval or host
+// calls belong to this renderer.
 template<class Copy>
-inline void Render(VaultAssist::Options options,float width,int64_t utc,Copy copy){
+inline void Render(const VaultAssist::Options& options,float width,int64_t utc,const Copy& copy){
     using namespace VaultAssist;
     if(options.empty()||width<=0.f)return;
-    Sort(options,utc);
     const auto& first=options.front();
     const int next=NextSeconds(first,utc);
     const ImU32 color=next>=0&&next<=300?IM_COL32(125,210,150,255):
@@ -47,6 +64,7 @@ inline void Render(VaultAssist::Options options,float width,int64_t utc,Copy cop
     const bool hasLink=!first.link.empty()&&width>=90.f*scale;
     const float hintW=std::max(1.f,width-actionW*(hasLink?2:1));
     ImGui::SetCursorScreenPos(p);
+    ImGui::BeginGroup();
     const bool open=ImGui::InvisibleButton("##assist_hint",ImVec2(hintW,lineH));
     const bool hovered=ImGui::IsItemHovered();
     UI::DrawEllipsizedText(dl,ImVec2(p.x+8.f*scale,p.y+4.f*scale),
@@ -74,13 +92,20 @@ inline void Render(VaultAssist::Options options,float width,int64_t utc,Copy cop
     UI::DrawDisclosureChevron(dl,ImVec2(p.x+width-actionW*.5f,p.y+lineH*.5f),true,
         ImGui::GetColorU32(ImGuiCol_Text),scale);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Suggested locations");
+    ImGui::EndGroup();
+    LocationContext("helper",first,copy);
     if(open||arrow)ImGui::OpenPopup(PopupId);
     if(ImGui::BeginPopup(PopupId)){
         ImGui::TextColored(UI::TooltipTitle,"Suggested locations");
         ImGui::Separator();
         for(size_t i=0;i<options.size();++i){
             const auto& option=options[i];
-            ImGui::PushID(static_cast<int>(i));
+            // Destination identity, not the live timer-sort position, scopes
+            // both the direct action and the nested context menu.
+            ImGui::PushID(option.label.c_str());
+            ImGui::PushID(option.map.c_str());
+            ImGui::PushID(option.link.c_str());
+            ImGui::BeginGroup();
             const int time=NextSeconds(option,utc);
             if(!option.link.empty()){
                 if(UI::MenuAction(option.label.c_str(),UI::MenuIcon::Copy))copy(option.link);
@@ -90,7 +115,11 @@ inline void Render(VaultAssist::Options options,float width,int64_t utc,Copy cop
             if(time>=0)ImGui::TextColored(UI::WarningText,"%s%s",time==0?"":"Scheduled ",Countdown(time).c_str());
             UI::TooltipLine(option.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),320.f);
             EvidenceAges(option,utc);
+            ImGui::EndGroup();
+            LocationContext("destination",option,copy);
             if(i+1<options.size())ImGui::Separator();
+            ImGui::PopID();
+            ImGui::PopID();
             ImGui::PopID();
         }
         ImGui::EndPopup();

@@ -2028,12 +2028,15 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
             RenderVaultObjectiveRow(sectionIndex,obj,cellW,metrics[i+column]);
             auto options = VaultOptions(obj);
             if (!options.empty()) {
-                ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
-                    ImGui::GetCursorScreenPos().y));
-                AlterEgo::VaultAssistUI::Render(std::move(options),cellW,utc,[](const std::string& link){
+                AlterEgo::VaultAssist::Sort(options,utc);
+                const auto copy=[](const std::string& link){
                     CopyToClipboard(link);
                     if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
-                });
+                };
+                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),copy);
+                ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
+                    ImGui::GetCursorScreenPos().y));
+                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy);
             }
             bottom = ImMax(bottom,ImGui::GetCursorScreenPos().y);
         }
