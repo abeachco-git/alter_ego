@@ -67,18 +67,23 @@ inline bool MatchesVendorPrefixGroup(std::string_view name,const VendorPrefixGro
 // Preserve the historic plan exactly when replaying old records. A repair
 // adds only omitted lowercase children, not traversed uppercase children.
 inline std::vector<VendorPrefixGroup> RefineCollectionGroup(const VendorPrefixGroup& group,
-        bool caseAware=false,bool missingLowerOnly=false){
+        bool caseAware=false,bool missingLowerOnly=false,bool excludeLeadingSpace=false){
     std::vector<VendorPrefixGroup> out;
     if(group.size()>1){
-        if(!missingLowerOnly)for(const auto& prefix:group)out.push_back({prefix});
+        if(!missingLowerOnly)for(const auto& prefix:group)
+            if(!excludeLeadingSpace||prefix.empty()||prefix.front()!=' ')out.push_back({prefix});
         return out;
     }
     const auto prefix=group.empty()?std::string{}:group.front();
-    if(prefix.size()>=4||(missingLowerOnly&&prefix.empty()))return out;
+    if(prefix.size()>=4||(missingLowerOnly&&prefix.empty())||
+        (excludeLeadingSpace&&!prefix.empty()&&prefix.front()==' '))return out;
     constexpr std::string_view legacy="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\" '-.()";
     constexpr std::string_view lower="abcdefghijklmnopqrstuvwxyz";
     VendorPrefixGroup batch;
     auto add=[&](char letter){
+        // New collection policy excludes only leading space. Keep internal
+        // spaces and every other supported literal, and replay old plans exactly.
+        if(excludeLeadingSpace&&prefix.empty()&&letter==' ')return;
         batch.push_back(prefix+letter);
         if(batch.size()==10){out.push_back(std::move(batch));batch.clear();}
     };

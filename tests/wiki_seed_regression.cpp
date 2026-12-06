@@ -384,6 +384,23 @@ int main(int argc,char** argv){
         for(const auto& property:{"Has vendor","Contains item","Is part of collection"}){
             const auto first=RefineCollectionGroup({},true);
             Check(first==RefineCollectionGroup({}),"No duplicate lowercase first-character plan");
+            const auto tokens=[](const auto& groups){
+                std::set<std::string> result;
+                for(const auto& group:groups)result.insert(group.begin(),group.end());
+                return result;
+            };
+            auto expected=tokens(first);
+            Check(expected.erase(" ")==1,"Historical leading-space cursor remains replayable");
+            Check(tokens(RefineCollectionGroup({},true,false,true))==expected,
+                "Fresh root excludes only leading space, retaining all other literal prefixes");
+            Check(tokens(RefineCollectionGroup({"G"},true,false,true))==
+                tokens(RefineCollectionGroup({"G"},true))&&
+                tokens(RefineCollectionGroup({"G"},true,false,true)).count("G ")==1,
+                "Fresh subdivision retains subsequent-character spaces and case variants");
+            Check(RefineCollectionGroup({" "},true,false,true).empty()&&
+                RefineCollectionGroup({" ","-","."},true,false,true)==
+                    std::vector<WikiSeedHost::VendorPrefixGroup>{{"-"},{"."}},
+                "Excluded leading-space scopes cannot reappear during subdivision");
             const auto groups=RefineCollectionGroup({"B"},true);
             const auto missing=RefineCollectionGroup({"B"},true,true);
             std::set<std::string> all,lower;
@@ -570,6 +587,15 @@ int main(int argc,char** argv){
         Save(input,modern);
         Check(!Run({"test","--replay",input.string(),(root/"case-policy-fresh").string()}),
             "Fresh explicit case policy replays across all three datasets");
+        auto freshPolicy=modern;
+        freshPolicy[wideRecords.size()]["exclude_leading_space"]=true;
+        Save(input,freshPolicy);
+        const auto freshPolicySeed=root/"leading-space-policy-fresh";
+        Check(!Run({"test","--replay",input.string(),freshPolicySeed.string()}),
+            "Journaled fresh leading-space policy survives replay");
+        Check(PublicSeed::ReadCandidateManifest(freshPolicySeed/"manifest.json").at("observations")
+            .at("collection_capture").at("exclude_leading_space")==true,
+            "Fresh prefix policy retained in qualification evidence");
         modern[wideRecords.size()]["mode"]="repair";
         Save(input,modern);
         Check(Run({"test","--replay",input.string(),(root/"case-policy-premature").string()})==1,

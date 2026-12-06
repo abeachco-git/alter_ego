@@ -578,6 +578,7 @@ struct CollectionTraversal {
     bool legacyDeferralUsed=false;
     bool modernPolicySeen=false;
     bool casePolicy=false;
+    bool excludeLeadingSpace=false;
     size_t repairGroups=0;
     Json vendorGap;
     bool vendorGapRecovered=false;
@@ -633,7 +634,7 @@ struct CollectionTraversal {
     }
     void Split(const CollectionTask& task){
         if(task.dataset=="revisions")return;
-        const auto groups=RefineCollectionGroup(task.group,task.caseAware);
+        const auto groups=RefineCollectionGroup(task.group,task.caseAware,false,excludeLeadingSpace);
         if(!groups.empty())++refinements;
         for(const auto& group:groups)pending.push_back({task.dataset,group,0,{},task.caseAware});
     }
@@ -644,6 +645,12 @@ struct CollectionTraversal {
             "Invalid or repeated case policy transition");
         RequireSeed((mode=="repair"&&Done())||(mode=="fresh"&&!accepted&&!boundaries&&deferred.empty()&&parked.empty()),
             "Case policy transition cannot change an active historical cursor");
+        // The optional policy is journaled on fresh generations only. Older
+        // captures and repairs retain their original cursor ordering.
+        RequireSeed(!record.contains("exclude_leading_space")||
+            (mode=="fresh"&&record.at("exclude_leading_space")==true),
+            "Leading-space policy requires a fresh collection");
+        excludeLeadingSpace=record.value("exclude_leading_space",false);
         // Derive from all replayed states, not the last run. Grouped/empty
         // parent scopes were already subdivided. Only limited singletons
         // omitted lowercase children; terminal scopes need no repair.
@@ -654,7 +661,7 @@ struct CollectionTraversal {
             RequireSeed(colon!=std::string::npos,"Invalid historical scope key");
             const auto dataset=key.substr(0,colon);
             const auto group=Json::parse(key.substr(colon+1)).get<VendorPrefixGroup>();
-            for(const auto& child:RefineCollectionGroup(group,true,true))
+            for(const auto& child:RefineCollectionGroup(group,true,true,excludeLeadingSpace))
                 repair.push_back({dataset,child,0,{},true});
         }
         for(auto& task:pending)task.caseAware=true;
@@ -885,6 +892,7 @@ struct CollectionTraversal {
             metrics["parked_scopes"]=parked.size();
         }
         if(casePolicy){metrics["case_policy"]=2;metrics["initial_case_repair_groups"]=repairGroups;}
+        if(excludeLeadingSpace)metrics["exclude_leading_space"]=true;
         if(vendorGapRecovered)metrics["vendor_g_gap_recovered"]=true;
         return metrics;
     }
@@ -1689,6 +1697,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         RequireSeed(lastStop.is_null(),"Resolve pending stop before case repair");
         Json policy={{"scope","wiki-collection-case-policy"},{"case_policy",2},
             {"mode",repair?"repair":"fresh"},{"observed_at",WikiSeed::Now()}};
+        if(!repair)policy["exclude_leading_space"]=true;
         traversal.Admit(policy);
         journal.Append(std::move(policy),cancel);
         std::cerr<<"Wiki literal case policy: "<<traversal.repairGroups<<" initial missing-case groups\n";
