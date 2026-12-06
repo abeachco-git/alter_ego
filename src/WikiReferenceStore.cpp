@@ -41,7 +41,7 @@ size_t WriteTokenAssociation(Database::Connection& db,const std::string& ref,con
     if(!HasAmountSchema(db)||!Exact(ref)||!ValidCostUnits(ref,a.identity,a.multiplier)||a.observed<=0||!Exact(a.proof)||!TokenProof(a.proof)||
         ConflictingCostIdentity(db,ref,a.identity,a.multiplier,true))return 0;
     // A newer global proof must not discard independent offer-specific proof.
-    auto q=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=?,unit_multiplier=?8 WHERE reference=? AND (mapped_id IS NULL OR (mapped_at<? AND substr(mapping_source,1,length(?7))=?7))");
+    auto q=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=?,unit_multiplier=?8 WHERE reference=?5 AND (mapped_id IS NULL OR (mapped_at<?6 AND substr(mapping_source,1,length(?7))=?7))");
     q.Bind(1,N(a.identity.type));q.Bind(2,a.identity.id);q.Bind(3,a.observed);q.Bind(4,a.proof);
     q.Bind(5,ref);q.Bind(6,a.observed);q.Bind(7,std::string(TokenProofPrefix));q.Bind(8,a.multiplier);q.Execute();
     return static_cast<size_t>(db.Scalar("SELECT changes()"));
@@ -599,7 +599,7 @@ bool VendorResourceConflict(Database::Connection& db,const std::string& vendor,c
 }
 bool AssociateCost(Database::Connection& db,int64_t relationship,const std::string& reference,const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey,int64_t multiplier){
     if(relationship<=0||!Exact(reference)||!ValidCostUnits(reference,qualified,multiplier)||observed<=0||!Exact(sourceKey)||!HasAmountSchema(db))return false;
-    auto q=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=?,unit_multiplier=?10 WHERE relationship=? AND reference=? AND mapped_at<? AND (mapped_id IS NULL OR (mapped_type=? AND mapped_id=?))");
+    auto q=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=?,unit_multiplier=?10 WHERE relationship=?5 AND reference=?6 AND mapped_at<?7 AND (mapped_id IS NULL OR (mapped_type=?8 AND mapped_id=?9))");
     q.Bind(1,N(qualified.type));q.Bind(2,qualified.id);q.Bind(3,observed);q.Bind(4,sourceKey);q.Bind(5,relationship);
     q.Bind(6,reference);q.Bind(7,observed);q.Bind(8,N(qualified.type));q.Bind(9,qualified.id);q.Bind(10,multiplier);q.Execute();
     return db.Scalar("SELECT changes()")>0;
