@@ -199,6 +199,12 @@ void MergeIdentity(Identity& old,const Identity& incoming,Qualification q){
         if(age>=incoming.observed){old.candidates=candidates;old.candidateAt=age;old.candidateSource=source;}
     }
     if(incoming.candidateAt>0&&incoming.candidateAt>=old.candidateAt&&incoming.candidateAt>=old.observed){
+        // An unresolved singleton agreeing with a retained ID is not a
+        // qualified resolution of an earlier contradiction. Preserve the
+        // contradictory evidence and its original age/source until qualified
+        // association evidence (or a newer actual contradiction) supersedes it.
+        if(EndpointContradicted(old)&&std::all_of(incoming.candidates.begin(),incoming.candidates.end(),
+                [&](auto candidate){return candidate==*old.id;}))return;
         if(incoming.candidateAt>old.candidateAt){
             old.candidates=incoming.candidates;old.candidateAt=incoming.candidateAt;old.candidateSource=incoming.candidateSource;
         }else{

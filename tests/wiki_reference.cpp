@@ -128,6 +128,7 @@ void ParsingAndMerge(const std::string& path){
     Fields(ambiguous)["Item ID"]=Json::array({86151,99999});
     auto amb=Parse(ambiguous,Vendor,400);assert(amb.relationships.size()==1);
     assert(amb.relationships.front().object.association==W::Association::Ambiguous);
+    amb.relationships.front().facts.push_back({F::DailyCap,"4",400,VendorKey}); // synthetic restriction evidence
     W::Merge(db,amb,400);
     after=One(db,K::Vendor,false,Page(Vendor.page));
     assert(after.object.id==86151&&after.object.observed==100&&after.object.candidates.size()==2);
@@ -141,32 +142,74 @@ void ParsingAndMerge(const std::string& path){
     assert(pageTarget.identity.type==E::WikiPage&&pageTarget.identity.text==Vendor.page&&A::WikiMethods(db,pageTarget).alternatives.size()==1);
     const auto disputedReverse=A::WikiMethods(db,A::Numeric(E::Currency,1));
     assert(disputedReverse.alternatives.size()==1&&disputedReverse.alternatives.front().components.front().target&&disputedReverse.alternatives.front().components.front().target->identity.type==E::WikiPage&&disputedReverse.alternatives.front().components.front().target->identity.text==Vendor.page);
+    // Mirror the host bulk replay downgrade when there is no verified ANet
+    // catalogue. The newer page observation supplies an unresolved singleton
+    // but no new price/restriction evidence.
+    auto singleton=Parse(vendor,Vendor,500);
+    auto& single=singleton.relationships.front();
+    single.object.candidates={*single.object.id};single.object.candidateAt=500;
+    single.object.candidateSource=single.object.associationSource;
+    single.object.id.reset();single.object.association=W::Association::Unresolved;
+    single.object.associationSource.clear();
+    single.costs.clear();single.costsCompleteAt=0;single.facts.clear();single.locations.clear();
     {
         AlterEgo::Cache::WikiCacheConnection copy(path+".dispute",DB::Connection::OpenMode::Create);
         // Seed import into an existing independently valid local row.
         W::Merge(copy,v,100);
         W::MergePortable(copy,db,400);
+        AlterEgo::Cache::WikiCacheConnection stage(path+".singleton",DB::Connection::OpenMode::Create);
+        W::Merge(stage,singleton,500,W::Origin::Seed);
+        W::MergePortable(copy,stage,500);
+    }
+    W::Merge(db,singleton,500,W::Origin::Seed);
+    const auto assertDisputed=[&](DB::Connection& target){
+        const auto row=One(target,K::Vendor,false,Page(Vendor.page));
+        assert(row.observed==500&&row.object.id==86151&&row.object.observed==100);
+        assert(row.object.candidateAt==400&&row.object.candidates==std::vector<uint32_t>({86151,99999})&&
+            row.object.candidateSource==VendorKey);
+        assert(W::ByEndpoint(target,K::Vendor,false,Id(E::Item,86151)).empty()&&
+            W::ByEndpoint(target,K::Vendor,false,Id(E::Item,99999)).empty());
+        assert(A::WikiMethods(target,selected).alternatives.empty());
+        assert(W::QualifiedVendorOffers(target,10,truncated).empty()&&!truncated);
+        assert(W::QualifiedVendorOffers(target,std::set<uint32_t>{86151,99999},10,truncated).empty()&&!truncated);
+        assert(A::WikiMethods(target,A::Endpoint(row.object)).alternatives.size()==1);
+        assert(Cost(row,"Coin").amount==150000&&Cost(row,"Coin").observed==400&&row.costsCompleteAt==400);
+        assert(Fact(row,F::DailyCap)&&Fact(row,F::DailyCap)->value=="4"&&Fact(row,F::DailyCap)->observed==400);
+        assert(W::ReadAge(target,Vendor).qualified==500&&W::ReadAge(target,Vendor).coverage==0);
+    };
+    assertDisputed(db);
+    // Also import the already-merged disputed row into a clean destination.
+    {
+        AlterEgo::Cache::WikiCacheConnection stage(path+".merged-dispute",DB::Connection::OpenMode::Create);
+        W::MergePortable(stage,db,500);
+    }
+    {
+        AlterEgo::Cache::WikiCacheConnection stage(path+".merged-dispute",DB::Connection::OpenMode::Existing);
+        assertDisputed(stage);
     }
     {
         AlterEgo::Cache::WikiCacheConnection copy(path+".dispute",DB::Connection::OpenMode::Existing);
+        assertDisputed(copy);
         const auto row=One(copy,K::Vendor,false,Page(Vendor.page));
         assert(row.object.id==86151&&row.object.observed==100&&row.object.candidateAt==400&&row.object.candidates.size()==2);
         assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).empty()&&W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).empty());
         assert(Cost(row,"Coin").observed==400);
         assert(!W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,86151),400,"equal evidence"));
-        assert(W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,86151),401,"independent identity fixture"));
+        assert(W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,86151),501,"independent identity fixture"));
         assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).size()==1&&W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).empty());
         assert(W::QualifiedVendorOffers(copy,10,truncated).size()==1);
         // Equal-age competing exact IDs reopen the dispute, regardless of
         // order; a strictly newer independent resolution may choose either.
         auto exact=vendor;Fields(exact)["Item ID"]=Json::array({99999});
-        W::Merge(copy,Parse(exact,Vendor,401),401);
+        W::Merge(copy,Parse(exact,Vendor,501),501);
         assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).empty());
         assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).empty());
-        assert(W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,99999),402,"independent corrected identity fixture"));
-        assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).size()==1);
+        assert(W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,99999),502,"independent corrected identity fixture"));
+        assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).size()==1&&W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).empty());
+        const auto corrected=W::QualifiedVendorOffers(copy,std::set<uint32_t>{86151,99999},10,truncated);
+        assert(corrected.size()==1&&!truncated&&corrected.front().object.id==99999);
     }
-    assert(W::AssociateEndpoint(db,after.rowId,false,Vendor.page,Id(E::Item,86151),401,"independent identity fixture"));
+    assert(W::AssociateEndpoint(db,after.rowId,false,Vendor.page,Id(E::Item,86151),501,"independent identity fixture"));
     // Exact descriptor mismatch invalidates only that field.
     auto descriptor=vendor;
     for(auto& d:descriptor["query"]["printrequests"])if(d["label"]=="Item ID")d["typeid"]="_txt";
@@ -1264,7 +1307,7 @@ int case_wiki_reference(int,char**){
     try{ParsingAndMerge(path);}catch(const std::exception& e){throw std::runtime_error(std::string("ParsingAndMerge: ")+e.what());}
     {AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
      assert(W::ByEndpoint(db,K::Container,true,Id(E::Item,86151)).size()==1);
-     assert(One(db,K::Vendor,false,Id(E::Item,86151)).object.observed==401);
+     assert(One(db,K::Vendor,false,Id(E::Item,86151)).object.observed==501);
      assert(W::ByCost(db,Id(E::Currency,1)).size()==1&&W::ReadAge(db,Vendor).coverage==0);}
     Alternatives(scratch.path("alternatives.db"));
     PartialAlternatives(scratch.path("partial-alternatives.db"),scratch.path("partial-stage.db"));
