@@ -18,6 +18,27 @@ permissions:
   actions: read
 
 jobs:
+  auth-probe:
+    # Explicitly approved credential diagnostic only; no seed acquisition.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-auth-probe]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify restricted Wiki bot credentials
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+        run: python3 tools/wiki_auth_probe.py
+
   offline:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
