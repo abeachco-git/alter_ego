@@ -370,6 +370,37 @@ int main(int argc,char** argv){
                 report.at("request_ceiling")==130&&report.at("group_row_ceiling")==4000,
                 "200-row continuation and unchanged row ceilings");
         }
+        // 400-row replay retains the source offset ceiling, not the old
+        // artificial 4,000-offer group limit.
+        auto largeRecord=[&](char letter,uint64_t offset,const Json& response){
+            auto r=wideRecord(letter,offset,response);
+            auto query=r.at("request_query").get<std::string>();
+            query.replace(query.rfind("|limit=200"),10,"|limit=400");
+            r["request_query"]=query;r["page_limit"]=400;return r;
+        };
+        auto largePage=widePage;
+        for(unsigned i=300;i<500;++i){
+            auto row=wideRow;
+            const auto key=std::string("B Vendor#vendor")+std::to_string(i);
+            row["fulltext"]=key;
+            largePage["query"]["results"][key]=row;
+        }
+        largePage["query"]["meta"]["count"]=400;
+        largePage["query-continue-offset"]=400;
+        auto largeTail=partitionResponse('B');
+        largeTail["query"]["meta"]["offset"]=400;
+        Save(input,Json::array({largeRecord('B',0,largePage),largeRecord('B',400,largeTail),
+            largeRecord('S',0,partitionResponse('S'))}));
+        const auto largeSeed=root/"partitioned-large-capture";
+        Check(!Run({"test","--replay",input.string(),largeSeed.string()}),"400-row partition replay");
+        {
+            const auto manifest=PublicSeed::ReadCandidateManifest(largeSeed/"manifest.json");
+            const auto& report=manifest.at("observations").at("vendor_bulk").at("partition_capture");
+            Check(report.at("page_limit")==400&&report.at("partition_pages")==3&&
+                report.at("partition_unique_keys")==402&&report.at("groups_finished_or_capped")==2&&
+                report.at("request_ceiling")==80&&report.at("group_row_ceiling").is_null()&&
+                report.at("source_max_offset")==5000,"400-row policy and source offset ceiling");
+        }
         // Plan's fixed groups cannot overlap even across group boundaries.
         WikiSeedHost::VendorPrefixGroup seenPrefixes;
         for(const auto& group:WikiSeedHost::VendorPartitionPlan()){

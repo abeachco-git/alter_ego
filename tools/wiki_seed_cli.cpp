@@ -318,7 +318,7 @@ std::optional<size_t> BulkVendorIndex(const std::string& key){
     return static_cast<size_t>(found-BulkVendorScopes.begin());
 }
 std::string BulkVendorQuery(size_t index,uint64_t offset,size_t limit=50){
-    RequireSeed(limit==50||limit==200,"Unsupported bulk page size");
+    RequireSeed(limit==50||limit==200||limit==400,"Unsupported bulk page size");
     const auto targeted=WikiReference::SmwQuery({D::Vendors,R::SoldItem,"Fixture",0});
     const auto begin=targeted.find("]]"),end=targeted.rfind("|limit=");
     RequireSeed(begin!=std::string::npos&&end!=std::string::npos&&end>begin+2,"Missing vendor query contract");
@@ -332,7 +332,7 @@ constexpr size_t InitialReplayBytes=15*1024*1024,ReplayBytes=64*1024*1024;
 using BulkRecords=std::vector<std::pair<size_t,const Json*>>;
 // Same source envelope and continuation contract for capture and offline replay.
 std::optional<uint64_t> BulkContinuation(const Json& root,uint64_t offset,size_t limit=50){
-    RequireSeed(limit==50||limit==200,"Unsupported bulk page size");
+    RequireSeed(limit==50||limit==200||limit==400,"Unsupported bulk page size");
     RequireSeed(root.is_object()&&!root.contains("error")&&!root.contains("errors")&&
         !root.contains("warnings")&&!root.contains("continue"),"Unqualified bulk envelope");
     const auto& query=root.at("query");
@@ -385,16 +385,18 @@ std::optional<uint64_t> ValidatePartitionPage(const Json& root,char prefix,uint6
 }
 // Actual acquisition uses one bounded plan and the canonical page validator.
 // A capped group remains explicitly incomplete; later groups may still help.
-constexpr size_t PartitionCaptureRequests=399,PartitionWideRequests=130;
-constexpr size_t PartitionRowLimit=19950,PartitionGroupRows=4000,PartitionWideLimit=200;
+constexpr size_t PartitionCaptureRequests=399,PartitionWideRequests=130,PartitionLargeRequests=80;
+constexpr size_t PartitionRowLimit=19950,PartitionLegacyGroupRows=4000,PartitionWideLimit=200,PartitionLargeLimit=400;
+constexpr uint64_t PartitionSourceMaxOffset=5000;
 struct PartitionTraversal {
     size_t group=0,pages=0,requests=0,capped=0,pageLimit=50;
     uint64_t offset=0;
     std::set<std::string> keys;
     explicit PartitionTraversal(size_t limit=50):pageLimit(limit){
-        RequireSeed(limit==50||limit==PartitionWideLimit,"Unsupported partition page size");
+        RequireSeed(limit==50||limit==PartitionWideLimit||limit==PartitionLargeLimit,"Unsupported partition page size");
     }
-    size_t RequestCeiling() const{return pageLimit==50?PartitionCaptureRequests:PartitionWideRequests;}
+    size_t RequestCeiling() const{return pageLimit==50?PartitionCaptureRequests:
+        pageLimit==PartitionWideLimit?PartitionWideRequests:PartitionLargeRequests;}
     bool RowCeiling() const{return keys.size()+pageLimit>PartitionRowLimit;}
     bool Done() const{return group>=VendorPartitionPlan().size()||requests>=RequestCeiling()||RowCeiling();}
     const VendorPrefixGroup& Group() const{return VendorPartitionPlan().at(group);}
@@ -403,7 +405,7 @@ struct PartitionTraversal {
         // Old evidence did not carry a page_limit field and remains 50-row evidence.
         if(!record.contains("page_limit"))return 50;
         const auto& value=record.at("page_limit");
-        RequireSeed(value.is_number_integer()&&(value==50||value==PartitionWideLimit),
+        RequireSeed(value.is_number_integer()&&(value==50||value==PartitionWideLimit||value==PartitionLargeLimit),
             "Unsupported partition evidence page size");
         return value.get<size_t>();
     }
@@ -418,7 +420,12 @@ struct PartitionTraversal {
             record.at("request_query")==Query(),"Unapproved partition query or continuation");
         const auto next=ValidatePartitionPage(root,Group(),offset,keys,pageLimit);
         ++requests;++pages;
-        if(!next||pages==PartitionGroupRows/pageLimit){
+        // Historical captures retain their exact 4,000-row traversal contract.
+        // New 400-row captures have no arbitrary per-group row cap; never
+        // request a continuation beyond the verified source offset ceiling.
+        const bool sourceCapped=next&&*next>PartitionSourceMaxOffset;
+        const bool legacyCapped=pageLimit!=PartitionLargeLimit&&pages==PartitionLegacyGroupRows/pageLimit;
+        if(!next||legacyCapped||sourceCapped){
             if(next)++capped;
             ++group;pages=0;offset=0;
         }else offset=*next;
@@ -427,7 +434,9 @@ struct PartitionTraversal {
     Json Metrics() const{
         return {{"partition_pages",requests},{"partition_unique_keys",keys.size()},
             {"page_limit",pageLimit},{"request_ceiling",RequestCeiling()},
-            {"additional_row_ceiling",PartitionRowLimit},{"group_row_ceiling",PartitionGroupRows},
+            {"additional_row_ceiling",PartitionRowLimit},
+            {"group_row_ceiling",pageLimit==PartitionLargeLimit?Json(nullptr):Json(PartitionLegacyGroupRows)},
+            {"source_max_offset",PartitionSourceMaxOffset},
             {"groups_finished_or_capped",group},{"groups_capped",capped},
             {"groups_total",VendorPartitionPlan().size()},{"next_group",group},
             {"next_offset",offset},{"plan_traversed",group==VendorPartitionPlan().size()}};
@@ -1196,7 +1205,7 @@ int CaptureVendorPartitions(const fs::path& prefix,const fs::path& output,const 
     }
     RequireSeed(globalKeys.size()==5050,"Invalid retained capture key count");
     size_t serialized=bytes.size()+1,attempted=0;
-    PartitionTraversal traversal(PartitionWideLimit);
+    PartitionTraversal traversal(PartitionLargeLimit);
     PilotHttp http(cancel,static_cast<unsigned>(traversal.RequestCeiling()));
     http.AuthenticateFromEnvironment(true);
     Json failed;
