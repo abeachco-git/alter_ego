@@ -4,6 +4,7 @@
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiConsumerStore.h"
 #include "../src/AcquisitionSources.h"
+#include "../src/ShoppingAcquisitionCore.h"
 #include "../src/WikiReferenceQuery.h"
 #include "../src/UntrustedInput.h"
 #include "../src/PublicDatabaseIdentity.h"
@@ -72,6 +73,9 @@ void ParsingAndMerge(const std::string& path){
     assert(W::SmwQuery(Vendor)=="[[Sells item::Chest of Raider's One-Handed Weapons]]|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section|limit=20|offset=0");
     assert(W::SmwRequest({D::Vendors,R::SoldItem,"Violet Antique Blade]]|[[Has game id::1",0}).empty());
     assert(!W::SmwRequest({D::Vendors,R::SoldItem,"Violet Antique Blade",0}).empty());
+    bool truncated=false;
+    const auto shoppingRows=W::QualifiedVendorOffers(db,10,truncated);
+    assert(shoppingRows.size()==1&&!truncated&&shoppingRows.front().object.id==86151);
     auto original=One(db,K::Vendor,false,Id(E::Item,86151));
     assert(W::ByEndpoint(db,K::Vendor,false,Id(E::Skin,86151)).empty());
     assert(W::ByCostReference(db,"Coin").size()==1);
@@ -568,8 +572,177 @@ void AcquisitionGraphFixtures(){
     fence.Advance();assert(!fence.Matches(newSelection));
 }
 
+void ShoppingOfferFixtures(){
+    namespace A=AlterEgo::Acquisition;
+    const auto coin=A::Numeric(E::Currency,1,"Coin"),karma=A::Numeric(E::Currency,2,"Karma");
+    const auto shards=A::Numeric(E::Currency,28,"Magnetite Shard"),egg=A::Numeric(E::Item,28,"Chak Egg");
+    A::MethodEvidence method;method.key="mixed";method.label="Vendor";method.method=A::Method::Vendor;
+    method.outputQuantity=1;method.componentsComplete=true;method.conditional=true;
+    method.components={A::Required("coin",coin,12000),A::Required("karma",karma,100),A::Required("shard",shards,3),A::Required("egg",egg,4)};
+    std::map<A::ScopeIdentity,int64_t> available{{coin.identity,50000},{karma.identity,200},{shards.identity,4},{egg.identity,4}};
+    auto stock=[&](const A::Target& target,std::optional<int64_t> needed){
+        const auto it=available.find(target.identity);
+        return it==available.end()?A::StockProgress{}:A::CompareStock(it->second,needed,true);
+    };
+    auto mixed=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(mixed.gold==12000&&!mixed.goldOnly&&mixed.costs.size()==4&&mixed.affordable==A::Decision::Yes&&mixed.requirements==A::Decision::Unknown);
+    available[egg.identity]=3;
+    auto shortOffer=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(shortOffer.affordable==A::Decision::No);
+    available.erase(egg.identity);
+    auto unknown=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(unknown.affordable==A::Decision::Unknown);
+    assert(A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,false,stock).affordable==A::Decision::Unknown);
+    method.availability=A::Availability::Historical;
+    assert(A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock).requirements==A::Decision::No);
+    method.availability=A::Availability::Current;
+    method.componentsComplete=false;
+    assert(!A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock).gold);
+    method.componentsComplete=true;method.components={A::Required("karma",karma,100)};
+    auto nonGold=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(nonGold.gold==0&&!nonGold.goldOnly&&nonGold.affordable==A::Decision::Yes);
+    method.components.push_back({"unknown","Unknown material",{},5});
+    auto unresolved=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(!unresolved.gold&&unresolved.affordable==A::Decision::Unknown);
+    method.components={A::Required("coin",coin,13000)};
+    auto tp=A::PurchaseFromMethod(method,123,A::PurchaseSource::TradingPost,true,stock);
+    method.components={A::Required("coin",coin,10000)};
+    auto vendor=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    const auto owned=A::StockOffer({123,1});
+    std::vector<A::PurchaseOffer> offers{tp,vendor,mixed,nonGold,owned};
+    assert(A::PreferGold(vendor,tp)&&A::PreferGold(owned,vendor)&&!A::PreferGold(nonGold,vendor));
+    A::PurchaseFilters filters;
+    filters.resources={"item:28"};filters.affordability=1;filters.requirements=3;
+    assert(A::MatchesOffer(mixed,2,2,filters)&&!A::MatchesOffer(vendor,2,2,filters)&&!A::MatchesOffer(mixed,2,1,filters));
+    assert(!A::MatchesSkinOffer(owned,offers,2,2,filters));
+    filters.resources={"currency:28"};assert(A::MatchesOffer(mixed,2,2,filters));
+    filters.resources={"currency:2"};assert(A::MatchesOffer(nonGold,2,1,filters));
+    filters.requirements=1;assert(!A::MatchesOffer(nonGold,2,1,filters));
+    filters={};assert(A::MatchesSkinOffer(owned,offers,1,1,filters)&&A::MatchesSkinOffer(owned,offers,2,1,filters));
+    assert(A::MatchesOffer(owned,3,1,filters)&&!A::MatchesOffer(tp,3,1,filters));
+    // Two costs mapped to the same typed resource must be added before
+    // checking affordability, not compared independently.
+    method.components={A::Required("one",karma,150),A::Required("two",karma,150)};
+    const auto combined=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(combined.costs.size()==1&&combined.costs.front().component.quantity==300&&combined.affordable==A::Decision::No);
+    const auto grouped=A::GroupOffers(offers,0,0,{},[](size_t){return true;});
+    assert(grouped.indices.size()==5&&grouped.counted&&offers[grouped.representative].source==A::PurchaseSource::Stock);
+    filters.resources={"item:28"};const auto selected=A::GroupOffers(offers,0,0,filters,[](size_t){return true;});
+    assert(selected.indices.size()==1&&!selected.counted&&offers[selected.representative].key=="mixed");
+}
+// Admission is independent of observation ages. Exercise the exact gate
+// used by the selected worker's Queue and Start, with instrumented queue and
+// transport callbacks. Missing and uniformly stale seed projections stay local.
+void ShoppingNoDemandAndBenchmark(){
+    namespace A=AlterEgo::Acquisition;
+    using Clock=std::chrono::steady_clock;
+    constexpr size_t count=10000;
+    size_t queued=0,requests=0;
+    const auto demand=[&](A::Surface surface){
+        return A::AdmitSelectedWiki(surface,[&]{++queued;++requests;});
+    };
+    auto cost=A::Numeric(E::Currency,1,"Coin");
+    auto karma=A::Numeric(E::Currency,2,"Karma");
+    A::MethodEvidence method;method.method=A::Method::Market;method.outputQuantity=1;method.componentsComplete=true;
+    const auto evidence=[](const A::Target&,std::optional<int64_t> required){return A::CompareStock(500000,required,true);};
+    struct Legacy {uint32_t skin;int tp,vendor;bool stock;};
+    std::vector<Legacy> old;old.reserve(count);
+    const auto openOld=Clock::now();
+    for(uint32_t i=1;i<=count;++i)old.push_back({i,10000+int(i%100)*100, i%3?0:12000,i%31==0});
+    const auto oldOpened=Clock::now();
+    struct Group {uint32_t skin;std::vector<A::PurchaseOffer> offers;};
+    std::vector<Group> current;current.reserve(count);
+    const auto openNew=Clock::now();
+    for(const auto& row:old){
+        Group group{row.skin,{}};
+        method.key="market";method.label="Trading Post";method.components={A::Required("coin",cost,row.tp)};
+        group.offers.push_back(A::PurchaseFromMethod(method,row.skin,A::PurchaseSource::TradingPost,true,evidence));
+        if(row.vendor){
+            method.key="vendor";method.label="Cultural vendor";method.components={A::Required("coin",cost,row.vendor)};
+            group.offers.push_back(A::PurchaseFromMethod(method,row.skin,A::PurchaseSource::Vendor,true,evidence));
+        }
+        if(row.stock)group.offers.push_back(A::StockOffer({row.skin,1}));
+        // Market data remains the exception; only Wiki admission is fenced.
+        // No cached vendor evidence means no acquisition demand.
+        assert(!demand(A::Surface::Shopping));
+        current.push_back(std::move(group));
+    }
+    const auto newOpened=Clock::now();
+    std::vector<std::pair<uint32_t,int64_t>> legacyVisible;
+    auto oldFilter=[&](int maximum){
+        legacyVisible.clear();
+        for(const auto& row:old){
+            int64_t price=row.stock?0:row.vendor>0?std::min(row.tp,row.vendor):row.tp;
+            if(price<=maximum)legacyVisible.emplace_back(row.skin,price);
+        }
+        std::sort(legacyVisible.begin(),legacyVisible.end());
+    };
+    std::vector<std::pair<uint32_t,int64_t>> currentVisible;
+    auto newFilter=[&](int gold){
+        currentVisible.clear();
+        for(const auto& group:current){
+            auto matching=A::GroupOffers(group.offers,0,gold,{},[](size_t){return true;});
+            if(!matching.indices.empty()&&matching.counted)
+                currentVisible.emplace_back(group.skin,*group.offers[matching.representative].gold);
+        }
+        std::sort(currentVisible.begin(),currentVisible.end());
+    };
+    const auto oldFilterStart=Clock::now();oldFilter(20000);const auto oldFiltered=Clock::now();
+    const auto newFilterStart=Clock::now();newFilter(2);const auto newFiltered=Clock::now();
+    assert(legacyVisible==currentVisible);
+    const auto originalTotals=legacyVisible;
+    // All seeded vendor offers stale, with mixed costs. Opening, filtering,
+    // sorting, affordability and manual reload use only local evidence.
+    const auto staleStart=Clock::now();
+    for(auto& group:current)if(group.skin%5==0){
+        method.key="cached";method.label="Wiki vendor";method.method=A::Method::Vendor;
+        method.components={A::Required("coin",cost,3000),A::Required("karma",karma,100)};
+        auto offer=A::PurchaseFromMethod(method,group.skin,A::PurchaseSource::Vendor,false,evidence);
+        assert(offer.affordable==A::Decision::Unknown);
+        group.offers.push_back(std::move(offer));
+        assert(!demand(A::Surface::Shopping));
+    }
+    const auto staleEnd=Clock::now();
+    newFilter(2);assert(currentVisible==originalTotals);
+    A::PurchaseFilters resources;resources.resources={"currency:2"};
+    size_t matches=0;
+    for(const auto& group:current){
+        const auto selected=A::GroupOffers(group.offers,2,1,resources,[](size_t){return true;});
+        if(!selected.indices.empty())++matches;
+    }
+    assert(matches==count/5);
+    // Model opening and repeated filter/search/scroll/sort/manual events:
+    // the actual selected-demand admission callback must never be reached.
+    for(unsigned action=0;action<1000;++action)assert(!demand(A::Surface::Shopping));
+    assert(queued==0&&requests==0);
+    assert(demand(A::Surface::Skins)&&queued==1&&requests==1);
+    size_t bytesOld=old.capacity()*sizeof(Legacy)+legacyVisible.capacity()*sizeof(legacyVisible[0]);
+    size_t bytesNew=current.capacity()*sizeof(Group)+currentVisible.capacity()*sizeof(currentVisible[0]);
+    for(const auto& group:current){
+        bytesNew+=group.offers.capacity()*sizeof(A::PurchaseOffer);
+        for(const auto& offer:group.offers)bytesNew+=offer.costs.capacity()*sizeof(A::PurchaseCost);
+    }
+    volatile int64_t sink=0;
+    const auto frameOld=Clock::now();
+    for(int i=0;i<200;++i){int64_t total=0;for(const auto& row:legacyVisible)total+=row.second;sink=total;}
+    const auto oldFrameEnd=Clock::now();
+    int64_t total=0;for(const auto& row:currentVisible)total+=row.second;
+    const auto frameNew=Clock::now();
+    for(int i=0;i<200;++i)sink=total;
+    const auto newFrameEnd=Clock::now();
+    (void)sink;
+    auto us=[](auto duration){return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();};
+    std::cout<<"shopping_fixture: skins="<<count<<" stale_offers="<<count/5<<" wiki_requests=0 wiki_queued=0"
+        <<" legacy_open_us="<<us(oldOpened-openOld)<<" projection_open_us="<<us(newOpened-openNew)
+        <<" stale_projection_us="<<us(staleEnd-staleStart)<<" legacy_filter_us="<<us(oldFiltered-oldFilterStart)
+        <<" grouped_filter_us="<<us(newFiltered-newFilterStart)<<" legacy_200_totals_us="<<us(oldFrameEnd-frameOld)
+        <<" cached_200_totals_us="<<us(newFrameEnd-frameNew)<<" legacy_vector_bytes="<<bytesOld
+        <<" projection_vector_bytes="<<bytesNew<<"\\n";
+}
 int case_wiki_reference(int,char**){
     AcquisitionGraphFixtures();
+    ShoppingOfferFixtures();
+    ShoppingNoDemandAndBenchmark();
     {
         namespace C=AlterEgo::WikiConsumers;
         const auto& source=C::Spec(D::VaultReference);

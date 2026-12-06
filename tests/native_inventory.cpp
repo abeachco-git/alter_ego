@@ -25,6 +25,7 @@
 #include "../src/RefreshEngine.h"
 #include "../src/CommercePriceCore.h"
 #include "../src/AcquisitionQuery.h"
+#include "../src/ShoppingAcquisitionCore.h"
 #include "../src/AchievementCatalogCache.h"
 #include "../src/AchievementDefinitionOwner.h"
 #include <cassert>
@@ -78,6 +79,28 @@ INSERT INTO achievement_rewards(id,ordinal,type,reward_id,quantity) VALUES
 (20,0,'Item',102,1),(20,1,'Title',101,1),(20,2,'Item',103,1),(20,3,'Item',105,NULL);
 INSERT INTO achievement_bits(id,ordinal,type,item_id,present_mask) VALUES(21,0,'Item',101,3);
 )SQL");
+        assert(A::ReadAssociatedSkins(db,101)==std::set<uint32_t>{4256});
+        assert(A::ReadAssociatedSkins(db,105)==std::set<uint32_t>{4256});
+        assert(A::ReadAssociatedSkins(db,106).empty()&&A::ReadAssociatedSkins(db,107).empty()&&A::ReadAssociatedSkins(db,109).empty());
+        assert(A::ReadAssociatedSkins(db,110)==std::set<uint32_t>{4256});
+        const auto bulk=A::ReadAssociatedSkins(db,std::set<uint32_t>{101,105,106,107,109,110,9999});
+        assert(bulk.size()==6&&!bulk.count(9999));
+        for(const auto& [id,skins]:bulk)assert(skins==A::ReadAssociatedSkins(db,id));
+        Slot held;held.account="a";held.scope="Bank";held.id=101;held.count=2;held.binding=Binding::Unbound;
+        ItemFlags known{true,false,false,false};
+        const std::vector<uint32_t> candidates{101,105};
+        const auto resolve=[&](const std::string& account,bool fresh){
+            return A::FindAcquisitionStock(candidates,[&](uint32_t id){
+                return id==held.id&&UsableLoose(held,account,{},known,fresh)?held.count:0;
+            });
+        };
+        const auto browser=resolve("a",true);
+        const auto shopping=resolve("a",true);
+        assert(browser.item==shopping.item&&browser.count==2&&shopping.count==2);
+        const auto zero=A::StockOffer(shopping);assert(zero.goldOnly&&zero.gold==0&&zero.stockCount==2);
+        assert(!resolve("b",true).item&&!resolve("",true).item&&!resolve("a",false).item);
+        held.binding=Binding::Character;held.boundTo="A";assert(!resolve("a",true).item);
+        held.binding=Binding::Unbound;held.scope="Equipment";assert(!resolve("a",true).item);
         const auto initial=A::ReadRows(db,4256);
         assert(initial.items.size()==5&&initial.items.count(101)&&initial.items.count(102)&&initial.items.count(104));
         assert(initial.items.at(104).name.empty()&&initial.items.at(102).defaultSkin);

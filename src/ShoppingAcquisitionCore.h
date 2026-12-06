@@ -1,0 +1,151 @@
+#pragma once
+// Shopping is a projection of the existing acquisition method evidence.
+// No fetching, currency conversion, purchasing or persistence.
+#include "AcquisitionGraph.h"
+#include <functional>
+#include <algorithm>
+namespace AlterEgo::Acquisition {
+// Only an actual selected detail may admit Wiki acquisition. Shopping's
+// local projection has no transport or Wiki claim dependency.
+enum class Surface { Skins, Inventory, Shopping };
+inline constexpr bool SelectedWikiDemand(Surface surface){return surface==Surface::Skins||surface==Surface::Inventory;}
+template<class Admit> bool AdmitSelectedWiki(Surface surface,Admit admit){
+    if(!SelectedWikiDemand(surface))return false;
+    admit();return true;
+}
+enum class PurchaseSource { Stock, TradingPost, Vendor };
+enum class Decision { Unknown, Yes, No };
+inline const char* AffordabilityLabel(Decision d){return d==Decision::Yes?"Sufficient":d==Decision::No?"Insufficient":"Unknown";}
+inline const char* RequirementsLabel(Decision d){return d==Decision::Yes?"Met":d==Decision::No?"Unmet":"Unknown";}
+struct AcquisitionStock {uint32_t item=0;int64_t count=0;};
+template<class Count> AcquisitionStock FindAcquisitionStock(const std::vector<uint32_t>& items,Count count){
+    for(auto id:items)if(id){const auto n=count(id);if(n>0)return {id,n};}
+    return {};
+}
+struct PurchaseCost {
+    Component component;
+    StockProgress progress;
+};
+struct PurchaseOffer {
+    std::string key,label,detail;
+    uint32_t item=0;
+    int64_t stockCount=0;
+    PurchaseSource source=PurchaseSource::Vendor;
+    std::vector<PurchaseCost> costs;
+    std::optional<int64_t> gold;
+    bool goldOnly=false,stale=false,historical=false;
+    Decision affordable=Decision::Unknown,requirements=Decision::Unknown;
+};
+inline std::string ResourceKey(const Component& c){
+    if(c.target&&c.target->identity.id){
+        const auto& id=c.target->identity;
+        return std::string(id.type==EntityType::Currency?"currency:":"item:")+std::to_string(id.id);
+    }
+    return "unresolved:"+c.label;
+}
+// Qualify all simultaneous costs. Coalesce equal typed resources before
+// checking stock; distinct unresolved source strings never become IDs.
+template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,uint32_t item,
+    PurchaseSource source,bool fresh,Stock stock){
+    PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
+    out.stale=!fresh;out.historical=m.availability==Availability::Historical;
+    bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;
+    bool coinOnly=known,unknownGold=!known,unknown=!known,shortage=false;
+    int64_t gold=0;
+    std::map<std::string,Component> grouped;
+    for(const auto& c:m.components){
+        const auto k=ResourceKey(c);
+        auto [it,inserted]=grouped.emplace(k,c);
+        if(!inserted){
+            auto& n=it->second.quantity;
+            if(!n||!c.quantity||*c.quantity<0||*n<0||*n>std::numeric_limits<int64_t>::max()-*c.quantity)n.reset();
+            else *n+=*c.quantity;
+        }
+    }
+    for(auto& [key,c]:grouped){
+        const auto required=RequiredQuantity(1,m.outputQuantity,c.quantity);
+        const bool mapped=c.target&&c.target->identity.id&&
+            (c.target->identity.type==EntityType::Currency||c.target->identity.type==EntityType::Item);
+        const bool coin=mapped&&c.target->identity.type==EntityType::Currency&&c.target->identity.id==1;
+        if(!coin)coinOnly=false;
+        if(!mapped||!required)unknownGold=true;
+        if(coin&&required){if(gold>std::numeric_limits<int64_t>::max()-*required)unknownGold=true;else gold+=*required;}
+        PurchaseCost cost{c,{}};
+        if(mapped)cost.progress=stock(*c.target,required);
+        if(!required||!cost.progress.available||*cost.progress.available<*required){
+            if(required&&cost.progress.shortage)shortage=true;else unknown=true;
+        }
+        out.costs.push_back(std::move(cost));
+    }
+    if(!unknownGold)out.gold=gold;
+    out.goldOnly=coinOnly&&out.gold.has_value();
+    // Stale costs cannot establish present affordability. Historical
+    // availability is a known unmet requirement only when current evidence.
+    if(fresh)out.affordable=shortage?Decision::No:unknown?Decision::Unknown:Decision::Yes;
+    if(fresh&&out.historical)out.requirements=Decision::No;
+    // Current vendor availability is not individual purchase eligibility.
+    return out;
+}
+inline PurchaseOffer StockOffer(AcquisitionStock s){
+    PurchaseOffer o;o.key="stock";o.label="Personal stock";o.item=s.item;o.source=PurchaseSource::Stock;
+    o.stockCount=s.count;o.gold=0;o.goldOnly=true;o.affordable=Decision::Yes;return o;
+}
+struct PurchaseFilters {
+    std::set<std::string> resources;
+    int affordability=0,requirements=0; // 0 all, 1 yes, 2 no, 3 unknown
+    bool operator==(const PurchaseFilters& b)const{return resources==b.resources&&affordability==b.affordability&&requirements==b.requirements;}
+};
+inline bool MatchesDecision(int filter,Decision d){
+    return !filter||(filter==1&&d==Decision::Yes)||(filter==2&&d==Decision::No)||(filter==3&&d==Decision::Unknown);
+}
+inline bool MatchesOffer(const PurchaseOffer& o,int source,int maxGold,const PurchaseFilters& f){
+    if(source==1&&o.source!=PurchaseSource::TradingPost)return false;
+    if(source==2&&o.source!=PurchaseSource::Vendor)return false;
+    if(source==3&&o.source!=PurchaseSource::Stock)return false;
+    if(maxGold>0&&(!o.gold||*o.gold>int64_t(maxGold)*10000))return false;
+    if(!MatchesDecision(f.affordability,o.affordable)||!MatchesDecision(f.requirements,o.requirements))return false;
+    if(!f.resources.empty()&&std::none_of(o.costs.begin(),o.costs.end(),[&](const auto& c){return f.resources.count(ResourceKey(c.component));}))return false;
+    return true;
+}
+// Preserve stock-first behaviour for the existing TP and Vendor source
+// filters when a matching purchase source exists. Resource facets still
+// match only actual offer costs, not a zero-cost stock substitute.
+inline bool MatchesSkinOffer(const PurchaseOffer& o,const std::vector<PurchaseOffer>& offers,
+                             int source,int maxGold,const PurchaseFilters& filters){
+    if(MatchesOffer(o,source,maxGold,filters))return true;
+    if(o.source!=PurchaseSource::Stock||(source!=1&&source!=2)||!filters.resources.empty())return false;
+    const auto wanted=source==1?PurchaseSource::TradingPost:PurchaseSource::Vendor;
+    return MatchesOffer(o,0,maxGold,filters)&&std::any_of(offers.begin(),offers.end(),[&](const auto& route){
+        return route.source==wanted&&!route.historical;
+    });
+}
+// Preserve the old gold-only winner and totals; do not rank non-gold
+// alternatives against each other or against a gold price.
+inline bool PreferGold(const PurchaseOffer& a,const PurchaseOffer& b){
+    if(a.source==PurchaseSource::Stock)return b.source!=PurchaseSource::Stock;
+    if(b.source==PurchaseSource::Stock)return false;
+    if(a.goldOnly!=b.goldOnly)return a.goldOnly;
+    if(!a.goldOnly)return false;
+    if(a.gold!=b.gold)return a.gold<b.gold;
+    return a.source==PurchaseSource::Vendor&&b.source!=PurchaseSource::Vendor;
+}
+struct MatchingOffers {
+    std::vector<size_t> indices;
+    size_t representative=0;
+    bool counted=false;
+};
+template<class Search> MatchingOffers GroupOffers(const std::vector<PurchaseOffer>& offers,int source,int maxGold,
+                                                  const PurchaseFilters& filters,Search search){
+    MatchingOffers result;
+    for(size_t i=0;i<offers.size();++i){
+        const auto& offer=offers[i];
+        if(!search(i)||!MatchesSkinOffer(offer,offers,source,maxGold,filters))continue;
+        if(result.indices.empty())result.representative=i;
+        result.indices.push_back(i);
+        if(offer.goldOnly&&!offer.historical&&(!result.counted||PreferGold(offer,offers[result.representative]))){
+            result.representative=i;result.counted=true;
+        }
+    }
+    return result;
+}
+}

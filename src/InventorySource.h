@@ -35,6 +35,7 @@ Progress ReadProgress(uint64_t epoch);
 bool Busy();
 bool IsScopeFresh(const std::string& account,const std::string& scope,const std::string& character,int64_t success);
 bool IsFresh(const ReadModel& v,const NativeInventory::Row& row);
+int64_t LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character={},int64_t stat=-1);
 bool IsGuildFresh(const NativeInventory::GuildRow& g);
 RefreshStatus::Scope InspectScope(const std::string& account,const std::string& scope,
     const std::string& character,const NativeInventory::ScopeState* state,bool permitted,int64_t now,

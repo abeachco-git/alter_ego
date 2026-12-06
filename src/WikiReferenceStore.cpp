@@ -16,9 +16,18 @@ void SetAge(Database::Connection& db,const Scope& s,int64_t fact,int64_t attempt
     auto q=db.Prepare("INSERT INTO wiki_relationship_age VALUES(?,?,?, ?,0,?) ON CONFLICT(dataset,role,page) DO UPDATE SET qualified=max(qualified,excluded.qualified),attempt=max(attempt,excluded.attempt)");
     ScopeBind(q,s);q.Bind(4,fact);q.Bind(5,attempt);q.Execute();
 }
-std::optional<Relationship> ReadOne(Database::Connection& db,int64_t id){
-    auto q=db.Prepare("SELECT kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at,source_context FROM wiki_relationship WHERE id=?");
-    q.Bind(1,id);if(!q.Step())return {};
+// Reuse the canonical typed row decoder and its prepared queries for a
+// complete local result set. No repeated statement compilation per offer.
+struct RelationshipReader {
+    Database::Statement q,a,f,c,l;
+    explicit RelationshipReader(Database::Connection& db)
+        :q(db.Prepare("SELECT kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at,source_context FROM wiki_relationship WHERE id=?")),
+         a(db.Prepare("SELECT side,candidate,observed,source_key FROM wiki_relationship_candidate WHERE relationship=? ORDER BY side,candidate")),
+         f(db.Prepare("SELECT field,value,observed,source_key FROM wiki_relationship_fact WHERE relationship=? ORDER BY field")),
+         c(db.Prepare("SELECT reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source FROM wiki_relationship_cost WHERE relationship=? ORDER BY reference")),
+         l(db.Prepare("SELECT page,observed,source_key FROM wiki_relationship_location WHERE relationship=? ORDER BY page")){}
+    std::optional<Relationship> Read(int64_t id){
+    q.Bind(1,id);if(!q.Step()){q.Reset();return {};}
     Relationship r;r.rowId=id;r.kind=static_cast<Kind>(q.Integer(0));r.sourceKey=q.Text(1);
     const auto read=[&](int n){
         Identity i;i.type=static_cast<E>(q.Integer(n));i.page=q.Text(n+1);
@@ -26,27 +35,29 @@ std::optional<Relationship> ReadOne(Database::Connection& db,int64_t id){
         i.association=static_cast<Association>(q.Integer(n+3));i.observed=q.Integer(n+4);i.associationSource=q.Text(n+5);return i;
     };
     r.subject=read(2);r.object=read(8);r.observed=q.Integer(14);r.costsCompleteAt=q.Integer(15);r.sourceContext=q.Text(16);
-    auto a=db.Prepare("SELECT side,candidate,observed,source_key FROM wiki_relationship_candidate WHERE relationship=? ORDER BY side,candidate");
     a.Bind(1,id);while(a.Step()){
         auto& i=a.Integer(0)==0?r.subject:r.object;
         if(i.candidateAt&&(i.candidateAt!=a.Integer(2)||i.candidateSource!=a.Text(3)))
             throw std::runtime_error("Inconsistent stored Wiki candidate evidence");
         i.candidates.push_back(static_cast<uint32_t>(a.Integer(1)));i.candidateAt=a.Integer(2);i.candidateSource=a.Text(3);
     }
-    auto f=db.Prepare("SELECT field,value,observed,source_key FROM wiki_relationship_fact WHERE relationship=? ORDER BY field");
     f.Bind(1,id);while(f.Step())r.facts.push_back({static_cast<Field>(f.Integer(0)),f.Text(1),f.Integer(2),f.Text(3)});
-    auto c=db.Prepare("SELECT reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source FROM wiki_relationship_cost WHERE relationship=? ORDER BY reference");
     c.Bind(1,id);while(c.Step()){
         Cost v;v.reference=c.Text(0);v.amount=c.Integer(1);v.observed=c.Integer(2);
         if(!c.IsNull(3))v.mapped=ScopeIdentity::Numeric(static_cast<E>(c.Integer(3)),static_cast<uint32_t>(c.Integer(4)));
         v.mappedAt=c.Integer(5);v.sourceKey=c.Text(6);v.mappingSource=c.Text(7);r.costs.push_back(std::move(v));
     }
-    auto l=db.Prepare("SELECT page,observed,source_key FROM wiki_relationship_location WHERE relationship=? ORDER BY page");
     l.Bind(1,id);while(l.Step())r.locations.push_back({l.Text(0),l.Integer(1),l.Text(2)});
+    q.Reset();a.Reset();f.Reset();c.Reset();l.Reset();
     // A staged or legacy row may contain valid component facts but an
     // unsupported completeness marker. Never expose that marker as proof.
     if(r.costsCompleteAt&&!CoherentCompleteCosts(r))r.costsCompleteAt=0;
     return r;
+    }
+
+};
+std::optional<Relationship> ReadOne(Database::Connection& db,int64_t id){
+    return RelationshipReader(db).Read(id);
 }
 const Fact* Get(const Relationship& r,Field f){
     for(const auto& v:r.facts)if(v.field==f)return &v;
@@ -210,7 +221,8 @@ int64_t Save(Database::Connection& db,const Relationship& r){
     return id;
 }
 std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q){
-    std::vector<Relationship> out;while(q.Step())if(auto r=ReadOne(db,q.Integer(0)))out.push_back(std::move(*r));return out;
+    std::vector<Relationship> out;RelationshipReader reader(db);
+    while(q.Step())if(auto r=reader.Read(q.Integer(0)))out.push_back(std::move(*r));return out;
 }
 }
 void CreateSchema(Database::Connection& db){
@@ -473,6 +485,19 @@ std::vector<Relationship> ByEndpoint(Database::Connection& db,Kind k,bool subjec
     auto q=db.Prepare(sql);q.Bind(1,N(k));
     if(page)q.Bind(2,i.text);else{q.Bind(2,N(i.type));q.Bind(3,i.id);}
     auto out=Results(db,q);tx.Commit();return out;
+}
+std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,size_t limit,bool& truncated){
+    truncated=false;
+    if(!limit||!HasSchema(db))return {};
+    limit=std::min<size_t>(limit,16384);
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND object_type=? AND object_id IS NOT NULL ORDER BY id LIMIT ?");
+    q.Bind(1,N(Kind::Vendor));q.Bind(2,N(E::Item));q.Bind(3,static_cast<int64_t>(limit+1));
+    auto rows=Results(db,q);truncated=rows.size()>limit;if(truncated)rows.resize(limit);
+    rows.erase(std::remove_if(rows.begin(),rows.end(),[](const auto& row){
+        return row.object.association!=Association::Qualified||!row.object.id;
+    }),rows.end());
+    tx.Commit();return rows;
 }
 std::vector<Relationship> ByCost(Database::Connection& db,const ScopeIdentity& i){
     if(!ValidCostType(i)||!HasSchema(db))return {};

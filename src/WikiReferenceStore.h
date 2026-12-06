@@ -110,6 +110,8 @@ bool AssociateEndpoint(Database::Connection&,int64_t relationship,bool subject,
 // Page keys use ScopeIdentity::Page; numeric lookups retain their exact type.
 std::vector<Relationship> ByEndpoint(Database::Connection&,Kind,bool subject,const ScopeIdentity&);
 std::vector<Relationship> ByCost(Database::Connection&,const ScopeIdentity&);
+// Local-only bounded projection of explicitly associated sold items.
+std::vector<Relationship> QualifiedVendorOffers(Database::Connection&,size_t limit,bool& truncated);
 std::vector<Relationship> ByCostReference(Database::Connection&,const std::string& exactReference);
 Availability ReadAvailability(const Relationship&,Field);
 Selection ReadSelection(const Relationship&);

@@ -3685,7 +3685,7 @@ static void RenderSkinventoryStatusRow() {
     const bool priceMissing=shop?(g_SkinView.shopNeedsPrices||g_SkinView.shopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
     const bool priceStale=shop?g_SkinView.shopStalePrices>0:price.coverage==Skinventory::SkinQuoteCoverage::Stale;
     const auto priceMsg=shop?Commerce::GetPriceFetchStatus():std::string{};
-    const auto acquisition=AlterEgo::Acquisition::Inspect(AlterEgo::Acquisition::Surface::Skins);
+    const auto acquisition=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins);
     const char* label=nullptr;
     if(catalogBusy){state=AlterEgo::RefreshUI::State::Working;label="Loading skins";}
     else if(catalogMissing){state=AlterEgo::RefreshUI::State::Error;label="Catalog missing";}
@@ -3745,7 +3745,7 @@ static void RenderSkinventoryStatusRow() {
     if(AlterEgo::RefreshUI::Row("skinventory", ownershipStamp,
              "Skin ownership",state,{},disabled,nullptr,label,false,0,
              nullptr,nullptr,nullptr,false,nullptr,nullptr,AlterEgo::RefreshUI::LazyDetail::From(detailProvider),AlterEgo::RefreshUI::LazyRows::From(freshnessProvider),freshnessLabel,AlterEgo::RefreshUI::LazyRows::From(activityProvider))){
-        AlterEgo::Acquisition::ManualRefresh(AlterEgo::Acquisition::Surface::Skins);
+        AlterEgo::Acquisition::ManualRefresh(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins);
         if(catalogMissing)Skinventory::SkinCache::UpdateCacheAsync(true);
         if(mapMissing)Commerce::BuildItemMapAsync(true);
         if(canRefresh){s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();}
@@ -3963,7 +3963,7 @@ static NavigationSnapshot CaptureNavigation() {
                 s.first=g_SkinView.showOwned;s.other=g_SkinView.showUnowned;s.view=g_SkinView.viewMode;
             }else{
                 s.search=g_SkinView.shopQuery;s.skins=g_SkinView.shopFilters;
-                s.category=g_SkinView.shopSource;s.sort=g_SkinView.shopMaxGold;
+                s.category=g_SkinView.shopSource;s.sort=g_SkinView.shopMaxGold;s.purchases=g_SkinView.shopPurchases;
             }
             break;
         case 4:s.id=g_AchView.selectedGroupId;s.record=g_AchView.selectedCatId;s.achievement=g_NavAchievementId;
@@ -4010,7 +4010,7 @@ static void RestoreNavigation(const NavigationSnapshot& s){
                 snprintf(g_SkinView.search,sizeof(g_SkinView.search),"%s",s.search.c_str());
             }else{
                 g_SkinView.shopQuery=s.search;g_SkinView.shopFilters=s.skins;
-                g_SkinView.shopSource=s.category;g_SkinView.shopMaxGold=s.sort;
+                g_SkinView.shopSource=s.category;g_SkinView.shopMaxGold=s.sort;g_SkinView.shopPurchases=s.purchases;
                 g_SkinView.shopFilterDirty=true;
             }
             g_SkinView.scrollToSkin=s.sub==0&&s.record!=0;break;

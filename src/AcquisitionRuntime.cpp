@@ -69,6 +69,73 @@ struct Runtime {
     std::shared_ptr<const Snapshot> snapshot;
 };
 Runtime& State(){static Runtime state;return state;}
+struct ShoppingState {
+    bool seen=false,pending=false;
+    uint64_t visit=0,publicGeneration=0;
+    std::string root;
+    SelectionFence fence;
+    std::atomic<bool> busy{false};
+    std::mutex mutex;
+    std::shared_ptr<const ShoppingReference> reference;
+};
+ShoppingState& Shop(){static ShoppingState s;return s;}
+std::shared_ptr<const ShoppingReference> ReadShop(){
+    auto& s=Shop();std::lock_guard<std::mutex> lock(s.mutex);return s.reference;
+}
+void StartShop(){
+    auto& s=Shop();
+    if(!s.seen||!s.pending||s.busy.exchange(true))return;
+    s.pending=false;const auto token=s.fence.Current();const auto root=s.root;
+    Background::Workers().Launch([root,token]{
+        auto& state=Shop();struct Done{~Done(){Shop().busy=false;}} done;
+        auto allowed=[&]{return state.fence.Matches(token)&&!Background::Workers().Stopping();};
+        auto next=std::make_shared<ShoppingReference>();
+        next->generation=token;
+        try{
+            if(!allowed())return;
+            // Read only locally cached, qualified vendor rows. No network
+            // requests, no per-skin catalog scans, no nested owner locks.
+            std::vector<W::Relationship> rows;
+            if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
+                rows=Cache::Wiki::WithDb(root,[&](auto& db){
+                    return W::QualifiedVendorOffers(db,16384,next->truncated);
+                });
+            else next->unavailable=true;
+            if(!allowed())return;
+            std::map<uint32_t,std::set<uint32_t>> skins;
+            const auto path=Storage::Paths(root).PublicCache();
+            if(std::filesystem::exists(path)){
+                std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+                Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
+                    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+                    std::set<uint32_t> ids;
+                    for(const auto& row:rows)ids.insert(*row.object.id);
+                    if(!allowed())throw Background::Cancelled{};
+                    skins=ReadAssociatedSkins(db,ids);
+                    tx.Commit();
+                });
+            }else next->unavailable=true;
+            for(const auto& row:rows){
+                if(!allowed())return;
+                const auto id=*row.object.id;
+                auto found=skins.find(id);
+                // A multi-skin association does not prove the selected skin
+                // can be obtained from one unit. Retain it for detail discovery,
+                // not deterministic Shopping estimates.
+                if(found==skins.end()||found->second.size()!=1)continue;
+                auto method=WikiMethod(row);
+                next->bySkin[*found->second.begin()].push_back({id,std::move(method)});++next->offerCount;
+            }
+        }catch(const Background::Cancelled&){return;}
+        catch(...){next->unavailable=true;}
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if(!allowed())return;
+        if(next->unavailable&&state.reference){
+            auto retained=std::make_shared<ShoppingReference>(*state.reference);
+            retained->unavailable=true;retained->generation=token;state.reference=std::move(retained);
+        }else state.reference=std::move(next);
+    },[]{Shop().busy=false;});
+}
 int64_t Now(){return static_cast<int64_t>(std::time(nullptr));}
 bool Allowed(uint64_t token){return State().fence.Matches(token)&&!Background::Workers().Stopping();}
 std::shared_ptr<const Snapshot> ReadSnapshot(){
@@ -281,10 +348,11 @@ void ReadAchievementProgress(const std::string& root,Snapshot& out,uint64_t toke
         }
     }catch(...){/* retain same-account verified observations at their original ages */}
 }
-void Run(std::string root,Target target,Expansion expansion,std::string account,
+void Run(Surface surface,std::string root,Target target,Expansion expansion,std::string account,
     uint64_t credentialEpoch,uint64_t token,bool manual,bool allowLive,std::shared_ptr<const Snapshot> previous){
     struct Done{~Done(){State().busy=false;}} done;
     Snapshot next;
+    if(!SelectedWikiDemand(surface))return;
     if(previous&&previous->tree&&SameTarget(previous->tree->target,target)){
         next.entries=previous->entries;
         if(previous->account==account&&previous->credentialEpoch==credentialEpoch){
@@ -333,17 +401,19 @@ void Run(std::string root,Target target,Expansion expansion,std::string account,
 }
 void Invalidate(Runtime& s){s.fence.Advance();s.pending=false;s.manual=false;s.allowLive=false;}
 void Queue(Runtime& s,bool manual,bool allowLive=true){
-    s.fence.Advance();s.pending=true;s.manual=s.manual||manual;s.allowLive=s.allowLive||allowLive||manual;
-    s.nextPoll=Clock::now()+std::chrono::seconds(60);
+    AdmitSelectedWiki(s.surface,[&]{
+        s.fence.Advance();s.pending=true;s.manual=s.manual||manual;s.allowLive=s.allowLive||allowLive||manual;
+        s.nextPoll=Clock::now()+std::chrono::seconds(60);
+    });
 }
 void Start(Runtime& s){
-    if(!s.visible||!s.pending||s.busy.exchange(true))return;
+    if(!SelectedWikiDemand(s.surface)||!s.visible||!s.pending||s.busy.exchange(true))return;
     s.pending=false;const auto manual=s.manual,allowLive=s.allowLive;s.manual=false;s.allowLive=false;
     const auto previous=ReadSnapshot();
     const auto token=s.fence.Current();s.activeToken=token;s.activeManual=manual;
-    Background::Workers().Launch([root=s.root,target=s.target,expansion=s.expansion,account=s.account,
+    Background::Workers().Launch([surface=s.surface,root=s.root,target=s.target,expansion=s.expansion,account=s.account,
         credentialEpoch=s.credentialEpoch,token,manual,allowLive,previous]{
-        Run(root,target,expansion,account,credentialEpoch,token,manual,allowLive,previous);
+        Run(surface,root,target,expansion,account,credentialEpoch,token,manual,allowLive,previous);
     },[]{State().busy=false;});
 }
 std::string PathId(const Path& path){
@@ -368,16 +438,16 @@ void EntityActions(const Target& t,const std::string& label){
         ReferenceWikiSearchAction(label);
     });
 }
-std::string ItemProgress(const Target& t,std::optional<int64_t> required,const std::string& account,
+StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,const std::string& account,
                          const I::ReadModel& view){
-    if(account.empty())return "Select an account for progress";
-    if(view.blockedCredentials.count(account))return "Account evidence unavailable";
+    if(account.empty())return {};
+    if(view.blockedCredentials.count(account))return {};
     const auto a=std::find_if(view.accounts.begin(),view.accounts.end(),[&](const auto& row){return row.id==account;});
-    if(a==view.accounts.end())return "Account evidence unavailable";
+    if(a==view.accounts.end())return {};
     if(t.identity.type==EntityType::Item){
         // Reuse the existing qualified loose-stock helper. Zero or a
         // partial fresh sum does not establish a confirmed shortage.
-        const auto count=NativeAccounts::LooseCount(t.identity.id,account);
+        const auto count=I::LooseCount(view,t.identity.id,account);
         // Shortage requires complete fresh personal loose-storage coverage.
         const auto fresh=[&](const std::string& scope,const std::string& character={}){
             const auto it=view.scopes.find({account,scope,character});
@@ -398,33 +468,33 @@ std::string ItemProgress(const Target& t,std::optional<int64_t> required,const s
                (!I::IsFresh(view,row)||!NativeInventory::UsableLoose(slot,account,{},flags!=view.inventory.flags.end()?flags->second:NativeInventory::ItemFlags{},true)))
                 complete=false;
         }
-        const auto progress=CompareStock(count,required,complete);
-        if(progress.available){
-            auto text=std::to_string(*progress.available)+" in verified loose stock";
-            if(progress.shortage)text+="; "+std::to_string(*progress.shortage)+" short in loose stock";
-            else if(!complete&&required&&count<*required)text+="; remaining quantity unverified";
-            return text;
-        }
-        return "No verified loose stock; coverage stale or incomplete";
+        return CompareStock(count,required,complete);
     }
     if(t.identity.type==EntityType::Currency){
         const auto found=view.scopes.find({account,"Wallet",{}});
         if(!I::ScopePermitted(*a,"Wallet")||found==view.scopes.end()||
            found->second.status!="Ready"||!I::IsScopeFresh(account,"Wallet",{},found->second.success))
-            return "Wallet balance stale or unavailable";
+            return {};
         int64_t count=0;
         for(const auto& w:view.inventory.wallet)if(w.account==account&&w.id==t.identity.id){count=w.value;break;}
-        const auto progress=CompareStock(count,required,true);
-        if(t.identity.id==1){
-            RenderCoins(count);
-            if(progress.shortage){ImGui::SameLine();ImGui::TextDisabled("short");}
-            return {};
-        }
-        auto text=std::to_string(count)+" available";
-        if(progress.shortage)text+="; "+std::to_string(*progress.shortage)+" short";
-        return text;
+        return CompareStock(count,required,true);
     }
     return {};
+}
+std::string ItemProgress(const Target& t,std::optional<int64_t> required,const std::string& account,
+                         const I::ReadModel& view){
+    if(account.empty())return "Select an account for progress";
+    const auto progress=ResourceProgress(t,required,account,view);
+    if(!progress.available)return "Stock or balance stale or unavailable";
+    if(t.identity.type==EntityType::Currency&&t.identity.id==1){
+        RenderCoins(*progress.available);
+        if(progress.shortage){ImGui::SameLine();ImGui::TextDisabled("short");}
+        return {};
+    }
+    auto text=std::to_string(*progress.available)+(t.identity.type==EntityType::Item?" in verified loose stock":" available");
+    if(progress.shortage)text+="; "+std::to_string(*progress.shortage)+" short";
+    else if(required&&*progress.available<*required)text+="; remaining quantity unverified";
+    return text;
 }
 std::string AchievementProgress(const Target& t,const Snapshot& snapshot,const std::string& account,
                                const I::ReadModel& view){
@@ -533,18 +603,23 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
     if(node.truncated)ImGui::TextDisabled("Additional methods not shown (limit)");
 }
 }
-void BeginFrame(){State().seen=false;}
+void BeginFrame(){State().seen=false;Shop().seen=false;}
 void EndFrame(){
     auto& s=State();
     if(!s.seen&&s.visible){s.visible=false;Invalidate(s);}
+    auto& shop=Shop();
+    if(!shop.seen&&shop.visit){shop.visit=0;shop.pending=false;shop.fence.Advance();}
 }
 void Reset(){
     auto& s=State();s.seen=s.visible=s.pending=s.manual=false;s.expansion={};s.target={};s.account.clear();s.root.clear();
     s.credentialEpoch=0;s.nextPoll={};s.fence.Advance();s.allowLive=s.activeManual=false;s.activeToken=0;
     std::lock_guard<std::mutex> lock(s.mutex);s.snapshot.reset();
+    auto& shop=Shop();shop.visit=0;shop.pending=shop.seen=false;shop.fence.Advance();
+    shop.root.clear();shop.publicGeneration=0;
+    std::lock_guard<std::mutex> shopLock(shop.mutex);shop.reference.reset();
 }
 void Panel(Surface surface,const Target& target,const std::string& selectedAccount,bool showHeading){
-    if(!target.Valid())return;
+    if(!SelectedWikiDemand(surface)||!target.Valid())return;
     auto& s=State();s.seen=true;
     const auto view=I::Read();
     const auto account=NativeAccounts::EffectiveBrowsingAccount(selectedAccount);
@@ -575,6 +650,10 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
     if(changed)Queue(s,false,opening);
 }
 void ManualRefresh(Surface surface){
+    if(!SelectedWikiDemand(surface)){
+        // Explicit manual Shopping refresh may reload local data only.
+        auto& shop=Shop();if(shop.seen&&!shop.busy){shop.pending=true;shop.fence.Advance();StartShop();}return;
+    }
     auto& s=State();
     if(!s.visible||!s.seen||s.surface!=surface||s.manual)return;
     if(s.busy&&s.fence.Matches(s.activeToken)){
@@ -585,7 +664,95 @@ void ManualRefresh(Surface surface){
     }
     Queue(s,true);Start(s);
 }
+std::shared_ptr<const ShoppingReference> ShoppingOffers(uint64_t visit){
+    auto& selected=State();
+    if(selected.visible){selected.visible=false;Invalidate(selected);}
+    auto& s=Shop();s.seen=true;
+    const auto root=GW2API::GetDataDirectory();
+    const auto generation=Cache::InventoryPublicGeneration();
+    if(s.root!=root){std::lock_guard<std::mutex> lock(s.mutex);s.reference.reset();}
+    if(s.visit!=visit||s.root!=root||s.publicGeneration!=generation){
+        s.visit=visit;s.root=root;s.publicGeneration=generation;s.pending=true;s.fence.Advance();
+    }
+    StartShop();return ReadShop();
+}
+const SkinCandidateMap& SkinStockCandidates(){
+    // Shared render-thread projection. Recompute the unique mapping only
+    // when Commerce publishes a new generation, not on a browser frame.
+    static uint64_t generation=uint64_t(-1),inventoryGeneration=uint64_t(-1),publicGeneration=uint64_t(-1);
+    static SkinCandidateMap candidates;
+    const auto current=Skinventory::Commerce::GetMappingGeneration();
+    const auto inventory=NativeAccounts::InventoryGeneration(),catalog=Cache::InventoryPublicGeneration();
+    if(generation!=current||inventoryGeneration!=inventory||publicGeneration!=catalog){
+        candidates=Skinventory::Commerce::UniqueSkinCandidates();
+        // Existing tradeable mapping plus already cached deterministic links
+        // for held items (including nontradeable materials/unlock items).
+        // No metadata demand. Installed stock is rejected by LooseCount.
+        const auto view=I::Read();
+        for(const auto& [id,indices]:view->index){
+            (void)indices;
+            const auto item=GW2API::GetItemInfo(id);if(!item||item->verified_at<=0)continue;
+            const auto skins=AssociatedSkins(item->default_skin,item->type,item->details);
+            if(skins.size()!=1)continue;
+            auto& ids=candidates[*skins.begin()];
+            if(std::find(ids.begin(),ids.end(),id)==ids.end())ids.push_back(id);
+        }
+        generation=current;inventoryGeneration=inventory;publicGeneration=catalog;
+    }
+    return candidates;
+}
+PurchaseEvaluation::PurchaseEvaluation(std::string account)
+    :account_(NativeAccounts::EffectiveBrowsingAccount(account)),view_(I::Read()){
+    // An explicit All Accounts selection is not a pooled resource balance.
+    if(account.empty())account_.clear();
+}
+AcquisitionStock PurchaseEvaluation::Stock(uint32_t skin,const SkinCandidateMap& candidates)const{
+    if(account_.empty()||view_->blockedCredentials.count(account_))return {};
+    auto found=candidates.find(skin);if(found==candidates.end())return {};
+    return FindAcquisitionStock(found->second,[&](uint32_t id){return I::LooseCount(*view_,id,account_);});
+}
+AcquisitionStock SkinStock(uint32_t skin,const std::string& account,const SkinCandidateMap& candidates){
+    return PurchaseEvaluation(account).Stock(skin,candidates);
+}
+PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item,PurchaseSource source,bool fresh){
+    return PurchaseFromMethod(m,item,source,fresh,[&](const Target& target,std::optional<int64_t> needed){
+        auto it=resources_.find(target.identity);
+        if(it==resources_.end())it=resources_.emplace(target.identity,ResourceProgress(target,{},account_,*view_)).first;
+        const auto& prior=it->second;
+        return prior.available?CompareStock(*prior.available,needed,prior.coverageComplete):StockProgress{};
+    });
+}
+void RenderPurchaseDetails(const PurchaseOffer& offer){
+    UI::TooltipLine(offer.label.c_str());
+    if(offer.stale)UI::TooltipLine("Retained observation; refresh due");
+    if(offer.historical)UI::TooltipLine("Historical offer; not a current purchase");
+    if(offer.stockCount>0)ImGui::Text("Verified loose stock: %lld",(long long)offer.stockCount);
+    if(!offer.detail.empty())UI::TooltipLine(offer.detail.c_str());
+    for(const auto& c:offer.costs){
+        const auto& component=c.component;
+        const bool coin=component.target&&component.target->identity.type==EntityType::Currency&&component.target->identity.id==1;
+        const auto label=component.target?DisplayName(*component.target):component.label;
+        ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
+        if(component.quantity){if(coin)RenderCoins(*component.quantity);else ImGui::Text("%lld",(long long)*component.quantity);}
+        else ImGui::TextDisabled("Cost unknown");
+        if(c.progress.available){
+            ImGui::SameLine();ImGui::TextDisabled("/ Available:");
+            ImGui::SameLine();if(coin)RenderCoins(*c.progress.available);else ImGui::Text("%lld",(long long)*c.progress.available);
+        }else ImGui::TextDisabled("Available: unknown");
+    }
+    ImGui::TextDisabled("Resources: %s; Requirements: %s",AffordabilityLabel(offer.affordable),RequirementsLabel(offer.requirements));
+}
 Inspection Inspect(Surface surface){
+    if(surface==Surface::Shopping){
+        Inspection out;auto& s=Shop();out.selected=s.seen;if(!s.seen)return out;
+        out.busy=s.busy.load();out.queued=s.pending;out.canRefresh=!out.busy&&!out.queued;
+        const auto snapshot=ReadShop();out.partial=true;
+        out.freshness.push_back({"Cached vendor offers",snapshot?std::to_string(snapshot->offerCount)+(snapshot->truncated?" (limited)":" (partial coverage)"):"Not loaded",R::Tone::Warning});
+        if(snapshot&&snapshot->unavailable)out.freshness.push_back({"Wiki cache","Unavailable; retained offers",R::Tone::Warning});
+        if(out.busy)out.activity.push_back({"Local vendor cache","Reading"});
+        if(out.queued)out.activity.push_back({"Local vendor cache","Read pending"});
+        return out;
+    }
     auto& s=State();Inspection out;
     out.selected=s.visible&&s.seen&&s.surface==surface;
     if(!out.selected)return out;

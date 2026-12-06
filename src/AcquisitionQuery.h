@@ -175,6 +175,48 @@ inline Discovery ReadRows(Database::Connection& db,uint32_t skin){
     ReadAssociatedRoutes(db,out);
     return out;
 }
+// Reverse the same typed deterministic association rules for a bounded
+// set of known sold items. No catalog-wide item scan or name matching.
+inline std::set<uint32_t> AssociatedSkins(uint32_t defaultSkin,const std::string& type,const CommerceMapping::Json& details){
+    std::set<uint32_t> out;
+    if(defaultSkin)out.insert(defaultSkin);
+    if(type=="Consumable")try{CommerceMapping::VisitUnlockSkins(details,[&](uint32_t skin){if(skin)out.insert(skin);});}
+    catch(const CommerceMapping::Json::exception&){}
+    return out;
+}
+inline std::set<uint32_t> ReadAssociatedSkins(Database::Connection& db,uint32_t item){
+    std::set<uint32_t> out;if(!item)return out;
+    auto q=db.Prepare("SELECT default_skin,type,details FROM reference_items WHERE id=?");
+    q.Bind(1,item);
+    if(q.Step()){
+        const auto id=!q.IsNull(0)&&q.Integer(0)>0&&q.Integer(0)<=UINT32_MAX?static_cast<uint32_t>(q.Integer(0)):0;
+        return AssociatedSkins(id,q.Text(1),q.IsNull(2)?CommerceMapping::Json{}:CommerceMapping::Json::parse(q.Text(2),nullptr,false));
+    }
+    return out;
+}
+// Bounded bulk ID lookup. Compile once, bind in fixed-size batches;
+ // only known sold items are read, no per-skin query or graph traversal.
+inline std::map<uint32_t,std::set<uint32_t>> ReadAssociatedSkins(Database::Connection& db,const std::set<uint32_t>& items){
+    std::map<uint32_t,std::set<uint32_t>> out;
+    if(items.empty())return out;
+    constexpr size_t batchSize=128;
+    std::string sql="SELECT id,default_skin,type,details FROM reference_items WHERE id IN (";
+    for(size_t i=0;i<batchSize;++i){if(i)sql+=",";sql+="?";}sql+=")";
+    auto q=db.Prepare(sql.c_str());
+    auto it=items.begin();
+    while(it!=items.end()){
+        for(size_t i=0;i<batchSize;++i){
+            q.Bind(static_cast<int>(i+1),it==items.end()?0:*it++);
+        }
+        while(q.Step()){
+            const auto id=static_cast<uint32_t>(q.Integer(0));
+            const auto skin=!q.IsNull(1)&&q.Integer(1)>0&&q.Integer(1)<=UINT32_MAX?static_cast<uint32_t>(q.Integer(1)):0;
+            out.emplace(id,AssociatedSkins(skin,q.Text(2),q.IsNull(3)?CommerceMapping::Json{}:CommerceMapping::Json::parse(q.Text(3),nullptr,false)));
+        }
+        q.Reset();
+    }
+    return out;
+}
 // For background/explicit demand consumers only; never call from ordinary
 // rendering. Absence is distinct from an observed empty set. Exceptions
 // remain visible to the caller; no failed read can become successful evidence.
