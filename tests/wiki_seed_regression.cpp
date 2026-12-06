@@ -1,9 +1,11 @@
 #include "WikiReferenceFixtures.h"
 #include "../tools/wiki_seed_cli.h"
+#include "../tools/seed_candidate_stage.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiSeed.h"
 #include "../src/WikiEventStore.h"
 #include "../src/WikiReferenceStore.h"
+#include "../src/WikiReferenceQuery.h"
 #ifdef AE_WIKI_STARTUP_REGRESSION
 #include "../src/WikiSeedStartup.h"
 #endif
@@ -70,6 +72,94 @@ int main(int argc,char** argv){
         }
         PublicSeed::VerifyStandaloneCandidate(catalog);
         const auto catalogDigest=PublicSeed::DigestFile(catalog,fs::file_size(catalog),PublicSeed::MaxSeedDatabaseBytes);
+        // Explicit offline bulk pilot: synthetic 50-row first page plus
+        // continuation, a repeated page with changed timing only, a scoped
+        // duplicate, a malformed neighbor and independently corroborated ID.
+        const auto bulkRecord=[](const char* scope,const char* vendor,uint64_t offset,int64_t stamp,const Json& response){
+            const auto targeted=WikiReference::SmwQuery({RefreshEngine::ReferenceDataset::Vendors,
+                RefreshEngine::ScopeRole::SoldItem,"Fixture",0});
+            const auto begin=targeted.find("]]"),end=targeted.rfind("|limit=");
+            const auto query=std::string("[[Sells item::+]][[Has vendor::")+vendor+"]]"+
+                targeted.substr(begin+2,end-begin-2)+"|limit=50|offset="+std::to_string(offset);
+            const auto body=response.dump();
+            return Json{{"scope",scope},{"offset",offset},{"observed_at",stamp},{"request_query",query},
+                {"source_sha256",PublicSeed::Digest(body)},{"response",body}};
+        };
+        const auto vendorRow=payload.at("query").at("results").begin().value();
+        auto bulkFirst=payload;
+        auto& firstRows=bulkFirst["query"]["results"];firstRows=Json::object();
+        const std::string vendor="Basic Magnetite Exchange Operative";
+        for(unsigned n=0;n<50;++n){
+            auto row=vendorRow;
+            const auto key=vendor+"#vendor"+std::to_string(100+n);
+            row["fulltext"]=key;
+            row["printouts"]["Has item cost"][0]["Has item value"]["item"]=Json::array({std::to_string(150000+n)});
+            firstRows[key]=row;
+        }
+        bulkFirst["query"]["meta"]["count"]=50;bulkFirst["query-continue-offset"]=50;
+        auto bulkNext=payload;auto& nextRows=bulkNext["query"]["results"];nextRows=Json::object();
+        auto typedRow=vendorRow;
+        const auto typedKey=vendor+"#vendor200";
+        typedRow["fulltext"]=typedKey;
+        typedRow["printouts"]["Sells item"][0]["fulltext"]="Obsidian Shard";
+        typedRow["printouts"]["Item ID"]=Json::array({19925});
+        nextRows[typedKey]=typedRow;
+        auto ambiguousRow=vendorRow;
+        const auto ambiguousKey=vendor+"#vendor201";
+        ambiguousRow["fulltext"]=ambiguousKey;
+        ambiguousRow["printouts"]["Sells item"][0]["fulltext"]="Local Writ of Renown";
+        ambiguousRow["printouts"]["Item ID"]=Json::array({102833,105849});
+        nextRows[ambiguousKey]=ambiguousRow;
+        nextRows[vendor+"#vendor202"]=Json::object();
+        bulkNext["query"]["meta"]["count"]=3;bulkNext["query"]["meta"]["offset"]=50;
+        auto bulkRepeat=bulkFirst;bulkRepeat["query"]["meta"]["time"]="0.77";
+        auto bulkTarget=payload;bulkTarget["query"]["results"]=Json::object();
+        bulkTarget["query"]["results"][vendor+"#vendor100"]=firstRows.at(vendor+"#vendor100");
+        auto bulkRecords=Json::array({
+            bulkRecord("vendor-bulk-global","+",0,older,bulkFirst),
+            bulkRecord("vendor-bulk-next","+",50,older+1,bulkNext),
+            bulkRecord("vendor-bulk-repeat","+",0,newer,bulkRepeat),
+            bulkRecord("vendor-bulk-magnetite",vendor.c_str(),0,newer,bulkTarget)});
+        const auto bulkSeed=root/"bulk-vendors";
+        Save(input,bulkRecords);
+        Check(!Run({"test","--replay",input.string(),bulkSeed.string(),"--identity-catalog",catalog.string()}),
+            "Explicit bounded bulk vendor replay");
+        {
+            const auto manifest=PublicSeed::ReadCandidateManifest(bulkSeed/"manifest.json");
+            const auto& report=manifest.at("observations").at("vendor_bulk");
+            Check(report.at("progressing_continuation")==true&&report.at("repeat_stable")==true&&
+                report.at("raw_rows")==104&&report.at("unique_qualified")==52&&report.at("rejected_rows")==1&&
+                report.at("repeated_rows")==1&&report.at("typed_sold_items")==1&&
+                report.at("ambiguous_sold_ids")==1&&report.at("uncorroborated_sold_ids")==50,
+                "Bulk page, repeat, and candidate counts");
+            Cache::WikiCacheConnection db((bulkSeed/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(WikiSeed::Verify(bulkSeed/"public_wiki.db").relationships==52&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship WHERE object_id=19925")==1&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship WHERE object_id=86151")==0,
+                "Only corroborated bulk numeric identities promoted");
+            const auto age=WikiReference::ReadAge(db,{RefreshEngine::ReferenceDataset::Vendors,
+                RefreshEngine::ScopeRole::SoldItem,"Chest of Raider's One-Handed Weapons",0});
+            Check(age.qualified==older&&age.coverage==0&&age.attempt==0,
+                "Repeated bulk evidence never restamps source age or claims scope coverage");
+        }
+        // A changed repeat is diagnostic only. Conflicting duplicate source
+        // keys are withheld; independently valid neighbors remain available.
+        bulkRepeat["query"]["results"].begin().value()["printouts"]["Has item quantity"]=Json::array({2});
+        bulkTarget["query"]["results"].begin().value()["printouts"]["Has item quantity"]=Json::array({3});
+        bulkRecords[2]=bulkRecord("vendor-bulk-repeat","+",0,newer,bulkRepeat);
+        bulkRecords[3]=bulkRecord("vendor-bulk-magnetite",vendor.c_str(),0,newer,bulkTarget);
+        const auto bulkConflict=root/"bulk-conflict";
+        Save(input,bulkRecords);
+        Check(!Run({"test","--replay",input.string(),bulkConflict.string()}),"Bulk conflict retains neighboring evidence");
+        {
+            const auto manifest=PublicSeed::ReadCandidateManifest(bulkConflict/"manifest.json");
+            const auto& report=manifest.at("observations").at("vendor_bulk");
+            Check(report.at("repeat_stable")==false&&report.at("conflicting_keys")==1&&
+                report.at("unique_qualified")==51&&report.at("typed_sold_items")==0&&
+                WikiSeed::Verify(bulkConflict/"public_wiki.db").relationships==51,
+                "Conflicting or uncorroborated bulk data cannot create typed joins");
+        }
+
         // Actual retained pilot wire, no pre-mapped identity record.
         const auto automatic=root/"automatic-costs";
         replay(payload,older);

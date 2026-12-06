@@ -307,6 +307,212 @@ Json ApplyReviewedCosts(Database::Connection& db,const ReviewedCostBatch& batch,
         {"unmatched",unmatched},{"catalog_sha256",batch.digest},{"observed_at",stamp}};
 }
 
+// Explicit offline pilot replay only. No bulk transport or client query path.
+constexpr std::array<const char*,5> BulkVendorScopes{{
+    "vendor-bulk-global","vendor-bulk-next","vendor-bulk-repeat","vendor-bulk-dexx","vendor-bulk-magnetite"}};
+std::optional<size_t> BulkVendorIndex(const std::string& key){
+    const auto found=std::find(BulkVendorScopes.begin(),BulkVendorScopes.end(),key);
+    if(found==BulkVendorScopes.end())return {};
+    return static_cast<size_t>(found-BulkVendorScopes.begin());
+}
+std::string BulkVendorQuery(size_t index,uint64_t offset){
+    const auto targeted=WikiReference::SmwQuery({D::Vendors,R::SoldItem,"Fixture",0});
+    const auto begin=targeted.find("]]"),end=targeted.rfind("|limit=");
+    RequireSeed(begin!=std::string::npos&&end!=std::string::npos&&end>begin+2,"Missing vendor query contract");
+    const char* vendor=index==3?"Acolyte of Balance Dexx":index==4?"Basic Magnetite Exchange Operative":"+";
+    return std::string("[[Sells item::+]][[Has vendor::")+vendor+"]]"+
+        targeted.substr(begin+2,end-begin-2)+"|limit=50|offset="+std::to_string(offset);
+}
+Json ReplayBulkVendors(Database::Connection& db,const std::array<const Json*,5>& records,
+        const fs::path& catalog,const SeedCancellation& cancel){
+    using namespace WikiReference;
+    struct Parsed {Relationship row;std::string fingerprint;};
+    std::map<std::string,Parsed> accepted;
+    std::set<std::string> conflicts,globalKeys;
+    Json first,report={{"state","unavailable"},{"observed",0},{"pages",Json::array()}};
+    std::optional<uint64_t> next;
+    size_t repeated=0,rejected=0,overlap=0,rawRows=0;
+    bool traversal=false,stable=false,repeatObserved=false;
+    for(size_t index=0;index<records.size();++index){
+        if(!records[index])continue;
+        cancel.Checkpoint();
+        const auto& record=*records[index];
+        Json page={{"scope",BulkVendorScopes[index]},{"state","unavailable"}};
+        try{
+            const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
+            RequireSeed(record.at("offset").is_number_unsigned(),"Invalid bulk offset");
+            const auto offset=record.at("offset").get<uint64_t>();
+            RequireSeed((index==1?next&&offset==*next:offset==0)&&offset<=50&&
+                record.at("request_query")==BulkVendorQuery(index,offset),"Unapproved bulk query or continuation");
+            page["offset"]=offset;
+            if(record.at("response").is_null()){report["pages"].push_back(page);continue;}
+            const auto& body=record.at("response").get_ref<const std::string&>();
+            RequireSeed(!body.empty()&&body.size()<=2*1024*1024&&HexDigest(record.at("source_sha256"))&&
+                Digest(body)==record.at("source_sha256"),"Bulk source body checksum mismatch");
+            page["sha256"]=record.at("source_sha256");
+            page["observed_at"]=stamp;
+            const auto root=Untrusted::Parse(body,Untrusted::Wiki);
+            RequireSeed(root.is_object()&&!root.contains("error")&&!root.contains("errors")&&
+                !root.contains("warnings")&&!root.contains("continue"),"Unqualified bulk envelope");
+            const auto& query=root.at("query");
+            const auto& print=query.at("printrequests");
+            const auto& rows=query.at("results");
+            const auto& meta=query.at("meta");
+            RequireSeed(print.is_array()&&print.size()<=64&&(rows.is_object()||(rows.is_array()&&rows.empty()))&&
+                rows.size()<=50&&meta.at("count").is_number_integer()&&meta.at("count")==rows.size()&&
+                meta.at("offset").is_number_integer()&&meta.at("offset")==offset,"Invalid bulk page metadata");
+            std::optional<uint64_t> continuation;
+            if(root.contains("query-continue-offset")){
+                const auto& value=root.at("query-continue-offset");
+                RequireSeed(value.is_number_unsigned()&&rows.size()==50&&value==offset+rows.size(),
+                    "Nonprogressing bulk continuation");
+                continuation=value.get<uint64_t>();
+            }
+            page["rows"]=rows.size();page["continuation"]=continuation.value_or(0);
+            rawRows+=rows.size();
+            if(index==0){
+                first=root;next=continuation;
+                for(const auto& entry:rows.items())globalKeys.insert(entry.key());
+            }else if(index==1){
+                size_t shared=0;
+                for(const auto& entry:rows.items())shared+=globalKeys.count(entry.key());
+                overlap+=shared;page["overlapping_rows"]=shared;traversal=shared==0;
+            }else if(index==2){
+                repeatObserved=true;
+                stable=!first.is_null()&&first.at("query").at("results")==rows&&
+                    first.at("query").at("printrequests")==print&&
+                    first.value("query-continue-offset",uint64_t{0})==continuation.value_or(0);
+                page["state"]=stable?"repeat_match":"repeat_changed";
+                report["pages"].push_back(page);continue; // never renew repeated evidence
+            }
+            // Group by an exact independently anchored sold page; the shared
+            // parser verifies descriptors and field/relationship semantics.
+            // Keep original response metadata (not invented per-group counts).
+            std::map<std::string,Json> groups;
+            const auto expected=index==3?std::string("Acolyte of Balance Dexx"):
+                index==4?std::string("Basic Magnetite Exchange Operative"):std::string{};
+            for(const auto& [key,row]:rows.items()){
+                try{
+                    const auto& items=row.at("printouts").at("Sells item");
+                    const auto& vendors=row.at("printouts").at("Has vendor");
+                    RequireSeed(items.is_array()&&items.size()==1&&vendors.is_array()&&vendors.size()==1,
+                        "Unanchored bulk row");
+                    const auto title=items.front().at("fulltext").get<std::string>();
+                    const auto vendor=vendors.front().at("fulltext").get<std::string>();
+                    const auto marker=key.rfind("#vendor");
+                    RequireSeed(SafeSmwPage(title)&&marker!=std::string::npos&&key.substr(0,marker)==vendor&&
+                        (expected.empty()||vendor==expected),"Unexpected bulk vendor identity");
+                    groups[title][key]=row;
+                }catch(const std::exception&){++rejected;}
+            }
+            size_t qualified=0;
+            for(const auto& [title,group]:groups){
+                cancel.Checkpoint();
+                Json projection={{"query",{{"printrequests",print},{"results",group},{"meta",meta}}}};
+                if(continuation)projection["query-continue-offset"]=*continuation;
+                auto parsed=ParseSmw(projection.dump(),{D::Vendors,R::SoldItem,title,offset},stamp);
+                rejected+=parsed.rejected;
+                for(auto& row:parsed.relationships){
+                    const auto key=row.sourceKey;
+                    if(conflicts.count(key))continue;
+                    const auto fingerprint=Digest(print.dump()+group.at(key).dump());
+                    const auto prior=accepted.find(key);
+                    if(prior!=accepted.end()){
+                        if(prior->second.fingerprint==fingerprint)++repeated;
+                        else{accepted.erase(prior);conflicts.insert(key);}
+                        continue;
+                    }
+                    accepted.emplace(key,Parsed{std::move(row),fingerprint});++qualified;
+                }
+            }
+            page["state"]="partial";page["qualified_new"]=qualified;
+        }catch(const Database::Error&){throw;}
+        catch(const std::exception& error){
+            cancel.Checkpoint();
+            page["state"]="rejected";
+            std::cerr<<"Bulk vendor page rejected: "<<BulkVendorScopes[index]<<" ("<<error.what()<<")\n";
+        }
+        report["pages"].push_back(std::move(page));
+    }
+    // Numeric source candidates are not active joins until independently
+    // corroborated against a verified local split-owner ArenaNet catalogue.
+    std::map<std::string,std::set<uint32_t>> pageIds;
+    for(const auto& entry:accepted){
+        const auto& i=entry.second.row.object;
+        if(i.id)pageIds[i.page].insert(*i.id);
+        pageIds[i.page].insert(i.candidates.begin(),i.candidates.end());
+    }
+    std::set<std::pair<std::string,uint32_t>> confirmed;
+    std::string catalogDigest;
+    if(!catalog.empty()&&!accepted.empty()){
+        try{
+            RequireSeed(RegularSeedFile(catalog,MaxSeedDatabaseBytes),"Unavailable bulk identity catalogue");
+            const auto bytes=fs::file_size(catalog);
+            const auto digest=DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel);
+            VerifyStandaloneCandidate(catalog,cancel);
+            {
+                Database::Connection anet(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
+                anet.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+                Database::Transaction read(anet,Database::Transaction::Mode::Read);
+                auto lookup=anet.Prepare("SELECT name FROM reference_items WHERE id=? AND complete=1");
+                for(const auto& [page,ids]:pageIds){
+                    cancel.Checkpoint();
+                    if(ids.size()!=1)continue;
+                    const auto id=*ids.begin();
+                    lookup.Bind(1,id);
+                    if(lookup.Step()&&lookup.Text(0)==page)confirmed.emplace(page,id);
+                    lookup.Reset();
+                }
+                read.Commit();
+            }
+            RequireStandaloneSeedFile(catalog);
+            RequireSeed(DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Bulk identity catalogue changed");
+            catalogDigest=digest;
+        }catch(const std::exception& error){
+            cancel.Checkpoint();confirmed.clear();
+            std::cerr<<"Bulk identity catalogue unavailable: "<<error.what()<<"\n";
+        }
+    }
+    std::map<std::string,Observation> observations;
+    size_t typed=0,missing=0,ambiguous=0,unresolved=0,components=0;
+    for(auto& entry:accepted){
+        auto& row=entry.second.row;
+        auto& i=row.object;
+        if(i.id&&!confirmed.count({i.page,*i.id})){
+            i.candidates={*i.id};i.candidateAt=i.observed;i.candidateSource=i.associationSource;
+            i.id.reset();i.association=Association::Unresolved;i.associationSource.clear();
+        }
+        if(i.id)++typed;
+        else if(pageIds[i.page].size()>1)++ambiguous;
+        else if(i.candidates.empty())++missing;
+        else ++unresolved;
+        components+=row.costs.size();
+        auto& observation=observations[i.page];
+        observation.scope={D::Vendors,R::SoldItem,i.page,0};
+        observation.qualification=Qualification::Partial; // never authoritative coverage
+        observation.relationships.push_back(std::move(row));
+    }
+    size_t merged=0,mergeConflicts=0;
+    for(auto& entry:observations){
+        cancel.Checkpoint();
+        auto& observation=entry.second;
+        int64_t stamp=0;
+        for(const auto& row:observation.relationships)stamp=std::max(stamp,row.observed);
+        const auto result=Merge(db,observation,stamp,Origin::Seed);
+        merged+=result.merged+result.retained;mergeConflicts+=result.conflicts;
+    }
+    report["state"]=merged?"partial":"unavailable";
+    report["observed"]=merged;report["raw_rows"]=rawRows;report["unique_qualified"]=accepted.size();
+    report["rejected_rows"]=rejected;report["repeated_rows"]=repeated;
+    report["conflicting_keys"]=conflicts.size();report["merge_conflicts"]=mergeConflicts;
+    report["traversal_overlap"]=overlap;report["progressing_continuation"]=traversal;
+    report["repeat_observed"]=repeatObserved;report["repeat_stable"]=stable;
+    report["typed_sold_items"]=typed;report["missing_sold_ids"]=missing;
+    report["ambiguous_sold_ids"]=ambiguous;report["uncorroborated_sold_ids"]=unresolved;
+    report["cost_components"]=components;report["catalog_sha256"]=catalogDigest;
+    return report;
+}
+
 struct Acquisition {
     Json evidence=Json::object();
     std::array<uint64_t,std::size(Smw)> next{};
@@ -506,6 +712,8 @@ struct Acquisition {
     }
     void Replay(Database::Connection& db,const Json& records,const SeedCancellation& cancel,const fs::path& catalog){
         RequireSeed(records.is_array()&&records.size()<=7+(catalog.empty()?0u:1u),"Invalid Wiki replay observation count");
+        std::array<const Json*,5> bulk{};
+        bool normalRelationship=false;
         const Json* identityResponse=nullptr;
         int64_t identityStamp=0;
         bool repeatedIdentity=false;
@@ -522,6 +730,10 @@ struct Acquisition {
                 continue;
             }
             RequireSeed(++sourceRecords<=7,"Invalid Wiki source observation count");
+            if(const auto index=BulkVendorIndex(key)){
+                RequireSeed(!bulk[*index],"Repeated bulk pilot scope");
+                bulk[*index]=&record;continue;
+            }
             const auto scope=std::find_if(std::begin(Smw),std::end(Smw),[&](const auto& x){return key==x.key;});
             RequireSeed(key=="revisions"||(scope!=std::end(Smw)&&record.at("offset").is_number_unsigned()),
                 "Unknown Wiki replay scope or offset");
@@ -534,6 +746,7 @@ struct Acquisition {
                 catch(const std::exception& error){std::cerr<<"Wiki revision batch rejected: "<<error.what()<<"\n";}
                 continue;
             }
+            normalRelationship=true;
             const auto index=static_cast<size_t>(scope-std::begin(Smw));
             const auto offset=record.at("offset").get<uint64_t>();
             RequireSeed(!exhausted[index]&&pages[index]<MaxPages&&next[index]==offset,"Out-of-scope Wiki replay pagination");
@@ -543,6 +756,10 @@ struct Acquisition {
                 exhausted[index]=true;
                 std::cerr<<"Wiki replay scope rejected: "<<key<<" ("<<error.what()<<")\n";
             }
+        }
+        if(std::any_of(bulk.begin(),bulk.end(),[](const auto* record){return record!=nullptr;})){
+            RequireSeed(!normalRelationship,"Bulk pilot must be replayed separately from targeted SMW scopes");
+            evidence["vendor_bulk"]=ReplayBulkVendors(db,bulk,catalog,cancel);
         }
         std::optional<ReviewedCostBatch> reviewed;
         if(identityResponse){
