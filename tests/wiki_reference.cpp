@@ -72,7 +72,7 @@ void ParsingAndMerge(const std::string& path){
     assert(methods.alternatives.front().method==A::Method::Vendor&&methods.alternatives.front().components.size()==2);
     assert(methods.alternatives.front().componentsComplete&&methods.exactPages.count(Vendor.page)==1);
     assert(A::WikiMethods(db,A::Numeric(E::Skin,86151)).alternatives.empty());
-    assert(W::SmwQuery(Vendor)=="[[Sells item::Chest of Raider's One-Handed Weapons]]|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section|limit=20|offset=0");
+    assert(W::SmwQuery(Vendor)=="[[Sells item::Chest of Raider's One-Handed Weapons]]|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section|?Has requirement|?Is purchasable during collection|?Has daily purchase cap|?Has weekly purchase cap|?Has seasonal purchase cap|?Has character purchase cap|?Has total purchase cap|limit=20|offset=0");
     assert(W::SmwRequest({D::Vendors,R::SoldItem,"Violet Antique Blade]]|[[Has game id::1",0}).empty());
     assert(!W::SmwRequest({D::Vendors,R::SoldItem,"Violet Antique Blade",0}).empty());
     bool truncated=false;
@@ -424,6 +424,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
         db.Exec("INSERT INTO wiki_skin_freshness VALUES(7,11,12)");
+        db.Exec("DROP TABLE wiki_relationship_restriction;DROP TABLE wiki_relationship_wallet_resource;DROP TABLE wiki_relationship_wallet_attempt;");
         db.Exec("ALTER TABLE wiki_relationship_cost DROP COLUMN unit_multiplier");
         db.Exec("DROP TABLE wiki_event_classification_start;DROP TABLE wiki_event_classification;DROP TABLE wiki_rotation_fact;DROP TABLE wiki_consumer_age;DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Checkpoint();
@@ -436,6 +437,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_destination_evidence'")==1);
+        db.Exec("DROP TABLE wiki_relationship_restriction;DROP TABLE wiki_relationship_wallet_resource;DROP TABLE wiki_relationship_wallet_attempt;");
         db.Exec("ALTER TABLE wiki_relationship_cost DROP COLUMN unit_multiplier");
         db.Exec("DROP TABLE wiki_event_classification_start;DROP TABLE wiki_event_classification;DROP TABLE wiki_rotation_fact;DROP TABLE wiki_consumer_age;DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Exec("DROP TABLE wiki_relationship_candidate;DROP TABLE wiki_relationship_fact;DROP TABLE wiki_relationship_cost;DROP TABLE wiki_relationship_location;DROP TABLE wiki_relationship_age;DROP TABLE wiki_relationship;");
@@ -840,6 +842,7 @@ void MonetaryCostUnits(const std::string& path,const std::string& imported){
     // information. They are retained as raw evidence but never priced.
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        db.Exec("DROP TABLE wiki_relationship_restriction;DROP TABLE wiki_relationship_wallet_resource;DROP TABLE wiki_relationship_wallet_attempt;");
         db.Exec("ALTER TABLE wiki_relationship_cost DROP COLUMN unit_multiplier");
     }
     {
@@ -856,6 +859,88 @@ void MonetaryCostUnits(const std::string& path,const std::string& imported){
         assert(W::AssociateCost(db,old.rowId,"Gold",coin,130,"fixture:reviewed Gold",10000));
         assert(W::CanonicalCostAmount(Cost(One(db,K::Vendor,false,Id(E::Item,86151)),"Gold"))==30000);
     }
+}
+// Reduced literal structures from the owner Currency and vendor-template
+// evidence. Source observation clocks and additional mixed rows are synthetic.
+void AutomatedWalletRestrictions(const std::string& path,const std::string& imported){
+    namespace A=AlterEgo::Acquisition;
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    DB::Connection anet(":memory:",DB::Connection::OpenMode::Create);
+    DB::Migrate(anet,AlterEgo::Cache::kPublicApplicationId,AlterEgo::Cache::kPublicSchemaVersion,AlterEgo::Cache::CreatePublicCacheSchema);
+    const std::string source=
+        "== Wallet currencies ==\n=== General ===\n"
+        "* {{token|Research Note}} [[Research Note]] — Wallet.\n"
+        "* {{token|ms}} [[Magnetite Shard]]s — Wallet.\n"
+        "* {{token|tc}} [[Trade Contract]]s — Wallet.\n"
+        "* {{token|gc}} [[Guild Commendation]]s — Wallet.\n"
+        "* [[File:Cache Key.png|link=Cache Key|20px]] [[Cache Key]]s — Wallet.\n"
+        "== Character-based currencies == \n* [[Hero point]]s — Character.\n"
+        "== Tokens ==\n* [[Chak Egg]]s — Inventory.\n";
+    const Json classes={{"query",{{"pages",Json::array({
+        {{"title","Currency"},{"pageid",11880},{"ns",0},{"revisions",Json::array({
+            {{"revid",3180010},{"slots",{{"main",{{"content",source}}}}}}
+        })}}
+    })}}}};
+    auto facts=W::ParseWalletResources(classes.dump(),85);
+    assert(std::any_of(facts.begin(),facts.end(),[](const auto& f){
+        return f.reference=="Trade Contracts"&&f.canonical=="Trade Contract"&&f.revision==3180010;
+    }));
+    assert(std::none_of(facts.begin(),facts.end(),[](const auto& f){return f.reference=="Chak Egg"||f.reference=="Hero point"||f.reference=="File:Cache Key.png";}));
+    {DB::Transaction tx(db);assert(W::MergeWalletResources(db,facts,85)==facts.size());tx.Commit();}
+    assert(W::ReadWalletAge(db).qualified==85);
+    anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon_known) VALUES"
+        "(1,'Coin','',1,1),(28,'Magnetite Shard','',2,1),(34,'Trade Contract','',3,1),(61,'Research Note','',4,1),(16,'Guild Commendation','',5,1)");
+    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,80000000),('native_currencies',28,80000000),('native_currencies',34,80000000),('native_currencies',61,80000000),('native_currencies',16,80000000)");
+    anet.Exec(R"SQL(INSERT INTO reference_items(id,name,type,complete,verified_at,details,description) VALUES
+        (77378,'Magnetite Shard','Consumable',1,90000000,'{"type":"Currency"}',''),
+        (96052,'Research Note','Consumable',1,90000000,'{"type":"Generic"}','Double-click to add 1 research note to your wallet.'),
+        (39695,'Guild Commendation','Consumable',1,90000000,'{"type":"Generic"}','Trade this item for rewards.'))SQL");
+    auto wire=Fixture(WikiFixtures::VendorFixture);
+    auto& costs=Fields(wire)["Has item cost"];
+    for(const auto& [ref,amount]:std::vector<std::pair<std::string,int>>{{"Gold",3},{"Trade Contracts",4},{"Research Note",10},{"Guild Commendation",2},{"Unknown token",5}}){
+        auto c=costs.front();
+        c["Has item currency"]["item"]=Json::array({ref});c["Has item value"]["item"]=Json::array({std::to_string(amount)});
+        costs.push_back(std::move(c));
+    }
+    const auto descriptor=[&](const char* label,const char* key,const char* type,Json value){
+        wire["query"]["printrequests"].push_back({{"label",label},{"key",key},{"typeid",type},{"mode",1}});
+        Fields(wire)[label]=Json::array({value});
+    };
+    descriptor("Has requirement","Has_requirement","_wpg",{{"fulltext","Example achievement"},{"namespace",0},{"exists",1}});
+    descriptor("Has daily purchase cap","Has_daily_purchase_cap","_num",4);
+    descriptor("Has character purchase cap","Has_character_purchase_cap","_txt","1");
+    descriptor("Has weekly purchase cap","Has_weekly_purchase_cap","_num",-1);
+    descriptor("Has seasonal purchase cap","Wrong_key","_num",12);
+    descriptor("Has total purchase cap","Has_total_purchase_cap","_num",2);
+    const auto parsed=Parse(wire,Vendor,100);
+    assert(parsed.relationships.size()==1&&Fact(parsed.relationships.front(),F::DailyCap)->value=="4"&&
+        Fact(parsed.relationships.front(),F::RequirementPage)->value=="Example achievement"&&
+        Fact(parsed.relationships.front(),F::CharacterCap)->value=="1"&&
+        !Fact(parsed.relationships.front(),F::WeeklyCap)&&!Fact(parsed.relationships.front(),F::SeasonalCap));
+    assert(W::Merge(db,parsed,100).merged==1);
+    const auto target=Id(E::Item,86151);
+    auto proofs=W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,W::ByEndpoint(db,K::Vendor,false,target),512));
+    assert(proofs.size()==5&&W::PersistLocalCosts(db,proofs)==5);
+    const auto row=One(db,K::Vendor,false,target);
+    assert(Cost(row,"Magnetite Shard").mapped->id==28&&Cost(row,"Trade Contracts").mapped->id==34&&
+        Cost(row,"Research Note").mapped->id==61&&W::CanonicalCostAmount(Cost(row,"Gold"))==30000);
+    assert(!Cost(row,"Guild Commendation").mapped&&!Cost(row,"Unknown token").mapped&&Cost(row,"Research Note").mappedAt==80);
+    auto offer=A::PurchaseFromMethod(A::WikiMethod(row),86151,A::PurchaseSource::Vendor,true,
+        [](const A::Target&,std::optional<int64_t> required){return A::CompareStock(1000000,required,true);});
+    assert(offer.affordable==A::Decision::Unknown&&offer.requirements==A::Decision::Unknown);
+    assert(offer.detail.find("Daily purchase limit: 4")!=std::string::npos&&offer.detail.find("Requires: Example achievement")!=std::string::npos);
+    auto partial=wire;Fields(partial).erase("Has daily purchase cap");Fields(partial).erase("Has requirement");
+    W::Merge(db,Parse(partial,Vendor,110),110);
+    const auto retained=One(db,K::Vendor,false,target);
+    assert(Fact(retained,F::DailyCap)->observed==100&&Fact(retained,F::RequirementPage)->observed==100);
+    AlterEgo::Cache::WikiCacheConnection local(imported,DB::Connection::OpenMode::Create);
+    W::MergePortable(local,db,120);
+    const auto copied=One(local,K::Vendor,false,target);
+    assert(Cost(copied,"Trade Contracts").mapped->id==34&&Fact(copied,F::DailyCap)->observed==100&&W::ReadWalletAge(local).qualified==85);
+    {DB::Transaction tx(local);W::MergeWalletResources(local,{{"Trade Contracts","Different resource",130,3180011}},130);tx.Commit();}
+    const auto conflict=One(local,K::Vendor,false,target);
+    assert(!Cost(conflict,"Trade Contracts").mapped&&Cost(conflict,"Trade Contracts").amount==4&&Cost(conflict,"Research Note").mapped);
+    assert(local.Scalar("PRAGMA user_version")==1);
 }
 void ShoppingLifecycle(){
     namespace A=AlterEgo::Acquisition;
@@ -1000,6 +1085,7 @@ int case_wiki_reference(int,char**){
     {TestSupport::ScratchDirectory temp("parsed-cost-associations");ParsedCostAssociation(temp.path("source.db"),temp.path("target.db"));}
     {TestSupport::ScratchDirectory temp("contextual-costs");LocalContextualCosts(temp.path("source.db"),temp.path("target.db"));}
     {TestSupport::ScratchDirectory temp("monetary-costs");MonetaryCostUnits(temp.path("source.db"),temp.path("target.db"));}
+    {TestSupport::ScratchDirectory temp("automatic-wallet");AutomatedWalletRestrictions(temp.path("source.db"),temp.path("target.db"));}
     {
         namespace C=AlterEgo::WikiConsumers;
         const auto& source=C::Spec(D::VaultReference);

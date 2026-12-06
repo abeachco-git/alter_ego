@@ -35,8 +35,11 @@ constexpr SmwScope Smw[]={
 
 using Clock=std::chrono::steady_clock;
 Json Counts(const WikiSeed::Coverage& c){
-    return {{"relationships",c.relationships},{"event_segments",c.events},{"event_timers",c.timers},
+    Json result={{"relationships",c.relationships},{"event_segments",c.events},{"event_timers",c.timers},
         {"rotation_facts",c.rotations},{"vault_facts",c.vault},{"scale_coverage_at",c.scalesCompleteAt}};
+    // Preserve old manifest shape when there is no resource-class evidence.
+    if(c.walletClasses)result["wallet_classes"]=c.walletClasses;
+    return result;
 }
 Json Envelope(const char* acquisition,Json evidence){
     return {{"format",1},{"scope",Profile},{"owner",Wiki.filename},{"application_id",Wiki.applicationId},
@@ -151,58 +154,13 @@ struct WalletClassEvidence {
     std::string source;
 };
 WalletClassEvidence ReadWalletClasses(const Json& envelope){
-    RequireSeed(envelope.is_object()&&!envelope.contains("error")&&!envelope.contains("warnings")&&!envelope.contains("continue"),
-        "Unqualified wallet class response");
-    const auto& pages=envelope.at("query").at("pages");
-    RequireSeed(pages.is_array()&&pages.size()<=32,"Invalid wallet class revision batch");
-    const Json* page=nullptr;
-    for(const auto& p:pages)if(p.is_object()&&p.value("title",std::string{})=="Currency"){
-        RequireSeed(!page,"Duplicate Currency page");page=&p;
-    }
-    RequireSeed(page&&page->at("pageid")==11880&&!page->contains("missing")&&page->at("ns")==0,
-        "Missing exact Currency article");
-    const auto& revisions=page->at("revisions");
-    RequireSeed(revisions.is_array()&&revisions.size()==1,"Invalid Currency revision");
-    const auto& revision=revisions.front();
-    const auto id=WikiConsumers::Positive(revision.at("revid"));
-    const auto text=revision.at("slots").at("main").at("content").get<std::string>();
-    RequireSeed(id>0&&text.size()<=256*1024,"Invalid Currency revision source");
+    // Reviewed input already has a separately validated observation stamp.
+    // This adapter only uses the parsed revision and literal class names.
+    const auto facts=WikiReference::ParseWalletResources(envelope.dump(),1);
+    RequireSeed(!facts.empty(),"Unqualified wallet class section");
     WalletClassEvidence result;
-    result.source=std::string(Source)+"/wiki/Currency?oldid="+std::to_string(id);
-    bool inside=false,seen=false,ended=false;
-    std::istringstream input(text);
-    std::string line;
-    while(std::getline(input,line)){
-        if(!line.empty()&&line.back()=='\r')line.pop_back();
-        if(line=="== Wallet currencies =="){
-            RequireSeed(!seen,"Repeated wallet class section");inside=seen=true;continue;
-        }
-        if(line.rfind("== ",0)==0&&line.size()>4&&line.substr(line.size()-3)==" =="){
-            if(inside){inside=false;ended=true;}
-        }
-        if(!inside||line.empty()||line.front()!='*')continue;
-        const auto dash=line.find(" — ");
-        if(dash==std::string::npos)continue;
-        auto prefix=line.substr(0,dash);
-        std::string target;
-        auto start=prefix.find("[[");
-        if(start!=std::string::npos){
-            const auto end=prefix.find("]]",start+2);
-            if(end==std::string::npos||prefix.find("[[",end+2)!=std::string::npos)continue;
-            target=prefix.substr(start+2,end-start-2);
-            if(const auto pipe=target.find('|');pipe!=std::string::npos)target.resize(pipe);
-        }else if((start=prefix.find("{{item icon|"))!=std::string::npos){
-            const auto end=prefix.find("}}",start+12);
-            if(end==std::string::npos)continue;
-            target=prefix.substr(start+12,end-start-12);
-            if(target.find('|')!=std::string::npos)continue;
-        }
-        if(!WikiReference::SafeSmwPage(target)||target.find(':')!=std::string::npos||
-            target.front()==' '||target.back()==' ')continue;
-        result.pages.insert(std::move(target));
-        RequireSeed(result.pages.size()<=512,"Wallet class budget exceeded");
-    }
-    RequireSeed(seen&&ended&&!result.pages.empty(),"Unqualified wallet class section");
+    result.source=std::string(Source)+"/wiki/Currency?oldid="+std::to_string(facts.front().revision);
+    for(const auto& fact:facts)result.pages.insert(fact.canonical);
     return result;
 }
 struct ReviewedCostProof {
@@ -403,7 +361,17 @@ struct Acquisition {
         RequireSeed(root.is_object()&&!root.contains("warnings")&&!root.contains("error")&&!root.contains("continue"),
             "Unqualified Wiki revision response");
         const auto& list=root.at("query").at("pages");
-        RequireSeed(list.is_array()&&list.size()<=7,"Invalid Wiki revision batch size");
+        RequireSeed(list.is_array()&&list.size()<=8,"Invalid Wiki revision batch size");
+        // Independently parse the one exact class page in the existing
+        // revision batch; malformed neighbors do not block other facts.
+        const auto resources=WikiReference::ParseWalletResources(body,stamp);
+        if(!resources.empty()){
+            Database::Transaction write(db);
+            const auto accepted=WikiReference::MergeWalletResources(db,resources,stamp);
+            write.Commit();
+            evidence["wallet_classes"]={{"state","partial"},{"observed",accepted},
+                {"revision",resources.front().revision},{"observed_at",stamp}};
+        }
         std::map<std::string,Json> pagesByTitle;
         std::set<std::string> ambiguous;
         for(const auto& page:list){
@@ -469,6 +437,43 @@ struct Acquisition {
         }
     }
 
+    // Shared offline/pilot local qualification; neither path needs an
+    // operator-authored list of individual wallet offers.
+    void QualifyLocal(Database::Connection& db,const fs::path& catalog,const SeedCancellation& cancel,
+            const std::set<std::string>& reserved={},const std::optional<ReviewedCostBatch>& reviewed={}){
+        if(catalog.empty())return;
+        try{
+            cancel.Checkpoint();
+            bool truncated=false;
+            const auto rows=WikiReference::QualifiedVendorOffers(db,16384,truncated);
+            auto candidates=WikiReference::GatherLocalCostCandidates(db,rows,8192,reserved);
+            if(candidates.empty())return;
+            RequireSeed(RegularSeedFile(catalog,MaxSeedDatabaseBytes),"Unavailable local cost catalogue");
+            const auto bytes=fs::file_size(catalog);
+            const auto digest=DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel);
+            if(reviewed)RequireSeed(digest==reviewed->digest,"Reviewed identity catalogue changed");
+            else VerifyStandaloneCandidate(catalog,cancel);
+            std::vector<WikiReference::LocalCostCandidate> proofs;
+            {
+                Database::Connection anet(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
+                anet.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+                Database::Transaction tx(anet,Database::Transaction::Mode::Read);
+                proofs=WikiReference::CorroborateLocalCosts(anet,std::move(candidates));
+                tx.Commit();
+            }
+            RequireStandaloneSeedFile(catalog);
+            RequireSeed(DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Local cost catalogue changed");
+            cancel.Checkpoint();
+            const auto count=WikiReference::PersistLocalCosts(db,proofs);
+            evidence["local_cost_context"]={{"state",count?"partial":"unavailable"},{"observed",count},
+                {"catalog_sha256",digest},{"truncated_offers",truncated}};
+        }catch(const Database::Error&){throw;}
+        catch(const std::exception& error){
+            cancel.Checkpoint();
+            evidence["local_cost_context"]={{"state","unavailable"},{"observed",0}};
+            std::cerr<<"Local Wiki cost corroboration unavailable: "<<error.what()<<"\n";
+        }
+    }
     void Replay(Database::Connection& db,const Json& records,const SeedCancellation& cancel,const fs::path& catalog){
         RequireSeed(records.is_array()&&records.size()<=7+(catalog.empty()?0u:1u),"Invalid Wiki replay observation count");
         const Json* identityResponse=nullptr;
@@ -522,50 +527,16 @@ struct Acquisition {
             if(reviewed)evidence["cost_identities"]=ApplyReviewedCosts(db,*reviewed,identityStamp,cancel);
         }
         // Explicit reviewed observations (including contradictions) take
-        // precedence over local corroboration of the same exact token.
-        if(!catalog.empty()){
-            try{
-                cancel.Checkpoint();
-                std::set<std::string> reserved;
-                if(identityResponse){
-                    RequireSeed(!repeatedIdentity&&identityResponse->is_object()&&
-                        identityResponse->contains("identities")&&identityResponse->at("identities").is_array(),
-                        "Invalid reviewed identity scope");
-                    for(const auto& row:identityResponse->at("identities"))
-                        if(row.is_object()&&row.contains("reference")&&row.at("reference").is_string())
-                            reserved.insert(row.at("reference").get<std::string>());
-                }
-                bool truncated=false;
-                const auto rows=WikiReference::QualifiedVendorOffers(db,16384,truncated);
-                auto candidates=WikiReference::GatherLocalCostCandidates(db,rows,8192,reserved);
-                if(!candidates.empty()){
-                    RequireSeed(RegularSeedFile(catalog,MaxSeedDatabaseBytes),"Unavailable local cost catalogue");
-                    const auto bytes=fs::file_size(catalog);
-                    const auto digest=DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel);
-                    if(reviewed)RequireSeed(digest==reviewed->digest,"Reviewed identity catalogue changed");
-                    else VerifyStandaloneCandidate(catalog,cancel);
-                    std::vector<WikiReference::LocalCostCandidate> proofs;
-                    {
-                        Database::Connection anet(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
-                        anet.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
-                        Database::Transaction tx(anet,Database::Transaction::Mode::Read);
-                        proofs=WikiReference::CorroborateLocalCosts(anet,std::move(candidates));
-                        tx.Commit();
-                    }
-                    RequireStandaloneSeedFile(catalog);
-                    RequireSeed(DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Local cost catalogue changed");
-                    cancel.Checkpoint();
-                    const auto count=WikiReference::PersistLocalCosts(db,proofs);
-                    evidence["local_cost_context"]={{"state",count?"partial":"unavailable"},{"observed",count},
-                        {"catalog_sha256",digest},{"truncated_offers",truncated}};
-                }
-            }catch(const Database::Error&){throw;}
-            catch(const std::exception& error){
-                cancel.Checkpoint();
-                evidence["local_cost_context"]={{"state","unavailable"},{"observed",0}};
-                std::cerr<<"Local Wiki cost corroboration unavailable: "<<error.what()<<"\n";
-            }
+        // precedence over automatic corroboration of the same exact token.
+        std::set<std::string> reserved;
+        if(identityResponse){
+            if(repeatedIdentity||!identityResponse->is_object()||!identityResponse->contains("identities")||
+                !identityResponse->at("identities").is_array())return;
+            for(const auto& row:identityResponse->at("identities"))
+                if(row.is_object()&&row.contains("reference")&&row.at("reference").is_string())
+                    reserved.insert(row.at("reference").get<std::string>());
         }
+        QualifyLocal(db,catalog,cancel,reserved,reviewed);
     }
 };
 #ifdef AE_SEED_LIVE_HTTP
@@ -590,7 +561,7 @@ void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellat
     };
     std::string titles;
     for(const auto& spec:WikiConsumers::Sources){if(!titles.empty())titles+='|';titles+=spec.title;}
-    titles+='|';titles+=EventTitle;titles+='|';titles+=IndexTitle;
+    titles+='|';titles+=EventTitle;titles+='|';titles+=IndexTitle;titles+="|Currency";
     auto response=request("revisions","action=query&format=json&formatversion=2&prop=revisions&rvprop=ids%7Ctimestamp%7Ccontent&rvslots=main&redirects=1&titles="+WikiReference::PercentEncode(titles));
     if(response.status==200&&!response.stop)try{acquisition.Revisions(db,response.body,response.observed);}
     catch(const std::exception& e){std::cerr<<"Wiki revisions unavailable: "<<e.what()<<"\n";}
@@ -621,6 +592,8 @@ void Compare(Database::Connection& candidate,Database::Connection* prior,SeedDif
         {"ambiguous_mappings",R"SQL(SELECT json_array(relationship,side,candidate),json_array(candidate),observed FROM wiki_relationship_candidate ORDER BY 1)SQL"},
         {"relationship_facts",R"SQL(SELECT json_array(relationship,field),json_array(value),observed FROM wiki_relationship_fact ORDER BY 1)SQL"},
         {"relationship_costs",R"SQL(SELECT json_array(relationship,reference),json_array(amount,mapped_type,mapped_id),max(observed,mapped_at) FROM wiki_relationship_cost ORDER BY 1)SQL"},
+        {"wallet_classes",R"SQL(SELECT json_array(reference,canonical),json_array(canonical,revision),observed FROM wiki_relationship_wallet_resource ORDER BY 1)SQL"},
+        {"relationship_restrictions",R"SQL(SELECT json_array(relationship,field),json_array(value),observed FROM wiki_relationship_restriction ORDER BY 1)SQL"},
         {"relationship_locations",R"SQL(SELECT json_array(relationship,page),json_array(page),observed FROM wiki_relationship_location ORDER BY 1)SQL"},
         {"event_classification",R"SQL(SELECT json_array(c.label,c.field),
             json_array(c.segment,c.schedule_kind,c.chat_link,
@@ -641,15 +614,20 @@ void Compare(Database::Connection& candidate,Database::Connection* prior,SeedDif
     };
     for(const auto& group:groups){
         DifferenceCounts counts;
-        const bool costs=std::string_view(group.name)=="relationship_costs";
+        const auto groupName=std::string_view(group.name);
+        if((groupName=="wallet_classes"||groupName=="relationship_restrictions")&&!WikiReference::HasResourceSchema(candidate)){
+            report.Dataset(group.name,counts);continue;
+        }
+        const bool costs=groupName=="relationship_costs";
         const auto projection=[&](Database::Connection& db){
             if(!costs)return std::string(group.projection);
             return std::string("SELECT json_array(relationship,reference),json_array(amount,mapped_type,mapped_id,")+
                 (WikiReference::HasAmountSchema(db)?"unit_multiplier":"1")+"),max(observed,mapped_at) FROM wiki_relationship_cost ORDER BY 1";
         };
         auto newer=candidate.Prepare(projection(candidate).c_str());
-        const bool earlierLayout=prior&&std::string_view(group.name)=="event_classification"&&
-            !prior->Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_classification'");
+        const bool earlierLayout=prior&&((groupName=="event_classification"&&
+            !prior->Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_classification'"))||
+            ((groupName=="wallet_classes"||groupName=="relationship_restrictions")&&!WikiReference::HasResourceSchema(*prior)));
         auto& baselineDb=prior&&!earlierLayout?*prior:candidate;
         auto base=baselineDb.Prepare(projection(baselineDb).c_str());
         bool old=prior&&!earlierLayout&&base.Step();
@@ -718,7 +696,7 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
                 Database::Connection::JournalMode::Delete);
             Acquisition acquisition;
 #ifdef AE_SEED_LIVE_HTTP
-            if(pilot)Pilot(db,acquisition,cancel);
+            if(pilot){Pilot(db,acquisition,cancel);acquisition.QualifyLocal(db,catalog,cancel);}
             else
 #endif
             {
@@ -828,7 +806,7 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
         bool differences=argc>2&&std::string_view(argv[argc-1])=="--difference-report";
         if(differences)--argc;
         fs::path catalog;
-        if(argc>=6&&std::string_view(argv[argc-2])=="--identity-catalog"){
+        if(argc>=5&&std::string_view(argv[argc-2])=="--identity-catalog"){
             catalog=fs::u8path(argv[argc-1]);argc-=2;
         }
         if(argc==4&&std::string_view(argv[1])=="--replay")
@@ -837,12 +815,12 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,false,catalog);
         if(argc==5&&std::string_view(argv[1])=="--scheduled-refresh")
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
-        RequireSeed(catalog.empty(),"Identity catalog requires an explicit replay");
+
 #ifdef AE_SEED_LIVE_HTTP
         if(argc==3&&std::string_view(argv[1])=="--approved-pilot")
-            return Generate(argv[2],{},{},true,differences,cancel);
+            return Generate(argv[2],{},{},true,differences,cancel,false,catalog);
         if(argc==4&&std::string_view(argv[1])=="--approved-pilot-refresh")
-            return Generate(argv[3],argv[2],{},true,differences,cancel);
+            return Generate(argv[3],argv[2],{},true,differences,cancel,false,catalog);
 #endif
         throw std::runtime_error("Expected --replay INPUT OUTPUT, --refresh-replay BASELINE INPUT OUTPUT, "
             "optional replay --identity-catalog DATABASE, --verify DATABASE MANIFEST, "

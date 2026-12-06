@@ -31,7 +31,8 @@ inline void InventoryPublicChanged(void*,int,const char* database,const char* ta
     if(name=="reference_items"||name=="native_item_flags"||name=="native_currencies"||name=="public_additional_definitions")
         ++InventoryPublicEpoch();
     if(name=="reference_items"||name=="public_additional_definitions"||name=="public_additional_values"||
-       name=="achievement_definitions"||name=="achievement_rewards"||name=="commerce_skin_items")
+       name=="achievement_definitions"||name=="achievement_rewards"||name=="commerce_skin_items"||
+       name=="native_currencies"||name=="item_name_aliases")
         ++AcquisitionPublicEpoch();
 }
 class PublicCacheConnection final : public Database::Connection {

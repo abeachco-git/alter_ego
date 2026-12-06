@@ -5,8 +5,8 @@ namespace AlterEgo::Database {class Connection;}
 namespace AlterEgo::WikiEvents {struct Snapshot;}
 namespace AlterEgo::WikiSeed {
 struct Coverage {
-    int64_t relationships=0,events=0,timers=0,rotations=0,vault=0,scalesCompleteAt=0;
-    bool Any() const {return relationships||events||timers||rotations||vault;}
+    int64_t relationships=0,events=0,timers=0,rotations=0,vault=0,scalesCompleteAt=0,walletClasses=0;
+    bool Any() const {return relationships||events||timers||rotations||vault||walletClasses;}
 };
 int64_t Now();
 Coverage ReadCoverage(Database::Connection&);

@@ -26,6 +26,7 @@ Observations Read(Database::Connection& db,int64_t now,const SeedCancellation& c
     RequireSeed(mode.Step()&&mode.Text(0)=="delete"&&!mode.Step(),"Expected standalone DELETE journal");
     const bool classified=Cache::VerifyWikiSeedLayout(db);
     db.Verify();cancel.Checkpoint();
+    if(WikiReference::HasResourceSchema(db))RequireSeed(!db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_attempt"),"Local resource attempt in Wiki seed");
     RequireSeed(!db.Scalar(R"SQL(
         SELECT EXISTS(SELECT 1 FROM wiki_cache_state)
             OR EXISTS(SELECT 1 FROM wiki_skin_metadata)
@@ -131,7 +132,8 @@ Coverage ReadCoverage(Database::Connection& db){
         db.Scalar("SELECT count(*) FROM wiki_event_discovery"),
         db.Scalar("SELECT count(*) FROM wiki_event_phase_evidence"),
         db.Scalar("SELECT count(*) FROM wiki_rotation_fact"),
-        db.Scalar("SELECT count(*) FROM wiki_vault_fact"),WikiConsumers::ReadAge(db,Scales).qualified};
+        db.Scalar("SELECT count(*) FROM wiki_vault_fact"),WikiConsumers::ReadAge(db,Scales).qualified,
+        WikiReference::HasResourceSchema(db)?db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_resource"):0};
 }
 Coverage Verify(const std::filesystem::path& file,const SeedCancellation& cancel,int64_t generatedAt){
     return WithSeed(file,cancel,[](auto&,const auto&,auto){},generatedAt);

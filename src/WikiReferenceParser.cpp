@@ -1,5 +1,7 @@
 #include "WikiReferenceStore.h"
 #include "UntrustedInput.h"
+#include "WikiReferenceQuery.h"
+#include <sstream>
 #include <map>
 #include <limits>
 #include <set>
@@ -71,6 +73,18 @@ constexpr Descriptor VendorFields[]={
     {"Vendor availability","Has_availability","_txt","Has vendor.Has availability"},
     {"Offer availability","Has_availability","_txt"},{"Has item quantity","Has_item_quantity","_num"},
     {"Has item cost","Has_item_cost","_rec"},{"Has vendor section","Has_vendor_section","_txt"}};
+constexpr Descriptor RestrictionFields[]={
+    {"Has requirement","Has_requirement","_wpg"},{"Is purchasable during collection","Is_purchasable_during_collection","_wpg"},
+    {"Has daily purchase cap","Has_daily_purchase_cap","_num"},{"Has weekly purchase cap","Has_weekly_purchase_cap","_num"},
+    {"Has seasonal purchase cap","Has_seasonal_purchase_cap","_num"},{"Has character purchase cap","Has_character_purchase_cap","_num"},
+    {"Has total purchase cap","Has_total_purchase_cap","_num"}};
+// The captured vendor template establishes the field names and meaning.
+// Accept observed numeric or integral-text cap representations, not guessed
+// booleans, unit strings or unrelated property descriptors.
+constexpr Descriptor TextCapFields[]={
+    {"Has daily purchase cap","Has_daily_purchase_cap","_txt"},{"Has weekly purchase cap","Has_weekly_purchase_cap","_txt"},
+    {"Has seasonal purchase cap","Has_seasonal_purchase_cap","_txt"},{"Has character purchase cap","Has_character_purchase_cap","_txt"},
+    {"Has total purchase cap","Has_total_purchase_cap","_txt"}};
 constexpr Descriptor ContainerFields[]={
     {"Contains item","Contains_item","_wpg"},{"Item ID","Has_game_id","_num","Contains item.Has game id"},
     {"Has contained item quantity","Has_contained_item_quantity","_txt"},
@@ -188,6 +202,14 @@ std::optional<Relationship> ParseRow(const Scope& scope,const std::string& key,c
             for(const auto& v:*locations)if(auto l=Page(v);l&&seen.insert(*l).second)r.locations.push_back({*l,stamp,key});
         }
         Costs(r,f);
+        Add(r,Field::RequirementPage,f.PageValue("Has requirement"));
+        Add(r,Field::CollectionPage,f.PageValue("Is purchasable during collection"));
+        constexpr std::pair<Field,const char*> caps[]={
+            {Field::DailyCap,"Has daily purchase cap"},{Field::WeeklyCap,"Has weekly purchase cap"},
+            {Field::SeasonalCap,"Has seasonal purchase cap"},{Field::CharacterCap,"Has character purchase cap"},
+            {Field::TotalCap,"Has total purchase cap"}};
+        for(const auto& [field,label]:caps)
+            if(auto n=f.NumValue(label,UINT32_MAX);n&&*n>0)Add(r,field,std::to_string(*n));
     }else if(scope.dataset==D::Containers){
         auto item=f.PageValue("Contains item"),parent=Parent(key,"#contains");
         if(!item||!parent||*item!=scope.page)return {};
@@ -233,9 +255,13 @@ bool ValidId(const Identity& i,int64_t max){
         (i.id?*i.id>0&&i.association==Association::Qualified&&(i.type==E::Item||i.type==E::Skin):i.association!=Association::Qualified);
 }
 bool ValidField(const Fact& f,int64_t max){
-    if(f.field<Field::Quantity||f.field>Field::Condition||!Exact(f.value)||!Exact(f.sourceKey)||!Stamp(f.observed,max))return false;
+    if(f.field<Field::Quantity||f.field>Field::TotalCap||!Exact(f.value)||!Exact(f.sourceKey)||!Stamp(f.observed,max))return false;
     if(f.field==Field::Availability||f.field==Field::VendorAvailability)return f.value=="Current"||f.value=="Historical";
     if(f.field==Field::Selection)return f.value=="Choice";
+    if(f.field==Field::RequirementPage||f.field==Field::CollectionPage)return SafeSmwPage(f.value);
+    if(f.field>=Field::DailyCap&&f.field<=Field::TotalCap){
+        const auto n=Number(Json(f.value),UINT32_MAX);return n&&*n>0&&std::to_string(*n)==f.value;
+    }
     return true;
 }
 bool WarningsAllowed(const Json& root){
@@ -246,6 +272,85 @@ bool WarningsAllowed(const Json& root){
     return w->size()==1&&m&&m->is_object()&&m->size()==1&&
         SameText(*m,"*","Unrecognized parameter: utm_source.");
 }
+}
+// Literal resource links in the captured Currency article are independent
+// wallet-class evidence. Ignore prose links, file links, other storage classes
+// and ambiguous aliases. The revision is provenance, not a retrieval clock.
+bool ValidWalletResource(const WalletResource& f,int64_t max){
+    return SafeSmwPage(f.reference)&&SafeSmwPage(f.canonical)&&
+        f.reference.find(':')==std::string::npos&&f.canonical.find(':')==std::string::npos&&
+        Stamp(f.observed,max)&&f.revision>0;
+}
+std::vector<WalletResource> ParseWalletResources(const std::string& body,int64_t observed){
+    std::vector<WalletResource> out;
+    if(observed<=0||body.size()>2*1024*1024)return out;
+    try{
+        const auto root=Untrusted::Parse(body,Untrusted::Wiki);
+        if(!root.is_object()||root.contains("error")||root.contains("errors")||root.contains("continue")||!WarningsAllowed(root))return {};
+        const auto& pages=root.at("query").at("pages");
+        if(!pages.is_array()||pages.size()>32)return {};
+        const Json* page=nullptr;
+        for(const auto& p:pages)if(SameText(p,"title","Currency")){
+            if(page)return {};page=&p;
+        }
+        if(!page||page->contains("missing")||Number(page->at("pageid"))!=11880||Number(page->at("ns"))!=0)return {};
+        const auto& revisions=page->at("revisions");
+        if(!revisions.is_array()||revisions.size()!=1)return {};
+        const auto& rev=revisions.front();
+        const auto revision=Number(rev.at("revid"));
+        const auto text=rev.at("slots").at("main").at("content").get<std::string>();
+        if(!revision||!*revision||text.size()>256*1024)return {};
+        std::map<std::string,std::set<std::string>> aliases;
+        const auto add=[&](const std::string& ref,const std::string& canonical){
+            if(ValidWalletResource({ref,canonical,observed,*revision},observed))aliases[ref].insert(canonical);
+        };
+        std::istringstream lines(text);std::string line;
+        bool inside=false,seen=false,ended=false;
+        while(std::getline(lines,line)){
+            while(!line.empty()&&(line.back()=='\r'||line.back()==' '||line.back()=='\t'))line.pop_back();
+            if(line=="== Wallet currencies =="){if(seen)return {};inside=seen=true;continue;}
+            if(line.rfind("== ",0)==0&&line.size()>4&&line.substr(line.size()-3)==" =="&&inside){inside=false;ended=true;}
+            if(!inside||line.empty()||line.front()!='*')continue;
+            // The actual source uses an em dash after the literal resource.
+            const auto dash=line.find(" — ");if(dash==std::string::npos)continue;
+            const auto prefix=line.substr(0,dash);
+            std::string canonical,display;
+            size_t start=0;
+            bool ambiguous=false;
+            while((start=prefix.find("[[",start))!=std::string::npos){
+                const auto end=prefix.find("]]",start+2);if(end==std::string::npos){ambiguous=true;break;}
+                auto target=prefix.substr(start+2,end-start-2);
+                start=end+2;
+                if(target.rfind("File:",0)==0)continue;
+                if(!canonical.empty()){ambiguous=true;break;}
+                const auto pipe=target.find('|');
+                canonical=target.substr(0,pipe);display=pipe==std::string::npos?canonical:target.substr(pipe+1);
+                // Explicit linked display alias or literal plural suffix, not
+                // a general stemming/case-folding heuristic.
+                if(start<prefix.size()&&prefix[start]=='s'&&
+                    (start+1==prefix.size()||prefix[start+1]==' '))display+='s';
+            }
+            if(ambiguous)continue;
+            if(canonical.empty()){
+                constexpr std::string_view marker="{{item icon|";
+                const auto a=prefix.find(marker);
+                if(a==std::string::npos)continue;
+                const auto b=prefix.find("}}",a+marker.size());
+                if(b==std::string::npos)continue;
+                canonical=prefix.substr(a+marker.size(),b-a-marker.size());display=canonical;
+                if(canonical.find('|')!=std::string::npos)continue;
+            }
+            add(canonical,canonical);add(display,canonical);
+            if(aliases.size()>512)return {};
+        }
+        if(!seen||!ended)return {};
+        // Keep conflicting positive class/alias facts too; the resolver
+        // suppresses ambiguous aliases instead of silently reusing old proof.
+        for(const auto& [ref,names]:aliases)for(const auto& name:names)
+            out.push_back({ref,name,observed,*revision});
+        if(out.size()>2048)return {};
+    }catch(const std::exception&){return {};}
+    return out;
 }
 bool ValidScope(const Scope& s){
     const RefreshEngine::ReferenceScope identity{RefreshEngine::ReferenceSource::Wiki,s.dataset,
@@ -264,7 +369,7 @@ bool CoherentCompleteCosts(const Relationship& r){
 }
 bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
     if(!ValidScope(s)||!Exact(r.sourceKey)||!Stamp(r.observed,max)||!ValidId(r.subject,max)||!ValidId(r.object,max)||
-        r.costsCompleteAt<0||r.costsCompleteAt>r.observed||r.facts.size()>7||r.costs.size()>512||r.locations.size()>512)return false;
+        r.costsCompleteAt<0||r.costsCompleteAt>r.observed||r.facts.size()>14||r.costs.size()>512||r.locations.size()>512)return false;
     const bool kind=(s.dataset==D::Vendors&&r.kind==Kind::Vendor&&r.subject.type==E::Vendor&&r.object.type==E::Item&&r.object.page==s.page)||
         (s.dataset==D::Containers&&r.kind==Kind::Container&&r.subject.type==E::Item&&r.object.type==E::Item&&r.object.page==s.page)||
         (s.dataset==D::Collections&&r.kind==Kind::Collection&&r.subject.type==E::Collection&&r.subject.page==s.page&&
@@ -277,7 +382,7 @@ bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
     std::set<Field> fields;
     for(const auto& f:r.facts){
         if(!ValidField(f,max)||!fields.insert(f.field).second)return false;
-        const bool allowed=(r.kind==Kind::Vendor&&(f.field==Field::Quantity||f.field==Field::VendorAvailability||f.field==Field::Availability||f.field==Field::Section))||
+        const bool allowed=(r.kind==Kind::Vendor&&(f.field==Field::Quantity||f.field==Field::VendorAvailability||f.field==Field::Availability||f.field==Field::Section||RestrictionField(f.field)))||
             (r.kind==Kind::Container&&(f.field==Field::Quantity||f.field==Field::Availability||f.field==Field::Selection||f.field==Field::Notes));
         if(!allowed)return false;
     }
@@ -301,7 +406,13 @@ Observation ParseSmw(const std::string& body,const Scope& scope,int64_t observed
         auto requests=Find(*query,"printrequests"),results=Find(*query,"results"),meta=Find(*query,"meta");
         if(!requests||!requests->is_array()||requests->size()>64||!results||!results->is_object()||results->size()>4096)return out;
         std::set<std::string> descriptors;
-        if(scope.dataset==D::Vendors)descriptors=Descriptors(*requests,VendorFields);
+        if(scope.dataset==D::Vendors){
+            descriptors=Descriptors(*requests,VendorFields);
+            const auto restrictions=Descriptors(*requests,RestrictionFields);
+            const auto textCaps=Descriptors(*requests,TextCapFields);
+            descriptors.insert(restrictions.begin(),restrictions.end());
+            descriptors.insert(textCaps.begin(),textCaps.end());
+        }
         else if(scope.dataset==D::Containers)descriptors=Descriptors(*requests,ContainerFields);
         else descriptors=Descriptors(*requests,CollectionFields);
         // A malformed neighboring row does not invalidate a valid anchored

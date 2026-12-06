@@ -12,8 +12,8 @@ bool Exact(const std::string& s){return RefreshEngine::ValidExactText(s);}
 constexpr const char* TokenProofPrefix="qualified-vendor-cost-token:";
 bool TokenProof(const std::string& source){return source.rfind(TokenProofPrefix,0)==0;}
 struct TokenAssociation {ScopeIdentity identity;int64_t observed=0;std::string proof;int64_t multiplier=1;};
-std::optional<TokenAssociation> ReadTokenAssociation(Database::Connection& db,const std::string& ref){
-    auto q=db.Prepare(HasAmountSchema(db)?
+std::optional<TokenAssociation> ReadTokenAssociation(Database::Connection& db,const std::string& ref,bool amountSchema){
+    auto q=db.Prepare(amountSchema?
         "SELECT mapped_type,mapped_id,mapped_at,mapping_source,unit_multiplier FROM wiki_relationship_cost WHERE reference=? AND mapped_id IS NOT NULL":
         "SELECT mapped_type,mapped_id,mapped_at,mapping_source,1 FROM wiki_relationship_cost WHERE reference=? AND mapped_id IS NOT NULL");
     q.Bind(1,ref);
@@ -46,9 +46,12 @@ size_t WriteTokenAssociation(Database::Connection& db,const std::string& ref,con
     q.Bind(5,ref);q.Bind(6,a.observed);q.Bind(7,std::string(TokenProofPrefix));q.Bind(8,a.multiplier);q.Execute();
     return static_cast<size_t>(db.Scalar("SELECT changes()"));
 }
-void ReuseCostAssociation(Database::Connection& db,Cost& c,int64_t max){
+void ReuseCostAssociation(Database::Connection& db,Cost& c,int64_t max,bool amountSchema,
+        std::map<std::string,std::optional<TokenAssociation>>& proofs){
     if(c.mapped)return;
-    if(const auto proof=ReadTokenAssociation(db,c.reference);proof&&proof->observed<=max){
+    auto [it,inserted]=proofs.try_emplace(c.reference);
+    if(inserted)it->second=ReadTokenAssociation(db,c.reference,amountSchema);
+    if(const auto& proof=it->second;proof&&proof->observed<=max){
         c.mapped=proof->identity;c.mappedAt=proof->observed;c.mappingSource=proof->proof;c.unitMultiplier=proof->multiplier;
     }
 }
@@ -62,12 +65,16 @@ void SetAge(Database::Connection& db,const Scope& s,int64_t fact,int64_t attempt
 // Reuse the canonical typed row decoder and its prepared queries for a
 // complete local result set. No repeated statement compilation per offer.
 struct RelationshipReader {
+    bool amountSchema,resourceSchema;
     Database::Statement q,a,f,c,l;
     explicit RelationshipReader(Database::Connection& db)
-        :q(db.Prepare("SELECT kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at,source_context FROM wiki_relationship WHERE id=?")),
+        :amountSchema(HasAmountSchema(db)),resourceSchema(HasResourceSchema(db)),
+         q(db.Prepare("SELECT kind,source_key,subject_type,subject_page,subject_id,subject_association,subject_at,subject_source,object_type,object_page,object_id,object_association,object_at,object_source,observed,costs_complete_at,source_context FROM wiki_relationship WHERE id=?")),
          a(db.Prepare("SELECT side,candidate,observed,source_key FROM wiki_relationship_candidate WHERE relationship=? ORDER BY side,candidate")),
-         f(db.Prepare("SELECT field,value,observed,source_key FROM wiki_relationship_fact WHERE relationship=? ORDER BY field")),
-         c(db.Prepare(HasAmountSchema(db)?
+         f(db.Prepare(resourceSchema?
+             "SELECT field,value,observed,source_key FROM wiki_relationship_fact WHERE relationship=?1 UNION ALL SELECT field,value,observed,source_key FROM wiki_relationship_restriction WHERE relationship=?1 ORDER BY field":
+             "SELECT field,value,observed,source_key FROM wiki_relationship_fact WHERE relationship=? ORDER BY field")),
+         c(db.Prepare(amountSchema?
              "SELECT reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source,unit_multiplier FROM wiki_relationship_cost WHERE relationship=? ORDER BY reference":
              "SELECT reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source,1 FROM wiki_relationship_cost WHERE relationship=? ORDER BY reference")),
          l(db.Prepare("SELECT page,observed,source_key FROM wiki_relationship_location WHERE relationship=? ORDER BY page")){}
@@ -122,6 +129,10 @@ bool Compatible(const Relationship& old,const Relationship& now){
         auto a=Get(old,field),b=Get(now,field);
         if(a&&b&&a->value!=b->value)return false;
     }
+    for(const auto& f:old.facts)if(RestrictionField(f.field)){
+        const auto* other=Get(now,f.field);
+        if(other&&other->value!=f.value)return false;
+    }
     for(const auto& a:old.costs)for(const auto& b:now.costs)
         if(a.reference==b.reference&&a.amount!=b.amount)return false;
     if(old.costsCompleteAt&&now.costsCompleteAt){
@@ -134,9 +145,10 @@ bool ExactOffer(const Relationship& a,const Relationship& b){
     // Partial equality across different ordinals is not semantic identity.
     // Full, semantically identical cost lists can survive ordinal changes.
     if(a.kind==Kind::Vendor&&(!CoherentCompleteCosts(a)||!CoherentCompleteCosts(b))&&a.sourceKey!=b.sourceKey)return false;
-    if(!Compatible(a,b)||a.facts.size()!=b.facts.size()||a.costs.size()!=b.costs.size()||
+    const auto ordinary=[](const auto& facts){return std::count_if(facts.begin(),facts.end(),[](const auto& f){return !RestrictionField(f.field);});};
+    if(!Compatible(a,b)||ordinary(a.facts)!=ordinary(b.facts)||a.costs.size()!=b.costs.size()||
         a.locations.size()!=b.locations.size()||bool(a.costsCompleteAt)!=bool(b.costsCompleteAt))return false;
-    for(const auto& f:a.facts){auto other=Get(b,f.field);if(!other||other->value!=f.value)return false;}
+    for(const auto& f:a.facts){auto other=Get(b,f.field);if(!RestrictionField(f.field)&&(!other||other->value!=f.value))return false;}
     for(const auto& c:a.costs)if(std::none_of(b.costs.begin(),b.costs.end(),[&](const auto& v){return v.reference==c.reference&&v.amount==c.amount;}))return false;
     for(const auto& l:a.locations)if(std::none_of(b.locations.begin(),b.locations.end(),[&](const auto& v){return v.page==l.page;}))return false;
     return true;
@@ -252,7 +264,14 @@ int64_t Save(Database::Connection& db,const Relationship& r){
             candidate.Bind(4,identity.candidateAt);candidate.Bind(5,identity.candidateSource);candidate.Execute();candidate.Reset();}
     }
     auto f=db.Prepare("INSERT INTO wiki_relationship_fact VALUES(?,?,?,?,?) ON CONFLICT(relationship,field) DO UPDATE SET value=excluded.value,observed=excluded.observed,source_key=excluded.source_key WHERE excluded.observed>wiki_relationship_fact.observed");
-    for(const auto& v:r.facts){f.Bind(1,id);f.Bind(2,N(v.field));f.Bind(3,v.value);f.Bind(4,v.observed);f.Bind(5,v.sourceKey);f.Execute();f.Reset();}
+    const auto writeFact=[&](Database::Statement& stmt,const Fact& v){
+        stmt.Bind(1,id);stmt.Bind(2,N(v.field));stmt.Bind(3,v.value);stmt.Bind(4,v.observed);stmt.Bind(5,v.sourceKey);stmt.Execute();stmt.Reset();
+    };
+    for(const auto& v:r.facts)if(!RestrictionField(v.field))writeFact(f,v);
+    if(std::any_of(r.facts.begin(),r.facts.end(),[](const auto& v){return RestrictionField(v.field);})){
+        auto restrictions=db.Prepare("INSERT INTO wiki_relationship_restriction VALUES(?,?,?,?,?) ON CONFLICT(relationship,field) DO UPDATE SET value=excluded.value,observed=excluded.observed,source_key=excluded.source_key WHERE excluded.observed>wiki_relationship_restriction.observed");
+        for(const auto& v:r.facts)if(RestrictionField(v.field))writeFact(restrictions,v);
+    }
     auto c=db.Prepare("INSERT INTO wiki_relationship_cost(relationship,reference,amount,observed,mapped_type,mapped_id,mapped_at,source_key,mapping_source,unit_multiplier) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(relationship,reference) DO UPDATE SET amount=excluded.amount,observed=excluded.observed,mapped_type=excluded.mapped_type,mapped_id=excluded.mapped_id,mapped_at=excluded.mapped_at,source_key=excluded.source_key,mapping_source=excluded.mapping_source,unit_multiplier=excluded.unit_multiplier");
     for(const auto& v:r.costs){
         c.Bind(1,id);c.Bind(2,v.reference);c.Bind(3,v.amount);c.Bind(4,v.observed);
@@ -279,7 +298,8 @@ std::vector<Relationship> Results(Database::Connection& db,Database::Statement& 
     // Storage/reconciliation retains independent evidence and original ages.
     std::map<std::tuple<std::string,ScopeIdentity,int64_t>,bool> conflicts;
     std::map<std::tuple<std::string,std::string,ScopeIdentity>,bool> contextual;
-    const bool amountSchema=projection&&HasAmountSchema(db);
+    std::map<std::string,bool> walletConflicts;
+    const bool amountSchema=reader.amountSchema;
     while(q.Step())if(auto r=reader.Read(q.Integer(0))){
         if(projection)for(auto& c:r->costs)if(c.mapped){
             bool conflict=!ValidCostUnits(c.reference,*c.mapped,c.unitMultiplier);
@@ -290,6 +310,11 @@ std::vector<Relationship> Results(Database::Connection& db,Database::Statement& 
             }else if(!conflict&&LocalVendorProof(c.mappingSource)){
                 auto [it,inserted]=contextual.try_emplace(std::make_tuple(r->subject.page,c.reference,*c.mapped),false);
                 if(inserted)it->second=VendorResourceConflict(db,r->subject.page,c.reference,*c.mapped);
+                conflict=it->second;
+            }
+            if(!conflict&&WalletClassProof(c.mappingSource)){
+                auto [it,inserted]=walletConflicts.try_emplace(c.reference,false);
+                if(inserted)it->second=WalletClassConflict(db,c.reference);
                 conflict=it->second;
             }
             if(conflict){c.mapped.reset();c.mappedAt=0;c.mappingSource.clear();c.unitMultiplier=1;}
@@ -351,6 +376,63 @@ bool HasAmountSchema(Database::Connection& db){
 void CreateAmountSchema(Database::Connection& db){
     db.Exec("ALTER TABLE wiki_relationship_cost ADD COLUMN unit_multiplier INTEGER NOT NULL DEFAULT 1 CHECK(unit_multiplier IN (1,100,10000))");
 }
+bool HasResourceSchema(Database::Connection& db){
+    return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship_wallet_resource'")!=0;
+}
+void CreateResourceSchema(Database::Connection& db){
+    // Same Wiki owner, same Rev 1. Normalized positive facts only; no
+    // source bodies, account eligibility, or guessed absence.
+    db.Exec(R"SQL(
+CREATE TABLE wiki_relationship_wallet_resource(reference TEXT NOT NULL CHECK(length(reference)>0),
+ canonical TEXT NOT NULL CHECK(length(canonical)>0),observed INTEGER NOT NULL CHECK(observed>0),
+ revision INTEGER NOT NULL CHECK(revision>0),PRIMARY KEY(reference,canonical)) STRICT;
+CREATE TABLE wiki_relationship_wallet_attempt(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ observed INTEGER NOT NULL CHECK(observed>0)) STRICT;
+CREATE TABLE wiki_relationship_restriction(relationship INTEGER NOT NULL REFERENCES wiki_relationship(id) ON DELETE CASCADE,
+ field INTEGER NOT NULL CHECK(field BETWEEN 7 AND 13),value TEXT NOT NULL CHECK(length(value)>0),
+ observed INTEGER NOT NULL CHECK(observed>0),source_key TEXT NOT NULL CHECK(length(source_key)>0),
+ PRIMARY KEY(relationship,field)) STRICT;
+)SQL");
+}
+std::vector<WalletResource> ReadWalletResources(Database::Connection& db,int64_t maximumObserved){
+    std::vector<WalletResource> out;if(!HasResourceSchema(db))return out;
+    auto q=db.Prepare("SELECT reference,canonical,observed,revision FROM wiki_relationship_wallet_resource ORDER BY reference,canonical");
+    while(q.Step()){
+        WalletResource f{q.Text(0),q.Text(1),q.Integer(2),q.Integer(3)};
+        if(out.size()>=2048||!ValidWalletResource(f,maximumObserved))
+            throw std::runtime_error("Invalid retained Wiki wallet resource");
+        out.push_back(std::move(f));
+    }
+    return out;
+}
+size_t MergeWalletResources(Database::Connection& db,const std::vector<WalletResource>& facts,int64_t maximumObserved){
+    if(facts.empty()||!HasResourceSchema(db))return 0;
+    if(facts.size()>2048)throw std::runtime_error("Excessive Wiki resource class evidence");
+    auto q=db.Prepare("INSERT INTO wiki_relationship_wallet_resource VALUES(?,?,?,?) ON CONFLICT(reference,canonical) DO UPDATE SET observed=excluded.observed,revision=excluded.revision WHERE excluded.observed>wiki_relationship_wallet_resource.observed");
+    size_t merged=0;
+    for(const auto& f:facts)if(ValidWalletResource(f,maximumObserved)){
+        q.Bind(1,f.reference);q.Bind(2,f.canonical);q.Bind(3,f.observed);q.Bind(4,f.revision);
+        q.Execute();q.Reset();merged+=static_cast<size_t>(db.Scalar("SELECT changes()"));
+    }
+    if(db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_resource")>2048)
+        throw std::runtime_error("Excessive retained Wiki resource class evidence");
+    return merged;
+}
+bool WalletClassConflict(Database::Connection& db,const std::string& reference){
+    if(!HasResourceSchema(db))return true;
+    auto q=db.Prepare("SELECT count(*) FROM wiki_relationship_wallet_resource WHERE reference=?");
+    q.Bind(1,reference);return !q.Step()||q.Integer(0)!=1;
+}
+Age ReadWalletAge(Database::Connection& db){
+    if(!HasResourceSchema(db))return {};
+    return {db.Scalar("SELECT coalesce(max(observed),0) FROM wiki_relationship_wallet_resource"),0,
+        db.Scalar("SELECT coalesce(max(observed),0) FROM wiki_relationship_wallet_attempt")};
+}
+void RecordWalletAttempt(Database::Connection& db,int64_t observed){
+    if(observed<=0||!HasResourceSchema(db))return;
+    auto q=db.Prepare("INSERT INTO wiki_relationship_wallet_attempt VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET observed=max(observed,excluded.observed)");
+    q.Bind(1,observed);q.Execute();
+}
 namespace {
 MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t observed,Origin origin){
     MergeResult result;
@@ -361,11 +443,13 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
     // Reserve semantic matches across the batch before using source keys.
     // Swapped ordinals and reordered costs do not manufacture new offers.
     std::map<std::tuple<Kind,std::string,std::string,std::string>,std::vector<Relationship>> groups;
+    const bool amountSchema=HasAmountSchema(db);
+    std::map<std::string,std::optional<TokenAssociation>> tokenProofs;
     for(auto r:o.relationships){
         // Scope-wide explicit token evidence may fill missing mappings;
         // never promote the raw string or re-stamp its price. Imported
         // older observations keep their original admissible evidence age.
-        for(auto& c:r.costs)ReuseCostAssociation(db,c,observed);
+        for(auto& c:r.costs)ReuseCostAssociation(db,c,observed,amountSchema,tokenProofs);
         // Downgrade only the unsupported completeness claim, retaining
         // independently valid fields. Invalid component data still fails validation.
         if(r.costsCompleteAt>0&&!CoherentCompleteCosts(r))r.costsCompleteAt=0;
@@ -489,8 +573,9 @@ namespace {
 template<class Visit>
 void VisitPortableRows(Database::Connection& source,int64_t maximumObserved,Visit visit){
     auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,source_context,id");
+    RelationshipReader reader(source);
     while(rows.Step()){
-        auto r=ReadOne(source,rows.Integer(0));
+        auto r=reader.Read(rows.Integer(0));
         if(!r)throw std::runtime_error("Missing staged Wiki relationship");
         const auto scope=ScopeFor(*r);
         if(!ValidRelationship(*r,scope,maximumObserved))throw std::runtime_error("Invalid staged Wiki relationship");
@@ -499,6 +584,7 @@ void VisitPortableRows(Database::Connection& source,int64_t maximumObserved,Visi
 }
 }
 void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved){
+    (void)ReadWalletResources(source,maximumObserved);
     std::map<std::tuple<int64_t,int64_t,std::string>,int64_t> scopes;
     VisitPortableRows(source,maximumObserved,[&](const Relationship& row,const Scope& scope){
         auto& observed=scopes[{N(scope.dataset),N(scope.role),scope.page}];
@@ -516,6 +602,9 @@ void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved){
 }
 MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved){
     MergeResult total;
+    // The caller owns both transactions. Independent class evidence can be
+    // merged even when some relationship rows do not resolve.
+    MergeWalletResources(destination,ReadWalletResources(source,maximumObserved),maximumObserved);
     Observation batch;batch.qualification=Qualification::Partial;
     std::set<std::string> tokenReferences;
     auto flush=[&]{
@@ -537,10 +626,11 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
     flush();
     // An admitted token proof can also qualify older cached offers absent
     // from the seed, without advancing any economic observation timestamp.
+    const bool sourceAmounts=HasAmountSchema(source),destinationAmounts=HasAmountSchema(destination);
     for(const auto& ref:tokenReferences){
-        auto proof=ReadTokenAssociation(source,ref);
+        auto proof=ReadTokenAssociation(source,ref,sourceAmounts);
         if(!proof||proof->observed>maximumObserved)continue;
-        if(const auto local=ReadTokenAssociation(destination,ref);local&&local->observed>proof->observed)
+        if(const auto local=ReadTokenAssociation(destination,ref,destinationAmounts);local&&local->observed>proof->observed)
             proof=local;
         WriteTokenAssociation(destination,ref,*proof);
     }

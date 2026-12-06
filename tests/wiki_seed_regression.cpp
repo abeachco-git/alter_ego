@@ -63,8 +63,8 @@ int main(int argc,char** argv){
             auto item=anet.Prepare("INSERT INTO reference_items(id,name,type,complete,verified_at,optional_metadata) VALUES(19925,'Obsidian Shard','Trophy',1,?,?)");
             item.Bind(1,us);item.Bind(2,std::string(R"({"flags":["AccountBound"]})"));item.Execute();
             anet.Exec("INSERT INTO native_item_flags VALUES(19925,1,0,0);INSERT INTO public_item_index VALUES(19925)");
-            auto currencyAge=anet.Prepare("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,?)");
-            currencyAge.Bind(1,us);currencyAge.Execute();
+            auto currencyAge=anet.Prepare("INSERT INTO reference_record_watermarks VALUES('native_currencies',?,?)");
+            for(int id:{1,28}){currencyAge.Bind(1,id);currencyAge.Bind(2,us);currencyAge.Execute();currencyAge.Reset();}
             auto wm=anet.Prepare("INSERT INTO reference_record_watermarks VALUES('native_item_flags',19925,?)");
             wm.Bind(1,us);wm.Execute();
         }
@@ -152,6 +152,43 @@ int main(int argc,char** argv){
                 db.Scalar("SELECT amount FROM wiki_relationship_cost WHERE reference='Gold'")==3&&
                 db.Scalar("SELECT observed FROM wiki_relationship_cost WHERE reference='Gold'")==older,
                 "Class-resolved typed ID, canonical conversion factor and raw age preserved");
+        }
+        // The normal revision replay path now qualifies the representative
+        // raid wallet automatically, with no cost-identities record.
+        const auto autoClass=root/"automatic-wallet-class";
+        auto automaticWire=payload;
+        automaticWire["query"]["printrequests"].push_back({{"label","Has daily purchase cap"},{"key","Has_daily_purchase_cap"},{"typeid","_num"},{"mode",1}});
+        automaticWire["query"]["results"].begin().value()["printouts"]["Has daily purchase cap"]=Json::array({3});
+        Save(input,Json::array({
+            {{"scope","revisions"},{"observed_at",newer},{"response",normalizedProof.at("wallet_source")}},
+            {{"scope","vendor"},{"offset",0},{"observed_at",older},{"response",automaticWire}}
+        }));
+        Check(!Run({"test","--replay",input.string(),autoClass.string(),"--identity-catalog",catalog.string()}),
+            "Automatic wallet class acquisition in native replay");
+        {
+            Cache::WikiCacheConnection db((autoClass/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==2&&
+                db.Scalar("SELECT mapped_id FROM wiki_relationship_cost WHERE reference='Magnetite Shard'")==28&&
+                db.Scalar("SELECT observed FROM wiki_relationship_restriction WHERE field=9")==older&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_resource WHERE canonical='Magnetite Shard'")==2,
+                "Class and restriction persisted without per-offer reviewed proof");
+        }
+        {
+            const auto home=root/"automatic-wallet-home";
+            const auto stage=home/"public-seed";
+            fs::create_directories(stage);
+            fs::copy_file(autoClass/"public_wiki.db",stage/"public_wiki.db");
+#ifdef AE_WIKI_STARTUP_REGRESSION
+            Check(WikiSeed::Initialize(home,nullptr)==PublicSeed::InstallResult::Installed,"Startup import of automatic class and restriction");
+            Cache::WikiCacheConnection db((home/"cache"/"public_wiki.db").string(),Mode::ReadOnly);
+#else
+            Cache::WikiCacheConnection db((home/"target.db").string(),Mode::Create,Journal::Delete);
+            WikiSeed::Import(db,stage/"public_wiki.db");
+#endif
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_resource")==2&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship_restriction WHERE value='3'")==1&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==2,
+                "Automatic class, typed costs and restriction survive actual seed import");
         }
         Save(input,sourceObservations);
         const auto unavailable=root/"unavailable-costs",conflicting=root/"conflicting-costs";

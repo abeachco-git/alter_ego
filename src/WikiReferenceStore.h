@@ -16,7 +16,9 @@ using WikiAcquisition::Association;
 using WikiAcquisition::Qualification;
 
 enum class Kind { Vendor, Container, Collection, Set, SkinAssociation, AchievementRequirement, AchievementReward };
-enum class Field { Quantity, VendorAvailability, Availability, Section, Selection, Notes, Condition };
+enum class Field { Quantity, VendorAvailability, Availability, Section, Selection, Notes, Condition,
+    RequirementPage, CollectionPage, DailyCap, WeeklyCap, SeasonalCap, CharacterCap, TotalCap };
+inline bool RestrictionField(Field f){return f>=Field::RequirementPage&&f<=Field::TotalCap;}
 enum class Availability { Unknown, Current, Historical };
 enum class Selection { Unknown, Choice, Random, Guaranteed };
 
@@ -87,6 +89,20 @@ Observation ParseSmw(const std::string& body,const Scope&,int64_t observed);
 void CreateSchema(Database::Connection&);
 void CreateAmountSchema(Database::Connection&);
 bool HasAmountSchema(Database::Connection&);
+void CreateResourceSchema(Database::Connection&);
+bool HasResourceSchema(Database::Connection&);
+// Independent source class and explicitly linked alias, not a numeric ID.
+// Only wallet storage is currently qualified. Other classes remain unknown.
+struct WalletResource {
+    std::string reference,canonical;
+    int64_t observed=0,revision=0;
+};
+std::vector<WalletResource> ParseWalletResources(const std::string& body,int64_t observed);
+bool ValidWalletResource(const WalletResource&,int64_t maximumObserved);
+std::vector<WalletResource> ReadWalletResources(Database::Connection&,int64_t maximumObserved);
+size_t MergeWalletResources(Database::Connection&,const std::vector<WalletResource>&,int64_t maximumObserved);
+Age ReadWalletAge(Database::Connection&);
+void RecordWalletAttempt(Database::Connection&,int64_t observed);
 bool ValidScope(const Scope&);
 inline bool ValidCostType(const ScopeIdentity& i){return i.Valid()&&(i.type==EntityType::Item||i.type==EntityType::Currency);}
 // The only noncanonical units supported by the qualified source contract
@@ -139,8 +155,11 @@ VendorResourceWitness ReadVendorResourceWitness(Database::Connection&,const std:
 bool VendorResourceConflict(Database::Connection&,const std::string& vendor,const std::string& reference,const ScopeIdentity&);
 inline constexpr const char* LocalVendorItemProof="qualified-local-vendor-item:";
 inline constexpr const char* LocalVendorCoinProof="qualified-local-vendor-coin:";
+inline constexpr const char* LocalWalletProof="qualified-local-wallet-class:";
+inline bool WalletClassProof(const std::string& source){return source.rfind(LocalWalletProof,0)==0;}
+bool WalletClassConflict(Database::Connection&,const std::string& reference);
 inline bool LocalVendorProof(const std::string& source){
-    return source.rfind(LocalVendorItemProof,0)==0||source.rfind(LocalVendorCoinProof,0)==0;
+    return source.rfind(LocalVendorItemProof,0)==0||source.rfind(LocalVendorCoinProof,0)==0||WalletClassProof(source);
 }
 // Independently qualified source-token evidence, not an ArenaNet name match.
 // A caller must establish that this exact vendor token (not a similarly

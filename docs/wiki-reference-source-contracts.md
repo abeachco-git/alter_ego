@@ -412,3 +412,97 @@ Regression input uses reduced source structure and synthetic test clocks.
 The independent restriction property wire descriptors, dependent templates,
 other exact aliases, actual current AE1N seed coverage and D2/D3 remain
 unqualified. No new live acquisition or production activation.
+
+### D1 pragmatic automated resource and restriction qualification
+
+Owner accepts useful partial coverage instead of exhaustive source discovery.
+The ordinary selected vendor path and the host seed replay share a portable
+literal wallet-class interpreter. The source is the exact Currency article
+(page ID 11880), its returned revision, and independent explicit wallet-list
+article links. The interpreter accepts explicit canonical names, linked display
+aliases, and a literal plural suffix; excludes File links and other storage
+classes; and retains conflicting positive aliases as ambiguous. No compiled
+resource catalogue, generic stemming, or name-case guessing. The bounded
+normalized wallet facts in the existing AE1K Rev 1 owner carry reference,
+canonical title, original observation age and exact revision. Missing or
+malformed observations retain older valid facts. A separate local-only attempt
+watermark prevents repeated class requests; attempts are never imported into
+a seed. Class-only qualified seed observations are useful and verifiable.
+
+For a current vendor row, an exact resource token under the vendor link
+contract may match a unique explicitly classified wallet name. Corroborate
+that name against the verified ArenaNet currency definition, with aliases and
+same-name item definitions as ambiguity checks. A same-name consumable is
+not an independent exchange item if the complete definition establishes
+Currency/Immediate subtype or explicit add-to-wallet use; other overlaps,
+including Guild Commendation's legacy generic item, stay unknown. Exact
+literal alias conflicts are vetoes. Existing independently typed same-vendor
+item witnesses, Coin denomination conversion, reviewed proof, checked raw
+amounts and typed AND-resource aggregation remain. No user-per-offer approval
+is required for these automatic paths. Original economic observations are not
+restamped by a class or catalogue observation. Persisted class alias
+contradictions suppress affected local mappings, not independent neighbors.
+New catalogue definitions or aliases invalidate selected acquisition
+projections; existing persisted mappings are not comprehensively requalified
+against every subsequent catalogue revision.
+
+The existing approved host revision batch includes Currency with no added
+HTTP request. Explicit replay can carry the same revision response; a verified
+local AE1N `--identity-catalog` enables automatic resource corroboration in
+replay or explicitly authorized pilot generation. Without that catalogue
+retain source facts and raw costs. No automatic live pilot, publication or
+schedule activation. Runtime selected vendor acquisition can request one
+exact class dependency only after a legitimately admitted vendor request
+supplies nonmonetary costs, within the existing eight-request visit and
+two-dependency budgets, selected visibility/worker cancellation and retry
+policy. The shared class age bounds repeat attempts. No agent live retrieval
+was performed and no Shopping code admits this dependency. Shopping only
+uses cached one-level vendor, personal stock and TP alternatives.
+
+Vendor source-template revision 3189652 declares seven restriction properties.
+The shared targeted SMW query requests these fields in the existing request.
+Independently accept exactly described page-valued single requirement or
+collection links and exact positive integral caps for daily, weekly, seasonal,
+per-character and total limits (numeric or digit/grouped integral text).
+Reject wrong/duplicate descriptors and ambiguous, nonpositive or malformed
+values. Persist each supported field with independent source key and age in
+the relationship owner's normalized restriction facts. Present labels through
+the existing method detail for Browser and Shopping. Missing/unsupported
+fields do not imply unrestricted availability, and a published limit is not
+remaining personal allowance; actual eligibility stays unknown except known
+historical availability. Multiple/free-form requirements, different wire
+types, account-specific remaining limits and other unsupported semantics
+are deferred. Raw restrictions/source prose, source bodies and personal
+purchase state do not enter the client seed. Positive cap/page descriptor
+tests are reduced synthetic wire fixtures grounded in the captured template
+contract, not a claim that the uncaptured live SMW restriction descriptors
+were independently observed.
+
+The existing exact-layout Rev 1 mechanism admits the prior layouts and
+adds the normalized class/restriction tables in an ordinary transaction.
+No new database, revision number, backup or downgrade mechanism. Batch
+merge now caches token lookups, portable traversal reuses its prepared
+relationship reader, and projection avoids redundant amount-schema
+detection. Selected/seed proof persistence memoizes repeated class and
+vendor conflict checks; the existing generation invalidation includes
+currency definitions and item aliases. Comprehensive actual profile
+measurements remain D2.
+
+Independent offline cross-check of the retained 500-offer/723-component
+SMW capture against Currency revision 3180010 and historical AE1P
+definitions (not current AE1N and not fresh production replay): literal
+class extraction yields 64 canonical page names and 100 exact reference
+names including linked aliases. Of 651 current components, 248 monetary,
+160 wallet-class, and 50 same-vendor item witness components pass the
+corroboration rules: 458/651 (70.35%), 458/723 (63.35%) overall. 193
+current remain unknown (77 wallet/item ambiguity, 116 other unmatched
+or unsupported contexts); 72 noncurrent components intentionally remain
+unqualified by the current-offer heuristic. In particular 9 literal
+Trade Contracts aliases qualify, 2 internal-case Trade contract
+references do not. This is independent rule-based historical evidence
+measurement, not native 500-offer replay or current production coverage.
+Regression fixtures exercise actual captured pilot and representative
+Dexx structures with reduced synthetic clocks and catalogue records.
+Defer broader exact alias/item page qualification and unsupported
+restriction variants; no extra investigation needed to deliver this
+practical foundation.

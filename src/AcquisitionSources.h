@@ -82,6 +82,18 @@ inline MethodEvidence WikiMethod(const W::Relationship& r,bool reverse=false){
         m.oldestObserved=std::min(m.oldestObserved,f.observed);
         if(f.field==W::Field::Notes||f.field==W::Field::Condition||f.field==W::Field::Section)
             m.detail+=(m.detail.empty()?"":"; ")+f.value;
+        const char* restriction=nullptr;
+        switch(f.field){
+        case W::Field::RequirementPage:restriction="Requires: ";break;
+        case W::Field::CollectionPage:restriction="During collection: ";break;
+        case W::Field::DailyCap:restriction="Daily purchase limit: ";break;
+        case W::Field::WeeklyCap:restriction="Weekly purchase limit: ";break;
+        case W::Field::SeasonalCap:restriction="Seasonal purchase limit: ";break;
+        case W::Field::CharacterCap:restriction="Per-character purchase limit: ";break;
+        case W::Field::TotalCap:restriction="Total purchase limit: ";break;
+        default:break;
+        }
+        if(restriction)m.detail+=(m.detail.empty()?"":"; ")+std::string(restriction)+f.value;
         if(f.field==W::Field::Quantity&&!m.outputQuantity)m.detail+=(m.detail.empty()?"":"; ")+std::string("Reported quantity: ")+f.value;
     }
     for(const auto& l:r.locations){

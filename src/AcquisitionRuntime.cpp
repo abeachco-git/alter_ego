@@ -309,12 +309,18 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
     auto scope=entry.scope;
     const auto typed=F::ReferenceScope{F::ReferenceSource::Wiki,scope.dataset,F::ScopeKind::Relationship,
         {F::ScopeIdentity::Page(scope.page)},scope.role};
+    // Only a legitimately admitted selected vendor acquisition can admit
+    // this exact shared class dependency. No Shopping path invokes it.
+    const auto walletScope=F::ReferenceScope{F::ReferenceSource::Wiki,F::ReferenceDataset::Vendors,F::ScopeKind::Dependent,
+        {F::ScopeIdentity::Page(scope.page),F::ScopeIdentity::Page("Currency")},F::ScopeRole::Cost};
+    std::vector<F::ReferenceScope> dependencies;
+    if(scope.dataset==F::ReferenceDataset::Vendors)dependencies.push_back(walletScope);
     auto claim=Q::Admit(typed,Q::Demand::Selected,{entry.age.qualified,entry.age.attempt},Now(),
-        Allowed(token),manual?Q::Authorization::Manual:Q::Authorization::Automatic);
+        Allowed(token),manual?Q::Authorization::Manual:Q::Authorization::Automatic,std::move(dependencies));
     if(!claim)return false;
     ApiActivity::ReasonScope reason(claim->Reason());
     const auto allowed=[&]{return claim->Allowed(Allowed(token));};
-    bool changed=false,attempted=false;
+    bool changed=false,attempted=false,walletNeeded=false;
     auto failure=[&]{
         if(!attempted||!allowed())return;
         try{Cache::Wiki::WithDb(root,[&](auto& db){if(allowed())W::RecordAttempt(db,scope,Now());});}catch(...){}
@@ -349,8 +355,49 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
                 auto merged=W::Merge(db,observation,Now());
                 changed|=merged.merged>0||merged.retained>0;
             });
+            if(scope.dataset==F::ReferenceDataset::Vendors)
+                for(const auto& row:observation.relationships)for(const auto& cost:row.costs)
+                    if(!W::MonetaryMultiplier(cost.reference))walletNeeded=true;
             if(!observation.continuation||*observation.continuation<=scope.offset)break;
             previousOffset=scope.offset;scope.offset=*observation.continuation;
+        }
+        // One bounded class revision request, shared across offers and
+        // subject to both the selected visit budget and dependent retry age.
+        if(walletNeeded&&allowed()&&requests<8){
+            const auto age=Cache::Wiki::WithDb(root,[&](auto& db){return W::ReadWalletAge(db);});
+            const std::string url=std::string("https://wiki.guildwars2.com/api.php?")+W::WalletClassRequest;
+            if(auto child=claim->AdmitDependent(walletScope,{age.qualified,age.attempt},Now(),Allowed(token),url.size())){
+                if(!budget.Request(url.size(),false,true))child->Finish(O::Unattempted,true);
+                else{
+                    bool childAttempted=false;
+                    const auto childAllowed=[&]{return allowed()&&child->Active();};
+                    try{
+                        ++requests;
+                        auto response=Skinventory::HttpClient::GetWikiEx(url,[&]{return !childAllowed();});
+                        response.AccumulateAttempt(childAttempted);
+                        if(!childAllowed())throw Background::Cancelled{};
+                        const auto stamp=Now();
+                        std::vector<W::WalletResource> facts;
+                        if(response.status_code==200&&budget.Response(response.body.size())&&claim->Response(response.body.size()))
+                            facts=W::ParseWalletResources(response.body,stamp);
+                        if(!childAllowed())throw Background::Cancelled{};
+                        Cache::Wiki::WithDb(root,[&](auto& db){
+                            if(!childAllowed())throw Background::Cancelled{};
+                            Database::Transaction tx(db);
+                            if(!facts.empty())changed|=W::MergeWalletResources(db,facts,stamp)>0;
+                            else if(childAttempted)W::RecordWalletAttempt(db,stamp);
+                            tx.Commit();
+                        });
+                        child->Finish(!facts.empty()?O::Partial:childAttempted?O::Failed:O::Unattempted,true);
+                    }catch(const Background::Cancelled&){child->Finish(O::Cancelled,true);}
+                    catch(...){
+                        if(childAttempted&&childAllowed())try{
+                            Cache::Wiki::WithDb(root,[&](auto& db){if(childAllowed())W::RecordWalletAttempt(db,Now());});
+                        }catch(...){}
+                        child->Finish(childAllowed()?O::Failed:O::Cancelled,true);
+                    }
+                }
+            }
         }
         claim->Finish(changed?O::Partial:attempted?O::Invalid:O::Unattempted,true);
     }catch(const Background::Cancelled&){claim->Finish(O::Cancelled,true);}
@@ -421,7 +468,7 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
         }else{
             if(same&&previous->publicGen==pg&&previous->priceGen==cg)
                 for(const auto& [t,entry]:next.entries)if(entry.local.localAvailable)localRead.insert(t);
-            if(same&&previous->wikiGen==wg&&!previous->unavailable)
+            if(same&&previous->wikiGen==wg&&previous->publicGen==pg&&!previous->unavailable)
                 for(const auto& [t,entry]:next.entries)if(entry.wiki.wikiAvailable)wikiRead.insert(t);
             next.unavailable=false;
             next.tree=Project(target,expansion,next,root,token,false,localRead,wikiRead);

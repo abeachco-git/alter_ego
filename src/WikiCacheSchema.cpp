@@ -55,9 +55,13 @@ void CreateClassifiedWikiSchema(Database::Connection& db,int version){
     CreateConsumerWikiSchema(db,version);
     WikiEvents::CreateClassificationSchema(db);
 }
-void CreateWikiSchema(Database::Connection& db,int version){
+void CreateAmountWikiSchema(Database::Connection& db,int version){
     CreateClassifiedWikiSchema(db,version);
     WikiReference::CreateAmountSchema(db);
+}
+void CreateWikiSchema(Database::Connection& db,int version){
+    CreateAmountWikiSchema(db,version);
+    WikiReference::CreateResourceSchema(db);
 }
 bool HasClassificationSchema(Database::Connection& db){
     return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_event_classification'")!=0;
@@ -78,11 +82,12 @@ bool HasRelationshipSchema(Database::Connection& db){
     return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;
 }
 }
-// During the experimental Rev 1 transition, admit only the eight exact layouts.
+// During the experimental Rev 1 transition, admit only the nine exact layouts.
 // Read-only inspection never migrates; writable opens add the complete schema
 // transactionally. A partial/corrupt layout cannot pass either exact check.
 void VerifyWikiLayout(Database::Connection& db){
-    if(WikiReference::HasAmountSchema(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    if(WikiReference::HasResourceSchema(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    else if(WikiReference::HasAmountSchema(db))Database::VerifyLayout<CreateAmountWikiSchema>(db);
     else if(HasClassificationSchema(db))Database::VerifyLayout<CreateClassifiedWikiSchema>(db);
     else if(HasConsumerFacts(db))Database::VerifyLayout<CreateConsumerWikiSchema>(db);
     else if(HasRotationSchema(db))Database::VerifyLayout<CreateRotationWikiSchema>(db);
@@ -93,7 +98,8 @@ void VerifyWikiLayout(Database::Connection& db){
 }
 bool VerifyWikiSeedLayout(Database::Connection& db){
     const auto classified=HasClassificationSchema(db);
-    if(WikiReference::HasAmountSchema(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    if(WikiReference::HasResourceSchema(db))Database::VerifyLayout<CreateWikiSchema>(db);
+    else if(WikiReference::HasAmountSchema(db))Database::VerifyLayout<CreateAmountWikiSchema>(db);
     else if(classified)Database::VerifyLayout<CreateClassifiedWikiSchema>(db);
     else Database::VerifyLayout<CreateConsumerWikiSchema>(db);
     return classified;
@@ -104,7 +110,7 @@ WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode,J
           true,VerifyWikiLayout},journal,journal==JournalMode::Wal?SyncMode::Normal:SyncMode::Full){
     if(Scalar("PRAGMA application_id")==0)
         Database::Migrate(*this,Storage::Rev1::Wiki.applicationId,Storage::Rev1::SchemaVersion,CreateWikiSchema);
-    else if(mode!=OpenMode::ReadOnly&&!WikiReference::HasAmountSchema(*this)){
+    else if(mode!=OpenMode::ReadOnly&&!WikiReference::HasResourceSchema(*this)){
         Database::Transaction tx(*this);
         // Another writable opener may have upgraded while waiting for the lock.
         VerifyWikiLayout(*this);
@@ -115,6 +121,7 @@ WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode,J
         if(!HasConsumerFacts(*this))WikiConsumers::CreateSchema(*this);
         if(!HasClassificationSchema(*this))WikiEvents::CreateClassificationSchema(*this);
         if(!WikiReference::HasAmountSchema(*this))WikiReference::CreateAmountSchema(*this);
+        if(!WikiReference::HasResourceSchema(*this))WikiReference::CreateResourceSchema(*this);
         Database::VerifyLayout<CreateWikiSchema>(*this);Verify();tx.Commit();
     }
     if(mode!=OpenMode::ReadOnly){ObserveRowChanges(WikiRelationshipChanged);++WikiRelationshipEpoch();}
