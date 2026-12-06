@@ -10,6 +10,10 @@ on:
         description: 'Opt-in per-compiler timing and cache diagnostics'
         type: boolean
         default: false
+      reuse_d2_pair:
+        description: 'Qualify the exact approved #433 pair offline (no publication)'
+        type: boolean
+        default: false
       live_scan:
         description: Scan public ArenaNet endpoints (publication requires separate main opt-in)
         type: boolean
@@ -41,10 +45,12 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     env:
       CCACHE_DIR: /tmp/alter-ego-ccache-seed
       CCACHE_MAXSIZE: 128M
       CCACHE_COMPILERCHECK: content
+      AE_REUSE_D2: ${{ (github.event_name == 'workflow_dispatch' && inputs.reuse_d2_pair) || (github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-qualify-d2]')) }}
       AE_PROFILE_SCENARIOS: ${{ inputs.profile_scenarios || contains(github.event.head_commit.message, '[build-scenarios]') }}
       AE_PROFILE_COMPILE: ${{ inputs.profile_compile || contains(github.event.head_commit.message, '[build-profile]') }}
     steps:
@@ -57,7 +63,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
+          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-qualify-d2]')) || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -78,7 +84,7 @@ jobs:
         env:
           AE_BEFORE: ${{ github.event.before }}
           AE_HEAD: ${{ github.sha }}
-          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
+          AE_FORCE: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') || (contains(github.event.head_commit.message, '[public-seed-live]') || (github.ref_name == 'experiment/composable-loadouts' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-qualify-d2]')) || (github.ref_name == 'main' && contains(github.event.head_commit.message, '[public-seed-publish]')) || contains(github.event.head_commit.message, '[verify-published-seeds]') || contains(github.event.head_commit.message, '[build-profile]') || contains(github.event.head_commit.message, '[build-scenarios]')) }}
         run: |
           args=()
           if [ "$AE_FORCE" = "true" ]; then args+=(--force); fi
@@ -287,15 +293,34 @@ jobs:
           PY
       # An explicitly authorized push may opt in via the [public-seed-live] commit marker.
       # Live scans use the native-only seed regression gate before acquisition.
-      - name: Generate and verify live candidates
-        if: (github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule')
+      - name: Generate or qualify and verify candidates
+        if: env.AE_REUSE_D2 == 'true' || (github.event_name == 'workflow_dispatch' && inputs.live_scan) || ((github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-live]')) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]'))) || (github.ref_name == 'main' && github.event_name == 'schedule')
         id: live_candidates
         env:
           GH_TOKEN: ${{ github.token }}
           AE_INITIALIZE: ${{ github.event_name == 'workflow_dispatch' && inputs.initialize_rev1 }}
+          AE_CONFLICT: ${{ inputs.live_scan || inputs.publish || inputs.initialize_rev1 || contains(github.event.head_commit.message, '[public-seed-live]') || contains(github.event.head_commit.message, '[public-seed-publish]') }}
         run: |
           set -euo pipefail
-          if [[ "$AE_INITIALIZE" == "true" ]]; then
+          if [[ "$AE_REUSE_D2" == "true" ]]; then
+            [[ "$AE_CONFLICT" != "true" ]]
+            python3 tools/reuse_d2_seed_pair.py --check-age
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/47674477165" | jq -e '
+              .head_sha == "c6d8eb4d38b28a772cfbb2e4b991687769140c48" and
+              .run_number == 433 and .run_attempt == 1 and .conclusion == "success" and
+              .run_started_at == "2026-12-06T16:40:34Z" and
+              .head_branch == "experiment/composable-loadouts"'
+            git merge-base --is-ancestor c6d8eb4d38b28a772cfbb2e4b991687769140c48 HEAD
+            for entry in "15998193161:archives" "15999190376:manifests"; do
+              id="${entry%%:*}"
+              name="${entry#*:}"
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 180 --max-filesize 67108864 \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "d2-$name.zip"
+            done
+            python3 tools/reuse_d2_seed_pair.py d2-archives.zip d2-manifests.zip live-candidate
+          elif [[ "$AE_INITIALIZE" == "true" ]]; then
             /usr/bin/time -v seed-build/ae_public_seed_items --live-pair live-candidate
           else
             gh release view public-seed-v1 --json body,assets > seed-release.json
@@ -319,7 +344,9 @@ jobs:
           fi
           for profile in full standard; do
             seed-build/ae_public_seed_items --verify "live-candidate/$profile/public_anet.db" "live-candidate/$profile/manifest.json"
-            python3 tools/seed_archive.py pack "live-candidate/$profile/public_anet.db" "live-candidate/$profile/public-seed-$profile.zip"
+            if [[ "$AE_REUSE_D2" != "true" ]]; then
+              python3 tools/seed_archive.py pack "live-candidate/$profile/public_anet.db" "live-candidate/$profile/public-seed-$profile.zip"
+            fi
           done
           python3 tools/seed_publication_verify.py pair seed-build/ae_public_seed_items live-candidate
           for profile in full standard; do
@@ -389,11 +416,11 @@ jobs:
           retention-days: 14
       - name: Clean local candidate staging
         if: always()
-        run: rm -rf live-candidate live-candidate.diagnostics compatibility-check geography-sample seed-baseline seed-baseline-1 seed-baseline-2 seed-baseline-assets seed-release.json
+        run: rm -rf live-candidate live-candidate.diagnostics compatibility-check geography-sample seed-baseline seed-baseline-1 seed-baseline-2 seed-baseline-assets seed-release.json d2-archives.zip d2-manifests.zip
 
   publish:
     needs: candidate
-    if: always() && needs.candidate.result != 'cancelled' && github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')))
+    if: always() && !inputs.reuse_d2_pair && needs.candidate.result != 'cancelled' && github.ref_name == 'main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_scan && inputs.publish) || (github.ref_name == 'main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[public-seed-publish]')))
     concurrency:
       group: public-seed-publication
       cancel-in-progress: false
