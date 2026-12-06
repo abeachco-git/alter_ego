@@ -577,10 +577,14 @@ struct CollectionTraversal {
     Json states=Json::object();
     size_t accepted=0,boundaries=0,gaps=0,refinements=0;
     static constexpr size_t RevisitAfter=3;
-    bool deferralUsed=false;
-    size_t goodAfterDeferral=0;
-    std::optional<CollectionTask> deferred;
-    Json deferralHistory;
+    struct DeferredTask {CollectionTask task;size_t good=0;bool legacy=false;size_t history=0;};
+    std::deque<DeferredTask> deferred;
+    std::vector<CollectionTask> parked;
+    std::map<std::string,unsigned> deferralCounts;
+    std::optional<CollectionTask> lastExhausted;
+    bool legacyDeferralUsed=false;
+    bool modernPolicySeen=false;
+    Json deferralHistory=Json::array();
     explicit CollectionTraversal(const Json& prior){
         // Only exact legacy scope cursors are reusable. The global A-heavy
         // capture remains evidence, not an asserted complete A traversal.
@@ -624,7 +628,7 @@ struct CollectionTraversal {
         // Older supported plans used two-letter A groups. Their offers remain
         // replayable, but the new single A traversal cannot inherit their offsets.
     }
-    bool Done() const{return pending.empty()&&!deferred;}
+    bool Done() const{return pending.empty()&&deferred.empty()&&parked.empty();}
     bool HasNext() const{return !pending.empty();}
     const CollectionTask& Next() const{
         RequireSeed(HasNext(),"No pending Wiki collection task");
@@ -649,46 +653,86 @@ struct CollectionTraversal {
         return true;
     }
     bool CanDefer(const Json& stop) const{
-        // Only a fully exhausted bare 403 on one vendor query in a proven
-        // working session qualifies. Do not defer an explicit restriction,
-        // a server Retry-After, an authentication error, or a source-wide
-        // transport/rate-limit failure. One deferral across the whole journal.
-        if(deferralUsed||!HasNext()||(!accepted&&!boundaries)||Next().dataset!="vendor"||
+        // Only an exhausted bare 403 on a working authenticated vendor
+        // query is eligible. Explicit denial, unsafe responses, and
+        // Retry-After are terminal, not reasons to switch scopes.
+        if(!HasNext()||(!accepted&&!boundaries)||Next().dataset!="vendor"||
             Next().Boundary()||stop.value("http_status",0)!=403||
-            stop.value("consecutive_failures",0)!=3||stop.value("explicit_denial",true)||
+            stop.value("explicit_denial",true)||stop.value("hard_failure",false)||
             stop.value("retry_header_present",true)||stop.value("retry_after",uint64_t{1})!=0||
             stop.value("reason",std::string{})!="transport_or_http")return false;
         MatchCursor(stop,Next());
+        const auto policy=stop.value("retry_policy",1u);
+        if(policy==1){
+            if(legacyDeferralUsed||modernPolicySeen||!deferralCounts.empty()||
+                stop.value("consecutive_failures",0u)!=3)return false;
+        }else if(policy!=2||stop.value("consecutive_failures",0u)!=WikiFailureLimit||
+            lastExhausted)return false; // no success since an exhausted query
+        const auto count=deferralCounts.find(Next().Key());
+        if(policy==2&&count!=deferralCounts.end()&&count->second>=WikiDeferralLimit)
+            return true; // park at the same offset, even if no other work remains
         return std::any_of(std::next(pending.begin()),pending.end(),[&](const auto& task){
             return IndependentVendor(Next(),task)&&!task.Boundary();
         });
     }
-    void MaybeRevisit(const CollectionTask* good=nullptr){
-        if(!deferred)return;
-        if(good&&IndependentVendor(*deferred,*good))++goodAfterDeferral;
-        // Prefer three nonempty validated pages; if all other work finishes
-        // earlier, revisit only after at least one positive independent page.
-        if(goodAfterDeferral>=RevisitAfter||(pending.empty()&&goodAfterDeferral>0)){
-            const auto key=deferred->Key();
-            states[key]={{"state","revisit_pending"},{"offset",deferred->offset},{"keys",seen[key].size()}};
-            pending.push_front(std::move(*deferred));deferred.reset();
-            deferralHistory["revisit_scheduled"]=true;
-            deferralHistory["good_pages_before_revisit"]=goodAfterDeferral;
+    bool MustPark(const Json& stop) const{
+        if(stop.value("retry_policy",1u)!=2||!HasNext())return false;
+        const auto it=deferralCounts.find(Next().Key());
+        return it!=deferralCounts.end()&&it->second>=WikiDeferralLimit;
+    }
+    void MaybeRevisit(const CollectionTask* good=nullptr,bool validated=false){
+        if(validated)lastExhausted.reset();
+        // Reverse insertion at the head preserves FIFO order for multiple
+        // simultaneously ready revisits. Failed/empty responses cannot
+        // count as positive independent evidence for a deferred partition.
+        std::vector<CollectionTask> ready;
+        for(auto it=deferred.begin();it!=deferred.end();){
+            if(good&&IndependentVendor(it->task,*good))++it->good;
+            const bool due=it->good>=RevisitAfter||
+                (it->legacy&&pending.empty()&&it->good>0);
+            if(!due){++it;continue;}
+            const auto key=it->task.Key();
+            states[key]={{"state","revisit_pending"},{"offset",it->task.offset},{"keys",seen[key].size()}};
+            auto& history=deferralHistory.at(it->history);
+            history["revisit_scheduled"]=true;
+            history["good_pages_before_revisit"]=it->good;
+            ready.push_back(std::move(it->task));
+            it=deferred.erase(it);
         }
+        for(auto it=ready.rbegin();it!=ready.rend();++it)pending.push_front(std::move(*it));
     }
     void Defer(const Json& record){
-        RequireSeed(CanDefer(record),"Unapproved or repeated vendor deferral");
+        RequireSeed(CanDefer(record),"Unapproved or consecutive exhausted vendor deferral");
         const auto observed=WikiConsumers::Positive(record.at("observed_at"));
         const auto when=WikiConsumers::Positive(record.at("deferred_at"));
-        RequireSeed(observed>0&&when>=observed+60&&when<=WikiSeed::Now()+300&&
+        RequireSeed(observed>0&&when>=observed&&when-observed>=60&&when<=WikiSeed::Now()+300&&
             record.at("not_before").is_number_integer()&&when>=record.at("not_before").get<int64_t>(),
             "Deferral cooldown not established");
-        deferred=std::move(pending.front());pending.pop_front();deferralUsed=true;
-        goodAfterDeferral=0;
-        const auto key=deferred->Key();
-        states[key]={{"state","temporarily_deferred"},{"offset",deferred->offset},{"keys",seen[key].size()}};
-        deferralHistory={{"dataset",deferred->dataset},{"prefixes",deferred->group},
-            {"offset",deferred->offset},{"deferred_at",when},{"revisit_scheduled",false}};
+        const bool legacy=record.value("retry_policy",1u)==1;
+        const bool park=MustPark(record);
+        RequireSeed(record.at("scope")== (park?"wiki-collection-park":"wiki-collection-deferral"),
+            "Invalid vendor deferral disposition");
+        auto task=std::move(pending.front());pending.pop_front();
+        const auto key=task.Key();
+        if(legacy)legacyDeferralUsed=true;
+        else modernPolicySeen=true;
+        lastExhausted=task;
+        auto& count=deferralCounts[key];
+        if(park){
+            states[key]={{"state","parked_incomplete"},{"offset",task.offset},{"keys",seen[key].size()}};
+            deferralHistory.push_back({{"dataset",task.dataset},{"prefixes",task.group},
+                {"offset",task.offset},{"deferred_at",when},{"partition_deferrals",count},{"parked",true}});
+            parked.push_back(std::move(task));
+            return;
+        }
+        ++count;
+        states[key]={{"state","temporarily_deferred"},{"offset",task.offset},{"keys",seen[key].size()}};
+        Json history={{"dataset",task.dataset},{"prefixes",task.group},
+            {"offset",task.offset},{"deferred_at",when},{"revisit_scheduled",false}};
+        if(!legacy)history["partition_deferrals"]=count;
+        const auto index=deferralHistory.size();
+        deferralHistory.push_back(std::move(history));
+        deferred.push_back({std::move(task),0,legacy,index});
     }
     void Match(const Json& record,const CollectionTask& task) const{
         MatchCursor(record,task);
@@ -698,7 +742,7 @@ struct CollectionTraversal {
             HexDigest(record.at("source_sha256"))&&Digest(body)==record.at("source_sha256"),"Invalid Wiki collection evidence");
     }
     void Admit(const Json& record){
-        if(record.at("scope")=="wiki-collection-deferral"){Defer(record);return;}
+        if(record.at("scope")=="wiki-collection-deferral"||record.at("scope")=="wiki-collection-park"){Defer(record);return;}
         const auto task=Next();
         Match(record,task);
         const auto key=task.Key();
@@ -721,7 +765,7 @@ struct CollectionTraversal {
             RequireSeed(pages.is_array()&&pages.size()<=8,"Invalid reference revision batch");
             pending.pop_front();++accepted;
             states[key]={{"state","observed"},{"pages",pages.size()}};
-            MaybeRevisit();
+            MaybeRevisit(nullptr,true);
             return;
         }
         const auto next=BulkContinuation(root,task.offset,task.Limit());
@@ -731,7 +775,7 @@ struct CollectionTraversal {
             pending.pop_front();++boundaries;
             pending.push_back({task.dataset,task.group,*next,{}});
             states[key]={{"state","boundary_verified"},{"offset",*next},{"keys",seen[key].size()}};
-            MaybeRevisit();
+            MaybeRevisit(nullptr,true);
             return;
         }
         const auto& rows=root.at("query").at("results");
@@ -764,27 +808,41 @@ struct CollectionTraversal {
             states[key]={{"state",next?"source_limited":"terminal"},{"keys",seen[key].size()}};
             if(next){states[key]["next_source_offset"]=*next;Split(task);}
         }
-        MaybeRevisit(rows.empty()?nullptr:&task);
+        MaybeRevisit(rows.empty()?nullptr:&task,true);
     }
     Json Metrics() const{
         Json counts=Json::object(),todo=Json::array();
         for(const auto& [name,keys]:unique)counts[name]=keys.size();
         for(const auto& task:pending)todo.push_back({{"dataset",task.dataset},{"prefixes",task.group},
             {"offset",task.offset},{"boundary",task.Boundary()}});
-        if(deferred)todo.push_back({{"dataset",deferred->dataset},{"prefixes",deferred->group},
-            {"offset",deferred->offset},{"boundary",deferred->Boundary()},{"deferred",true}});
+        for(const auto& entry:deferred){
+            const auto& task=entry.task;
+            todo.push_back({{"dataset",task.dataset},{"prefixes",task.group},
+                {"offset",task.offset},{"boundary",task.Boundary()},{"deferred",true}});
+        }
+        for(const auto& task:parked)todo.push_back({{"dataset",task.dataset},{"prefixes",task.group},
+            {"offset",task.offset},{"boundary",task.Boundary()},{"parked",true}});
         Json metrics={{"accepted_pages",accepted},{"diagnostic_boundaries",boundaries},{"source_gaps",gaps},
             {"refined_scopes",refinements},{"raw_keys_by_dataset",counts},{"scope_states",states},
             {"pending",todo},{"plan_traversed",Done()},{"prefix_namespace_exhaustive",false},
             {"authoritative_absence",false},{"page_limit",CollectionPageLimit},{"source_max_offset",PartitionSourceMaxOffset}};
         // Preserve historical manifests/replay shape when no deferral occurred.
-        if(deferralUsed){metrics["deferral"]=deferralHistory;metrics["good_pages_since_deferral"]=goodAfterDeferral;}
+        if(legacyDeferralUsed&&!modernPolicySeen){
+            metrics["deferral"]=deferralHistory.front();
+            metrics["good_pages_since_deferral"]=deferred.empty()?
+                deferralHistory.front().value("good_pages_before_revisit",size_t{0}):deferred.front().good;
+        }else if(modernPolicySeen){
+            metrics["deferrals"]=deferralHistory;
+            metrics["partition_deferral_counts"]=deferralCounts;
+            metrics["parked_scopes"]=parked.size();
+        }
         return metrics;
     }
 };
 bool IsCollectionRecord(const Json& record){
     const auto scope=record.value("scope",std::string{});
-    return scope=="wiki-collection-page"||scope=="wiki-collection-gap"||scope=="wiki-collection-deferral";
+    return scope=="wiki-collection-page"||scope=="wiki-collection-gap"||
+        scope=="wiki-collection-deferral"||scope=="wiki-collection-park";
 }
 // Preserve qualified non-vendor facts through the same targeted interpreter,
 // not an independent bulk normalization path. One source row may belong to
@@ -1531,7 +1589,7 @@ void RestoreCollection(CollectionTraversal& traversal,const CollectionJournal& j
                 RequireSeed(record.at(field.key())==field.value(),"Suspension cursor mismatch");
             lastStop=record;continue;
         }
-        if(record.at("scope")=="wiki-collection-deferral"){
+        if(record.at("scope")=="wiki-collection-deferral"||record.at("scope")=="wiki-collection-park"){
             RequireSeed(!lastStop.is_null(),"Deferral missing preceding stop record");
             auto stop=record;stop["scope"]="wiki-collection-stop";stop.erase("deferred_at");
             RequireSeed(stop==lastStop,"Deferral does not match preceding stop");
@@ -1574,46 +1632,45 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         RequireSeed(WikiSeed::Now()>=lastStop.at("not_before").get<int64_t>(),"Server cooldown has not expired");
     }
     if(traversal.Done())return 0;
-    // A user-authorized resumption of the historical, singly failed #63
-    // session counts that recorded failure. All previously admitted pages
-    // were revalidated above; do not reacquire them or reset their ages.
+    // Preserve the historical failure count for the exact pending query.
+    // Old journals used three failures; the next authorized continuation
+    // applies the new five-failure policy without discarding those attempts.
     const bool priorAccepted=traversal.accepted>0||traversal.boundaries>0;
     unsigned priorFailures=0;
-    if(resume&&!lastStop.is_null())
-        RequireSeed(!lastStop.value("explicit_denial",false)&&lastStop.at("http_status")!=401,
-            "Explicit Wiki access denial requires resolution before resumption");
-    if(resume&&!lastStop.is_null()&&lastStop.at("http_status")==403){
-        if(!lastStop.contains("consecutive_failures")){
-            // #63 predates the consecutive-failure field and stopped on the
-            // first rejection. Preserve that failure in the retry sequence.
-            const auto observed=lastStop.at("observed_at").get<int64_t>();
-            RequireSeed(WikiSeed::Now()>=observed+30,"Initial 403 cooldown has not expired");
-            priorFailures=1;
-        }
-    }
-    const auto deferStop=[&](const Json& stop){
-        // A third failure has already been durably recorded. Keep an extra
-        // conservative quiet minute before any other vendor query.
-        RequireSeed(traversal.CanDefer(stop),"Scope cannot be deferred");
-        const auto deadline=std::max(stop.at("observed_at").get<int64_t>()+60,
-            stop.at("not_before").get<int64_t>());
+    const auto waitUntil=[&](int64_t deadline){
         while(WikiSeed::Now()<deadline){
             cancel.Checkpoint();std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
-        Json record=stop;record["scope"]="wiki-collection-deferral";record["deferred_at"]=WikiSeed::Now();
+    };
+    const auto deferStop=[&](const Json& stop){
+        RequireSeed(traversal.CanDefer(stop),"Scope cannot be deferred");
+        const bool park=traversal.MustPark(stop);
+        const auto deadline=std::max(stop.at("observed_at").get<int64_t>()+60,
+            stop.at("not_before").get<int64_t>());
+        waitUntil(deadline);
+        Json record=stop;record["scope"]=park?"wiki-collection-park":"wiki-collection-deferral";
+        record["deferred_at"]=WikiSeed::Now();
         traversal.Admit(record);
         journal.Append(std::move(record),cancel);
-        std::cerr<<"Wiki collection temporarily deferred "<<stop.at("prefixes").dump()
-            <<" offset "<<stop.at("offset")<<"; revisit after "<<CollectionTraversal::RevisitAfter
-            <<" validated independent vendor pages\n";
+        std::cerr<<"Wiki collection "<<(park?"parked incomplete ":"temporarily deferred ")
+            <<stop.at("prefixes").dump()<<" offset "<<stop.at("offset");
+        if(!park)std::cerr<<"; revisit after "<<CollectionTraversal::RevisitAfter<<" validated independent vendor pages";
+        std::cerr<<"\n";
     };
-    // Explicit owner-approved continuation of #64: its three exhausted
-    // attempts consume the one deferral, rather than issuing more W requests.
-    if(!lastStop.is_null()&&lastStop.value("consecutive_failures",0)>=3){
-        RequireSeed(traversal.CanDefer(lastStop),"Retry sequence exhausted; collection remains suspended");
-        RequireSeed(journal.CanAppend(CollectionRecordBytes),"No room for deferral checkpoint");
-        deferStop(lastStop);
-        priorFailures=0;
+    if(resume&&!lastStop.is_null()){
+        RequireSeed(!lastStop.value("explicit_denial",false)&&!lastStop.value("hard_failure",false)&&
+            lastStop.at("http_status")!=401,"Explicit Wiki access denial or unsafe response requires resolution before resumption");
+        const auto failures=lastStop.value("consecutive_failures",lastStop.at("http_status")==403?1u:0u);
+        RequireSeed(failures<=WikiFailureLimit,"Invalid recorded retry count");
+        if(failures==WikiFailureLimit){
+            RequireSeed(traversal.CanDefer(lastStop),"Retry sequence exhausted; collection remains suspended");
+            RequireSeed(journal.CanAppend(CollectionRecordBytes),"No room for deferral checkpoint");
+            deferStop(lastStop);
+        }else if(lastStop.at("http_status")==403&&!lastStop.value("retry_header_present",false)){
+            constexpr int64_t cooldowns[]={0,30,60,60,120};
+            waitUntil(lastStop.at("observed_at").get<int64_t>()+cooldowns[failures]);
+            priorFailures=failures;
+        }
     }
     if(!traversal.HasNext())return traversal.Done()?0:3;
     PilotHttp http(cancel,CollectionRequestBudget,true);
@@ -1634,6 +1691,8 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
             stop["http_status"]=response.status;stop["not_before"]=now+static_cast<int64_t>(std::min(delay,max));
             stop["retry_after"]=delay;stop["reason"]="transport_or_http";
             stop["consecutive_failures"]=response.consecutiveFailures;
+            stop["retry_policy"]=2;
+            stop["hard_failure"]=response.hardFailure;
             stop["explicit_denial"]=response.denied;
             stop["retry_header_present"]=response.retryHeaderPresent;
             stop["response_bytes"]=response.body.size();
@@ -1660,11 +1719,12 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         }
         journal.Append(std::move(record),cancel);
         if(accepted)http.AcceptedPage();
-        if(traversal.deferralUsed&&!traversal.deferred&&traversal.HasNext()&&
-            traversal.Next().Key()==CollectionScopeKey(traversal.deferralHistory.at("dataset").get<std::string>(),
-                traversal.deferralHistory.at("prefixes").get<VendorPrefixGroup>())&&
-            traversal.Next().offset==traversal.deferralHistory.at("offset"))
-            std::cerr<<"Wiki collection revisit scheduled at "<<traversal.Next().Key()<<" offset "<<traversal.Next().offset<<"\n";
+        else http.RejectedScope(); // new query, not a successful response
+        if(traversal.HasNext()){
+            const auto state=traversal.states.find(traversal.Next().Key());
+            if(state!=traversal.states.end()&&state->value("state",std::string{})=="revisit_pending")
+                std::cerr<<"Wiki collection revisit scheduled at "<<traversal.Next().Key()<<" offset "<<traversal.Next().offset<<"\n";
+        }
         std::cerr<<"Wiki collection checkpoint "<<task.Key()<<" offset "<<task.offset
             <<" accepted "<<accepted<<"; requests "<<http.DataRequests()<<"\n";
     }

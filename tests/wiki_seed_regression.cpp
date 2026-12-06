@@ -50,29 +50,40 @@ int main(int argc,char** argv){
         using WikiSeedHost::WikiRetry;
         Check(WikiRetry(429,false,false,false,false,false,{},1).seconds==30&&
             WikiRetry(503,false,false,false,false,false,{},2).seconds==60&&
-            !WikiRetry(503,false,false,false,false,false,{},3).retry,
-            "30/60/suspend transient failure policy");
+            WikiRetry(503,false,false,false,false,false,{},3).seconds==60&&
+            WikiRetry(503,false,false,false,false,false,{},4).seconds==120&&
+            !WikiRetry(503,false,false,false,false,false,{},5).retry,
+            "30/60/60/120 then suspend transient failure policy");
         Check(!WikiRetry(403,false,false,false,false,false,{},1).retry&&
             WikiRetry(403,false,false,false,false,true,90,1).seconds==90&&
             !WikiRetry(403,false,false,true,false,true,90,1,true).retry&&
             !WikiRetry(401,false,true,false,false,true,90,1,true).retry,
             "Unestablished session and explicit access denial are never retried");
         // Reproduce #63 exactly: valid authenticated page(s), HTTP 403
-        // without Retry-After, then two bounded same-request attempts.
+        // without Retry-After, then four bounded same-request attempts.
         WikiSeedHost::WikiRetryProgress progress;
         progress.AcceptedPage();
         const auto f1=progress.Failure(403,false,false,false,false,false,{},true);
         const auto f2=progress.Failure(403,false,false,false,false,false,{},true);
         const auto f3=progress.Failure(403,false,false,false,false,false,{},true);
-        Check(f1.retry&&f1.seconds==30&&f2.retry&&f2.seconds==60&&!f3.retry&&
-            progress.Failures()==3,"Authenticated 403 follows 30/60/suspend policy");
+        const auto f4=progress.Failure(403,false,false,false,false,false,{},true);
+        const auto f5=progress.Failure(403,false,false,false,false,false,{},true);
+        Check(f1.retry&&f1.seconds==30&&f2.retry&&f2.seconds==60&&f3.retry&&f3.seconds==60&&
+            f4.retry&&f4.seconds==120&&!f5.retry&&progress.Failures()==5,
+            "Authenticated 403 follows 30/60/60/120/suspend policy");
         progress.AcceptedPage();
         Check(progress.Failures()==0&&progress.Failure(403,false,false,false,false,false,{},true).seconds==30,
             "Validated success resets retry counter");
         progress.RestoreAcceptedHistory(true,1);
         Check(progress.Failure(403,false,false,false,false,false,{},true).seconds==60&&
+            progress.Failure(403,false,false,false,false,false,{},true).seconds==60&&
+            progress.Failure(403,false,false,false,false,false,{},true).seconds==120&&
             !progress.Failure(403,false,false,false,false,false,{},true).retry,
             "Historical first 403 carries forward without restarting the retry sequence");
+        progress.RestoreAcceptedHistory(true,3);
+        Check(progress.Failure(403,false,false,false,false,false,{},true).seconds==120&&
+            !progress.Failure(403,false,false,false,false,false,{},true).retry,
+            "Legacy exhausted three-failure checkpoint retains attempts under new policy");
         progress.AcceptedPage();
         Check(!progress.Failure(403,false,false,true,false,false,{},true).retry,
             "Explicit permission denial still stops immediately");
@@ -585,6 +596,50 @@ int main(int argc,char** argv){
         deferReplay[wideRecords.size()+3]=earlyDeferral;Save(input,deferReplay);
         Check(Run({"test","--replay",input.string(),(root/"multi-early-deferral").string()})==1,
             "Deferral requires quiet interval");
+        // New policy counts deferrals independently for each partition.
+        // Two exhausted queries with no valid page between are terminal.
+        auto modernDeferral=[&](char letter,bool park=false){
+            auto record=collectionVendor(letter,0,partitionResponse(letter));
+            record.erase("response");record.erase("source_sha256");
+            for(const auto& field:deferral.items())
+                if(!record.contains(field.key()))record[field.key()]=field.value();
+            record["scope"]=park?"wiki-collection-park":"wiki-collection-deferral";
+            record["retry_policy"]=2;record["consecutive_failures"]=5;record["hard_failure"]=false;
+            return record;
+        };
+        auto policyReplay=wideRecords;
+        policyReplay.push_back(revisionsRecord);policyReplay.push_back(containerRecord);policyReplay.push_back(groupRecord);
+        policyReplay.push_back(modernDeferral('C'));
+        auto circuitReplay=policyReplay;circuitReplay.push_back(modernDeferral('M'));
+        Save(input,circuitReplay);
+        Check(Run({"test","--replay",input.string(),(root/"multi-circuit-breaker").string()})==1,
+            "Second exhausted query without intervening valid page cannot defer");
+        policyReplay.push_back(collectionVendor('M',0,partitionResponse('M')));
+        policyReplay.push_back(modernDeferral('T'));
+        for(char letter:{'R','D'})policyReplay.push_back(collectionVendor(letter,0,partitionResponse(letter)));
+        policyReplay.push_back(modernDeferral('C'));
+        for(char letter:{'E','T','F'})policyReplay.push_back(collectionVendor(letter,0,partitionResponse(letter)));
+        policyReplay.push_back(modernDeferral('C'));
+        for(char letter:{'G','H','I'})policyReplay.push_back(collectionVendor(letter,0,partitionResponse(letter)));
+        policyReplay.push_back(modernDeferral('C',true));
+        policyReplay.push_back(collectionVendor('K',0,partitionResponse('K')));
+        Save(input,policyReplay);
+        const auto policySeed=root/"multi-partition-deferrals";
+        Check(!Run({"test","--replay",input.string(),policySeed.string()}),"Independent partition budgets and park exhausted cursor");
+        {
+            const auto capture=PublicSeed::ReadCandidateManifest(policySeed/"manifest.json").at("observations").at("collection_capture");
+            Check(capture.at("partition_deferral_counts").at("vendor:[\"C\"]")==3&&
+                capture.at("partition_deferral_counts").at("vendor:[\"T\"]")==1&&
+                capture.at("parked_scopes")==1&&capture.at("plan_traversed")==false&&
+                capture.at("scope_states").at("vendor:[\"C\"]").at("state")=="parked_incomplete"&&
+                capture.at("scope_states").at("vendor:[\"K\"]").at("state")=="terminal",
+                "Exhausted C does not consume T budget or block K");
+        }
+        auto wrongPark=policyReplay;
+        wrongPark[wideRecords.size()+3]=modernDeferral('C',true);
+        Save(input,wrongPark);
+        Check(Run({"test","--replay",input.string(),(root/"multi-premature-park").string()})==1,
+            "Cannot park before three deferrals");
         // Plan's fixed groups cannot overlap even across group boundaries.
         WikiSeedHost::VendorPrefixGroup seenPrefixes;
         for(const auto& group:WikiSeedHost::VendorPartitionPlan()){

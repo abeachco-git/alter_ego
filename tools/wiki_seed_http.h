@@ -75,9 +75,10 @@ public:
     unsigned DataRequests() const noexcept{return used_;}
     bool BudgetRemaining() const noexcept{return used_<budget_;}
     void AcceptedPage() noexcept{retryProgress_.AcceptedPage();}
+    void RejectedScope() noexcept{retryProgress_.DeferredScope();}
     void RestoreAcceptedHistory(bool accepted,unsigned failures=0) noexcept{retryProgress_.RestoreAcceptedHistory(accepted,failures);}
     void ResumeAfterScopeDeferral(){
-        if(!suspended_||retryProgress_.Failures()!=3||!authenticated_)
+        if(!suspended_||retryProgress_.Failures()!=WikiFailureLimit||!authenticated_)
             throw std::runtime_error("No exhausted authenticated collection scope");
         retryProgress_.DeferredScope();
         suspended_=false;
@@ -199,6 +200,7 @@ public:
             const auto decision=retryProgress_.Failure(out.status,out.transportTransient,temporary,denied,
                 out.hardFailure||(apiError&&!temporary),out.retryHeaderPresent,out.retryAfter,authenticated_);
             out.consecutiveFailures=retryProgress_.Failures();out.denied=denied;
+            out.hardFailure=out.hardFailure||(apiError&&!temporary);
             if(!decision.retry||!BudgetRemaining()){
                 suspended_=true;out.stop=true;
                 std::cerr<<"Wiki acquisition suspended; HTTP "<<out.status
