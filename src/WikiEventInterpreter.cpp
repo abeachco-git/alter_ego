@@ -89,6 +89,20 @@ EventObservation InterpretSchedule(const Json& event,EventObservation out){
     return out;
 }
 }
+const EventObservation* QualifiedDestination(const EventProjection& projection,const PhaseIdentity& phase){
+    const EventObservation* match=nullptr;
+    for(const auto& fact:projection.discovered){
+        if(fact.group!=phase.group||fact.name!=phase.name)continue;
+        if(match)return nullptr;
+        match=&fact;
+    }
+    if(std::find(projection.ambiguousLabels.begin(),projection.ambiguousLabels.end(),phase.label)!=projection.ambiguousLabels.end())return nullptr;
+    // Existing synthetic/portable callers may provide only classified phases.
+    if(!match){auto i=projection.phases.find(phase.label);if(i!=projection.phases.end())match=&i->second;}
+    if(!match||match->group!=phase.group||match->name!=phase.name||
+       !match->chatlink||!match->location||DecodeLocation(*match->chatlink)!=match->location)return nullptr;
+    return match;
+}
 Timers EventProjection::Starts() const{
     Timers out;
     for(const auto& [label,phase]:phases)out.emplace(label,phase.starts);

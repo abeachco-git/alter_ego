@@ -121,16 +121,8 @@ Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t s
     }
     // Destination facts remain useful even if the source schedule is unsupported.
     for(const auto& phase:PhaseIdentities){
-        const EventObservation* match=nullptr;
-        bool ambiguous=false;
-        for(const auto& fact:projection.discovered){
-            if(fact.group!=phase.group||fact.name!=phase.name)continue;
-            if(match){ambiguous=true;break;}
-            match=&fact;
-        }
-        if(ambiguous||std::find(projection.ambiguousLabels.begin(),projection.ambiguousLabels.end(),phase.label)!=projection.ambiguousLabels.end())continue;
-        if(!match){auto i=projection.phases.find(phase.label);if(i!=projection.phases.end())match=&i->second;}
-        if(!match||!match->chatlink||!match->location||DecodeLocation(*match->chatlink)!=match->location)continue;
+        const auto* match=QualifiedDestination(projection,phase);
+        if(!match)continue;
         auto& e=out.evidence.at(phase.label);
         if(stamp<=e.destinationVerified)continue;
         if(e.chatlink!=match->chatlink)e.geography.reset();

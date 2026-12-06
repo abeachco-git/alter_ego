@@ -147,6 +147,39 @@ int case_auto_refresh_policy(int, char**) {
             {F::ScopeIdentity::Page("Template:Daily Raid Bounties"),F::ScopeIdentity::Page("Template:Anchor")}};
         auto datasetRoot=W::Admit(raid,W::Demand::DatasetRefresh,{0,0},now,true,Auth::Manual,{datasetChild});
         assert(datasetRoot&&datasetRoot->Request(20,true));
+        // Use the same acquisition authorization and cancellable transport
+        // admission predicate as WikiConsumerRuntime/GetWikiEx. Hold the
+        // shared gate, depart, then re-enter: the old visit cannot send.
+        {
+            using namespace std::chrono;
+            AlterEgo::ArenaNet::Admission wikiQueue;
+            assert(wikiQueue.Acquire([]{return false;},seconds(1)));
+            std::atomic<uint64_t> visit{6};
+            const auto token=visit.load();
+            auto queued=W::Admit(fractal,W::Demand::DatasetRefresh,{0,0},now,true,Auth::Manual);
+            assert(queued&&queued->Request(20,true));
+            Skinventory::HttpResponse response;
+            std::thread waiting([&]{
+                Skinventory::HttpClient::Cancellation stop=[&]{return !queued->Allowed(visit.load()==token);};
+                if(wikiQueue.Acquire(stop,seconds(5))){
+                    if(!stop())response.MarkTransportEntry();
+                    wikiQueue.Release();
+                }
+                queued->Finish(stop()?O::Cancelled:O::Complete,true);
+            });
+            TestSupport::WaitUntil([&]{return wikiQueue.Waiting()==1;});
+            visit.store(7);visit.store(10); // leave and revisit
+            // Cancel while the previous transport still owns the gate.
+            TestSupport::WaitUntil([&]{return wikiQueue.Waiting()==0;});
+            waiting.join();
+            assert(!response.attempted&&!queued->Allowed(true));
+            queued.reset();
+            // No synthetic failure cooldown; unrelated and new visits can proceed.
+            assert(F::ClaimScope(fractal));
+            wikiQueue.Release();
+            assert(wikiQueue.Acquire([]{return false;},seconds(1)));
+            wikiQueue.Release();
+        }
         workers.RequestStop();
         assert(!datasetRoot->AdmitDependent(datasetChild,{0,0},now,true,20));
         datasetRoot->Finish(O::Cancelled);datasetRoot.reset();

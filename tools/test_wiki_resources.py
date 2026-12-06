@@ -2,6 +2,7 @@ import copy
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import wiki_resources as w
 
@@ -82,6 +83,40 @@ class Resources(unittest.TestCase):
         raw="\n".join("| "+name+" = "+", ".join(map(str,ids)) for name,ids in groups.items())
         raw+="\n"+"\n".join("| "+" | ".join(map(str,ids))+" = "+name for name,ids in groups.items())
         self.assertEqual(w.parse_scales(raw),data["scales"])
+    def test_fractal_dependency_promotion_gate(self):
+        checked=w.load(w.SEED)["datasets"]["fractals"]
+        changed=copy.deepcopy(checked)
+        changed["data"]["sets"][0],changed["data"]["sets"][1]=changed["data"]["sets"][1],changed["data"]["sets"][0]
+        changed["last_success"]+=1
+        changed["last_attempt"]=max(changed["last_attempt"],changed["last_success"])
+        w.validate("fractals",changed["data"])
+        selected=w.select_fractal_baseline(checked,changed)
+        self.assertEqual(selected["data"],checked["data"])
+        self.assertEqual(selected["last_success"],checked["last_success"])
+        self.assertEqual(selected["last_attempt"],changed["last_attempt"])
+        for entry in (checked,changed):
+            data=entry["data"]
+            # Exercise the actual refresh path with complete, internally
+            # consistent schedule/map observations, not a malformed table.
+            responses=([row["daily"] for row in data["sets"]],
+                [[n for n,_ in row["recommended"]] for row in data["sets"]],data["scales"])
+            with patch.object(w,"fetch_page",side_effect=responses):
+                with self.assertRaisesRegex(ValueError,"index/dependencies"):
+                    w.refresh("fractals",checked["data"])
+        # The ordinary CLI generation path also rejects previously restored
+        # unqualified changed state, even when its success stamp is newer.
+        obj=w.load(w.SEED)
+        obj["datasets"]["fractals"]=changed
+        with tempfile.TemporaryDirectory() as d:
+            state=Path(d)/"state.json"
+            state.write_text(json.dumps(obj))
+            generated=Path(d)/"generated"
+            baseline=Path(d)/"baseline"
+            w.generate(w.load(w.SEED),baseline)
+            with patch("sys.argv",["wiki_resources.py","--state",str(state),"--generate",str(generated)]):
+                w.main()
+            for name in ("WikiFractalSets.inc","WikiFractalScales.inc","WikiRotationMetadata.inc"):
+                self.assertEqual((generated/name).read_bytes(),(baseline/name).read_bytes())
     def test_event_snapshot(self):
         entry=w.load(w.SEED)["datasets"]["event_timers"]
         events=entry["data"]
@@ -138,6 +173,47 @@ class Resources(unittest.TestCase):
             self.assertEqual(merged["phase_evidence"]["Megadestroyer"]["destination_verified"],
                              old["phase_evidence"]["Megadestroyer"]["destination_verified"])
         self.assertEqual(w.merge_event_baselines(old,merged)["phase_evidence"],merged["phase_evidence"])
+        # Valid classified destination with an unsupported schedule. All
+        # timer observations are unusable, but the existing link is useful.
+        for event in raw["events"].values():
+            event["sequences"]={"partial":[],"pattern":[]}
+        group,name,_=next(p for p in w.EVENT_PHASES if p[2]=="Fire Elemental")
+        fire=next(s for s in raw["events"][group]["segments"].values() if s.get("name")==name)
+        fire["chatlink"]="[&BEgAAAA=]"
+        raw["events"]["unclassified"]={"segments":{"1":{"name":"Unclassified phase","chatlink":"[&BEgAAAA=]"}}}
+        wrapped={"parse":{"title":"Widget:Event timer/data.json","revid":124,"wikitext":{"*":json.dumps(raw)}}}
+        destination_only=w.parse_events(json.dumps(wrapped),True)
+        self.assertEqual(destination_only["timers"],{})
+        self.assertEqual(set(destination_only["destinations"]),{"Fire Elemental"})
+        self.assertFalse(destination_only["complete"])
+        next_entry=w.merge_event_observation(merged,destination_only,stamp+1)
+        self.assertEqual(next_entry["data"],merged["data"])
+        self.assertEqual(next_entry["last_success"],merged["last_success"])
+        previous=merged["phase_evidence"]["Fire Elemental"]
+        current=next_entry["phase_evidence"]["Fire Elemental"]
+        for field in ("verified","segment","kind","revision"):
+            self.assertEqual(current.get(field),previous.get(field))
+        self.assertEqual(next_entry["chatlinks"]["Fire Elemental"],"[&BEgAAAA=]")
+        self.assertEqual(current["destination_verified"],stamp+1)
+        self.assertEqual(current["destination_revision"],124)
+        self.assertEqual(current["destination_segment"],destination_only["destinations"]["Fire Elemental"]["segment"])
+        self.assertEqual(w.merge_event_baselines(old,next_entry)["phase_evidence"],next_entry["phase_evidence"])
+        # Duplicate exact source names invalidate only that destination;
+        # an invalid segment key cannot hide the ambiguity.
+        raw["events"][group]["segments"]["duplicate"]={"name":name,"chatlink":"[&BEcAAAA=]"}
+        with self.assertRaisesRegex(ValueError,"No usable classified event facts"):
+            w.parse_events(json.dumps(raw))
+        del raw["events"][group]["segments"]["duplicate"]
+        fire["chatlink"]="[&BEgAAAB=]"
+        with self.assertRaisesRegex(ValueError,"No usable classified event facts"):
+            w.parse_events(json.dumps(raw))
+        # Build-generated evidence carries the independent destination age.
+        obj=w.load(w.SEED)
+        obj["datasets"]["event_timers"]=next_entry
+        with tempfile.TemporaryDirectory() as d:
+            w.generate(obj,Path(d))
+            self.assertIn("[&BEgAAAA=]",(Path(d)/"WikiEventEvidence.inc").read_text())
+            self.assertIn(str(stamp+1),(Path(d)/"WikiEventEvidence.inc").read_text())
     def test_invalid_snapshot(self):
         data=copy.deepcopy(w.load(w.SEED)["datasets"]["fractals"]["data"])
         data["sets"][0]["recommended"][0][0]=100

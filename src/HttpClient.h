@@ -3,6 +3,7 @@
 #include <string>
 #include <cstddef>
 #include <vector>
+#include <functional>
 
 namespace Skinventory {
 
@@ -26,6 +27,11 @@ namespace Skinventory {
 
         // GET with full response (status code + body)
         static HttpResponse GetEx(const std::string& url);
+
+        // Only the fixed Wiki origin; the owning worker supplies a synchronous
+        // stop predicate covering its original visit and acquisition claim.
+        using Cancellation = std::function<bool()>;
+        static HttpResponse GetWikiEx(const std::string& url, const Cancellation& cancelled);
 
         // GET with full response and custom headers (e.g. "X-App-Secret: value\r\n")
         static HttpResponse GetEx(const std::string& url, const std::string& headers);

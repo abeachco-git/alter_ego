@@ -266,8 +266,8 @@ def event_tool(mode, raw):
 
 def parse_events(raw, wrapped=False):
     result=event_tool("--wrapped" if wrapped else "--raw", raw)
-    if not result["timers"]:
-        raise ValueError("No usable event phases: " + "; ".join(result["issues"])[:300])
+    if not result["timers"] and not result["destinations"]:
+        raise ValueError("No usable classified event facts: " + "; ".join(result["issues"])[:300])
     return result
 
 def fetch_events():
@@ -337,27 +337,41 @@ def merge_event_observation(entry,result,now):
     if now<=next_entry["last_observed"]:
         return next_entry
     keys=set(result["timers"])
-    expected={p[2] for p in EVENT_PHASES}
-    if (not keys or not keys<=expected or keys!=set(result["phases"]) or keys!=set(result["chatlinks"])
+    identities={label:(group,name) for group,name,label in EVENT_PHASES}
+    expected=set(identities)
+    destinations=result["destinations"]
+    if (not isinstance(destinations,dict) or not (keys or destinations)
+            or not keys<=expected or not set(destinations)<=expected
+            or keys!=set(result["phases"]) or keys!=set(result["chatlinks"])
             or result["complete"]!=(keys==expected)):
         raise ValueError("Invalid normalized event projection coverage")
     for label in keys:
         row=result["phases"][label]
+        if (row["group"],row["name"])!=identities[label]:
+            raise ValueError("Unexpected schedule identity: "+label)
+        # Native adapter retains this legacy schedule-link field; it cannot
+        # authorize destination replacement independently of its exact facts.
+        if result["chatlinks"][label]!=destinations.get(label,{}).get("chatlink",""):
+            raise ValueError("Inconsistent classified destination: "+label)
         evidence={key:row[key] for key in ("group","name","segment","kind")}
         evidence["verified"]=now
         if "revision" in result:
             evidence["revision"]=result["revision"]
         next_entry["data"][label]=result["timers"][label]
-        # Destination qualification is independent of schedule qualification.
-        if result["chatlinks"][label]:
-            next_entry["chatlinks"][label]=result["chatlinks"][label]
-            evidence.update(destination_verified=now,destination_segment=row["segment"],
-                            destination_revision=result.get("revision"))
-        elif next_entry["chatlinks"][label]:
+        if next_entry["chatlinks"][label]:
             prior=next_entry["phase_evidence"][label]
             for field in ("destination_verified","destination_segment","destination_revision"):
                 evidence[field]=prior[field]
         next_entry["phase_evidence"][label]=evidence
+    # A destination-only observation must not change schedule evidence,
+    # timer content or the complete-scope verification watermark.
+    for label,row in destinations.items():
+        if ((row["group"],row["name"])!=identities[label]
+                or not row["chatlink"] or not row["segment"]):
+            raise ValueError("Invalid classified destination identity: "+label)
+        next_entry["chatlinks"][label]=row["chatlink"]
+        next_entry["phase_evidence"][label].update(destination_verified=now,
+            destination_segment=row["segment"],destination_revision=result.get("revision"))
     next_entry["last_observed"]=now
     next_entry["complete"]=result["complete"]
     if result["complete"]:
@@ -586,7 +600,23 @@ def refresh(name, old):
     rec = fetch_page("Template:Daily Recommended Fractal Schedule", parse_recommended, "wikitext")
     scales = fetch_page("Template:Fractal info", parse_scales, "wikitext")
     rec = [[[n,scales[n-1]] if type(n) is int else n for n in row] for row in rec]
-    return {"sets":[{"daily":d,"recommended":r} for d,r in zip(daily,rec)],"scales":scales}
+    candidate={"sets":[{"daily":d,"recommended":r} for d,r in zip(daily,rec)],"scales":scales}
+    validate("fractals",candidate)
+    # Shape and cross-table agreement alone cannot qualify the current
+    # day-of-year dependency, transclusion/index expression or cycle. This
+    # matches runtime admission: do not promote or restamp a coherent table.
+    if candidate!=old:
+        raise ValueError("Fractal rotation changed; qualify index/dependencies before promotion")
+    raise ValueError("Fractal facts unchanged; index/dependencies unqualified, retain original age")
+
+def select_fractal_baseline(checked,restored):
+    # Pre-correction CI state may have been structurally valid but never
+    # dependency-qualified. No trusted promotion metadata exists yet.
+    # Preserve the reviewed checked-in fallback and its original age,
+    # while retaining actual attempt history to avoid repeated retrieval.
+    selected=copy.deepcopy(checked)
+    selected["last_attempt"]=max(checked["last_attempt"],restored["last_attempt"])
+    return selected
 
 def load(path):
     obj = json.loads(path.read_text(encoding="utf-8"))
@@ -715,6 +745,8 @@ def main():
             obj["datasets"][name]=merge_event_baselines(entry,obj["datasets"][name])
         elif name==VAULT_FACTS:
             obj["datasets"][name]=merge_vault_entries(entry,obj["datasets"][name])
+        elif name=="fractals":
+            obj["datasets"][name]=select_fractal_baseline(entry,obj["datasets"][name])
         elif entry["last_success"] > obj["datasets"][name]["last_success"]:
             obj["datasets"][name] = copy.deepcopy(entry)
     if a.refresh:

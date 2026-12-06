@@ -816,6 +816,27 @@ int case_database_core(int, char**) {
         assert(missing.evidence.at("Fire Elemental").destinationVerified==restored.evidence.at("Fire Elemental").destinationVerified);
         {DB::Transaction tx(db);W::Store(db,missing);tx.Commit();}
         assert(W::Read(db).evidence.at("Fire Elemental").destinationVerified==restored.evidence.at("Fire Elemental").destinationVerified);
+        // The same canonical destination selection is used by the native
+        // build adapter: unsupported schedules must not block valid links.
+        W::EventProjection destinationOnly;destinationOnly.complete=false;destinationOnly.revision=124;
+        auto link=fire;link.starts.clear();link.kind.clear();link.segment="destination-only";
+        link.chatlink="[&BEgAAAA=]";link.location=W::DecodeLocation(*link.chatlink);
+        destinationOnly.discovered.push_back(link);
+        auto changedDestination=W::Merge(missing,destinationOnly,missing.observed+1);
+        const auto& priorFire=missing.evidence.at("Fire Elemental");
+        const auto& updatedFire=changedDestination.evidence.at("Fire Elemental");
+        assert(changedDestination.timers==missing.timers&&changedDestination.verified==missing.verified);
+        assert(updatedFire.verified==priorFire.verified&&updatedFire.revision==priorFire.revision);
+        assert(updatedFire.segment==priorFire.segment&&updatedFire.kind==priorFire.kind);
+        assert(updatedFire.chatlink==link.chatlink&&updatedFire.destinationVerified==missing.observed+1);
+        assert(updatedFire.destinationSegment==link.segment&&updatedFire.destinationRevision==124);
+        auto ambiguous=destinationOnly;ambiguous.ambiguousLabels.push_back("Fire Elemental");
+        auto rejectedDestination=W::Merge(changedDestination,ambiguous,changedDestination.observed+1);
+        assert(rejectedDestination.evidence.at("Fire Elemental").destinationVerified==updatedFire.destinationVerified);
+        {DB::Transaction tx(db);W::Store(db,changedDestination);tx.Commit();}
+        assert(W::Read(db).evidence.at("Fire Elemental").destinationVerified==updatedFire.destinationVerified);
+        // Keep the following discovery fixture on the current durable snapshot.
+        missing=std::move(changedDestination);
         W::EventProjection discovery;
         auto unknown=fire;unknown.group="unknown-group";unknown.name="Unclassified phase";unknown.category="Test region";
         discovery.discovered.push_back(unknown);
