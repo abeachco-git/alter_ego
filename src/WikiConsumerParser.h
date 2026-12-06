@@ -225,9 +225,14 @@ inline RotationFacts Rotation(const Page& p,Dataset kind,int64_t now){
                 auto n=Number(Trim(std::string_view(line).substr(1,eq-1)),12);
                 constexpr std::string_view prefix="[[Daily Raid Bounties#Raid Bounty: ",suffix="|Raid Bounty:]]";
                 auto value=Trim(std::string_view(line).substr(eq+1));
-                if(!n||!*n||value.size()<=prefix.size()+suffix.size()||value.compare(0,prefix.size(),prefix)!=0||
-                   value.compare(value.size()-suffix.size(),suffix.size(),suffix)!=0)continue;
-                add(static_cast<int>(c),static_cast<int>(*n-1),Plain(std::string_view(value).substr(prefix.size(),value.size()-prefix.size()-suffix.size())),0);
+                if(!n||!*n||value.compare(0,prefix.size(),prefix)!=0)continue;
+                const auto close=value.find(suffix,prefix.size());
+                if(close==std::string::npos)continue;
+                const auto anchor=std::string_view(value).substr(prefix.size(),close-prefix.size());
+                if(anchor.empty()||anchor.find_first_of("[]|")!=std::string_view::npos)continue;
+                // The template follows the exact bounty anchor with a
+                // separate encounter link. It is not part of the name.
+                add(static_cast<int>(c),static_cast<int>(*n-1),Plain(anchor),0);
             }
         }
     }else if(kind==Dataset::DailyFractals||kind==Dataset::RecommendedFractals){

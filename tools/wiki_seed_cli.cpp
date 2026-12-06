@@ -41,9 +41,17 @@ Json Envelope(const char* acquisition,Json evidence){
 }
 Json Verify(const fs::path& db,const fs::path& manifest,const SeedCancellation& cancel){
     const auto m=ReadCandidateManifest(manifest);
-    RequireSeed(m.is_object()&&m.size()==12&&m.at("format")==1&&m.at("scope")==Profile&&
+    const auto hex=[](const Json& value){
+        if(!value.is_string())return false;
+        const auto& digest=value.get_ref<const std::string&>();
+        return digest.size()==64&&std::all_of(digest.begin(),digest.end(),
+            [](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});
+    };
+    const bool refreshed=m.contains("baseline_sha256")&&m.contains("observation_database_sha256");
+    RequireSeed(m.is_object()&&m.size()==(refreshed?14:12)&&m.at("format")==1&&m.at("scope")==Profile&&
         m.at("owner")==Wiki.filename&&m.at("application_id")==Wiki.applicationId&&m.at("schema")==Wiki.schemaVersion&&
-        m.at("source")==Source&&m.at("release_eligible")==false&&
+        m.at("source")==Source&&m.at("release_eligible")==false&&hex(m.at("sha256"))&&
+        (!refreshed||(hex(m.at("baseline_sha256"))&&hex(m.at("observation_database_sha256"))))&&
         (m.at("acquisition")=="replay"||m.at("acquisition")=="pilot")&&m.at("observations").is_object()&&
         m.at("bytes").is_number_unsigned()&&RegularSeedFile(db,MaxSeedDatabaseBytes)&&m.at("bytes")==fs::file_size(db),
         "Invalid Wiki seed manifest");
@@ -174,7 +182,10 @@ struct Acquisition {
                         {"observed",accepted},{"revision",rev},{"observed_at",stamp}};
                     break;
                 }
-            }catch(const nlohmann::json::exception&){/* an invalid sibling is independent */}
+            }catch(const Database::Error&){throw;}
+            catch(const std::exception& error){
+                std::cerr<<"Wiki reference page rejected: "<<title<<" ("<<error.what()<<")\n";
+            }
         }
     }
 
@@ -189,10 +200,23 @@ struct Acquisition {
             if(response.is_null())continue;
             const auto body=response.dump();
             RequireSeed(body.size()<=2*1024*1024,"Wiki replay page too large");
-            if(key=="revisions"){Revisions(db,body,stamp);continue;}
+            if(key=="revisions"){
+                try{Revisions(db,body,stamp);}
+                catch(const Database::Error&){throw;}
+                catch(const std::exception& error){std::cerr<<"Wiki revision batch rejected: "<<error.what()<<"\n";}
+                continue;
+            }
             const auto scope=std::find_if(std::begin(Smw),std::end(Smw),[&](const auto& x){return key==x.key;});
             RequireSeed(scope!=std::end(Smw)&&record.at("offset").is_number_unsigned(),"Unknown Wiki replay scope or offset");
-            Page(db,static_cast<size_t>(scope-std::begin(Smw)),record.at("offset").get<uint64_t>(),body,stamp);
+            const auto index=static_cast<size_t>(scope-std::begin(Smw));
+            const auto offset=record.at("offset").get<uint64_t>();
+            RequireSeed(!exhausted[index]&&pages[index]<MaxPages&&next[index]==offset,"Out-of-scope Wiki replay pagination");
+            try{Page(db,index,offset,body,stamp);}
+            catch(const Database::Error&){throw;}
+            catch(const std::exception& error){
+                exhausted[index]=true;
+                std::cerr<<"Wiki replay scope rejected: "<<key<<" ("<<error.what()<<")\n";
+            }
         }
     }
 };
@@ -212,6 +236,14 @@ void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellat
     Json metrics=Json::array();
     auto request=[&](const char* scope,const std::string& query){
         auto result=http(query);
+        if(!result.stop&&result.status==200)try{
+            const auto response=Untrusted::Parse(result.body,Untrusted::Wiki);
+            if(response.is_object()&&response.contains("error")&&response.at("error").is_object()){
+                const auto code=response.at("error").value("code",std::string{});
+                for(const char* stop:{"ratelimited","maxlag","readonly","permissiondenied","readapidenied","blocked"})
+                    if(code==stop)result.stop=true;
+            }
+        }catch(const std::exception&){/* the source adapter qualifies its own envelope */}
         Json metric={{"scope",scope},{"http_status",result.status},{"bytes",result.body.size()},
             {"milliseconds",result.milliseconds},{"stopped",result.stop}};
         metrics.push_back(metric);
@@ -295,6 +327,26 @@ void Compare(Database::Connection& candidate,Database::Connection* prior,SeedDif
         report.Dataset(group.name,counts);
     }
 }
+bool LogicalChange(const fs::path& candidate,const fs::path& baseline,const SeedCancellation& cancel){
+    Database::Connection db(":memory:",Database::Connection::OpenMode::Create);
+    for(const auto& [command,path]:std::array<std::pair<const char*,fs::path>,2>{{
+        {"ATTACH DATABASE ? AS candidate",candidate},{"ATTACH DATABASE ? AS baseline",baseline}}}){
+        auto attach=db.Prepare(command);
+        attach.Bind(1,path.u8string());attach.Execute();
+    }
+    db.Exec("PRAGMA query_only=ON");
+    auto tables=db.Prepare("SELECT name FROM candidate.sqlite_schema WHERE type='table'");
+    while(tables.Step()){
+        cancel.Checkpoint();
+        const auto name=tables.Text(0);
+        RequireSeed(!name.empty()&&name.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789")==std::string::npos,
+            "Invalid canonical Wiki table name");
+        const auto old="SELECT * FROM baseline."+name;
+        const auto now="SELECT * FROM candidate."+name;
+        if(db.Scalar(("SELECT EXISTS("+old+" EXCEPT "+now+") OR EXISTS("+now+" EXCEPT "+old+")").c_str()))return true;
+    }
+    return false;
+}
 int Generate(const fs::path& output,const fs::path& baseline,const fs::path& replay,bool pilot,
         bool diagnostics,const SeedCancellation& cancel){
     SeedDifferenceReport report(Wiki);
@@ -362,9 +414,14 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
                         WikiSeed::Import(db,fresh/Wiki.filename,cancel);
                     }
                     compare(stage,prior);
-                    if(DigestFile(stage/Wiki.filename,fs::file_size(stage/Wiki.filename),MaxSeedDatabaseBytes,cancel)==
-                       DigestFile(prior/Wiki.filename,fs::file_size(prior/Wiki.filename),MaxSeedDatabaseBytes,cancel))return false;
+                    if(!LogicalChange(stage/Wiki.filename,prior/Wiki.filename,cancel)){
+                        report.RetainBaseline();
+                        return false;
+                    }
                     auto manifest=Envelope(pilot?"pilot":"replay",observations);
+                    manifest["baseline_sha256"]=ReadCandidateManifest(prior/"manifest.json").at("sha256");
+                    const auto captured=fresh/Wiki.filename;
+                    manifest["observation_database_sha256"]=DigestFile(captured,fs::file_size(captured),MaxSeedDatabaseBytes,cancel);
                     Finalize(stage,manifest,cancel);
                     report.data["candidate_sha256"]=manifest.at("sha256");
                     return true;

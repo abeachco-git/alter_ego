@@ -45,6 +45,39 @@ int main(int argc,char** argv){
         Save(empty,Json::array());
         Check(Run({"test","--refresh-replay",baseline.string(),empty.string(),unchanged.string()})==3&&
             !fs::exists(unchanged),"Unavailable scope retains verified baseline");
+        replay(payload,older-1);
+        Check(Run({"test","--refresh-replay",baseline.string(),input.string(),unchanged.string()})==3&&
+            !fs::exists(unchanged),"Stale replay cannot manufacture a new candidate from rewritten SQLite pages");
+        auto revision=[](const char* title,int id,int ns,const Json& stamp,const std::string& text){
+            return Json{{"title",title},{"pageid",id},{"ns",ns},{"revisions",Json::array({
+                {{"revid",stamp},{"slots",{{"main",{{"content",text}}}}}}})}};
+        };
+        const std::string raid=
+            "{{#switch: $set\n| 1 = [[Daily Raid Bounties#Raid Bounty: Gorseval|Raid Bounty:]] [[Spirit Vale#Gorseval the Multifarious|Gorseval]]\n}}\n"
+            "{{#switch: $set\n| 1 = [[Daily Raid Bounties#Raid Bounty: Guard|Raid Bounty:]] [[Training hall]]\n}}\n"
+            "{{#switch: $set\n| 1 = [[Daily Raid Bounties#Raid Bounty: Unknown|wrong label]] [[Another page]]\n}}\n"
+            "{{#switch: $set\n| 1 = [[Daily Raid Bounties#Raid Bounty: Twin|Raid Bounty:]] [[Training hall]]\n}}\n";
+        const auto revisionPages=Json::array({
+            revision("Template:Daily Raid Bounties",412854,10,3222810,raid),
+            revision("Template:Daily Fractal Schedule",200492,10,Json("invalid"),"invalid"),
+            revision("Template:Fractal info",276231,10,3195627,
+                "| Aetherblade = 14,45,65,92\n| 14 | 45 | 65 | 92 = Aetherblade\n"),
+            revision("Widget:Event timer/data.json",386688,274,3217039,
+                R"({"events":{"core-wb":{"segments":{"1":{"name":"Fire Elemental","chatlink":"[&BEcAAAA=]"}}}}})")
+        });
+        Save(input,Json::array({{{"scope","revisions"},{"observed_at",older},
+            {"response",{{"query",{{"pages",revisionPages}}}}}}}));
+        const auto references=root/"references";
+        Check(!Run({"test","--replay",input.string(),references.string()}),"Reference replay survives malformed neighbor");
+        const auto referenceCoverage=WikiSeed::Verify(references/"public_wiki.db");
+        Check(referenceCoverage.rotations==7&&referenceCoverage.events==1&&referenceCoverage.timers==0,
+            "Independent raid, scale and destination fields are retained without coherent coverage");
+        {
+            Cache::WikiCacheConnection qualified((references/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            auto name=qualified.Prepare("SELECT name FROM wiki_rotation_fact WHERE dataset='raid_bounties' AND row_index=0 AND slot=0");
+            Check(name.Step()&&name.Text(0)=="Gorseval","The encounter target is separate from the bounty name");
+            Check(qualified.Scalar("SELECT count(*) FROM wiki_raid_rotation")==0,"Unanchored raid data cannot become a coherent rotation");
+        }
         auto& results=payload["query"]["results"];
         auto& offer=results.begin().value()["printouts"];
         offer.erase("Has item cost");
