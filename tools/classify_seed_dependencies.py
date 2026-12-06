@@ -24,6 +24,7 @@ SEED_EXCLUSIVE_CANDIDATES = {
     'tools/anet_seed_difference.h', 'tools/seed_difference_report.h',
     'cmake/ArenaNetSeedTargets.cmake', 'cmake/WikiSeedTargets.cmake',
     'tools/wiki_seed_cli.cpp', 'tools/wiki_seed_cli.h', 'tools/wiki_seed_main.cpp', 'tools/wiki_seed_http.h', 'tests/wiki_seed_regression.cpp',
+    'tools/wiki_seed_retry.h', 'tools/wiki_seed_collection_journal.h', 'tools/wiki_vendor_partition.h',
 }
 
 # These exact host publication/reporting inputs must still run seed verification

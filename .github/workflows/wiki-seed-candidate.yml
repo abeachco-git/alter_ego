@@ -82,6 +82,22 @@ jobs:
             build/wiki-fixture/manifest.json
           if-no-files-found: error
 
+      - name: Retain exact offline host verifier for independent candidate assembly
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[wiki-e-collect-all]')
+        run: |
+          mkdir build/wiki-host-delivery
+          cp build/wiki-offline/ae_wiki_seed build/wiki-host-delivery/
+          cp LICENSE THIRD_PARTY_NOTICES.txt build/wiki-host-delivery/
+          git rev-parse HEAD > build/wiki-host-delivery/commit.txt
+          (cd build/wiki-host-delivery && sha256sum ae_wiki_seed LICENSE THIRD_PARTY_NOTICES.txt commit.txt > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[wiki-e-collect-all]')
+        with:
+          name: Wiki-Reference-E-offline-host-verifier
+          path: build/wiki-host-delivery/
+          retention-days: 30
+          if-no-files-found: error
+
   pilot:
     # The push marker permits the expressly authorized pilot on the new
     # experimental workflow before it exists on the default branch. A rerun
@@ -134,6 +150,111 @@ jobs:
           path: |
             build/pilot-evidence/
             build/wiki-pilot.diagnostics/report.json
+          if-no-files-found: error
+
+  multi-reference:
+    # Owner-approved real collection; neither reruns nor scheduled builds
+    # acquire again. All data GETs share the restricted bot session.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-collect-all]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify authenticated collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Retrieve exact retained vendor capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/multi-logs
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16006473273/zip" -o build/prior-capture.zip
+          echo '5807d949051171a72b2c1bdb1bd89a7237b099237e46263bea9750bd5ec1b115  build/prior-capture.zip' | sha256sum -c -
+          unzip -p build/prior-capture.zip vendor-partitions/observations.json > build/prior-observations.json
+          echo '2d9c071acfcc53a7ec009f2b21b1cdb84d439373db4bcf6f62cace57b48abb79  build/prior-observations.json' | sha256sum -c -
+      - name: Collect real vendor, container, collection and reference observations
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-wiki-reference build/prior-observations.json build/wiki-journal 2>&1 | tee build/multi-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          echo "$result" > build/multi-logs/collector-exit.txt
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::Collection suspended or reached a session resource limit; preserve its exact checkpoints."
+          else
+            [[ "$result" == 0 ]]
+          fi
+      - name: Independently reconstruct journal without network access
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          if [[ ! -d build/wiki-journal ]]; then exit 1; fi
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-collected
+          (cd build/wiki-collected && sha256sum -c observations.json.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-multi-capture
+          path: |
+            build/wiki-journal/
+            build/wiki-collected/
+            build/multi-logs/
+          retention-days: 30
+          if-no-files-found: error
+      - name: Qualify actual captured observations against both #433 profiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 180 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          fetch 15998193161 build/anet-archives.zip
+          fetch 15999190376 build/anet-manifests.zip
+          python3 tools/reuse_d2_seed_pair.py build/anet-archives.zip build/anet-manifests.zip build/anet-pair
+          mkdir build/wiki-qualified
+          for profile in standard full; do
+            build/wiki-http/ae_wiki_seed --replay build/wiki-collected/observations.json "build/wiki-$profile" --identity-catalog "build/anet-pair/$profile/public_anet.db" --difference-report
+            build/wiki-http/ae_wiki_seed --verify "build/wiki-$profile/public_wiki.db" "build/wiki-$profile/manifest.json"
+            cp "build/wiki-$profile/manifest.json" "build/wiki-qualified/$profile-manifest.json"
+          done
+          cmp build/wiki-standard/public_wiki.db build/wiki-full/public_wiki.db
+          python3 tools/seed_archive.py pack build/wiki-standard/public_wiki.db build/wiki-qualified/wiki-reference.zip --database-name public_wiki.db
+          mkdir build/wiki-qualified-reopen
+          unzip -q build/wiki-qualified/wiki-reference.zip -d build/wiki-qualified-reopen
+          (cd build/wiki-qualified-reopen && sha256sum -c public_wiki.db.sha256)
+          build/wiki-http/ae_wiki_seed --verify build/wiki-qualified-reopen/public_wiki.db build/wiki-qualified/standard-manifest.json
+          build/wiki-http/ae_wiki_seed --measure-import build/wiki-qualified-reopen/public_wiki.db build/wiki-qualified-import.db | tee build/wiki-qualified/import.log
+          (cd build/wiki-qualified && sha256sum wiki-reference.zip > wiki-reference.zip.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-E-qualified-observations
+          path: build/wiki-qualified/
+          retention-days: 30
           if-no-files-found: error
 
   vendor-partitions:

@@ -13,6 +13,8 @@
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
 #include "wiki_vendor_partition.h"
+#include "wiki_seed_collection_journal.h"
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -476,12 +478,385 @@ bool SameBulkPage(const Json& prior,const Json& current){
         prior.at("query").at("printrequests")==current.at("query").at("printrequests")&&
         prior.value("query-continue-offset",uint64_t{0})==current.value("query-continue-offset",uint64_t{0});
 }
+
+// A genuine collection runs independent dataset cursors through one host
+// transport. The source offset ceiling is not a per-group offer cap.
+constexpr size_t CollectionPageLimit=400;
+constexpr unsigned CollectionRequestBudget=400;
+constexpr const char* CollectionPriorDigest="2d9c071acfcc53a7ec009f2b21b1cdb84d439373db4bcf6f62cace57b48abb79";
+constexpr size_t CollectionReplayBytes=CollectionJournalBytes+ReplayBytes;
+std::string RevisionRequest(){
+    std::string titles;
+    for(const auto& spec:WikiConsumers::Sources){if(!titles.empty())titles+='|';titles+=spec.title;}
+    titles+='|';titles+=EventTitle;titles+='|';titles+=IndexTitle;titles+="|Currency";
+    return "action=query&format=json&formatversion=2&prop=revisions&rvprop=ids%7Ctimestamp%7Ccontent&rvslots=main&redirects=1&titles="+
+        WikiReference::PercentEncode(titles);
+}
+const char* CollectionProperty(const std::string& dataset){
+    if(dataset=="vendor")return "Has vendor";
+    if(dataset=="container")return "Contains item";
+    if(dataset=="collection")return "Is part of collection";
+    throw std::runtime_error("Unexpected collection dataset");
+}
+std::string CollectionQuery(const std::string& dataset,const VendorPrefixGroup& group,uint64_t offset){
+    RequireSeed(offset<=PartitionSourceMaxOffset,"Collection source offset ceiling");
+    if(dataset=="revisions"){
+        RequireSeed(group.empty()&&!offset,"Invalid reference revision scope");
+        return RevisionRequest();
+    }
+    const auto property=CollectionProperty(dataset);
+    const auto predicate=group.empty()?"[["+std::string(property)+"::+]]":
+        VendorPartitionPredicate(group,property,true);
+    if(dataset=="vendor"){
+        auto query=BulkVendorQuery(0,offset,CollectionPageLimit);
+        const auto marker=query.find("[[Has vendor::+]]");
+        RequireSeed(marker!=std::string::npos,"Missing vendor predicate");
+        query.replace(marker,std::string("[[Has vendor::+]]").size(),predicate);
+        return query;
+    }
+    const auto targeted=WikiReference::SmwQuery({dataset=="container"?D::Containers:D::Collections,
+        dataset=="container"?R::Child:R::Group,"Fixture",0});
+    const auto begin=targeted.find("]]"),end=targeted.rfind("|limit=");
+    RequireSeed(begin!=std::string::npos&&end!=std::string::npos&&end>begin+2,"Missing relationship query contract");
+    return predicate+targeted.substr(begin+2,end-begin-2)+"|limit="+std::to_string(CollectionPageLimit)+
+        "|offset="+std::to_string(offset);
+}
+std::string CollectionScopeKey(const std::string& dataset,const VendorPrefixGroup& group){
+    return dataset+":"+Json(group).dump();
+}
+struct CollectionTask {
+    std::string dataset;
+    VendorPrefixGroup group;
+    uint64_t offset=0;
+    Json previous; // exact historical page used only for a diagnostic boundary
+    bool Boundary() const{return !previous.is_null();}
+    size_t Limit() const{return Boundary()?PartitionTraversal::RecordLimit(previous):dataset=="revisions"?0:CollectionPageLimit;}
+    std::string Query() const{return Boundary()?previous.at("request_query").get<std::string>():
+        CollectionQuery(dataset,group,offset);}
+    std::string Key() const{return CollectionScopeKey(dataset,group);}
+    Json Fields() const{
+        return {{"dataset",dataset},{"prefixes",group},{"offset",offset},{"page_limit",Limit()},
+            {"boundary",Boundary()},{"request_query",Query()}};
+    }
+    std::string WireQuery() const{return dataset=="revisions"?Query():"action=ask&format=json&query="+WikiReference::PercentEncode(Query());}
+};
+// Split only on supported literal prefixes. A parent remains explicitly
+// source-limited: names ending at the prefix or using other punctuation or
+// non-ASCII characters are not inferred absent by traversing its children.
+std::vector<VendorPrefixGroup> RefineCollectionGroup(const VendorPrefixGroup& group){
+    std::vector<VendorPrefixGroup> out;
+    if(group.size()>1){for(const auto& prefix:group)out.push_back({prefix});return out;}
+    const auto prefix=group.empty()?std::string{}:group.front();
+    if(prefix.size()>=4)return out;
+    constexpr std::string_view alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\" '-.()";
+    VendorPrefixGroup batch;
+    for(const char c:alphabet){
+        batch.push_back(prefix+c);
+        if(batch.size()==10){out.push_back(std::move(batch));batch.clear();}
+    }
+    if(!batch.empty())out.push_back(std::move(batch));
+    return out;
+}
+std::vector<std::string> CollectionNames(const Json& row,const char* property){
+    std::vector<std::string> out;
+    try{
+        const auto& values=row.at("printouts").at(property);
+        if(!values.is_array())return out;
+        for(const auto& value:values)
+            if(value.is_object()&&value.contains("fulltext")&&value.at("fulltext").is_string()){
+                const auto name=value.at("fulltext").get<std::string>();
+                if(RefreshEngine::ValidExactText(name)&&std::find(out.begin(),out.end(),name)==out.end())out.push_back(name);
+            }
+    }catch(const std::exception&){/* retain independently anchored neighboring rows */}
+    return out;
+}
+struct CollectionTraversal {
+    std::deque<CollectionTask> pending;
+    std::map<std::string,std::set<std::string>> seen;
+    std::map<std::string,std::set<std::string>> unique;
+    Json states=Json::object();
+    size_t accepted=0,boundaries=0,gaps=0,refinements=0;
+    explicit CollectionTraversal(const Json& prior){
+        // Only exact legacy scope cursors are reusable. The global A-heavy
+        // capture remains evidence, not an asserted complete A traversal.
+        PartitionTraversal historical;
+        std::map<std::string,Json> last;
+        for(const auto& record:prior){
+            if(record.at("scope")!="vendor-partition-page")continue;
+            historical.ConfigureReplay(record);
+            const auto& body=record.at("response").get_ref<const std::string&>();
+            RequireSeed(body.size()<=2*1024*1024&&Digest(body)==record.at("source_sha256"),"Historical partition body mismatch");
+            const auto root=Untrusted::Parse(body,Untrusted::Wiki);
+            const auto group=record.at("prefixes").get<VendorPrefixGroup>();
+            const auto key=CollectionScopeKey("vendor",group);
+            historical.Admit(record,root);
+            for(const auto& row:root.at("query").at("results").items()){
+                seen[key].insert(row.key());unique["vendor"].insert(row.key());
+            }
+            last[key]=record;
+        }
+        pending.push_back({"revisions",{},0,{}});
+        pending.push_back({"container",{},0,{}});
+        pending.push_back({"collection",{},0,{}});
+        auto enqueue=[&](const VendorPrefixGroup& group){
+            const auto key=CollectionScopeKey("vendor",group);
+            const auto it=last.find(key);
+            if(it==last.end()){pending.push_back({"vendor",group,0,{}});return;}
+            const auto& record=it->second;
+            const auto root=Untrusted::Parse(record.at("response").get_ref<const std::string&>(),Untrusted::Wiki);
+            const auto next=BulkContinuation(root,record.at("offset").get<uint64_t>(),PartitionTraversal::RecordLimit(record));
+            if(next&&*next<=PartitionSourceMaxOffset)
+                pending.push_back({"vendor",group,record.at("offset").get<uint64_t>(),record});
+            else{
+                states[key]={{"state",next?"source_limited":"terminal_historical"},{"keys",seen[key].size()}};
+                if(next)Split({"vendor",group,0,{}});
+            }
+            last.erase(it);
+        };
+        for(const auto& group:VendorPartitionPlan())
+            if(group.front().size()==1)enqueue(group);
+        enqueue({"A"});
+        // Older supported plans used two-letter A groups. Their offers remain
+        // replayable, but the new single A traversal cannot inherit their offsets.
+    }
+    bool Done() const{return pending.empty();}
+    const CollectionTask& Next() const{
+        RequireSeed(!Done(),"No pending Wiki collection task");
+        return pending.front();
+    }
+    void Split(const CollectionTask& task){
+        if(task.dataset=="revisions")return;
+        const auto groups=RefineCollectionGroup(task.group);
+        if(!groups.empty())++refinements;
+        for(const auto& group:groups)pending.push_back({task.dataset,group,0,{}});
+    }
+    void Match(const Json& record,const CollectionTask& task) const{
+        RequireSeed(record.is_object()&&record.at("dataset")==task.dataset&&record.at("prefixes")==Json(task.group)&&
+            record.at("offset").is_number_unsigned()&&record.at("offset")==task.offset&&
+            record.at("page_limit")==task.Limit()&&record.at("boundary")==task.Boundary()&&
+            record.at("request_query")==task.Query(),"Unapproved Wiki collection cursor");
+        const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
+        const auto& body=record.at("response").get_ref<const std::string&>();
+        RequireSeed(stamp>0&&stamp<=WikiSeed::Now()+300&&body.size()<=2*1024*1024&&
+            HexDigest(record.at("source_sha256"))&&Digest(body)==record.at("source_sha256"),"Invalid Wiki collection evidence");
+    }
+    void Admit(const Json& record){
+        const auto task=Next();
+        Match(record,task);
+        const auto key=task.Key();
+        if(record.at("scope")=="wiki-collection-gap"){
+            RequireSeed(record.at("reason")=="source_contract_rejected","Invalid collection gap");
+            pending.pop_front();++gaps;
+            states[key]={{"state","source_rejected"},{"offset",task.offset},{"keys",seen[key].size()}};
+            // If disjunction failed, individual literal prefixes can still
+            // supply independently qualified coverage, without retrying it.
+            if(!task.Boundary()&&task.group.size()>1)Split(task);
+            return;
+        }
+        RequireSeed(record.at("scope")=="wiki-collection-page","Unexpected collection observation");
+        const auto root=Untrusted::Parse(record.at("response").get_ref<const std::string&>(),Untrusted::Wiki);
+        if(task.dataset=="revisions"){
+            RequireSeed(root.is_object()&&!root.contains("error")&&!root.contains("errors")&&
+                !root.contains("warnings")&&!root.contains("continue"),"Unqualified revision envelope");
+            const auto& pages=root.at("query").at("pages");
+            RequireSeed(pages.is_array()&&pages.size()<=8,"Invalid reference revision batch");
+            pending.pop_front();++accepted;
+            states[key]={{"state","observed"},{"pages",pages.size()}};
+            return;
+        }
+        const auto next=BulkContinuation(root,task.offset,task.Limit());
+        if(task.Boundary()){
+            const auto old=Untrusted::Parse(task.previous.at("response").get_ref<const std::string&>(),Untrusted::Wiki);
+            RequireSeed(next&&*next<=PartitionSourceMaxOffset&&SameBulkPage(old,root),"Changed historical collection boundary");
+            pending.pop_front();++boundaries;
+            pending.push_back({task.dataset,task.group,*next,{}});
+            states[key]={{"state","boundary_verified"},{"offset",*next},{"keys",seen[key].size()}};
+            return;
+        }
+        const auto& rows=root.at("query").at("results");
+        const auto property=CollectionProperty(task.dataset);
+        std::set<std::string> additions;
+        for(const auto& [sourceKey,row]:rows.items()){
+            const auto names=CollectionNames(row,property);
+            if(task.dataset=="vendor"){
+                // Same exact vendor source-key anchoring as the original
+                // validator. Unknown/malformed neighboring records remain
+                // available in other independent scopes, never guessed.
+                const auto marker=sourceKey.rfind("#vendor");
+                RequireSeed(names.size()==1&&marker!=std::string::npos&&
+                    sourceKey.substr(0,marker)==names.front(),"Unanchored vendor collection row");
+            }
+            if(!task.group.empty()&&!names.empty())
+                RequireSeed(std::any_of(names.begin(),names.end(),[&](const auto& name){
+                    return MatchesVendorPrefixGroup(name,task.group);
+                }),"Collection prefix predicate mismatch");
+            RequireSeed(!seen[key].count(sourceKey)&&additions.insert(sourceKey).second,"Overlapping collection continuation");
+        }
+        // Mutate the cursor only after the complete source envelope was checked.
+        seen[key].insert(additions.begin(),additions.end());
+        unique[task.dataset].insert(additions.begin(),additions.end());
+        pending.pop_front();++accepted;
+        if(next&&*next<=PartitionSourceMaxOffset){
+            pending.push_back({task.dataset,task.group,*next,{}});
+            states[key]={{"state","pending"},{"offset",*next},{"keys",seen[key].size()}};
+        }else{
+            states[key]={{"state",next?"source_limited":"terminal"},{"keys",seen[key].size()}};
+            if(next){states[key]["next_source_offset"]=*next;Split(task);}
+        }
+    }
+    Json Metrics() const{
+        Json counts=Json::object(),todo=Json::array();
+        for(const auto& [name,keys]:unique)counts[name]=keys.size();
+        for(const auto& task:pending)todo.push_back({{"dataset",task.dataset},{"prefixes",task.group},
+            {"offset",task.offset},{"boundary",task.Boundary()}});
+        return {{"accepted_pages",accepted},{"diagnostic_boundaries",boundaries},{"source_gaps",gaps},
+            {"refined_scopes",refinements},{"raw_keys_by_dataset",counts},{"scope_states",states},
+            {"pending",todo},{"plan_traversed",Done()},{"prefix_namespace_exhaustive",false},
+            {"authoritative_absence",false},{"page_limit",CollectionPageLimit},{"source_max_offset",PartitionSourceMaxOffset}};
+    }
+};
+bool IsCollectionRecord(const Json& record){
+    const auto scope=record.value("scope",std::string{});
+    return scope=="wiki-collection-page"||scope=="wiki-collection-gap";
+}
+// Preserve qualified non-vendor facts through the same targeted interpreter,
+// not an independent bulk normalization path. One source row may belong to
+// several collection groups; those memberships are separate relations.
+Json ReplayCollectionRelations(Database::Connection& db,const std::vector<const Json*>& records,
+        const std::string& dataset,const fs::path& catalog,const SeedCancellation& cancel){
+    using namespace WikiReference;
+    using E=EntityType;
+    using Key=std::pair<std::string,std::string>;
+    struct Entry {std::string fingerprint;std::vector<Relationship> relationships;};
+    std::map<Key,Entry> accepted;
+    std::set<Key> conflicts;
+    size_t raw=0,rejected=0,repeated=0,pages=0;
+    const auto kind=dataset=="container"?D::Containers:D::Collections;
+    const auto role=dataset=="container"?R::Child:R::Group;
+    const auto property=CollectionProperty(dataset);
+    for(const auto* record:records){
+        cancel.Checkpoint();
+        if(record->at("dataset")!=dataset||record->at("scope")!="wiki-collection-page"||record->at("boundary")==true)continue;
+        ++pages;
+        const auto root=Untrusted::Parse(record->at("response").get_ref<const std::string&>(),Untrusted::Wiki);
+        const auto offset=record->at("offset").get<uint64_t>();
+        const auto stamp=record->at("observed_at").get<int64_t>();
+        const auto& query=root.at("query");const auto& print=query.at("printrequests");
+        const auto& rows=query.at("results");raw+=rows.size();
+        std::map<std::string,Json> groups;
+        for(const auto& [key,row]:rows.items()){
+            const auto names=CollectionNames(row,property);
+            if(names.empty()||(dataset=="container"&&names.size()!=1)){++rejected;continue;}
+            const auto fingerprint=Digest(print.dump()+row.dump());
+            for(const auto& name:names){
+                if(!SafeSmwPage(name)){++rejected;continue;}
+                const Key identity{name,key};
+                if(conflicts.count(identity))continue;
+                const auto prior=accepted.find(identity);
+                if(prior!=accepted.end()){
+                    if(prior->second.fingerprint==fingerprint)++repeated;
+                    else{accepted.erase(prior);conflicts.insert(identity);}
+                    continue;
+                }
+                accepted.emplace(identity,Entry{fingerprint,{}});
+                groups[name][key]=row;
+            }
+        }
+        for(const auto& [name,group]:groups){
+            cancel.Checkpoint();
+            Json projection={{"query",{{"printrequests",print},{"results",group},{"meta",query.at("meta")}}}};
+            if(root.contains("query-continue-offset"))projection["query-continue-offset"]=root.at("query-continue-offset");
+            auto parsed=ParseSmw(projection.dump(),{kind,role,name,offset},stamp);
+            rejected+=parsed.rejected;
+            for(auto& row:parsed.relationships){
+                row.facts.erase(std::remove_if(row.facts.begin(),row.facts.end(),
+                    [](const auto& f){return f.field==Field::Notes||f.field==Field::Condition;}),row.facts.end());
+                const auto found=accepted.find({name,row.sourceKey});
+                if(found!=accepted.end())found->second.relationships.push_back(std::move(row));
+            }
+        }
+    }
+    // Exact typed catalogue corroboration; never turn a similar page name
+    // or a chained independent ID array into an active numeric association.
+    using PageKey=std::pair<int,std::string>;
+    std::map<PageKey,std::set<uint32_t>> candidates;
+    for(const auto& entry:accepted)for(const auto& row:entry.second.relationships)
+        for(const auto* id:{&row.subject,&row.object})if(id->type==E::Item||id->type==E::Skin){
+            auto& ids=candidates[{static_cast<int>(id->type),id->page}];
+            if(id->id)ids.insert(*id->id);
+            ids.insert(id->candidates.begin(),id->candidates.end());
+        }
+    std::set<std::tuple<int,std::string,uint32_t>> confirmed;
+    std::string catalogDigest;
+    if(!catalog.empty()&&!candidates.empty()){
+        try{
+            RequireSeed(RegularSeedFile(catalog,MaxSeedDatabaseBytes),"Unavailable relationship identity catalogue");
+            const auto bytes=fs::file_size(catalog);
+            const auto digest=DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel);
+            VerifyStandaloneCandidate(catalog,cancel);
+            {
+                Database::Connection anet(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
+                anet.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+                Database::Transaction read(anet,Database::Transaction::Mode::Read);
+                auto items=anet.Prepare("SELECT name FROM reference_items WHERE id=? AND complete=1");
+                auto skins=anet.Prepare("SELECT name FROM skins WHERE id=? AND common_verified_at>0 AND catalog=1");
+                for(const auto& [page,ids]:candidates){
+                    cancel.Checkpoint();
+                    if(ids.size()!=1)continue;
+                    auto& query=page.first==static_cast<int>(E::Item)?items:skins;
+                    const auto id=*ids.begin();query.Bind(1,id);
+                    if(query.Step()&&query.Text(0)==page.second)confirmed.emplace(page.first,page.second,id);
+                    query.Reset();
+                }
+                read.Commit();
+            }
+            RequireStandaloneSeedFile(catalog);
+            RequireSeed(DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Relationship identity catalogue changed");
+            catalogDigest=digest;
+        }catch(const std::exception& error){
+            cancel.Checkpoint();confirmed.clear();
+            std::cerr<<"Collection identity catalogue unavailable: "<<error.what()<<"\n";
+        }
+    }
+    size_t merged=0,qualified=0,typed=0;
+    Observation observation;
+    auto flush=[&]{
+        if(observation.relationships.empty())return;
+        int64_t stamp=0;for(const auto& row:observation.relationships)stamp=std::max(stamp,row.observed);
+        const auto result=Merge(db,observation,stamp,Origin::Seed);
+        merged+=result.merged+result.retained;
+        observation.relationships.clear();
+    };
+    for(auto& [key,entry]:accepted){
+        cancel.Checkpoint();
+        if(observation.scope.page!=key.first){
+            flush();observation.scope={kind,role,key.first,0};
+            observation.qualification=Qualification::Partial;
+        }
+        for(auto& row:entry.relationships){
+            for(auto* id:{&row.subject,&row.object})if(id->id){
+                if(confirmed.count({static_cast<int>(id->type),id->page,*id->id}))++typed;
+                else{
+                    id->candidates={*id->id};id->candidateAt=id->observed;id->candidateSource=id->associationSource;
+                    id->id.reset();id->association=Association::Unresolved;id->associationSource.clear();
+                }
+            }
+            observation.relationships.push_back(std::move(row));++qualified;
+            if(observation.relationships.size()>=256)flush();
+        }
+    }
+    flush();
+    return {{"state",merged?"partial":"unavailable"},{"observed",merged},{"pages",pages},{"raw_rows",raw},
+        {"qualified",qualified},{"typed_endpoints",typed},{"rejected_rows",rejected},{"repeated_rows",repeated},
+        {"conflicting_keys",conflicts.size()},{"catalog_sha256",catalogDigest}};
+}
+
 Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
         const fs::path& catalog,const SeedCancellation& cancel,bool expansion=false,bool resumed=false){
     using namespace WikiReference;
     struct Parsed {Relationship row;std::string fingerprint;};
     std::map<std::string,Parsed> accepted;
-    std::set<std::string> conflicts,globalKeys;
+    std::set<std::string> conflicts,globalKeys,collectionKeys;
     Json first,lastGlobal,report={{"state","unavailable"},{"observed",0},{"pages",Json::array()}};
     std::optional<uint64_t> next;
     PartitionTraversal partitions;
@@ -497,16 +872,18 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
             RequireSeed(record.at("offset").is_number_unsigned(),"Invalid bulk offset");
             const auto offset=record.at("offset").get<uint64_t>();
             const auto ceiling=resumed?ExpandedPages:ExpansionPages;
-            if(index!=6)RequireSeed((index==5?resumed&&next&&*next==50*ExpansionPages&&offset==50*(ExpansionPages-1):
+            if(index<6)RequireSeed((index==5?resumed&&next&&*next==50*ExpansionPages&&offset==50*(ExpansionPages-1):
                 index==1?next&&offset==*next:offset==0)&&
                 offset<=(expansion?50*(ceiling-1):50)&&
                 record.at("request_query")==BulkVendorQuery(index,offset),"Unapproved bulk query or continuation");
-            else{
+            else if(index==6){
                 partitions.ConfigureReplay(record);
                 RequireSeed(!partitions.Done()&&record.at("prefixes")==Json(partitions.Group())&&
                     offset==partitions.offset&&record.at("request_query")==partitions.Query(),
                     "Unapproved vendor partition query");
-            }
+            }else RequireSeed(index==7&&record.at("scope")=="wiki-collection-page"&&
+                record.at("dataset")=="vendor"&&record.at("boundary")==false,
+                "Unexpected validated vendor collection record");
             page["offset"]=offset;
             if(record.at("response").is_null()){report["pages"].push_back(page);if(expansion)break;continue;}
             const auto& body=record.at("response").get_ref<const std::string&>();
@@ -515,14 +892,16 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
             page["sha256"]=record.at("source_sha256");
             page["observed_at"]=stamp;
             const auto root=Untrusted::Parse(body,Untrusted::Wiki);
-            const auto continuation=index==6?partitions.Admit(record,root):BulkContinuation(root,offset);
-            if(index==6){page["prefixes"]=record.at("prefixes");page["page_limit"]=partitions.pageLimit;}
+            const auto continuation=index==6?partitions.Admit(record,root):
+                BulkContinuation(root,offset,index==7?CollectionPageLimit:50);
+            if(index==6||index==7){page["prefixes"]=record.at("prefixes");page["page_limit"]=record.value("page_limit",size_t{50});}
             const auto& query=root.at("query");
             const auto& print=query.at("printrequests");
             const auto& rows=query.at("results");
             const auto& meta=query.at("meta");
             page["rows"]=rows.size();page["continuation"]=continuation.value_or(0);
             rawRows+=rows.size();
+            if(index==7)for(const auto& row:rows.items())collectionKeys.insert(row.key());
             if(index==5){
                 const bool match=SameBulkPage(lastGlobal,root);
                 report["resume_boundary_stable"]=match;
@@ -611,6 +990,12 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
         report["partition_capture"]=partitions.Metrics();
         report["partition_capture"]["combined_unique_raw_keys"]=combined.size();
         report["partition_capture"]["overlap_with_global"]=globalKeys.size()+partitions.keys.size()-combined.size();
+    }
+    if(!collectionKeys.empty()){
+        auto combined=globalKeys;combined.insert(partitions.keys.begin(),partitions.keys.end());
+        combined.insert(collectionKeys.begin(),collectionKeys.end());
+        report["collection_unique_raw_keys"]=collectionKeys.size();
+        report["combined_unique_raw_keys"]=combined.size();
     }
     // Numeric source candidates are not active joins until independently
     // corroborated against a verified local split-owner ArenaNet catalogue.
@@ -893,15 +1278,24 @@ struct Acquisition {
         const bool partitioned=std::any_of(records.begin(),records.end(),[](const auto& record){
             return record.is_object()&&record.value("scope",std::string{})=="vendor-partition-page";
         });
-        const bool expansion=partitioned||std::any_of(records.begin(),records.end(),[](const auto& record){
+        const bool collection=std::any_of(records.begin(),records.end(),[](const auto& record){
+            return record.is_object()&&IsCollectionRecord(record);
+        });
+        const bool expansion=collection||partitioned||std::any_of(records.begin(),records.end(),[](const auto& record){
             return record.is_object()&&record.value("scope",std::string{})=="vendor-expansion-page";
         });
         if(expansion){
             const bool resumed=std::any_of(records.begin(),records.end(),[](const auto& record){
                 return record.is_object()&&record.value("scope",std::string{})=="vendor-expansion-boundary";
             });
-            RequireSeed(records.size()<=(partitioned?ExpansionRequests+3+PartitionCaptureRequests:
+            RequireSeed(records.size()<=(collection?ExpansionRequests+3+PartitionCaptureRequests+CollectionJournalRecords:
+                partitioned?ExpansionRequests+3+PartitionCaptureRequests:
                 resumed?ExpandedPages+3:ExpansionRequests+1),"Invalid expanded vendor observation count");
+            std::optional<CollectionTraversal> collectionState;
+            if(collection)collectionState.emplace(records);
+            std::vector<const Json*> collectionRecords;
+            const Json* collectionRevisions=nullptr;
+            bool collectionStarted=false;
             BulkRecords bulk;
             size_t pages=0,partitionPages=0;
             bool repeated=false,boundary=false;
@@ -911,6 +1305,20 @@ struct Acquisition {
                 const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
                 RequireSeed(stamp>0&&stamp<=WikiSeed::Now()+300,"Invalid Wiki observation timestamp");
                 const auto key=record.at("scope").get<std::string>();
+                if(IsCollectionRecord(record)){
+                    RequireSeed(bool(collectionState),"Missing collection traversal");
+                    collectionStarted=true;
+                    collectionState->Admit(record);
+                    collectionRecords.push_back(&record);
+                    if(key=="wiki-collection-page"&&record.at("boundary")==false){
+                        if(record.at("dataset")=="vendor")bulk.emplace_back(7,&record);
+                        else if(record.at("dataset")=="revisions"){
+                            RequireSeed(!collectionRevisions,"Repeated collection revision batch");collectionRevisions=&record;
+                        }
+                    }
+                    continue;
+                }
+                RequireSeed(!collectionStarted,"Historical records after collection journal");
                 if(key=="revisions"){
                     RequireSeed(!revisions,"Repeated expanded vendor reference batch");
                     revisions=&record;
@@ -933,7 +1341,7 @@ struct Acquisition {
                     bulk.emplace_back(6,&record);
                 }else throw std::runtime_error("Unexpected scope in expanded vendor replay");
             }
-            RequireSeed(pages>0||partitionPages>0,"Missing expanded vendor pages");
+            RequireSeed(pages>0||partitionPages>0||collection,"Missing expanded vendor pages");
             if(revisions&&!revisions->at("response").is_null()){
                 const auto body=revisions->at("response").dump();
                 RequireSeed(body.size()<=2*1024*1024,"Wiki replay page too large");
@@ -941,7 +1349,19 @@ struct Acquisition {
                 catch(const Database::Error&){throw;}
                 catch(const std::exception& error){std::cerr<<"Wiki revision batch rejected: "<<error.what()<<"\n";}
             }
-            evidence["vendor_bulk"]=ReplayBulkVendors(db,bulk,catalog,cancel,true,resumed);
+            if(collectionRevisions){
+                referenceBatch=false;
+                try{Revisions(db,collectionRevisions->at("response").get_ref<const std::string&>(),
+                    WikiConsumers::Positive(collectionRevisions->at("observed_at")));}
+                catch(const Database::Error&){throw;}
+                catch(const std::exception& error){std::cerr<<"Collection revision batch rejected: "<<error.what()<<"\n";}
+            }
+            if(!bulk.empty())evidence["vendor_bulk"]=ReplayBulkVendors(db,bulk,catalog,cancel,true,resumed);
+            if(collectionState){
+                evidence["collection_capture"]=collectionState->Metrics();
+                evidence["container_bulk"]=ReplayCollectionRelations(db,collectionRecords,"container",catalog,cancel);
+                evidence["collection_bulk"]=ReplayCollectionRelations(db,collectionRecords,"collection",catalog,cancel);
+            }
             QualifyLocal(db,catalog,cancel);
             return;
         }
@@ -1023,7 +1443,107 @@ struct Acquisition {
         QualifyLocal(db,catalog,cancel,reserved,reviewed);
     }
 };
+Json ReadCollectionPrior(const fs::path& prior){
+    const auto bytes=ReadCollectionFile(prior,ReplayBytes);
+    RequireSeed(Digest(bytes)==CollectionPriorDigest,"Expected independently verified #61 capture");
+    auto records=Untrusted::Parse(bytes,{ReplayBytes,3500000,Untrusted::Wiki.stringBytes,50});
+    RequireSeed(records.is_array()&&records.size()==142,"Invalid retained #61 record count");
+    return records;
+}
+void RestoreCollection(CollectionTraversal& traversal,const CollectionJournal& journal,Json& records,Json& lastStop,
+        const SeedCancellation& cancel){
+    for(const auto& record:journal.Records()){
+        cancel.Checkpoint();
+        if(record.at("scope")=="wiki-collection-stop"){
+            const auto observed=WikiConsumers::Positive(record.at("observed_at"));
+            RequireSeed(observed>0&&observed<=WikiSeed::Now()+300&&record.at("not_before").is_number_integer()&&
+                record.at("not_before").get<int64_t>()>=observed&&record.at("reason")=="transport_or_http",
+                "Invalid collection stop record");
+            const auto fields=traversal.Next().Fields();
+            for(const auto& field:fields.items())
+                RequireSeed(record.at(field.key())==field.value(),"Suspension cursor mismatch");
+            lastStop=record;continue;
+        }
+        traversal.Admit(record);
+        lastStop=Json();
+        records.push_back(record);
+    }
+}
+void AssembleCollection(const fs::path& prior,const fs::path& path,const fs::path& output,const SeedCancellation& cancel){
+    auto records=ReadCollectionPrior(prior);
+    CollectionTraversal traversal(records);
+    CollectionJournal journal(path,CollectionPriorDigest,false,cancel);
+    Json lastStop;
+    RestoreCollection(traversal,journal,records,lastStop,cancel);
+    StageSeedOutputIfChanged(output,[&](const auto& stage){
+        const auto bytes=records.dump();
+        RequireSeed(bytes.size()<=CollectionReplayBytes,"Wiki collection replay resource limit");
+        WriteCollectionFile(stage/"observations.json",bytes);
+        WriteCollectionFile(stage/"observations.json.sha256",Digest(bytes)+"  observations.json\n");
+        auto report=traversal.Metrics();report["last_stop"]=lastStop;
+        WriteCollectionFile(stage/"capture.json",report.dump(2));
+        std::cout<<report.dump()<<"\n";
+        return true;
+    },cancel);
+}
 #ifdef AE_SEED_LIVE_HTTP
+int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,const SeedCancellation& cancel){
+    auto records=ReadCollectionPrior(prior);
+    CollectionTraversal traversal(records);
+    RequireSeed(resume||(!fs::exists(path)&&!fs::is_symlink(path)),
+        "Existing Wiki collection journal requires explicit resumption");
+    CollectionJournal journal(path,CollectionPriorDigest,!resume,cancel);
+    Json lastStop;
+    RestoreCollection(traversal,journal,records,lastStop,cancel);
+    // A later invocation is an explicit operator resumption, not an automatic
+    // retry. No resumption before a server-provided deadline.
+    if(!lastStop.is_null()){
+        RequireSeed(resume,"Suspended Wiki collection requires explicit authorized resumption");
+        RequireSeed(WikiSeed::Now()>=lastStop.at("not_before").get<int64_t>(),"Server cooldown has not expired");
+    }
+    if(traversal.Done())return 0;
+    PilotHttp http(cancel,CollectionRequestBudget,true);
+    http.AuthenticateFromEnvironment(true);
+    while(!traversal.Done()&&http.BudgetRemaining()){
+        cancel.Checkpoint();
+        // Keep room for any bounded individual record before issuing a request.
+        if(!journal.CanAppend(CollectionRecordBytes))break;
+        const auto task=traversal.Next();
+        auto response=http(task.WireQuery());
+        if(response.stop||response.status!=200){
+            const auto delay=response.retryAfter.value_or(0);
+            const auto now=WikiSeed::Now();
+            const auto max=static_cast<uint64_t>(std::numeric_limits<int64_t>::max()-now);
+            Json stop=task.Fields();
+            stop["scope"]="wiki-collection-stop";stop["observed_at"]=now;
+            stop["http_status"]=response.status;stop["not_before"]=now+static_cast<int64_t>(std::min(delay,max));
+            stop["retry_after"]=delay;stop["reason"]="transport_or_http";
+            journal.Append(std::move(stop),cancel);
+            std::cerr<<"Wiki collection suspended at "<<task.Key()<<" offset "<<task.offset<<"\n";
+            return 3;
+        }
+        Json record=task.Fields();
+        record["scope"]="wiki-collection-page";record["observed_at"]=response.observed;
+        record["source_sha256"]=Digest(response.body);record["response"]=std::move(response.body);
+        bool accepted=false;
+        try{traversal.Admit(record);accepted=true;}
+        catch(const std::bad_alloc&){throw;}
+        catch(const std::exception& error){
+            cancel.Checkpoint();
+            std::cerr<<"Wiki collection scope rejected "<<task.Key()<<" offset "<<task.offset<<" ("<<error.what()<<")\n";
+            record["scope"]="wiki-collection-gap";record["reason"]="source_contract_rejected";
+            traversal.Admit(record);
+        }
+        journal.Append(std::move(record),cancel);
+        if(accepted)http.AcceptedPage();
+        std::cerr<<"Wiki collection checkpoint "<<task.Key()<<" offset "<<task.offset
+            <<" accepted "<<accepted<<"; requests "<<http.DataRequests()<<"\n";
+    }
+    const auto report=traversal.Metrics();
+    std::cout<<report.dump()<<"\n";
+    return traversal.Done()?0:3;
+}
+
 // One explicitly approved collection, no retries, no targeted/dependent requests.
 // Raw evidence stays host-side and uses the same replay admission contract.
 int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel,const fs::path& prefix={}){
@@ -1344,10 +1864,7 @@ void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellat
         std::cerr<<"Wiki pilot request "<<metric.dump()<<"\n";
         return result;
     };
-    std::string titles;
-    for(const auto& spec:WikiConsumers::Sources){if(!titles.empty())titles+='|';titles+=spec.title;}
-    titles+='|';titles+=EventTitle;titles+='|';titles+=IndexTitle;titles+="|Currency";
-    auto response=request("revisions","action=query&format=json&formatversion=2&prop=revisions&rvprop=ids%7Ctimestamp%7Ccontent&rvslots=main&redirects=1&titles="+WikiReference::PercentEncode(titles));
+    auto response=request("revisions",RevisionRequest());
     if(response.status==200&&!response.stop)try{acquisition.Revisions(db,response.body,response.observed);}
     catch(const std::exception& e){std::cerr<<"Wiki revisions unavailable: "<<e.what()<<"\n";}
     bool stop=response.stop;
@@ -1485,16 +2002,20 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
             else
 #endif
             {
-                constexpr size_t limit=ReplayBytes;
+                constexpr size_t limit=CollectionReplayBytes;
                 RequireSeed(RegularSeedFile(replay,limit),"Invalid Wiki replay file");
                 std::string bytes(static_cast<size_t>(fs::file_size(replay)),'\0');
                 std::ifstream input(replay,std::ios::binary);
                 RequireSeed(bool(input.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&
                     input.peek()==std::char_traits<char>::eof(),"Cannot read Wiki replay");
                 auto records=Untrusted::Parse(bytes,{limit,3500000,Untrusted::Wiki.stringBytes,50});
-                if(bytes.size()>InitialReplayBytes)
+                if(bytes.size()>ReplayBytes)
                     RequireSeed(records.is_array()&&std::any_of(records.begin(),records.end(),[](const auto& r){
-                        return r.is_object()&&(r.value("scope",std::string{})=="vendor-expansion-boundary"||
+                        return r.is_object()&&IsCollectionRecord(r);
+                    }),"Large replay requires collection journal evidence");
+                else if(bytes.size()>InitialReplayBytes)
+                    RequireSeed(records.is_array()&&std::any_of(records.begin(),records.end(),[](const auto& r){
+                        return r.is_object()&&(IsCollectionRecord(r)||r.value("scope",std::string{})=="vendor-expansion-boundary"||
                             r.value("scope",std::string{})=="vendor-partition-page");
                     }),"Large replay requires expanded vendor evidence");
                 acquisition.Replay(db,records,cancel,catalog);
@@ -1610,6 +2131,9 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
         if(argc>=5&&std::string_view(argv[argc-2])=="--identity-catalog"){
             catalog=fs::u8path(argv[argc-1]);argc-=2;
         }
+        if(argc==5&&std::string_view(argv[1])=="--assemble-wiki-reference"){
+            AssembleCollection(argv[2],argv[3],argv[4],cancel);return 0;
+        }
         if(argc==4&&std::string_view(argv[1])=="--replay")
             return Generate(argv[3],{},argv[2],false,differences,cancel,false,catalog);
         if(argc==5&&std::string_view(argv[1])=="--refresh-replay")
@@ -1618,6 +2142,9 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
 
 #ifdef AE_SEED_LIVE_HTTP
+        if(argc==4&&(std::string_view(argv[1])=="--capture-wiki-reference"||std::string_view(argv[1])=="--resume-wiki-reference")&&
+                !differences&&catalog.empty())
+            return CaptureCollection(argv[2],argv[3],std::string_view(argv[1])=="--resume-wiki-reference",cancel);
         if(argc==4&&std::string_view(argv[1])=="--capture-vendor-partitions"&&!differences&&catalog.empty())
             return CaptureVendorPartitions(argv[2],argv[3],cancel);
         if(argc==3&&std::string_view(argv[1])=="--capture-vendor-partition-pilot"&&!differences&&catalog.empty())
@@ -1633,6 +2160,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
 #endif
         throw std::runtime_error("Expected --replay INPUT OUTPUT, --refresh-replay BASELINE INPUT OUTPUT, "
             "optional replay --identity-catalog DATABASE, --verify DATABASE MANIFEST, "
+            "--assemble-wiki-reference PRIOR JOURNAL OUTPUT, HTTP-only --capture-wiki-reference PRIOR JOURNAL "
+            "or explicitly authorized --resume-wiki-reference PRIOR JOURNAL, "
             "--measure-import DATABASE TARGET, or HTTP-only --approved-pilot OUTPUT / --capture-vendor-expansion OUTPUT / --resume-vendor-expansion PRIOR OUTPUT");
     }catch(const std::exception& e){
         std::cerr<<"Wiki seed: "<<e.what()<<"\n";

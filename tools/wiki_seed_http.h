@@ -4,6 +4,10 @@
 #include "../src/WikiReferenceQuery.h"
 #include "../src/UntrustedInput.h"
 #include <cstdlib>
+#include <charconv>
+#include <ctime>
+#include <iostream>
+#include "wiki_seed_retry.h"
 #include <curl/curl.h>
 #include <thread>
 namespace AlterEgo::WikiSeedHost {
@@ -12,29 +16,51 @@ struct Response {
     std::string body;
     int64_t observed=0,milliseconds=0;
     long status=0;
-    bool stop=false;
+    bool stop=false,hardFailure=false,transportTransient=false,retryHeaderPresent=false;
+    std::optional<uint64_t> retryAfter;
 };
 class PilotHttp {
     PublicSeed::SeedCancellation cancel_;
     CURL* handle_=nullptr;
     unsigned used_=0, budget_=9, authUsed_=0;
-    bool authenticated_=false;
+    bool authenticated_=false,resilient_=false;
+    unsigned consecutiveFailures_=0;
+    bool suspended_=false;
     std::chrono::steady_clock::time_point next_;
     static size_t Write(char* data,size_t size,size_t count,void* context) noexcept{
         auto& out=*static_cast<Response*>(context);
-        if(size&&count>(PageBytes-out.body.size())/size){out.stop=true;return 0;}
-        try{out.body.append(data,size*count);return size*count;}catch(...){out.stop=true;return 0;}
+        if(size&&count>(PageBytes-out.body.size())/size){out.stop=out.hardFailure=true;return 0;}
+        try{out.body.append(data,size*count);return size*count;}catch(...){out.stop=out.hardFailure=true;return 0;}
     }
     static size_t Header(char* data,size_t size,size_t count,void* context) noexcept{
         const auto length=size*count;
         constexpr std::string_view header="retry-after:";
         if(length>=header.size()&&std::equal(header.begin(),header.end(),data,
-            [](char lower,unsigned char c){return lower==std::tolower(c);}))
-            static_cast<Response*>(context)->stop=true;
+            [](char lower,unsigned char c){return lower==std::tolower(c);})){
+            auto& out=*static_cast<Response*>(context);
+            out.stop=true;
+            const bool repeated=out.retryHeaderPresent;
+            out.retryHeaderPresent=true;
+            try{
+                std::string_view value(data+header.size(),length-header.size());
+                const auto first=value.find_first_not_of(" \t\r\n"),last=value.find_last_not_of(" \t\r\n");
+                if(first==std::string_view::npos||repeated){out.retryAfter.reset();return length;}
+                value=value.substr(first,last-first+1);
+                uint64_t seconds=0;
+                const auto parsed=std::from_chars(value.data(),value.data()+value.size(),seconds);
+                if(parsed.ec==std::errc{}&&parsed.ptr==value.data()+value.size())out.retryAfter=seconds;
+                else{
+                    const auto date=curl_getdate(std::string(value).c_str(),nullptr);
+                    const auto now=std::time(nullptr);
+                    if(date>=0&&now>=0)out.retryAfter=date>now?static_cast<uint64_t>(date-now):0;
+                }
+            }catch(...){out.retryAfter.reset();}
+        }
         return length;
     }
 public:
-    explicit PilotHttp(PublicSeed::SeedCancellation cancel,unsigned budget=9):cancel_(cancel),budget_(budget){
+    explicit PilotHttp(PublicSeed::SeedCancellation cancel,unsigned budget=9,bool resilient=false):
+        cancel_(cancel),budget_(budget),resilient_(resilient){
         if(budget_!=6&&budget_!=9&&budget_!=80&&budget_!=101&&budget_!=130&&budget_!=399&&budget_!=400&&budget_!=401)throw std::runtime_error("Invalid Wiki request budget");
         if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)throw std::runtime_error("Cannot initialize Wiki HTTP");
         handle_=curl_easy_init();
@@ -44,6 +70,9 @@ public:
     PilotHttp(const PilotHttp&)=delete;
     PilotHttp& operator=(const PilotHttp&)=delete;
     unsigned AuthRequests() const noexcept{return authUsed_;}
+    unsigned DataRequests() const noexcept{return used_;}
+    bool BudgetRemaining() const noexcept{return used_<budget_;}
+    void AcceptedPage() noexcept{consecutiveFailures_=0;}
 private:
     Response Request(const std::string& fixedQuery,bool post=false,bool auth=false){
         using Clock=std::chrono::steady_clock;
@@ -84,6 +113,9 @@ private:
         if(result!=CURLE_OK){
             std::cerr<<"Wiki pilot transport: "<<curl_easy_strerror(result)<<"\n";
             out.stop=true;
+            out.transportTransient=result==CURLE_OPERATION_TIMEDOUT||result==CURLE_COULDNT_CONNECT||
+                result==CURLE_RECV_ERROR||result==CURLE_SEND_ERROR||result==CURLE_GOT_NOTHING;
+            if(!out.transportTransient)out.hardFailure=true;
         }
         out.stop=out.stop||out.status==401||out.status==403||out.status==429||out.status==503||
             (out.status>=300&&out.status<400);
@@ -125,7 +157,40 @@ public:
         }
     }
     Response operator()(const std::string& fixedQuery){
-        return Request(authenticated_?fixedQuery+"&assert=user":fixedQuery);
+        const auto query=authenticated_?fixedQuery+"&assert=user":fixedQuery;
+        if(!resilient_)return Request(query);
+        using namespace std::chrono;
+        if(suspended_||!BudgetRemaining())throw std::runtime_error("Wiki acquisition suspended or request budget exhausted");
+        for(;;){
+            auto out=Request(query);
+            bool temporary=false,denied=false,apiError=false;
+            if(!out.body.empty()&&!out.hardFailure)try{
+                const auto root=Untrusted::Parse(out.body,Untrusted::Wiki);
+                if(root.is_object()&&root.contains("error")&&root.at("error").is_object()){
+                    apiError=true;
+                    const auto code=root.at("error").value("code",std::string{});
+                    temporary=code=="ratelimited"||code=="maxlag"||code=="readonly";
+                    denied=code=="permissiondenied"||code=="readapidenied"||code=="blocked"||
+                        code=="assertuserfailed"||code=="assertbotfailed"||code=="badtoken";
+                }
+            }catch(const std::exception&){/* individual source adapters validate body */}
+            if(!out.stop&&out.status==200&&!apiError)return out;
+            ++consecutiveFailures_;
+            const auto decision=WikiRetry(out.status,out.transportTransient,temporary,denied,
+                out.hardFailure||(apiError&&!temporary),out.retryHeaderPresent,out.retryAfter,consecutiveFailures_);
+            if(!decision.retry||!BudgetRemaining()){
+                suspended_=true;out.stop=true;
+                std::cerr<<"Wiki acquisition suspended; HTTP "<<out.status
+                    <<"; consecutive failures "<<consecutiveFailures_
+                    <<"; retry-after seconds "<<out.retryAfter.value_or(0)<<"\n";
+                return out;
+            }
+            std::cerr<<"Wiki transient acquisition failure; HTTP "<<out.status
+                <<"; consecutive failures "<<consecutiveFailures_
+                <<"; cooldown seconds "<<decision.seconds<<"\n";
+            next_=std::max(next_,steady_clock::now()+seconds(decision.seconds));
+            // Request waits interruptibly; no new authentication or alternate host.
+        }
     }
 };
 }

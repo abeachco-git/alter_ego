@@ -15,24 +15,28 @@ inline bool VendorPrefixStarts(std::string_view name,std::string_view prefix){
     return name.size()>=prefix.size()&&std::equal(prefix.begin(),prefix.end(),name.begin(),
         [](char a,char b){return FoldVendorPrefix(a)==FoldVendorPrefix(b);});
 }
-inline void ValidateVendorPrefixGroup(const VendorPrefixGroup& group){
+inline void ValidateVendorPrefixGroup(const VendorPrefixGroup& group,bool extended=false){
     // A bounded, closed alphabet; do not inject arbitrary source-provided
     // strings into SMW conditions. Non-ASCII and unqualified punctuation
     // remain explicit separate discovery requirements.
     if(group.empty()||group.size()>10)throw std::runtime_error("Invalid vendor prefix group size");
     for(size_t i=0;i<group.size();++i){
         const auto& prefix=group[i];
-        if(prefix.empty()||prefix.size()>2||!std::all_of(prefix.begin(),prefix.end(),[](char c){
-            return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='"';
+        if(prefix.empty()||prefix.size()>(extended?4u:2u)||!std::all_of(prefix.begin(),prefix.end(),[extended](char c){
+            return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='"'||
+                (extended&&(c==' '||c=='\''||c=='-'||c=='.'||c=='('||c==')'));
         }))throw std::runtime_error("Invalid vendor prefix group token");
         for(size_t j=0;j<i;++j)
             if(VendorPrefixStarts(prefix,group[j])||VendorPrefixStarts(group[j],prefix))
                 throw std::runtime_error("Overlapping vendor prefix group");
     }
 }
-inline std::string VendorPartitionPredicate(const VendorPrefixGroup& group){
-    ValidateVendorPrefixGroup(group);
-    std::string result="[[Has vendor::";
+inline std::string VendorPartitionPredicate(const VendorPrefixGroup& group,
+        std::string_view property="Has vendor",bool extended=false){
+    ValidateVendorPrefixGroup(group,extended);
+    if(property!="Has vendor"&&property!="Contains item"&&property!="Is part of collection")
+        throw std::runtime_error("Invalid collection predicate property");
+    std::string result="[["+std::string(property)+"::";
     for(size_t i=0;i<group.size();++i){
         if(i)result+="||";
         result+="~"+group[i]+"*";

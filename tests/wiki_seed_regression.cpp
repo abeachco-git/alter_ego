@@ -1,6 +1,9 @@
 #include "WikiReferenceFixtures.h"
 #include "../tools/wiki_seed_cli.h"
 #include "../tools/wiki_vendor_partition.h"
+#include "../tools/wiki_seed_retry.h"
+#include "../tools/wiki_seed_collection_journal.h"
+#include "../src/WikiConsumerParser.h"
 #include "../tools/seed_candidate_stage.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiSeed.h"
@@ -42,6 +45,48 @@ int main(int argc,char** argv){
         const auto input=root/"input.json",empty=root/"empty.json",baseline=root/"baseline",
             result=root/"refresh",unchanged=root/"unchanged",target=root/"target.db";
         const auto seed=baseline/"public_wiki.db";
+        // Retry policy is host-only and deterministic. The tests never wait
+        // or contact the Wiki.
+        using WikiSeedHost::WikiRetry;
+        Check(WikiRetry(429,false,false,false,false,false,{},1).seconds==30&&
+            WikiRetry(503,false,false,false,false,false,{},2).seconds==60&&
+            !WikiRetry(503,false,false,false,false,false,{},3).retry,
+            "30/60/suspend transient failure policy");
+        Check(!WikiRetry(403,false,false,false,false,false,{},1).retry&&
+            WikiRetry(403,false,false,false,false,true,90,1).seconds==90&&
+            !WikiRetry(403,false,false,true,false,true,90,1).retry&&
+            !WikiRetry(401,false,true,false,false,true,90,1).retry,
+            "Unqualified access denial is never retried");
+        Check(WikiRetry(0,true,false,false,false,false,{},2).seconds==60&&
+            !WikiRetry(0,true,false,false,true,false,{},1).retry&&
+            !WikiRetry(429,false,false,false,false,true,{},1).retry&&
+            !WikiRetry(503,false,false,false,false,true,601,1).retry,
+            "Transport, invalid and longer server cooldowns");
+        const auto journalPath=root/"journal";
+        const auto priorDigest=PublicSeed::Digest("verified-prior");
+        const Json page1={{"scope","first"},{"response","first response"}};
+        const Json page2={{"scope","second"},{"response","second response"}};
+        {
+            WikiSeedHost::CollectionJournal journal(journalPath,priorDigest,true);
+            journal.Append(page1);
+        }
+        fs::create_directory(journalPath/"pages"/".public-seed-incomplete");
+        {
+            WikiSeedHost::CollectionJournal journal(journalPath,priorDigest,false);
+            Check(journal.Records().size()==1&&journal.Records()[0]==page1,"Reopen durable page checkpoint");
+            journal.Append(page2);
+        }
+        {
+            WikiSeedHost::CollectionJournal journal(journalPath,priorDigest,false);
+            Check(journal.Records().size()==2&&journal.Records()[1]==page2,"Resume preserves old checkpoint");
+        }
+        bool wrongPrior=false,changedPage=false;
+        try{WikiSeedHost::CollectionJournal bad(journalPath,PublicSeed::Digest("wrong"),false);}
+        catch(const std::exception&){wrongPrior=true;}
+        Save(journalPath/"pages"/"00000001"/"record.json",page1);
+        try{WikiSeedHost::CollectionJournal bad(journalPath,priorDigest,false);}
+        catch(const std::exception&){changedPage=true;}
+        Check(wrongPrior&&changedPage,"Reject wrong baseline or altered checkpoint");
         auto payload=Json::parse(WikiFixtures::VendorFixture);
         const int64_t older=WikiSeed::Now()-500,newer=older+50;
         auto replay=[&](const Json& response,int64_t age){
@@ -401,6 +446,76 @@ int main(int argc,char** argv){
                 report.at("request_ceiling")==80&&report.at("group_row_ceiling").is_null()&&
                 report.at("source_max_offset")==5000,"400-row policy and source offset ceiling");
         }
+        // Multi-dataset replay uses the exact native query contract and
+        // includes historic pages, diagnostics, and both new relationships.
+        std::string revisionTitles;
+        for(const auto& spec:WikiConsumers::Sources){
+            if(!revisionTitles.empty())revisionTitles+='|';
+            revisionTitles+=spec.title;
+        }
+        revisionTitles+="|Widget:Event timer/data.json|Template:Day of year index|Currency";
+        const auto revisionQuery="action=query&format=json&formatversion=2&prop=revisions&rvprop=ids%7Ctimestamp%7Ccontent&rvslots=main&redirects=1&titles="+WikiReference::PercentEncode(revisionTitles);
+        auto multiRecord=[&](const std::string& dataset,const Json& response,const std::string& query,
+                const Json& prefixes=Json::array(),uint64_t offset=0,size_t limit=400,bool boundary=false){
+            const auto body=response.dump();
+            return Json{{"scope","wiki-collection-page"},{"dataset",dataset},{"prefixes",prefixes},
+                {"offset",offset},{"page_limit",limit},{"boundary",boundary},{"request_query",query},
+                {"observed_at",older},{"source_sha256",PublicSeed::Digest(body)},{"response",body}};
+        };
+        auto multiQuery=[](RefreshEngine::ReferenceDataset dataset,RefreshEngine::ScopeRole role,const std::string& property){
+            const auto targeted=WikiReference::SmwQuery({dataset,role,"Fixture",0});
+            const auto begin=targeted.find("]]"),end=targeted.rfind("|limit=");
+            return "[["+property+"::+]]"+targeted.substr(begin+2,end-begin-2)+"|limit=400|offset=0";
+        };
+        auto revisionsRecord=multiRecord("revisions",Json{{"query",{{"pages",Json::array()}}}},revisionQuery,Json::array(),0,0);
+        auto containerRecord=multiRecord("container",Json::parse(WikiFixtures::ContainerFixture),
+            multiQuery(RefreshEngine::ReferenceDataset::Containers,RefreshEngine::ScopeRole::Child,"Contains item"));
+        auto groupResponse=Json::parse(WikiFixtures::CollectionFixture);
+        groupResponse.erase("query-continue-offset");
+        auto groupRecord=multiRecord("collection",groupResponse,
+            multiQuery(RefreshEngine::ReferenceDataset::Collections,RefreshEngine::ScopeRole::Group,"Is part of collection"));
+        auto cRecord=largeRecord('C',0,partitionResponse('C'));
+        cRecord["scope"]="wiki-collection-page";cRecord["dataset"]="vendor";cRecord["boundary"]=false;
+        auto mixed=wideRecords;
+        mixed.push_back(revisionsRecord);mixed.push_back(containerRecord);mixed.push_back(groupRecord);mixed.push_back(cRecord);
+        Save(input,mixed);
+        const auto mixedSeed=root/"multi-reference";
+        Check(!Run({"test","--replay",input.string(),mixedSeed.string()}),"Actual multi-dataset replay");
+        {
+            const auto manifest=PublicSeed::ReadCandidateManifest(mixedSeed/"manifest.json");
+            const auto& observations=manifest.at("observations");
+            Check(observations.at("container_bulk").at("qualified")==1&&
+                observations.at("collection_bulk").at("qualified")==1&&
+                observations.at("collection_capture").at("accepted_pages")==4,
+                "Independent container, collection, revision and vendor coverage");
+            Check(observations.at("collection_capture").at("plan_traversed")==false&&
+                observations.at("collection_capture").at("prefix_namespace_exhaustive")==false,
+                "Partial traversal cannot claim complete coverage");
+            Cache::WikiCacheConnection db((mixedSeed/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship WHERE kind=1")==1&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship WHERE kind=2")==1,
+                "Actual native container and collection rows persisted");
+        }
+        // A continuation inherits only a verified historical boundary. A
+        // diagnostic read never adds or restamps the previous offer.
+        auto boundary=wideRecord('B',0,widePage);
+        boundary["scope"]="wiki-collection-page";boundary["dataset"]="vendor";boundary["boundary"]=true;
+        auto resumed=Json::array({wideRecord('B',0,widePage),revisionsRecord,containerRecord,groupRecord,boundary});
+        Save(input,resumed);
+        const auto multiResumedSeed=root/"multi-resumed";
+        Check(!Run({"test","--replay",input.string(),multiResumedSeed.string()}),"Verified historical boundary replay");
+        {
+            const auto manifest=PublicSeed::ReadCandidateManifest(multiResumedSeed/"manifest.json");
+            const auto& capture=manifest.at("observations").at("collection_capture");
+            Check(capture.at("diagnostic_boundaries")==1&&
+                capture.at("scope_states").at("vendor:[\"B\"]").at("offset")==200,
+                "Exact prior continuation retained");
+        }
+        auto wrongBoundary=boundary;
+        wrongBoundary["request_query"]="changed";
+        resumed.back()=wrongBoundary;Save(input,resumed);
+        Check(Run({"test","--replay",input.string(),(root/"multi-invalid").string()})==1,
+            "Unapproved continuation rejected");
         // Plan's fixed groups cannot overlap even across group boundaries.
         WikiSeedHost::VendorPrefixGroup seenPrefixes;
         for(const auto& group:WikiSeedHost::VendorPartitionPlan()){
