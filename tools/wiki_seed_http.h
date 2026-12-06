@@ -18,13 +18,15 @@ struct Response {
     long status=0;
     bool stop=false,hardFailure=false,transportTransient=false,retryHeaderPresent=false;
     std::optional<uint64_t> retryAfter;
+    unsigned consecutiveFailures=0;
+    bool denied=false;
 };
 class PilotHttp {
     PublicSeed::SeedCancellation cancel_;
     CURL* handle_=nullptr;
     unsigned used_=0, budget_=9, authUsed_=0;
     bool authenticated_=false,resilient_=false;
-    unsigned consecutiveFailures_=0;
+    WikiRetryProgress retryProgress_;
     bool suspended_=false;
     std::chrono::steady_clock::time_point next_;
     static size_t Write(char* data,size_t size,size_t count,void* context) noexcept{
@@ -72,7 +74,8 @@ public:
     unsigned AuthRequests() const noexcept{return authUsed_;}
     unsigned DataRequests() const noexcept{return used_;}
     bool BudgetRemaining() const noexcept{return used_<budget_;}
-    void AcceptedPage() noexcept{consecutiveFailures_=0;}
+    void AcceptedPage() noexcept{retryProgress_.AcceptedPage();}
+    void RestoreAcceptedHistory(bool accepted,unsigned failures=0) noexcept{retryProgress_.RestoreAcceptedHistory(accepted,failures);}
 private:
     Response Request(const std::string& fixedQuery,bool post=false,bool auth=false){
         using Clock=std::chrono::steady_clock;
@@ -166,28 +169,41 @@ public:
             bool temporary=false,denied=false,apiError=false;
             if(!out.body.empty()&&!out.hardFailure)try{
                 const auto root=Untrusted::Parse(out.body,Untrusted::Wiki);
-                if(root.is_object()&&root.contains("error")&&root.at("error").is_object()){
+                const auto classify=[&](const Untrusted::Json& error){
                     apiError=true;
-                    const auto code=root.at("error").value("code",std::string{});
-                    temporary=code=="ratelimited"||code=="maxlag"||code=="readonly";
-                    denied=code=="permissiondenied"||code=="readapidenied"||code=="blocked"||
-                        code=="assertuserfailed"||code=="assertbotfailed"||code=="badtoken";
+                    if(!error.is_object()){denied=true;return;}
+                    const auto code=error.value("code",std::string{});
+                    const bool transientCode=code=="ratelimited"||code=="maxlag"||code=="readonly";
+                    const bool deniedCode=code=="permissiondenied"||code=="readapidenied"||code=="blocked"||
+                        code=="autoblocked"||code=="assertuserfailed"||code=="assertbotfailed"||
+                        code=="assertnameduserfailed"||code=="badtoken"||code=="notloggedin"||
+                        code=="mustbeloggedin"||code=="accessdenied"||code=="captcha";
+                    // Unknown API error codes do not qualify as transient.
+                    temporary=temporary||transientCode;
+                    denied=denied||deniedCode||!transientCode;
+                };
+                if(root.is_object()&&root.contains("error"))classify(root.at("error"));
+                if(root.is_object()&&root.contains("errors")){
+                    const auto& errors=root.at("errors");
+                    if(!errors.is_array()||errors.empty()){apiError=true;denied=true;}
+                    else for(const auto& error:errors)classify(error);
                 }
             }catch(const std::exception&){/* individual source adapters validate body */}
             if(!out.stop&&out.status==200&&!apiError)return out;
-            ++consecutiveFailures_;
-            const auto decision=WikiRetry(out.status,out.transportTransient,temporary,denied,
-                out.hardFailure||(apiError&&!temporary),out.retryHeaderPresent,out.retryAfter,consecutiveFailures_);
+            const auto decision=retryProgress_.Failure(out.status,out.transportTransient,temporary,denied,
+                out.hardFailure||(apiError&&!temporary),out.retryHeaderPresent,out.retryAfter,authenticated_);
+            out.consecutiveFailures=retryProgress_.Failures();out.denied=denied;
             if(!decision.retry||!BudgetRemaining()){
                 suspended_=true;out.stop=true;
                 std::cerr<<"Wiki acquisition suspended; HTTP "<<out.status
-                    <<"; consecutive failures "<<consecutiveFailures_
-                    <<"; retry-after seconds "<<out.retryAfter.value_or(0)<<"\n";
+                    <<"; consecutive failures "<<out.consecutiveFailures
+                    <<"; retry-after seconds "<<out.retryAfter.value_or(0)
+                    <<"; explicit API denial "<<out.denied<<"; response bytes "<<out.body.size()<<"\n";
                 return out;
             }
             std::cerr<<"Wiki transient acquisition failure; HTTP "<<out.status
-                <<"; consecutive failures "<<consecutiveFailures_
-                <<"; cooldown seconds "<<decision.seconds<<"\n";
+                <<"; consecutive failures "<<out.consecutiveFailures
+                <<"; cooldown seconds "<<decision.seconds<<"; response bytes "<<out.body.size()<<"\n";
             next_=std::max(next_,steady_clock::now()+seconds(decision.seconds));
             // Request waits interruptibly; no new authentication or alternate host.
         }

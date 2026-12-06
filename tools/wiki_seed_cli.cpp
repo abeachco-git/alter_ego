@@ -1502,8 +1502,26 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         RequireSeed(WikiSeed::Now()>=lastStop.at("not_before").get<int64_t>(),"Server cooldown has not expired");
     }
     if(traversal.Done())return 0;
+    // A user-authorized resumption of the historical, singly failed #63
+    // session counts that recorded failure. All previously admitted pages
+    // were revalidated above; do not reacquire them or reset their ages.
+    const bool priorAccepted=traversal.accepted>0||traversal.boundaries>0;
+    unsigned priorFailures=0;
+    if(resume&&!lastStop.is_null())
+        RequireSeed(!lastStop.value("explicit_denial",false)&&lastStop.at("http_status")!=401,
+            "Explicit Wiki access denial requires resolution before resumption");
+    if(resume&&!lastStop.is_null()&&lastStop.at("http_status")==403){
+        if(!lastStop.contains("consecutive_failures")){
+            // #63 predates the consecutive-failure field and stopped on the
+            // first rejection. Preserve that failure in the retry sequence.
+            const auto observed=lastStop.at("observed_at").get<int64_t>();
+            RequireSeed(WikiSeed::Now()>=observed+30,"Initial 403 cooldown has not expired");
+            priorFailures=1;
+        }
+    }
     PilotHttp http(cancel,CollectionRequestBudget,true);
     http.AuthenticateFromEnvironment(true);
+    http.RestoreAcceptedHistory(priorAccepted,priorFailures);
     while(!traversal.Done()&&http.BudgetRemaining()){
         cancel.Checkpoint();
         // Keep room for any bounded individual record before issuing a request.
@@ -1518,6 +1536,10 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
             stop["scope"]="wiki-collection-stop";stop["observed_at"]=now;
             stop["http_status"]=response.status;stop["not_before"]=now+static_cast<int64_t>(std::min(delay,max));
             stop["retry_after"]=delay;stop["reason"]="transport_or_http";
+            stop["consecutive_failures"]=response.consecutiveFailures;
+            stop["explicit_denial"]=response.denied;
+            stop["retry_header_present"]=response.retryHeaderPresent;
+            stop["response_bytes"]=response.body.size();
             journal.Append(std::move(stop),cancel);
             std::cerr<<"Wiki collection suspended at "<<task.Key()<<" offset "<<task.offset<<"\n";
             return 3;

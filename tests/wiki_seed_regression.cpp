@@ -54,9 +54,31 @@ int main(int argc,char** argv){
             "30/60/suspend transient failure policy");
         Check(!WikiRetry(403,false,false,false,false,false,{},1).retry&&
             WikiRetry(403,false,false,false,false,true,90,1).seconds==90&&
-            !WikiRetry(403,false,false,true,false,true,90,1).retry&&
-            !WikiRetry(401,false,true,false,false,true,90,1).retry,
-            "Unqualified access denial is never retried");
+            !WikiRetry(403,false,false,true,false,true,90,1,true).retry&&
+            !WikiRetry(401,false,true,false,false,true,90,1,true).retry,
+            "Unestablished session and explicit access denial are never retried");
+        // Reproduce #63 exactly: valid authenticated page(s), HTTP 403
+        // without Retry-After, then two bounded same-request attempts.
+        WikiSeedHost::WikiRetryProgress progress;
+        progress.AcceptedPage();
+        const auto f1=progress.Failure(403,false,false,false,false,false,{},true);
+        const auto f2=progress.Failure(403,false,false,false,false,false,{},true);
+        const auto f3=progress.Failure(403,false,false,false,false,false,{},true);
+        Check(f1.retry&&f1.seconds==30&&f2.retry&&f2.seconds==60&&!f3.retry&&
+            progress.Failures()==3,"Authenticated 403 follows 30/60/suspend policy");
+        progress.AcceptedPage();
+        Check(progress.Failures()==0&&progress.Failure(403,false,false,false,false,false,{},true).seconds==30,
+            "Validated success resets retry counter");
+        progress.RestoreAcceptedHistory(true,1);
+        Check(progress.Failure(403,false,false,false,false,false,{},true).seconds==60&&
+            !progress.Failure(403,false,false,false,false,false,{},true).retry,
+            "Historical first 403 carries forward without restarting the retry sequence");
+        progress.AcceptedPage();
+        Check(!progress.Failure(403,false,false,true,false,false,{},true).retry,
+            "Explicit permission denial still stops immediately");
+        progress.RestoreAcceptedHistory(false);
+        Check(!progress.Failure(403,false,false,false,false,false,{},true).retry,
+            "No retry of a bare 403 before an established working session");
         Check(WikiRetry(0,true,false,false,false,false,{},2).seconds==60&&
             !WikiRetry(0,true,false,false,true,false,{},1).retry&&
             !WikiRetry(429,false,false,false,false,true,{},1).retry&&

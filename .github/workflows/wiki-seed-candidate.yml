@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: error
 
       - name: Retain exact offline host verifier for independent candidate assembly
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[wiki-e-collect-all]')
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]'))
         run: |
           mkdir build/wiki-host-delivery
           cp build/wiki-offline/ae_wiki_seed build/wiki-host-delivery/
@@ -91,7 +91,7 @@ jobs:
           git rev-parse HEAD > build/wiki-host-delivery/commit.txt
           (cd build/wiki-host-delivery && sha256sum ae_wiki_seed LICENSE THIRD_PARTY_NOTICES.txt commit.txt > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[wiki-e-collect-all]')
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]'))
         with:
           name: Wiki-Reference-E-offline-host-verifier
           path: build/wiki-host-delivery/
@@ -158,7 +158,8 @@ jobs:
     if: >-
       github.ref == 'refs/heads/experiment/composable-loadouts' &&
       github.event_name == 'push' && github.run_attempt == 1 &&
-      contains(github.event.head_commit.message, '[wiki-e-collect-all]')
+      (contains(github.event.head_commit.message, '[wiki-e-collect-all]') ||
+       contains(github.event.head_commit.message, '[wiki-e-resume-63]'))
     needs: offline
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -189,14 +190,31 @@ jobs:
           echo '5807d949051171a72b2c1bdb1bd89a7237b099237e46263bea9750bd5ec1b115  build/prior-capture.zip' | sha256sum -c -
           unzip -p build/prior-capture.zip vendor-partitions/observations.json > build/prior-observations.json
           echo '2d9c071acfcc53a7ec009f2b21b1cdb84d439373db4bcf6f62cace57b48abb79  build/prior-observations.json' | sha256sum -c -
+      - name: Restore checksum-pinned #63 journal for authorized continuation
+        if: contains(github.event.head_commit.message, '[wiki-e-resume-63]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 8388608 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16008249632/zip" -o build/retained-63.zip
+          echo '8b68732721aa414dd2006158cbbb55e7fe02b177b7520e35817bb7556f2aad5e  build/retained-63.zip' | sha256sum -c -
+          unzip -q build/retained-63.zip 'wiki-journal/*' -d build
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
+          echo '9fb397e06077401f58423afcac988d81c31ba53fc0252540e1c257c424677379  build/wiki-resume-check/observations.json' | sha256sum -c -
       - name: Collect real vendor, container, collection and reference observations
         env:
+          AE_WIKI_RESUME_63: ${{ contains(github.event.head_commit.message, '[wiki-e-resume-63]') }}
           AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
           AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
         run: |
           set -euo pipefail
           set +e
-          build/wiki-http/ae_wiki_seed --capture-wiki-reference build/prior-observations.json build/wiki-journal 2>&1 | tee build/multi-logs/requests.log
+          command=--capture-wiki-reference
+          if [[ "$AE_WIKI_RESUME_63" == true ]]; then command=--resume-wiki-reference; fi
+          build/wiki-http/ae_wiki_seed "$command" build/prior-observations.json build/wiki-journal 2>&1 | tee build/multi-logs/requests.log
           result=${PIPESTATUS[0]}
           set -e
           echo "$result" > build/multi-logs/collector-exit.txt
