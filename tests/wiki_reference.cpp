@@ -608,7 +608,10 @@ void ShoppingOfferFixtures(){
     auto tp=A::PurchaseFromMethod(method,123,A::PurchaseSource::TradingPost,true,stock);
     method.components={A::Required("coin",coin,10000)};
     auto vendor=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
-    const auto owned=A::StockOffer({123,1});
+    assert(tp.goldOnly&&tp.goldProgress&&tp.goldProgress->available==50000&&tp.costs.empty());
+    A::PurchaseFilters coins;coins.resources={"currency:1"};
+    assert(A::MatchesOffer(tp,1,2,coins)&&!A::MatchesOffer(nonGold,2,2,coins));
+    const auto owned=A::StockOffer({123,1});assert(!A::MatchesOffer(owned,3,2,coins));
     std::vector<A::PurchaseOffer> offers{tp,vendor,mixed,nonGold,owned};
     assert(A::PreferGold(vendor,tp)&&A::PreferGold(owned,vendor)&&!A::PreferGold(nonGold,vendor));
     A::PurchaseFilters filters;
@@ -732,12 +735,12 @@ void ShoppingNoDemandAndBenchmark(){
     const auto newFrameEnd=Clock::now();
     (void)sink;
     auto us=[](auto duration){return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();};
-    std::cout<<"shopping_fixture: skins="<<count<<" stale_offers="<<count/5<<" wiki_requests=0 wiki_queued=0"
+    std::cout<<"wiki_reference: shopping_fixture: skins="<<count<<" stale_offers="<<count/5<<" wiki_requests=0 wiki_queued=0"
         <<" legacy_open_us="<<us(oldOpened-openOld)<<" projection_open_us="<<us(newOpened-openNew)
         <<" stale_projection_us="<<us(staleEnd-staleStart)<<" legacy_filter_us="<<us(oldFiltered-oldFilterStart)
         <<" grouped_filter_us="<<us(newFiltered-newFilterStart)<<" legacy_200_totals_us="<<us(oldFrameEnd-frameOld)
         <<" cached_200_totals_us="<<us(newFrameEnd-frameNew)<<" legacy_vector_bytes="<<bytesOld
-        <<" projection_vector_bytes="<<bytesNew<<"\\n";
+        <<" projection_vector_bytes="<<bytesNew<<"\n";
 }
 int case_wiki_reference(int,char**){
     AcquisitionGraphFixtures();

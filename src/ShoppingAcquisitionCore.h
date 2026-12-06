@@ -33,6 +33,9 @@ struct PurchaseOffer {
     PurchaseSource source=PurchaseSource::Vendor;
     std::vector<PurchaseCost> costs;
     std::optional<int64_t> gold;
+    // Most pre-existing Shopping routes are single-coin offers. Keep them
+    // compact instead of allocating a full typed cost vector for each skin.
+    std::optional<StockProgress> goldProgress;
     bool goldOnly=false,stale=false,historical=false;
     Decision affordable=Decision::Unknown,requirements=Decision::Unknown;
 };
@@ -50,6 +53,17 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
     out.stale=!fresh;out.historical=m.availability==Availability::Historical;
     bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;
+    if(known&&m.components.size()==1){
+        const auto& c=m.components.front();
+        const auto required=RequiredQuantity(1,m.outputQuantity,c.quantity);
+        if(required&&c.target&&c.target->identity.type==EntityType::Currency&&c.target->identity.id==1){
+            out.gold=required;out.goldOnly=true;out.goldProgress=stock(*c.target,required);
+            const auto& p=*out.goldProgress;
+            if(fresh)out.affordable=p.shortage?Decision::No:p.available&&*p.available>=*required?Decision::Yes:Decision::Unknown;
+            if(fresh&&out.historical)out.requirements=Decision::No;
+            return out;
+        }
+    }
     bool coinOnly=known,unknownGold=!known,unknown=!known,shortage=false;
     int64_t gold=0;
     std::map<std::string,Component> grouped;
@@ -104,7 +118,8 @@ inline bool MatchesOffer(const PurchaseOffer& o,int source,int maxGold,const Pur
     if(source==3&&o.source!=PurchaseSource::Stock)return false;
     if(maxGold>0&&(!o.gold||*o.gold>int64_t(maxGold)*10000))return false;
     if(!MatchesDecision(f.affordability,o.affordable)||!MatchesDecision(f.requirements,o.requirements))return false;
-    if(!f.resources.empty()&&std::none_of(o.costs.begin(),o.costs.end(),[&](const auto& c){return f.resources.count(ResourceKey(c.component));}))return false;
+    if(!f.resources.empty()&&!(o.goldProgress&&f.resources.count("currency:1"))&&
+       std::none_of(o.costs.begin(),o.costs.end(),[&](const auto& c){return f.resources.count(ResourceKey(c.component));}))return false;
     return true;
 }
 // Preserve stock-first behaviour for the existing TP and Vendor source
@@ -140,7 +155,7 @@ template<class Search> MatchingOffers GroupOffers(const std::vector<PurchaseOffe
     for(size_t i=0;i<offers.size();++i){
         const auto& offer=offers[i];
         if(!search(i)||!MatchesSkinOffer(offer,offers,source,maxGold,filters))continue;
-        if(result.indices.empty())result.representative=i;
+        if(result.indices.empty()||(!result.counted&&offers[result.representative].historical&&!offer.historical))result.representative=i;
         result.indices.push_back(i);
         if(offer.goldOnly&&!offer.historical&&(!result.counted||PreferGold(offer,offers[result.representative]))){
             result.representative=i;result.counted=true;

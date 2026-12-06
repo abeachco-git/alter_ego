@@ -104,7 +104,7 @@ void StartShop(){
             if(!allowed())return;
             std::map<uint32_t,std::set<uint32_t>> skins;
             const auto path=Storage::Paths(root).PublicCache();
-            if(std::filesystem::exists(path)){
+            if(!rows.empty()&&std::filesystem::exists(path)){
                 std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
                 Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
                     Database::Transaction tx(db,Database::Transaction::Mode::Read);
@@ -114,7 +114,7 @@ void StartShop(){
                     skins=ReadAssociatedSkins(db,ids);
                     tx.Commit();
                 });
-            }else next->unavailable=true;
+            }else if(!rows.empty())next->unavailable=true;
             for(const auto& row:rows){
                 if(!allowed())return;
                 const auto id=*row.object.id;
@@ -728,6 +728,12 @@ void RenderPurchaseDetails(const PurchaseOffer& offer){
     if(offer.historical)UI::TooltipLine("Historical offer; not a current purchase");
     if(offer.stockCount>0)ImGui::Text("Verified loose stock: %lld",(long long)offer.stockCount);
     if(!offer.detail.empty())UI::TooltipLine(offer.detail.c_str());
+    if(offer.goldProgress&&offer.gold){
+        ImGui::TextUnformatted("Coin");ImGui::SameLine();RenderCoins(*offer.gold);
+        if(offer.goldProgress->available){
+            ImGui::SameLine();ImGui::TextDisabled("/ Available:");ImGui::SameLine();RenderCoins(*offer.goldProgress->available);
+        }else ImGui::TextDisabled("Available: unknown");
+    }
     for(const auto& c:offer.costs){
         const auto& component=c.component;
         const bool coin=component.target&&component.target->identity.type==EntityType::Currency&&component.target->identity.id==1;

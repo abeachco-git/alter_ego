@@ -222,7 +222,8 @@ int64_t Save(Database::Connection& db,const Relationship& r){
 }
 std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q){
     std::vector<Relationship> out;RelationshipReader reader(db);
-    while(q.Step())if(auto r=reader.Read(q.Integer(0)))out.push_back(std::move(*r));return out;
+    while(q.Step())if(auto r=reader.Read(q.Integer(0)))out.push_back(std::move(*r));
+    return out;
 }
 }
 void CreateSchema(Database::Connection& db){

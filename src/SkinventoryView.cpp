@@ -778,7 +778,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     const bool automaticPrices=AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
     if(automaticPrices&&!priorAutomaticPrices){s_needsFetch=true;state.shopListDirty=true;}
     priorAutomaticPrices=automaticPrices;
-    struct ShopCandidate { Skinventory::SkinInfo skin; std::vector<A::PurchaseOffer> offers; std::vector<std::string> searchNames; uint32_t ownedItem=0; };
+    struct ShopCandidate { size_t skinIndex=0; std::vector<A::PurchaseOffer> offers; std::vector<std::string> searchNames; uint32_t ownedItem=0; };
     static uint64_t lastReference=uint64_t(-1);
     const auto referenceGeneration=references?references->generation:0;
     if(lastReference!=referenceGeneration){lastReference=referenceGeneration;state.shopListDirty=true;}
@@ -815,7 +815,8 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             m.components.push_back({"coin","Coin",A::Target{A::ScopeIdentity::Numeric(A::EntityType::Currency,1),A::EntityType::Currency,"Coin"},copper});
             entry.offers.push_back(evaluation.Evaluate(m,item,source,fresh));
         };
-        for(const auto& row:data.rows) {
+        for(size_t skinIndex=0;skinIndex<data.rows.size();++skinIndex) {
+            const auto& row=data.rows[skinIndex];
             const auto id=row.id;
             if(data.owned.count(id)||!Skinventory::EligibleSkin(row))continue;
             const auto* skin=&row;
@@ -826,7 +827,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             else if(coverage==Skinventory::SkinQuoteCoverage::Stale)++state.shopStalePrices;
             const int tp=p && p->tradeable && p->sell_quantity>0 ? p->sell_price : 0;
             const int vendor=Skinventory::Commerce::GetVendorPrice(id);
-            ShopCandidate entry{*skin,{},{},0};
+            ShopCandidate entry{skinIndex,{},{},0};
             const auto stock=evaluation.Stock(id,acquisitions);
             entry.ownedItem=stock.item;
             if(stock.item)entry.offers.push_back(A::StockOffer(stock));
@@ -843,12 +844,15 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                 }
             }
             if(!entry.offers.empty()){
-                for(const auto& offer:entry.offers)for(const auto& cost:offer.costs){
+                for(const auto& offer:entry.offers){
+                    if(offer.goldProgress)resourceOptions.emplace("currency:1","Coin");
+                    for(const auto& cost:offer.costs){
                     const auto& c=cost.component;
                     auto label=c.label;
                     if(!c.target||!c.target->identity.id)label+=" (unresolved)";
                     else if(c.target->identity.type==A::EntityType::Item)label+=" (item)";
                     resourceOptions.emplace(A::ResourceKey(c),label);
+                    }
                 }
                 for(const auto& offer:entry.offers)entry.searchNames.push_back(skin->name+" "+(offer.item?Skinventory::Commerce::GetItemName(offer.item):std::string{}));
                 candidates.push_back(std::move(entry));
@@ -885,7 +889,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         const auto tokens=Skinventory::Search::Words(query);
         for(size_t index=0;index<candidates.size();++index) {
             const auto& entry=candidates[index];
-            const auto& skin=entry.skin;
+            const auto& skin=data.rows[entry.skinIndex];
             if(!filters.Matches(skin))continue;
             auto match=A::GroupOffers(entry.offers,source,maxGold,purchases,[&](size_t i){
                 return tokens.empty()||Skinventory::Search::Matches(entry.searchNames[i],tokens);
