@@ -379,10 +379,12 @@ The existing Wiki relationship owner now retains the raw cost token and amount
 with the mapping age and an explicit unit multiplier. Only the documented
 monetary denominations of Coin admit noncanonical multipliers (Silver=100,
 Gold=10000; Copper/Coin=1); no arbitrary unit conversion is accepted. Existing
-exact-layout verification distinguishes the added column from prior classified
-and earlier layouts. Writable opens migrate transactionally, prior standalone
-seeds remain inspectable/importable, and older DLLs reject the extended
-layout instead of interpreting raw Gold as copper. Legacy noncanonical
+Rev 1 exact-layout verification distinguishes the added column from prior
+classified and earlier layouts. The database identity and schema revision remain
+AE1K Rev 1. Writable opens use ordinary transactional Rev 1 reconciliation;
+prior standalone seeds remain inspectable/importable. Owner clarification:
+no special downgrade support, backup requirement or new revision mechanism
+is required in experimental development. Legacy noncanonical
 mappings without a valid unit are suppressed in consumer projections. The
 shared WikiMethod projection checks overflow and sends canonical amounts to
 the existing typed AND-resource aggregation, stock/affordability and gold
