@@ -292,7 +292,8 @@ std::vector<WalletResource> ParseWalletResources(const std::string& body,int64_t
         if(!pages.is_array()||pages.size()>32)return {};
         const Json* page=nullptr;
         for(const auto& p:pages)if(SameText(p,"title","Currency")){
-            if(page)return {};page=&p;
+            if(page)return {};
+            page=&p;
         }
         if(!page||page->contains("missing")||Number(page->at("pageid"))!=11880||Number(page->at("ns"))!=0)return {};
         const auto& revisions=page->at("revisions");
