@@ -334,6 +334,42 @@ int main(int argc,char** argv){
         Save(input,fullPartitions);
         Check(!Run({"test","--replay",input.string(),(root/"partitioned-capture").string()}),
             "Actual partition replay");
+        // New 200-row evidence must use an exact matching query and advance
+        // by 200. Existing 50-row evidence above remains valid.
+        auto wideRecord=[&](char letter,uint64_t offset,const Json& response){
+            auto r=bulkRecord("vendor-partition-page",(std::string("~")+letter+"*").c_str(),offset,older,response);
+            auto query=r.at("request_query").get<std::string>();
+            query.replace(query.rfind("|limit=50"),9,"|limit=200");
+            r["request_query"]=query;
+            r["prefixes"]=Json::array({std::string(1,letter)});
+            r["page_limit"]=200;return r;
+        };
+        auto widePage=partitionResponse('B');
+        auto wideRow=widePage.at("query").at("results").begin().value();
+        widePage["query"]["results"]=Json::object();
+        for(unsigned i=0;i<200;++i){
+            auto row=wideRow;
+            const auto key=std::string("B Vendor#vendor")+std::to_string(i+100);
+            row["fulltext"]=key;
+            widePage["query"]["results"][key]=row;
+        }
+        widePage["query"]["meta"]["count"]=200;
+        widePage["query-continue-offset"]=200;
+        auto wideTail=partitionResponse('B');
+        wideTail["query"]["meta"]["offset"]=200;
+        auto wideRecords=Json::array({wideRecord('B',0,widePage),wideRecord('B',200,wideTail),
+            wideRecord('S',0,partitionResponse('S'))});
+        Save(input,wideRecords);
+        const auto wideSeed=root/"partitioned-wide-capture";
+        Check(!Run({"test","--replay",input.string(),wideSeed.string()}),"200-row partition replay");
+        {
+            const auto manifest=PublicSeed::ReadCandidateManifest(wideSeed/"manifest.json");
+            const auto& report=manifest.at("observations").at("vendor_bulk").at("partition_capture");
+            Check(report.at("page_limit")==200&&report.at("partition_pages")==3&&
+                report.at("partition_unique_keys")==202&&report.at("groups_finished_or_capped")==2&&
+                report.at("request_ceiling")==130&&report.at("group_row_ceiling")==4000,
+                "200-row continuation and unchanged row ceilings");
+        }
         // Plan's fixed groups cannot overlap even across group boundaries.
         WikiSeedHost::VendorPrefixGroup seenPrefixes;
         for(const auto& group:WikiSeedHost::VendorPartitionPlan()){
