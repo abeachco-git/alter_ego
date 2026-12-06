@@ -64,7 +64,7 @@ Fixed raid modifier IDs 9300001/9300002 are 32x32 RGBA PNGs retained during manu
 `stage_companion_icons.py` is retained for manual companion artwork research only; its read-only workflow uploads a review artifact. Companion icons are runtime-cached and must not be added to the fixed artwork manifest or generator. Normal builds do not fetch them.
 
 
-The seed-only graph compiles the public/shared Data Core only. The runtime-only companion archive contains settings, registry, saved library, account cache, Wiki, artwork and market persistence; it is not configured by `AE_SEED_ONLY`. `python3 tools/classify_seed_dependencies.py --verify-seed-graph` checks actual offline and HTTP-enabled compiler closures for accidental private-owner inputs.
+The seed-only graph compiles the public/shared Data Core only. The runtime-only companion archive contains settings, registry, saved library, account cache, the Wiki connection owner, artwork and market persistence. The independent Wiki seed target links the portable Wiki data core. The ArenaNet seed configures neither archive. `python3 tools/classify_seed_dependencies.py --verify-seed-graph` checks actual offline and HTTP-enabled compiler closures for accidental private-owner inputs.
 
 The native selector is `cmake/SeedTargets.cmake`, with ArenaNet acquisition targets in `cmake/ArenaNetSeedTargets.cmake`; DLL source registration belongs in `cmake/RuntimeTargets.cmake`, runtime regression registration in `cmake/RuntimeTests.cmake`. CMake file-API configure inputs are included in both revisions' dependency closures, so an accidentally consumed opposite-consumer module cannot be skipped.
 
