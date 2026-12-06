@@ -12,6 +12,7 @@
 #include <set>
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
+#include "wiki_vendor_partition.h"
 #include <optional>
 #include <vector>
 
@@ -347,18 +348,21 @@ std::optional<uint64_t> BulkContinuation(const Json& root,uint64_t offset){
 }
 // The partition query changes only the vendor predicate; the canonical
 // printout fields and bounded continuation contract remain unchanged.
-std::string PartitionVendorQuery(char prefix,uint64_t offset){
-    RequireSeed(prefix>='A'&&prefix<='Z'&&offset<=5000,"Invalid vendor partition");
+std::string PartitionVendorQuery(const VendorPrefixGroup& group,uint64_t offset){
+    RequireSeed(offset<=5000,"Invalid vendor partition offset");
     auto query=BulkVendorQuery(0,offset);
     const auto marker=query.find("[[Has vendor::+]]");
     RequireSeed(marker!=std::string::npos,"Missing vendor predicate");
-    query.replace(marker,std::string("[[Has vendor::+]]").size(),
-        std::string("[[Has vendor::~")+prefix+"*]]");
+    query.replace(marker,std::string("[[Has vendor::+]]").size(),VendorPartitionPredicate(group));
     return query;
 }
-std::optional<uint64_t> ValidatePartitionPage(const Json& root,char prefix,uint64_t offset,
+std::string PartitionVendorQuery(char prefix,uint64_t offset){
+    RequireSeed(prefix>='A'&&prefix<='Z',"Invalid pilot prefix");
+    return PartitionVendorQuery(VendorPrefixGroup{std::string(1,prefix)},offset);
+}
+std::optional<uint64_t> ValidatePartitionPage(const Json& root,const VendorPrefixGroup& group,uint64_t offset,
         std::set<std::string>& keys){
-    PartitionVendorQuery(prefix,offset); // validate the bounded scope
+    PartitionVendorQuery(group,offset); // validate the bounded scope
     const auto next=BulkContinuation(root,offset);
     std::set<std::string> additions;
     for(const auto& [key,row]:root.at("query").at("results").items()){
@@ -367,11 +371,15 @@ std::optional<uint64_t> ValidatePartitionPage(const Json& root,char prefix,uint6
         const auto name=vendors.front().at("fulltext").get<std::string>();
         const auto marker=key.rfind("#vendor");
         RequireSeed(!name.empty()&&marker!=std::string::npos&&key.substr(0,marker)==name&&
-            (name.front()==prefix||name.front()==prefix+('a'-'A')),"Vendor partition predicate mismatch");
+            MatchesVendorPrefixGroup(name,group),"Vendor partition predicate mismatch");
         RequireSeed(!keys.count(key)&&additions.insert(key).second,"Overlapping vendor partition rows");
     }
     keys.insert(additions.begin(),additions.end());
     return next;
+}
+std::optional<uint64_t> ValidatePartitionPage(const Json& root,char prefix,uint64_t offset,
+        std::set<std::string>& keys){
+    return ValidatePartitionPage(root,VendorPrefixGroup{std::string(1,prefix)},offset,keys);
 }
 constexpr char PartitionPilotPrefixes[]="ABS";
 constexpr size_t PartitionPilotPages=2,PartitionPilotRequests=6;

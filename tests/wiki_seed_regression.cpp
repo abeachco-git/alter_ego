@@ -1,5 +1,6 @@
 #include "WikiReferenceFixtures.h"
 #include "../tools/wiki_seed_cli.h"
+#include "../tools/wiki_vendor_partition.h"
 #include "../tools/seed_candidate_stage.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiSeed.h"
@@ -270,6 +271,25 @@ int main(int argc,char** argv){
         Save(input,unanchored);
         Check(Run({"test","--replay",input.string(),(root/"unanchored-resume").string()})==1,
             "Resume without complete original prefix is rejected");
+
+        // Group construction and membership are independently testable.
+        // Do not interpret successful construction as source support.
+        using WikiSeedHost::VendorPartitionPredicate;
+        using WikiSeedHost::MatchesVendorPrefixGroup;
+        Check(VendorPartitionPredicate({"X","Y","Z"})=="[[Has vendor::~X*||~Y*||~Z*]]"&&
+            VendorPartitionPredicate({"Ab","Ac"})=="[[Has vendor::~Ab*||~Ac*]]"&&
+            MatchesVendorPrefixGroup("Z Vendor",{"X","Y","Z"})&&
+            MatchesVendorPrefixGroup("ac Vendor",{"Ab","Ac"})&&
+            !MatchesVendorPrefixGroup("Ar Vendor",{"Ab","Ac"}),"Disjoint grouped prefix predicates");
+        Check(VendorPartitionPredicate({"0","1","2"})=="[[Has vendor::~0*||~1*||~2*]]"&&
+            MatchesVendorPrefixGroup("\"Quoted\" Vendor",{"\""})&&
+            !MatchesVendorPrefixGroup("Vendor",{"\""}),"Numeric and observed quoted-prefix membership");
+        auto invalidGroup=[](const WikiSeedHost::VendorPrefixGroup& group){
+            try{VendorPartitionPredicate(group);return false;}catch(const std::exception&){return true;}
+        };
+        Check(invalidGroup({"A","Ab"})&&invalidGroup({"AB","ab"})&&invalidGroup({"A|B"})&&
+            invalidGroup({})&&invalidGroup({"A","B","C","D","E","F","G","H","I","J","K"}),
+            "Reject overlapping, injected, empty or excessive grouped prefixes");
 
         // Prefix partition admission rejects both server-side filter failures
         // and overlapping pages, without changing the normal bulk contract.
