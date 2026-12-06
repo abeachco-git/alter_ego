@@ -6,6 +6,9 @@ import unittest
 import json
 import shutil
 from seed_publication_verify import baseline_assets
+from reuse_d2_seed_pair import check_age, RUN_STARTED, LEGACY, LEGACY_GENERATION, verify_legacy_release, checked_digest
+from datetime import timedelta
+import hashlib
 
 PUBLISHER = Path(__file__).with_name('publish_seed_release.sh')
 FULL = 'public-seed-full.zip'
@@ -18,6 +21,30 @@ def publisher_shell():
 
 
 class PublicationRecoveryTest(unittest.TestCase):
+    def test_reused_pair_age_and_exact_legacy_pin(self):
+        check_age(RUN_STARTED)
+        check_age(RUN_STARTED + timedelta(days=7, seconds=-1))
+        for when in (RUN_STARTED - timedelta(seconds=1), RUN_STARTED + timedelta(days=7)):
+            with self.assertRaises(ValueError):
+                check_age(when)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release.json'
+            body = {'id': 463866783, 'tag_name': 'public-seed-v1', 'draft': False,
+                    'body': f'Seed generation: {LEGACY_GENERATION}.',
+                    'assets': [{'name': f'public-seed-{p}.zip', 'id': a,
+                                'digest': 'sha256:' + d, 'size': n}
+                               for p, (a, d, n) in LEGACY.items()]}
+            path.write_text(json.dumps(body))
+            verify_legacy_release(path)
+            body['assets'][0]['digest'] = 'sha256:' + '0' * 64
+            path.write_text(json.dumps(body))
+            with self.assertRaises(ValueError):
+                verify_legacy_release(path)
+            path.write_bytes(b'test')
+            checked_digest(path, hashlib.sha256(b'test').hexdigest(), 16)
+            with self.assertRaises(ValueError):
+                checked_digest(path, '0' * 64, 16)
+
     def test_shell_syntax(self):
         subprocess.run(['bash', '-n'], input=publisher_shell(), text=True, check=True)
 

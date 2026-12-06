@@ -210,6 +210,15 @@ for profile in "${profile_names[@]}"; do
     --connect-timeout 15 --max-time 180 --max-filesize 33554432 --retry 2 \
     "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$proof" -o "packages/$proof"
   cmp -s "$manifest" "packages/$proof"
+  # External checksum is generation-scoped just like the proof manifest.
+  # Verify its actual public bytes before replacing any canonical archive.
+  checksum="$asset_prefix-$profile.archive-sha256-$suffix.txt"
+  (cd packages && sha256sum "$name" > "$checksum")
+  upload_asset "packages/$checksum" "$checksum" text/plain >/dev/null
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 120 --max-filesize 4096 --retry 2 \
+    "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$checksum" -o "packages/$checksum.served"
+  cmp -s "packages/$checksum" "packages/$checksum.served"
   previous[$profile]=$(asset_id "$name")
 done
 for profile in "${profile_names[@]}"; do
@@ -238,13 +247,17 @@ done
 snapshot=$(assets)
 while IFS=$'\t' read -r name id; do
   for profile in "${profile_names[@]}"; do
-    prefix="$asset_prefix-$profile.manifest-"
-    if [[ "$name" == "$prefix"* && "${name#"$prefix"}" =~ ^([0-9]+-[0-9]+)\.json$ ]]; then
-      generation="${BASH_REMATCH[1]}"
-      if [[ "$generation" != "$suffix" && "$generation" != "$previous_generation" ]]; then
-        delete_asset "$id" || echo "::warning::Older verification manifest retained for $name"
+    for kind in manifest archive-sha256; do
+      prefix="$asset_prefix-$profile.$kind-"
+      extension=json
+      if [[ "$kind" == "archive-sha256" ]]; then extension=txt; fi
+      if [[ "$name" == "$prefix"* && "${name#"$prefix"}" =~ ^([0-9]+-[0-9]+)\.$extension$ ]]; then
+        generation="${BASH_REMATCH[1]}"
+        if [[ "$generation" != "$suffix" && "$generation" != "$previous_generation" ]]; then
+          delete_asset "$id" || echo "::warning::Older verification proof retained for $name"
+        fi
       fi
-    fi
+    done
   done
 done <<< "$snapshot"
 if ! publish_difference_report; then
