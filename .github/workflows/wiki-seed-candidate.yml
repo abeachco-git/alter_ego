@@ -143,7 +143,8 @@ jobs:
       github.ref == 'refs/heads/experiment/composable-loadouts' &&
       github.event_name == 'push' && github.run_attempt == 1 &&
       (contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') ||
-       contains(github.event.head_commit.message, '[wiki-e-approved-resume]')) &&
+       contains(github.event.head_commit.message, '[wiki-e-approved-resume]') ||
+       contains(github.event.head_commit.message, '[wiki-e-authenticated-resume]')) &&
       !(contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') &&
         contains(github.event.head_commit.message, '[wiki-e-approved-resume]')) &&
       !contains(github.event.head_commit.message, '[wiki-c3-approved-pilot]')
@@ -167,12 +168,24 @@ jobs:
       - name: Collect approved global vendor index pages
         env:
           RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-approved-resume]') }}
+          AUTH_RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-authenticated-resume]') }}
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p build/expansion-logs
           command=(--capture-vendor-expansion build/vendor-expansion)
-          if [[ "$RESUME" == "true" ]]; then
+          if [[ "$AUTH_RESUME" == "true" ]]; then
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16005531267/zip" -o build/prior-expansion.zip
+            echo '6937efc60a6a02393eeecea6137872f887fee952a235f05e5bf9649d679a0c0d  build/prior-expansion.zip' | sha256sum -c -
+            unzip -p build/prior-expansion.zip vendor-expansion/observations.json > build/prior-observations.json
+            echo 'b8bb7a83ed0c03ea075083656cdf6b4517f77b4b81b20b33260282ab908a0c44  build/prior-observations.json' | sha256sum -c -
+            command=(--resume-vendor-expansion build/prior-observations.json build/vendor-expansion)
+          elif [[ "$RESUME" == "true" ]]; then
             curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
               --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
               -H "Authorization: Bearer $GH_TOKEN" \
@@ -191,7 +204,8 @@ jobs:
           else
             [[ "$result" == 0 ]]
           fi
-          (cd build/vendor-expansion && sha256sum -c observations.json.sha256)
+          (cd build/vendor-expansion && sha256sum -c observations.json.sha256 &&
+            if [[ -f boundary-check.json.sha256 ]]; then sha256sum -c boundary-check.json.sha256; fi)
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

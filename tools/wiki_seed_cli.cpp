@@ -879,7 +879,8 @@ struct Acquisition {
 int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel,const fs::path& prefix={}){
     RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Expansion evidence destination already exists");
     const bool resume=!prefix.empty();
-    Json records=Json::array(),priorRepeat,lastPage;
+    Json records=Json::array(),priorRepeat,lastPage,boundaryCheck,failedPage;
+    bool resumedPartial=false;
     std::set<std::string> keys;
     uint64_t offset=0;
     std::string reason="page_ceiling";
@@ -892,19 +893,25 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
         std::string bytes(static_cast<size_t>(fs::file_size(prefix)),'\0');
         std::ifstream in(prefix,std::ios::binary);
         RequireSeed(bool(in.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&
-            in.peek()==std::char_traits<char>::eof()&&
-            Digest(bytes)=="29cc12c2f6c8438820431027550e44598ad9336594bd47c05a4aaabaee3410c7",
+            in.peek()==std::char_traits<char>::eof(),"Cannot read original expansion prefix");
+        const auto digest=Digest(bytes);
+        resumedPartial=digest=="b8bb7a83ed0c03ea075083656cdf6b4517f77b4b81b20b33260282ab908a0c44";
+        RequireSeed(resumedPartial||digest=="29cc12c2f6c8438820431027550e44598ad9336594bd47c05a4aaabaee3410c7",
             "Original expansion prefix checksum mismatch");
         auto previous=Untrusted::Parse(bytes,{InitialReplayBytes,3500000,Untrusted::Wiki.stringBytes,50});
-        RequireSeed(previous.is_array()&&previous.size()==ExpansionRequests,"Invalid original expansion count");
+        RequireSeed(previous.is_array()&&previous.size()==ExpansionRequests+(resumedPartial?2:0),"Invalid original expansion count");
         Json first;
         for(size_t i=0;i<previous.size();++i){
             cancel.Checkpoint();
             const auto& r=previous.at(i);
-            const bool repeat=i==ExpansionPages;
-            const auto at=repeat?uint64_t{0}:offset;
-            RequireSeed(r.at("scope")== (repeat?"vendor-expansion-repeat":"vendor-expansion-page")&&
-                r.at("offset")==at&&r.at("request_query")==BulkVendorQuery(repeat?2:i?1:0,at)&&
+            const bool repeat=i==previous.size()-1;
+            const bool boundary=resumedPartial&&i==ExpansionPages;
+            const bool continued=resumedPartial&&i==ExpansionPages+1;
+            const auto at=repeat?uint64_t{0}:boundary?offset-50:offset;
+            const auto scope=repeat?"vendor-expansion-repeat":boundary?"vendor-expansion-boundary":
+                continued?"vendor-expansion-resumed-page":"vendor-expansion-page";
+            RequireSeed(r.at("scope")==scope&&
+                r.at("offset")==at&&r.at("request_query")==BulkVendorQuery(repeat?2:boundary?5:i?1:0,at)&&
                 WikiConsumers::Positive(r.at("observed_at"))>0&&
                 WikiConsumers::Positive(r.at("observed_at"))<=WikiSeed::Now()+300,"Invalid original expansion record");
             const auto& body=r.at("response").get_ref<const std::string&>();
@@ -915,6 +922,9 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
             if(repeat){
                 RequireSeed(SameBulkPage(first,root),"Original expansion repeat changed");
                 priorRepeat=r;serialized+=r.dump().size()+1;
+            }else if(boundary){
+                RequireSeed(SameBulkPage(lastPage,root),"Original resume boundary changed");
+                records.push_back(r);serialized+=r.dump().size()+1;
             }else{
                 if(i==0)first=root;
                 for(const auto& entry:root.at("query").at("results").items())
@@ -923,9 +933,13 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
                 records.push_back(r);serialized+=r.dump().size()+1;
             }
         }
-        RequireSeed(offset==5000&&keys.size()==5000,"Original expansion did not reach the approved boundary");
+        RequireSeed(offset==(resumedPartial?5050:5000)&&keys.size()==offset,"Original expansion did not reach the approved boundary");
     }
-    PilotHttp http(cancel,resume?ResumeRequests:ExpansionRequests);
+    const auto startingOffset=offset;
+    const auto pageBudget=resume?ResumePages-(resumedPartial?1:0):ExpansionPages;
+    const auto dataBudget=pageBudget+1;
+    PilotHttp http(cancel,static_cast<unsigned>(dataBudget));
+    http.AuthenticateFromEnvironment(resumedPartial);
     const auto byteCeiling=resume?ReplayBytes:InitialReplayBytes;
     auto capture=[&](size_t index,uint64_t at)->std::optional<uint64_t>{
         const auto query=BulkVendorQuery(index,at);
@@ -937,7 +951,20 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
         if(response.stop||response.status!=200){reason="transport_or_http";stopped=true;return {};}
         try{
             const auto root=Untrusted::Parse(response.body,Untrusted::Wiki);
+            failedPage={{"requested_offset",at},{"sha256",Digest(response.body)}};
+            if(root.is_object()&&root.contains("query")&&root.at("query").is_object()){
+                const auto& q=root.at("query");
+                if(q.contains("meta")&&q.at("meta").is_object()){
+                    for(const auto* key:{"offset","count"})
+                        if(q.at("meta").contains(key)&&q.at("meta").at(key).is_number_integer())
+                            failedPage[key]=q.at("meta").at(key);
+                }
+                if(q.contains("results"))failedPage["result_count"]=q.at("results").size();
+            }
+            if(root.is_object()&&root.contains("query-continue-offset")&&root.at("query-continue-offset").is_number_integer())
+                failedPage["continuation"]=root.at("query-continue-offset");
             const auto continuation=BulkContinuation(root,at);
+            failedPage=Json();
             const auto& rows=root.at("query").at("results");
             const char* scope=index==5?"vendor-expansion-boundary":index==2?"vendor-expansion-repeat":
                 resume?"vendor-expansion-resumed-page":"vendor-expansion-page";
@@ -946,6 +973,11 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
                 {"source_sha256",Digest(response.body)},{"response",std::move(response.body)}};
             const auto recordBytes=record.dump().size()+1;
             if(serialized+recordBytes>byteCeiling){reason="replay_byte_ceiling";stopped=true;return {};}
+            if(index==5&&resumedPartial){
+                boundaryCheck=std::move(record);
+                if(!SameBulkPage(lastPage,root)){reason="resume_boundary_changed";stopped=true;return {};}
+                return continuation;
+            }
             serialized+=recordBytes;records.push_back(std::move(record));
             if(index==5){
                 if(!SameBulkPage(lastPage,root)){reason="resume_boundary_changed";stopped=true;return {};}
@@ -968,7 +1000,7 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
         const auto boundary=capture(5,offset-50);
         if(!stopped&&(!boundary||*boundary!=offset)){reason="invalid_resume_boundary";stopped=true;}
     }
-    for(size_t page=0;!stopped&&page<(resume?ResumePages:ExpansionPages);++page){
+    for(size_t page=0;!stopped&&page<pageBudget;++page){
         const auto next=capture(resume||page?1:0,offset);
         if(stopped)break;
         if(!next){reason="terminal_page";break;}
@@ -977,9 +1009,9 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
     if(resume)records.push_back(std::move(priorRepeat)); // retain original diagnostic, not a new request
     else if(!stopped&&!records.empty())capture(2,0); // diagnostic only
     const Json metrics={{"requests",used},{"unique_raw_keys",keys.size()},{"records",records.size()},
-        {"new_pages",newPages},{"start_offset",resume?5000:0},
+        {"new_pages",newPages},{"start_offset",startingOffset},{"auth_requests",http.AuthRequests()},
         {"stop_reason",reason},{"page_ceiling",resume?ExpandedPages:ExpansionPages},
-        {"request_ceiling",resume?ResumeRequests:ExpansionRequests}};
+        {"request_ceiling",dataBudget},{"rejected_page",failedPage}};
     StageSeedOutputIfChanged(output,[&](const auto& stage){
         const auto write=[&](const char* name,const std::string& bytes){
             std::ofstream out(stage/name,std::ios::binary);
@@ -989,6 +1021,11 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
         write("observations.json",body);
         write("observations.json.sha256",Digest(body)+"  observations.json\n");
         write("capture.json",metrics.dump(2));
+        if(!boundaryCheck.is_null()){
+            const auto diagnostic=boundaryCheck.dump();
+            write("boundary-check.json",diagnostic);
+            write("boundary-check.json.sha256",Digest(diagnostic)+"  boundary-check.json\n");
+        }
         return true;
     },cancel);
     std::cout<<metrics.dump()<<"\n";
@@ -996,6 +1033,7 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
 }
 void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellation& cancel){
     PilotHttp http(cancel);
+    http.AuthenticateFromEnvironment();
     Json metrics=Json::array();
     auto request=[&](const char* scope,const std::string& query){
         auto result=http(query);
