@@ -325,7 +325,8 @@ std::string BulkVendorQuery(size_t index,uint64_t offset){
         targeted.substr(begin+2,end-begin-2)+"|limit=50|offset="+std::to_string(offset);
 }
 constexpr size_t ExpansionPages=100,ExpansionRequests=ExpansionPages+1;
-constexpr size_t ReplayBytes=15*1024*1024;
+constexpr size_t ResumePages=400,ResumeRequests=ResumePages+1,ExpandedPages=ExpansionPages+ResumePages;
+constexpr size_t InitialReplayBytes=15*1024*1024,ReplayBytes=64*1024*1024;
 using BulkRecords=std::vector<std::pair<size_t,const Json*>>;
 // Same source envelope and continuation contract for capture and offline replay.
 std::optional<uint64_t> BulkContinuation(const Json& root,uint64_t offset){
@@ -344,13 +345,18 @@ std::optional<uint64_t> BulkContinuation(const Json& root,uint64_t offset){
         "Nonprogressing bulk continuation");
     return value.get<uint64_t>();
 }
+bool SameBulkPage(const Json& prior,const Json& current){
+    return !prior.is_null()&&prior.at("query").at("results")==current.at("query").at("results")&&
+        prior.at("query").at("printrequests")==current.at("query").at("printrequests")&&
+        prior.value("query-continue-offset",uint64_t{0})==current.value("query-continue-offset",uint64_t{0});
+}
 Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
-        const fs::path& catalog,const SeedCancellation& cancel,bool expansion=false){
+        const fs::path& catalog,const SeedCancellation& cancel,bool expansion=false,bool resumed=false){
     using namespace WikiReference;
     struct Parsed {Relationship row;std::string fingerprint;};
     std::map<std::string,Parsed> accepted;
     std::set<std::string> conflicts,globalKeys;
-    Json first,report={{"state","unavailable"},{"observed",0},{"pages",Json::array()}};
+    Json first,lastGlobal,report={{"state","unavailable"},{"observed",0},{"pages",Json::array()}};
     std::optional<uint64_t> next;
     size_t repeated=0,rejected=0,overlap=0,rawRows=0;
     bool traversal=false,stable=false,repeatObserved=false;
@@ -363,8 +369,10 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
             const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
             RequireSeed(record.at("offset").is_number_unsigned(),"Invalid bulk offset");
             const auto offset=record.at("offset").get<uint64_t>();
-            RequireSeed((index==1?next&&offset==*next:offset==0)&&
-                offset<=(expansion?50*(ExpansionPages-1):50)&&
+            const auto ceiling=resumed?ExpandedPages:ExpansionPages;
+            RequireSeed((index==5?resumed&&next&&*next==50*ExpansionPages&&offset==50*(ExpansionPages-1):
+                index==1?next&&offset==*next:offset==0)&&
+                offset<=(expansion?50*(ceiling-1):50)&&
                 record.at("request_query")==BulkVendorQuery(index,offset),"Unapproved bulk query or continuation");
             page["offset"]=offset;
             if(record.at("response").is_null()){report["pages"].push_back(page);if(expansion)break;continue;}
@@ -381,23 +389,29 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
             const auto& meta=query.at("meta");
             page["rows"]=rows.size();page["continuation"]=continuation.value_or(0);
             rawRows+=rows.size();
+            if(index==5){
+                const bool match=SameBulkPage(lastGlobal,root);
+                report["resume_boundary_stable"]=match;
+                page["state"]=match?"boundary_match":"boundary_changed";
+                report["pages"].push_back(std::move(page));
+                if(!match)break;
+                continue; // diagnostic only; never renew observations
+            }
             if(index==0){
-                first=root;next=continuation;
+                first=root;lastGlobal=root;next=continuation;
                 for(const auto& entry:rows.items())globalKeys.insert(entry.key());
             }else if(index==1){
                 size_t shared=0;
                 for(const auto& entry:rows.items())shared+=globalKeys.count(entry.key());
                 overlap+=shared;page["overlapping_rows"]=shared;traversal=overlap==0;
                 if(expansion){
-                    next=continuation;
+                    next=continuation;lastGlobal=root;
                     for(const auto& entry:rows.items())globalKeys.insert(entry.key());
                     halt=shared!=0;
                 }
             }else if(index==2){
                 repeatObserved=true;
-                stable=!first.is_null()&&first.at("query").at("results")==rows&&
-                    first.at("query").at("printrequests")==print&&
-                    first.value("query-continue-offset",uint64_t{0})==continuation.value_or(0);
+                stable=SameBulkPage(first,root);
                 page["state"]=stable?"repeat_match":"repeat_changed";
                 report["pages"].push_back(page);continue; // never renew repeated evidence
             }
@@ -454,8 +468,8 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
     }
     if(expansion){
         report["unique_global_keys"]=globalKeys.size();
-        report["page_ceiling"]=ExpansionPages;
-        report["request_ceiling"]=ExpansionRequests;
+        report["page_ceiling"]=resumed?ExpandedPages:ExpansionPages;
+        report["request_ceiling"]=resumed?ExpansionRequests+ResumeRequests:ExpansionRequests;
     }
     // Numeric source candidates are not active joins until independently
     // corroborated against a verified local split-owner ArenaNet catalogue.
@@ -739,10 +753,13 @@ struct Acquisition {
             return record.is_object()&&record.value("scope",std::string{})=="vendor-expansion-page";
         });
         if(expansion){
-            RequireSeed(records.size()<=ExpansionRequests+1,"Invalid expanded vendor observation count");
+            const bool resumed=std::any_of(records.begin(),records.end(),[](const auto& record){
+                return record.is_object()&&record.value("scope",std::string{})=="vendor-expansion-boundary";
+            });
+            RequireSeed(records.size()<=(resumed?ExpandedPages+3:ExpansionRequests+1),"Invalid expanded vendor observation count");
             BulkRecords bulk;
             size_t pages=0;
-            bool repeated=false;
+            bool repeated=false,boundary=false;
             const Json* revisions=nullptr;
             for(const auto& record:records){
                 cancel.Checkpoint();
@@ -755,6 +772,12 @@ struct Acquisition {
                 }else if(key=="vendor-expansion-page"){
                     RequireSeed(!repeated&&pages<ExpansionPages,"Expanded vendor page ceiling or order");
                     bulk.emplace_back(pages++?1:0,&record);
+                }else if(key=="vendor-expansion-boundary"){
+                    RequireSeed(resumed&&!boundary&&!repeated&&pages==ExpansionPages,"Invalid resumed vendor boundary");
+                    boundary=true;bulk.emplace_back(5,&record);
+                }else if(key=="vendor-expansion-resumed-page"){
+                    RequireSeed(boundary&&!repeated&&pages<ExpandedPages,"Invalid resumed vendor page order or ceiling");
+                    ++pages;bulk.emplace_back(1,&record);
                 }else if(key=="vendor-expansion-repeat"){
                     RequireSeed(pages&&!repeated,"Invalid expanded vendor repeat");
                     repeated=true;bulk.emplace_back(2,&record);
@@ -768,7 +791,7 @@ struct Acquisition {
                 catch(const Database::Error&){throw;}
                 catch(const std::exception& error){std::cerr<<"Wiki revision batch rejected: "<<error.what()<<"\n";}
             }
-            evidence["vendor_bulk"]=ReplayBulkVendors(db,bulk,catalog,cancel,true);
+            evidence["vendor_bulk"]=ReplayBulkVendors(db,bulk,catalog,cancel,true,resumed);
             QualifyLocal(db,catalog,cancel);
             return;
         }
@@ -853,20 +876,62 @@ struct Acquisition {
 #ifdef AE_SEED_LIVE_HTTP
 // One explicitly approved collection, no retries, no targeted/dependent requests.
 // Raw evidence stays host-side and uses the same replay admission contract.
-int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel){
+int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel,const fs::path& prefix={}){
     RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Expansion evidence destination already exists");
-    PilotHttp http(cancel,ExpansionRequests);
-    Json records=Json::array();
+    const bool resume=!prefix.empty();
+    Json records=Json::array(),priorRepeat,lastPage;
     std::set<std::string> keys;
     uint64_t offset=0;
     std::string reason="page_ceiling";
     bool stopped=false;
-    size_t used=0,serialized=2;
+    size_t used=0,serialized=2,newPages=0;
+    if(resume){
+        // Admit exactly the independently verified 5,000-offer capture,
+        // including the original raw bodies and observation clocks.
+        RequireSeed(RegularSeedFile(prefix,InitialReplayBytes),"Invalid expansion prefix");
+        std::string bytes(static_cast<size_t>(fs::file_size(prefix)),'\0');
+        std::ifstream in(prefix,std::ios::binary);
+        RequireSeed(bool(in.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&
+            in.peek()==std::char_traits<char>::eof()&&
+            Digest(bytes)=="29cc12c2f6c8438820431027550e44598ad9336594bd47c05a4aaabaee3410c7",
+            "Original expansion prefix checksum mismatch");
+        auto previous=Untrusted::Parse(bytes,{InitialReplayBytes,3500000,Untrusted::Wiki.stringBytes,50});
+        RequireSeed(previous.is_array()&&previous.size()==ExpansionRequests,"Invalid original expansion count");
+        Json first;
+        for(size_t i=0;i<previous.size();++i){
+            cancel.Checkpoint();
+            const auto& r=previous.at(i);
+            const bool repeat=i==ExpansionPages;
+            const auto at=repeat?uint64_t{0}:offset;
+            RequireSeed(r.at("scope")== (repeat?"vendor-expansion-repeat":"vendor-expansion-page")&&
+                r.at("offset")==at&&r.at("request_query")==BulkVendorQuery(repeat?2:i?1:0,at)&&
+                WikiConsumers::Positive(r.at("observed_at"))>0&&
+                WikiConsumers::Positive(r.at("observed_at"))<=WikiSeed::Now()+300,"Invalid original expansion record");
+            const auto& body=r.at("response").get_ref<const std::string&>();
+            RequireSeed(body.size()<=PageBytes&&Digest(body)==r.at("source_sha256"),"Original expansion body checksum mismatch");
+            auto root=Untrusted::Parse(body,Untrusted::Wiki);
+            auto next=BulkContinuation(root,at);
+            RequireSeed(next&&*next==at+50,"Original expansion continuation changed");
+            if(repeat){
+                RequireSeed(SameBulkPage(first,root),"Original expansion repeat changed");
+                priorRepeat=r;serialized+=r.dump().size()+1;
+            }else{
+                if(i==0)first=root;
+                for(const auto& entry:root.at("query").at("results").items())
+                    RequireSeed(keys.insert(entry.key()).second,"Original expansion overlapping page");
+                lastPage=std::move(root);offset=*next;
+                records.push_back(r);serialized+=r.dump().size()+1;
+            }
+        }
+        RequireSeed(offset==5000&&keys.size()==5000,"Original expansion did not reach the approved boundary");
+    }
+    PilotHttp http(cancel,resume?ResumeRequests:ExpansionRequests);
+    const auto byteCeiling=resume?ReplayBytes:InitialReplayBytes;
     auto capture=[&](size_t index,uint64_t at)->std::optional<uint64_t>{
         const auto query=BulkVendorQuery(index,at);
         auto response=http("action=ask&format=json&query="+WikiReference::PercentEncode(query));
         ++used;
-        std::cerr<<"Wiki expansion request "<<Json{{"offset",at},{"repeat",index==2},
+        std::cerr<<"Wiki expansion request "<<Json{{"offset",at},{"repeat",index==2||index==5},
             {"http_status",response.status},{"bytes",response.body.size()},
             {"milliseconds",response.milliseconds},{"stopped",response.stop}}.dump()<<"\n";
         if(response.stop||response.status!=200){reason="transport_or_http";stopped=true;return {};}
@@ -874,13 +939,20 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
             const auto root=Untrusted::Parse(response.body,Untrusted::Wiki);
             const auto continuation=BulkContinuation(root,at);
             const auto& rows=root.at("query").at("results");
-            Json record={{"scope",index==2?"vendor-expansion-repeat":"vendor-expansion-page"},
+            const char* scope=index==5?"vendor-expansion-boundary":index==2?"vendor-expansion-repeat":
+                resume?"vendor-expansion-resumed-page":"vendor-expansion-page";
+            Json record={{"scope",scope},
                 {"offset",at},{"observed_at",response.observed},{"request_query",query},
                 {"source_sha256",Digest(response.body)},{"response",std::move(response.body)}};
             const auto recordBytes=record.dump().size()+1;
-            if(serialized+recordBytes>ReplayBytes){reason="replay_byte_ceiling";stopped=true;return {};}
+            if(serialized+recordBytes>byteCeiling){reason="replay_byte_ceiling";stopped=true;return {};}
             serialized+=recordBytes;records.push_back(std::move(record));
+            if(index==5){
+                if(!SameBulkPage(lastPage,root)){reason="resume_boundary_changed";stopped=true;return {};}
+                return continuation;
+            }
             if(index!=2){
+                ++newPages;
                 size_t overlap=0;
                 for(const auto& row:rows.items())if(!keys.insert(row.key()).second)++overlap;
                 if(overlap){reason="overlapping_page";stopped=true;return {};}
@@ -892,15 +964,22 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
             reason="invalid_source_page";stopped=true;return {};
         }
     };
-    for(size_t page=0;page<ExpansionPages;++page){
-        const auto next=capture(page?1:0,offset);
+    if(resume){
+        const auto boundary=capture(5,offset-50);
+        if(!stopped&&(!boundary||*boundary!=offset)){reason="invalid_resume_boundary";stopped=true;}
+    }
+    for(size_t page=0;!stopped&&page<(resume?ResumePages:ExpansionPages);++page){
+        const auto next=capture(resume||page?1:0,offset);
         if(stopped)break;
         if(!next){reason="terminal_page";break;}
         offset=*next;
     }
-    if(!stopped&&!records.empty())capture(2,0); // diagnostic only
+    if(resume)records.push_back(std::move(priorRepeat)); // retain original diagnostic, not a new request
+    else if(!stopped&&!records.empty())capture(2,0); // diagnostic only
     const Json metrics={{"requests",used},{"unique_raw_keys",keys.size()},{"records",records.size()},
-        {"stop_reason",reason},{"page_ceiling",ExpansionPages},{"request_ceiling",ExpansionRequests}};
+        {"new_pages",newPages},{"start_offset",resume?5000:0},
+        {"stop_reason",reason},{"page_ceiling",resume?ExpandedPages:ExpansionPages},
+        {"request_ceiling",resume?ResumeRequests:ExpansionRequests}};
     StageSeedOutputIfChanged(output,[&](const auto& stage){
         const auto write=[&](const char* name,const std::string& bytes){
             std::ofstream out(stage/name,std::ios::binary);
@@ -913,7 +992,7 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
         return true;
     },cancel);
     std::cout<<metrics.dump()<<"\n";
-    return records.empty()?3:0;
+    return newPages==0?3:0;
 }
 void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellation& cancel){
     PilotHttp http(cancel);
@@ -1081,7 +1160,12 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
                 std::ifstream input(replay,std::ios::binary);
                 RequireSeed(bool(input.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&
                     input.peek()==std::char_traits<char>::eof(),"Cannot read Wiki replay");
-                acquisition.Replay(db,Untrusted::Parse(bytes,{limit,3500000,Untrusted::Wiki.stringBytes,50}),cancel,catalog);
+                auto records=Untrusted::Parse(bytes,{limit,3500000,Untrusted::Wiki.stringBytes,50});
+                if(bytes.size()>InitialReplayBytes)
+                    RequireSeed(records.is_array()&&std::any_of(records.begin(),records.end(),[](const auto& r){
+                        return r.is_object()&&r.value("scope",std::string{})=="vendor-expansion-boundary";
+                    }),"Large replay requires resumed vendor evidence");
+                acquisition.Replay(db,records,cancel,catalog);
             }
             observations=std::move(acquisition.evidence);
         }
@@ -1194,6 +1278,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
 #ifdef AE_SEED_LIVE_HTTP
         if(argc==3&&std::string_view(argv[1])=="--capture-vendor-expansion"&&!differences&&catalog.empty())
             return CaptureVendorExpansion(argv[2],cancel);
+        if(argc==4&&std::string_view(argv[1])=="--resume-vendor-expansion"&&!differences&&catalog.empty())
+            return CaptureVendorExpansion(argv[3],cancel,argv[2]);
         if(argc==3&&std::string_view(argv[1])=="--approved-pilot")
             return Generate(argv[2],{},{},true,differences,cancel,false,catalog);
         if(argc==4&&std::string_view(argv[1])=="--approved-pilot-refresh")
@@ -1201,7 +1287,7 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
 #endif
         throw std::runtime_error("Expected --replay INPUT OUTPUT, --refresh-replay BASELINE INPUT OUTPUT, "
             "optional replay --identity-catalog DATABASE, --verify DATABASE MANIFEST, "
-            "--measure-import DATABASE TARGET, or HTTP-only --approved-pilot OUTPUT / --capture-vendor-expansion OUTPUT");
+            "--measure-import DATABASE TARGET, or HTTP-only --approved-pilot OUTPUT / --capture-vendor-expansion OUTPUT / --resume-vendor-expansion PRIOR OUTPUT");
     }catch(const std::exception& e){
         std::cerr<<"Wiki seed: "<<e.what()<<"\n";
         return 1;

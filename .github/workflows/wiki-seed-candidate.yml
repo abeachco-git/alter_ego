@@ -121,11 +121,14 @@ jobs:
     if: >-
       github.ref == 'refs/heads/experiment/composable-loadouts' &&
       github.event_name == 'push' && github.run_attempt == 1 &&
-      contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') &&
+      (contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') ||
+       contains(github.event.head_commit.message, '[wiki-e-approved-resume]')) &&
+      !(contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') &&
+        contains(github.event.head_commit.message, '[wiki-e-approved-resume]')) &&
       !contains(github.event.head_commit.message, '[wiki-c3-approved-pilot]')
     needs: offline
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     concurrency:
       group: alter-ego-wiki-e-expansion
       cancel-in-progress: false
@@ -141,10 +144,25 @@ jobs:
           cmake --build build/wiki-http -j 2
           ctest --test-dir build/wiki-http --output-on-failure
       - name: Collect approved global vendor index pages
+        env:
+          RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-approved-resume]') }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           mkdir -p build/expansion-logs
+          command=(--capture-vendor-expansion build/vendor-expansion)
+          if [[ "$RESUME" == "true" ]]; then
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16004022905/zip" -o build/prior-expansion.zip
+            echo '23ccf71bc72a23b08381ba484a2ba0657dddcf9444157d0a7c519f915b49ebe6  build/prior-expansion.zip' | sha256sum -c -
+            unzip -p build/prior-expansion.zip vendor-expansion/observations.json > build/prior-observations.json
+            echo '29cc12c2f6c8438820431027550e44598ad9336594bd47c05a4aaabaee3410c7  build/prior-observations.json' | sha256sum -c -
+            command=(--resume-vendor-expansion build/prior-observations.json build/vendor-expansion)
+          fi
           set +e
-          build/wiki-http/ae_wiki_seed --capture-vendor-expansion build/vendor-expansion 2>&1 | tee build/expansion-logs/requests.log
+          build/wiki-http/ae_wiki_seed "${command[@]}" 2>&1 | tee build/expansion-logs/requests.log
           result=${PIPESTATUS[0]}
           set -e
           if [[ "$result" == 3 ]]; then

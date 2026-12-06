@@ -224,6 +224,53 @@ int main(int argc,char** argv){
         Check(Run({"test","--replay",input.string(),(root/"excessive-expansion").string()})==1&&
             !fs::exists(root/"excessive-expansion"),"Expanded replay page ceiling");
 
+        // The resumed batch must follow all 100 original pages, verify
+        // the last page without restamping it, and stop on boundary change.
+        auto resumedRecords=Json::array();
+        Json boundaryPage;
+        for(unsigned page=0;page<100;++page){
+            auto response=bulkFirst;
+            auto& rows=response["query"]["results"];rows=Json::object();
+            for(unsigned n=0;n<50;++n){
+                auto row=firstRows.at(vendor+"#vendor"+std::to_string(100+n));
+                const auto key=vendor+"#vendor"+std::to_string(1000+page*50+n);
+                row["fulltext"]=key;rows[key]=row;
+            }
+            response["query"]["meta"]["offset"]=page*50;
+            response["query-continue-offset"]=(page+1)*50;
+            resumedRecords.push_back(bulkRecord("vendor-expansion-page","+",page*50,older,response));
+            if(page==99)boundaryPage=response;
+        }
+        auto resumedLast=bulkNext;resumedLast["query"]["meta"]["offset"]=5000;
+        resumedRecords.push_back(bulkRecord("vendor-expansion-boundary","+",4950,newer,boundaryPage));
+        resumedRecords.push_back(bulkRecord("vendor-expansion-resumed-page","+",5000,newer,resumedLast));
+        const auto resumedSeed=root/"resumed-vendors";
+        Save(input,resumedRecords);
+        Check(!Run({"test","--replay",input.string(),resumedSeed.string(),"--identity-catalog",catalog.string()}),
+            "Resume vendor index from verified boundary");
+        {
+            const auto report=PublicSeed::ReadCandidateManifest(resumedSeed/"manifest.json").at("observations").at("vendor_bulk");
+            Check(report.at("resume_boundary_stable")==true&&report.at("unique_global_keys")==5003&&
+                report.at("unique_qualified")==5002&&report.at("typed_sold_items")==1&&
+                WikiSeed::Verify(resumedSeed/"public_wiki.db").relationships==52,
+                "Resumed qualified rows and canonical deduplication");
+        }
+        boundaryPage["query"]["results"].begin().value()["printouts"]["Has item quantity"]=Json::array({3});
+        resumedRecords[100]=bulkRecord("vendor-expansion-boundary","+",4950,newer,boundaryPage);
+        const auto changedBoundary=root/"changed-resume-boundary";
+        Save(input,resumedRecords);
+        Check(!Run({"test","--replay",input.string(),changedBoundary.string()}),"Changed boundary keeps original evidence");
+        {
+            const auto report=PublicSeed::ReadCandidateManifest(changedBoundary/"manifest.json").at("observations").at("vendor_bulk");
+            Check(report.at("resume_boundary_stable")==false&&report.at("unique_global_keys")==5000&&
+                report.at("unique_qualified")==5000&&WikiSeed::Verify(changedBoundary/"public_wiki.db").relationships==50,
+                "Changed boundary cannot admit resumed pages");
+        }
+        auto unanchored=Json::array({resumedRecords[0],resumedRecords[100],resumedRecords[101]});
+        Save(input,unanchored);
+        Check(Run({"test","--replay",input.string(),(root/"unanchored-resume").string()})==1,
+            "Resume without complete original prefix is rejected");
+
         // Actual retained pilot wire, no pre-mapped identity record.
         const auto automatic=root/"automatic-costs";
         replay(payload,older);
