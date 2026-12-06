@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 // Rebuildable account achievement snapshots. No network or UI dependencies.
 #include "Database.h"
 #include "StoragePaths.h"
@@ -12,6 +13,8 @@
 #include <vector>
 
 namespace AlterEgo::Cache {
+inline std::atomic<uint64_t>& AchievementEpoch(){static std::atomic<uint64_t> epoch{1};return epoch;}
+inline uint64_t AchievementGeneration(){return AchievementEpoch().load();}
 struct AchievementProgress {
     uint32_t id = 0;
     int current = 0, max = 0;

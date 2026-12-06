@@ -1056,17 +1056,18 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const auto acquisition=Acquisition::Inspect(Acquisition::Surface::Inventory);
     auto aggregate=inspect(false).first;
     aggregate.Merge(acquisition.coverage);
-    if(acquisition.selected&&acquisition.partial)aggregate.missing=true;
     const auto kind=accounts.empty()&&!acquisition.selected?R::Kind::NoAPI:aggregate.Status();
     const auto detailProvider=[&]() -> std::string {
         if(v->inventory.privateReadFailed)return "Private cache read failed; committed database retained.";
         return v->inventory.metadataError;
     };
     const auto freshnessProvider=[&]{R::DisplayRows rows;inspect(false,&rows);
-        rows.insert(rows.end(),acquisition.freshness.begin(),acquisition.freshness.end());return rows;};
+        const auto detail=Acquisition::Inspect(Acquisition::Surface::Inventory,true);
+        rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());return rows;};
     const auto activityProvider=[&]{
         auto rows=R::ActivityRows(aggregate,now,kind==R::Kind::Ready);
-        rows.insert(rows.end(),acquisition.activity.begin(),acquisition.activity.end());return rows;
+        const auto detail=Acquisition::Inspect(Acquisition::Surface::Inventory,true);
+        rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());return rows;
     };
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
     const auto label=R::ActivityLabel(kind,now,aggregate.retryAt);

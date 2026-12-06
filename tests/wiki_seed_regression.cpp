@@ -3,6 +3,7 @@
 #include "../src/WikiDatabase.h"
 #include "../src/WikiSeed.h"
 #include "../src/WikiEventStore.h"
+#include "../src/WikiReferenceStore.h"
 #ifdef AE_WIKI_STARTUP_REGRESSION
 #include "../src/WikiSeedStartup.h"
 #endif
@@ -163,8 +164,17 @@ int main(int argc,char** argv){
         Check(installed.Scalar("SELECT max(observed) FROM wiki_relationship")==newer,"New qualified observation");
         Check(installed.Scalar("SELECT count(*) FROM wiki_relationship_cost")==2&&
             installed.Scalar("SELECT min(observed) FROM wiki_relationship_cost")==older,"Prior paired costs and age retained");
+        // Real generator/import path retained the captured wire amounts.
+        // Synthetic independently qualified token proof is an explicit
+        // association input, not a fact claimed by the wire response.
+        using E=WikiReference::EntityType;using S=WikiReference::ScopeIdentity;
+        Check(WikiReference::AssociateCostToken(installed,"Coin",S::Numeric(E::Currency,1),newer,"fixture:typed-token-proof")==1,
+            "Explicit token qualification after actual seed import");
         WikiSeed::Import(installed,seed);
         Check(installed.Scalar("SELECT max(observed) FROM wiki_relationship")==newer,"Older seed cannot replace local observation");
+        Check(WikiReference::ByCost(installed,S::Numeric(E::Currency,1)).size()==1&&
+            installed.Scalar("SELECT mapped_at FROM wiki_relationship_cost WHERE reference='Coin'")==newer,
+            "Older parsed seed retains independent typed mapping and age");
         {
             Cache::WikiCacheConnection rollback((root/"rollback.db").string(),Mode::Create,Journal::Delete);
             WikiSeed::Import(rollback,seed);

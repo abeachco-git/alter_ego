@@ -13,6 +13,42 @@ template<class Admit> bool AdmitSelectedWiki(Surface surface,Admit admit){
     if(!SelectedWikiDemand(surface))return false;
     admit();return true;
 }
+// Shared orchestration used by selected runtime and regression harness.
+// All state except the atomic fence is owned by the render thread.
+struct SelectedDemand {
+    bool seen=false,visible=false,pending=false,manual=false,allowLive=false,activeManual=false;
+    uint64_t activeToken=0;
+    Surface surface=Surface::Skins;
+    SelectionFence fence;
+    struct Work {uint64_t token;bool manual,allowLive;};
+    void Invalidate(){fence.Advance();pending=manual=allowLive=false;}
+    void BeginFrame(){seen=false;}
+    void Leave(){if(visible||pending){visible=false;Invalidate();}seen=false;}
+    void EndFrame(){if(!seen)Leave();}
+    void Observe(Surface s){
+        if(!SelectedWikiDemand(s)){Leave();surface=s;return;}
+        if(surface!=s)Leave();
+        surface=s;seen=visible=true;
+    }
+    void Queue(bool requestedManual,bool live=true){
+        if(!visible||!seen||!SelectedWikiDemand(surface))return;
+        fence.Advance();pending=true;manual|=requestedManual;allowLive|=live||requestedManual;
+    }
+    std::optional<Work> Take(){
+        if(!seen||!visible||!pending||!SelectedWikiDemand(surface))return {};
+        Work work{fence.Current(),manual,allowLive};pending=manual=allowLive=false;
+        activeToken=work.token;activeManual=work.manual;return work;
+    }
+    void Manual(bool busy){
+        if(!seen||!visible||!SelectedWikiDemand(surface)||manual)return;
+        if(busy&&fence.Matches(activeToken)){
+            if(!activeManual){pending=true;manual=true;allowLive=true;}
+            return;
+        }
+        Queue(true);
+    }
+    bool Allows(uint64_t token)const{return fence.Matches(token);}
+};
 enum class PurchaseSource { Stock, TradingPost, Vendor };
 enum class Decision { Unknown, Yes, No };
 inline const char* AffordabilityLabel(Decision d){return d==Decision::Yes?"Sufficient":d==Decision::No?"Insufficient":"Unknown";}
@@ -25,6 +61,7 @@ template<class Count> AcquisitionStock FindAcquisitionStock(const std::vector<ui
 struct PurchaseCost {
     Component component;
     StockProgress progress;
+    std::optional<int64_t> required;
 };
 struct PurchaseOffer {
     std::string key,label,detail;
@@ -55,7 +92,7 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;
     if(known&&m.components.size()==1){
         const auto& c=m.components.front();
-        const auto required=RequiredQuantity(1,m.outputQuantity,c.quantity);
+        const auto required=AmountFor(m,c,1).required;
         if(required&&c.target&&c.target->identity.type==EntityType::Currency&&c.target->identity.id==1){
             out.gold=required;out.goldOnly=true;out.goldProgress=stock(*c.target,required);
             const auto& p=*out.goldProgress;
@@ -66,25 +103,15 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     }
     bool coinOnly=known,unknownGold=!known,unknown=!known,shortage=false;
     int64_t gold=0;
-    std::map<std::string,Component> grouped;
-    for(const auto& c:m.components){
-        const auto k=ResourceKey(c);
-        auto [it,inserted]=grouped.emplace(k,c);
-        if(!inserted){
-            auto& n=it->second.quantity;
-            if(!n||!c.quantity||*c.quantity<0||*n<0||*n>std::numeric_limits<int64_t>::max()-*c.quantity)n.reset();
-            else *n+=*c.quantity;
-        }
-    }
-    for(auto& [key,c]:grouped){
-        const auto required=RequiredQuantity(1,m.outputQuantity,c.quantity);
+    for(auto& c:CombineResources(m.components)){
+        const auto required=AmountFor(m,c,1).required;
         const bool mapped=c.target&&c.target->identity.id&&
             (c.target->identity.type==EntityType::Currency||c.target->identity.type==EntityType::Item);
         const bool coin=mapped&&c.target->identity.type==EntityType::Currency&&c.target->identity.id==1;
         if(!coin)coinOnly=false;
         if(!mapped||!required)unknownGold=true;
         if(coin&&required){if(gold>std::numeric_limits<int64_t>::max()-*required)unknownGold=true;else gold+=*required;}
-        PurchaseCost cost{c,{}};
+        PurchaseCost cost{c,{},required};
         if(mapped)cost.progress=stock(*c.target,required);
         if(!required||!cost.progress.available||*cost.progress.available<*required){
             if(required&&cost.progress.shortage)shortage=true;else unknown=true;

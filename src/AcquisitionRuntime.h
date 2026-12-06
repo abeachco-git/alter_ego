@@ -42,5 +42,5 @@ public:
     PurchaseOffer Evaluate(const MethodEvidence&,uint32_t,PurchaseSource,bool fresh);
 };
 void RenderPurchaseDetails(const PurchaseOffer&);
-Inspection Inspect(Surface surface);
+Inspection Inspect(Surface surface,bool details=false);
 }

@@ -3724,19 +3724,21 @@ static void RenderSkinventoryStatusRow() {
         else if(selected)rows.push_back({"Selected skin price",priceMissing?"Unavailable":priceStale?"Refresh due":
             price.coverage==Skinventory::SkinQuoteCoverage::NoMapping?"Not applicable":price.price?R::Age(price.price->fetched_at_unix,skinNow):"Available",
             priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
-        rows.insert(rows.end(),acquisition.freshness.begin(),acquisition.freshness.end());
+        const auto detail=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins,true);
+        rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());
         return rows;
     };
     const char* freshnessLabel=(catalog!=CacheStatus::Ready&&catalog!=CacheStatus::Updating)||ownershipMissing||
-        ((shop||selected)&&(map.state!=ItemMapState::Ready||priceMissing))||(acquisition.selected&&acquisition.partial)?"Incomplete data":
-        priceStale||ownershipDue?"Refresh due":"Data available";
+        ((shop||selected)&&(map.state!=ItemMapState::Ready||priceMissing))?"Incomplete data":
+        priceStale||ownershipDue||(acquisition.coverage.confirmed>acquisition.coverage.current)?"Refresh due":"Data available";
     const auto activityProvider=[&]{
         namespace R=AlterEgo::RefreshStatus;
         using P=AlterEgo::AutoRefreshPolicy::Dataset;
         R::DisplayRows rows{{"Automatic ownership",AlterEgo::AutoRefreshPolicy::Enabled(P::SkinOwnership)?"Enabled":"Off"}};
         if(shop||selected)rows.push_back({"Automatic prices",AlterEgo::AutoRefreshPolicy::Enabled(P::TradingPrices)?"Enabled":"Off"});
         if(price.retry_at>skinNow)rows.push_back({"Price retry",R::Duration(price.retry_at-skinNow),R::Tone::Warning});
-        rows.insert(rows.end(),acquisition.activity.begin(),acquisition.activity.end());
+        const auto detail=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins,true);
+        rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());
         return rows;
     };
     const bool priceAction=map.state==ItemMapState::Ready&&!priceBusy&&(shop||(selected&&price.mapped));

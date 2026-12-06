@@ -18,6 +18,7 @@
 #include "AcquisitionRuntime.h"
 #include "WikiAcquisition.h"
 #include "InventorySource.h"
+#include "PublicCacheSchema.h"
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -787,12 +788,20 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
     const auto owned=Skinventory::OwnedSkins::GetGeneration();
     const auto priceGen=Skinventory::Commerce::GetPriceGeneration();
     static uint64_t lastInventory=0;
-    static int64_t lastFreshnessBucket=-1;
+    static int64_t nextExpiry=0,lastClock=0;
+    static uint64_t lastCredentialEpoch=0,lastPublic=0;
     static std::string lastShopAccount;
     const auto inventoryGen=AlterEgo::NativeAccounts::InventoryGeneration();
     const auto shopAccount=runtime.account();
-    const auto freshnessBucket=static_cast<int64_t>(std::time(nullptr))/30;
-    if(lastInventory!=inventoryGen||lastShopAccount!=shopAccount||lastFreshnessBucket!=freshnessBucket){lastInventory=inventoryGen;lastShopAccount=shopAccount;lastFreshnessBucket=freshnessBucket;state.shopListDirty=true;}
+    const auto clockNow=static_cast<int64_t>(std::time(nullptr));
+    const auto resourceView=AlterEgo::NativeAccounts::InventorySource::Read();
+    const auto publicGeneration=AlterEgo::Cache::InventoryPublicGeneration();
+    if(lastInventory!=inventoryGen||lastShopAccount!=shopAccount||lastCredentialEpoch!=resourceView->credentialEpoch||
+       lastPublic!=publicGeneration||(nextExpiry&&clockNow>=nextExpiry)||clockNow<lastClock){
+        lastInventory=inventoryGen;lastShopAccount=shopAccount;lastCredentialEpoch=resourceView->credentialEpoch;
+        lastPublic=publicGeneration;state.shopListDirty=true;
+    }
+    lastClock=clockNow;
     const auto mapping=Skinventory::Commerce::GetMappingGeneration();
     if(lastMapping!=mapping||lastOwned!=owned||lastCatalog!=data.catalog){lastMapping=mapping;s_needsFetch=true;state.shopListDirty=true;}
     if(lastOwned!=owned || lastPrice!=priceGen || lastCatalog!=data.catalog || needsInitial) {
@@ -804,7 +813,21 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         std::vector<uint32_t> priceIds;
         const auto& acquisitions=A::SkinStockCandidates();
         A::PurchaseEvaluation evaluation(shopAccount);
-        const auto now=static_cast<int64_t>(std::time(nullptr));
+        const auto now=clockNow;
+        nextExpiry=0;
+        const auto expiry=[&](int64_t stamp,int64_t interval){
+            if(stamp<=0||interval<=0)return;
+            const auto at=stamp>now?stamp:AlterEgo::RefreshEngine::AddSeconds(stamp,interval);
+            if(at>now&&(!nextExpiry||at<nextExpiry))nextExpiry=at;
+        };
+        // Consider actual scope and row expiry, not an arbitrary polling bucket.
+        const auto account=AlterEgo::NativeAccounts::EffectiveBrowsingAccount(shopAccount);
+        if(!shopAccount.empty()){
+            for(const auto& [key,scope]:resourceView->scopes)if(std::get<0>(key)==account)
+                expiry(scope.success,AlterEgo::NativeInventory::FreshSeconds(scope.scope));
+            for(const auto& row:resourceView->inventory.rows)if(row.slot.account==account)
+                expiry(row.captured,AlterEgo::NativeInventory::FreshSeconds(row.slot.scope));
+        }
         const auto addGold=[&](ShopCandidate& entry,A::PurchaseSource source,int copper,uint32_t item,bool fresh){
             if(copper<=0)return;
             A::MethodEvidence m;
@@ -822,7 +845,8 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             const auto* skin=&row;
             if(s_needsFetch) priceIds.push_back(id);
             const auto p=Skinventory::Commerce::GetPrice(id);
-            const auto coverage=Skinventory::ClassifySkinQuote(Skinventory::Commerce::GetPrice(id,true),static_cast<int64_t>(std::time(nullptr)),Skinventory::Commerce::PriceTTL);
+            const auto coverage=Skinventory::ClassifySkinQuote(p,now,Skinventory::Commerce::PriceTTL);
+            if(p)expiry(p->fetched_at_unix,Skinventory::Commerce::PriceTTL);
             if(coverage==Skinventory::SkinQuoteCoverage::Missing)++state.shopMissingPrices;
             else if(coverage==Skinventory::SkinQuoteCoverage::Stale)++state.shopStalePrices;
             const int tp=p && p->tradeable && p->sell_quantity>0 ? p->sell_price : 0;
@@ -837,6 +861,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                 const auto found=references->bySkin.find(id);
                 if(found!=references->bySkin.end())for(const auto& route:found->second){
                     const auto& method=route.method;
+                    expiry(method.oldestObserved,AlterEgo::WikiAcquisition::For(AlterEgo::RefreshEngine::ReferenceDataset::Vendors).interval);
                     auto offer=evaluation.Evaluate(method,route.item,A::PurchaseSource::Vendor,
                         AlterEgo::RefreshEngine::TimedFresh(method.oldestObserved,now,
                             AlterEgo::WikiAcquisition::For(AlterEgo::RefreshEngine::ReferenceDataset::Vendors).interval));
@@ -1003,7 +1028,9 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                         const auto& component=c.component;
                         if(offer.gold&&component.target&&component.target->identity.type==A::EntityType::Currency&&component.target->identity.id==1)continue;
                         if(!summary.empty()&&summary!="+ ")summary+=" + ";
-                        summary+=(component.quantity?std::to_string(*component.quantity):"?")+" "+component.label;
+                        const auto amount=c.required?c.required:component.quantity;
+                        summary+=(amount?std::to_string(*amount):"?")+" "+component.label;
+                        if(!c.required)summary+=" (?)";
                     }
                     ImGui::TextUnformatted(summary.empty()?"Cost unknown":summary.c_str());
                     if(ImGui::IsItemHovered())hoverOffers();

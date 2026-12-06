@@ -46,24 +46,20 @@ struct Snapshot {
     std::shared_ptr<const Node> tree;
     std::map<Target,Entry> entries;
     std::string account;
-    uint64_t credentialEpoch=0;
-    int64_t achievementAt=0;
+    uint64_t credentialEpoch=0,publicGen=0,wikiGen=0,priceGen=0,achievementGen=0;
+    int64_t nextEligible=0,achievementAt=0;
+    Expansion expansion;
     std::map<uint32_t,AchievementEvidence> achievements;
     size_t requests=0;
     bool unavailable=false,limited=false;
 };
-struct Runtime {
-    // Render-thread demand and expansion. A worker never reads these fields
-    // directly. The atomic visit token fences transport and publication.
-    bool seen=false,visible=false,pending=false,manual=false,allowLive=false,activeManual=false;
-    uint64_t activeToken=0;
-    Surface surface=Surface::Skins;
+struct Runtime : SelectedDemand {
     Target target;
     Expansion expansion;
     std::string account,root;
     uint64_t credentialEpoch=0;
-    Clock::time_point nextPoll{};
-    SelectionFence fence;
+    Clock::time_point retryLocal{};
+    bool automatic=false;
     std::atomic<bool> busy{false};
     std::mutex mutex;
     std::shared_ptr<const Snapshot> snapshot;
@@ -71,7 +67,7 @@ struct Runtime {
 Runtime& State(){static Runtime state;return state;}
 struct ShoppingState {
     bool seen=false,pending=false;
-    uint64_t visit=0,publicGeneration=0;
+    uint64_t visit=0,publicGeneration=0,wikiGeneration=0;
     std::string root;
     SelectionFence fence;
     std::atomic<bool> busy{false};
@@ -137,11 +133,17 @@ void StartShop(){
     },[]{Shop().busy=false;});
 }
 int64_t Now(){return static_cast<int64_t>(std::time(nullptr));}
-bool Allowed(uint64_t token){return State().fence.Matches(token)&&!Background::Workers().Stopping();}
+bool Allowed(uint64_t token){return State().Allows(token)&&!Background::Workers().Stopping();}
 std::shared_ptr<const Snapshot> ReadSnapshot(){
     auto& s=State();std::lock_guard<std::mutex> lock(s.mutex);return s.snapshot;
 }
-void Publish(uint64_t token,const Snapshot& next){
+void Publish(uint64_t token,Snapshot& next){
+    const auto now=Now();next.nextEligible=0;
+    for(const auto& [target,entry]:next.entries)for(const auto& scope:entry.scopes){
+        const auto eligibility=Q::Eligibility(scope.scope.dataset,{scope.age.qualified,scope.age.attempt},now);
+        const auto at=eligibility.due?F::AddSeconds(now,60):eligibility.at;
+        if(at>now&&(!next.nextEligible||at<next.nextEligible))next.nextEligible=at;
+    }
     auto& s=State();std::lock_guard<std::mutex> lock(s.mutex);
     if(Allowed(token))s.snapshot=std::make_shared<const Snapshot>(next);
 }
@@ -352,21 +354,40 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
     uint64_t credentialEpoch,uint64_t token,bool manual,bool allowLive,std::shared_ptr<const Snapshot> previous){
     struct Done{~Done(){State().busy=false;}} done;
     Snapshot next;
-    if(!SelectedWikiDemand(surface))return;
-    if(previous&&previous->tree&&SameTarget(previous->tree->target,target)){
+    if(!SelectedWikiDemand(surface)||!Allowed(token))return;
+    const auto pg=Cache::AcquisitionPublicGeneration(),wg=Cache::WikiRelationshipGeneration(),cg=Skinventory::Commerce::GetPriceGeneration(),ag=Cache::AchievementGeneration();
+    const bool same=previous&&previous->tree&&SameTarget(previous->tree->target,target);
+    const bool prepared=same&&!previous->unavailable&&previous->publicGen==pg&&previous->wikiGen==wg&&previous->priceGen==cg&&
+        previous->expansion.open==expansion.open&&previous->expansion.further==expansion.further;
+    const bool progressCurrent=same&&previous->account==account&&previous->credentialEpoch==credentialEpoch&&previous->achievementGen==ag;
+    if(prepared)next=*previous;
+    if(!progressCurrent){next.achievements.clear();next.achievementAt=0;}
+    next.requests=0;next.limited=false;
+    if(same){
         next.entries=previous->entries;
-        if(previous->account==account&&previous->credentialEpoch==credentialEpoch){
+        if(progressCurrent){
             next.achievements=previous->achievements;next.achievementAt=previous->achievementAt;
         }
     }
     next.account=std::move(account);next.credentialEpoch=credentialEpoch;
+    next.publicGen=pg;next.wikiGen=wg;next.priceGen=cg;next.achievementGen=ag;next.expansion=expansion;
     try{
         std::set<Target> localRead,wikiRead;
-        next.tree=Project(target,expansion,next,root,token,false,localRead,wikiRead);
-        Publish(token,next); // local and retained in-memory results, before Wiki I/O
-        next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
-        ReadAchievementProgress(root,next,token);
-        Publish(token,next); // persistent qualified information before transport
+
+        if(prepared){
+            for(const auto& [t,entry]:next.entries){(void)entry;localRead.insert(t);wikiRead.insert(t);}
+        }else{
+            if(same&&previous->publicGen==pg&&previous->priceGen==cg)
+                for(const auto& [t,entry]:next.entries)if(entry.local.localAvailable)localRead.insert(t);
+            if(same&&previous->wikiGen==wg&&!previous->unavailable)
+                for(const auto& [t,entry]:next.entries)if(entry.wiki.wikiAvailable)wikiRead.insert(t);
+            next.unavailable=false;
+            next.tree=Project(target,expansion,next,root,token,false,localRead,wikiRead);
+            Publish(token,next);
+            next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
+        }
+        if(!progressCurrent||!prepared)ReadAchievementProgress(root,next,token);
+        Publish(token,next);
         if(!allowLive||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         Q::Budget budget;
         // Only targets reached by the explicitly opened graph are eligible.
@@ -392,28 +413,26 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
             else for(const auto& [t,e]:next.entries)
                 if(std::any_of(e.scopes.begin(),e.scopes.end(),[&](const auto& x){return SameScope(x.scope,scope.scope);}))
                     wikiRead.erase(t);
+            next.wikiGen=Cache::WikiRelationshipGeneration();
             next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
             Publish(token,next);
         }
-        ReadAchievementProgress(root,next,token);Publish(token,next);
+        if(next.requests)ReadAchievementProgress(root,next,token);
+        Publish(token,next);
     }catch(const Background::Cancelled&){}
     catch(...){next.unavailable=true;Publish(token,next);}
 }
-void Invalidate(Runtime& s){s.fence.Advance();s.pending=false;s.manual=false;s.allowLive=false;}
 void Queue(Runtime& s,bool manual,bool allowLive=true){
-    AdmitSelectedWiki(s.surface,[&]{
-        s.fence.Advance();s.pending=true;s.manual=s.manual||manual;s.allowLive=s.allowLive||allowLive||manual;
-        s.nextPoll=Clock::now()+std::chrono::seconds(60);
-    });
+    s.Queue(manual,allowLive);s.retryLocal=Clock::now()+std::chrono::seconds(60);
 }
 void Start(Runtime& s){
-    if(!SelectedWikiDemand(s.surface)||!s.visible||!s.pending||s.busy.exchange(true))return;
-    s.pending=false;const auto manual=s.manual,allowLive=s.allowLive;s.manual=false;s.allowLive=false;
+    if(!s.seen||!s.visible||!s.pending||s.busy.exchange(true))return;
+    const auto work=s.Take();
+    if(!work){s.busy=false;return;}
     const auto previous=ReadSnapshot();
-    const auto token=s.fence.Current();s.activeToken=token;s.activeManual=manual;
     Background::Workers().Launch([surface=s.surface,root=s.root,target=s.target,expansion=s.expansion,account=s.account,
-        credentialEpoch=s.credentialEpoch,token,manual,allowLive,previous]{
-        Run(surface,root,target,expansion,account,credentialEpoch,token,manual,allowLive,previous);
+        credentialEpoch=s.credentialEpoch,work=*work,previous]{
+        Run(surface,root,target,expansion,account,credentialEpoch,work.token,work.manual,work.allowLive,previous);
     },[]{State().busy=false;});
 }
 std::string PathId(const Path& path){
@@ -520,6 +539,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
         const auto& m=route.evidence;
         const auto id=PathId(route.path);ImGui::PushID(id.c_str());
         auto label=m.label;
+        if(m.method==Method::Market&&m.observed>0&&!F::TimedFresh(m.observed,Now(),Skinventory::Commerce::PriceTTL)&&label.find("(stale quote)")==std::string::npos)label+=" (stale quote)";
         if(m.availability==Availability::Historical)label+=" (historical)";
         else if(m.key.rfind("wiki:",0)==0&&m.oldestObserved>0&&
             !F::TimedFresh(m.oldestObserved,Now(),Q::For(W::ReferenceDataset::Vendors).interval))label+=" (stale)";
@@ -555,7 +575,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
                 const bool coin=c.target&&c.target->identity.type==EntityType::Currency&&c.target->identity.id==1;
                 auto text=name;
                 if(quantity&&!coin)text+=" x"+std::to_string(*quantity);
-                if(quantity&&!amount.required&&!m.informational)text+=" (per method; total unknown)";
+                if(quantity&&!amount.required&&!m.informational)text+=c.quantityPartial?" (known portion; total unknown)":" (per method; total unknown)";
                 if(!quantity&&!m.informational)text+=" (quantity unknown)";
                 const bool childOpen=s.expansion.open.count(child.path)!=0;
                 if(child.boundary==Boundary::Collapsed||child.boundary==Boundary::None||
@@ -603,24 +623,24 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
     if(node.truncated)ImGui::TextDisabled("Additional methods not shown (limit)");
 }
 }
-void BeginFrame(){State().seen=false;Shop().seen=false;}
+void BeginFrame(){State().BeginFrame();Shop().seen=false;}
 void EndFrame(){
     auto& s=State();
-    if(!s.seen&&s.visible){s.visible=false;Invalidate(s);}
+    s.EndFrame();
     auto& shop=Shop();
     if(!shop.seen&&shop.visit){shop.visit=0;shop.pending=false;shop.fence.Advance();}
 }
 void Reset(){
     auto& s=State();s.seen=s.visible=s.pending=s.manual=false;s.expansion={};s.target={};s.account.clear();s.root.clear();
-    s.credentialEpoch=0;s.nextPoll={};s.fence.Advance();s.allowLive=s.activeManual=false;s.activeToken=0;
+    s.credentialEpoch=0;s.retryLocal={};s.Invalidate();s.activeManual=false;s.activeToken=0;s.automatic=false;
     std::lock_guard<std::mutex> lock(s.mutex);s.snapshot.reset();
     auto& shop=Shop();shop.visit=0;shop.pending=shop.seen=false;shop.fence.Advance();
-    shop.root.clear();shop.publicGeneration=0;
+    shop.root.clear();shop.publicGeneration=shop.wikiGeneration=0;
     std::lock_guard<std::mutex> shopLock(shop.mutex);shop.reference.reset();
 }
 void Panel(Surface surface,const Target& target,const std::string& selectedAccount,bool showHeading){
     if(!SelectedWikiDemand(surface)||!target.Valid())return;
-    auto& s=State();s.seen=true;
+    auto& s=State();
     const auto view=I::Read();
     const auto account=NativeAccounts::EffectiveBrowsingAccount(selectedAccount);
     const auto root=GW2API::GetDataDirectory();
@@ -629,10 +649,21 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
         s.expansion={};
         std::lock_guard<std::mutex> lock(s.mutex);s.snapshot.reset();
     }
-    if(changedTarget||!s.visible||s.account!=account||s.credentialEpoch!=view->credentialEpoch){
-        s.surface=surface;s.target=target;s.root=root;s.account=account;s.credentialEpoch=view->credentialEpoch;
-        s.visible=true;Queue(s,false);
-    }else if(!s.pending&&!s.busy&&Clock::now()>=s.nextPoll)Queue(s,false);
+    const bool entering=changedTarget||!s.visible||s.account!=account||s.credentialEpoch!=view->credentialEpoch;
+    s.Observe(surface);
+    const bool automatic=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog);
+    if(entering){
+        s.target=target;s.root=root;s.account=account;s.credentialEpoch=view->credentialEpoch;
+        Queue(s,false);
+    }else if(!s.pending&&!s.busy){
+        const auto current=ReadSnapshot();
+        const bool changed=current&&(current->publicGen!=Cache::AcquisitionPublicGeneration()||
+            current->wikiGen!=Cache::WikiRelationshipGeneration()||current->priceGen!=Skinventory::Commerce::GetPriceGeneration()||current->achievementGen!=Cache::AchievementGeneration());
+        const bool eligible=automatic&&current&&current->nextEligible>0&&Now()>=current->nextEligible;
+        if(changed||eligible||(automatic&&!s.automatic)||((!current||current->unavailable)&&Clock::now()>=s.retryLocal))
+            Queue(s,false);
+    }
+    s.automatic=automatic;
     Start(s);
     if(showHeading)RenderSectionHeader(target.identity.type==EntityType::Currency?"Related offers":"Acquisition",UI::SectionGold);
     auto snapshot=ReadSnapshot();
@@ -654,25 +685,17 @@ void ManualRefresh(Surface surface){
         // Explicit manual Shopping refresh may reload local data only.
         auto& shop=Shop();if(shop.seen&&!shop.busy){shop.pending=true;shop.fence.Advance();StartShop();}return;
     }
-    auto& s=State();
-    if(!s.visible||!s.seen||s.surface!=surface||s.manual)return;
-    if(s.busy&&s.fence.Matches(s.activeToken)){
-        if(s.activeManual)return;
-        // Coalesce a single explicitly requested refresh behind the current
-        // selected work instead of cancelling an already admitted transport.
-        s.pending=true;s.manual=true;s.allowLive=true;return;
-    }
-    Queue(s,true);Start(s);
+    auto& s=State();if(s.surface!=surface)return;
+    s.Manual(s.busy.load());Start(s);
 }
 std::shared_ptr<const ShoppingReference> ShoppingOffers(uint64_t visit){
-    auto& selected=State();
-    if(selected.visible){selected.visible=false;Invalidate(selected);}
+    State().Observe(Surface::Shopping);
     auto& s=Shop();s.seen=true;
     const auto root=GW2API::GetDataDirectory();
-    const auto generation=Cache::InventoryPublicGeneration();
+    const auto generation=Cache::AcquisitionPublicGeneration(),wg=Cache::WikiRelationshipGeneration();
     if(s.root!=root){std::lock_guard<std::mutex> lock(s.mutex);s.reference.reset();}
-    if(s.visit!=visit||s.root!=root||s.publicGeneration!=generation){
-        s.visit=visit;s.root=root;s.publicGeneration=generation;s.pending=true;s.fence.Advance();
+    if(s.visit!=visit||s.root!=root||s.publicGeneration!=generation||s.wikiGeneration!=wg){
+        s.visit=visit;s.root=root;s.publicGeneration=generation;s.wikiGeneration=wg;s.pending=true;s.fence.Advance();
     }
     StartShop();return ReadShop();
 }
@@ -739,7 +762,9 @@ void RenderPurchaseDetails(const PurchaseOffer& offer){
         const bool coin=component.target&&component.target->identity.type==EntityType::Currency&&component.target->identity.id==1;
         const auto label=component.target?DisplayName(*component.target):component.label;
         ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
-        if(component.quantity){if(coin)RenderCoins(*component.quantity);else ImGui::Text("%lld",(long long)*component.quantity);}
+        const auto amount=c.required?c.required:component.quantity;
+        if(amount){if(coin)RenderCoins(*amount);else ImGui::Text("%lld",(long long)*amount);
+            if(!c.required){ImGui::SameLine();ImGui::TextDisabled(component.quantityPartial?"known portion; total unknown":"per method; total unknown");}}
         else ImGui::TextDisabled("Cost unknown");
         if(c.progress.available){
             ImGui::SameLine();ImGui::TextDisabled("/ Available:");
@@ -748,15 +773,15 @@ void RenderPurchaseDetails(const PurchaseOffer& offer){
     }
     ImGui::TextDisabled("Resources: %s; Requirements: %s",AffordabilityLabel(offer.affordable),RequirementsLabel(offer.requirements));
 }
-Inspection Inspect(Surface surface){
+Inspection Inspect(Surface surface,bool details){
     if(surface==Surface::Shopping){
         Inspection out;auto& s=Shop();out.selected=s.seen;if(!s.seen)return out;
         out.busy=s.busy.load();out.queued=s.pending;out.canRefresh=!out.busy&&!out.queued;
         const auto snapshot=ReadShop();out.partial=true;
-        out.freshness.push_back({"Cached vendor offers",snapshot?std::to_string(snapshot->offerCount)+(snapshot->truncated?" (limited)":" (partial coverage)"):"Not loaded",R::Tone::Warning});
-        if(snapshot&&snapshot->unavailable)out.freshness.push_back({"Wiki cache","Unavailable; retained offers",R::Tone::Warning});
-        if(out.busy)out.activity.push_back({"Local vendor cache","Reading"});
-        if(out.queued)out.activity.push_back({"Local vendor cache","Read pending"});
+        if(details)out.freshness.push_back({"Cached vendor offers",snapshot?std::to_string(snapshot->offerCount)+(snapshot->truncated?" (limited)":" (partial coverage)"):"Not loaded",R::Tone::Warning});
+        if(details&&snapshot&&snapshot->unavailable)out.freshness.push_back({"Wiki cache","Unavailable; retained offers",R::Tone::Warning});
+        if(details&&out.busy)out.activity.push_back({"Local vendor cache","Reading"});
+        if(details&&out.queued)out.activity.push_back({"Local vendor cache","Read pending"});
         return out;
     }
     auto& s=State();Inspection out;
@@ -775,22 +800,26 @@ Inspection Inspect(Surface surface){
             row.fresh=F::TimedFresh(row.success,now,Q::For(scope.scope.dataset).interval);
             row.eligibility=Q::Eligibility(scope.scope.dataset,{scope.age.qualified,scope.age.attempt},now);
             row.failed=row.attempt>row.success&&!row.fresh;
-            out.coverage.Add(row,now);
+            if(row.success>0||row.failed)out.coverage.Add(row,now);
         }
-        out.freshness.push_back({"Acquisition",tree.alternatives.empty()?"No qualified methods":
+        if(details)out.freshness.push_back({"Acquisition",tree.alternatives.empty()?"No qualified methods":
             std::to_string(tree.alternatives.size())+" methods; partial coverage",R::Tone::Warning});
-        if(out.coverage.oldest)out.freshness.push_back({"Wiki evidence",R::Age(out.coverage.oldest,now)});
-        if(snapshot->unavailable)out.freshness.push_back({"Wiki cache","Unavailable; retained evidence",R::Tone::Warning});
-        if(snapshot->limited)out.freshness.push_back({"Exploration","Request limit reached",R::Tone::Warning});
+        if(details&&out.coverage.oldest)out.freshness.push_back({"Wiki evidence",R::Age(out.coverage.oldest,now)});
+        if(details&&snapshot->unavailable)out.freshness.push_back({"Wiki cache","Unavailable; retained evidence",R::Tone::Warning});
+        if(details&&snapshot->limited)out.freshness.push_back({"Exploration","Request limit reached",R::Tone::Warning});
     }else out.partial=true;
-    if(out.partial)out.coverage.missing=true;
+    // Discovery completeness is not a page-wide freshness failure.
     if(out.busy||out.queued){
-        R::Scope work;work.phase=out.busy?R::Phase::Working:R::Phase::Queued;
-        out.coverage.Add(work,now);
-        if(out.busy&&out.queued)++out.coverage.queued;
+        // Activity is not a missing retrieval timestamp. Reuse existing
+        // aggregate phase priorities without inventing a success.
+        if(!out.coverage.count)out.coverage.count=1;
+        if(out.busy)++out.coverage.working;
+        if(out.queued)++out.coverage.queued;
+        const auto kind=out.busy?R::Kind::Working:R::Kind::Queued;
+        if(R::Priority(kind)>R::Priority(out.coverage.kind))out.coverage.kind=kind;
     }
-    if(out.busy)out.activity.push_back({"Acquisition","Active"});
-    if(out.queued)out.activity.push_back({"Acquisition","Queued"});
+    if(out.busy)if(details)out.activity.push_back({"Acquisition","Active"});
+    if(out.queued)if(details)out.activity.push_back({"Acquisition","Queued"});
     return out;
 }
 }

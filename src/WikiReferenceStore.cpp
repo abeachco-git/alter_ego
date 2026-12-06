@@ -9,6 +9,28 @@ namespace {
 using E=EntityType;using D=ReferenceDataset;using F=ScopeRole;
 template<class T> int64_t N(T v){return static_cast<int64_t>(v);}
 bool Exact(const std::string& s){return RefreshEngine::ValidExactText(s);}
+constexpr const char* TokenProofPrefix="qualified-vendor-cost-token:";
+bool TokenProof(const std::string& source){return source.rfind(TokenProofPrefix,0)==0;}
+struct TokenAssociation {ScopeIdentity identity;int64_t observed=0;std::string proof;};
+std::optional<TokenAssociation> ReadTokenAssociation(Database::Connection& db,const std::string& ref){
+    auto q=db.Prepare("SELECT mapped_type,mapped_id,mapped_at,mapping_source FROM wiki_relationship_cost WHERE reference=? AND mapped_id IS NOT NULL");
+    q.Bind(1,ref);
+    std::optional<ScopeIdentity> common;std::optional<TokenAssociation> result;
+    while(q.Step()){
+        auto i=ScopeIdentity::Numeric(static_cast<E>(q.Integer(0)),static_cast<uint32_t>(q.Integer(1)));
+        if(!ValidCostType(i)||(common&&(i.type!=common->type||i.id!=common->id)))return {};
+        common=i;
+        const auto source=q.Text(3);const auto stamp=q.Integer(2);
+        if(TokenProof(source)&&stamp>0&&(!result||stamp>result->observed))result=TokenAssociation{i,stamp,source};
+    }
+    return result;
+}
+void ReuseCostAssociation(Database::Connection& db,Cost& c,int64_t max){
+    if(c.mapped)return;
+    if(const auto proof=ReadTokenAssociation(db,c.reference);proof&&proof->observed<=max){
+        c.mapped=proof->identity;c.mappedAt=proof->observed;c.mappingSource=proof->proof;
+    }
+}
 void BindOptional(Database::Statement& q,int i,const std::optional<uint32_t>& v){if(v)q.Bind(i,*v);else q.BindNull(i);}
 bool HasSchema(Database::Connection& db){return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;}
 void ScopeBind(Database::Statement& q,const Scope& s){q.Bind(1,N(s.dataset));q.Bind(2,N(s.role));q.Bind(3,s.page);}
@@ -280,6 +302,10 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
     // Swapped ordinals and reordered costs do not manufacture new offers.
     std::map<std::tuple<Kind,std::string,std::string,std::string>,std::vector<Relationship>> groups;
     for(auto r:o.relationships){
+        // Scope-wide explicit token evidence may fill missing mappings;
+        // never promote the raw string or re-stamp its price. Imported
+        // older observations keep their original admissible evidence age.
+        for(auto& c:r.costs)ReuseCostAssociation(db,c,observed);
         // Downgrade only the unsupported completeness claim, retaining
         // independently valid fields. Invalid component data still fails validation.
         if(r.costsCompleteAt>0&&!CoherentCompleteCosts(r))r.costsCompleteAt=0;
@@ -462,6 +488,21 @@ bool AssociateCost(Database::Connection& db,int64_t relationship,const std::stri
     q.Bind(1,N(qualified.type));q.Bind(2,qualified.id);q.Bind(3,observed);q.Bind(4,sourceKey);q.Bind(5,relationship);
     q.Bind(6,reference);q.Bind(7,observed);q.Bind(8,N(qualified.type));q.Bind(9,qualified.id);q.Execute();
     return db.Scalar("SELECT changes()")>0;
+}
+size_t AssociateCostToken(Database::Connection& db,const std::string& reference,
+        const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey){
+    const auto proof=std::string(TokenProofPrefix)+sourceKey;
+    if(!HasSchema(db)||!Exact(reference)||!ValidCostType(qualified)||observed<=0||!Exact(sourceKey)||!Exact(proof))return 0;
+    Database::Transaction tx(db);
+    auto conflicts=db.Prepare("SELECT count(*) FROM wiki_relationship_cost WHERE reference=? AND mapped_id IS NOT NULL AND (mapped_type<>? OR mapped_id<>?)");
+    conflicts.Bind(1,reference);conflicts.Bind(2,N(qualified.type));conflicts.Bind(3,qualified.id);
+    if(conflicts.Step()&&conflicts.Integer(0)>0)return 0;
+    conflicts.Reset();
+    auto update=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=? WHERE reference=? AND (mapped_id IS NULL OR mapped_at<?)");
+    update.Bind(1,N(qualified.type));update.Bind(2,qualified.id);update.Bind(3,observed);update.Bind(4,proof);
+    update.Bind(5,reference);update.Bind(6,observed);update.Execute();
+    const auto count=static_cast<size_t>(db.Scalar("SELECT changes()"));
+    tx.Commit();return count;
 }
 bool AssociateEndpoint(Database::Connection& db,int64_t relationship,bool subject,const std::string& page,
                        const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey){

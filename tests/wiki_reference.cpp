@@ -627,7 +627,27 @@ void ShoppingOfferFixtures(){
     // checking affordability, not compared independently.
     method.components={A::Required("one",karma,150),A::Required("two",karma,150)};
     const auto combined=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
-    assert(combined.costs.size()==1&&combined.costs.front().component.quantity==300&&combined.affordable==A::Decision::No);
+    assert(combined.costs.size()==1&&combined.costs.front().component.quantity==300&&combined.costs.front().required==300&&combined.affordable==A::Decision::No);
+    A::Expansion expand;expand.open.insert({method.key});
+    size_t lookups=0;
+    auto graph=A::Resolve(A::Numeric(E::Item,123),expand,[&](const A::Target&){++lookups;A::Methods m;m.alternatives={method};return m;});
+    assert(graph.alternatives.front().requirements.size()==1&&lookups==1);
+    assert(A::AmountFor(method,graph.alternatives.front().requirements.front().evidence,1).required==combined.costs.front().required);
+    auto partial=method;partial.components.back().quantity.reset();
+    const auto uncertain=A::PurchaseFromMethod(partial,123,A::PurchaseSource::Vendor,true,stock);
+    assert(uncertain.costs.size()==1&&uncertain.costs.front().component.quantity==150&&uncertain.costs.front().component.quantityPartial&&
+        !uncertain.costs.front().required&&uncertain.affordable==A::Decision::Unknown);
+    // Shopping evaluates exactly the immediate resources; never invokes graph lookup.
+    size_t stockReads=0;
+    auto direct=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,[&](const A::Target& t,std::optional<int64_t> needed){
+        ++stockReads;assert(t.identity.type==E::Currency&&t.identity.id==2);
+        return stock(t,needed);
+    });
+    assert(stockReads==1&&direct.costs.size()==1&&lookups==1);
+    method.outputQuantity=3;
+    auto multiple=A::PurchaseFromMethod(method,123,A::PurchaseSource::Vendor,true,stock);
+    assert(multiple.costs.front().required==300); // one purchase batch, not a fractional price
+
     const auto grouped=A::GroupOffers(offers,0,0,{},[](size_t){return true;});
     assert(grouped.indices.size()==5&&grouped.counted&&offers[grouped.representative].source==A::PurchaseSource::Stock);
     filters.resources={"item:28"};const auto selected=A::GroupOffers(offers,0,0,filters,[](size_t){return true;});
@@ -636,6 +656,69 @@ void ShoppingOfferFixtures(){
 // Admission is independent of observation ages. Exercise the exact gate
 // used by the selected worker's Queue and Start, with instrumented queue and
 // transport callbacks. Missing and uniformly stale seed projections stay local.
+void ParsedCostAssociation(const std::string& path,const std::string& imported){
+    namespace A=AlterEgo::Acquisition;
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    auto wire=Fixture(WikiFixtures::VendorFixture);
+    // Actual captured offer, plus a labelled synthetic wire item-cost mutation.
+    // The typed source proofs below are synthetic qualification inputs;
+    // the capture itself supplies only names/amounts.
+    auto& costs=Fields(wire)["Has item cost"];
+    auto item=costs[0];item["Has item value"]["item"]=Json::array({"3"});
+    item["Has item currency"]["item"]=Json::array({"Test material"});
+    costs.push_back(item);
+    auto first=Parse(wire,Vendor,100);
+    assert(W::Merge(db,first,100).merged==1);
+    assert(W::AssociateCostToken(db,"Coin",Id(E::Currency,1),110,"fixture:qualified-token/coin")==1);
+    assert(W::AssociateCostToken(db,"Magnetite Shard",Id(E::Currency,28),110,"fixture:qualified-token/shard")==1);
+    assert(W::AssociateCostToken(db,"Test material",Id(E::Item,28),110,"fixture:qualified-token/item")==1);
+    assert(!W::AssociateCostToken(db,"Test material",Id(E::Currency,28),111,"fixture:conflict"));
+    auto next=wire;
+    Fields(next)["Has vendor section"]=Json::array({"Other section"});
+    assert(W::Merge(db,Parse(next,Vendor,120),120).merged==1);
+    AlterEgo::Cache::WikiCacheConnection local(imported,DB::Connection::OpenMode::Create);
+    W::MergePortable(local,db,130);
+    const auto rows=W::ByEndpoint(local,K::Vendor,false,Id(E::Item,86151));
+    assert(rows.size()==2&&W::ByCost(local,Id(E::Currency,28)).size()==2&&W::ByCost(local,Id(E::Item,28)).size()==2);
+    for(const auto& row:rows){
+        assert(Cost(row,"Coin").mappedAt==110&&Cost(row,"Test material").mappedAt==110);
+        auto offer=A::PurchaseFromMethod(A::WikiMethod(row),86151,A::PurchaseSource::Vendor,true,
+            [](const A::Target& t,std::optional<int64_t> required){
+                return A::CompareStock(t.identity.type==E::Item?3:t.identity.id==1?150000:250,required,true);
+            });
+        assert(offer.affordable==A::Decision::Yes&&offer.gold==150000&&!offer.goldOnly);
+        A::PurchaseFilters f;f.resources={"item:28"};assert(A::MatchesOffer(offer,2,15,f));
+    }
+}
+void ShoppingLifecycle(){
+    namespace A=AlterEgo::Acquisition;
+    A::SelectedDemand demand;
+    size_t queued=0,requests=0;
+    const auto dispatch=[&]{auto work=demand.Take();if(work)++queued;return work;};
+    const auto transport=[&](uint64_t token){if(demand.Allows(token))++requests;};
+    demand.BeginFrame();demand.Observe(A::Surface::Skins);demand.Queue(false);
+    auto active=dispatch();assert(active&&queued==1);
+    transport(active->token);assert(requests==1);
+    // An active selection has a deferred manual job; transition before
+    // subsequent transport. Both pending admission and the active token die.
+    demand.Manual(true);assert(demand.pending);
+    demand.BeginFrame();demand.Observe(A::Surface::Shopping);
+    assert(!demand.pending&&!demand.Allows(active->token));
+    queued=requests=0;
+    for(bool missing:{true,false}){
+        (void)missing; // neither source age nor absence is a demand input
+        for(int interaction=0;interaction<100;++interaction){
+            demand.BeginFrame();demand.Observe(A::Surface::Shopping);
+            demand.Queue(false);demand.Manual(false);
+            assert(!dispatch());transport(active->token);demand.EndFrame();
+        }
+        demand.BeginFrame();demand.EndFrame(); // close
+    }
+    assert(!queued&&!requests);
+    demand.BeginFrame();demand.Observe(A::Surface::Inventory);demand.Queue(true);
+    auto next=dispatch();assert(next&&next->manual);transport(next->token);
+    assert(queued==1&&requests==1);
+}
 void ShoppingNoDemandAndBenchmark(){
     namespace A=AlterEgo::Acquisition;
     using Clock=std::chrono::steady_clock;
@@ -746,6 +829,8 @@ int case_wiki_reference(int,char**){
     AcquisitionGraphFixtures();
     ShoppingOfferFixtures();
     ShoppingNoDemandAndBenchmark();
+    ShoppingLifecycle();
+    {TestSupport::ScratchDirectory temp("parsed-cost-associations");ParsedCostAssociation(temp.path("source.db"),temp.path("target.db"));}
     {
         namespace C=AlterEgo::WikiConsumers;
         const auto& source=C::Spec(D::VaultReference);

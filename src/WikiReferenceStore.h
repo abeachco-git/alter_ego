@@ -101,6 +101,13 @@ void RecordAttempt(Database::Connection&,const Scope&,int64_t observed);
 // Does not restamp price or relationship evidence.
 bool AssociateCost(Database::Connection&,int64_t relationship,const std::string& exactReference,
                    const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey);
+// Independently qualified source-token evidence, not an ArenaNet name match.
+// A caller must establish that this exact vendor token (not a similarly
+// named page) denotes the typed resource throughout the accepted contract.
+// Reuse the existing cost mapping fields; conflicting evidence prevents
+// propagation. No source discovery is performed here.
+size_t AssociateCostToken(Database::Connection&,const std::string& exactReference,
+    const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey);
 // Independent, exact page/type/ID proof; caller must qualify the association.
 bool AssociateEndpoint(Database::Connection&,int64_t relationship,bool subject,
                        const std::string& page,const ScopeIdentity& qualified,int64_t observed,

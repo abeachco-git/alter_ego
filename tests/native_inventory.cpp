@@ -132,11 +132,15 @@ INSERT INTO achievement_bits(id,ordinal,type,item_id,present_mask) VALUES(21,0,'
         assert(full.recipes[0].ingredients[1].target->identity.type==A::EntityType::Currency);
         assert(full.recipes[0].ingredients[0].quantity==3&&full.recipes[0].ingredients[1].quantity==4);
         assert(!full.recipes[1].ingredientsComplete&&!full.recipes[1].outputQuantity);
-        const auto item=A::ReadItemRows(db,102);
+        const auto prepared=A::BuildReverseIndex(db);
+        const auto indexed=A::ReadRows(db,4256,&prepared);
+        assert(indexed.items.size()==full.items.size()&&indexed.recipes.size()==full.recipes.size()&&indexed.rewards.size()==full.rewards.size());
+        for(const auto& [id,v]:full.items){const auto& found=indexed.items.at(id);assert(v.defaultSkin==found.defaultSkin&&v.explicitUnlock==found.explicitUnlock);}
+        const auto item=A::ReadItemRows(db,102,&prepared);
         assert(item.items.size()==1&&item.recipes.size()==1&&item.rewards.size()==1);
         assert(A::ReadItemRows(db,9999).recipes.empty());
         const auto began=std::chrono::steady_clock::now();
-        for(unsigned i=0;i<100;++i){const auto selected=A::ReadItemRows(db,101);assert(selected.recipes.size()==1);}
+        for(unsigned i=0;i<100;++i){const auto selected=A::ReadItemRows(db,101,&prepared);assert(selected.recipes.size()==1);}
         const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
         std::cout<<"acquisition_query: 100 small fixture local item queries, total_us="<<elapsed<<"\n";
         assert(A::ReadRows(db,0).items.empty()&&A::ReadRows(db,9999).items.empty());

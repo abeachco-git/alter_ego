@@ -110,5 +110,6 @@ WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode,J
         if(!HasClassificationSchema(*this))WikiEvents::CreateClassificationSchema(*this);
         Database::VerifyLayout<CreateWikiSchema>(*this);Verify();tx.Commit();
     }
+    if(mode!=OpenMode::ReadOnly){ObserveRowChanges(WikiRelationshipChanged);++WikiRelationshipEpoch();}
 }
 }

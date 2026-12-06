@@ -35,6 +35,7 @@ struct Component {
     std::optional<Target> target;
     std::optional<int64_t> quantity;
     int64_t observed=0;
+    bool quantityPartial=false;
 };
 struct MethodEvidence {
     std::string key,label; // stable source identity; never a display label or list index
@@ -99,13 +100,35 @@ public:
     uint64_t Advance(){return ++token_;}
     bool Matches(uint64_t token)const{return Current()==token;}
 };
+// Only costs sharing a typed resource within one AND method are combined.
+inline std::vector<Component> CombineResources(const std::vector<Component>& source){
+    std::vector<Component> result;
+    std::map<ScopeIdentity,size_t> index;
+    for(const auto& c:source){
+        if(!c.target||!c.target->identity.id||(c.target->identity.type!=EntityType::Item&&c.target->identity.type!=EntityType::Currency)){
+            result.push_back(c);continue;
+        }
+        const auto [it,inserted]=index.emplace(c.target->identity,result.size());
+        if(inserted){result.push_back(c);continue;}
+        auto& prior=result[it->second];
+        const auto a=prior.quantity,b=c.quantity;
+        prior.quantityPartial|=c.quantityPartial||!a||!b||*a<0||*b<0;
+        if(a&&b&&*a>=0&&*b>=0){
+            if(*a<=std::numeric_limits<int64_t>::max()-*b)prior.quantity=*a+*b;
+            else{prior.quantity.reset();prior.quantityPartial=true;}
+        }else if(!a&&b&&*b>=0)prior.quantity=b;
+        if(c.observed>0)prior.observed=prior.observed>0?std::min(prior.observed,c.observed):c.observed;
+    }
+    return result;
+}
+inline bool JointResourceMethod(Method m){return m==Method::Vendor||m==Method::Recipe||m==Method::Market;}
 struct ComponentAmount {
     std::optional<int64_t> perMethod,required;
 };
 inline ComponentAmount AmountFor(const MethodEvidence& method,const Component& component,
                                  std::optional<int64_t> needed){
     ComponentAmount result{component.quantity,{}};
-    if(needed&&!method.informational&&
+    if(needed&&!component.quantityPartial&&!method.informational&&
        !(method.method==Method::Container&&method.selection!=Selection::Guaranteed))
         result.required=RequiredQuantity(*needed,method.outputQuantity,component.quantity);
     return result;
@@ -155,7 +178,8 @@ template<class Lookup> Node Resolve(const Target& selected,const Expansion& expa
             route.expanded=expansion.open.count(route.path)!=0;
             if(route.expanded){
                 std::set<std::string> componentKeys;
-                for(const auto& component:method.components){
+                const auto components=JointResourceMethod(method.method)&&!method.informational?CombineResources(method.components):method.components;
+                for(const auto& component:components){
                     if(component.key.empty()||!componentKeys.insert(component.key).second){route.truncated=true;continue;}
                     if(!take()){route.truncated=true;break;}
                     RequirementNode child;child.evidence=component;child.path=route.path;
