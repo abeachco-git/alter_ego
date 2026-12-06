@@ -273,3 +273,102 @@ The automated source-template/redirect/dependency interpretation, qualified nonc
 The indexed [vendor table row contract](https://wiki.guildwars2.com/wiki/Template:Vendor_table_row) documents named exchange resources, simultaneous components and an exact item ID override for sold items. [NPC formatting](https://wiki.guildwars2.com/wiki/Guild_Wars_2_Wiki:NPC_formatting) explicitly defines Coin amounts as copper. The retained actual 500-row response includes independently typed items sold by the same vendor as cost references (Acolyte of Balance Dexx #vendor14–18 and other current offers). The shared local qualifier requires an exact same-vendor current sold-item witness and corroborating ArenaNet identity, or the documented literal Coin convention with corroborating native currency identity. Known alternate exact item/currency names and conflicting aliases veto inference. This does not qualify arbitrary names, plural variants, Gold denomination, overlapping wallet/grant items, historical/custom source variants or catalogue-wide completeness. Independent reviewed proofs remain available for those. Existing field and identity ages are retained without restamping prices. Contradictory same-vendor witness or typed cost evidence suppresses contextual mappings in consumer projections, not the raw observation. Selected-detail local workers and explicit offline seed replay share the qualifier, using existing owners and generation fences; Shopping performs no identity discovery or Wiki acquisition. No additional client persistence or source requests. Direct revision retrieval on both official hostnames was inaccessible; no live template response was admitted.
 
 The owner requested a bounded local source-revision collection to overcome agent connectivity limitations. See [D1 manual evidence protocol](../tools/wiki_d1_evidence.md) for exact roots, dependency discovery, request ceiling and archive contract. The evidence collector does not qualify new resource identities or authorize production admission; retain the existing gates until the archive is independently reviewed.
+
+## Owner capture 2026-12-06 — partial source qualification
+
+The owner uploaded the 64,250-byte evidence ZIP (SHA-256
+`4245ce9c920186a41ddf27690e4018b8f088d21cc91d22d5b9a2587899db79ec`).
+All ZIP members passed CRC verification. Three bodies contain valid revision or
+render envelopes. The fourth is an HTML error page reporting a 503 backend
+fetch failure. The manifest is zero bytes, and its checksum is the empty-file
+digest; therefore the exact HTTP statuses, timings, retrieval time, request
+URLs and collector digest cannot independently be established. The archive
+filename suggests a UTC start time but is not a verified observation
+timestamp. No dependency response was captured. Do not rerun the full scope
+automatically or restamp old observations. The independent body SHA-256
+digests, embedded source revisions and reduced factual findings are retained in
+[`tests/fixtures/wiki_d1_source_evidence.json`](../tests/fixtures/wiki_d1_source_evidence.json).
+
+### What is qualified
+
+- Vendor row revision 3189652 constructs a record of amount and textual
+  resource token, splits AND components on plus, splits amount/resource at the
+  first space and normalizes the first letter of the resource. Property
+  revisions 696743, 1213360 and 2341597 confirm a paired record containing two
+  text fields. Output quantity is independently numeric and defaults to one.
+  Neither a cost record nor the general currency-render template establishes a
+  typed game ID by itself.
+- Currency template revision 3189602 explicitly branches for Coin, Gold,
+  Silver and Copper; Coin revision 3184243 defines the denomination conversion.
+  NPC formatting revision 3214675 confirms Coin arguments use copper. Dexx
+  revision 3219554 and its render agree with all 73 retained Dexx sold-item
+  page/subobject and unordered cost pairs, including all 22 Gold components.
+  Gold costs in those matched paths are gold denominations (10,000 copper per
+  unit), not raw copper. Silver and Copper conversion semantics are documented
+  but no standalone Silver/Copper token occurs in the retained wire. A new
+  qualified amount representation must preserve the raw token/value and its
+  age, guard overflow on conversion, use the canonical wallet ID 1 for
+  arithmetic, and combine same-typed AND components after conversion. The
+  current canonical-only replay adapter is not authorized to admit Gold as
+  an unconverted Coin amount.
+- Currency revision 3180010 explicitly separates wallet, character, guild and
+  inventory token classes. Extracting the 58 listed wallet article targets
+  from that section (not other sections) yields 54 exact names in the
+  recovered historical ArenaNet catalogue. Nine of those exact names occur
+  in the earlier 500-offer response: 496 of 723 components, including 454
+  current-offer/current-vendor components. These are class/candidate counts,
+  not new production mappings, complete catalogue coverage or additional
+  disjoint coverage on top of prior D1 measurements. The retired AE1P
+  catalogue corroborates the example IDs but cannot serve as a current AE1N
+  distribution input.
+- Magnetite Shard revision 3175208 explicitly describes wallet storage while
+  also declaring service item 77378; wallet currency 28 is independently
+  present in the historical catalogue. Research Note is explicitly in the
+  wallet class and has two grant-item IDs in the catalogue. Chak Egg revision
+  3188099 identifies exchange token item 72205, not the same-name event item
+  69062. The actual Dexx rendered resource links corroborate the earlier
+  independently typed same-vendor item witnesses for Chromatic Sap, Raw
+  Enchanting Stone, Shadowstone Fragment and Shadowstone Research Data.
+  Conversion of an inventory object into a different wallet resource is
+  acquisition information, not immediate stock of that resource. Wallet class
+  evidence does not automatically establish which of overlapping historical
+  or contextual offers uses an inventory object rather than the wallet.
+- Actual vendor templates expose `Has requirement`, `Is purchasable during
+  collection`, and daily, weekly, seasonal, character and total purchase
+  cap properties. Header revision 3191503 also propagates the section
+  requirement. The existing targeted SMW request does not retrieve these
+  seven fields. There are 39 rendered Dexx rows with visible restriction
+  indications among the 73 matching rows, including the ambiguous Local Writ
+  of Renown, a total cap plus collection gate for Upgraded Hologram Emitter,
+  and per-character recipes. A missing restriction in today's parser/query
+  is not evidence of unrestricted availability. Future query qualification
+  can request these properties with existing relationship fields in the
+  same SMW request, once the actual response descriptors/empty semantics are
+  independently checked. Purchase eligibility and stock affordability stay
+  separate, with unknown prerequisites or remaining cap explicitly unknown.
+
+### Next gates and evidence hygiene
+
+The generalized identity path must use exact source-linked wallet class,
+canonical article/alias evidence and independently corroborated typed
+definitions, or qualified contextual item proof. The class list is
+development evidence, not a hardcoded currency whitelist. Distinguish
+singular/plural and canonical redirects (including Trade Contracts and
+Antiquated Ducat); do not infer token equivalence merely from a similar
+name. Unresolved character/guild/unsupported resources remain unknown.
+The vendor result-format/notes templates, inventory subtemplates, monetary
+and token dependencies, and restriction-property wire descriptions were not
+captured. A rendered oldid pins the vendor article but not every transcluded
+revision. Do not infer complete dependency closure or fresh transport
+provenance. No new live retrieval, current-profile qualification, production
+admission or runtime behavior is established by this checkpoint.
+
+Copyrights revision 2907689 distinguishes original contributor material
+under GFDL 1.3 from separately owned ArenaNet/NCsoft material. The retained
+fixture is an independently authored factual projection (identifiers,
+numeric facts, source links, relationships and qualification boundaries),
+not a copy of template source, article prose, HTML, images or source
+archives. Its revision links identify provenance and contributor histories.
+Raw owner evidence remains outside the repository, DLL and client seeds.
+Applicable redistribution rights and attribution for any future production
+data remain an explicit gate.

@@ -317,3 +317,15 @@ Reduced projections of owner-supplied live responses, not complete wire bodies. 
 
 
 C2b corrective synthetic cases extend `persistence.wiki_reference`: disjoint partial costs across and within reused ordinals must remain separately qualified, exact reservation cannot resolve competing partial alternatives, two source collection contexts sharing endpoint pages survive a repeated staged merge with independent ages, and stale/mixed-provenance cost-list markers cannot remove valid components. These are regression mutations, not new live source evidence.
+
+## D1 owner-side source capture
+
+[`tests/fixtures/wiki_d1_source_evidence.json`](../tests/fixtures/wiki_d1_source_evidence.json)
+is a normalized development-only factual projection of the owner-supplied
+partial archive and independently cross-checked retained vendor/API evidence.
+It records body hashes, source revisions, exact representative offers,
+resource classes, denomination evidence and unresolved cases. It is not a
+raw response, current observation, executable replay input, runtime lookup
+table or seed payload. The missing retrieval manifest is explicitly recorded;
+no retrieval timestamp is fabricated from source revision time or filename.
+See the [qualification and rights boundary](wiki-reference-source-contracts.md#owner-capture-2026-12-06--partial-source-qualification).

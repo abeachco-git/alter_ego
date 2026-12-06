@@ -139,3 +139,21 @@ Shopping behavior from this collection alone.
 The collector was statically reviewed in the agent environment, which has
 no PowerShell executable. Neither plan-only execution nor live collection
 was run there. The owner-side run provides the first execution evidence.
+
+## 1.1 collector integrity correction
+
+The first owner execution captured three valid raw envelopes and a 503 error
+body but returned a zero-byte retrieval manifest. Its original serialization
+failure cause has not been established. Do not repeat the completed source
+requests automatically. Version 1.1 serializes via explicit input-object JSON,
+checks nonempty parseable content and request count, records independent
+per-request `NN-purpose.request.json` journals before revision metadata
+processing, rechecks each raw-body digest/size, and verifies the archived
+manifest hash before removing the temporary stage. Revision metadata in raw
+bodies remains authoritative if later aggregation fails. If the journal or
+manifest validation fails, stop further requests and retain the diagnostic
+stage; do not present an invalid ZIP as a verified delivery. If the final
+archive validation fails the stage is also retained. This hardening is
+statically reviewed only: the agent environment does not have a PowerShell
+executable, so the original failure mechanism and corrected execution remain
+unverified. No additional live requests were made in this correction.

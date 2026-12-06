@@ -165,6 +165,19 @@ function Wait-Result($Task, $Clock, $Cancellation) {
     }
     return $Task.GetAwaiter().GetResult()
 }
+# Serialize explicitly, verify nonempty parseable bytes, and never replace
+# the diagnostic stage with a ZIP containing an empty/corrupt manifest.
+function Write-CheckedJson([string]$Path, $Document) {
+    $encoded = ConvertTo-Json -InputObject $Document -Depth 24 -ErrorAction Stop
+    if ($encoded -isnot [string] -or [string]::IsNullOrWhiteSpace($encoded)) {
+        throw 'JSON serialization returned no document.'
+    }
+    $decoded = ConvertFrom-Json -InputObject $encoded -ErrorAction Stop
+    if ($null -eq $decoded) { throw 'JSON round-trip produced no object.' }
+    [IO.File]::WriteAllText($Path,$encoded,$Utf8)
+    if ((Get-Item -LiteralPath $Path).Length -le 0) { throw 'Empty JSON output.' }
+    return $decoded
+}
 function Invoke-EvidenceGet([string]$Name, $Parameters, [string[]]$Titles) {
     if ($script:StopReason) { return }
     if ($script:Records.Count -ge $MaxRequests) {
@@ -261,6 +274,20 @@ function Invoke-EvidenceGet([string]$Name, $Parameters, [string[]]$Titles) {
         if ($null -ne $request) { $request.Dispose() }
         $memory.Dispose()
         $cancel.Dispose()
+        # Independent per-request journal before revision/dependency processing.
+        # The raw response is authoritative for returned revision metadata.
+        # If final aggregation fails, the stage still contains these records.
+        $journal = Join-Path $Stage ('{0:D2}-{1}.request.json' -f $n,$Name)
+        try {
+            $check = Write-CheckedJson $journal ([pscustomobject]$record)
+            if ($check.number -ne $n -or $check.sha256 -ne $record.sha256) {
+                throw 'Request journal round-trip mismatch.'
+            }
+        }
+        catch {
+            $script:StopReason = 'request journal serialization failed; no more requests'
+            throw
+        }
     }
     # Even rejected bodies remain in the archive. Never follow their hints.
     if ($record.outcome -eq 'captured') { return [pscustomobject]@{ Json=$json; Record=$record } }
@@ -372,7 +399,7 @@ $Handler.UseDefaultCredentials = $false
 $Handler.AutomaticDecompression = [Net.DecompressionMethods]::None
 $Client = [Net.Http.HttpClient]::new($Handler)
 $Client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
-$Client.DefaultRequestHeaders.UserAgent.ParseAdd('AlterEgo-D1-Evidence/1.0 (+https://github.com/abeachco-git/alter_ego)')
+$Client.DefaultRequestHeaders.UserAgent.ParseAdd('AlterEgo-D1-Evidence/1.1 (+https://github.com/abeachco-git/alter_ego)')
 $Client.DefaultRequestHeaders.Accept.ParseAdd('application/json')
 $Client.DefaultRequestHeaders.AcceptEncoding.ParseAdd('identity')
 try {
@@ -405,7 +432,7 @@ finally {
 }
 $manifest = [ordered]@{
     format=1; purpose='D1 development source evidence, not qualified seed data'
-    collector_version='1.0'; collector_sha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    collector_version='1.1'; collector_sha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
     started_utc=$script:Started; finished_utc=[DateTime]::UtcNow.ToString('o')
     plan=$Plan; requests_attempted=$script:Records.Count
     stop_reason=$script:StopReason
@@ -432,10 +459,51 @@ $manifest = [ordered]@{
 }
 # Keep raw evidence and its manifest out of the repository and application cache.
 $manifestPath = Join-Path $Stage 'retrieval-manifest.json'
-[IO.File]::WriteAllText($manifestPath,($manifest | ConvertTo-Json -Depth 24),$Utf8)
+try {
+    $checked = Write-CheckedJson $manifestPath ([pscustomobject]$manifest)
+    if ($checked.format -ne 1 -or $checked.collector_version -ne '1.1' -or
+        $checked.requests_attempted -ne $script:Records.Count -or
+        @($checked.requests).Count -ne $script:Records.Count) {
+        throw 'Manifest round-trip count or version mismatch.'
+    }
+    foreach ($record in @($checked.requests)) {
+        if ($record.body_file) {
+            $bodyPath = Join-Path $Stage $record.body_file
+            if ((Get-Item -LiteralPath $bodyPath).Length -ne $record.body_bytes -or
+                (Get-FileHash -LiteralPath $bodyPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $record.sha256) {
+                throw 'Manifest body integrity mismatch.'
+            }
+        }
+    }
+}
+catch {
+    Write-Warning ('Evidence retained without a verified ZIP in: ' + $Stage)
+    throw
+}
 $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $Stage 'manifest.sha256'),($manifestHash + '  retrieval-manifest.json' + [Environment]::NewLine),$Utf8)
-[IO.Compression.ZipFile]::CreateFromDirectory($Stage,$ZipPath,[IO.Compression.CompressionLevel]::Optimal,$false)
+try {
+    [IO.Compression.ZipFile]::CreateFromDirectory($Stage,$ZipPath,[IO.Compression.CompressionLevel]::Optimal,$false)
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $entry = $archive.GetEntry('retrieval-manifest.json')
+        if ($null -eq $entry -or $entry.Length -ne (Get-Item -LiteralPath $manifestPath).Length) {
+            throw 'Archived manifest length mismatch.'
+        }
+        $stream = $entry.Open()
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        try {
+            $entryHash = ([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','').ToLowerInvariant()
+            if ($entryHash -ne $manifestHash) { throw 'Archived manifest checksum mismatch.' }
+        }
+        finally { $hasher.Dispose(); $stream.Dispose() }
+    }
+    finally { $archive.Dispose() }
+}
+catch {
+    Write-Warning ('Evidence stage retained: ' + $Stage)
+    throw
+}
 $zipHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Remove-Item -LiteralPath $Stage -Recurse -Force
 Write-Host ('Requests attempted: {0}/{1}' -f $script:Records.Count,$MaxRequests)
