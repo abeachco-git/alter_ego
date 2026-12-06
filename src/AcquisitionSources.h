@@ -92,21 +92,25 @@ inline MethodEvidence WikiMethod(const W::Relationship& r,bool reverse=false){
     const auto vendor=W::ReadAvailability(r,W::Field::VendorAvailability);
     m.availability=(availability==W::Availability::Historical||vendor==W::Availability::Historical)?Availability::Historical:
         availability==W::Availability::Current?Availability::Current:Availability::Unknown;
+    const auto appendCosts=[&]{
+        m.componentsComplete=W::CoherentCompleteCosts(r);
+        for(const auto& cost:r.costs){
+            Component c;c.key=reverse?"cost:"+cost.reference:cost.reference;c.label=cost.reference;c.quantity=cost.amount;c.observed=cost.observed;
+            m.oldestObserved=std::min(m.oldestObserved,cost.observed);
+            if(cost.mapped)c.target=Target{*cost.mapped,cost.mapped->type,cost.reference};
+            m.components.push_back(std::move(c));
+        }
+    };
     if(reverse){
         m.method=Method::RelatedItem;m.label="Used in offer: "+r.object.page;m.informational=true;
         m.components.push_back(Required("offered-item",Endpoint(r.object),m.outputQuantity));
+        if(r.kind==W::Kind::Vendor)appendCosts();
         return m;
     }
     switch(r.kind){
     case W::Kind::Vendor:
         m.method=Method::Vendor;m.label="Vendor / exchange: "+r.subject.page;
-        m.componentsComplete=W::CoherentCompleteCosts(r);
-        for(const auto& cost:r.costs){
-            Component c;c.key=cost.reference;c.label=cost.reference;c.quantity=cost.amount;c.observed=cost.observed;
-            m.oldestObserved=std::min(m.oldestObserved,cost.observed);
-            if(cost.mapped)c.target=Target{*cost.mapped,cost.mapped->type,cost.reference};
-            m.components.push_back(std::move(c));
-        }
+        appendCosts();
         break;
     case W::Kind::Container:
         m.method=Method::Container;m.label="From container: "+r.subject.page;

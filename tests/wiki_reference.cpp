@@ -100,7 +100,9 @@ void ParsingAndMerge(const std::string& path){
     const auto retained=A::WikiMethods(db,selected);
     assert(retained.alternatives.size()==1&&!retained.alternatives.front().componentsComplete);
     assert(retained.alternatives.front().components.size()==2&&retained.alternatives.front().oldestObserved==100);
-    assert(A::WikiMethods(db,A::Numeric(E::Currency,1)).alternatives.size()==1);
+    const auto reverse=A::WikiMethods(db,A::Numeric(E::Currency,1));
+    assert(reverse.alternatives.size()==1&&reverse.alternatives.front().informational);
+    assert(reverse.alternatives.front().components.size()==3);
     // A complete older seed may fill independently missing data but cannot
     // overwrite a newer local price, mapping or attempt.
     W::Merge(db,v,100,W::Origin::Seed);
@@ -465,6 +467,16 @@ void LegacyAndBenchmark(const std::string& path){
     const auto reversed=Clock::now();
     assert(W::Merge(db,p,100,W::Origin::Seed).retained==500);
     const auto merged=Clock::now();
+    namespace A=AlterEgo::Acquisition;
+    const auto selected=A::Numeric(E::Item,86151);
+    const auto beginResolve=Clock::now();
+    auto methods=A::WikiMethods(db,selected);
+    const auto afterRead=Clock::now();
+    assert(methods.alternatives.size()==500);
+    size_t lookups=0;
+    const auto graph=A::Resolve(selected,{},[&](const A::Target&){++lookups;return methods;});
+    const auto afterGraph=Clock::now();
+    assert(lookups==1&&graph.truncated&&graph.alternatives.size()==127);
     {
         auto plan=db.Prepare("EXPLAIN QUERY PLAN SELECT id FROM wiki_relationship WHERE kind=0 AND object_type=0 AND object_id=86151");
         assert(plan.Step()&&plan.Text(3).find("wiki_relationship_object_id")!=std::string::npos);
@@ -475,7 +487,8 @@ void LegacyAndBenchmark(const std::string& path){
     std::cout<<"wiki_reference: 500 synthetic offers, 1000 paired cost components; baseline_bytes="<<baseline
         <<" populated_bytes="<<bytes<<" delta_bytes="<<(bytes-baseline)<<" write_us="<<micros(written-start)
         <<" 500_indexed_lookup_us="<<micros(queried-written)<<" two_500_row_reverse_us="<<micros(reversed-queried)
-        <<" repeat_merge_us="<<micros(merged-reversed)<<"\n";
+        <<" repeat_merge_us="<<micros(merged-reversed)<<" acquisition_500_offer_projection_us="<<micros(afterRead-beginResolve)
+        <<" bounded_graph_us="<<micros(afterGraph-afterRead)<<"\n";
     db.Verify();
 }
 }
@@ -531,6 +544,28 @@ void AcquisitionGraphFixtures(){
     assert(kept!=refreshed.alternatives.end()&&kept->expanded&&kept->requirements.size()==2);
     assert(A::RequiredQuantity(5,2,3)==9&&!A::RequiredQuantity(5,{},3));
     assert(!A::RequiredQuantity(INT64_MAX,1,2));
+    // Retain independently qualified per-method costs even when the output
+    // count or stochastic acquisition total cannot be established.
+    auto method=route("partial",{need("known-cost",item(3),5)});
+    const auto& cost=method.components.front();
+    auto amount=A::AmountFor(method,cost,2);
+    assert(amount.perMethod==5&&!amount.required);
+    method.outputQuantity=1;amount=A::AmountFor(method,cost,2);
+    assert(amount.perMethod==5&&amount.required==10);
+    method.method=A::Method::Container;method.selection=A::Selection::Random;
+    amount=A::AmountFor(method,cost,2);assert(amount.perMethod==5&&!amount.required);
+    const auto partial=A::CompareStock(2,5,false);
+    const auto verified=A::CompareStock(2,5,true);
+    const auto unknown=A::CompareStock(0,5,false);
+    assert(partial.available==2&&!partial.shortage&&verified.shortage==3);
+    assert(!unknown.available&&!unknown.shortage);
+    assert(A::CompareStock(0,5,true).available==0&&A::CompareStock(0,5,true).shortage==5);
+    A::SelectionFence fence;
+    auto selected=fence.Current();
+    assert(fence.Matches(selected));
+    auto newSelection=fence.Advance();
+    assert(!fence.Matches(selected)&&fence.Matches(newSelection));
+    fence.Advance();assert(!fence.Matches(newSelection));
 }
 
 int case_wiki_reference(int,char**){

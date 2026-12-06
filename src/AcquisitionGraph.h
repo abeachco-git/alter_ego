@@ -8,6 +8,7 @@
 #include <string>
 #include <memory>
 #include <limits>
+#include <atomic>
 
 namespace AlterEgo::Acquisition {
 using RefreshEngine::EntityType;
@@ -88,6 +89,37 @@ inline std::optional<int64_t> RequiredQuantity(int64_t needed,
     const auto batches=needed/ *output+(needed% *output!=0);
     if(*input&&batches>std::numeric_limits<int64_t>::max()/ *input)return {};
     return batches* *input;
+}
+// One selection/visit fence shared by runtime admission and publication.
+// It does not own a worker, retry clock, cache, or transport.
+class SelectionFence {
+    std::atomic<uint64_t> token_{1};
+public:
+    uint64_t Current()const{return token_.load();}
+    uint64_t Advance(){return ++token_;}
+    bool Matches(uint64_t token)const{return Current()==token;}
+};
+struct ComponentAmount {
+    std::optional<int64_t> perMethod,required;
+};
+inline ComponentAmount AmountFor(const MethodEvidence& method,const Component& component,
+                                 std::optional<int64_t> needed){
+    ComponentAmount result{component.quantity,{}};
+    if(needed&&!method.informational&&
+       !(method.method==Method::Container&&method.selection!=Selection::Guaranteed))
+        result.required=RequiredQuantity(*needed,method.outputQuantity,component.quantity);
+    return result;
+}
+struct StockProgress {
+    std::optional<int64_t> available,shortage;
+    bool coverageComplete=false;
+};
+inline StockProgress CompareStock(int64_t verified,std::optional<int64_t> required,bool complete){
+    StockProgress result;result.coverageComplete=complete;
+    if(verified<0)return result;
+    if(verified>0||complete)result.available=verified;
+    if(complete&&required&&*required>=0&&verified<*required)result.shortage=*required-verified;
+    return result;
 }
 inline bool SameTarget(const Target& a,const Target& b){return !(a<b)&&!(b<a);}
 // Lookup may read existing owners, but is called at most once per unique

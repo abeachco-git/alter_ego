@@ -55,21 +55,22 @@ struct Snapshot {
 struct Runtime {
     // Render-thread demand and expansion. A worker never reads these fields
     // directly. The atomic visit token fences transport and publication.
-    bool seen=false,visible=false,pending=false,manual=false;
+    bool seen=false,visible=false,pending=false,manual=false,allowLive=false,activeManual=false;
+    uint64_t activeToken=0;
     Surface surface=Surface::Skins;
     Target target;
     Expansion expansion;
     std::string account,root;
     uint64_t credentialEpoch=0;
     Clock::time_point nextPoll{};
-    std::atomic<uint64_t> token{1};
+    SelectionFence fence;
     std::atomic<bool> busy{false};
     std::mutex mutex;
     std::shared_ptr<const Snapshot> snapshot;
 };
 Runtime& State(){static Runtime state;return state;}
 int64_t Now(){return static_cast<int64_t>(std::time(nullptr));}
-bool Allowed(uint64_t token){return State().token.load()==token&&!Background::Workers().Stopping();}
+bool Allowed(uint64_t token){return State().fence.Matches(token)&&!Background::Workers().Stopping();}
 std::shared_ptr<const Snapshot> ReadSnapshot(){
     auto& s=State();std::lock_guard<std::mutex> lock(s.mutex);return s.snapshot;
 }
@@ -81,8 +82,13 @@ void Check(uint64_t token){if(!Allowed(token))throw Background::Cancelled{};}
 void Bound(Methods& m){
     constexpr size_t limit=128;
     if(m.alternatives.size()>limit){m.alternatives.resize(limit);m.truncated=true;}
-    for(auto& route:m.alternatives)if(route.components.size()>limit){
-        route.components.resize(limit);route.componentsComplete=false;m.truncated=true;
+    size_t componentsLeft=512;
+    for(auto& route:m.alternatives){
+        const auto keep=std::min(limit,componentsLeft);
+        if(route.components.size()>keep){
+            route.components.resize(keep);route.componentsComplete=false;m.truncated=true;
+        }
+        componentsLeft-=route.components.size();
     }
 }
 bool SameScope(const W::Scope& a,const W::Scope& b){
@@ -241,22 +247,24 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
     return changed;
 }
 void ReadAchievementProgress(const std::string& root,Snapshot& out,uint64_t token){
-    out.achievements.clear();out.achievementAt=0;
-    if(out.account.empty())return;
+    const auto clear=[&]{out.achievements.clear();out.achievementAt=0;};
+    if(out.account.empty()){clear();return;}
     bool wanted=false;
     for(const auto& [target,entry]:out.entries){
         if(target.identity.type==EntityType::Achievement)wanted=true;
         for(const auto& method:entry.local.alternatives)
             if(method.method==Method::AchievementReward)wanted=true;
     }
-    if(!wanted)return;
+    if(!wanted){clear();return;}
     try{
         const auto credential=NativeAccounts::FindLinked(out.account);
-        if(!credential.permissions.count("progression")||!NativeAccounts::Current(credential))return;
+        if(!credential.permissions.count("progression")||!NativeAccounts::Current(credential)){clear();return;}
         Check(token);
         auto progress=Cache::ReadAchievements(root,out.account,Cache::AchievementSnapshotKind::Verified);
-        if(!progress||!NativeAccounts::Current(credential)||!Allowed(token))return;
-        out.achievementAt=progress->fetchedAt;
+        if(!NativeAccounts::Current(credential)||!Allowed(token)){clear();return;}
+        if(!progress){clear();return;}
+        if(progress->fetchedAt<out.achievementAt)return;
+        clear();out.achievementAt=progress->fetchedAt;
         for(const auto& [target,entry]:out.entries){
             for(const auto& method:entry.local.alternatives)for(const auto& c:method.components){
                 if(!c.target||c.target->identity.type!=EntityType::Achievement)continue;
@@ -271,10 +279,10 @@ void ReadAchievementProgress(const std::string& root,Snapshot& out,uint64_t toke
                 out.achievements[id]=a;
             }
         }
-    }catch(...){/* no private evidence is an unknown state */}
+    }catch(...){/* retain same-account verified observations at their original ages */}
 }
 void Run(std::string root,Target target,Expansion expansion,std::string account,
-    uint64_t credentialEpoch,uint64_t token,bool manual,std::shared_ptr<const Snapshot> previous){
+    uint64_t credentialEpoch,uint64_t token,bool manual,bool allowLive,std::shared_ptr<const Snapshot> previous){
     struct Done{~Done(){State().busy=false;}} done;
     Snapshot next;
     if(previous&&previous->tree&&SameTarget(previous->tree->target,target)){
@@ -291,7 +299,7 @@ void Run(std::string root,Target target,Expansion expansion,std::string account,
         next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
         ReadAchievementProgress(root,next,token);
         Publish(token,next); // persistent qualified information before transport
-        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
+        if(!allowLive||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         Q::Budget budget;
         // Only targets reached by the explicitly opened graph are eligible.
         // Freeze this work list; live results never recursively admit more I/O.
@@ -306,11 +314,16 @@ void Run(std::string root,Target target,Expansion expansion,std::string account,
         for(const auto& scope:planned){
             Check(token);
             if(next.requests>=8){next.limited=true;break;}
-            RefreshScope(root,scope,manual,token,budget,next.requests);
+            const auto before=next.requests;
+            const bool changed=RefreshScope(root,scope,manual,token,budget,next.requests);
             Check(token);
-            // Each admitted scope can add a method; publish without waiting
-            // for the remainder of the work list.
-            wikiRead.clear();
+            if(next.requests==before)continue; // fresh/denied/cooldown: no repeated reads
+            // New exact associations can enrich other paths. Failed requests
+            // only affect the matching age; preserve other cached projections.
+            if(changed)wikiRead.clear();
+            else for(const auto& [t,e]:next.entries)
+                if(std::any_of(e.scopes.begin(),e.scopes.end(),[&](const auto& x){return SameScope(x.scope,scope.scope);}))
+                    wikiRead.erase(t);
             next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
             Publish(token,next);
         }
@@ -318,19 +331,19 @@ void Run(std::string root,Target target,Expansion expansion,std::string account,
     }catch(const Background::Cancelled&){}
     catch(...){next.unavailable=true;Publish(token,next);}
 }
-void Invalidate(Runtime& s){++s.token;s.pending=false;s.manual=false;}
-void Queue(Runtime& s,bool manual){
-    ++s.token;s.pending=true;s.manual=s.manual||manual;
+void Invalidate(Runtime& s){s.fence.Advance();s.pending=false;s.manual=false;s.allowLive=false;}
+void Queue(Runtime& s,bool manual,bool allowLive=true){
+    s.fence.Advance();s.pending=true;s.manual=s.manual||manual;s.allowLive=s.allowLive||allowLive||manual;
     s.nextPoll=Clock::now()+std::chrono::seconds(60);
 }
 void Start(Runtime& s){
     if(!s.visible||!s.pending||s.busy.exchange(true))return;
-    s.pending=false;const auto manual=s.manual;s.manual=false;
+    s.pending=false;const auto manual=s.manual,allowLive=s.allowLive;s.manual=false;s.allowLive=false;
     const auto previous=ReadSnapshot();
-    const auto token=s.token.load();
+    const auto token=s.fence.Current();s.activeToken=token;s.activeManual=manual;
     Background::Workers().Launch([root=s.root,target=s.target,expansion=s.expansion,account=s.account,
-        credentialEpoch=s.credentialEpoch,token,manual,previous]{
-        Run(root,target,expansion,account,credentialEpoch,token,manual,previous);
+        credentialEpoch=s.credentialEpoch,token,manual,allowLive,previous]{
+        Run(root,target,expansion,account,credentialEpoch,token,manual,allowLive,previous);
     },[]{State().busy=false;});
 }
 std::string PathId(const Path& path){
@@ -385,11 +398,11 @@ std::string ItemProgress(const Target& t,std::optional<int64_t> required,const s
                (!I::IsFresh(view,row)||!NativeInventory::UsableLoose(slot,account,{},flags!=view.inventory.flags.end()?flags->second:NativeInventory::ItemFlags{},true)))
                 complete=false;
         }
-        if(count>0||complete){
-            auto text=std::to_string(count)+" in verified loose stock";
-            if(required&&count<*required)text+=complete?
-                "; "+std::to_string(*required-count)+" short in loose stock":
-                "; remaining quantity unverified";
+        const auto progress=CompareStock(count,required,complete);
+        if(progress.available){
+            auto text=std::to_string(*progress.available)+" in verified loose stock";
+            if(progress.shortage)text+="; "+std::to_string(*progress.shortage)+" short in loose stock";
+            else if(!complete&&required&&count<*required)text+="; remaining quantity unverified";
             return text;
         }
         return "No verified loose stock; coverage stale or incomplete";
@@ -401,13 +414,14 @@ std::string ItemProgress(const Target& t,std::optional<int64_t> required,const s
             return "Wallet balance stale or unavailable";
         int64_t count=0;
         for(const auto& w:view.inventory.wallet)if(w.account==account&&w.id==t.identity.id){count=w.value;break;}
+        const auto progress=CompareStock(count,required,true);
         if(t.identity.id==1){
             RenderCoins(count);
-            if(required&&count<*required){ImGui::SameLine();ImGui::TextDisabled("short");}
+            if(progress.shortage){ImGui::SameLine();ImGui::TextDisabled("short");}
             return {};
         }
         auto text=std::to_string(count)+" available";
-        if(required&&count<*required)text+="; "+std::to_string(*required-count)+" short";
+        if(progress.shortage)text+="; "+std::to_string(*progress.shortage)+" short";
         return text;
     }
     return {};
@@ -426,9 +440,10 @@ std::string AchievementProgress(const Target& t,const Snapshot& snapshot,const s
     return p.present?"Not completed; exact progress unknown":"No completion in verified account snapshot";
 }
 void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::ReadModel& view,
-              std::optional<int64_t> needed,bool& changed){
+              std::optional<int64_t> needed,bool& changed,bool& opening){
     if(node.alternatives.empty()){
         ImGui::TextDisabled("No qualified methods available");
+        if(node.truncated)ImGui::TextDisabled("Exploration limit reached");
         return;
     }
     for(const auto& route:node.alternatives){
@@ -436,12 +451,14 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
         const auto id=PathId(route.path);ImGui::PushID(id.c_str());
         auto label=m.label;
         if(m.availability==Availability::Historical)label+=" (historical)";
+        else if(m.key.rfind("wiki:",0)==0&&m.oldestObserved>0&&
+            !F::TimedFresh(m.oldestObserved,Now(),Q::For(W::ReferenceDataset::Vendors).interval))label+=" (stale)";
         else if(m.selection==Selection::Choice)label+=" (choice)";
         else if(m.selection==Selection::Random)label+=" (random)";
         else if(m.informational)label+=" (reference)";
         const bool open=s.expansion.open.count(route.path)!=0;
         if(UI::DisclosureHeading("##method",open,label.c_str())){
-            if(open)s.expansion.open.erase(route.path);else s.expansion.open.insert(route.path);
+            if(open)s.expansion.open.erase(route.path);else {s.expansion.open.insert(route.path);opening=true;}
             changed=true;
         }
         if(ImGui::IsItemHovered()){
@@ -453,20 +470,22 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
         if(open&&route.expanded){
             ImGui::Indent();
             if(m.outputQuantity)ImGui::TextDisabled("Output: %lld",static_cast<long long>(*m.outputQuantity));
-            if(!m.componentsComplete&&!m.informational)ImGui::TextDisabled("Prerequisites or costs incomplete");
+            if(!m.componentsComplete&&(!m.informational||m.key.rfind("wiki:",0)==0))ImGui::TextDisabled("Prerequisites or costs incomplete");
             if(m.conditional&&!m.informational)ImGui::TextDisabled("Conditions / eligibility not verified");
+            if(m.key.rfind("wiki:",0)==0&&m.availability==Availability::Unknown)
+                ImGui::TextDisabled("Current availability unverified");
             if(m.method==Method::Container&&m.selection==Selection::Unknown)ImGui::TextDisabled("Selection / chance unknown");
             if(!m.detail.empty())ImGui::TextWrapped("%s",m.detail.c_str());
             for(const auto& child:route.requirements){
                 const auto& c=child.evidence;
                 const auto path=PathId(child.path);ImGui::PushID(path.c_str());
                 const auto name=c.target?DisplayName(*c.target):c.label;
-                std::optional<int64_t> quantity=c.quantity;
-                if(needed&&!m.informational)quantity=RequiredQuantity(*needed,m.outputQuantity,c.quantity);
-                if(m.method==Method::Container&&(m.selection!=Selection::Guaranteed))quantity.reset();
+                const auto amount=AmountFor(m,c,needed);
+                const auto quantity=amount.required?amount.required:amount.perMethod;
                 const bool coin=c.target&&c.target->identity.type==EntityType::Currency&&c.target->identity.id==1;
                 auto text=name;
                 if(quantity&&!coin)text+=" x"+std::to_string(*quantity);
+                if(quantity&&!amount.required&&!m.informational)text+=" (per method; total unknown)";
                 if(!quantity&&!m.informational)text+=" (quantity unknown)";
                 const bool childOpen=s.expansion.open.count(child.path)!=0;
                 if(child.boundary==Boundary::Collapsed||child.boundary==Boundary::None||
@@ -474,12 +493,18 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
                     if(UI::DisclosureHeading("##component",childOpen,text.c_str())){
                         if(childOpen)s.expansion.open.erase(child.path);
                         else{
-                            s.expansion.open.insert(child.path);
+                            s.expansion.open.insert(child.path);opening=true;
                             if(child.boundary==Boundary::FurtherExpansion)s.expansion.further.insert(child.path);
                         }
                         changed=true;
                     }
                 }else ImGui::TextWrapped("%s",text.c_str());
+                if(ImGui::IsItemHovered()){
+                    if(c.target&&c.target->identity.type==EntityType::Item&&c.target->identity.id){
+                        if(const auto item=GW2API::GetItemInfo(c.target->identity.id))RenderItemDefinitionTooltip(*item);
+                        else if(c.observed)UI::Hint(("Observed "+R::Age(c.observed,Now())).c_str());
+                    }else if(c.observed)UI::Hint(("Observed "+R::Age(c.observed,Now())).c_str());
+                }
                 if(c.target)EntityActions(*c.target,name);
                 if(coin&&quantity){ImGui::Indent();RenderCoins(*quantity);ImGui::Unindent();}
                 if(child.boundary==Boundary::Cycle)ImGui::TextDisabled("Cycle; path stops here");
@@ -489,7 +514,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
                 if(c.target&&c.target->identity.id){
                     ImGui::Indent();
                     if(c.target->identity.type==EntityType::Item||c.target->identity.type==EntityType::Currency){
-                        const auto progress=ItemProgress(*c.target,quantity,s.account,view);
+                        const auto progress=ItemProgress(*c.target,amount.required,s.account,view);
                         if(!progress.empty())ImGui::TextDisabled("%s",progress.c_str());
                     }else if(c.target->identity.type==EntityType::Achievement){
                         const auto progress=AchievementProgress(*c.target,snapshot,s.account,view);
@@ -497,7 +522,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
                     }
                     ImGui::Unindent();
                 }
-                if(childOpen&&child.child){ImGui::Indent();DrawNode(*child.child,s,snapshot,view,quantity,changed);ImGui::Unindent();}
+                if(childOpen&&child.child){ImGui::Indent();DrawNode(*child.child,s,snapshot,view,amount.required,changed,opening);ImGui::Unindent();}
                 ImGui::PopID();
             }
             if(route.truncated)ImGui::TextDisabled("Additional prerequisites not shown (limit)");
@@ -515,7 +540,7 @@ void EndFrame(){
 }
 void Reset(){
     auto& s=State();s.seen=s.visible=s.pending=s.manual=false;s.expansion={};s.target={};s.account.clear();s.root.clear();
-    s.credentialEpoch=0;s.nextPoll={};++s.token;
+    s.credentialEpoch=0;s.nextPoll={};s.fence.Advance();s.allowLive=s.activeManual=false;s.activeToken=0;
     std::lock_guard<std::mutex> lock(s.mutex);s.snapshot.reset();
 }
 void Panel(Surface surface,const Target& target,const std::string& selectedAccount,bool showHeading){
@@ -545,12 +570,20 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
         const auto fresh=F::TimedFresh(Skinventory::OwnedSkins::GetLastSuccessTime(),Now(),F::SkinOwnershipSeconds);
         ImGui::TextDisabled(fresh?"Skin unlocked":"Skin previously unlocked; ownership observation stale");
     }
-    bool changed=false;
-    DrawNode(*snapshot->tree,s,*snapshot,*view,1,changed);
-    if(changed)Queue(s,false);
+    bool changed=false,opening=false;
+    DrawNode(*snapshot->tree,s,*snapshot,*view,1,changed,opening);
+    if(changed)Queue(s,false,opening);
 }
 void ManualRefresh(Surface surface){
-    auto& s=State();if(s.visible&&s.seen&&s.surface==surface&&!s.manual){Queue(s,true);Start(s);}
+    auto& s=State();
+    if(!s.visible||!s.seen||s.surface!=surface||s.manual)return;
+    if(s.busy&&s.fence.Matches(s.activeToken)){
+        if(s.activeManual)return;
+        // Coalesce a single explicitly requested refresh behind the current
+        // selected work instead of cancelling an already admitted transport.
+        s.pending=true;s.manual=true;s.allowLive=true;return;
+    }
+    Queue(s,true);Start(s);
 }
 Inspection Inspect(Surface surface){
     auto& s=State();Inspection out;
