@@ -506,3 +506,10 @@ Dexx structures with reduced synthetic clocks and catalogue records.
 Defer broader exact alias/item page qualification and unsupported
 restriction variants; no extra investigation needed to deliver this
 practical foundation.
+
+
+### D1 audit correction contract — selective Shopping and bounded host qualification
+
+A retained typed endpoint with a conflicting candidate at least as new as the association is evidence only; all typed consumer joins must use the shared qualified endpoint predicate. The raw page, candidate evidence, independent economics and their original observation ages remain available. A newer independent endpoint proof may resolve a dispute; missing or equal-age evidence cannot. Numeric sold-item IDs are selected from deterministic local ArenaNet item-to-skin associations before Shopping's 16,384 relevant-offer budget. Nonhistorical relevant offers take precedence over historical quotes; coverage remains explicitly bounded. Shopping never admits Wiki acquisition, including manual refresh. Current purchase comparison requires both vendor and offer availability Current; either Historical means historical, otherwise retain Unknown and display the quote without counting it as a confirmed purchase. Stock and Trading Post behavior are unchanged.
+
+Host-only cost qualification walks stable row-ID keyset pages of 256 offers, with continuation at the existing 8,192 examined-component cap. The previous 16,384 global host limit is a reported threshold, not a silent truncation. The report includes examination, skip, mapping, unresolved and deferred counts; zero candidates is not evidence of complete coverage. The stage is isolated and cancellable; a cancelled generation is replayed from its unchanged source inputs and verified baseline rather than publishing an incomplete stage or advancing unseen scope timestamps. No extra client mapping catalogue, persistent cursor or source retrieval is introduced. Pilot wire qualification and measured coverage remain separate.
