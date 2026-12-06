@@ -1,6 +1,7 @@
 #include "AcquisitionRuntime.h"
 #include "AcquisitionSources.h"
 #include "WikiReferenceQuery.h"
+#include "WikiCostQualification.h"
 #include "WikiCacheSchema.h"
 #include "WikiAcquisition.h"
 #include "InventorySource.h"
@@ -215,7 +216,48 @@ void ReadLocal(const std::string& root,const Target& target,Entry& e){
         Bound(m);e.local=std::move(m);
     }catch(...){/* preserve retained projection; never manufacture an empty observation */}
 }
-void ReadWiki(const std::string& root,const Target& target,Entry& e){
+void ReadWiki(const std::string& root,const Target& target,Entry& e,uint64_t token){
+    // Selected-detail worker only. Never nest the two public owners;
+    // fence staged evidence against selection departure and owner changes.
+    if(target.identity.type==EntityType::Item||
+       (target.identity.type==EntityType::WikiPage&&target.pageType==EntityType::Item)){
+        try{
+            uint64_t wikiGen=0;
+            auto candidates=Cache::Wiki::WithDb(root,[&](auto& db){
+                Check(token);
+                auto rows=W::ByEndpoint(db,W::Kind::Vendor,false,target.identity);
+                rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row){
+                    return !MatchesEndpoint(target,row.object);
+                }),rows.end());
+                if(rows.size()>128)rows.resize(128);
+                auto result=W::GatherLocalCostCandidates(db,rows,512);
+                wikiGen=Cache::WikiRelationshipGeneration();
+                return result;
+            });
+            const auto path=Storage::Paths(root).PublicCache();
+            if(!candidates.empty()&&std::filesystem::exists(path)){
+                uint64_t publicGen=0,inventoryGen=0;
+                std::vector<W::LocalCostCandidate> proofs;
+                {
+                    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+                    proofs=Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
+                        Check(token);
+                        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+                        auto result=W::CorroborateLocalCosts(db,std::move(candidates));
+                        publicGen=Cache::AcquisitionPublicGeneration();inventoryGen=Cache::InventoryPublicGeneration();
+                        tx.Commit();return result;
+                    });
+                }
+                if(!proofs.empty())Cache::Wiki::WithDb(root,[&](auto& db){
+                    Check(token);
+                    if(wikiGen==Cache::WikiRelationshipGeneration()&&publicGen==Cache::AcquisitionPublicGeneration()&&
+                        inventoryGen==Cache::InventoryPublicGeneration())W::PersistLocalCosts(db,proofs);
+                });
+            }
+        }catch(const Background::Cancelled&){throw;}
+        catch(...){/* Optional qualification must not hide retained vendor facts. */}
+    }
+    Check(token);
     Cache::Wiki::WithDb(root,[&](auto& db){
         auto m=WikiMethods(db,target);Bound(m);
         e.wiki=std::move(m);e.scopes=Scopes(target,e,db);
@@ -229,7 +271,7 @@ std::shared_ptr<const Node> Project(const Target& target,const Expansion& expans
         auto& e=out.entries[t];
         if(localRead.insert(t).second)ReadLocal(root,t,e);
         if(wiki&&wikiRead.insert(t).second){
-            try{ReadWiki(root,t,e);}catch(...){out.unavailable=true;}
+            try{ReadWiki(root,t,e,token);}catch(...){out.unavailable=true;}
         }
         Methods combined=e.local;
         AppendMethods(combined,e.wiki);
@@ -253,7 +295,7 @@ std::shared_ptr<const Node> Project(const Target& target,const Expansion& expans
             auto& entry=out.entries[item];
             Check(token);
             if(localRead.insert(item).second)ReadLocal(root,item,entry);
-            if(wiki&&wikiRead.insert(item).second)try{ReadWiki(root,item,entry);}catch(...){out.unavailable=true;}
+            if(wiki&&wikiRead.insert(item).second)try{ReadWiki(root,item,entry,token);}catch(...){out.unavailable=true;}
             const auto n=entry.local.alternatives.size()+entry.wiki.alternatives.size();
             if(n)route.evidence.label+=" ("+std::to_string(n)+" known sources)";
         }

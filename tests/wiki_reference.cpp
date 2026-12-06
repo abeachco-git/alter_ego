@@ -2,6 +2,8 @@
 #include "WikiReferenceFixtures.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiReferenceStore.h"
+#include "../src/WikiCostQualification.h"
+#include "../src/PublicCacheSchema.h"
 #include "../src/WikiConsumerStore.h"
 #include "../src/AcquisitionSources.h"
 #include "../src/ShoppingAcquisitionCore.h"
@@ -721,6 +723,78 @@ void ParsedCostAssociation(const std::string& path,const std::string& imported){
         }
     }
 }
+// Reconstructed exact current rows from the owner's retained 500-offer
+// response (Acolyte of Balance Dexx #vendor14..18). Real typed source
+// item IDs, not synthetic mapped cost IDs. Regression clocks are synthetic.
+void LocalContextualCosts(const std::string& path,const std::string& imported){
+    namespace A=AlterEgo::Acquisition;
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    DB::Connection anet(":memory:",DB::Connection::OpenMode::Create);
+    DB::Migrate(anet,AlterEgo::Cache::kPublicApplicationId,AlterEgo::Cache::kPublicSchemaVersion,AlterEgo::Cache::CreatePublicCacheSchema);
+    struct CapturedRow {const char* item;uint32_t id;unsigned ordinal;std::vector<std::pair<std::string,int>> costs;};
+    const std::vector<CapturedRow> evidence={
+        {"Chromatic Sap",106385,14,{{"Aether-Rich Sap",5}}},
+        {"Raw Enchanting Stone",105686,15,{{"Antiquated Ducat",5}}},
+        {"Shadowstone Fragment",109459,16,{{"Chromatic Sap",10}}},
+        {"Shadowstone Research Data",110156,17,{{"Raw Enchanting Stone",20}}},
+        {"Shining Ward Weapon Shard",110192,18,{{"Chromatic Sap",20},{"Raw Enchanting Stone",40},{"Shadowstone Fragment",5},{"Shadowstone Research Data",5}}}
+    };
+    auto name=anet.Prepare("INSERT INTO reference_items(id,name,type,complete,verified_at) VALUES(?,?,'Trophy',1,90000000)");
+    auto wire=[&](const CapturedRow& e){
+        auto j=Fixture(WikiFixtures::VendorFixture);auto row=Row(j);
+        auto& f=row["printouts"];
+        const auto key="Acolyte of Balance Dexx#vendor"+std::to_string(e.ordinal);
+        row["fulltext"]=key;f["Sells item"][0]["fulltext"]=e.item;f["Item ID"]=Json::array({e.id});
+        f["Has vendor"][0]["fulltext"]="Acolyte of Balance Dexx";
+        f["Location"][0]["fulltext"]="Hall of Assemblage";
+        auto sample=f["Has item cost"][0];f["Has item cost"]=Json::array();
+        for(const auto& [ref,n]:e.costs){
+            sample["Has item currency"]["item"]=Json::array({ref});
+            sample["Has item value"]["item"]=Json::array({std::to_string(n)});
+            f["Has item cost"].push_back(sample);
+        }
+        Results(j)=Json::object();Results(j)[key]=row;return j;
+    };
+    for(const auto& row:evidence){
+        name.Bind(1,row.id);name.Bind(2,std::string(row.item));name.Execute();name.Reset();
+        const W::Scope scope{D::Vendors,R::SoldItem,row.item,0};
+        auto j=wire(row);assert(W::Merge(db,Parse(j,scope,100),100).merged==1);
+    }
+    anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon_known) VALUES(1,'Coin','',101,1),(28,'Magnetite Shard','',312,1)");
+    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,80000000),('native_currencies',28,80000000)");
+    anet.Exec("INSERT INTO reference_items(id,name,type,complete,verified_at) VALUES(77378,'Magnetite Shard','Consumable',1,90000000)");
+    assert(W::Merge(db,Parse(Fixture(WikiFixtures::VendorFixture),Vendor,100),100).merged==1);
+    // Independent same-vendor typed evidence, not pre-mapped cost proof.
+    const auto target=Id(E::Item,110192);
+    auto rows=W::ByEndpoint(db,K::Vendor,false,target);
+    auto proofs=W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,rows,512));
+    assert(proofs.size()==4&&W::PersistLocalCosts(db,proofs)==4);
+    rows=W::ByEndpoint(db,K::Vendor,false,target);
+    for(const auto& cost:rows.front().costs)assert(cost.mapped&&cost.mappedAt==90&&cost.observed==100);
+    auto offer=A::PurchaseFromMethod(A::WikiMethod(rows.front()),110192,A::PurchaseSource::Vendor,true,
+        [](const A::Target&,std::optional<int64_t> required){return A::CompareStock(1000,required,true);});
+    assert(offer.affordable==A::Decision::Yes);
+    auto pilot=W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,
+        W::ByEndpoint(db,K::Vendor,false,Id(E::Item,86151)),512));
+    assert(pilot.size()==1&&pilot.front().identity.id==1&&pilot.front().observed==80);
+    assert(W::PersistLocalCosts(db,pilot)==1);
+    assert(!Cost(One(db,K::Vendor,false,Id(E::Item,86151)),"Magnetite Shard").mapped);
+    // A synthetic collision veto: no item/currency preference.
+    anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon_known) VALUES(999,'Raw Enchanting Stone','',1,1)");
+    auto another=W::ByEndpoint(db,K::Vendor,false,Id(E::Item,110156));
+    assert(W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,another,512)).empty());
+    // Seed import preserves inferred contextual proof and original age.
+    AlterEgo::Cache::WikiCacheConnection local(imported,DB::Connection::OpenMode::Create);
+    W::MergePortable(local,db,120);
+    assert(Cost(One(local,K::Vendor,false,target),"Shadowstone Research Data").mappedAt==90);
+    auto ambiguous=wire(evidence[3]);Fields(ambiguous)["Item ID"]=Json::array({110156,99999});
+    const W::Scope scope{D::Vendors,R::SoldItem,"Shadowstone Research Data",0};
+    assert(W::Merge(local,Parse(ambiguous,scope,130),130).merged==1);
+    const auto conflict=One(local,K::Vendor,false,target);
+    assert(!Cost(conflict,"Shadowstone Research Data").mapped&&Cost(conflict,"Shadowstone Research Data").amount==5);
+    assert(Cost(conflict,"Chromatic Sap").mapped&&W::ByCost(local,Id(E::Item,110156)).empty());
+    assert(local.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Shadowstone Research Data' AND mapped_id=110156")==1);
+}
 void ShoppingLifecycle(){
     namespace A=AlterEgo::Acquisition;
     A::SelectedDemand demand;
@@ -862,6 +936,7 @@ int case_wiki_reference(int,char**){
     ShoppingNoDemandAndBenchmark();
     ShoppingLifecycle();
     {TestSupport::ScratchDirectory temp("parsed-cost-associations");ParsedCostAssociation(temp.path("source.db"),temp.path("target.db"));}
+    {TestSupport::ScratchDirectory temp("contextual-costs");LocalContextualCosts(temp.path("source.db"),temp.path("target.db"));}
     {
         namespace C=AlterEgo::WikiConsumers;
         const auto& source=C::Spec(D::VaultReference);

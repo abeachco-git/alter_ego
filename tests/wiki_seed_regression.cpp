@@ -63,11 +63,25 @@ int main(int argc,char** argv){
             auto item=anet.Prepare("INSERT INTO reference_items(id,name,type,complete,verified_at,optional_metadata) VALUES(19925,'Obsidian Shard','Trophy',1,?,?)");
             item.Bind(1,us);item.Bind(2,std::string(R"({"flags":["AccountBound"]})"));item.Execute();
             anet.Exec("INSERT INTO native_item_flags VALUES(19925,1,0,0);INSERT INTO public_item_index VALUES(19925)");
+            auto currencyAge=anet.Prepare("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,?)");
+            currencyAge.Bind(1,us);currencyAge.Execute();
             auto wm=anet.Prepare("INSERT INTO reference_record_watermarks VALUES('native_item_flags',19925,?)");
             wm.Bind(1,us);wm.Execute();
         }
         PublicSeed::VerifyStandaloneCandidate(catalog);
         const auto catalogDigest=PublicSeed::DigestFile(catalog,fs::file_size(catalog),PublicSeed::MaxSeedDatabaseBytes);
+        // Actual retained pilot wire, no pre-mapped identity record.
+        const auto automatic=root/"automatic-costs";
+        replay(payload,older);
+        Check(!Run({"test","--replay",input.string(),automatic.string(),"--identity-catalog",catalog.string()}),
+            "Automatic local source corroboration in native replay");
+        {
+            Cache::WikiCacheConnection db((automatic/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Coin' AND mapped_type=3 AND mapped_id=1")==1&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Magnetite Shard' AND mapped_id IS NULL")==1&&
+                db.Scalar("SELECT mapped_at FROM wiki_relationship_cost WHERE reference='Coin'")==older,
+                "Documented copper Coin admitted without guessing other costs or restamping");
+        }
         auto proof=[](const char* ref,const char* type,uint32_t id,const char* name,const char* source){
             return Json{{"reference",ref},{"type",type},{"id",id},{"name",name},{"units","canonical"},{"source",source}};
         };

@@ -5,6 +5,7 @@
 #include "../src/WikiEventStore.h"
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiReferenceQuery.h"
+#include "../src/WikiCostQualification.h"
 #include "../src/PublicSeedValidation.h"
 #include <limits>
 #include <set>
@@ -414,8 +415,8 @@ struct Acquisition {
                 std::cerr<<"Wiki replay scope rejected: "<<key<<" ("<<error.what()<<")\n";
             }
         }
+        std::optional<ReviewedCostBatch> reviewed;
         if(identityResponse){
-            std::optional<ReviewedCostBatch> reviewed;
             try{
                 RequireSeed(!repeatedIdentity&&!identityResponse->is_null(),"Unavailable reviewed cost evidence");
                 reviewed=ReadReviewedCosts(*identityResponse,catalog,cancel);
@@ -425,6 +426,51 @@ struct Acquisition {
                 std::cerr<<"Reviewed Wiki cost evidence unavailable: "<<error.what()<<"\n";
             }
             if(reviewed)evidence["cost_identities"]=ApplyReviewedCosts(db,*reviewed,identityStamp,cancel);
+        }
+        // Explicit reviewed observations (including contradictions) take
+        // precedence over local corroboration of the same exact token.
+        if(!catalog.empty()){
+            try{
+                cancel.Checkpoint();
+                std::set<std::string> reserved;
+                if(identityResponse){
+                    RequireSeed(!repeatedIdentity&&identityResponse->is_object()&&
+                        identityResponse->contains("identities")&&identityResponse->at("identities").is_array(),
+                        "Invalid reviewed identity scope");
+                    for(const auto& row:identityResponse->at("identities"))
+                        if(row.is_object()&&row.contains("reference")&&row.at("reference").is_string())
+                            reserved.insert(row.at("reference").get<std::string>());
+                }
+                bool truncated=false;
+                const auto rows=WikiReference::QualifiedVendorOffers(db,16384,truncated);
+                auto candidates=WikiReference::GatherLocalCostCandidates(db,rows,8192,reserved);
+                if(!candidates.empty()){
+                    RequireSeed(RegularSeedFile(catalog,MaxSeedDatabaseBytes),"Unavailable local cost catalogue");
+                    const auto bytes=fs::file_size(catalog);
+                    const auto digest=DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel);
+                    if(reviewed)RequireSeed(digest==reviewed->digest,"Reviewed identity catalogue changed");
+                    else VerifyStandaloneCandidate(catalog,cancel);
+                    std::vector<WikiReference::LocalCostCandidate> proofs;
+                    {
+                        Database::Connection anet(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
+                        anet.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+                        Database::Transaction tx(anet,Database::Transaction::Mode::Read);
+                        proofs=WikiReference::CorroborateLocalCosts(anet,std::move(candidates));
+                        tx.Commit();
+                    }
+                    RequireStandaloneSeedFile(catalog);
+                    RequireSeed(DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Local cost catalogue changed");
+                    cancel.Checkpoint();
+                    const auto count=WikiReference::PersistLocalCosts(db,proofs);
+                    evidence["local_cost_context"]={{"state",count?"partial":"unavailable"},{"observed",count},
+                        {"catalog_sha256",digest},{"truncated_offers",truncated}};
+                }
+            }catch(const Database::Error&){throw;}
+            catch(const std::exception& error){
+                cancel.Checkpoint();
+                evidence["local_cost_context"]={{"state","unavailable"},{"observed",0}};
+                std::cerr<<"Local Wiki cost corroboration unavailable: "<<error.what()<<"\n";
+            }
         }
     }
 };

@@ -203,9 +203,14 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
                 costChanged|=i->amount!=c.amount;
                 i->amount=c.amount;i->observed=c.observed;i->sourceKey=c.sourceKey;
             }
+            // Direct reviewed proof can supersede a local corroboration.
+            // Local inference must not replace independently qualified proof.
+            const bool replacesLocal=i->mapped&&LocalVendorProof(i->mappingSource)&&
+                !LocalVendorProof(c.mappingSource)&&!TokenProof(c.mappingSource);
             if(c.mapped&&WikiAcquisition::ApplyAssociation(q,c.mappedAt,i->mappedAt,Association::Qualified)&&
-                (!i->mapped||(i->mapped->type==c.mapped->type&&i->mapped->id==c.mapped->id))&&
-                (!i->mapped||!TokenProof(c.mappingSource)||TokenProof(i->mappingSource))){
+                (!i->mapped||(i->mapped->type==c.mapped->type&&i->mapped->id==c.mapped->id)||replacesLocal)&&
+                (!i->mapped||!TokenProof(c.mappingSource)||TokenProof(i->mappingSource))&&
+                (!i->mapped||!LocalVendorProof(c.mappingSource)||LocalVendorProof(i->mappingSource))){
                 i->mapped=c.mapped;i->mappedAt=c.mappedAt;i->mappingSource=c.mappingSource;
             }
         }
@@ -265,11 +270,20 @@ std::vector<Relationship> Results(Database::Connection& db,Database::Statement& 
     // Only consumer projections suppress contradicted contract-wide proof.
     // Storage/reconciliation retains independent evidence and original ages.
     std::map<std::string,bool> conflicts;
+    std::map<std::tuple<std::string,std::string,ScopeIdentity>,bool> contextual;
     while(q.Step())if(auto r=reader.Read(q.Integer(0))){
-        if(projection)for(auto& c:r->costs)if(c.mapped&&TokenProof(c.mappingSource)){
-            auto [it,inserted]=conflicts.try_emplace(c.reference,false);
-            if(inserted)it->second=ConflictingCostIdentity(db,c.reference,*c.mapped);
-            if(it->second){c.mapped.reset();c.mappedAt=0;c.mappingSource.clear();}
+        if(projection)for(auto& c:r->costs)if(c.mapped){
+            bool conflict=false;
+            if(TokenProof(c.mappingSource)){
+                auto [it,inserted]=conflicts.try_emplace(c.reference,false);
+                if(inserted)it->second=ConflictingCostIdentity(db,c.reference,*c.mapped);
+                conflict=it->second;
+            }else if(LocalVendorProof(c.mappingSource)){
+                auto [it,inserted]=contextual.try_emplace(std::make_tuple(r->subject.page,c.reference,*c.mapped),false);
+                if(inserted)it->second=VendorResourceConflict(db,r->subject.page,c.reference,*c.mapped);
+                conflict=it->second;
+            }
+            if(conflict){c.mapped.reset();c.mappedAt=0;c.mappingSource.clear();}
         }
         out.push_back(std::move(*r));
     }
@@ -522,6 +536,48 @@ Age ReadAge(Database::Connection& db,const Scope& s){
 }
 void RecordAttempt(Database::Connection& db,const Scope& s,int64_t observed){
     if(ValidScope(s)&&observed>0)SetAge(db,s,0,observed);
+}
+VendorResourceWitness ReadVendorResourceWitness(Database::Connection& db,const std::string& vendor,const std::string& reference){
+    VendorResourceWitness out;
+    if(!Exact(vendor)||!Exact(reference)||!HasSchema(db))return out;
+    // Indexed exact pair. An old retained ID plus conflicting new candidates
+    // cannot establish a fresh identity. Historical offers are not witnesses.
+    auto q=db.Prepare(R"SQL(SELECT r.object_type,r.object_id,r.object_association,r.object_at,r.object_source,
+        EXISTS(SELECT 1 FROM wiki_relationship_candidate a WHERE a.relationship=r.id AND a.side=1
+            AND a.observed>=r.object_at AND (r.object_id IS NULL OR a.candidate<>r.object_id)),
+        EXISTS(SELECT 1 FROM wiki_relationship_fact f WHERE f.relationship=r.id AND f.field=2 AND f.value='Current'),
+        EXISTS(SELECT 1 FROM wiki_relationship_fact f WHERE f.relationship=r.id AND f.field IN (1,2) AND f.value='Historical')
+        FROM wiki_relationship r WHERE r.kind=? AND r.subject_page=? AND r.object_page=? LIMIT 129)SQL");
+    q.Bind(1,N(Kind::Vendor));q.Bind(2,vendor);q.Bind(3,reference);
+    std::optional<ScopeIdentity> seen;size_t count=0;
+    while(q.Step()){
+        if(++count>128){out.conflicting=true;break;}
+        if(q.Integer(7))continue;
+        if(q.Integer(5)||q.Integer(2)==N(Association::Ambiguous)){out.conflicting=true;continue;}
+        if(q.IsNull(1)||q.Integer(2)!=N(Association::Qualified))continue;
+        const auto id=q.Integer(1);
+        if(q.Integer(0)!=N(E::Item)||id<=0||id>UINT32_MAX){out.conflicting=true;continue;}
+        const auto identity=ScopeIdentity::Numeric(E::Item,static_cast<uint32_t>(id));
+        if(seen&&(seen->type!=identity.type||seen->id!=identity.id)){out.conflicting=true;continue;}
+        seen=identity;
+        if(q.Integer(6)&&q.Integer(3)>out.observed&&Exact(q.Text(4))){
+            out.identity=identity;out.observed=q.Integer(3);out.source=q.Text(4);
+        }
+    }
+    if(out.conflicting){out.identity.reset();out.observed=0;out.source.clear();}
+    return out;
+}
+bool VendorResourceConflict(Database::Connection& db,const std::string& vendor,const std::string& reference,const ScopeIdentity& identity){
+    auto q=db.Prepare(R"SQL(SELECT 1 FROM wiki_relationship_cost c JOIN wiki_relationship r ON r.id=c.relationship
+        WHERE c.reference=? AND r.kind=? AND r.subject_page=? AND c.mapped_id IS NOT NULL
+        AND (c.mapped_type<>? OR c.mapped_id<>?) LIMIT 1)SQL");
+    q.Bind(1,reference);q.Bind(2,N(Kind::Vendor));q.Bind(3,vendor);q.Bind(4,N(identity.type));q.Bind(5,identity.id);
+    if(q.Step())return true;
+    if(identity.type==E::Item){
+        const auto witness=ReadVendorResourceWitness(db,vendor,reference);
+        return witness.conflicting||(witness.identity&&witness.identity->id!=identity.id);
+    }
+    return false;
 }
 bool AssociateCost(Database::Connection& db,int64_t relationship,const std::string& reference,const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey){
     if(relationship<=0||!Exact(reference)||!ValidCostType(qualified)||observed<=0||!Exact(sourceKey))return false;

@@ -101,6 +101,20 @@ void RecordAttempt(Database::Connection&,const Scope&,int64_t observed);
 // Does not restamp price or relationship evidence.
 bool AssociateCost(Database::Connection&,int64_t relationship,const std::string& exactReference,
                    const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey);
+// Exact same-vendor sold-item evidence; missing facts are not contradictions.
+struct VendorResourceWitness {
+    std::optional<ScopeIdentity> identity;
+    int64_t observed=0;
+    std::string source;
+    bool conflicting=false;
+};
+VendorResourceWitness ReadVendorResourceWitness(Database::Connection&,const std::string& vendor,const std::string& exactReference);
+bool VendorResourceConflict(Database::Connection&,const std::string& vendor,const std::string& reference,const ScopeIdentity&);
+inline constexpr const char* LocalVendorItemProof="qualified-local-vendor-item:";
+inline constexpr const char* LocalVendorCoinProof="qualified-local-vendor-coin:";
+inline bool LocalVendorProof(const std::string& source){
+    return source.rfind(LocalVendorItemProof,0)==0||source.rfind(LocalVendorCoinProof,0)==0;
+}
 // Independently qualified source-token evidence, not an ArenaNet name match.
 // A caller must establish that this exact vendor token (not a similarly
 // named page) denotes the typed resource throughout the accepted contract.
