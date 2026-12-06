@@ -752,18 +752,21 @@ def generate(obj, out):
                     str(e.get("destination_verified",0))+","+q(e.get("destination_segment",""))+","+
                     str(e.get("destination_revision") or 0)+"));")
     write(out/"WikiEventEvidence.inc","\n".join(rows)+"\n")
-    # Preserve the independently qualified checked-in approach even when the
-    # current source omits its link. It never inherits the new schedule date.
-    fallback=load(SEED)["datasets"]["event_timers"]
+    # Authored approaches retain their own source ages and links across
+    # schedule updates. The reviewed #1319 resource snapshot may be newer.
+    approaches=policy["resources"]["event_timers"]["static_approaches"]
+    stamp=approaches["observed_at"]
+    links=approaches["chatlinks"]
+    if type(stamp) is not int or not 0<stamp<=time.time()+300:
+        raise ValueError("Invalid static approach observation age")
+    validate_event_links(links)
     rows=[]
     for group,name,label in EVENT_PHASES:
-        e=fallback["phase_evidence"][label]
         args=",".join(map(q,[group,name,label]))
+        destination_stamp=stamp if links[label] else 0
         rows.append("    result.emplace("+q(label)+",EmbeddedEvidence({"+args+"},"+
-                    str(e["verified"])+","+q(fallback["chatlinks"][label])+","+
-                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+","+
-                    str(e.get("destination_verified",0))+","+q(e.get("destination_segment",""))+","+
-                    str(e.get("destination_revision") or 0)+"));")
+                    str(stamp)+","+q(links[label])+','+q("")+','+q("")+",0,"+
+                    str(destination_stamp)+','+q("")+",0));")
     write(out/"WikiEventFallback.inc","\n".join(rows)+"\n")
 
 def probe():

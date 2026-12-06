@@ -20,6 +20,15 @@ class Resources(unittest.TestCase):
             w.generate(obj,Path(d))
             self.assertEqual(len((Path(d)/"WikiFractalScales.inc").read_text().splitlines()),100)
             self.assertEqual(len((Path(d)/"WikiEventEvidence.inc").read_text().splitlines()),len(w.EVENT_PHASES))
+            facts=(Path(d)/"WikiVaultObjectiveFacts.inc").read_text()
+            self.assertIn('Defeat 10 Enemies in the Janthir Region',facts)
+            fallback=(Path(d)/"WikiEventFallback.inc").read_text()
+            self.assertIn('1795620600,"[&BEcAAAA=]"',fallback)
+            events=(Path(d)/"WikiEventEvidence.inc").read_text()
+            live=obj["datasets"]["event_timers"]["phase_evidence"]["Fire Elemental"]
+            fire=next(row for row in events.splitlines() if row.lstrip().startswith('s.evidence.emplace("Fire Elemental"'))
+            self.assertIn(f'{live["destination_verified"]},{w.cpp_string(live["destination_segment"])},{live["destination_revision"]}',fire)
+            self.assertNotEqual(live["destination_verified"],1795620600)
     def test_vault_objective_facts(self):
         old=w.load(w.SEED)["datasets"][w.VAULT_FACTS]["data"]
         raw="<h2>Daily</h2><h3>PvE</h3><table>"+ "".join(
