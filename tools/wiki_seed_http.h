@@ -14,7 +14,7 @@ struct Response {
 class PilotHttp {
     PublicSeed::SeedCancellation cancel_;
     CURL* handle_=nullptr;
-    unsigned used_=0;
+    unsigned used_=0, budget_=9;
     std::chrono::steady_clock::time_point next_;
     static size_t Write(char* data,size_t size,size_t count,void* context) noexcept{
         auto& out=*static_cast<Response*>(context);
@@ -30,7 +30,8 @@ class PilotHttp {
         return length;
     }
 public:
-    explicit PilotHttp(PublicSeed::SeedCancellation cancel):cancel_(cancel){
+    explicit PilotHttp(PublicSeed::SeedCancellation cancel,unsigned budget=9):cancel_(cancel),budget_(budget){
+        if(budget_!=9&&budget_!=101)throw std::runtime_error("Invalid Wiki request budget");
         if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)throw std::runtime_error("Cannot initialize Wiki HTTP");
         handle_=curl_easy_init();
         if(!handle_){curl_global_cleanup();throw std::runtime_error("Cannot allocate Wiki HTTP");}
@@ -41,7 +42,7 @@ public:
     Response operator()(const std::string& fixedQuery){
         using Clock=std::chrono::steady_clock;
         using namespace std::chrono_literals;
-        if(used_>=9)throw std::runtime_error("Wiki pilot request budget exhausted");
+        if(used_>=budget_)throw std::runtime_error("Wiki pilot request budget exhausted");
         while(Clock::now()<next_){cancel_.Checkpoint();std::this_thread::sleep_for(50ms);}
         cancel_.Checkpoint();
         const auto url=std::string("https://wiki.guildwars2.com/api.php?")+fixedQuery;

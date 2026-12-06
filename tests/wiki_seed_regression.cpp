@@ -160,6 +160,46 @@ int main(int argc,char** argv){
                 "Conflicting or uncorroborated bulk data cannot create typed joins");
         }
 
+        // Expanded global pagination uses the identical native parser and
+        // original source ages, including a third page beyond the old pilot.
+        auto expandedSecond=bulkFirst;
+        auto& expandedRows=expandedSecond["query"]["results"];expandedRows=Json::object();
+        for(unsigned n=0;n<50;++n){
+            auto row=firstRows.at(vendor+"#vendor"+std::to_string(100+n));
+            const auto key=vendor+"#vendor"+std::to_string(300+n);
+            row["fulltext"]=key;expandedRows[key]=row;
+        }
+        expandedSecond["query"]["meta"]["offset"]=50;
+        expandedSecond["query-continue-offset"]=100;
+        auto expandedThird=bulkNext;expandedThird["query"]["meta"]["offset"]=100;
+        auto expandedRecords=Json::array({
+            bulkRecord("vendor-expansion-page","+",0,older,bulkFirst),
+            bulkRecord("vendor-expansion-page","+",50,older+1,expandedSecond),
+            bulkRecord("vendor-expansion-page","+",100,older+2,expandedThird),
+            bulkRecord("vendor-expansion-repeat","+",0,newer,bulkFirst)});
+        const auto expandedSeed=root/"expanded-vendors";
+        Save(input,expandedRecords);
+        Check(!Run({"test","--replay",input.string(),expandedSeed.string(),"--identity-catalog",catalog.string()}),
+            "Expanded global vendor replay");
+        {
+            const auto report=PublicSeed::ReadCandidateManifest(expandedSeed/"manifest.json").at("observations").at("vendor_bulk");
+            Check(report.at("unique_qualified")==102&&report.at("unique_global_keys")==103&&
+                report.at("repeat_stable")==true&&report.at("typed_sold_items")==1&&
+                WikiSeed::Verify(expandedSeed/"public_wiki.db").relationships==102,
+                "Expanded pages retain typed identity and distinct offers");
+        }
+        expandedRecords[1]["offset"]=100; // cannot skip the actual continuation
+        const auto badExpansion=root/"bad-expansion";
+        Save(input,expandedRecords);
+        Check(!Run({"test","--replay",input.string(),badExpansion.string()})&&
+            WikiSeed::Verify(badExpansion/"public_wiki.db").relationships==50,
+            "Invalid expanded continuation stops without losing prior qualified rows");
+        auto excessive=Json::array();
+        for(unsigned n=0;n<101;++n)excessive.push_back(expandedRecords[0]);
+        Save(input,excessive);
+        Check(Run({"test","--replay",input.string(),(root/"excessive-expansion").string()})==1&&
+            !fs::exists(root/"excessive-expansion"),"Expanded replay page ceiling");
+
         // Actual retained pilot wire, no pre-mapped identity record.
         const auto automatic=root/"automatic-costs";
         replay(payload,older);

@@ -115,6 +115,54 @@ jobs:
             build/wiki-pilot.diagnostics/report.json
           if-no-files-found: error
 
+  vendor-expansion:
+    # One explicitly approved Package E collection. Never repeat on rerun
+    # or activate the collection from main/schedule.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') &&
+      !contains(github.event.head_commit.message, '[wiki-c3-approved-pilot]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test the bounded expansion collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Collect approved global vendor index pages
+        run: |
+          mkdir -p build/expansion-logs
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-vendor-expansion build/vendor-expansion 2>&1 | tee build/expansion-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::Wiki unavailable; retained baseline, no new qualified pages."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/vendor-expansion && sha256sum -c observations.json.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-expansion-evidence
+          path: |
+            build/vendor-expansion/
+            build/expansion-logs/
+          if-no-files-found: error
+          retention-days: 14
+
   scheduled:
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

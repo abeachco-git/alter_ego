@@ -13,6 +13,7 @@
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
 #include <optional>
+#include <vector>
 
 namespace AlterEgo::WikiSeedHost {
 namespace {
@@ -323,8 +324,28 @@ std::string BulkVendorQuery(size_t index,uint64_t offset){
     return std::string("[[Sells item::+]][[Has vendor::")+vendor+"]]"+
         targeted.substr(begin+2,end-begin-2)+"|limit=50|offset="+std::to_string(offset);
 }
-Json ReplayBulkVendors(Database::Connection& db,const std::array<const Json*,5>& records,
-        const fs::path& catalog,const SeedCancellation& cancel){
+constexpr size_t ExpansionPages=100,ExpansionRequests=ExpansionPages+1;
+constexpr size_t ReplayBytes=15*1024*1024;
+using BulkRecords=std::vector<std::pair<size_t,const Json*>>;
+// Same source envelope and continuation contract for capture and offline replay.
+std::optional<uint64_t> BulkContinuation(const Json& root,uint64_t offset){
+    RequireSeed(root.is_object()&&!root.contains("error")&&!root.contains("errors")&&
+        !root.contains("warnings")&&!root.contains("continue"),"Unqualified bulk envelope");
+    const auto& query=root.at("query");
+    const auto& print=query.at("printrequests");
+    const auto& rows=query.at("results");
+    const auto& meta=query.at("meta");
+    RequireSeed(print.is_array()&&print.size()<=64&&(rows.is_object()||(rows.is_array()&&rows.empty()))&&
+        rows.size()<=50&&meta.at("count").is_number_integer()&&meta.at("count")==rows.size()&&
+        meta.at("offset").is_number_integer()&&meta.at("offset")==offset,"Invalid bulk page metadata");
+    if(!root.contains("query-continue-offset"))return {};
+    const auto& value=root.at("query-continue-offset");
+    RequireSeed(value.is_number_unsigned()&&rows.size()==50&&value==offset+rows.size(),
+        "Nonprogressing bulk continuation");
+    return value.get<uint64_t>();
+}
+Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
+        const fs::path& catalog,const SeedCancellation& cancel,bool expansion=false){
     using namespace WikiReference;
     struct Parsed {Relationship row;std::string fingerprint;};
     std::map<std::string,Parsed> accepted;
@@ -333,41 +354,31 @@ Json ReplayBulkVendors(Database::Connection& db,const std::array<const Json*,5>&
     std::optional<uint64_t> next;
     size_t repeated=0,rejected=0,overlap=0,rawRows=0;
     bool traversal=false,stable=false,repeatObserved=false;
-    for(size_t index=0;index<records.size();++index){
-        if(!records[index])continue;
+    for(const auto& [index,entry]:records){
         cancel.Checkpoint();
-        const auto& record=*records[index];
-        Json page={{"scope",BulkVendorScopes[index]},{"state","unavailable"}};
+        const auto& record=*entry;
+        Json page={{"scope",record.at("scope")},{"state","unavailable"}};
+        bool halt=false;
         try{
             const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
             RequireSeed(record.at("offset").is_number_unsigned(),"Invalid bulk offset");
             const auto offset=record.at("offset").get<uint64_t>();
-            RequireSeed((index==1?next&&offset==*next:offset==0)&&offset<=50&&
+            RequireSeed((index==1?next&&offset==*next:offset==0)&&
+                offset<=(expansion?50*(ExpansionPages-1):50)&&
                 record.at("request_query")==BulkVendorQuery(index,offset),"Unapproved bulk query or continuation");
             page["offset"]=offset;
-            if(record.at("response").is_null()){report["pages"].push_back(page);continue;}
+            if(record.at("response").is_null()){report["pages"].push_back(page);if(expansion)break;continue;}
             const auto& body=record.at("response").get_ref<const std::string&>();
             RequireSeed(!body.empty()&&body.size()<=2*1024*1024&&HexDigest(record.at("source_sha256"))&&
                 Digest(body)==record.at("source_sha256"),"Bulk source body checksum mismatch");
             page["sha256"]=record.at("source_sha256");
             page["observed_at"]=stamp;
             const auto root=Untrusted::Parse(body,Untrusted::Wiki);
-            RequireSeed(root.is_object()&&!root.contains("error")&&!root.contains("errors")&&
-                !root.contains("warnings")&&!root.contains("continue"),"Unqualified bulk envelope");
+            const auto continuation=BulkContinuation(root,offset);
             const auto& query=root.at("query");
             const auto& print=query.at("printrequests");
             const auto& rows=query.at("results");
             const auto& meta=query.at("meta");
-            RequireSeed(print.is_array()&&print.size()<=64&&(rows.is_object()||(rows.is_array()&&rows.empty()))&&
-                rows.size()<=50&&meta.at("count").is_number_integer()&&meta.at("count")==rows.size()&&
-                meta.at("offset").is_number_integer()&&meta.at("offset")==offset,"Invalid bulk page metadata");
-            std::optional<uint64_t> continuation;
-            if(root.contains("query-continue-offset")){
-                const auto& value=root.at("query-continue-offset");
-                RequireSeed(value.is_number_unsigned()&&rows.size()==50&&value==offset+rows.size(),
-                    "Nonprogressing bulk continuation");
-                continuation=value.get<uint64_t>();
-            }
             page["rows"]=rows.size();page["continuation"]=continuation.value_or(0);
             rawRows+=rows.size();
             if(index==0){
@@ -376,7 +387,12 @@ Json ReplayBulkVendors(Database::Connection& db,const std::array<const Json*,5>&
             }else if(index==1){
                 size_t shared=0;
                 for(const auto& entry:rows.items())shared+=globalKeys.count(entry.key());
-                overlap+=shared;page["overlapping_rows"]=shared;traversal=shared==0;
+                overlap+=shared;page["overlapping_rows"]=shared;traversal=overlap==0;
+                if(expansion){
+                    next=continuation;
+                    for(const auto& entry:rows.items())globalKeys.insert(entry.key());
+                    halt=shared!=0;
+                }
             }else if(index==2){
                 repeatObserved=true;
                 stable=!first.is_null()&&first.at("query").at("results")==rows&&
@@ -430,9 +446,16 @@ Json ReplayBulkVendors(Database::Connection& db,const std::array<const Json*,5>&
         catch(const std::exception& error){
             cancel.Checkpoint();
             page["state"]="rejected";
-            std::cerr<<"Bulk vendor page rejected: "<<BulkVendorScopes[index]<<" ("<<error.what()<<")\n";
+            std::cerr<<"Bulk vendor page rejected: "<<record.at("scope")<<" ("<<error.what()<<")\n";
+            halt=expansion;
         }
         report["pages"].push_back(std::move(page));
+        if(halt)break;
+    }
+    if(expansion){
+        report["unique_global_keys"]=globalKeys.size();
+        report["page_ceiling"]=ExpansionPages;
+        report["request_ceiling"]=ExpansionRequests;
     }
     // Numeric source candidates are not active joins until independently
     // corroborated against a verified local split-owner ArenaNet catalogue.
@@ -711,7 +734,45 @@ struct Acquisition {
         }
     }
     void Replay(Database::Connection& db,const Json& records,const SeedCancellation& cancel,const fs::path& catalog){
-        RequireSeed(records.is_array()&&records.size()<=7+(catalog.empty()?0u:1u),"Invalid Wiki replay observation count");
+        RequireSeed(records.is_array(),"Invalid Wiki replay observations");
+        const bool expansion=std::any_of(records.begin(),records.end(),[](const auto& record){
+            return record.is_object()&&record.value("scope",std::string{})=="vendor-expansion-page";
+        });
+        if(expansion){
+            RequireSeed(records.size()<=ExpansionRequests+1,"Invalid expanded vendor observation count");
+            BulkRecords bulk;
+            size_t pages=0;
+            bool repeated=false;
+            const Json* revisions=nullptr;
+            for(const auto& record:records){
+                cancel.Checkpoint();
+                const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
+                RequireSeed(stamp>0&&stamp<=WikiSeed::Now()+300,"Invalid Wiki observation timestamp");
+                const auto key=record.at("scope").get<std::string>();
+                if(key=="revisions"){
+                    RequireSeed(!revisions,"Repeated expanded vendor reference batch");
+                    revisions=&record;
+                }else if(key=="vendor-expansion-page"){
+                    RequireSeed(!repeated&&pages<ExpansionPages,"Expanded vendor page ceiling or order");
+                    bulk.emplace_back(pages++?1:0,&record);
+                }else if(key=="vendor-expansion-repeat"){
+                    RequireSeed(pages&&!repeated,"Invalid expanded vendor repeat");
+                    repeated=true;bulk.emplace_back(2,&record);
+                }else throw std::runtime_error("Unexpected scope in expanded vendor replay");
+            }
+            RequireSeed(pages>0,"Missing expanded vendor pages");
+            if(revisions&&!revisions->at("response").is_null()){
+                const auto body=revisions->at("response").dump();
+                RequireSeed(body.size()<=2*1024*1024,"Wiki replay page too large");
+                try{Revisions(db,body,WikiConsumers::Positive(revisions->at("observed_at")));}
+                catch(const Database::Error&){throw;}
+                catch(const std::exception& error){std::cerr<<"Wiki revision batch rejected: "<<error.what()<<"\n";}
+            }
+            evidence["vendor_bulk"]=ReplayBulkVendors(db,bulk,catalog,cancel,true);
+            QualifyLocal(db,catalog,cancel);
+            return;
+        }
+        RequireSeed(records.size()<=7+(catalog.empty()?0u:1u),"Invalid Wiki replay observation count");
         std::array<const Json*,5> bulk{};
         bool normalRelationship=false;
         const Json* identityResponse=nullptr;
@@ -759,7 +820,10 @@ struct Acquisition {
         }
         if(std::any_of(bulk.begin(),bulk.end(),[](const auto* record){return record!=nullptr;})){
             RequireSeed(!normalRelationship,"Bulk pilot must be replayed separately from targeted SMW scopes");
-            evidence["vendor_bulk"]=ReplayBulkVendors(db,bulk,catalog,cancel);
+            BulkRecords ordered;
+            for(size_t index=0;index<bulk.size();++index)
+                if(bulk[index])ordered.emplace_back(index,bulk[index]);
+            evidence["vendor_bulk"]=ReplayBulkVendors(db,ordered,catalog,cancel);
         }
         std::optional<ReviewedCostBatch> reviewed;
         if(identityResponse){
@@ -787,6 +851,69 @@ struct Acquisition {
     }
 };
 #ifdef AE_SEED_LIVE_HTTP
+// One explicitly approved collection, no retries, no targeted/dependent requests.
+// Raw evidence stays host-side and uses the same replay admission contract.
+int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel){
+    PilotHttp http(cancel,ExpansionRequests);
+    Json records=Json::array();
+    std::set<std::string> keys;
+    uint64_t offset=0;
+    std::string reason="page_ceiling";
+    bool stopped=false;
+    size_t used=0,serialized=2;
+    auto capture=[&](size_t index,uint64_t at)->std::optional<uint64_t>{
+        const auto query=BulkVendorQuery(index,at);
+        auto response=http("action=ask&format=json&query="+WikiReference::PercentEncode(query));
+        ++used;
+        std::cerr<<"Wiki expansion request "<<Json{{"offset",at},{"repeat",index==2},
+            {"http_status",response.status},{"bytes",response.body.size()},
+            {"milliseconds",response.milliseconds},{"stopped",response.stop}}.dump()<<"\n";
+        if(response.stop||response.status!=200){reason="transport_or_http";stopped=true;return {};}
+        try{
+            const auto root=Untrusted::Parse(response.body,Untrusted::Wiki);
+            const auto continuation=BulkContinuation(root,at);
+            const auto& rows=root.at("query").at("results");
+            Json record={{"scope",index==2?"vendor-expansion-repeat":"vendor-expansion-page"},
+                {"offset",at},{"observed_at",response.observed},{"request_query",query},
+                {"source_sha256",Digest(response.body)},{"response",std::move(response.body)}};
+            const auto recordBytes=record.dump().size()+1;
+            if(serialized+recordBytes>ReplayBytes){reason="replay_byte_ceiling";stopped=true;return {};}
+            serialized+=recordBytes;records.push_back(std::move(record));
+            if(index!=2){
+                size_t overlap=0;
+                for(const auto& row:rows.items())if(!keys.insert(row.key()).second)++overlap;
+                if(overlap){reason="overlapping_page";stopped=true;return {};}
+            }
+            return continuation;
+        }catch(const std::exception& e){
+            cancel.Checkpoint();
+            std::cerr<<"Wiki expansion rejected: "<<e.what()<<"\n";
+            reason="invalid_source_page";stopped=true;return {};
+        }
+    };
+    for(size_t page=0;page<ExpansionPages;++page){
+        const auto next=capture(page?1:0,offset);
+        if(stopped)break;
+        if(!next){reason="terminal_page";break;}
+        offset=*next;
+    }
+    if(!stopped&&!records.empty())capture(2,0); // diagnostic only
+    const Json metrics={{"requests",used},{"unique_raw_keys",keys.size()},{"records",records.size()},
+        {"stop_reason",reason},{"page_ceiling",ExpansionPages},{"request_ceiling",ExpansionRequests}};
+    StageSeedOutputIfChanged(output,[&](const auto& stage){
+        const auto write=[&](const char* name,const std::string& bytes){
+            std::ofstream out(stage/name,std::ios::binary);
+            out<<bytes;out.close();RequireSeed(bool(out),"Cannot save Wiki expansion evidence");
+        };
+        const auto body=records.dump();
+        write("observations.json",body);
+        write("observations.json.sha256",Digest(body)+"  observations.json\n");
+        write("capture.json",metrics.dump(2));
+        return true;
+    },cancel);
+    std::cout<<metrics.dump()<<"\n";
+    return records.empty()?3:0;
+}
 void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellation& cancel){
     PilotHttp http(cancel);
     Json metrics=Json::array();
@@ -947,7 +1074,7 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
             else
 #endif
             {
-                constexpr size_t limit=15*1024*1024;
+                constexpr size_t limit=ReplayBytes;
                 RequireSeed(RegularSeedFile(replay,limit),"Invalid Wiki replay file");
                 std::string bytes(static_cast<size_t>(fs::file_size(replay)),'\0');
                 std::ifstream input(replay,std::ios::binary);
@@ -1064,6 +1191,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
 
 #ifdef AE_SEED_LIVE_HTTP
+        if(argc==3&&std::string_view(argv[1])=="--capture-vendor-expansion"&&!differences&&catalog.empty())
+            return CaptureVendorExpansion(argv[2],cancel);
         if(argc==3&&std::string_view(argv[1])=="--approved-pilot")
             return Generate(argv[2],{},{},true,differences,cancel,false,catalog);
         if(argc==4&&std::string_view(argv[1])=="--approved-pilot-refresh")
@@ -1071,7 +1200,7 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
 #endif
         throw std::runtime_error("Expected --replay INPUT OUTPUT, --refresh-replay BASELINE INPUT OUTPUT, "
             "optional replay --identity-catalog DATABASE, --verify DATABASE MANIFEST, "
-            "--measure-import DATABASE TARGET, or HTTP-only --approved-pilot OUTPUT");
+            "--measure-import DATABASE TARGET, or HTTP-only --approved-pilot OUTPUT / --capture-vendor-expansion OUTPUT");
     }catch(const std::exception& e){
         std::cerr<<"Wiki seed: "<<e.what()<<"\n";
         return 1;
