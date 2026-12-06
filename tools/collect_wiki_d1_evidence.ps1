@@ -11,6 +11,8 @@
 param(
     [switch]$Collect,
     [switch]$VendorPilot,
+    [switch]$SourceContract,
+    [switch]$SelfTest,
     [ValidateRange(0,1)][int]$PriorPilotAttempts = 0,
     [string]$OutputDirectory = (Join-Path $HOME 'AlterEgo-Evidence')
 )
@@ -45,6 +47,9 @@ $ClassRoots = @(
     'Guild Wars 2 Wiki:Item formatting', 'Guild Wars 2 Wiki:Copyrights'
 )
 
+if ($VendorPilot -and $SourceContract) { throw 'Choose only one mode.' }
+# The current approved collection is the vendor pilot; the old source mode is explicit only.
+$VendorPilot = -not $SourceContract
 if ($PriorPilotAttempts -and -not $VendorPilot) { throw 'PriorPilotAttempts requires VendorPilot.' }
 $PilotGlobal = '[[Sells item::+]][[Has vendor::+]]'
 $PilotFields = '|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section|?Has requirement|?Is purchasable during collection|?Has daily purchase cap|?Has weekly purchase cap|?Has seasonal purchase cap|?Has character purchase cap|?Has total purchase cap'
@@ -81,7 +86,8 @@ if ($VendorPilot) {
         vendor_pages=$VendorPages; revision_titles=$PilotTitles
     }
 }
-if (-not $Collect) {
+if ($SelfTest -and $Collect) { throw 'SelfTest never makes network requests.' }
+if (-not $Collect -and -not $SelfTest) {
     $Plan | ConvertTo-Json -Depth 8
     Write-Host 'Plan only. Add -Collect to authorize this one bounded run.'
     return
@@ -96,7 +102,7 @@ $Stage = Join-Path ([IO.Path]::GetTempPath()) ('alter-ego-d1-' + $RunId)
 $null = [IO.Directory]::CreateDirectory($Stage)
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $null = [IO.Directory]::CreateDirectory($OutputDirectory)
-$ZipPath = Join-Path $OutputDirectory ('AlterEgo-D1-Wiki-Evidence-' + $RunId + '.zip')
+$ZipPath = Join-Path $OutputDirectory (('AlterEgo-D1-' + $(if ($VendorPilot) {'Vendor-Pilot-'} else {'Wiki-Evidence-'}) + $RunId + '.zip'))
 $script:Records = [System.Collections.Generic.List[object]]::new()
 $script:Seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $script:Candidates = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
@@ -198,6 +204,64 @@ function Write-CheckedJson([string]$Path, $Document) {
     if ((Get-Item -LiteralPath $Path).Length -le 0) { throw 'Empty JSON output.' }
     return $decoded
 }
+# Use explicit file streams and verify actual archived member bytes, not provider metadata.
+function File-Sha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = ([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','').ToLowerInvariant()
+        if ($hash -notmatch '^[0-9a-f]{64}$') { throw 'Invalid SHA-256.' }
+        return $hash
+    } finally { $hasher.Dispose(); $stream.Dispose() }
+}
+function Write-VerifiedArchive([string]$Directory,[string]$ArchivePath) {
+    $files = @([IO.Directory]::GetFiles($Directory))
+    $expected = @{}
+    foreach ($path in $files) { $expected[[IO.Path]::GetFileName($path)] = File-Sha256 $path }
+    if (-not $expected.ContainsKey('retrieval-manifest.json') -or -not $expected.ContainsKey('manifest.sha256')) {
+        throw 'Missing manifest or digest.'
+    }
+    $manifestPath = Join-Path $Directory 'retrieval-manifest.json'
+    $manifestHash = $expected['retrieval-manifest.json']
+    if ([IO.File]::ReadAllText((Join-Path $Directory 'manifest.sha256')).Trim() -cne ($manifestHash + '  retrieval-manifest.json')) {
+        throw 'Manifest digest file mismatch.'
+    }
+    $null = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifestPath)) -ErrorAction Stop
+    [IO.Compression.ZipFile]::CreateFromDirectory($Directory,$ArchivePath,[IO.Compression.CompressionLevel]::Optimal,$false)
+    $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        if ($archive.Entries.Count -ne $expected.Count) { throw 'Archive member count mismatch.' }
+        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $archive.Entries) {
+            if (-not $expected.ContainsKey($entry.FullName) -or -not $seen.Add($entry.FullName)) { throw 'Unexpected archive member.' }
+            $stream = $entry.Open()
+            $hasher = [Security.Cryptography.SHA256]::Create()
+            try {
+                $digest = ([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','').ToLowerInvariant()
+                if ($digest -cne $expected[$entry.FullName]) { throw 'Archive member digest mismatch.' }
+            } finally { $hasher.Dispose(); $stream.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+}
+# Exercise the real manifest serialization, hashing and ZIP path before spending a GET.
+$preflight = $Stage + '-preflight'
+$preflightZip = $preflight + '.zip'
+$null = [IO.Directory]::CreateDirectory($preflight)
+try {
+    $m = Join-Path $preflight 'retrieval-manifest.json'
+    $doc = [pscustomobject]@{format=1; collector_version='1.3'; plan=$Plan; requests_attempted=1; requests=@([pscustomobject]@{number=1; body_bytes=2; outcome='synthetic'})}
+    $checked = Write-CheckedJson $m $doc
+    if ($checked.requests_attempted -ne 1 -or @($checked.requests).Count -ne 1) { throw 'Preflight round-trip mismatch.' }
+    $hash = File-Sha256 $m
+    [IO.File]::WriteAllText((Join-Path $preflight 'manifest.sha256'),($hash + '  retrieval-manifest.json' + [Environment]::NewLine),$Utf8)
+    Write-VerifiedArchive $preflight $preflightZip
+    Write-Host 'Offline manifest/ZIP preflight passed.'
+} finally {
+    if ([IO.File]::Exists($preflightZip)) { [IO.File]::Delete($preflightZip) }
+    if ([IO.Directory]::Exists($preflight)) { [IO.Directory]::Delete($preflight,$true) }
+}
+if ($SelfTest) { [IO.Directory]::Delete($Stage,$true); return }
+
 function Invoke-EvidenceGet([string]$Name, $Parameters, [string[]]$Titles) {
     if ($script:StopReason) { return }
     if ($script:Records.Count + $PriorPilotAttempts -ge $MaxRequests) {

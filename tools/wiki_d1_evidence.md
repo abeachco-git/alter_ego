@@ -14,8 +14,8 @@ Download the reviewed script to a directory outside the repository and game
 cache, then run these from that directory:
 
 ```powershell
-.\collect_wiki_d1_evidence.ps1
-.\collect_wiki_d1_evidence.ps1 -Collect
+.\collect_wiki_d1_evidence.ps1 -SourceContract
+.\collect_wiki_d1_evidence.ps1 -SourceContract -Collect
 ```
 
 The first invocation only prints the plan; it makes no HTTP requests or output
@@ -169,3 +169,15 @@ The initial agent pilot GET 1 failed DNS resolution for wiki.guildwars2.com befo
 ```
 
 This skips GET 1 (no retry) and GET 2 (no returned continuation), and can attempt GETs 3–6 only, leaving one unused slot. The failed original GET 1 prevents repeated-page comparison and global traversal qualification in this run. Stop on failure; do not run again automatically. Upload the verified ZIP for offline review. The agent environment cannot execute PowerShell; the new mode is statically reviewed only.
+
+
+## Collector 1.3 — owner-authorized fresh vendor pilot
+
+The second owner archive contains six original source-contract responses but no bulk SMW query and no final manifest. The owner authorized a fresh bounded vendor pilot; the earlier failed pilot is not retried automatically. The current collector defaults to the vendor pilot; the previous source-contract collection now requires `-SourceContract` explicitly. `-VendorPilot` is still accepted. The new run starts with zero prior attempts, at most six GETs, using the previously approved fixed scopes and printouts. It accepts only returned progressing continuation. Do not run the older script or supply `-SourceContract` for this pilot.
+
+```powershell
+.\collect_wiki_d1_evidence.ps1 -SelfTest
+.\collect_wiki_d1_evidence.ps1 -Collect
+```
+
+`-SelfTest` exercises the actual manifest serialization, hashing and archive verification without any network request. `-Collect` repeats this offline preflight before issuing a GET. The final archive verifies every staged member digest, including the manifest and its digest file, using explicit .NET file streams. The SMW envelope checks the actual `query.meta.count` (legacy direct count accepted) and preserves a legitimate empty results array. Final pilot request journals retain the parsed keys, offset, count and continuation. A failed preflight makes no requests; a failed collection is not automatically retried. Preserve any diagnostic stage and report the error rather than rerunning. No PowerShell runtime is available to the agent; these changes are statically reviewed and the owner self-test is required before collection. No production publication or runtime change.
