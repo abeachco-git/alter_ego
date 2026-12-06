@@ -202,8 +202,9 @@ std::optional<Relationship> ParseRow(const Scope& scope,const std::string& key,c
             for(const auto& v:*locations)if(auto l=Page(v);l&&seen.insert(*l).second)r.locations.push_back({*l,stamp,key});
         }
         Costs(r,f);
-        Add(r,Field::RequirementPage,f.PageValue("Has requirement"));
-        Add(r,Field::CollectionPage,f.PageValue("Is purchasable during collection"));
+        // Reject unsupported page spellings at field level, not offer level.
+        if(auto page=f.PageValue("Has requirement");page&&SafeSmwPage(*page))Add(r,Field::RequirementPage,page);
+        if(auto page=f.PageValue("Is purchasable during collection");page&&SafeSmwPage(*page))Add(r,Field::CollectionPage,page);
         constexpr std::pair<Field,const char*> caps[]={
             {Field::DailyCap,"Has daily purchase cap"},{Field::WeeklyCap,"Has weekly purchase cap"},
             {Field::SeasonalCap,"Has seasonal purchase cap"},{Field::CharacterCap,"Has character purchase cap"},

@@ -148,7 +148,15 @@ bool ExactOffer(const Relationship& a,const Relationship& b){
     const auto ordinary=[](const auto& facts){return std::count_if(facts.begin(),facts.end(),[](const auto& f){return !RestrictionField(f.field);});};
     if(!Compatible(a,b)||ordinary(a.facts)!=ordinary(b.facts)||a.costs.size()!=b.costs.size()||
         a.locations.size()!=b.locations.size()||bool(a.costsCompleteAt)!=bool(b.costsCompleteAt))return false;
-    for(const auto& f:a.facts){auto other=Get(b,f.field);if(!RestrictionField(f.field)&&(!other||other->value!=f.value))return false;}
+    // Missing restrictions are unknown, not evidence that two different
+    // source offers have equal requirements. Match partial restriction
+    // observations only with the same source key and compatible economics.
+    for(const auto& f:a.facts){
+        auto other=Get(b,f.field);
+        if((!RestrictionField(f.field)||a.sourceKey!=b.sourceKey)&&(!other||other->value!=f.value))return false;
+    }
+    if(a.sourceKey!=b.sourceKey)for(const auto& f:b.facts)
+        if(RestrictionField(f.field)&&!Get(a,f.field))return false;
     for(const auto& c:a.costs)if(std::none_of(b.costs.begin(),b.costs.end(),[&](const auto& v){return v.reference==c.reference&&v.amount==c.amount;}))return false;
     for(const auto& l:a.locations)if(std::none_of(b.locations.begin(),b.locations.end(),[&](const auto& v){return v.page==l.page;}))return false;
     return true;
