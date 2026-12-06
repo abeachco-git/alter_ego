@@ -94,6 +94,22 @@ int main(int argc,char** argv){
             installed.Scalar("SELECT min(observed) FROM wiki_relationship_cost")==older,"Prior paired costs and age retained");
         WikiSeed::Import(installed,seed);
         Check(installed.Scalar("SELECT max(observed) FROM wiki_relationship")==newer,"Older seed cannot replace local observation");
+        {
+            Cache::WikiCacheConnection rollback((root/"rollback.db").string(),Mode::Create,Journal::Delete);
+            WikiSeed::Import(rollback,seed);
+            bool wrote=false,interrupted=false;
+            rollback.ObserveRowChanges([](void* context,int,const char*,const char*,sqlite3_int64) noexcept{
+                *static_cast<bool*>(context)=true;
+            },&wrote);
+            try{
+                WikiSeed::Import(rollback,result/"public_wiki.db",{[](void* context) noexcept{
+                    return *static_cast<bool*>(context);
+                },&wrote});
+            }catch(const std::exception&){interrupted=true;}
+            rollback.ObserveRowChanges(nullptr);
+            Check(wrote&&interrupted&&rollback.Scalar("SELECT max(observed) FROM wiki_relationship")==older,
+                "Interrupted typed merge rolls back writes and preserves original field ages");
+        }
         auto hostile=root/"hostile.db";
         fs::copy_file(seed,hostile);
         {

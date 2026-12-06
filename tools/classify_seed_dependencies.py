@@ -94,7 +94,7 @@ RUNTIME_ONLY_SEED_INPUTS = {
     'src/PrivateObservationCore.h', 'src/TooltipCore.h', 'src/SkinSearchCore.h',
     'src/ApiActivity.h', 'src/BackgroundWorkers.h',
     'src/WikiCacheSchema.h', 'src/WikiCacheOwner.cpp', 'src/WikiMetadataCache.h',
-    'src/WikiEventStore.h', 'src/WikiEventStore.cpp',
+    'src/WikiEventRuntime.h', 'src/WikiConsumerRuntime.h', 'src/WikiSeedStartup.h',
 } | WIKI_PORTABLE_INPUTS
 
 def run(args, cwd):

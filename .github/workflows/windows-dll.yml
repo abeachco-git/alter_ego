@@ -455,7 +455,7 @@ jobs:
             build/AlterEgo.dll
             build/AlterEgo.map
             sqlite-benchmark.json
-            .wiki-reference-state/rotations.json
+            assets/reference/wiki/rotations.json
             LICENSE
             THIRD_PARTY_NOTICES.txt
           include-hidden-files: true

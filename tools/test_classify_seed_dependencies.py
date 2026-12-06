@@ -522,7 +522,15 @@ int wiki_fixture(){return 0;}
         verify_seed_closure(WIKI_PORTABLE_INPUTS, 'wiki')
         with self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
             verify_seed_closure(WIKI_PORTABLE_INPUTS, 'anet')
-        for path in ('src/WikiCacheOwner.cpp', 'src/WikiCacheSchema.h', 'src/WikiEventStore.cpp', 'src/CacheDatabase.cpp'):
+        # Wiki owns the portable event store and typed import. ArenaNet
+        # still rejects both. The startup and runtime adapters stay private.
+        for path in ('src/WikiEventStore.cpp', 'src/WikiSeed.cpp'):
+            with self.subTest(path=path):
+                verify_seed_closure({path}, 'wiki')
+                with self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+                    verify_seed_closure({path}, 'anet')
+        for path in ('src/WikiCacheOwner.cpp', 'src/WikiCacheSchema.h', 'src/WikiEventRuntime.h',
+                     'src/WikiConsumerRuntime.h', 'src/WikiSeedStartup.h', 'src/CacheDatabase.cpp'):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
                 verify_seed_closure({path}, 'wiki')
 
