@@ -1989,6 +1989,108 @@ int CaptureVendorPartitions(const fs::path& prefix,const fs::path& output,const 
     std::cout<<metrics.dump()<<"\n";
     return traversal.requests?0:3;
 }
+// Nine explicitly authorized diagnostic GETs. Compare literal case variants
+// using the existing authenticated transport and full source-envelope checks.
+// These diagnostic pages are evidence only, not an asserted traversal.
+int CapturePrefixCasePilot(const fs::path& output,const SeedCancellation& cancel){
+    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Case pilot output exists");
+    struct Probe {const char* dataset;const char* prefix;bool combined;};
+    constexpr Probe probes[]={
+        {"vendor","B",false},{"vendor","b",false},
+        {"vendor","BA",false},{"vendor","Ba",false},{"vendor","BA",true},
+        {"container","SA",false},{"container","Sa",false},
+        {"collection","AA",false},{"collection","Aa",false}
+    };
+    PilotHttp http(cancel,9);
+    http.AuthenticateFromEnvironment(true);
+    Json records=Json::array(),attempts=Json::array();
+    bool stop=false;
+    for(const auto& probe:probes){
+        cancel.Checkpoint();
+        const VendorPrefixGroup group{probe.prefix};
+        auto query=CollectionQuery(probe.dataset,group,0);
+        if(probe.combined){
+            // Fixed diagnostic literal, deliberately not changing the
+            // ordinary overlap rules or admitting unqualified new scopes.
+            const auto predicate=VendorPartitionPredicate(group,CollectionProperty(probe.dataset),true);
+            const auto position=query.find(predicate);
+            RequireSeed(position!=std::string::npos,"Missing case pilot predicate");
+            query.replace(position,predicate.size(),"[[Has vendor::~BA*||~Ba*]]");
+        }
+        auto response=http("action=ask&format=json&query="+WikiReference::PercentEncode(query));
+        Json attempt={{"dataset",probe.dataset},{"prefix",probe.prefix},{"combined",probe.combined},
+            {"http_status",response.status},{"bytes",response.body.size()}};
+        if(response.stop||response.status!=200){
+            attempt["state"]="transport_or_http";stop=true;
+        }else try{
+            const auto root=Untrusted::Parse(response.body,Untrusted::Wiki);
+            const auto next=BulkContinuation(root,0,CollectionPageLimit);
+            const auto& rows=root.at("query").at("results");
+            const auto property=CollectionProperty(probe.dataset);
+            size_t upper=0,lower=0,other=0;
+            Json keys=Json::array();
+            for(const auto& [key,row]:rows.items()){
+                const auto names=CollectionNames(row,property);
+                RequireSeed(!names.empty(),"Missing case pilot identity");
+                bool matches=false;
+                for(const auto& name:names){
+                    if(!VendorPrefixStarts(name,probe.prefix))continue;
+                    matches=true;
+                    const auto letter=name.at(group.front().size()-1);
+                    if(letter>='A'&&letter<='Z')++upper;
+                    else if(letter>='a'&&letter<='z')++lower;
+                    else ++other;
+                }
+                RequireSeed(matches,"Case pilot prefix mismatch");
+                if(std::string_view(probe.dataset)=="vendor"){
+                    const auto marker=key.rfind("#vendor");
+                    RequireSeed(names.size()==1&&marker!=std::string::npos&&
+                        key.substr(0,marker)==names.front(),"Unanchored case pilot vendor");
+                }
+                keys.push_back(key);
+            }
+            attempt["state"]="accepted";attempt["rows"]=rows.size();
+            attempt["upper_matches"]=upper;attempt["lower_matches"]=lower;
+            attempt["other_matches"]=other;attempt["continuation"]=next.value_or(0);
+            attempt["keys_sha256"]=Digest(keys.dump());
+            records.push_back({{"dataset",probe.dataset},{"prefix",probe.prefix},
+                {"combined",probe.combined},{"observed_at",response.observed},
+                {"request_query",query},{"source_sha256",Digest(response.body)},
+                {"response",std::move(response.body)},{"keys",std::move(keys)}});
+        }catch(const std::exception&){
+            cancel.Checkpoint();attempt["state"]="source_contract_rejected";stop=true;
+        }
+        std::cerr<<"Wiki case pilot "<<attempt.dump()<<"\n";
+        attempts.push_back(std::move(attempt));
+        if(stop)break;
+    }
+    Json report={{"requests",http.DataRequests()},{"auth_requests",http.AuthRequests()},
+        {"attempts",attempts},{"stopped",stop},{"authoritative_absence",false}};
+    Json comparisons=Json::array();
+    for(size_t i=0;i<records.size();++i)for(size_t j=i+1;j<records.size();++j){
+        const auto& left=records.at(i);const auto& right=records.at(j);
+        if(left.at("dataset")!=right.at("dataset")||
+            !VendorPrefixStarts(left.at("prefix").get<std::string>(),right.at("prefix").get<std::string>())||
+            left.at("prefix").get<std::string>().size()!=right.at("prefix").get<std::string>().size())continue;
+        const auto l=left.at("keys").get<std::set<std::string>>();
+        const auto r=right.at("keys").get<std::set<std::string>>();
+        size_t common=0;for(const auto& key:l)if(r.count(key))++common;
+        comparisons.push_back({{"dataset",left.at("dataset")},{"left",left.at("prefix")},
+            {"right",right.at("prefix")},{"left_combined",left.at("combined")},
+            {"right_combined",right.at("combined")},{"common",common},
+            {"left_only",l.size()-common},{"right_only",r.size()-common}});
+    }
+    report["comparisons"]=comparisons;
+    StageSeedOutputIfChanged(output,[&](const auto& stage){
+        const auto body=records.dump();
+        WriteCollectionFile(stage/"observations.json",body);
+        WriteCollectionFile(stage/"observations.json.sha256",Digest(body)+"  observations.json\n");
+        WriteCollectionFile(stage/"capture.json",report.dump(2));
+        return true;
+    },cancel);
+    std::cout<<report.dump()<<"\n";
+    return stop?3:0;
+}
 int CapturePartitionPilot(const fs::path& output,const SeedCancellation& cancel){
     RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Partition pilot output exists");
     PilotHttp http(cancel,PartitionPilotRequests);
@@ -2348,6 +2450,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return CaptureCollection(argv[2],argv[3],std::string_view(argv[1])=="--resume-wiki-reference",cancel);
         if(argc==4&&std::string_view(argv[1])=="--capture-vendor-partitions"&&!differences&&catalog.empty())
             return CaptureVendorPartitions(argv[2],argv[3],cancel);
+        if(argc==3&&std::string_view(argv[1])=="--capture-prefix-case-pilot"&&!differences&&catalog.empty())
+            return CapturePrefixCasePilot(argv[2],cancel);
         if(argc==3&&std::string_view(argv[1])=="--capture-vendor-partition-pilot"&&!differences&&catalog.empty())
             return CapturePartitionPilot(argv[2],cancel);
         if(argc==3&&std::string_view(argv[1])=="--capture-vendor-expansion"&&!differences&&catalog.empty())

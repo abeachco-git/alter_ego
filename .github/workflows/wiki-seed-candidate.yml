@@ -347,6 +347,57 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  prefix-case-pilot:
+    # Explicitly authorized nine-request diagnostic; never resume the
+    # completed general crawl or publish on this marker.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-case-pilot]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test authenticated native collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Compare literal prefix cases in the three acquisition datasets
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/case-pilot-logs
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-prefix-case-pilot build/case-pilot 2>&1 | tee build/case-pilot-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::Case source contract not qualified; preserve diagnostic evidence."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/case-pilot && sha256sum -c observations.json.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-prefix-case-pilot
+          path: |
+            build/case-pilot/
+            build/case-pilot-logs/
+          retention-days: 30
+          if-no-files-found: error
+
   vendor-partition-pilot:
     if: >-
       github.ref == 'refs/heads/experiment/composable-loadouts' &&
