@@ -854,6 +854,7 @@ struct Acquisition {
 // One explicitly approved collection, no retries, no targeted/dependent requests.
 // Raw evidence stays host-side and uses the same replay admission contract.
 int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel){
+    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Expansion evidence destination already exists");
     PilotHttp http(cancel,ExpansionRequests);
     Json records=Json::array();
     std::set<std::string> keys;

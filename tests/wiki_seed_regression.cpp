@@ -167,7 +167,12 @@ int main(int argc,char** argv){
         for(unsigned n=0;n<50;++n){
             auto row=firstRows.at(vendor+"#vendor"+std::to_string(100+n));
             const auto key=vendor+"#vendor"+std::to_string(300+n);
-            row["fulltext"]=key;expandedRows[key]=row;
+            row["fulltext"]=key;
+            // Distinct price, not merely another source key for the same
+            // purchase: the existing typed merge intentionally coalesces
+            // economically identical offers.
+            row["printouts"]["Has item cost"][0]["Has item value"]["item"]=Json::array({std::to_string(160000+n)});
+            expandedRows[key]=row;
         }
         expandedSecond["query"]["meta"]["offset"]=50;
         expandedSecond["query-continue-offset"]=100;
@@ -194,6 +199,25 @@ int main(int argc,char** argv){
         Check(!Run({"test","--replay",input.string(),badExpansion.string()})&&
             WikiSeed::Verify(badExpansion/"public_wiki.db").relationships==50,
             "Invalid expanded continuation stops without losing prior qualified rows");
+        auto overlapping=Json::array({
+            bulkRecord("vendor-expansion-page","+",0,older,bulkFirst),
+            bulkRecord("vendor-expansion-page","+",50,older+1,bulkFirst)});
+        // Adjust metadata, not row keys: an overlapping page stops later
+        // pages and never re-verifies duplicate offers.
+        auto overlappingPage=bulkFirst;
+        overlappingPage["query"]["meta"]["offset"]=50;
+        overlappingPage["query-continue-offset"]=100;
+        overlapping[1]=bulkRecord("vendor-expansion-page","+",50,older+1,overlappingPage);
+        overlapping.push_back(bulkRecord("vendor-expansion-page","+",100,older+2,expandedThird));
+        const auto overlapSeed=root/"overlap-expansion";
+        Save(input,overlapping);
+        Check(!Run({"test","--replay",input.string(),overlapSeed.string()}),"Overlapping page retains prior evidence");
+        {
+            const auto report=PublicSeed::ReadCandidateManifest(overlapSeed/"manifest.json").at("observations").at("vendor_bulk");
+            Check(report.at("traversal_overlap")==50&&report.at("repeated_rows")==50&&
+                report.at("pages").size()==2&&WikiSeed::Verify(overlapSeed/"public_wiki.db").relationships==50,
+                "Expanded replay stops at overlapping page");
+        }
         auto excessive=Json::array();
         for(unsigned n=0;n<101;++n)excessive.push_back(expandedRecords[0]);
         Save(input,excessive);
