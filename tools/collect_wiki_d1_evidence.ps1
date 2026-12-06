@@ -352,7 +352,7 @@ function Invoke-EvidenceGet([string]$Name, $Parameters, [string[]]$Titles) {
             [IO.File]::WriteAllBytes($path,$memory.ToArray())
             $record.body_file = $file
             $record.body_bytes = (Get-Item -LiteralPath $path).Length
-            $record.sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $record.sha256 = File-Sha256 $path
         }
         if ($null -ne $stream) { $stream.Dispose() }
         if ($null -ne $response) { $response.Dispose() }
@@ -478,18 +478,21 @@ function Read-PilotAsk([string]$Name,[string]$Scope,[int]$Offset,[string[]]$Prev
     $record = $result.Record
     $record.offset = $Offset
     $query = Field $result.Json 'query'
-    $rows = Field $query 'results'
+    $rows = $null
+    if ($null -ne $query -and $null -ne $query.PSObject.Properties['results']) { $rows = $query.PSObject.Properties['results'].Value }
     $next = Field $result.Json 'query-continue-offset'
     $keys = @()
     if ($null -ne $rows) {
         if ($rows -is [array]) {
             if ($rows.Count -ne 0) { $script:StopReason='unexpected nonempty result array' }
-        } else { $keys = @($rows.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object -CaseSensitive) }
+        } elseif ($rows -is [pscustomobject]) { $keys = @($rows.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object -CaseSensitive) }
+        else { $script:StopReason='unexpected SMW results type' }
     }
     $record.result_keys=$keys; $record.result_count=$keys.Count; $record.continuation=$next
-    $declared = Field $query 'count'
+    $declared = Field (Field $query 'meta') 'count'
+    if ($null -eq $declared) { $declared = Field $query 'count' }
     if ($null -eq $query -or $null -eq $rows -or $keys.Count -gt 50 -or
-        ($null -ne $declared -and [string]$declared -ne [string]$keys.Count)) {
+        ($null -eq $declared -or [string]$declared -ne [string]$keys.Count)) {
         $script:StopReason='unexpected SMW result envelope or count'
     }
     foreach ($key in $keys) {
@@ -503,7 +506,10 @@ function Read-PilotAsk([string]$Name,[string]$Scope,[int]$Offset,[string[]]$Prev
         [long]$next -ne ([long]$Offset+$keys.Count) -or $keys.Count -ne 50)) {
         $script:StopReason='suspect SMW continuation; do not follow'
     }
-    if ($script:StopReason) { $record.outcome='rejected_traversal'; return }
+    if ($script:StopReason) { $record.outcome='rejected_traversal' }
+    $journal = Join-Path $Stage ('{0:D2}-{1}.request.json' -f $record.number,$Name)
+    $null = Write-CheckedJson $journal ([pscustomobject]$record)
+    if ($script:StopReason) { return }
     return $result
 }
 function Pending-Dependencies {
@@ -520,7 +526,7 @@ $Handler.UseDefaultCredentials = $false
 $Handler.AutomaticDecompression = [Net.DecompressionMethods]::None
 $Client = [Net.Http.HttpClient]::new($Handler)
 $Client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
-$Client.DefaultRequestHeaders.UserAgent.ParseAdd('AlterEgo-D1-Evidence/1.2 (+https://github.com/abeachco-git/alter_ego)')
+$Client.DefaultRequestHeaders.UserAgent.ParseAdd('AlterEgo-D1-Evidence/1.3 (+https://github.com/abeachco-git/alter_ego)')
 $Client.DefaultRequestHeaders.Accept.ParseAdd('application/json')
 $Client.DefaultRequestHeaders.AcceptEncoding.ParseAdd('identity')
 try {
@@ -569,7 +575,7 @@ finally {
 }
 $manifest = [ordered]@{
     format=1; purpose='D1 development source evidence, not qualified seed data'
-    collector_version='1.2'; collector_sha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    collector_version='1.3'; collector_sha256=(File-Sha256 $PSCommandPath)
     started_utc=$script:Started; finished_utc=[DateTime]::UtcNow.ToString('o')
     plan=$Plan; requests_attempted=$script:Records.Count; total_pilot_attempts=($script:Records.Count+$PriorPilotAttempts)
     stop_reason=$script:StopReason
@@ -599,7 +605,7 @@ $manifest = [ordered]@{
 $manifestPath = Join-Path $Stage 'retrieval-manifest.json'
 try {
     $checked = Write-CheckedJson $manifestPath ([pscustomobject]$manifest)
-    if ($checked.format -ne 1 -or $checked.collector_version -ne '1.2' -or
+    if ($checked.format -ne 1 -or $checked.collector_version -ne '1.3' -or
         $checked.requests_attempted -ne $script:Records.Count -or
         @($checked.requests).Count -ne $script:Records.Count) {
         throw 'Manifest round-trip count or version mismatch.'
@@ -608,7 +614,7 @@ try {
         if ($record.body_file) {
             $bodyPath = Join-Path $Stage $record.body_file
             if ((Get-Item -LiteralPath $bodyPath).Length -ne $record.body_bytes -or
-                (Get-FileHash -LiteralPath $bodyPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $record.sha256) {
+                (File-Sha256 $bodyPath) -ne $record.sha256) {
                 throw 'Manifest body integrity mismatch.'
             }
         }
@@ -618,31 +624,16 @@ catch {
     Write-Warning ('Evidence retained without a verified ZIP in: ' + $Stage)
     throw
 }
-$manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$manifestHash = File-Sha256 $manifestPath
 [IO.File]::WriteAllText((Join-Path $Stage 'manifest.sha256'),($manifestHash + '  retrieval-manifest.json' + [Environment]::NewLine),$Utf8)
 try {
-    [IO.Compression.ZipFile]::CreateFromDirectory($Stage,$ZipPath,[IO.Compression.CompressionLevel]::Optimal,$false)
-    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
-    try {
-        $entry = $archive.GetEntry('retrieval-manifest.json')
-        if ($null -eq $entry -or $entry.Length -ne (Get-Item -LiteralPath $manifestPath).Length) {
-            throw 'Archived manifest length mismatch.'
-        }
-        $stream = $entry.Open()
-        $hasher = [Security.Cryptography.SHA256]::Create()
-        try {
-            $entryHash = ([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','').ToLowerInvariant()
-            if ($entryHash -ne $manifestHash) { throw 'Archived manifest checksum mismatch.' }
-        }
-        finally { $hasher.Dispose(); $stream.Dispose() }
-    }
-    finally { $archive.Dispose() }
+    Write-VerifiedArchive $Stage $ZipPath
 }
 catch {
     Write-Warning ('Evidence stage retained: ' + $Stage)
     throw
 }
-$zipHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$zipHash = File-Sha256 $ZipPath
 Remove-Item -LiteralPath $Stage -Recurse -Force
 Write-Host ('Requests attempted: {0}/{1} (including {2} prior attempts)' -f ($script:Records.Count+$PriorPilotAttempts),$MaxRequests,$PriorPilotAttempts)
 if ($script:StopReason) { Write-Host ('Stopped: ' + $script:StopReason) }
