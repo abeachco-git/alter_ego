@@ -10,6 +10,8 @@
 [CmdletBinding()]
 param(
     [switch]$Collect,
+    [switch]$VendorPilot,
+    [ValidateRange(0,1)][int]$PriorPilotAttempts = 0,
     [string]$OutputDirectory = (Join-Path $HOME 'AlterEgo-Evidence')
 )
 
@@ -43,6 +45,10 @@ $ClassRoots = @(
     'Guild Wars 2 Wiki:Item formatting', 'Guild Wars 2 Wiki:Copyrights'
 )
 
+if ($PriorPilotAttempts -and -not $VendorPilot) { throw 'PriorPilotAttempts requires VendorPilot.' }
+$PilotGlobal = '[[Sells item::+]][[Has vendor::+]]'
+$PilotFields = '|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section|?Has requirement|?Is purchasable during collection|?Has daily purchase cap|?Has weekly purchase cap|?Has seasonal purchase cap|?Has character purchase cap|?Has total purchase cap'
+$PilotTitles = @('Currency','Trade Contract','Trade Contracts','Magnetite Shard','Chak Egg','Template:Vendor table row','Guild Wars 2 Wiki:Copyrights')
 $Plan = [ordered]@{
     endpoint = $Endpoint
     maximum_requests = $MaxRequests
@@ -60,6 +66,20 @@ $Plan = [ordered]@{
     application_retries = 0
     automatic_http_redirects = 0
     pagination = $false
+}
+if ($VendorPilot) {
+    $Plan = [ordered]@{
+        endpoint=$Endpoint; mode='vendor-pilot'; maximum_requests=$MaxRequests
+        prior_attempts=$PriorPilotAttempts
+        prior_attempt_detail=$(if ($PriorPilotAttempts) {'GET 1: DNS failure; no HTTP response; GET 2 unavailable'})
+        maximum_remaining_attempts=($MaxRequests-$PriorPilotAttempts)
+        timeout_seconds_per_request=$TimeoutSeconds; maximum_response_bytes=$MaxBodyBytes
+        maximum_total_response_bytes=($MaxRequests*$MaxBodyBytes); maximum_url_chars=$MaxUriChars
+        minimum_delay_after_previous_request_ms=$MinDelayMs; application_retries=0; automatic_http_redirects=0
+        global_query=$PilotGlobal; printouts=$PilotFields; limit=50
+        scopes=@('1 global offset 0','2 returned progressing offset only','3 global repeat offset 0','4 Dexx offset 0','5 Magnetite offset 0','6 revision titles')
+        vendor_pages=$VendorPages; revision_titles=$PilotTitles
+    }
 }
 if (-not $Collect) {
     $Plan | ConvertTo-Json -Depth 8
@@ -180,7 +200,7 @@ function Write-CheckedJson([string]$Path, $Document) {
 }
 function Invoke-EvidenceGet([string]$Name, $Parameters, [string[]]$Titles) {
     if ($script:StopReason) { return }
-    if ($script:Records.Count -ge $MaxRequests) {
+    if ($script:Records.Count + $PriorPilotAttempts -ge $MaxRequests) {
         $script:StopReason = 'request budget exhausted'
         return
     }
@@ -195,7 +215,7 @@ function Invoke-EvidenceGet([string]$Name, $Parameters, [string[]]$Titles) {
         content_length=$null; server_date=$null; retry_after=$null; etag=$null
         body_file=$null; body_bytes=0; body_complete=$false; sha256=$null
         outcome='started'; error_type=$null; revisions=@(); normalized=@(); redirects=@()
-        rendered_revision_id=$null
+        rendered_revision_id=$null; warnings=$null; offset=$null; result_count=$null; result_keys=@(); continuation=$null
     }
     $script:Records.Add($record)
     foreach ($title in $Titles) { [void]$script:Seen.Add((Title-Key $title)) }
@@ -241,6 +261,7 @@ function Invoke-EvidenceGet([string]$Name, $Parameters, [string[]]$Titles) {
         }
         else {
             $json = $Utf8.GetString($memory.ToArray()) | ConvertFrom-Json -ErrorAction Stop
+            $record.warnings = Field $json 'warnings'
             if ($null -eq $json -or (Field $json 'error') -or (Field $json 'errors') -or (Field $json 'continue')) {
                 $record.outcome = 'api_error_or_continuation'
                 $script:StopReason = 'API error or unexpected continuation; no pagination'
@@ -385,6 +406,42 @@ function Read-VendorRender([string]$Title,[string]$Name) {
         }
     }
 }
+function Read-PilotAsk([string]$Name,[string]$Scope,[int]$Offset,[string[]]$PreviousKeys=@()) {
+    if ($script:StopReason) { return }
+    $p = [ordered]@{ action='ask'; format='json'; query=($Scope+$PilotFields+'|limit=50|offset='+$Offset) }
+    $result = Invoke-EvidenceGet $Name $p @()
+    if ($null -eq $result) { return }
+    $record = $result.Record
+    $record.offset = $Offset
+    $query = Field $result.Json 'query'
+    $rows = Field $query 'results'
+    $next = Field $result.Json 'query-continue-offset'
+    $keys = @()
+    if ($null -ne $rows) {
+        if ($rows -is [array]) {
+            if ($rows.Count -ne 0) { $script:StopReason='unexpected nonempty result array' }
+        } else { $keys = @($rows.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object -CaseSensitive) }
+    }
+    $record.result_keys=$keys; $record.result_count=$keys.Count; $record.continuation=$next
+    $declared = Field $query 'count'
+    if ($null -eq $query -or $null -eq $rows -or $keys.Count -gt 50 -or
+        ($null -ne $declared -and [string]$declared -ne [string]$keys.Count)) {
+        $script:StopReason='unexpected SMW result envelope or count'
+    }
+    foreach ($key in $keys) {
+        if ([string]::IsNullOrWhiteSpace($key) -or $PreviousKeys -ccontains $key) {
+            $script:StopReason='invalid or overlapping traversal key'; break
+        }
+        $row = Field $rows $key
+        if ($null -eq (Field $row 'printouts')) { $script:StopReason='missing row printouts'; break }
+    }
+    if ($null -ne $next -and ([string]$next -notmatch '^[1-9][0-9]{0,8}$' -or
+        [long]$next -ne ([long]$Offset+$keys.Count) -or $keys.Count -ne 50)) {
+        $script:StopReason='suspect SMW continuation; do not follow'
+    }
+    if ($script:StopReason) { $record.outcome='rejected_traversal'; return }
+    return $result
+}
 function Pending-Dependencies {
     $script:Candidates.Values | Where-Object { -not $script:Seen.Contains($_.title) } |
         Sort-Object priority,title
@@ -399,10 +456,25 @@ $Handler.UseDefaultCredentials = $false
 $Handler.AutomaticDecompression = [Net.DecompressionMethods]::None
 $Client = [Net.Http.HttpClient]::new($Handler)
 $Client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
-$Client.DefaultRequestHeaders.UserAgent.ParseAdd('AlterEgo-D1-Evidence/1.1 (+https://github.com/abeachco-git/alter_ego)')
+$Client.DefaultRequestHeaders.UserAgent.ParseAdd('AlterEgo-D1-Evidence/1.2 (+https://github.com/abeachco-git/alter_ego)')
 $Client.DefaultRequestHeaders.Accept.ParseAdd('application/json')
 $Client.DefaultRequestHeaders.AcceptEncoding.ParseAdd('identity')
 try {
+    if ($VendorPilot) {
+        if (-not $PriorPilotAttempts) {
+            $first = Read-PilotAsk 'pilot-1-global' $PilotGlobal 0
+            if ($null -ne $first -and $null -ne $first.Record.continuation) {
+                $null = Read-PilotAsk 'pilot-2-continuation' $PilotGlobal ([int]$first.Record.continuation) $first.Record.result_keys
+            } else { $script:Skipped.Add([ordered]@{purpose='pilot-2-continuation';reason='no qualified progressing continuation'}) }
+        } else {
+            $script:Skipped.Add([ordered]@{purpose='pilot-1-global';reason='prior attempted DNS failure; no retry'})
+            $script:Skipped.Add([ordered]@{purpose='pilot-2-continuation';reason='no returned continuation'})
+        }
+        $null = Read-PilotAsk 'pilot-3-repeat' $PilotGlobal 0
+        $null = Read-PilotAsk 'pilot-4-dexx' '[[Sells item::+]][[Has vendor::Acolyte of Balance Dexx]]' 0
+        $null = Read-PilotAsk 'pilot-5-magnetite' '[[Sells item::+]][[Has vendor::Basic Magnetite Exchange Operative]]' 0
+        Read-RevisionBatch 'pilot-6-revisions' $PilotTitles
+    } else {
     Read-RevisionBatch 'vendor-contract' $VendorRoots
     $unseenRoots = @($ClassRoots | Where-Object { -not $script:Seen.Contains((Title-Key $_)) })
     Read-RevisionBatch 'resource-classes' $unseenRoots
@@ -423,6 +495,7 @@ try {
         if ($titles.Count -eq 0) { break }
         Read-RevisionBatch ('dependencies-' + $wave) $titles
     }
+    }
 }
 catch {
     if (-not $script:StopReason) { $script:StopReason = 'collector failure: ' + $_.Exception.GetType().FullName }
@@ -432,9 +505,9 @@ finally {
 }
 $manifest = [ordered]@{
     format=1; purpose='D1 development source evidence, not qualified seed data'
-    collector_version='1.1'; collector_sha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    collector_version='1.2'; collector_sha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
     started_utc=$script:Started; finished_utc=[DateTime]::UtcNow.ToString('o')
-    plan=$Plan; requests_attempted=$script:Records.Count
+    plan=$Plan; requests_attempted=$script:Records.Count; total_pilot_attempts=($script:Records.Count+$PriorPilotAttempts)
     stop_reason=$script:StopReason
     total_archived_response_bytes=[long](($script:Records | ForEach-Object { $_['body_bytes'] } | Measure-Object -Sum).Sum)
     requests=$script:Records.ToArray()
@@ -448,7 +521,8 @@ $manifest = [ordered]@{
         'Vendor oldid pins the article only; rendered transclusions can use current template revisions.',
         'Separate responses are not an atomic Wiki snapshot; no absence or completeness inference.',
         'A body marked incomplete is a captured prefix only. Raw bodies are not normalized proof.',
-        'No SMW catalogue repeat, ArenaNet download, automatic retry, continuation, or game/account access.'
+        $(if ($VendorPilot) {'Only returned progressing continuation; no authoritative absence or completeness inference.'} else {'No SMW catalogue repeat or continuation.'}),
+        'No ArenaNet download, automatic retry or game/account access.'
     )
     reused_evidence=@(
         @{ name='Owner 500-offer SMW capture'; sha256='fb0e232d8fc639d2af534ef422811f1023c143f575fe119ba1c3b50713992bec' },
@@ -461,7 +535,7 @@ $manifest = [ordered]@{
 $manifestPath = Join-Path $Stage 'retrieval-manifest.json'
 try {
     $checked = Write-CheckedJson $manifestPath ([pscustomobject]$manifest)
-    if ($checked.format -ne 1 -or $checked.collector_version -ne '1.1' -or
+    if ($checked.format -ne 1 -or $checked.collector_version -ne '1.2' -or
         $checked.requests_attempted -ne $script:Records.Count -or
         @($checked.requests).Count -ne $script:Records.Count) {
         throw 'Manifest round-trip count or version mismatch.'
@@ -506,7 +580,7 @@ catch {
 }
 $zipHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Remove-Item -LiteralPath $Stage -Recurse -Force
-Write-Host ('Requests attempted: {0}/{1}' -f $script:Records.Count,$MaxRequests)
+Write-Host ('Requests attempted: {0}/{1} (including {2} prior attempts)' -f ($script:Records.Count+$PriorPilotAttempts),$MaxRequests,$PriorPilotAttempts)
 if ($script:StopReason) { Write-Host ('Stopped: ' + $script:StopReason) }
 Write-Host ('Evidence ZIP: ' + $ZipPath)
 Write-Host ('ZIP SHA-256: ' + $zipHash)

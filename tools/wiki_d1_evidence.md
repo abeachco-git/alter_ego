@@ -157,3 +157,15 @@ archive validation fails the stage is also retained. This hardening is
 statically reviewed only: the agent environment does not have a PowerShell
 executable, so the original failure mechanism and corrected execution remain
 unverified. No additional live requests were made in this correction.
+
+## Vendor pagination pilot (collector 1.2)
+
+The separate opt-in `-VendorPilot` mode reuses the transport, journal and archive contract. Without `-Collect`, it prints the exact fixed scope and no HTTP requests are made. It uses the approved 50-row global query, only the first returned progressing continuation (reject overlapping keys or suspect continuation), the planned repeat, two exact vendor probes, and one fixed revision batch. Raw bodies remain authoritative. No candidate or completeness is inferred. The original evidence mode is unchanged.
+
+The initial agent pilot GET 1 failed DNS resolution for wiki.guildwars2.com before receiving HTTP headers (curl exit 6, HTTP 000, zero bytes, 2.724 ms). Count that attempt against the six-GET budget. For the owner-side continuation use the reviewed script from the experimental branch, outside the repository and application cache:
+
+```powershell
+.\collect_wiki_d1_evidence.ps1 -VendorPilot -PriorPilotAttempts 1 -Collect
+```
+
+This skips GET 1 (no retry) and GET 2 (no returned continuation), and can attempt GETs 3–6 only, leaving one unused slot. The failed original GET 1 prevents repeated-page comparison and global traversal qualification in this run. Stop on failure; do not run again automatically. Upload the verified ZIP for offline review. The agent environment cannot execute PowerShell; the new mode is statically reviewed only.
