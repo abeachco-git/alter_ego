@@ -4,6 +4,7 @@
 #include "PublicCacheSchema.h"
 #include "AdditionalCatalogStore.h"
 #include "CommerceMappingCore.h"
+#include "AcquisitionGraph.h"
 #include <map>
 #include <set>
 #include <optional>
@@ -18,6 +19,9 @@ struct RecipeRoute {
     std::string recipeId;
     uint32_t itemId=0;
     int64_t observedUs=0;
+    std::optional<int64_t> outputQuantity;
+    std::vector<Component> ingredients;
+    bool ingredientsComplete=false;
 };
 struct RewardRoute {
     uint32_t achievementId=0,itemId=0;
@@ -34,6 +38,106 @@ struct Discovery {
     int64_t recipeCoverage=0;
     bool recipeRowsPresent=false;
 };
+// Read only the selected output's typed recipe facts. A missing list or
+// malformed/unsupported component is not a zero-cost recipe.
+inline void ReadRecipeComponents(Database::Connection& db,RecipeRoute& route){
+    auto q=db.Prepare("SELECT field,ordinal,kind,number_value,text_value FROM public_additional_values WHERE dataset='recipes' AND id=? ORDER BY field,ordinal");
+    q.Bind(1,route.recipeId);
+    struct Ingredient {bool object=false;std::string type;std::optional<int64_t> id,count;};
+    std::map<std::pair<std::string,int64_t>,Ingredient> parts;
+    std::map<std::string,int64_t> expected;
+    bool valid=true;
+    while(q.Step()){
+        const auto field=q.Text(0);const auto ordinal=q.Integer(1);const auto kind=q.Text(2);
+        const std::optional<int64_t> number=q.IsNull(3)?std::nullopt:std::optional<int64_t>(q.Integer(3));
+        if(field=="output_item_count"&&ordinal==-1&&kind=="number"&&number&&*number>0)
+            route.outputQuantity=number;
+        const auto split=field.find('.');
+        const auto list=field.substr(0,split);
+        if(list!="ingredients"&&list!="guild_ingredients")continue;
+        if(ordinal==-1){
+            if(kind=="array"&&number&&*number>=0&&*number<=4096)expected[list]=*number;
+            else valid=false;
+            continue;
+        }
+        if(ordinal<0||ordinal>=4096){valid=false;continue;}
+        auto& part=parts[{list,ordinal}];
+        if(split==std::string::npos){part.object=kind=="object";continue;}
+        const auto name=field.substr(split+1);
+        if(name=="type"&&kind=="text"&&!q.IsNull(4))part.type=q.Text(4);
+        else if((name=="id"||name=="upgrade_id")&&kind=="number"&&number&&*number>0&&*number<=UINT32_MAX)part.id=number;
+        else if(name=="count"&&kind=="number"&&number&&*number>0)part.count=number;
+    }
+    std::map<std::string,int64_t> seen;
+    for(const auto& [key,part]:parts){
+        const auto& list=key.first;
+        const auto ordinal=key.second;
+        ++seen[list];
+        Component c;
+        c.key=list+":"+std::to_string(ordinal);c.quantity=part.count;c.observed=route.observedUs/1000000;
+        const auto type=part.type=="Item"?EntityType::Item:part.type=="Currency"?EntityType::Currency:EntityType::Count;
+        if(list=="ingredients"&&part.id&&type!=EntityType::Count){
+            c.target=Target{ScopeIdentity::Numeric(type,static_cast<uint32_t>(*part.id)),type,{}};
+            c.label=(type==EntityType::Item?"Item #":"Currency #")+std::to_string(*part.id);
+        }else{
+            c.label=list=="guild_ingredients"?"Guild upgrade":"Unresolved ingredient";
+            if(part.id)c.label+=" #"+std::to_string(*part.id);
+        }
+        if(!part.object||!part.count||!c.target||!expected.count(list)||ordinal>=expected[list])valid=false;
+        route.ingredients.push_back(std::move(c));
+    }
+    route.ingredientsComplete=valid&&expected.count("ingredients")&&
+        std::all_of(expected.begin(),expected.end(),[&](const auto& kv){return seen[kv.first]==kv.second;});
+}
+// Shared item-output and reward evidence for both skin and item selections.
+inline void ReadAssociatedRoutes(Database::Connection& db,Discovery& out){
+    out.recipeCoverage=AdditionalCatalog::Stamp(db,"recipes");
+    out.recipeRowsPresent=db.Scalar("SELECT EXISTS(SELECT 1 FROM public_additional_definitions WHERE dataset='recipes')")!=0;
+    if(!out.items.empty()&&out.recipeRowsPresent){
+        auto q=db.Prepare(R"SQL(
+SELECT v.id,v.number_value,d.observed_us
+FROM public_additional_values v
+JOIN public_additional_definitions d ON d.dataset=v.dataset AND d.id=v.id
+WHERE v.dataset='recipes' AND v.field='output_item_id'
+AND v.ordinal=-1 AND v.kind='number' AND v.number_value>0
+ORDER BY v.id
+)SQL");
+        while(q.Step()){
+            const auto id=static_cast<uint32_t>(q.Integer(1));
+            if(out.items.count(id)){
+                RecipeRoute recipe{q.Text(0),id,q.Integer(2),{}, {},false};
+                ReadRecipeComponents(db,recipe);
+                out.recipes.push_back(std::move(recipe));
+            }
+        }
+    }
+    if(!out.items.empty()){
+        auto q=db.Prepare(R"SQL(
+SELECT r.id,r.reward_id,r.ordinal,d.name,r.quantity
+FROM achievement_rewards r JOIN achievement_definitions d ON d.id=r.id
+WHERE r.type='Item' AND r.reward_id IS NOT NULL
+ORDER BY r.id,r.ordinal
+)SQL");
+        while(q.Step()){
+            const auto id=static_cast<uint32_t>(q.Integer(1));
+            if(!out.items.count(id))continue;
+            RewardRoute reward;
+            reward.achievementId=static_cast<uint32_t>(q.Integer(0));reward.itemId=id;
+            reward.ordinal=q.Integer(2);reward.name=q.Text(3);
+            if(!q.IsNull(4))reward.quantity=q.Integer(4);
+            out.rewards.push_back(std::move(reward));
+        }
+    }
+}
+inline Discovery ReadItemRows(Database::Connection& db,uint32_t id){
+    Discovery out;if(!id)return out;
+    auto& item=out.items[id];item.id=id;
+    auto q=db.Prepare("SELECT name,type,rarity,chat_link FROM reference_items WHERE id=?");
+    q.Bind(1,id);
+    if(q.Step()){item.name=q.Text(0);item.type=q.Text(1);item.rarity=q.Text(2);item.chatLink=q.Text(3);}
+    q.Reset();
+    ReadAssociatedRoutes(db,out);return out;
+}
 // Caller owns a coherent read transaction. Independently known facts remain
 // useful without complete item, recipe or achievement coverage.
 inline Discovery ReadRows(Database::Connection& db,uint32_t skin){
@@ -68,56 +172,20 @@ inline Discovery ReadRows(Database::Connection& db,uint32_t skin){
         q.Bind(1,skin);
         while(q.Step())out.marketCandidates.insert(static_cast<uint32_t>(q.Integer(0)));
     }
-    // Full and Standard have the same schema, but Standard omits recipes.
-    // A zero coverage stamp does not discard independently stored recipe rows.
-    out.recipeCoverage=AdditionalCatalog::Stamp(db,"recipes");
-    out.recipeRowsPresent=db.Scalar("SELECT EXISTS(SELECT 1 FROM public_additional_definitions WHERE dataset='recipes')")!=0;
-    if(!out.items.empty()&&out.recipeRowsPresent){
-        auto q=db.Prepare(R"SQL(
-SELECT v.id,v.number_value,d.observed_us
-FROM public_additional_values v
-JOIN public_additional_definitions d ON d.dataset=v.dataset AND d.id=v.id
-WHERE v.dataset='recipes' AND v.field='output_item_id'
-AND v.ordinal=-1 AND v.kind='number' AND v.number_value>0
-ORDER BY v.id
-)SQL");
-        while(q.Step()){
-            const auto id=static_cast<uint32_t>(q.Integer(1));
-            if(out.items.count(id))out.recipes.push_back({q.Text(0),id,q.Integer(2)});
-        }
-    }
-    if(!out.items.empty()){
-        // Collection objectives are NOT rewards. Other reward types may have
-        // overlapping numeric IDs and are deliberately excluded.
-        auto q=db.Prepare(R"SQL(
-SELECT r.id,r.reward_id,r.ordinal,d.name,r.quantity
-FROM achievement_rewards r JOIN achievement_definitions d ON d.id=r.id
-WHERE r.type='Item' AND r.reward_id IS NOT NULL
-ORDER BY r.id,r.ordinal
-)SQL");
-        while(q.Step()){
-            const auto id=static_cast<uint32_t>(q.Integer(1));
-            if(!out.items.count(id))continue;
-            RewardRoute reward;
-            reward.achievementId=static_cast<uint32_t>(q.Integer(0));reward.itemId=id;
-            reward.ordinal=q.Integer(2);reward.name=q.Text(3);
-            if(!q.IsNull(4))reward.quantity=q.Integer(4);
-            out.rewards.push_back(std::move(reward));
-        }
-    }
+    ReadAssociatedRoutes(db,out);
     return out;
 }
 // For background/explicit demand consumers only; never call from ordinary
 // rendering. Absence is distinct from an observed empty set. Exceptions
 // remain visible to the caller; no failed read can become successful evidence.
-inline std::optional<Discovery> ReadCached(const std::string& root,uint32_t skin){
-    if(root.empty()||!skin)return std::nullopt;
+inline std::optional<Discovery> ReadCached(const std::string& root,uint32_t id,bool skin=true){
+    if(root.empty()||!id)return std::nullopt;
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     const auto path=Storage::Paths(root).PublicCache();
     if(!std::filesystem::exists(path))return std::nullopt;
     return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db){
         Database::Transaction tx(db,Database::Transaction::Mode::Read);
-        auto out=ReadRows(db,skin);
+        auto out=skin?ReadRows(db,id):ReadItemRows(db,id);
         tx.Commit();return out;
     });
 }

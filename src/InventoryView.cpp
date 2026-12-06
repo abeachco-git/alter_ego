@@ -14,6 +14,7 @@
 #include "AutoRefreshPolicy.h"
 #include "CharacterActivity.h"
 #include "RefreshUI.h"
+#include "AcquisitionRuntime.h"
 #include "Commerce.h"
 #include "CommercePriceCore.h"
 #include "RefreshProgress.h"
@@ -719,6 +720,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             RenderSectionHeader("Currency Information",UI::SectionGold);
             ImGui::TextWrapped("%s",PlainItemDescription(w.description).c_str());
         }
+        Acquisition::Panel(Acquisition::Surface::Inventory,
+            {Acquisition::ScopeIdentity::Numeric(Acquisition::EntityType::Currency,group.id),
+                Acquisition::EntityType::Currency,group.name},selectedAccount);
         ImGui::PopID();ImGui::PopID();ImGui::EndChild();return;
     }
     const auto& representative=*(group.locations.empty()?group.guildLocations.front():group.locations.front());
@@ -896,6 +900,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         ItemInfo prior;prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;
         RenderItemDefinitionDetails(prior,TooltipCore::ItemAll,false);
     }else ImGui::TextDisabled("Detailed metadata not retrieved.");
+    Acquisition::Panel(Acquisition::Surface::Inventory,
+        {Acquisition::ScopeIdentity::Numeric(Acquisition::EntityType::Item,group.id),
+            Acquisition::EntityType::Item,name},selectedAccount);
     ImGui::EndChild();
 }
 void RenderInventoryStatusRow(const std::string& selectedAccount){
@@ -1046,20 +1053,33 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         if(summaries)for(const auto& [name,group]:summary)summaries->push_back(R::GroupRow(name,group,now));
         return std::make_pair(aggregate,std::move(detail));
     };
-    const auto aggregate=inspect(false).first;
-    const auto kind=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
+    const auto acquisition=Acquisition::Inspect(Acquisition::Surface::Inventory);
+    auto aggregate=inspect(false).first;
+    aggregate.Merge(acquisition.coverage);
+    if(acquisition.selected&&acquisition.partial)aggregate.missing=true;
+    const auto kind=accounts.empty()&&!acquisition.selected?R::Kind::NoAPI:aggregate.Status();
     const auto detailProvider=[&]() -> std::string {
         if(v->inventory.privateReadFailed)return "Private cache read failed; committed database retained.";
         return v->inventory.metadataError;
     };
-    const auto freshnessProvider=[&]{R::DisplayRows rows;inspect(false,&rows);return rows;};
+    const auto freshnessProvider=[&]{R::DisplayRows rows;inspect(false,&rows);
+        rows.insert(rows.end(),acquisition.freshness.begin(),acquisition.freshness.end());return rows;};
+    const auto activityProvider=[&]{
+        auto rows=R::ActivityRows(aggregate,now,kind==R::Kind::Ready);
+        rows.insert(rows.end(),acquisition.activity.begin(),acquisition.activity.end());return rows;
+    };
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
     const auto label=R::ActivityLabel(kind,now,aggregate.retryAt);
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
+    const bool storageAction=!operationBusy&&!accounts.empty()&&!incompatible;
     if(RefreshUI::Row("native_inventory_refresh",aggregate,"inventory scope",
-        RefreshUI::StatusState(kind),{},operationBusy||accounts.empty()||incompatible,nullptr,label.c_str(),true,now,disabledReason,
-        nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider)))
-        InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
+        RefreshUI::StatusState(kind),{},!storageAction&&!acquisition.canRefresh,nullptr,label.c_str(),true,now,
+        acquisition.canRefresh?nullptr:disabledReason,
+        nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),
+        RefreshUI::LazyRows::From(activityProvider))){
+        if(storageAction)InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
+        Acquisition::ManualRefresh(Acquisition::Surface::Inventory);
+    }
 }
 }

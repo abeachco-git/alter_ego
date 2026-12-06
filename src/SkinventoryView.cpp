@@ -15,6 +15,7 @@
 #include "WikiImage.h"
 #include "NativeAccounts.h"
 #include "RefreshUI.h"
+#include "AcquisitionRuntime.h"
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -558,6 +559,17 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
                 }
             }
         }
+    }
+
+    // Structured methods supplement the existing descriptive fallback.
+    {
+        namespace A=AlterEgo::Acquisition;
+        const auto wikiData=Skinventory::WikiImage::GetWikiData(state.selectedId);
+        const bool hasLegacy=!wikiData.acquisition.empty()||!wikiData.collection.empty()||
+            !wikiData.set_name.empty()||!wikiData.vendor_name.empty();
+        if(!hasLegacy)sectionHeader("Acquisition");
+        A::Panel(A::Surface::Skins,{A::ScopeIdentity::Numeric(A::EntityType::Skin,skin.id),A::EntityType::Skin,skin.name},
+            runtime.account(),false);
     }
 
     // Preview

@@ -28,6 +28,7 @@
 #include "../src/AchievementCatalogCache.h"
 #include "../src/AchievementDefinitionOwner.h"
 #include <cassert>
+#include <iostream>
 #include <filesystem>
 #include <chrono>
 using namespace AlterEgo;
@@ -91,7 +92,9 @@ INSERT INTO achievement_bits(id,ordinal,type,item_id,present_mask) VALUES(21,0,'
         {
             Database::Transaction tx(db);
             const nlohmann::json recipes=nlohmann::json::array({
-                {{"id",301},{"type","Sword"},{"output_item_id",101}},
+                {{"id",301},{"type","Sword"},{"output_item_id",101},{"output_item_count",2},
+                    {"ingredients",nlohmann::json::array({
+                        {{"type","Item"},{"id",102},{"count",3}},{{"type","Currency"},{"id",102},{"count",4}}})}},
                 {{"id",302},{"type","Sword"},{"output_item_id",102}},
                 {{"id",303},{"type","Sword"},{"output_item_id",103}}});
             assert(AdditionalCatalog::Store(db,"recipes",nlohmann::json::array({301,302,303,304}),recipes,100,false));
@@ -101,6 +104,18 @@ INSERT INTO achievement_bits(id,ordinal,type,item_id,present_mask) VALUES(21,0,'
         assert(full.recipeRowsPresent&&!full.recipeCoverage&&full.recipes.size()==2);
         assert(full.recipes[0].recipeId=="301"&&full.recipes[0].itemId==101);
         assert(full.recipes[1].recipeId=="302"&&full.recipes[1].itemId==102);
+        assert(full.recipes[0].ingredientsComplete&&full.recipes[0].outputQuantity==2&&full.recipes[0].ingredients.size()==2);
+        assert(full.recipes[0].ingredients[0].target->identity.type==A::EntityType::Item);
+        assert(full.recipes[0].ingredients[1].target->identity.type==A::EntityType::Currency);
+        assert(full.recipes[0].ingredients[0].quantity==3&&full.recipes[0].ingredients[1].quantity==4);
+        assert(!full.recipes[1].ingredientsComplete&&!full.recipes[1].outputQuantity);
+        const auto item=A::ReadItemRows(db,102);
+        assert(item.items.size()==1&&item.recipes.size()==1&&item.rewards.size()==1);
+        assert(A::ReadItemRows(db,9999).recipes.empty());
+        const auto began=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<100;++i){const auto selected=A::ReadItemRows(db,101);assert(selected.recipes.size()==1);}
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
+        std::cout<<"acquisition_query: 100 small fixture local item queries, total_us="<<elapsed<<"\n";
         assert(A::ReadRows(db,0).items.empty()&&A::ReadRows(db,9999).items.empty());
     }
     {

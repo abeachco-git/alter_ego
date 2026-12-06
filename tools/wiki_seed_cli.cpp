@@ -4,6 +4,7 @@
 #include "../src/WikiDatabase.h"
 #include "../src/WikiEventStore.h"
 #include "../src/WikiReferenceStore.h"
+#include "../src/WikiReferenceQuery.h"
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
 #include <optional>
@@ -19,15 +20,12 @@ constexpr const char* Source="https://wiki.guildwars2.com";
 constexpr const char* EventTitle="Widget:Event timer/data.json";
 constexpr int64_t EventPage=386688;
 constexpr const char* IndexTitle="Template:Day of year index";
-constexpr unsigned PageLimit=20,MaxPages=2;
-struct SmwScope {const char* key;D dataset;R role;const char* title;const char* query;};
+constexpr unsigned PageLimit=WikiReference::SmwPageLimit,MaxPages=2;
+struct SmwScope {const char* key;D dataset;R role;const char* title;};
 constexpr SmwScope Smw[]={
-    {"vendor",D::Vendors,R::SoldItem,"Chest of Raider's One-Handed Weapons",
-        "[[Sells item::Chest of Raider's One-Handed Weapons]]|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section"},
-    {"container",D::Containers,R::Child,"Assaulter's Blade",
-        "[[Contains item::Assaulter's Blade]]|?Contains item|?Contains item.Has game id=Item ID|?Has contained item quantity|?Has contained item chance|?Has contained item notes|?Has availability"},
-    {"collection",D::Collections,R::Group,"Bioluminescence",
-        "[[Is part of collection::Bioluminescence]]|?Has context|?Has game id|?Is part of collection|?Is part of collection.Has game id=Collection ID|?Has skin|?Has skin.Has game id=Skin ID"}
+    {"vendor",D::Vendors,R::SoldItem,"Chest of Raider's One-Handed Weapons"},
+    {"container",D::Containers,R::Child,"Assaulter's Blade"},
+    {"collection",D::Collections,R::Group,"Bioluminescence"}
 };
 
 using Clock=std::chrono::steady_clock;
@@ -289,16 +287,6 @@ struct Acquisition {
     }
 };
 #ifdef AE_SEED_LIVE_HTTP
-std::string Encode(std::string_view in){
-    std::string out;
-    constexpr char hex[]="0123456789ABCDEF";
-    for(unsigned char c:in){
-        if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~')
-            out+=static_cast<char>(c);
-        else {out+='%';out+=hex[c>>4];out+=hex[c&15];}
-    }
-    return out;
-}
 void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellation& cancel){
     PilotHttp http(cancel);
     Json metrics=Json::array();
@@ -321,15 +309,14 @@ void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellat
     std::string titles;
     for(const auto& spec:WikiConsumers::Sources){if(!titles.empty())titles+='|';titles+=spec.title;}
     titles+='|';titles+=EventTitle;titles+='|';titles+=IndexTitle;
-    auto response=request("revisions","action=query&format=json&formatversion=2&prop=revisions&rvprop=ids%7Ctimestamp%7Ccontent&rvslots=main&redirects=1&titles="+Encode(titles));
+    auto response=request("revisions","action=query&format=json&formatversion=2&prop=revisions&rvprop=ids%7Ctimestamp%7Ccontent&rvslots=main&redirects=1&titles="+WikiReference::PercentEncode(titles));
     if(response.status==200&&!response.stop)try{acquisition.Revisions(db,response.body,response.observed);}
     catch(const std::exception& e){std::cerr<<"Wiki revisions unavailable: "<<e.what()<<"\n";}
     bool stop=response.stop;
     for(size_t i=0;i<std::size(Smw)&&!stop;++i){
         uint64_t offset=0;
         for(unsigned page=0;page<MaxPages;++page){
-            const auto query=std::string(Smw[i].query)+"|limit="+std::to_string(PageLimit)+"|offset="+std::to_string(offset);
-            response=request(Smw[i].key,"action=ask&format=json&query="+Encode(query));
+            response=request(Smw[i].key,WikiReference::SmwRequest({Smw[i].dataset,Smw[i].role,Smw[i].title,offset}));
             stop=response.stop;
             if(stop||response.status!=200)break;
             try{acquisition.Page(db,i,offset,response.body,response.observed);}

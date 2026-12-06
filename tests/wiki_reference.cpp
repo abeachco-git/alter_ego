@@ -3,6 +3,8 @@
 #include "../src/WikiDatabase.h"
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiConsumerStore.h"
+#include "../src/AcquisitionSources.h"
+#include "../src/WikiReferenceQuery.h"
 #include "../src/UntrustedInput.h"
 #include "../src/PublicDatabaseIdentity.h"
 #include <cassert>
@@ -60,6 +62,16 @@ void ParsingAndMerge(const std::string& path){
     assert(W::ReadAvailability(r,F::Availability)==W::Availability::Current);
     assert(W::Merge(db,v,100).merged==1);
     assert(W::ReadAge(db,Vendor).qualified==100&&W::ReadAge(db,Vendor).coverage==0);
+    namespace A=AlterEgo::Acquisition;
+    const auto selected=A::Numeric(E::Item,86151);
+    const auto methods=A::WikiMethods(db,selected);
+    assert(methods.wikiAvailable&&!methods.coverageComplete&&methods.alternatives.size()==1);
+    assert(methods.alternatives.front().method==A::Method::Vendor&&methods.alternatives.front().components.size()==2);
+    assert(methods.alternatives.front().componentsComplete&&methods.exactPages.count(Vendor.page)==1);
+    assert(A::WikiMethods(db,A::Numeric(E::Skin,86151)).alternatives.empty());
+    assert(W::SmwQuery(Vendor)=="[[Sells item::Chest of Raider's One-Handed Weapons]]|?Sells item|?Sells item.Has game id=Item ID|?Has vendor|?Has vendor.Located in=Location|?Has vendor.Has availability=Vendor availability|?Has availability=Offer availability|?Has item quantity|?Has item cost|?Has vendor section|limit=20|offset=0");
+    assert(W::SmwRequest({D::Vendors,R::SoldItem,"Violet Antique Blade]]|[[Has game id::1",0}).empty());
+    assert(!W::SmwRequest({D::Vendors,R::SoldItem,"Violet Antique Blade",0}).empty());
     auto original=One(db,K::Vendor,false,Id(E::Item,86151));
     assert(W::ByEndpoint(db,K::Vendor,false,Id(E::Skin,86151)).empty());
     assert(W::ByCostReference(db,"Coin").size()==1);
@@ -85,6 +97,10 @@ void ParsingAndMerge(const std::string& path){
     assert(Cost(after,"Magnetite Shard").amount==250&&Cost(after,"Magnetite Shard").observed==100);
     assert(Cost(after,"Coin").amount==160000&&Cost(after,"Coin").observed==200&&Cost(after,"Coin").mappedAt==105);
     assert(!after.costsCompleteAt&&W::ReadAge(db,Vendor).coverage==0);
+    const auto retained=A::WikiMethods(db,selected);
+    assert(retained.alternatives.size()==1&&!retained.alternatives.front().componentsComplete);
+    assert(retained.alternatives.front().components.size()==2&&retained.alternatives.front().oldestObserved==100);
+    assert(A::WikiMethods(db,A::Numeric(E::Currency,1)).alternatives.size()==1);
     // A complete older seed may fill independently missing data but cannot
     // overwrite a newer local price, mapping or attempt.
     W::Merge(db,v,100,W::Origin::Seed);
@@ -463,7 +479,62 @@ void LegacyAndBenchmark(const std::string& path){
     db.Verify();
 }
 }
+
+void AcquisitionGraphFixtures(){
+    namespace A=AlterEgo::Acquisition;
+    auto item=[](uint32_t id){return A::Target{A::ScopeIdentity::Numeric(E::Item,id),E::Item,{}};};
+    auto need=[](std::string key,A::Target t,int64_t n){return A::Component{key,key,t,n};};
+    auto route=[](std::string key,std::vector<A::Component> c){
+        A::MethodEvidence m;m.key=key;m.label=key;m.method=A::Method::Vendor;
+        m.components=std::move(c);m.componentsComplete=true;return m;
+    };
+    std::map<A::Target,int> calls;
+    auto lookup=[&](const A::Target& t){
+        ++calls[t];A::Methods m;m.localAvailable=true;
+        const auto id=t.identity.id;
+        if(id==1)m.alternatives={route("a",{need("x",item(2),4),need("y",{A::ScopeIdentity::Numeric(E::Currency,2),E::Currency,{}},5)}),route("b",{need("z",item(2),1)})};
+        else if(id==2&&t.identity.type==E::Item)m.alternatives={route("back",{need("cycle",item(1),1)}),route("forward",{need("next",item(3),1)})};
+        else if(id>2)m.alternatives={route("forward",{need("next",item(id+1),1)})};
+        return m;
+    };
+    A::Expansion ex;
+    auto root=A::Resolve(item(1),ex,lookup);
+    assert(root.alternatives.size()==2&&calls.size()==1&&root.alternatives[0].requirements.empty());
+    calls.clear();ex.open={{"a"},{"a","x"},{"a","x","back"},{"a","y"},{"b"},{"b","z"}};
+    root=A::Resolve(item(1),ex,lookup);
+    assert(root.alternatives[0].requirements.size()==2);
+    auto& a=root.alternatives[0].requirements[0];
+    assert(a.child&&a.child->alternatives[0].requirements[0].boundary==A::Boundary::Cycle);
+    assert(root.alternatives[1].requirements[0].child&&calls[item(2)]==1&&calls.size()==3);
+    A::Path p={"a","x"};
+    for(int i=0;i<4;++i){p.push_back("forward");ex.open.insert(p);p.push_back("next");ex.open.insert(p);}
+    root=A::Resolve(item(1),ex,lookup);
+    auto* cur=root.alternatives[0].requirements[0].child.get();
+    for(int i=0;i<2;++i)cur=cur->alternatives[i==0?1:0].requirements[0].child.get();
+    auto& boundary=cur->alternatives[0].requirements[0];
+    assert(boundary.boundary==A::Boundary::FurtherExpansion);
+    ex.further.insert(boundary.path);
+    root=A::Resolve(item(1),ex,lookup);
+    cur=root.alternatives[0].requirements[0].child.get();
+    for(int i=0;i<2;++i)cur=cur->alternatives[i==0?1:0].requirements[0].child.get();
+    assert(cur->alternatives[0].requirements[0].child);
+    root=A::Resolve(item(1),ex,lookup,{4,8,2,32});
+    assert(root.alternatives.size()==1&&root.truncated&&root.alternatives[0].truncated);
+    // Refresh may add/reorder alternatives without invalidating an open path.
+    auto changed=[&](const A::Target& t){
+        auto m=lookup(t);
+        if(t.identity.id==1){m.alternatives.insert(m.alternatives.begin(),route("new",{}));std::reverse(m.alternatives.begin(),m.alternatives.end());}
+        return m;
+    };
+    auto refreshed=A::Resolve(item(1),ex,changed);
+    const auto kept=std::find_if(refreshed.alternatives.begin(),refreshed.alternatives.end(),[](const auto& m){return m.evidence.key=="a";});
+    assert(kept!=refreshed.alternatives.end()&&kept->expanded&&kept->requirements.size()==2);
+    assert(A::RequiredQuantity(5,2,3)==9&&!A::RequiredQuantity(5,{},3));
+    assert(!A::RequiredQuantity(INT64_MAX,1,2));
+}
+
 int case_wiki_reference(int,char**){
+    AcquisitionGraphFixtures();
     {
         namespace C=AlterEgo::WikiConsumers;
         const auto& source=C::Spec(D::VaultReference);
