@@ -689,6 +689,37 @@ void ParsedCostAssociation(const std::string& path,const std::string& imported){
         assert(offer.affordable==A::Decision::Yes&&offer.gold==150000&&!offer.goldOnly);
         A::PurchaseFilters f;f.resources={"item:28"};assert(A::MatchesOffer(offer,2,15,f));
     }
+    auto third=wire;
+    Fields(third)["Has vendor section"]=Json::array({"Independent older local section"});
+    {
+        AlterEgo::Cache::WikiCacheConnection older(imported+".older",DB::Connection::OpenMode::Create);
+        assert(W::Merge(older,Parse(third,Vendor,90),90).merged==1);
+        assert(!Cost(One(older,K::Vendor,false,Id(E::Item,86151)),"Coin").mapped);
+        W::MergePortable(older,db,130);
+        const auto hydrated=W::ByEndpoint(older,K::Vendor,false,Id(E::Item,86151));
+        assert(hydrated.size()==3);
+        const auto found=std::find_if(hydrated.begin(),hydrated.end(),[](const auto& r){return r.observed==90;});
+        assert(found!=hydrated.end()&&Cost(*found,"Coin").mappedAt==110&&Cost(*found,"Coin").observed==90);
+    }
+    {
+        AlterEgo::Cache::WikiCacheConnection conflict(imported+".conflict",DB::Connection::OpenMode::Create);
+        assert(W::Merge(conflict,Parse(third,Vendor,90),90).merged==1);
+        const auto prior=One(conflict,K::Vendor,false,Id(E::Item,86151));
+        assert(W::AssociateCost(conflict,prior.rowId,"Coin",Id(E::Item,1),95,"fixture:independent-context-conflict"));
+        W::MergePortable(conflict,db,130);
+        assert(W::ByCost(conflict,Id(E::Currency,1)).empty()&&W::ByCost(conflict,Id(E::Item,1)).size()==1);
+        const auto projected=W::ByCostReference(conflict,"Coin");
+        assert(projected.size()==3&&std::count_if(projected.begin(),projected.end(),[](const auto& r){return Cost(r,"Coin").mapped.has_value();})==1);
+        assert(conflict.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Coin' AND mapped_id IS NOT NULL")==3);
+        bool truncated=false;
+        const auto shopping=W::QualifiedVendorOffers(conflict,10,truncated);
+        assert(!truncated&&shopping.size()==3);
+        for(const auto& row:shopping)if(row.observed!=90){
+            const auto offer=A::PurchaseFromMethod(A::WikiMethod(row),86151,A::PurchaseSource::Vendor,true,
+                [](const A::Target&,std::optional<int64_t> required){return A::CompareStock(500000,required,true);});
+            assert(offer.affordable==A::Decision::Unknown);
+        }
+    }
 }
 void ShoppingLifecycle(){
     namespace A=AlterEgo::Acquisition;

@@ -25,6 +25,22 @@ std::optional<TokenAssociation> ReadTokenAssociation(Database::Connection& db,co
     }
     return result;
 }
+// Contract-wide evidence remains usable only while stored typed associations
+// for the exact token agree. Independently qualified offer evidence survives.
+bool ConflictingCostIdentity(Database::Connection& db,const std::string& ref,const ScopeIdentity& i){
+    auto q=db.Prepare("SELECT 1 FROM wiki_relationship_cost WHERE reference=? AND mapped_id IS NOT NULL AND (mapped_type<>? OR mapped_id<>?) LIMIT 1");
+    q.Bind(1,ref);q.Bind(2,N(i.type));q.Bind(3,i.id);
+    return q.Step();
+}
+size_t WriteTokenAssociation(Database::Connection& db,const std::string& ref,const TokenAssociation& a){
+    if(!Exact(ref)||!ValidCostType(a.identity)||a.observed<=0||!Exact(a.proof)||!TokenProof(a.proof)||
+        ConflictingCostIdentity(db,ref,a.identity))return 0;
+    // A newer global proof must not discard independent offer-specific proof.
+    auto q=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=? WHERE reference=? AND (mapped_id IS NULL OR (mapped_at<? AND substr(mapping_source,1,length(?7))=?7))");
+    q.Bind(1,N(a.identity.type));q.Bind(2,a.identity.id);q.Bind(3,a.observed);q.Bind(4,a.proof);
+    q.Bind(5,ref);q.Bind(6,a.observed);q.Bind(7,std::string(TokenProofPrefix));q.Execute();
+    return static_cast<size_t>(db.Scalar("SELECT changes()"));
+}
 void ReuseCostAssociation(Database::Connection& db,Cost& c,int64_t max){
     if(c.mapped)return;
     if(const auto proof=ReadTokenAssociation(db,c.reference);proof&&proof->observed<=max){
@@ -187,7 +203,9 @@ void MergeFields(Relationship& old,const Relationship& incoming,Qualification q)
                 costChanged|=i->amount!=c.amount;
                 i->amount=c.amount;i->observed=c.observed;i->sourceKey=c.sourceKey;
             }
-            if(c.mapped&&WikiAcquisition::ApplyAssociation(q,c.mappedAt,i->mappedAt,Association::Qualified)&&(!i->mapped||(i->mapped->type==c.mapped->type&&i->mapped->id==c.mapped->id))){
+            if(c.mapped&&WikiAcquisition::ApplyAssociation(q,c.mappedAt,i->mappedAt,Association::Qualified)&&
+                (!i->mapped||(i->mapped->type==c.mapped->type&&i->mapped->id==c.mapped->id))&&
+                (!i->mapped||!TokenProof(c.mappingSource)||TokenProof(i->mappingSource))){
                 i->mapped=c.mapped;i->mappedAt=c.mappedAt;i->mappingSource=c.mappingSource;
             }
         }
@@ -242,9 +260,19 @@ int64_t Save(Database::Connection& db,const Relationship& r){
     for(const auto& v:r.locations){l.Bind(1,id);l.Bind(2,v.page);l.Bind(3,v.observed);l.Bind(4,v.sourceKey);l.Execute();l.Reset();}
     return id;
 }
-std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q){
+std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q,bool projection=false){
     std::vector<Relationship> out;RelationshipReader reader(db);
-    while(q.Step())if(auto r=reader.Read(q.Integer(0)))out.push_back(std::move(*r));
+    // Only consumer projections suppress contradicted contract-wide proof.
+    // Storage/reconciliation retains independent evidence and original ages.
+    std::map<std::string,bool> conflicts;
+    while(q.Step())if(auto r=reader.Read(q.Integer(0))){
+        if(projection)for(auto& c:r->costs)if(c.mapped&&TokenProof(c.mappingSource)){
+            auto [it,inserted]=conflicts.try_emplace(c.reference,false);
+            if(inserted)it->second=ConflictingCostIdentity(db,c.reference,*c.mapped);
+            if(it->second){c.mapped.reset();c.mappedAt=0;c.mappingSource.clear();}
+        }
+        out.push_back(std::move(*r));
+    }
     return out;
 }
 }
@@ -457,6 +485,7 @@ void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved){
 MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved){
     MergeResult total;
     Observation batch;batch.qualification=Qualification::Partial;
+    std::set<std::string> tokenReferences;
     auto flush=[&]{
         if(batch.relationships.empty())return;
         const auto merged=MergeRows(destination,batch,maximumObserved,Origin::Seed);
@@ -469,9 +498,21 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
             if(r.kind!=first.kind||r.subject.page!=first.subject.page||r.object.page!=first.object.page||r.sourceContext!=first.sourceContext)flush();
         }
         if(batch.relationships.size()>=4096)throw std::runtime_error("Wiki relationship group exceeds merge budget");
+        for(const auto& cost:r.costs)if(cost.mapped&&TokenProof(cost.mappingSource))
+            tokenReferences.insert(cost.reference);
         batch.scope=scope;r.rowId=0;batch.relationships.push_back(std::move(r));
     });
-    flush();return total;
+    flush();
+    // An admitted token proof can also qualify older cached offers absent
+    // from the seed, without advancing any economic observation timestamp.
+    for(const auto& ref:tokenReferences){
+        auto proof=ReadTokenAssociation(source,ref);
+        if(!proof||proof->observed>maximumObserved)continue;
+        if(const auto local=ReadTokenAssociation(destination,ref);local&&local->observed>proof->observed)
+            proof=local;
+        WriteTokenAssociation(destination,ref,*proof);
+    }
+    return total;
 }
 Age ReadAge(Database::Connection& db,const Scope& s){
     if(!ValidScope(s)||!HasSchema(db))return {};
@@ -494,14 +535,7 @@ size_t AssociateCostToken(Database::Connection& db,const std::string& reference,
     const auto proof=std::string(TokenProofPrefix)+sourceKey;
     if(!HasSchema(db)||!Exact(reference)||!ValidCostType(qualified)||observed<=0||!Exact(sourceKey)||!Exact(proof))return 0;
     Database::Transaction tx(db);
-    auto conflicts=db.Prepare("SELECT count(*) FROM wiki_relationship_cost WHERE reference=? AND mapped_id IS NOT NULL AND (mapped_type<>? OR mapped_id<>?)");
-    conflicts.Bind(1,reference);conflicts.Bind(2,N(qualified.type));conflicts.Bind(3,qualified.id);
-    if(conflicts.Step()&&conflicts.Integer(0)>0)return 0;
-    conflicts.Reset();
-    auto update=db.Prepare("UPDATE wiki_relationship_cost SET mapped_type=?,mapped_id=?,mapped_at=?,mapping_source=? WHERE reference=? AND (mapped_id IS NULL OR mapped_at<?)");
-    update.Bind(1,N(qualified.type));update.Bind(2,qualified.id);update.Bind(3,observed);update.Bind(4,proof);
-    update.Bind(5,reference);update.Bind(6,observed);update.Execute();
-    const auto count=static_cast<size_t>(db.Scalar("SELECT changes()"));
+    const auto count=WriteTokenAssociation(db,reference,{qualified,observed,proof});
     tx.Commit();return count;
 }
 bool AssociateEndpoint(Database::Connection& db,int64_t relationship,bool subject,const std::string& page,
@@ -526,7 +560,7 @@ std::vector<Relationship> ByEndpoint(Database::Connection& db,Kind k,bool subjec
         (page?"SELECT id FROM wiki_relationship WHERE kind=? AND object_page=?":"SELECT id FROM wiki_relationship WHERE kind=? AND object_type=? AND object_id=?");
     auto q=db.Prepare(sql);q.Bind(1,N(k));
     if(page)q.Bind(2,i.text);else{q.Bind(2,N(i.type));q.Bind(3,i.id);}
-    auto out=Results(db,q);tx.Commit();return out;
+    auto out=Results(db,q,true);tx.Commit();return out;
 }
 std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,size_t limit,bool& truncated){
     truncated=false;
@@ -535,7 +569,7 @@ std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,size_t 
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND object_type=? AND object_id IS NOT NULL ORDER BY id LIMIT ?");
     q.Bind(1,N(Kind::Vendor));q.Bind(2,N(E::Item));q.Bind(3,static_cast<int64_t>(limit+1));
-    auto rows=Results(db,q);truncated=rows.size()>limit;if(truncated)rows.resize(limit);
+    auto rows=Results(db,q,true);truncated=rows.size()>limit;if(truncated)rows.resize(limit);
     rows.erase(std::remove_if(rows.begin(),rows.end(),[](const auto& row){
         return row.object.association!=Association::Qualified||!row.object.id;
     }),rows.end());
@@ -545,13 +579,19 @@ std::vector<Relationship> ByCost(Database::Connection& db,const ScopeIdentity& i
     if(!ValidCostType(i)||!HasSchema(db))return {};
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     auto q=db.Prepare("SELECT DISTINCT relationship FROM wiki_relationship_cost WHERE mapped_type=? AND mapped_id=?");
-    q.Bind(1,N(i.type));q.Bind(2,i.id);auto out=Results(db,q);tx.Commit();return out;
+    q.Bind(1,N(i.type));q.Bind(2,i.id);auto out=Results(db,q,true);
+    out.erase(std::remove_if(out.begin(),out.end(),[&](const auto& r){
+        return std::none_of(r.costs.begin(),r.costs.end(),[&](const auto& c){
+            return c.mapped&&c.mapped->type==i.type&&c.mapped->id==i.id;
+        });
+    }),out.end());
+    tx.Commit();return out;
 }
 std::vector<Relationship> ByCostReference(Database::Connection& db,const std::string& reference){
     if(!Exact(reference)||!HasSchema(db))return {};
     Database::Transaction tx(db,Database::Transaction::Mode::Read);
     auto q=db.Prepare("SELECT relationship FROM wiki_relationship_cost WHERE reference=?");
-    q.Bind(1,reference);auto out=Results(db,q);tx.Commit();return out;
+    q.Bind(1,reference);auto out=Results(db,q,true);tx.Commit();return out;
 }
 Availability ReadAvailability(const Relationship& r,Field f){
     if(f!=Field::Availability&&f!=Field::VendorAvailability)return Availability::Unknown;

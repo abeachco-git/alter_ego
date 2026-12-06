@@ -8,6 +8,8 @@
 #include "../src/WikiSeedStartup.h"
 #endif
 #include "../src/UntrustedInput.h"
+#include "../src/PublicCacheSchema.h"
+#include "../src/PublicSeedValidation.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -47,6 +49,104 @@ int main(int argc,char** argv){
         Check(!Run({"test","--verify",seed.string(),(baseline/"manifest.json").string()}),"Standalone verify");
         Check(WikiSeed::Verify(seed).relationships==1,"Qualified vendor row");
         Check(fs::exists(root/"baseline.diagnostics"/"report.json"),"Initial report");
+        // Captured vendor evidence, documented copper convention and raid
+        // wallet identity, corroborated by a minimal typed ANet test catalog.
+        // Fixture clocks and the extra item/Gold components are synthetic.
+        const auto catalog=root/"public_anet.db",qualified=root/"qualified-costs";
+        {
+            Database::Connection anet(catalog.string(),Mode::Create);
+            Database::Migrate(anet,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon,icon_known) VALUES"
+                "(1,'Coin','The primary currency of Tyria.',101,'',1),"
+                "(28,'Magnetite Shard','Raid currency.',128,'',1)");
+            const auto us=older*1000000;
+            auto item=anet.Prepare("INSERT INTO reference_items(id,name,type,complete,verified_at,optional_metadata) VALUES(19925,'Obsidian Shard','Trophy',1,?,?)");
+            item.Bind(1,us);item.Bind(2,std::string(R"({"flags":["AccountBound"]})"));item.Execute();
+            anet.Exec("INSERT INTO native_item_flags VALUES(19925,1,0,0);INSERT INTO public_item_index VALUES(19925)");
+            auto wm=anet.Prepare("INSERT INTO reference_record_watermarks VALUES('native_item_flags',19925,?)");
+            wm.Bind(1,us);wm.Execute();
+        }
+        PublicSeed::VerifyStandaloneCandidate(catalog);
+        const auto catalogDigest=PublicSeed::DigestFile(catalog,fs::file_size(catalog),PublicSeed::MaxSeedDatabaseBytes);
+        auto proof=[](const char* ref,const char* type,uint32_t id,const char* name,const char* source){
+            return Json{{"reference",ref},{"type",type},{"id",id},{"name",name},{"units","canonical"},{"source",source}};
+        };
+        auto coin=proof("Coin","currency",1,"Coin","https://wiki.guildwars2.com/wiki/Guild_Wars_2_Wiki:NPC_formatting");
+        auto shard=proof("Magnetite Shard","currency",28,"Magnetite Shard","https://wiki.guildwars2.com/wiki/Magnetite_Shard");
+        const auto context=[](int64_t amount){return Json{{"vendor","Basic Magnetite Exchange Operative"},
+            {"sold_item","Chest of Raider's One-Handed Weapons"},{"source_key","Basic Magnetite Exchange Operative#vendor15"},
+            {"amount",amount}};};
+        coin["offer"]=context(150000);shard["offer"]=context(250);
+        auto itemProof=proof("Obsidian Shards","item",19925,"Obsidian Shard","https://wiki.guildwars2.com/wiki/Obsidian_Shard");
+        // The extra cost is a labelled synthetic test of contract-wide
+        // proof and a reviewed plural alias, not a new source assertion.
+        auto observed=payload;
+        auto& costRows=observed["query"]["results"].begin().value()["printouts"]["Has item cost"];
+        auto extra=costRows[0];extra["Has item currency"]["item"]=Json::array({"Obsidian Shards"});
+        extra["Has item value"]["item"]=Json::array({"3"});costRows.push_back(extra);
+        auto gold=extra;gold["Has item currency"]["item"]=Json::array({"Gold"});costRows.push_back(gold);
+        auto badUnit=proof("Gold","currency",1,"Coin","https://wiki.guildwars2.com/wiki/Coin");badUnit["units"]="gold";
+        auto badId=proof("Obsidian Shards","currency",19925,"Obsidian Shard","https://wiki.guildwars2.com/wiki/Obsidian_Shard");
+        auto missing=proof("Unknown resource","item",123456,"Unknown resource","https://wiki.guildwars2.com/wiki/Unknown_resource");
+        const auto identityResponse=Json{{"catalog_sha256",catalogDigest},
+            {"identities",Json::array({coin,shard,itemProof,badUnit,badId,missing,Json::object()})}};
+        const auto sourceObservations=Json::array({
+            {{"scope","cost-identities"},{"observed_at",newer},{"response",identityResponse}},
+            {{"scope","vendor"},{"offset",0},{"observed_at",older},{"response",observed}}
+        });
+        Save(input,sourceObservations);
+        Check(!Run({"test","--replay",input.string(),qualified.string(),"--identity-catalog",catalog.string()}),
+            "Reviewed source evidence through native generator");
+        {
+            Cache::WikiCacheConnection db((qualified/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==3,
+                "Typed wallet and inventory evidence admitted, unknown denomination retained");
+            Check(db.Scalar("SELECT mapped_id FROM wiki_relationship_cost WHERE reference='Coin'")==1&&
+                db.Scalar("SELECT mapped_id FROM wiki_relationship_cost WHERE reference='Magnetite Shard'")==28&&
+                db.Scalar("SELECT mapped_id FROM wiki_relationship_cost WHERE reference='Obsidian Shards' AND mapped_type=0")==19925,
+                "Typed evidence and reviewed alias rather than a name join");
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Gold' AND mapped_id IS NULL")==1&&
+                db.Scalar("SELECT min(observed) FROM wiki_relationship_cost")==older&&
+                db.Scalar("SELECT min(mapped_at) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==newer,
+                "Economic age and identity observation remain independent");
+        }
+        const auto unavailable=root/"unavailable-costs",conflicting=root/"conflicting-costs";
+        Check(!Run({"test","--replay",input.string(),unavailable.string()}),"Missing catalog retains raw vendor evidence");
+        {
+            Cache::WikiCacheConnection db((unavailable/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost")==4&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==0,
+                "Unavailable proof cannot discard economics or fabricate mappings");
+        }
+        auto conflictObservations=sourceObservations;
+        auto& proofs=conflictObservations[0]["response"]["identities"];
+        auto contradictory=coin;contradictory["id"]=28;contradictory["name"]="Magnetite Shard";proofs.push_back(contradictory);
+        Save(input,conflictObservations);
+        Check(!Run({"test","--replay",input.string(),conflicting.string(),"--identity-catalog",catalog.string()}),
+            "Conflicting proof does not discard independent source facts");
+        {
+            Cache::WikiCacheConnection db((conflicting/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Coin' AND mapped_id IS NULL")==1&&
+                db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==2,
+                "Conflicting context unresolved, valid neighboring identities survive");
+        }
+        {
+            const auto home=root/"qualified-costs-home";
+            const auto stage=home/"public-seed";
+            fs::create_directories(stage);
+            fs::copy_file(qualified/"public_wiki.db",stage/"public_wiki.db");
+#ifdef AE_WIKI_STARTUP_REGRESSION
+            Check(WikiSeed::Initialize(home,nullptr)==PublicSeed::InstallResult::Installed,"Actual startup import of reviewed identities");
+            Cache::WikiCacheConnection db((home/"cache"/"public_wiki.db").string(),Mode::ReadOnly);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==3,
+                "Startup retains reviewed identities and unresolved amount evidence");
+#else
+            Cache::WikiCacheConnection db((home/"target.db").string(),Mode::Create,Journal::Delete);
+            WikiSeed::Import(db,stage/"public_wiki.db");
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==3,
+                "Typed seed import retains reviewed identities");
+#endif
+        }
         Save(empty,Json::array());
         Check(Run({"test","--refresh-replay",baseline.string(),empty.string(),unchanged.string()})==3&&
             !fs::exists(unchanged),"Unavailable scope retains verified baseline");

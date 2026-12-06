@@ -5,6 +5,9 @@
 #include "../src/WikiEventStore.h"
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiReferenceQuery.h"
+#include "../src/PublicSeedValidation.h"
+#include <limits>
+#include <set>
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
 #include <optional>
@@ -134,6 +137,123 @@ Json ProjectEvents(const fs::path& db,const fs::path& manifest,Json entry,const 
     return entry;
 }
 
+// Host-only reviewed source evidence. The operator-approved replay supplies
+// independently established token/offer semantics, not an automatic name join.
+// Confirm the typed ID and canonical name against a digest-pinned ANet input.
+struct ReviewedCostProof {
+    std::string reference,source,vendor,item,offer;
+    WikiReference::ScopeIdentity identity;
+    int64_t amount=0;
+    bool contextual=false;
+    auto Context() const {return std::make_tuple(reference,vendor,item,offer,amount);}
+};
+struct ReviewedCostBatch {
+    std::vector<ReviewedCostProof> proofs;
+    size_t rejected=0;
+    std::string digest;
+};
+ReviewedCostBatch ReadReviewedCosts(const Json& response,const fs::path& catalog,const SeedCancellation& cancel){
+    using E=WikiReference::EntityType;
+    RequireSeed(response.is_object()&&response.size()==2&&HexDigest(response.at("catalog_sha256"))&&
+        response.at("identities").is_array()&&response.at("identities").size()<=512,
+        "Invalid reviewed Wiki cost evidence envelope");
+    RequireSeed(!catalog.empty()&&RegularSeedFile(catalog,MaxSeedDatabaseBytes),"Missing reviewed ArenaNet catalog");
+    const auto bytes=fs::file_size(catalog);
+    const auto digest=response.at("catalog_sha256").get<std::string>();
+    auto checkDigest=[&]{RequireSeed(RegularSeedFile(catalog,MaxSeedDatabaseBytes)&&
+        DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel)==digest,"Reviewed ArenaNet catalog digest mismatch");};
+    checkDigest();
+    VerifyStandaloneCandidate(catalog,cancel);
+    ReviewedCostBatch out;out.digest=digest;
+    {
+        Database::Connection db(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
+        db.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+        RequireSeed(db.Scalar("PRAGMA application_id")==Storage::Rev1::ArenaNet.applicationId&&
+            db.Scalar("PRAGMA user_version")==Storage::Rev1::ArenaNet.schemaVersion,"Foreign reviewed ArenaNet catalog");
+        auto items=db.Prepare("SELECT name FROM reference_items WHERE id=? AND complete=1");
+        auto currencies=db.Prepare("SELECT name FROM native_currencies WHERE id=?");
+        const auto exact=[](const std::string& x){return RefreshEngine::ValidExactText(x);};
+        for(const auto& row:response.at("identities")){
+            cancel.Checkpoint();
+            try{
+                const bool contextual=row.contains("offer");
+                RequireSeed(row.is_object()&&row.size()==(contextual?7u:6u),"Invalid reviewed cost record");
+                ReviewedCostProof p;p.contextual=contextual;
+                p.reference=row.at("reference").get<std::string>();p.source=row.at("source").get<std::string>();
+                const auto name=row.at("name").get<std::string>();
+                const auto type=row.at("type").get<std::string>();
+                const auto id=WikiConsumers::Positive(row.at("id"));
+                RequireSeed(exact(p.reference)&&exact(name)&&exact(p.source)&&p.source.size()<=900&&
+                    p.source.rfind(std::string(Source)+"/",0)==0&&
+                    row.at("units")=="canonical"&&id>0&&id<=UINT32_MAX&&(type=="item"||type=="currency"),
+                    "Unqualified resource identity or amount units");
+                p.identity=WikiReference::ScopeIdentity::Numeric(type=="item"?E::Item:E::Currency,static_cast<uint32_t>(id));
+                if(contextual){
+                    const auto& context=row.at("offer");
+                    RequireSeed(context.is_object()&&context.size()==4,"Invalid offer proof context");
+                    p.vendor=context.at("vendor").get<std::string>();p.item=context.at("sold_item").get<std::string>();
+                    p.offer=context.at("source_key").get<std::string>();
+                    const auto& amount=context.at("amount");
+                    RequireSeed(amount.is_number_integer()&&(!amount.is_number_unsigned()||
+                        amount.get<uint64_t>()<=static_cast<uint64_t>(std::numeric_limits<int64_t>::max())),
+                        "Invalid reviewed offer amount");
+                    p.amount=amount.get<int64_t>();
+                    RequireSeed(exact(p.vendor)&&exact(p.item)&&exact(p.offer)&&p.amount>=0,"Invalid reviewed offer identity");
+                }
+                auto& query=p.identity.type==E::Item?items:currencies;
+                query.Bind(1,p.identity.id);
+                const bool match=query.Step()&&query.Text(0)==name;
+                query.Reset();
+                RequireSeed(match,"Uncorroborated ArenaNet resource identity");
+                out.proofs.push_back(std::move(p));
+            }catch(const Database::Error&){throw;}
+            catch(const std::exception&){++out.rejected;}
+        }
+        tx.Commit();
+    }
+    RequireStandaloneSeedFile(catalog);
+    checkDigest();
+    return out;
+}
+Json ApplyReviewedCosts(Database::Connection& db,const ReviewedCostBatch& batch,int64_t stamp,const SeedCancellation& cancel){
+    using I=WikiReference::ScopeIdentity;
+    std::map<std::string,std::set<I>> all;
+    std::map<decltype(std::declval<ReviewedCostProof>().Context()),std::set<I>> contextual;
+    for(const auto& p:batch.proofs){
+        all[p.reference].insert(p.identity);
+        if(p.contextual)contextual[p.Context()].insert(p.identity);
+    }
+    size_t mapped=0,rejected=batch.rejected,unmatched=0;
+    // Admit exact offer proof first; a same-age global proof may fill
+    // other rows but must not overwrite independently qualified context.
+    for(bool contextualPass:{true,false})for(const auto& p:batch.proofs){
+        if(p.contextual!=contextualPass)continue;
+        cancel.Checkpoint();
+        // Contradictory evidence cannot establish a global token identity.
+        // Independent, unambiguous offer evidence can still survive.
+        if((!p.contextual&&all[p.reference].size()!=1)||
+            (p.contextual&&contextual[p.Context()].size()!=1)){++rejected;continue;}
+        if(!p.contextual){
+            const auto n=WikiReference::AssociateCostToken(db,p.reference,p.identity,stamp,p.source);
+            mapped+=n;if(!n)++unmatched;
+            continue;
+        }
+        auto rows=WikiReference::ByCostReference(db,p.reference);
+        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& r){
+            return r.subject.page!=p.vendor||r.object.page!=p.item||
+                std::none_of(r.costs.begin(),r.costs.end(),[&](const auto& c){
+                    return c.reference==p.reference&&c.sourceKey==p.offer&&c.amount==p.amount;
+                });
+        }),rows.end());
+        if(rows.size()!=1){++unmatched;continue;}
+        if(WikiReference::AssociateCost(db,rows.front().rowId,p.reference,p.identity,stamp,p.source))++mapped;
+        else ++unmatched;
+    }
+    return {{"state",mapped?"partial":"unavailable"},{"observed",mapped},{"rejected",rejected},
+        {"unmatched",unmatched},{"catalog_sha256",batch.digest},{"observed_at",stamp}};
+}
+
 struct Acquisition {
     Json evidence=Json::object();
     std::array<uint64_t,std::size(Smw)> next{};
@@ -254,14 +374,24 @@ struct Acquisition {
         }
     }
 
-    void Replay(Database::Connection& db,const Json& records,const SeedCancellation& cancel){
-        RequireSeed(records.is_array()&&records.size()<=7,"Invalid Wiki replay observation count");
+    void Replay(Database::Connection& db,const Json& records,const SeedCancellation& cancel,const fs::path& catalog){
+        RequireSeed(records.is_array()&&records.size()<=7+(catalog.empty()?0u:1u),"Invalid Wiki replay observation count");
+        const Json* identityResponse=nullptr;
+        int64_t identityStamp=0;
+        bool repeatedIdentity=false;
+        size_t sourceRecords=0;
         for(const auto& record:records){
             cancel.Checkpoint();
             const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
             RequireSeed(stamp>0&&stamp<=WikiSeed::Now()+300,"Invalid Wiki observation timestamp");
             const auto key=record.at("scope").get<std::string>();
             const auto& response=record.at("response");
+            if(key=="cost-identities"){
+                if(identityResponse)repeatedIdentity=true;
+                else {identityResponse=&response;identityStamp=stamp;}
+                continue;
+            }
+            RequireSeed(++sourceRecords<=7,"Invalid Wiki source observation count");
             const auto scope=std::find_if(std::begin(Smw),std::end(Smw),[&](const auto& x){return key==x.key;});
             RequireSeed(key=="revisions"||(scope!=std::end(Smw)&&record.at("offset").is_number_unsigned()),
                 "Unknown Wiki replay scope or offset");
@@ -283,6 +413,18 @@ struct Acquisition {
                 exhausted[index]=true;
                 std::cerr<<"Wiki replay scope rejected: "<<key<<" ("<<error.what()<<")\n";
             }
+        }
+        if(identityResponse){
+            std::optional<ReviewedCostBatch> reviewed;
+            try{
+                RequireSeed(!repeatedIdentity&&!identityResponse->is_null(),"Unavailable reviewed cost evidence");
+                reviewed=ReadReviewedCosts(*identityResponse,catalog,cancel);
+            }catch(const std::exception& error){
+                cancel.Checkpoint();
+                evidence["cost_identities"]={{"state","unavailable"},{"observed",0}};
+                std::cerr<<"Reviewed Wiki cost evidence unavailable: "<<error.what()<<"\n";
+            }
+            if(reviewed)evidence["cost_identities"]=ApplyReviewedCosts(db,*reviewed,identityStamp,cancel);
         }
     }
 };
@@ -416,7 +558,7 @@ bool LogicalChange(const fs::path& candidate,const fs::path& baseline,const Seed
     return false;
 }
 int Generate(const fs::path& output,const fs::path& baseline,const fs::path& replay,bool pilot,
-        bool diagnostics,const SeedCancellation& cancel,bool scheduled=false){
+        bool diagnostics,const SeedCancellation& cancel,bool scheduled=false,const fs::path& catalog={}){
     SeedDifferenceReport report(Wiki);
     Json observations=Json::object();
     auto create=[&](const fs::path& dir){
@@ -435,7 +577,7 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
                 std::ifstream input(replay,std::ios::binary);
                 RequireSeed(bool(input.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&
                     input.peek()==std::char_traits<char>::eof(),"Cannot read Wiki replay");
-                acquisition.Replay(db,Untrusted::Parse(bytes,{limit,3500000,Untrusted::Wiki.stringBytes,50}),cancel);
+                acquisition.Replay(db,Untrusted::Parse(bytes,{limit,3500000,Untrusted::Wiki.stringBytes,50}),cancel,catalog);
             }
             observations=std::move(acquisition.evidence);
         }
@@ -534,12 +676,17 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
         }
         bool differences=argc>2&&std::string_view(argv[argc-1])=="--difference-report";
         if(differences)--argc;
+        fs::path catalog;
+        if(argc>=6&&std::string_view(argv[argc-2])=="--identity-catalog"){
+            catalog=fs::u8path(argv[argc-1]);argc-=2;
+        }
         if(argc==4&&std::string_view(argv[1])=="--replay")
-            return Generate(argv[3],{},argv[2],false,differences,cancel);
+            return Generate(argv[3],{},argv[2],false,differences,cancel,false,catalog);
         if(argc==5&&std::string_view(argv[1])=="--refresh-replay")
-            return Generate(argv[4],argv[2],argv[3],false,differences,cancel);
+            return Generate(argv[4],argv[2],argv[3],false,differences,cancel,false,catalog);
         if(argc==5&&std::string_view(argv[1])=="--scheduled-refresh")
-            return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true);
+            return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
+        RequireSeed(catalog.empty(),"Identity catalog requires an explicit replay");
 #ifdef AE_SEED_LIVE_HTTP
         if(argc==3&&std::string_view(argv[1])=="--approved-pilot")
             return Generate(argv[2],{},{},true,differences,cancel);
@@ -547,7 +694,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[3],argv[2],{},true,differences,cancel);
 #endif
         throw std::runtime_error("Expected --replay INPUT OUTPUT, --refresh-replay BASELINE INPUT OUTPUT, "
-            "--verify DATABASE MANIFEST, --measure-import DATABASE TARGET, or HTTP-only --approved-pilot OUTPUT");
+            "optional replay --identity-catalog DATABASE, --verify DATABASE MANIFEST, "
+            "--measure-import DATABASE TARGET, or HTTP-only --approved-pilot OUTPUT");
     }catch(const std::exception& e){
         std::cerr<<"Wiki seed: "<<e.what()<<"\n";
         return 1;
