@@ -323,6 +323,29 @@ int main(int argc,char** argv){
         Save(input,partitionRecords);
         Check(Run({"test","--verify-vendor-partition-pilot",input.string()})==1,"Wrong partition offset rejected");
 
+        // Actual partition replay shares the canonical typed parser,
+        // admits disjoint B/S groups and reports raw union coverage.
+        auto fullPartitionRecord=[&](char letter,const Json& response){
+            auto r=bulkRecord("vendor-partition-page",(std::string("~")+letter+"*").c_str(),0,older,response);
+            r["prefixes"]=Json::array({std::string(1,letter)});return r;
+        };
+        auto fullPartitions=Json::array({fullPartitionRecord('B',partitionResponse('B')),
+            fullPartitionRecord('S',partitionResponse('S'))});
+        Save(input,fullPartitions);
+        Check(!Run({"test","--replay",input.string(),(root/"partitioned-capture").string()}),
+            "Actual partition replay");
+        // Plan's fixed groups cannot overlap even across group boundaries.
+        WikiSeedHost::VendorPrefixGroup seenPrefixes;
+        for(const auto& group:WikiSeedHost::VendorPartitionPlan()){
+            WikiSeedHost::ValidateVendorPrefixGroup(group);
+            for(const auto& prefix:group){
+                for(const auto& prior:seenPrefixes)
+                    Check(!WikiSeedHost::VendorPrefixStarts(prefix,prior)&&
+                        !WikiSeedHost::VendorPrefixStarts(prior,prefix),"Partition plan overlap");
+                seenPrefixes.push_back(prefix);
+            }
+        }
+
         // Actual retained pilot wire, no pre-mapped identity record.
         const auto automatic=root/"automatic-costs";
         replay(payload,older);

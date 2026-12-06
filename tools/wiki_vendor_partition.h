@@ -1,6 +1,6 @@
 #pragma once
-// Host-only vendor prefix groups. The live source must separately qualify
-// each predicate form; a valid local group is not evidence of source coverage.
+// Host-only vendor prefix groups. Validate every actual source page;
+// a syntactically valid group is not evidence of source coverage.
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -38,6 +38,20 @@ inline std::string VendorPartitionPredicate(const VendorPrefixGroup& group){
         result+="~"+group[i]+"*";
     }
     return result+"]]";
+}
+// Deliberately favor new alphabetic coverage before the A-heavy retained
+// global capture. These estimates are not a completeness contract.
+inline const std::vector<VendorPrefixGroup>& VendorPartitionPlan(){
+    static const std::vector<VendorPrefixGroup> plan={
+        {"B"},{"S"},{"C"},{"M"},{"T"},{"R"},{"D"},{"E"},{"F"},{"G"},
+        {"H"},{"I"},{"K"},{"L"},{"N"},{"O"},{"P"},{"W"},
+        {"J","Q","U","V"},{"X","Y","Z"},
+        {"0","1","2","3","4","5","6","7","8","9"},{"\""},
+        {"Ar"},{"Ap"},{"Al","An"},{"Ag","Ac"},{"Ab","Ad","Ae","Af"},
+        {"Aa","Ah","Ai","Aj","Ak"},{"Am","Ao","Aq"},{"As","At","Au","Av"},
+        {"Aw","Ax","Ay","Az"}
+    };
+    return plan;
 }
 inline bool MatchesVendorPrefixGroup(std::string_view name,const VendorPrefixGroup& group){
     return std::any_of(group.begin(),group.end(),[&](const auto& prefix){return VendorPrefixStarts(name,prefix);});

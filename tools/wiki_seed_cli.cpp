@@ -381,6 +381,35 @@ std::optional<uint64_t> ValidatePartitionPage(const Json& root,char prefix,uint6
         std::set<std::string>& keys){
     return ValidatePartitionPage(root,VendorPrefixGroup{std::string(1,prefix)},offset,keys);
 }
+// Actual acquisition uses one bounded plan and the canonical page validator.
+// A capped group remains explicitly incomplete; later groups may still help.
+constexpr size_t PartitionCaptureRequests=399,PartitionGroupPages=80;
+struct PartitionTraversal {
+    size_t group=0,pages=0,requests=0,capped=0;
+    uint64_t offset=0;
+    std::set<std::string> keys;
+    bool Done() const{return group>=VendorPartitionPlan().size()||requests>=PartitionCaptureRequests;}
+    const VendorPrefixGroup& Group() const{return VendorPartitionPlan().at(group);}
+    std::string Query() const{return PartitionVendorQuery(Group(),offset);}
+    std::optional<uint64_t> Admit(const Json& record,const Json& root){
+        RequireSeed(!Done()&&record.at("scope")=="vendor-partition-page"&&
+            record.at("prefixes")==Json(Group())&&record.at("offset")==offset&&
+            record.at("request_query")==Query(),"Unapproved partition query or continuation");
+        const auto next=ValidatePartitionPage(root,Group(),offset,keys);
+        ++requests;++pages;
+        if(!next||pages==PartitionGroupPages){
+            if(next)++capped;
+            ++group;pages=0;offset=0;
+        }else offset=*next;
+        return next;
+    }
+    Json Metrics() const{
+        return {{"partition_pages",requests},{"partition_unique_keys",keys.size()},
+            {"groups_finished_or_capped",group},{"groups_capped",capped},
+            {"groups_total",VendorPartitionPlan().size()},{"next_group",group},
+            {"next_offset",offset},{"plan_traversed",group==VendorPartitionPlan().size()}};
+    }
+};
 constexpr char PartitionPilotPrefixes[]="ABS";
 constexpr size_t PartitionPilotPages=2,PartitionPilotRequests=6;
 // Validate raw pilot evidence offline using the same admission contract.
@@ -423,6 +452,7 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
     std::set<std::string> conflicts,globalKeys;
     Json first,lastGlobal,report={{"state","unavailable"},{"observed",0},{"pages",Json::array()}};
     std::optional<uint64_t> next;
+    PartitionTraversal partitions;
     size_t repeated=0,rejected=0,overlap=0,rawRows=0;
     bool traversal=false,stable=false,repeatObserved=false;
     for(const auto& [index,entry]:records){
@@ -435,10 +465,13 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
             RequireSeed(record.at("offset").is_number_unsigned(),"Invalid bulk offset");
             const auto offset=record.at("offset").get<uint64_t>();
             const auto ceiling=resumed?ExpandedPages:ExpansionPages;
-            RequireSeed((index==5?resumed&&next&&*next==50*ExpansionPages&&offset==50*(ExpansionPages-1):
+            if(index!=6)RequireSeed((index==5?resumed&&next&&*next==50*ExpansionPages&&offset==50*(ExpansionPages-1):
                 index==1?next&&offset==*next:offset==0)&&
                 offset<=(expansion?50*(ceiling-1):50)&&
                 record.at("request_query")==BulkVendorQuery(index,offset),"Unapproved bulk query or continuation");
+            else RequireSeed(!partitions.Done()&&record.at("prefixes")==Json(partitions.Group())&&
+                offset==partitions.offset&&record.at("request_query")==partitions.Query(),
+                "Unapproved vendor partition query");
             page["offset"]=offset;
             if(record.at("response").is_null()){report["pages"].push_back(page);if(expansion)break;continue;}
             const auto& body=record.at("response").get_ref<const std::string&>();
@@ -447,7 +480,8 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
             page["sha256"]=record.at("source_sha256");
             page["observed_at"]=stamp;
             const auto root=Untrusted::Parse(body,Untrusted::Wiki);
-            const auto continuation=BulkContinuation(root,offset);
+            const auto continuation=index==6?partitions.Admit(record,root):BulkContinuation(root,offset);
+            if(index==6)page["prefixes"]=record.at("prefixes");
             const auto& query=root.at("query");
             const auto& print=query.at("printrequests");
             const auto& rows=query.at("results");
@@ -535,6 +569,13 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
         report["unique_global_keys"]=globalKeys.size();
         report["page_ceiling"]=resumed?ExpandedPages:ExpansionPages;
         report["request_ceiling"]=resumed?ExpansionRequests+ResumeRequests:ExpansionRequests;
+    }
+    if(partitions.requests){
+        auto combined=globalKeys;
+        combined.insert(partitions.keys.begin(),partitions.keys.end());
+        report["partition_capture"]=partitions.Metrics();
+        report["partition_capture"]["combined_unique_raw_keys"]=combined.size();
+        report["partition_capture"]["overlap_with_global"]=globalKeys.size()+partitions.keys.size()-combined.size();
     }
     // Numeric source candidates are not active joins until independently
     // corroborated against a verified local split-owner ArenaNet catalogue.
@@ -814,16 +855,20 @@ struct Acquisition {
     }
     void Replay(Database::Connection& db,const Json& records,const SeedCancellation& cancel,const fs::path& catalog){
         RequireSeed(records.is_array(),"Invalid Wiki replay observations");
-        const bool expansion=std::any_of(records.begin(),records.end(),[](const auto& record){
+        const bool partitioned=std::any_of(records.begin(),records.end(),[](const auto& record){
+            return record.is_object()&&record.value("scope",std::string{})=="vendor-partition-page";
+        });
+        const bool expansion=partitioned||std::any_of(records.begin(),records.end(),[](const auto& record){
             return record.is_object()&&record.value("scope",std::string{})=="vendor-expansion-page";
         });
         if(expansion){
             const bool resumed=std::any_of(records.begin(),records.end(),[](const auto& record){
                 return record.is_object()&&record.value("scope",std::string{})=="vendor-expansion-boundary";
             });
-            RequireSeed(records.size()<=(resumed?ExpandedPages+3:ExpansionRequests+1),"Invalid expanded vendor observation count");
+            RequireSeed(records.size()<=(partitioned?ExpansionRequests+3+PartitionCaptureRequests:
+                resumed?ExpandedPages+3:ExpansionRequests+1),"Invalid expanded vendor observation count");
             BulkRecords bulk;
-            size_t pages=0;
+            size_t pages=0,partitionPages=0;
             bool repeated=false,boundary=false;
             const Json* revisions=nullptr;
             for(const auto& record:records){
@@ -835,20 +880,25 @@ struct Acquisition {
                     RequireSeed(!revisions,"Repeated expanded vendor reference batch");
                     revisions=&record;
                 }else if(key=="vendor-expansion-page"){
-                    RequireSeed(!repeated&&pages<ExpansionPages,"Expanded vendor page ceiling or order");
+                    RequireSeed(!partitionPages&&!repeated&&pages<ExpansionPages,"Expanded vendor page ceiling or order");
                     bulk.emplace_back(pages++?1:0,&record);
                 }else if(key=="vendor-expansion-boundary"){
-                    RequireSeed(resumed&&!boundary&&!repeated&&pages==ExpansionPages,"Invalid resumed vendor boundary");
+                    RequireSeed(!partitionPages&&resumed&&!boundary&&!repeated&&pages==ExpansionPages,"Invalid resumed vendor boundary");
                     boundary=true;bulk.emplace_back(5,&record);
                 }else if(key=="vendor-expansion-resumed-page"){
-                    RequireSeed(boundary&&!repeated&&pages<ExpandedPages,"Invalid resumed vendor page order or ceiling");
+                    RequireSeed(!partitionPages&&boundary&&!repeated&&pages<(partitioned?ExpansionPages+1:ExpandedPages),
+                        "Invalid resumed vendor page order or ceiling");
                     ++pages;bulk.emplace_back(1,&record);
                 }else if(key=="vendor-expansion-repeat"){
-                    RequireSeed(pages&&!repeated,"Invalid expanded vendor repeat");
+                    RequireSeed(!partitionPages&&pages&&!repeated,"Invalid expanded vendor repeat");
                     repeated=true;bulk.emplace_back(2,&record);
+                }else if(key=="vendor-partition-page"){
+                    RequireSeed((!pages||repeated)&&++partitionPages<=PartitionCaptureRequests,
+                        "Invalid partitioned vendor order or ceiling");
+                    bulk.emplace_back(6,&record);
                 }else throw std::runtime_error("Unexpected scope in expanded vendor replay");
             }
-            RequireSeed(pages>0,"Missing expanded vendor pages");
+            RequireSeed(pages>0||partitionPages>0,"Missing expanded vendor pages");
             if(revisions&&!revisions->at("response").is_null()){
                 const auto body=revisions->at("response").dump();
                 RequireSeed(body.size()<=2*1024*1024,"Wiki replay page too large");
@@ -1096,6 +1146,92 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
     std::cout<<metrics.dump()<<"\n";
     return newPages==0?3:0;
 }
+int CaptureVendorPartitions(const fs::path& prefix,const fs::path& output,const SeedCancellation& cancel){
+    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Partition capture output exists");
+    RequireSeed(RegularSeedFile(prefix,InitialReplayBytes),"Invalid retained capture");
+    std::string bytes(static_cast<size_t>(fs::file_size(prefix)),'\0');
+    std::ifstream input(prefix,std::ios::binary);
+    RequireSeed(bool(input.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&
+        input.peek()==std::char_traits<char>::eof()&&
+        Digest(bytes)=="b8bb7a83ed0c03ea075083656cdf6b4517f77b4b81b20b33260282ab908a0c44",
+        "Retained capture checksum mismatch");
+    auto records=Untrusted::Parse(bytes,{InitialReplayBytes,3500000,Untrusted::Wiki.stringBytes,50});
+    RequireSeed(records.is_array()&&records.size()==103,"Invalid retained capture count");
+    std::set<std::string> globalKeys;
+    for(const auto& r:records){
+        cancel.Checkpoint();
+        const auto& body=r.at("response").get_ref<const std::string&>();
+        RequireSeed(body.size()<=PageBytes&&Digest(body)==r.at("source_sha256"),"Retained capture body mismatch");
+        const auto root=Untrusted::Parse(body,Untrusted::Wiki);
+        BulkContinuation(root,r.at("offset").get<uint64_t>());
+        if(r.at("scope")=="vendor-expansion-page"||r.at("scope")=="vendor-expansion-resumed-page")
+            for(const auto& row:root.at("query").at("results").items())
+                RequireSeed(globalKeys.insert(row.key()).second,"Retained capture overlapping keys");
+    }
+    RequireSeed(globalKeys.size()==5050,"Invalid retained capture key count");
+    size_t serialized=bytes.size()+1,attempted=0;
+    PartitionTraversal traversal;
+    PilotHttp http(cancel,PartitionCaptureRequests);
+    http.AuthenticateFromEnvironment(true);
+    Json failed;
+    std::string reason="plan_traversed";
+    while(!traversal.Done()){
+        cancel.Checkpoint();
+        const auto query=traversal.Query();
+        const auto group=traversal.Group();
+        const auto offset=traversal.offset;
+        auto response=http("action=ask&format=json&query="+WikiReference::PercentEncode(query));
+        ++attempted;
+        Json attempt={{"prefixes",group},{"offset",offset},{"http_status",response.status},
+            {"milliseconds",response.milliseconds},{"bytes",response.body.size()}};
+        if(response.stop||response.status!=200){reason="transport_or_http";attempt["state"]=reason;failed=attempt;}
+        else{
+            try{
+                const auto root=Untrusted::Parse(response.body,Untrusted::Wiki);
+                Json record={{"scope","vendor-partition-page"},{"prefixes",group},{"offset",offset},
+                    {"observed_at",response.observed},{"request_query",query},
+                    {"source_sha256",Digest(response.body)},{"response",std::move(response.body)}};
+                const auto recordBytes=record.dump().size()+1;
+                if(serialized+recordBytes>ReplayBytes){
+                    reason="replay_byte_ceiling";attempt["state"]=reason;failed=attempt;
+                }else{
+                    const auto before=traversal.keys.size();
+                    const auto capped=traversal.capped;
+                    const auto next=traversal.Admit(record,root);
+                    attempt["state"]="accepted";attempt["rows"]=traversal.keys.size()-before;
+                    attempt["continuation"]=next.value_or(0);
+                    attempt["group_capped"]=traversal.capped!=capped;
+                    serialized+=recordBytes;records.push_back(std::move(record));
+                }
+            }catch(const std::exception&){
+                cancel.Checkpoint();reason="source_contract_rejected";attempt["state"]=reason;failed=attempt;
+            }
+        }
+        std::cerr<<"Wiki partition capture "<<attempt.dump()<<"\n";
+        if(!failed.is_null())break;
+    }
+    if(failed.is_null()&&traversal.group<VendorPartitionPlan().size())reason="request_ceiling";
+    auto metrics=traversal.Metrics();
+    const auto oldCount=globalKeys.size();
+    globalKeys.insert(traversal.keys.begin(),traversal.keys.end());
+    metrics["retained_global_keys"]=oldCount;metrics["combined_unique_raw_keys"]=globalKeys.size();
+    metrics["new_unique_keys"]=globalKeys.size()-oldCount;metrics["requests"]=attempted;
+    metrics["auth_requests"]=http.AuthRequests();metrics["request_ceiling"]=PartitionCaptureRequests;
+    metrics["stop_reason"]=reason;metrics["failed_page"]=failed;
+    StageSeedOutputIfChanged(output,[&](const auto& stage){
+        const auto body=records.dump();
+        auto write=[&](const char* name,const std::string& content){
+            std::ofstream out(stage/name,std::ios::binary);out<<content;out.close();
+            RequireSeed(bool(out),"Cannot write partition capture evidence");
+        };
+        write("observations.json",body);
+        write("observations.json.sha256",Digest(body)+"  observations.json\n");
+        write("capture.json",metrics.dump(2));
+        return true;
+    },cancel);
+    std::cout<<metrics.dump()<<"\n";
+    return traversal.requests?0:3;
+}
 int CapturePartitionPilot(const fs::path& output,const SeedCancellation& cancel){
     RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Partition pilot output exists");
     PilotHttp http(cancel,PartitionPilotRequests);
@@ -1322,8 +1458,9 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
                 auto records=Untrusted::Parse(bytes,{limit,3500000,Untrusted::Wiki.stringBytes,50});
                 if(bytes.size()>InitialReplayBytes)
                     RequireSeed(records.is_array()&&std::any_of(records.begin(),records.end(),[](const auto& r){
-                        return r.is_object()&&r.value("scope",std::string{})=="vendor-expansion-boundary";
-                    }),"Large replay requires resumed vendor evidence");
+                        return r.is_object()&&(r.value("scope",std::string{})=="vendor-expansion-boundary"||
+                            r.value("scope",std::string{})=="vendor-partition-page");
+                    }),"Large replay requires expanded vendor evidence");
                 acquisition.Replay(db,records,cancel,catalog);
             }
             observations=std::move(acquisition.evidence);
@@ -1445,6 +1582,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
 
 #ifdef AE_SEED_LIVE_HTTP
+        if(argc==4&&std::string_view(argv[1])=="--capture-vendor-partitions"&&!differences&&catalog.empty())
+            return CaptureVendorPartitions(argv[2],argv[3],cancel);
         if(argc==3&&std::string_view(argv[1])=="--capture-vendor-partition-pilot"&&!differences&&catalog.empty())
             return CapturePartitionPilot(argv[2],cancel);
         if(argc==3&&std::string_view(argv[1])=="--capture-vendor-expansion"&&!differences&&catalog.empty())

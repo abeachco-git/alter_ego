@@ -136,6 +136,64 @@ jobs:
             build/wiki-pilot.diagnostics/report.json
           if-no-files-found: error
 
+  vendor-partitions:
+    # Actual owner-approved collection, not another source pilot.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-collect-partitions]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test authenticated native collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Collect partitioned vendor offers
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/partition-logs
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16005531267/zip" -o build/prior-expansion.zip
+          echo '6937efc60a6a02393eeecea6137872f887fee952a235f05e5bf9649d679a0c0d  build/prior-expansion.zip' | sha256sum -c -
+          unzip -p build/prior-expansion.zip vendor-expansion/observations.json > build/prior-observations.json
+          echo 'b8bb7a83ed0c03ea075083656cdf6b4517f77b4b81b20b33260282ab908a0c44  build/prior-observations.json' | sha256sum -c -
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-vendor-partitions build/prior-observations.json build/vendor-partitions 2>&1 | tee build/partition-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::No new accepted partition pages; prior evidence preserved."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/vendor-partitions && sha256sum -c observations.json.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-partition-capture
+          path: |
+            build/vendor-partitions/
+            build/partition-logs/
+          retention-days: 14
+          if-no-files-found: error
+
   vendor-partition-pilot:
     if: >-
       github.ref == 'refs/heads/experiment/composable-loadouts' &&
