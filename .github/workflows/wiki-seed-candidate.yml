@@ -1,0 +1,187 @@
+name: Wiki Reference seed verification
+on:
+  push:
+    branches: [main, experiment/composable-loadouts]
+  workflow_dispatch:
+    inputs:
+      approved_pilot:
+        description: 'Run the explicitly approved C3 pilot on the experimental branch'
+        type: boolean
+        default: false
+  schedule:
+    # GitHub cron does not support a rolling 30-day interval. Check the
+    # independently verified baseline's age every day.
+    - cron: '46 11 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  offline:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Wiki graph transport headers
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+      - name: Verify actual offline and HTTP compiler/configure closures
+        run: python3 tools/classify_seed_dependencies.py --seed-source wiki --verify-seed-graph
+      - name: Configure and test the offline generator
+        run: |
+          cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-offline -j 2
+          ctest --test-dir build/wiki-offline --output-on-failure
+      - name: Package and independently verify the replay candidate
+        run: |
+          build/wiki-offline/ae_wiki_seed_regression build/wiki-fixture
+          python3 tools/seed_archive.py pack build/wiki-fixture/public_wiki.db build/wiki-fixture/wiki-reference.zip --database-name public_wiki.db
+          mkdir build/wiki-reopen
+          unzip -q build/wiki-fixture/wiki-reference.zip -d build/wiki-reopen
+          (cd build/wiki-reopen && sha256sum -c public_wiki.db.sha256)
+          build/wiki-offline/ae_wiki_seed --verify build/wiki-reopen/public_wiki.db build/wiki-fixture/manifest.json
+          build/wiki-offline/ae_wiki_seed --measure-import build/wiki-reopen/public_wiki.db build/wiki-imported.db
+      - name: Verify offline fallback equivalence with a relationship-only seed
+        run: |
+          python3 tools/wiki_resources.py --generate build/wiki-fallback
+          python3 tools/wiki_resources.py --qualified-seed build/wiki-reopen/public_wiki.db build/wiki-fixture/manifest.json build/wiki-offline/ae_wiki_seed --generate build/wiki-projected
+          diff -r build/wiki-fallback build/wiki-projected
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-replay-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/wiki-fixture/wiki-reference.zip
+            build/wiki-fixture/manifest.json
+          if-no-files-found: error
+
+  pilot:
+    # The push marker permits the expressly authorized pilot on the new
+    # experimental workflow before it exists on the default branch. A rerun
+    # of that Actions run must not repeat the approved acquisition.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && inputs.approved_pilot) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[wiki-c3-approved-pilot]')))
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: alter-ego-wiki-c3-pilot
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test approved bounded acquisition
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Run approved pilot and measure the result
+        shell: bash
+        run: |
+          mkdir -p build/pilot-evidence
+          set +e
+          build/wiki-http/ae_wiki_seed --approved-pilot build/wiki-pilot --difference-report 2>&1 | tee build/pilot-evidence/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [ "$result" -ne 0 ]; then
+            echo "::warning::The approved Wiki pilot did not produce a qualified candidate. See the transport evidence."
+            exit 0
+          fi
+          python3 tools/seed_archive.py pack build/wiki-pilot/public_wiki.db build/pilot-evidence/wiki-reference.zip --database-name public_wiki.db
+          cp build/wiki-pilot/manifest.json build/pilot-evidence/manifest.json
+          mkdir build/wiki-pilot-reopen
+          unzip -q build/pilot-evidence/wiki-reference.zip -d build/wiki-pilot-reopen
+          (cd build/wiki-pilot-reopen && sha256sum -c public_wiki.db.sha256)
+          build/wiki-http/ae_wiki_seed --verify build/wiki-pilot-reopen/public_wiki.db build/pilot-evidence/manifest.json
+          build/wiki-http/ae_wiki_seed --measure-import build/wiki-pilot-reopen/public_wiki.db build/wiki-pilot-imported.db | tee build/pilot-evidence/import.log
+          wc -c build/wiki-pilot/public_wiki.db build/pilot-evidence/wiki-reference.zip | tee build/pilot-evidence/sizes.log
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-pilot-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/pilot-evidence/
+            build/wiki-pilot.diagnostics/report.json
+          if-no-files-found: error
+
+  scheduled:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: alter-ego-wiki-reference-generation
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the qualified 30-day generation gate
+        id: due
+        env:
+          BASELINE_RUN: ${{ vars.AE_WIKI_VERIFIED_BASELINE_RUN }}
+          REPLAY_RUN: ${{ vars.AE_WIKI_APPROVED_REPLAY_RUN }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ ! "$BASELINE_RUN" =~ ^[0-9]+$ || ! "$REPLAY_RUN" =~ ^[0-9]+$ ]]; then
+            echo "Wiki generation is gated on an independently verified baseline and separately approved source evidence."
+            exit 0
+          fi
+          stamp=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASELINE_RUN" --jq 'select(.conclusion == "success") | .run_started_at')
+          if [ -z "$stamp" ]; then
+            echo "::error::Wiki baseline run is unavailable or did not succeed."
+            exit 1
+          fi
+          if [ "$(( $(date -u +%s) - $(date -ud "$stamp" +%s) ))" -ge 2592000 ]; then
+            echo "due=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v8
+        if: steps.due.outputs.due == 'true'
+        with:
+          name: Wiki-Reference-verified-baseline
+          run-id: ${{ vars.AE_WIKI_VERIFIED_BASELINE_RUN }}
+          github-token: ${{ github.token }}
+          path: build/approved-baseline
+      - uses: actions/download-artifact@v8
+        if: steps.due.outputs.due == 'true'
+        with:
+          name: Wiki-Reference-approved-replay
+          run-id: ${{ vars.AE_WIKI_APPROVED_REPLAY_RUN }}
+          github-token: ${{ github.token }}
+          path: build/approved-replay
+      - name: Build and generate from qualified staged evidence
+        if: steps.due.outputs.due == 'true'
+        shell: bash
+        run: |
+          cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-offline -j 2
+          ctest --test-dir build/wiki-offline --output-on-failure
+          set +e
+          build/wiki-offline/ae_wiki_seed --refresh-replay build/approved-baseline build/approved-replay/observations.json build/wiki-scheduled --difference-report
+          result=$?
+          set -e
+          if [ "$result" -eq 3 ]; then
+            echo 'Prior verified Wiki generation retained.'
+            exit 0
+          fi
+          test "$result" -eq 0
+          python3 tools/seed_archive.py pack build/wiki-scheduled/public_wiki.db build/wiki-scheduled/wiki-reference.zip --database-name public_wiki.db
+          python3 tools/seed_archive.py verify build/wiki-scheduled/wiki-reference.zip --database-name public_wiki.db
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.due.outputs.due == 'true'
+        with:
+          name: Wiki-Reference-scheduled-candidate
+          path: |
+            build/wiki-scheduled/wiki-reference.zip
+            build/wiki-scheduled/manifest.json
+            build/wiki-scheduled.diagnostics/report.json
+          if-no-files-found: error

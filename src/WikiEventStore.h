@@ -38,7 +38,7 @@ void Validate(const Timers& timers);
 void ValidateSnapshot(const Snapshot& value,int64_t maximumStamp);
 PhaseEvidence BaselineEvidence(const PhaseIdentity& phase,int64_t stamp,
                                const std::string& link={});
-Snapshot Select(const Snapshot& baseline,const Snapshot& cached);
+Snapshot Select(const Snapshot& baseline,const Snapshot& cached,bool preferCachedOnTie=true);
 Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t stamp);
 Snapshot ReadStored(Database::Connection& db,int64_t now);
 // Caller owns the transaction and the Wiki cache owner.
@@ -46,6 +46,15 @@ void StoreSnapshot(Database::Connection& db,const Snapshot& value,int64_t now);
 // Unclassified observations remain source-qualified discovery, never timers in UI.
 // Caller owns the same Wiki write transaction as the classified snapshot.
 void StoreDiscovery(Database::Connection& db,const EventProjection&,int64_t stamp);
+struct DiscoveryEvidence {
+    EventObservation fact;
+    int64_t observed=0,categoryAt=0,scheduleAt=0,destinationAt=0;
+    std::optional<int64_t> revision,scheduleRevision,destinationRevision;
+};
+std::vector<DiscoveryEvidence> ReadDiscovery(Database::Connection&,int64_t maximumStamp);
+void MergeDiscovery(Database::Connection&,const std::vector<DiscoveryEvidence>&);
+Snapshot CompleteSnapshot(const EventProjection&,int64_t stamp);
+void ApplyDiscovery(Snapshot&,const std::vector<DiscoveryEvidence>&);
 // Local geography is independent source evidence; does not advance Wiki age.
 bool QualifyLocations(Database::Connection& db,Snapshot& value);
 }

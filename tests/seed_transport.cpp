@@ -1,5 +1,8 @@
 #include "ScratchDirectory.h"
 #include "../src/PublicSeedStage.h"
+#include "../src/WikiSeedStartup.h"
+#include "../src/WikiReferenceStore.h"
+#include "WikiReferenceFixtures.h"
 #include "../src/BackupZip.h"
 #include "../src/SettingsStore.h"
 #include <cassert>
@@ -153,6 +156,49 @@ int case_seed_transport(int,char**){
     S::Stage::StageFile(home,seed,false);
     assert(S::Stage::Consume(home)==S::InstallResult::Installed);
     assert(Read(home/"public-seed"/"public_anet.db.rejected-0")=="preserved");
+    // Startup processes the Wiki seed independently of an ArenaNet pointer.
+    const auto wikiSeed=root/"wiki.db",wikiHome=root/"wiki-home";
+    using W=AlterEgo::Cache::WikiCacheConnection;
+    namespace WS=AlterEgo::WikiSeed;
+    namespace WR=AlterEgo::WikiReference;
+    using F=AlterEgo::RefreshEngine::ScopeRole;
+    using Dataset=AlterEgo::RefreshEngine::ReferenceDataset;
+    constexpr int64_t wikiStamp=1770000000;
+    const auto scope=WR::Scope{Dataset::Vendors,F::SoldItem,"Chest of Raider's One-Handed Weapons"};
+    {
+        W payload(wikiSeed.u8string(),D::Connection::OpenMode::Create,D::Connection::JournalMode::Delete);
+        auto observation=WR::ParseSmw(WikiFixtures::VendorFixture,scope,wikiStamp);
+        assert(WR::Merge(payload,observation,wikiStamp,WR::Origin::Seed).merged==1);
+    }
+    const auto wikiPayload=Read(wikiSeed);
+    const auto wikiChecksum=S::Digest(wikiPayload)+" "+wikiName+"\n";
+    const auto namedZip=wikiHome/"public-seed"/"wiki-reference.zip";
+    S::Stage::StageFile(wikiHome,seed,false);
+    const auto anetPointer=Read(wikiHome/S::Stage::Pointer);
+    assert(B::WriteStored({{wikiName,wikiPayload},{wikiName+".sha256",wikiChecksum},{ "manifest.json","not portable"}},namedZip.u8string(),error));
+    assert(WS::Initialize(wikiHome,nullptr)==S::InstallResult::Rejected);
+    assert(!fs::exists(wikiHome/"cache"/wikiName)&&Read(wikiHome/S::Stage::Pointer)==anetPointer);
+    assert(B::WriteStored({{wikiName,wikiPayload},{wikiName+".sha256",wikiChecksum}},namedZip.u8string(),error));
+    S::Stage::StageOwnedFile(wikiHome,namedZip,true,S::Stage::WikiPolicy,
+        [](const auto& path,const auto& cancel){WS::Verify(path,cancel);},{});
+    assert(WS::Initialize(wikiHome,nullptr,stopped)==S::InstallResult::Rejected);
+    const auto wikiPending=wikiHome/S::Stage::WikiPolicy.pointer;
+    assert(fs::exists(wikiPending)&&Read(wikiHome/S::Stage::Pointer)==anetPointer);
+    assert(WS::Initialize(wikiHome,nullptr)==S::InstallResult::Installed);
+    assert(!fs::exists(wikiPending)&&Read(wikiHome/S::Stage::Pointer)==anetPointer);
+    {
+        W installed((wikiHome/"cache"/wikiName).u8string(),D::Connection::OpenMode::Existing);
+        assert(WR::ReadAge(installed,scope).qualified==wikiStamp&&WR::ReadAge(installed,scope).attempt==0);
+        WR::RecordAttempt(installed,scope,wikiStamp+100);
+    }
+    assert(WS::Initialize(wikiHome,nullptr)==S::InstallResult::Installed);
+    assert(!fs::exists(namedZip)&&Read(wikiHome/S::Stage::Pointer)==anetPointer);
+    {
+        W installed((wikiHome/"cache"/wikiName).u8string(),D::Connection::OpenMode::Existing);
+        assert(WR::ReadAge(installed,scope).attempt==wikiStamp+100);
+    }
+    assert(S::Stage::Consume(wikiHome)==S::InstallResult::Installed);
+    assert(!fs::exists(wikiHome/"public-seed"));
     // The same guarded empty-only removal used for retired Skinventory.
     const auto legacy=home/"Skinventory";
     fs::create_directories(legacy);

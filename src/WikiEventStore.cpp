@@ -82,19 +82,19 @@ PhaseEvidence BaselineEvidence(const PhaseIdentity& phase,int64_t stamp,const st
     if(auto id=DecodeLocation(link)){e.chatlink=link;e.location=id;e.destinationVerified=stamp;}
     return e;
 }
-Snapshot Select(const Snapshot& baseline,const Snapshot& cached){
+Snapshot Select(const Snapshot& baseline,const Snapshot& cached,bool preferCachedOnTie){
     auto out=baseline;
     out.attempt=std::max(baseline.attempt,cached.attempt);
     if(!cached.verified)return out;
     for(const auto& [label,e]:cached.evidence){
         const auto old=out.evidence.at(label);
         auto& selected=out.evidence.at(label);
-        if(e.verified>old.verified||(e.verified==old.verified&&
+        if(e.verified>old.verified||(preferCachedOnTie&&e.verified==old.verified&&
             (!cached.legacy||!e.embedded||cached.timers.at(label)!=out.timers.at(label)))){
             selected=e;out.timers[label]=cached.timers.at(label);
         }
         const auto& destination=e.destinationVerified>old.destinationVerified||
-            (e.destinationVerified==old.destinationVerified&&!e.destinationEmbedded)?e:old;
+            (preferCachedOnTie&&e.destinationVerified==old.destinationVerified&&!e.destinationEmbedded)?e:old;
         CopyDestination(selected,destination);
         if(e.chatlink==selected.chatlink&&e.geography&&
            (!selected.geography||e.geography->observedUs>selected.geography->observedUs))selected.geography=e.geography;
@@ -246,8 +246,7 @@ void StoreSnapshot(Database::Connection& db,const Snapshot& s,int64_t now){
     observation.Bind(1,s.observed);observation.Bind(2,s.complete?1:0);observation.Execute();
     PublicCatalog::Mark(db,Dataset,s.verified);
 }
-void StoreDiscovery(Database::Connection& db,const EventProjection& projection,int64_t stamp){
-    Require(stamp>0&&(!projection.revision||*projection.revision>0),"Invalid discovery observation");
+void MergeDiscovery(Database::Connection& db,const std::vector<DiscoveryEvidence>& observations){
     auto identity=db.Prepare("INSERT INTO wiki_event_discovery(source_group,segment,source_name,observed_at,revision) VALUES(?,?,?,?,?) ON CONFLICT(source_group,segment,source_name) DO UPDATE SET observed_at=excluded.observed_at,revision=excluded.revision WHERE excluded.observed_at>wiki_event_discovery.observed_at");
     auto category=db.Prepare("UPDATE wiki_event_discovery SET category=?,category_at=? WHERE source_group=? AND segment=? AND source_name=? AND category_at<?");
     auto scheduleAge=db.Prepare("SELECT schedule_at FROM wiki_event_discovery WHERE source_group=? AND segment=? AND source_name=?");
@@ -255,13 +254,14 @@ void StoreDiscovery(Database::Connection& db,const EventProjection& projection,i
     auto erase=db.Prepare("DELETE FROM wiki_event_discovery_start WHERE source_group=? AND segment=? AND source_name=?");
     auto start=db.Prepare("INSERT INTO wiki_event_discovery_start VALUES(?,?,?,?)");
     auto destination=db.Prepare("UPDATE wiki_event_discovery SET chat_link=?,location_id=?,destination_at=?,destination_revision=? WHERE source_group=? AND segment=? AND source_name=? AND destination_at<?");
-    for(const auto& e:projection.discovered){
+    for(const auto& row:observations){
+        const auto& e=row.fact;
         Require(!e.group.empty()&&!e.segment.empty()&&!e.name.empty()&&Untrusted::DisplayText(e.group,false,128)&&
             Untrusted::DisplayText(e.segment,false,128)&&Untrusted::DisplayText(e.name,false,512),"Invalid discovered identity");
         auto key=[&](Database::Statement& q,int first){q.Bind(first,e.group);q.Bind(first+1,e.segment);q.Bind(first+2,e.name);};
-        key(identity,1);identity.Bind(4,stamp);Bind(identity,5,projection.revision);identity.Execute();identity.Reset();
+        key(identity,1);identity.Bind(4,row.observed);Bind(identity,5,row.revision);identity.Execute();identity.Reset();
         if(!e.category.empty()&&Untrusted::DisplayText(e.category,false,128)){
-            category.Bind(1,e.category);category.Bind(2,stamp);key(category,3);category.Bind(6,stamp);category.Execute();category.Reset();
+            category.Bind(1,e.category);category.Bind(2,row.categoryAt);key(category,3);category.Bind(6,row.categoryAt);category.Execute();category.Reset();
         }
         if(!e.starts.empty()){
             Require((e.kind=="daily_cycle"||e.kind=="daily_sequence")&&e.starts.front()>=0&&e.starts.back()<1440&&
@@ -269,17 +269,111 @@ void StoreDiscovery(Database::Connection& db,const EventProjection& projection,i
                 "Invalid discovered schedule");
             key(scheduleAge,1);Require(scheduleAge.Step(),"Missing discovered identity");
             const auto age=scheduleAge.Integer(0);scheduleAge.Reset();
-            if(stamp>age){
-                schedule.Bind(1,e.kind);schedule.Bind(2,stamp);Bind(schedule,3,projection.revision);key(schedule,4);schedule.Execute();schedule.Reset();
+            if(row.scheduleAt>age){
+                schedule.Bind(1,e.kind);schedule.Bind(2,row.scheduleAt);Bind(schedule,3,row.scheduleRevision);key(schedule,4);schedule.Execute();schedule.Reset();
                 key(erase,1);erase.Execute();erase.Reset();
                 for(auto minute:e.starts){key(start,1);start.Bind(4,minute);start.Execute();start.Reset();}
             }
         }
         if(e.chatlink&&e.location&&DecodeLocation(*e.chatlink)==e.location){
-            destination.Bind(1,*e.chatlink);destination.Bind(2,*e.location);destination.Bind(3,stamp);
-            Bind(destination,4,projection.revision);key(destination,5);destination.Bind(8,stamp);destination.Execute();destination.Reset();
+            destination.Bind(1,*e.chatlink);destination.Bind(2,*e.location);destination.Bind(3,row.destinationAt);
+            Bind(destination,4,row.destinationRevision);key(destination,5);destination.Bind(8,row.destinationAt);destination.Execute();destination.Reset();
         }
     }
+}
+void StoreDiscovery(Database::Connection& db,const EventProjection& projection,int64_t stamp){
+    Require(stamp>0&&(!projection.revision||*projection.revision>0),"Invalid discovery observation");
+    std::vector<DiscoveryEvidence> rows;
+    for(const auto& e:projection.discovered){
+        rows.push_back({e,stamp,e.category.empty()?0:stamp,e.starts.empty()?0:stamp,
+            e.chatlink?stamp:0,projection.revision,e.starts.empty()?std::nullopt:projection.revision,
+            e.chatlink?projection.revision:std::nullopt});
+    }
+    MergeDiscovery(db,rows);
+}
+std::vector<DiscoveryEvidence> ReadDiscovery(Database::Connection& db,int64_t maximumStamp){
+    std::vector<DiscoveryEvidence> out;
+    auto rows=db.Prepare("SELECT source_group,segment,source_name,observed_at,revision,category,category_at,"
+        "schedule_kind,schedule_at,schedule_revision,chat_link,location_id,destination_at,destination_revision "
+        "FROM wiki_event_discovery ORDER BY source_group,segment,source_name");
+    auto starts=db.Prepare("SELECT minute FROM wiki_event_discovery_start WHERE source_group=? AND segment=? AND source_name=? ORDER BY minute");
+    while(rows.Step()){
+        Require(out.size()<4096,"Excessive Wiki event discovery rows");
+        DiscoveryEvidence row;
+        auto& e=row.fact;
+        e.group=rows.Text(0);e.segment=rows.Text(1);e.name=rows.Text(2);row.observed=rows.Integer(3);
+        row.revision=Integer(rows,4);e.category=rows.Text(5);row.categoryAt=rows.Integer(6);
+        e.kind=rows.Text(7);row.scheduleAt=rows.Integer(8);row.scheduleRevision=Integer(rows,9);
+        e.chatlink=Text(rows,10);row.destinationAt=rows.Integer(12);row.destinationRevision=Integer(rows,13);
+        if(const auto location=Integer(rows,11)){
+            Require(*location>0&&*location<=0xffffff,"Invalid discovered destination");
+            e.location=static_cast<uint32_t>(*location);
+        }
+        Require(!e.group.empty()&&!e.segment.empty()&&!e.name.empty()&&Untrusted::DisplayText(e.group,false,128)&&
+            Untrusted::DisplayText(e.segment,false,128)&&Untrusted::DisplayText(e.name,false,512)&&row.observed>0&&row.observed<=maximumStamp,
+            "Invalid discovered event identity or age");
+        for(const auto age:{row.categoryAt,row.scheduleAt,row.destinationAt})
+            Require(age>=0&&age<=row.observed,"Invalid discovered field age");
+        for(const auto revision:{row.revision,row.scheduleRevision,row.destinationRevision})
+            Require(!revision||*revision>0,"Invalid discovered revision");
+        Require(row.categoryAt?Untrusted::DisplayText(e.category,false,128):e.category.empty(),"Invalid discovered category");
+        starts.Bind(1,e.group);starts.Bind(2,e.segment);starts.Bind(3,e.name);
+        while(starts.Step())e.starts.push_back(static_cast<int>(starts.Integer(0)));
+        starts.Reset();
+        Require(row.scheduleAt?(!e.starts.empty()&&(e.kind=="daily_cycle"||e.kind=="daily_sequence")):
+            (e.starts.empty()&&e.kind.empty()&&!row.scheduleRevision),"Invalid discovered schedule");
+        Require(row.destinationAt?(e.chatlink&&e.location&&DecodeLocation(*e.chatlink)==e.location):
+            (!e.chatlink&&!e.location&&!row.destinationRevision),"Invalid discovered link");
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+Snapshot CompleteSnapshot(const EventProjection& projection,int64_t stamp){
+    Snapshot out;
+    if(!projection.complete||projection.phases.size()!=std::size(PhaseIdentities))return out;
+    out.timers=projection.Starts();
+    out.verified=out.observed=stamp;
+    out.embedded=false;
+    for(const auto& phase:PhaseIdentities){
+        const auto& fact=projection.phases.at(phase.label);
+        PhaseEvidence e;
+        e.group=fact.group;e.name=fact.name;e.segment=fact.segment;e.kind=fact.kind;
+        e.verified=stamp;e.embedded=false;e.revision=projection.revision;
+        if(const auto* location=QualifiedDestination(projection,phase)){
+            e.chatlink=location->chatlink;e.location=location->location;e.destinationVerified=stamp;
+            e.destinationSegment=location->segment;e.destinationRevision=projection.revision;e.destinationEmbedded=false;
+        }
+        out.evidence.emplace(phase.label,std::move(e));
+    }
+    ValidateSnapshot(out,stamp);
+    return out;
+}
+void ApplyDiscovery(Snapshot& snapshot,const std::vector<DiscoveryEvidence>& rows){
+    for(const auto& phase:PhaseIdentities){
+        const DiscoveryEvidence* match=nullptr;
+        for(const auto& row:rows){
+            if(row.fact.group!=phase.group||row.fact.name!=phase.name)continue;
+            if(match){match=nullptr;break;}
+            match=&row;
+        }
+        if(!match)continue;
+        auto& e=snapshot.evidence.at(phase.label);
+        const auto& fact=match->fact;
+        if(match->scheduleAt>e.verified){
+            snapshot.timers[phase.label]=fact.starts;
+            e.verified=match->scheduleAt;e.segment=fact.segment;e.kind=fact.kind;
+            e.revision=match->scheduleRevision;e.embedded=false;
+            snapshot.observed=std::max(snapshot.observed,e.verified);
+        }
+        if(match->destinationAt>e.destinationVerified){
+            if(e.chatlink!=fact.chatlink)e.geography.reset();
+            e.chatlink=fact.chatlink;e.location=fact.location;e.destinationVerified=match->destinationAt;
+            e.destinationSegment=fact.segment;e.destinationRevision=match->destinationRevision;e.destinationEmbedded=false;
+            snapshot.observed=std::max(snapshot.observed,e.destinationVerified);
+        }
+    }
+    snapshot.complete=snapshot.verified==snapshot.observed;
+    snapshot.embedded=AllEmbedded(snapshot);
 }
 bool QualifyLocations(Database::Connection& db,Snapshot& value){
     bool changed=false;

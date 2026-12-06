@@ -92,6 +92,9 @@ MergeResult Merge(Database::Connection&,const Observation&,int64_t observed,Orig
 // Typed staged-database merge only; transport, publication and reports are host concerns.
 // Retains fresher local fields, imports no local retry state, and validates the source.
 MergeResult MergePortable(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved);
+// Caller owns both transactions and has verified the exact source and destination layouts.
+MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved);
+void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved);
 Age ReadAge(Database::Connection&,const Scope&);
 void RecordAttempt(Database::Connection&,const Scope&,int64_t observed);
 // Caller supplies separately qualified exact typed cost association; no name join.

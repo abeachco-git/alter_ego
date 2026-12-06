@@ -1,0 +1,81 @@
+#include "WikiReferenceFixtures.h"
+#include "../tools/wiki_seed_cli.h"
+#include "../src/WikiDatabase.h"
+#include "../src/WikiSeed.h"
+#include "../src/UntrustedInput.h"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+namespace fs=std::filesystem;
+using namespace AlterEgo;
+using Json=Untrusted::Json;
+using Mode=Database::Connection::OpenMode;
+using Journal=Database::Connection::JournalMode;
+static void Check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
+static int Run(std::initializer_list<std::string> args){
+    std::vector<std::string> strings(args);
+    std::vector<char*> argv;
+    for(auto& s:strings)argv.push_back(s.data());
+    return WikiSeedHost::Run(static_cast<int>(argv.size()),argv.data());
+}
+static void Save(const fs::path& path,const Json& payload){
+    std::ofstream out(path,std::ios::binary);
+    out<<payload.dump()<<'\n';out.close();Check(bool(out),"Cannot write fixture");
+}
+int main(int argc,char** argv){
+    const auto generated=argc==2?fs::path(argv[1]):fs::path{};
+    const auto root=fs::temp_directory_path()/("ae-wiki-seed-"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directory(root);
+    struct Cleanup {fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{root};
+    try{
+        const auto input=root/"input.json",empty=root/"empty.json",baseline=root/"baseline",
+            result=root/"refresh",unchanged=root/"unchanged",target=root/"target.db";
+        const auto seed=baseline/"public_wiki.db";
+        auto payload=Json::parse(WikiFixtures::VendorFixture);
+        const int64_t older=WikiSeed::Now()-500,newer=older+50;
+        auto replay=[&](const Json& response,int64_t age){
+            Save(input,Json::array({{{"scope","vendor"},{"offset",0},{"observed_at",age},{"response",response}}}));
+        };
+        replay(payload,older);
+        Check(!Run({"test","--replay",input.string(),baseline.string(),"--difference-report"}),"Initial generation");
+        Check(!Run({"test","--verify",seed.string(),(baseline/"manifest.json").string()}),"Standalone verify");
+        Check(WikiSeed::Verify(seed).relationships==1,"Qualified vendor row");
+        Check(fs::exists(root/"baseline.diagnostics"/"report.json"),"Initial report");
+        Save(empty,Json::array());
+        Check(Run({"test","--refresh-replay",baseline.string(),empty.string(),unchanged.string()})==3&&
+            !fs::exists(unchanged),"Unavailable scope retains verified baseline");
+        auto& results=payload["query"]["results"];
+        auto& offer=results.begin().value()["printouts"];
+        offer.erase("Has item cost");
+        results["Broken neighbor"]=Json::object();
+        payload["query"]["meta"]["count"]=2;
+        replay(payload,newer);
+        Check(!Run({"test","--refresh-replay",baseline.string(),input.string(),result.string(),"--difference-report"}),
+            "Partial refresh");
+        Cache::WikiCacheConnection installed(target.string(),Mode::Create,Journal::Delete);
+        WikiSeed::Import(installed,result/"public_wiki.db");
+        Check(installed.Scalar("SELECT count(*) FROM wiki_relationship")==1,"Vendor identity retained");
+        Check(installed.Scalar("SELECT max(observed) FROM wiki_relationship")==newer,"New qualified observation");
+        Check(installed.Scalar("SELECT count(*) FROM wiki_relationship_cost")==2&&
+            installed.Scalar("SELECT min(observed) FROM wiki_relationship_cost")==older,"Prior paired costs and age retained");
+        WikiSeed::Import(installed,seed);
+        Check(installed.Scalar("SELECT max(observed) FROM wiki_relationship")==newer,"Older seed cannot replace local observation");
+        auto hostile=root/"hostile.db";
+        fs::copy_file(seed,hostile);
+        {
+            Cache::WikiCacheConnection db(hostile.string(),Mode::Existing,Journal::Delete);
+            db.Exec("UPDATE wiki_relationship_age SET attempt=1");
+        }
+        bool rejected=false;
+        try{WikiSeed::Import(installed,hostile);}catch(const std::exception&){rejected=true;}
+        Check(rejected&&installed.Scalar("SELECT max(observed) FROM wiki_relationship")==newer,
+            "Local attempt evidence rejects the archive without modifying target");
+        rejected=false;
+        try{WikiSeed::Import(installed,seed,{[](void*) noexcept{return true;},nullptr});}
+        catch(const std::exception&){rejected=true;}
+        Check(rejected,"Cancellation");
+        if(!generated.empty())fs::copy(result,generated,fs::copy_options::recursive);
+        return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

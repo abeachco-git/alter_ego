@@ -7,6 +7,7 @@ import re
 import time
 import tempfile
 import subprocess
+import sqlite3
 import os
 import urllib.parse
 import urllib.request
@@ -644,6 +645,62 @@ def load(path):
 def due(entry, now, days):
     return not entry["last_attempt"] or now-entry["last_attempt"] >= days*DAY
 
+def project_seed(obj, database):
+    """Overlay the existing embedded scopes from an independently verified seed."""
+    data = obj["datasets"]
+    with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        event = db.execute("""SELECT f.saved_at,o.observed_at,o.complete
+            FROM reference_freshness f CROSS JOIN wiki_event_observation o
+            WHERE f.dataset='wiki_event_timers' AND o.singleton=1""").fetchone()
+        if event:
+            verified, observed, complete = event
+            current = copy.deepcopy(data["event_timers"])
+            snapshot = dict(data={}, chatlinks={}, phase_evidence={}, last_success=verified,
+                            last_observed=observed, last_attempt=0, complete=bool(complete),
+                            source="GW2 Wiki (see manifest)")
+            for label, group, name, segment, kind, stamp, revision, link, dest_age, dest_segment, dest_revision in db.execute("""
+                SELECT p.label,p.source_group,p.source_name,p.segment,p.schedule_kind,p.verified_at,p.revision,
+                    p.chat_link,d.observed_at,d.segment,d.revision
+                FROM wiki_event_phase_evidence p LEFT JOIN wiki_event_destination_evidence d USING(label)
+                ORDER BY p.label"""):
+                snapshot["data"][label] = [row[0] for row in db.execute(
+                    "SELECT minute FROM wiki_event_starts WHERE label=? ORDER BY minute", (label,))]
+                snapshot["chatlinks"][label] = link or ""
+                entry = dict(group=group, name=name, segment=segment, kind=kind, verified=stamp, revision=revision)
+                if link:
+                    entry.update(destination_verified=dest_age, destination_segment=dest_segment,
+                                 destination_revision=dest_revision)
+                snapshot["phase_evidence"][label] = entry
+            validate("event_timers", snapshot["data"])
+            validate_event_links(snapshot["chatlinks"])
+            data["event_timers"] = merge_event_baselines(current, snapshot)
+        # The embedded Vault fallback has no ArenaNet ID context. Accept
+        # only observations already within that interface, with an exact
+        # existing key and one consistent requirement. Keep each fact's age.
+        vault = data[VAULT_FACTS]
+        known = validate_vault_facts(vault["data"])
+        groups = {}
+        for period, track, title, acclaim, source_id, expansion, stamp in db.execute("""
+            SELECT period,track,title,acclaim,source_id,expansion,observed_at
+            FROM wiki_vault_fact ORDER BY period,track,title,acclaim,source_id"""):
+            key = (period, track, title, acclaim)
+            if key in known:
+                groups.setdefault(key, []).append((source_id, expansion, stamp))
+        rows, ages = [], []
+        for key, values in groups.items():
+            context_free = [(expansion, stamp) for source_id, expansion, stamp in values if source_id == 0]
+            if len(context_free) != 1 or len({value[1] for value in values}) != 1:
+                continue
+            expansion, stamp = context_free[0]
+            rows.append(dict(zip(("period", "track", "title", "acclaim", "expansion"), (*key, expansion))))
+            ages.append(stamp)
+        if rows:
+            data[VAULT_FACTS] = merge_vault_entries(vault, dict(data=rows, fact_ages=ages,
+                last_success=vault["last_success"], last_attempt=vault["last_attempt"]))
+    # Independent scale and rotation facts cannot promote a coherent
+    # fallback with an unqualified anchor or dependency.
+    return obj
+
 def generate(obj, out):
     q = cpp_string
     d = obj["datasets"]
@@ -733,6 +790,9 @@ def main():
     p.add_argument("--refresh",action="store_true")
     p.add_argument("--force",action="store_true")
     p.add_argument("--probe",action="store_true")
+    p.add_argument("--qualified-seed",nargs=3,type=Path,metavar=("DB","MANIFEST","VERIFIER"),
+        help="project an already qualified, normalized Wiki seed without network access")
+    p.add_argument("--write-state",type=Path,help="write a reviewed normalized projection for later builds")
     a=p.parse_args()
     seed=load(SEED)
     try:
@@ -749,6 +809,16 @@ def main():
             obj["datasets"][name]=select_fractal_baseline(entry,obj["datasets"][name])
         elif entry["last_success"] > obj["datasets"][name]["last_success"]:
             obj["datasets"][name] = copy.deepcopy(entry)
+    if a.write_state and not a.qualified_seed:
+        p.error("--write-state requires --qualified-seed")
+    if a.qualified_seed:
+        if a.refresh or a.force or a.probe:
+            p.error("Seed projection is offline")
+        database, manifest, verifier = a.qualified_seed
+        subprocess.run([str(verifier.resolve()), "--verify", str(database), str(manifest)], check=True)
+        obj = project_seed(obj, database)
+        if a.write_state:
+            write(a.write_state,json.dumps(obj,indent=2,ensure_ascii=True)+"\n")
     if a.refresh:
         days=json.loads(MANIFEST.read_text())["build_interval_days"]
         now=int(time.time())

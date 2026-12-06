@@ -78,9 +78,10 @@ void VerifyWikiLayout(Database::Connection& db){
     else if(HasRelationshipSchema(db))Database::VerifyLayout<CreateRelationshipWikiSchema>(db);
     else Database::VerifyLayout<CreateLegacyWikiSchema>(db);
 }
-WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode)
+void VerifyCurrentWikiLayout(Database::Connection& db){Database::VerifyLayout<CreateWikiSchema>(db);}
+WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode,JournalMode journal)
     : Database::Connection(path,mode,ExpectedSchema{Storage::Rev1::Wiki.applicationId,Storage::Rev1::SchemaVersion,
-          true,VerifyWikiLayout},JournalMode::Wal,SyncMode::Normal){
+          true,VerifyWikiLayout},journal,journal==JournalMode::Wal?SyncMode::Normal:SyncMode::Full){
     if(Scalar("PRAGMA application_id")==0)
         Database::Migrate(*this,Storage::Rev1::Wiki.applicationId,Storage::Rev1::SchemaVersion,CreateWikiSchema);
     else if(mode!=OpenMode::ReadOnly&&!HasConsumerFacts(*this)){

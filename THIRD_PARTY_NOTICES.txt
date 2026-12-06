@@ -405,6 +405,16 @@ descriptions, images, or a protected compilation), review its particular
 source and applicable terms, and fulfill any permission, attribution,
 license-text, history and source-format obligations before enabling it.
 
+The Wiki Reference seed development pilot also uses exact structured
+relationships in the Semantic MediaWiki API responses tied to these pages
+and their histories:
+  https://wiki.guildwars2.com/wiki/Chest_of_Raider%27s_One-Handed_Weapons
+  https://wiki.guildwars2.com/wiki/Assaulter%27s_Blade
+  https://wiki.guildwars2.com/wiki/Bioluminescence
+The pilot retains normalized factual relationships and excludes free-form
+notes and source page markup. Production redistribution of the Wiki seed
+requires separate qualification under the applicable terms.
+
 Fixed raid modifier artwork (Emboldened and Call of the Mists) is retained as
 user-supplied PNGs with provenance and hashes; original game artwork remains
 subject to ArenaNet/NCSOFT rights and terms. Source references:

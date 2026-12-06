@@ -383,6 +383,39 @@ MergeResult MergePortable(Database::Connection& destination,Database::Connection
         destination.Scalar("PRAGMA user_version")!=Storage::Rev1::Wiki.schemaVersion||!HasSchema(destination))
         throw Database::Error(SQLITE_NOTADB,"Unexpected Wiki merge destination identity");
     Cache::VerifyWikiLayout(destination);
+    const auto total=MergePortableRows(destination,source,maximumObserved);
+    input.Commit();output.Commit();return total;
+}
+namespace {
+template<class Visit>
+void VisitPortableRows(Database::Connection& source,int64_t maximumObserved,Visit visit){
+    auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,source_context,id");
+    while(rows.Step()){
+        auto r=ReadOne(source,rows.Integer(0));
+        if(!r)throw std::runtime_error("Missing staged Wiki relationship");
+        const auto scope=ScopeFor(*r);
+        if(!ValidRelationship(*r,scope,maximumObserved))throw std::runtime_error("Invalid staged Wiki relationship");
+        visit(std::move(*r),scope);
+    }
+}
+}
+void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved){
+    std::map<std::tuple<int64_t,int64_t,std::string>,int64_t> scopes;
+    VisitPortableRows(source,maximumObserved,[&](const Relationship& row,const Scope& scope){
+        auto& observed=scopes[{N(scope.dataset),N(scope.role),scope.page}];
+        observed=std::max(observed,row.observed);
+        if(row.costsCompleteAt&&!CoherentCompleteCosts(row))
+            throw std::runtime_error("Unqualified staged Wiki cost membership");
+    });
+    auto ages=source.Prepare("SELECT dataset,role,page,qualified FROM wiki_relationship_age");
+    while(ages.Step()){
+        const auto it=scopes.find({ages.Integer(0),ages.Integer(1),ages.Text(2)});
+        if(it==scopes.end()||it->second!=ages.Integer(3))throw std::runtime_error("Unlinked staged Wiki scope age");
+        scopes.erase(it);
+    }
+    if(!scopes.empty())throw std::runtime_error("Missing staged Wiki scope ages");
+}
+MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved){
     MergeResult total;
     Observation batch;batch.qualification=Qualification::Partial;
     auto flush=[&]{
@@ -391,20 +424,15 @@ MergeResult MergePortable(Database::Connection& destination,Database::Connection
         total.merged+=merged.merged;total.retained+=merged.retained;total.conflicts+=merged.conflicts;
         batch.relationships.clear();
     };
-    auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,source_context,id");
-    while(rows.Step()){
-        auto r=ReadOne(source,rows.Integer(0));
-        if(!r)throw std::runtime_error("Missing staged Wiki relationship");
-        const auto scope=ScopeFor(*r);
-        if(!ValidRelationship(*r,scope,maximumObserved))throw std::runtime_error("Invalid staged Wiki relationship");
+    VisitPortableRows(source,maximumObserved,[&](Relationship r,Scope scope){
         if(!batch.relationships.empty()){
             const auto& first=batch.relationships.front();
-            if(r->kind!=first.kind||r->subject.page!=first.subject.page||r->object.page!=first.object.page||r->sourceContext!=first.sourceContext)flush();
+            if(r.kind!=first.kind||r.subject.page!=first.subject.page||r.object.page!=first.object.page||r.sourceContext!=first.sourceContext)flush();
         }
         if(batch.relationships.size()>=4096)throw std::runtime_error("Wiki relationship group exceeds merge budget");
-        batch.scope=scope;r->rowId=0;batch.relationships.push_back(std::move(*r));
-    }
-    flush();input.Commit();output.Commit();return total;
+        batch.scope=scope;r.rowId=0;batch.relationships.push_back(std::move(r));
+    });
+    flush();return total;
 }
 Age ReadAge(Database::Connection& db,const Scope& s){
     if(!ValidScope(s)||!HasSchema(db))return {};

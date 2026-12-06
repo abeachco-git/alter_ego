@@ -23,7 +23,7 @@ SEED_EXCLUSIVE_CANDIDATES = {
     'tools/anet_seed_refresh.cpp', 'tools/anet_seed_refresh.h', 'tools/seed_candidate_stage.h', 'tools/seed_refresh_evidence.h',
     'tools/anet_seed_difference.h', 'tools/seed_difference_report.h',
     'cmake/ArenaNetSeedTargets.cmake', 'cmake/WikiSeedTargets.cmake',
-    'tools/wiki_seed_cli.cpp', 'tools/wiki_seed_http.h', 'tests/wiki_seed_regression.cpp',
+    'tools/wiki_seed_cli.cpp', 'tools/wiki_seed_cli.h', 'tools/wiki_seed_main.cpp', 'tools/wiki_seed_http.h', 'tests/wiki_seed_regression.cpp',
 }
 
 # These exact host publication/reporting inputs must still run seed verification
@@ -31,7 +31,7 @@ SEED_EXCLUSIVE_CANDIDATES = {
 # actual compiler/configure graphs. Classifier changes themselves stay conservative.
 SEED_PUBLICATION_CANDIDATES = {
     'tools/publish_seed_release.sh', 'tools/test_seed_publication.py',
-    '.github/workflows/public-seed-candidate.yml', 'tools/README.md',
+    '.github/workflows/public-seed-candidate.yml', '.github/workflows/wiki-seed-candidate.yml', 'tools/README.md',
 }
 
 SEED_SOURCE_TARGETS = {
@@ -87,6 +87,7 @@ WIKI_PORTABLE_INPUTS = {
     'src/WikiCacheSchema.cpp', 'src/WikiDatabase.h', 'src/WikiEventSchema.h',
     'src/WikiEventSchema.cpp', 'src/WikiReferenceStore.h', 'src/WikiReferenceStore.cpp',
     'src/WikiReferenceParser.cpp', 'src/WikiEventInterpreter.cpp',
+    'src/WikiEventStore.h', 'src/WikiEventStore.cpp', 'src/WikiSeed.h', 'src/WikiSeed.cpp',
 }
 RUNTIME_ONLY_SEED_INPUTS = {
     'src/RefreshPolicy.h', 'src/RefreshEngine.h', 'src/NativeInventoryCore.h',
