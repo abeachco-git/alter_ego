@@ -138,9 +138,9 @@ void ParsingAndMerge(const std::string& path){
     assert(W::QualifiedVendorOffers(db,10,truncated).empty());
     assert(W::QualifiedVendorOffers(db,std::set<uint32_t>{86151,99999},10,truncated).empty()&&!truncated);
     const auto pageTarget=A::Endpoint(after.object);
-    assert(pageTarget.identity==Page(Vendor.page)&&A::WikiMethods(db,pageTarget).alternatives.size()==1);
+    assert(pageTarget.identity.type==E::WikiPage&&pageTarget.identity.text==Vendor.page&&A::WikiMethods(db,pageTarget).alternatives.size()==1);
     const auto disputedReverse=A::WikiMethods(db,A::Numeric(E::Currency,1));
-    assert(disputedReverse.alternatives.size()==1&&disputedReverse.alternatives.front().components.front().target->identity==Page(Vendor.page));
+    assert(disputedReverse.alternatives.size()==1&&disputedReverse.alternatives.front().components.front().target&&disputedReverse.alternatives.front().components.front().target->identity.type==E::WikiPage&&disputedReverse.alternatives.front().components.front().target->identity.text==Vendor.page);
     {
         AlterEgo::Cache::WikiCacheConnection copy(path+".dispute",DB::Connection::OpenMode::Create);
         // Seed import into an existing independently valid local row.
