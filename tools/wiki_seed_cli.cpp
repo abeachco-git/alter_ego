@@ -502,7 +502,7 @@ const char* CollectionProperty(const std::string& dataset){
     if(dataset=="collection")return "Is part of collection";
     throw std::runtime_error("Unexpected collection dataset");
 }
-std::string CollectionQuery(const std::string& dataset,const VendorPrefixGroup& group,uint64_t offset){
+std::string CollectionQuery(const std::string& dataset,const VendorPrefixGroup& group,uint64_t offset,bool caseAware=false){
     RequireSeed(offset<=PartitionSourceMaxOffset,"Collection source offset ceiling");
     if(dataset=="revisions"){
         RequireSeed(group.empty()&&!offset,"Invalid reference revision scope");
@@ -510,7 +510,7 @@ std::string CollectionQuery(const std::string& dataset,const VendorPrefixGroup& 
     }
     const auto property=CollectionProperty(dataset);
     const auto predicate=group.empty()?"[["+std::string(property)+"::+]]":
-        VendorPartitionPredicate(group,property,true);
+        VendorPartitionPredicate(group,property,true,caseAware);
     if(dataset=="vendor"){
         auto query=BulkVendorQuery(0,offset,CollectionPageLimit);
         const auto marker=query.find("[[Has vendor::+]]");
@@ -533,34 +533,23 @@ struct CollectionTask {
     VendorPrefixGroup group;
     uint64_t offset=0;
     Json previous; // exact historical page used only for a diagnostic boundary
+    bool caseAware=false;
     bool Boundary() const{return !previous.is_null();}
     size_t Limit() const{return Boundary()?PartitionTraversal::RecordLimit(previous):dataset=="revisions"?0:CollectionPageLimit;}
     std::string Query() const{return Boundary()?previous.at("request_query").get<std::string>():
-        CollectionQuery(dataset,group,offset);}
+        CollectionQuery(dataset,group,offset,caseAware);}
     std::string Key() const{return CollectionScopeKey(dataset,group);}
     Json Fields() const{
-        return {{"dataset",dataset},{"prefixes",group},{"offset",offset},{"page_limit",Limit()},
+        Json result={{"dataset",dataset},{"prefixes",group},{"offset",offset},{"page_limit",Limit()},
             {"boundary",Boundary()},{"request_query",Query()}};
+        if(caseAware)result["case_policy"]=2;
+        return result;
     }
     std::string WireQuery() const{return dataset=="revisions"?Query():"action=ask&format=json&query="+WikiReference::PercentEncode(Query());}
 };
 // Split only on supported literal prefixes. A parent remains explicitly
 // source-limited: names ending at the prefix or using other punctuation or
 // non-ASCII characters are not inferred absent by traversing its children.
-std::vector<VendorPrefixGroup> RefineCollectionGroup(const VendorPrefixGroup& group){
-    std::vector<VendorPrefixGroup> out;
-    if(group.size()>1){for(const auto& prefix:group)out.push_back({prefix});return out;}
-    const auto prefix=group.empty()?std::string{}:group.front();
-    if(prefix.size()>=4)return out;
-    constexpr std::string_view alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\" '-.()";
-    VendorPrefixGroup batch;
-    for(const char c:alphabet){
-        batch.push_back(prefix+c);
-        if(batch.size()==10){out.push_back(std::move(batch));batch.clear();}
-    }
-    if(!batch.empty())out.push_back(std::move(batch));
-    return out;
-}
 std::vector<std::string> CollectionNames(const Json& row,const char* property){
     std::vector<std::string> out;
     try{
@@ -588,6 +577,8 @@ struct CollectionTraversal {
     std::optional<CollectionTask> lastExhausted;
     bool legacyDeferralUsed=false;
     bool modernPolicySeen=false;
+    bool casePolicy=false;
+    size_t repairGroups=0;
     Json deferralHistory=Json::array();
     explicit CollectionTraversal(const Json& prior){
         // Only exact legacy scope cursors are reusable. The global A-heavy
@@ -640,15 +631,41 @@ struct CollectionTraversal {
     }
     void Split(const CollectionTask& task){
         if(task.dataset=="revisions")return;
-        const auto groups=RefineCollectionGroup(task.group);
+        const auto groups=RefineCollectionGroup(task.group,task.caseAware);
         if(!groups.empty())++refinements;
-        for(const auto& group:groups)pending.push_back({task.dataset,group,0,{}});
+        for(const auto& group:groups)pending.push_back({task.dataset,group,0,{},task.caseAware});
+    }
+    void BeginCasePolicy(const Json& record){
+        const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
+        const auto mode=record.at("mode").get<std::string>();
+        RequireSeed(!casePolicy&&record.at("case_policy")==2&&stamp>0&&stamp<=WikiSeed::Now()+300,
+            "Invalid or repeated case policy transition");
+        RequireSeed((mode=="repair"&&Done())||(mode=="fresh"&&!accepted&&!boundaries&&deferred.empty()&&parked.empty()),
+            "Case policy transition cannot change an active historical cursor");
+        // Derive from all replayed states, not the last run. Grouped/empty
+        // parent scopes were already subdivided. Only limited singletons
+        // omitted lowercase children; terminal scopes need no repair.
+        std::vector<CollectionTask> repair;
+        for(const auto& [key,value]:states.items()){
+            if(value.at("state")!="source_limited")continue;
+            const auto colon=key.find(':');
+            RequireSeed(colon!=std::string::npos,"Invalid historical scope key");
+            const auto dataset=key.substr(0,colon);
+            const auto group=Json::parse(key.substr(colon+1)).get<VendorPrefixGroup>();
+            for(const auto& child:RefineCollectionGroup(group,true,true))
+                repair.push_back({dataset,child,0,{},true});
+        }
+        for(auto& task:pending)task.caseAware=true;
+        for(auto& task:repair)pending.push_back(std::move(task));
+        repairGroups=repair.size();
+        casePolicy=true;
     }
     void MatchCursor(const Json& record,const CollectionTask& task) const{
         RequireSeed(record.is_object()&&record.at("dataset")==task.dataset&&record.at("prefixes")==Json(task.group)&&
             record.at("offset").is_number_unsigned()&&record.at("offset")==task.offset&&
             record.at("page_limit")==task.Limit()&&record.at("boundary")==task.Boundary()&&
-            record.at("request_query")==task.Query(),"Unapproved Wiki collection cursor");
+            record.at("request_query")==task.Query()&&
+            record.value("case_policy",1u)==(task.caseAware?2u:1u),"Unapproved Wiki collection cursor");
     }
     static bool IndependentVendor(const CollectionTask& a,const CollectionTask& b){
         if(a.dataset!="vendor"||b.dataset!="vendor"||a.group.empty()||b.group.empty())return false;
@@ -656,11 +673,20 @@ struct CollectionTraversal {
             if(VendorPrefixStarts(x,y)||VendorPrefixStarts(y,x))return false;
         return true;
     }
+    static bool IndependentScope(const CollectionTask& a,const CollectionTask& b){
+        if(!a.caseAware)return IndependentVendor(a,b);
+        if(a.dataset=="revisions"||b.dataset=="revisions"||a.group.empty()||b.group.empty())return false;
+        if(a.dataset!=b.dataset)return true;
+        for(const auto& x:a.group)for(const auto& y:b.group)
+            if(VendorPrefixStarts(x,y,true)||VendorPrefixStarts(y,x,true))return false;
+        return true;
+    }
     bool CanDefer(const Json& stop) const{
         // Only an exhausted bare 403 on a working authenticated vendor
         // query is eligible. Explicit denial, unsafe responses, and
         // Retry-After are terminal, not reasons to switch scopes.
-        if(!HasNext()||(!accepted&&!boundaries)||Next().dataset!="vendor"||
+        if(!HasNext()||(!accepted&&!boundaries)||
+            (!Next().caseAware&&Next().dataset!="vendor")||Next().dataset=="revisions"||
             Next().Boundary()||stop.value("http_status",0)!=403||
             stop.value("explicit_denial",true)||stop.value("hard_failure",false)||
             stop.value("retry_header_present",true)||stop.value("retry_after",uint64_t{1})!=0||
@@ -676,7 +702,7 @@ struct CollectionTraversal {
         if(policy==2&&count!=deferralCounts.end()&&count->second>=WikiDeferralLimit)
             return true; // park at the same offset, even if no other work remains
         return std::any_of(std::next(pending.begin()),pending.end(),[&](const auto& task){
-            return IndependentVendor(Next(),task)&&!task.Boundary();
+            return IndependentScope(Next(),task)&&!task.Boundary();
         });
     }
     bool MustPark(const Json& stop) const{
@@ -691,7 +717,7 @@ struct CollectionTraversal {
         // count as positive independent evidence for a deferred partition.
         std::vector<CollectionTask> ready;
         for(auto it=deferred.begin();it!=deferred.end();){
-            if(good&&IndependentVendor(it->task,*good))++it->good;
+            if(good&&IndependentScope(it->task,*good))++it->good;
             const bool due=it->good>=RevisitAfter||
                 (it->legacy&&pending.empty()&&it->good>0);
             if(!due){++it;continue;}
@@ -746,6 +772,7 @@ struct CollectionTraversal {
             HexDigest(record.at("source_sha256"))&&Digest(body)==record.at("source_sha256"),"Invalid Wiki collection evidence");
     }
     void Admit(const Json& record){
+        if(record.at("scope")=="wiki-collection-case-policy"){BeginCasePolicy(record);return;}
         if(record.at("scope")=="wiki-collection-deferral"||record.at("scope")=="wiki-collection-park"){Defer(record);return;}
         const auto task=Next();
         Match(record,task);
@@ -777,7 +804,7 @@ struct CollectionTraversal {
             const auto old=Untrusted::Parse(task.previous.at("response").get_ref<const std::string&>(),Untrusted::Wiki);
             RequireSeed(next&&*next<=PartitionSourceMaxOffset&&SameBulkPage(old,root),"Changed historical collection boundary");
             pending.pop_front();++boundaries;
-            pending.push_back({task.dataset,task.group,*next,{}});
+            pending.push_back({task.dataset,task.group,*next,{},task.caseAware});
             states[key]={{"state","boundary_verified"},{"offset",*next},{"keys",seen[key].size()}};
             MaybeRevisit(nullptr,true);
             return;
@@ -797,7 +824,7 @@ struct CollectionTraversal {
             }
             if(!task.group.empty()&&!names.empty())
                 RequireSeed(std::any_of(names.begin(),names.end(),[&](const auto& name){
-                    return MatchesVendorPrefixGroup(name,task.group);
+                    return MatchesVendorPrefixGroup(name,task.group,task.caseAware);
                 }),"Collection prefix predicate mismatch");
             RequireSeed(!seen[key].count(sourceKey)&&additions.insert(sourceKey).second,"Overlapping collection continuation");
         }
@@ -806,7 +833,7 @@ struct CollectionTraversal {
         unique[task.dataset].insert(additions.begin(),additions.end());
         pending.pop_front();++accepted;
         if(next&&*next<=PartitionSourceMaxOffset){
-            pending.push_back({task.dataset,task.group,*next,{}});
+            pending.push_back({task.dataset,task.group,*next,{},task.caseAware});
             states[key]={{"state","pending"},{"offset",*next},{"keys",seen[key].size()}};
         }else{
             states[key]={{"state",next?"source_limited":"terminal"},{"keys",seen[key].size()}};
@@ -840,13 +867,14 @@ struct CollectionTraversal {
             metrics["partition_deferral_counts"]=deferralCounts;
             metrics["parked_scopes"]=parked.size();
         }
+        if(casePolicy){metrics["case_policy"]=2;metrics["initial_case_repair_groups"]=repairGroups;}
         return metrics;
     }
 };
 bool IsCollectionRecord(const Json& record){
     const auto scope=record.value("scope",std::string{});
     return scope=="wiki-collection-page"||scope=="wiki-collection-gap"||
-        scope=="wiki-collection-deferral"||scope=="wiki-collection-park";
+        scope=="wiki-collection-deferral"||scope=="wiki-collection-park"||scope=="wiki-collection-case-policy";
 }
 // Preserve qualified non-vendor facts through the same targeted interpreter,
 // not an independent bulk normalization path. One source row may belong to
@@ -865,7 +893,7 @@ Json ReplayCollectionRelations(Database::Connection& db,const std::vector<const 
     const auto property=CollectionProperty(dataset);
     for(const auto* record:records){
         cancel.Checkpoint();
-        if(record->at("dataset")!=dataset||record->at("scope")!="wiki-collection-page"||record->at("boundary")==true)continue;
+        if(record->at("scope")!="wiki-collection-page"||record->at("dataset")!=dataset||record->at("boundary")==true)continue;
         ++pages;
         const auto root=Untrusted::Parse(record->at("response").get_ref<const std::string&>(),Untrusted::Wiki);
         const auto offset=record->at("offset").get<uint64_t>();
@@ -1621,7 +1649,7 @@ void AssembleCollection(const fs::path& prior,const fs::path& path,const fs::pat
     },cancel);
 }
 #ifdef AE_SEED_LIVE_HTTP
-int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,const SeedCancellation& cancel){
+int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,const SeedCancellation& cancel,bool repair=false){
     auto records=ReadCollectionPrior(prior);
     CollectionTraversal traversal(records);
     RequireSeed(resume||(!fs::exists(path)&&!fs::is_symlink(path)),
@@ -1636,6 +1664,15 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     if(!lastStop.is_null()){
         RequireSeed(resume,"Suspended Wiki collection requires explicit authorized resumption");
         RequireSeed(WikiSeed::Now()>=lastStop.at("not_before").get<int64_t>(),"Server cooldown has not expired");
+    }
+    if(!traversal.casePolicy&&(!resume||repair)){
+        RequireSeed(lastStop.is_null(),"Resolve pending stop before case repair");
+        Json policy={{"scope","wiki-collection-case-policy"},{"case_policy",2},
+            {"mode",repair?"repair":"fresh"},{"observed_at",WikiSeed::Now()}};
+        traversal.Admit(policy);
+        journal.Append(std::move(policy),cancel);
+        std::cerr<<"Wiki literal case policy: "<<traversal.repairGroups<<" initial missing-case groups\n";
+        checkpoint(true);
     }
     if(traversal.Done())return 0;
     // Preserve the historical failure count for the exact pending query.
@@ -2445,6 +2482,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
 
 #ifdef AE_SEED_LIVE_HTTP
+        if(argc==4&&std::string_view(argv[1])=="--repair-wiki-reference"&&!differences&&catalog.empty())
+            return CaptureCollection(argv[2],argv[3],true,cancel,true);
         if(argc==4&&(std::string_view(argv[1])=="--capture-wiki-reference"||std::string_view(argv[1])=="--resume-wiki-reference")&&
                 !differences&&catalog.empty())
             return CaptureCollection(argv[2],argv[3],std::string_view(argv[1])=="--resume-wiki-reference",cancel);

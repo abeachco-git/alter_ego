@@ -374,6 +374,34 @@ int main(int argc,char** argv){
             invalidGroup({})&&invalidGroup({"A","B","C","D","E","F","G","H","I","J","K"}),
             "Reject overlapping, injected, empty or excessive grouped prefixes");
 
+        // New literal case policy does not change old replay semantics.
+        using WikiSeedHost::RefineCollectionGroup;
+        Check(VendorPartitionPredicate({"BA","Ba"},"Has vendor",true,true)=="[[Has vendor::~BA*||~Ba*]]"&&
+            MatchesVendorPrefixGroup("bA Vendor",{"BA"},true)&&
+            !MatchesVendorPrefixGroup("Ba Vendor",{"BA"},true)&&
+            MatchesVendorPrefixGroup("Ba Vendor",{"BA","Ba"},true),
+            "First character folded, subsequent literal characters exact");
+        for(const auto& property:{"Has vendor","Contains item","Is part of collection"}){
+            const auto first=RefineCollectionGroup({},true);
+            Check(first==RefineCollectionGroup({}),"No duplicate lowercase first-character plan");
+            const auto groups=RefineCollectionGroup({"B"},true);
+            const auto missing=RefineCollectionGroup({"B"},true,true);
+            std::set<std::string> all,lower;
+            for(const auto& group:groups){
+                VendorPartitionPredicate(group,property,true,true);
+                all.insert(group.begin(),group.end());
+            }
+            for(const auto& group:missing){
+                VendorPartitionPredicate(group,property,true,true);
+                lower.insert(group.begin(),group.end());
+            }
+            Check(all.count("BA")&&all.count("Ba")&&all.count("BZ")&&all.count("Bz")&&
+                lower.size()==26&&lower.count("Ba")&&!lower.count("BA")&&missing.size()==3&&
+                RefineCollectionGroup({"Ba"},true).front()==WikiSeedHost::VendorPrefixGroup{"BaA","Baa","BaB","Bab","BaC","Bac","BaD","Bad","BaE","Bae"}&&
+                RefineCollectionGroup({"A","B"},true,true).empty()&&RefineCollectionGroup({},true,true).empty(),
+                "Case-aware recursive subdivision and targeted repair");
+        }
+
         // Prefix partition admission rejects both server-side filter failures
         // and overlapping pages, without changing the normal bulk contract.
         auto partitionResponse=[&](char letter){
@@ -534,6 +562,18 @@ int main(int argc,char** argv){
                 db.Scalar("SELECT count(*) FROM wiki_relationship WHERE kind=2")==1,
                 "Actual native container and collection rows persisted");
         }
+        // Explicit journal transition, not silent reinterpretation of old pages.
+        auto modern=mixed;
+        modern.insert(modern.begin()+wideRecords.size(),Json{{"scope","wiki-collection-case-policy"},
+            {"case_policy",2},{"mode","fresh"},{"observed_at",older}});
+        for(size_t i=wideRecords.size()+1;i<modern.size();++i)modern[i]["case_policy"]=2;
+        Save(input,modern);
+        Check(!Run({"test","--replay",input.string(),(root/"case-policy-fresh").string()}),
+            "Fresh explicit case policy replays across all three datasets");
+        modern[wideRecords.size()]["mode"]="repair";
+        Save(input,modern);
+        Check(Run({"test","--replay",input.string(),(root/"case-policy-premature").string()})==1,
+            "Repair cannot silently replace an unfinished historical traversal");
         // A continuation inherits only a verified historical boundary. A
         // diagnostic read never adds or restamps the previous offer.
         auto boundary=wideRecord('B',0,widePage);
