@@ -271,6 +271,38 @@ int main(int argc,char** argv){
         Check(Run({"test","--replay",input.string(),(root/"unanchored-resume").string()})==1,
             "Resume without complete original prefix is rejected");
 
+        // Prefix partition admission rejects both server-side filter failures
+        // and overlapping pages, without changing the normal bulk contract.
+        auto partitionResponse=[&](char letter){
+            auto response=bulkFirst;
+            response["query"]["results"]=Json::object();
+            const std::string name=std::string(1,letter)+" Vendor";
+            auto row=vendorRow;
+            const auto key=name+"#vendor1";
+            row["fulltext"]=key;
+            row["printouts"]["Has vendor"][0]["fulltext"]=name;
+            response["query"]["results"][key]=row;
+            response["query"]["meta"]["offset"]=0;
+            response["query"]["meta"]["count"]=1;
+            response.erase("query-continue-offset");
+            return response;
+        };
+        auto partitionRecord=[&](char letter,const Json& response){
+            auto r=bulkRecord("vendor-partition-pilot",(std::string("~")+letter+"*").c_str(),0,older,response);
+            r["prefix"]=std::string(1,letter);return r;
+        };
+        auto partitionRecords=Json::array({partitionRecord('A',partitionResponse('A')),
+            partitionRecord('B',partitionResponse('B')),partitionRecord('S',partitionResponse('S'))});
+        Save(input,partitionRecords);
+        Check(!Run({"test","--verify-vendor-partition-pilot",input.string()}),"Valid disjoint vendor prefixes");
+        partitionRecords[1]=partitionRecord('B',partitionResponse('A'));
+        Save(input,partitionRecords);
+        Check(Run({"test","--verify-vendor-partition-pilot",input.string()})==1,"Wrong vendor prefix rejected");
+        partitionRecords[1]=partitionRecord('B',partitionResponse('B'));
+        partitionRecords[1]["offset"]=50;
+        Save(input,partitionRecords);
+        Check(Run({"test","--verify-vendor-partition-pilot",input.string()})==1,"Wrong partition offset rejected");
+
         // Actual retained pilot wire, no pre-mapped identity record.
         const auto automatic=root/"automatic-costs";
         replay(payload,older);

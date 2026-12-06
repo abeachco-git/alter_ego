@@ -345,6 +345,63 @@ std::optional<uint64_t> BulkContinuation(const Json& root,uint64_t offset){
         "Nonprogressing bulk continuation");
     return value.get<uint64_t>();
 }
+// The partition query changes only the vendor predicate; the canonical
+// printout fields and bounded continuation contract remain unchanged.
+std::string PartitionVendorQuery(char prefix,uint64_t offset){
+    RequireSeed(prefix>='A'&&prefix<='Z'&&offset<=5000,"Invalid vendor partition");
+    auto query=BulkVendorQuery(0,offset);
+    const auto marker=query.find("[[Has vendor::+]]");
+    RequireSeed(marker!=std::string::npos,"Missing vendor predicate");
+    query.replace(marker,std::string("[[Has vendor::+]]").size(),
+        std::string("[[Has vendor::~")+prefix+"*]]");
+    return query;
+}
+std::optional<uint64_t> ValidatePartitionPage(const Json& root,char prefix,uint64_t offset,
+        std::set<std::string>& keys){
+    PartitionVendorQuery(prefix,offset); // validate the bounded scope
+    const auto next=BulkContinuation(root,offset);
+    std::set<std::string> additions;
+    for(const auto& [key,row]:root.at("query").at("results").items()){
+        const auto& vendors=row.at("printouts").at("Has vendor");
+        RequireSeed(vendors.is_array()&&vendors.size()==1,"Unanchored vendor partition row");
+        const auto name=vendors.front().at("fulltext").get<std::string>();
+        const auto marker=key.rfind("#vendor");
+        RequireSeed(!name.empty()&&marker!=std::string::npos&&key.substr(0,marker)==name&&
+            (name.front()==prefix||name.front()==prefix+('a'-'A')),"Vendor partition predicate mismatch");
+        RequireSeed(!keys.count(key)&&additions.insert(key).second,"Overlapping vendor partition rows");
+    }
+    keys.insert(additions.begin(),additions.end());
+    return next;
+}
+constexpr char PartitionPilotPrefixes[]="ABS";
+constexpr size_t PartitionPilotPages=2,PartitionPilotRequests=6;
+// Validate raw pilot evidence offline using the same admission contract.
+Json VerifyPartitionPilot(const Json& records){
+    RequireSeed(records.is_array()&&records.size()<=PartitionPilotRequests,"Invalid partition pilot count");
+    std::set<std::string> keys;
+    size_t partition=0,page=0;
+    uint64_t offset=0;
+    Json metrics=Json::array();
+    for(const auto& record:records){
+        RequireSeed(partition<3&&record.at("scope")=="vendor-partition-pilot"&&
+            record.at("prefix")==std::string(1,PartitionPilotPrefixes[partition])&&
+            record.at("offset")==offset&&record.at("request_query")==PartitionVendorQuery(PartitionPilotPrefixes[partition],offset),
+            "Invalid partition order or scope");
+        const auto stamp=WikiConsumers::Positive(record.at("observed_at"));
+        RequireSeed(stamp>0&&stamp<=WikiSeed::Now()+300,"Invalid partition observation clock");
+        const auto& body=record.at("response").get_ref<const std::string&>();
+        RequireSeed(!body.empty()&&body.size()<=2*1024*1024&&Digest(body)==record.at("source_sha256"),
+            "Partition body checksum mismatch");
+        const auto root=Untrusted::Parse(body,Untrusted::Wiki);
+        const auto before=keys.size();
+        const auto next=ValidatePartitionPage(root,PartitionPilotPrefixes[partition],offset,keys);
+        metrics.push_back({{"prefix",record.at("prefix")},{"offset",offset},{"rows",keys.size()-before},
+            {"continuation",next.value_or(0)}});
+        if(++page==PartitionPilotPages||!next){++partition;page=0;offset=0;}
+        else offset=*next;
+    }
+    return {{"unique_keys",keys.size()},{"pages",metrics},{"all_pilot_partitions_visited",partition==3}};
+}
 bool SameBulkPage(const Json& prior,const Json& current){
     return !prior.is_null()&&prior.at("query").at("results")==current.at("query").at("results")&&
         prior.at("query").at("printrequests")==current.at("query").at("printrequests")&&
@@ -1031,6 +1088,62 @@ int CaptureVendorExpansion(const fs::path& output,const SeedCancellation& cancel
     std::cout<<metrics.dump()<<"\n";
     return newPages==0?3:0;
 }
+int CapturePartitionPilot(const fs::path& output,const SeedCancellation& cancel){
+    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Partition pilot output exists");
+    PilotHttp http(cancel,PartitionPilotRequests);
+    http.AuthenticateFromEnvironment(true);
+    Json records=Json::array(),attempts=Json::array();
+    std::set<std::string> keys;
+    bool stop=false;
+    size_t used=0;
+    for(char prefix:std::string_view(PartitionPilotPrefixes)){
+        uint64_t offset=0;
+        for(size_t page=0;page<PartitionPilotPages;++page){
+            const auto query=PartitionVendorQuery(prefix,offset);
+            auto response=http("action=ask&format=json&query="+WikiReference::PercentEncode(query));
+            ++used;
+            Json attempt={{"prefix",std::string(1,prefix)},{"offset",offset},
+                {"http_status",response.status},{"bytes",response.body.size()}};
+            std::optional<uint64_t> next;
+            if(response.stop||response.status!=200){attempt["state"]="transport_or_http";stop=true;}
+            else{
+                try{
+                    const auto root=Untrusted::Parse(response.body,Untrusted::Wiki);
+                    const auto before=keys.size();
+                    next=ValidatePartitionPage(root,prefix,offset,keys);
+                    attempt["state"]="accepted";attempt["rows"]=keys.size()-before;
+                    attempt["continuation"]=next.value_or(0);
+                    records.push_back({{"scope","vendor-partition-pilot"},{"prefix",std::string(1,prefix)},
+                        {"offset",offset},{"observed_at",response.observed},{"request_query",query},
+                        {"source_sha256",Digest(response.body)},{"response",std::move(response.body)}});
+                }catch(const std::exception&){
+                    cancel.Checkpoint();attempt["state"]="source_contract_rejected";stop=true;
+                }
+            }
+            std::cerr<<"Wiki partition "<<attempt.dump()<<"\n";
+            attempts.push_back(std::move(attempt));
+            if(stop||!next)break;
+            offset=*next;
+        }
+        if(stop)break;
+    }
+    auto metrics=VerifyPartitionPilot(records);
+    metrics["requests"]=used;metrics["auth_requests"]=http.AuthRequests();
+    metrics["attempts"]=std::move(attempts);metrics["stopped"]=stop;
+    StageSeedOutputIfChanged(output,[&](const auto& stage){
+        const auto body=records.dump();
+        auto write=[&](const char* name,const std::string& content){
+            std::ofstream out(stage/name,std::ios::binary);out<<content;out.close();
+            RequireSeed(bool(out),"Cannot write partition pilot evidence");
+        };
+        write("observations.json",body);
+        write("observations.json.sha256",Digest(body)+"  observations.json\n");
+        write("capture.json",metrics.dump(2));
+        return true;
+    },cancel);
+    std::cout<<metrics.dump()<<"\n";
+    return stop?3:0;
+}
 void Pilot(Database::Connection& db,Acquisition& acquisition,const SeedCancellation& cancel){
     PilotHttp http(cancel);
     http.AuthenticateFromEnvironment();
@@ -1276,6 +1389,16 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
 }
 int Run(int argc,char** argv,const SeedCancellation& cancel){
     try{
+        if(argc==3&&std::string_view(argv[1])=="--verify-vendor-partition-pilot"){
+            const fs::path input=argv[2];
+            RequireSeed(RegularSeedFile(input,InitialReplayBytes),"Invalid partition pilot input");
+            std::string bytes(static_cast<size_t>(fs::file_size(input)),'\0');
+            std::ifstream stream(input,std::ios::binary);
+            RequireSeed(bool(stream.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))&&
+                stream.peek()==std::char_traits<char>::eof(),"Cannot read partition pilot");
+            std::cout<<VerifyPartitionPilot(Untrusted::Parse(bytes,{InitialReplayBytes,3500000,Untrusted::Wiki.stringBytes,50})).dump()<<"\n";
+            return 0;
+        }
         if(argc==4&&std::string_view(argv[1])=="--verify"){
             std::cout<<Verify(argv[2],argv[3],cancel).at("coverage").dump()<<"\n";
             return 0;
@@ -1314,6 +1437,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
 
 #ifdef AE_SEED_LIVE_HTTP
+        if(argc==3&&std::string_view(argv[1])=="--capture-vendor-partition-pilot"&&!differences&&catalog.empty())
+            return CapturePartitionPilot(argv[2],cancel);
         if(argc==3&&std::string_view(argv[1])=="--capture-vendor-expansion"&&!differences&&catalog.empty())
             return CaptureVendorExpansion(argv[2],cancel);
         if(argc==4&&std::string_view(argv[1])=="--resume-vendor-expansion"&&!differences&&catalog.empty())

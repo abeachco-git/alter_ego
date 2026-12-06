@@ -136,6 +136,56 @@ jobs:
             build/wiki-pilot.diagnostics/report.json
           if-no-files-found: error
 
+  vendor-partition-pilot:
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-partition-pilot]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test authenticated native collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Validate vendor prefix partitions A B S
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/partition-logs
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-vendor-partition-pilot build/vendor-partition 2>&1 | tee build/partition-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::Partition source contract not qualified; retained previous capture."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/vendor-partition && sha256sum -c observations.json.sha256)
+          build/wiki-http/ae_wiki_seed --verify-vendor-partition-pilot build/vendor-partition/observations.json
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-partition-pilot
+          path: |
+            build/vendor-partition/
+            build/partition-logs/
+          retention-days: 14
+          if-no-files-found: error
+
   vendor-expansion:
     # One explicitly approved Package E collection. Never repeat on rerun
     # or activate the collection from main/schedule.
