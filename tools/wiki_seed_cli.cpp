@@ -579,6 +579,8 @@ struct CollectionTraversal {
     bool modernPolicySeen=false;
     bool casePolicy=false;
     size_t repairGroups=0;
+    Json vendorGap;
+    bool vendorGapRecovered=false;
     Json deferralHistory=Json::array();
     explicit CollectionTraversal(const Json& prior){
         // Only exact legacy scope cursors are reusable. The global A-heavy
@@ -771,7 +773,24 @@ struct CollectionTraversal {
         RequireSeed(stamp>0&&stamp<=WikiSeed::Now()+300&&body.size()<=2*1024*1024&&
             HexDigest(record.at("source_sha256"))&&Digest(body)==record.at("source_sha256"),"Invalid Wiki collection evidence");
     }
+    Json VendorGapRepairRecord() const{
+        RequireSeed(Done()&&casePolicy&&!vendorGapRecovered&&!vendorGap.is_null(),"No eligible retained G vendor gap");
+        auto record=vendorGap;record["scope"]="wiki-collection-vendor-gap-repair";return record;
+    }
     void Admit(const Json& record){
+        if(record.at("scope")=="wiki-collection-vendor-gap-repair"){
+            RequireSeed(record==VendorGapRepairRecord(),"Vendor gap repair must match the exact retained response");
+            const auto key=CollectionScopeKey("vendor",{"G"});
+            RequireSeed(states.at(key).at("state")=="source_rejected"&&states.at(key).at("offset")==400,
+                "Vendor gap repair cursor changed");
+            pending.push_front({"vendor",{"G"},400,{},record.value("case_policy",1u)==2});
+            auto page=record;page["scope"]="wiki-collection-page";page.erase("reason");
+            Admit(page); // qualify the original envelope, not a rewritten response or timestamp
+            vendorGapRecovered=true;--gaps;
+            // Subsequent requests use the already qualified literal case policy.
+            for(auto& task:pending)task.caseAware=true;
+            return;
+        }
         if(record.at("scope")=="wiki-collection-case-policy"){BeginCasePolicy(record);return;}
         if(record.at("scope")=="wiki-collection-deferral"||record.at("scope")=="wiki-collection-park"){Defer(record);return;}
         const auto task=Next();
@@ -779,6 +798,8 @@ struct CollectionTraversal {
         const auto key=task.Key();
         if(record.at("scope")=="wiki-collection-gap"){
             RequireSeed(record.at("reason")=="source_contract_rejected","Invalid collection gap");
+            if(task.dataset=="vendor"&&task.group==VendorPrefixGroup{"G"}&&task.offset==400&&!task.Boundary()&&!vendorGapRecovered)
+                vendorGap=record;
             pending.pop_front();++gaps;
             states[key]={{"state","source_rejected"},{"offset",task.offset},{"keys",seen[key].size()}};
             // If disjunction failed, individual literal prefixes can still
@@ -814,14 +835,10 @@ struct CollectionTraversal {
         std::set<std::string> additions;
         for(const auto& [sourceKey,row]:rows.items()){
             const auto names=CollectionNames(row,property);
-            if(task.dataset=="vendor"){
-                // Same exact vendor source-key anchoring as the original
-                // validator. Unknown/malformed neighboring records remain
-                // available in other independent scopes, never guessed.
-                const auto marker=sourceKey.rfind("#vendor");
-                RequireSeed(names.size()==1&&marker!=std::string::npos&&
-                    sourceKey.substr(0,marker)==names.front(),"Unanchored vendor collection row");
-            }
+            // Row identity qualification belongs to ReplayBulkVendors and
+            // the canonical parser. An unsupported subobject (e.g. a
+            // historical Gem Store row) does not invalidate an otherwise
+            // valid cursor. Prefix mismatches and overlaps remain fatal.
             if(!task.group.empty()&&!names.empty())
                 RequireSeed(std::any_of(names.begin(),names.end(),[&](const auto& name){
                     return MatchesVendorPrefixGroup(name,task.group,task.caseAware);
@@ -868,13 +885,15 @@ struct CollectionTraversal {
             metrics["parked_scopes"]=parked.size();
         }
         if(casePolicy){metrics["case_policy"]=2;metrics["initial_case_repair_groups"]=repairGroups;}
+        if(vendorGapRecovered)metrics["vendor_g_gap_recovered"]=true;
         return metrics;
     }
 };
 bool IsCollectionRecord(const Json& record){
     const auto scope=record.value("scope",std::string{});
     return scope=="wiki-collection-page"||scope=="wiki-collection-gap"||
-        scope=="wiki-collection-deferral"||scope=="wiki-collection-park"||scope=="wiki-collection-case-policy";
+        scope=="wiki-collection-deferral"||scope=="wiki-collection-park"||scope=="wiki-collection-case-policy"||
+        scope=="wiki-collection-vendor-gap-repair";
 }
 // Preserve qualified non-vendor facts through the same targeted interpreter,
 // not an independent bulk normalization path. One source row may belong to
@@ -1038,7 +1057,8 @@ Json ReplayBulkVendors(Database::Connection& db,const BulkRecords& records,
                 RequireSeed(!partitions.Done()&&record.at("prefixes")==Json(partitions.Group())&&
                     offset==partitions.offset&&record.at("request_query")==partitions.Query(),
                     "Unapproved vendor partition query");
-            }else RequireSeed(index==7&&record.at("scope")=="wiki-collection-page"&&
+            }else RequireSeed(index==7&&(record.at("scope")=="wiki-collection-page"||
+                record.at("scope")=="wiki-collection-vendor-gap-repair")&&
                 record.at("dataset")=="vendor"&&record.at("boundary")==false,
                 "Unexpected validated vendor collection record");
             page["offset"]=offset;
@@ -1467,7 +1487,7 @@ struct Acquisition {
                     collectionStarted=true;
                     collectionState->Admit(record);
                     collectionRecords.push_back(&record);
-                    if(key=="wiki-collection-page"&&record.at("boundary")==false){
+                    if((key=="wiki-collection-page"||key=="wiki-collection-vendor-gap-repair")&&record.at("boundary")==false){
                         if(record.at("dataset")=="vendor")bulk.emplace_back(7,&record);
                         else if(record.at("dataset")=="revisions"){
                             RequireSeed(!collectionRevisions,"Repeated collection revision batch");collectionRevisions=&record;
@@ -1649,7 +1669,7 @@ void AssembleCollection(const fs::path& prior,const fs::path& path,const fs::pat
     },cancel);
 }
 #ifdef AE_SEED_LIVE_HTTP
-int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,const SeedCancellation& cancel,bool repair=false){
+int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,const SeedCancellation& cancel,bool repair=false,bool vendorRepair=false){
     auto records=ReadCollectionPrior(prior);
     CollectionTraversal traversal(records);
     RequireSeed(resume||(!fs::exists(path)&&!fs::is_symlink(path)),
@@ -1672,6 +1692,13 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         traversal.Admit(policy);
         journal.Append(std::move(policy),cancel);
         std::cerr<<"Wiki literal case policy: "<<traversal.repairGroups<<" initial missing-case groups\n";
+        checkpoint(true);
+    }
+    if(vendorRepair){
+        RequireSeed(lastStop.is_null(),"Resolve pending stop before vendor gap repair");
+        auto record=traversal.VendorGapRepairRecord();
+        traversal.Admit(record);
+        journal.Append(std::move(record),cancel);
         checkpoint(true);
     }
     if(traversal.Done())return 0;
@@ -2482,6 +2509,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true,catalog);
 
 #ifdef AE_SEED_LIVE_HTTP
+        if(argc==4&&std::string_view(argv[1])=="--repair-wiki-vendor-gap"&&!differences&&catalog.empty())
+            return CaptureCollection(argv[2],argv[3],true,cancel,false,true);
         if(argc==4&&std::string_view(argv[1])=="--repair-wiki-reference"&&!differences&&catalog.empty())
             return CaptureCollection(argv[2],argv[3],true,cancel,true);
         if(argc==4&&(std::string_view(argv[1])=="--capture-wiki-reference"||std::string_view(argv[1])=="--resume-wiki-reference")&&

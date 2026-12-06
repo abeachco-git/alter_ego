@@ -53,7 +53,8 @@ async function main(){
   const run=process.env.GITHUB_RUN_ID+'-'+process.env.GITHUB_RUN_ATTEMPT;
   const env={...process.env,AE_WIKI_CHECKPOINT_DIR:control};
   for(const key of Object.keys(env))if(key.startsWith('ACTIONS_')||key==='GH_TOKEN'||key==='GITHUB_TOKEN')delete env[key];
-  const command=process.env.AE_WIKI_CASE_REPAIR==='true'?'--repair-wiki-reference':
+  const command=process.env.AE_WIKI_VENDOR_G_REPAIR==='true'?'--repair-wiki-vendor-gap':
+    process.env.AE_WIKI_CASE_REPAIR==='true'?'--repair-wiki-reference':
     process.env.AE_WIKI_RESUME==='true'?'--resume-wiki-reference':'--capture-wiki-reference';
   const logs=fs.openSync(path.join(root,'build/multi-logs/requests.log'),'a');
   const collector=spawn(path.join(root,'build/wiki-http/ae_wiki_seed'),[command,path.join(root,'build/prior-observations.json'),journal],{cwd:root,env,stdio:['ignore','pipe','pipe']});

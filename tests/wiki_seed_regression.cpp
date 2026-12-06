@@ -685,6 +685,89 @@ int main(int argc,char** argv){
         Save(input,wrongPark);
         Check(Run({"test","--replay",input.string(),(root/"multi-premature-park").string()})==1,
             "Cannot park before three deferrals");
+        // Repair one exact retained G gap after the entire prior plan. The
+        // unsupported Gem Store row must not suppress neighboring typed offers
+        // or block the next page; do not modify historical gap bytes.
+        auto gapReplay=wideRecords;
+        for(const auto& record:{revisionsRecord,containerRecord,groupRecord})gapReplay.push_back(record);
+        auto gFirst=partitionResponse('G');
+        const auto gRow=gFirst.at("query").at("results").begin().value();
+        auto gPage=[&](unsigned start){
+            auto response=gFirst;
+            response["query"]["results"]=Json::object();
+            for(unsigned i=start;i<start+400;++i){
+                auto row=gRow;
+                const auto key="G Vendor#vendor"+std::to_string(i+1);
+                row["fulltext"]=key;
+                response["query"]["results"][key]=row;
+            }
+            response["query"]["meta"]["offset"]=start;
+            response["query"]["meta"]["count"]=400;
+            response["query-continue-offset"]=start+400;
+            return response;
+        };
+        auto gGapPage=gPage(400);
+        gGapPage["query"]["results"].erase("G Vendor#vendor401");
+        auto unanchoredRow=gRow;
+        unanchoredRow["fulltext"]="Gem Store/data (historical)#gemstore1";
+        unanchoredRow["printouts"]["Has vendor"][0]["fulltext"]="Gem Store/historical";
+        gGapPage["query"]["results"]["Gem Store/data (historical)#gemstore1"]=unanchoredRow;
+        auto gGap=collectionVendor('G',400,gGapPage);
+        gGap["scope"]="wiki-collection-gap";gGap["reason"]="source_contract_rejected";
+        auto emptyVendor=[&](const WikiSeedHost::VendorPrefixGroup& group){
+            auto response=partitionResponse(group.front().front());
+            response["query"]["results"]=Json::object();
+            response["query"]["meta"]["count"]=0;
+            auto rec=collectionVendor(group.front().front(),0,response);
+            auto query=rec.at("request_query").get<std::string>();
+            const auto start=query.find("[[Has vendor::"),end=query.find("]]",start);
+            Check(start!=std::string::npos&&end!=std::string::npos,"Fixture vendor query");
+            query.replace(start,end+2-start,WikiSeedHost::VendorPartitionPredicate(group,"Has vendor",true));
+            rec["prefixes"]=group;rec["request_query"]=query;
+            return rec;
+        };
+        for(const auto& group:WikiSeedHost::VendorPartitionPlan()){
+            if(group.front().size()!=1||group==WikiSeedHost::VendorPrefixGroup{"B"}||group==WikiSeedHost::VendorPrefixGroup{"S"})continue;
+            if(group==WikiSeedHost::VendorPrefixGroup{"G"})gapReplay.push_back(collectionVendor('G',0,gPage(0)));
+            else gapReplay.push_back(emptyVendor(group));
+        }
+        gapReplay.push_back(emptyVendor({"A"}));
+        gapReplay.push_back(gGap); // continuation follows the other queued groups
+        gapReplay.push_back(Json{{"scope","wiki-collection-case-policy"},{"case_policy",2},{"mode","repair"},{"observed_at",older}});
+        auto recoveredGap=gGap;recoveredGap["scope"]="wiki-collection-vendor-gap-repair";
+        gapReplay.push_back(recoveredGap);
+        auto gTail=partitionResponse('G');
+        gTail["query"]["results"]=Json::object();
+        auto tailRow=gRow;tailRow["fulltext"]="G Vendor#vendor801";
+        gTail["query"]["results"]["G Vendor#vendor801"]=tailRow;
+        gTail["query"]["meta"]["offset"]=800;
+        auto tail=collectionVendor('G',800,gTail);tail["case_policy"]=2;
+        gapReplay.push_back(tail);
+        Save(input,gapReplay);
+        const auto repairedSeed=root/"vendor-g-gap-repair";
+        Check(!Run({"test","--replay",input.string(),repairedSeed.string()}),"Recover exact retained G page and continue from offset 800");
+        {
+            const auto report=PublicSeed::ReadCandidateManifest(repairedSeed/"manifest.json").at("observations");
+            const auto& capture=report.at("collection_capture");
+            Check(capture.at("vendor_g_gap_recovered")==true&&capture.at("source_gaps")==0&&
+                capture.at("plan_traversed")==true&&capture.at("scope_states").at("vendor:[\"G\"]").at("keys")==801,
+                "Recovered raw coverage, no unrelated pending scopes");
+            const auto& pages=report.at("vendor_bulk").at("pages");
+            bool found=false;
+            for(const auto& page:pages)if(page.at("scope")=="wiki-collection-vendor-gap-repair"){
+                Check(page.at("observed_at")==older&&page.at("rows")==400&&page.at("qualified_new")==399,
+                    "Qualified neighboring rows and original observation age");
+                found=true;
+            }
+            Check(found,"Recovered page must reach typed replay");
+        }
+        auto forged=gapReplay;
+        forged[forged.size()-2]["observed_at"]=older+1;
+        Save(input,forged);
+        Check(Run({"test","--replay",input.string(),(root/"vendor-g-gap-forged").string()})==1,"Repair cannot restamp retained evidence");
+        forged=gapReplay;forged.push_back(recoveredGap);Save(input,forged);
+        Check(Run({"test","--replay",input.string(),(root/"vendor-g-gap-repeat").string()})==1,"Cannot repair the same gap twice");
+
         // Plan's fixed groups cannot overlap even across group boundaries.
         WikiSeedHost::VendorPrefixGroup seenPrefixes;
         for(const auto& group:WikiSeedHost::VendorPartitionPlan()){

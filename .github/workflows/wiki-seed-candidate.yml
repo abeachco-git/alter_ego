@@ -87,7 +87,7 @@ jobs:
           if-no-files-found: error
 
       - name: Retain exact offline host verifier for independent candidate assembly
-        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') || contains(github.event.head_commit.message, '[wiki-e-repair-66]'))
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') || contains(github.event.head_commit.message, '[wiki-e-repair-66]') || contains(github.event.head_commit.message, '[wiki-e-repair-g-69]'))
         run: |
           mkdir build/wiki-host-delivery
           cp build/wiki-offline/ae_wiki_seed build/wiki-host-delivery/
@@ -95,7 +95,7 @@ jobs:
           git rev-parse HEAD > build/wiki-host-delivery/commit.txt
           (cd build/wiki-host-delivery && sha256sum ae_wiki_seed LICENSE THIRD_PARTY_NOTICES.txt commit.txt > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') || contains(github.event.head_commit.message, '[wiki-e-repair-66]'))
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') || contains(github.event.head_commit.message, '[wiki-e-repair-66]') || contains(github.event.head_commit.message, '[wiki-e-repair-g-69]'))
         with:
           name: Wiki-Reference-E-offline-host-verifier
           path: build/wiki-host-delivery/
@@ -165,7 +165,8 @@ jobs:
       (contains(github.event.head_commit.message, '[wiki-e-collect-all]') ||
        contains(github.event.head_commit.message, '[wiki-e-resume-63]') ||
        contains(github.event.head_commit.message, '[wiki-e-resume-64]') ||
-       contains(github.event.head_commit.message, '[wiki-e-repair-66]'))
+       contains(github.event.head_commit.message, '[wiki-e-repair-66]') ||
+       contains(github.event.head_commit.message, '[wiki-e-repair-g-69]'))
     needs: offline
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -239,6 +240,21 @@ jobs:
           build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
           echo 'a90b6ac4cd8de0fc1ff0bfa403855426c965497024665ad5cae047f2b9879cde  build/wiki-resume-check/observations.json' | sha256sum -c -
           python3 -c 'import json; p=json.load(open("build/wiki-resume-check/capture.json")); assert p["plan_traversed"] and p["accepted_pages"]==503 and not p["pending"]'
+      - name: Restore exact #69 journal before targeted G vendor repair
+        if: contains(github.event.head_commit.message, '[wiki-e-repair-g-69]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 180 --max-filesize 67108864 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16014423379/zip" -o build/retained-69.zip
+          echo '51fa263cb7a0050c7fcd27cef1331087be38ee3f2c08c6a9b8d9c62aca0f917d  build/retained-69.zip' | sha256sum -c -
+          unzip -q build/retained-69.zip 'wiki-journal/*' -d build
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
+          echo '8ea610964142b073d2d52ae4d722c483eb092c8c322dda47b8d15906f3941085  build/wiki-resume-check/observations.json' | sha256sum -c -
+          python3 -c 'import json; p=json.load(open("build/wiki-resume-check/capture.json")); assert p["plan_traversed"] and p["accepted_pages"]==638 and not p["pending"]'
       - name: Checkout the existing official artifact uploader
         uses: actions/checkout@v7.0.1
         with:
@@ -250,8 +266,9 @@ jobs:
         uses: ./tools/wiki_checkpoint_action
         env:
           AE_WIKI_RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') }}
+          AE_WIKI_VENDOR_G_REPAIR: ${{ contains(github.event.head_commit.message, '[wiki-e-repair-g-69]') }}
           AE_WIKI_CASE_REPAIR: ${{ contains(github.event.head_commit.message, '[wiki-e-repair-66]') }}
-          AE_WIKI_CHECKPOINT_BASE: ${{ contains(github.event.head_commit.message, '[wiki-e-repair-66]') && 'artifact:16011688575' || contains(github.event.head_commit.message, '[wiki-e-resume-64]') && 'artifact:16009489473' || contains(github.event.head_commit.message, '[wiki-e-resume-63]') && 'artifact:16008249632' || 'prior:16006473273' }}
+          AE_WIKI_CHECKPOINT_BASE: ${{ contains(github.event.head_commit.message, '[wiki-e-repair-g-69]') && 'artifact:16014423379' || contains(github.event.head_commit.message, '[wiki-e-repair-66]') && 'artifact:16011688575' || contains(github.event.head_commit.message, '[wiki-e-resume-64]') && 'artifact:16009489473' || contains(github.event.head_commit.message, '[wiki-e-resume-63]') && 'artifact:16008249632' || 'prior:16006473273' }}
           AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
           AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
       - name: Independently reconstruct journal without network access
