@@ -10,7 +10,9 @@ struct Coverage {
 };
 int64_t Now();
 Coverage ReadCoverage(Database::Connection&);
-Coverage Verify(const std::filesystem::path&,const PublicSeed::SeedCancellation& cancel={});
+Coverage Verify(const std::filesystem::path&,const PublicSeed::SeedCancellation& cancel={},int64_t generatedAt=0);
+WikiEvents::Snapshot ProjectEvents(const std::filesystem::path&,const WikiEvents::Snapshot& baseline,
+    const PublicSeed::SeedCancellation& cancel={});
 Coverage Import(Database::Connection& destination,const std::filesystem::path& source,
     const PublicSeed::SeedCancellation& cancel={},const WikiEvents::Snapshot* embedded=nullptr);
 }

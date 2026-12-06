@@ -645,35 +645,17 @@ def load(path):
 def due(entry, now, days):
     return not entry["last_attempt"] or now-entry["last_attempt"] >= days*DAY
 
-def project_seed(obj, database):
-    """Overlay the existing embedded scopes from an independently verified seed."""
+def project_seed(obj, database, manifest, verifier):
+    """Overlay existing embedded scopes using the native seed qualifier."""
     data = obj["datasets"]
+    with tempfile.TemporaryDirectory(prefix="wiki-event-fallback-") as root:
+        baseline = Path(root) / "baseline.json"
+        baseline.write_text(json.dumps(data["event_timers"]), encoding="utf-8")
+        projected = subprocess.check_output(
+            [str(verifier.resolve()), "--project-events", str(database), str(manifest), str(baseline)],
+            text=True, encoding="utf-8")
+        data["event_timers"] = normalize_event_entry(json.loads(projected))
     with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as db:
-        event = db.execute("""SELECT f.saved_at,o.observed_at,o.complete
-            FROM reference_freshness f CROSS JOIN wiki_event_observation o
-            WHERE f.dataset='wiki_event_timers' AND o.singleton=1""").fetchone()
-        if event:
-            verified, observed, complete = event
-            current = copy.deepcopy(data["event_timers"])
-            snapshot = dict(data={}, chatlinks={}, phase_evidence={}, last_success=verified,
-                            last_observed=observed, last_attempt=0, complete=bool(complete),
-                            source="GW2 Wiki (see manifest)")
-            for label, group, name, segment, kind, stamp, revision, link, dest_age, dest_segment, dest_revision in db.execute("""
-                SELECT p.label,p.source_group,p.source_name,p.segment,p.schedule_kind,p.verified_at,p.revision,
-                    p.chat_link,d.observed_at,d.segment,d.revision
-                FROM wiki_event_phase_evidence p LEFT JOIN wiki_event_destination_evidence d USING(label)
-                ORDER BY p.label"""):
-                snapshot["data"][label] = [row[0] for row in db.execute(
-                    "SELECT minute FROM wiki_event_starts WHERE label=? ORDER BY minute", (label,))]
-                snapshot["chatlinks"][label] = link or ""
-                entry = dict(group=group, name=name, segment=segment, kind=kind, verified=stamp, revision=revision)
-                if link:
-                    entry.update(destination_verified=dest_age, destination_segment=dest_segment,
-                                 destination_revision=dest_revision)
-                snapshot["phase_evidence"][label] = entry
-            validate("event_timers", snapshot["data"])
-            validate_event_links(snapshot["chatlinks"])
-            data["event_timers"] = merge_event_baselines(current, snapshot)
         # The embedded Vault fallback has no ArenaNet ID context. Accept
         # only observations already within that interface, with an exact
         # existing key and one consistent requirement. Keep each fact's age.
@@ -818,8 +800,7 @@ def main():
         if a.refresh or a.force or a.probe:
             p.error("Seed projection is offline")
         database, manifest, verifier = a.qualified_seed
-        subprocess.run([str(verifier.resolve()), "--verify", str(database), str(manifest)], check=True)
-        obj = project_seed(obj, database)
+        obj = project_seed(obj, database, manifest, verifier)
         if a.write_state:
             write(a.write_state,json.dumps(obj,indent=2,ensure_ascii=True)+"\n")
     if a.refresh:

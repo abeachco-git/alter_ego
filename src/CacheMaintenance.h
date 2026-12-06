@@ -221,7 +221,8 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
                             Cache::WikiCacheConnection db(paths.WikiCache().u8string(),Database::Connection::OpenMode::Existing);
                             Database::Transaction tx(db);
                             db.Exec("DELETE FROM wiki_special_event; DELETE FROM wiki_event_starts; DELETE FROM wiki_event_snapshot;"
-                                    "DELETE FROM wiki_event_phase_evidence; DELETE FROM wiki_event_observation; DELETE FROM reference_freshness;");
+                                    "DELETE FROM wiki_event_phase_evidence; DELETE FROM wiki_event_observation;"
+                                    "DELETE FROM wiki_event_classification; DELETE FROM reference_freshness;");
                             db.Verify();tx.Commit();
                         }
                     }catch(const std::exception& e){

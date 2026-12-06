@@ -15,6 +15,7 @@ struct Observations {
     Coverage coverage;
     WikiEvents::Snapshot timers;
     std::vector<WikiEvents::DiscoveryEvidence> events;
+    WikiEvents::ClassifiedEvents classified;
     WikiConsumers::RotationFacts rotations;
     VaultObjectiveFacts::Snapshot vault;
 };
@@ -23,7 +24,7 @@ Observations Read(Database::Connection& db,int64_t now,const SeedCancellation& c
         db.Scalar("PRAGMA user_version")==Wiki.schemaVersion,"Foreign Wiki seed identity");
     auto mode=db.Prepare("PRAGMA journal_mode");
     RequireSeed(mode.Step()&&mode.Text(0)=="delete"&&!mode.Step(),"Expected standalone DELETE journal");
-    Cache::VerifyCurrentWikiLayout(db);
+    const bool classified=Cache::VerifyWikiSeedLayout(db);
     db.Verify();cancel.Checkpoint();
     RequireSeed(!db.Scalar(R"SQL(
         SELECT EXISTS(SELECT 1 FROM wiki_cache_state)
@@ -60,6 +61,28 @@ Observations Read(Database::Connection& db,int64_t now,const SeedCancellation& c
     for(const auto& row:out.events)
         RequireSeed(row.revision&&(!row.scheduleAt||row.scheduleRevision)&&(!row.destinationAt||row.destinationRevision),
             "Missing exact event revision");
+    if(classified){
+        out.classified=WikiEvents::ReadClassifications(db,now);
+        for(const auto& fact:out.classified){
+            RequireSeed(fact.revision.has_value(),"Missing exact classified event revision");
+            const auto phase=std::find_if(std::begin(WikiEvents::PhaseIdentities),std::end(WikiEvents::PhaseIdentities),
+                [&](const auto& p){return fact.label==p.label;});
+            RequireSeed(phase!=std::end(WikiEvents::PhaseIdentities),"Unknown classified event phase");
+            const auto raw=std::find_if(out.events.begin(),out.events.end(),[&](const auto& row){
+                return row.fact.group==phase->group&&row.fact.name==phase->name&&row.fact.segment==fact.segment;
+            });
+            RequireSeed(raw!=out.events.end(),"Unlinked classified event source");
+            const auto at=fact.link?raw->destinationAt:raw->scheduleAt;
+            RequireSeed(at>=fact.observed&&(at!=fact.observed||(fact.link?
+                (raw->destinationRevision==fact.revision&&raw->fact.chatlink==fact.link):
+                (raw->scheduleRevision==fact.revision&&raw->fact.starts==fact.starts&&raw->fact.kind==fact.kind))),
+                "Classified event evidence disagrees with its source");
+        }
+    }else{
+        // Earlier verified candidates can retain their coherent snapshot.
+        // Their discovery rows carry no positive per-field classification.
+        RequireSeed(!out.timers.verified||out.timers.complete,"Unqualified previous-layout event snapshot");
+    }
     for(const auto& source:WikiConsumers::Sources){
         if(source.dataset==WikiConsumers::Dataset::VaultReference)continue;
         const auto facts=WikiConsumers::ReadFacts(db,source.dataset,now);
@@ -75,8 +98,14 @@ Observations Read(Database::Connection& db,int64_t now,const SeedCancellation& c
         out.vault.size()==static_cast<size_t>(out.coverage.vault),"Invalid Wiki source rows");
     return out;
 }
+WikiEvents::Snapshot OverlayEvents(const WikiEvents::Snapshot& baseline,const Observations& data){
+    auto chosen=baseline;
+    if(data.timers.verified)chosen=baseline.verified?WikiEvents::Select(baseline,data.timers,false):data.timers;
+    if(chosen.verified)WikiEvents::ApplyDiscovery(chosen,data.classified);
+    return chosen;
+}
 template<class ReadFile>
-Coverage WithSeed(const std::filesystem::path& file,const SeedCancellation& cancel,ReadFile read){
+Coverage WithSeed(const std::filesystem::path& file,const SeedCancellation& cancel,ReadFile read,int64_t generatedAt=0){
     using namespace PublicSeed;
     cancel.Checkpoint();
     RequireSeed(RegularSeedFile(file,MaxSeedDatabaseBytes),"Invalid Wiki seed file size or path");
@@ -84,7 +113,8 @@ Coverage WithSeed(const std::filesystem::path& file,const SeedCancellation& canc
     Database::Connection source(file.u8string(),Database::Connection::OpenMode::ReadOnly);
     source.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
     Database::Transaction input(source,Database::Transaction::Mode::Read);
-    const auto now=Now()+300;
+    const auto current=Now();
+    const auto now=(generatedAt?std::min(current,generatedAt):current)+300;
     const auto data=Read(source,now,cancel);
     WikiReference::VerifyPortableRows(source,now);
     read(source,data,now);
@@ -103,8 +133,18 @@ Coverage ReadCoverage(Database::Connection& db){
         db.Scalar("SELECT count(*) FROM wiki_rotation_fact"),
         db.Scalar("SELECT count(*) FROM wiki_vault_fact"),WikiConsumers::ReadAge(db,Scales).qualified};
 }
-Coverage Verify(const std::filesystem::path& file,const SeedCancellation& cancel){
-    return WithSeed(file,cancel,[](auto&,const auto&,auto){});
+Coverage Verify(const std::filesystem::path& file,const SeedCancellation& cancel,int64_t generatedAt){
+    return WithSeed(file,cancel,[](auto&,const auto&,auto){},generatedAt);
+}
+WikiEvents::Snapshot ProjectEvents(const std::filesystem::path& file,const WikiEvents::Snapshot& baseline,
+    const SeedCancellation& cancel){
+    auto result=baseline;
+    WithSeed(file,cancel,[&](auto&,const Observations& data,int64_t now){
+        WikiEvents::ValidateSnapshot(baseline,now);
+        result=OverlayEvents(baseline,data);
+        WikiEvents::ValidateSnapshot(result,now);
+    });
+    return result;
 }
 Coverage Import(Database::Connection& destination,const std::filesystem::path& file,
     const SeedCancellation& cancel,const WikiEvents::Snapshot* embedded){
@@ -115,13 +155,14 @@ Coverage Import(Database::Connection& destination,const std::filesystem::path& f
         Database::Transaction write(destination);
         WikiReference::MergePortableRows(destination,source,now);
         WikiEvents::MergeDiscovery(destination,data.events);
-        if(data.timers.verified||(embedded&&!data.events.empty())){
+        WikiEvents::MergeClassifications(destination,data.classified);
+        if(data.timers.verified||!data.classified.empty()){
             auto local=WikiEvents::ReadStored(destination,now-300);
-            auto chosen=local.verified?local:(embedded?*embedded:WikiEvents::Snapshot{});
-            if(data.timers.verified)chosen=chosen.verified?WikiEvents::Select(chosen,data.timers,false):data.timers;
-            chosen.attempt=local.attempt;
-            if(embedded)WikiEvents::ApplyDiscovery(chosen,data.events);
-            if(chosen.verified)WikiEvents::StoreSnapshot(destination,chosen,now-300);
+            const auto chosen=OverlayEvents(local.verified||!embedded?local:*embedded,data);
+            if(chosen.verified){
+                auto snapshot=chosen;snapshot.attempt=local.attempt;
+                WikiEvents::StoreSnapshot(destination,snapshot,now-300);
+            }
         }
         WikiConsumers::MergeFacts(destination,data.rotations,now);
         VaultObjectiveFacts::Merge(destination,data.vault,WikiAcquisition::Qualification::Partial,now);

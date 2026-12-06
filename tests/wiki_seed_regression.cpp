@@ -2,6 +2,10 @@
 #include "../tools/wiki_seed_cli.h"
 #include "../src/WikiDatabase.h"
 #include "../src/WikiSeed.h"
+#include "../src/WikiEventStore.h"
+#ifdef AE_WIKI_STARTUP_REGRESSION
+#include "../src/WikiSeedStartup.h"
+#endif
 #include "../src/UntrustedInput.h"
 #include <filesystem>
 #include <fstream>
@@ -78,6 +82,73 @@ int main(int argc,char** argv){
             Check(name.Step()&&name.Text(0)=="Gorseval","The encounter target is separate from the bounty name");
             Check(qualified.Scalar("SELECT count(*) FROM wiki_raid_rotation")==0,"Unanchored raid data cannot become a coherent rotation");
         }
+#ifdef AE_WIKI_STARTUP_REGRESSION
+        const auto partialSeed=root/"partial-events",combinedSeed=root/"combined-events";
+        auto eventReplay=[&](int64_t stamp,bool ambiguous){
+            auto raw=Json::parse(R"JSON({
+                "events":{"core-wb":{
+                    "segments":{
+                        "0":{"name":"Downtime"},
+                        "1":{"name":"Fire Elemental","chatlink":"[&BEcAAAA=]"},
+                        "2":{"name":"Megadestroyer","chatlink":"[&BEgAAAA=]"},
+                        "3":{"name":"Claw of Jormag","chatlink":"[&BEgAAAA=]"}
+                    },
+                    "sequences":{"partial":[],"pattern":[
+                        {"r":0,"d":7},{"r":2,"d":4},{"r":1,"d":1},{"r":0,"d":108}
+                    ]}
+                }}
+            })JSON");
+            if(ambiguous){
+                auto& segments=raw["events"]["core-wb"]["segments"];
+                segments[""]={{"name","Fire Elemental"}};
+                segments["1"]["chatlink"]="[&BEgAAAA=]";
+                raw["events"]["core-wb"]["sequences"]["pattern"][0]["d"]=8;
+                raw["events"]["core-wb"]["sequences"]["pattern"][3]["d"]=107;
+            }
+            Save(input,Json::array({{{"scope","revisions"},{"observed_at",stamp},{"response",{{"query",{{"pages",Json::array({
+                revision("Widget:Event timer/data.json",386688,274,3217039+(ambiguous?1:0),raw.dump())
+            })}}}}}}}));
+        };
+        eventReplay(older,false);
+        Check(!Run({"test","--replay",input.string(),partialSeed.string()}),"Generate older qualified partial events");
+        eventReplay(newer,true);
+        const auto ambiguousSeed=root/"ambiguous-events";
+        Check(!Run({"test","--replay",input.string(),ambiguousSeed.string()}),"Generate ambiguity and its valid neighbors");
+        Check(!Run({"test","--refresh-replay",partialSeed.string(),input.string(),combinedSeed.string()}),
+            "Ambiguous replay retains independently classified prior facts");
+        WikiEvents::Snapshot fallback;
+        fallback.verified=fallback.observed=older-200;
+        for(const auto& phase:WikiEvents::PhaseIdentities){
+            fallback.timers.emplace(phase.label,std::vector<int>{0});
+            fallback.evidence.emplace(phase.label,WikiEvents::BaselineEvidence(phase,fallback.verified));
+        }
+        for(const auto& candidate:{ambiguousSeed,combinedSeed}){
+            const auto home=root/(candidate.filename().string()+"-home");
+            const auto stage=home/"public-seed";
+            fs::create_directories(stage);
+            fs::copy_file(candidate/"public_wiki.db",stage/"public_wiki.db");
+            Check(WikiSeed::Initialize(home,&fallback)==PublicSeed::InstallResult::Installed,
+                "The actual startup entry point consumes the generated Wiki seed");
+            Check(!fs::exists(home/"cache"/"public_anet.db")&&!fs::exists(stage),"Wiki startup isolates and cleans staging");
+            Cache::WikiCacheConnection db((home/"cache"/"public_wiki.db").string(),Mode::ReadOnly);
+            const auto imported=WikiEvents::ReadStored(db,WikiSeed::Now());
+            const auto& fire=imported.evidence.at("Fire Elemental");
+            Check(db.Scalar(("SELECT count(*) FROM wiki_event_discovery WHERE source_name='Fire Elemental' AND destination_at="+
+                std::to_string(newer)).c_str())==1,"Raw discovery survives a malformed duplicate identity");
+            Check(imported.verified==fallback.verified&&!imported.complete&&
+                imported.evidence.at("Megadestroyer").verified==newer&&imported.timers.at("Megadestroyer").front()==8,
+                "Valid neighboring timer overlays without complete promotion");
+            const auto& claw=imported.evidence.at("Claw of Jormag");
+            Check(claw.verified==fallback.verified&&claw.destinationVerified==newer&&claw.location==72,
+                "Destination-only field is applied independently");
+            if(candidate==ambiguousSeed)
+                Check(fire.verified==fallback.verified&&!fire.chatlink&&imported.timers.at("Fire Elemental")==std::vector<int>{0},
+                    "A vanished malformed duplicate cannot admit its timer or link at startup");
+            else
+                Check(fire.verified==older&&fire.destinationVerified==older&&fire.location==71&&
+                    imported.timers.at("Fire Elemental").front()==11,"New ambiguous evidence cannot replace older qualified fields");
+        }
+#endif
         auto& results=payload["query"]["results"];
         auto& offer=results.begin().value()["printouts"];
         offer.erase("Has item cost");

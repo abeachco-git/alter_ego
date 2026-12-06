@@ -14,3 +14,13 @@ endif()
 add_executable(ae_wiki_seed_regression wiki_seed_regression.cpp)
 target_link_libraries(ae_wiki_seed_regression PRIVATE ae_wiki_seed_commands)
 add_test(NAME persistence.wiki_seed COMMAND ae_wiki_seed_regression)
+
+
+# End-to-end test links the actual runtime startup/archive adapter separately
+# from the ordinary native seed dependency closure.
+option(AE_WIKI_STARTUP_REGRESSION "Exercise startup import of a generated Wiki seed" OFF)
+if(AE_WIKI_STARTUP_REGRESSION)
+    include("${CMAKE_CURRENT_LIST_DIR}/SeedTransport.cmake")
+    target_compile_definitions(ae_wiki_seed_regression PRIVATE AE_WIKI_STARTUP_REGRESSION)
+    target_link_libraries(ae_wiki_seed_regression PRIVATE ae_seed_transport)
+endif()

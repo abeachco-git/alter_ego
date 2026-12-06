@@ -34,9 +34,11 @@ jobs:
         run: python3 tools/classify_seed_dependencies.py --seed-source wiki --verify-seed-graph
       - name: Configure and test the offline generator
         run: |
-          cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
+          cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/wiki-offline -j 2
           ctest --test-dir build/wiki-offline --output-on-failure
+      - name: Qualify the scheduled lifecycle and partial fallback offline
+        run: python3 tools/test_wiki_seed_schedule.py build/wiki-offline/ae_wiki_seed
       - name: Package and independently verify the replay candidate
         run: |
           build/wiki-offline/ae_wiki_seed_regression build/wiki-fixture
@@ -124,64 +126,73 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Check the qualified 30-day generation gate
-        id: due
+      - name: Admit owner-selected baseline and replay runs
+        id: source
         env:
           BASELINE_RUN: ${{ vars.AE_WIKI_VERIFIED_BASELINE_RUN }}
           REPLAY_RUN: ${{ vars.AE_WIKI_APPROVED_REPLAY_RUN }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          if [[ ! "$BASELINE_RUN" =~ ^[0-9]+$ || ! "$REPLAY_RUN" =~ ^[0-9]+$ ]]; then
+          if [[ ! "$BASELINE_RUN" =~ ^[1-9][0-9]*$ || ! "$REPLAY_RUN" =~ ^[1-9][0-9]*$ ]]; then
             echo "Wiki generation is gated on an independently verified baseline and separately approved source evidence."
             exit 0
           fi
-          stamp=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASELINE_RUN" --jq 'select(.conclusion == "success") | .run_started_at')
-          if [ -z "$stamp" ]; then
-            echo "::error::Wiki baseline run is unavailable or did not succeed."
-            exit 1
-          fi
-          if [ "$(( $(date -u +%s) - $(date -ud "$stamp" +%s) ))" -ge 2592000 ]; then
-            echo "due=true" >> "$GITHUB_OUTPUT"
-          fi
+          for run in "$BASELINE_RUN" "$REPLAY_RUN"; do
+            if ! verified=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq 'select(.status == "completed" and .conclusion == "success") | .id') || [ "$verified" != "$run" ]; then
+              echo "::warning::A selected Wiki input run is unavailable or did not succeed."
+              exit 0
+            fi
+          done
+          echo "approved=true" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
-        if: steps.due.outputs.due == 'true'
+        id: baseline
+        if: steps.source.outputs.approved == 'true'
+        continue-on-error: true
         with:
           name: Wiki-Reference-verified-baseline
           run-id: ${{ vars.AE_WIKI_VERIFIED_BASELINE_RUN }}
           github-token: ${{ github.token }}
           path: build/approved-baseline
       - uses: actions/download-artifact@v8
-        if: steps.due.outputs.due == 'true'
+        id: replay
+        if: steps.source.outputs.approved == 'true'
+        continue-on-error: true
         with:
           name: Wiki-Reference-approved-replay
           run-id: ${{ vars.AE_WIKI_APPROVED_REPLAY_RUN }}
           github-token: ${{ github.token }}
           path: build/approved-replay
-      - name: Build and generate from qualified staged evidence
-        if: steps.due.outputs.due == 'true'
+      - name: Verify the 30-day gate and generate with approved replay
+        id: generation
+        if: steps.baseline.outcome == 'success' && steps.replay.outcome == 'success'
+        env:
+          DIFFERENCE_REPORT: ${{ vars.AE_WIKI_DIFFERENCE_REPORT }}
         shell: bash
         run: |
           cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
           cmake --build build/wiki-offline -j 2
           ctest --test-dir build/wiki-offline --output-on-failure
-          set +e
-          build/wiki-offline/ae_wiki_seed --refresh-replay build/approved-baseline build/approved-replay/observations.json build/wiki-scheduled --difference-report
-          result=$?
-          set -e
-          if [ "$result" -eq 3 ]; then
-            echo 'Prior verified Wiki generation retained.'
-            exit 0
-          fi
-          test "$result" -eq 0
-          python3 tools/seed_archive.py pack build/wiki-scheduled/public_wiki.db build/wiki-scheduled/wiki-reference.zip --database-name public_wiki.db
-          python3 tools/seed_archive.py verify build/wiki-scheduled/wiki-reference.zip --database-name public_wiki.db
+          options=()
+          if [ "$DIFFERENCE_REPORT" != 'false' ]; then options+=(--difference-report); fi
+          python3 tools/wiki_seed_schedule.py --tool build/wiki-offline/ae_wiki_seed \
+            --baseline build/approved-baseline --approved build/approved-replay \
+            --output build/wiki-scheduled --github-output "$GITHUB_OUTPUT" "${options[@]}"
+      - name: Report unavailable scheduled inputs
+        if: steps.generation.outcome == 'skipped'
+        run: echo 'Wiki scheduled outcome unavailable. The prior verified generation remains in service.'
       - uses: actions/upload-artifact@v7.0.2
-        if: steps.due.outputs.due == 'true'
+        if: steps.generation.outputs.outcome == 'candidate'
         with:
           name: Wiki-Reference-scheduled-candidate
           path: |
             build/wiki-scheduled/wiki-reference.zip
             build/wiki-scheduled/manifest.json
-            build/wiki-scheduled.diagnostics/report.json
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && steps.generation.outputs.report == 'true'
+        continue-on-error: true
+        with:
+          name: Wiki-Reference-scheduled-differences
+          path: build/wiki-scheduled.diagnostics/report.json
+          if-no-files-found: ignore

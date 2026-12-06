@@ -54,7 +54,20 @@ struct DiscoveryEvidence {
 std::vector<DiscoveryEvidence> ReadDiscovery(Database::Connection&,int64_t maximumStamp);
 void MergeDiscovery(Database::Connection&,const std::vector<DiscoveryEvidence>&);
 Snapshot CompleteSnapshot(const EventProjection&,int64_t stamp);
-void ApplyDiscovery(Snapshot&,const std::vector<DiscoveryEvidence>&);
+// A positive per-field classification is assigned by the interpreter, never inferred
+// from the set of independently retained discovery rows.
+struct ClassifiedEvent {
+    std::string label,segment,kind;
+    int64_t observed=0;
+    std::optional<int64_t> revision;
+    std::vector<int> starts;
+    std::optional<std::string> link;
+};
+using ClassifiedEvents=std::vector<ClassifiedEvent>;
+ClassifiedEvents Classify(const EventProjection&,int64_t stamp);
+ClassifiedEvents ReadClassifications(Database::Connection&,int64_t maximumStamp);
+void MergeClassifications(Database::Connection&,const ClassifiedEvents&);
+void ApplyDiscovery(Snapshot&,const ClassifiedEvents&);
 // Local geography is independent source evidence; does not advance Wiki age.
 bool QualifyLocations(Database::Connection& db,Snapshot& value);
 }

@@ -31,6 +31,7 @@ SEED_EXCLUSIVE_CANDIDATES = {
 # actual compiler/configure graphs. Classifier changes themselves stay conservative.
 SEED_PUBLICATION_CANDIDATES = {
     'tools/publish_seed_release.sh', 'tools/test_seed_publication.py',
+    'tools/wiki_seed_schedule.py', 'tools/test_wiki_seed_schedule.py',
     '.github/workflows/public-seed-candidate.yml', '.github/workflows/wiki-seed-candidate.yml', 'tools/README.md',
 }
 

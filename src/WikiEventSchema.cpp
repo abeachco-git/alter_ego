@@ -26,4 +26,18 @@ CREATE TABLE wiki_event_discovery_start(source_group TEXT NOT NULL,segment TEXT 
     FOREIGN KEY(source_group,segment,source_name) REFERENCES wiki_event_discovery(source_group,segment,source_name) ON DELETE CASCADE) STRICT;
 )SQL");
 }
+void CreateClassificationSchema(Database::Connection& db){
+    db.Exec(R"SQL(
+CREATE TABLE wiki_event_classification(label TEXT NOT NULL,field INTEGER NOT NULL CHECK(field IN (0,1)),
+    segment TEXT NOT NULL,observed_at INTEGER NOT NULL CHECK(observed_at>0),revision INTEGER,
+    schedule_kind TEXT NOT NULL,chat_link TEXT,
+    CHECK((field=0 AND schedule_kind IN ('daily_cycle','daily_sequence') AND chat_link IS NULL)
+       OR (field=1 AND schedule_kind='' AND chat_link IS NOT NULL)),
+    PRIMARY KEY(label,field)) STRICT;
+CREATE TABLE wiki_event_classification_start(label TEXT NOT NULL,field INTEGER NOT NULL CHECK(field=0),
+    minute INTEGER NOT NULL CHECK(minute BETWEEN 0 AND 1439),
+    PRIMARY KEY(label,field,minute),
+    FOREIGN KEY(label,field) REFERENCES wiki_event_classification(label,field) ON DELETE CASCADE) STRICT;
+)SQL");
+}
 }

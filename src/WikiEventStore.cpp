@@ -110,25 +110,7 @@ Snapshot Select(const Snapshot& baseline,const Snapshot& cached,bool preferCache
 Snapshot Merge(const Snapshot& prior,const EventProjection& projection,int64_t stamp){
     if(stamp<=prior.observed||(projection.phases.empty()&&projection.discovered.empty()))return prior;
     auto out=prior;
-    for(const auto& [label,p]:projection.phases){
-        auto& e=out.evidence.at(label);
-        if(stamp<=e.verified)continue;
-        auto previous=e;
-        e=PhaseEvidence{};e.group=p.group;e.name=p.name;e.segment=p.segment;e.kind=p.kind;
-        e.verified=stamp;e.embedded=false;e.revision=projection.revision;
-        CopyDestination(e,previous);
-        out.timers[label]=p.starts;
-    }
-    // Destination facts remain useful even if the source schedule is unsupported.
-    for(const auto& phase:PhaseIdentities){
-        const auto* match=QualifiedDestination(projection,phase);
-        if(!match)continue;
-        auto& e=out.evidence.at(phase.label);
-        if(stamp<=e.destinationVerified)continue;
-        if(e.chatlink!=match->chatlink)e.geography.reset();
-        e.chatlink=match->chatlink;e.location=match->location;e.destinationVerified=stamp;
-        e.destinationSegment=match->segment;e.destinationRevision=projection.revision;e.destinationEmbedded=false;
-    }
+    ApplyDiscovery(out,Classify(projection,stamp));
     out.observed=stamp;
     out.complete=projection.complete&&projection.phases.size()==out.timers.size();
     if(out.complete)out.verified=stamp;
@@ -290,6 +272,7 @@ void StoreDiscovery(Database::Connection& db,const EventProjection& projection,i
             e.chatlink?projection.revision:std::nullopt});
     }
     MergeDiscovery(db,rows);
+    MergeClassifications(db,Classify(projection,stamp));
 }
 std::vector<DiscoveryEvidence> ReadDiscovery(Database::Connection& db,int64_t maximumStamp){
     std::vector<DiscoveryEvidence> out;
@@ -348,29 +331,88 @@ Snapshot CompleteSnapshot(const EventProjection& projection,int64_t stamp){
     ValidateSnapshot(out,stamp);
     return out;
 }
-void ApplyDiscovery(Snapshot& snapshot,const std::vector<DiscoveryEvidence>& rows){
+ClassifiedEvents Classify(const EventProjection& projection,int64_t stamp){
+    ClassifiedEvents out;
     for(const auto& phase:PhaseIdentities){
-        const DiscoveryEvidence* match=nullptr;
-        for(const auto& row:rows){
-            if(row.fact.group!=phase.group||row.fact.name!=phase.name)continue;
-            if(match){match=nullptr;break;}
-            match=&row;
+        if(std::find(projection.ambiguousLabels.begin(),projection.ambiguousLabels.end(),phase.label)!=
+            projection.ambiguousLabels.end())continue;
+        if(const auto it=projection.phases.find(phase.label);it!=projection.phases.end()){
+            const auto& f=it->second;
+            Require(f.group==phase.group&&f.name==phase.name,"Mismatched classified schedule identity");
+            out.push_back({phase.label,f.segment,f.kind,stamp,projection.revision,f.starts,{}});
         }
-        if(!match)continue;
-        auto& e=snapshot.evidence.at(phase.label);
-        const auto& fact=match->fact;
-        if(match->scheduleAt>e.verified){
-            snapshot.timers[phase.label]=fact.starts;
-            e.verified=match->scheduleAt;e.segment=fact.segment;e.kind=fact.kind;
-            e.revision=match->scheduleRevision;e.embedded=false;
-            snapshot.observed=std::max(snapshot.observed,e.verified);
+        if(const auto* f=QualifiedDestination(projection,phase))
+            out.push_back({phase.label,f->segment,{},stamp,projection.revision,{},f->chatlink});
+    }
+    return out;
+}
+namespace {
+void ValidateClassification(const ClassifiedEvent& row,int64_t maximumStamp){
+    Identity(row.label);
+    Require(!row.segment.empty()&&Untrusted::DisplayText(row.segment,false,128)&&
+        row.observed>0&&row.observed<=maximumStamp&&(!row.revision||*row.revision>0),"Invalid classified event source");
+    if(row.link){
+        Require(row.starts.empty()&&row.kind.empty()&&DecodeLocation(*row.link).has_value(),
+            "Invalid classified destination");
+    }else{
+        Require(!row.starts.empty()&&(row.kind=="daily_cycle"||row.kind=="daily_sequence")&&
+            row.starts.front()>=0&&row.starts.back()<1440&&std::is_sorted(row.starts.begin(),row.starts.end())&&
+            std::adjacent_find(row.starts.begin(),row.starts.end())==row.starts.end(),"Invalid classified schedule");
+    }
+}
+}
+ClassifiedEvents ReadClassifications(Database::Connection& db,int64_t maximumStamp){
+    ClassifiedEvents out;
+    auto q=db.Prepare("SELECT label,field,segment,observed_at,revision,schedule_kind,chat_link FROM wiki_event_classification ORDER BY label,field");
+    auto starts=db.Prepare("SELECT minute FROM wiki_event_classification_start WHERE label=? AND field=0 ORDER BY minute");
+    while(q.Step()){
+        Require(out.size()<2*std::size(PhaseIdentities),"Excessive event classifications");
+        ClassifiedEvent row{q.Text(0),q.Text(2),q.Text(5),q.Integer(3),Integer(q,4),{},Text(q,6)};
+        if(q.Integer(1)==0){
+            starts.Bind(1,row.label);
+            while(starts.Step())row.starts.push_back(static_cast<int>(starts.Integer(0)));
+            starts.Reset();
         }
-        if(match->destinationAt>e.destinationVerified){
-            if(e.chatlink!=fact.chatlink)e.geography.reset();
-            e.chatlink=fact.chatlink;e.location=fact.location;e.destinationVerified=match->destinationAt;
-            e.destinationSegment=fact.segment;e.destinationRevision=match->destinationRevision;e.destinationEmbedded=false;
-            snapshot.observed=std::max(snapshot.observed,e.destinationVerified);
+        ValidateClassification(row,maximumStamp);
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+void MergeClassifications(Database::Connection& db,const ClassifiedEvents& facts){
+    auto upsert=db.Prepare("INSERT INTO wiki_event_classification VALUES(?,?,?,?,?,?,?) "
+        "ON CONFLICT(label,field) DO UPDATE SET segment=excluded.segment,observed_at=excluded.observed_at,"
+        "revision=excluded.revision,schedule_kind=excluded.schedule_kind,chat_link=excluded.chat_link "
+        "WHERE excluded.observed_at>wiki_event_classification.observed_at RETURNING field");
+    auto erase=db.Prepare("DELETE FROM wiki_event_classification_start WHERE label=? AND field=0");
+    auto add=db.Prepare("INSERT INTO wiki_event_classification_start VALUES(?,0,?)");
+    for(const auto& f:facts){
+        ValidateClassification(f,f.observed);
+        upsert.Bind(1,f.label);upsert.Bind(2,f.link?1:0);upsert.Bind(3,f.segment);
+        upsert.Bind(4,f.observed);Bind(upsert,5,f.revision);upsert.Bind(6,f.kind);Bind(upsert,7,f.link);
+        const bool changed=upsert.Step();
+        if(changed)Require(!upsert.Step(),"Duplicate classified update");
+        upsert.Reset();
+        if(!changed||f.link)continue;
+        erase.Bind(1,f.label);erase.Execute();erase.Reset();
+        for(auto minute:f.starts){
+            add.Bind(1,f.label);add.Bind(2,minute);add.Execute();add.Reset();
         }
+    }
+}
+void ApplyDiscovery(Snapshot& snapshot,const ClassifiedEvents& facts){
+    for(const auto& f:facts){
+        auto& e=snapshot.evidence.at(f.label);
+        if(f.link){
+            if(f.observed<=e.destinationVerified)continue;
+            if(e.chatlink!=f.link)e.geography.reset();
+            e.chatlink=f.link;e.location=DecodeLocation(*f.link);e.destinationVerified=f.observed;
+            e.destinationSegment=f.segment;e.destinationRevision=f.revision;e.destinationEmbedded=false;
+        }else{
+            if(f.observed<=e.verified)continue;
+            snapshot.timers[f.label]=f.starts;
+            e.verified=f.observed;e.segment=f.segment;e.kind=f.kind;e.revision=f.revision;e.embedded=false;
+        }
+        snapshot.observed=std::max(snapshot.observed,f.observed);
     }
     snapshot.complete=snapshot.verified==snapshot.observed;
     snapshot.embedded=AllEmbedded(snapshot);

@@ -6,6 +6,7 @@
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
+#include <optional>
 
 namespace AlterEgo::WikiSeedHost {
 namespace {
@@ -37,7 +38,7 @@ Json Counts(const WikiSeed::Coverage& c){
 Json Envelope(const char* acquisition,Json evidence){
     return {{"format",1},{"scope",Profile},{"owner",Wiki.filename},{"application_id",Wiki.applicationId},
         {"schema",Wiki.schemaVersion},{"source",Source},{"release_eligible",false},
-        {"acquisition",acquisition},{"observations",std::move(evidence)}};
+        {"acquisition",acquisition},{"observations",std::move(evidence)},{"generated_at",WikiSeed::Now()}};
 }
 Json Verify(const fs::path& db,const fs::path& manifest,const SeedCancellation& cancel){
     const auto m=ReadCandidateManifest(manifest);
@@ -48,17 +49,22 @@ Json Verify(const fs::path& db,const fs::path& manifest,const SeedCancellation& 
             [](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});
     };
     const bool refreshed=m.contains("baseline_sha256")&&m.contains("observation_database_sha256");
-    RequireSeed(m.is_object()&&m.size()==(refreshed?14:12)&&m.at("format")==1&&m.at("scope")==Profile&&
+    const auto expectedSize=(refreshed?14u:12u)+m.contains("generated_at")+m.contains("reissued_from_sha256");
+    RequireSeed(m.is_object()&&m.size()==expectedSize&&m.at("format")==1&&m.at("scope")==Profile&&
         m.at("owner")==Wiki.filename&&m.at("application_id")==Wiki.applicationId&&m.at("schema")==Wiki.schemaVersion&&
         m.at("source")==Source&&m.at("release_eligible")==false&&hex(m.at("sha256"))&&
         (!refreshed||(hex(m.at("baseline_sha256"))&&hex(m.at("observation_database_sha256"))))&&
         (m.at("acquisition")=="replay"||m.at("acquisition")=="pilot")&&m.at("observations").is_object()&&
         m.at("bytes").is_number_unsigned()&&RegularSeedFile(db,MaxSeedDatabaseBytes)&&m.at("bytes")==fs::file_size(db),
         "Invalid Wiki seed manifest");
+    RequireSeed(!m.contains("generated_at")||
+        (WikiConsumers::Positive(m.at("generated_at"))>0&&WikiConsumers::Positive(m.at("generated_at"))<=WikiSeed::Now()+300),
+        "Invalid Wiki seed generation time");
+    RequireSeed(!m.contains("reissued_from_sha256")||hex(m.at("reissued_from_sha256")),"Invalid prior Wiki candidate digest");
     const auto bytes=fs::file_size(db);
     auto digest=[&]{return DigestFile(db,bytes,MaxSeedDatabaseBytes,cancel);};
     RequireSeed(digest()==m.at("sha256"),"Wiki seed checksum mismatch");
-    RequireSeed(Counts(WikiSeed::Verify(db,cancel))==m.at("coverage"),"Wiki seed coverage mismatch");
+    RequireSeed(Counts(WikiSeed::Verify(db,cancel,m.value("generated_at",int64_t{0})))==m.at("coverage"),"Wiki seed coverage mismatch");
     RequireSeed(digest()==m.at("sha256"),"Wiki seed changed during validation");
     return m;
 }
@@ -67,6 +73,67 @@ void Finalize(const fs::path& stage,Json& manifest,const SeedCancellation& cance
     WriteCandidateManifest(stage,Wiki,manifest,cancel);
     Verify(stage/Wiki.filename,stage/"manifest.json",cancel);
     std::cout<<manifest.at("coverage").dump()<<"\n";
+}
+
+void Reissue(const fs::path& prior,const fs::path& output,const SeedCancellation& cancel){
+    auto manifest=Verify(prior/Wiki.filename,prior/"manifest.json",cancel);
+    StageSeedOutputIfChanged(output,[&](const auto& stage){
+        fs::copy_file(prior/Wiki.filename,stage/Wiki.filename);
+        RequireSeed(DigestFile(stage/Wiki.filename,fs::file_size(stage/Wiki.filename),MaxSeedDatabaseBytes,cancel)==manifest.at("sha256"),
+            "Wiki candidate changed during reissue");
+        {
+            Cache::WikiCacheConnection migrate((stage/Wiki.filename).u8string(),Database::Connection::OpenMode::Existing,
+                Database::Connection::JournalMode::Delete);
+        }
+        manifest["reissued_from_sha256"]=manifest.at("sha256");
+        Finalize(stage,manifest,cancel);
+        return true;
+    },cancel);
+}
+Json ProjectEvents(const fs::path& db,const fs::path& manifest,Json entry,const SeedCancellation& cancel){
+    Verify(db,manifest,cancel);
+    WikiEvents::Snapshot prior;
+    prior.timers=entry.at("data").get<WikiEvents::Timers>();
+    prior.verified=entry.at("last_success").get<int64_t>();
+    prior.observed=entry.at("last_observed").get<int64_t>();
+    prior.complete=entry.at("complete").get<bool>();
+    const auto revision=[](const Json& row,const char* key)->std::optional<int64_t>{
+        if(const auto v=row.find(key);v!=row.end()&&!v->is_null())return v->get<int64_t>();
+        return {};
+    };
+    for(const auto& phase:WikiEvents::PhaseIdentities){
+        const auto& row=entry.at("phase_evidence").at(phase.label);
+        auto e=WikiEvents::BaselineEvidence(phase,row.at("verified").get<int64_t>(),
+            entry.at("chatlinks").at(phase.label).get<std::string>());
+        RequireSeed(row.at("group")==phase.group&&row.at("name")==phase.name,"Wrong fallback phase identity");
+        e.segment=row.value("segment",std::string{});
+        e.kind=row.value("kind",std::string{});
+        e.revision=revision(row,"revision");
+        if(e.chatlink){
+            e.destinationVerified=row.at("destination_verified").get<int64_t>();
+            e.destinationSegment=row.at("destination_segment").get<std::string>();
+            e.destinationRevision=revision(row,"destination_revision");
+        }
+        prior.evidence.emplace(phase.label,std::move(e));
+    }
+    const auto projected=WikiSeed::ProjectEvents(db,prior,cancel);
+    entry["data"]=projected.timers;
+    entry["last_success"]=projected.verified;
+    entry["last_observed"]=projected.observed;
+    entry["complete"]=projected.complete;
+    for(const auto& [label,e]:projected.evidence){
+        auto& row=entry["phase_evidence"][label];
+        row["segment"]=e.segment;row["kind"]=e.kind;row["verified"]=e.verified;
+        if(e.revision)row["revision"]=*e.revision;
+        else row.erase("revision");
+        entry["chatlinks"][label]=e.chatlink.value_or("");
+        if(e.chatlink){
+            row["destination_verified"]=e.destinationVerified;
+            row["destination_segment"]=e.destinationSegment;
+            row["destination_revision"]=e.destinationRevision?Json(*e.destinationRevision):Json(nullptr);
+        }
+    }
+    return entry;
 }
 
 struct Acquisition {
@@ -197,6 +264,9 @@ struct Acquisition {
             RequireSeed(stamp>0&&stamp<=WikiSeed::Now()+300,"Invalid Wiki observation timestamp");
             const auto key=record.at("scope").get<std::string>();
             const auto& response=record.at("response");
+            const auto scope=std::find_if(std::begin(Smw),std::end(Smw),[&](const auto& x){return key==x.key;});
+            RequireSeed(key=="revisions"||(scope!=std::end(Smw)&&record.at("offset").is_number_unsigned()),
+                "Unknown Wiki replay scope or offset");
             if(response.is_null())continue;
             const auto body=response.dump();
             RequireSeed(body.size()<=2*1024*1024,"Wiki replay page too large");
@@ -206,8 +276,6 @@ struct Acquisition {
                 catch(const std::exception& error){std::cerr<<"Wiki revision batch rejected: "<<error.what()<<"\n";}
                 continue;
             }
-            const auto scope=std::find_if(std::begin(Smw),std::end(Smw),[&](const auto& x){return key==x.key;});
-            RequireSeed(scope!=std::end(Smw)&&record.at("offset").is_number_unsigned(),"Unknown Wiki replay scope or offset");
             const auto index=static_cast<size_t>(scope-std::begin(Smw));
             const auto offset=record.at("offset").get<uint64_t>();
             RequireSeed(!exhausted[index]&&pages[index]<MaxPages&&next[index]==offset,"Out-of-scope Wiki replay pagination");
@@ -285,6 +353,11 @@ void Compare(Database::Connection& candidate,Database::Connection* prior,SeedDif
         {"relationship_facts",R"SQL(SELECT json_array(relationship,field),json_array(value),observed FROM wiki_relationship_fact ORDER BY 1)SQL"},
         {"relationship_costs",R"SQL(SELECT json_array(relationship,reference),json_array(amount,mapped_type,mapped_id),max(observed,mapped_at) FROM wiki_relationship_cost ORDER BY 1)SQL"},
         {"relationship_locations",R"SQL(SELECT json_array(relationship,page),json_array(page),observed FROM wiki_relationship_location ORDER BY 1)SQL"},
+        {"event_classification",R"SQL(SELECT json_array(c.label,c.field),
+            json_array(c.segment,c.schedule_kind,c.chat_link,
+                (SELECT group_concat(minute) FROM (SELECT minute FROM wiki_event_classification_start
+                    WHERE label=c.label AND field=c.field ORDER BY minute))),
+            c.observed_at FROM wiki_event_classification c ORDER BY 1)SQL"},
         {"event_segments",R"SQL(SELECT json_array(source_group,segment,source_name),
             json_array(category,schedule_kind,chat_link,location_id),observed_at FROM wiki_event_discovery ORDER BY 1)SQL"},
         {"event_segment_starts",R"SQL(SELECT json_array(s.source_group,s.segment,s.source_name,s.minute),
@@ -300,8 +373,10 @@ void Compare(Database::Connection& candidate,Database::Connection* prior,SeedDif
     for(const auto& group:groups){
         DifferenceCounts counts;
         auto newer=candidate.Prepare(group.projection);
-        auto base=(prior?*prior:candidate).Prepare(group.projection);
-        bool old=prior&&base.Step();
+        const bool earlierLayout=prior&&std::string_view(group.name)=="event_classification"&&
+            !prior->Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_classification'");
+        auto base=(prior&&!earlierLayout?*prior:candidate).Prepare(group.projection);
+        bool old=prior&&!earlierLayout&&base.Step();
         bool current=newer.Step();
         while(old||current){
             cancel.Checkpoint();
@@ -341,6 +416,12 @@ bool LogicalChange(const fs::path& candidate,const fs::path& baseline,const Seed
         const auto name=tables.Text(0);
         RequireSeed(!name.empty()&&name.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789")==std::string::npos,
             "Invalid canonical Wiki table name");
+        auto prior=db.Prepare("SELECT 1 FROM baseline.sqlite_schema WHERE type='table' AND name=?");
+        prior.Bind(1,name);
+        if(!prior.Step()){
+            if(db.Scalar(("SELECT EXISTS(SELECT 1 FROM candidate."+name+")").c_str()))return true;
+            continue;
+        }
         const auto old="SELECT * FROM baseline."+name;
         const auto now="SELECT * FROM candidate."+name;
         if(db.Scalar(("SELECT EXISTS("+old+" EXCEPT "+now+") OR EXISTS("+now+" EXCEPT "+old+")").c_str()))return true;
@@ -348,7 +429,7 @@ bool LogicalChange(const fs::path& candidate,const fs::path& baseline,const Seed
     return false;
 }
 int Generate(const fs::path& output,const fs::path& baseline,const fs::path& replay,bool pilot,
-        bool diagnostics,const SeedCancellation& cancel){
+        bool diagnostics,const SeedCancellation& cancel,bool scheduled=false){
     SeedDifferenceReport report(Wiki);
     Json observations=Json::object();
     auto create=[&](const fs::path& dir){
@@ -386,7 +467,7 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
         });
         cancel.Checkpoint();
     };
-    bool changed=false;
+    bool changed=false,unavailable=false;
     try{
         if(baseline.empty()){
             StageSeedOutputIfChanged(output,[&](const auto& stage){
@@ -404,6 +485,7 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
                 [&](const auto& fresh){fs::create_directory(fresh);create(fresh);},
                 [&](const auto& prior,const auto& fresh,const auto& stage){
                     if(!report.HasObservations()){
+                        unavailable=true;
                         compare(prior,prior);
                         return false;
                     }
@@ -434,13 +516,25 @@ int Generate(const fs::path& output,const fs::path& baseline,const fs::path& rep
         throw;
     }
     if(diagnostics)WriteSeedDifferenceReport(output,report);
-    return changed?0:3;
+    return changed?0:(unavailable&&scheduled?4:3);
 }
 }
 int Run(int argc,char** argv,const SeedCancellation& cancel){
     try{
         if(argc==4&&std::string_view(argv[1])=="--verify"){
             std::cout<<Verify(argv[2],argv[3],cancel).at("coverage").dump()<<"\n";
+            return 0;
+        }
+        if(argc==4&&std::string_view(argv[1])=="--verify-manifest"){
+            std::cout<<Verify(argv[2],argv[3],cancel).dump()<<"\n";
+            return 0;
+        }
+        if(argc==4&&std::string_view(argv[1])=="--reissue"){
+            Reissue(argv[2],argv[3],cancel);
+            return 0;
+        }
+        if(argc==5&&std::string_view(argv[1])=="--project-events"){
+            std::cout<<ProjectEvents(argv[2],argv[3],ReadCandidateManifest(argv[4]),cancel).dump()<<"\n";
             return 0;
         }
         if(argc==4&&std::string_view(argv[1])=="--measure-import"){
@@ -457,6 +551,8 @@ int Run(int argc,char** argv,const SeedCancellation& cancel){
             return Generate(argv[3],{},argv[2],false,differences,cancel);
         if(argc==5&&std::string_view(argv[1])=="--refresh-replay")
             return Generate(argv[4],argv[2],argv[3],false,differences,cancel);
+        if(argc==5&&std::string_view(argv[1])=="--scheduled-refresh")
+            return Generate(argv[4],argv[2],argv[3],false,differences,cancel,true);
 #ifdef AE_SEED_LIVE_HTTP
         if(argc==3&&std::string_view(argv[1])=="--approved-pilot")
             return Generate(argv[2],{},{},true,differences,cancel);
