@@ -75,6 +75,7 @@ struct PurchaseOffer {
     std::optional<StockProgress> goldProgress;
     bool goldOnly=false,stale=false,historical=false,availabilityUnknown=false;
     Decision affordable=Decision::Unknown,requirements=Decision::Unknown;
+    bool purchaseRestricted=false;
 };
 inline std::string ResourceKey(const Component& c){
     if(c.target&&c.target->identity.id){
@@ -89,6 +90,7 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     PurchaseSource source,bool fresh,Stock stock){
     PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
     out.stale=!fresh;out.historical=m.availability==Availability::Historical;
+    out.purchaseRestricted=m.purchaseRestricted;
     out.availabilityUnknown=source==PurchaseSource::Vendor&&m.availability==Availability::Unknown;
     bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;
     if(known&&m.components.size()==1){
@@ -162,15 +164,29 @@ inline bool MatchesSkinOffer(const PurchaseOffer& o,const std::vector<PurchaseOf
         return route.source==wanted&&!route.historical&&!route.availabilityUnknown;
     });
 }
-// Preserve the old gold-only winner and totals; do not rank non-gold
-// alternatives against each other or against a gold price.
+// Compare current, fully known copper totals for one needed acquisition
+// item (AmountFor charges the whole required bundle). Unknown eligibility
+// is not a proof of an explicit purchase restriction being satisfied.
+inline bool ComparableGold(const PurchaseOffer& o){
+    if(o.source==PurchaseSource::Stock)return true;
+    return o.goldOnly&&o.gold.has_value()&&!o.stale&&!o.historical&&!o.availabilityUnknown&&
+        o.requirements!=Decision::No&&
+        !(o.source==PurchaseSource::Vendor&&o.purchaseRestricted&&o.requirements!=Decision::Yes);
+}
 inline bool PreferGold(const PurchaseOffer& a,const PurchaseOffer& b){
     if(a.source==PurchaseSource::Stock)return b.source!=PurchaseSource::Stock;
     if(b.source==PurchaseSource::Stock)return false;
-    if(a.goldOnly!=b.goldOnly)return a.goldOnly;
-    if(!a.goldOnly)return false;
+    if(ComparableGold(a)!=ComparableGold(b))return ComparableGold(a);
+    if(!ComparableGold(a))return false;
     if(a.gold!=b.gold)return a.gold<b.gold;
-    return a.source==PurchaseSource::Vendor&&b.source!=PurchaseSource::Vendor;
+    return a.source==PurchaseSource::TradingPost&&b.source==PurchaseSource::Vendor;
+}
+// With no comparable current price, retain cached vendor alternatives,
+// preferring current observations to uncertain or historical observations.
+// Do not compare different resources or imply that a restriction is met.
+inline int FallbackRank(const PurchaseOffer& o){
+    if(o.source!=PurchaseSource::Vendor)return 0;
+    return o.historical?1:o.availabilityUnknown?2:o.stale?3:4;
 }
 struct MatchingOffers {
     std::vector<size_t> indices;
@@ -184,10 +200,9 @@ template<class Search> MatchingOffers GroupOffers(const std::vector<PurchaseOffe
         const auto& offer=offers[i];
         if(!search(i)||!MatchesSkinOffer(offer,offers,source,maxGold,filters))continue;
         if(result.indices.empty()||(!result.counted&&
-            ((offers[result.representative].historical&&!offer.historical)||
-             (offers[result.representative].availabilityUnknown&&!offer.historical&&!offer.availabilityUnknown))))result.representative=i;
+            FallbackRank(offer)>FallbackRank(offers[result.representative])))result.representative=i;
         result.indices.push_back(i);
-        if(offer.goldOnly&&!offer.historical&&!offer.availabilityUnknown&&(!result.counted||PreferGold(offer,offers[result.representative]))){
+        if(ComparableGold(offer)&&(!result.counted||PreferGold(offer,offers[result.representative]))){
             result.representative=i;result.counted=true;
         }
     }

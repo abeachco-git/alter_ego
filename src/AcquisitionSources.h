@@ -93,7 +93,8 @@ inline MethodEvidence WikiMethod(const W::Relationship& r,bool reverse=false){
         case W::Field::TotalCap:restriction="Total purchase limit: ";break;
         default:break;
         }
-        if(restriction)m.detail+=(m.detail.empty()?"":"; ")+std::string(restriction)+f.value;
+        if(restriction){m.purchaseRestricted=true;m.detail+=(m.detail.empty()?"":"; ")+std::string(restriction)+f.value;}
+        if(f.field==W::Field::Condition)m.purchaseRestricted=true;
         if(f.field==W::Field::Quantity&&!m.outputQuantity)m.detail+=(m.detail.empty()?"":"; ")+std::string("Reported quantity: ")+f.value;
     }
     for(const auto& l:r.locations){

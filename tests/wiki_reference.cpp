@@ -698,6 +698,40 @@ void ShoppingOfferFixtures(){
     const auto owned=A::StockOffer({123,1});assert(!A::MatchesOffer(owned,3,2,coins));
     std::vector<A::PurchaseOffer> offers{tp,vendor,mixed,nonGold,owned};
     assert(A::PreferGold(vendor,tp)&&A::PreferGold(owned,vendor)&&!A::PreferGold(nonGold,vendor));
+    // TP wins equal complete copper totals, regardless of input order.
+    // A cheap per-unit bundle is not cheap if its full purchase costs more.
+    const auto choose=[](const std::vector<A::PurchaseOffer>& rows){
+        const auto match=A::GroupOffers(rows,0,0,{},[](size_t){return true;});
+        assert(match.indices.size()==rows.size());
+        return std::make_pair(rows[match.representative].source,match.counted);
+    };
+    auto tied=vendor;tied.gold=tp.gold;
+    assert(choose({tied,tp})==std::make_pair(A::PurchaseSource::TradingPost,true));
+    assert(choose({tp,tied})==std::make_pair(A::PurchaseSource::TradingPost,true));
+    assert(choose({tp,vendor})==std::make_pair(A::PurchaseSource::Vendor,true));
+    auto bundle=method;bundle.outputQuantity=3;bundle.components={A::Required("coin",coin,15000)};
+    const auto expensiveBundle=A::PurchaseFromMethod(bundle,123,A::PurchaseSource::Vendor,true,stock);
+    assert(expensiveBundle.gold==15000&&choose({tp,expensiveBundle}).first==A::PurchaseSource::TradingPost);
+    bundle.components={A::Required("coin",coin,12000)};
+    const auto cheapBundle=A::PurchaseFromMethod(bundle,123,A::PurchaseSource::Vendor,true,stock);
+    assert(cheapBundle.gold==12000&&choose({tp,cheapBundle}).first==A::PurchaseSource::Vendor);
+    auto staleVendor=vendor;staleVendor.stale=true;
+    auto staleTp=tp;staleTp.stale=true;
+    auto restricted=vendor;restricted.purchaseRestricted=true;
+    auto unmet=vendor;unmet.requirements=A::Decision::No;
+    auto historical=vendor;historical.historical=true;
+    auto unknownAvailability=vendor;unknownAvailability.availabilityUnknown=true;
+    for(const auto& alternative:{staleVendor,restricted,unmet,historical,unknownAvailability,mixed,unresolved})
+        assert(choose({tp,alternative})==std::make_pair(A::PurchaseSource::TradingPost,true));
+    assert(choose({staleTp,mixed})==std::make_pair(A::PurchaseSource::Vendor,false));
+    assert(choose({staleTp,staleVendor})==std::make_pair(A::PurchaseSource::Vendor,false));
+    assert(choose({staleTp,vendor})==std::make_pair(A::PurchaseSource::Vendor,true));
+    assert(choose({mixed,unresolved}).first==A::PurchaseSource::Vendor);
+    assert(choose({tp})==std::make_pair(A::PurchaseSource::TradingPost,true));
+    assert(choose({staleTp})==std::make_pair(A::PurchaseSource::TradingPost,false));
+    assert(choose({tp,vendor,owned})==std::make_pair(A::PurchaseSource::Stock,true));
+    restricted.requirements=A::Decision::Yes;
+    assert(choose({tp,restricted})==std::make_pair(A::PurchaseSource::Vendor,true));
     A::PurchaseFilters filters;
     filters.resources={"item:28"};filters.affordability=1;filters.requirements=3;
     assert(A::MatchesOffer(mixed,2,2,filters)&&!A::MatchesOffer(vendor,2,2,filters)&&!A::MatchesOffer(mixed,2,1,filters));
@@ -752,6 +786,9 @@ void ShoppingOfferFixtures(){
     assert(!quote().availabilityUnknown&&!quote().historical);
     availabilityRow.facts[0].value="Historical";assert(quote().historical);
     availabilityRow.facts[0].value="Current";availabilityRow.facts.back().value="Historical";assert(quote().historical);
+    availabilityRow.facts.back().value="Current";
+    availabilityRow.facts.push_back({F::DailyCap,"1",100,"fixture"});
+    assert(quote().purchaseRestricted&&!A::ComparableGold(quote()));
     const auto grouped=A::GroupOffers(offers,0,0,{},[](size_t){return true;});
     assert(grouped.indices.size()==5&&grouped.counted&&offers[grouped.representative].source==A::PurchaseSource::Stock);
     filters.resources={"item:28"};const auto selected=A::GroupOffers(offers,0,0,filters,[](size_t){return true;});

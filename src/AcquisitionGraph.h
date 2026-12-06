@@ -48,6 +48,7 @@ struct MethodEvidence {
     std::vector<Component> components; // jointly required within this alternative
     std::string detail;
     int64_t oldestObserved=0;
+    bool purchaseRestricted=false; // independently reported requirement or limit
 };
 struct Methods {
     std::vector<MethodEvidence> alternatives;

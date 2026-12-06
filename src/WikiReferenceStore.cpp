@@ -321,14 +321,18 @@ int64_t Save(Database::Connection& db,const Relationship& r){
 }
 std::vector<Relationship> Results(Database::Connection& db,Database::Statement& q,bool projection=false,
         size_t limit=std::numeric_limits<size_t>::max(),bool soldOnly=false){
-    std::vector<Relationship> out;RelationshipReader reader(db);
+    std::vector<Relationship> out;
+    // Sparse Shopping ID batches often return no rows. Do not prepare the
+    // decoder or inspect its schemas until a row actually needs decoding.
+    if(!limit||!q.Step())return out;
+    RelationshipReader reader(db);
     // Only consumer projections suppress contradicted contract-wide proof.
     // Storage/reconciliation retains independent evidence and original ages.
     std::map<std::tuple<std::string,ScopeIdentity,int64_t>,bool> conflicts;
     std::map<std::tuple<std::string,std::string,ScopeIdentity>,bool> contextual;
     std::map<std::string,bool> walletConflicts;
     const bool amountSchema=reader.amountSchema;
-    while(out.size()<limit&&q.Step())if(auto r=reader.Read(q.Integer(0))){
+    do {if(auto r=reader.Read(q.Integer(0))){
         if(projection){
             if(soldOnly&&!QualifiedEndpoint(r->object))continue;
         }
@@ -351,7 +355,7 @@ std::vector<Relationship> Results(Database::Connection& db,Database::Statement& 
             if(conflict){c.mapped.reset();c.mappedAt=0;c.mappingSource.clear();c.unitMultiplier=1;}
         }
         out.push_back(std::move(*r));
-    }
+    }}while(out.size()<limit&&q.Step());
     return out;
 }
 }

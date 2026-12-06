@@ -925,7 +925,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             const int sourceCode=offer.source==A::PurchaseSource::Stock?2:offer.source==A::PurchaseSource::Vendor?1:0;
             state.shopList.push_back({skin.id,offer.gold.value_or(0),sourceCode,skin.name,
                 Skinventory::SkinCategorySubtype(skin.type,skin.subtype),entry.ownedItem,index,match.representative,
-                std::move(match.indices),offer.goldOnly&&!offer.availabilityUnknown&&!offer.historical,match.counted});
+                std::move(match.indices),match.counted,match.counted});
             if(sourceCode==0){++tpCount;if(match.counted)tpTotal+=offer.gold.value_or(0);}
             else if(sourceCode==1){++vendorCount;if(match.counted)vendorTotal+=offer.gold.value_or(0);}
             else ++stockCount;
@@ -1049,7 +1049,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
         ImGui::Text("TP total:");
         ImGui::SameLine();
         RenderCoins(tpTotal);
-        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Totals count the lowest comparable gold-only matching offer per skin, with stock first. Mixed/non-gold and historical routes are excluded; resources are not reserved across skins.");
+        if(ImGui::IsItemHovered())AlterEgo::UI::Hint("Totals count current comparable coin-only offers, with stock first and Trading Post winning ties. Stale, restricted-unverified, mixed and partial offers are alternatives; resources are not reserved across skins.");
         if (vendorTotal > 0) {
             ImGui::SameLine();
             ImGui::Text("  Vendor total:");
