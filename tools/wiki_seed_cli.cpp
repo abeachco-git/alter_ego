@@ -12,6 +12,9 @@
 #include <set>
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
+#include "wiki_seed_retry.h"
+#include "wiki_seed_remote_checkpoint.h"
+#include <iterator>
 #include "wiki_vendor_partition.h"
 #include "wiki_seed_collection_journal.h"
 #include <deque>
@@ -482,7 +485,8 @@ bool SameBulkPage(const Json& prior,const Json& current){
 // A genuine collection runs independent dataset cursors through one host
 // transport. The source offset ceiling is not a per-group offer cap.
 constexpr size_t CollectionPageLimit=400;
-constexpr unsigned CollectionRequestBudget=400;
+// Only the current multi-reference collector has no arbitrary GET count cap.
+constexpr unsigned CollectionRequestBudget=0;
 constexpr const char* CollectionPriorDigest="2d9c071acfcc53a7ec009f2b21b1cdb84d439373db4bcf6f62cace57b48abb79";
 constexpr size_t CollectionReplayBytes=CollectionJournalBytes+ReplayBytes;
 std::string RevisionRequest(){
@@ -1625,6 +1629,8 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     CollectionJournal journal(path,CollectionPriorDigest,!resume,cancel);
     Json lastStop;
     RestoreCollection(traversal,journal,records,lastStop,cancel);
+    CollectionRemoteCheckpoint remote(journal.Records().size(),traversal.accepted,cancel);
+    const auto checkpoint=[&](bool force=false){remote.Save(journal.Records().size(),traversal.accepted,force);};
     // A later invocation is an explicit operator resumption, not an automatic
     // retry. No resumption before a server-provided deadline.
     if(!lastStop.is_null()){
@@ -1652,6 +1658,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         record["deferred_at"]=WikiSeed::Now();
         traversal.Admit(record);
         journal.Append(std::move(record),cancel);
+        checkpoint(true);
         std::cerr<<"Wiki collection "<<(park?"parked incomplete ":"temporarily deferred ")
             <<stop.at("prefixes").dump()<<" offset "<<stop.at("offset");
         if(!park)std::cerr<<"; revisit after "<<CollectionTraversal::RevisitAfter<<" validated independent vendor pages";
@@ -1674,6 +1681,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     }
     if(!traversal.HasNext())return traversal.Done()?0:3;
     PilotHttp http(cancel,CollectionRequestBudget,true);
+    http.SetCheckpoint([&](unsigned failure){checkpoint(failure==2);});
     http.AuthenticateFromEnvironment(true);
     http.RestoreAcceptedHistory(priorAccepted,priorFailures);
     while(traversal.HasNext()&&http.BudgetRemaining()){
@@ -1682,6 +1690,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         if(!journal.CanAppend(CollectionRecordBytes))break;
         const auto task=traversal.Next();
         auto response=http(task.WireQuery());
+        if(response.sessionLimit)break;
         if(response.stop||response.status!=200){
             const auto delay=response.retryAfter.value_or(0);
             const auto now=WikiSeed::Now();
@@ -1697,6 +1706,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
             stop["retry_header_present"]=response.retryHeaderPresent;
             stop["response_bytes"]=response.body.size();
             journal.Append(stop,cancel);
+            checkpoint(true);
             if(http.BudgetRemaining()&&journal.CanAppend(CollectionRecordBytes)&&traversal.CanDefer(stop)){
                 deferStop(stop);
                 http.ResumeAfterScopeDeferral();
@@ -1718,6 +1728,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
             traversal.Admit(record);
         }
         journal.Append(std::move(record),cancel);
+        checkpoint();
         if(accepted)http.AcceptedPage();
         else http.RejectedScope(); // new query, not a successful response
         if(traversal.HasNext()){
@@ -1728,6 +1739,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         std::cerr<<"Wiki collection checkpoint "<<task.Key()<<" offset "<<task.offset
             <<" accepted "<<accepted<<"; requests "<<http.DataRequests()<<"\n";
     }
+    checkpoint(true);
     const auto report=traversal.Metrics();
     std::cout<<report.dump()<<"\n";
     return traversal.Done()?0:3;

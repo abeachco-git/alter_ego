@@ -58,6 +58,10 @@ jobs:
           cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/wiki-offline -j 2
           ctest --test-dir build/wiki-offline --output-on-failure
+      - name: Check incremental checkpoint snapshot and restore code
+        run: |
+          node --check tools/wiki_checkpoint_action/index.cjs
+          python3 -m py_compile tools/wiki_checkpoint_restore.py
       - name: Qualify the scheduled lifecycle and partial fallback offline
         run: python3 tools/test_wiki_seed_schedule.py build/wiki-offline/ae_wiki_seed
       - name: Package and independently verify the replay candidate
@@ -163,7 +167,7 @@ jobs:
        contains(github.event.head_commit.message, '[wiki-e-resume-64]'))
     needs: offline
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     concurrency:
       group: alter-ego-wiki-e-expansion
       cancel-in-progress: false
@@ -219,25 +223,20 @@ jobs:
           unzip -q build/retained-64.zip 'wiki-journal/*' -d build
           build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
           echo 'd7354ca5b1e637d82930ed320e18ce5aa7265c892b5cd8a72572b5165e8d1a42  build/wiki-resume-check/observations.json' | sha256sum -c -
+      - name: Checkout the existing official artifact uploader
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: actions/upload-artifact
+          ref: v7.0.2
+          path: build/wiki-checkpoint-uploader
+          persist-credentials: false
       - name: Collect real vendor, container, collection and reference observations
+        uses: ./tools/wiki_checkpoint_action
         env:
           AE_WIKI_RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') }}
+          AE_WIKI_CHECKPOINT_BASE: ${{ contains(github.event.head_commit.message, '[wiki-e-resume-64]') && 'artifact:16009489473' || contains(github.event.head_commit.message, '[wiki-e-resume-63]') && 'artifact:16008249632' || 'prior:16006473273' }}
           AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
           AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
-        run: |
-          set -euo pipefail
-          set +e
-          command=--capture-wiki-reference
-          if [[ "$AE_WIKI_RESUME" == true ]]; then command=--resume-wiki-reference; fi
-          build/wiki-http/ae_wiki_seed "$command" build/prior-observations.json build/wiki-journal 2>&1 | tee build/multi-logs/requests.log
-          result=${PIPESTATUS[0]}
-          set -e
-          echo "$result" > build/multi-logs/collector-exit.txt
-          if [[ "$result" == 3 ]]; then
-            echo "::warning::Collection suspended or reached a session resource limit; preserve its exact checkpoints."
-          else
-            [[ "$result" == 0 ]]
-          fi
       - name: Independently reconstruct journal without network access
         if: always() && !cancelled()
         run: |

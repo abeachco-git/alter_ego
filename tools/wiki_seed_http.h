@@ -10,6 +10,7 @@
 #include "wiki_seed_retry.h"
 #include <curl/curl.h>
 #include <thread>
+#include <functional>
 namespace AlterEgo::WikiSeedHost {
 inline constexpr size_t PageBytes=2*1024*1024;
 struct Response {
@@ -19,7 +20,7 @@ struct Response {
     bool stop=false,hardFailure=false,transportTransient=false,retryHeaderPresent=false;
     std::optional<uint64_t> retryAfter;
     unsigned consecutiveFailures=0;
-    bool denied=false;
+    bool denied=false,sessionLimit=false;
 };
 class PilotHttp {
     PublicSeed::SeedCancellation cancel_;
@@ -28,6 +29,8 @@ class PilotHttp {
     bool authenticated_=false,resilient_=false;
     WikiRetryProgress retryProgress_;
     bool suspended_=false;
+    std::function<void(unsigned)> checkpoint_;
+    const std::chrono::steady_clock::time_point deadline_=std::chrono::steady_clock::now()+std::chrono::hours(5);
     std::chrono::steady_clock::time_point next_;
     static size_t Write(char* data,size_t size,size_t count,void* context) noexcept{
         auto& out=*static_cast<Response*>(context);
@@ -63,7 +66,7 @@ class PilotHttp {
 public:
     explicit PilotHttp(PublicSeed::SeedCancellation cancel,unsigned budget=9,bool resilient=false):
         cancel_(cancel),budget_(budget),resilient_(resilient){
-        if(budget_!=6&&budget_!=9&&budget_!=80&&budget_!=101&&budget_!=130&&budget_!=399&&budget_!=400&&budget_!=401)throw std::runtime_error("Invalid Wiki request budget");
+        if(!(budget_==0&&resilient_)&&budget_!=6&&budget_!=9&&budget_!=80&&budget_!=101&&budget_!=130&&budget_!=399&&budget_!=400&&budget_!=401)throw std::runtime_error("Invalid Wiki request budget");
         if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)throw std::runtime_error("Cannot initialize Wiki HTTP");
         handle_=curl_easy_init();
         if(!handle_){curl_global_cleanup();throw std::runtime_error("Cannot allocate Wiki HTTP");}
@@ -73,7 +76,8 @@ public:
     PilotHttp& operator=(const PilotHttp&)=delete;
     unsigned AuthRequests() const noexcept{return authUsed_;}
     unsigned DataRequests() const noexcept{return used_;}
-    bool BudgetRemaining() const noexcept{return used_<budget_;}
+    bool BudgetRemaining() const noexcept{return budget_?used_<budget_:std::chrono::steady_clock::now()<deadline_;}
+    void SetCheckpoint(std::function<void(unsigned)> checkpoint){checkpoint_=std::move(checkpoint);}
     void AcceptedPage() noexcept{retryProgress_.AcceptedPage();}
     void RejectedScope() noexcept{retryProgress_.DeferredScope();}
     void RestoreAcceptedHistory(bool accepted,unsigned failures=0) noexcept{retryProgress_.RestoreAcceptedHistory(accepted,failures);}
@@ -87,9 +91,17 @@ private:
     Response Request(const std::string& fixedQuery,bool post=false,bool auth=false){
         using Clock=std::chrono::steady_clock;
         using namespace std::chrono_literals;
-        if(auth?authUsed_>=3:used_>=budget_)throw std::runtime_error("Wiki request budget exhausted");
-        while(Clock::now()<next_){cancel_.Checkpoint();std::this_thread::sleep_for(50ms);}
+        if(auth&&authUsed_>=3)throw std::runtime_error("Wiki authentication request budget exhausted");
+        if(!auth&&!BudgetRemaining()){Response out;out.sessionLimit=true;return out;}
+        while(Clock::now()<next_){
+            cancel_.Checkpoint();
+            if(!auth&&checkpoint_)checkpoint_(0);
+            if(!auth&&!BudgetRemaining()){Response out;out.sessionLimit=true;return out;}
+            std::this_thread::sleep_for(50ms);
+        }
         cancel_.Checkpoint();
+        if(!auth&&checkpoint_)checkpoint_(0);
+        if(!auth&&!BudgetRemaining()){Response out;out.sessionLimit=true;return out;}
         const auto url=std::string("https://wiki.guildwars2.com/api.php")+(post?"":"?"+fixedQuery);
         Response out;
         curl_easy_reset(handle_);
@@ -173,6 +185,7 @@ public:
         if(suspended_||!BudgetRemaining())throw std::runtime_error("Wiki acquisition suspended or request budget exhausted");
         for(;;){
             auto out=Request(query);
+            if(out.sessionLimit)return out;
             bool temporary=false,denied=false,apiError=false;
             if(!out.body.empty()&&!out.hardFailure)try{
                 const auto root=Untrusted::Parse(out.body,Untrusted::Wiki);
@@ -213,6 +226,7 @@ public:
                 <<"; consecutive failures "<<out.consecutiveFailures
                 <<"; cooldown seconds "<<decision.seconds<<"; response bytes "<<out.body.size()<<"\n";
             next_=std::max(next_,steady_clock::now()+seconds(decision.seconds));
+            if(checkpoint_&&out.consecutiveFailures==2)checkpoint_(2); // first 60-second cooldown only
             // Request waits interruptibly; no new authentication or alternate host.
         }
     }

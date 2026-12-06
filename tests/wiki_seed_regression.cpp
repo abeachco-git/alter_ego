@@ -2,6 +2,7 @@
 #include "../tools/wiki_seed_cli.h"
 #include "../tools/wiki_vendor_partition.h"
 #include "../tools/wiki_seed_retry.h"
+#include "../tools/wiki_seed_remote_checkpoint.h"
 #include "../tools/wiki_seed_collection_journal.h"
 #include "../src/WikiConsumerParser.h"
 #include "../tools/seed_candidate_stage.h"
@@ -48,6 +49,10 @@ int main(int argc,char** argv){
         // Retry policy is host-only and deterministic. The tests never wait
         // or contact the Wiki.
         using WikiSeedHost::WikiRetry;
+        using WikiSeedHost::WikiCheckpointDue;
+        Check(!WikiCheckpointDue(0,0,600,true)&&!WikiCheckpointDue(24,24,299,false)&&
+            WikiCheckpointDue(25,25,1,false)&&WikiCheckpointDue(1,0,300,false)&&
+            WikiCheckpointDue(1,0,1,true),"Remote checkpoint count, elapsed, cooldown and no-change policy");
         Check(WikiRetry(429,false,false,false,false,false,{},1).seconds==30&&
             WikiRetry(503,false,false,false,false,false,{},2).seconds==60&&
             WikiRetry(503,false,false,false,false,false,{},3).seconds==60&&

@@ -85,3 +85,5 @@ Package A qualified eight Rev 1 owners. Wiki is the sole approved ownership expa
 
 The existing Storage Rev 1 implementation remains frozen outside the scoped five-package A–E program. Manual first-install/mixed-cache and live Nexus acceptance, distribution verification and remote bootstrap readiness remain mandatory gates. Do not add fields merely to finish unrelated presentation work.
 
+
+  - **Next Wiki continuation preparation (approved; live launch withheld):** remove the current multi-reference 400-GET ceiling, use six-hour workflow timeout and five-hour acquisition deadline, retain resource limits. Incremental remote checkpoints every 25 accepted pages or five minutes, on the second consecutive retry failure only (first 60-second cooldown), and on deferral/suspension/completion, skip if unchanged; confirmed upload before more acquisition, preserve replay chain. #66 completed its planned traversal with residual source gaps; qualify prefix case sensitivity and recover only missing coverage on next authorized run. No new live marker or publication in preparation.

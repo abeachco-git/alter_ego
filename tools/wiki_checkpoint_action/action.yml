@@ -1,0 +1,5 @@
+name: 'Run protected Wiki collection'
+description: 'Supervise native collection and upload immutable incremental journal ranges'
+runs:
+  using: 'node24'
+  main: 'index.cjs'
