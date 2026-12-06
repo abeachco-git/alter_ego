@@ -424,6 +424,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
         db.Exec("INSERT INTO wiki_skin_freshness VALUES(7,11,12)");
+        db.Exec("ALTER TABLE wiki_relationship_cost DROP COLUMN unit_multiplier");
         db.Exec("DROP TABLE wiki_event_classification_start;DROP TABLE wiki_event_classification;DROP TABLE wiki_rotation_fact;DROP TABLE wiki_consumer_age;DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Checkpoint();
     }
@@ -435,6 +436,7 @@ void LegacyAndBenchmark(const std::string& path){
     {
         AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_destination_evidence'")==1);
+        db.Exec("ALTER TABLE wiki_relationship_cost DROP COLUMN unit_multiplier");
         db.Exec("DROP TABLE wiki_event_classification_start;DROP TABLE wiki_event_classification;DROP TABLE wiki_rotation_fact;DROP TABLE wiki_consumer_age;DROP TABLE wiki_fractal_rotation_set;DROP TABLE wiki_fractal_rotation_scale;DROP TABLE wiki_fractal_rotation;DROP TABLE wiki_raid_rotation_name;DROP TABLE wiki_raid_rotation;DROP TABLE wiki_vault_fact;DROP TABLE wiki_event_discovery_start;DROP TABLE wiki_event_discovery;DROP TABLE wiki_event_destination_evidence;");
         db.Exec("DROP TABLE wiki_relationship_candidate;DROP TABLE wiki_relationship_fact;DROP TABLE wiki_relationship_cost;DROP TABLE wiki_relationship_location;DROP TABLE wiki_relationship_age;DROP TABLE wiki_relationship;");
         db.Checkpoint();
@@ -795,6 +797,66 @@ void LocalContextualCosts(const std::string& path,const std::string& imported){
     assert(Cost(conflict,"Chromatic Sap").mapped&&W::ByCost(local,Id(E::Item,110156)).empty());
     assert(local.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE reference='Shadowstone Research Data' AND mapped_id=110156")==1);
 }
+// Regression clocks are synthetic; the Gold/Coin denomination evidence
+// comes from the captured vendor-template and matched Dexx render.
+void MonetaryCostUnits(const std::string& path,const std::string& imported){
+    namespace A=AlterEgo::Acquisition;
+    const auto coin=Id(E::Currency,1);
+    auto observation=Parse(Fixture(WikiFixtures::VendorFixture),Vendor,100);
+    auto& offer=observation.relationships.front();
+    offer.costs.erase(std::remove_if(offer.costs.begin(),offer.costs.end(),[](const auto& c){
+        return c.reference!="Coin";
+    }),offer.costs.end());
+    auto gold=offer.costs.front();gold.reference="Gold";gold.amount=3;
+    auto silver=gold;silver.reference="Silver";silver.amount=25;
+    offer.costs.push_back(gold);offer.costs.push_back(silver);
+    {
+        AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+        assert(W::Merge(db,observation,100).merged==1);
+        const auto row=One(db,K::Vendor,false,Id(E::Item,86151));
+        assert(!W::AssociateCost(db,row.rowId,"Gold",coin,110,"wrong raw unit"));
+        assert(W::AssociateCost(db,row.rowId,"Coin",coin,110,"fixture:Coin",1));
+        assert(W::AssociateCost(db,row.rowId,"Gold",coin,110,"fixture:Gold",10000));
+        assert(W::AssociateCostToken(db,"Silver",coin,110,"fixture:Silver",100)==1);
+        const auto after=One(db,K::Vendor,false,Id(E::Item,86151));
+        assert(Cost(after,"Gold").amount==3&&Cost(after,"Gold").observed==100&&
+            Cost(after,"Gold").unitMultiplier==10000&&Cost(after,"Gold").mappedAt==110);
+        const auto method=A::WikiMethod(after);
+        auto purchase=A::PurchaseFromMethod(method,86151,A::PurchaseSource::Vendor,true,
+            [](const A::Target&,std::optional<int64_t> required){return A::CompareStock(182499,required,true);});
+        assert(purchase.gold==182500&&purchase.affordable==A::Decision::No);
+        assert(A::CombineResources(method.components).front().quantity==182500);
+        assert(W::ByCost(db,coin).size()==1);
+        auto overflow=Cost(after,"Gold");overflow.amount=INT64_MAX;
+        assert(!W::CanonicalCostAmount(overflow));
+        AlterEgo::Cache::WikiCacheConnection local(imported,DB::Connection::OpenMode::Create);
+        W::MergePortable(local,db,120);
+        auto importedRow=One(local,K::Vendor,false,Id(E::Item,86151));
+        assert(Cost(importedRow,"Gold").amount==3&&W::CanonicalCostAmount(Cost(importedRow,"Gold"))==30000);
+        assert(Cost(importedRow,"Silver").unitMultiplier==100);
+        assert(Cost(importedRow,"Gold").observed==100&&Cost(importedRow,"Gold").mappedAt==110);
+    }
+    // The prior exact layout can contain legacy mappings that lacked unit
+    // information. They are retained as raw evidence but never priced.
+    {
+        AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        db.Exec("ALTER TABLE wiki_relationship_cost DROP COLUMN unit_multiplier");
+    }
+    {
+        AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::ReadOnly);
+        assert(!W::HasAmountSchema(db));
+        const auto old=One(db,K::Vendor,false,Id(E::Item,86151));
+        assert(!Cost(old,"Gold").mapped&&Cost(old,"Gold").amount==3);
+    }
+    {
+        AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        assert(W::HasAmountSchema(db));
+        auto old=One(db,K::Vendor,false,Id(E::Item,86151));
+        assert(!Cost(old,"Gold").mapped&&Cost(old,"Gold").observed==100);
+        assert(W::AssociateCost(db,old.rowId,"Gold",coin,130,"fixture:reviewed Gold",10000));
+        assert(W::CanonicalCostAmount(Cost(One(db,K::Vendor,false,Id(E::Item,86151)),"Gold"))==30000);
+    }
+}
 void ShoppingLifecycle(){
     namespace A=AlterEgo::Acquisition;
     A::SelectedDemand demand;
@@ -937,6 +999,7 @@ int case_wiki_reference(int,char**){
     ShoppingLifecycle();
     {TestSupport::ScratchDirectory temp("parsed-cost-associations");ParsedCostAssociation(temp.path("source.db"),temp.path("target.db"));}
     {TestSupport::ScratchDirectory temp("contextual-costs");LocalContextualCosts(temp.path("source.db"),temp.path("target.db"));}
+    {TestSupport::ScratchDirectory temp("monetary-costs");MonetaryCostUnits(temp.path("source.db"),temp.path("target.db"));}
     {
         namespace C=AlterEgo::WikiConsumers;
         const auto& source=C::Spec(D::VaultReference);

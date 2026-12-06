@@ -283,7 +283,9 @@ bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
     }
     std::set<std::string> references;
     for(const auto& c:r.costs)if(!Exact(c.reference)||!Exact(c.sourceKey)||c.amount<0||!Stamp(c.observed,max)||
-        !references.insert(c.reference).second||(c.mapped?(!ValidCostType(*c.mapped)||!Stamp(c.mappedAt,max)||!Exact(c.mappingSource)):c.mappedAt!=0||!c.mappingSource.empty()))return false;
+        !references.insert(c.reference).second||(c.mapped?(!ValidCostType(*c.mapped)||!Stamp(c.mappedAt,max)||!Exact(c.mappingSource)||
+            (c.unitMultiplier!=1&&!ValidCostUnits(c.reference,*c.mapped,c.unitMultiplier))):
+            c.mappedAt!=0||!c.mappingSource.empty()||c.unitMultiplier!=1))return false;
     std::set<std::string> pages;
     for(const auto& l:r.locations)if(!Exact(l.page)||!Exact(l.sourceKey)||!Stamp(l.observed,max)||!pages.insert(l.page).second)return false;
     return true;

@@ -372,3 +372,41 @@ archives. Its revision links identify provenance and contributor histories.
 Raw owner evidence remains outside the repository, DLL and client seeds.
 Applicable redistribution rights and attribution for any future production
 data remain an explicit gate.
+
+### D1 canonical amounts and reviewed resource-class interpretation
+
+The existing Wiki relationship owner now retains the raw cost token and amount
+with the mapping age and an explicit unit multiplier. Only the documented
+monetary denominations of Coin admit noncanonical multipliers (Silver=100,
+Gold=10000; Copper/Coin=1); no arbitrary unit conversion is accepted. Existing
+exact-layout verification distinguishes the added column from prior classified
+and earlier layouts. Writable opens migrate transactionally, prior standalone
+seeds remain inspectable/importable, and older DLLs reject the extended
+layout instead of interpreting raw Gold as copper. Legacy noncanonical
+mappings without a valid unit are suppressed in consumer projections. The
+shared WikiMethod projection checks overflow and sends canonical amounts to
+the existing typed AND-resource aggregation, stock/affordability and gold
+total helpers. Raw economic amounts and their observation ages are unchanged.
+The selected-detail/local host qualifier recognizes the exact documented
+denominations of the standard vendor record and corroborates Coin against
+the ArenaNet catalogue; conflicting literal item/currency names veto inference.
+Shopping only reads local projections and does not discover resources or
+initiate requests.
+
+The explicit reviewed host replay also accepts a bounded Currency revision
+envelope as optional `wallet_source` in its cost-identities response. It
+interprets the literal Wallet currencies section (exact page identity, one
+revision, explicit article link or item-icon title preceding its description),
+not an embedded list. A reviewed `type: wallet` record omits numeric ID and
+requires independently qualified exact offer context and canonical linked
+page/name present in that class. The typed ID is resolved against the
+verified digest-pinned ArenaNet catalogue. Membership alone does not resolve
+overlap, ambiguous names, redirects or a token's actual contextual use.
+The prior explicit typed proof mechanism remains supported. No raw class
+page content or resource catalogue enters a client database or the DLL.
+The owner capture's missing retrieval manifest precludes fabricating a
+fresh observation age or admitting the archive as a production replay.
+Regression input uses reduced source structure and synthetic test clocks.
+The independent restriction property wire descriptors, dependent templates,
+other exact aliases, actual current AE1N seed coverage and D2/D3 remain
+unqualified. No new live acquisition or production activation.

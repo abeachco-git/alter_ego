@@ -97,7 +97,15 @@ inline MethodEvidence WikiMethod(const W::Relationship& r,bool reverse=false){
         for(const auto& cost:r.costs){
             Component c;c.key=reverse?"cost:"+cost.reference:cost.reference;c.label=cost.reference;c.quantity=cost.amount;c.observed=cost.observed;
             m.oldestObserved=std::min(m.oldestObserved,cost.observed);
-            if(cost.mapped)c.target=Target{*cost.mapped,cost.mapped->type,cost.reference};
+            if(cost.mapped){
+                // All shared stock, total and recursive arithmetic receives
+                // canonical amounts, but stored economic evidence stays raw.
+                c.quantity=W::CanonicalCostAmount(cost);
+                if(c.quantity){
+                    const auto label=cost.mapped->type==EntityType::Currency&&cost.mapped->id==1?"Coin":cost.reference;
+                    c.label=label;c.target=Target{*cost.mapped,cost.mapped->type,label};
+                }else m.componentsComplete=false;
+            }
             m.components.push_back(std::move(c));
         }
     };

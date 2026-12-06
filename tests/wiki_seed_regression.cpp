@@ -124,6 +124,36 @@ int main(int argc,char** argv){
                 db.Scalar("SELECT min(mapped_at) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==newer,
                 "Economic age and identity observation remain independent");
         }
+        // Development-only, reduced literal source structure. Actual
+        // Currency article class and Gold denomination evidence are retained
+        // in wiki_d1_source_evidence.json; these regression clocks and the
+        // synthetic Gold component in the pilot offer are not live evidence.
+        const auto normalized=root/"normalized-costs";
+        auto normalizedObservations=sourceObservations;
+        auto& normalizedProof=normalizedObservations[0]["response"];
+        auto walletShard=shard;
+        walletShard["type"]="wallet";walletShard.erase("id");
+        auto money=badUnit;money["units"]="gold-coins";money["offer"]=context(3);
+        normalizedProof["identities"]=Json::array({coin,walletShard,itemProof,money});
+        const std::string walletSource="== Wallet currencies ==\n=== Raids ===\n* {{token|Magnetite Shard}} [[Magnetite Shard]]s — Wallet resource.\n== Tokens ==\n* [[Obsidian Shard]] — Inventory.\n";
+        normalizedProof["wallet_source"]={{"query",{{"pages",Json::array({
+            {{"title","Currency"},{"pageid",11880},{"ns",0},{"revisions",Json::array({
+                {{"revid",3180010},{"slots",{{"main",{{"content",walletSource}}}}}}
+            })}}
+        })}}}};
+        Save(input,normalizedObservations);
+        Check(!Run({"test","--replay",input.string(),normalized.string(),"--identity-catalog",catalog.string()}),
+            "Reviewed wallet class interpreter and canonical units through seed replay");
+        {
+            Cache::WikiCacheConnection db((normalized/"public_wiki.db").string(),Mode::ReadOnly,Journal::Delete);
+            Check(db.Scalar("SELECT count(*) FROM wiki_relationship_cost WHERE mapped_id IS NOT NULL")==4&&
+                db.Scalar("SELECT mapped_id FROM wiki_relationship_cost WHERE reference='Magnetite Shard'")==28&&
+                db.Scalar("SELECT unit_multiplier FROM wiki_relationship_cost WHERE reference='Gold'")==10000&&
+                db.Scalar("SELECT amount FROM wiki_relationship_cost WHERE reference='Gold'")==3&&
+                db.Scalar("SELECT observed FROM wiki_relationship_cost WHERE reference='Gold'")==older,
+                "Class-resolved typed ID, canonical conversion factor and raw age preserved");
+        }
+        Save(input,sourceObservations);
         const auto unavailable=root/"unavailable-costs",conflicting=root/"conflicting-costs";
         Check(!Run({"test","--replay",input.string(),unavailable.string()}),"Missing catalog retains raw vendor evidence");
         {

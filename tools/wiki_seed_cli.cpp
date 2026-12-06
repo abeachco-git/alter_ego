@@ -8,6 +8,7 @@
 #include "../src/WikiCostQualification.h"
 #include "../src/PublicSeedValidation.h"
 #include <limits>
+#include <sstream>
 #include <set>
 #include "../src/WikiSeed.h"
 #include "wiki_seed_http.h"
@@ -141,10 +142,73 @@ Json ProjectEvents(const fs::path& db,const fs::path& manifest,Json entry,const 
 // Host-only reviewed source evidence. The operator-approved replay supplies
 // independently established token/offer semantics, not an automatic name join.
 // Confirm the typed ID and canonical name against a digest-pinned ANet input.
+// Interpret the exact Currency article's explicit wallet section, not a
+// compiled currency list. Only literal single article links or the documented
+// item-icon title before the description separator are admitted. Other
+// sections, expansion headings, prose links and ambiguous rows do not qualify.
+struct WalletClassEvidence {
+    std::set<std::string> pages;
+    std::string source;
+};
+WalletClassEvidence ReadWalletClasses(const Json& envelope){
+    RequireSeed(envelope.is_object()&&!envelope.contains("error")&&!envelope.contains("warnings")&&!envelope.contains("continue"),
+        "Unqualified wallet class response");
+    const auto& pages=envelope.at("query").at("pages");
+    RequireSeed(pages.is_array()&&pages.size()<=32,"Invalid wallet class revision batch");
+    const Json* page=nullptr;
+    for(const auto& p:pages)if(p.is_object()&&p.value("title",std::string{})=="Currency"){
+        RequireSeed(!page,"Duplicate Currency page");page=&p;
+    }
+    RequireSeed(page&&page->at("pageid")==11880&&!page->contains("missing")&&page->at("ns")==0,
+        "Missing exact Currency article");
+    const auto& revisions=page->at("revisions");
+    RequireSeed(revisions.is_array()&&revisions.size()==1,"Invalid Currency revision");
+    const auto& revision=revisions.front();
+    const auto id=WikiConsumers::Positive(revision.at("revid"));
+    const auto text=revision.at("slots").at("main").at("content").get<std::string>();
+    RequireSeed(id>0&&text.size()<=256*1024,"Invalid Currency revision source");
+    WalletClassEvidence result;
+    result.source=std::string(Source)+"/wiki/Currency?oldid="+std::to_string(id);
+    bool inside=false,seen=false,ended=false;
+    std::istringstream input(text);
+    std::string line;
+    while(std::getline(input,line)){
+        if(!line.empty()&&line.back()=='\r')line.pop_back();
+        if(line=="== Wallet currencies =="){
+            RequireSeed(!seen,"Repeated wallet class section");inside=seen=true;continue;
+        }
+        if(line.rfind("== ",0)==0&&line.size()>4&&line.substr(line.size()-3)==" =="){
+            if(inside){inside=false;ended=true;}
+        }
+        if(!inside||line.empty()||line.front()!='*')continue;
+        const auto dash=line.find(" — ");
+        if(dash==std::string::npos)continue;
+        auto prefix=line.substr(0,dash);
+        std::string target;
+        auto start=prefix.find("[[");
+        if(start!=std::string::npos){
+            const auto end=prefix.find("]]",start+2);
+            if(end==std::string::npos||prefix.find("[[",end+2)!=std::string::npos)continue;
+            target=prefix.substr(start+2,end-start-2);
+            if(const auto pipe=target.find('|');pipe!=std::string::npos)target.resize(pipe);
+        }else if((start=prefix.find("{{item icon|"))!=std::string::npos){
+            const auto end=prefix.find("}}",start+12);
+            if(end==std::string::npos)continue;
+            target=prefix.substr(start+12,end-start-12);
+            if(target.find('|')!=std::string::npos)continue;
+        }
+        if(!WikiReference::SafeSmwPage(target)||target.find(':')!=std::string::npos||
+            target.front()==' '||target.back()==' ')continue;
+        result.pages.insert(std::move(target));
+        RequireSeed(result.pages.size()<=512,"Wallet class budget exceeded");
+    }
+    RequireSeed(seen&&ended&&!result.pages.empty(),"Unqualified wallet class section");
+    return result;
+}
 struct ReviewedCostProof {
     std::string reference,source,vendor,item,offer;
     WikiReference::ScopeIdentity identity;
-    int64_t amount=0;
+    int64_t amount=0,multiplier=1;
     bool contextual=false;
     auto Context() const {return std::make_tuple(reference,vendor,item,offer,amount);}
 };
@@ -155,7 +219,7 @@ struct ReviewedCostBatch {
 };
 ReviewedCostBatch ReadReviewedCosts(const Json& response,const fs::path& catalog,const SeedCancellation& cancel){
     using E=WikiReference::EntityType;
-    RequireSeed(response.is_object()&&response.size()==2&&HexDigest(response.at("catalog_sha256"))&&
+    RequireSeed(response.is_object()&&response.size()==(response.contains("wallet_source")?3u:2u)&&HexDigest(response.at("catalog_sha256"))&&
         response.at("identities").is_array()&&response.at("identities").size()<=512,
         "Invalid reviewed Wiki cost evidence envelope");
     RequireSeed(!catalog.empty()&&RegularSeedFile(catalog,MaxSeedDatabaseBytes),"Missing reviewed ArenaNet catalog");
@@ -166,6 +230,11 @@ ReviewedCostBatch ReadReviewedCosts(const Json& response,const fs::path& catalog
     checkDigest();
     VerifyStandaloneCandidate(catalog,cancel);
     ReviewedCostBatch out;out.digest=digest;
+    std::optional<WalletClassEvidence> wallet;
+    if(response.contains("wallet_source")){
+        try{wallet=ReadWalletClasses(response.at("wallet_source"));}
+        catch(const std::exception&){++out.rejected;}
+    }
     {
         Database::Connection db(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
         db.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
@@ -174,22 +243,46 @@ ReviewedCostBatch ReadReviewedCosts(const Json& response,const fs::path& catalog
             db.Scalar("PRAGMA user_version")==Storage::Rev1::ArenaNet.schemaVersion,"Foreign reviewed ArenaNet catalog");
         auto items=db.Prepare("SELECT name FROM reference_items WHERE id=? AND complete=1");
         auto currencies=db.Prepare("SELECT name FROM native_currencies WHERE id=?");
+        auto walletNames=db.Prepare("SELECT id FROM native_currencies WHERE name=? ORDER BY id LIMIT 2");
         const auto exact=[](const std::string& x){return RefreshEngine::ValidExactText(x);};
         for(const auto& row:response.at("identities")){
             cancel.Checkpoint();
             try{
                 const bool contextual=row.contains("offer");
-                RequireSeed(row.is_object()&&row.size()==(contextual?7u:6u),"Invalid reviewed cost record");
+                const auto type=row.at("type").get<std::string>();
+                const bool classified=type=="wallet";
+                RequireSeed(row.is_object()&&row.size()==(contextual?7u:6u)-(classified?1u:0u),"Invalid reviewed cost record");
                 ReviewedCostProof p;p.contextual=contextual;
                 p.reference=row.at("reference").get<std::string>();p.source=row.at("source").get<std::string>();
                 const auto name=row.at("name").get<std::string>();
-                const auto type=row.at("type").get<std::string>();
-                const auto id=WikiConsumers::Positive(row.at("id"));
-                RequireSeed(exact(p.reference)&&exact(name)&&exact(p.source)&&p.source.size()<=900&&
-                    p.source.rfind(std::string(Source)+"/",0)==0&&
-                    row.at("units")=="canonical"&&id>0&&id<=UINT32_MAX&&(type=="item"||type=="currency"),
-                    "Unqualified resource identity or amount units");
+                RequireSeed(exact(p.reference)&&exact(name)&&exact(p.source)&&p.source.size()<=800&&
+                    p.source.rfind(std::string(Source)+"/",0)==0&&(type=="item"||type=="currency"||classified),
+                    "Unqualified resource identity");
+                int64_t id=0;
+                if(classified){
+                    // Explicit independent offer-link evidence is still
+                    // required. Membership alone does not resolve overlaps.
+                    RequireSeed(wallet&&contextual&&!row.contains("id")&&wallet->pages.count(name),
+                        "Unqualified contextual wallet class");
+                    walletNames.Bind(1,name);
+                    if(walletNames.Step()){
+                        id=walletNames.Integer(0);
+                        if(walletNames.Step())id=0;
+                    }
+                    walletNames.Reset();
+                    p.source+=";"+wallet->source;
+                }else id=WikiConsumers::Positive(row.at("id"));
+                RequireSeed(id>0&&id<=UINT32_MAX,"Uncorroborated typed identity");
                 p.identity=WikiReference::ScopeIdentity::Numeric(type=="item"?E::Item:E::Currency,static_cast<uint32_t>(id));
+                const auto units=row.at("units").get<std::string>();
+                if(units=="canonical")p.multiplier=1;
+                else if(units=="gold-coins"&&p.reference=="Gold")p.multiplier=10000;
+                else if(units=="silver-coins"&&p.reference=="Silver")p.multiplier=100;
+                else if(units=="copper-coins"&&p.reference=="Copper")p.multiplier=1;
+                else throw std::runtime_error("Unsupported reviewed cost units");
+                RequireSeed(WikiReference::ValidCostUnits(p.reference,p.identity,p.multiplier)&&
+                    (units=="canonical"||(p.identity.type==E::Currency&&p.identity.id==1)),
+                    "Unqualified canonical amount conversion");
                 if(contextual){
                     const auto& context=row.at("offer");
                     RequireSeed(context.is_object()&&context.size()==4,"Invalid offer proof context");
@@ -219,11 +312,12 @@ ReviewedCostBatch ReadReviewedCosts(const Json& response,const fs::path& catalog
 }
 Json ApplyReviewedCosts(Database::Connection& db,const ReviewedCostBatch& batch,int64_t stamp,const SeedCancellation& cancel){
     using I=WikiReference::ScopeIdentity;
-    std::map<std::string,std::set<I>> all;
-    std::map<decltype(std::declval<ReviewedCostProof>().Context()),std::set<I>> contextual;
+    using ProofIdentity=std::pair<I,int64_t>;
+    std::map<std::string,std::set<ProofIdentity>> all;
+    std::map<decltype(std::declval<ReviewedCostProof>().Context()),std::set<ProofIdentity>> contextual;
     for(const auto& p:batch.proofs){
-        all[p.reference].insert(p.identity);
-        if(p.contextual)contextual[p.Context()].insert(p.identity);
+        all[p.reference].insert({p.identity,p.multiplier});
+        if(p.contextual)contextual[p.Context()].insert({p.identity,p.multiplier});
     }
     size_t mapped=0,rejected=batch.rejected,unmatched=0;
     // Admit exact offer proof first; a same-age global proof may fill
@@ -236,7 +330,7 @@ Json ApplyReviewedCosts(Database::Connection& db,const ReviewedCostBatch& batch,
         if((!p.contextual&&all[p.reference].size()!=1)||
             (p.contextual&&contextual[p.Context()].size()!=1)){++rejected;continue;}
         if(!p.contextual){
-            const auto n=WikiReference::AssociateCostToken(db,p.reference,p.identity,stamp,p.source);
+            const auto n=WikiReference::AssociateCostToken(db,p.reference,p.identity,stamp,p.source,p.multiplier);
             mapped+=n;if(!n)++unmatched;
             continue;
         }
@@ -248,7 +342,7 @@ Json ApplyReviewedCosts(Database::Connection& db,const ReviewedCostBatch& batch,
                 });
         }),rows.end());
         if(rows.size()!=1){++unmatched;continue;}
-        if(WikiReference::AssociateCost(db,rows.front().rowId,p.reference,p.identity,stamp,p.source))++mapped;
+        if(WikiReference::AssociateCost(db,rows.front().rowId,p.reference,p.identity,stamp,p.source,p.multiplier))++mapped;
         else ++unmatched;
     }
     return {{"state",mapped?"partial":"unavailable"},{"observed",mapped},{"rejected",rejected},
@@ -547,10 +641,17 @@ void Compare(Database::Connection& candidate,Database::Connection* prior,SeedDif
     };
     for(const auto& group:groups){
         DifferenceCounts counts;
-        auto newer=candidate.Prepare(group.projection);
+        const bool costs=std::string_view(group.name)=="relationship_costs";
+        const auto projection=[&](Database::Connection& db){
+            if(!costs)return std::string(group.projection);
+            return std::string("SELECT json_array(relationship,reference),json_array(amount,mapped_type,mapped_id,")+
+                (WikiReference::HasAmountSchema(db)?"unit_multiplier":"1")+"),max(observed,mapped_at) FROM wiki_relationship_cost ORDER BY 1";
+        };
+        auto newer=candidate.Prepare(projection(candidate).c_str());
         const bool earlierLayout=prior&&std::string_view(group.name)=="event_classification"&&
             !prior->Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_classification'");
-        auto base=(prior&&!earlierLayout?*prior:candidate).Prepare(group.projection);
+        auto& baselineDb=prior&&!earlierLayout?*prior:candidate;
+        auto base=baselineDb.Prepare(projection(baselineDb).c_str());
         bool old=prior&&!earlierLayout&&base.Step();
         bool current=newer.Step();
         while(old||current){
@@ -597,7 +698,11 @@ bool LogicalChange(const fs::path& candidate,const fs::path& baseline,const Seed
             if(db.Scalar(("SELECT EXISTS(SELECT 1 FROM candidate."+name+")").c_str()))return true;
             continue;
         }
-        const auto old="SELECT * FROM baseline."+name;
+        // An earlier exact layout has the implicit canonical multiplier 1.
+        // Compare the same logical fields without treating migration as new evidence.
+        const bool legacyCost=name=="wiki_relationship_cost"&&
+            !db.Scalar("SELECT count(*) FROM baseline.sqlite_schema WHERE name='wiki_relationship_cost' AND instr(sql,'unit_multiplier')>0");
+        const auto old=legacyCost?"SELECT *,1 FROM baseline."+name:"SELECT * FROM baseline."+name;
         const auto now="SELECT * FROM candidate."+name;
         if(db.Scalar(("SELECT EXISTS("+old+" EXCEPT "+now+") OR EXISTS("+now+" EXCEPT "+old+")").c_str()))return true;
     }

@@ -2,6 +2,7 @@
 // Canonical portable Wiki-only relationships. No transport or UI dependencies.
 #include "WikiQualification.h"
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -43,6 +44,8 @@ struct Cost {
     std::optional<ScopeIdentity> mapped;
     int64_t mappedAt=0;
     std::string sourceKey,mappingSource;
+    // Raw amount is retained; multiplier converts to the mapped resource's canonical unit.
+    int64_t unitMultiplier=1;
 };
 struct Location { std::string page; int64_t observed=0; std::string sourceKey; };
 struct Relationship {
@@ -82,8 +85,32 @@ Observation ParseSmw(const std::string& body,const Scope&,int64_t observed);
 
 // Schema is installed by the sole Wiki owner, not by individual consumers.
 void CreateSchema(Database::Connection&);
+void CreateAmountSchema(Database::Connection&);
+bool HasAmountSchema(Database::Connection&);
 bool ValidScope(const Scope&);
 inline bool ValidCostType(const ScopeIdentity& i){return i.Valid()&&(i.type==EntityType::Item||i.type==EntityType::Currency);}
+// The only noncanonical units supported by the qualified source contract
+// are monetary denominations. This is not a resource whitelist.
+inline int64_t MonetaryMultiplier(const std::string& reference){
+    if(reference=="Coin"||reference=="Copper")return 1;
+    if(reference=="Silver")return 100;
+    if(reference=="Gold")return 10000;
+    return 0;
+}
+inline bool ValidCostUnits(const std::string& reference,const ScopeIdentity& identity,int64_t multiplier){
+    if(!ValidCostType(identity))return false;
+    const auto denomination=MonetaryMultiplier(reference);
+    if(identity.type==EntityType::Currency&&identity.id==1&&denomination)
+        return multiplier==denomination;
+    return multiplier==1;
+}
+// Never silently treat an older noncanonical mapping as copper.
+// Overflow remains an unknown amount, not an affordable zero-price offer.
+inline std::optional<int64_t> CanonicalCostAmount(const Cost& c){
+    if(!c.mapped||!ValidCostUnits(c.reference,*c.mapped,c.unitMultiplier)||c.amount<0||
+        c.amount>std::numeric_limits<int64_t>::max()/c.unitMultiplier)return {};
+    return c.amount*c.unitMultiplier;
+}
 // Complete-list evidence is independent of component/mapping ages.
 // A newer observation of an unchanged component may preserve completeness.
 bool CoherentCompleteCosts(const Relationship&);
@@ -100,7 +127,7 @@ void RecordAttempt(Database::Connection&,const Scope&,int64_t observed);
 // Caller supplies separately qualified exact typed cost association; no name join.
 // Does not restamp price or relationship evidence.
 bool AssociateCost(Database::Connection&,int64_t relationship,const std::string& exactReference,
-                   const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey);
+                   const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey,int64_t multiplier=1);
 // Exact same-vendor sold-item evidence; missing facts are not contradictions.
 struct VendorResourceWitness {
     std::optional<ScopeIdentity> identity;
@@ -121,7 +148,7 @@ inline bool LocalVendorProof(const std::string& source){
 // Reuse the existing cost mapping fields; conflicting evidence prevents
 // propagation. No source discovery is performed here.
 size_t AssociateCostToken(Database::Connection&,const std::string& exactReference,
-    const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey);
+    const ScopeIdentity& qualified,int64_t observed,const std::string& sourceKey,int64_t multiplier=1);
 // Independent, exact page/type/ID proof; caller must qualify the association.
 bool AssociateEndpoint(Database::Connection&,int64_t relationship,bool subject,
                        const std::string& page,const ScopeIdentity& qualified,int64_t observed,
