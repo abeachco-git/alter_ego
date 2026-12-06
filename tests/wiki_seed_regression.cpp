@@ -572,7 +572,7 @@ int main(int argc,char** argv){
         deferReplay.push_back(secondDeferral);Save(input,deferReplay);
         Check(Run({"test","--replay",input.string(),(root/"multi-second-deferral").string()})==1,
             "A second exhausted scope cannot defer");
-        deferReplay.pop_back();
+        deferReplay.erase(deferReplay.size()-1);
         auto deniedDeferral=deferral;deniedDeferral["explicit_denial"]=true;
         deferReplay[wideRecords.size()+3]=deniedDeferral;Save(input,deferReplay);
         Check(Run({"test","--replay",input.string(),(root/"multi-denied-deferral").string()})==1,
