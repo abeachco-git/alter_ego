@@ -189,6 +189,7 @@ void MergeIdentity(Identity& old,const Identity& incoming,Qualification q){
             old.candidates.push_back(*old.id);old.candidates.push_back(*incoming.id);
             std::sort(old.candidates.begin(),old.candidates.end());
             old.candidates.erase(std::unique(old.candidates.begin(),old.candidates.end()),old.candidates.end());
+            if(old.candidates.size()>512)old.candidates.resize(512);
             if(incoming.observed>old.candidateAt||old.candidateSource.empty())old.candidateSource=incoming.associationSource;
             old.candidateAt=incoming.observed;
         }
@@ -204,6 +205,7 @@ void MergeIdentity(Identity& old,const Identity& incoming,Qualification q){
             old.candidates.insert(old.candidates.end(),incoming.candidates.begin(),incoming.candidates.end());
             std::sort(old.candidates.begin(),old.candidates.end());
             old.candidates.erase(std::unique(old.candidates.begin(),old.candidates.end()),old.candidates.end());
+            if(old.candidates.size()>512)old.candidates.resize(512);
         }
         if(!old.id){old.association=incoming.association;old.observed=incoming.observed;}
     }
@@ -322,8 +324,6 @@ std::vector<Relationship> Results(Database::Connection& db,Database::Statement& 
     const bool amountSchema=reader.amountSchema;
     while(out.size()<limit&&q.Step())if(auto r=reader.Read(q.Integer(0))){
         if(projection){
-            for(auto* identity:{&r->subject,&r->object})
-                if(EndpointContradicted(*identity))identity->association=Association::Ambiguous;
             if(soldOnly&&!QualifiedEndpoint(r->object))continue;
         }
         if(projection)for(auto& c:r->costs)if(c.mapped){
@@ -786,16 +786,21 @@ std::vector<Relationship> QualifiedVendorOffers(Database::Connection& db,const s
     constexpr size_t batch=128;
     std::string sql="SELECT id FROM wiki_relationship WHERE kind=? AND object_type=? AND object_id IN (";
     for(size_t n=0;n<batch;++n){if(n)sql+=",";sql+="?";}
-    sql+=") ORDER BY object_id,id";
+    sql+=") AND EXISTS(SELECT 1 FROM wiki_relationship_fact f WHERE f.relationship=wiki_relationship.id AND f.field IN (1,2) AND f.value='Historical')=? ORDER BY object_id,id";
     auto q=db.Prepare(sql.c_str());
     std::vector<Relationship> rows;
-    auto it=items.begin();
-    while(it!=items.end()&&rows.size()<=limit){
-        q.Bind(1,N(Kind::Vendor));q.Bind(2,N(E::Item));
-        for(size_t n=0;n<batch;++n)q.Bind(static_cast<int>(n+3),it==items.end()?0:*it++);
-        auto part=Results(db,q,true,limit+1-rows.size(),true);
-        q.Reset();
-        for(auto& row:part)rows.push_back(std::move(row));
+    // Keep historical quotes, but never let them crowd out nonhistorical
+    // relevant offers. The same indexed ID batches are used for both passes.
+    for(int historic=0;historic<=1&&rows.size()<=limit;++historic){
+        auto it=items.begin();
+        while(it!=items.end()&&rows.size()<=limit){
+            q.Bind(1,N(Kind::Vendor));q.Bind(2,N(E::Item));
+            for(size_t n=0;n<batch;++n)q.Bind(static_cast<int>(n+3),it==items.end()?0:*it++);
+            q.Bind(static_cast<int>(batch+3),historic);
+            auto part=Results(db,q,true,limit+1-rows.size(),true);
+            q.Reset();
+            for(auto& row:part)rows.push_back(std::move(row));
+        }
     }
     truncated=rows.size()>limit;if(truncated)rows.resize(limit);
     tx.Commit();return rows;

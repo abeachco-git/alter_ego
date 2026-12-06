@@ -448,7 +448,7 @@ struct Acquisition {
         const auto totalComponents=static_cast<size_t>(db.Scalar("SELECT count(*) FROM wiki_relationship_cost c JOIN wiki_relationship r ON r.id=c.relationship WHERE r.kind=0"));
         const auto report=[&](const char* state,const std::string& digest){
             evidence["local_cost_context"]={{"state",state},{"observed",mapped},{"catalog_sha256",digest},
-                {"offer_limit",offerLimit},{"offer_page_size",offerPage},{"component_limit",componentLimit},
+                {"legacy_offer_limit",offerLimit},{"offer_page_size",offerPage},{"component_limit",componentLimit},
                 {"offers_total",totalOffers},{"offers_examined",offers},{"offers_deferred",totalOffers-offers},
                 {"examined",examined},{"skipped",skipped},{"mapped",mapped},{"unresolved",examined-mapped},
                 {"deferred",totalComponents-examined-skipped},{"offer_pages",pages},{"component_batches",batches},
@@ -486,7 +486,7 @@ struct Acquisition {
                         tx.Commit();
                     }
                     cancel.Checkpoint();
-                    mapped+=WikiReference::PersistLocalCosts(db,proofs);
+                    if(!proofs.empty())mapped+=WikiReference::PersistLocalCosts(db,proofs);
                     examined+=scan.examined;skipped+=scan.skipped;
                 }while(scan.deferred);
                 after=rows.back().rowId;

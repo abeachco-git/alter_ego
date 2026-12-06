@@ -184,8 +184,8 @@ template<class Search> MatchingOffers GroupOffers(const std::vector<PurchaseOffe
         const auto& offer=offers[i];
         if(!search(i)||!MatchesSkinOffer(offer,offers,source,maxGold,filters))continue;
         if(result.indices.empty()||(!result.counted&&
-            (offers[result.representative].historical&&!offer.historical||
-             offers[result.representative].availabilityUnknown&&!offer.historical&&!offer.availabilityUnknown)))result.representative=i;
+            ((offers[result.representative].historical&&!offer.historical)||
+             (offers[result.representative].availabilityUnknown&&!offer.historical&&!offer.availabilityUnknown))))result.representative=i;
         result.indices.push_back(i);
         if(offer.goldOnly&&!offer.historical&&!offer.availabilityUnknown&&(!result.counted||PreferGold(offer,offers[result.representative]))){
             result.representative=i;result.counted=true;

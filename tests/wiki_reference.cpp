@@ -136,12 +136,15 @@ void ParsingAndMerge(const std::string& path){
     assert(W::ByEndpoint(db,K::Vendor,false,Id(E::Item,86151)).empty());
     assert(A::WikiMethods(db,selected).alternatives.empty());
     assert(W::QualifiedVendorOffers(db,10,truncated).empty());
+    assert(W::QualifiedVendorOffers(db,std::set<uint32_t>{86151,99999},10,truncated).empty()&&!truncated);
     const auto pageTarget=A::Endpoint(after.object);
     assert(pageTarget.identity==Page(Vendor.page)&&A::WikiMethods(db,pageTarget).alternatives.size()==1);
     const auto disputedReverse=A::WikiMethods(db,A::Numeric(E::Currency,1));
     assert(disputedReverse.alternatives.size()==1&&disputedReverse.alternatives.front().components.front().target->identity==Page(Vendor.page));
     {
         AlterEgo::Cache::WikiCacheConnection copy(path+".dispute",DB::Connection::OpenMode::Create);
+        // Seed import into an existing independently valid local row.
+        W::Merge(copy,v,100);
         W::MergePortable(copy,db,400);
     }
     {
@@ -154,6 +157,14 @@ void ParsingAndMerge(const std::string& path){
         assert(W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,86151),401,"independent identity fixture"));
         assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).size()==1&&W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).empty());
         assert(W::QualifiedVendorOffers(copy,10,truncated).size()==1);
+        // Equal-age competing exact IDs reopen the dispute, regardless of
+        // order; a strictly newer independent resolution may choose either.
+        auto exact=vendor;Fields(exact)["Item ID"]=Json::array({99999});
+        W::Merge(copy,Parse(exact,Vendor,401),401);
+        assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,86151)).empty());
+        assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).empty());
+        assert(W::AssociateEndpoint(copy,row.rowId,false,Vendor.page,Id(E::Item,99999),402,"independent corrected identity fixture"));
+        assert(W::ByEndpoint(copy,K::Vendor,false,Id(E::Item,99999)).size()==1);
     }
     assert(W::AssociateEndpoint(db,after.rowId,false,Vendor.page,Id(E::Item,86151),401,"independent identity fixture"));
     // Exact descriptor mismatch invalidates only that field.
@@ -1001,7 +1012,7 @@ void ShoppingRelevantBudget(const std::string& path){
     bool truncated=false;
     const auto rows=W::QualifiedVendorOffers(db,std::set<uint32_t>{86151},16384,truncated);
     assert(!truncated&&rows.size()==1&&rows.front().object.id==86151);
-    auto plan=db.Prepare("EXPLAIN QUERY PLAN SELECT id FROM wiki_relationship WHERE kind=0 AND object_type=0 AND object_id IN (86151,123) ORDER BY object_id,id");
+    auto plan=db.Prepare("EXPLAIN QUERY PLAN SELECT id FROM wiki_relationship WHERE kind=0 AND object_type=0 AND object_id IN (86151,123) AND EXISTS(SELECT 1 FROM wiki_relationship_fact f WHERE f.relationship=wiki_relationship.id AND f.field IN (1,2) AND f.value='Historical')=0 ORDER BY object_id,id");
     bool indexed=false;while(plan.Step()){std::cout<<"shopping relevance plan: "<<plan.Text(3)<<"\n";indexed|=plan.Text(3).find("wiki_relationship_object_id")!=std::string::npos;}
     assert(indexed);
     // Same ordered host scan can reach beyond the old global offer bound.
@@ -1013,6 +1024,15 @@ void ShoppingRelevantBudget(const std::string& path){
         after=page.back().rowId;count+=page.size();
     }while(more);
     assert(count==16386&&after==20000);
+    // All early rows now match the item but are historical. A nonhistorical
+    // quote must survive a small comparison budget; history stays available.
+    db.Exec(R"SQL(UPDATE wiki_relationship SET object_id=86151 WHERE id<20000;
+        INSERT INTO wiki_relationship_fact(relationship,field,value,observed,source_key)
+        SELECT id,2,'Historical',100,'fixture' FROM wiki_relationship WHERE id<20000
+        ON CONFLICT(relationship,field) DO UPDATE SET value='Historical')SQL");
+    const auto preferred=W::QualifiedVendorOffers(db,std::set<uint32_t>{86151},2,truncated);
+    assert(truncated&&preferred.size()==2&&preferred.front().rowId==20000&&
+        W::ReadAvailability(preferred.back(),F::Availability)==W::Availability::Historical);
 }
 void HostCostBudget(const std::string& path){
     AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);

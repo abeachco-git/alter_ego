@@ -925,7 +925,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
             const int sourceCode=offer.source==A::PurchaseSource::Stock?2:offer.source==A::PurchaseSource::Vendor?1:0;
             state.shopList.push_back({skin.id,offer.gold.value_or(0),sourceCode,skin.name,
                 Skinventory::SkinCategorySubtype(skin.type,skin.subtype),entry.ownedItem,index,match.representative,
-                std::move(match.indices),offer.goldOnly,match.counted});
+                std::move(match.indices),offer.goldOnly&&!offer.availabilityUnknown&&!offer.historical,match.counted});
             if(sourceCode==0){++tpCount;if(match.counted)tpTotal+=offer.gold.value_or(0);}
             else if(sourceCode==1){++vendorCount;if(match.counted)vendorTotal+=offer.gold.value_or(0);}
             else ++stockCount;
