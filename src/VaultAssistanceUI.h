@@ -116,11 +116,16 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
             ImGui::PushID(option.link.c_str());
             ImGui::BeginGroup();
             const int time=NextSeconds(option,utc);
+            const bool markedOption=VaultReminderUI::Marked(option,utc);
             if(!option.link.empty()){
-                if(UI::MenuAction(option.label.c_str(),UI::MenuIcon::Copy))copy(option.link);
+                const std::string padded=markedOption?option.label+"     ###assist_destination_copy":std::string{};
+                if(UI::MenuAction(markedOption?padded.c_str():option.label.c_str(),UI::MenuIcon::Copy))copy(option.link);
+                if(markedOption)VaultReminderUI::MenuBell();
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy chat link: %s",option.label.c_str());
-            }else ImGui::TextUnformatted(option.label.c_str());
-            if(VaultReminderUI::Marked(option,utc))VaultReminderUI::InlineBell();
+            }else{
+                ImGui::TextUnformatted(option.label.c_str());
+                if(markedOption)VaultReminderUI::InlineBell();
+            }
             if(!option.map.empty())ImGui::TextDisabled("%s",option.map.c_str());
             if(time>=0)ImGui::TextColored(UI::WarningText,"%s%s",time==0?"":"Scheduled ",Countdown(time).c_str());
             UI::TooltipLine(option.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),320.f);

@@ -894,6 +894,10 @@ int case_selector_context(int, char**) {
     ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3];
     bool vaultOpen[3]{};
     std::vector<std::string> copied;
+    namespace VR=AlterEgo::VaultReminderUI;
+    bool scheduleVault=false;
+    const int64_t testUtc=VR::Utc();
+    const int scheduleMinute=static_cast<int>((testUtc/60+20)%1440);
     auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false,bool right=false){
         io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=right;io.MouseWheel=0;
         ImGui::NewFrame();
@@ -911,17 +915,19 @@ int case_selector_context(int, char**) {
             }
             A::Options options={{"Destination "+std::to_string(period),"Map","link"+std::to_string(period),"Note"},
                 {"Alternative","Other map",period==0?"":"alternative"+std::to_string(period),"Alternative note"}};
-            A::Sort(options,0);
+            const int64_t utc=scheduleVault?testUtc:0;
+            if(scheduleVault)for(auto& d:options){d.starts={scheduleMinute};d.scheduleVerified=testUtc-60;}
+            A::Sort(options,utc);
             const auto copy=[&](const std::string& link){copied.push_back(link);};
             ImGui::InvisibleButton("##vobj",ImVec2(280.f,ImGui::GetTextLineHeight()));
             vaultObjective[period]=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
-            V::LocationContext("objective",options.front(),copy);
+            V::LocationContext("objective",options.front(),utc,copy);
             const auto p=ImGui::GetCursorScreenPos();
             const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
             vaultHint[period]=ImVec2(p.x+30,y);
             vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
             vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
-            V::Render(options,w,0,copy);
+            V::Render(options,w,utc,copy);
             vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
         }
         ImGui::End();ImGui::Render();
@@ -981,6 +987,26 @@ int case_selector_context(int, char**) {
     assert(vaultOpen[0]);
     rightClick(popupClickTarget(1));
     assert(GImGui->OpenPopupStack.Size==1&&vaultOpen[0]&&copied.size()==3);
+    vaultFrame(outside,false,false,true);
+    // Exercise actual native reminder actions from the same production menu.
+    // The chosen UTC occurrence is twenty minutes ahead, with no real wait.
+    VR::StartSession();scheduleVault=true;
+    const size_t copiesBeforeReminders=copied.size();
+    const int64_t occurrence=(testUtc/60+20)*60;
+    vaultFrame(outside,false);
+    rightClick(vaultObjective[1]);leftClick(popupClickTarget(1));
+    assert(VR::Reminders().Has("Destination 1",occurrence));
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    rightClick(vaultHint[1]);leftClick(popupClickTarget(1));
+    assert(!VR::Reminders().Has("Destination 1",occurrence));
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    rightClick(popupClickTarget(1));leftClick(popupClickTarget(2));
+    assert(VR::Reminders().Has("Alternative",occurrence));
+    assert(copied.size()==copiesBeforeReminders);
+    VR::Shutdown();scheduleVault=false;
+    assert(VR::Reminders().Empty());
     vaultFrame(outside,false,false,true);
     // Existing entity actions and new expansion actions coexist in the same
     // popup; blank-space actions must not intercept a right-clicked entity.

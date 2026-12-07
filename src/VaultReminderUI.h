@@ -42,6 +42,13 @@ inline void Bell(ImDrawList* dl,ImVec2 p,float size){
     dl->AddRectFilled(ImVec2(x+s*.45f,y+s*.06f),ImVec2(x+s*.55f,y+s*.16f),c);
     dl->AddCircleFilled(ImVec2(x+s*.5f,y+s*.88f),s*.09f,c,8);
 }
+// Native menu rows occupy the available width; draw in reserved trailing
+// space instead of adding a same-line item that grows the popup every frame.
+inline void MenuBell(){
+    const auto lo=ImGui::GetItemRectMin(),hi=ImGui::GetItemRectMax();
+    const float s=ImGui::GetTextLineHeight()*.8f;
+    if(hi.x-lo.x>s)Bell(ImGui::GetWindowDrawList(),ImVec2(hi.x-s-4.f,lo.y+(hi.y-lo.y-s)*.5f),s);
+}
 inline void InlineBell(){
     const float s=ImGui::GetTextLineHeight()*.8f;
     ImGui::SameLine();const auto p=ImGui::GetCursorScreenPos();
