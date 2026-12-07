@@ -310,32 +310,32 @@ namespace Skinventory {
         } catch(...) { return false; }
     }
 
-    void Commerce::BuildItemMapAsync(bool manual) {
+    bool Commerce::BuildItemMapAsync(bool manual) {
         using namespace AlterEgo;
-        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
+        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return false;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            if(s_item_map_ready||s_item_map_building)return;
+            if(s_item_map_ready||s_item_map_building)return false;
             const auto catalog=PublicCatalog::Get();
-            if(!manual&&PublicCatalog::MissingCatalogRetrySeconds(PublicCatalog::ItemMapAttempt(*catalog),PublicCatalog::Now())>0)return;
+            if(!manual&&PublicCatalog::MissingCatalogRetrySeconds(PublicCatalog::ItemMapAttempt(*catalog),PublicCatalog::Now())>0)return false;
             s_item_map_building=true;s_fetch_status="Building item map...";
         }
-        Background::Workers().Launch([manual]{ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);ItemMapWorker();},[]{
+        return Background::Workers().Launch([manual]{ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);ItemMapWorker();},[]{
             std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Item map retrieval interrupted";s_item_map_building=false;
         });
     }
 
-    void Commerce::RefreshUpgradeCatalogAsync(bool manual,bool itemsOnly) {
+    bool Commerce::RefreshUpgradeCatalogAsync(bool manual,bool itemsOnly) {
         using namespace AlterEgo;
-        if(!s_item_map_ready){BuildItemMapAsync(manual);return;}
-        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
+        if(!s_item_map_ready)return BuildItemMapAsync(manual);
+        if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return false;
         auto current=PublicCatalog::Get();
         const auto now=PublicCatalog::Now();
         const bool discover=PublicCatalog::DatasetDue(*current,"public_item_discovery",now,manual&&itemsOnly);
         const bool refresh=PublicCatalog::Due(current->upgrades,current->upgradeAttempt,now,manual&&!itemsOnly,PublicCatalog::BalanceMetadataAge);
-        if((!discover&&!refresh)||s_item_map_building.exchange(true))return;
+        if((!discover&&!refresh)||s_item_map_building.exchange(true))return false;
         {std::lock_guard<std::mutex> lock(s_mutex);s_fetch_status="Refreshing public item catalogs...";}
-        Background::Workers().Launch([discover,refresh,manual]{
+        return Background::Workers().Launch([discover,refresh,manual]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             const auto current=PublicCatalog::Get();
             // A mixed local/seed cache may have a verified map but no full

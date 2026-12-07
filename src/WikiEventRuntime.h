@@ -28,15 +28,15 @@ inline EventProjection Fetch(bool& attempted,bool manual) {
         return request("https://wiki.guildwars2.com/wiki/Widget:Event_timer/data.json?action=raw",false);
     }
 }
-inline void Refresh(const std::string& root,bool manual=false) {
+inline bool Refresh(const std::string& root,bool manual=false) {
     if(!WikiReferenceStartup::RetrievalAllowed(manual)||
-       !Due(*Get(),PublicCatalog::Now(),manual))return;
+       !Due(*Get(),PublicCatalog::Now(),manual))return false;
     namespace F=RefreshEngine;
     auto claim=F::ClaimScope({F::ReferenceSource::Wiki,F::ReferenceDataset::EventSchedules,F::ScopeKind::Dataset,{}},manual,
         WikiAcquisition::For(F::ReferenceDataset::EventSchedules).retry);
-    if(!claim||busy.exchange(true))return;
+    if(!claim||busy.exchange(true))return false;
     SetStatus("Refreshing event timers...");
-    Background::Workers().Launch([root,manual,claim]{
+    return Background::Workers().Launch([root,manual,claim]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         if(!WikiReferenceStartup::RetrievalAllowed(manual))throw Background::Cancelled{};
         const auto attempt=PublicCatalog::Now();

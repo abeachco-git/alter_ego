@@ -207,11 +207,11 @@ namespace AlterEgo {
         return s_itemstat_cache;
     }
 
-    void GW2API::FetchAllItemStatsAsync(bool manual) {
+    bool GW2API::FetchAllItemStatsAsync(bool manual) {
         bool missing;{std::lock_guard<std::mutex> lock(s_mutex);missing=s_itemstat_cache.empty();}
-        if(!PublicCatalog::BeginDataset("public_stats",manual,missing))return;
+        if(!PublicCatalog::BeginDataset("public_stats",manual,missing))return false;
         const auto root=GetDataDirectory();
-        Background::Workers().Launch([root,manual]{
+        return Background::Workers().Launch([root,manual]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             PublicCatalog::DatasetAttempt attempt(root,"public_stats");
             const std::string path="/v2/itemstats";
@@ -701,11 +701,11 @@ namespace AlterEgo {
         });
     }
 
-    void GW2API::FetchDyeColorsAsync(bool manual) {
+    bool GW2API::FetchDyeColorsAsync(bool manual) {
         bool missing;{std::lock_guard<std::mutex> lock(s_mutex);missing=s_dye_cache.empty();}
-        if(!PublicCatalog::BeginDataset("public_dyes",manual,missing))return;
+        if(!PublicCatalog::BeginDataset("public_dyes",manual,missing))return false;
         const auto root=GetDataDirectory();
-        Background::Workers().Launch([root,manual]{
+        return Background::Workers().Launch([root,manual]{
             ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
             PublicCatalog::DatasetAttempt attempt(root,"public_dyes");
             const std::string path="/v2/colors";

@@ -57,10 +57,10 @@ namespace Skinventory {
 
         // Item map: skin_id -> candidate item IDs and actual TP item names
         // Must be built once from /v2/items
-        static void BuildItemMapAsync(bool manual=false);
+        static bool BuildItemMapAsync(bool manual=false);
         static ItemMapStatus GetItemMapStatus();
         static uint64_t GetMappingGeneration();
-        static void RefreshUpgradeCatalogAsync(bool manual, bool itemsOnly=false);
+        static bool RefreshUpgradeCatalogAsync(bool manual, bool itemsOnly=false);
         static bool IsItemMapReady();
         static uint32_t GetItemIdForSkin(uint32_t skin_id);
         static std::unordered_map<uint32_t,std::vector<uint32_t>> UniqueSkinCandidates();

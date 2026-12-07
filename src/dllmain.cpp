@@ -535,7 +535,7 @@ static bool g_ShowPlaytime = false;
 static bool g_ShowLastLogin = false;
 // Explicit opt-in: no additional API requests unless enabled in Nexus options.
 static bool g_AutoRefreshEnabled = AlterEgo::AutoRefreshPolicy::DefaultEnabled;
-static std::array<bool,3> g_PublicAutoActive{};
+static AlterEgo::Startup::PublicBatch g_PublicAutoBatch;
 // Login is observed locally; it never independently requests data.
 static bool g_AutoRefreshOnSpecialization = true;
 static bool g_WarnStaleSpecialization = true;
@@ -3249,7 +3249,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     ResetNavigationInputScope();
     ClearNavigationInputRequest();
     g_WindowVisible=false;
-    g_PublicAutoActive={};
+    g_PublicAutoBatch.Reset();
     g_StartupFeatureIntent.reset();
     AlterEgo::Background::Workers().Open();
     g_AccountNormalizer={};
@@ -3806,22 +3806,32 @@ static void RenderAchPopout(){
 
 static void TickAutomaticPublicCatalogs(){
     using namespace AlterEgo;
-    // Each existing batch member remains consent/freshness gated. A failed
-    // unrelated optional owner cannot permanently suppress qualified refresh.
+    using Batch=Startup::PublicBatch;
+    using Task=Batch::Task;
     const bool enabled=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog);
-    const auto activate=[&](size_t index,Startup::Domain domain,auto work){
-        const bool active=enabled&&g_Startup.PublicRefreshAvailable(domain);
-        if(active==g_PublicAutoActive[index])return;
-        g_PublicAutoActive[index]=active;
-        if(active)work();
-    };
-    activate(0,Startup::Domain::ArenaNet,[]{
-        GW2API::FetchAllItemStatsAsync();GW2API::FetchDyeColorsAsync();
-        Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);
-        PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),false);
-    });
-    activate(1,Startup::Domain::Skinventory,[]{Skinventory::SkinCache::UpdateCacheAsync();});
-    activate(2,Startup::Domain::Wiki,[]{WikiEvents::Refresh(GW2API::GetDataDirectory());});
+    const bool arena=enabled&&g_Startup.PublicRefreshAvailable(Startup::Domain::ArenaNet);
+    const bool skins=enabled&&g_Startup.PublicRefreshAvailable(Startup::Domain::Skinventory);
+    const bool wiki=enabled&&g_Startup.PublicRefreshAvailable(Startup::Domain::Wiki);
+    const auto task=g_PublicAutoBatch.Take({arena,arena,arena,arena,skins,wiki},
+        Batch::Clock::now(),Background::Workers().Stopping());
+    if(!task)return;
+    const char* label=nullptr;bool launched=false;
+    switch(*task){
+    case Task::VaultMetadata:label="Vault metadata";launched=PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),false);break;
+    case Task::ItemStats:label="Item stats";launched=GW2API::FetchAllItemStatsAsync();break;
+    case Task::Dyes:label="Dyes";launched=GW2API::FetchDyeColorsAsync();break;
+    case Task::UpgradeCatalog:label="Upgrades";launched=Skinventory::Commerce::RefreshUpgradeCatalogAsync(false);break;
+    case Task::Skins:label="Skins";launched=Skinventory::SkinCache::UpdateCacheAsync();break;
+    case Task::WikiTimers:label="Wiki timers";launched=WikiEvents::Refresh(GW2API::GetDataDirectory());break;
+    default:return;
+    }
+    // Fixed labels only. This is worker admission evidence, not HTTP
+    // evidence (the transport's ApiActivity recorder owns actual attempts).
+    if(APIDefs){
+        const auto message=std::string("Startup public check: ")+label+
+            (launched?" (worker launched)":" (no worker admitted)");
+        APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    }
 }
 static void RenderSkinventory(uint64_t visit) {
     // Keep OwnedSkins account in sync with dropdown selection
@@ -5212,7 +5222,6 @@ void AddonRender() {
     }
     if(toggles&2){g_AchView.popoutVisible=!g_AchView.popoutVisible;SaveAchTrackerState();}
     DefaultFontScope _fontScope(g_FontConfig);
-    TickAutomaticPublicCatalogs();
     // Process icon download queue every frame
     AlterEgo::IconManager::Tick();
     if(Skinventory::WikiImage::Ready())Skinventory::WikiImage::Tick();
@@ -5234,6 +5243,9 @@ void AddonRender() {
     for(const auto& input:g_ChatBuildInbox.Take())HandleChatBuildInput(input);
     // Explicit Pie clicks take precedence over automatic notifications.
     for(const auto& input:g_PieBuildInbox.Take())HandlePieBuildInput(input);
+    // Active-character and explicit inbox work has first admission opportunity.
+    // Remaining public startup maintenance is paced and keeps its normal consent.
+    TickAutomaticPublicCatalogs();
     if(achievementsAvailable)PollAchievementCachePersistence(); // load/save progress even while hidden
     SyncCompletionAccountCaches(); // selected-account Clears/Vault snapshots, even with UI hidden
     Skinventory::OwnedSkins::SetAccountName(GetEffectiveAccountName());

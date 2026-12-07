@@ -1,6 +1,7 @@
 #pragma once
 #include "BackgroundWorkers.h"
 #include <array>
+#include <optional>
 
 // Startup preparation uses the existing joined worker registry. Independently
 // qualified immutable state may be published before global preparation. The host
@@ -39,6 +40,38 @@ inline const char* Label(Step step) noexcept {
     }
     return "Initialization";
 }
+// Host-owned one-shot public maintenance checks. A check is not a request:
+// each canonical consumer still decides freshness, consent and worker admission.
+// No delayed closure, extra worker or retry loop is retained by this scheduler.
+class PublicBatch {
+public:
+    enum class Task { VaultMetadata, ItemStats, Dyes, UpgradeCatalog, Skins, WikiTimers, Count };
+    static constexpr size_t Count=static_cast<size_t>(Task::Count);
+    using Clock=std::chrono::steady_clock;
+    using Eligibility=std::array<bool,Count>;
+    static constexpr auto Spacing=std::chrono::seconds(1);
+private:
+    Eligibility checked_{};
+    Clock::time_point next_{};
+public:
+    void Reset() noexcept {checked_={};next_={};}
+    std::optional<Task> Take(const Eligibility& eligible,Clock::time_point now,bool stopping) noexcept {
+        if(stopping){Reset();return {};}
+        bool any=false;
+        for(size_t i=0;i<Count;++i){
+            if(!eligible[i])checked_[i]=false;
+            else any=true;
+        }
+        if(!any){Reset();return {};}
+        if(now<next_)return {};
+        for(size_t i=0;i<Count;++i)if(eligible[i]&&!checked_[i]){
+            checked_[i]=true;
+            next_=now+Spacing; // no catch-up burst after a blocked or absent frame
+            return static_cast<Task>(i);
+        }
+        return {};
+    }
+};
 class Coordinator {
     std::atomic<Phase> phase_{Phase::Idle};
     std::atomic<Step> step_{Step::Storage};

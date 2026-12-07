@@ -160,15 +160,15 @@ namespace Skinventory {
             PublicCatalog::EndDataset("public_skins",false);
         });
     }
-    void SkinCache::UpdateCacheAsync(bool manual) {
+    bool SkinCache::UpdateCacheAsync(bool manual) {
         using namespace AlterEgo;
         const auto expected=s_status.load();
-        if(expected==CacheStatus::Loading||expected==CacheStatus::Updating)return;
-        if(!PublicCatalog::BeginDataset("public_skins",manual))return;
+        if(expected==CacheStatus::Loading||expected==CacheStatus::Updating)return false;
+        if(!PublicCatalog::BeginDataset("public_skins",manual))return false;
         const bool empty=expected==CacheStatus::Empty||expected==CacheStatus::Error;
         s_status=empty?CacheStatus::Loading:CacheStatus::Updating;
         {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Checking for new skins...";}
-        Background::Workers().Launch([empty,manual] {ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);if(empty)FetchWorker();else UpdateWorker();}, [] {
+        return Background::Workers().Launch([empty,manual] {ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);if(empty)FetchWorker();else UpdateWorker();}, [] {
             {std::lock_guard<std::mutex> lock(s_mutex);s_status_message="Skin update interrupted";s_status=s_skins.empty()?CacheStatus::Error:CacheStatus::Ready;}
             PublicCatalog::EndDataset("public_skins",false);
         });

@@ -645,10 +645,11 @@ MergeResult MergePortable(Database::Connection& destination,Database::Connection
 }
 namespace {
 template<class Visit>
-void VisitPortableRows(Database::Connection& source,int64_t maximumObserved,Visit visit){
+void VisitPortableRows(Database::Connection& source,int64_t maximumObserved,Visit visit,const std::function<void()>& checkpoint){
     auto rows=source.Prepare("SELECT id,kind,subject_page,object_page FROM wiki_relationship ORDER BY kind,subject_page,object_page,source_context,id");
     RelationshipReader reader(source);
     while(rows.Step()){
+        if(checkpoint)checkpoint();
         auto r=reader.Read(rows.Integer(0));
         if(!r)throw std::runtime_error("Missing staged Wiki relationship");
         const auto scope=ScopeFor(*r);
@@ -677,16 +678,17 @@ struct PortableAges {
     }
 };
 }
-void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved){
+void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved,const std::function<void()>& checkpoint){
     (void)ReadWalletResources(source,maximumObserved);
     PortableAges ages;
     VisitPortableRows(source,maximumObserved,[&](const Relationship& row,const Scope& scope){
         ages.Observe(row,scope);
-    });
+    },checkpoint);
+    if(checkpoint)checkpoint();
     ages.Verify(source);
 }
 MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved,
-        PortableMergeMode mode){
+        PortableMergeMode mode,const std::function<void()>& checkpoint){
     MergeResult total;
     // The caller owns both transactions. Independent class evidence can be
     // merged even when some relationship rows do not resolve.
@@ -698,6 +700,7 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
     std::unique_ptr<MergeSession> session;
     auto flush=[&]{
         if(batch.relationships.empty())return;
+        if(checkpoint)checkpoint();
         const auto merged=MergeRows(destination,batch,maximumObserved,Origin::Seed,session);
         total.merged+=merged.merged;total.retained+=merged.retained;total.conflicts+=merged.conflicts;
         batch.relationships.clear();
@@ -712,7 +715,7 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
         for(const auto& cost:r.costs)if(cost.mapped&&TokenProof(cost.mappingSource))
             tokenReferences.insert(cost.reference);
         batch.scope=scope;r.rowId=0;batch.relationships.push_back(std::move(r));
-    });
+    },checkpoint);
     flush();
     session.reset();
     // Standalone age linkage is checked before the caller can commit the
@@ -722,6 +725,7 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
     // from the seed, without advancing any economic observation timestamp.
     const bool sourceAmounts=HasAmountSchema(source),destinationAmounts=HasAmountSchema(destination);
     for(const auto& ref:tokenReferences){
+        if(checkpoint)checkpoint();
         auto proof=ReadTokenAssociation(source,ref,sourceAmounts);
         if(!proof||proof->observed>maximumObserved)continue;
         if(const auto local=ReadTokenAssociation(destination,ref,destinationAmounts);local&&local->observed>proof->observed)

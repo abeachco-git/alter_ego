@@ -114,11 +114,11 @@ bool StableIndex(const std::string& path,const std::optional<std::set<Id>>& open
     if(!opened)return false;
     return TrySourceIndex<Id>(path,identify)==opened;
 }
-inline void RefreshVault(const std::string& root,bool manual) {
-    if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
-    auto old=Get();if(!Due(old->vault,old->vaultAttempt,Now(),manual)||vaultBusy.exchange(true))return;
+inline bool RefreshVault(const std::string& root,bool manual) {
+    if(!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return false;
+    auto old=Get();if(!Due(old->vault,old->vaultAttempt,Now(),manual)||vaultBusy.exchange(true))return false;
     {std::lock_guard<std::mutex> lock(stateMutex);vaultStatus="Refreshing...";}
-    Background::Workers().Launch([root,manual]{
+    return Background::Workers().Launch([root,manual]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Background);
         DatasetAttempt attempt(root,"public_vault");
         const std::string path="/v2/wizardsvault/objectives";

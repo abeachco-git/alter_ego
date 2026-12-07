@@ -12,6 +12,37 @@
 #include <stdexcept>
 
 int case_background_workers(int, char**) {
+    // Exactly one check per cadence even after a long render gap; independent
+    // owners may recover, and disabling consent revokes unissued checks.
+    {
+        using Batch=AlterEgo::Startup::PublicBatch;
+        using T=Batch::Task;
+        Batch batch;auto now=Batch::Clock::time_point{}+std::chrono::seconds(10);
+        Batch::Eligibility all{true,true,true,true,true,true},none{};
+        assert(batch.Take(all,now,false)==T::VaultMetadata);
+        for(int i=0;i<1000;++i)assert(!batch.Take(all,now,false));
+        now+=std::chrono::seconds(30);
+        assert(batch.Take(all,now,false)==T::ItemStats);
+        assert(!batch.Take(all,now,false));
+        now+=Batch::Spacing;
+        assert(batch.Take({false,false,false,false,true,true},now,false)==T::Skins);
+        now+=Batch::Spacing;
+        assert(batch.Take({false,false,false,false,true,true},now,false)==T::WikiTimers);
+        now+=Batch::Spacing;
+        assert(!batch.Take({false,false,false,false,true,true},now,false));
+        assert(batch.Take(all,now,false)==T::VaultMetadata);
+        assert(!batch.Take(none,now,false));
+        assert(batch.Take(all,now,false)==T::VaultMetadata);
+        assert(!batch.Take(all,now,true));
+        assert(batch.Take(all,now,false)==T::VaultMetadata);
+        batch.Reset();
+        unsigned checked=0;
+        for(unsigned i=0;i<6;++i){
+            auto task=batch.Take(all,now+Batch::Spacing*i,false);assert(task);
+            ++checked;
+        }
+        assert(checked==6&&!batch.Take(all,now+std::chrono::seconds(10),false));
+    }
     AlterEgo::Background::WorkerGroup group;
     std::atomic<int> failures{0}, completed{0};
     assert(!group.Launch([] { assert(false); }, [&] { ++failures; }));

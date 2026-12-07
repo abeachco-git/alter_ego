@@ -136,15 +136,15 @@ Coverage ReadCoverage(Database::Connection& db){
         WikiReference::HasResourceSchema(db)?db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_resource"):0};
 }
 Coverage Verify(const std::filesystem::path& file,const SeedCancellation& cancel,int64_t generatedAt){
-    return WithSeed(file,cancel,[](auto& source,const auto&,auto now){
-        WikiReference::VerifyPortableRows(source,now);
+    return WithSeed(file,cancel,[&](auto& source,const auto&,auto now){
+        WikiReference::VerifyPortableRows(source,now,[&]{cancel.Checkpoint();});
     },generatedAt);
 }
 WikiEvents::Snapshot ProjectEvents(const std::filesystem::path& file,const WikiEvents::Snapshot& baseline,
     const SeedCancellation& cancel){
     auto result=baseline;
     WithSeed(file,cancel,[&](auto& source,const Observations& data,int64_t now){
-        WikiReference::VerifyPortableRows(source,now);
+        WikiReference::VerifyPortableRows(source,now,[&]{cancel.Checkpoint();});
         WikiEvents::ValidateSnapshot(baseline,now);
         result=OverlayEvents(baseline,data);
         WikiEvents::ValidateSnapshot(result,now);
@@ -158,7 +158,8 @@ Coverage Import(Database::Connection& destination,const std::filesystem::path& f
             destination.Scalar("PRAGMA user_version")==Wiki.schemaVersion,"Wrong Wiki seed destination");
         Cache::VerifyCurrentWikiLayout(destination);
         Database::Transaction write(destination);
-        WikiReference::MergePortableRows(destination,source,now,WikiReference::PortableMergeMode::StandaloneSeed);
+        WikiReference::MergePortableRows(destination,source,now,WikiReference::PortableMergeMode::StandaloneSeed,[&]{cancel.Checkpoint();});
+        cancel.Checkpoint();
         WikiEvents::MergeDiscovery(destination,data.events);
         WikiEvents::MergeClassifications(destination,data.classified);
         if(data.timers.verified||!data.classified.empty()){
@@ -169,6 +170,7 @@ Coverage Import(Database::Connection& destination,const std::filesystem::path& f
                 WikiEvents::StoreSnapshot(destination,snapshot,now-300);
             }
         }
+        cancel.Checkpoint();
         WikiConsumers::MergeFacts(destination,data.rotations,now);
         VaultObjectiveFacts::Merge(destination,data.vault,WikiAcquisition::Qualification::Partial,now);
         if(data.coverage.scalesCompleteAt)WikiConsumers::Mark(destination,Scales,{data.coverage.scalesCompleteAt,0});

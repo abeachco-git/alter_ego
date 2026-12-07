@@ -351,7 +351,7 @@ namespace AlterEgo {
         static std::shared_ptr<const DyeColor> GetDyeColor(int color_id);
         static std::shared_ptr<const ItemStatInfo> GetItemStatInfo(uint32_t stat_id);
         static std::unordered_map<uint32_t, std::shared_ptr<const ItemStatInfo>> GetAllItemStats();
-        static void FetchAllItemStatsAsync(bool manual=false);
+        static bool FetchAllItemStatsAsync(bool manual=false);
         static void AdoptPublicItems(const nlohmann::json& rows,bool recordAliases=false);
         static std::shared_ptr<const ProfessionInfo> GetProfessionInfo(const std::string& profession);
         static void FetchProfessionInfoAsync(const std::string& profession,bool manual=false);
@@ -376,7 +376,7 @@ namespace AlterEgo {
         // Worker-only complete legend enrichment; joins the existing skill owner.
         static nlohmann::json AcquireLegendSwapSkills(const std::vector<uint32_t>& skillIds,bool manual);
         static void FetchItemStatDetailsAsync(const std::vector<uint32_t>& stat_ids);
-        static void FetchDyeColorsAsync(bool manual=false);
+        static bool FetchDyeColorsAsync(bool manual=false);
 
         // Persistence
         static bool LoadCharacterData();
