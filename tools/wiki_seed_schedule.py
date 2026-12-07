@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Admit a reviewed baseline and approved replay for the offline Wiki schedule."""
 import argparse
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -12,7 +13,10 @@ from seed_archive import MAX_DATABASE, hash_stream, pack, verify
 
 DATABASE = "public_wiki.db"
 ARCHIVE = "wiki-reference.zip"
-REPLAY_LIMIT = 15 * 1024 * 1024
+# Same bounded collection envelope as CollectionJournalBytes + ReplayBytes
+# in the native generator. Native replay still requires qualified journal
+# records for inputs exceeding the historical 15/64 MiB limits.
+REPLAY_LIMIT = 576 * 1024 * 1024
 GENERATION_INTERVAL = 30 * 24 * 60 * 60
 
 
@@ -56,14 +60,22 @@ def generate(tool, baseline, approved, output, *, now=None, report=False):
     # the same bounded native replay parser used by direct generation.
     with tempfile.TemporaryDirectory(prefix="wiki-approved-replay-") as tmp:
         staged = Path(tmp) / replay.name
-        with replay.open("rb") as original:
-            payload = original.read(REPLAY_LIMIT + 1)
-        if not 0 < len(payload) <= REPLAY_LIMIT:
+        if not 0 < replay.stat().st_size <= REPLAY_LIMIT:
             raise ValueError("Invalid approved replay size")
-        staged.write_bytes(payload)
+        hashed = hashlib.sha256()
+        count = 0
+        with replay.open("rb") as original, staged.open("xb") as copy:
+            while chunk := original.read(1024 * 1024):
+                count += len(chunk)
+                if count > REPLAY_LIMIT:
+                    raise ValueError("Invalid approved replay size")
+                hashed.update(chunk)
+                copy.write(chunk)
+        if not count:
+            raise ValueError("Invalid approved replay size")
         with staged.open("rb") as copy:
-            digest, _ = hash_stream(copy, REPLAY_LIMIT)
-        if checksum.read_bytes() != f"{digest}  {replay.name}\n".encode("ascii"):
+            digest, size = hash_stream(copy, REPLAY_LIMIT)
+        if size != count or digest != hashed.hexdigest() or checksum.read_bytes() != f"{digest}  {replay.name}\n".encode("ascii"):
             raise ValueError("Approved replay checksum mismatch")
         args = [tool, "--scheduled-refresh", baseline, staged, output]
         if report:

@@ -71,6 +71,14 @@ class ScheduledWikiSeed(unittest.TestCase):
             replay.write_bytes(replay.read_bytes() + b' ')
             with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
                 run_schedule('tampered-replay', due)
+            # A correctly checksummed large replay reaches native evidence
+            # admission, not the obsolete 15 MiB Python wrapper limit.
+            approve([])
+            with replay.open('ab') as stream:
+                stream.write(b' ' * (16 * 1024 * 1024))
+            checksum.write_text(f'{hashlib.sha256(replay.read_bytes()).hexdigest()}  observations.json\n', encoding='ascii')
+            with self.assertRaisesRegex(ValueError, 'generation failed'):
+                run_schedule('large-unqualified-replay', due)
             approve([{'scope': 'unapproved', 'observed_at': stamp, 'response': None}])
             with self.assertRaisesRegex(ValueError, 'generation failed'):
                 run_schedule('unapproved-scope', due)

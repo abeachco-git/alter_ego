@@ -565,7 +565,7 @@ jobs:
   scheduled:
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 360
     concurrency:
       group: alter-ego-wiki-reference-generation
       cancel-in-progress: false
