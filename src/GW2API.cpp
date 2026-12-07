@@ -547,6 +547,14 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     Background::Checkpoint();
                     std::vector<std::string> dispatched;
                     for(const auto& name:batch)if(response.dispatched.count(name))dispatched.push_back(name);
+                    // The owner may decline some queued candidates after
+                    // rechecking identity or demand. Unsent is not failed.
+                    {std::lock_guard<std::mutex> lock(s_mutex);
+                        for(const auto& name:batch)if(!response.dispatched.count(name)){
+                            const auto& row=*admitted.at(name);
+                            s_character_work.Start(row.key,row.address.credentialGeneration,0);
+                        }
+                    }
                     if(dispatched.empty())return;
                     if(response.deferred){
                         deferred=true;
@@ -765,7 +773,16 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     CharacterActivity::Ticket ticket;
                     if(!NativeAccounts::CommitIfCharacterCurrent(a,*address,[&]{
                         if(combinedField){ticket=combined->tickets[si];combined->used[si]=true;}
-                        else ticket=attempts.BeginScope(S::Name(scope));
+                        else{
+                            // Retire the unused combined reservation before
+                            // opening the narrow repair. Its destructor cannot
+                            // later overwrite the newer ticket.
+                            if(combined&&combined->tickets[si].serial){
+                                CharacterActivity::Cancel(key,S::Name(scope),combined->tickets[si]);
+                                combined->tickets[si]={};
+                            }
+                            ticket=attempts.BeginScope(S::Name(scope));
+                        }
                         return true;
                     })){partial=true;break;}
                     bool specVerified=true;
@@ -988,7 +1005,7 @@ SkillEdit::CompanionProjection SavedBuild::CompanionSlots(bool legend)const {
                     partial=true;
                     if(!persistenceFailed)for(const auto& v:verified)CharacterActivity::Cancel(key,S::Name(v.scope),v.ticket);
                     {std::lock_guard<std::mutex> lock(s_mutex);s_character_work.Finish(key,0,CharacterActivity::Now(),
-                        persistenceFailed?"Could not save verified data":"Character identity changed or request cancelled");}
+                        persistenceFailed?"Could not save verified data":"Character identity changed or request cancelled",neutralMask);}
                     continue;
                 }
                 if(!petOwnershipSaved&&s_api)s_api->Log(LOGL_WARNING,"AlterEgo","Verified pet selections could not be persisted to the identity registry.");

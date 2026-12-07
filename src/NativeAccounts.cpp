@@ -906,7 +906,13 @@ void Refresh(const std::vector<Account>& accounts,uint64_t epoch,const std::stri
                     const std::string what=e.what();
                     state.status=what.rfind("HTTP ",0)==0||what=="Invalid key or missing permission"||what=="Transport failed or cancelled"||what=="Local transport setup failed"||what=="Rate limited; retry later"||what=="Character identity not verified"?what:"Invalid or incomplete response";
                     if(characterScope)throw;
-                    scopeCommit([&]{if(!Record(root,state))throw Background::Cancelled{};});
+                    scopeCommit([&]{
+                        if(!Record(root,state))throw Background::Cancelled{};
+                        if(ticket.serial){
+                            std::lock_guard<std::mutex> lock(CharacterActivity::Mutex());
+                            CharacterActivity::State().Failure({a.id,character},name,ticket,state.status);
+                        }
+                    });
                 }
                 if(address){
                     if(!CommitIfCharacterCurrent(linked,*address,[&]{EndScope(state);return true;}))
@@ -1449,7 +1455,7 @@ bool RequestPrivateAccountData(const std::string& account,const std::string& fie
         !AutoRefreshPolicy::AllowRequest(manual)||Background::Workers().Stopping())return false;
     const auto credential=FindLinked(account);
     if(credential.id!=account||!Current(credential)||!A::Permitted(*endpoint,credential.permissions))return false;
-    const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,field},Now());
+    const auto claim=privateAccountAdmission.Claim({credential.id,credential.generation,field},Now(),manual);
     if(!claim)return false;
     return Background::Workers().Launch([credential,endpoint,claim,manual,visibleDemand]{
         ApiActivity::ReasonScope reason(manual?ApiActivity::Reason::Manual:ApiActivity::Reason::Visible);

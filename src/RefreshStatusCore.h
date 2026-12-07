@@ -9,7 +9,36 @@
 #include <string>
 #include <utility>
 #include <cstdint>
+namespace AlterEgo {
+enum class FetchStatus { Idle, InProgress, Success, Error };
+}
 namespace AlterEgo::RefreshStatus {
+// A neutral completion must never synthesize either a red failure or a
+// green update notice. Both roster footer consumers share this projection.
+enum class RosterCompletion { None, Updated, Failed };
+inline RosterCompletion RosterOutcome(FetchStatus status){
+    return status==FetchStatus::Success?RosterCompletion::Updated:
+        status==FetchStatus::Error?RosterCompletion::Failed:RosterCompletion::None;
+}
+// Session-local activity notice, not roster freshness or proof of retrieval.
+struct RosterNotice {
+    bool fetching=false,failed=false;
+    int64_t finished=0;
+    std::string account,notice;
+    void Begin(const std::string& scope){
+        // A deferred retry must not erase the previous genuine failure for
+        // the same scope or renew an old success notice.
+        if(account!=scope||!failed){finished=0;failed=false;notice.clear();}
+        account=scope;fetching=true;
+    }
+    void Sync(FetchStatus status,const std::string& message,int64_t now){
+        if(!fetching||status==FetchStatus::InProgress)return;
+        fetching=false;
+        const auto outcome=RosterOutcome(status);
+        if(outcome==RosterCompletion::None)return;
+        finished=now;failed=outcome==RosterCompletion::Failed;notice=message;
+    }
+};
 using RefreshEngine::Eligibility;
 using RefreshEngine::WaitReason;
 // Optional request-local receipt: only the admitted worker can mark a

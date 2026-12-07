@@ -27,13 +27,6 @@ namespace AlterEgo {
     namespace Composable { struct Document; struct StagedRevenantReference; }
     namespace RefreshEngine { struct IdBatch; }
 
-    enum class FetchStatus {
-        Idle,
-        InProgress,
-        Success,
-        Error
-    };
-
     // Native account configuration status
     enum class AccountStatus { Unknown, Unavailable, Ready };
 

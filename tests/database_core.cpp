@@ -2445,9 +2445,9 @@ int case_database_core(int, char**) {
         const std::set<std::string> scopes{"account","unlocks","progression"};
         assert(!A::Permitted(*A::Find("home_nodes"),{"account","unlocks"}));
         assert(A::Permitted(*A::Find("emotes"),{"account"}));
-        struct Reply{int status=200;J data;bool malformed=false;int64_t observedUs=0;};
+        struct Reply{int status=200;J data;bool malformed=false;int64_t observedUs=0;bool deferred=false;bool Neutral()const{return deferred;}};
         int64_t timeUs=(epoch+120)*us,latency=10;
-        bool alive=true,visible=true,changeAfterFetch=false,failCommit=false,staleReply=false;
+        bool alive=true,visible=true,changeAfterFetch=false,failCommit=false,staleReply=false,deferredReply=false;
         int calls=0,writes=0;
         auto invoke=[&](const std::string& account,const A::Endpoint& endpoint,const J& payload,
                 bool manual=false,bool qualified=true,int status=200,int64_t failed=0,
@@ -2458,7 +2458,7 @@ int case_database_core(int, char**) {
                     assert(std::string(e.field)==endpoint.field);++calls;
                     const auto stamp=timeUs+1;timeUs+=latency;
                     if(changeAfterFetch)alive=false;
-                    return Reply{status,payload,false,staleReply?stamp-us:stamp};
+                    return Reply{status,payload,false,staleReply?stamp-us:stamp,deferredReply};
                 },
                 [&](const P::Fields& fields,int64_t stamp,std::optional<P::DailyCraftingEvidence> evidence){
                     if(!alive||failCommit)return false;
@@ -2494,6 +2494,14 @@ int case_database_core(int, char**) {
         changeAfterFetch=true;assert(invoke("D",*recipes,J::array({25}),true)==O::Cancelled);
         changeAfterFetch=false;alive=true;
         assert(P::ReadAccountCollection(db,"D","account_recipes")->observedUs==verified);
+        deferredReply=true;
+        const auto beforeDeferredWrites=writes;
+        assert(invoke("D",*recipes,J::array({25}),true,true,0)==O::Deferred);
+        assert(invoke("E",*recipes,J::array({25}),true,true,0)==O::Deferred);
+        assert(writes==beforeDeferredWrites);
+        assert(P::ReadAccountCollection(db,"D","account_recipes")->observedUs==verified);
+        assert(!P::ReadAccountCollection(db,"E","account_recipes"));
+        deferredReply=false;
         assert(invoke("C",*A::Find("finishers"),J::parse(R"([{"id":7,"permanent":false,"quantity":0}])"))==O::Committed);
         assert(P::ReadAccountProgress(db,"C","finishers")->members[0].rank==0);
         // Grace cannot be bypassed manually; an interval that crosses UTC
@@ -2528,7 +2536,10 @@ int case_database_core(int, char**) {
         auto otherEndpoint=admission.Claim({"C",1,"account_recipes"},epoch);assert(otherEndpoint);
         ticket->Finish(O::Failed,epoch);ticket=admission.Claim(key,epoch+1);assert(ticket&&ticket->failure==epoch);
         ticket.reset();ticket=admission.Claim(key,epoch+2);assert(ticket&&ticket->failure==epoch);
-        ticket->Finish(O::Committed,epoch+3);ticket=admission.Claim(key,epoch+4);assert(ticket&&ticket->failure==0);
+        ticket->Finish(O::Deferred,epoch+3);
+        assert(!admission.Claim(key,epoch+4)); // bounded local pacing
+        ticket=admission.Claim(key,epoch+4,true);assert(ticket&&ticket->failure==epoch);
+        ticket->Finish(O::Committed,epoch+5);ticket=admission.Claim(key,epoch+6);assert(ticket&&ticket->failure==0);
         ticket.reset();other.reset();relink.reset();otherEndpoint.reset();admission.Reset();
         J physical=J::array({{{"id",88},{"location","EquippedFromLegendaryArmory"},{"slot","Helm"},{"tabs",{1,2}},
                               {"upgrades",{31}},{"infusions",J::array()},{"dyes",J::array({0,nullptr})},

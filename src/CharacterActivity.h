@@ -57,6 +57,10 @@ struct Scope {
     uint64_t attemptSerial=0; // local only; distinct even within the same second
     std::string error; // session-local, never persisted
     int64_t deferredUntil=0; // local admission pacing, never a failure watermark
+    // Baseline of the entire in-flight chain, not the immediately preceding
+    // speculative ticket. Neither this baseline nor serial is durable.
+    int64_t priorAttempt=0;
+    std::string priorError;
 };
 struct Entry {
     int64_t lastSeen=0,login=0,specChanged=0;
@@ -74,7 +78,7 @@ struct Snapshot {
     std::map<Key,int64_t> unresolved;
     PortableLogins pending;
 };
-struct Ticket {int64_t started=0,seen=0,login=0,specChanged=0;bool active=false;int64_t verificationStarted=0;uint64_t serial=0;int64_t priorAttempt=0;std::string priorError;};
+struct Ticket {int64_t started=0,seen=0,login=0,specChanged=0;bool active=false;int64_t verificationStarted=0;uint64_t serial=0;};
 using RefreshEngine::WaitReason;
 using RefreshEngine::Eligibility;
 struct Inspection { bool active=false, fresh=false; int64_t login=0,lastSeen=0,attempt=0,success=0; Eligibility eligibility; std::string error; };
@@ -301,7 +305,10 @@ public:
     void Failure(const Key& k,const std::string& scope,const Ticket& t,const std::string& message){
         auto row=rows_.find(k);if(row==rows_.end())return;
         auto it=row->second.scopes.find(scope);if(it==row->second.scopes.end())return;
-        if(it->second.attemptSerial==t.serial&&it->second.attempt==t.started)it->second.error=message;
+        auto& s=it->second;
+        if(!t.serial||s.attemptSerial!=t.serial||s.attempt!=t.started)return;
+        s.error=message;s.attemptSerial=0;s.priorAttempt=0;s.priorError.clear();
+        s.deferredUntil=0;Dirty();
     }
     // A current, completed write failure retains the existing attempt clock.
     // Retire its serial so cleanup/cancellation cannot undo the cooldown.
@@ -310,16 +317,15 @@ public:
         auto it=row->second.scopes.find(scope);if(it==row->second.scopes.end())return;
         auto& s=it->second;
         if(s.attemptSerial!=t.serial||s.attempt!=t.started)return;
-        s.error="Could not save verified data";s.attemptSerial=0;Dirty();
+        Failure(k,scope,t,"Could not save verified data");
     }
     Ticket Begin(const Key& k,const std::string& scope,int64_t now){
         auto& e=rows_[k];auto& s=e.scopes[scope];
-        // Restore a completed failure (or persisted attempt), never an
-        // overlapping abandoned in-flight ticket.
-        const auto priorAttempt=(!s.error.empty()||!s.attemptSerial)?s.attempt:0;
-        auto priorError=s.error;
+        // A narrow repair can supersede an unused combined ticket. Carry
+        // forward the committed baseline across any number of supersessions.
+        if(!s.attemptSerial){s.priorAttempt=s.attempt;s.priorError=s.error;}
         s.attempt=now;s.attemptSerial=++nextTicket_;s.error.clear();Dirty();
-        return {now,e.lastSeen,e.login,e.specChanged,Active(k),0,s.attemptSerial,priorAttempt,std::move(priorError)};
+        return {now,e.lastSeen,e.login,e.specChanged,Active(k),0,s.attemptSerial};
     }
     void Success(const Key& k,const std::string& scope,const Ticket& t,int64_t success,bool specVerified=true){
         auto row=rows_.find(k);if(row==rows_.end()||!t.serial)return;
@@ -327,6 +333,7 @@ public:
         auto& e=row->second;auto& s=scopeRow->second;
         if(s.success>success||s.attempt>t.started||s.attemptSerial!=t.serial)return;
         s.success=success;s.attempt=0;s.attemptSerial=0;s.error.clear();s.deferredUntil=0;
+        s.priorAttempt=0;s.priorError.clear();
         const auto verifiedStart=t.verificationStarted>0?std::min(t.started,t.verificationStarted):t.started;
         // Only an offline, post-grace request that did not overlap newer
         // activity covers the logout. Early manual pulls remain useful but dirty.
@@ -338,10 +345,12 @@ public:
     void Cancel(const Key& k,const std::string& scope,const Ticket& t){
         auto row=rows_.find(k);if(row==rows_.end())return;
         auto it=row->second.scopes.find(scope);if(it==row->second.scopes.end())return;
-        // Only the owning attempt may clear its own cooldown. Never undo
-        // verified success or the coverage watermark.
-        if(it->second.attempt==t.started&&it->second.attemptSerial==t.serial){
-            it->second.attempt=t.priorAttempt;it->second.attemptSerial=0;it->second.error=t.priorError;Dirty();
+        // Only the current speculative ticket may restore its baseline.
+        // A completed failure or success has already retired its serial.
+        auto& s=it->second;
+        if(t.serial&&s.attempt==t.started&&s.attemptSerial==t.serial){
+            s.attempt=s.priorAttempt;s.attemptSerial=0;s.error=std::move(s.priorError);
+            s.priorAttempt=0;s.priorError.clear();Dirty();
         }
     }
     // A non-attempt restores earlier evidence and paces automatic demand
@@ -398,7 +407,12 @@ public:
         for(auto& [key,e]:out.rows){
             (void)key;
             for(auto& [name,s]:e.scopes){
-                (void)name;s.attemptSerial=0;s.error.clear();s.deferredUntil=0;
+                (void)name;
+                // The save worker may run while transport is still queued.
+                // Only completed attempts, not reservations, are durable.
+                if(s.attemptSerial)s.attempt=s.priorAttempt;
+                s.attemptSerial=0;s.error.clear();s.deferredUntil=0;
+                s.priorAttempt=0;s.priorError.clear();
             }
         }
         for(auto& [ref,d]:out.detached){(void)ref;d.entry.scopes.clear();}
@@ -414,7 +428,8 @@ public:
             }else if(e.bindingRevision||!(e.evidence==CharacterIdentity::Evidence{}))return false;
             for(const auto& [name,s]:e.scopes)
                 if(!CharacterIdentity::Text(name)||s.success<0||s.attempt<0||
-                   s.covered<0||s.specCovered<0||s.attemptSerial||!s.error.empty()||s.deferredUntil)return false;
+                   s.covered<0||s.specCovered<0||s.attemptSerial||!s.error.empty()||s.deferredUntil||
+                   s.priorAttempt||!s.priorError.empty())return false;
             return true;
         };
         for(const auto& [key,e]:snapshot.rows)

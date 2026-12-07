@@ -235,3 +235,7 @@ C2c lead corrections extend `auto_refresh_policy` with a held Wiki admission gat
 ### Local admission regression
 
 Section-refresh fixtures exercise typed admission, cancellation, retry pacing, prior character failure preservation and endpoint classification. Native-inventory fixtures simulate transport responses through the production decoder and actual durable store, reopen the projection, and check Bank status, verification stamps, first retrieval, stock eligibility, retained genuine failure and subsequent success. Live Nexus footer and worker-path acceptance remain separate from these offline fixtures.
+
+### Refresh admission follow-up
+
+The section refresh regression now exercises the shared roster completion classifier for Idle/InProgress/Success/Error, the actual tracker under combined-to-narrow same-second supersession across every character scope, stale cancellation, prior HTTP 503 and retry retention, a snapshot taken while the replacement is in flight, terminal failure surviving cleanup, and later verified success. The private-account database fixture exercises deferred response handling through the production templated worker, no writes for first or previously verified retrieval, retained failure timestamp, short admission pacing and manual bypass. No live private-account endpoint is enabled. Live footer and combined-to-narrow dispatch acceptance remain separate.

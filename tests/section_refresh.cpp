@@ -502,6 +502,63 @@ int case_section_refresh(int, char**) {
         const auto inspection=work.Get(key,1);
         assert(inspection.verified==1&&inspection.failed==4&&!inspection.active);
     }
+    {
+        namespace R=AlterEgo::RefreshStatus;
+        using F=AlterEgo::FetchStatus;
+        assert(R::RosterOutcome(F::Idle)==R::RosterCompletion::None);
+        assert(R::RosterOutcome(F::InProgress)==R::RosterCompletion::None);
+        assert(R::RosterOutcome(F::Success)==R::RosterCompletion::Updated);
+        assert(R::RosterOutcome(F::Error)==R::RosterCompletion::Failed);
+        R::RosterNotice roster;
+        roster.Begin("A");roster.Sync(F::InProgress,"Working",now);
+        assert(roster.fetching&&!roster.finished);
+        roster.Sync(F::Idle,"Roster request deferred",now+1);
+        assert(!roster.fetching&&!roster.failed&&!roster.finished&&roster.notice.empty());
+        roster.Begin("A");roster.Sync(F::Error,"HTTP 503",now+2);
+        roster.Begin("A");roster.Sync(F::Idle,"Roster request deferred",now+3);
+        assert(!roster.fetching&&roster.failed&&roster.finished==now+2&&roster.notice=="HTTP 503");
+        roster.Begin("B");roster.Sync(F::Idle,"Roster request deferred",now+4);
+        assert(!roster.fetching&&!roster.failed&&!roster.finished&&roster.notice.empty());
+        roster.Begin("A");roster.Sync(F::Success,"Character list received",now+5);
+        assert(!roster.failed&&roster.finished==now+5);
+        roster.Begin("A");roster.Sync(F::Idle,"Roster request deferred",now+6);
+        assert(!roster.finished&&!roster.failed&&roster.notice.empty());
+    }
+    // Missing combined crafting field followed by a deferred narrow repair.
+    // The old failure must survive overlapping tickets and periodic snapshots.
+    for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){
+        A::Tracker tr;
+        auto verified=tr.Begin(key,scope,now);
+        tr.Success(key,scope,verified,now+1);
+        auto failed=tr.Begin(key,scope,now+2000);
+        tr.Failure(key,scope,failed,"HTTP 503");
+        tr.Cancel(key,scope,failed); // shutdown cleanup cannot undo a terminal failure
+        auto combined=tr.Begin(key,scope,now+2001);
+        auto narrow=tr.Begin(key,scope,now+2001); // same-second supersession
+        auto during=tr.Capture();
+        assert(during.rows.at(key).scopes.at(scope).attempt==failed.started);
+        tr.Cancel(key,scope,combined);
+        tr.Defer(key,scope,narrow,now+2002);
+        const auto retained=tr.Inspect(key,scope,now+1,now+2003);
+        assert(retained.attempt==failed.started&&retained.error=="HTTP 503");
+        assert(!tr.Due(key,scope,now+1,0,now+2003));
+        auto saved=tr.Capture();
+        assert(saved.rows.at(key).scopes.at(scope).attempt==failed.started);
+        auto retry=tr.Begin(key,scope,now+2004);
+        tr.Success(key,scope,retry,now+2005);
+        tr.Cancel(key,scope,combined);
+        assert(tr.Inspect(key,scope,now+2005,now+2006).error.empty());
+        assert(tr.Capture().rows.at(key).scopes.at(scope).attempt==0);
+    }
+    {
+        A::Tracker fresh;
+        auto first=fresh.Begin(key,"Crafting",now);
+        auto second=fresh.Begin(key,"Crafting",now+1);
+        assert(fresh.Capture().rows.at(key).scopes.at("Crafting").attempt==0);
+        fresh.Cancel(key,"Crafting",first);
+        fresh.Defer(key,"Crafting",second,now+2);
+        assert(fresh.Capture().rows.at(key).scopes.at("Crafting").attempt==0);
+    }
     // Persistence failure is terminal for the owning attempt but keeps
     // its normal cooldown, previous success and logout coverage.
     for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){

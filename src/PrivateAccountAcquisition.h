@@ -80,21 +80,22 @@ inline bool Due(const Endpoint& e,const std::string& account,P::AccountObservati
     // before the new reset cannot consume its first eligible attempt.
     return RefreshEngine::TimedEligibility(success,failed>=epoch?failed:0,now,e.interval,manual,epoch,offset).due;
 }
-enum class Outcome { Skipped, Cancelled, Failed, Committed };
+enum class Outcome { Skipped, Cancelled, Failed, Committed, Deferred };
 // Exact account, credential generation and endpoint single flight. Reuse
 // ordinary retry timing rather than the public per-ID metadata registry.
 using Key=std::tuple<std::string,uint64_t,std::string>;
 class Admission {
-    struct State {bool pending=false;int64_t failure=0;};
+    struct State {bool pending=false;int64_t failure=0,deferredUntil=0;};
     std::mutex mutex_;
     std::map<Key,State> states_;
     void Release(const Key& key,Outcome result,int64_t now){
         std::lock_guard<std::mutex> lock(mutex_);
         auto it=states_.find(key);if(it==states_.end())return;
         it->second.pending=false;
-        if(result==Outcome::Failed)it->second.failure=now;
-        else if(result==Outcome::Committed)it->second.failure=0;
-        if(!it->second.failure)states_.erase(it);
+        if(result==Outcome::Failed){it->second.failure=now;it->second.deferredUntil=0;}
+        else if(result==Outcome::Committed){it->second.failure=0;it->second.deferredUntil=0;}
+        else if(result==Outcome::Deferred)it->second.deferredUntil=RefreshEngine::AddSeconds(now,5);
+        if(!it->second.failure&&!it->second.deferredUntil)states_.erase(it);
     }
 public:
     class Ticket {
@@ -110,13 +111,13 @@ public:
         }
         ~Ticket(){Finish(Outcome::Cancelled,0);}
     };
-    std::shared_ptr<Ticket> Claim(const Key& key,int64_t now){
+    std::shared_ptr<Ticket> Claim(const Key& key,int64_t now,bool manual=false){
         std::lock_guard<std::mutex> lock(mutex_);
         for(auto i=states_.begin();i!=states_.end();){
-            if(!i->second.pending&&!RefreshEngine::RetryUntil(0,i->second.failure,now))i=states_.erase(i);else ++i;
+            if(!i->second.pending&&i->second.deferredUntil<=now&&!RefreshEngine::RetryUntil(0,i->second.failure,now))i=states_.erase(i);else ++i;
         }
         if(states_.size()>=4096&&!states_.count(key))return {};
-        auto& state=states_[key];if(state.pending)return {};
+        auto& state=states_[key];if(state.pending||(!manual&&state.deferredUntil>now))return {};
         auto ticket=std::make_shared<Ticket>(*this,key,state.failure);
         state.pending=true;return ticket;
     }
@@ -147,6 +148,7 @@ Outcome Execute(const Endpoint& e,bool qualified,const std::string& account,
         const auto result=fetch(e);
         const auto received=clock();
         if(!alive())return Outcome::Cancelled;
+        if(result.Neutral())return Outcome::Deferred;
         if(result.status!=200||result.malformed||result.observedUs<start||result.observedUs>received)
             return Outcome::Failed;
         std::optional<P::DailyCraftingEvidence> daily;

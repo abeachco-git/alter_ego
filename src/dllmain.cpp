@@ -948,12 +948,8 @@ static void EnsureCharDisplayOrder(const std::shared_ptr<const std::vector<Alter
 
 // Character refresh selection popup state
 static bool g_RefreshPopupOpen = false;
-static bool g_RefreshListFetching = false;     // explicit roster refresh in progress
+static AlterEgo::RefreshStatus::RosterNotice g_RosterNotice;
 static ImVec2 g_RefreshPopupAnchor{};
-static int64_t g_RefreshListFinished=0;
-static std::string g_RefreshListAccount; // exact account scope captured at admission
-static std::string g_RefreshListNotice;
-static bool g_RefreshListFailed=false;
 static bool g_AutoCharListRequested = false;   // auto-fetched char list on native API connect
 static std::vector<std::string> g_RefreshNames; // display labels at admission
 static std::vector<AlterEgo::CharacterIdentity::Address> g_RefreshAddresses;
@@ -3594,7 +3590,7 @@ static void PopulateCharacterRefreshPicker(){
 static void RenderCharacterRosterContextImpl(AlterEgo::RefreshStatus::Receipt* receipt=nullptr){
     using namespace AlterEgo;
     const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready;
-    const bool busy=GW2API::GetFetchStatus()==FetchStatus::InProgress||g_RefreshListFetching;
+    const bool busy=GW2API::GetFetchStatus()==FetchStatus::InProgress||g_RosterNotice.fetching;
     const auto accounts=NativeAccounts::Linked();
     const bool permitted=std::any_of(accounts.begin(),accounts.end(),[](const auto& account){
         return (g_SelectedAccountFilter.empty()||account.id==g_SelectedAccountFilter)&&account.permissions.count("characters");
@@ -3604,10 +3600,9 @@ static void RenderCharacterRosterContextImpl(AlterEgo::RefreshStatus::Receipt* r
         "No linked account with character permission in this scope.";
     if(UI::MenuAction("Refresh Character List",UI::MenuIcon::Regenerate,ready&&!busy&&permitted,reason,
         "Check the account roster for new, renamed or removed characters and verify their identities.")){
-        g_RefreshListAccount=g_SelectedAccountFilter;
-        g_RefreshListNotice.clear();g_RefreshListFinished=0;g_RefreshListFailed=false;
+        g_RosterNotice.Begin(g_SelectedAccountFilter);
         if(receipt)*receipt=RefreshStatus::NewReceipt();
-        g_RefreshListFetching=true;GW2API::RequestCharacterList(g_RefreshListAccount,receipt?*receipt:RefreshStatus::Receipt{});
+        GW2API::RequestCharacterList(g_RosterNotice.account,receipt?*receipt:RefreshStatus::Receipt{});
     }
 }
 static void RenderCharacterRosterContext(){RenderCharacterRosterContextImpl();}
@@ -3619,11 +3614,7 @@ static void RenderCharacterRosterBlankContext(){
 
 // Shared completion state for any page hosting the roster refresh action.
 template<class Inspection> static void SyncCharacterRosterRefresh(const Inspection& roster,int64_t now){
-    if(g_RefreshListFetching&&roster.status!=AlterEgo::FetchStatus::InProgress){
-        g_RefreshListFetching=false;g_RefreshListFinished=now;
-        g_RefreshListFailed=roster.status!=AlterEgo::FetchStatus::Success;
-        g_RefreshListNotice=roster.message;
-    }
+    g_RosterNotice.Sync(roster.status,roster.message,now);
 }
 
 static void RenderCharactersStatusRow() {
@@ -3638,7 +3629,7 @@ static void RenderCharactersStatusRow() {
     const auto now=AlterEgo::CharacterActivity::Now();
     SyncCharacterRosterRefresh(roster,now);
     // Keep an open selection stable; roster results never open the picker.
-    const bool pickerPending=g_RefreshListFetching||ImGui::IsPopupOpen("Select Characters to Refresh");
+    const bool pickerPending=g_RosterNotice.fetching||ImGui::IsPopupOpen("Select Characters to Refresh");
     std::vector<AlterEgo::CharacterIdentity::Address> due;
     if(selected&&!pickerPending)if(const auto address=DueCharacterAddress(selected->account_name,selected->name,selected->scope_stamps,S::All))due.push_back(*address);
     const auto active=AlterEgo::CharacterActivity::ActiveKey();
@@ -3658,22 +3649,22 @@ static void RenderCharactersStatusRow() {
             fetch==AlterEgo::FetchStatus::Error?R::Kind::Failed:R::Kind::NoData;
     }
     auto label=R::ActivityLabel(inspection.kind,now,inspection.aggregate.retryAt);
-    if(g_RefreshListFetching){
+    if(g_RosterNotice.fetching){
         label="Refreshing character list";inspection.kind=R::Kind::Working;
-    }else if(!g_RefreshListNotice.empty()){
-        if(!inspection.busy&&g_RefreshListFinished>0&&now>=g_RefreshListFinished&&now-g_RefreshListFinished<5){
-            label=g_RefreshListFailed?"Character list failed":"Character list updated";
-            inspection.kind=g_RefreshListFailed?R::Kind::Failed:R::Kind::Complete;
+    }else if(!g_RosterNotice.notice.empty()){
+        if(!inspection.busy&&g_RosterNotice.finished>0&&now>=g_RosterNotice.finished&&now-g_RosterNotice.finished<5){
+            label=g_RosterNotice.failed?"Character list failed":"Character list updated";
+            inspection.kind=g_RosterNotice.failed?R::Kind::Failed:R::Kind::Complete;
         }
     }
-    const bool blocked=!ready||inspection.busy||g_RefreshListFetching;
+    const bool blocked=!ready||inspection.busy||g_RosterNotice.fetching;
     const auto address=selected?CharacterAddressFor(*selected):std::nullopt;
     const char* disabledReason=!ready?"Link or verify an API account in Nexus options.":
-        g_RefreshListFetching?"The character list is being retrieved.":
+        g_RosterNotice.fetching?"The character list is being retrieved.":
         inspection.busy?"A character or roster request is already in progress.":
         !address?"Select a verified character. Use ... to select characters or right-click to refresh the list.":nullptr;
     const auto detailProvider=[&]() -> std::string {
-        return g_RefreshListFailed?g_RefreshListNotice:std::string{};
+        return g_RosterNotice.failed?g_RosterNotice.notice:std::string{};
     };
     const auto freshnessProvider=[&]{return selected?DescribeCharacterRefresh(*selected,S::All,now,false,true).freshness:R::DisplayRows{};};
     bool more=false;
@@ -3682,7 +3673,7 @@ static void RenderCharactersStatusRow() {
         RenderCharacterRosterContext,!blocked,"Refresh the selected character's visible data.",AlterEgo::RefreshUI::LazyDetail::From(detailProvider),AlterEgo::RefreshUI::LazyRows::From(freshnessProvider))){
         if(address){AlterEgo::GW2API::RequestCharacterRefreshAddresses({*address},demand);g_DetailsFetched=false;}
     }
-    if(more&&!blocked&&!g_RefreshListFetching){
+    if(more&&!blocked&&!g_RosterNotice.fetching){
         PopulateCharacterRefreshPicker();
         g_RefreshPopupOpen=true;
     }
@@ -4472,7 +4463,7 @@ static void RenderStatisticsPage(uint64_t visit){
     }
     const bool ready=GW2API::GetAccountStatus()==AccountStatus::Ready;
     const bool autoEnabled=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::Characters);
-    const bool busy=GW2API::GetFetchStatus()==FetchStatus::InProgress||g_RefreshListFetching;
+    const bool busy=GW2API::GetFetchStatus()==FetchStatus::InProgress||g_RosterNotice.fetching;
     const bool storageBusy=I::Busy();
     uint64_t activityRevision=0;
     {
@@ -4585,20 +4576,20 @@ static void RenderStatisticsPage(uint64_t visit){
          []{SaveSettings();},characterActions});
     ImGui::EndChild();
     const auto& coverage=prepared.report;
-    const bool rosterScope=g_RefreshListAccount.empty()||g_SelectedAccountFilter.empty()||g_RefreshListAccount==g_SelectedAccountFilter;
-    const bool rosterRecent=rosterScope&&g_RefreshListFinished>0&&now>=g_RefreshListFinished&&now-g_RefreshListFinished<5;
-    const bool rosterWorking=rosterScope&&g_RefreshListFetching;
+    const bool rosterScope=g_RosterNotice.account.empty()||g_SelectedAccountFilter.empty()||g_RosterNotice.account==g_SelectedAccountFilter;
+    const bool rosterRecent=rosterScope&&g_RosterNotice.finished>0&&now>=g_RosterNotice.finished&&now-g_RosterNotice.finished<5;
+    const bool rosterWorking=rosterScope&&g_RosterNotice.fetching;
     // Global fetch busy is only an admission guard, never evidence that
     // another account's request failed or is refreshing this scope.
     auto kind=aggregate.Status();
     if(!ready&&kind==RefreshStatus::Kind::NoScopes)kind=RefreshStatus::Kind::NoAPI;
     if(kind==RefreshStatus::Kind::Ready&&sample.recentCompletion)kind=RefreshStatus::Kind::Complete;
-    if(rosterRecent&&g_RefreshListFailed&&RefreshStatus::Priority(kind)<RefreshStatus::Priority(RefreshStatus::Kind::Failed))
+    if(rosterRecent&&g_RosterNotice.failed&&RefreshStatus::Priority(kind)<RefreshStatus::Priority(RefreshStatus::Kind::Failed))
         kind=RefreshStatus::Kind::Failed;
     if(rosterWorking)kind=RefreshStatus::Kind::Working;
     const auto label=rosterWorking?std::string("Refreshing character list"):RefreshStatus::ActivityLabel(kind,now,aggregate.retryAt);
     const auto detailProvider=[&]() -> std::string {
-        return rosterScope&&g_RefreshListFailed?g_RefreshListNotice:std::string{};
+        return rosterScope&&g_RosterNotice.failed?g_RosterNotice.notice:std::string{};
     };
     const auto freshnessProvider=[&]{
         namespace RS=AlterEgo::RefreshStatus;
@@ -4622,7 +4613,7 @@ static void RenderStatisticsPage(uint64_t visit){
             auto receipt=RefreshStatus::NewReceipt();g_StatisticsPage.receipts.push_back(receipt);
             I::RequestManualRefresh(sample.accountRefresh,inventory->credentialEpoch,RefreshEngine::StatisticsDemand,{},false,false,receipt);
         }
-    }else if(newSample&&!sample.automatic.empty()&&!g_RefreshListFetching&&GW2API::GetFetchStatus()!=FetchStatus::InProgress){
+    }else if(newSample&&!sample.automatic.empty()&&!g_RosterNotice.fetching&&GW2API::GetFetchStatus()!=FetchStatus::InProgress){
         // Explicit visible roster demand, not opportunistic expansion.
         // Preserve active character priority and cap each automatic job.
         auto& automatic=sample.automatic;
@@ -5657,9 +5648,9 @@ void AddonRender() {
                 snprintf(btnLabel, sizeof(btnLabel), "Refresh Selected (%d)", selCount);
                 const bool busy=AlterEgo::GW2API::GetFetchStatus()==AlterEgo::FetchStatus::InProgress;
                 const bool ready=AlterEgo::GW2API::GetAccountStatus()==AlterEgo::AccountStatus::Ready;
-                const bool canRefresh=selCount>0&&!busy&&ready&&!g_RefreshListFetching;
+                const bool canRefresh=selCount>0&&!busy&&ready&&!g_RosterNotice.fetching;
                 const char* why=!ready?"Link or verify an API account in Nexus options.":
-                    (busy||g_RefreshListFetching)?"A character or roster request is already in progress.":"Select at least one verified character.";
+                    (busy||g_RosterNotice.fetching)?"A character or roster request is already in progress.":"Select at least one verified character.";
                 if (AlterEgo::UI::AvailableActionButton(btnLabel,AlterEgo::UI::ButtonRole::Standard,canRefresh,why)) {
                     std::vector<AlterEgo::CharacterIdentity::Address> selected;
                     for(size_t i=0;i<g_RefreshAddresses.size();++i)if(g_RefreshSelection[i])
