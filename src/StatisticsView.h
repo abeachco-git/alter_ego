@@ -54,7 +54,13 @@ struct Prepared {
 };
 Prepared Prepare(Statistics::Projection input);
 #ifdef AE_STATISTICS_QUALIFICATION
-struct QualificationProfile {double bodyUs=0.;int bodyCalls=0;};
+struct QualificationProfile {
+    double bodyUs=0.;int bodyCalls=0;uint32_t activeCard=2;
+    std::array<ImGuiID,12> headerIds{},bodyIds{};
+    ImRect characterRow{},characterSort{};
+    int64_t characterId=0;
+    bool characterScroll=false;float characterScrollMax=0.f;
+};
 void RenderLegacyQualification(Prepared&,StatisticsDashboard::Preferences&,const Actions&,QualificationProfile&);
 #endif
 struct PageEditor {

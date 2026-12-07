@@ -13,11 +13,17 @@ namespace AlterEgo::StatisticsView {
 using namespace Statistics;
 namespace Dashboard=StatisticsDashboard;
 #ifdef AE_STATISTICS_QUALIFICATION
+static thread_local QualificationProfile* qualifiedProfile=nullptr;
+struct ProfileScope {
+    QualificationProfile* prior=qualifiedProfile;
+    explicit ProfileScope(QualificationProfile& p){qualifiedProfile=&p;}
+    ~ProfileScope(){qualifiedProfile=prior;}
+};
 struct BodyProbe {
     QualificationProfile& profile;
     std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
-    explicit BodyProbe(QualificationProfile& p):profile(p){++profile.bodyCalls;}
-    ~BodyProbe(){profile.bodyUs+=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();}
+    BodyProbe(QualificationProfile& p,uint32_t id):profile(p){++profile.bodyCalls;profile.activeCard=id;profile.bodyIds[id]=ImGui::GetCurrentWindowRead()->ID;}
+    ~BodyProbe(){profile.bodyUs+=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();profile.activeCard=2;}
 };
 #endif
 static std::string GroupDigits(std::string s){
@@ -37,6 +43,12 @@ static void CharacterName(const Row& r,const std::string& label,const Actions& a
     if(r.id>0&&r.Core()){
         ImGui::PushStyleColor(ImGuiCol_Text,a.color(r.profession));
         if(ImGui::Selectable(label.c_str(),false))a.open(r);
+#ifdef AE_STATISTICS_QUALIFICATION
+        if(qualifiedProfile&&qualifiedProfile->activeCard==4&&!qualifiedProfile->characterId&&ImGui::IsItemVisible()){
+            auto rect=ImRect(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());rect.ClipWith(ImGui::GetCurrentWindowRead()->ClipRect);
+            if(rect.GetWidth()>1.f&&rect.GetHeight()>1.f){qualifiedProfile->characterRow=rect;qualifiedProfile->characterId=r.id;}
+        }
+#endif
         ImGui::PopStyleColor();
     }else ImGui::TextUnformatted(label.c_str());
     if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",label.c_str());
@@ -172,7 +184,17 @@ static void CharacterTable(Prepared& data,const Actions& a){
     const auto& columns=CharacterColumns;
     const auto& widths=CharacterWidths(data);
     if(!MeasuredTable("##character_statistics_measured",columns,widths,rows.size()))return;
-    ImGui::TableHeadersRow();const auto [col,asc]=Sort(Playtime+1,false);
+    ImGui::TableHeadersRow();
+#ifdef AE_STATISTICS_QUALIFICATION
+    if(qualifiedProfile&&qualifiedProfile->activeCard==4){
+        const auto* table=GImGui->CurrentTable;const auto& first=table->Columns[0];
+        auto rect=ImRect(ImVec2(first.MinX,table->RowPosY1),ImVec2(first.MaxX,table->RowPosY2));rect.ClipWith(table->InnerClipRect);
+        qualifiedProfile->characterSort=rect;
+        qualifiedProfile->characterScroll=(table->Flags&ImGuiTableFlags_ScrollX)!=0;
+        qualifiedProfile->characterScrollMax=table->InnerWindow->ScrollMax.x;
+    }
+#endif
+    const auto [col,asc]=Sort(Playtime+1,false);
     for(const auto* r:Sorted(data.characterOrder,rows,col-1,asc)){
         const auto& cells=data.characterCells[size_t(r-rows.data())];
         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);CharacterName(*r,cells[0],a);
@@ -491,7 +513,7 @@ static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preference
 NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,PageEditor& page,const Actions& a){
     const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
 #ifdef AE_STATISTICS_QUALIFICATION
-    page.profile={};
+    page.profile={};ProfileScope profileScope(page.profile);
 #endif
     if(!page.durable)page.ObserveLoaded(preferences);
     bool migration=false;
@@ -529,10 +551,15 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
                 page.revision*2u+(frame.Expanded(id)?1u:0u),{}});
         }
         result=page.editor.Frame("##statistics_mosaic",page.scope,cards,{},
-            [&](Grid::Id id,float height){Dashboard::View::MosaicHeader(id,height,frame,next);},
+            [&](Grid::Id id,float height){
+#ifdef AE_STATISTICS_QUALIFICATION
+                page.profile.headerIds[id]=ImGui::GetCurrentWindowRead()->ID;
+#endif
+                Dashboard::View::MosaicHeader(id,height,frame,next);
+            },
             [&](Grid::Id id){
 #ifdef AE_STATISTICS_QUALIFICATION
-                BodyProbe probe(page.profile);
+                BodyProbe probe(page.profile,id);
 #endif
                 if(!frame.Expanded(id))return;
                 switch(id){
@@ -595,7 +622,7 @@ static const DashboardMeasurements& LegacyDashboardWidths(Prepared& data){
     });
 }
 void RenderLegacyQualification(Prepared& data,Dashboard::Preferences& preferences,const Actions& a,QualificationProfile& profile){
-    profile={};
+    profile={};ProfileScope profileScope(profile);
     const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
     const auto frame=preferences;auto next=frame;
     const auto setAllSections=[&](bool open){next.ExpandAll(open);};
@@ -619,7 +646,7 @@ void RenderLegacyQualification(Prepared& data,Dashboard::Preferences& preference
     std::optional<Dashboard::View::Drop> drop;
     Dashboard::View::RenderMasonry(frame,minimums,drop,[&](uint32_t id){
         Dashboard::View::Header(id,frame,next);
-        BodyProbe probe(profile);
+        BodyProbe probe(profile,id);
         if(!frame.Expanded(id))return;
         ImGui::Separator();
         switch(id){

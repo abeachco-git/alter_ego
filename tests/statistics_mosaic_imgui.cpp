@@ -1,4 +1,6 @@
 #include "../src/StatisticsView.h"
+#include "../src/StatisticsMosaicSettings.h"
+#include "ScratchDirectory.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -56,14 +58,30 @@ int case_statistics_mosaic_imgui(int,char**){
     io.KeyMap[ImGuiKey_Escape]=27;
     unsigned char* atlas=nullptr;int aw=0,ah=0;io.Fonts->GetTexDataAsRGBA32(&atlas,&aw,&ah);
     V::PageEditor page;auto data=Fixture(3,2);
+    namespace Store=AlterEgo::Settings;
+    TestSupport::ScratchDirectory scratch("ae-statistics-mosaic");
+    const auto root=scratch.dir.u8string(),settingsPath=AlterEgo::Storage::Paths(root).Settings().u8string();
+    assert(Store::Owner().Start(AlterEgo::Storage::Paths(root).Settings()));
+    const auto persist=[&]{
+        Store::Json doc={{"show_age",true},{"future_layout_test",{{"value",17}}}};
+        D::WritePreferences(doc,prefs);Store::Save(root,"settings.json",doc);
+        const auto savedDoc=Store::Load(root,"settings.json");
+        assert(savedDoc&&savedDoc->at("show_age")==true&&savedDoc->at("future_layout_test").at("value")==17);
+        return D::ReadPreferences(*savedDoc);
+    };
+    auto readDurable=[&]{return D::ReadPreferences(*Store::Load(root,"settings.json"));};
     int writes=0;bool failSave=false;D::Preferences durable=prefs;
+    int64_t opened=0,contextAction=0;
     const V::Actions actions{
-        [](const S::Row&){},[](const std::string&){return ImVec4(1,1,1,1);},
-        [](const std::string&){},[&]{++writes;if(failSave)return false;durable=prefs;return true;},[](const S::Row&){}};
+        [&](const S::Row& r){opened=r.id;},[](const std::string&){return ImVec4(1,1,1,1);},
+        [](const std::string&){},[&]{++writes;if(failSave)return false;durable=persist();assert(durable==prefs);return true;},
+        [&](const S::Row& r){if(ImGui::MenuItem("Load Character"))contextAction=r.id;}};
+    (void)settingsPath;
     Native::Result result;const ImVec2 outside(-100,-100);
-    double elapsed=0;float scroll=0,forceScroll=-1.f,fontScale=1.f;
+    double elapsed=0,frameUs=0,rendererUs=0;float scroll=0,scrollY=0,forceScroll=-1.f,fontScale=1.f;
     ImVec2 layoutHit{},editHit{};
     auto frame=[&](float width=1260.f,ImVec2 mouse=ImVec2(-100,-100),bool down=false,bool escape=false,bool right=false){
+        const auto frameAt=std::chrono::steady_clock::now();
         io.DeltaTime=1.f/60.f;io.MousePos=mouse;io.MouseDown[0]=down;io.MouseDown[1]=right;io.KeysDown[27]=escape;io.FontGlobalScale=fontScale;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20,20));ImGui::SetNextWindowSize(ImVec2(width,930));
@@ -77,8 +95,8 @@ int case_statistics_mosaic_imgui(int,char**){
             (ImGui::CalcTextSize("Layout").x+2*style.FramePadding.x)*.5f,editHit.y);
         const auto before=std::chrono::steady_clock::now();
         result=V::Render(data,prefs,page,actions);
-        elapsed+=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-before).count();
-        scroll=ImGui::GetScrollMaxY();
+        rendererUs=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-before).count();elapsed+=rendererUs;
+        scroll=ImGui::GetScrollMaxY();scrollY=ImGui::GetScrollY();
         assert(!result.policyRejected);
         assert(G::Valid(page.editor.Geometry().Committed(),page.editor.Geometry().Columns()));
         int rendered=0;for(size_t i=0;i<result.cards.size();++i){
@@ -91,6 +109,7 @@ int case_statistics_mosaic_imgui(int,char**){
         }
         assert(rendered==result.rendered);
         ImGui::EndChild();ImGui::End();ImGui::Render();
+        frameUs=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-frameAt).count();
     };
     auto settle=[&](float width=1260.f){for(int i=0;i<8;++i)frame(width);};
     settle();assert(writes==1&&prefs.mosaic&&result.cards.size()==11);
@@ -109,7 +128,7 @@ int case_statistics_mosaic_imgui(int,char**){
     assert(result.validPreview&&writes==1);
     frame(1260.f,ImVec2(source.x,source.y+2*result.grid.pitchY),false);
     assert(!page.editor.Active()&&writes==2&&prefs.mosaic!=saved);
-    const auto moved=prefs.mosaic;settle();
+    const auto moved=prefs.mosaic;assert(readDurable()==prefs);settle();
     page.Leave();settle();assert(prefs.mosaic==moved&&writes==2&&!page.editor.Editing());
     settle(350);settle(200);settle();assert(prefs.mosaic==moved&&writes==2);
     // Large prepared roster and refreshed scope use the same actual body
@@ -123,9 +142,11 @@ int case_statistics_mosaic_imgui(int,char**){
         <<"; first 12 frames mean us: "<<large<<"\n";
     // Reopen from a clean legacy baseline and inject a failed migration.
     page.Leave();page=V::PageEditor{};prefs=D::Preferences{};durable=prefs;data=Fixture(3,2);
+    Store::Json legacyDoc={{"show_age",true},{"future_layout_test",{{"value",17}}}};D::WritePreferences(legacyDoc,prefs);
+    Store::Replace(root,{{"settings.json",legacyDoc}});
     forceScroll=0.f;failSave=true;int attempts=writes;
     settle();assert(writes==attempts+1&&prefs.mosaic&&!durable.mosaic);
-    assert(page.saveFailed&&page.Pending(prefs)&&page.durable&&*page.durable==durable);
+    assert(page.saveFailed&&page.Pending(prefs)&&page.durable&&*page.durable==durable&&readDurable()==durable);
     const auto migrated=prefs;
     page.Leave();settle();assert(prefs==migrated&&writes==attempts+1&&page.saveFailed);
     // Explicit Retry Save is a real native button; ordinary frames do not
@@ -152,7 +173,7 @@ int case_statistics_mosaic_imgui(int,char**){
     const auto acceptedMove=prefs;
     page.Leave();settle();assert(prefs==acceptedMove&&page.Pending(prefs)&&writes==attempts+1);
     // An unrelated qualified SaveSettings completion reconciles the error.
-    failSave=false;durable=prefs;page.ObserveSave(prefs,true);
+    failSave=false;durable=persist();page.ObserveSave(prefs,true);
     settle();assert(!page.saveFailed&&!page.Pending(prefs)&&writes==attempts+1);
     // Resize with actual content measurement, including Escape after release.
     click(editHit);settle();assert(page.editor.Editing());
@@ -188,7 +209,8 @@ int case_statistics_mosaic_imgui(int,char**){
     page.Leave();settle();assert(prefs==acceptedResize&&page.Pending(prefs)&&writes==attempts+1);
     // Simulated restart restores the last durable arrangement, not the
     // unsaved in-memory resize; failure remains observable until restart.
-    page.Leave();page=V::PageEditor{};prefs=durable;settle();
+    page.Leave();page=V::PageEditor{};assert(Store::Owner().Close());
+    assert(Store::Owner().Start(AlterEgo::Storage::Paths(root).Settings()));prefs=readDurable();settle();
     assert(!page.Pending(prefs)&&!page.saveFailed&&prefs==durable&&writes==attempts+1);
     // Disclosure is a disjoint native control and does not begin a drag.
     const auto header=Card(result,4).submittedHeader;
@@ -205,7 +227,7 @@ int case_statistics_mosaic_imgui(int,char**){
     click(popup->DC.LastItemRect.GetCenter());settle();
     assert(writes==attempts+1&&page.saveFailed&&page.Pending(prefs)&&*prefs.mosaic==initial);
     assert(!(durable==prefs));
-    failSave=false;durable=prefs;page.ObserveSave(prefs,true);settle();
+    failSave=false;durable=persist();page.ObserveSave(prefs,true);settle();
     assert(!page.Pending(prefs)&&!page.saveFailed);
     // Exercise all-hidden and narrow responsive policies, plus scope and
     // font invalidation during pending native ownership.
@@ -223,6 +245,130 @@ int case_statistics_mosaic_imgui(int,char**){
     assert(page.editor.Settling());fontScale=1.15f;frame();settle();
     assert(!page.editor.Settling()&&writes==attempts);
     fontScale=1.f;settle();
+    // Actual native menu inputs. Discover item hit regions by native hovered
+    // ID (including the pushed stable card ID), not by assumed row spacing.
+    auto popupItem=[&](const char* label,std::optional<uint32_t> card=std::nullopt){
+        assert(!GImGui->OpenPopupStack.empty());
+        auto* w=GImGui->OpenPopupStack.back().Window;assert(w&&w->Active);
+        ImGuiID seed=w->IDStack[0];
+        if(card){const int id=static_cast<int>(*card);seed=ImHashData(&id,sizeof(id),seed);}
+        const ImGuiID expected=ImHashStr(label,0,seed);
+        const auto pos=w->Pos,size=w->Size;
+        for(float y=pos.y+3.f;y<pos.y+size.y-2.f;y+=3.f){
+            const ImVec2 hit(pos.x+size.x*.5f,y);frame(1260.f,hit);
+            if(GImGui->HoveredId==expected){click(hit);return;}
+        }
+        std::cerr<<"missing native menu item "<<label<<"\n";assert(false);
+    };
+    auto openLayout=[&]{click(layoutHit);frame();assert(!GImGui->OpenPopupStack.empty());};
+    auto titleContext=[&](uint32_t id){
+        const auto h=Card(result,id).submittedHeader;
+        const ImVec2 hit(h.Min.x+38.f,h.GetCenter().y);
+        frame(1260.f,hit);frame(1260.f,hit,false,false,true);frame(1260.f,hit);frame();
+        assert(!GImGui->OpenPopupStack.empty());
+    };
+    page.editor.SetEditing(false);settle();
+    attempts=writes;
+    openLayout();popupItem("Collapse All");settle();
+    assert(writes==attempts+1);
+    for(auto id:prefs.order)assert(!prefs.Expanded(id));
+    openLayout();popupItem("Expand All");settle();
+    for(auto id:prefs.order)assert(prefs.Expanded(id));
+    assert(writes==attempts+2);
+    titleContext(4);popupItem("Full Width");settle();
+    assert(prefs.Full(4)&&G::Find(page.editor.Geometry().Committed(),4)->rect.w==result.grid.columns);
+    titleContext(4);popupItem("Automatic");settle();assert(!prefs.Full(4));
+    titleContext(4);popupItem("Hide Card");settle();assert(!prefs.Visible(4)&&!G::Find(page.editor.Geometry().Committed(),4));
+    openLayout();popupItem(D::Title(4),4);settle();assert(prefs.Visible(4)&&result.cards.size()==11);
+    assert(writes==attempts+6&&readDurable()==prefs);
+    // Sort through the actual table header and use the actual selectable
+    // character row and contextual action, with stable host IDs.
+    const auto oldSort=data.characterOrder.column;
+    assert(page.profile.characterSort.GetWidth()>0.f&&page.profile.characterSort.GetHeight()>0.f);
+    click(page.profile.characterSort.GetCenter());settle();
+    assert(oldSort!=S::Name&&data.characterOrder.column==S::Name&&writes==attempts+6);
+    assert(page.profile.characterId>0);
+    auto rowId=page.profile.characterId;
+    click(page.profile.characterRow.GetCenter());assert(opened==rowId);
+    settle();const auto hit=page.profile.characterRow.GetCenter();rowId=page.profile.characterId;
+    frame(1260.f,hit);frame(1260.f,hit,false,false,true);frame(1260.f,hit);frame();
+    assert(!GImGui->OpenPopupStack.empty());popupItem("Load Character");
+    assert(contextAction==rowId&&writes==attempts+6&&!page.editor.Active());settle();
+    const auto headerId=page.profile.headerIds[4],bodyId=page.profile.bodyIds[4];
+    assert(headerId&&bodyId);
+    // Deliberate width-specific edit, durable close/reopen, and return to
+    // the original wide cache. Use the exact core preview as the oracle.
+    settle(520.f);const int narrowColumns=result.grid.columns;assert(narrowColumns<12);
+    page.editor.SetEditing(true);settle(520.f);
+    attempts=writes;auto narrowSource=Card(result,4).move.GetCenter();
+    ImVec2 narrowTarget(narrowSource.x,narrowSource.y+2*result.grid.pitchY);
+    frame(520.f,narrowSource);frame(520.f,narrowSource,true);frame(520.f,narrowTarget,true);
+    assert(result.validPreview&&page.editor.Geometry().PreviewLayout());
+    const auto narrowPreview=*page.editor.Geometry().PreviewLayout();
+    frame(520.f,narrowTarget);assert(writes==attempts+1&&page.editor.Geometry().Committed()==narrowPreview);
+    const auto narrowSaved=prefs;
+    auto caches=D::DecodeMosaic(*narrowSaved.mosaic);assert(caches&&caches->size()>=2);
+    assert(std::any_of(caches->begin(),caches->end(),[&](const auto& c){return c.columns==narrowColumns&&c.footprint.has_value();}));
+    page.Leave();page=V::PageEditor{};assert(Store::Owner().Close());
+    assert(Store::Owner().Start(AlterEgo::Storage::Paths(root).Settings()));prefs=readDurable();
+    settle(520.f);assert(prefs==narrowSaved&&writes==attempts+1);
+    settle();assert(page.profile.headerIds[4]==headerId&&page.profile.bodyIds[4]==bodyId&&prefs==narrowSaved);
+    // Cancel on content change, viewport change and actual departure, not
+    // merely by toggling the mode. No extra persistence is authorized.
+    page.editor.SetEditing(true);settle();attempts=writes;target=resize(-2);frame(1260.f,target);
+    assert(page.editor.Settling());page.ContentChanged(false);frame();settle();
+    assert(!page.editor.Settling()&&writes==attempts);
+    target=resize(-2);frame(1260.f,target);assert(page.editor.Settling());
+    frame(520.f);settle(520.f);assert(!page.editor.Settling()&&writes==attempts);
+    settle();auto dragStart=Card(result,4).move.GetCenter();
+    frame(1260.f,dragStart);frame(1260.f,dragStart,true);assert(page.editor.Active());
+    page.Leave();assert(!page.editor.Active()&&!page.editor.Editing());frame();settle();
+    assert(writes==attempts&&prefs==narrowSaved);
+    // Native scroll access to the final card in a large fixture; no
+    // permanent overflow in submitted visible bodies after convergence.
+    data=Fixture(70,3);page.ContentChanged(true);settle();assert(scroll>0.f);
+    forceScroll=scroll;settle();assert(scrollY>0.f);
+    auto last=std::max_element(result.cards.begin(),result.cards.end(),[](const auto& a,const auto& b){return a.bounds.Max.y<b.bounds.Max.y;});
+    assert(last!=result.cards.end()&&last->rendered);
+    for(const auto& card:result.cards)if(card.rendered)assert(!card.overflow);
+    assert(writes==attempts);
+    // Malformed opaque data survives ordinary saves exactly, then an actual
+    // explicit Restore Default Layout replaces it and the next restart opens.
+    page.Leave();page=V::PageEditor{};auto damaged=*Store::Load(root,"settings.json");
+    damaged[D::MosaicPreferenceKey]={-1,"future",1.5};
+    Store::Save(root,"settings.json",damaged);prefs=readDurable();assert(prefs.mosaicOpaque);
+    forceScroll=0.f;data=Fixture(3,2);settle();assert(page.invalidSaved&&writes==attempts);
+    (void)persist();assert(Store::Load(root,"settings.json")->at(D::MosaicPreferenceKey)==damaged.at(D::MosaicPreferenceKey));
+    openLayout();popupItem("Restore Default Layout");settle();
+    assert(writes==attempts+1&&!prefs.mosaicOpaque&&!page.invalidSaved&&readDurable()==prefs);
+    // Keep timing samples for actual production native drag, resize and
+    // measurement-settlement frames, in addition to the comparative phases.
+    page.editor.SetEditing(true);settle();attempts=writes;
+    auto timing=[&](const char* phase,const std::vector<double>& samples,int count,int previews,int writesBefore){
+        double sum=0.,peak=0.;for(auto x:samples){sum+=x;peak=std::max(peak,x);}
+        std::cout<<"statistics_mosaic_imgui: production "<<phase<<" frames="<<samples.size()
+            <<" mean_frame_us="<<sum/samples.size()<<" peak_frame_us="<<peak<<" body_calls="<<count
+            <<" preview_evaluations="<<previews<<" writes="<<writes-writesBefore<<"\n";
+    };
+    std::vector<double> samples;int calls=0,previews=0;
+    dragStart=Card(result,4).move.GetCenter();frame(1260.f,dragStart);frame(1260.f,dragStart,true);
+    for(int i=0;i<60;++i){frame(1260.f,ImVec2(dragStart.x,dragStart.y+(1+i%3)*result.grid.pitchY),true);
+        assert(page.editor.Active());samples.push_back(frameUs);calls+=result.rendered;previews+=result.previewEvaluations;}
+    timing("active-drag",samples,calls,previews,attempts);
+    frame(1260.f,dragStart,true,true);frame();settle();assert(writes==attempts);
+    samples.clear();calls=previews=0;
+    auto rs=Card(result,4).resize.GetCenter();frame(1260.f,rs);frame(1260.f,rs,true);
+    for(int i=0;i<60;++i){frame(1260.f,ImVec2(rs.x-(1+i%2)*result.grid.pitchX,rs.y),true);
+        assert(page.editor.Active());samples.push_back(frameUs);calls+=result.rendered;previews+=result.previewEvaluations;}
+    timing("active-resize",samples,calls,previews,attempts);
+    frame(1260.f,ImVec2(rs.x-2*result.grid.pitchX,rs.y));assert(page.editor.Settling());
+    samples.clear();calls=previews=0;
+    while(page.editor.Settling()){frame();samples.push_back(frameUs);calls+=result.rendered;previews+=result.previewEvaluations;assert(samples.size()<=8);}
+    timing("resize-settlement",samples,calls,previews,attempts);
+    assert(writes==attempts+1&&readDurable()==prefs);
+    page.Leave();page=V::PageEditor{};assert(Store::Owner().Close());
+    assert(Store::Owner().Start(AlterEgo::Storage::Paths(root).Settings()));prefs=readDurable();settle();
+    assert(writes==attempts+1&&prefs==durable);
     std::cout<<"statistics_mosaic_imgui: migration/move/resize/default save failures, native retry, durable reopen, measured settlement oracle, disclosure, all-hidden menu, scope/font cancellation\n";
     // Same compiler, prepared data, native body renderers, and execution
     // environment. Reset per renderer; report mean, median and peak.
@@ -276,5 +422,5 @@ int case_statistics_mosaic_imgui(int,char**){
             localPage.Leave();
         }
     }
-    page.Leave();ImGui::DestroyContext();return 0;
+    page.Leave();ImGui::DestroyContext();assert(Store::Owner().Close());return 0;
 }

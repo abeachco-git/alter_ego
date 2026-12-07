@@ -51,6 +51,7 @@
 #include "CharacterRosterSearch.h"
 #include "CharacterRosterLayout.h"
 #include "StatisticsView.h"
+#include "StatisticsMosaicSettings.h"
 #include "InventorySource.h"
 #include "CharacterSelectionCore.h"
 #include "CharacterCoordination.h"
@@ -1093,12 +1094,7 @@ bool SaveSettings() {
     j["auto_refresh_on_specialization"] = g_AutoRefreshOnSpecialization;
     j["warn_stale_specialization"] = g_WarnStaleSpecialization;
     j["birthday_mode"] = g_BirthdayMode;
-    j["statistics_expanded"] = g_StatisticsLayout.expanded;
-    j["statistics_card_order"] = g_StatisticsLayout.order;
-    j["statistics_card_hidden"] = g_StatisticsLayout.hidden;
-    j["statistics_card_full"] = g_StatisticsLayout.full;
-    if(g_StatisticsLayout.mosaic&&!g_StatisticsLayout.mosaicOpaque)
-        j["statistics_grid_layout_v1"]=*g_StatisticsLayout.mosaic;
+    AlterEgo::StatisticsDashboard::WritePreferences(j,g_StatisticsLayout);
     j["char_list_width"] = g_CharListWidth;
     j["lib_list_width"] = Browse().loadoutWidth;
     j["skin_list_width"]=g_SkinView.listWidth;
@@ -1187,29 +1183,8 @@ static void ApplySettings(const nlohmann::json& j) {
     AlterEgo::CharacterActivity::SpecSignal()=g_AutoRefreshOnSpecialization;
     getBool("warn_stale_specialization", g_WarnStaleSpecialization);
     getInt("birthday_mode", g_BirthdayMode);
-    {
-        int expanded=AlterEgo::Statistics::AllSections,hidden=0,full=0;
-        getInt("statistics_expanded",expanded);
-        getInt("statistics_card_hidden",hidden);getInt("statistics_card_full",full);
-        const bool legacy=!j.contains("statistics_card_order");
-        std::vector<uint32_t> order;
-        if(!legacy&&j["statistics_card_order"].is_array())
-            order=j["statistics_card_order"].get<std::vector<uint32_t>>();
-        g_StatisticsLayout=AlterEgo::StatisticsDashboard::Preferences::Restore(order,expanded,hidden,full,legacy);
-        if(j.contains("statistics_grid_layout_v1")){
-            try{
-                const auto& raw=j.at("statistics_grid_layout_v1");
-                if(!raw.is_array()||raw.size()>2+AlterEgo::DashboardGrid::MaxColumns*(4+10*AlterEgo::StatisticsDashboard::DefaultOrder.size()))
-                    throw std::runtime_error("Invalid mosaic sequence");
-                for(const auto& value:raw)AlterEgo::Settings::ValidateValue('u',value);
-                g_StatisticsLayout.mosaic=raw.get<std::vector<uint32_t>>();
-            }catch(...){
-                g_StatisticsLayout.mosaic=std::vector<uint32_t>{};
-                g_StatisticsLayout.mosaicOpaque=true;
-            }
-        }
-        RecordStatisticsLoad();
-    }
+    g_StatisticsLayout=AlterEgo::StatisticsDashboard::ReadPreferences(j);
+    RecordStatisticsLoad();
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", Browse().loadoutWidth);
     getFloat("skin_list_width",g_SkinView.listWidth);
@@ -4959,12 +4934,13 @@ static void RenderStatisticsPage(uint64_t visit){
         RenderCharacterIdentityMenuActions(row.name,row.account,false,"Copy Name",
             found&&!LibraryDraftOpen()&&!CaptureOpen());
     };
-    UI::BeginChild("##statistics_page",ImVec2(0,-RefreshUI::RowHeight()),false);
-    StatisticsView::Render(prepared,g_StatisticsLayout,g_StatisticsPage.mosaic,
+    const bool statisticsVisible=UI::BeginChild("##statistics_page",ImVec2(0,-RefreshUI::RowHeight()),false);
+    if(statisticsVisible)StatisticsView::Render(prepared,g_StatisticsLayout,g_StatisticsPage.mosaic,
         {open,[](const std::string& p){return GetProfessionColor(p);},
          [](const std::string& p){const auto id=GetProfessionIconId(p);if(!id)return;const auto* icon=IconManager::GetIcon(id);
             if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
          []{return SaveSettings();},characterActions});
+    else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
     const auto& coverage=prepared.report;
     const bool rosterScope=g_RosterNotice.account.empty()||g_SelectedAccountFilter.empty()||g_RosterNotice.account==g_SelectedAccountFilter;
