@@ -22,6 +22,13 @@ inline int64_t RetryUntil(int64_t success,int64_t attempt,int64_t now,
 }
 enum class WaitReason { Current, Due, ActiveInterval, Stagger, LogoutGrace, SpecDebounce, Retry, ResetGrace };
 struct Eligibility { WaitReason reason=WaitReason::Current; int64_t at=0; bool due=false; };
+// Local admission pacing for ordinary consumers; never a failure clock.
+inline Eligibility PaceDeferred(Eligibility ordinary,int64_t deferredUntil,int64_t now,bool manual=false){
+    if(!manual&&deferredUntil>now&&(ordinary.due||(ordinary.at>0&&ordinary.at<deferredUntil))){
+        if(ordinary.reason!=WaitReason::Retry)return {WaitReason::Stagger,deferredUntil,false};
+    }
+    return ordinary;
+}
 inline bool TimedFresh(int64_t success,int64_t now,int64_t interval,int64_t minimumEpoch=0){
     return success>0&&success<=now&&success>=minimumEpoch&&now-success<interval;
 }

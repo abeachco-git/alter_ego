@@ -136,9 +136,20 @@ int case_section_refresh(int, char**) {
         auto working=current;working.phase=R::Phase::Working;
         R::Aggregate active;active.Add(working,now);
         assert(active.Status()==R::Kind::Working&&R::FreshnessLabel(active)=="Up to date");
+        assert(R::CoverageLabel(active,now)=="All scopes current");
+        {
+            const auto due=F::Eligibility{F::WaitReason::Due,now,true};
+            const auto paced=F::PaceDeferred(due,now+5,now);
+            assert(!paced.due&&paced.reason==F::WaitReason::Stagger&&paced.at==now+5);
+            assert(F::PaceDeferred(due,now+5,now,true).due);
+            assert(F::PaceDeferred(due,now+5,now+5).due);
+            const auto retry=F::Eligibility{F::WaitReason::Retry,now+3,false};
+            assert(F::PaceDeferred(retry,now+5,now).at==retry.at);
+        }
         working.phase=R::Phase::Idle;working.failed=true;
         R::Aggregate failedFresh;failedFresh.Add(working,now);
         assert(failedFresh.failed==1&&R::FreshnessLabel(failedFresh)=="Up to date");
+        assert(R::CoverageLabel(failedFresh,now)=="All scopes current");
         R::Aggregate mixed; mixed.Merge(active);mixed.Add(missing,now);
         assert(R::FreshnessLabel(mixed)=="Incomplete data"&&mixed.confirmed==1&&mixed.count==2);
         assert(R::FreshnessLabel(all)=="Incomplete data");

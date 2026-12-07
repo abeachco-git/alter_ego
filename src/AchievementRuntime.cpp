@@ -725,6 +725,7 @@ void Coordinator::SendAchProgressQuery(AccountProvider getAccount,uint32_t selec
         if(generation!=progress.requestGeneration||progress.cachedAccount!=account)return true;
         progress.fetching=false;progress.queryStartMs=0;
         if(AlterEgo::Background::Workers().Stopping())return true;
+        if(result.deferred)return true; // Ordinary admission deferral is not a failed retrieval.
         if(!result.snapshot){
             progress.refreshError=result.error;
             // Shared broker records failed attempts; the next automatic check respects its cooldown.

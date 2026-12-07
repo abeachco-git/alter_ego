@@ -14,12 +14,13 @@ namespace AlterEgo::NativeProgress {
 struct AchievementResult {
     int status=0;std::string error;
     std::shared_ptr<const Cache::AchievementSnapshot> snapshot;
+    bool deferred=false;
 };
 struct AchievementEntry {
     uint64_t epoch=0;
     bool loaded=false;
     std::chrono::steady_clock::time_point finished{};
-    int64_t failedAt=0;
+    int64_t failedAt=0,deferredUntil=0;
     int errorStatus=0;
     std::string error;
     std::shared_ptr<const Cache::AchievementSnapshot> snapshot;
@@ -43,7 +44,9 @@ inline std::optional<RefreshEngine::Eligibility> InspectAchievementEligibility(c
         if(it->second.snapshot&&it->second.snapshot->fetchedAt>localSuccess&&
            !RefreshEngine::Due(it->second.snapshot->fetchedAt,0,now,interval,false,minimumEpoch,
                RefreshEngine::Offset(account+"/achievements")))return RefreshEngine::Eligibility{RefreshEngine::WaitReason::Due,now,true};
-        return RefreshEngine::TimedEligibility(localSuccess,it->second.failedAt,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
+        const auto ordinary=RefreshEngine::TimedEligibility(localSuccess,it->second.failedAt,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
+        // Clears always supplies a reset epoch; leave its existing policy unchanged.
+        return minimumEpoch>0?ordinary:RefreshEngine::PaceDeferred(ordinary,it->second.deferredUntil,now);
     }
     return RefreshEngine::TimedEligibility(localSuccess,0,now,interval,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements"));
 }
@@ -86,6 +89,7 @@ inline AchievementResult FetchAchievements(const std::string& root,const NativeA
         return AchievementResult{status,std::move(error),{}};
     };
     const bool resetRefresh=minimumEpoch>0;
+    if(!resetRefresh&&!force&&e.deferredUntil>now)return {0,{}, {},true};
     const auto path=std::string("/v2/account/achievements");
     auto r=NativeAccounts::Request(a,resetRefresh?ClearsReset::FreshPath(path,ClearsReset::RequestToken()):path,
         {"progression"},resetRefresh?ClearsReset::NoCacheHeaders:"");
@@ -93,6 +97,10 @@ inline AchievementResult FetchAchievements(const std::string& root,const NativeA
         r=NativeAccounts::Request(a,path,{"progression"},ClearsReset::NoCacheHeaders);
     if(Background::Workers().Stopping())return {0,"Cancelled",{}};
     if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
+    if(!resetRefresh&&r.Neutral()){
+        e.deferredUntil=RefreshEngine::AddSeconds(std::time(nullptr),5);
+        return {0,{}, {},true};
+    }
     if(!r)return fail(r.status,r.error);
     try{
         auto snapshot=std::make_shared<const Cache::AchievementSnapshot>(ParseAchievements(r.data,std::time(nullptr),r.observedUs));
@@ -100,7 +108,7 @@ inline AchievementResult FetchAchievements(const std::string& root,const NativeA
         const bool committed=NativeAccounts::CommitIfCurrent(a,[&]{
             entered=true;
             if(!Cache::WriteAchievements(root,account,*snapshot,Cache::AchievementSnapshotKind::Verified))return false;
-            e.snapshot=snapshot;e.finished=Clock::now();e.failedAt=0;e.error.clear();e.errorStatus=0;
+            e.snapshot=snapshot;e.finished=Clock::now();e.failedAt=0;e.deferredUntil=0;e.error.clear();e.errorStatus=0;
             return true;
         });
         if(!committed){

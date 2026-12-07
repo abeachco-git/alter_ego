@@ -8,6 +8,8 @@ Priorities below are recommendations for owner review, not expanded implementati
 
 Verified checkpoints are in [development status](development-status.md); [live acceptance](live-acceptance.md) is separate and does not authorize implementation.
 
+- [ ] **Ordinary refresh presentation correction (owner approved 2026-12-07).** Keep Clears and Wizard’s Vault reset-sensitive behavior unchanged; see [explicit exception](freshness.md#reset-sensitive-exceptions-owner-directive-2026-12-07). Separate activity, retained coverage, failure evidence and stock eligibility across ordinary consumers. Remaining work: audit and qualify inline Inventory/Wallet/acquisition/Shopping stock labels and coherent eligibility without weakening the existing failed-stock exclusion; verify all ordinary consumers and deliver exact-commit DLL. No schema, reset policy, interaction or main changes.
+
 <a id="priority-program--wiki-ownership-acquisition-paths-and-public-rev-1-requalification"></a>
 
 ## Priority program — Wiki ownership, acquisition paths and public schema requalification

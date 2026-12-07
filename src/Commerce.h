@@ -20,7 +20,7 @@ namespace Skinventory {
         int64_t retry_at=0;
     };
     enum class ItemMapState { Missing, Waiting, Building, Ready };
-    struct ItemMapStatus { ItemMapState state; std::string detail; };
+    struct ItemMapStatus { ItemMapState state; std::string detail; bool available=false; };
     struct SkinPriceStatus {
         std::optional<PriceInfo> price;
         bool mapped=false,pending=false;

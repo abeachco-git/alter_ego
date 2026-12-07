@@ -176,14 +176,14 @@ namespace Skinventory {
         const auto catalog=AlterEgo::PublicCatalog::Get();
         const auto retry=AlterEgo::PublicCatalog::MissingCatalogRetrySeconds(AlterEgo::PublicCatalog::ItemMapAttempt(*catalog),AlterEgo::PublicCatalog::Now());
         std::lock_guard<std::mutex> lock(s_mutex);
-        if(s_item_map_building)return {ItemMapState::Building,s_fetch_status.empty()?"Building item map...":s_fetch_status};
+        if(s_item_map_building)return {ItemMapState::Building,s_fetch_status.empty()?"Building item map...":s_fetch_status,s_item_map_ready.load()};
         std::string prior;
         for(const auto& [dataset,failure]:catalog->itemFailures){
             if(!prior.empty())prior+="; ";
             prior+=(dataset=="public_upgrades"?"Upgrades: ":"Discovery: ")+AlterEgo::PublicCatalog::DescribeItemCatalogFailure(failure);
         }
         const auto detail=s_fetch_status.empty()?(prior.empty()?(s_item_map_ready?"Item map available":"Item map not available"):prior):s_fetch_status;
-        if(s_item_map_ready)return {ItemMapState::Ready,detail+(prior.empty()||detail==prior?"":"; "+prior)};
+        if(s_item_map_ready)return {ItemMapState::Ready,detail+(prior.empty()||detail==prior?"":"; "+prior),true};
         if(retry>0)return {ItemMapState::Waiting,detail+"; automatic retry in "+std::to_string((retry+59)/60)+"m. Click Refresh to retry now."};
         return {ItemMapState::Missing,detail+"; click Refresh to build."};
     }
@@ -227,7 +227,7 @@ namespace Skinventory {
     SkinPriceStatus Commerce::InspectSkinPrice(uint32_t skin_id,bool includeDetail){
         SkinPriceStatus out;
         const auto map=GetItemMapStatus();
-        if(map.state!=ItemMapState::Ready){if(includeDetail)out.detail=map.detail;return out;}
+        if(!map.available){if(includeDetail)out.detail=map.detail;return out;}
         std::vector<uint32_t> candidates;
         {std::lock_guard<std::mutex> lock(s_mutex);const auto it=s_skin_to_item.find(skin_id);if(it!=s_skin_to_item.end())candidates=it->second;}
         const auto verified=GetPrice(skin_id,true);

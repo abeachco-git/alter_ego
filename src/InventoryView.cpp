@@ -923,7 +923,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const auto autoAccount=selectedAccount.empty()&&v->accounts.size()>1?activeAccount:selectedAccount;
     const bool allAuto=!(selectedAccount.empty()&&v->accounts.size()>1);
     const auto work=InventorySource::ReadProgress(v->credentialEpoch);
-    const auto& progress=work.scopes;const auto& current=work.current;const auto processed=work.processed;
+    const auto& current=work.current;const auto processed=work.processed;
     const auto& active=work.active;const auto& pending=work.pending;
     const auto& sharedWork=work.sharedWork;
     const bool operationBusy=work.busy;
@@ -941,8 +941,10 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         std::string detail;
         const auto mark=[&](const Account& a,const std::string& dataset,const std::string& ch={},RefreshProgress::Counts* group=nullptr){
             const ScopeKey key{a.id,dataset,ch};
-            auto it=v->scopes.find(key);auto live=progress.find(key);
-            const auto* state=live!=progress.end()?&live->second:it!=v->scopes.end()?&it->second:nullptr;
+            // Coverage and rows must describe the same immutable publication.
+            // Live activity is supplied independently by phaseFor.
+            const auto it=v->scopes.find(key);
+            const auto* state=it!=v->scopes.end()?&it->second:nullptr;
             auto inspected=InventorySource::InspectScope(a.id,dataset,ch,state,ScopePermitted(a,dataset),now,phaseFor(key));
             inspected.demandAllowed=allAuto||(!autoAccount.empty()&&a.id==autoAccount);
             aggregate.Add(inspected,now);

@@ -217,7 +217,7 @@ inline std::string CoverageLabel(const Aggregate& a,int64_t now){
     if(!a.count)return "No retrieval scopes";
     if(!a.newest)return "Not retrieved";
     if(a.missing)return "Incomplete retrieval";
-    if(a.Status()==Kind::Ready)return "All scopes current";
+    if(a.current==a.count&&!a.restricted)return "All scopes current";
     return "Oldest " + Age(a.oldest,now);
 }
 // Presentation only: pending work and failed attempts do not erase retained data.

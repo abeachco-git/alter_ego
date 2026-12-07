@@ -61,6 +61,7 @@ namespace Skinventory {
 
         // Status message for UI
         static std::string GetStatusMessage();
+        static bool LastAttemptFailed();
         static std::time_t GetLastSuccessTime();
 
         // Get counts

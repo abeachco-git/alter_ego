@@ -3743,11 +3743,9 @@ static void RenderSkinventoryStatusRow() {
     const auto msg = Skinventory::OwnedSkins::GetStatusMessage();
     const bool hasOwnership=Skinventory::OwnedSkins::HasData();
     const bool ownershipAvailable=Skinventory::OwnedSkins::IsAccountAvailable();
-    if (querying || msg.find("busy") != std::string::npos) {
+    if (querying) {
         state = AlterEgo::RefreshUI::State::Working;
-    } else if (msg.find("denied") != std::string::npos ||
-               msg.find("Failed") != std::string::npos ||
-               msg.find("truncated") != std::string::npos) {
+    } else if (Skinventory::OwnedSkins::LastAttemptFailed()) {
         state = AlterEgo::RefreshUI::State::Error;
     } else if (std::chrono::steady_clock::now() < s_successUntil) {
         state = AlterEgo::RefreshUI::State::Success;
@@ -3769,7 +3767,7 @@ static void RenderSkinventoryStatusRow() {
     const bool selected=!shop&&g_SkinView.selectedId&&!Skinventory::OwnedSkins::IsOwned(g_SkinView.selectedId);
     const auto price=selected?Commerce::InspectSkinPrice(g_SkinView.selectedId,false):Skinventory::SkinPriceStatus{};
     const bool priceBusy=shop?Commerce::IsFetching():price.pending;
-    const bool priceMissing=shop?(g_SkinView.shopNeedsPrices||g_SkinView.shopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
+    const bool priceMissing=shop?(g_SkinView.shopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
     const bool priceStale=shop?g_SkinView.shopStalePrices>0:price.coverage==Skinventory::SkinQuoteCoverage::Stale;
     const auto priceMsg=shop?Commerce::GetPriceFetchStatus():std::string{};
     const auto acquisition=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins);
@@ -3806,7 +3804,7 @@ static void RenderSkinventoryStatusRow() {
         R::DisplayRows rows;
         rows.push_back({"Skin catalog",catalog==CacheStatus::Ready||catalog==CacheStatus::Updating?"Available":"Not retrieved",catalog==CacheStatus::Ready||catalog==CacheStatus::Updating?R::Tone::Normal:R::Tone::Warning});
         rows.push_back({"Ownership",ownershipMissing?"Not retrieved":R::Age(ownershipStamp,skinNow)+(ownershipDue?" (due)":""),ownershipMissing||ownershipDue?R::Tone::Warning:R::Tone::Normal});
-        if(mapMissing)rows.push_back({"Pricing","Item information unavailable",R::Tone::Warning});
+        if(!map.available)rows.push_back({"Pricing",mapBusy?"Not yet retrieved":"Item information unavailable",R::Tone::Warning});
         else if(shop)rows.push_back({"Shopping prices",priceMissing||priceStale?
             std::to_string(g_SkinView.shopMissingPrices)+" missing, "+std::to_string(g_SkinView.shopStalePrices)+" due":"Available",
             priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
@@ -3818,7 +3816,7 @@ static void RenderSkinventoryStatusRow() {
         return rows;
     };
     const char* freshnessLabel=(catalog!=CacheStatus::Ready&&catalog!=CacheStatus::Updating)||ownershipMissing||
-        ((shop||selected)&&(map.state!=ItemMapState::Ready||priceMissing))?"Incomplete data":
+        ((shop||selected)&&(!map.available||priceMissing))?"Incomplete data":
         priceStale||ownershipDue?"Refresh due":"Data available";
     const auto activityProvider=[&]{
         namespace R=AlterEgo::RefreshStatus;
@@ -4481,8 +4479,9 @@ static void RenderStatisticsPage(uint64_t visit){
         };
         const auto storageInspection=[&](const I::Account& account,const std::string& scope,const std::string& name,bool qualified){
             const I::ScopeKey key{account.id,scope,name};
-            const auto stored=inventory->scopes.find(key),live=storageWork.scopes.find(key);
-            const auto* state=live!=storageWork.scopes.end()?&live->second:stored!=inventory->scopes.end()?&stored->second:nullptr;
+            // Use retained evidence from the same snapshot as the Statistics cards.
+            const auto stored=inventory->scopes.find(key);
+            const auto* state=stored!=inventory->scopes.end()?&stored->second:nullptr;
             auto phase=storageWork.sharedWork.Get({inventory->credentialEpoch,key});
             if(phase==RefreshStatus::Phase::Idle)phase=storageWork.active&&*storageWork.active==key?RefreshStatus::Phase::Working:
                 storageWork.pending&&*storageWork.pending==key?RefreshStatus::Phase::Queued:RefreshStatus::Phase::Idle;
