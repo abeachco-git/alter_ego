@@ -465,6 +465,33 @@ void VerifyStandaloneCandidate(const std::filesystem::path& file,const SeedCance
         times("SELECT count(*) FROM reference_freshness WHERE saved_at<=0 OR saved_at>?",maxUs/1000000);
         times("SELECT count(*) FROM reference_metadata_snapshots WHERE captured_at<=0 OR captured_at>?",maxUs);
         times("SELECT count(*) FROM reference_record_watermarks WHERE request_at<=0 OR request_at>?",maxUs);
+        // The standalone seed lacks the external manifest. At least require
+        // exact stored definition/watermark membership, not timestamps alone.
+        struct Evidence {const char* key;const char* ids;};
+        std::set<std::string> watermarkKeys;
+        for(const auto& e:std::initializer_list<Evidence>{
+            {"native_item_flags","SELECT id FROM reference_items"},
+            {"skill_cache","SELECT id FROM reference_skills"},
+            {"trait_cache","SELECT id FROM reference_traits"},
+            {"spec_cache","SELECT id FROM reference_specializations"},
+            {"itemstat_cache","SELECT id FROM reference_itemstats"},
+            {"dye_cache","SELECT id FROM reference_dyes"},
+            {"achievement-definitions","SELECT id FROM achievement_definitions"},
+            {"native_currencies","SELECT id FROM native_currencies"},
+            {"public_legends","SELECT code FROM public_legends"},
+            {"public_pets","SELECT id FROM public_pets"},
+            {"public_vault","SELECT id FROM public_vault_objectives"}}){
+            cancel.Checkpoint();
+            std::set<uint32_t> ids;
+            auto q=db.Prepare(e.ids);
+            while(q.Step()){
+                const auto id=q.Integer(0);
+                RequireSeed(id>=0&&id<=UINT32_MAX&&ids.insert(static_cast<uint32_t>(id)).second&&ids.size()<=MaxItems,"Invalid seed evidence identity");
+            }
+            if(!ids.empty())watermarkKeys.insert(e.key);
+            VerifyWatermarks(db,e.key,std::move(ids),1,maxUs);
+        }
+        MatchStrings(db,"SELECT DISTINCT dataset FROM reference_record_watermarks",watermarkKeys);
         times("SELECT count(*) FROM reference_items WHERE verified_at<=0 OR verified_at>?",maxUs);
         times("SELECT count(*) FROM public_additional_snapshots WHERE observed_us<=0 OR observed_us>?",maxUs);
         std::set<std::string> freshness{"item_cache","public_item_discovery","public_upgrades","commerce_item_map","public_legends","public_pets","public_vault","skill_cache","trait_cache","spec_cache","itemstat_cache","dye_cache","skin_catalog","public_skins","ach_name_index","ach_defs","ach_name_index_verified","public_stats","public_dyes","ach_groups"};

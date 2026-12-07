@@ -202,6 +202,21 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
             Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,"Geography scopes imported");
             Database::Connection original((dest/"public_anet.db").u8string(),Database::Connection::OpenMode::ReadOnly);
             Check(G::Coverage(imported)==G::Coverage(original),"Geography original scope/occurrence coverage changed");
+            G::Verify(imported,stamp+10);
+            const auto repeat=ImportCompatibleSeed(imported,dest/"public_anet.db");
+            Check(repeat.at("geography").retained==2&&repeat.at("geography").inserted==0&&repeat.at("geography").updated==0,"Repeated geography import wrote scopes");
+            Check(G::Coverage(imported)==G::Coverage(original),"Repeated geography import changed evidence");
+            Database::Connection mixed(":memory:",Database::Connection::OpenMode::Create);
+            Database::Migrate(mixed,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            {Database::Transaction tx(mixed);
+             G::Store(mixed,first,changed,stamp-2);
+             G::Store(mixed,second,G::Normalize(second,conflicting),stamp-1);
+             tx.Commit();}
+            const auto merged=ImportCompatibleSeed(mixed,dest/"public_anet.db");
+            Check(merged.at("geography").updated==2&&!merged.at("geography").failed,"Mixed geography import did not replace older scopes");
+            G::Verify(mixed,stamp+10);
+            Check(G::Coverage(mixed)==G::Coverage(original),"Mixed geography import changed evidence");
+            Check(mixed.Scalar("SELECT count(*) FROM geography_facts")==original.Scalar("SELECT count(*) FROM geography_facts"),"Deferred geography pruning retained orphan facts");
         }
         // Both current public owners are Rev 1. Reject the retired identity
         // and mixed Wiki DDL even when somebody relabels the file as ArenaNet.
@@ -249,6 +264,18 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check(metadata.at("flags")==rows[5]["flags"]&&metadata.at("game_types")==rows[5]["game_types"],"Item source fields");
     }
 
+    // The standalone verifier must not admit definitions that the canonical
+    // importer rejects for missing record-level source evidence.
+    {
+        const auto missing=root/"missing-skill-watermark.db";
+        fs::copy_file(output/"public_anet.db",missing);
+        {Sql db(missing,true);db.Exec("DELETE FROM reference_record_watermarks WHERE dataset='skill_cache' AND id=(SELECT min(id) FROM reference_skills)");}
+        Check(Invoke(tool,{"--verify-db",missing.u8string()}).code!=0,"Standalone verifier accepted missing skill evidence");
+        Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        const auto report=ImportCompatibleSeed(target,missing);
+        Check(report.at("skills").rejected==1,"Canonical importer did not isolate missing skill evidence");
+    }
     // Exercise the item-specific adapter independently of coverage.
     {
         const auto candidate=root/"compatible-items.db";

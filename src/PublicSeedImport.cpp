@@ -747,11 +747,14 @@ ItemImportReport ImportGeography(Database::Connection& source,Database::Connecti
                 }
             }
         }
-        if(Geography::Store(dest,scope,evidence.projection,evidence.state.observed,&evidence)){
+        if(Geography::Store(dest,scope,evidence.projection,evidence.state.observed,&evidence,Geography::OrphanPrune::DeferWithinTransaction)){
             if(old.observed)++report.updated;else ++report.inserted;
         }else ++report.retained;
         accepted.insert(scope.Key());
     }
+    // The dataset savepoint encloses every scope and this final cleanup.
+    // Unchanged imports do not scan or write the facts table.
+    if(report.inserted||report.updated){cancel.Checkpoint();Geography::PruneOrphanFacts(dest);}
     auto marker=source.Prepare("SELECT observed_us,stable FROM geography_catalog WHERE singleton=1");
     if(marker.Step()){
         const auto at=marker.Integer(0),stable=marker.Integer(1);

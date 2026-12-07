@@ -58,7 +58,10 @@ struct ScopeEvidence{
 // Reads and validates the canonical stored scope, including original per-entry
 // acquisition times. The publisher and compatible importer share this codec.
 ScopeEvidence ReadEvidence(Database::Connection& db,const Scope& scope,int64_t maximumStamp);
-bool Store(Database::Connection& db,const Scope& scope,const Projection& projection,int64_t stamp,const ScopeEvidence* evidence=nullptr);
+// Deferred pruning is only for a caller-owned transaction that prunes before commit.
+enum class OrphanPrune { Immediate, DeferWithinTransaction };
+void PruneOrphanFacts(Database::Connection& db);
+bool Store(Database::Connection& db,const Scope& scope,const Projection& projection,int64_t stamp,const ScopeEvidence* evidence=nullptr,OrphanPrune prune=OrphanPrune::Immediate);
 void SetCoverage(Database::Connection& db,const std::set<std::string>& expected,int64_t stamp,bool stable);
 Json Coverage(Database::Connection& db);
 void Verify(Database::Connection& db,int64_t maximumStamp);

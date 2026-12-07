@@ -344,7 +344,10 @@ bool LosesEvidence(const Fact& prior,const Fact& incoming){
         (prior.continent&&!incoming.continent);
 }
 
-bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64_t stamp,const ScopeEvidence* evidence){
+void PruneOrphanFacts(Database::Connection& db){
+    db.Exec("DELETE FROM geography_facts WHERE NOT EXISTS(SELECT 1 FROM geography_occurrences o WHERE o.fact_id=geography_facts.fact_id)");
+}
+bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64_t stamp,const ScopeEvidence* evidence,OrphanPrune prune){
     Require(stamp>0,"Invalid geography observation time");
     const auto key=scope.Key();const auto previous=ReadState(db,scope);
     if(stamp<=previous.observed)return false;
@@ -382,7 +385,7 @@ bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64
         const auto id=find.Integer(0);find.Reset();
         occurrence.Bind(1,key);occurrence.Bind(2,e.key);occurrence.Bind(3,id);occurrence.Bind(4,observed);occurrence.Execute();occurrence.Reset();
     }
-    db.Exec("DELETE FROM geography_facts WHERE NOT EXISTS(SELECT 1 FROM geography_occurrences o WHERE o.fact_id=geography_facts.fact_id)");
+    if(prune==OrphanPrune::Immediate)PruneOrphanFacts(db);
     return true;
 }
 void SetCoverage(Database::Connection& db,const std::set<std::string>& expected,int64_t stamp,bool stable){
