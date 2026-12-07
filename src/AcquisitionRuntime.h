@@ -5,6 +5,7 @@
 #include "ShoppingAcquisitionCore.h"
 #include <unordered_map>
 #include "RefreshStatusCore.h"
+#include "StartupCoordinator.h"
 namespace AlterEgo::NativeAccounts::InventorySource {struct ReadModel;}
 namespace AlterEgo::Acquisition {
 struct Inspection {
@@ -12,7 +13,7 @@ struct Inspection {
     RefreshStatus::Aggregate coverage;
     RefreshStatus::DisplayRows freshness,activity;
 };
-void BeginFrame();
+void BeginFrame(Startup::Readiness wiki);
 void EndFrame();
 void Reset(); // after workers are joined
 void Panel(Surface surface,const Target& target,const std::string& account,bool showHeading=true);

@@ -43,6 +43,7 @@ struct Context {
     void (*resetToastPosition)();
     StorageContext storage;
     Startup::Readiness skinCatalogs=Startup::Readiness::Ready;
+    Startup::Readiness wiki=Startup::Readiness::Ready;
 };
 void Render(const Context& view);
 }

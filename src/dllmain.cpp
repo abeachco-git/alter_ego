@@ -2794,6 +2794,7 @@ static void StartupStep(AlterEgo::Startup::Step step,Work work){
 static void PrepareStartup(){
     using AlterEgo::Startup::Domain;using AlterEgo::Startup::Readiness;
     g_Startup.Begin(Domain::Core);
+    g_Startup.Begin(Domain::Wiki);
     bool charactersRestored=false,libraryRestored=false,marketRestored=false;
     const auto maintenanceRoot=AlterEgo::GW2API::GetDataDirectory();
     std::optional<nlohmann::json> startupSettings;
@@ -2837,14 +2838,11 @@ static void PrepareStartup(){
         StartupTimed("ArenaNet worker registration request",[&]{if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");});
     });
-    StartupStep(AlterEgo::Startup::Step::Wiki,[&]{
-        StartupTimed("Wiki seed check/install",[&]{AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded());});
-        AlterEgo::Background::Checkpoint();
-        const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
-        if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
-        StartupTimed("Wiki worker registration request",[&]{if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");});
-    });
+    // Preserve the startup preference before the host takes ownership. A
+    // later settings change affects the next startup, never an in-flight install.
+    const bool wikiAuto=AlterEgo::PublicSeedRuntime::Preference().automatic;
+    if(!AlterEgo::Cache::WikiCacheOwner().Reserve())
+        throw std::runtime_error("Wiki owner already active before startup install");
     StartupStep(AlterEgo::Startup::Step::PrivateOwner,[&]{
         StartupTimed("Private account worker registration request",[&]{if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");});
@@ -2863,9 +2861,8 @@ static void PrepareStartup(){
         StartupTimed("Native reference projections",[&]{AlterEgo::GW2API::LoadReferenceCaches();});
         StartupTimed("Public catalog projection",[&]{AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());});
     });
-    StartupStep(AlterEgo::Startup::Step::WikiReferences,[&]{
-        AlterEgo::WikiEvents::Load(AlterEgo::GW2API::GetDataDirectory());
-        StartupTimed("Wiki consumer projection",[&]{AlterEgo::WikiConsumers::Load(AlterEgo::GW2API::GetDataDirectory());});
+    // Library name repair uses ArenaNet projections, not Wiki references.
+    StartupStep(AlterEgo::Startup::Step::PublicReferences,[&]{
         if(!AlterEgo::PublicCatalog::Get()->upgrades)SeedItemNameCache();
         AlterEgo::GW2API::RepairPendingLibraryNames();
     });
@@ -2916,8 +2913,8 @@ static void PrepareStartup(){
         Skinventory::Commerce::SetDataDirectory(dataDir);
         Skinventory::OwnedSkins::SetDataDirectory(dataDir);
         Skinventory::OwnedSkins::Initialize(APIDefs);
-        Skinventory::WikiImage::Initialize(APIDefs,AlterEgo::Storage::Paths(dataDir).WikiImages().u8string());
-        // Item prices and artwork are also Inventory/Library dependencies.
+        // Item prices are also Inventory/Library dependencies. Wiki artwork
+        // has a separate publication boundary after its seed installation.
         StartupTimed("Commerce market owner and prices",[&]{marketRestored=Skinventory::Commerce::LoadPriceCache();});
     });
     AlterEgo::Background::Checkpoint();
@@ -2946,10 +2943,30 @@ static void PrepareStartup(){
         g_Achievements.Restore();
         return g_Achievements.GroupsFetched()&&g_Achievements.NameIndexReady().load()?Readiness::Ready:Readiness::Partial;
     });
+    optional(Domain::Wiki,AlterEgo::Startup::Step::Wiki,[&]{
+        bool ownerStarted=false;
+        StartupTimed("Wiki seed check/install",[&]{AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded(),wikiAuto);});
+        AlterEgo::Background::Checkpoint();
+        const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
+        if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
+        StartupTimed("Wiki worker registration request",[&]{
+            ownerStarted=AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache());
+            if(!ownerStarted)APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
+        });
+        g_Startup.Enter(AlterEgo::Startup::Step::WikiReferences);
+        AlterEgo::WikiEvents::Load(maintenanceRoot);
+        StartupTimed("Wiki consumer projection",[&]{AlterEgo::WikiConsumers::Load(maintenanceRoot);});
+        StartupTimed("Wiki artwork setup",[&]{Skinventory::WikiImage::Initialize(APIDefs,AlterEgo::Storage::Paths(maintenanceRoot).WikiImages().u8string());});
+        AlterEgo::Background::Checkpoint();
+        return ownerStarted?Readiness::Ready:Readiness::Partial;
+    });
     optional(Domain::Skinventory,AlterEgo::Startup::Step::Skinventory,[&]{
         bool catalog=false,mapping=false;
         StartupTimed("Skin catalog and index",[&]{catalog=Skinventory::SkinCache::LoadFromDisk();});
         StartupTimed("Commerce mapping",[&]{mapping=Skinventory::Commerce::LoadItemMap();});
+        // Skin rendering uses WikiImage; a catastrophic setup failure is
+        // distinct from a safely initialized owner with partial data.
+        if(!g_Startup.Available(Domain::Wiki))return Readiness::Unavailable;
         return catalog&&mapping&&marketRestored?Readiness::Ready:Readiness::Partial;
     });
     if(optionalFailure)throw std::runtime_error("Optional startup domain failed");
@@ -3099,12 +3116,10 @@ void AddonUnload() {
     // still reach a demand entry while the callback gate is closing.
     AlterEgo::Background::Workers().RequestStop();
     AlterEgo::Callbacks::Runtime().Close();
-    // Core admission certifies both dedicated artwork queues finished setup.
-    // Before that, join preparation before touching their state.
-    if(g_Startup.Available(AlterEgo::Startup::Domain::Core)){
-        AlterEgo::IconManager::RequestStop();
-        Skinventory::WikiImage::RequestStop();
-    }
+    // Each published domain certifies its dedicated artwork queue has
+    // completed setup. For an unpublished lane, join startup before touching it.
+    if(g_Startup.Available(AlterEgo::Startup::Domain::Core))AlterEgo::IconManager::RequestStop();
+    if(g_Startup.Available(AlterEgo::Startup::Domain::Wiki))Skinventory::WikiImage::RequestStop();
     APIDefs->GUI_DeregisterCloseOnEscape("Alter Ego");
     APIDefs->GUI_Deregister(AddonOptions);
     APIDefs->GUI_Deregister(AddonRender);
@@ -4799,6 +4814,9 @@ void AddonRender() {
     DrainRepositoryTimings(false); // try-lock only: never wait for a diagnostic producer
     const bool achievementsAvailable=g_Startup.Available(AlterEgo::Startup::Domain::Achievements);
     const bool skinventoryAvailable=g_Startup.Available(AlterEgo::Startup::Domain::Skinventory);
+    const auto wikiState=g_Startup.State(AlterEgo::Startup::Domain::Wiki);
+    const bool wikiAvailable=AlterEgo::Startup::Usable(wikiState);
+    const bool completionAvailable=achievementsAvailable&&wikiAvailable;
     const auto globalPhase=g_Startup.Current();
     const bool preparationSettled=globalPhase==AlterEgo::Startup::Phase::Ready||globalPhase==AlterEgo::Startup::Phase::Failed;
     // Track actual rendered page visits even on hidden-window and collapsed
@@ -4821,9 +4839,9 @@ void AddonRender() {
         }
     } pageFrame{mainPageVisit};
     struct AcquisitionFrame {
-        AcquisitionFrame(){AlterEgo::Acquisition::BeginFrame();}
+        explicit AcquisitionFrame(AlterEgo::Startup::Readiness wiki){AlterEgo::Acquisition::BeginFrame(wiki);}
         ~AcquisitionFrame(){AlterEgo::Acquisition::EndFrame();}
-    } acquisitionFrame;
+    } acquisitionFrame{wikiState};
     g_AchBrowserRendered=false;
     struct AchievementDemandFrameEnd{
         bool admitted;
@@ -4854,7 +4872,7 @@ void AddonRender() {
     TickAutomaticPublicCatalogs();
     // Process icon download queue every frame
     AlterEgo::IconManager::Tick();
-    Skinventory::WikiImage::Tick();
+    if(wikiAvailable)Skinventory::WikiImage::Tick();
     Skinventory::OwnedSkins::Tick();
     // Normalize legacy saved account names to the registry GUID. The active
     // character and the selected browsing account are independent.
@@ -5940,27 +5958,27 @@ void AddonRender() {
             const bool vaultVisible = ImGui::BeginTabItem("Wizard's Vault    ##ae_vault_dropdown",nullptr,NavigationTabFlags(g_NavigationView,3));
             const ImGuiID vaultId = accountTabBar && accountTabBar->LastTabItemIdx >= 0
                 ? accountTabBar->Tabs[accountTabBar->LastTabItemIdx].ID : 0;
-            if(achievementsAvailable)HandleTabDropdown(vaultMenu, accountTabBar, beforeVault, vaultId,
+            if(completionAvailable)HandleTabDropdown(vaultMenu, accountTabBar, beforeVault, vaultId,
                 ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (vaultVisible) {
-                g_MainTab = 3;pageFrame.Observe(3,achievementsAvailable); // Keep original session tab ID.
-                if(achievementsAvailable){
+                g_MainTab = 3;pageFrame.Observe(3,completionAvailable); // Keep original session tab ID.
+                if(completionAvailable){
                     vaultDemand.visible=g_WindowVisible;
                     RenderVault();
                     RenderVaultStatusRow();
-                }else RenderStartupDomainStatus(AlterEgo::Startup::Domain::Achievements,"Completion definitions");
+                }else RenderStartupDomainStatus(!achievementsAvailable?AlterEgo::Startup::Domain::Achievements:AlterEgo::Startup::Domain::Wiki,!achievementsAvailable?"Completion definitions":"Wiki references");
                 ImGui::EndTabItem();
             }
             ImGuiID beforeClears = accountTabBar ? accountTabBar->SelectedTabId : 0;
             const bool clearsVisible = ImGui::BeginTabItem(AlterEgo::CompletionUIIds::ClearsTab,nullptr,NavigationTabFlags(g_NavigationView,6));
             const ImGuiID clearsId = accountTabBar && accountTabBar->LastTabItemIdx >= 0
                 ? accountTabBar->Tabs[accountTabBar->LastTabItemIdx].ID : 0;
-            if(achievementsAvailable)HandleTabDropdown(clearsMenu, accountTabBar, beforeClears, clearsId,
+            if(completionAvailable)HandleTabDropdown(clearsMenu, accountTabBar, beforeClears, clearsId,
                 ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (clearsVisible) {
-                g_MainTab = 6;pageFrame.Observe(6,achievementsAvailable); // New session ID; do not renumber older tabs.
-                if(achievementsAvailable){RenderClears();RenderClearsStatusRow();}
-                else RenderStartupDomainStatus(AlterEgo::Startup::Domain::Achievements,"Completion definitions");
+                g_MainTab = 6;pageFrame.Observe(6,completionAvailable); // New session ID; do not renumber older tabs.
+                if(completionAvailable){RenderClears();RenderClearsStatusRow();}
+                else RenderStartupDomainStatus(!achievementsAvailable?AlterEgo::Startup::Domain::Achievements:AlterEgo::Startup::Domain::Wiki,!achievementsAvailable?"Completion definitions":"Wiki references");
                 ImGui::EndTabItem();
             }
         }
@@ -6198,7 +6216,7 @@ void AddonRender() {
         }
         SyncTabDropdownOpen(libraryMenu, "Library menu##ae_main");
 
-        if (!acctTabsDisabled&&achievementsAvailable) {
+        if (!acctTabsDisabled&&completionAvailable) {
             if (vaultMenu.requestOpen) ImGui::OpenPopup("Vault menu##ae_main");
             ImGui::SetNextWindowPos(vaultMenu.anchor, ImGuiCond_Appearing);
             if (ImGui::BeginPopup("Vault menu##ae_main")) {
@@ -6241,7 +6259,8 @@ void AddonRender() {
                 ImGui::EndPopup();
             }
             SyncTabDropdownOpen(clearsMenu, AlterEgo::CompletionUIIds::ClearsMenu);
-
+        }
+        if (!acctTabsDisabled&&achievementsAvailable) {
             if (achievementsMenu.requestOpen) ImGui::OpenPopup("Achievements menu##ae_main");
             ImGui::SetNextWindowPos(achievementsMenu.anchor, ImGuiCond_Appearing);
             if (ImGui::BeginPopup("Achievements menu##ae_main")) {
@@ -6323,7 +6342,7 @@ void AddonOptions() {
                 g_StorageMaintenancePending=AlterEgo::Storage::ScheduleMaintenance(AlterEgo::GW2API::GetDataDirectory(),operation,error);
                 g_StorageMaintenanceMessage=g_StorageMaintenancePending?
                     "Scheduled. Restart the game to apply.":error;
-            }},g_Startup.State(AlterEgo::Startup::Domain::Skinventory)
+            }},g_Startup.State(AlterEgo::Startup::Domain::Skinventory),g_Startup.State(AlterEgo::Startup::Domain::Wiki)
     });
 }
 

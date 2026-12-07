@@ -43,11 +43,12 @@ static std::vector<std::string> ScanFontFolder(const std::string& outDir) {
     return out;
 }
 
-static void RenderStorageDiagnostics(const StorageContext& storage) {
+static void RenderStorageDiagnostics(const StorageContext& storage,bool seedInstalling) {
     using namespace AlterEgo;
     static Storage::CacheDiagnostics snapshot;
     static bool inspected=false;
-    if (RenderActionButton("Inspect Storage##ae_cache_diagnostics")) {
+    if(seedInstalling)RenderSpinner("Initializing: Wiki reference storage");
+    else if (RenderActionButton("Inspect Storage##ae_cache_diagnostics")) {
         snapshot=Storage::InspectStorage(GW2API::GetDataDirectory());
         inspected=true;
     }
@@ -427,23 +428,27 @@ void Render(const Context& view) {
     if(UI::Combo("##ae_seed_profile",&profile,profiles,2)){seedPrefs.full=profile==1;view.savePreferences();}
     if(ImGui::IsItemHovered())UI::Hint("Standard is smaller; Full retains the additional public reference data. The selection affects the next download only.");
     const auto seedState=PublicSeedRuntime::Status();
-    if(seedState.busy){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*0.5f);}
-    if(RenderActionButton("Download Seed")&&!seedState.busy)PublicSeedRuntime::Download(GW2API::GetDataDirectory());
+    const bool seedInstalling=Startup::Pending(view.wiki);
+    const bool seedBlocked=seedInstalling||seedState.busy;
+    if(seedBlocked){ImGui::PushItemFlag(ImGuiItemFlags_Disabled,true);ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*0.5f);}
+    if(RenderActionButton("Download Seed")&&!seedBlocked)PublicSeedRuntime::Download(GW2API::GetDataDirectory());
     if(ImGui::IsItemHovered())UI::Hint("Downloads the selected public reference seed and prepares it for next startup. Newer local information is preserved.");
     UI::SameLineIfActionFits("Import Local File");
-    if(RenderActionButton("Import Local File")&&!seedState.busy)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory());
+    if(RenderActionButton("Import Local File")&&!seedBlocked)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory());
     if(ImGui::IsItemHovered())UI::Hint("Select a compatible public seed ZIP or SQLite database. It will be merged during the next startup.");
-    if(RenderActionButton("Download Wiki Seed")&&!seedState.busy)PublicSeedRuntime::Download(GW2API::GetDataDirectory(),true);
+    if(RenderActionButton("Download Wiki Seed")&&!seedBlocked)PublicSeedRuntime::Download(GW2API::GetDataDirectory(),true);
     if(ImGui::IsItemHovered())UI::Hint("Downloads the independent Wiki Reference seed for the next startup, regardless of ArenaNet profile.");
     UI::SameLineIfActionFits("Import Wiki File");
-    if(RenderActionButton("Import Wiki File")&&!seedState.busy)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory(),true);
+    if(RenderActionButton("Import Wiki File")&&!seedBlocked)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory(),true);
     if(ImGui::IsItemHovered())UI::Hint("Select a compatible Wiki Reference ZIP or SQLite database. It will be merged during the next startup.");
-    if(seedState.busy){ImGui::PopStyleVar();ImGui::PopItemFlag();if(RenderActionButton("Cancel seed operation"))PublicSeedRuntime::Cancel();}
+    if(seedBlocked){ImGui::PopStyleVar();ImGui::PopItemFlag();
+        if(!seedInstalling&&seedState.busy&&RenderActionButton("Cancel seed operation"))PublicSeedRuntime::Cancel();
+    }
+    if(seedInstalling)RenderSpinner("Initializing: Wiki reference storage");
     if(!seedState.message.empty())ImGui::TextWrapped("%s",seedState.message.c_str());
-    if(seedState.pending)ImGui::TextWrapped("Seed ready - restart the game to merge.");
+    if(!seedInstalling&&seedState.pending)ImGui::TextWrapped("Seed ready - restart the game to merge.");
     ImGui::Separator();
     const auto publicData=PublicCatalog::Get();
-    const auto wikiTimers=WikiEvents::Get();
     auto row=[&](const char* label,int64_t stamp,std::string status,auto action,std::string details={}){
         ImGui::PushID(label);
         ImGui::TextUnformatted(label);
@@ -470,8 +475,12 @@ void Render(const Context& view) {
     reference("Revenant legends","public_legends",[]{PublicCatalog::RefreshLegends(GW2API::GetDataDirectory(),true);});
     row("Professions",0,GW2API::ProfessionMetadataStatus(),[]{GW2API::RefreshProfessionMetadataAsync();});
     row("Wizard's Vault",publicData->vault,PublicCatalog::VaultStatus(),[]{PublicCatalog::RefreshVault(GW2API::GetDataDirectory(),true);},std::to_string(publicData->objectives.size())+" objectives");
-    row("Wiki event timers",wikiTimers->verified,WikiEvents::Status(),[]{WikiEvents::Refresh(GW2API::GetDataDirectory(),true);},std::to_string(wikiTimers->timers.size())+" phases ("+(wikiTimers->embedded?"embedded baseline":"runtime cache")+")");
-    if(!wikiTimers->complete)ImGui::TextWrapped("Latest observation partial; prior phases retained.");
+    if(Startup::Usable(view.wiki)){
+        const auto wikiTimers=WikiEvents::Get();
+        row("Wiki event timers",wikiTimers->verified,WikiEvents::Status(),[]{WikiEvents::Refresh(GW2API::GetDataDirectory(),true);},std::to_string(wikiTimers->timers.size())+" phases ("+(wikiTimers->embedded?"embedded baseline":"runtime cache")+")");
+        if(!wikiTimers->complete)ImGui::TextWrapped("Latest observation partial; prior phases retained.");
+    }else if(Startup::Pending(view.wiki))RenderSpinner("Initializing: Wiki event timers");
+    else ImGui::TextDisabled("Wiki reference initialization unavailable.");
     if(RenderActionButton("Retry failed reference IDs"))GW2API::RetryFailedPublicMetadataAsync();
     if(ImGui::IsItemHovered())UI::Hint("Retry failed item, skill, trait and specialization IDs (up to 200 per dataset).");
     if(ImGui::TreeNode("Catalog refresh policy")){
@@ -482,7 +491,7 @@ void Render(const Context& view) {
     ImGui::Unindent();
     }
 
-        if(Section("Storage & Cache",storageOpen)){RenderStorageDiagnostics(view.storage);ImGui::Unindent();}
+        if(Section("Storage & Cache",storageOpen)){RenderStorageDiagnostics(view.storage,Startup::Pending(view.wiki));ImGui::Unindent();}
         if(Section("API Activity",apiOpen)){RenderApiActivity();ImGui::Unindent();}
         if(Section("Build Information",buildOpen)){
 

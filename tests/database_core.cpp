@@ -210,7 +210,12 @@ int case_database_core(int, char**) {
         Scratch scratch;
         const auto path=AlterEgo::Storage::Paths(scratch.dir.u8string()).AccountCache();
         DB::ConnectionOwner<C::AccountCacheConnection> owner;
+        assert(owner.Reserve());
+        bool reserved=false;
+        try{owner.Call(path,DB::Connection::OpenMode::Create,[](DB::Connection&){});}catch(const DB::Error&){reserved=true;}
+        assert(reserved&&!std::filesystem::exists(path));
         assert(owner.Start(path));
+        assert(!owner.Reserve());
         assert(!std::filesystem::exists(path));
         std::filesystem::create_directories(path.parent_path());
         const auto id=owner.Call(path,DB::Connection::OpenMode::Create,[](DB::Connection& db){

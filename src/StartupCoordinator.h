@@ -11,7 +11,7 @@ enum class ShortcutPhase { Pending, Prepared, Activating, Active, Failed, Cancel
 struct ShortcutPreferences {bool main=true,inventory=true;};
 // Startup admission is distinct from freshness and dataset coverage. Partial
 // means safe to enter with the owning runtime's existing unknown states.
-enum class Domain { Core, Achievements, Skinventory, Count };
+enum class Domain { Core, Achievements, Wiki, Skinventory, Count };
 enum class Readiness { NotStarted, Initializing, Ready, Partial, Unavailable, Cancelled };
 inline bool Usable(Readiness value) noexcept {return value==Readiness::Ready||value==Readiness::Partial;}
 inline bool Pending(Readiness value) noexcept {return value==Readiness::NotStarted||value==Readiness::Initializing;}

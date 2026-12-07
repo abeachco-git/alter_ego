@@ -55,6 +55,7 @@ struct Snapshot {
     std::map<uint32_t,AchievementEvidence> achievements;
     size_t requests=0;
     bool unavailable=false,limited=false,missingWiki=false;
+    Startup::Readiness wiki=Startup::Readiness::NotStarted;
 };
 struct Runtime : SelectedDemand {
     Target target;
@@ -63,6 +64,7 @@ struct Runtime : SelectedDemand {
     uint64_t credentialEpoch=0;
     Clock::time_point retryLocal{};
     bool automatic=false;
+    Startup::Readiness wiki=Startup::Readiness::NotStarted; // frame-owner only; copy into worker
     std::atomic<bool> busy{false};
     std::mutex mutex;
     std::shared_ptr<const Snapshot> snapshot;
@@ -517,13 +519,13 @@ void ReadAchievementProgress(const std::string& root,Snapshot& out,uint64_t toke
     }catch(...){/* retain same-account verified observations at their original ages */}
 }
 void Run(Surface surface,std::string root,Target target,Expansion expansion,std::string account,
-    uint64_t credentialEpoch,uint64_t token,bool manual,bool allowLive,std::shared_ptr<const Snapshot> previous){
+    uint64_t credentialEpoch,uint64_t token,bool manual,bool allowLive,Startup::Readiness wiki,std::shared_ptr<const Snapshot> previous){
     struct Done{~Done(){State().busy=false;}} done;
     Snapshot next;
     if(!SelectedWikiDemand(surface)||!Allowed(token))return;
-    const auto pg=Cache::AcquisitionPublicGeneration(),wg=Cache::WikiRelationshipGeneration(),cg=Skinventory::Commerce::GetPriceGeneration(),ag=Cache::AchievementGeneration();
+    const auto pg=Cache::AcquisitionPublicGeneration(),wg=Startup::Usable(wiki)?Cache::WikiRelationshipGeneration():uint64_t{0},cg=Skinventory::Commerce::GetPriceGeneration(),ag=Cache::AchievementGeneration();
     const bool same=previous&&previous->tree&&SameTarget(previous->tree->target,target);
-    const bool prepared=same&&!previous->unavailable&&previous->publicGen==pg&&previous->wikiGen==wg&&previous->priceGen==cg&&
+    const bool prepared=same&&previous->wiki==wiki&&!previous->unavailable&&previous->publicGen==pg&&previous->wikiGen==wg&&previous->priceGen==cg&&
         previous->expansion.open==expansion.open&&previous->expansion.further==expansion.further;
     const bool progressCurrent=same&&previous->account==account&&previous->credentialEpoch==credentialEpoch&&previous->achievementGen==ag;
     if(prepared)next=*previous;
@@ -536,7 +538,7 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
         }
     }
     next.account=std::move(account);next.credentialEpoch=credentialEpoch;
-    next.publicGen=pg;next.wikiGen=wg;next.priceGen=cg;next.achievementGen=ag;next.expansion=expansion;
+    next.publicGen=pg;next.wikiGen=wg;next.priceGen=cg;next.achievementGen=ag;next.expansion=expansion;next.wiki=wiki;
     try{
         std::set<Target> localRead,wikiRead;
 
@@ -545,16 +547,16 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
         }else{
             if(same&&previous->publicGen==pg&&previous->priceGen==cg)
                 for(const auto& [t,entry]:next.entries)if(entry.local.localAvailable)localRead.insert(t);
-            if(same&&previous->wikiGen==wg&&previous->publicGen==pg&&!previous->unavailable)
+            if(Startup::Usable(wiki)&&same&&previous->wiki==wiki&&previous->wikiGen==wg&&previous->publicGen==pg&&!previous->unavailable)
                 for(const auto& [t,entry]:next.entries)if(entry.wiki.wikiAvailable)wikiRead.insert(t);
             next.unavailable=next.missingWiki=false;
             next.tree=Project(target,expansion,next,root,token,false,localRead,wikiRead);
             Publish(token,next);
-            next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
+            if(Startup::Usable(wiki))next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
         }
         if(!progressCurrent||!prepared)ReadAchievementProgress(root,next,token);
         Publish(token,next);
-        if(next.unavailable||!allowLive||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
+        if(!Startup::Usable(wiki)||next.unavailable||!allowLive||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         Q::Budget budget;
         // Only targets reached by the explicitly opened graph are eligible.
         // Freeze this work list; live results never recursively admit more I/O.
@@ -598,8 +600,8 @@ void Start(Runtime& s){
     if(!work){s.busy=false;return;}
     const auto previous=ReadSnapshot();
     Background::Workers().Launch([surface=s.surface,root=s.root,target=s.target,expansion=s.expansion,account=s.account,
-        credentialEpoch=s.credentialEpoch,work=*work,previous]{
-        Run(surface,root,target,expansion,account,credentialEpoch,work.token,work.manual,work.allowLive,previous);
+        credentialEpoch=s.credentialEpoch,work=*work,wiki=s.wiki,previous]{
+        Run(surface,root,target,expansion,account,credentialEpoch,work.token,work.manual,work.allowLive,wiki,previous);
     },[]{State().busy=false;});
 }
 std::string PathId(const Path& path){
@@ -729,7 +731,7 @@ std::string AchievementProgress(const Target& t,const Snapshot& snapshot,const s
 void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::ReadModel& view,
               std::optional<int64_t> needed,bool& changed,bool& opening){
     if(node.alternatives.empty()){
-        ImGui::TextDisabled("No qualified methods available");
+        ImGui::TextDisabled(Startup::Usable(snapshot.wiki)?"No qualified methods available":"No qualified local methods available");
         if(node.truncated)ImGui::TextDisabled("Exploration limit reached");
         return;
     }
@@ -832,7 +834,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
     if(node.truncated)ImGui::TextDisabled("Additional methods not shown (limit)");
 }
 }
-void BeginFrame(){State().BeginFrame();Shop().seen=false;}
+void BeginFrame(Startup::Readiness wiki){State().wiki=wiki;State().BeginFrame();Shop().seen=false;}
 void EndFrame(){
     auto& s=State();
     s.EndFrame();
@@ -841,7 +843,7 @@ void EndFrame(){
 }
 void Reset(){
     auto& s=State();s.seen=s.visible=s.pending=s.manual=false;s.expansion={};s.target={};s.account.clear();s.root.clear();
-    s.credentialEpoch=0;s.retryLocal={};s.Invalidate();s.activeManual=false;s.activeToken=0;s.automatic=false;
+    s.credentialEpoch=0;s.retryLocal={};s.Invalidate();s.activeManual=false;s.activeToken=0;s.automatic=false;s.wiki=Startup::Readiness::NotStarted;
     std::lock_guard<std::mutex> lock(s.mutex);s.snapshot.reset();
     auto& shop=Shop();shop.visit=0;shop.pending=shop.seen=false;shop.fence.Advance();
     shop.root.clear();shop.publicGeneration=shop.wikiGeneration=0;
@@ -866,8 +868,8 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
         Queue(s,false);
     }else if(!s.pending&&!s.busy){
         const auto current=ReadSnapshot();
-        const bool changed=current&&(current->publicGen!=Cache::AcquisitionPublicGeneration()||
-            current->wikiGen!=Cache::WikiRelationshipGeneration()||current->priceGen!=Skinventory::Commerce::GetPriceGeneration()||current->achievementGen!=Cache::AchievementGeneration());
+        const bool changed=current&&(current->wiki!=s.wiki||current->publicGen!=Cache::AcquisitionPublicGeneration()||
+            (Startup::Usable(s.wiki)&&current->wikiGen!=Cache::WikiRelationshipGeneration())||current->priceGen!=Skinventory::Commerce::GetPriceGeneration()||current->achievementGen!=Cache::AchievementGeneration());
         const bool eligible=automatic&&current&&current->nextEligible>0&&Now()>=current->nextEligible;
         if(changed||eligible||(automatic&&!s.automatic)||((!current||current->unavailable)&&Clock::now()>=s.retryLocal))
             Queue(s,false);
@@ -875,6 +877,8 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
     s.automatic=automatic;
     Start(s);
     if(showHeading)RenderSectionHeader(target.identity.type==EntityType::Currency?"Related offers":"Acquisition",UI::SectionGold);
+    if(Startup::Pending(s.wiki))RenderSpinner("Initializing: Wiki references");
+    else if(!Startup::Usable(s.wiki))ImGui::TextDisabled("Wiki reference initialization unavailable.");
     auto snapshot=ReadSnapshot();
     if(!snapshot||!snapshot->tree||!SameTarget(snapshot->tree->target,target)){
         ImGui::TextDisabled("No structured information loaded yet");
@@ -895,7 +899,7 @@ void ManualRefresh(Surface surface){
         // Explicit manual Shopping refresh may reload local data only.
         auto& shop=Shop();if(shop.seen&&!shop.busy){shop.pending=true;shop.fence.Advance();StartShop();}return;
     }
-    auto& s=State();if(s.surface!=surface)return;
+    auto& s=State();if(s.surface!=surface||!Startup::Usable(s.wiki))return;
     s.Manual(s.busy.load());Start(s);
 }
 std::shared_ptr<const ShoppingReference> ShoppingOffers(uint64_t visit){
@@ -995,7 +999,7 @@ Inspection Inspect(Surface surface,bool details){
     auto& s=State();Inspection out;
     out.selected=s.visible&&s.seen&&s.surface==surface;
     if(!out.selected)return out;
-    out.busy=s.busy.load()&&s.Allows(s.activeToken);out.queued=s.pending;out.canRefresh=!out.queued&&!s.busy;
+    out.busy=s.busy.load()&&s.Allows(s.activeToken);out.queued=s.pending;out.canRefresh=Startup::Usable(s.wiki)&&!out.queued&&!s.busy;
     if(details){
         const auto snapshot=ReadSnapshot();
         const auto now=Now();
@@ -1022,6 +1026,7 @@ Inspection Inspect(Surface surface,bool details){
         if(snapshot&&snapshot->unavailable)out.freshness.push_back({"Wiki database",
             snapshot->missingWiki?"Missing":"Unavailable",R::Tone::Warning});
     }
+    if(details&&Startup::Pending(s.wiki))out.activity.push_back({"Wiki references","Initializing"});
     // No synthetic retrieval scope for queued or active work.
     if(out.busy)if(details)out.activity.push_back({"Acquisition","Active"});
     if(out.queued)if(details)out.activity.push_back({"Acquisition","Queued"});

@@ -21,6 +21,14 @@ template<class Resource> class ConnectionOwner {
         else{auto result=fn(db);db.RequireIdle();return result;}
     }
 public:
+    // Reserve an owner before a startup-only exclusive seed operation. The
+    // offline fixture path must not create a runtime database during that gap.
+    bool Reserve(){
+        RequireOutsideRepository();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(state_==State::Active)return false;
+        state_=State::Closed;return true;
+    }
     bool Start(const std::filesystem::path& path){
         RequireOutsideRepository();
         std::lock_guard<std::mutex> lock(mutex_);

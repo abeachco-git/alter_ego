@@ -199,12 +199,12 @@ void Initialize(const std::string& root,bool publicReset){
     }catch(const std::exception& e){Finish(dir,std::string("Public seed unavailable: ")+e.what()+". Normal retrieval available.");}
     catch(...){Finish(dir,"Public seed unavailable; normal retrieval available.");}
 }
-void InitializeWiki(const std::string& root,const WikiEvents::Snapshot* embedded){
+void InitializeWiki(const std::string& root,const WikiEvents::Snapshot* embedded,bool automatic){
     const auto dir=fs::u8path(root);
     Publish(true,"Checking Wiki seed...",Pending(dir));
     const auto cancel=Cancellation();
     try{
-        const auto result=WikiSeed::InitializeWithDownload(dir,embedded,preferences.automatic,
+        const auto result=WikiSeed::InitializeWithDownload(dir,embedded,automatic,
             [&]{Acquire(dir,false,cancel,true);},cancel);
         if(result==InstallResult::Installed)Finish(dir,"Wiki seed imported.");
         else if(result==InstallResult::Rejected)Finish(dir,"Wiki seed rejected; existing cache and fallbacks retained.");
