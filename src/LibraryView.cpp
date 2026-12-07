@@ -3830,11 +3830,12 @@ static void LoadoutCreationMenu(){
     }
     if(MenuAction("Paste",MenuIcon::Paste,ready,"Finish the current Library editor first."))PastePortableLoadout();
 }
-static void RenderBuildLibrary(uint64_t visit) {
-    const auto& builds = AlterEgo::GW2API::GetSavedBuilds();
+static void RenderBuildLibrary(uint64_t visit,const std::vector<SavedBuild>& builds,BrowseState& browse,bool early=false,bool referenceFailed=false) {
+    const auto persistSession=[&]{if(!early)SaveSession();};
+    const auto persistSettings=[&]{if(!early)SaveSettings();};
 
     // Left panel: build list, Right panel: preview
-    const AlterEgo::UI::SplitPanel split(Browse().loadoutWidth,220.f);
+    const AlterEgo::UI::SplitPanel split(browse.loadoutWidth,220.f);
 
     // Defer drag operations until neither pane holds a reference to a build.
     std::string pendingGroup, pendingGroupTarget;
@@ -3843,33 +3844,33 @@ static void RenderBuildLibrary(uint64_t visit) {
     bool selectedMatches=false;
     AlterEgo::UI::BeginAnchoredListPane("LibList", ImVec2(split.left, 0));
     {
-        AlterEgo::UI::SearchToolbar("loadouts", "Search loadouts...", Browse().search,
+        AlterEgo::UI::SearchToolbar("loadouts", "Search loadouts...", browse.search,
             [&] {
                 AlterEgo::UI::FilterChips chips;
-                for(const auto& mode:Browse().modes)
-                    chips.push_back({"mode:"+mode,mode,[mode]{Browse().modes.erase(mode);SaveSession();}});
+                for(const auto& mode:browse.modes)
+                    chips.push_back({"mode:"+mode,mode,[&,mode]{browse.modes.erase(mode);persistSession();}});
                 return chips;
             },
             [&] {
                 std::vector<std::pair<std::string,std::string>> options;
                 for(const auto& mode:AlterEgo::LibraryFilter::Modes())options.emplace_back(mode,mode);
-                if(AlterEgo::UI::MultiFilterChoice("Game mode",Browse().modes,options))SaveSession();
+                if(AlterEgo::UI::MultiFilterChoice("Game mode",browse.modes,options))persistSession();
             },
-            [&] {Browse().modes.clear();SaveSession();});
+            [&] {browse.modes.clear();persistSession();});
         ImGui::Separator();
         AlterEgo::UI::BeginAnchoredListResults();
 
         if (builds.empty()) {
             ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
-                "No saved Loadouts.\nUse Library > New or\nImport from Link / URL\nto add one.");
+                early?"No saved Loadouts.":"No saved Loadouts.\nUse Library > New or\nImport from Link / URL\nto add one.");
         }
         // Cache group membership only; all existing row/heading hit targets
         // and deferred reorder operations are still submitted exactly as before.
-        auto searchWords=AlterEgo::Search::Words(Browse().search);
+        auto searchWords=AlterEgo::Search::Words(browse.search);
         const auto matchesSearch=[&](const auto& b){
             if(searchWords.empty())return true;
             std::vector<std::string> fields{b.name,b.profession};
-            for(const auto& specialization:b.specializations){
+            if(!early)for(const auto& specialization:b.specializations){
                 const auto info=AlterEgo::GW2API::GetSpecInfo(specialization.spec_id);
                 if(info)fields.push_back(info->name);
             }
@@ -3877,29 +3878,29 @@ static void RenderBuildLibrary(uint64_t visit) {
         };
         // Explicit open/create/duplicate reveals the selected record, but
         // Back/Forward restores the captured scroll and filters instead.
-        const auto revealId=Browse().revealId;
-        if(!revealId.empty()&&revealId==Browse().selectedId){
+        const auto revealId=browse.revealId;
+        if(!revealId.empty()&&revealId==browse.selectedId){
             const auto index=AlterEgo::RecordSelection::ById(builds,revealId);
             if(index>=0){
                 const auto& target=builds[index];
-                bool changed=AlterEgo::GroupBrowse::Reveal(Browse().collapsedProfessions,target.profession,true);
-                if(!GameModeMatchesFilter(target,Browse().modes)){Browse().modes.clear();changed=true;}
-                if(!matchesSearch(target)){Browse().search[0]='\0';searchWords.clear();}
-                if(changed)SaveSession();
+                bool changed=AlterEgo::GroupBrowse::Reveal(browse.collapsedProfessions,target.profession,true);
+                if(!GameModeMatchesFilter(target,browse.modes)){browse.modes.clear();changed=true;}
+                if(!matchesSearch(target)){browse.search[0]='\0';searchWords.clear();}
+                if(changed)persistSession();
             }
         }
         const bool searching=!searchWords.empty();
-        using Key=std::tuple<uint64_t,uint64_t,uint64_t,std::vector<std::string>,std::set<std::string>>;
+        using Key=std::tuple<bool,uint64_t,uint64_t,uint64_t,std::vector<std::string>,std::set<std::string>>;
         static AlterEgo::ComponentBrowse::Preparation<Key,AlterEgo::ComponentBrowse::LoadoutRows> preparation;
-        const Key key{visit,AlterEgo::GW2API::GetBuildLibraryRevision(),
-            searching?AlterEgo::GW2API::GetSpecializationNameRevision():0,searchWords,Browse().modes};
+        const Key key{early,visit,AlterEgo::GW2API::GetBuildLibraryRevision(),
+            !early&&searching?AlterEgo::GW2API::GetSpecializationNameRevision():0,searchWords,browse.modes};
         preparation.Update(key,[&]{
             return AlterEgo::ComponentBrowse::PrepareLoadouts(builds,
-                [&](const auto& b){return GameModeMatchesFilter(b,Browse().modes);},matchesSearch);
+                [&](const auto& b){return GameModeMatchesFilter(b,browse.modes);},matchesSearch);
         });
         const auto& prepared=preparation.Get();
         const auto& groups=prepared.groups;
-        selectedMatches=prepared.visibleIds.count(Browse().selectedId)!=0;
+        selectedMatches=prepared.visibleIds.count(browse.selectedId)!=0;
 
         bool anyGroupDrawn = false;
         for (const auto& group : groups) {
@@ -3908,20 +3909,20 @@ static void RenderBuildLibrary(uint64_t visit) {
             ImGui::PushID(profession.c_str());
             if (anyGroupDrawn) ImGui::Spacing();
             anyGroupDrawn = true;
-            const bool expanded = AlterEgo::GroupBrowse::Expanded(Browse().collapsedProfessions,profession,true,searching);
+            const bool expanded = AlterEgo::GroupBrowse::Expanded(browse.collapsedProfessions,profession,true,searching);
 
             // No sidebar font override: same heading scale, disclosure chevron,
             // and vertical metrics as Vault and Clears.
             if (AlterEgo::CompletionTheme::CenteredSectionToggle(
-                    expanded, profession.c_str()) && AlterEgo::GroupBrowse::Toggle(Browse().collapsedProfessions,profession,searching)) SaveSession();
+                    expanded, profession.c_str()) && AlterEgo::GroupBrowse::Toggle(browse.collapsedProfessions,profession,searching)) persistSession();
             const std::string displayName =
                 profession == "Necromancer" ? "Necro" : profession;
             const std::string count = std::to_string(group.visible.size());
-            const uint32_t iconId = GetProfessionIconId(profession);
-            const char* iconUrl = GetProfessionIconUrl(profession);
-            if (iconId && !iconUrl)
+            const uint32_t iconId = early?0:GetProfessionIconId(profession);
+            const char* iconUrl = early?nullptr:GetProfessionIconUrl(profession);
+            if (!early&&iconId && !iconUrl)
                 AlterEgo::GW2API::FetchProfessionInfoAsync(profession);
-            Texture_t* tex = AlterEgo::IconManager::GetOrRequestIcon(iconId,iconUrl?iconUrl:"",true);
+            Texture_t* tex = early?nullptr:AlterEgo::IconManager::GetOrRequestIcon(iconId,iconUrl?iconUrl:"",true);
             AlterEgo::CompletionTheme::SectionHeading(displayName.c_str(), nullptr,
                 count.c_str(), AlterEgo::CompletionTheme::kAvailableText,
                 tex && tex->Resource ? tex->Resource : nullptr, 18.0f);
@@ -3930,24 +3931,24 @@ static void RenderBuildLibrary(uint64_t visit) {
             // title draggable while leaving the disclosure chevron fully clickable.
             const auto heading=AlterEgo::CompletionTheme::BeginHeadingTarget("##moveProfession");
             const auto headerMin=heading.min,headerMax=heading.max;
-            if (ImGui::IsItemHovered())
+            if (!early&&ImGui::IsItemHovered())
                 ImGui::SetTooltip("Drag to reorder %s and all its builds. Right-click to create a build.",
                     profession.c_str());
-            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##profession_actions")) {
+            if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##profession_actions")) {
                 if (AlterEgo::UI::MenuAction("New",AlterEgo::UI::MenuIcon::New,!OtherLibraryEditorOpen(),"Finish the current Library editor first.")) g_NewBuildProfessionPending = profession;
                 ImGui::Separator();
                 AlterEgo::UI::ExpansionActions(false,!searching,[&](bool open){
-                    if(AlterEgo::GroupBrowse::SetExpanded(Browse().collapsedProfessions,profession,true,open))SaveSession();
+                    if(AlterEgo::GroupBrowse::SetExpanded(browse.collapsedProfessions,profession,true,open))persistSession();
                 });
                 ImGui::EndPopup();
             }
-            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
+            if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
                 ImGui::SetDragDropPayload("AE_BUILD_GROUP",
                     profession.c_str(), profession.size()+1);
                 ImGui::Text("Move %s (%d builds)", profession.c_str(), group.total);
                 ImGui::EndDragDropSource();
             }
-            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropTarget()) {
+            if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropTarget()) {
                 const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                     "AE_BUILD_GROUP", ImGuiDragDropFlags_AcceptBeforeDelivery |
                                       ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
@@ -3975,7 +3976,7 @@ static void RenderBuildLibrary(uint64_t visit) {
             for (const int i : group.visible) {
                 const auto& b = builds[i];
             ImGui::PushID(b.id.c_str());
-            bool selected=(Browse().selectedId==b.id);
+            bool selected=(browse.selectedId==b.id);
             ImVec4 bProfColor = GetProfessionColor(b.profession);
 
             // ===== Compact row card =====
@@ -3985,7 +3986,7 @@ static void RenderBuildLibrary(uint64_t visit) {
             ImVec2 cmax(cmin.x + availW, cmin.y + rowH);
 
             ImGui::InvisibleButton("##buildrow", ImVec2(availW, rowH));
-            if(selected&&AlterEgo::GroupBrowse::ConsumeReveal(Browse().revealId,b.id))ImGui::SetScrollHereY(.5f);
+            if(selected&&AlterEgo::GroupBrowse::ConsumeReveal(browse.revealId,b.id))ImGui::SetScrollHereY(.5f);
             bool hovered = ImGui::IsItemHovered();
             bool clicked = ImGui::IsItemClicked()||ImGui::IsItemClicked(ImGuiMouseButton_Right);
 
@@ -4010,11 +4011,11 @@ static void RenderBuildLibrary(uint64_t visit) {
                               ImVec2(cmin.x + 2, cmax.y - 2), accentCol);
 
             // Same qualified saved identity as header and Compare.
-            const auto eliteSpec=SavedBuildIdentityElite(b);
+            const auto eliteSpec=early?std::shared_ptr<const SpecializationInfo>{}:SavedBuildIdentityElite(b);
             const uint32_t eliteSpecId=eliteSpec?eliteSpec->id:0;
             // If we have a spec id but no info yet, kick off a fetch so we can
             // tell whether it's elite next frame.
-            {
+            if(!early){
                 std::vector<uint32_t> toFetch;
                 for (int s = 0; s < 3; s++) {
                     uint32_t sid = b.specializations[s].spec_id;
@@ -4033,7 +4034,7 @@ static void RenderBuildLibrary(uint64_t visit) {
                 uint32_t specIconId = 2000000u + eliteSpecId;
                 iconTex = AlterEgo::IconManager::GetOrRequestIcon(specIconId,eliteSpec?eliteSpec->profession_icon_big_url:"",true);
             }
-            if (!iconTex || !iconTex->Resource) {
+            if (!early&&(!iconTex || !iconTex->Resource)) {
                 uint32_t profIconId = GetProfessionBigIconId(b.profession);
                 const auto prof = AlterEgo::GW2API::GetProfessionInfo(b.profession);
                 iconTex = AlterEgo::IconManager::GetOrRequestIcon(profIconId,prof?prof->icon_big_url:"",true);
@@ -4128,11 +4129,12 @@ static void RenderBuildLibrary(uint64_t visit) {
                 }
             }
 
-            if (clicked && !AlterEgo::LibraryRuntime::Draft().mode) {
-                MarkNavigation();Browse().selectedId=b.id;selectedMatches=true;
-                Browse().detailsFetched = false;
+            if (clicked && (early||!AlterEgo::LibraryRuntime::Draft().mode)) {
+                if(!early)MarkNavigation();
+                browse.selectedId=b.id;selectedMatches=true;
+                browse.detailsFetched = false;
             }
-            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##build_actions")) {
+            if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginPopupContextItem("##build_actions")) {
                 using namespace AlterEgo::UI;
                 LoadoutCreationMenu();ImGui::Separator();
                 if(MenuAction("Edit",MenuIcon::Edit))ExecuteSavedLoadoutAction(SavedLoadoutAction::Edit,b);
@@ -4148,12 +4150,12 @@ static void RenderBuildLibrary(uint64_t visit) {
 
             // Drag an item within its own profession only. A completed drop
             // is applied after the preview pane finishes drawing.
-            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
+            if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
                 ImGui::SetDragDropPayload("AE_BUILD_ITEM", b.id.c_str(), b.id.size() + 1);
                 ImGui::Text("%s", b.name.c_str());
                 ImGui::EndDragDropSource();
             }
-            if (!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropTarget()) {
+            if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && ImGui::BeginDragDropTarget()) {
                 const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                     "AE_BUILD_ITEM", ImGuiDragDropFlags_AcceptBeforeDelivery |
                                      ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
@@ -4182,15 +4184,15 @@ static void RenderBuildLibrary(uint64_t visit) {
             } // within the profession
             ImGui::PopID();
         } // profession groups
-        if(Browse().revealId==revealId)Browse().revealId.clear();
-        if (!AlterEgo::LibraryRuntime::Draft().mode&&ImGui::BeginPopupContextWindow("##loadout_empty_actions",
+        if(browse.revealId==revealId)browse.revealId.clear();
+        if (!early&&!AlterEgo::LibraryRuntime::Draft().mode&&ImGui::BeginPopupContextWindow("##loadout_empty_actions",
                 ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
             LoadoutCreationMenu();ImGui::Separator();
             AlterEgo::UI::ExpansionActions(true,!searching,[&](bool open){
                 bool changed=false;
                 for(const auto& group:groups)if(!group.visible.empty())
-                    changed=AlterEgo::GroupBrowse::SetExpanded(Browse().collapsedProfessions,group.profession,true,open)||changed;
-                if(changed)SaveSession();
+                    changed=AlterEgo::GroupBrowse::SetExpanded(browse.collapsedProfessions,group.profession,true,open)||changed;
+                if(changed)persistSession();
             });
             ImGui::EndPopup();
         }
@@ -4199,19 +4201,34 @@ static void RenderBuildLibrary(uint64_t visit) {
     ImGui::EndChild(); // results
     ImGui::EndChild(); // anchored pane
 
-    if(split.Divider("##liblist_splitter",Browse().loadoutWidth))SaveSettings();
+    if(split.Divider("##liblist_splitter",browse.loadoutWidth))persistSettings();
 
     // Right panel: preview
     AlterEgo::UI::BeginChild("LibDetail", ImVec2(0, 0), true);
-    const int selectedIndex=AlterEgo::RecordSelection::ById(builds,Browse().selectedId);
+    const int selectedIndex=AlterEgo::RecordSelection::ById(builds,browse.selectedId);
+    if(early){
+        // The exact saved record is qualified; reference labels, previews and
+        // editing remain unavailable until the normal publication boundary.
+        if(selectedIndex>=0){
+            const auto& build=builds[selectedIndex];
+            ImGui::TextUnformatted(build.name.c_str());
+            ImGui::TextColored(GetProfessionColor(build.profession),"%s",build.profession.c_str());
+            ImGui::TextUnformatted(GameModeLabel(build.game_mode));
+            if(!build.notes.empty())ImGui::TextWrapped("%s",build.notes.c_str());
+        }else ImGui::TextDisabled("Select a Loadout from the list.");
+        ImGui::Separator();
+        if(referenceFailed)ImGui::TextWrapped("Reference initialization unavailable; saved Loadouts remain accessible.");
+        else RenderSpinner("Initializing: loadout reference details and editing");
+        ImGui::EndChild();return;
+    }
     if(selectedIndex>=0){
         const auto& build=builds[selectedIndex];
 
         // A change of record identity invalidates the existing detail demand.
         static std::string detailsForId;
-        if(detailsForId!=build.id){detailsForId=build.id;Browse().detailsFetched=false;}
+        if(detailsForId!=build.id){detailsForId=build.id;browse.detailsFetched=false;}
         // Fetch details on-demand
-        if (!Browse().detailsFetched) {
+        if (!browse.detailsFetched) {
             DemandBuildReferenceMetadata(build);
             // Ensure palette data for this profession
             if (!AlterEgo::GW2API::HasPaletteData(build.profession)) {
@@ -4233,7 +4250,7 @@ static void RenderBuildLibrary(uint64_t visit) {
                 if (!gearItemIds.empty())
                     AlterEgo::GW2API::FetchItemDetailsAsync(gearItemIds);
             }
-            Browse().detailsFetched = true;
+            browse.detailsFetched = true;
         }
 
         // Inline rename + notes editing
@@ -4246,7 +4263,7 @@ static void RenderBuildLibrary(uint64_t visit) {
         }
         // Keep the editor draft in sync with the selected build, but never re-seed
         // while actively editing (that would clobber unsaved changes).
-        if (!AlterEgo::LibraryRuntime::Draft().mode && AlterEgo::LibraryRuntime::Draft().draftId != build.id) { AlterEgo::LibraryRuntime::Draft().draft = build; AlterEgo::LibraryRuntime::Draft().draftId = build.id; }
+        if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && AlterEgo::LibraryRuntime::Draft().draftId != build.id) { AlterEgo::LibraryRuntime::Draft().draft = build; AlterEgo::LibraryRuntime::Draft().draftId = build.id; }
 
         // Build identity and actions never scroll away. Only the detail
         // section below has a scroll bar.
@@ -4272,13 +4289,13 @@ static void RenderBuildLibrary(uint64_t visit) {
                 ImGui::EndPopup();
             }
         }
-        if (!AlterEgo::LibraryRuntime::Draft().mode && !build.import_warning.empty()) {
+        if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && !build.import_warning.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.76f, 0.38f, 1.0f));
             ImGui::TextWrapped("Import needs review: %s", build.import_warning.c_str());
             ImGui::PopStyleColor();
         }
         ImGui::Separator();
-        if (!AlterEgo::LibraryRuntime::Draft().mode && !build.source_url.empty()) {
+        if (!early&&!AlterEgo::LibraryRuntime::Draft().mode && !build.source_url.empty()) {
             // Fixed-width adjacent actions. Only the URL consumes flexible
             // space; if the pair cannot physically fit beside it, move the
             // entire pair down together rather than resizing either button.
@@ -4365,7 +4382,7 @@ static void RenderBuildLibrary(uint64_t visit) {
             AlterEgo::LibraryRuntime::Draft().discardNewBuildId.clear();
         }
     } else {
-        Browse().selectedId.clear();
+        browse.selectedId.clear();
         ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Select a Loadout from the list.");
     }
     ImGui::EndChild();
@@ -4379,7 +4396,7 @@ static void RenderBuildLibrary(uint64_t visit) {
         const auto action=AlterEgo::UI::ConfirmCancel("loadout_delete",valid,"Delete","Library changed; review again.",g_LibDeleteError.c_str());
         if(action==AlterEgo::UI::EditAction::Save){
             if(AlterEgo::GW2API::RemoveSavedBuild(target.id,target.revision)){
-                if(Browse().selectedId==target.id)Browse().selectedId.clear();
+                if(browse.selectedId==target.id)browse.selectedId.clear();
                 g_LibDeleteTarget={};ImGui::CloseCurrentPopup();
             }else g_LibDeleteError="Could not delete the selected Loadout. Original data retained.";
         }else if(action==AlterEgo::UI::EditAction::Cancel||AlterEgo::UI::EditorEscape()){
@@ -4399,7 +4416,7 @@ static void RenderBuildLibrary(uint64_t visit) {
             AlterEgo::LibraryRuntime::Draft().buildId = updated[idx].id;
             EnterBuildEditMode(updated[idx]);
             AlterEgo::LibraryRuntime::Draft().isNewBuild = true;
-            Browse().detailsFetched = false;
+            browse.detailsFetched = false;
             AlterEgo::GW2API::FetchProfessionInfoAsync(profession);
             AlterEgo::GW2API::FetchProfessionPaletteAsync(profession);
         }
@@ -4411,9 +4428,25 @@ static void RenderBuildLibrary(uint64_t visit) {
                 pendingGroup, pendingGroupTarget, pendingGroupAfter)
             : AlterEgo::GW2API::ReorderSavedBuildInGroup(
                 pendingItemId, pendingItemTarget, pendingItemAfter);
-        if(moved)SaveSession();
+        if(moved)persistSession();
     }
     ProcessComponentUICommand();
+}
+
+// Do not duplicate the native component graph, equipment, skills or raw
+// protocol evidence just to render the existing list before reference repair.
+// This projection is never used for editing or persistence.
+std::vector<SavedBuild> CaptureStartupLoadouts(const std::vector<SavedBuild>& builds){
+    std::vector<SavedBuild> result;result.reserve(builds.size());
+    for(const auto& build:builds){
+        SavedBuild row;row.id=build.id;row.name=build.name;row.profession=build.profession;
+        row.game_mode=build.game_mode;row.game_modes=build.game_modes;row.notes=build.notes;
+        result.push_back(std::move(row));
+    }
+    return result;
+}
+void RenderStartupLoadouts(const std::vector<SavedBuild>& builds,BrowseState& browse,bool referenceFailed){
+    RenderBuildLibrary(0,builds,browse,true,referenceFailed);
 }
 
 // Share relay progress/result popups must render regardless of the selected
@@ -4589,7 +4622,7 @@ void RenderLibraryCollection(uint64_t parentVisit){
     // Fashion reads its current saved model during rendering; the composable
     // collections share a derived graph, renewed on entry from the local owner.
     if(entered&&collection!=1)ComponentUISnapshot(true);
-    if (Browse().collection == 0) RenderBuildLibrary(collectionVisit.Generation());
+    if (Browse().collection == 0) RenderBuildLibrary(collectionVisit.Generation(),GW2API::GetSavedBuilds(),Browse());
     else if (Browse().collection == 1) FashionController().RenderFashionLibrary(collectionVisit.Generation());
     else if(Browse().collection==2) { RenderComponentLibrary(); ProcessComponentUICommand(); }
     else { RenderEquipmentSetLibrary(); ProcessComponentUICommand(); }

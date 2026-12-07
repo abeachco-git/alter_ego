@@ -11,7 +11,7 @@ enum class ShortcutPhase { Pending, Prepared, Activating, Active, Failed, Cancel
 struct ShortcutPreferences {bool main=true,inventory=true;};
 // Startup admission is distinct from freshness and dataset coverage. Partial
 // means safe to enter with the owning runtime's existing unknown states.
-enum class Domain { Core, Achievements, Wiki, Skinventory, Count };
+enum class Domain { Shell, Library, Core, Achievements, Wiki, Skinventory, Count };
 enum class Readiness { NotStarted, Initializing, Ready, Partial, Unavailable, Cancelled };
 inline bool Usable(Readiness value) noexcept {return value==Readiness::Ready||value==Readiness::Partial;}
 inline bool Pending(Readiness value) noexcept {return value==Readiness::NotStarted||value==Readiness::Initializing;}
@@ -59,14 +59,14 @@ public:
     // The single preparation writer selects at stage boundaries, preserving
     // the default order when no optional feature is currently demanded.
     void RequestOptional(Domain domain) noexcept {
-        if(domain==Domain::Core)domain=Domain::Count;
+        if(domain!=Domain::Achievements&&domain!=Domain::Wiki&&domain!=Domain::Skinventory)domain=Domain::Count;
         optionalDemand_.store(domain,std::memory_order_release);
     }
     Domain NextOptional() const noexcept {
         const auto pending=[&](Domain domain){return State(domain)==Readiness::Initializing;};
         const auto demand=optionalDemand_.load(std::memory_order_acquire);
         if(demand==Domain::Skinventory&&pending(Domain::Wiki))return Domain::Wiki;
-        if(demand!=Domain::Count&&demand!=Domain::Core&&pending(demand))return demand;
+        if(demand!=Domain::Count&&pending(demand))return demand;
         for(auto domain:{Domain::Achievements,Domain::Wiki,Domain::Skinventory})if(pending(domain))return domain;
         return Domain::Count;
     }

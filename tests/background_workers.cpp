@@ -120,6 +120,10 @@ int case_background_workers(int, char**) {
         assert(startup.Begin(Startup::Domain::Achievements));
         assert(startup.Begin(Startup::Domain::Skinventory));
         assert(startup.Begin(Startup::Domain::Wiki));
+        assert(startup.Begin(Startup::Domain::Shell));
+        assert(startup.Begin(Startup::Domain::Library));
+        assert(startup.Publish(Startup::Domain::Shell,Startup::Readiness::Ready));
+        assert(startup.Publish(Startup::Domain::Library,Startup::Readiness::Ready));
         assert(startup.NextOptional()==Startup::Domain::Achievements);
         startup.Enter(Startup::Step::ArenaNet);
         arenaEntered.set_value();
@@ -147,6 +151,7 @@ int case_background_workers(int, char**) {
     TestSupport::WaitReady(arenaEntered.get_future());
     assert(startup.CurrentStep()==Startup::Step::ArenaNet&&!startup.Ready());
     assert(!startup.Available(Startup::Domain::Core));
+    assert(startup.Available(Startup::Domain::Shell)&&startup.Available(Startup::Domain::Library));
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Prepared);
     assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&prefs.inventory);++shortcutActivations;}));
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Active&&!startup.Ready());

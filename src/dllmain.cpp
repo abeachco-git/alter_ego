@@ -454,7 +454,15 @@ static AlterEgo::Startup::Coordinator g_Startup;
 static std::chrono::steady_clock::time_point g_StartupOrigin;
 static bool g_StartupSettingsQualified=false; // published by global readiness
 static std::string g_StartupLibraryAlert;
-static bool g_StartupInventoryPresented=false; // host/render owner only
+// Worker publishes the saved shell intent and immutable Library snapshot;
+// early browsing is host-owned, separate from the still-restoring core UI.
+static int g_StartupSavedPage=0;
+static std::optional<int> g_StartupPageIntent;
+static bool g_StartupShellPresented=false,g_StartupLibraryVisited=false,g_StartupInventoryFocus=false;
+static bool g_StartupLibraryPreferencesQualified=false;
+static std::string g_StartupInitialLibrarySelection;
+static AlterEgo::LibraryView::BrowseState g_StartupLibraryBrowse;
+static std::shared_ptr<const std::vector<AlterEgo::SavedBuild>> g_StartupLoadouts;
 
 // UI State
 static AlterEgo::CharacterIdentity::Selection g_SelectedCharacter;
@@ -1292,11 +1300,33 @@ bool SaveSession() {
     return SavePreferenceFile(path,j);
 }
 
-static void LoadSession() {
-    const std::string path = "session.json";
+static void ApplyLibrarySession(const nlohmann::json& j,AlterEgo::LibraryView::BrowseState& browse){
+        if(j.contains("lib_selected_id"))browse.selectedId=j["lib_selected_id"].get<std::string>();
+        if(j.contains("lib_filter_modes")&&j["lib_filter_modes"].is_array()) {
+            browse.modes.clear();
+            for(const auto& value:j["lib_filter_modes"])if(value.is_string())browse.modes.insert(value.get<std::string>());
+            AlterEgo::LibraryFilter::Validate(browse.modes);
+        } else if(j.contains("lib_filter")&&j["lib_filter"].is_number_integer())
+            browse.modes=AlterEgo::LibraryFilter::Legacy(j["lib_filter"].get<int>());
+        if (j.contains("lib_collapsed_professions") &&
+            j["lib_collapsed_professions"].is_array()) {
+            browse.collapsedProfessions.clear();
+            for (const auto& prof : j["lib_collapsed_professions"])
+                if (prof.is_string())
+                    browse.collapsedProfessions.insert(prof.get<std::string>());
+        }
+        if(j.contains("component_collapsed_kinds")&&j["component_collapsed_kinds"].is_array()&&j["component_collapsed_kinds"].size()<=32){
+            browse.collapsedKinds.clear();
+            for(const auto& kind:j["component_collapsed_kinds"])if(kind.is_string()&&kind.get<std::string>().size()<=64)browse.collapsedKinds.insert(kind.get<std::string>());
+        }
+        browse.detailOverrides.clear();
+        if(j.contains("lib_detail_section_overrides")&&j["lib_detail_section_overrides"].is_array()){
+            for(const auto& key:j["lib_detail_section_overrides"])
+                if(key.is_string()&&(key=="components"||key=="loadout"))browse.detailOverrides.insert(key.get<std::string>());
+        }
+}
+static void ApplySession(const nlohmann::json& j){
     try {
-        auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),path);if(!doc)return;
-        auto j=std::move(*doc);
 
         // g_WindowVisible intentionally not restored — always start closed
         if (j.contains("main_tab")) {
@@ -1316,29 +1346,7 @@ static void LoadSession() {
         if (j.contains("equip_tab")) g_CharacterDetail.equipmentTab = j["equip_tab"].get<int>();
         if (j.contains("build_tab")) g_CharacterDetail.buildTab = j["build_tab"].get<int>();
 
-        if(j.contains("lib_selected_id"))Browse().selectedId=j["lib_selected_id"].get<std::string>();
-        if(j.contains("lib_filter_modes")&&j["lib_filter_modes"].is_array()) {
-            Browse().modes.clear();
-            for(const auto& value:j["lib_filter_modes"])if(value.is_string())Browse().modes.insert(value.get<std::string>());
-            AlterEgo::LibraryFilter::Validate(Browse().modes);
-        } else if(j.contains("lib_filter")&&j["lib_filter"].is_number_integer())
-            Browse().modes=AlterEgo::LibraryFilter::Legacy(j["lib_filter"].get<int>());
-        if (j.contains("lib_collapsed_professions") &&
-            j["lib_collapsed_professions"].is_array()) {
-            Browse().collapsedProfessions.clear();
-            for (const auto& prof : j["lib_collapsed_professions"])
-                if (prof.is_string())
-                    Browse().collapsedProfessions.insert(prof.get<std::string>());
-        }
-        if(j.contains("component_collapsed_kinds")&&j["component_collapsed_kinds"].is_array()&&j["component_collapsed_kinds"].size()<=32){
-            Browse().collapsedKinds.clear();
-            for(const auto& kind:j["component_collapsed_kinds"])if(kind.is_string()&&kind.get<std::string>().size()<=64)Browse().collapsedKinds.insert(kind.get<std::string>());
-        }
-        Browse().detailOverrides.clear();
-        if(j.contains("lib_detail_section_overrides")&&j["lib_detail_section_overrides"].is_array()){
-            for(const auto& key:j["lib_detail_section_overrides"])
-                if(key.is_string()&&(key=="components"||key=="loadout"))Browse().detailOverrides.insert(key.get<std::string>());
-        }
+        ApplyLibrarySession(j,Browse());
         if (j.contains("compare_saved_id"))
             g_CompareView.savedId = j["compare_saved_id"].get<std::string>();
         g_CompareView.selection={};g_CompareView.previousSelection={};
@@ -1374,6 +1382,9 @@ static void LoadSession() {
             }catch(...){}
         }
     } catch (...) {}
+}
+static void LoadSession(){
+    try{if(auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),"session.json"))ApplySession(*doc);}catch(...){}
 }
 
 
@@ -2793,12 +2804,14 @@ static void StartupStep(AlterEgo::Startup::Step step,Work work){
 }
 static void PrepareStartup(){
     using AlterEgo::Startup::Domain;using AlterEgo::Startup::Readiness;
+    g_Startup.Begin(Domain::Shell);
+    g_Startup.Begin(Domain::Library);
     g_Startup.Begin(Domain::Core);
     g_Startup.Begin(Domain::Wiki);
     bool charactersRestored=false,libraryRestored=false,marketRestored=false;
     const auto maintenanceRoot=AlterEgo::GW2API::GetDataDirectory();
-    std::optional<nlohmann::json> startupSettings;
-    bool settingsRead=false;
+    std::optional<nlohmann::json> startupSettings,startupSession;
+    bool settingsRead=false,sessionRead=false;
     AlterEgo::Startup::ShortcutPreferences startupShortcuts;
     // No host/UI fields are written here. The same qualified document is
     // applied to the remaining preferences at their original safe boundary.
@@ -2820,6 +2833,38 @@ static void PrepareStartup(){
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::ShortcutPreferences,readStartupSettings);
+    // Read the session once. The core applies the same document later, while
+    // the shell owns only a separate early browsing/navigation projection.
+    try{
+        startupSession=AlterEgo::Settings::Load(maintenanceRoot,"session.json");sessionRead=true;
+        if(startupSession){
+            g_StartupSavedPage=std::clamp(startupSession->value("main_tab",0),0,8);
+            ApplyLibrarySession(*startupSession,g_StartupLibraryBrowse);
+        }
+        if(startupSettings&&startupSettings->contains("lib_list_width")&&startupSettings->at("lib_list_width").is_number())
+            g_StartupLibraryBrowse.loadoutWidth=startupSettings->at("lib_list_width").get<float>();
+    }catch(...){sessionRead=false;}
+    g_StartupLibraryPreferencesQualified=settingsRead&&sessionRead;
+    g_StartupInitialLibrarySelection=g_StartupLibraryBrowse.selectedId;
+    AlterEgo::Background::Checkpoint();
+    g_Startup.Publish(Domain::Shell,g_StartupLibraryPreferencesQualified?Readiness::Ready:Readiness::Partial);
+    const auto logMilestone=[](const char* label){
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
+        if(APIDefs){const auto message=std::string("Startup milestone: ")+label+" ("+std::to_string(elapsed)+" ms since addon load)";APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());}
+    };
+    logMilestone(g_StartupLibraryPreferencesQualified?"shell ready":"shell partially ready");
+    // Library migration/restoration is independent of ArenaNet definitions.
+    // The immutable copy deliberately survives later startup name repair.
+    StartupStep(AlterEgo::Startup::Step::CharacterLibrary,[&]{
+        StartupTimed("Library restoration",[&]{libraryRestored=AlterEgo::GW2API::LoadBuildLibrary(&g_StartupLibraryAlert);});
+        if(libraryRestored){
+            try{g_StartupLoadouts=std::make_shared<const std::vector<AlterEgo::SavedBuild>>(
+                AlterEgo::LibraryView::CaptureStartupLoadouts(AlterEgo::GW2API::GetSavedBuilds()));}
+            catch(...){g_StartupLoadouts.reset();}
+        }
+    });
+    g_Startup.Publish(Domain::Library,g_StartupLoadouts?Readiness::Ready:Readiness::Unavailable);
+    logMilestone(g_StartupLoadouts?"saved Library ready":"saved Library unavailable");
     StartupStep(AlterEgo::Startup::Step::Artwork,[&]{
         // Migrate local artwork observations before seed adoption can replace public data.
         if(!AlterEgo::ArtworkIndex::Start(std::filesystem::u8path(maintenanceRoot)))
@@ -2853,7 +2898,6 @@ static void PrepareStartup(){
     StartupStep(AlterEgo::Startup::Step::CharacterLibrary,[&]{
         // Load cached character data and build library from disk
         StartupTimed("Character restoration",[&]{charactersRestored=AlterEgo::GW2API::LoadCharacterData();});
-        StartupTimed("Library restoration",[&]{libraryRestored=AlterEgo::GW2API::LoadBuildLibrary(&g_StartupLibraryAlert);});
         StartupTimed("Fashion account restoration",[&]{g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());});
     });
     StartupStep(AlterEgo::Startup::Step::PublicReferences,[&]{
@@ -2892,7 +2936,8 @@ static void PrepareStartup(){
         }
         ImportPortableRegistryPreferences();
         AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
-        LoadSession();
+        if(sessionRead){if(startupSession)ApplySession(*startupSession);}else LoadSession();
+        startupSession.reset();
         ReloadClearUiSettings();
     });
     // Restore all mutable account/session/host-owned state before publishing
@@ -2999,6 +3044,25 @@ static bool StartupUiReady(){
     using namespace AlterEgo;
     ActivateStartupShortcuts();
     g_Startup.ActivateCore(Background::Workers(),[]{
+        // Only the host merges early navigation after core's release boundary.
+        if(g_StartupLibraryVisited){
+            const bool selected=g_StartupLibraryBrowse.selectedId!=g_StartupInitialLibrarySelection;
+            if(selected)Browse().selectedId=std::move(g_StartupLibraryBrowse.selectedId);
+            if(g_StartupLibraryPreferencesQualified){
+                Browse().modes=std::move(g_StartupLibraryBrowse.modes);
+                Browse().collapsedProfessions=std::move(g_StartupLibraryBrowse.collapsedProfessions);
+                Browse().loadoutWidth=g_StartupLibraryBrowse.loadoutWidth;
+            }
+            snprintf(Browse().search,sizeof(Browse().search),"%s",g_StartupLibraryBrowse.search);
+            Browse().detailsFetched=false;
+            if(selected&&g_StartupPageIntent.value_or(g_StartupSavedPage)==1)Browse().collection=0;
+        }
+        if(g_StartupPageIntent){
+            const int page=*g_StartupPageIntent;
+            g_NavigationView.pageRequest=page;g_SwitchToLibrary=false;
+            if(page==7&&g_StartupInventoryFocus&&g_WindowVisible)g_InventoryShortcutRequested=true;
+        }
+        g_StartupLoadouts.reset();g_StartupLibraryBrowse={};g_StartupPageIntent.reset();
         if(!g_StartupLibraryAlert.empty())APIDefs->GUI_SendAlert(g_StartupLibraryAlert.c_str());
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
         const auto message=std::string("Startup milestone: core UI available (")+std::to_string(elapsed)+" ms since addon load)";
@@ -3051,7 +3115,9 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_StartupSettingsQualified=false;
     APIDefs=aApi;
     g_Startup.Reset();
-    g_StartupInventoryPresented=false;
+    g_StartupSavedPage=0;g_StartupPageIntent.reset();g_StartupShellPresented=false;
+    g_StartupLibraryVisited=false;g_StartupInventoryFocus=false;g_StartupLibraryPreferencesQualified=false;
+    g_StartupInitialLibrarySelection.clear();g_StartupLibraryBrowse={};g_StartupLoadouts.reset();
     g_StartupLibraryAlert.clear();
     ResetNavigationInputScope();
     ClearNavigationInputRequest();
@@ -3232,6 +3298,7 @@ void AddonUnload() {
     if(!AlterEgo::NativeLibrary::RuntimeStore().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Library checkpoint incomplete; committed database/WAL retained.");
     g_StartupFeatureIntent.reset();
+    g_StartupLoadouts.reset();g_StartupLibraryBrowse={};g_StartupPageIntent.reset();
     g_Startup.Reset();
     APIDefs = nullptr;
 }
@@ -4802,6 +4869,44 @@ static void RenderStatisticsPage(uint64_t visit){
     }
 }
 
+// Keep the same application window, tab bar and destination IDs. Do not
+// touch core session fields while the worker owns them. No live demand
+// originates from this shell; a visible page only requests startup priority.
+static void RenderEarlyStartupShell(){
+    using namespace AlterEgo::Startup;
+    if(!g_Startup.Available(Domain::Shell)){RenderStartupStatus();return;}
+    const char* names[]={"Characters    ##ae_characters_dropdown","Library    ##ae_library_dropdown","Skins",
+        "Wizard's Vault    ##ae_vault_dropdown","Achievements    ##ae_achievements_dropdown","Compare",
+        AlterEgo::CompletionUIIds::ClearsTab,"Inventory    ##ae_inventory_dropdown","Statistics"};
+    static constexpr int order[]={0,1,5,7,2,3,6,4,8};
+    const int wanted=g_StartupPageIntent.value_or(g_StartupSavedPage);
+    if(ImGui::BeginTabBar("##main_tabs")){
+        for(int page:order){
+            const auto flags=!g_StartupShellPresented&&page==wanted?ImGuiTabItemFlags_SetSelected:ImGuiTabItemFlags_None;
+            const bool visible=ImGui::BeginTabItem(names[page],nullptr,flags);
+            if(!visible)continue;
+            if(g_StartupShellPresented&&page!=wanted){
+                g_StartupPageIntent=page;g_StartupInventoryFocus=false;
+            }
+            g_Startup.RequestOptional(page==2?Domain::Skinventory:page==3||page==4||page==6?Domain::Achievements:
+                page==7?Domain::Wiki:Domain::Count);
+            if(page==1&&g_Startup.Available(Domain::Library)&&g_StartupLoadouts){
+                g_StartupLibraryVisited=true;
+                AlterEgo::LibraryView::RenderStartupLoadouts(*g_StartupLoadouts,g_StartupLibraryBrowse,
+                    !Pending(g_Startup.State(Domain::Core)));
+            }else if(page==1)RenderStartupDomainStatus(Domain::Library,"saved Library");
+            else RenderStartupStatus();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+        if(!g_StartupShellPresented&&APIDefs){
+            const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
+            const auto message=std::string("Startup milestone: shell first visible (")+std::to_string(elapsed)+" ms since addon load)";
+            APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+        }
+        g_StartupShellPresented=true;
+    }
+}
 void AddonRender() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
     if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
@@ -4812,16 +4917,18 @@ void AddonRender() {
         const auto toggles=g_UiToggles.Take();
         if(toggles&1)g_WindowVisible=!g_WindowVisible;
         if(toggles&2)g_UiToggles.Toggle(2);
-        if(g_InventoryShortcutRequested.load()&&!g_StartupInventoryPresented){
-            g_StartupInventoryPresented=true;g_WindowVisible=true;
+        if(g_InventoryShortcutRequested.exchange(false)){
+            g_WindowVisible=true;g_StartupPageIntent=7;g_StartupInventoryFocus=true;g_StartupShellPresented=false;
         }
         if(g_WindowVisible){
             ThemeGuard themeGuard;
             ImGui::SetNextWindowSizeConstraints(ImVec2(400,300),ImVec2(FLT_MAX,FLT_MAX));
             if(ImGui::Begin("Alter Ego",&g_WindowVisible,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse))
-                RenderStartupStatus();
+                RenderEarlyStartupShell();
+            else g_Startup.RequestOptional(AlterEgo::Startup::Domain::Count);
             ImGui::End();
-        }
+        }else g_Startup.RequestOptional(AlterEgo::Startup::Domain::Count);
+        if(!g_WindowVisible){g_StartupInventoryFocus=false;g_Startup.RequestOptional(AlterEgo::Startup::Domain::Count);}
         return;
     }
     DrainRepositoryTimings(false); // try-lock only: never wait for a diagnostic producer
