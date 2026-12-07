@@ -14,6 +14,7 @@ Find the existing equivalent control and follow its caller into the shared helpe
 | Character row, identity menu, Expected Loadout, Nexus shortcut | [Character and Nexus](ui-character.md) |
 | Item, skill, upgrade and equipment tooltip | [Tooltip presentation](ui-tooltips.md) |
 | Regression coverage | [Regression index](regression-testing.md), especially `presentation.selector_context` |
+| Customizable dashboard grid (production integration separately gated) | [B1 adapter contract and qualification](dashboard-grid.md#package-b1--lead-audit-corrections-and-qualification) |
 
 Search `src/UIControls.h` and `src/UIControls.cpp` first for reusable primitives; `src/AddonShared.h` and `src/SharedPresentation.cpp` for app-wide wrappers. Keep domain-specific actions in the owner (see the inventory below). Add a new helper only when the existing vocabulary cannot express the behavior; review equivalent consumers.
 
