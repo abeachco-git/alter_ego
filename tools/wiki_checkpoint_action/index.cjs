@@ -54,7 +54,7 @@ async function main(){
   const env={...process.env,AE_WIKI_CHECKPOINT_DIR:control};
   for(const key of Object.keys(env))if(key.startsWith('ACTIONS_')||key==='GH_TOKEN'||key==='GITHUB_TOKEN')delete env[key];
   const cycle=process.env.AE_WIKI_PRODUCTION_CYCLE==='true';
-  const command=cycle?(prior.length?'--resume-wiki-cycle':'--capture-wiki-cycle'):
+  const command=cycle?(fs.existsSync(journal)?'--resume-wiki-cycle':'--capture-wiki-cycle'):
     process.env.AE_WIKI_VENDOR_G_REPAIR==='true'?'--repair-wiki-vendor-gap':
     process.env.AE_WIKI_CASE_REPAIR==='true'?'--repair-wiki-reference':
     process.env.AE_WIKI_RESUME==='true'?'--resume-wiki-reference':'--capture-wiki-reference';
