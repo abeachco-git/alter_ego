@@ -81,6 +81,7 @@ constexpr Descriptor RestrictionFields[]={
 // The captured vendor template establishes the field names and meaning.
 // Accept observed numeric or integral-text cap representations, not guessed
 // booleans, unit strings or unrelated property descriptors.
+constexpr Descriptor TextRequirementFields[]={{"Has requirement","Has_requirement","_txt"}};
 constexpr Descriptor TextCapFields[]={
     {"Has daily purchase cap","Has_daily_purchase_cap","_txt"},{"Has weekly purchase cap","Has_weekly_purchase_cap","_txt"},
     {"Has seasonal purchase cap","Has_seasonal_purchase_cap","_txt"},{"Has character purchase cap","Has_character_purchase_cap","_txt"},
@@ -181,6 +182,29 @@ void Costs(Relationship& r,const Fields& f){
     }
     if(complete&&!r.costs.empty())r.costsCompleteAt=r.observed;
 }
+// This is a bounded structured source condition, not a general wikitext renderer.
+std::optional<std::string> ExplorableRequirement(const std::string& raw){
+    const std::string prefix="the explorable mode of [[",separator="]] ",suffix=" times";
+    if(raw.rfind(prefix,0)!=0||raw.size()<=prefix.size()+separator.size()+suffix.size()||
+       raw.compare(raw.size()-suffix.size(),suffix.size(),suffix)!=0)return {};
+    const auto end=raw.find(separator,prefix.size());
+    if(end==std::string::npos||end+separator.size()>=raw.size()-suffix.size())return {};
+    const auto page=raw.substr(prefix.size(),end-prefix.size());
+    const auto count=Number(Json(raw.substr(end+separator.size(),raw.size()-suffix.size()-end-separator.size())),UINT32_MAX);
+    if(!SafeSmwPage(page)||!count||!*count)return {};
+    return "Complete "+page+" (explorable) "+std::to_string(*count)+" times";
+}
+bool StructuredCondition(const std::string& value){
+    const std::string prefix="Complete ",separator=" (explorable) ",suffix=" times";
+    if(value.rfind(prefix,0)!=0||value.size()<=prefix.size()+separator.size()+suffix.size()||
+       value.compare(value.size()-suffix.size(),suffix.size(),suffix)!=0)return false;
+    const auto end=value.rfind(separator);
+    if(end==std::string::npos||end<prefix.size()||end+separator.size()>=value.size()-suffix.size())return false;
+    const auto page=value.substr(prefix.size(),end-prefix.size());
+    const auto number=value.substr(end+separator.size(),value.size()-suffix.size()-end-separator.size());
+    const auto count=Number(Json(number),UINT32_MAX);
+    return SafeSmwPage(page)&&count&&*count>0&&std::to_string(*count)==number;
+}
 std::optional<Relationship> ParseRow(const Scope& scope,const std::string& key,const Json& row,
                                       const std::set<std::string>& descriptors,int64_t stamp){
     const auto title=Page(row);
@@ -194,7 +218,9 @@ std::optional<Relationship> ParseRow(const Scope& scope,const std::string& key,c
         r.kind=Kind::Vendor;
         r.subject=PageId(E::Vendor,*vendor,stamp);r.object=f.Id(E::Item,*item,"Item ID",stamp);
         if(auto n=f.NumValue("Has item quantity",UINT32_MAX);n&&*n>0)Add(r,Field::Quantity,std::to_string(*n));
-        Status(r,Field::VendorAvailability,f.TextValue("Vendor availability"));
+        const auto vendorAvailability=f.TextValue("Vendor availability");
+        Status(r,Field::VendorAvailability,vendorAvailability);
+        if(!vendorAvailability&&HistoricalVendorPage(*vendor))Add(r,Field::VendorAvailability,std::string("Historical"));
         Status(r,Field::Availability,f.TextValue("Offer availability"));
         Add(r,Field::Section,f.TextValue("Has vendor section"));
         if(const auto* locations=f.Array("Location")){
@@ -203,7 +229,9 @@ std::optional<Relationship> ParseRow(const Scope& scope,const std::string& key,c
         }
         Costs(r,f);
         // Reject unsupported page spellings at field level, not offer level.
-        if(auto page=f.PageValue("Has requirement");page&&SafeSmwPage(*page))Add(r,Field::RequirementPage,page);
+        if(descriptors.count("Has requirement:text")){
+            if(auto text=f.TextValue("Has requirement"))Add(r,Field::Condition,ExplorableRequirement(*text));
+        }else if(auto page=f.PageValue("Has requirement");page&&SafeSmwPage(*page))Add(r,Field::RequirementPage,page);
         if(auto page=f.PageValue("Is purchasable during collection");page&&SafeSmwPage(*page))Add(r,Field::CollectionPage,page);
         constexpr std::pair<Field,const char*> caps[]={
             {Field::DailyCap,"Has daily purchase cap"},{Field::WeeklyCap,"Has weekly purchase cap"},
@@ -259,6 +287,7 @@ bool ValidField(const Fact& f,int64_t max){
     if(f.field<Field::Quantity||f.field>Field::TotalCap||!Exact(f.value)||!Exact(f.sourceKey)||!Stamp(f.observed,max))return false;
     if(f.field==Field::Availability||f.field==Field::VendorAvailability)return f.value=="Current"||f.value=="Historical";
     if(f.field==Field::Selection)return f.value=="Choice";
+    if(f.field==Field::Condition)return StructuredCondition(f.value);
     if(f.field==Field::RequirementPage||f.field==Field::CollectionPage)return SafeSmwPage(f.value);
     if(f.field>=Field::DailyCap&&f.field<=Field::TotalCap){
         const auto n=Number(Json(f.value),UINT32_MAX);return n&&*n>0&&std::to_string(*n)==f.value;
@@ -384,7 +413,7 @@ bool ValidRelationship(const Relationship& r,const Scope& s,int64_t max){
     std::set<Field> fields;
     for(const auto& f:r.facts){
         if(!ValidField(f,max)||!fields.insert(f.field).second)return false;
-        const bool allowed=(r.kind==Kind::Vendor&&(f.field==Field::Quantity||f.field==Field::VendorAvailability||f.field==Field::Availability||f.field==Field::Section||RestrictionField(f.field)))||
+        const bool allowed=(r.kind==Kind::Vendor&&(f.field==Field::Quantity||f.field==Field::VendorAvailability||f.field==Field::Availability||f.field==Field::Section||f.field==Field::Condition||RestrictionField(f.field)))||
             (r.kind==Kind::Container&&(f.field==Field::Quantity||f.field==Field::Availability||f.field==Field::Selection||f.field==Field::Notes));
         if(!allowed)return false;
     }
@@ -412,6 +441,9 @@ Observation ParseSmw(const std::string& body,const Scope& scope,int64_t observed
             descriptors=Descriptors(*requests,VendorFields);
             const auto restrictions=Descriptors(*requests,RestrictionFields);
             const auto textCaps=Descriptors(*requests,TextCapFields);
+            if(Descriptors(*requests,TextRequirementFields).count("Has requirement")){
+                descriptors.insert("Has requirement");descriptors.insert("Has requirement:text");
+            }
             descriptors.insert(restrictions.begin(),restrictions.end());
             descriptors.insert(textCaps.begin(),textCaps.end());
         }
@@ -434,6 +466,12 @@ Observation ParseSmw(const std::string& body,const Scope& scope,int64_t observed
                             Relationship link;link.kind=Kind::SkinAssociation;link.sourceKey=key;
                             link.sourceContext=scope.page;link.observed=observed;link.subject=r->object;
                             link.object=PageId(E::Skin,*skin,observed);
+                            // One direct skin page and one chained ID can be retained
+                            // as a candidate, not a numeric join until corroborated.
+                            if(skins->size()==1){
+                                auto candidate=fields.Id(E::Skin,*skin,"Skin ID",observed);
+                                if(candidate.id){link.object.candidates={*candidate.id};link.object.candidateAt=observed;link.object.candidateSource=key;}
+                            }
                             if(ValidRelationship(link,scope,observed))out.relationships.push_back(std::move(link));
                         }
                     }

@@ -45,9 +45,10 @@ Observations Read(Database::Connection& db,int64_t now,const SeedCancellation& c
             OR EXISTS(SELECT 1 FROM wiki_event_phase_evidence WHERE embedded<>0 OR revision IS NULL OR geo_map IS NOT NULL)
             OR EXISTS(SELECT 1 FROM wiki_event_destination_evidence WHERE embedded<>0 OR revision IS NULL)
     )SQL"),"Local or unqualified rows in Wiki seed");
-    auto prohibited=db.Prepare("SELECT count(*) FROM wiki_relationship_fact WHERE field IN (?,?)");
+    // Condition has a strict structured grammar in ValidRelationship;
+    // unrestricted copied source notes remain excluded from seed admission.
+    auto prohibited=db.Prepare("SELECT count(*) FROM wiki_relationship_fact WHERE field=?");
     prohibited.Bind(1,static_cast<int>(WikiReference::Field::Notes));
-    prohibited.Bind(2,static_cast<int>(WikiReference::Field::Condition));
     RequireSeed(prohibited.Step()&&!prohibited.Integer(0),"Unqualified text in Wiki seed");
     prohibited.Reset();
     Observations out;

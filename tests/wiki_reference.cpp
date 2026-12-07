@@ -451,6 +451,48 @@ void CompleteListEvidence(const std::string& localPath,const std::string& stageP
         if(r.costs.size()==2)assert(!r.costsCompleteAt);
     local.Verify();
 }
+void DungeonOfferRestrictions(const std::string& path){
+    namespace A=AlterEgo::Acquisition;
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    const W::Scope scope{D::Vendors,R::SoldItem,"Axe of the Dragon's Deep",0};
+    auto wire=Fixture(WikiFixtures::VendorFixture);
+    auto row=Row(wire);auto& f=row["printouts"];
+    const std::string vendor="Dungeon Armor and Weapons/The Ruined City of Arah";
+    f["Sells item"]=Json::array({{{"fulltext",scope.page},{"namespace",0},{"exists",1}}});
+    f["Item ID"]=Json::array();f["Has vendor"]=Json::array({{{"fulltext",vendor},{"namespace",0},{"exists",1}}});
+    f["Vendor availability"]=Json::array();f["Offer availability"]=Json::array({"Current"});
+    f["Has item quantity"]=Json::array({1});
+    f["Location"]=Json::array({{{"fulltext","Fort Marriner"},{"namespace",0},{"exists",1}}});
+    f["Has vendor section"]=Json::array({"The Ruined City of Arah: Weapons"});
+    auto cost=f["Has item cost"].front();
+    cost["Has item value"]["item"]=Json::array({"300"});
+    cost["Has item currency"]["item"]=Json::array({"Tale of Dungeon Delving"});
+    f["Has item cost"]=Json::array({cost});
+    f["Has requirement"]=Json::array({"the explorable mode of [[The Ruined City of Arah]] 5 times"});
+    auto& print=wire["query"]["printrequests"];
+    print.erase(std::remove_if(print.begin(),print.end(),[](const auto& d){return d.value("label",std::string{})=="Has requirement";}),print.end());
+    print.push_back({{"label","Has requirement"},{"key","Has_requirement"},{"typeid","_txt"},{"mode",1}});
+    Results(wire)=Json::object();AddRow(wire,row,vendor+"#vendor47");
+    auto parsed=Parse(wire,scope,100);
+    assert(parsed.relationships.size()==1&&Fact(parsed.relationships.front(),F::Condition));
+    assert(Fact(parsed.relationships.front(),F::Condition)->value=="Complete The Ruined City of Arah (explorable) 5 times");
+    assert(Cost(parsed.relationships.front(),"Tale of Dungeon Delving").amount==300);
+    auto method=A::WikiMethod(parsed.relationships.front());
+    assert(method.purchaseRestricted&&method.detail.find("Complete The Ruined City of Arah (explorable) 5 times")!=std::string::npos);
+    W::Merge(db,parsed,100,W::Origin::Seed);
+    W::VerifyPortableRows(db,100);
+    auto bad=parsed;
+    // Explicitly change the condition, not the neighboring source fields.
+    for(auto& fact:bad.relationships.front().facts)if(fact.field==F::Condition)fact.value="unqualified copied prose";
+    assert(!W::ValidRelationship(bad.relationships.front(),scope,100));
+    auto historical=row;
+    historical["printouts"]["Has vendor"][0]["fulltext"]=vendor+"/historical";
+    historical["printouts"]["Has requirement"]=Json::array();
+    Results(wire)=Json::object();AddRow(wire,historical,vendor+"/historical#vendor29");
+    auto old=Parse(wire,scope,100);
+    assert(old.relationships.size()==1&&W::ReadAvailability(old.relationships.front(),F::VendorAvailability)==W::Availability::Historical);
+    assert(!A::VisibleAcquisition(A::WikiMethod(old.relationships.front()).availability));
+}
 void DirectSkinAssociations(const std::string& path){
     AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
     auto j=Fixture(WikiFixtures::CollectionFixture);
@@ -1400,6 +1442,7 @@ int case_wiki_reference(int,char**){
     CompetingAlternatives(scratch.path("competing-alternatives.db"));
     CrossContextStaged(scratch.path("context-local.db"),scratch.path("context-stage.db"));
     CompleteListEvidence(scratch.path("list-local.db"),scratch.path("list-stage.db"));
+    DungeonOfferRestrictions(scratch.path("dungeon-offer.db"));
     DirectSkinAssociations(scratch.path("skin-association.db"));
     PortableMerge(scratch.path("local.db"),scratch.path("stage.db"));
     try{LegacyAndBenchmark(scratch.path("legacy.db"));}catch(const std::exception& e){throw std::runtime_error(std::string("LegacyAndBenchmark: ")+e.what());}

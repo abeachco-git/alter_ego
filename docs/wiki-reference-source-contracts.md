@@ -543,3 +543,7 @@ The first production Wiki archive uses the saved #71 capture (673 accepted pages
 ### Explicit wallet alias reconciliation
 
 The shared local qualifier considers the canonical title and every independently captured alias for that same wallet resource as a single evidence group. Exactly one verified ArenaNet currency ID is required across the group; conflicting aliases and non-grant inventory objects veto inference. No guessed plural, source restamping, or unit conversion is introduced. The retained Currency evidence links `Tale of Dungeon Delving` and `Tales of Dungeon Delving`; the production catalogue identifies wallet 69. A later conflicting alias suppresses contextual projections while retaining original cost facts.
+
+### Structured dungeon requirements and archive subpages
+
+Retained #71 vendor wire evidence uses a direct `_txt` requirement, including `the explorable mode of [[The Ruined City of Arah]] 5 times`. Admit only the structured linked dungeon/count grammar as a normalized condition (no arbitrary text or markup in the seed); page-valued requirements remain independently typed. The original observation time and source key are retained. Other free-form conditions remain unresolved. The same capture explicitly names `/historical` subpages (including the Arah vendor) whose offer status may be Current; the archived vendor-page convention independently suppresses such offers. Singleton direct skin links retain a chained ID as a candidate only; multi-valued arrays are never zipped.

@@ -981,7 +981,7 @@ Json ReplayCollectionRelations(Database::Connection& db,const std::vector<const 
             rejected+=parsed.rejected;
             for(auto& row:parsed.relationships){
                 row.facts.erase(std::remove_if(row.facts.begin(),row.facts.end(),
-                    [](const auto& f){return f.field==Field::Notes||f.field==Field::Condition;}),row.facts.end());
+                    [](const auto& f){return f.field==Field::Notes;}),row.facts.end());
                 const auto found=accepted.find({name,row.sourceKey});
                 if(found!=accepted.end())found->second.relationships.push_back(std::move(row));
             }
@@ -1315,7 +1315,7 @@ struct Acquisition {
         for(auto& relation:observation.relationships){
             using Field=WikiReference::Field;
             relation.facts.erase(std::remove_if(relation.facts.begin(),relation.facts.end(),
-                [](const auto& f){return f.field==Field::Notes||f.field==Field::Condition;}),relation.facts.end());
+                [](const auto& f){return f.field==Field::Notes;}),relation.facts.end());
             unresolvedEndpoints+=!relation.subject.id;
             unresolvedEndpoints+=!relation.object.id;
             unresolvedCosts+=static_cast<size_t>(std::count_if(relation.costs.begin(),relation.costs.end(),

@@ -877,6 +877,7 @@ std::vector<Relationship> ByCostReference(Database::Connection& db,const std::st
 }
 Availability ReadAvailability(const Relationship& r,Field f){
     if(f!=Field::Availability&&f!=Field::VendorAvailability)return Availability::Unknown;
+    if(f==Field::VendorAvailability&&r.kind==Kind::Vendor&&HistoricalVendorPage(r.subject.page))return Availability::Historical;
     auto v=Get(r,f);if(v){if(v->value=="Current")return Availability::Current;if(v->value=="Historical")return Availability::Historical;}
     return Availability::Unknown;
 }

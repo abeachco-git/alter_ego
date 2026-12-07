@@ -22,6 +22,11 @@ enum class Field { Quantity, VendorAvailability, Availability, Section, Selectio
 inline bool RestrictionField(Field f){return f>=Field::RequirementPage&&f<=Field::TotalCap;}
 enum class Availability { Unknown, Current, Historical };
 enum class Selection { Unknown, Choice, Random, Guaranteed };
+// Observed Wiki archived vendor subpage convention, independent of offer status.
+inline bool HistoricalVendorPage(const std::string& page){
+    return page.size()>11&&(page.compare(page.size()-11,11,"/historical")==0||
+                            page.compare(page.size()-11,11,"/Historical")==0);
+}
 
 struct Identity {
     EntityType type=EntityType::Item;
