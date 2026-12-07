@@ -60,16 +60,29 @@ inline bool WriteCommerceMapping(const std::string& root,const Json& data,
         });
     } catch(...) {return false;}
 }
-// Canonical SQL projection shared by startup and compatible seed import.
-inline Json ReadCommerceMappingRows(Database::Connection& db){
-    Json out;
-    out={{"version",2},{"skins",Json::object()},{"names",Json::object()},{"vendors",Json::object()}};
+// Shared canonical SQL projection for startup and compatible seed import.
+template<class Skin,class Name,class Vendor>
+inline void VisitCommerceMappingRows(Database::Connection& db,Skin skinRow,Name nameRow,Vendor vendorRow) {
     auto skin=db.Prepare("SELECT skin_id,item_id FROM commerce_skin_items ORDER BY skin_id,ordinal");
-    while(skin.Step())out["skins"][std::to_string(skin.Integer(0))].push_back(skin.Integer(1));
+    while(skin.Step())skinRow(skin.Integer(0),skin.Integer(1));
     auto name=db.Prepare("SELECT i.id,i.name FROM commerce_item_name_ids m JOIN reference_items i ON i.id=m.item_id");
-    while(name.Step())out["names"][std::to_string(name.Integer(0))]=name.Text(1);
+    while(name.Step())nameRow(name.Integer(0),name.Text(1));
     auto vendor=db.Prepare("SELECT skin_id,copper FROM commerce_vendor_prices");
-    while(vendor.Step())out["vendors"][std::to_string(vendor.Integer(0))]=vendor.Integer(1);
+    while(vendor.Step())vendorRow(vendor.Integer(0),vendor.Integer(1));
+}
+inline bool HasCommerceMapping(Database::Connection& db) {
+    auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset='commerce_item_map'");
+    return fresh.Step();
+}
+inline Json ReadCommerceMappingRows(Database::Connection& db){
+    Json out={{"version",2},{"skins",Json::object()},{"names",Json::object()},{"vendors",Json::object()}};
+    VisitCommerceMappingRows(db,[&](int64_t skin,int64_t item){
+        out["skins"][std::to_string(skin)].push_back(item);
+    },[&](int64_t id,std::string name){
+        out["names"][std::to_string(id)]=std::move(name);
+    },[&](int64_t skin,int64_t copper){
+        out["vendors"][std::to_string(skin)]=copper;
+    });
     return out;
 }
 inline std::optional<Json> ReadCommerceMapping(const std::string& root) {
@@ -80,8 +93,7 @@ inline std::optional<Json> ReadCommerceMapping(const std::string& root) {
     return WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
     
         Database::Transaction tx(db,Database::Transaction::Mode::Read);
-        auto fresh=db.Prepare("SELECT saved_at FROM reference_freshness WHERE dataset='commerce_item_map'");
-        if(!fresh.Step())return std::nullopt;
+        if(!HasCommerceMapping(db))return std::nullopt;
         auto out=ReadCommerceMappingRows(db);
         tx.Commit();return out;
     });

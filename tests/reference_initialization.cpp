@@ -2,6 +2,7 @@
 #include "ScratchDirectory.h"
 #include "../src/ItemStartupProjection.h"
 #include "../src/ReferenceStartupProjection.h"
+#include "../src/SkinventoryStartupProjection.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -133,6 +134,69 @@ void OtherParity(DB::Connection& db) {
         std::cout<<"reference fashion rows="<<count<<"\n";
     }
 }
+namespace SS=Skinventory::StartupProjection;
+using Aliases=AlterEgo::ItemStartup::Aliases;
+std::optional<Aliases> BaselineAliases(DB::Connection& db) {
+    DB::Transaction tx(db,DB::Transaction::Mode::Read);
+    auto rows=Cache::ReadItemRows(db,Cache::ItemDataset::Aliases);
+    tx.Commit();
+    Aliases out;
+    for(const auto& [name,id]:rows.items())out.emplace(name,id.get<uint32_t>());
+    return out;
+}
+std::optional<SS::Catalog> BaselineSkins(DB::Connection& db) {
+    std::optional<J> rows;
+    {
+        DB::Transaction tx(db,DB::Transaction::Mode::Read);
+        rows=Cache::ReadSkinRows(db,Cache::SkinProjection::Catalog);
+        if(!rows)return std::nullopt;
+        tx.Commit();
+    }
+    if(rows->empty())return std::nullopt;
+    SS::Catalog out;
+    for(const auto& entry:*rows){
+        Skinventory::SkinInfo skin;
+        skin.id=entry.value("id",uint32_t(0));skin.name=entry.value("name","");
+        skin.type=entry.value("type","");skin.subtype=entry.value("subtype","");
+        skin.weight_class=entry.value("weight_class","");skin.rarity=entry.value("rarity","");
+        skin.icon_url=entry.value("icon","");
+        if(entry.contains("flags")&&entry["flags"].is_array())skin.flags=entry["flags"].get<std::vector<std::string>>();
+        if(entry.contains("restrictions")&&entry["restrictions"].is_array())skin.restrictions=entry["restrictions"].get<std::vector<std::string>>();
+        if(skin.id)out[skin.id]=std::move(skin);
+    }
+    return out;
+}
+std::optional<SS::Mapping> BaselineMapping(DB::Connection& db){
+    J j;
+    {
+        DB::Transaction tx(db,DB::Transaction::Mode::Read);
+        if(!Cache::HasCommerceMapping(db))return std::nullopt;
+        j=Cache::ReadCommerceMappingRows(db);tx.Commit();
+    }
+    if(j.value("version",0)!=2||!j.at("skins").is_object()||j.at("skins").empty())return std::nullopt;
+    SS::Mapping out;
+    for(auto& kv:j.at("skins").items())out.skins[std::stoul(kv.key())]=kv.value().get<std::vector<uint32_t>>();
+    for(auto& kv:j.at("names").items())out.names[std::stoul(kv.key())]=kv.value().get<std::string>();
+    for(auto& kv:j.at("vendors").items())out.vendors[std::stoul(kv.key())]=kv.value().get<int>();
+    return out;
+}
+auto SkinFields(const Skinventory::SkinInfo& s){
+    return std::tie(s.id,s.name,s.type,s.subtype,s.weight_class,s.rarity,s.icon_url,s.flags,s.restrictions);
+}
+struct StartupResults {
+    std::optional<Aliases> aliases;
+    std::optional<SS::Catalog> skins;
+    std::optional<SS::Mapping> mapping;
+};
+void StartupParity(const StartupResults& a,const StartupResults& b){
+    assert(a.aliases==b.aliases);
+    assert(bool(a.skins)==bool(b.skins)&&bool(a.mapping)==bool(b.mapping));
+    if(a.skins){
+        assert(a.skins->size()==b.skins->size());
+        for(const auto& [id,s]:*a.skins)assert(SkinFields(s)==SkinFields(b.skins->at(id)));
+    }
+    if(a.mapping)assert(a.mapping->skins==b.mapping->skins&&a.mapping->names==b.mapping->names&&a.mapping->vendors==b.mapping->vendors);
+}
 // Linux host RSS after projection, with the immutable cache still alive.
 long ProcessRssKiB(const char* field) {
     std::ifstream status("/proc/self/status");
@@ -142,6 +206,26 @@ long ProcessRssKiB(const char* field) {
         std::string line;std::getline(status,line);
     }
     return -1;
+}
+StartupResults MeasureStartup(DB::Connection& db,bool typed){
+    StartupResults result;
+    const auto started=Clock::now();
+    result.aliases=typed?AlterEgo::ItemStartup::ReadAliases(db,[]{}):BaselineAliases(db);
+    const auto aliasesDone=Clock::now();
+    result.skins=typed?SS::ReadCatalog(db,[]{}):BaselineSkins(db);
+    const auto skinsDone=Clock::now();
+    result.mapping=typed?SS::ReadMapping(db,[]{}):BaselineMapping(db);
+    const auto done=Clock::now();
+    const auto ms=[](auto from,auto to){return std::chrono::duration<double,std::milli>(to-from).count();};
+    std::cout<<(typed?"startup_typed":"startup_baseline")
+        <<" aliases_ms="<<ms(started,aliasesDone)<<" skins_ms="<<ms(aliasesDone,skinsDone)
+        <<" commerce_ms="<<ms(skinsDone,done)<<" projection_ms="<<ms(started,done)
+        <<" aliases="<<(result.aliases?result.aliases->size():0)
+        <<" skins="<<(result.skins?result.skins->size():0)
+        <<" mapping_skins="<<(result.mapping?result.mapping->skins.size():0)
+        <<" mapping_names="<<(result.mapping?result.mapping->names.size():0)
+        <<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")<<" settled_rss_kib="<<ProcessRssKiB("VmRSS:")<<"\n";
+    return result;
 }
 template<class F> std::optional<Projection> Measure(const char* label,DB::Connection& db,F read) {
     const auto start=Clock::now();
@@ -158,12 +242,20 @@ int case_reference_initialization(int argc,char** argv) {
     // fixture to obtain independent RSS high-water marks with /usr/bin/time.
     if(argc==3) {
         const std::string mode=argv[1];
-        if(mode!="baseline"&&mode!="prototype"&&mode!="parity")return 2;
+        if(mode!="baseline"&&mode!="prototype"&&mode!="parity"&&
+           mode!="startup_baseline"&&mode!="startup_typed"&&mode!="startup_parity")return 2;
         DB::Connection db(argv[2],DB::Connection::OpenMode::ReadOnly);
-        if(db.Scalar("PRAGMA application_id")!=AlterEgo::Storage::Rev1::RetiredPublicApplicationId||
+        if(db.Scalar("PRAGMA application_id")!=AlterEgo::Storage::Rev1::ArenaNet.applicationId||
            db.Scalar("PRAGMA user_version")!=Cache::kPublicSchemaVersion||
            !Cache::ItemSnapshotExists(db,Cache::ItemDataset::Details))return 2;
-        if(mode=="baseline") {auto a=Measure("baseline",db,Baseline);assert(a);}
+        if(mode=="startup_baseline"||mode=="startup_typed") {
+            auto result=MeasureStartup(db,mode=="startup_typed");assert(result.aliases);
+        }
+        else if(mode=="startup_parity") {
+            auto a=MeasureStartup(db,false);auto b=MeasureStartup(db,true);
+            StartupParity(a,b);assert(a.aliases&&a.skins&&a.mapping);
+        }
+        else if(mode=="baseline") {auto a=Measure("baseline",db,Baseline);assert(a);}
         else if(mode=="prototype") {auto b=Measure("prototype",db,Prototype);assert(b);}
         else {auto a=Measure("baseline",db,Baseline);auto b=Measure("prototype",db,Prototype);assert(a&&b);Equal(*a,*b);OtherParity(db);}
         return 0;
@@ -172,6 +264,7 @@ int case_reference_initialization(int argc,char** argv) {
     TestSupport::ScratchDirectory scratch("ae-reference-initialization");
     Cache::PublicCacheConnection db(scratch.path("public_anet.db"),DB::Connection::OpenMode::Create);
     assert(!Baseline(db)&&!Prototype(db));
+    StartupParity(MeasureStartup(db,false),MeasureStartup(db,true));
     OtherParity(db);
     {
         DB::Transaction tx(db);
@@ -213,6 +306,36 @@ int case_reference_initialization(int argc,char** argv) {
         mark.Bind(1,Cache::SkinDataset(Cache::SkinProjection::Fashion));mark.Bind(2,105);mark.Execute();
         tx.Commit();
     }
+    {
+        DB::Transaction tx(db);
+        Cache::StoreSkinRows(db,Cache::SkinProjection::Catalog,J::array({
+            {{"id",1},{"name",""},{"type","Armor"},{"subtype","Coat"},{"weight_class","Heavy"},{"flags",J::array({"HideIfLocked","NoSell"})},{"restrictions",J::array({"Human"})}},
+            {{"id",4},{"name","Catalog only"},{"type","Weapon"},{"subtype","Axe"}}
+        }));
+        auto mark=db.Prepare("INSERT INTO reference_freshness VALUES(?,?)");
+        mark.Bind(1,Cache::SkinDataset(Cache::SkinProjection::Catalog));mark.Bind(2,106);mark.Execute();
+        Cache::StoreCommerceMapping(db,J{{"version",2},{"skins",{{"4",J::array({2,1})}}},{"names",{{"1","Item 1"},{"2","Item 2"}}},{"vendors",{{"4",300}}}},107);
+        db.Exec("INSERT INTO item_name_aliases(name,item_id) VALUES('Item 1',2)");
+        tx.Commit();
+    }
+    auto oldStartup=MeasureStartup(db,false),newStartup=MeasureStartup(db,true);
+    StartupParity(oldStartup,newStartup);
+    assert(newStartup.aliases->at("Item 1")==2&&newStartup.aliases->at("Partial name")==999);
+    assert(newStartup.skins->size()==2&&newStartup.skins->count(4)&&!newStartup.skins->count(2));
+    assert(newStartup.skins->at(1).flags==std::vector<std::string>({"HideIfLocked","NoSell"}));
+    assert(newStartup.mapping->skins.at(4)==std::vector<uint32_t>({2,1}));
+    assert(newStartup.mapping->vendors.at(4)==300);
+    for(int kind=0;kind<3;++kind){
+        unsigned checks=0;bool cancelled=false;
+        auto stop=[&]{if(++checks==3)throw std::runtime_error("Cancelled startup projection");};
+        try {
+            if(kind==0)(void)AlterEgo::ItemStartup::ReadAliases(db,stop);
+            else if(kind==1)(void)SS::ReadCatalog(db,stop);
+            else (void)SS::ReadMapping(db,stop);
+        }catch(const std::runtime_error&){cancelled=true;}
+        assert(cancelled);db.RequireIdle();
+    }
+    StartupParity(newStartup,MeasureStartup(db,true));
     OtherParity(db);
     auto skills=RS::Read<AlterEgo::SkillInfo>(db,D::Skills,Cache::ReadStoredSkills,[]{});
     assert(skills&&skills->at(3)->name=="New skill"&&skills->at(3)->verified_at==200);

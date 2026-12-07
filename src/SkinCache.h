@@ -109,6 +109,8 @@ namespace Skinventory {
         };
         static std::unordered_map<CategoryKey, std::vector<uint32_t>, CategoryKeyHash> s_category_index;
 
+        using CategoryIndex=std::unordered_map<CategoryKey,std::vector<uint32_t>,CategoryKeyHash>;
+        static CategoryIndex BuildIndex(const std::unordered_map<uint32_t,SkinInfo>& skins,bool cancellable);
         static void RebuildIndex();
     };
 

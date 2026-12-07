@@ -132,11 +132,13 @@ namespace AlterEgo {
     }
 
     bool GW2API::LoadItemNameCache() {
-        auto snapshot=Cache::ReadItems(GetDataDirectory(),Cache::ItemDataset::Aliases);
-        if(!snapshot)return false;
+        auto snapshot=ReferenceStartup::Load(GetDataDirectory(),[](auto& db){
+            return ItemStartup::ReadAliases(db,[]{Background::Checkpoint();});
+        });
+        if(!snapshot||Background::Workers().Stopping())return false;
         std::lock_guard<std::mutex> lock(s_mutex);
-        for(const auto& [name,id]:snapshot->items())
-            s_item_name_id_cache.emplace(name,id.get<uint32_t>());
+        s_item_name_id_cache.reserve(s_item_name_id_cache.size()+snapshot->size());
+        s_item_name_id_cache.merge(*snapshot);
         return true;
     }
 

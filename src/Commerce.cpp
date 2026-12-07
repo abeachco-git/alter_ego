@@ -5,6 +5,8 @@
 #include "HttpClient.h"
 #include "SkinCache.h"
 #include "CommerceCache.h"
+#include "SkinventoryStartupProjection.h"
+#include "ReferenceStartupProjection.h"
 #include "CommerceMappingCore.h"
 #include "MarketStore.h"
 #include "PublicCatalog.h"
@@ -300,17 +302,11 @@ namespace Skinventory {
     bool Commerce::LoadItemMap() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
         try {
-            auto snapshot=AlterEgo::Cache::ReadCommerceMapping(s_data_dir);
-            if(!snapshot)return false;
-            auto& j=*snapshot;
-            if(j.value("version",0)!=2 || !j.at("skins").is_object() || j.at("skins").empty()) return false;
-            std::unordered_map<uint32_t,std::vector<uint32_t>> skins;
-            std::unordered_map<uint32_t,std::string> names;
-            std::unordered_map<uint32_t,int> vendors;
-            for(auto& kv:j.at("skins").items()) skins[std::stoul(kv.key())]=kv.value().get<std::vector<uint32_t>>();
-            for(auto& kv:j.at("names").items()) names[std::stoul(kv.key())]=kv.value().get<std::string>();
-            for(auto& kv:j.at("vendors").items()) vendors[std::stoul(kv.key())]=kv.value().get<int>();
-            AdoptMapping(std::move(skins),std::move(names),std::move(vendors));
+            auto mapping=AlterEgo::ReferenceStartup::Load(s_data_dir,[](auto& db){
+                return StartupProjection::ReadMapping(db,[]{AlterEgo::Background::Checkpoint();});
+            });
+            if(!mapping||AlterEgo::Background::Workers().Stopping())return false;
+            AdoptMapping(std::move(mapping->skins),std::move(mapping->names),std::move(mapping->vendors));
             s_item_map_ready=true;
             return true;
         } catch(...) { return false; }

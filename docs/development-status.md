@@ -27,6 +27,10 @@ These are pinned verified generations, not assurances that future scheduled publ
 
 ## Active engineering checkpoints
 
+### Startup efficiency Package A
+
+Baseline `1ddee87b7808551eec0273caf5e724f4f9651fc1`. Candidate direct staged alias, Skinventory Catalog and Commerce mapping adapters reuse canonical SQL and preserve independent Fashion membership. Existing compatibility readers remain available for native parity and repeat-process timing. The opt-in reference initialization benchmark now pins the actual Rev 1 ArenaNet Standard/Full generation 47728864593-1 and Wiki reader-contract-2 generation 47831460359-1; it verifies archive and database digests, owner/version and quick checks. The narrow projection measurements are not whole-runtime or cold-filesystem evidence. Existing background coordinator and readiness fence remain unchanged; logs split expensive phases and total preparation. Performance, regression and delivery qualification remain open; no acceptance is claimed.
+
 <a id="ordinary-refresh-presentation-correction--initial-implementation"></a>
 [Full initial implementation evidence](https://github.com/abeachco-git/alter_ego/blob/b3cdb858d227bc9f39056bc55442652eb176235b/docs/development-status.md#L548)
 

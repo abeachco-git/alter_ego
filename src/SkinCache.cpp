@@ -2,6 +2,8 @@
 #include "SkinCache.h"
 #include "SkinSearchCore.h"
 #include "SkinDataCache.h"
+#include "SkinventoryStartupProjection.h"
+#include "ReferenceStartupProjection.h"
 #include "PublicCatalog.h"
 #include "HttpClient.h"
 
@@ -90,31 +92,36 @@ namespace Skinventory {
         for(const auto& kv:s_skins)out.push_back(kv.second);
         return out;
     }
-    void SkinCache::RebuildIndex() {
-        ++s_generation;
-        // Called with lock held
-        s_category_index.clear();
-        for (const auto& [id, skin] : s_skins) {
+    SkinCache::CategoryIndex SkinCache::BuildIndex(const std::unordered_map<uint32_t,SkinInfo>& skins,bool cancellable) {
+        CategoryIndex index;
+        for (const auto& [id, skin] : skins) {
+            if(cancellable)AlterEgo::Background::Checkpoint();
             if (skin.type == "Armor") {
                 CategoryKey key{skin.type, skin.subtype, skin.weight_class};
-                s_category_index[key].push_back(id);
+                index[key].push_back(id);
             } else if (skin.type == "Weapon") {
                 CategoryKey key{skin.type, SkinCategorySubtype(skin.type, skin.subtype), ""};
-                s_category_index[key].push_back(id);
+                index[key].push_back(id);
             } else if (skin.type == "Back") {
                 CategoryKey key{"Back", "", ""};
-                s_category_index[key].push_back(id);
+                index[key].push_back(id);
             }
         }
-        // Sort each category by name
-        for (auto& [key, ids] : s_category_index) {
+        for (auto& [key, ids] : index) {
+            if(cancellable)AlterEgo::Background::Checkpoint();
             std::sort(ids.begin(), ids.end(), [&](uint32_t a, uint32_t b) {
-                auto itA = s_skins.find(a);
-                auto itB = s_skins.find(b);
-                if (itA == s_skins.end() || itB == s_skins.end()) return a < b;
+                auto itA = skins.find(a);
+                auto itB = skins.find(b);
+                if (itA == skins.end() || itB == skins.end()) return a < b;
                 return itA->second.name < itB->second.name;
             });
         }
+        return index;
+    }
+    void SkinCache::RebuildIndex() {
+        // Called with lock held.
+        s_category_index=BuildIndex(s_skins,false);
+        ++s_generation;
     }
 
     std::vector<uint32_t> SkinCache::GetAllSkinIds() {
@@ -161,37 +168,21 @@ namespace Skinventory {
     bool SkinCache::LoadFromDisk() {
         try {
             std::lock_guard<std::mutex> publication(AlterEgo::Cache::SkinPublicationMutex());
-            auto snapshot=AlterEgo::Cache::ReadSkins(
-                s_data_dir,
-                AlterEgo::Cache::SkinProjection::Catalog);
-            if(!snapshot)return false;
-            auto& j=*snapshot;
-            if (!j.is_array() || j.empty()) return false;
-
-            std::unordered_map<uint32_t, SkinInfo> parsed;
-            for (const auto& entry : j) {
-                SkinInfo skin;
-                skin.id = entry.value("id", (uint32_t)0);
-                skin.name = entry.value("name", "");
-                skin.type = entry.value("type", "");
-                skin.subtype = entry.value("subtype", "");
-                skin.weight_class = entry.value("weight_class", "");
-                skin.rarity = entry.value("rarity", "");
-                skin.icon_url = entry.value("icon", "");
-                if (entry.contains("flags") && entry["flags"].is_array())
-                    skin.flags = entry["flags"].get<std::vector<std::string>>();
-                if (entry.contains("restrictions") && entry["restrictions"].is_array())
-                    skin.restrictions = entry["restrictions"].get<std::vector<std::string>>();
-                if (skin.id > 0) {
-                    parsed[skin.id] = std::move(skin);
-                }
-            }
-            // Publish only a fully parsed native catalog, never a partial index.
+            auto parsed=AlterEgo::ReferenceStartup::Load(s_data_dir,[](auto& db){
+                return StartupProjection::ReadCatalog(db,[]{AlterEgo::Background::Checkpoint();});
+            });
+            if(!parsed)return false;
+            auto index=BuildIndex(*parsed,true);
+            auto message="Loaded "+std::to_string(parsed->size())+" skins from cache";
+            AlterEgo::Background::Checkpoint();
+            // Publish the already complete catalog and index together.
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_skins = std::move(parsed);
-            RebuildIndex();
-            s_status = CacheStatus::Ready;
-            s_status_message = "Loaded " + std::to_string(s_skins.size()) + " skins from cache";
+            if(AlterEgo::Background::Workers().Stopping())return false;
+            s_skins=std::move(*parsed);
+            s_category_index=std::move(index);
+            s_status_message=std::move(message);
+            ++s_generation;
+            s_status=CacheStatus::Ready;
             return true;
         } catch (...) {
             return false;

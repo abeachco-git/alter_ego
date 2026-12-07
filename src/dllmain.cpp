@@ -2739,16 +2739,21 @@ static void BuildGW2Theme() {
 // All storage, seed and projection work stays on the joined startup worker.
 // Nothing here may touch ImGui or register a Nexus UI callback.
 template<class Work>
-static void StartupStep(AlterEgo::Startup::Step step,Work work){
+static void StartupTimed(const char* label,Work work){
     AlterEgo::Background::Checkpoint();
-    g_Startup.Enter(step);
     const auto began=std::chrono::steady_clock::now();
     work();
     const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now()-began).count();
-    const auto message=std::string("Startup: ")+AlterEgo::Startup::Label(step)+" ("+std::to_string(elapsed)+" ms)";
+    const auto message=std::string("Startup: ")+label+" ("+std::to_string(elapsed)+" ms)";
     if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
     AlterEgo::Background::Checkpoint();
+}
+template<class Work>
+static void StartupStep(AlterEgo::Startup::Step step,Work work){
+    AlterEgo::Background::Checkpoint();
+    g_Startup.Enter(step);
+    StartupTimed(AlterEgo::Startup::Label(step),std::move(work));
 }
 static void PrepareStartup(){
     const auto maintenanceRoot=AlterEgo::GW2API::GetDataDirectory();
@@ -2758,10 +2763,10 @@ static void PrepareStartup(){
         g_StorageMaintenanceMessage.clear();
     });
     StartupStep(AlterEgo::Startup::Step::DurableOwners,[&]{
-        if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
-        if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");
+        StartupTimed("Settings owner open",[&]{if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");});
+        StartupTimed("Account registry owner open",[&]{if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::Artwork,[&]{
         // Migrate local artwork observations before seed adoption can replace public data.
@@ -2774,42 +2779,42 @@ static void PrepareStartup(){
     });
     StartupStep(AlterEgo::Startup::Step::ArenaNet,[&]{
         // Startup-only seed acquisition and merge precede all public consumers.
-        AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);
+        StartupTimed("ArenaNet seed check/install",[&]{AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);});
         AlterEgo::Background::Checkpoint();
         const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
         if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
-        if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
+        StartupTimed("ArenaNet owner open",[&]{if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::Wiki,[&]{
-        AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded());
+        StartupTimed("Wiki seed check/install",[&]{AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded());});
         AlterEgo::Background::Checkpoint();
         const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
         if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
-        if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
+        StartupTimed("Wiki owner open",[&]{if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::PrivateOwner,[&]{
-        if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");
+        StartupTimed("Private account owner open",[&]{if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::ArtworkCaches,[&]{
         AlterEgo::IconManager::Initialize(APIDefs);
     });
     StartupStep(AlterEgo::Startup::Step::CharacterLibrary,[&]{
         // Load cached character data and build library from disk
-        AlterEgo::GW2API::LoadCharacterData();
-        AlterEgo::GW2API::LoadBuildLibrary(&g_StartupLibraryAlert);
-        g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());
+        StartupTimed("Character restoration",[&]{AlterEgo::GW2API::LoadCharacterData();});
+        StartupTimed("Library restoration",[&]{AlterEgo::GW2API::LoadBuildLibrary(&g_StartupLibraryAlert);});
+        StartupTimed("Fashion account restoration",[&]{g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());});
     });
     StartupStep(AlterEgo::Startup::Step::PublicReferences,[&]{
-        AlterEgo::GW2API::LoadItemNameCache();
-        AlterEgo::GW2API::LoadReferenceCaches();
-        AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());
+        StartupTimed("Item aliases",[&]{AlterEgo::GW2API::LoadItemNameCache();});
+        StartupTimed("Native reference projections",[&]{AlterEgo::GW2API::LoadReferenceCaches();});
+        StartupTimed("Public catalog projection",[&]{AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());});
     });
     StartupStep(AlterEgo::Startup::Step::WikiReferences,[&]{
         AlterEgo::WikiEvents::Load(AlterEgo::GW2API::GetDataDirectory());
-        AlterEgo::WikiConsumers::Load(AlterEgo::GW2API::GetDataDirectory());
+        StartupTimed("Wiki consumer projection",[&]{AlterEgo::WikiConsumers::Load(AlterEgo::GW2API::GetDataDirectory());});
         if(!AlterEgo::PublicCatalog::Get()->upgrades)SeedItemNameCache();
         AlterEgo::GW2API::RepairPendingLibraryNames();
     });
@@ -2856,9 +2861,9 @@ static void PrepareStartup(){
             Skinventory::OwnedSkins::Initialize(APIDefs);
             Skinventory::WikiImage::Initialize(APIDefs, wikiCacheDir);
     
-            Skinventory::SkinCache::LoadFromDisk();
-            Skinventory::Commerce::LoadItemMap();
-            Skinventory::Commerce::LoadPriceCache();
+            StartupTimed("Skin catalog and index",[&]{Skinventory::SkinCache::LoadFromDisk();});
+            StartupTimed("Commerce mapping",[&]{Skinventory::Commerce::LoadItemMap();});
+            StartupTimed("Commerce market owner and prices",[&]{Skinventory::Commerce::LoadPriceCache();});
     
             g_SkinInitialized = true;
         }
@@ -2961,7 +2966,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     APIDefs->GUI_Register(RT_OptionsRender, AddonOptions);
 
     g_Startup.Start(AlterEgo::Background::Workers(),[]{
-        try{PrepareStartup();}
+        try{StartupTimed("Total background preparation",[]{PrepareStartup();});}
         catch(const AlterEgo::Background::Cancelled&){throw;}
         catch(...){
             if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Startup preparation failed; existing committed data retained.");

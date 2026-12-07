@@ -125,15 +125,17 @@ inline void VisitItemDetails(Database::Connection& db,Visit&& visit) {
         visit(std::move(row));
     }
 }
+// Canonical name qualification: explicit aliases override the smallest-ID fallback.
+template<class Visit> inline void VisitItemAliases(Database::Connection& db,Visit visit) {
+    auto names=db.Prepare("SELECT name,MIN(id) FROM reference_items WHERE name<>'' GROUP BY name");
+    while(names.Step())visit(names.Text(0),names.Integer(1));
+    auto aliases=db.Prepare("SELECT name,item_id FROM item_name_aliases");
+    while(aliases.Step())visit(aliases.Text(0),aliases.Integer(1));
+}
 inline ReferenceJson ReadItemRows(Database::Connection& db,ItemDataset d,bool withWatermarks=false) {
     if(d==ItemDataset::Aliases) {
         ReferenceJson out=ReferenceJson::object();
-        // Names can be nonunique. Use the smallest ID as a deterministic
-        // fallback; an explicitly recorded alias retains its selected ID.
-        auto names=db.Prepare("SELECT name,MIN(id) FROM reference_items WHERE name<>'' GROUP BY name");
-        while(names.Step())out[names.Text(0)]=names.Integer(1);
-        auto aliases=db.Prepare("SELECT name,item_id FROM item_name_aliases");
-        while(aliases.Step())out[aliases.Text(0)]=aliases.Integer(1);
+        VisitItemAliases(db,[&](std::string name,int64_t id){out[std::move(name)]=id;});
         return out;
     }
     ReferenceJson out=ReferenceJson::array();
