@@ -105,12 +105,13 @@ inline bool Restore(const std::string& root,bool qualified){
 }
 // Use the same publication fence in the host and offline qualification.
 inline bool RestoreAndPublish(Startup::Coordinator& startup,const std::string& root,bool qualified){
-    const bool available=Restore(root,qualified);
-    Background::Checkpoint();
-    if(!startup.Publish(Startup::Domain::WikiFallback,available?Startup::Readiness::Ready:Startup::Readiness::Partial)){
-        Reset();throw std::runtime_error("Wiki fallback publication rejected");
-    }
-    return available;
+    try{
+        const bool available=Restore(root,qualified);
+        Background::Checkpoint();
+        if(!startup.Publish(Startup::Domain::WikiFallback,available?Startup::Readiness::Ready:Startup::Readiness::Partial))
+            throw std::runtime_error("Wiki fallback publication rejected");
+        return available;
+    }catch(...){Reset();throw;}
 }
 inline bool RetrievalAllowed(bool manual){
     return PersistentAvailable()&&!Background::Workers().Stopping()&&
