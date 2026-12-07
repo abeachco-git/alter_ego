@@ -121,6 +121,21 @@ static void AuditUpstreamTests(){
     assert(g.Reset(4,{W(1,0,0,4,4),W(2,0,4,2,2),W(3,2,4,2,2)}));assert(g.Begin(1,Operation::Resize)&&g.Preview({0,0,2,4}));Expect(*g.PreviewLayout(),{{1,{0,0,2,4}},{2,{0,4,2,2}},{3,{2,0,2,2}}});g.Cancel();
     auto fixed=W(2,0,4,2,2);fixed.policy.locked=true;assert(g.Reset(4,{W(1,0,0,2,4),fixed,W(3,0,6,2,2)}));assert(g.Begin(1,Operation::Resize)&&g.Preview({0,0,2,1}));Expect(*g.PreviewLayout(),{{1,{0,0,2,1}},{2,{0,4,2,2}},{3,{0,6,2,2}}});g.Cancel();
 }
+static void AuditInitialTests(){
+    // Initial auto positions were selected against the actual policy size,
+    // not the nominal span. Do not reclaim an imaginary nominal vacancy.
+    Core g;auto automatic=W(1,0,0,2,4,true);automatic.policy.contentH=1;
+    assert(g.Reset(4,{automatic,W(2,0,5,2,2)}));const Layout initial{{1,{0,0,2,1}},{2,{0,5,2,2}}};Expect(g.Committed(),initial);Reopen(g,initial);
+    auto p=automatic.policy;p.visible=false;assert(g.SetPolicy(1,p));const Layout hidden{{2,{0,4,2,2}}};Expect(g.Committed(),hidden);Reopen(g,hidden);
+    // Initial explicit and auto support references may overlap nominally;
+    // they are not accepted geometry. Reopen the actual projection exactly.
+    std::mt19937 rng(1928);unsigned passed=0;
+    for(int k=0;k<2000;++k){std::vector<Widget> w;
+        for(unsigned i=0;i<11;++i){Policy policy;policy.visible=rng()%3!=0;policy.contentH=1+int(rng()%7);policy.full=rng()%6==0;const bool autoPlace=rng()%3!=0;
+            w.push_back({i,{autoPlace?0:int(rng()%12),autoPlace?0:int(rng()%20),1+int(rng()%5),1+int(rng()%5)},policy,autoPlace});}
+        std::shuffle(w.begin(),w.end(),rng);assert(g.Reset(12,w));const auto expected=g.Committed();assert(Valid(expected,12));Reopen(g,expected);++passed;
+    }std::cout<<"audit mixed initial policy layouts/reopen "<<passed<<" passed\n";
+}
 static void AuditRandomTests(){
     std::mt19937 rng(9271);unsigned accepted=0;
     for(int k=0;k<1000;++k){Core g;std::vector<Widget> w;for(unsigned i=0;i<11;++i)w.push_back(W(i,0,0,1+int(rng()%5),1+int(rng()%5),true));assert(g.Reset(12,w)&&g.SetColumns(3));
@@ -149,4 +164,4 @@ static void Bench(){
         std::cout<<count<<" widgets us/operation: placement="<<placement/reps<<" move="<<move/reps<<" resize="<<resize/reps<<" pack="<<pack/reps<<" 6-1-12 reflow="<<reflow/reps<<"; "<<accepted<<" accepted previews\n";
     };run(11,3000);run(128,100);
 }
-int case_dashboard_grid(int, char**){PlacementTests();MoveTests();DynamicTests();RandomTests();UpstreamSpecTests();RoundTripTests();AuditA1Tests();AuditA2Tests();AuditA3Tests();AuditUpstreamTests();AuditRandomTests();Bench();std::cout<<"dashboard grid PASS\n";return 0;}
+int case_dashboard_grid(int, char**){PlacementTests();MoveTests();DynamicTests();RandomTests();UpstreamSpecTests();RoundTripTests();AuditA1Tests();AuditA2Tests();AuditA3Tests();AuditUpstreamTests();AuditInitialTests();AuditRandomTests();Bench();std::cout<<"dashboard grid PASS\n";return 0;}

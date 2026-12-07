@@ -192,7 +192,7 @@ private:
         // Reapply current policy vacancies only, not global gravity. A
         // deliberate edit records its effective footprint to prevent a
         // second shrink on reopen when nominal sizes are still larger.
-        if(vacancy){
+        if(vacancy&&!autoPlacement){
             if(footprint)Pack(out,footprint);
             else {for(auto& p:anchors)p.rect=Nominal(p.rect,p.id);Pack(out,&anchors);}
         }
@@ -214,14 +214,20 @@ public:
             Policy base;w.preferred=Normalize(w.preferred,base,cols);anchors.push_back({w.id,w.preferred});}
         if(!next.Resolve(anchors,next.layout_,true))return false;
         for(auto& p:anchors)if(auto q=Find(next.layout_,p.id);q&&next.Get(p.id).automatic){p.rect.x=q->rect.x;p.rect.y=q->rect.y;}
-        // Full-width initial policy can exceed its nominal span. Keep a
-        // reference to that support even after the flag is switched off.
+        // Automatic anchors were just chosen against actual visible geometry;
+        // their reference is that geometry, not their nominal input span.
+        // Explicit anchors retain nominal support (including hidden cards).
+        // Qualify the initial projection using exactly the same reference as
+        // a later Restore, so initial policy compaction is applied only once.
+        const bool dynamic=std::any_of(next.widgets_.begin(),next.widgets_.end(),[](const auto& w){const auto& p=w.policy;
+            return !p.visible||p.full||p.contentH||p.minW!=1||p.maxW!=MaxColumns||p.minH!=1||p.maxH!=MaxRows;});
         std::optional<Layout> footprint;
-        if(std::any_of(next.widgets_.begin(),next.widgets_.end(),[](const auto& w){return w.policy.full;})){
+        if(dynamic){
             Layout reference;
             for(auto p:anchors){if(next.Get(p.id).automatic){if(auto q=Find(next.layout_,p.id))reference.push_back(*q);}
                 else {p.rect=next.Nominal(p.rect,p.id);reference.push_back(p);}}
-            if(Valid(reference,cols))footprint=std::move(reference);
+            footprint=std::move(reference);
+            if(!next.Resolve(Project(anchors,cols,cols),next.layout_,false,true,&*footprint))return false;
         }
         next.Save(std::move(anchors),std::move(footprint));*this=std::move(next);return true;
     }
@@ -235,7 +241,12 @@ public:
         for(auto& c:preferred){if(c.columns<1||c.columns>MaxColumns||c.preferred.size()!=next.widgets_.size()||std::any_of(next.caches_.begin(),next.caches_.end(),[&](const auto& old){return c.columns==old.columns;}))return false;
             for(const auto& w:next.widgets_){if(std::count_if(c.preferred.begin(),c.preferred.end(),[&](const auto& p){return p.id==w.id;})!=1)return false;}
             for(auto& p:c.preferred)if(!ValidAnchor(p.rect,c.columns))return false;
-            if(c.footprint){if(!Valid(*c.footprint,c.columns))return false;for(const auto& p:*c.footprint)if(!Find(c.preferred,p.id))return false;}
+            if(c.footprint){if(c.footprint->size()>c.preferred.size())return false;
+                for(size_t j=0;j<c.footprint->size();++j){const auto& p=(*c.footprint)[j];if(!InBounds(p.rect,c.columns)||!Find(c.preferred,p.id))return false;
+                    for(size_t k=0;k<j;++k)if((*c.footprint)[k].id==p.id)return false;}}
+            // Initial support references may overlap when nominal explicit
+            // rectangles and effective automatic placement differ. They are
+            // never accepted render geometry; Resolve validates the result.
             next.caches_.push_back(std::move(c));
         }
         const auto footprint=next.Footprint(cols);
