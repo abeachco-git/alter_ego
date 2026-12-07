@@ -31,6 +31,7 @@ struct Result {
     int64_t observedUs=0; // actual admitted request-start watermark
     Skinventory::HttpDisposition disposition=Skinventory::HttpDisposition::Unspecified;
     bool attempted=false;
+    bool timedOut=false;
     bool Neutral() const noexcept {return Skinventory::NeutralHttpDisposition(disposition);}
     explicit operator bool() const {return status==200;}
 };
@@ -85,7 +86,8 @@ bool RecordIdentityObservation(const LinkedAccount& account,const CharacterIdent
     const std::string& created,const std::string& profession,const std::string& race,
     std::chrono::steady_clock::time_point retrieved={},const nlohmann::json* observation=nullptr,int64_t observedUs=0,bool combined=false);
 Result Request(const LinkedAccount& account,const std::string& path,
-               const std::vector<std::string>& permissions,const std::string& headers={},bool allowPartial=false);
+               const std::vector<std::string>& permissions,const std::string& headers={},bool allowPartial=false,
+               const Skinventory::HttpClient::Cancellation& cancelled={});
 Result Request(const std::string& accountId,const std::string& path,
                const std::vector<std::string>& permissions);
 // One explicit account/dataset demand, not a polling API. The consumer owns

@@ -123,7 +123,8 @@ bool LooksUnrotatedVaultPeriod(const Period& previous, const Period& current) {
     if (decreased(previous.meta_progress_current,previous.meta_progress_complete,
                   current.meta_progress_current,current.meta_progress_complete)) return false;
     if (done(previous.meta_progress_current,previous.meta_progress_complete) &&
-        !done(current.meta_progress_current,current.meta_progress_complete)) return false;
+        !done(current.meta_progress_current,current.meta_progress_complete) &&
+        current.meta_progress_current<previous.meta_progress_current) return false;
     for (const auto& old : previous.objectives) {
         const auto next=std::find_if(current.objectives.begin(),current.objectives.end(),
             [&](const auto& o){return o.id==old.id;});
@@ -131,7 +132,7 @@ bool LooksUnrotatedVaultPeriod(const Period& previous, const Period& current) {
         if (old.claimed && !next->claimed) return false;
         if (decreased(old.progress_current,old.progress_complete,next->progress_current,next->progress_complete)) return false;
         if (done(old.progress_current,old.progress_complete) &&
-            !done(next->progress_current,next->progress_complete)) return false;
+            !done(next->progress_current,next->progress_complete) && next->progress_current<old.progress_current) return false;
     }
     return true;
 }
@@ -152,7 +153,8 @@ template<class Period> bool HoldVault(const Period& prior,const Period& current,
 // Weekly raid/strike definitions may retain IDs indefinitely. A matching
 // nonzero prior completion fingerprint is not proof of reset. Unlike Vault,
 // the account achievement endpoint omits entries with no progress.
-template<class Entries> bool HoldClearProgress(const Entries& prior,const Entries& current){
+template<class Entries> bool HoldClearProgress(const Entries& prior,const Entries& current,bool verifiedCurrentPeriod=false){
+    if(verifiedCurrentPeriod)return false;
     if(prior.empty()||prior.size()!=current.size())return false;
     bool progressed=false;
     for(const auto& old:prior){
@@ -161,6 +163,36 @@ template<class Entries> bool HoldClearProgress(const Entries& prior,const Entrie
         if(it==current.end()||it->done!=old.done||it->current!=old.current||it->bitDone!=old.bitDone)return false;
     }
     return progressed;
+}
+// A genuine reset in another comparable weekly row of the SAME verified
+// full account-achievement observation can establish current-week evidence.
+// Changed public membership alone, forward progress and elapsed time cannot.
+template<class Entries> bool ClearResetEvidence(const Entries& prior,const Entries& current){
+    for(const auto& old:prior){
+        const auto it=std::find_if(current.begin(),current.end(),[&](const auto& e){return e.id==old.id;});
+        if(it==current.end())continue;
+        const auto& next=*it;
+        const auto bits=[](const auto& e){return std::any_of(e.bitDone.begin(),e.bitDone.end(),[](bool b){return b;});};
+        if((old.done||old.current>0||bits(old))&&!next.done&&next.current==0&&!bits(next))return true;
+        if(old.max>0&&old.max==next.max&&next.current<old.current)return true;
+        if(old.bitNames==next.bitNames&&old.bitDone.size()==next.bitDone.size())
+            for(size_t i=0;i<old.bitDone.size();++i)if(old.bitDone[i]&&!next.bitDone[i])return true;
+    }
+    return false;
+}
+// Waiting for the shared achievement owner is a separate bounded stage.
+// Ordinary consumers retain their existing shared-owner policy.
+inline constexpr int64_t BrokerWaitMs=20*60*1000; // includes two worst-case queued/paced GETs
+enum class BrokerAdmission { Acquired, Cancelled, TimedOut };
+template<class Try,class Stop,class Now,class Pause>
+BrokerAdmission WaitForBroker(Try acquire,Stop stop,Now now,Pause pause,int64_t limit=BrokerWaitMs){
+    const auto deadline=now()+limit;
+    for(;;){
+        if(stop())return BrokerAdmission::Cancelled;
+        if(now()>=deadline)return BrokerAdmission::TimedOut;
+        if(acquire())return BrokerAdmission::Acquired;
+        if(!pause())return BrokerAdmission::Cancelled;
+    }
 }
 // A held-over API result is retried with bounded, gradually slower polling.
 inline int64_t RetryDelaySeconds(int attempted) {

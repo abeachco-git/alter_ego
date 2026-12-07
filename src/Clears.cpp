@@ -117,10 +117,9 @@ static std::time_t g_ClearsLastSuccessTime = 0;
 static std::chrono::steady_clock::time_point g_ClearsSuccessUntil{};
 // A completion query can be outstanding even though category fetching is done.
 // Track it separately so navigating between tabs cannot duplicate API queries.
-static uint64_t g_ClearsGeneration=0,g_VaultGeneration=0;
+static std::atomic<uint64_t> g_ClearsGeneration{0},g_VaultGeneration{0};
 static std::atomic<bool> g_ClearsCompletionInFlight{false};
-static std::atomic<long long> g_ClearsQueryStartedAtMs{0};
-static constexpr long long CLEARS_QUERY_TIMEOUT_MS = 120000;
+// The worker/broker/transport owns completion; no render-thread deadline.
 
 // Public globals — declared extern in Clears.h, accessed from dllmain.cpp
 std::atomic<bool> g_ClearsFetched{false};
@@ -159,7 +158,7 @@ static long long g_VaultRetryAtMs = 0;
 static AlterEgo::AutoRefreshPolicy::RetryIntent g_VaultRetryIntent;
 static bool g_VaultRetryNeeded[3] = {};
 static int g_VaultRetryAttempts[3] = {};
-static long long g_VaultRequestStartMs = 0;
+static std::array<int64_t,2> g_VaultRequestEpochs{};
 // Rollover confirmation is separate from rate-limit/BUSY retries above.
 static VaultPeriod g_VaultPriorDaily;
 static bool g_VaultDailyRolloverPending = false;
@@ -178,7 +177,6 @@ static bool VaultRolloverPending(uint8_t i){
 
 static std::string g_VaultRequestAccount;
 static AlterEgo::NativeAccounts::LinkedAccount g_VaultRequestCredential;
-static constexpr long long VAULT_TIMEOUT_MS = 120000;
 std::atomic<bool> g_VaultNeedRequery{false};
 
 static std::string g_ClearsCacheAccount; // the account represented by current Clears data
@@ -404,6 +402,7 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
     const auto credential=AlterEgo::NativeAccounts::FindLinked(acctName);
     std::vector<uint32_t> allIds;
     std::array<bool,4> requestedSections{};
+    std::array<int64_t,4> epochs{};
     bool force=manual;
     int64_t minimumEpoch=0;
     uint64_t generation=0;
@@ -413,13 +412,13 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
         const auto now=std::chrono::system_clock::now();
         const int64_t daily=ResetEpoch(CalcLastDailyReset(now)),weekly=ResetEpoch(CalcLastWeeklyReset(now));
         for(size_t i=0;i<4;++i){
-            const auto reset=i<2?daily:weekly;
+            const auto reset=i<2?daily:weekly;epochs[i]=reset;
             if(ClearDefinitionsMissing(i)||!ClearsReset::GracePassed(reset,ResetEpoch(now))||
                !g_ClearsProgressRetry[i].Ready(NowMs(),manual))continue;
             requestedSections[i]=!skipCompletedSections||!InspectClearSectionLocked(i,ResetEpoch(now),NowMs(),false,false).periodComplete;
             if(!requestedSections[i])continue;
             minimumEpoch=std::max(minimumEpoch,reset+ClearsReset::kResetBufferSeconds);
-            if(i>=2&&g_ClearsProgressRetry[i].reason=="API returned prior weekly progress")force=true;
+            if(i>=2&&g_ClearsProgressRetry[i].reason=="Rollover unverified: API returned matching prior weekly progress")force=true;
             if(i==0)for(const auto& e:g_DailyFractals)allIds.push_back(e.id);
             if(i==1)for(const auto& e:g_DailyBounties)allIds.push_back(e.id);
             if(i==2)for(const auto& e:g_WeeklyWings)allIds.push_back(e.id);
@@ -428,13 +427,13 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
         if (allIds.empty()) return; // every known section is done
         g_ClearsCompletionInFlight = true;
         generation=++g_ClearsGeneration;
-        g_ClearsQueryStartedAtMs = NowMs();
         g_ClearsStatusMsg = skipCompletedSections
             ? "Refreshing incomplete sections..." : "Querying completion...";
     }
 
-    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections]{
-        auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch);
+    AlterEgo::Background::Workers().Launch([acctName,credential,allIds,generation,force,minimumEpoch,requestedSections,epochs]{
+        const auto cancelled=[&]{return generation!=g_ClearsGeneration.load()||!g_ClearsCompletionInFlight.load()||!AlterEgo::NativeAccounts::Current(credential);};
+        auto result=AlterEgo::NativeProgress::FetchAchievements(AlterEgo::GW2API::GetDataDirectory(),credential,force,AlterEgo::RefreshEngine::ObjectiveSeconds(),minimumEpoch,cancelled);
         AlterEgo::Background::Checkpoint();
         const bool accepted=AlterEgo::NativeAccounts::CommitIfCurrent(credential,[&]{
         std::lock_guard<std::mutex> saving(g_ClearsSaveMutex);
@@ -442,7 +441,7 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
         {
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             if(generation!=g_ClearsGeneration||!g_ClearsCompletionInFlight||acctName!=g_ClearsCacheAccount)return true;
-            g_ClearsCompletionInFlight=false;g_ClearsQueryStartedAtMs=0;g_ClearsFetching=false;
+            g_ClearsCompletionInFlight=false;g_ClearsFetching=false;
             if(!result.snapshot){
                 g_ClearsStatusMsg=result.error;
                 for(size_t i=0;i<4;++i)if(requestedSections[i]){
@@ -462,12 +461,28 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
                 if(p.done&&e.max>0&&e.current>=e.max)e.bitDone.assign(e.bitNames.size(),true);
                 else for(auto bit:p.completed_bits)if(bit<e.bitDone.size())e.bitDone[bit]=true;
             };
+            const auto wall=std::chrono::system_clock::now();
+            const auto currentEpoch=[&](size_t i){return ResetEpoch(i<2?CalcLastDailyReset(wall):CalcLastWeeklyReset(wall));};
+            const auto qualified=[&](size_t i){return requestedSections[i]&&epochs[i]==currentEpoch(i)&&
+                result.snapshot->observedUs/1000000>=epochs[i]+ClearsReset::kResetBufferSeconds&&
+                result.snapshot->fetchedAt>=epochs[i]+ClearsReset::kResetBufferSeconds;};
+            // Independent proof must come from this same verified full payload,
+            // not a public definition, a different observation, or elapsed time.
+            bool weeklyEvidence=false;
+            for(size_t i=2;i<4;++i)if(qualified(i)){
+                auto next=i==2?g_WeeklyWings:std::vector<ClearEntry>{g_WeeklyStrikes};
+                for(auto& e:next)apply(e);
+                weeklyEvidence=weeklyEvidence||ClearsReset::ClearResetEvidence(g_ClearsPriorWeekly[i-2],next);
+            }
             auto applySection=[&](size_t section,std::vector<ClearEntry>& rows){
                 if(!requestedSections[section]||rows.empty())return;
+                if(!qualified(section)){
+                    g_ClearsProgressRetry[section].Fail(NowMs(),"Observation outside current reset epoch");return;
+                }
                 auto next=rows;
                 for(auto& e:next){if(!requested.count(e.id))return;apply(e);}
-                if(section>=2&&ClearsReset::HoldClearProgress(g_ClearsPriorWeekly[section-2],next)){
-                    g_ClearsProgressRetry[section].Fail(NowMs(),"API returned prior weekly progress");
+                if(section>=2&&ClearsReset::HoldClearProgress(g_ClearsPriorWeekly[section-2],next,weeklyEvidence)){
+                    g_ClearsProgressRetry[section].Fail(NowMs(),"Rollover unverified: API returned matching prior weekly progress");
                     return;
                 }
                 rows=std::move(next);g_ClearsSectionSuccess[section]=result.snapshot->fetchedAt;
@@ -491,9 +506,9 @@ static void SendClearsAchQuery(bool skipCompletedSections,bool manual) {
         });
         if(!accepted){
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
-            if(generation==g_ClearsGeneration&&acctName==g_ClearsCacheAccount){g_ClearsCompletionInFlight=false;g_ClearsQueryStartedAtMs=0;g_ClearsStatusMsg="Account changed; refresh again.";}
+            if(generation==g_ClearsGeneration&&acctName==g_ClearsCacheAccount){g_ClearsCompletionInFlight=false;g_ClearsStatusMsg="Account changed; refresh again.";}
         }
-    },[generation]{std::lock_guard<std::mutex> lock(g_ClearsMutex);if(generation==g_ClearsGeneration){g_ClearsCompletionInFlight=false;g_ClearsQueryStartedAtMs=0;g_ClearsStatusMsg="Completion refresh cancelled";}});
+    },[generation]{std::lock_guard<std::mutex> lock(g_ClearsMutex);if(generation==g_ClearsGeneration){g_ClearsCompletionInFlight=false;g_ClearsStatusMsg="Completion refresh cancelled";}});
 }
 
 // =========================================================================
@@ -508,11 +523,13 @@ static void RequestVaultSection(uint8_t type,const std::string& account,const Al
     AlterEgo::Background::Workers().Launch([type,account,credential,generation,manual]{
         AlterEgo::ApiActivity::ReasonScope reason(manual?AlterEgo::ApiActivity::Reason::Manual:AlterEgo::ApiActivity::Reason::Objective);
         const auto path=std::string("/v2/account/wizardsvault/")+VaultSectionName(type);
-        auto r=AlterEgo::NativeAccounts::Request(credential,ClearsReset::FreshPath(path,ClearsReset::RequestToken()),{"progression"},ClearsReset::NoCacheHeaders);
+        const auto cancelled=[&]{return generation!=g_VaultGeneration.load()||!g_VaultFetching.load()||!AlterEgo::NativeAccounts::Current(credential);};
+        auto r=AlterEgo::NativeAccounts::Request(credential,ClearsReset::FreshPath(path,ClearsReset::RequestToken()),{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
         // Authenticated Vault has no documented alternate bulk route. Preserve
         // the canonical route if the service rejects an extra query parameter.
         if(r.status==400||r.status==404)
-            r=AlterEgo::NativeAccounts::Request(credential,path,{"progression"},ClearsReset::NoCacheHeaders);
+            r=AlterEgo::NativeAccounts::Request(credential,path,{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
+        if(r.timedOut)r.error="Request timed out";
         VaultPeriod period;
         if(r){try{period=AlterEgo::NativeProgress::ParseVault(r.data,type==2);}
             catch(...){r.status=0;r.error="Invalid Vault objective response";}}
@@ -631,7 +648,8 @@ static void FetchVaultData(bool skipClaimedSections) {
         g_VaultBatchFailed=false;g_VaultPermissionDenied=false;
         g_VaultStatusMessage = skipClaimedSections
             ? "Refreshing unclaimed Vault sections..." : "Fetching Vault objectives (0/3)...";
-        g_VaultRequestStartMs = NowMs();
+        const auto wall=std::chrono::system_clock::from_time_t(now);
+        g_VaultRequestEpochs={ResetEpoch(CalcLastDailyReset(wall)),ResetEpoch(CalcLastWeeklyReset(wall))};
         g_VaultRequestAccount = account;
         g_VaultRetryAtMs = 0;
         for (int i = 0; i < 3; ++i) {
@@ -663,7 +681,12 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
             if(std::all_of(std::begin(g_VaultTerminal),std::end(g_VaultTerminal),[](bool x){return x;}))g_VaultFetching=false;
             return;
         }
-        if(type==2&&g_VaultRequestSeasonRevision!=g_VaultSeasonRevision){
+        const auto wall=std::chrono::system_clock::now();
+        if(type<2&&g_VaultRequestEpochs[type]!=ResetEpoch(type==0?CalcLastDailyReset(wall):CalcLastWeeklyReset(wall))){
+            status=0;error="Reset changed during request";
+        }
+        if(type==2&&(g_VaultRequestSeasonRevision!=g_VaultSeasonRevision||
+            (g_VaultSeasonEnd!=std::chrono::system_clock::time_point{}&&wall>=g_VaultSeasonEnd))){
             // Season changed while this batch was in flight. Reject only its
             // Special response; daily and weekly remain independent.
             status=0;error="Season changed during request";
@@ -2083,21 +2106,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         if (g_VaultFetching.load()) {
             const long long now = NowMs();
-            if (g_VaultRequestStartMs != 0 &&
-                now - g_VaultRequestStartMs >= VAULT_TIMEOUT_MS) {
-                g_VaultFetching = false;
-                g_VaultLastAttemptFailed = true;
-                g_VaultRetryAtMs = 0;
-                std::string missing;
-                for (int i = 0; i < 3; ++i) {
-                    if (!g_VaultTerminal[i]) {
-                        if (!missing.empty()) missing += ", ";
-                        missing += VaultSectionName((uint8_t)i);
-                    }
-                }
-                g_VaultStatusMessage = "Vault refresh timed out waiting for: " + missing;
-                for(uint8_t i=0;i<3;++i)if(!g_VaultTerminal[i])g_VaultSectionRetry[i].Fail(now,"Request timed out");
-            } else if (g_VaultRetryAtMs != 0) {
+            if (g_VaultRetryAtMs != 0) {
                 const bool allowed=g_VaultRetryIntent.Allowed(true,AlterEgo::AutoRefreshPolicy::Dataset::Vault);
                 if (!allowed || now >= g_VaultRetryAtMs) {
                     for (uint8_t i = 0; i < 3; ++i) {
@@ -3074,7 +3083,6 @@ static void RenderClearsShared(bool showVault) {
         g_ClearsFetched = !g_WeeklyWings.empty() || g_WeeklyStrikes.id != 0;
         g_ClearsQueryPending = false;
         g_ClearsCompletionInFlight = false;
-        g_ClearsQueryStartedAtMs = 0;
         g_ClearsStatusMsg = AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)
             ? "New daily reset detected; fetching current objectives..."
             : "Daily reset detected - click Refresh for current objectives";
@@ -3094,7 +3102,6 @@ static void RenderClearsShared(bool showVault) {
         g_ClearsFetched = !g_DailyFractals.empty() || !g_DailyBounties.empty();
         g_ClearsQueryPending = false;
         g_ClearsCompletionInFlight = false;
-        g_ClearsQueryStartedAtMs = 0;
         g_LastWeeklyReset = weeklyReset;
         resetTriggered = true;
     }
@@ -3155,21 +3162,6 @@ static void RenderClearsShared(bool showVault) {
     // Vault retries are dispatched by its visible section scheduler.
 
 
-    // A missing API response must not permanently suppress manual or
-    // automatic refreshes. An expired query can be replaced after 45s.
-    if (g_ClearsCompletionInFlight.load()) {
-        const long long started = g_ClearsQueryStartedAtMs.load();
-        if (started != 0 && NowMs() - started >= CLEARS_QUERY_TIMEOUT_MS) {
-            std::lock_guard<std::mutex> lock(g_ClearsMutex);
-            if(g_ClearsCompletionInFlight&&g_ClearsQueryStartedAtMs==started){
-                ++g_ClearsGeneration;
-                g_ClearsCompletionInFlight = false;
-                g_ClearsQueryStartedAtMs = 0;
-                g_ClearsStatusMsg = "Completion query timed out; retry Refresh.";
-            }
-        }
-    }
-
     // ---- Clears deferred logic ----
     if (!showVault && g_ClearsNeedRequery && !g_ClearsFetching) {
         g_ClearsNeedRequery = false;
@@ -3177,8 +3169,7 @@ static void RenderClearsShared(bool showVault) {
             std::lock_guard<std::mutex> lock(g_ClearsMutex);
             ++g_ClearsGeneration;g_ClearsQueryPending=false;g_ClearsPendingManual=false;
             g_ClearsCompletionInFlight = false;
-            g_ClearsQueryStartedAtMs = 0;
-            for (auto& e : g_DailyFractals) { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
+                for (auto& e : g_DailyFractals) { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
             for (auto& e : g_DailyBounties) { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
             for (auto& e : g_WeeklyWings)   { e.done = false; e.current = 0; e.bitDone.assign(e.bitDone.size(), false); }
             g_WeeklyStrikes.done = false; g_WeeklyStrikes.current = 0;
@@ -3278,7 +3269,6 @@ void SyncCompletionAccountCaches() {
         g_ClearsQueryPending = false;
         g_ClearsAutoBootPending = false;
         g_ClearsCompletionInFlight = false;
-        g_ClearsQueryStartedAtMs = 0;
         g_ClearsRetryAtMs = 0;
         g_ClearsDailyRolloverPending = false;g_ClearsSectionRetry={};g_ClearsProgressRetry={};g_ClearsPriorWeekly={};g_ClearsSectionSuccess={};
         g_ClearsLastSuccessTime = 0;
@@ -3300,7 +3290,7 @@ void SyncCompletionAccountCaches() {
         g_VaultInitialAttempted = false;
         g_VaultRequestAccount.clear();g_VaultRequestCredential={};g_VaultRetryIntent.EndDemand();
         g_VaultRetryAtMs = 0;
-        g_VaultRequestStartMs = 0;
+        g_VaultRequestEpochs={};
         g_VaultDailyRolloverPending = false;
         g_VaultWeeklyRolloverPending = false;
         g_VaultSectionRetry={};g_VaultSpecialRolloverPending=false;g_VaultPriorSpecial={};g_VaultSpecialResetEpoch=0;

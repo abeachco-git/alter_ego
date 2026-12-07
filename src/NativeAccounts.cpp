@@ -1445,7 +1445,7 @@ bool VerifyCharacterAddress(const LinkedAccount& a,const CharacterIdentity::Addr
         }catch(...){return RecordIdentityObservation(a,address,{},{},{});}
     }catch(...){return false;}
 }
-Result Request(const LinkedAccount& a,const std::string& path,const std::vector<std::string>& permissions,const std::string& headers,bool allowPartial){
+Result Request(const LinkedAccount& a,const std::string& path,const std::vector<std::string>& permissions,const std::string& headers,bool allowPartial,const Skinventory::HttpClient::Cancellation& cancelled){
     using D=Skinventory::HttpDisposition;
     if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled};
     for(const auto& p:permissions)if(!a.permissions.count(p))return {403,{},"Missing API permission: "+p};
@@ -1454,11 +1454,12 @@ Result Request(const LinkedAccount& a,const std::string& path,const std::vector<
     Secret key(Key(a.id));lock.unlock();
     if(key.value.empty())return {401,{},"API key unavailable"};
     const auto observedUs=Cache::ObservationTime();
-    auto r=ArenaNet::Get(path,key.value,headers);
+    auto r=ArenaNet::Get(path,key.value,headers,cancelled);
+    if(cancelled&&cancelled())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};
     if(Background::Workers().Stopping())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};
     if(!Current(a))return {0,{},"Account changed",false,0,D::Cancelled,r.attempted};
     if(!CharacterBatch::AcceptStatus(r.status_code,allowPartial))
-        return {r.status_code,{},Error(r),false,0,r.disposition,r.attempted};
+        return {r.status_code,{},Error(r),false,0,r.disposition,r.attempted,r.timedOut};
     try{
         auto parsed=Untrusted::Parse(r.body,Untrusted::PublicApi);
         if(Background::Workers().Stopping())return {0,{},"Cancelled",false,0,D::Cancelled,r.attempted};

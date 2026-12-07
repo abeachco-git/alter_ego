@@ -19,11 +19,12 @@ namespace Skinventory {
         // GET transport entered the actual network operation; local admission rejection is not an attempt.
         bool attempted=false;
         HttpDisposition disposition=HttpDisposition::Unspecified;
+        bool timedOut=false;
         bool Neutral() const noexcept {return NeutralHttpDisposition(disposition);}
         // Called at transport entry, not queue admission or local setup.
         void MarkTransportEntry() noexcept {attempted=true;disposition=HttpDisposition::Attempted;}
         void AccumulateAttempt(bool& prior) const noexcept {prior=prior||attempted;}
-        HttpResponse Incomplete() const {return {0,{},attempted,disposition};}
+        HttpResponse Incomplete() const {return {0,{},attempted,disposition,timedOut};}
     };
 
     class HttpClient {

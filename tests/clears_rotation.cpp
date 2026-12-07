@@ -270,6 +270,8 @@ int case_clears_rotation(int, char**) {
     assert(!HoldVault(seven,partiallyDone,60,0));
     auto changedCounter=partiallyDone;changedCounter.objectives.front().progress_complete=20;
     assert(HoldVault(seven,changedCounter,60,0)); // incomparable target
+    auto metadataOnly=seven;metadataOnly.objectives.front().progress_current=10;auto raised=metadataOnly;
+    raised.objectives.front().progress_complete=20;assert(HoldVault(metadataOnly,raised,60,0));
     auto metaPartial=forward;metaPartial.meta_progress_current=4;
     assert(!HoldVault(metaPartial,forward,60,0));
     WeeklyPeriod completed = forward;
@@ -305,10 +307,22 @@ int case_clears_rotation(int, char**) {
     assert(HoldVault(lastWeek,WeeklyPeriod{},60,0,false));
     RetryState first,second;first.Fail(1000,"held");assert(!first.Ready(30000)&&second.Ready(30000));
     assert(first.Ready(31000)&&first.Ready(2000,true));first.Fail(31000,"held");
-    struct ClearProgress{uint32_t id;bool done;int current;std::vector<bool> bitDone;};
+    struct ClearProgress{uint32_t id;bool done;int current;std::vector<bool> bitDone;int max=2;std::vector<std::string> bitNames={"A","B"};};
     const std::vector<ClearProgress> prior{{1,true,2,{true,true}}},zero{{1,false,0,{false,false}}},changed{{1,false,1,{true,false}}};
     assert(HoldClearProgress(prior,prior));assert(!HoldClearProgress(prior,zero));
     assert(!HoldClearProgress(prior,changed));assert(!HoldClearProgress(zero,zero));
+    assert(!ClearResetEvidence(prior,prior));assert(ClearResetEvidence(prior,zero));
+    assert(ClearResetEvidence(prior,changed));assert(!ClearResetEvidence(zero,changed));
+    assert(!HoldClearProgress(prior,prior,ClearResetEvidence(prior,zero)));
+    assert(HoldClearProgress(prior,prior,ClearResetEvidence(prior,prior)));
+    // Simulated broker contention can exceed the former page-wide timer;
+    // acquisition, cancellation and timeout are independent outcomes.
+    int64_t brokerTick=0;bool cancelled=false;
+    auto clock=[&]{return brokerTick;};auto pause=[&]{brokerTick+=1000;return true;};
+    assert(WaitForBroker([&]{return brokerTick>=121000;},[&]{return cancelled;},clock,pause)==BrokerAdmission::Acquired);
+    brokerTick=0;assert(WaitForBroker([]{return false;},[&]{return cancelled;},clock,pause,3000)==BrokerAdmission::TimedOut);
+    assert(WaitForBroker([]{return true;},[&]{return cancelled;},clock,pause)==BrokerAdmission::Acquired);
+    cancelled=true;assert(WaitForBroker([]{return true;},[&]{return cancelled;},clock,pause)==BrokerAdmission::Cancelled);
     assert(first.at==91000&&first.Remaining(31000)==60);
     assert(first.Describe(31000)=="held; retry in 60s");
     assert(first.Describe(91000)=="held; retry due");

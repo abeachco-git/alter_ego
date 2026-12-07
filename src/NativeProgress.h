@@ -55,16 +55,24 @@ inline bool AchievementDue(const std::string& account,int64_t localSuccess,int64
     return inspected&&inspected->due;
 }
 inline AchievementResult FetchAchievements(const std::string& root,const NativeAccounts::LinkedAccount& a,bool force=false,
-        int64_t maxAge=RefreshEngine::BrowseSeconds,int64_t minimumEpoch=0){
+        int64_t maxAge=RefreshEngine::BrowseSeconds,int64_t minimumEpoch=0,
+        const Skinventory::HttpClient::Cancellation& cancelled={}){
     ApiActivity::ReasonScope reason(force?ApiActivity::Reason::Manual:ApiActivity::Reason::Objective);
     using Clock=std::chrono::steady_clock;
     const auto started=Clock::now();
     std::unique_lock<std::mutex> lock(AchievementMutex(),std::defer_lock);
-    while(!lock.try_lock()){
-        if(Background::Workers().Stopping())return {0,"Cancelled",{}};
+    const auto stopped=[&]{return Background::Workers().Stopping()||(cancelled&&cancelled());};
+    if(minimumEpoch>0){
+        const auto admission=ClearsReset::WaitForBroker([&]{return lock.try_lock();},stopped,
+            []{return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();},
+            []{return Background::Workers().WaitFor(std::chrono::milliseconds(25));});
+        if(admission!=ClearsReset::BrokerAdmission::Acquired)
+            return {0,admission==ClearsReset::BrokerAdmission::TimedOut?"Achievement broker wait timed out":"Cancelled",{}};
+    }else while(!lock.try_lock()){
+        if(stopped())return {0,"Cancelled",{}};
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
-    if(Background::Workers().Stopping())return {0,"Cancelled",{}};
+    if(stopped())return {0,"Cancelled",{}};
     const auto& account=a.id;
     if(!NativeAccounts::Current(a))return {401,"Account changed or no linked account",{}};
     if(!a.permissions.count("progression"))return {403,"Missing progression permission",{}};
@@ -80,6 +88,7 @@ inline AchievementResult FetchAchievements(const std::string& root,const NativeA
     if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
     const auto now=static_cast<int64_t>(std::time(nullptr));
     if(e.snapshot&&e.snapshot->fetchedAt>=minimumEpoch&&
+       (minimumEpoch<=0||e.snapshot->observedUs/1000000>=minimumEpoch)&&
        (e.finished>=started||(!force&&!RefreshEngine::Due(e.snapshot->fetchedAt,0,now,maxAge,false,minimumEpoch,RefreshEngine::Offset(account+"/achievements")))))
         {ApiActivity::Session().Shared(e.finished>=started);return {200,{},e.snapshot};}
     if(RefreshEngine::RetryUntil(e.snapshot?e.snapshot->fetchedAt:0,e.failedAt,now,RefreshEngine::FailureSeconds,force))
@@ -92,16 +101,16 @@ inline AchievementResult FetchAchievements(const std::string& root,const NativeA
     if(!resetRefresh&&!force&&e.deferredUntil>now)return {0,{}, {},true};
     const auto path=std::string("/v2/account/achievements");
     auto r=NativeAccounts::Request(a,resetRefresh?ClearsReset::FreshPath(path,ClearsReset::RequestToken()):path,
-        {"progression"},resetRefresh?ClearsReset::NoCacheHeaders:"");
+        {"progression"},resetRefresh?ClearsReset::NoCacheHeaders:"",false,cancelled);
     if(resetRefresh&&(r.status==400||r.status==404))
-        r=NativeAccounts::Request(a,path,{"progression"},ClearsReset::NoCacheHeaders);
-    if(Background::Workers().Stopping())return {0,"Cancelled",{}};
+        r=NativeAccounts::Request(a,path,{"progression"},ClearsReset::NoCacheHeaders,false,cancelled);
+    if(stopped())return {0,"Cancelled",{}};
     if(!NativeAccounts::Current(a))return {0,"Account changed",{}};
     if(!resetRefresh&&r.Neutral()){
         e.deferredUntil=RefreshEngine::AddSeconds(std::time(nullptr),5);
         return {0,{}, {},true};
     }
-    if(!r)return fail(r.status,r.error);
+    if(!r)return fail(r.status,resetRefresh&&r.timedOut?"Request timed out":r.error);
     try{
         auto snapshot=std::make_shared<const Cache::AchievementSnapshot>(ParseAchievements(r.data,std::time(nullptr),r.observedUs));
         bool entered=false;

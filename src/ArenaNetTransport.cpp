@@ -26,10 +26,10 @@ struct Handle {
 };
 }
 size_t Waiting(){return gate.Waiting();}
-Skinventory::HttpResponse Get(const std::string& path,const std::string& key,const std::string& extraHeaders){
+Skinventory::HttpResponse Get(const std::string& path,const std::string& key,const std::string& extraHeaders,const Skinventory::HttpClient::Cancellation& cancelled){
     using D=Skinventory::HttpDisposition;
     const auto local=[](D outcome){return Skinventory::HttpResponse{0,{},false,outcome};};
-    const auto stopped=[] {return Background::Workers().Stopping();};
+    const auto stopped=[&] {return Background::Workers().Stopping()||(cancelled&&cancelled());};
     if(path.rfind("/v2/",0)!=0||path.find_first_of("\r\n\\#")!=std::string::npos||
        key.find_first_of("\r\n")!=std::string::npos)return local(D::SetupFailure);
     // Credential validation and authenticated transport remain independently
@@ -40,8 +40,9 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
     // admission; FIFO within priority and aging prevent starvation.
     const auto admission=gate.AcquireDetailed([&]{return stopped()||!allowed();},std::chrono::seconds(120),
         ApiActivity::Priority(ApiActivity::CurrentReason()));
-    if(admission!=AdmissionResult::Acquired)
-        return local(stopped()?D::Cancelled:D::Deferred);
+    if(admission!=AdmissionResult::Acquired){
+        auto r=local(stopped()?D::Cancelled:D::Deferred);r.timedOut=admission==AdmissionResult::Expired;return r;
+    }
     GateLease lease;
     while(Clock::now()<std::max(next,rateLimit)){
         if(stopped()||!allowed())return local(stopped()?D::Cancelled:D::Deferred);
@@ -64,11 +65,14 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
     if(!key.empty())headers+="Authorization: Bearer "+key+"\r\n";
     if(stopped()||!allowed()){if(!headers.empty())SecureZeroMemory(&headers[0],headers.size());return local(stopped()?D::Cancelled:D::Deferred);}
     ApiActivity::Attempt activity(ApiActivity::ApiEndpoint(path));
-    const Skinventory::HttpResponse attemptedFailure{0,{},true,D::Attempted};
+    Skinventory::HttpResponse attemptedFailure{0,{},true,D::Attempted};
     const BOOL sent=HttpSendRequestA(request.value,headers.empty()?nullptr:headers.c_str(),
         static_cast<DWORD>(headers.size()),nullptr,0);
+    const auto sendError=sent?0:GetLastError();
     if(!headers.empty())SecureZeroMemory(&headers[0],headers.size());
-    if(!sent||!HttpSafety::Ready(deadline))return attemptedFailure;
+    if(!sent||!HttpSafety::Ready(deadline)||stopped()){
+        attemptedFailure.timedOut=!stopped()&&(Clock::now()>=deadline||sendError==ERROR_INTERNET_TIMEOUT);return attemptedFailure;
+    }
     DWORD code=0,size=sizeof(code);
     if(!HttpQueryInfoA(request.value,HTTP_QUERY_STATUS_CODE|HTTP_QUERY_FLAG_NUMBER,&code,&size,nullptr))return attemptedFailure;
     activity.Status(static_cast<int>(code));
@@ -81,7 +85,8 @@ Skinventory::HttpResponse Get(const std::string& path,const std::string& key,con
         rateLimit=Clock::now()+std::chrono::seconds(seconds);
     }
     Skinventory::HttpResponse result;result.status_code=static_cast<int>(code);result.MarkTransportEntry();
-    if(!HttpSafety::ReadBody(request.value,[&](const char* data,DWORD count){result.body.append(data,count);},64u*1024u*1024u,deadline))return attemptedFailure;
+    if(!HttpSafety::ReadBody(request.value,[&](const char* data,DWORD count){result.body.append(data,count);},64u*1024u*1024u,deadline,&attemptedFailure.timedOut))return attemptedFailure;
+    if(stopped())return local(D::Cancelled);
     activity.Complete();
     return result;
 }
