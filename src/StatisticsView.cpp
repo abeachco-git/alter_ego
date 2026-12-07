@@ -5,9 +5,21 @@
 #include <cstdio>
 #include <cmath>
 #include <ctime>
+#ifdef AE_STATISTICS_QUALIFICATION
+#include <chrono>
+#include "StatisticsDashboardImGui.h"
+#endif
 namespace AlterEgo::StatisticsView {
 using namespace Statistics;
 namespace Dashboard=StatisticsDashboard;
+#ifdef AE_STATISTICS_QUALIFICATION
+struct BodyProbe {
+    QualificationProfile& profile;
+    std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
+    explicit BodyProbe(QualificationProfile& p):profile(p){++profile.bodyCalls;}
+    ~BodyProbe(){profile.bodyUs+=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();}
+};
+#endif
 static std::string GroupDigits(std::string s){
     const auto dot=s.find('.');size_t end=dot==std::string::npos?s.size():dot;
     while(end>3){end-=3;s.insert(end,",");}return s;
@@ -478,6 +490,10 @@ static bool InitializeEditor(PageEditor& page,Dashboard::Preferences& preference
 }
 NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,PageEditor& page,const Actions& a){
     const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
+#ifdef AE_STATISTICS_QUALIFICATION
+    page.profile={};
+#endif
+    if(!page.durable)page.ObserveLoaded(preferences);
     bool migration=false;
     const bool ready=InitializeEditor(page,preferences,migration);
     const auto frame=preferences;auto next=frame;
@@ -490,7 +506,12 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
     if(data.unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",data.unknownAccounts);
     if(rows.empty())ImGui::TextDisabled("No verified roster entries are available in this scope.");
     if(page.invalidSaved)ImGui::TextWrapped("Saved card layout is invalid. Restore Default Layout or deliberately edit to replace it.");
-    if(page.saveFailed)ImGui::TextDisabled("Layout preferences could not be saved.");
+    bool retry=false;
+    if(page.Pending(preferences)&&page.saveFailed){
+        UI::ActionMessage("Layout changes are not saved; the previous saved layout is retained.",true);
+        retry=UI::Button("Retry Save##statistics_layout",ImVec2(0,0),UI::ButtonRole::Compact);
+        if(retry)page.editor.Cancel();
+    }
     if((frame.hidden&Dashboard::CardMask)==Dashboard::CardMask)
         ImGui::TextDisabled("All cards hidden. Open Layout to show cards.");
     NativeGrid::Result result;
@@ -510,6 +531,9 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
         result=page.editor.Frame("##statistics_mosaic",page.scope,cards,{},
             [&](Grid::Id id,float height){Dashboard::View::MosaicHeader(id,height,frame,next);},
             [&](Grid::Id id){
+#ifdef AE_STATISTICS_QUALIFICATION
+                BodyProbe probe(page.profile);
+#endif
                 if(!frame.Expanded(id))return;
                 switch(id){
                 case 0:OverviewTable(data);break;
@@ -527,6 +551,7 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
         if(result.policyRejected)ImGui::TextDisabled("Card layout cannot fit the current content.");
         if(result.preferenceChanged){
             next.mosaic=Dashboard::EncodeMosaic(page.editor.Geometry().PreferredLayouts());
+            next.mosaicOpaque=false;
             page.invalidSaved=false;
         }
     }else if(!ready)ImGui::TextDisabled("Card layout unavailable.");
@@ -538,10 +563,81 @@ NativeGrid::Result Render(Prepared& data,Dashboard::Preferences& preferences,Pag
         else migration=true;
     }
     if(!(next==frame)){page.editor.Cancel();preferences=std::move(next);}
-    if(migration||!(preferences==frame)){
+    if(migration||!(preferences==frame)||retry){
         page.loaded=preferences.mosaic;page.legacyOrder=preferences.order;
-        page.saveFailed=!a.save();
+        const bool success=a.save();
+        page.ObserveSave(preferences,success);
     }
     return result;
 }
+#ifdef AE_STATISTICS_QUALIFICATION
+// Test-only renderer from pre-mosaic #1429, with the same prepared data and
+// shared body functions. Never compiled into the Windows addon.
+static const DashboardMeasurements& LegacyDashboardWidths(Prepared& data){
+    return data.dashboardWidths.Get(UI::CurrentMeasurementKey(),[&]{
+        DashboardMeasurements m;
+        for(auto id:Dashboard::DefaultOrder)m.header[id]=Dashboard::View::HeaderWidth(id);
+        m.body[0]=MeasuredWidth(OverviewWidths(data));
+        m.body[4]=MeasuredWidth(CharacterWidths(data));
+        m.body[1]=MeasuredWidth(CapacityWidths(data));
+        m.body[5]=MeasuredWidth(ProfessionWidths(data));
+        m.body[7]=MeasuredWidth(CraftWidths(data));
+        m.body[3]=MeasuredWidth(BarWidths(data,0,data.playtimeBars,true));
+        m.body[6]=std::max(MeasuredWidth(BarWidths(data,1,data.raceBars,false)),
+            MeasuredWidth(BarWidths(data,2,data.genderBars,false)));
+        float accountWidth=TextWidth("No linked accounts in this scope.");
+        for(const auto& account:data.accounts){
+            accountWidth=std::max(accountWidth,MeasuredWidth(AccountWidths(account)));
+            if(data.accounts.size()>1)accountWidth=std::max(accountWidth,TextWidth(account.label));
+        }
+        for(uint32_t id:{8u,9u,10u,11u})m.body[id]=accountWidth;
+        return m;
+    });
+}
+void RenderLegacyQualification(Prepared& data,Dashboard::Preferences& preferences,const Actions& a,QualificationProfile& profile){
+    profile={};
+    const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
+    const auto frame=preferences;auto next=frame;
+    const auto setAllSections=[&](bool open){next.ExpandAll(open);};
+    ImGui::TextDisabled("Roster: %zu/%zu verified | Crafting: %zu/%zu",t.known,t.count,report.craftKnown,t.count);
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Current roster only; deleted characters excluded. Login is locally observed. Unknown values excluded from totals.");
+    UI::ExpansionItemContext("##statistics_count_expansion",true,true,setAllSections);
+    ImGui::SameLine();Dashboard::View::LayoutMenu(frame,next);
+    if(data.unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",data.unknownAccounts);
+    if(rows.empty())ImGui::TextDisabled("No verified roster entries are available in this scope.");
+    const auto& measured=LegacyDashboardWidths(data);
+    Dashboard::Widths minimums{};
+    for(auto id:Dashboard::DefaultOrder)minimums[id]=std::ceil(
+        std::max(measured.header[id],frame.Expanded(id)?measured.body[id]:0.f)+2*ImGui::GetStyle().CellPadding.x);
+    // The compact account/overview family shares a measured column width
+    // so its independently stacked cards align instead of forming ragged lanes.
+    float compact=0.f;for(uint32_t id:{0u,8u,9u,10u,11u})
+        if(frame.Visible(id))compact=std::max(compact,minimums[id]);
+    for(uint32_t id:{0u,8u,9u,10u,11u})minimums[id]=compact;
+    if((frame.hidden&Dashboard::CardMask)==Dashboard::CardMask)
+        ImGui::TextDisabled("All cards hidden. Open Layout to show cards.");
+    std::optional<Dashboard::View::Drop> drop;
+    Dashboard::View::RenderMasonry(frame,minimums,drop,[&](uint32_t id){
+        Dashboard::View::Header(id,frame,next);
+        BodyProbe probe(profile);
+        if(!frame.Expanded(id))return;
+        ImGui::Separator();
+        switch(id){
+        case 0:OverviewTable(data);break;
+        case 4:CharacterTable(data,a);break;
+        case 1:CapacityTable(data,a);break;
+        case 8:case 9:case 10:case 11:AccountTable(data.accounts,id);break;
+        case 3:Bars("##playtime",data.playtimeBars,t.seconds,true,BarWidths(data,0,data.playtimeBars,true),a);break;
+        case 5:ProfessionTable(data,a);break;
+        case 6:
+            ImGui::TextUnformatted("Race");Bars("##race",data.raceBars,int64_t(t.count),false,BarWidths(data,1,data.raceBars,false),a);
+            ImGui::TextUnformatted("Gender");Bars("##gender",data.genderBars,int64_t(t.count),false,BarWidths(data,2,data.genderBars,false),a);break;
+        case 7:CraftTable(data,a);break;
+        }
+    });
+    UI::ExpansionWindowContext("##statistics_all_expansion",true,setAllSections);
+    if(drop)next.Move(drop->moved,drop->target,drop->after);
+    if(!(next==preferences)){preferences=next;a.save();}
+}
+#endif
 }

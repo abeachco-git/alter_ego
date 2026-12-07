@@ -14,6 +14,7 @@
 #include "../src/Database.h"
 #include "../src/SettingsStore.h"
 #include "../src/StatisticsMosaic.h"
+#include "LegacyMosaicSettings.h"
 #include "../src/ExternalResourceSafety.h"
 #include "../src/CacheDatabase.h"
 #include "../src/AchievementCatalogCache.h"
@@ -3140,8 +3141,41 @@ int case_database_core(int, char**) {
         assert(D::InitialMosaic(mosaic,dashboard));
         const auto raw=D::EncodeMosaic(mosaic.PreferredLayouts());
         assert(D::DecodeMosaic(raw));
-        updated["statistics_grid_layout_v1"]=raw;
+        // Earlier reader opens the legacy preferences before migration.
+        namespace L=AlterEgo::LegacyMosaicSettings;
+        S::Owner().Call(path,DB::Connection::OpenMode::Existing,[&](DB::Connection& db){
+            assert(L::Read(db,"settings.json")==S::Read(db,"settings.json"));
+        });
+        // Reproduce #1433's typed sequence in the real database. The
+        // pre-mosaic reader must reject exactly this incompatible encoding.
         S::Save(root,"settings.json",updated);
+        S::Owner().Call(path,DB::Connection::OpenMode::Existing,[&](DB::Connection& db){
+            DB::Transaction tx(db);
+            db.Exec("INSERT INTO preference_fields VALUES('settings.json','statistics_grid_layout_v1','U')");
+            auto insert=db.Prepare("INSERT INTO preference_values VALUES('settings.json','statistics_grid_layout_v1',?,?,NULL,NULL)");
+            for(size_t i=0;i<raw.size();++i){
+                insert.Bind(1,int64_t(i));insert.Bind(2,int64_t(raw[i]));insert.Execute();insert.Reset();
+            }
+            tx.Commit();
+            bool rejectedOld=false;
+            try{(void)L::Read(db,"settings.json");}catch(...){rejectedOld=true;}
+            assert(rejectedOld);
+        });
+        updated["statistics_grid_layout_v1"]=raw;
+        assert(S::Load(root,"settings.json")==updated);
+        S::Save(root,"settings.json",updated);
+        // The exact old reader and writer now reopen the same DB. An old
+        // ordinary save retains unknown extensions via its established merge.
+        S::Owner().Call(path,DB::Connection::OpenMode::Existing,[&](DB::Connection& db){
+            assert(db.Scalar("SELECT count(*) FROM preference_fields WHERE path='statistics_grid_layout_v1'")==0);
+            DB::Transaction tx(db);
+            auto before=L::Read(db,"settings.json");assert(before&&*before==updated);
+            auto legacy=*before;legacy.erase("statistics_grid_layout_v1");legacy["show_age"]=true;
+            S::MergeUnknown(L::Schema().at("settings.json"),legacy,*before);
+            L::Put(db,"settings.json",legacy);tx.Commit();
+        });
+        updated["show_age"]=true;
+        assert(S::Load(root,"settings.json")==updated);
         const auto saved=S::Load(root,"settings.json");
         assert(saved->at("statistics_grid_layout_v1").get<std::vector<uint32_t>>()==raw);
         assert(D::Preferences::Restore(saved->at("statistics_card_order").get<std::vector<uint32_t>>(),
@@ -3161,12 +3195,19 @@ int case_database_core(int, char**) {
         assert(rejected&&S::Load(root,"settings.json")==saved&&S::Load(root,"session.json")==session);
         const auto thread=S::Owner().Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection& db){
             assert(db.Scalar("PRAGMA synchronous")==2);
-            assert(db.Scalar("SELECT count(*) FROM preference_extensions")==2);
+            assert(db.Scalar("SELECT count(*) FROM preference_extensions")==3);
             return std::this_thread::get_id();
         });
         std::thread caller([&]{assert(S::Load(root,"session.json")==session);assert(S::Owner().Call(path,DB::Connection::OpenMode::Existing,[](DB::Connection&){return std::this_thread::get_id();})==thread);});caller.join();
         assert(thread!=std::this_thread::get_id()&&S::Owner().Close());
         assert(S::Owner().Start(path)&&S::Load(root,"settings.json")==saved);
+        // Malformed opaque extensions survive unrelated saves unchanged.
+        auto malformed=*saved;malformed["statistics_grid_layout_v1"]={-1,"future",1.5};
+        S::Save(root,"settings.json",malformed);
+        auto ordinary=malformed;ordinary.erase("statistics_grid_layout_v1");ordinary["show_age"]=false;
+        S::Save(root,"settings.json",ordinary);
+        assert(S::Load(root,"settings.json")->at("statistics_grid_layout_v1")==malformed.at("statistics_grid_layout_v1"));
+        S::Save(root,"settings.json",*saved);
         // Inert original selection and invalid qualified evidence survive
         // ordinary UI saves without being restored as live intent.
         auto original=session;original["selected_char"]="Original Hero";original["selected_char_account"]="Old";

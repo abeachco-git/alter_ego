@@ -12,7 +12,9 @@ const std::map<std::string,Fields>& Schema(){
         add(g,'i',{"birthday_mode","library_collection","objective_tracking_minutes","inventory_presentation","statistics_expanded","statistics_card_hidden","statistics_card_full"});
         add(g,'u',{"auto_refresh_datasets","auto_refresh_dataset_count"});
         add(g,'r',{"window_transparency","char_list_width","lib_list_width","skin_list_width","inventory_list_width","fashion_list_width","component_list_width","equipment_set_list_width","toast_pos_x","toast_pos_y"});
-        add(g,'s',{"fast_load_mode","seed_profile"});add(g,'U',{"wallet_pins","wallet_favorites","statistics_card_order","statistics_grid_layout_v1"});
+        add(g,'s',{"fast_load_mode","seed_profile"});add(g,'U',{"wallet_pins","wallet_favorites","statistics_card_order"});
+        // Versioned consumer-owned extension: pre-mosaic readers retain it on ordinary saves.
+        add(g,'x',{"statistics_grid_layout_v1"});
         add(g,'S',{"inventory_expanded_groups","guild_expanded_groups"});
         add(g,'o',{"font"});add(g,'i',{"font.face"});add(g,'s',{"font.path"});add(g,'r',{"font.px"});
         g="session.json";
@@ -71,8 +73,13 @@ std::optional<Json> Read(Database::Connection& db,const std::string& group){
     while(q.Step()){
         const auto path=q.Text(0),kindText=q.Text(1);
         const auto i=fields.find(path);
-        if(i==fields.end()||kindText!=std::string(1,i->second)||i->second=='x')throw std::runtime_error("Unknown stored preference field");
-        const char kind=i->second,element=Element(kind);
+        // Only the experimental #1433 typed layout representation can be
+        // read as an extension and converted on the next qualified save.
+        const bool oldMosaic=group=="settings.json"&&path=="statistics_grid_layout_v1"&&
+            kindText=="U"&&i!=fields.end()&&i->second=='x';
+        if(!oldMosaic&&(i==fields.end()||kindText!=std::string(1,i->second)||i->second=='x'))
+            throw std::runtime_error("Unknown stored preference field");
+        const char kind=oldMosaic?'U':i->second,element=Element(kind);
         const auto dot=path.rfind('.');auto& obj=ObjectAt(doc,dot==std::string::npos?"":path.substr(0,dot));
         const auto key=dot==std::string::npos?path:path.substr(dot+1);
         Json out=kind=='o'?Json::object():Collection(kind)?Json::array():Json();

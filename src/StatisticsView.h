@@ -53,12 +53,25 @@ struct Prepared {
     bool professionAscending=false,craftAscending=false;
 };
 Prepared Prepare(Statistics::Projection input);
+#ifdef AE_STATISTICS_QUALIFICATION
+struct QualificationProfile {double bodyUs=0.;int bodyCalls=0;};
+void RenderLegacyQualification(Prepared&,StatisticsDashboard::Preferences&,const Actions&,QualificationProfile&);
+#endif
 struct PageEditor {
+#ifdef AE_STATISTICS_QUALIFICATION
+    QualificationProfile profile;
+#endif
     DashboardGridImGui::Editor editor;
     std::optional<std::vector<uint32_t>> loaded;
     std::array<uint32_t,11> legacyOrder=StatisticsDashboard::DefaultOrder;
     uint64_t scope=0,revision=0;
     bool ready=false,invalidSaved=false,saveFailed=false;
+    std::optional<StatisticsDashboard::Preferences> durable;
+    void ObserveLoaded(const StatisticsDashboard::Preferences& p){durable=p;saveFailed=false;}
+    bool Pending(const StatisticsDashboard::Preferences& p)const{return !durable||!(*durable==p);}
+    void ObserveSave(const StatisticsDashboard::Preferences& p,bool success){
+        if(success)ObserveLoaded(p);else if(Pending(p))saveFailed=true;
+    }
     void Leave(){if(ready)editor.Leave();ready=false;}
     void ContentChanged(bool scopeChanged){
         if(scopeChanged){Leave();++scope;}

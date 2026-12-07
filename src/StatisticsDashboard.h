@@ -22,8 +22,11 @@ struct Preferences {
     int expanded=Statistics::AllSections,hidden=0,full=0;
     // Absent is legacy; an invalid present payload is retained until explicit replacement.
     std::optional<std::vector<uint32_t>> mosaic;
+    // Malformed non-uint payload is retained by the settings extension owner.
+    // Do not replace it with the runtime fallback until an explicit edit/reset.
+    bool mosaicOpaque=false;
     bool operator==(const Preferences& p)const{
-        return order==p.order&&expanded==p.expanded&&hidden==p.hidden&&full==p.full&&mosaic==p.mosaic;
+        return order==p.order&&expanded==p.expanded&&hidden==p.hidden&&full==p.full&&mosaic==p.mosaic&&mosaicOpaque==p.mosaicOpaque;
     }
     bool Visible(uint32_t id)const{return Valid(id)&&!(hidden&(1<<id));}
     bool Expanded(uint32_t id)const{return Valid(id)&&(expanded&(1<<id));}

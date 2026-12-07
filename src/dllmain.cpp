@@ -539,6 +539,8 @@ static NavigationUIState g_NavigationView;
 void MarkNavigation(){g_NavigationView.intentFrames=3;}
 void MarkInventoryNavigation(){MarkNavigation();}
 static AlterEgo::StatisticsDashboard::Preferences g_StatisticsLayout;
+static void RecordStatisticsSave(bool success);
+static void RecordStatisticsLoad();
 static int g_MainTab = 0;             // Stable session IDs: 0=Characters, 1=Build Library, 2=Skinventory, 3=Vault, 4=Achievements, 5=Compare
 
 // Skinventory render-thread state; the cross-thread list invalidation remains atomic.
@@ -1091,7 +1093,8 @@ bool SaveSettings() {
     j["statistics_card_order"] = g_StatisticsLayout.order;
     j["statistics_card_hidden"] = g_StatisticsLayout.hidden;
     j["statistics_card_full"] = g_StatisticsLayout.full;
-    if(g_StatisticsLayout.mosaic)j["statistics_grid_layout_v1"]=*g_StatisticsLayout.mosaic;
+    if(g_StatisticsLayout.mosaic&&!g_StatisticsLayout.mosaicOpaque)
+        j["statistics_grid_layout_v1"]=*g_StatisticsLayout.mosaic;
     j["char_list_width"] = g_CharListWidth;
     j["lib_list_width"] = Browse().loadoutWidth;
     j["skin_list_width"]=g_SkinView.listWidth;
@@ -1110,6 +1113,7 @@ bool SaveSettings() {
     };
     const bool saved=SavePreferenceFile(path,j);
     if(saved)g_StartupOptionEdits=false;
+    RecordStatisticsSave(saved);
     return saved;
 }
 
@@ -1185,9 +1189,18 @@ static void ApplySettings(const nlohmann::json& j) {
             try{order=j["statistics_card_order"].get<std::vector<uint32_t>>();}catch(...){}
         g_StatisticsLayout=AlterEgo::StatisticsDashboard::Preferences::Restore(order,expanded,hidden,full,legacy);
         if(j.contains("statistics_grid_layout_v1")){
-            try{g_StatisticsLayout.mosaic=j.at("statistics_grid_layout_v1").get<std::vector<uint32_t>>();}
-            catch(...){g_StatisticsLayout.mosaic=std::vector<uint32_t>{};}
+            try{
+                const auto& raw=j.at("statistics_grid_layout_v1");
+                if(!raw.is_array()||raw.size()>2+AlterEgo::DashboardGrid::MaxColumns*(4+10*AlterEgo::StatisticsDashboard::DefaultOrder.size()))
+                    throw std::runtime_error("Invalid mosaic sequence");
+                for(const auto& value:raw)AlterEgo::Settings::ValidateValue('u',value);
+                g_StatisticsLayout.mosaic=raw.get<std::vector<uint32_t>>();
+            }catch(...){
+                g_StatisticsLayout.mosaic=std::vector<uint32_t>{};
+                g_StatisticsLayout.mosaicOpaque=true;
+            }
         }
+        RecordStatisticsLoad();
     }
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", Browse().loadoutWidth);
@@ -4589,6 +4602,8 @@ struct StatisticsPageState {
     void Reset(){mosaic.Leave();data.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
 };
 static StatisticsPageState g_StatisticsPage;
+static void RecordStatisticsSave(bool success){g_StatisticsPage.mosaic.ObserveSave(g_StatisticsLayout,success);}
+static void RecordStatisticsLoad(){g_StatisticsPage.mosaic.Leave();g_StatisticsPage.mosaic.ObserveLoaded(g_StatisticsLayout);}
 static void ShutdownStatisticsPage(){g_StatisticsPage.mosaic.Shutdown();g_StatisticsPage.Reset();}
 static void RenderStatisticsRosterContext(){
     AlterEgo::RefreshStatus::Receipt receipt;
