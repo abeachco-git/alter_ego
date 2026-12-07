@@ -552,3 +552,7 @@ Owner explicitly excluded Clears and Wizard’s Vault from ordinary freshness ch
 ## Acquisition identity reconciliation — currency component checkpoint
 
 Owner authorized systemic recovery from retained evidence on experimental only. Preliminary native tests against production #81 Wiki and #474 Standard/Full profiles on an older checkout recovered 3,120 previously unmapped dungeon currency components in each, zero writes on repeat; a competing currency ID vetoed the mapping. Exact-commit regression and delivery remain pending. Exact item/skin qualification, text restrictions, historical source classification, runtime projection, coverage measurement and regenerated development seed remain open. No new live acquisition or production publication authorized.
+
+### Acquisition identity reconciliation — implementation checkpoint
+
+The wallet alias correction, structured dungeon restrictions/archive classification, canonical exact page corroboration and worker-side same-skin projection are implementation checkpoints. Full seed replay, production-sized before/after qualification, exact-commit CI and independent final DLL/seed delivery remain pending. Main and production publication remain outside authorization.

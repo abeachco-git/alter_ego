@@ -491,6 +491,18 @@ void DungeonOfferRestrictions(const std::string& path){
         (31777,'Orrian Axe',1,90000000,4445))SQL");
     assert(W::ReconcileCataloguePages(db,anet,"fixture:verified catalogue")==0);
     assert(W::CataloguePageResolver(anet).Read(E::Item,scope.page).ids.size()==3);
+    const auto pages=A::ReadSkinPageProofs(anet,{scope.page},nullptr,4445);
+    assert(pages.size()==1&&pages.at(scope.page).items.size()==3);
+    const auto target=A::Numeric(E::Skin,4445);
+    auto methods=A::WikiMethods(db,target,&pages);
+    assert(methods.alternatives.size()==1&&methods.alternatives.front().method==A::Method::Vendor);
+    assert(A::WikiMethods(db,A::Numeric(E::Item,17872)).alternatives.empty());
+    bool truncated=false;
+    auto offers=W::SkinPageRows(db,K::Vendor,pages,10,truncated);
+    assert(!truncated&&offers.size()==1&&offers.front().first==4445&&!offers.front().second.object.id);
+    anet.Exec("UPDATE reference_items SET default_skin=999 WHERE id=17910");
+    assert(A::ReadSkinPageProofs(anet,{scope.page},nullptr,4445).empty());
+    anet.Exec("UPDATE reference_items SET default_skin=4445 WHERE id=17910");
     // Single exact catalogue candidate on a different source page.
     auto unique=parsed;unique.scope.page="Orrian Axe";unique.relationships.front().object.page="Orrian Axe";
     unique.relationships.front().sourceKey=vendor+"#vendor48";
@@ -510,6 +522,12 @@ void DungeonOfferRestrictions(const std::string& path){
     auto old=Parse(wire,scope,100);
     assert(old.relationships.size()==1&&W::ReadAvailability(old.relationships.front(),F::VendorAvailability)==W::Availability::Historical);
     assert(!A::VisibleAcquisition(A::WikiMethod(old.relationships.front()).availability));
+    W::Merge(db,old,100,W::Origin::Seed);
+    assert(W::SkinPageRows(db,K::Vendor,pages,10,truncated).size()==1);
+    auto conflict=parsed;auto& identity=conflict.relationships.front().object;
+    identity.candidates={99999};identity.candidateAt=100;identity.candidateSource=conflict.relationships.front().sourceKey;
+    W::Merge(db,conflict,100,W::Origin::Seed);
+    assert(W::SkinPageRows(db,K::Vendor,pages,10,truncated).empty());
 }
 void DirectSkinAssociations(const std::string& path){
     AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);

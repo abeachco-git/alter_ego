@@ -172,7 +172,7 @@ inline Target ResolvePageTarget(Database::Connection& db,const Target& target){
     }
     return !ambiguous&&ids.size()==1?Numeric(EntityType::Item,*ids.begin(),target.label):target;
 }
-inline Methods WikiMethods(Database::Connection& db,const Target& target){
+inline Methods WikiMethods(Database::Connection& db,const Target& target,const W::SkinPageProofs* skinPages=nullptr){
     Methods result;result.wikiAvailable=true;
     const auto type=target.identity.type==EntityType::WikiPage?target.pageType:target.identity.type;
     auto append=[&](W::Kind kind){
@@ -183,7 +183,19 @@ inline Methods WikiMethods(Database::Connection& db,const Target& target){
             }
     };
     if(type==EntityType::Item){append(W::Kind::Vendor);append(W::Kind::Container);append(W::Kind::Collection);}
-    else if(type==EntityType::Skin){append(W::Kind::SkinAssociation);append(W::Kind::Collection);}
+    else if(type==EntityType::Skin){
+        append(W::Kind::SkinAssociation);append(W::Kind::Collection);
+        if(skinPages&&target.identity.id){
+            W::SkinPageProofs selected;
+            for(const auto& [page,proof]:*skinPages)if(proof.skin==target.identity.id)selected.emplace(page,proof);
+            for(const auto kind:{W::Kind::Vendor,W::Kind::Container,W::Kind::Collection}){
+                bool truncated=false;
+                for(const auto& entry:W::SkinPageRows(db,kind,selected,256,truncated))
+                    result.alternatives.push_back(WikiMethod(entry.second));
+                result.truncated|=truncated;
+            }
+        }
+    }
     else if(type==EntityType::Collection&&target.identity.type==EntityType::WikiPage){
         for(const auto& r:W::ByEndpoint(db,W::Kind::Collection,true,target.identity)){
             if(!MatchesEndpoint(target,r.subject))continue;

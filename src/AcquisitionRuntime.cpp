@@ -38,6 +38,7 @@ struct ScopeEntry {
 struct Entry {
     Methods local,wiki;
     std::string candidatePage;
+    W::SkinPageProofs skinPages;
     std::vector<ScopeEntry> scopes;
 };
 struct AchievementEvidence {
@@ -94,6 +95,8 @@ void StartShop(){
             // Read only locally cached, qualified vendor rows. No network
             // requests, no per-skin catalog scans, no nested owner locks.
             std::vector<W::Relationship> rows;
+            std::vector<std::pair<uint32_t,W::Relationship>> skinRows;
+            W::SkinPageProofs pageProofs;
             std::map<uint32_t,std::set<uint32_t>> skins;
             try{
                 const auto path=Storage::Paths(root).PublicCache();
@@ -103,6 +106,7 @@ void StartShop(){
                         Database::Transaction tx(db,Database::Transaction::Mode::Read);
                         if(!allowed())throw Background::Cancelled{};
                         skins=ReadDeterministicSkinItems(db);
+                        pageProofs=ReadShoppingSkinPages(db,skins);
                         tx.Commit();
                     });
                 }else next->publicUnavailable=true;
@@ -114,7 +118,16 @@ void StartShop(){
             try{
                 if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
                     rows=Cache::Wiki::WithDb(root,[&](auto& db){
-                        return W::QualifiedVendorOffers(db,ids,16384,next->truncated);
+                        auto exact=W::QualifiedVendorOffers(db,ids,16384,next->truncated);
+                        exact.erase(std::remove_if(exact.begin(),exact.end(),[](const auto& row){
+                            return W::ReadAvailability(row,W::Field::Availability)==W::Availability::Historical||
+                                W::ReadAvailability(row,W::Field::VendorAvailability)==W::Availability::Historical;
+                        }),exact.end());
+                        bool partial=false;
+                        if(exact.size()<16384)skinRows=W::SkinPageRows(db,W::Kind::Vendor,pageProofs,16384-exact.size(),partial);
+                        else partial=!pageProofs.empty();
+                        next->truncated|=partial;
+                        return exact;
                     });
                 else next->wikiMissing=true;
             }catch(const Background::Cancelled&){throw;}
@@ -132,6 +145,13 @@ void StartShop(){
                 auto method=WikiMethod(row);
                 if(!VisibleAcquisition(method.availability))continue;
                 next->bySkin[*found->second.begin()].push_back({id,std::move(method)});++next->offerCount;
+            }
+            for(const auto& [skin,row]:skinRows){
+                if(!allowed())return;
+                auto method=WikiMethod(row);
+                if(!VisibleAcquisition(method.availability))continue;
+                // No arbitrary equipment ID or exact-item context action.
+                next->bySkin[skin].push_back({0,std::move(method)});++next->offerCount;
             }
         }catch(const Background::Cancelled&){return;}
         catch(...){next->unavailable=true;next->wikiUnavailable=true;}
@@ -221,6 +241,7 @@ void ReadLocal(const std::string& root,const Target& target,Entry& e){
         auto d=ReadCached(root,target.identity.id,type==EntityType::Skin);
         if(!d)return;
         auto m=LocalMethods(target,*d);
+        if(type==EntityType::Skin)e.skinPages=std::move(d->skinPages);
         if(type==EntityType::Item){
             const auto it=d->items.find(target.identity.id);
             if(it!=d->items.end())e.candidatePage=it->second.name;
@@ -246,15 +267,23 @@ void ReadWiki(const std::string& root,const Target& target,Entry& e,uint64_t tok
     // Selected-detail worker only. Never nest the two public owners;
     // fence staged evidence against selection departure and owner changes.
     if(target.identity.type==EntityType::Item||
-       (target.identity.type==EntityType::WikiPage&&target.pageType==EntityType::Item)){
+       (target.identity.type==EntityType::WikiPage&&target.pageType==EntityType::Item)||
+       (target.identity.type==EntityType::Skin&&!e.skinPages.empty())){
         try{
             uint64_t wikiGen=0;
             auto candidates=Cache::Wiki::WithDb(root,[&](auto& db){
                 Check(token);
-                auto rows=W::ByEndpoint(db,W::Kind::Vendor,false,target.identity);
-                rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row){
-                    return !MatchesEndpoint(target,row.object);
-                }),rows.end());
+                std::vector<W::Relationship> rows;
+                if(target.identity.type==EntityType::Skin){
+                    bool truncated=false;
+                    for(auto& entry:W::SkinPageRows(db,W::Kind::Vendor,e.skinPages,128,truncated))
+                        rows.push_back(std::move(entry.second));
+                }else{
+                    rows=W::ByEndpoint(db,W::Kind::Vendor,false,target.identity);
+                    rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row){
+                        return !MatchesEndpoint(target,row.object);
+                    }),rows.end());
+                }
                 if(rows.size()>128)rows.resize(128);
                 auto result=W::GatherLocalCostCandidates(db,rows,512);
                 wikiGen=Cache::WikiRelationshipGeneration();
@@ -285,7 +314,7 @@ void ReadWiki(const std::string& root,const Target& target,Entry& e,uint64_t tok
     }
     Check(token);
     Cache::Wiki::WithDb(root,[&](auto& db){
-        auto m=WikiMethods(db,target);Bound(m);
+        auto m=WikiMethods(db,target,&e.skinPages);Bound(m);
         e.wiki=std::move(m);e.scopes=Scopes(target,e,db);
     });
 }

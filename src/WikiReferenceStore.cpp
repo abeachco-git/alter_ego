@@ -841,6 +841,42 @@ size_t PersistMissingEndpoints(Database::Connection& db,const std::vector<PageEn
     }
     tx.Commit();return count;
 }
+std::vector<std::pair<uint32_t,Relationship>> SkinPageRows(Database::Connection& db,Kind kind,
+        const SkinPageProofs& proofs,size_t limit,bool& truncated){
+    truncated=false;
+    std::vector<std::pair<uint32_t,Relationship>> out;
+    if(proofs.empty()||!limit||!HasSchema(db)||(kind!=Kind::Vendor&&kind!=Kind::Container&&kind!=Kind::Collection))return out;
+    limit=std::min<size_t>(limit,16384);
+    Database::Transaction tx(db,Database::Transaction::Mode::Read);
+    const auto all=proofs.size()>32?ReadPageEvidence(db):PageEvidence{};
+    std::vector<std::string> pages;
+    for(const auto& [page,proof]:proofs){
+        if(!proof.skin||proof.items.empty()||proof.observed<=0)continue;
+        const auto small=proofs.size()<=32?ReadPageEvidence(db,page):PageEvidence{};
+        const auto& evidence=proofs.size()<=32?small:all;
+        auto it=evidence.find({E::Item,page});
+        if(it==evidence.end()||!std::includes(proof.items.begin(),proof.items.end(),it->second.ids.begin(),it->second.ids.end())||
+            std::any_of(it->second.skinIds.begin(),it->second.skinIds.end(),[&](auto id){return id!=proof.skin;}))continue;
+        pages.push_back(page);
+    }
+    constexpr size_t batch=128;
+    std::string sql="SELECT id FROM wiki_relationship WHERE kind=? AND object_type=0 AND object_page IN (";
+    for(size_t n=0;n<batch;++n){if(n)sql+=",";sql+="?";}
+    sql+=") AND (object_id IS NULL OR EXISTS(SELECT 1 FROM wiki_relationship_candidate c WHERE c.relationship=wiki_relationship.id AND c.side=1 AND c.observed>=object_at AND c.candidate<>object_id)) ORDER BY object_page,id";
+    auto q=db.Prepare(sql.c_str());
+    for(size_t begin=0;begin<pages.size()&&!truncated;begin+=batch){
+        q.Bind(1,N(kind));
+        for(size_t n=0;n<batch;++n)q.Bind(static_cast<int>(n+2),begin+n<pages.size()?pages[begin+n]:std::string{});
+        auto rows=Results(db,q,true);q.Reset();
+        for(auto& row:rows){
+            if(QualifiedEndpoint(row.object)||ReadAvailability(row,Field::Availability)==Availability::Historical||
+                ReadAvailability(row,Field::VendorAvailability)==Availability::Historical)continue;
+            if(out.size()==limit){truncated=true;break;}
+            out.emplace_back(proofs.at(row.object.page).skin,std::move(row));
+        }
+    }
+    tx.Commit();return out;
+}
 std::vector<Relationship> ByEndpoint(Database::Connection& db,Kind k,bool subject,const ScopeIdentity& i){
     if(!i.Valid()||k>Kind::AchievementReward||i.type==E::ReferenceContext||!HasSchema(db))return {};
     Database::Transaction tx(db,Database::Transaction::Mode::Read);

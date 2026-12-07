@@ -201,6 +201,12 @@ PageEvidence ReadPageEvidence(Database::Connection&,const std::string& page={});
 struct PageEndpointProof {PageKey key;uint32_t id=0;int64_t observed=0;};
 size_t PersistMissingEndpoints(Database::Connection&,const std::vector<PageEndpointProof>&,
     const std::string& source,const std::function<void()>& checkpoint={});
+// A skin-level route is not an exact purchased item. All independently
+// known numeric candidates must belong to the verified same-skin group.
+struct SkinPageProof {uint32_t skin=0;std::set<uint32_t> items;int64_t observed=0;};
+using SkinPageProofs=std::map<std::string,SkinPageProof>;
+std::vector<std::pair<uint32_t,Relationship>> SkinPageRows(Database::Connection&,Kind,
+    const SkinPageProofs&,size_t limit,bool& truncated);
 // Queries own coherent read transactions and return owned results.
 // Legacy read-only layouts yield no structured relationship rows.
 // Page keys use ScopeIdentity::Page; numeric lookups retain their exact type.
