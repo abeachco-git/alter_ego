@@ -3132,6 +3132,9 @@ static void ActivateStartupShortcuts(){
 static void ApplyAccountScope(const std::string& account);
 static bool StartupUiReady(){
     using namespace AlterEgo;
+    if(g_Startup.Shortcuts()==Startup::ShortcutPhase::Activating||
+       g_Startup.CoreActivation()==Startup::CorePhase::Activating||
+       g_Startup.Current()==Startup::Phase::Activating)return false;
     ActivateStartupShortcuts();
     return g_Startup.AdmitHost(Background::Workers(),[]{
         // Only the host merges early navigation after core's release boundary.
@@ -3364,7 +3367,7 @@ void AddonUnload() {
     const auto pendingToggles=g_UiToggles.Take();
     g_InventoryShortcutRequested=false;
     (void)g_ChatBuildInbox.Take();(void)g_PieBuildInbox.Take();
-    // Only a published core can have admitted ordinary UI actions. Preserve
+    // Only a successfully activated core can have admitted ordinary UI actions. Preserve
     // its restored session and preferences even if optional preparation stops.
     if(startupReady){
         if(pendingToggles&2)g_AchView.popoutVisible=!g_AchView.popoutVisible;
@@ -5114,7 +5117,7 @@ void AddonRender() {
     AlterEgo::Callbacks::Gate::Lease callbackLease(AlterEgo::Callbacks::Runtime());
     if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
     if(!StartupUiReady()){
-        if(AlterEgo::Background::Workers().Stopping()||g_Startup.CoreActivation()==AlterEgo::Startup::CorePhase::Activating||g_Startup.Shortcuts()==AlterEgo::Startup::ShortcutPhase::Activating)return;
+        if(AlterEgo::Background::Workers().Stopping()||g_Startup.CoreActivation()==AlterEgo::Startup::CorePhase::Activating||g_Startup.Shortcuts()==AlterEgo::Startup::ShortcutPhase::Activating||g_Startup.Current()==AlterEgo::Startup::Phase::Activating)return;
         // Only host-owned input and window state are touched here. The startup
         // worker owns all other mutable restored data until publication.
         const auto toggles=g_UiToggles.Take();
@@ -6650,7 +6653,7 @@ void AddonOptions() {
     if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
     ThemeGuard themeGuard;
     if(!StartupUiReady()){
-        if(g_Startup.CoreActivation()==AlterEgo::Startup::CorePhase::Activating||g_Startup.Shortcuts()==AlterEgo::Startup::ShortcutPhase::Activating)return;
+        if(g_Startup.CoreActivation()==AlterEgo::Startup::CorePhase::Activating||g_Startup.Shortcuts()==AlterEgo::Startup::ShortcutPhase::Activating||g_Startup.Current()==AlterEgo::Startup::Phase::Activating)return;
         if(!AlterEgo::Background::Workers().Stopping()){
             if(g_StartupOptionShortcuts&&g_Startup.Shortcuts()==AlterEgo::Startup::ShortcutPhase::Active){
                 ImGui::TextDisabled("Quick Access");

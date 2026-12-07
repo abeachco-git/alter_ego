@@ -158,7 +158,8 @@ int case_background_workers(int, char**) {
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Prepared);
     assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&prefs.inventory);++shortcutActivations;}));
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Active&&!startup.Ready());
-    assert(!startup.ActivateCore(group,[&]{++coreActivations;}));
+    assert(!startup.AdmitHost(group,[&]{++coreActivations;},[&]{++activated;},[]{assert(false);}));
+    assert(!startup.CoreActive());
     startup.RequestOptional(Startup::Domain::Skinventory);
     arenaRelease.set_value();
     TestSupport::WaitReady(startupEntered.get_future());
@@ -203,7 +204,8 @@ int case_background_workers(int, char**) {
     TestSupport::WaitReady(startupWaiting.get_future());
     group.RequestStop();group.JoinAll();
     assert(startup.Current()==Startup::Phase::Cancelled&&!startup.Ready());
-    assert(startup.Available(Startup::Domain::Core));
+    assert(startup.Available(Startup::Domain::Core)&&!startup.CoreActive());
+    assert(!startup.AdmitHost(group,[]{assert(false);},[]{assert(false);},[]{assert(false);}));
     assert(startup.State(Startup::Domain::Achievements)==Startup::Readiness::Cancelled);
     assert(startup.State(Startup::Domain::Wiki)==Startup::Readiness::Cancelled);
     assert(!startup.ActivateCore(group,[&]{++coreActivations;}));
@@ -229,10 +231,19 @@ int case_background_workers(int, char**) {
         assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
     }));
     TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Prepared;});
-    assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&!prefs.inventory);++shortcutActivations;}));
+    assert(startup.ActivateShortcuts(group,[&](auto prefs){
+        assert(!prefs.main&&!prefs.inventory);++shortcutActivations;
+        assert(!startup.AdmitHost(group,[]{assert(false);},[]{assert(false);},[]{assert(false);}));
+        assert(!startup.CoreActive());
+    }));
     assert(!startup.Activate(group,[&]{++activated;}));
-    assert(startup.ActivateCore(group,[]{}));
-    assert(startup.Activate(group,[&]{++activated;}));
+    int announced=0;
+    assert(startup.AdmitHost(group,[]{},[&]{
+        ++activated;
+        assert(!startup.AdmitHost(group,[]{assert(false);},[]{assert(false);},[]{assert(false);}));
+    },[&]{assert(startup.Ready());++announced;}));
+    assert(startup.AdmitHost(group,[]{assert(false);},[]{assert(false);},[]{assert(false);}));
+    assert(announced==1);
     assert(startup.Ready()&&activated==2&&shortcutActivations==2);
     group.JoinAll();startup.Reset();
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Pending);

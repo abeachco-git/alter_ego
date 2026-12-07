@@ -176,8 +176,11 @@ public:
     // publication racing this callback is finalized on a subsequent callback.
     template<class Core,class Global,class Announce>
     bool AdmitHost(Background::WorkerGroup& workers,Core core,Global global,Announce announce){
-        ActivateCore(workers,std::move(core));
-        if(!CoreActive()||workers.Stopping())return false;
+        // A host registration or global finalizer may synchronously reenter.
+        // Never let that nested callback activate core or run ordinary UI.
+        if(Shortcuts()==ShortcutPhase::Activating||Current()==Phase::Activating)return false;
+        if(!CoreActive()&&!ActivateCore(workers,std::move(core)))return false;
+        if(workers.Stopping())return false;
         if(Activate(workers,std::move(global))&&!workers.Stopping())announce();
         return CoreActive()&&!workers.Stopping();
     }
