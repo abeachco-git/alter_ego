@@ -2,6 +2,7 @@
 // Startup-only cache maintenance. No live invalidation, API calls or durable
 // database writes. Archive known cache sources before ordinary cache loading.
 #include "CacheDatabase.h"
+#include "WikiCacheSchema.h"
 #include "CachePathGuard.h"
 #include <array>
 #include <algorithm>
@@ -113,8 +114,6 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     Cache::PublicCacheConnection db(path.u8string(),Database::Connection::OpenMode::Existing);
     Database::Transaction tx(db);
     switch(op) {
-    case CacheOperation::Artwork:
-        db.Exec("DELETE FROM wiki_preview_sources; DELETE FROM wiki_skin_failures; DELETE FROM wiki_currency_failures; INSERT OR IGNORE INTO wiki_cache_state VALUES('failures');");break;
     case CacheOperation::AchievementCatalog:
         db.Exec("DELETE FROM achievement_names;"
                 "DELETE FROM achievement_definitions; DELETE FROM achievement_groups; DELETE FROM achievement_categories;"
@@ -123,8 +122,7 @@ inline void InvalidateDatabase(const fs::path& path,CacheOperation op) {
     case CacheOperation::PublicCatalog:
         // Item identities are shared by metadata and Commerce. Invalidate them
         // together; account ownership remains independent of catalog records.
-        db.Exec("DELETE FROM wiki_special_event; DELETE FROM wiki_event_starts; DELETE FROM wiki_event_snapshot; DELETE FROM reference_freshness WHERE dataset IN ('wiki_event_timers','wiki_event_timers_attempt');"
-                "DELETE FROM public_additional_snapshots; DELETE FROM reference_freshness WHERE dataset GLOB 'public_additional_*_attempt'; DELETE FROM public_vault_season; DELETE FROM public_item_index; DELETE FROM public_upgrade_items; DELETE FROM public_vault_objectives; DELETE FROM public_pets; DELETE FROM public_legends; DELETE FROM public_professions; DELETE FROM reference_freshness WHERE dataset GLOB 'public_profession_*';"
+        db.Exec("DELETE FROM public_additional_snapshots; DELETE FROM reference_freshness WHERE dataset GLOB 'public_additional_*_attempt'; DELETE FROM public_vault_season; DELETE FROM public_item_index; DELETE FROM public_upgrade_items; DELETE FROM public_vault_objectives; DELETE FROM public_pets; DELETE FROM public_legends; DELETE FROM public_professions; DELETE FROM reference_freshness WHERE dataset GLOB 'public_profession_*';"
                 "DELETE FROM reference_freshness WHERE dataset IN ('public_upgrades','public_upgrades_attempt','public_vault','public_vault_attempt','public_pets','public_pets_attempt','public_legends','public_legends_attempt','public_stats','public_stats_attempt','public_dyes','public_dyes_attempt','public_item_discovery','public_item_discovery_attempt','public_skins','public_skins_attempt');"
                 "DELETE FROM commerce_skin_items; DELETE FROM commerce_item_name_ids; DELETE FROM commerce_vendor_prices; DELETE FROM public_catalog_failures; DELETE FROM public_reference_failures;"
                 "DELETE FROM item_name_aliases; DELETE FROM reference_items; DELETE FROM skins; DELETE FROM native_item_flags; DELETE FROM native_currencies;"
@@ -207,14 +205,30 @@ inline MaintenanceResult RunStartupMaintenance(const std::string& root) {
             } else if(*op==CacheOperation::ArtworkIndex) {
                 MaintenanceDetail::ArtworkIndexFiles(archive);
             } else if(*op==CacheOperation::Artwork) {
+                CheckMaintenancePath(base,paths.RetiredPublicCache().lexically_relative(paths.base));
+                if(fs::exists(paths.RetiredPublicCache())){
+                    CheckMaintenancePath(base,paths.RetiredArtworkReset().lexically_relative(paths.base));
+                    fs::create_directory(paths.RetiredArtworkReset());
+                }
                 MaintenanceDetail::Artwork(archive);
-                // An upgrade may have a pending legacy reset before migration.
-                // Only retire legacy artwork rows, not acquisition freshness.
-                CheckMaintenancePath(base,"cache/public.db");
-                MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
             } else {
-                CheckMaintenancePath(base,"cache/public.db");
+                CheckMaintenancePath(base,paths.PublicCache().lexically_relative(paths.base));
                 MaintenanceDetail::InvalidateDatabase(paths.PublicCache(),*op);
+                if(*op==CacheOperation::PublicCatalog){
+                    try{
+                        CheckMaintenancePath(base,paths.WikiCache().lexically_relative(paths.base));
+                        if(fs::exists(paths.WikiCache())){
+                            Cache::WikiCacheConnection db(paths.WikiCache().u8string(),Database::Connection::OpenMode::Existing);
+                            Database::Transaction tx(db);
+                            db.Exec("DELETE FROM wiki_special_event; DELETE FROM wiki_event_starts; DELETE FROM wiki_event_snapshot;"
+                                    "DELETE FROM wiki_event_phase_evidence; DELETE FROM wiki_event_observation;"
+                                    "DELETE FROM wiki_event_classification; DELETE FROM reference_freshness;");
+                            db.Verify();tx.Commit();
+                        }
+                    }catch(const std::exception& e){
+                        throw std::runtime_error(std::string("ArenaNet maintenance completed; Wiki maintenance incomplete: ")+e.what());
+                    }
+                }
             }
             result.success=true;
             result.publicReset=*op==CacheOperation::All||*op==CacheOperation::PublicCatalog;

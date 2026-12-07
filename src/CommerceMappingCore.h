@@ -47,6 +47,15 @@ using Json=nlohmann::json;
     }
 
 
+// Exact deterministic skin links from consumable details; callers own item
+// type eligibility and market policy. Preserve the existing Commerce contract.
+template<class Add> inline void VisitUnlockSkins(const Json& details,Add add){
+    if(!details.is_object())return;
+    const auto kind=details.value("type",std::string());
+    if((kind=="Unlock"||kind=="Transmutation")&&details.contains("skins")&&details["skins"].is_array())
+        for(const auto& id:details["skins"])if(id.is_number_unsigned())add(id.get<uint32_t>());
+}
+
 template<class Tradeable>
 inline void Observe(const Json& item,const Tradeable& tradeable,
     std::unordered_map<uint32_t,std::vector<uint32_t>>& skin_map,
@@ -64,13 +73,7 @@ inline void Observe(const Json& item,const Tradeable& tradeable,
             item_names[item_id]=item.value("name",std::string());
         };
         if(equipment) add(default_skin);
-        // Deterministic skin-unlock consumables, not random wardrobe unlocks.
-        if(type=="Consumable" && item.contains("details") && item["details"].is_object()) {
-            const auto& details=item["details"];
-            const auto kind=details.value("type",std::string());
-            if((kind=="Unlock" || kind=="Transmutation") && details.contains("skins") && details["skins"].is_array())
-                for(const auto& id:details["skins"]) if(id.is_number_unsigned()) add(id.get<uint32_t>());
-        }
+        if(type=="Consumable"&&item.contains("details"))VisitUnlockSkins(item["details"],add);
     }
     if(!equipment || !default_skin) return;
 

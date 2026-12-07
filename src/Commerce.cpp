@@ -271,7 +271,7 @@ namespace Skinventory {
     bool Commerce::LoadPriceCache() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
         AlterEgo::Market::Prices rows;
-        const bool ok=!s_data_dir.empty()&&market.Open(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),rows);
+        const bool ok=!s_data_dir.empty()&&market.Open(s_data_dir,rows);
         std::lock_guard<std::mutex> lock(s_mutex);
         itemPrices=std::move(rows);++s_price_generation;return ok;
     }
@@ -287,7 +287,6 @@ namespace Skinventory {
     bool Commerce::SaveItemMap() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
         if(s_data_dir.empty()) return false;
-        try { std::filesystem::create_directories(s_data_dir); } catch(...) { return false; }
         json skins=json::object(), names=json::object(), vendors=json::object();
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -295,13 +294,13 @@ namespace Skinventory {
             for(const auto& kv:s_item_names) names[std::to_string(kv.first)]=kv.second;
             for(const auto& kv:s_vendor_prices) vendors[std::to_string(kv.first)]=kv.second;
         }
-        return AlterEgo::Cache::WriteCommerceMapping(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir),json{{"version",2},{"skins",skins},{"names",names},{"vendors",vendors}});
+        return AlterEgo::Cache::WriteCommerceMapping(s_data_dir,json{{"version",2},{"skins",skins},{"names",names},{"vendors",vendors}});
     }
 
     bool Commerce::LoadItemMap() {
         std::lock_guard<std::mutex> publication(s_publication_mutex);
         try {
-            auto snapshot=AlterEgo::Cache::ReadCommerceMapping(AlterEgo::Cache::RootFromLegacySkinDirectory(s_data_dir));
+            auto snapshot=AlterEgo::Cache::ReadCommerceMapping(s_data_dir);
             if(!snapshot)return false;
             auto& j=*snapshot;
             if(j.value("version",0)!=2 || !j.at("skins").is_object() || j.at("skins").empty()) return false;
@@ -355,7 +354,7 @@ namespace Skinventory {
 
     void Commerce::ItemMapWorker(bool incremental,bool discover,bool refresh) {
         using namespace AlterEgo;
-        const auto root=Cache::RootFromLegacySkinDirectory(s_data_dir);
+        const auto root=s_data_dir;
         PublicCatalog::ItemCatalogFailure diagnostic{Cache::ReferenceSnapshotTime(),PublicCatalog::ItemFailureStage::Index,{}};
         const bool manual=PublicCatalog::ManualRetrieval();
         const auto publishDiagnostic=[&](bool failed){

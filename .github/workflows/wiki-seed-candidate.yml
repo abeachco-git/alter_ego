@@ -1,0 +1,995 @@
+name: Wiki Reference seed verification
+on:
+  push:
+    branches: [main, experiment/composable-loadouts]
+  workflow_dispatch:
+    inputs:
+      approved_pilot:
+        description: 'Run the explicitly approved C3 pilot on the experimental branch'
+        type: boolean
+        default: false
+  schedule:
+    # GitHub cron does not support a rolling 30-day interval. Check the
+    # independently verified baseline's age every day.
+    - cron: '46 11 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  auth-probe:
+    # Explicitly approved credential diagnostic only; no seed acquisition.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-auth-probe]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify restricted Wiki bot credentials
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+        run: python3 tools/wiki_auth_probe.py
+
+  offline:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Wiki graph transport headers
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+      - name: Verify actual offline and HTTP compiler/configure closures
+        run: python3 tools/classify_seed_dependencies.py --seed-source wiki --verify-seed-graph
+      - name: Configure and test the offline generator
+        run: |
+          cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-offline -j 2
+          ctest --test-dir build/wiki-offline --output-on-failure
+      - name: Check incremental checkpoint snapshot and restore code
+        run: |
+          node --check tools/wiki_checkpoint_action/index.cjs
+          python3 -m py_compile tools/wiki_checkpoint_restore.py
+      - name: Qualify the scheduled lifecycle, publication and checkpoint recovery offline
+        run: |
+          python3 tools/test_wiki_seed_schedule.py build/wiki-offline/ae_wiki_seed
+          python3 tools/test_wiki_production_cycle.py
+          python3 tools/test_seed_publication.py
+      - name: Package and independently verify the replay candidate
+        run: |
+          build/wiki-offline/ae_wiki_seed_regression build/wiki-fixture
+          python3 tools/seed_archive.py pack build/wiki-fixture/public_wiki.db build/wiki-fixture/wiki-reference.zip --database-name public_wiki.db
+          mkdir build/wiki-reopen
+          unzip -q build/wiki-fixture/wiki-reference.zip -d build/wiki-reopen
+          (cd build/wiki-reopen && sha256sum -c public_wiki.db.sha256)
+          build/wiki-offline/ae_wiki_seed --verify build/wiki-reopen/public_wiki.db build/wiki-fixture/manifest.json
+          build/wiki-offline/ae_wiki_seed --measure-import build/wiki-reopen/public_wiki.db build/wiki-imported.db
+      - name: Verify offline fallback equivalence with a relationship-only seed
+        run: |
+          python3 tools/wiki_resources.py --generate build/wiki-fallback
+          python3 tools/wiki_resources.py --qualified-seed build/wiki-reopen/public_wiki.db build/wiki-fixture/manifest.json build/wiki-offline/ae_wiki_seed --generate build/wiki-projected
+          diff -r build/wiki-fallback build/wiki-projected
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-replay-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/wiki-fixture/wiki-reference.zip
+            build/wiki-fixture/manifest.json
+          if-no-files-found: error
+
+      - name: Retain exact offline host verifier for independent candidate assembly
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') || contains(github.event.head_commit.message, '[wiki-e-repair-66]') || contains(github.event.head_commit.message, '[wiki-e-repair-g-69]'))
+        run: |
+          mkdir build/wiki-host-delivery
+          cp build/wiki-offline/ae_wiki_seed build/wiki-host-delivery/
+          cp LICENSE THIRD_PARTY_NOTICES.txt build/wiki-host-delivery/
+          git rev-parse HEAD > build/wiki-host-delivery/commit.txt
+          (cd build/wiki-host-delivery && sha256sum ae_wiki_seed LICENSE THIRD_PARTY_NOTICES.txt commit.txt > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[wiki-e-collect-all]') || contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') || contains(github.event.head_commit.message, '[wiki-e-repair-66]') || contains(github.event.head_commit.message, '[wiki-e-repair-g-69]'))
+        with:
+          name: Wiki-Reference-E-offline-host-verifier
+          path: build/wiki-host-delivery/
+          retention-days: 30
+          if-no-files-found: error
+
+  pilot:
+    # The push marker permits the expressly authorized pilot on the new
+    # experimental workflow before it exists on the default branch. A rerun
+    # of that Actions run must not repeat the approved acquisition.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && inputs.approved_pilot) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[wiki-c3-approved-pilot]')))
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: alter-ego-wiki-c3-pilot
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test approved bounded acquisition
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Run approved pilot and measure the result
+        shell: bash
+        run: |
+          mkdir -p build/pilot-evidence
+          set +e
+          build/wiki-http/ae_wiki_seed --approved-pilot build/wiki-pilot --difference-report 2>&1 | tee build/pilot-evidence/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [ "$result" -ne 0 ]; then
+            echo "::warning::The approved Wiki pilot did not produce a qualified candidate. See the transport evidence."
+            exit 0
+          fi
+          python3 tools/seed_archive.py pack build/wiki-pilot/public_wiki.db build/pilot-evidence/wiki-reference.zip --database-name public_wiki.db
+          cp build/wiki-pilot/manifest.json build/pilot-evidence/manifest.json
+          mkdir build/wiki-pilot-reopen
+          unzip -q build/pilot-evidence/wiki-reference.zip -d build/wiki-pilot-reopen
+          (cd build/wiki-pilot-reopen && sha256sum -c public_wiki.db.sha256)
+          build/wiki-http/ae_wiki_seed --verify build/wiki-pilot-reopen/public_wiki.db build/pilot-evidence/manifest.json
+          build/wiki-http/ae_wiki_seed --measure-import build/wiki-pilot-reopen/public_wiki.db build/wiki-pilot-imported.db | tee build/pilot-evidence/import.log
+          wc -c build/wiki-pilot/public_wiki.db build/pilot-evidence/wiki-reference.zip | tee build/pilot-evidence/sizes.log
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-pilot-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/pilot-evidence/
+            build/wiki-pilot.diagnostics/report.json
+          if-no-files-found: error
+
+  multi-reference:
+    # Owner-approved real collection; neither reruns nor scheduled builds
+    # acquire again. All data GETs share the restricted bot session.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      (contains(github.event.head_commit.message, '[wiki-e-collect-all]') ||
+       contains(github.event.head_commit.message, '[wiki-e-resume-63]') ||
+       contains(github.event.head_commit.message, '[wiki-e-resume-64]') ||
+       contains(github.event.head_commit.message, '[wiki-e-repair-66]') ||
+       contains(github.event.head_commit.message, '[wiki-e-repair-g-69]'))
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify authenticated collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Retrieve exact retained vendor capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/multi-logs
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16006473273/zip" -o build/prior-capture.zip
+          echo '5807d949051171a72b2c1bdb1bd89a7237b099237e46263bea9750bd5ec1b115  build/prior-capture.zip' | sha256sum -c -
+          unzip -p build/prior-capture.zip vendor-partitions/observations.json > build/prior-observations.json
+          echo '2d9c071acfcc53a7ec009f2b21b1cdb84d439373db4bcf6f62cace57b48abb79  build/prior-observations.json' | sha256sum -c -
+      - name: Restore checksum-pinned #63 journal for authorized continuation
+        if: contains(github.event.head_commit.message, '[wiki-e-resume-63]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 8388608 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16008249632/zip" -o build/retained-63.zip
+          echo '8b68732721aa414dd2006158cbbb55e7fe02b177b7520e35817bb7556f2aad5e  build/retained-63.zip' | sha256sum -c -
+          unzip -q build/retained-63.zip 'wiki-journal/*' -d build
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
+          echo '9fb397e06077401f58423afcac988d81c31ba53fc0252540e1c257c424677379  build/wiki-resume-check/observations.json' | sha256sum -c -
+      - name: Restore checksum-pinned #64 journal for authorized continuation
+        if: contains(github.event.head_commit.message, '[wiki-e-resume-64]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 16777216 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16009489473/zip" -o build/retained-64.zip
+          echo '107f2af99ba56d3ab9edbf6ff42396a07d9e7d95961986518baf7c02ee0d23b0  build/retained-64.zip' | sha256sum -c -
+          unzip -q build/retained-64.zip 'wiki-journal/*' -d build
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
+          echo 'd7354ca5b1e637d82930ed320e18ce5aa7265c892b5cd8a72572b5165e8d1a42  build/wiki-resume-check/observations.json' | sha256sum -c -
+      - name: Restore exact #66 journal and verify historical replay before case repair
+        if: contains(github.event.head_commit.message, '[wiki-e-repair-66]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 180 --max-filesize 67108864 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16011688575/zip" -o build/retained-66.zip
+          echo '39633f978559a5eb496e1c952a3df85b2c4ae77dca8f414e03aeea2ff59af0fb  build/retained-66.zip' | sha256sum -c -
+          unzip -q build/retained-66.zip 'wiki-journal/*' -d build
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
+          echo 'a90b6ac4cd8de0fc1ff0bfa403855426c965497024665ad5cae047f2b9879cde  build/wiki-resume-check/observations.json' | sha256sum -c -
+          python3 -c 'import json; p=json.load(open("build/wiki-resume-check/capture.json")); assert p["plan_traversed"] and p["accepted_pages"]==503 and not p["pending"]'
+      - name: Restore exact #69 journal before targeted G vendor repair
+        if: contains(github.event.head_commit.message, '[wiki-e-repair-g-69]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 180 --max-filesize 67108864 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16014423379/zip" -o build/retained-69.zip
+          echo '51fa263cb7a0050c7fcd27cef1331087be38ee3f2c08c6a9b8d9c62aca0f917d  build/retained-69.zip' | sha256sum -c -
+          unzip -q build/retained-69.zip 'wiki-journal/*' -d build
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-resume-check
+          echo '8ea610964142b073d2d52ae4d722c483eb092c8c322dda47b8d15906f3941085  build/wiki-resume-check/observations.json' | sha256sum -c -
+          python3 -c 'import json; p=json.load(open("build/wiki-resume-check/capture.json")); assert p["plan_traversed"] and p["accepted_pages"]==638 and not p["pending"]'
+      - name: Checkout the existing official artifact uploader
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: actions/upload-artifact
+          ref: v7.0.2
+          path: build/wiki-checkpoint-uploader
+          persist-credentials: false
+      - name: Collect real vendor, container, collection and reference observations
+        uses: ./tools/wiki_checkpoint_action
+        env:
+          AE_WIKI_RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-resume-63]') || contains(github.event.head_commit.message, '[wiki-e-resume-64]') }}
+          AE_WIKI_VENDOR_G_REPAIR: ${{ contains(github.event.head_commit.message, '[wiki-e-repair-g-69]') }}
+          AE_WIKI_CASE_REPAIR: ${{ contains(github.event.head_commit.message, '[wiki-e-repair-66]') }}
+          AE_WIKI_CHECKPOINT_BASE: ${{ contains(github.event.head_commit.message, '[wiki-e-repair-g-69]') && 'artifact:16014423379' || contains(github.event.head_commit.message, '[wiki-e-repair-66]') && 'artifact:16011688575' || contains(github.event.head_commit.message, '[wiki-e-resume-64]') && 'artifact:16009489473' || contains(github.event.head_commit.message, '[wiki-e-resume-63]') && 'artifact:16008249632' || 'prior:16006473273' }}
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+      - name: Independently reconstruct journal without network access
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          if [[ ! -d build/wiki-journal ]]; then exit 1; fi
+          build/wiki-http/ae_wiki_seed --assemble-wiki-reference build/prior-observations.json build/wiki-journal build/wiki-collected
+          (cd build/wiki-collected && sha256sum -c observations.json.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-multi-capture
+          path: |
+            build/wiki-journal/
+            build/wiki-collected/
+            build/multi-logs/
+          retention-days: 30
+          if-no-files-found: error
+      - name: Qualify actual captured observations against both #433 profiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 180 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          fetch 15998193161 build/anet-archives.zip
+          fetch 15999190376 build/anet-manifests.zip
+          python3 tools/reuse_d2_seed_pair.py build/anet-archives.zip build/anet-manifests.zip build/anet-pair
+          mkdir build/wiki-qualified
+          for profile in standard full; do
+            build/wiki-http/ae_wiki_seed --replay build/wiki-collected/observations.json "build/wiki-$profile" --identity-catalog "build/anet-pair/$profile/public_anet.db" --difference-report
+            build/wiki-http/ae_wiki_seed --verify "build/wiki-$profile/public_wiki.db" "build/wiki-$profile/manifest.json"
+            cp "build/wiki-$profile/manifest.json" "build/wiki-qualified/$profile-manifest.json"
+          done
+          cmp build/wiki-standard/public_wiki.db build/wiki-full/public_wiki.db
+          python3 tools/seed_archive.py pack build/wiki-standard/public_wiki.db build/wiki-qualified/wiki-reference.zip --database-name public_wiki.db
+          mkdir build/wiki-qualified-reopen
+          unzip -q build/wiki-qualified/wiki-reference.zip -d build/wiki-qualified-reopen
+          (cd build/wiki-qualified-reopen && sha256sum -c public_wiki.db.sha256)
+          build/wiki-http/ae_wiki_seed --verify build/wiki-qualified-reopen/public_wiki.db build/wiki-qualified/standard-manifest.json
+          build/wiki-http/ae_wiki_seed --measure-import build/wiki-qualified-reopen/public_wiki.db build/wiki-qualified-import.db | tee build/wiki-qualified/import.log
+          (cd build/wiki-qualified && sha256sum wiki-reference.zip > wiki-reference.zip.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-E-qualified-observations
+          path: build/wiki-qualified/
+          retention-days: 30
+          if-no-files-found: error
+
+  vendor-partitions:
+    # Actual owner-approved collection, not another source pilot.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-collect-partitions]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test authenticated native collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Collect partitioned vendor offers
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/partition-logs
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16005531267/zip" -o build/prior-expansion.zip
+          echo '6937efc60a6a02393eeecea6137872f887fee952a235f05e5bf9649d679a0c0d  build/prior-expansion.zip' | sha256sum -c -
+          unzip -p build/prior-expansion.zip vendor-expansion/observations.json > build/prior-observations.json
+          echo 'b8bb7a83ed0c03ea075083656cdf6b4517f77b4b81b20b33260282ab908a0c44  build/prior-observations.json' | sha256sum -c -
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-vendor-partitions build/prior-observations.json build/vendor-partitions 2>&1 | tee build/partition-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::No new accepted partition pages; prior evidence preserved."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/vendor-partitions && sha256sum -c observations.json.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-partition-capture
+          path: |
+            build/vendor-partitions/
+            build/partition-logs/
+          retention-days: 14
+          if-no-files-found: error
+
+  prefix-case-pilot:
+    # Explicitly authorized nine-request diagnostic; never resume the
+    # completed general crawl or publish on this marker.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-case-pilot]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test authenticated native collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Compare literal prefix cases in the three acquisition datasets
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/case-pilot-logs
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-prefix-case-pilot build/case-pilot 2>&1 | tee build/case-pilot-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::Case source contract not qualified; preserve diagnostic evidence."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/case-pilot && sha256sum -c observations.json.sha256)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-prefix-case-pilot
+          path: |
+            build/case-pilot/
+            build/case-pilot-logs/
+          retention-days: 30
+          if-no-files-found: error
+
+  vendor-partition-pilot:
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      contains(github.event.head_commit.message, '[wiki-e-partition-pilot]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test authenticated native collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Validate vendor prefix partitions A B S
+        env:
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/partition-logs
+          set +e
+          build/wiki-http/ae_wiki_seed --capture-vendor-partition-pilot build/vendor-partition 2>&1 | tee build/partition-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::Partition source contract not qualified; retained previous capture."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/vendor-partition && sha256sum -c observations.json.sha256)
+          build/wiki-http/ae_wiki_seed --verify-vendor-partition-pilot build/vendor-partition/observations.json
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-partition-pilot
+          path: |
+            build/vendor-partition/
+            build/partition-logs/
+          retention-days: 14
+          if-no-files-found: error
+
+  vendor-expansion:
+    # One explicitly approved Package E collection. Never repeat on rerun
+    # or activate the collection from main/schedule.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      (contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') ||
+       contains(github.event.head_commit.message, '[wiki-e-approved-resume]') ||
+       contains(github.event.head_commit.message, '[wiki-e-authenticated-resume]')) &&
+      !(contains(github.event.head_commit.message, '[wiki-e-approved-expansion]') &&
+        contains(github.event.head_commit.message, '[wiki-e-approved-resume]')) &&
+      !contains(github.event.head_commit.message, '[wiki-c3-approved-pilot]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency:
+      group: alter-ego-wiki-e-expansion
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test the bounded expansion collector
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+      - name: Collect approved global vendor index pages
+        env:
+          RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-approved-resume]') }}
+          AUTH_RESUME: ${{ contains(github.event.head_commit.message, '[wiki-e-authenticated-resume]') }}
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/expansion-logs
+          command=(--capture-vendor-expansion build/vendor-expansion)
+          if [[ "$AUTH_RESUME" == "true" ]]; then
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16005531267/zip" -o build/prior-expansion.zip
+            echo '6937efc60a6a02393eeecea6137872f887fee952a235f05e5bf9649d679a0c0d  build/prior-expansion.zip' | sha256sum -c -
+            unzip -p build/prior-expansion.zip vendor-expansion/observations.json > build/prior-observations.json
+            echo 'b8bb7a83ed0c03ea075083656cdf6b4517f77b4b81b20b33260282ab908a0c44  build/prior-observations.json' | sha256sum -c -
+            command=(--resume-vendor-expansion build/prior-observations.json build/vendor-expansion)
+          elif [[ "$RESUME" == "true" ]]; then
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --max-filesize 4194304 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/16004022905/zip" -o build/prior-expansion.zip
+            echo '23ccf71bc72a23b08381ba484a2ba0657dddcf9444157d0a7c519f915b49ebe6  build/prior-expansion.zip' | sha256sum -c -
+            unzip -p build/prior-expansion.zip vendor-expansion/observations.json > build/prior-observations.json
+            echo '29cc12c2f6c8438820431027550e44598ad9336594bd47c05a4aaabaee3410c7  build/prior-observations.json' | sha256sum -c -
+            command=(--resume-vendor-expansion build/prior-observations.json build/vendor-expansion)
+          fi
+          set +e
+          build/wiki-http/ae_wiki_seed "${command[@]}" 2>&1 | tee build/expansion-logs/requests.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" == 3 ]]; then
+            echo "::warning::Wiki unavailable; retained baseline, no new qualified pages."
+          else
+            [[ "$result" == 0 ]]
+          fi
+          (cd build/vendor-expansion && sha256sum -c observations.json.sha256 &&
+            if [[ -f boundary-check.json.sha256 ]]; then sha256sum -c boundary-check.json.sha256; fi)
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-expansion-evidence
+          path: |
+            build/vendor-expansion/
+            build/expansion-logs/
+          if-no-files-found: error
+          retention-days: 14
+
+
+  final-offline:
+    # Package E promotion evidence only. No Wiki or ArenaNet source requests.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[wiki-e-final-offline]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build exact offline native generator
+        run: |
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          ctest --test-dir build/wiki-final --output-on-failure
+      - name: Restore pinned baseline and retained observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/wiki-baseline build/wiki-final-evidence
+          fetch_artifact() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/a2505a6552009d2ca86c65a651b60d62c0fbf5a6" --jq .content | base64 -d > build/wiki-baseline.zip
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/beba5cc3373cdb981d981e7e47d32b66e9fceb79" --jq .content | base64 -d > build/wiki-baseline/manifest.json
+          echo 'a890db1171782b1facd0ed128c55c67239c7937e5f42351a07ff83b099d72909  build/wiki-baseline.zip' | sha256sum -c -
+          echo '8b762c73f93b37336ebaca785b2364c95af3a1026d35c5a341a0241943a19761  build/wiki-baseline/manifest.json' | sha256sum -c -
+          python3 tools/seed_archive.py verify build/wiki-baseline.zip --database-name public_wiki.db
+          unzip -q build/wiki-baseline.zip -d build/wiki-baseline
+          build/wiki-final/ae_wiki_seed --verify build/wiki-baseline/public_wiki.db build/wiki-baseline/manifest.json
+          fetch_artifact 16015592464 build/wiki-retained.zip
+          echo '8ea819f76d0dbcfff82e40cdb7eec7231f26e8192d743bff91dc529cc1c4ed50  build/wiki-retained.zip' | sha256sum -c -
+          unzip -p build/wiki-retained.zip wiki-collected/observations.json > build/wiki-observations.json
+          echo 'c1c6d0a6c82c125f51c168eb6e5a3d586421c3dfc8962d0938a68da532aeb3fd  build/wiki-observations.json' | sha256sum -c -
+          fetch_artifact 15998193161 build/anet-archives.zip
+          fetch_artifact 15999190376 build/anet-manifests.zip
+          python3 tools/reuse_d2_seed_pair.py build/anet-archives.zip build/anet-manifests.zip build/anet-pair
+      - name: Reconcile both profiles and qualify the actual shared candidate
+        run: |
+          set -euo pipefail
+          tool=build/wiki-final/ae_wiki_seed
+          for profile in standard full; do
+            /usr/bin/time -v -o "build/wiki-final-evidence/$profile-replay.time" "$tool" --refresh-replay build/wiki-baseline build/wiki-observations.json "build/wiki-final-$profile" --identity-catalog "build/anet-pair/$profile/public_anet.db"
+            "$tool" --verify "build/wiki-final-$profile/public_wiki.db" "build/wiki-final-$profile/manifest.json"
+            echo "3304ba2c197096d77f233798f864d2dea31d46cef3533727a136a233cde90609  build/wiki-final-$profile/public_wiki.db" | sha256sum -c -
+            cp "build/wiki-final-$profile/manifest.json" "build/wiki-final-evidence/$profile-manifest.json"
+          done
+          cmp build/wiki-final-standard/public_wiki.db build/wiki-final-full/public_wiki.db
+          python3 tools/seed_archive.py pack build/wiki-final-standard/public_wiki.db build/wiki-final-evidence/wiki-reference.zip --database-name public_wiki.db
+          mkdir build/wiki-final-reopen
+          unzip -q build/wiki-final-evidence/wiki-reference.zip -d build/wiki-final-reopen
+          (cd build/wiki-final-reopen && sha256sum -c public_wiki.db.sha256)
+          "$tool" --verify build/wiki-final-reopen/public_wiki.db build/wiki-final-evidence/standard-manifest.json
+          for trial in clean repeat; do
+            /usr/bin/time -v -o "build/wiki-final-evidence/$trial-import.time" "$tool" --measure-import build/wiki-final-reopen/public_wiki.db build/wiki-final-import.db | tee "build/wiki-final-evidence/$trial-import.log"
+          done
+          (cd build/wiki-final-evidence && sha256sum wiki-reference.zip > wiki-reference.zip.sha256)
+          git rev-parse HEAD > build/wiki-final-evidence/commit.txt
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-E-final-offline
+          path: build/wiki-final-evidence/
+          retention-days: 30
+          if-no-files-found: error
+
+
+  final-integrated:
+    # Reuse the completed native replay, not another multi-minute merge or scan.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[wiki-e-integrated]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build production startup qualification
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends strace
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          ctest --test-dir build/wiki-final --output-on-failure
+      - name: Retrieve exact qualified Wiki and original ArenaNet pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47721918810" | jq -e '
+            .head_sha == "ad9862fcd5a15025ff93ca2916a23aa303d87287" and
+            .run_number == 74 and .conclusion == "success" and .run_attempt == 1 and
+            .head_branch == "experiment/composable-loadouts"'
+          fetch_artifact() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          mkdir -p build/e-final
+          fetch_artifact 16019290814 build/e-final.zip
+          echo 'aa5442a2382176e6dff095c3605ebec754794d262f7ae48f5e8983f308cb3fc7  build/e-final.zip' | sha256sum -c -
+          unzip -q build/e-final.zip -d build/e-final
+          (cd build/e-final && sha256sum -c wiki-reference.zip.sha256)
+          echo 'a69b3e77a9ccc565cf8055019900afa976adfbfbef128085705f68489d7ac46f  build/e-final/wiki-reference.zip' | sha256sum -c -
+          echo '4591d039fb404c90763fd9436bee27275e77a1456022184e6627494ed7d4e4e7  build/e-final/standard-manifest.json' | sha256sum -c -
+          echo '9bdebcb93b92ad64f98f9198eb2a77966e03b66d5d512626c6f76103c5d58b42  build/e-final/full-manifest.json' | sha256sum -c -
+          mkdir build/e-final-db
+          python3 tools/seed_archive.py verify build/e-final/wiki-reference.zip --database-name public_wiki.db
+          unzip -q build/e-final/wiki-reference.zip -d build/e-final-db
+          echo '3304ba2c197096d77f233798f864d2dea31d46cef3533727a136a233cde90609  build/e-final-db/public_wiki.db' | sha256sum -c -
+          for profile in standard full; do
+            build/wiki-final/ae_wiki_seed --verify build/e-final-db/public_wiki.db "build/e-final/$profile-manifest.json"
+          done
+          fetch_artifact 15998193161 build/anet-archives.zip
+          fetch_artifact 15999190376 build/anet-manifests.zip
+          python3 tools/reuse_d2_seed_pair.py build/anet-archives.zip build/anet-manifests.zip build/anet-pair
+      - name: Real independent startup and Shopping qualification
+        run: |
+          set -euo pipefail
+          mkdir build/e-integrated
+          # Avoid ptrace stops for unrelated filesystem syscalls; keep the network oracle.
+          strace --seccomp-bpf -f -e trace=network -o build/e-integrated/oracle-canary.trace \
+            python3 -c 'import socket; s=socket.socket(); s.close()'
+          grep -q "socket(" build/e-integrated/oracle-canary.trace
+          for profile in standard full; do
+            /usr/bin/time -v -o "build/e-integrated/$profile.time" \
+              strace --seccomp-bpf -f -e trace=network -o "build/e-integrated/$profile.network.trace" \
+              build/wiki-final/ae_wiki_seed_regression --qualify-production \
+              "build/anet-pair/$profile/public-seed-$profile.zip" build/e-final/wiki-reference.zip "build/$profile-startup" \
+              | tee "build/e-integrated/$profile.log"
+            if grep -E 'socket\(|connect\(|sendto\(|sendmsg\(|recvfrom\(|recvmsg\(' "build/e-integrated/$profile.network.trace"; then
+              echo "::error::Unexpected native startup or Shopping network syscall"
+              exit 1
+            fi
+            echo "Actual native production startup and Shopping: zero network syscalls ($profile)"
+          done
+          git rev-parse HEAD > build/e-integrated/commit.txt
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-integrated
+          path: build/e-integrated/
+          retention-days: 90
+          if-no-files-found: warn
+
+  publish-final:
+    # Initial release is explicitly authorized, and only a main push with
+    # this marker can publish the exact offline-qualified candidate.
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[wiki-e-publish]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: alter-ego-wiki-reference-generation
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build exact native publication verifier
+        run: |
+          python3 tools/test_seed_publication.py
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          ctest --test-dir build/wiki-final --output-on-failure
+      - name: Retrieve exact verified first Wiki candidate
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47721918810" | jq -e '
+            .head_sha == "ad9862fcd5a15025ff93ca2916a23aa303d87287" and
+            .run_number == 74 and .conclusion == "success" and .run_attempt == 1 and
+            .head_branch == "experiment/composable-loadouts"'
+          fetch_artifact() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          mkdir -p build/e-final
+          fetch_artifact 16019290814 build/e-final.zip
+          echo 'aa5442a2382176e6dff095c3605ebec754794d262f7ae48f5e8983f308cb3fc7  build/e-final.zip' | sha256sum -c -
+          unzip -q build/e-final.zip -d build/e-final
+          (cd build/e-final && sha256sum -c wiki-reference.zip.sha256)
+          echo 'a69b3e77a9ccc565cf8055019900afa976adfbfbef128085705f68489d7ac46f  build/e-final/wiki-reference.zip' | sha256sum -c -
+          echo '4591d039fb404c90763fd9436bee27275e77a1456022184e6627494ed7d4e4e7  build/e-final/standard-manifest.json' | sha256sum -c -
+          echo '9bdebcb93b92ad64f98f9198eb2a77966e03b66d5d512626c6f76103c5d58b42  build/e-final/full-manifest.json' | sha256sum -c -
+          mkdir build/e-final-db
+          python3 tools/seed_archive.py verify build/e-final/wiki-reference.zip --database-name public_wiki.db
+          unzip -q build/e-final/wiki-reference.zip -d build/e-final-db
+          echo '3304ba2c197096d77f233798f864d2dea31d46cef3533727a136a233cde90609  build/e-final-db/public_wiki.db' | sha256sum -c -
+          for profile in standard full; do
+            build/wiki-final/ae_wiki_seed --verify build/e-final-db/public_wiki.db "build/e-final/$profile-manifest.json"
+          done
+          mkdir -p packages verified-manifests/reference
+          cp build/e-final/wiki-reference.zip packages/
+          cp build/e-final/standard-manifest.json verified-manifests/reference/manifest.json
+      - name: Publish independent Wiki seed from main
+        env:
+          AE_INITIAL_PUBLICATION: 'true'
+          AE_RELEASE_CANDIDATE: 'true'
+          AE_BASELINE_GENERATION: ''
+          AE_SEED_VERIFIER: build/wiki-final/ae_wiki_seed
+          AE_SEED_DOWNLOAD_VERIFIER: tools/seed_publication_verify.py
+          AE_RELEASE_NOTES: >-
+            Public Guild Wars 2 Wiki Reference seed for Alter Ego, Storage Rev 1.
+            Contains public_wiki.db and its SHA-256 checksum, with no player data.
+            Partial qualified source coverage, not authoritative absence or purchase eligibility.
+            See LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights.
+        run: bash tools/publish_seed_release.sh wiki-reference-v1 wiki reference
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Wiki-Reference-E-production-import
+          path: production-import-reports/
+          retention-days: 90
+          if-no-files-found: warn
+
+  verify-final:
+    # Separate runner and unauthenticated client-facing URLs; no local
+    # publisher staging paths and no authenticated asset download.
+    needs: publish-final
+    if: needs.publish-final.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Independently retrieve production Wiki seed and proofs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/e-served
+          generation="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/wiki-reference-v1" > build/e-served/release.json
+          jq -e --arg mark "Seed generation: $generation." '.draft == false and (.body | contains($mark))' build/e-served/release.json
+          for name in wiki-reference.zip "wiki-reference.manifest-$generation.json" "wiki-reference.archive-sha256-$generation.txt"; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 --retry 2 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/wiki-reference-v1/$name" -o "build/e-served/$name"
+          done
+          (cd build/e-served && sha256sum -c "wiki-reference.archive-sha256-$generation.txt")
+          echo 'a69b3e77a9ccc565cf8055019900afa976adfbfbef128085705f68489d7ac46f  build/e-served/wiki-reference.zip' | sha256sum -c -
+          echo "4591d039fb404c90763fd9436bee27275e77a1456022184e6627494ed7d4e4e7  build/e-served/wiki-reference.manifest-$generation.json" | sha256sum -c -
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          python3 tools/seed_publication_verify.py download build/wiki-final/ae_wiki_seed \
+            build/e-served/wiki-reference.zip "build/e-served/wiki-reference.manifest-$generation.json" reference build/e-served/import
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-E-public-download
+          path: build/e-served/
+          retention-days: 90
+          if-no-files-found: error
+
+  scheduled:
+    # First publication is distinct from authorization of future live scans.
+    # The owner must explicitly enable this repository variable. A due check
+    # cannot initiate new Wiki acquisition merely because the first seed exists.
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && vars.AE_WIKI_PRODUCTION_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    concurrency:
+      group: alter-ego-wiki-reference-generation
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the committed publication clock
+        id: due
+        run: python3 tools/wiki_production_cycle.py due --output "$GITHUB_OUTPUT"
+      - name: Build and qualify the native cycle generator
+        if: steps.due.outputs.due == 'true'
+        run: |
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+          python3 tools/test_wiki_seed_schedule.py build/wiki-http/ae_wiki_seed
+          python3 tools/test_wiki_production_cycle.py
+          python3 tools/test_seed_publication.py
+      - name: Verify published baseline and resume durable phase
+        id: restore
+        if: steps.due.outputs.due == 'true'
+        run: |
+          python3 tools/wiki_production_cycle.py restore --tool build/wiki-http/ae_wiki_seed --output "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7.0.1
+        if: steps.restore.outputs.phase == 'collect'
+        with:
+          repository: actions/upload-artifact
+          ref: v7.0.2
+          path: build/wiki-checkpoint-uploader
+          persist-credentials: false
+      - name: Prepare bounded acquisition logs
+        if: steps.restore.outputs.phase == 'collect'
+        run: mkdir -p build/multi-logs
+      - name: Collect or resume exact native Wiki cursor
+        id: collect
+        if: steps.restore.outputs.phase == 'collect'
+        uses: ./tools/wiki_checkpoint_action
+        env:
+          AE_WIKI_PRODUCTION_CYCLE: 'true'
+          AE_WIKI_CHECKPOINT_BASE: ${{ steps.due.outputs.generation }}
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+      - name: Persist collected or suspended journal before any database generation
+        id: capture
+        if: steps.restore.outputs.phase == 'collect' && steps.collect.outcome == 'success'
+        run: python3 tools/wiki_production_cycle.py capture-state --tool build/wiki-http/ae_wiki_seed --output "$GITHUB_OUTPUT"
+      - name: Renew already collected, blocked or candidate state without Wiki requests
+        if: steps.restore.outputs.phase != '' && steps.restore.outputs.phase != 'collect'
+        env:
+          AE_WIKI_SNAPSHOT_PHASE: ${{ steps.restore.outputs.phase }}
+        run: python3 tools/wiki_production_cycle.py snapshot-candidate
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.capture.outputs.phase != '' || (steps.restore.outputs.phase != '' && steps.restore.outputs.phase != 'collect')
+        with:
+          name: Wiki-Cycle-${{ steps.due.outputs.generation }}-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.capture.outputs.phase || steps.restore.outputs.phase }}
+          path: build/wiki-cycle-state/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Build and verify the current ArenaNet identity catalogue
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'collected'
+        run: |
+          cmake -S tests -B build/anet-identity -DAE_SEED_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/anet-identity -j 2
+          ctest --test-dir build/anet-identity --output-on-failure
+          python3 tools/wiki_production_cycle.py catalogue --tool build/anet-identity/ae_public_seed_items
+      - name: Qualify completed acquisition offline against the last published Wiki owner
+        id: generation
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'collected'
+        env:
+          AE_WIKI_PUBLISHED_AT: ${{ steps.due.outputs.publication_at }}
+          DIFFERENCE_REPORT: ${{ vars.AE_WIKI_DIFFERENCE_REPORT }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [[ "$DIFFERENCE_REPORT" != false ]]; then options+=(--difference-report); fi
+          python3 tools/wiki_seed_schedule.py --tool build/wiki-http/ae_wiki_seed \
+            --baseline build/wiki-production-baseline --approved build/wiki-collected \
+            --output build/wiki-cycle-candidate --publication-at "$AE_WIKI_PUBLISHED_AT" \
+            --identity-catalogue build/wiki-identity-catalogue/public_anet.db \
+            --github-output "$GITHUB_OUTPUT" "${options[@]}"
+      - name: Persist qualified candidate or unchanged disposition before publication
+        id: disposition
+        if: steps.generation.outputs.outcome == 'candidate' || steps.generation.outputs.outcome == 'unchanged' || steps.generation.outputs.outcome == 'unavailable'
+        env:
+          AE_WIKI_SNAPSHOT_PHASE: ${{ steps.generation.outputs.outcome }}
+        run: |
+          python3 tools/wiki_production_cycle.py snapshot-candidate
+          echo "phase=$AE_WIKI_SNAPSHOT_PHASE" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.disposition.outputs.phase != ''
+        with:
+          name: Wiki-Cycle-${{ steps.due.outputs.generation }}-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.disposition.outputs.phase }}
+          path: build/wiki-cycle-state/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Admit exact candidate and verified baseline before release transaction
+        if: steps.generation.outputs.outcome == 'candidate' || steps.restore.outputs.phase == 'candidate'
+        run: |
+          set -euo pipefail
+          mkdir -p packages verified-manifests/reference build/wiki-cycle-reopened
+          cp build/wiki-cycle-candidate/wiki-reference.zip packages/
+          cp build/wiki-cycle-candidate/manifest.json verified-manifests/reference/
+          python3 tools/seed_archive.py verify packages/wiki-reference.zip --database-name public_wiki.db
+          unzip -q packages/wiki-reference.zip -d build/wiki-cycle-reopened
+          build/wiki-http/ae_wiki_seed --verify build/wiki-cycle-reopened/public_wiki.db verified-manifests/reference/manifest.json
+          python3 - <<'PY'
+          import json
+          baseline=json.load(open('build/wiki-production-baseline/manifest.json'))
+          candidate=json.load(open('verified-manifests/reference/manifest.json'))
+          assert candidate['baseline_sha256']==baseline['sha256'], 'Candidate baseline changed'
+          PY
+      - name: Publish only the verified candidate and advance cadence after served verification
+        if: steps.generation.outputs.outcome == 'candidate' || steps.restore.outputs.phase == 'candidate'
+        env:
+          AE_RELEASE_CANDIDATE: 'true'
+          AE_BASELINE_GENERATION: ${{ steps.due.outputs.generation }}
+          AE_SEED_VERIFIER: build/wiki-http/ae_wiki_seed
+          AE_SEED_DOWNLOAD_VERIFIER: tools/seed_publication_verify.py
+          AE_RELEASE_NOTES: >-
+            Public Guild Wars 2 Wiki Reference seed for Alter Ego, Storage Rev 1.
+            Contains public_wiki.db and its SHA-256 checksum, with no player data.
+            Partial qualified source coverage, not authoritative absence or personal eligibility.
+            See LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights.
+        run: bash tools/publish_seed_release.sh wiki-reference-v1 wiki reference
+      - name: Report blocked or retained state
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'blocked' || steps.disposition.outputs.phase == 'unchanged' || steps.restore.outputs.phase == 'unchanged' || steps.disposition.outputs.phase == 'unavailable' || steps.restore.outputs.phase == 'unavailable'
+        run: echo "::warning::Wiki cycle retained its last verified release; no automatic source retry of terminal or unchanged evidence."
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && steps.due.outputs.due == 'true'
+        continue-on-error: true
+        with:
+          name: Wiki-Cycle-${{ steps.due.outputs.generation }}-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/multi-logs/
+            build/wiki-collected/capture.json
+            build/wiki-cycle-candidate.diagnostics/report.json
+            production-import-reports/
+          retention-days: 90
+          if-no-files-found: ignore

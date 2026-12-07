@@ -24,20 +24,133 @@
 #include "../src/RefreshStatusCore.h"
 #include "../src/RefreshEngine.h"
 #include "../src/CommercePriceCore.h"
+#include "../src/AcquisitionQuery.h"
+#include "../src/ShoppingAcquisitionCore.h"
 #include "../src/AchievementCatalogCache.h"
 #include "../src/AchievementDefinitionOwner.h"
 #include <cassert>
+#include <iostream>
 #include <filesystem>
 #include <chrono>
 using namespace AlterEgo;
 using namespace AlterEgo::NativeInventory;
 int case_native_inventory(int,char**){
     {
+        GroupTree tree;
+        tree.Add({"account","character","Bags"},"Account",true,{{1,1}});
+        tree.Add({"account","","Bank"},"Account",true,{{2,1}});
+        std::set<std::string> expansion{"physical-other"};
+        const auto eligible=[](const GroupNode&){return true;};
+        assert(tree.SetAll(expansion,true,eligible));
+        assert(tree.Flatten(expansion).size()==6);
+        assert(tree.SetAll(expansion,false,eligible));
+        assert(tree.Flatten(expansion).size()==1&&expansion==std::set<std::string>{"physical-other"});
+        const auto navigationOnly=[](const GroupNode& node){return node.leaves.empty();};
+        assert(tree.SetAll(expansion,true,navigationOnly));
+        assert(expansion.count(GroupKey({"account","character","Bags"}))==0);
+        assert(expansion.count(GroupKey({"account","","Bank"}))==0);
+    }
+    {
+        namespace A=AlterEgo::Acquisition;
+        TestSupport::ScratchDirectory fixture("ae-acquisition-query");
+        const auto root=fixture.dir.string();
+        const auto path=Storage::Paths(root).PublicCache();
+        assert(!A::ReadCached(root,4256));
+        std::filesystem::create_directories(path.parent_path());
+        Cache::PublicCacheConnection db(path.string(),Database::Connection::OpenMode::Create);
+        // Facts, not whole-record readiness. Include known incomplete and
+        // account-bound items, deterministic unlocks, and overlapping IDs.
+        db.Exec(R"SQL(
+INSERT INTO reference_items(id,name,type,default_skin,complete) VALUES
+(101,'Sword A','Weapon',4256,1),(102,'Sword B','Weapon',4256,0),
+(103,'Other sword','Weapon',4257,1),(104,'','Weapon',4256,0),
+(105,'Unlock','Consumable',0,1),(106,'Random','Consumable',0,1),
+(107,'Malformed','Consumable',0,1),(108,'Other unlock','Consumable',0,1),
+(109,'Wrong type','Weapon',0,1),(110,'Two facts','Consumable',4256,0);
+UPDATE reference_items SET details='{"type":"Unlock","skins":[4256,4256]}' WHERE id IN (105,109,110);
+UPDATE reference_items SET details='{"type":"RandomUnlock","skins":[4256]}' WHERE id=106;
+UPDATE reference_items SET details='{"type":42,"skins":[4256]}' WHERE id=107;
+UPDATE reference_items SET details='{"type":"Transmutation","skins":[4257]}' WHERE id=108;
+INSERT INTO native_item_flags VALUES(101,1,0,0);
+INSERT INTO commerce_skin_items VALUES(4256,105,0),(4256,999,1);
+INSERT INTO achievement_definitions(id,name,description,requirement,icon_url,type,max_count,total_ap)
+VALUES(20,'Reward','','','','Default',1,0),(21,'Objective','','','','Default',1,0);
+INSERT INTO achievement_rewards(id,ordinal,type,reward_id,quantity) VALUES
+(20,0,'Item',102,1),(20,1,'Title',101,1),(20,2,'Item',103,1),(20,3,'Item',105,NULL);
+INSERT INTO achievement_bits(id,ordinal,type,item_id,present_mask) VALUES(21,0,'Item',101,3);
+)SQL");
+        assert(A::ReadAssociatedSkins(db,101)==std::set<uint32_t>{4256});
+        assert(A::ReadAssociatedSkins(db,105)==std::set<uint32_t>{4256});
+        assert(A::ReadAssociatedSkins(db,106).empty()&&A::ReadAssociatedSkins(db,107).empty()&&A::ReadAssociatedSkins(db,109).empty());
+        assert(A::ReadAssociatedSkins(db,110)==std::set<uint32_t>{4256});
+        const auto bulk=A::ReadAssociatedSkins(db,std::set<uint32_t>{101,105,106,107,109,110,9999});
+        assert(bulk.size()==6&&!bulk.count(9999));
+        for(const auto& [id,skins]:bulk)assert(skins==A::ReadAssociatedSkins(db,id));
+        Slot held;held.account="a";held.scope="Bank";held.id=101;held.count=2;held.binding=Binding::Unbound;
+        ItemFlags known{true,false,false,false};
+        const std::vector<uint32_t> candidates{101,105};
+        const auto resolve=[&](const std::string& account,bool fresh){
+            return A::FindAcquisitionStock(candidates,[&](uint32_t id){
+                return id==held.id&&UsableLoose(held,account,{},known,fresh)?held.count:0;
+            });
+        };
+        const auto browser=resolve("a",true);
+        const auto shopping=resolve("a",true);
+        assert(browser.item==shopping.item&&browser.count==2&&shopping.count==2);
+        const auto zero=A::StockOffer(shopping);assert(zero.goldOnly&&zero.gold==0&&zero.stockCount==2);
+        assert(!resolve("b",true).item&&!resolve("",true).item&&!resolve("a",false).item);
+        held.binding=Binding::Character;held.boundTo="A";assert(!resolve("a",true).item);
+        held.binding=Binding::Unbound;held.scope="Equipment";assert(!resolve("a",true).item);
+        const auto initial=A::ReadRows(db,4256);
+        assert(initial.items.size()==5&&initial.items.count(101)&&initial.items.count(102)&&initial.items.count(104));
+        assert(initial.items.at(104).name.empty()&&initial.items.at(102).defaultSkin);
+        assert(initial.items.at(105).explicitUnlock&&!initial.items.at(105).defaultSkin);
+        assert(initial.items.at(110).defaultSkin&&initial.items.at(110).explicitUnlock);
+        assert(!initial.items.count(106)&&!initial.items.count(107)&&!initial.items.count(109));
+        assert(initial.marketCandidates.size()==2&&initial.marketCandidates.count(999)&&!initial.items.count(999));
+        assert(initial.recipes.empty()&&!initial.recipeRowsPresent&&!initial.recipeCoverage);
+        assert(initial.rewards.size()==2&&initial.rewards[0].itemId==102&&initial.rewards[0].quantity==1);
+        assert(initial.rewards[1].itemId==105&&!initial.rewards[1].quantity);
+        // Partial recipe observations remain useful; no completeness gate.
+        {
+            Database::Transaction tx(db);
+            const nlohmann::json recipes=nlohmann::json::array({
+                {{"id",301},{"type","Sword"},{"output_item_id",101},{"output_item_count",2},
+                    {"ingredients",nlohmann::json::array({
+                        {{"type","Item"},{"id",102},{"count",3}},{{"type","Currency"},{"id",102},{"count",4}}})}},
+                {{"id",302},{"type","Sword"},{"output_item_id",102}},
+                {{"id",303},{"type","Sword"},{"output_item_id",103}}});
+            assert(AdditionalCatalog::Store(db,"recipes",nlohmann::json::array({301,302,303,304}),recipes,100,false));
+            tx.Commit();
+        }
+        const auto full=A::ReadRows(db,4256);
+        assert(full.recipeRowsPresent&&!full.recipeCoverage&&full.recipes.size()==2);
+        assert(full.recipes[0].recipeId=="301"&&full.recipes[0].itemId==101);
+        assert(full.recipes[1].recipeId=="302"&&full.recipes[1].itemId==102);
+        assert(full.recipes[0].ingredientsComplete&&full.recipes[0].outputQuantity==2&&full.recipes[0].ingredients.size()==2);
+        assert(full.recipes[0].ingredients[0].target->identity.type==A::EntityType::Item);
+        assert(full.recipes[0].ingredients[1].target->identity.type==A::EntityType::Currency);
+        assert(full.recipes[0].ingredients[0].quantity==3&&full.recipes[0].ingredients[1].quantity==4);
+        assert(!full.recipes[1].ingredientsComplete&&!full.recipes[1].outputQuantity);
+        const auto prepared=A::BuildReverseIndex(db);
+        const auto indexed=A::ReadRows(db,4256,&prepared);
+        assert(indexed.items.size()==full.items.size()&&indexed.recipes.size()==full.recipes.size()&&indexed.rewards.size()==full.rewards.size());
+        for(const auto& [id,v]:full.items){const auto& found=indexed.items.at(id);assert(v.defaultSkin==found.defaultSkin&&v.explicitUnlock==found.explicitUnlock);}
+        const auto item=A::ReadItemRows(db,102,&prepared);
+        assert(item.items.size()==1&&item.recipes.size()==1&&item.rewards.size()==1);
+        assert(A::ReadItemRows(db,9999).recipes.empty());
+        const auto began=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<100;++i){const auto selected=A::ReadItemRows(db,101,&prepared);assert(selected.recipes.size()==1);}
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
+        std::cout<<"acquisition_query: 100 small fixture local item queries, total_us="<<elapsed<<"\n";
+        assert(A::ReadRows(db,0).items.empty()&&A::ReadRows(db,9999).items.empty());
+    }
+    {
         InventorySearchKey key;
         const auto matches=[&](const InventorySearchKey& current){
             return key.Matches(current.showResults,current.physical,current.account,current.tokens,current.scope,
                 current.binding,current.rarity,current.type,current.characters,current.freshness,current.minQuantity,
-                current.transfer,current.freshnessBucket);
+                current.transfer,current.freshnessBucket,current.link,current.equipment);
         };
         assert(matches(key));
         auto changed=key;changed.showResults=true;assert(!matches(changed));
@@ -45,9 +158,15 @@ int case_native_inventory(int,char**){
         changed=key;changed.account="A";assert(!matches(changed));
         changed=key;changed.tokens={"42"};assert(!matches(changed));
         changed=key;changed.scope="Bank";assert(!matches(changed));
+        changed=key;changed.link=AlterEgo::Search::ParseCatalogLink(AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,42));assert(!matches(changed));
+        key=changed;assert(matches(changed));changed.link=AlterEgo::Search::ParseCatalogLink(AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_SKIN,42));assert(!matches(changed));
+        key={};
         changed=key;changed.binding={"Unbound"};assert(!matches(changed));
         changed=key;changed.rarity={"Rare"};assert(!matches(changed));
         changed=key;changed.type={"Currency"};assert(!matches(changed));
+        changed=key;changed.equipment.weight={"Heavy"};assert(!matches(changed));
+        changed=key;changed.equipment.armorType={"Coat"};assert(!matches(changed));
+        changed=key;changed.equipment.weaponType={"Sword"};assert(!matches(changed));
         changed=key;changed.freshness=1;assert(!matches(changed));
         changed=key;changed.minQuantity=2;assert(!matches(changed));
         changed=key;changed.transfer=1;assert(!matches(changed));
@@ -117,6 +236,43 @@ int case_native_inventory(int,char**){
         const auto all=search({},"",0,false,{"a","b"});
         assert(all.size()==2&&!all[0].currency&&all[0].count==2&&all[0].shared==5&&all[0].guildLocations.size()==1);
         assert(all[1].currency&&all[1].count==9&&all[1].shared==0);
+        const auto linked=[&](const std::string& query,bool physical,const std::string& scope=""){
+            return SearchInventory(p,VerifiedGuildIds(p,{"a"}),{},scope,{},{},{},{},0,0,false,
+                true,physical,[](const std::string& account){return account=="a";},
+                [](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;},
+                AlterEgo::Search::ParseCatalogLink(query));
+        };
+        const auto itemLink=AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,42,55,67,89);
+        for(bool physical:{false,true}){
+            const auto exact=linked(itemLink,physical);
+            assert(exact.size()==1&&!exact[0].currency&&exact[0].id==42&&exact[0].count==2&&exact[0].shared==5);
+            assert(linked(itemLink,physical,"Wallet").empty());
+            assert(linked(AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_SKIN,42),physical).empty());
+            assert(linked("[&???]",physical).empty());
+        }
+        // Personal and guild stock use the same equipment predicate; wallet is not equipment.
+        {
+            Projection eq=p;
+            eq.rows[0].type="Armor";eq.rows[0].subtype="Coat";eq.rows[0].armorWeight="Heavy";
+            eq.guilds["g"].rows[0].type="Armor";eq.guilds["g"].rows[0].subtype="Coat";eq.guilds["g"].rows[0].armorWeight="Heavy";
+            auto other=eq.rows[0];other.slot.id=43;other.armorWeight="Light";eq.rows.push_back(other);
+            other.slot.id=44;other.type="Weapon";other.subtype="ShortBow";other.armorWeight.clear();eq.rows.push_back(other);
+            other.slot.id=45;other.subtype="Axe";eq.rows.push_back(other);
+            other.slot.id=46;other.type="Armor";other.subtype.clear();eq.rows.push_back(other);
+            CatalogEquipment::Filters f;f.weight={"Heavy"};f.armorType={"Coat"};f.weaponType={"Short Bow"};
+            for(bool physical:{false,true}){
+                const auto run=[&](const std::set<std::string>& categories){
+                    return SearchInventory(eq,VerifiedGuildIds(eq,{"a"}),{},"",{},{},categories,{},0,0,false,
+                        true,physical,[](const std::string& a){return a=="a";},
+                        [](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;},{},f);
+                };
+                auto mixed=run({});assert(mixed.size()==2&&mixed[0].id==42&&mixed[1].id==44&&mixed[0].guildLocations.size()==1);
+                auto armor=run({"Armor"});assert(armor.size()==1&&armor[0].id==42);
+                auto weapon=run({"Weapon"});assert(weapon.size()==1&&weapon[0].id==44);
+                auto wallet=run({"Currency"});assert(wallet.size()==1&&wallet[0].currency);
+            }
+            f.Prune({"Armor"});assert(f.weaponType.empty()&&f.Active());
+        }
         const auto shared=search({},"Guild bank",0,false,{"a"});
         assert(shared.size()==1&&shared[0].count==0&&shared[0].shared==5);
         const auto minimum=search({},"",3,false,{"a"});

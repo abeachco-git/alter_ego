@@ -34,8 +34,17 @@ int main(int argc,char** argv){
             if(phase.location)row["location"]=*phase.location;
             phases[label]=std::move(row);
         }
+        // Only the existing fallback registry is exported. Destination facts
+        // do not depend on the phase being present in the schedule projection.
+        W::Json destinations=W::Json::object();
+        for(const auto& identity:W::PhaseIdentities){
+            const auto* fact=W::QualifiedDestination(projection,identity);
+            if(!fact)continue;
+            destinations[identity.label]={{"group",fact->group},{"name",fact->name},{"segment",fact->segment},
+                {"chatlink",*fact->chatlink},{"location",*fact->location}};
+        }
         W::Json out={{"timers",projection.Starts()},{"chatlinks",links},{"phases",phases},
-                     {"complete",projection.complete},{"issues",projection.issues}};
+                     {"destinations",destinations},{"complete",projection.complete},{"issues",projection.issues}};
         if(projection.revision)out["revision"]=*projection.revision;
         std::cout<<out.dump()<<'\n';return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

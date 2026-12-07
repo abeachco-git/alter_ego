@@ -160,7 +160,7 @@ int case_reference_initialization(int argc,char** argv) {
         const std::string mode=argv[1];
         if(mode!="baseline"&&mode!="prototype"&&mode!="parity")return 2;
         DB::Connection db(argv[2],DB::Connection::OpenMode::ReadOnly);
-        if(db.Scalar("PRAGMA application_id")!=Cache::kPublicApplicationId||
+        if(db.Scalar("PRAGMA application_id")!=AlterEgo::Storage::Rev1::RetiredPublicApplicationId||
            db.Scalar("PRAGMA user_version")!=Cache::kPublicSchemaVersion||
            !Cache::ItemSnapshotExists(db,Cache::ItemDataset::Details))return 2;
         if(mode=="baseline") {auto a=Measure("baseline",db,Baseline);assert(a);}
@@ -170,7 +170,7 @@ int case_reference_initialization(int argc,char** argv) {
     }
     if(argc!=1)return 2;
     TestSupport::ScratchDirectory scratch("ae-reference-initialization");
-    Cache::PublicCacheConnection db(scratch.path("public.db"),DB::Connection::OpenMode::Create);
+    Cache::PublicCacheConnection db(scratch.path("public_anet.db"),DB::Connection::OpenMode::Create);
     assert(!Baseline(db)&&!Prototype(db));
     OtherParity(db);
     {

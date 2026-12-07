@@ -1,0 +1,667 @@
+{
+  "format": 1,
+  "purpose": "D1 factual development projection; not a replay input, distributable seed, runtime resource catalogue or current observation watermark",
+  "provenance": {
+    "archive": "AlterEgo-D1-Wiki-Evidence-20261206T052259Z-2ea8e665.zip",
+    "archive_sha256": "4245ce9c920186a41ddf27690e4018b8f088d21cc91d22d5b9a2587899db79ec",
+    "archive_bytes": 64250,
+    "zip_crc": "passed",
+    "retrieval_time_utc": null,
+    "filename_timestamp_unverified": "2026-12-06T05:22:59Z",
+    "manifest_status": "zero-byte manifest; matching empty-file digest; transport metadata unavailable",
+    "manifest_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "source": "https://wiki.guildwars2.com",
+    "responses": [
+      {
+        "file": "01-vendor-contract.raw.json",
+        "bytes": 55706,
+        "sha256": "33fcef5cfc3f3c7affd60e1a67b5337f17bd1db6281aa63895ee575a05b4df34",
+        "status": "parseable revision envelope",
+        "http_status": null
+      },
+      {
+        "file": "02-resource-classes.raw.json",
+        "bytes": 108420,
+        "sha256": "1e1c8318ed8bfb09a0df1c182760edfb0226214c64e12f5bfff249600702327b",
+        "status": "parseable revision envelope",
+        "http_status": null
+      },
+      {
+        "file": "03-dexx-render.raw.json",
+        "bytes": 193412,
+        "sha256": "c56d62425950680678557db1ab8ad8974b43bb5322a1adc0fac1cb9d1c198d9f",
+        "status": "parseable render envelope",
+        "http_status": null
+      },
+      {
+        "file": "04-magnetite-render.raw.json",
+        "bytes": 286,
+        "sha256": "98fdf8f83acf4c0cbac59ed6e89ba11df8caf05e8a000a47c1da258cb2027549",
+        "status": "HTML body reports 503 Backend fetch failed",
+        "http_status": null
+      }
+    ],
+    "retained_vendor_sha256": "fb0e232d8fc639d2af534ef422811f1023c143f575fe119ba1c3b50713992bec",
+    "historical_anet_archive_sha256": "99af945c0664a99d9f5a7c26b38eee5f0d6ab73b903141b1556a2297b22b0fbd",
+    "historical_anet_db_sha256": "806b1f2ee7cdc93c020ec21c76f2660e85b6bda21cab648a589a48424c282bc4",
+    "historical_anet_layout": "AE1P Rev 1 (retired; not AE1N)",
+    "missing_candidates": [
+      "Template:Vendor table header/doc",
+      "Template:Vendor table row/doc",
+      "Template:Currency infobox",
+      "Template:Currency infobox/doc",
+      "Template:Currency/doc",
+      "Template:Item infobox/doc"
+    ],
+    "raw_body_status": "Only the body and embedded revision/render metadata are available. HTTP header status, duration, request URL, exact retrieval time and original collector SHA-256 cannot be recovered from this archive."
+  },
+  "revisions": [
+    {
+      "title": "Template:Vendor table row",
+      "page_id": 90860,
+      "revision_id": 3189652,
+      "revision_timestamp": "2026-08-31T11:14:42Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Template%3AVendor_table_row&oldid=3189652"
+    },
+    {
+      "title": "Template:Vendor table header",
+      "page_id": 90853,
+      "revision_id": 3191503,
+      "revision_timestamp": "2026-09-06T23:30:18Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Template%3AVendor_table_header&oldid=3191503"
+    },
+    {
+      "title": "Property:Has item cost",
+      "page_id": 90871,
+      "revision_id": 696743,
+      "revision_timestamp": "2013-10-07T23:54:55Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_item_cost&oldid=696743"
+    },
+    {
+      "title": "Property:Has item currency",
+      "page_id": 90872,
+      "revision_id": 1213360,
+      "revision_timestamp": "2016-06-13T14:23:21Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_item_currency&oldid=1213360"
+    },
+    {
+      "title": "Property:Has item value",
+      "page_id": 90873,
+      "revision_id": 2341597,
+      "revision_timestamp": "2021-09-30T01:40:55Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_item_value&oldid=2341597"
+    },
+    {
+      "title": "Property:Has game id",
+      "page_id": 85696,
+      "revision_id": 544887,
+      "revision_timestamp": "2013-03-27T20:58:54Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_game_id&oldid=544887"
+    },
+    {
+      "title": "Property:Has context",
+      "page_id": 166557,
+      "revision_id": 1906185,
+      "revision_timestamp": "2019-06-29T18:37:30Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_context&oldid=1906185"
+    },
+    {
+      "title": "Property:Has availability",
+      "page_id": 124557,
+      "revision_id": 822322,
+      "revision_timestamp": "2014-06-12T09:30:01Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_availability&oldid=822322"
+    },
+    {
+      "title": "Property:Has item quantity",
+      "page_id": 93343,
+      "revision_id": 696742,
+      "revision_timestamp": "2013-10-07T23:54:30Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_item_quantity&oldid=696742"
+    },
+    {
+      "title": "Guild Wars 2 Wiki:NPC formatting",
+      "page_id": 36408,
+      "revision_id": 3214675,
+      "revision_timestamp": "2026-10-17T08:26:07Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Guild_Wars_2_Wiki%3ANPC_formatting&oldid=3214675"
+    },
+    {
+      "title": "Template:Currency",
+      "page_id": 31236,
+      "revision_id": 3189602,
+      "revision_timestamp": "2026-08-31T10:29:42Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Template%3ACurrency&oldid=3189602"
+    },
+    {
+      "title": "Template:Item infobox",
+      "page_id": 18496,
+      "revision_id": 3216213,
+      "revision_timestamp": "2026-10-31T22:11:22Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Template%3AItem_infobox&oldid=3216213"
+    },
+    {
+      "title": "Currency",
+      "page_id": 11880,
+      "revision_id": 3180010,
+      "revision_timestamp": "2026-08-09T15:05:48Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Currency&oldid=3180010"
+    },
+    {
+      "title": "Coin",
+      "page_id": 12162,
+      "revision_id": 3184243,
+      "revision_timestamp": "2026-08-17T17:10:29Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Coin&oldid=3184243"
+    },
+    {
+      "title": "Magnetite Shard",
+      "page_id": 167357,
+      "revision_id": 3175208,
+      "revision_timestamp": "2026-07-29T14:49:39Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Magnetite_Shard&oldid=3175208"
+    },
+    {
+      "title": "Chak Egg",
+      "page_id": 163979,
+      "revision_id": 3188099,
+      "revision_timestamp": "2026-08-26T19:26:44Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Chak_Egg&oldid=3188099"
+    },
+    {
+      "title": "Acolyte of Balance Dexx",
+      "page_id": 422250,
+      "revision_id": 3219554,
+      "revision_timestamp": "2026-11-17T07:17:27Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Acolyte_of_Balance_Dexx&oldid=3219554"
+    },
+    {
+      "title": "Basic Magnetite Exchange Operative",
+      "page_id": 180223,
+      "revision_id": 3195286,
+      "revision_timestamp": "2026-09-15T16:12:43Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Basic_Magnetite_Exchange_Operative&oldid=3195286"
+    },
+    {
+      "title": "Guild Wars 2 Wiki:Copyrights",
+      "page_id": 4,
+      "revision_id": 2907689,
+      "revision_timestamp": "2024-12-10T19:07:29Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Guild_Wars_2_Wiki%3ACopyrights&oldid=2907689"
+    },
+    {
+      "title": "Property:Has fields",
+      "page_id": 80039,
+      "revision_id": 508787,
+      "revision_timestamp": "2013-02-01T21:24:00Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Property%3AHas_fields&oldid=508787"
+    },
+    {
+      "title": "Item",
+      "page_id": 20011,
+      "revision_id": 3186912,
+      "revision_timestamp": "2026-08-23T21:26:42Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Item&oldid=3186912"
+    },
+    {
+      "title": "Guild Wars 2 Wiki:Item formatting",
+      "page_id": 198465,
+      "revision_id": 3186889,
+      "revision_timestamp": "2026-08-23T20:59:44Z",
+      "source": "https://wiki.guildwars2.com/index.php?title=Guild_Wars_2_Wiki%3AItem_formatting&oldid=3186889"
+    }
+  ],
+  "contract": {
+    "paired_record": {
+      "property": "Has item cost",
+      "type": "record",
+      "fields": [
+        {
+          "name": "Has item value",
+          "type": "text"
+        },
+        {
+          "name": "Has item currency",
+          "type": "text"
+        }
+      ],
+      "compound_separator": "+",
+      "amount_resource_separator": "first space",
+      "resource_first_letter_normalized": true,
+      "typed_identity_in_record": false
+    },
+    "output_quantity_default": 1,
+    "classes": [
+      "Wallet currencies",
+      "Character-based currencies",
+      "Guild currencies",
+      "Tokens"
+    ],
+    "monetary": {
+      "canonical_resource": {
+        "type": "currency",
+        "id": 1,
+        "name": "Coin",
+        "unit": "copper"
+      },
+      "template_branches": [
+        {
+          "token": "Coin",
+          "multiplier": 1,
+          "observed_in_vendor_wire": true
+        },
+        {
+          "token": "Copper",
+          "multiplier": 1,
+          "observed_in_vendor_wire": false
+        },
+        {
+          "token": "Silver",
+          "multiplier": 100,
+          "observed_in_vendor_wire": false
+        },
+        {
+          "token": "Gold",
+          "multiplier": 10000,
+          "observed_in_vendor_wire": true
+        }
+      ],
+      "scope": "Coin and Gold observed in matching vendor wire and source/render paths; Copper and Silver documented in captured class and denomination definitions, not observed as standalone cost tokens in the retained vendor wire. All remain subject to exact source-path qualification."
+    },
+    "restrictions": [
+      {
+        "property": "Has requirement",
+        "parameter": "requirement",
+        "scope": "header and row",
+        "wire_descriptor_qualified": false
+      },
+      {
+        "property": "Is purchasable during collection",
+        "parameter": "collection",
+        "scope": "row",
+        "wire_descriptor_qualified": false
+      },
+      {
+        "property": "Has daily purchase cap",
+        "parameter": "per day",
+        "scope": "row",
+        "wire_descriptor_qualified": false
+      },
+      {
+        "property": "Has weekly purchase cap",
+        "parameter": "per week",
+        "scope": "row",
+        "wire_descriptor_qualified": false
+      },
+      {
+        "property": "Has seasonal purchase cap",
+        "parameter": "per season",
+        "scope": "row",
+        "wire_descriptor_qualified": false
+      },
+      {
+        "property": "Has character purchase cap",
+        "parameter": "per character",
+        "scope": "row",
+        "wire_descriptor_qualified": false
+      },
+      {
+        "property": "Has total purchase cap",
+        "parameter": "total",
+        "scope": "row",
+        "wire_descriptor_qualified": false
+      }
+    ]
+  },
+  "correlation": {
+    "prior_offers": 500,
+    "prior_cost_components": 723,
+    "distinct_tokens": 55,
+    "dexx": {
+      "retained_rows": 73,
+      "matched_exact_sold_page_and_unordered_cost_pairs": 73,
+      "matched_gold_components": 22,
+      "render_rows_with_visible_restrictions": 39,
+      "article_page_id": 422250,
+      "article_revision": 3219554,
+      "dependency_revision_closure": false,
+      "match_method": "Exact sold-item page link and source subobject ordinal plus unordered (uppercased source token, integer amount) pairs reconstructed from the cost cell sort attribute. Gold corroborated independently by Coin link and Gold coin icon; sort fields alone do not qualify arbitrary resource identities."
+    },
+    "wallet": {
+      "extracted_page_targets": 58,
+      "exact_historical_catalog_names": 54,
+      "observed_exact_tokens": 9,
+      "components": 496,
+      "current_components": 454,
+      "candidate_counts": [
+        {
+          "token": "Aether-Rich Sap",
+          "historical_currency_id": 83,
+          "components": 1,
+          "current_components": 1
+        },
+        {
+          "token": "Coin",
+          "historical_currency_id": 1,
+          "components": 239,
+          "current_components": 226
+        },
+        {
+          "token": "Guild Commendation",
+          "historical_currency_id": 16,
+          "components": 97,
+          "current_components": 77
+        },
+        {
+          "token": "Karma",
+          "historical_currency_id": 2,
+          "components": 103,
+          "current_components": 94
+        },
+        {
+          "token": "Laurel",
+          "historical_currency_id": 3,
+          "components": 6,
+          "current_components": 6
+        },
+        {
+          "token": "Research Note",
+          "historical_currency_id": 61,
+          "components": 20,
+          "current_components": 20
+        },
+        {
+          "token": "Trade Contract",
+          "historical_currency_id": 34,
+          "components": 16,
+          "current_components": 16
+        },
+        {
+          "token": "Unusual Coin",
+          "historical_currency_id": 62,
+          "components": 1,
+          "current_components": 1
+        },
+        {
+          "token": "Volatile Magic",
+          "historical_currency_id": 45,
+          "components": 13,
+          "current_components": 13
+        }
+      ],
+      "caution": "Source class and exact historical catalogue correspondence only; not contract-wide cost proof or admission. Do not sum overlapping candidate coverage.",
+      "classification_method": "Extract explicit article targets from wallet-section list entries before description separator; exclude other classes; exact target-name match to historical currency catalogue. No name-only item inference, no source coverage claim."
+    }
+  },
+  "resource_examples": [
+    {
+      "page": "Magnetite Shard",
+      "class": "wallet",
+      "currency_id": 28,
+      "grant_item_id": 77378,
+      "proof": "explicit article wallet classification and item infobox, historical typed catalogue"
+    },
+    {
+      "page": "Research Note",
+      "class": "wallet",
+      "currency_id": 61,
+      "grant_item_ids": [
+        96052,
+        98302
+      ],
+      "proof": "wallet section and catalogue grant semantics"
+    },
+    {
+      "page": "Chak Egg",
+      "class": "inventory token",
+      "item_id": 72205,
+      "other_item_id": 69062,
+      "proof": "explicit article item infobox and token classification"
+    },
+    {
+      "page": "Chromatic Sap",
+      "class": "inventory item",
+      "item_id": 106385,
+      "convertible_to": {
+        "type": "currency",
+        "id": 83,
+        "name": "Aether-Rich Sap",
+        "quantity": 5
+      },
+      "proof": "retained typed definition, same-vendor rendered link and independent vendor sold-item ID"
+    },
+    {
+      "page": "Raw Enchanting Stone",
+      "class": "inventory item",
+      "item_id": 105686,
+      "convertible_to": {
+        "type": "currency",
+        "id": 81,
+        "name": "Antiquated Ducat",
+        "quantity": 5
+      },
+      "proof": "retained typed definition, same-vendor rendered link and independent vendor sold-item ID"
+    },
+    {
+      "page": "Guild Commendation",
+      "class": "wallet in Currency article",
+      "currency_id": 16,
+      "other_item_id": 39695,
+      "proof": "wallet section and historical typed catalogue; legacy inventory item context not universally resolved"
+    }
+  ],
+  "alias_examples": [
+    {
+      "token": "Trade Contracts",
+      "canonical_candidate": "Trade Contract",
+      "historical_currency_id": 34,
+      "source": "Currency wallet section links singular title with plural suffix",
+      "admission": "candidate; exact vendor-token canonical link still unverified"
+    },
+    {
+      "token": "Trade contract",
+      "canonical_candidate": "Trade Contract",
+      "historical_currency_id": 34,
+      "admission": "candidate; do not casefold internal title without qualified redirect"
+    },
+    {
+      "token": "Antiquated Ducat",
+      "canonical_candidate": "Antiquated Ducats",
+      "historical_currency_id": 81,
+      "source": "Dexx render singular link and Currency page plural link",
+      "admission": "candidate; canonical redirect unresolved"
+    }
+  ],
+  "offer_examples": [
+    {
+      "vendor": "Acolyte of Balance Dexx",
+      "subobject": "vendor1",
+      "sold_item": "Mystic Runestone",
+      "sold_id_candidates": [
+        79418
+      ],
+      "quantity": 1,
+      "costs": [
+        {
+          "token": "Gold",
+          "amount": 1,
+          "render_target": "Coin",
+          "render_denomination": "Gold coin",
+          "canonical_type": "currency",
+          "canonical_id": 1,
+          "canonical_amount": 10000
+        }
+      ]
+    },
+    {
+      "vendor": "Acolyte of Balance Dexx",
+      "subobject": "vendor3",
+      "sold_item": "Local Writ of Renown",
+      "sold_id_candidates": [
+        102833,
+        105849
+      ],
+      "quantity": 1,
+      "costs": [
+        {
+          "token": "Leyspring Hollows Renown Token",
+          "amount": 1,
+          "render_target": "Leyspring Hollows Renown Token"
+        }
+      ],
+      "restrictions": {
+        "per_day": 4,
+        "requirement_kind": "renown heart incomplete"
+      },
+      "sold_mapping": "ambiguous"
+    },
+    {
+      "vendor": "Acolyte of Balance Dexx",
+      "subobject": "vendor5",
+      "sold_item": "Recovered Recipe: Mistpiercer",
+      "sold_id_candidates": [
+        106101
+      ],
+      "quantity": 1,
+      "costs": [
+        {
+          "token": "Coin",
+          "amount": 5000,
+          "render_target": "Coin",
+          "render_denomination": "Silver coin",
+          "render_amount": 50,
+          "canonical_type": "currency",
+          "canonical_id": 1,
+          "canonical_amount": 5000
+        },
+        {
+          "token": "Research Note",
+          "amount": 50,
+          "render_target": "Research Note",
+          "wallet_class_candidate": 61
+        }
+      ]
+    },
+    {
+      "vendor": "Acolyte of Balance Dexx",
+      "subobject": "vendor18",
+      "sold_item": "Shining Ward Weapon Shard",
+      "sold_id_candidates": [
+        110192
+      ],
+      "quantity": 1,
+      "costs": [
+        {
+          "token": "Chromatic Sap",
+          "amount": 20,
+          "render_target": "Chromatic Sap",
+          "independent_sold_item_id": 106385
+        },
+        {
+          "token": "Raw Enchanting Stone",
+          "amount": 40,
+          "render_target": "Raw Enchanting Stone",
+          "independent_sold_item_id": 105686
+        },
+        {
+          "token": "Shadowstone Fragment",
+          "amount": 5,
+          "render_target": "Shadowstone Fragment",
+          "independent_sold_item_id": 109459
+        },
+        {
+          "token": "Shadowstone Research Data",
+          "amount": 5,
+          "render_target": "Shadowstone Research Data",
+          "independent_sold_item_id": 110156
+        }
+      ]
+    },
+    {
+      "vendor": "Acolyte of Balance Dexx",
+      "subobject": "vendor21",
+      "sold_item": "Upgraded Hologram Emitter",
+      "sold_id_candidates": [
+        105799
+      ],
+      "quantity": 1,
+      "costs": [
+        {
+          "token": "Gold",
+          "amount": 20,
+          "render_target": "Coin",
+          "render_denomination": "Gold coin",
+          "canonical_type": "currency",
+          "canonical_id": 1,
+          "canonical_amount": 200000
+        },
+        {
+          "token": "Karma",
+          "amount": 21000,
+          "render_target": "Karma",
+          "wallet_class_candidate": 2
+        }
+      ],
+      "restrictions": {
+        "total": 1,
+        "collection": "Emergent Metamorphosis"
+      }
+    },
+    {
+      "vendor": "Acolyte of Balance Dexx",
+      "subobject": "vendor65",
+      "sold_item": "Recipe: Shining Ward Pistol",
+      "sold_id_candidates": [
+        110195
+      ],
+      "quantity": 1,
+      "costs": [
+        {
+          "token": "Shadowstone Research Data",
+          "amount": 5,
+          "render_target": "Shadowstone Research Data",
+          "independent_sold_item_id": 110156
+        }
+      ],
+      "restrictions": {
+        "per_character": 1
+      }
+    },
+    {
+      "vendor": "Basic Magnetite Exchange Operative",
+      "subobject": "vendor15",
+      "sold_item": "Chest of Raider's One-Handed Weapons",
+      "sold_id_candidates": [
+        86151
+      ],
+      "quantity": 1,
+      "costs": [
+        {
+          "token": "Coin",
+          "amount": 150000,
+          "canonical_type": "currency",
+          "canonical_id": 1,
+          "canonical_amount": 150000
+        },
+        {
+          "token": "Magnetite Shard",
+          "amount": 250,
+          "wallet_class_candidate": 28
+        }
+      ],
+      "provenance": "Retained C1 SMW row and captured vendor source; render unavailable. Same cost and sold item, no inferred new observation timestamp."
+    }
+  ],
+  "unresolved": [
+    "empty retrieval manifest; no verified retrieval time or HTTP metadata",
+    "Template:Vendor table row result format and Template:Vendor table notes source revisions",
+    "Template:Inventory/castora merchant and Template:Inventory/Visions of Eternity Legendary Crafting source revisions",
+    "Template:Coin/Gold/Silver/Copper and Template:Token dependent source revisions",
+    "item infobox subobject dependencies and typed ID provenance for unqualified item pages",
+    "exact aliases and redirects",
+    "restriction property descriptors, negative/empty semantics and current account eligibility",
+    "current AE1N catalogue and current seed coverage",
+    "Gold standalone article was not present in the returned class batch; no explanation can be recovered from the absent manifest"
+  ],
+  "retention": "Only factual identifiers, relationships, numerical values and independently authored summaries; no copied template source, article prose, HTML or game images. Wiki contributors original material GFDL 1.3; separately owned ArenaNet/NCsoft content not granted by that license. Revision links identify provenance and contributor histories. Production rights review remains open."
+}

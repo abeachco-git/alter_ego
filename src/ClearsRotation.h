@@ -14,7 +14,7 @@
 #include <ctime>
 #include <string>
 #include <vector>
-#include "RaidEncounterCatalog.h"
+#include "WikiRotationCore.h"
 
 namespace ClearsRotation {
 static constexpr int64_t kDay = 86400;
@@ -27,62 +27,19 @@ inline int64_t FloorDay(int64_t seconds) {
 inline int BountySet(int64_t utcSeconds) {
     // Nov 21 was set 2 (zero-based 1). The two six-item columns repeat
     // after six days, while the other two repeat after twelve.
-    return Mod(FloorDay(utcSeconds) - FloorDay(kAnchorUtc) + 1, 12);
+    const auto& raid=AlterEgo::WikiRotations::Current().raid;
+    return Mod(FloorDay(utcSeconds) - FloorDay(raid.anchorUtc) + raid.anchorSet, 12);
 }
 inline const char* BountyName(int set, int column) {
-    static const char* kBosses[4][12] = {
-#include "WikiRaidBounties.inc"
-    };
     if (set < 0 || set >= 12 || column < 0 || column >= 4) return "";
-    return kBosses[column][set];
+    return AlterEgo::WikiRotations::Current().raid.names[column][set].c_str();
 }
-inline std::string Normalize(const std::string& name) {
-    std::string s;
-    for (unsigned char ch : name)
-        if (std::isalnum(ch)) s.push_back(static_cast<char>(std::tolower(ch)));
-    // Raid identities use the same catalog as display labels; keep existing
-    // normalization tokens for the public rotation and compatibility tests.
-    if (const auto* raid=AlterEgo::RaidEncounterCatalog::Find(name);raid && *raid->canonical) {
-        s=AlterEgo::RaidEncounterCatalog::Fold(raid->canonical);
-    }
-    // Wiki and weekly achievement names for the same encounter differ.
-    if (s == "sloth") return "slothasor";
-    if (s == "mursaat") return "mursaatoverseer";
-    if (s == "adina") return "cardinaladina";
-    if (s == "sabir") return "cardinalsabir";
-    if (s == "gorsevalthemultifarious") return "gorseval";
-    if (s == "sabethathesaboteur") return "sabetha";
-    if (s == "cairntheindomitable") return "cairn";
-    if (s == "matthiasgabrel") return "matthias";
-    if (s == "voiceofthefallenandclawofthefallen") return "voiceandclawofthefallen";
-    if (s == "raidbountyvoiceandclawofthefallen") return "voiceandclawofthefallen";
-    if (s.rfind("raidbounty", 0) == 0) return Normalize(s.substr(10));
-    return s;
-}
-// These are immutable, build-time schedule names. Normalize once rather than
-// repeating catalog lookup and string folding for every visible encounter,
-// every candidate day and every render frame.
-inline const auto& NormalizedBounties() {
-    static const auto names=[] {
-        std::array<std::array<std::string,4>,12> result{};
-        for(int set=0;set<12;++set)
-            for(int col=0;col<4;++col)result[set][col]=Normalize(BountyName(set,col));
-        return result;
-    }();
-    return names;
-}
-inline const auto& SortedBountyMembership() {
-    static const auto names=[] {
-        auto result=NormalizedBounties();
-        for(auto& row:result)std::sort(row.begin(),row.end());
-        return result;
-    }();
-    return names;
-}
+inline const auto& NormalizedBounties(){return AlterEgo::WikiRotations::Current().normalizedBounties;}
+inline const auto& SortedBountyMembership(){return AlterEgo::WikiRotations::Current().sortedBounties;}
 // Match exact unordered current four-bounty membership; reject ambiguous or
 // incomplete membership rather than silently trusting an absolute date anchor.
 inline int FindDailyBountySet(const std::vector<std::string>& current) {
-    if(current.size()!=4) return -1;
+    if(!AlterEgo::WikiRotations::Current().raidForecastSafe||current.size()!=4) return -1;
     std::array<std::string,4> live{};
     for(size_t i=0;i<live.size();++i)live[i]=Normalize(current[i]);
     std::sort(live.begin(),live.end());
@@ -139,7 +96,7 @@ inline std::string NextBountyDate(const std::string& encounter,
                                   int64_t nextWeeklyResetUtc) {
     const std::string needle = Normalize(encounter);
     const int64_t todayUtc = FloorDay(nowUtc) * kDay;
-    if (needle.empty() || nextWeeklyResetUtc <= nowUtc) return "";
+    if (!AlterEgo::WikiRotations::Current().raidForecastSafe || needle.empty() || nextWeeklyResetUtc <= nowUtc) return "";
     for (int daysAhead = 0; daysAhead <= 8; ++daysAhead) {
         const int64_t start = todayUtc + static_cast<int64_t>(daysAhead) * kDay;
         if (start >= nextWeeklyResetUtc) break;
@@ -150,35 +107,15 @@ inline std::string NextBountyDate(const std::string& encounter,
     return "";
 }
 
-struct FractalSet {
-    std::array<const char*, 3> dailies;
-    std::array<int, 3> recScales;
-    std::array<const char*, 3> recNames;
-};
-inline const FractalSet& Fractals(int index) {
-    static const FractalSet kSets[15] = {
-#include "WikiFractalSets.inc"
-    };
-    return kSets[Mod(index, 15)];
-}
-inline const auto& NormalizedFractalMembership() {
-    static const auto names=[] {
-        std::array<std::array<std::string,3>,15> result{};
-        for(int index=0;index<15;++index){
-            for(size_t i=0;i<result[index].size();++i)
-                result[index][i]=Normalize(Fractals(index).dailies[i]);
-            std::sort(result[index].begin(),result[index].end());
-        }
-        return result;
-    }();
-    return names;
-}
+using FractalSet=AlterEgo::WikiRotations::FractalSet;
+inline const FractalSet& Fractals(int index){return AlterEgo::WikiRotations::Current().fractals.sets[Mod(index,15)];}
+inline const auto& NormalizedFractalMembership(){return AlterEgo::WikiRotations::Current().sortedFractals;}
 // The rotation table is fixed, but its absolute date anchor can drift if
 // ArenaNet adds/removes a fractal. Resolve TODAY's index using the three
 // actual daily fractal names returned by H&S before forecasting tomorrow.
 // We require exactly three unique names and exactly one matching set.
 inline int FindDailyFractalSet(const std::vector<std::string>& currentDailyNames) {
-    if (currentDailyNames.size() != 3) return -1;
+    if (!AlterEgo::WikiRotations::Current().fractalForecastSafe || currentDailyNames.size() != 3) return -1;
     std::array<std::string, 3> live{};
     for (size_t i = 0; i < live.size(); ++i) {
         live[i] = Normalize(currentDailyNames[i]);

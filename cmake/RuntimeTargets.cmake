@@ -103,6 +103,7 @@ set(SOURCES
     src/InfusionTotalsView.cpp
     src/LibraryBackupUI.cpp
     src/SkinventoryView.cpp
+    src/AcquisitionRuntime.cpp
     src/NavigationUI.cpp
     src/SettingsView.cpp
     src/ComparisonRuntime.cpp

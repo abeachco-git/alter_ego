@@ -3,11 +3,34 @@
 #include "../src/WikiArtworkCore.h"
 #include "../src/WikiFreshness.h"
 #include "../src/SkinFilters.h"
+#include "../src/SkinBrowserCore.h"
 #include "../src/SplitPanelCore.h"
 #include "../src/CatalogRowCore.h"
 #include "../src/LibraryModeFilter.h"
 #include <cassert>
 int case_skin_search(int, char**) {
+    {
+        using AlterEgo::GroupBrowse::SetBranch;
+        using AlterEgo::GroupBrowse::SetTree;
+        using AlterEgo::GroupBrowse::SetExpanded;
+        using Skinventory::Browser::Node;
+        std::vector<Node> roots(2);
+        roots[0].key="armor";roots[0].children.resize(1);roots[0].children[0].key="helm";
+        roots[1].key="weapon";roots[1].children.resize(1);roots[1].children[0].key="sword";
+        std::set<std::string> state{"unrelated"};
+        const auto eligible=[](const Node&){return true;};
+        assert(SetBranch(state,roots[0],true,eligible));
+        assert(state==std::set<std::string>({"armor","helm","unrelated"}));
+        assert(SetTree(state,roots,true,eligible));
+        assert(state.size()==5);
+        assert(SetBranch(state,roots[0],false,eligible));
+        assert(state==std::set<std::string>({"weapon","sword","unrelated"}));
+        assert(SetTree(state,roots,false,eligible)&&state==std::set<std::string>{"unrelated"});
+        assert(!SetExpanded(state,"weapon",false,true,true));
+        assert(SetExpanded(state,"default-open",true,false));
+        assert(SetExpanded(state,"default-open",true,true));
+        assert(!SetExpanded(state,"default-open",true,true));
+    }
     using Skinventory::SkinQuoteCoverage;
     using Skinventory::ClassifySkinQuote;
     assert(ClassifySkinQuote({},100,3600)==SkinQuoteCoverage::Missing);
@@ -51,6 +74,51 @@ int case_skin_search(int, char**) {
  filters.weapon={"Short Bow"};assert(filters.Matches(bow)&&!filters.Matches(heavy));
  filters.weight={"Heavy"};assert(filters.Matches(bow)&&filters.Matches(heavy)&&!filters.Matches(light));
  filters.category={"Armor"};filters.Prune();assert(filters.weapon.empty());
+ // Browser presentation: existing encodings, new default, search admission,
+ // direct reveal, filtered groups and temporary search expansion.
+ namespace B=Skinventory::Browser;
+ assert(B::NormalizeMode(0)==B::List&&B::NormalizeMode(1)==B::Grid&&B::NormalizeMode(2)==B::Groups&&B::NormalizeMode(-1)==B::Groups);
+ assert(!B::Prepare(B::List,"",false,0).show);
+ assert(!B::Prepare(B::List,"ab",false,0).show);
+ assert(B::Prepare(B::List,"a b c",false,0).show);
+ assert(B::Prepare(B::List,"ab",true,0).show&&B::Prepare(B::List,"ab",true,0).words.empty());
+ assert(B::Prepare(B::Groups,"",false,0).show&&B::Prepare(B::Groups,"ab",false,0).words.empty());
+ assert(B::Prepare(B::Grid,"ab",false,0).show&&!B::Prepare(B::Grid,"ab",false,0).words.empty());
+ assert(B::Prepare(B::List,"1",false,1).show&&!B::Prepare(B::List,"1",false,0).show);
+ assert(!B::HasFilter({},false,false,true)&&B::HasFilter({},true,false,true));
+ assert(B::HasFilter(filters,false,true,true));
+ SkinInfo back=heavy;back.id=6;back.type="Back";back.subtype="Back";back.name="Back skin";
+ SkinInfo gather=heavy;gather.id=7;gather.type="Gathering";gather.subtype="Logging";gather.name="Axe skin";
+ rows.push_back(back);rows.push_back(gather);
+ auto all=FilterSkins(rows,owned,{}, {},true,true,true,true);
+ auto roots=B::BuildGroups(rows,all);
+ assert(roots.size()==4&&roots[0].label=="Armor"&&roots[1].label=="Weapons"&&roots[2].label=="Back"&&roots[3].label=="Gathering");
+ assert(roots[0].count.total==3&&roots[0].count.owned==1&&roots[0].children.size()==1);
+ assert(roots[0].children[0].label=="Helm"&&roots[1].children[0].label=="Short Bow");
+ assert(roots[2].children.empty()&&roots[2].leaves.size()==1&&roots[3].children[0].label=="Logging Axe");
+ std::set<std::string> expansion;std::vector<B::Line> lines;
+ B::Flatten(roots,expansion,false,lines);assert(lines.size()==4);
+ lines.clear();B::Flatten(roots,expansion,true,lines);assert(lines.size()==13&&expansion.empty());
+ assert(B::Reveal(roots,0,expansion)&&expansion.size()==2);
+ lines.clear();B::Flatten(roots,expansion,false,lines);assert(lines.size()==8);
+ const auto match=FilterSkins(rows,owned,{},Search::Words("4"),true,true,true,true);
+ const auto matchingGroups=B::BuildGroups(rows,match);
+ const auto skinLink=AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_SKIN,4);
+ for(int mode:{B::List,B::Groups,B::Grid}){
+     const auto prepared=B::Prepare(mode,skinLink,false,0);
+     assert(prepared.show&&prepared.HasQuery()&&prepared.words.empty());
+     const auto exact=FilterSkins(rows,owned,{},prepared.words,true,true,true,true,prepared.link);
+     assert(exact.displayed.size()==1&&exact.displayed.front().first==4);
+     const auto wrong=B::Prepare(mode,AlterEgo::ChatLink::EncodeEntity(AlterEgo::LINK_ITEM,4),false,0);
+     assert(FilterSkins(rows,owned,{},wrong.words,true,true,true,true,wrong.link).displayed.empty());
+     const auto malformed=B::Prepare(mode,"[&?",false,0);
+     assert(malformed.show&&malformed.HasQuery());
+     assert(FilterSkins(rows,owned,{},malformed.words,true,true,true,true,malformed.link).displayed.empty());
+     SkinFilters armorOnly;armorOnly.category={"Armor"};
+     assert(FilterSkins(rows,owned,armorOnly,prepared.words,true,true,true,true,prepared.link).displayed.empty());
+     assert(FilterSkins(rows,owned,{},prepared.words,true,true,false,true,prepared.link).displayed.empty());
+ }
+ assert(match.displayed.size()==1&&match.displayed.front().first==4&&matchingGroups.size()==1&&matchingGroups[0].label=="Weapons");
  // A fractional font size must not introduce cumulative clipper/cursor drift.
  assert(AlterEgo::UI::CatalogRowPitch(13.f)==22.f);
  assert(AlterEgo::UI::CatalogRowPitch(16.f)==22.f);

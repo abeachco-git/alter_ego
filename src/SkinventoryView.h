@@ -1,5 +1,6 @@
 #pragma once
-#include "SkinFilters.h"
+#include "SkinBrowserCore.h"
+#include "ShoppingAcquisitionCore.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -12,10 +13,13 @@
 struct SkinventoryViewState {
     struct ShopEntry {
         uint32_t skinId;
-        int price;  // copper
+        int64_t price;  // copper, only meaningful when the selected offer has known gold cost
         int source; // 0 = TP, 1 = Vendor, 2 = personal stock
         std::string name, subtype;
         uint32_t ownedItem=0;
+        size_t candidateIndex=0,representative=0;
+        std::vector<size_t> matching;
+        bool goldOnly=false,counted=false;
     };
     int activeTab=0; // Browser, Shopping List
     bool switchToBrowser=false, switchToShopping=false, scrollToSkin=false;
@@ -24,7 +28,8 @@ struct SkinventoryViewState {
     uint32_t selectedId=0;
     char search[256]="";
     bool showOwned=true, showUnowned=true;
-    int viewMode=0; // List, Grid
+    int viewMode=Skinventory::Browser::Groups;
+    std::set<std::string> expandedGroups;
     std::vector<ShopEntry> shopList;
     std::atomic<bool> shopListDirty{true};
     bool shopNeedsPrices=true, shopForcePrices=false;
@@ -32,6 +37,7 @@ struct SkinventoryViewState {
     std::string shopQuery;
     Skinventory::SkinFilters shopFilters;
     int shopSource=0, shopMaxGold=0;
+    AlterEgo::Acquisition::PurchaseFilters shopPurchases;
     bool shopFilterDirty=true;
 };
 

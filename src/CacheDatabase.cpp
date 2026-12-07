@@ -91,6 +91,7 @@ bool WriteAchievements(const std::string& root, const std::string& account,
             }
         }
         tx.Commit();
+        if(verified)++AchievementEpoch();
         return true;
     });
 }

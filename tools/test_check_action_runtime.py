@@ -1,5 +1,7 @@
 import unittest
-from check_action_runtime import declared_runtime, references
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from check_action_runtime import declared_runtime, references, verify_local
 
 
 class ActionRuntimeTests(unittest.TestCase):
@@ -16,6 +18,31 @@ class ActionRuntimeTests(unittest.TestCase):
                 references(f"  - uses: {ref}\n", "fixture")
         with self.assertRaises(ValueError):
             references("  - {uses: actions/checkout@v4}\n", "fixture")
+
+    def test_explicit_local_action_checks_actual_manifest_and_entry(self):
+        ref = "./tools/wiki_checkpoint_action"
+        self.assertEqual(references(f"  - uses: {ref}\n", "fixture"), {ref})
+        with self.assertRaises(ValueError):
+            references("  - uses: ./tools/unknown_action\n", "fixture")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "tools/wiki_checkpoint_action"
+            folder.mkdir(parents=True)
+            manifest = folder / "action.yml"
+            entry = folder / "index.cjs"
+            entry.write_text("// reviewed entry")
+            manifest.write_text("runs:\n  using: node24\n  main: index.cjs\n")
+            self.assertEqual(verify_local(root, ref), "node24")
+            for bad in ("runs:\n  using: node20\n  main: index.cjs\n",
+                        "runs:\n  using: node24\n  main: other.cjs\n",
+                        "runs:\n  using: node24\n  main: index.cjs\n  post: other.cjs\n"):
+                manifest.write_text(bad)
+                with self.assertRaises(ValueError):
+                    verify_local(root, ref)
+            manifest.write_text("runs:\n  using: node24\n  main: index.cjs\n")
+            entry.unlink()
+            with self.assertRaises(ValueError):
+                verify_local(root, ref)
 
     def test_node20_manifest_rejected_even_for_reviewed_ref(self):
         for runtime in ("node20", "node16", "node12", "composite"):

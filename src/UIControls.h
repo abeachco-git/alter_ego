@@ -226,6 +226,25 @@ inline bool SelectableOption(const char* label, bool selected = false) {
 }
 // Attach an opt-in menu immediately after the native hit target, before another
 // widget or popup changes the current item/window. Callers scope by stable entity ID.
+// Context actions only; the caller owns projection and persistence.
+template<class Apply>
+inline void ExpansionActions(bool all,bool enabled,const Apply& apply) {
+    if(ImGui::MenuItem(all?"Expand All":"Expand Group",nullptr,false,enabled))apply(true);
+    if(ImGui::MenuItem(all?"Collapse All":"Collapse Group",nullptr,false,enabled))apply(false);
+}
+template<class Apply>
+inline void ExpansionItemContext(const char* id,bool all,bool enabled,const Apply& apply) {
+    if(ImGui::BeginPopupContextItem(id)){ExpansionActions(all,enabled,apply);ImGui::EndPopup();}
+}
+template<class Apply>
+inline void ExpansionWindowContext(const char* id,bool enabled,const Apply& apply) {
+    // Text-only headings have no HoveredId in the host ImGui. Do not let
+    // a background popup displace their (or any existing entity) popup.
+    if(ImGui::BeginPopupContextWindow(id,ImGuiPopupFlags_MouseButtonRight|
+            ImGuiPopupFlags_NoOpenOverItems|ImGuiPopupFlags_NoOpenOverExistingPopup)){
+        ExpansionActions(true,enabled,apply);ImGui::EndPopup();
+    }
+}
 template<class Render>
 inline void EntityContext(const char* id, Render render) {
     ImGui::PushID(static_cast<int>(ImGui::GetCurrentWindow()->DC.LastItemId));

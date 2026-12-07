@@ -11,16 +11,18 @@ inline bool SeedPathPresent(const std::filesystem::path& p){
     if(ec)throw std::runtime_error("Cannot inspect seed path");
     return std::filesystem::exists(status)||std::filesystem::is_symlink(status);
 }
-inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std::filesystem::path& relative,
-    const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr,
-    const std::string& expectedDigest={},bool consume=true){
+template<class Merge,class Staged>
+InstallResult InstallOwnedSeedFile(const std::filesystem::path& root,const std::filesystem::path& relative,
+    Storage::Rev1::PublicDatabaseIdentity owner,Merge merge,Staged stagedReady,
+    const SeedCancellation& cancel,const std::string& expectedDigest,bool consume){
     namespace fs=std::filesystem;
     try{
         const auto stagingStarted=ImportTimings::Clock::now();
         cancel.Checkpoint();
         fs::create_directories(root);
-        const auto base=fs::canonical(root),target=base/"cache"/"public.db",source=base/relative;
-        Storage::CheckMaintenancePath(base,"cache/public.db");
+        const auto cacheRelative=fs::path("cache")/owner.filename;
+        const auto base=fs::canonical(root),target=base/cacheRelative,source=base/relative;
+        Storage::CheckMaintenancePath(base,cacheRelative);
         const bool existing=SeedPathPresent(target);
         if(!existing)RequireStandaloneSeedFile(target);
         Storage::CheckMaintenancePath(base,relative);
@@ -34,15 +36,15 @@ inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std
             if(fs::create_directory(p)){stage=p;break;}
         }
         RequireSeed(!stage.empty(),"Cannot reserve seed installation stage");
-        struct Cleanup{fs::path dir;~Cleanup(){
+        struct Cleanup{fs::path dir;const char* filename;~Cleanup(){
             std::error_code ec;
-            for(const auto* name:{"public.db","imported.db","imported.db-journal","imported.db-wal","imported.db-shm"})fs::remove(dir/name,ec);
+            for(const auto* name:{filename,"imported.db","imported.db-journal","imported.db-wal","imported.db-shm"})fs::remove(dir/name,ec);
             fs::remove(dir,ec);
-        }} cleanup{stage};
+        }} cleanup{stage,owner.filename};
 #ifndef _WIN32
         fs::permissions(stage,fs::perms::owner_all,fs::perm_options::replace);
 #endif
-        const auto staged=stage/"public.db";
+        const auto staged=stage/owner.filename;
         const auto size=fs::file_size(source);
         RequireSeed(size>0&&size<=MaxSeedDatabaseBytes,"Invalid seed size");
         {
@@ -61,24 +63,15 @@ inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std
         }
         RequireStandaloneSeedFile(source);
         if(!expectedDigest.empty())RequireSeed(DigestFile(staged,size,MaxSeedDatabaseBytes,cancel)==expectedDigest,"Staged seed checksum mismatch");
-        if(timings)timings->Record("staging",stagingStarted);
-        ImportReport report;
+        stagedReady(stagingStarted);
         if(existing){
             // Startup is before PublicCacheOwner::Start. Use its canonical
             // connection contract, including WAL recovery and current schema.
             // No destructive reset or adoption of an incompatible local DB.
-            Cache::PublicCacheConnection db(target.u8string(),Database::Connection::OpenMode::Existing);
-            report=ImportCompatibleSeed(db,staged,cancel,timings);
-            RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
+            merge(target,staged,true);
         }else{
             const auto imported=stage/"imported.db";
-            {
-                Database::Connection db(imported.u8string(),Database::Connection::OpenMode::Create);
-                Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
-                report=ImportCompatibleSeed(db,staged,cancel,timings);
-                RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
-                db.Verify();
-            }
+            merge(imported,staged,false);
             cancel.Checkpoint();
             RequireStandaloneSeedFile(imported);RequireStandaloneSeedFile(target);
             // Publish only the new canonical database; never adopt incoming
@@ -86,19 +79,40 @@ inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std
             if(SeedPathPresent(target))return InstallResult::Existing;
             fs::create_hard_link(imported,target);
         }
-        if(diagnostics)*diagnostics=report;
         // Consume only the explicitly supplied file if its bytes still match.
         if(consume)try{
             if(RegularSeedFile(source,MaxSeedDatabaseBytes)&&fs::file_size(source)==size&&
                 DigestFile(source,size,MaxSeedDatabaseBytes)==DigestFile(staged,size,MaxSeedDatabaseBytes)){
                 std::error_code ec;fs::remove(source,ec);
-                fs::remove(source.parent_path(),ec);
+                Storage::RemoveEmptyMaintenanceDirectory(base,relative.parent_path());
             }
         }catch(...){}
         return InstallResult::Installed;
     }catch(...){return InstallResult::Rejected;}
 }
+inline InstallResult InstallSeedFile(const std::filesystem::path& root,const std::filesystem::path& relative,
+    const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr,
+    const std::string& expectedDigest={},bool consume=true){
+    ImportReport report;
+    auto merge=[&](const auto& staged,Database::Connection& db){
+        report=ImportCompatibleSeed(db,staged,cancel,timings);
+        RequireSeed(HasQualifiedImport(report),"No compatible seed observations");
+    };
+    const auto result=InstallOwnedSeedFile(root,relative,Storage::Rev1::ArenaNet,[&](const auto& target,const auto& staged,bool existing){
+        if(existing){
+            Cache::PublicCacheConnection db(target.u8string(),Database::Connection::OpenMode::Existing);
+            merge(staged,db);
+        }else{
+            Database::Connection db(target.u8string(),Database::Connection::OpenMode::Create);
+            Database::Migrate(db,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+            merge(staged,db);
+            db.Verify();
+        }
+    },[&](auto started){if(timings)timings->Record("staging",started);},cancel,expectedDigest,consume);
+    if(result==InstallResult::Installed&&diagnostics)*diagnostics=std::move(report);
+    return result;
+}
 inline InstallResult InstallSuppliedSeed(const std::filesystem::path& root,const SeedCancellation& cancel={},ImportReport* diagnostics=nullptr,ImportTimings* timings=nullptr){
-    return InstallSeedFile(root,"public-seed/public.db",cancel,diagnostics,timings);
+    return InstallSeedFile(root,std::filesystem::path("public-seed")/Storage::Rev1::ArenaNet.filename,cancel,diagnostics,timings);
 }
 }

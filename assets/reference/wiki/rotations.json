@@ -1,45 +1,10 @@
 {
   "schema": 1,
   "datasets": {
-    "vault_objective_facts": {
-      "last_success": 1796256000,
-      "last_attempt": 0,
-      "source": "GW2 Wiki Wizard's Vault/List of objectives; manually reviewed 2026-12-03; factual expansion requirements",
-      "data": [
-        {
-          "period": 0,
-          "track": "PvE",
-          "title": "Defeat 10 Enemies in Cantha",
-          "acclaim": 10,
-          "expansion": "End of Dragons"
-        },
-        {
-          "period": 0,
-          "track": "PvE",
-          "title": "Defeat 10 Enemies in the Castora Region",
-          "acclaim": 10,
-          "expansion": "Visions of Eternity"
-        },
-        {
-          "period": 0,
-          "track": "PvE",
-          "title": "Defeat 10 Enemies in the Crystal Desert",
-          "acclaim": 10,
-          "expansion": "Path of Fire"
-        },
-        {
-          "period": 0,
-          "track": "PvE",
-          "title": "Defeat 10 Enemies in the Heart of Maguuma",
-          "acclaim": 10,
-          "expansion": "Heart of Thorns"
-        }
-      ]
-    },
     "raid_bounties": {
-      "last_success": 1795620600,
-      "last_attempt": 1795620600,
-      "source": "GW2 Wiki MediaWiki wikitext; verified Debian bootstrap 2026-11-25",
+      "last_success": 1796511474,
+      "last_attempt": 1796511474,
+      "source": "GW2 Wiki (see manifest)",
       "data": [
         [
           "Shiverpeaks Pass",
@@ -101,7 +66,7 @@
     },
     "fractals": {
       "last_success": 1795620600,
-      "last_attempt": 1795620600,
+      "last_attempt": 1796511474,
       "source": "GW2 Wiki MediaWiki wikitext; verified Debian bootstrap 2026-11-25",
       "data": {
         "sets": [
@@ -526,9 +491,9 @@
       }
     },
     "event_timers": {
-      "last_success": 1795620600,
-      "last_attempt": 1795620600,
-      "source": "https://wiki.guildwars2.com/wiki/Widget:Event_timer/data.json (v5.4, Debian bootstrap 2026-11-25)",
+      "last_success": 1796511474,
+      "last_attempt": 1796511474,
+      "source": "GW2 Wiki (see manifest)",
       "data": {
         "Svanir Shaman Chief": [
           15,
@@ -924,7 +889,357 @@
         "Shackles of the Ancients": "[&BPwPAAA=]",
         "Depths of Cruelty": "[&BDYQAAA=]"
       },
-      "chatlink_source": "GW2 Wiki Widget:Event timer/data.json, v5.4; indexed source inspected 2026-11-30"
+      "chatlink_source": "GW2 Wiki Widget:Event timer/data.json",
+      "last_observed": 1796511474,
+      "complete": true,
+      "phase_evidence": {
+        "Svanir Shaman Chief": {
+          "group": "core-wb",
+          "name": "Svanir Shaman Chief",
+          "segment": "2",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "2",
+          "destination_revision": 3217039
+        },
+        "Megadestroyer": {
+          "group": "core-wb",
+          "name": "Megadestroyer",
+          "segment": "3",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "3",
+          "destination_revision": 3217039
+        },
+        "Fire Elemental": {
+          "group": "core-wb",
+          "name": "Fire Elemental",
+          "segment": "4",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "4",
+          "destination_revision": 3217039
+        },
+        "The Shatterer": {
+          "group": "core-wb",
+          "name": "The Shatterer",
+          "segment": "5",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "5",
+          "destination_revision": 3217039
+        },
+        "Great Jungle Wurm": {
+          "group": "core-wb",
+          "name": "Great Jungle Wurm",
+          "segment": "6",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "6",
+          "destination_revision": 3217039
+        },
+        "Shadow Behemoth": {
+          "group": "core-wb",
+          "name": "Shadow Behemoth",
+          "segment": "8",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "8",
+          "destination_revision": 3217039
+        },
+        "Claw of Jormag": {
+          "group": "core-wb",
+          "name": "Claw of Jormag",
+          "segment": "9",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "9",
+          "destination_revision": 3217039
+        },
+        "Inquest Golem Mark II": {
+          "group": "core-wb",
+          "name": "Golem Mark II",
+          "segment": "10",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "10",
+          "destination_revision": 3217039
+        },
+        "Tequatl the Sunless": {
+          "group": "core-hwb",
+          "name": "Tequatl the Sunless",
+          "segment": "3",
+          "kind": "daily_sequence",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "3",
+          "destination_revision": 3217039
+        },
+        "Battle in Tarir": {
+          "group": "hot-ab",
+          "name": "Battle in Tarir (Octovine)",
+          "segment": "2",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "2",
+          "destination_revision": 3217039
+        },
+        "King of the Jungle": {
+          "group": "hot-td",
+          "name": "King of the Jungle (Chak Gerent)",
+          "segment": "2",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "2",
+          "destination_revision": 3217039
+        },
+        "Dragon's Stand": {
+          "group": "hot-ds",
+          "name": "Start advancing on the Blighting Towers",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Path to Ascension": {
+          "group": "pof-er",
+          "name": "The Path to Ascension: Augury Rock",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Maws of Torment": {
+          "group": "pof-td",
+          "name": "Maws of Torment",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Forged with Fire": {
+          "group": "pof-dv",
+          "name": "Forged with Fire",
+          "segment": "2",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "2",
+          "destination_revision": 3217039
+        },
+        "Aetherblade Assault": {
+          "group": "eod-sp",
+          "name": "Aetherblade Assault",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Kaineng Blackout": {
+          "group": "eod-nkc",
+          "name": "Kaineng Blackout",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Gang War of Echovald": {
+          "group": "eod-ew",
+          "name": "Gang War",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Battle for the Jade Sea": {
+          "group": "eod-de",
+          "name": "The Battle for the Jade Sea",
+          "segment": "3",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "3",
+          "destination_revision": 3217039
+        },
+        "Wizard's Tower": {
+          "group": "soto-sa",
+          "name": "Unlocking the Wizard's Tower",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Defense of Amnytas": {
+          "group": "soto-am",
+          "name": "Defense of Amnytas",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Of Mists and Monsters": {
+          "group": "jw-js",
+          "name": "Of Mists and Monsters",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "A Titanic Voyage": {
+          "group": "jw-bn",
+          "name": "A Titanic Voyage",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Hammerhart Rumble!": {
+          "group": "voe-ss",
+          "name": "Hammerhart Rumble!",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Secrets of the Weald": {
+          "group": "voe-sw",
+          "name": "Secrets of the Weald",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Shackles of the Ancients": {
+          "group": "voe-eg",
+          "name": "Shackles of the Ancients",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        },
+        "Depths of Cruelty": {
+          "group": "voe-lh",
+          "name": "Depths of Cruelty",
+          "segment": "1",
+          "kind": "daily_cycle",
+          "verified": 1796511474,
+          "revision": 3217039,
+          "destination_verified": 1796511474,
+          "destination_segment": "1",
+          "destination_revision": 3217039
+        }
+      }
+    },
+    "vault_objective_facts": {
+      "last_success": 1796440658,
+      "last_attempt": 1796440658,
+      "source": "GW2 Wiki Wizard's Vault/List of objectives; manually reviewed 2026-12-03; factual expansion requirements",
+      "data": [
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in Cantha",
+          "acclaim": 10,
+          "expansion": "End of Dragons"
+        },
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in the Castora Region",
+          "acclaim": 10,
+          "expansion": "Visions of Eternity"
+        },
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in the Crystal Desert",
+          "acclaim": 10,
+          "expansion": "Path of Fire"
+        },
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in the Heart of Maguuma",
+          "acclaim": 10,
+          "expansion": "Heart of Thorns"
+        },
+        {
+          "period": 0,
+          "track": "PvE",
+          "title": "Defeat 10 Enemies in the Janthir Region",
+          "acclaim": 10,
+          "expansion": "Janthir Wilds"
+        }
+      ],
+      "fact_ages": [
+        1796440658,
+        1796440658,
+        1796440658,
+        1796440658,
+        1796440658
+      ]
     }
   }
 }

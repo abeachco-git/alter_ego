@@ -1,4 +1,5 @@
 #include "../src/ChatLink.h"
+#include "../src/CatalogLinkSearch.h"
 #include <cassert>
 int case_chat_link_entities(int, char**) {
     using namespace AlterEgo;
@@ -21,5 +22,20 @@ int case_chat_link_entities(int, char**) {
     DecodedItemLink item;
     assert(ChatLink::DecodeItem(ChatLink::EncodeEntity(LINK_ITEM,12345,55,67,89),item));
     assert(item.item_id==12345&&item.skin_id==55&&item.upgrade1_id==67&&item.upgrade2_id==89);
+    auto skin=Search::ParseCatalogLink("  [&ChQPAAA=]  ");
+    assert(skin.active&&skin.type==LINK_SKIN&&skin.id==3860);
+    assert(skin.Matches(LINK_SKIN,3860)&&!skin.Matches(LINK_ITEM,3860));
+    assert(Search::ParseCatalogLink("[&ChQPAAA]").id==3860);
+    assert(Search::ParseCatalogLink("[&Chqpaaa=]").id!=3860);
+    const auto itemQuery=Search::ParseCatalogLink(ChatLink::EncodeEntity(LINK_ITEM,3860,55,67,89));
+    assert(itemQuery.active&&itemQuery.Matches(LINK_ITEM,3860)&&!itemQuery.Matches(LINK_SKIN,3860));
+    assert(!itemQuery.Matches(LINK_ITEM,55)&&!itemQuery.Matches(LINK_ITEM,67));
+    for(const auto& invalid:std::vector<std::string>{"[&", "[&???]", "[&ChQPAA=]", "[&ChQPAAA=] extra",
+        "before [&ChQPAAA=]", "[&ChQPAAA=][&ChQPAAA=]", "[&CgAAAAA=]", "[&ChQPAAE=]",
+        ChatLink::EncodeEntity(LINK_SKILL,3860)}){
+        const auto q=Search::ParseCatalogLink(invalid);
+        assert(q.active&&!q.id&&!q.Matches(LINK_ITEM,3860)&&!q.Matches(LINK_SKIN,3860));
+    }
+    assert(!Search::ParseCatalogLink("Short Bow").active);
     return 0;
 }

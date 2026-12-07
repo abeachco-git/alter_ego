@@ -1,5 +1,6 @@
 #pragma once
 #include "SearchCore.h"
+#include "CatalogEquipmentFilters.h"
 #include <optional>
 #include <algorithm>
 #include <cctype>
@@ -11,13 +12,8 @@
 #include <unordered_set>
 namespace Skinventory {
 // Normalize category identities for the UI only. Preserve raw API metadata on disk.
-inline std::string SkinCategorySubtype(const std::string& type, const std::string& subtype) {
-    if (type != "Weapon") return subtype;
-    if (subtype == "ShortBow" || subtype == "Shortbow" || subtype == "Short Bow") return "Short Bow";
-    if (subtype == "Speargun" || subtype == "Harpoon Gun") return "Harpoon Gun";
-    if (subtype == "LongBow" || subtype == "Longbow" || subtype == "Long Bow") return "Longbow";
-    if (subtype == "Harpoon" || subtype == "Spear") return "Spear";
-    return subtype;
+inline std::string SkinCategorySubtype(const std::string& type,const std::string& subtype){
+    return AlterEgo::CatalogEquipment::TypeKey(type,subtype);
 }
 }
 namespace Skinventory { namespace Search = AlterEgo::Search; }

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <utility>
 #include <vector>
+#include <optional>
 
 namespace Skinventory {
     namespace {
@@ -30,16 +31,20 @@ namespace Skinventory {
     }
     struct WikiLease {
         bool wiki=false,acquired=false;std::string url;
-        explicit WikiLease(const std::string& source):wiki(AlterEgo::ApiActivity::WikiUrl(source)),url(source){
-            if(!wiki||!PublicDownloadAllowed(url))return;
-            acquired=wikiGate.Acquire([&]{return AlterEgo::Background::Workers().Stopping()||!PublicDownloadAllowed(url);},std::chrono::seconds(120),
+        HttpClient::Cancellation cancelled;
+        bool Cancelled()const{return cancelled&&cancelled();}
+        bool Stopped()const{return AlterEgo::Background::Workers().Stopping()||Cancelled()||!PublicDownloadAllowed(url);}
+        explicit WikiLease(const std::string& source,const HttpClient::Cancellation& stop={})
+            :wiki(AlterEgo::ApiActivity::WikiUrl(source)),url(source),cancelled(stop){
+            if(!wiki||Stopped())return;
+            acquired=wikiGate.Acquire([&]{return Stopped();},std::chrono::seconds(120),
                 AlterEgo::ApiActivity::Priority(AlterEgo::ApiActivity::CurrentReason()));
             if(!acquired)return;
-            while(Clock::now()<wikiNext&&!AlterEgo::Background::Workers().Stopping())
+            while(Clock::now()<wikiNext&&!AlterEgo::Background::Workers().Stopping()&&!Cancelled())
                 if(!AlterEgo::Background::Workers().WaitFor(std::chrono::milliseconds(25)))break;
         }
         ~WikiLease(){if(acquired)wikiGate.Release();}
-        bool Ready()const{return !AlterEgo::Background::Workers().Stopping()&&PublicDownloadAllowed(url)&&(!wiki||acquired);}
+        bool Ready()const{return !Stopped()&&(!wiki||acquired);}
         void Starting(){if(wiki)wikiNext=Clock::now()+std::chrono::seconds(1);}
         void Status(int status){if(wiki&&status==429)wikiNext=std::max(wikiNext,Clock::now()+std::chrono::seconds(60));}
     };
@@ -58,11 +63,15 @@ namespace Skinventory {
         if(R::Classify(url)==R::Origin::SnowCrows||R::Classify(url)==R::Origin::MetaBattle)return 3u*1024u*1024u;
         return 64u*1024u*1024u;
     }
-    HINTERNET OpenChecked(HINTERNET session,const std::string& initial,const char* headers,DWORD headerSize,DWORD flags,AlterEgo::HttpSafety::Deadline deadline) {
+    HINTERNET OpenChecked(HINTERNET session,const std::string& initial,const char* headers,DWORD headerSize,DWORD flags,AlterEgo::HttpSafety::Deadline deadline,HttpResponse* response=nullptr,
+                         const HttpClient::Cancellation& cancelled={},const std::function<void()>& enter={}) {
         if(R::Classify(initial)==R::Origin::Unknown)return nullptr;
         auto url=initial;
         for(unsigned hop=0;hop<=4;++hop){
-            if(!AlterEgo::HttpSafety::Ready(deadline)||!PublicDownloadAllowed(url))return nullptr;
+            if(!AlterEgo::HttpSafety::Ready(deadline)||!PublicDownloadAllowed(url)||(cancelled&&cancelled()))return nullptr;
+            // Invoke entry bookkeeping only for the first actual network hop.
+            if(enter&&response&&!response->attempted)enter();
+            if(response)response->MarkTransportEntry();
             AlterEgo::HttpSafety::Handle h(InternetOpenUrlA(session,url.c_str(),headers,headerSize,flags|INTERNET_FLAG_NO_AUTO_REDIRECT,0));
             if(!h||!AlterEgo::HttpSafety::Ready(deadline))return nullptr;
             const int status=StatusCode(h);
@@ -122,11 +131,11 @@ namespace Skinventory {
         return complete && status>=200 && status<300 ? result : std::string{};
     }
 
-    HttpResponse HttpClient::GetEx(const std::string& url) {
-        if(AlterEgo::ArenaNet::IsApiUrl(url))return AlterEgo::ArenaNet::Get(url.substr(std::strlen(AlterEgo::ArenaNet::Origin)));
+    namespace {
+    HttpResponse GetUnkeyed(const std::string& url,const HttpClient::Cancellation& cancelled={}) {
         HttpResponse result;
         if (AlterEgo::Background::Workers().Stopping()) return {};
-        WikiLease wiki(url);
+        WikiLease wiki(url,cancelled);
         if(!wiki.Ready())return {};
         const auto deadline=AlterEgo::HttpSafety::BeginRequest();
         AlterEgo::HttpSafety::Handle hInternet(InternetOpenA("Skinventory/1.0",
@@ -140,9 +149,15 @@ namespace Skinventory {
         if (!AlterEgo::HttpSafety::Ready(deadline)) {
             return {};
         }
-        wiki.Starting();
-        AlterEgo::ApiActivity::Attempt activity(ArtworkEndpoint(url),TrackedArtwork(url));
-        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, NULL, 0, flags,deadline));
+        // Legacy callers retain their existing accounting. A visit-scoped
+        // request must not reserve pacing or count an API attempt before
+        // the last authorization check at network entry.
+        std::optional<AlterEgo::ApiActivity::Attempt> activity;
+        const auto enter=[&]{wiki.Starting();activity.emplace(ArtworkEndpoint(url),TrackedArtwork(url));};
+        if(!cancelled)enter();
+        else if(!wiki.Ready())return result;
+        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, NULL, 0, flags,deadline,&result,
+            cancelled,cancelled?std::function<void()>(enter):std::function<void()>{}));
         if (!hUrl || !AlterEgo::HttpSafety::Ready(deadline)) {
             return result;
         }
@@ -152,12 +167,22 @@ namespace Skinventory {
         HttpQueryInfoA(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
                        &statusCode, &statusSize, NULL);
         result.status_code = (int)statusCode;
-        activity.Status(result.status_code);wiki.Status(result.status_code);
+        activity->Status(result.status_code);wiki.Status(result.status_code);
 
         const bool complete = AlterEgo::HttpSafety::ReadBody(hUrl, [&](const char* data, DWORD count) { result.body.append(data, count); },LimitFor(url),deadline);
 
-        if(complete)activity.Complete();
-        return complete ? result : HttpResponse{};
+        if(complete)activity->Complete();
+        return complete ? result : result.Incomplete();
+    }
+
+    }
+    HttpResponse HttpClient::GetEx(const std::string& url) {
+        if(AlterEgo::ArenaNet::IsApiUrl(url))return AlterEgo::ArenaNet::Get(url.substr(std::strlen(AlterEgo::ArenaNet::Origin)));
+        return GetUnkeyed(url);
+    }
+    HttpResponse HttpClient::GetWikiEx(const std::string& url,const Cancellation& cancelled) {
+        if(R::Classify(url)!=R::Origin::Wiki||!cancelled)return {};
+        return GetUnkeyed(url,cancelled);
     }
 
     HttpResponse HttpClient::GetEx(const std::string& url, const std::string& headers) {
@@ -180,7 +205,7 @@ namespace Skinventory {
         }
         wiki.Starting();
         AlterEgo::ApiActivity::Attempt activity(ArtworkEndpoint(url),TrackedArtwork(url));
-        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, headers.c_str(), (DWORD)headers.size(), flags,deadline));
+        AlterEgo::HttpSafety::Handle hUrl(OpenChecked(hInternet, url, headers.c_str(), (DWORD)headers.size(), flags,deadline,&result));
         if (!hUrl || !AlterEgo::HttpSafety::Ready(deadline)) {
             return result;
         }
@@ -195,7 +220,7 @@ namespace Skinventory {
         const bool complete = AlterEgo::HttpSafety::ReadBody(hUrl, [&](const char* data, DWORD count) { result.body.append(data, count); },LimitFor(url),deadline);
 
         if(complete)activity.Complete();
-        return complete ? result : HttpResponse{};
+        return complete ? result : result.Incomplete();
     }
 
     HttpResponse HttpClient::PostJson(const std::string& url, const std::string& jsonBody, const std::string& headers) {

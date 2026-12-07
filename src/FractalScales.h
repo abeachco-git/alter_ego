@@ -6,14 +6,11 @@
 #include <cctype>
 #include <string>
 #include <vector>
+#include "WikiRotationCore.h"
 
 namespace FractalScales {
-inline constexpr const char* kNames[101] = {
-    nullptr,
-#include "WikiFractalScales.inc"
-};
 inline const char* NameForScale(int scale) {
-    return scale >= 1 && scale <= 100 ? kNames[scale] : nullptr;
+    return scale>=1&&scale<=100?AlterEgo::WikiRotations::Current().displayScales[scale].c_str():nullptr;
 }
 inline std::string Normalized(const std::string& name) {
     std::string result;
@@ -27,7 +24,7 @@ inline std::vector<int> ForTier(const std::string& name, int tier) {
     const std::string target = Normalized(name);
     if (target.empty()) return scales;
     for (int scale = (tier-1)*25 + 1; scale <= tier*25; ++scale)
-        if (Normalized(kNames[scale]) == target) scales.push_back(scale);
+        if (Normalized(NameForScale(scale)) == target) scales.push_back(scale);
     return scales;
 }
 inline std::vector<int> AllScales(const std::string& name){

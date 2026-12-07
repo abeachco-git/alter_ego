@@ -49,6 +49,8 @@
 #include "VaultAssistanceUI.h"
 #include "VaultObjectiveFacts.h"
 #include "WikiEventRuntime.h"
+#include "WikiConsumerRuntime.h"
+#include "WeeklyRaidModifiers.h"
 #include "PublicCatalog.h"
 #include "StoragePaths.h"
 #include "CompletionCache.h"
@@ -1257,6 +1259,7 @@ static const char* FractalNameForScale(int scale) {
 
 // Helper: strip fractal achievement name to short form
 static std::string ShortenFractalName(const std::string& name) {
+    AlterEgo::WikiRotations::ReadScope rotation;
     // "Daily Recommended Fractal—Swampland" → "Swampland"
     auto pos = name.find("Fractal");
     if (pos != std::string::npos && pos + 7 < name.size()) {
@@ -1703,53 +1706,13 @@ static void RenderDailyFractalCards(const std::vector<DailyFractalCard>& cards,
 }
 
 // ============================================================
-// Weekly raid wing rotations (Emboldened / Call of the Mists)
-// ============================================================
-//
-// Both rotations advance every Monday at 08:30 UTC through the 8 wings
-// in release order. Call of the Mists sits one slot ahead of Emboldened.
-// Anchor: Monday 2026-05-18 08:30 UTC → Salvation Pass is emboldened
-//                                       Stronghold has Call of the Mists.
-// Verified against wiki.guildwars2.com/wiki/Emboldened and Call_of_the_Mists.
-
-static constexpr int64_t kRotationAnchorUnix = 1779093000; // 2026-05-18 08:30 UTC
-static constexpr int     kRotationAnchorEmboldenedIndex = 1; // W2 Salvation Pass
-static constexpr int64_t kWeekSeconds = 7 * 24 * 3600;
-
-// Wing IDs in rotation order (W1..W8).
-static uint32_t WingIdByRotationIndex(int idx) {
-    static const uint32_t kWingByIdx[8] = {
-        9128, // W1 Spirit Vale
-        9147, // W2 Salvation Pass
-        9182, // W3 Stronghold of the Faithful
-        9144, // W4 Bastion of the Penitent
-        9111, // W5 Hall of Chains
-        9120, // W6 Mythwright Gambit
-        9156, // W7 The Key of Ahdashim
-        9181, // W8 Mount Balrior
-    };
-    if (idx < 0 || idx >= 8) return 0;
-    return kWingByIdx[idx];
-}
-
-static int CurrentEmboldenedRotationIndex() {
-    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    int64_t diff = now - kRotationAnchorUnix;
-    int64_t weeks = diff / kWeekSeconds;
-    if (diff < 0 && (diff % kWeekSeconds) != 0) weeks -= 1; // floor toward -inf
-    int idx = (int)(((weeks + kRotationAnchorEmboldenedIndex) % 8 + 8) % 8);
-    return idx;
-}
-
+// Existing weekly modifier fallback (Monday 08:30 UTC).
 static uint32_t CurrentEmboldenedWingId() {
-    return WingIdByRotationIndex(CurrentEmboldenedRotationIndex());
+    return AlterEgo::WeeklyRaidModifiers::Emboldened(ClearPublicNow());
 }
-
 static uint32_t CurrentCallOfTheMistsWingId() {
-    return WingIdByRotationIndex((CurrentEmboldenedRotationIndex() + 1) % 8);
+    return AlterEgo::WeeklyRaidModifiers::CallOfTheMists(ClearPublicNow());
 }
-
 
 static void RenderWingBanner(const std::string& wingShortName,const std::string& wingFullName,
                              uint32_t wingId,int doneCount,int totalCount,bool fetched,
@@ -1974,7 +1937,7 @@ static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float w
             ImGui::TextDisabled("Not completed");
             if(!metrics.progress.empty())ImGui::TextDisabled("Progress: %s",metrics.progress.c_str());
         }
-        const auto description=AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim);
+        const auto description=AlterEgo::VaultObjectiveFacts::Description(period,obj.track,obj.title,obj.acclaim,obj.id);
         if(!description.empty()){
             ImGui::Separator();
             AlterEgo::UI::TooltipLine(description.c_str());
@@ -2065,12 +2028,15 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
             RenderVaultObjectiveRow(sectionIndex,obj,cellW,metrics[i+column]);
             auto options = VaultOptions(obj);
             if (!options.empty()) {
-                ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
-                    ImGui::GetCursorScreenPos().y));
-                AlterEgo::VaultAssistUI::Render(std::move(options),cellW,utc,[](const std::string& link){
+                AlterEgo::VaultAssist::Sort(options,utc);
+                const auto copy=[](const std::string& link){
                     CopyToClipboard(link);
                     if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
-                });
+                };
+                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),copy);
+                ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
+                    ImGui::GetCursorScreenPos().y));
+                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy);
             }
             bottom = ImMax(bottom,ImGui::GetCursorScreenPos().y);
         }
@@ -2528,7 +2494,7 @@ static void RenderForecastGroup(const char* id,const std::string& label,bool* ex
 static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
     RenderForecastGroup("fractal_forecast",label,expanded,[&](float pad){
     std::vector<ForecastTile> daily,rec;
-    for(const char* name:set.dailies){
+    for(const auto& name:set.dailies){
         ForecastTile tile{name,"",FractalScales::DailyTooltip(name)+"\nUnverified forecast",{}};
         for(int value:FractalScales::AllScales(name))tile.chips.push_back(std::to_string(value));
         if(tile.chips.empty())tile.chips.push_back("?");
@@ -2546,7 +2512,7 @@ static void RenderFractalForecast(const ClearsRotation::FractalSet& set,SL::Mode
 }
 static void RenderBountyForecast(int set,SL::Mode mode,const std::string& label,bool* expanded=nullptr){
     RenderForecastGroup("bounty_forecast",label,expanded,[&](float pad){
-    if(set<0){ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");return;}
+    if(set<0||!AlterEgo::WikiRotations::Current().raidForecastSafe){ImGui::TextDisabled("Forecast unavailable: today's rotation could not be matched.");return;}
     std::vector<ForecastTile> tiles;
     for(int col=0;col<4;++col){
         const std::string name=ClearsRotation::BountyName(set,col);
@@ -2588,6 +2554,11 @@ static std::string UpcomingBountyLabel(const std::string& encounter,
                                        bool dailyProgressVerified,
                                        bool* dailyCompletedToday = nullptr) {
     if (dailyCompletedToday) *dailyCompletedToday = false;
+    if(dailyProgressVerified){
+        std::vector<std::string> names;for(const auto& entry:daily)names.push_back(entry.name);
+        const int matched=ClearsRotation::FindDailyBountySet(names);
+        if(matched<0||matched!=ClearsRotation::BountySet(utcNow))return "";
+    }
     const std::string date = ClearsRotation::NextBountyDate(
         encounter, utcNow, weeklyEndUtc);
     if (date.empty()) return "";
@@ -3052,6 +3023,7 @@ static void RenderClearsTabContent(const std::string& dailyResetStr, const std::
 }
 
 static void RenderClearsShared(bool showVault) {
+    AlterEgo::WikiRotations::ReadScope rotation;
     auto now = std::chrono::system_clock::now();
 
     auto dailyReset  = CalcLastDailyReset(now);
@@ -3382,6 +3354,17 @@ void ToggleClearsHideComplete() {
 }
 
 // Snapshot section/retry observations while holding the owner lock.
+// Reuse the public epoch cache, not private completion or a guessed reset.
+static AlterEgo::WikiConsumers::Anchor RaidAnchor(){
+    const auto now=ClearPublicNow(),epoch=now-now%86400;
+    const auto category=g_ClearsPublicEpochs.GetCategory(1,epoch);
+    const auto section=g_ClearsPublicEpochs.GetSection(1,epoch);
+    if(!category||!section||!ClearsPublicEpoch::SectionUsable(*section,1,*category,category->ids,now)||
+       !ClearsPublicEpoch::CategoryUsable(*category,1,epoch,now,{},true))return {};
+    AlterEgo::WikiConsumers::Anchor anchor;anchor.observed=section->started;
+    for(const auto& def:section->definitions)anchor.names.push_back(def.name);
+    return anchor;
+}
 void RenderVaultStatusRow() {
     namespace R=AlterEgo::RefreshStatus;
     namespace U=AlterEgo::RefreshUI;
@@ -3422,8 +3405,10 @@ void RenderVaultStatusRow() {
     const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i)rows.push_back(R::ScopeRow(VaultSectionName(i),scopes[i],now));return rows;};
     if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
         !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
-        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider)))
+        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
+        AlterEgo::WikiConsumers::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),true);
         FetchVaultData();
+    }
 }
 
 void RenderClearsStatusRow() {
@@ -3468,14 +3453,17 @@ void RenderClearsStatusRow() {
     const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i)rows.push_back(R::ScopeRow(ClearLabels[i],scopes[i],now));return rows;};
     if(U::Row("clears",coverage,"Clears",state,{},fetching,nullptr,
         !fetching&&waitingForDailyRollover?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
-        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider)))
+        nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
+        AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),true,RaidAnchor());
         FetchClears(true);
+    }
 }
 
 // Called AFTER tab rendering: account changes and UTC reset invalidation
 // have already run. Navigation itself is the trigger; manual Refresh
 // intentionally continues to force a full request.
 void RefreshVaultOnEntry() {
+    AlterEgo::WikiConsumers::RefreshVault(AlterEgo::GW2API::GetDataDirectory(),false);
     AlterEgo::WikiEvents::Refresh(AlterEgo::GW2API::GetDataDirectory());
     if (!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Vault)) return;
     if (g_VaultNeedRequery || g_VaultFetching.load()) return;
@@ -3492,6 +3480,7 @@ void RefreshVaultOnEntry() {
 }
 
 void RefreshClearsOnEntry() {
+    AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),false,RaidAnchor());
     if (!AlterEgo::AutoRefreshPolicy::Enabled(AlterEgo::AutoRefreshPolicy::Dataset::Clears)) return;
     if (g_ClearsNeedRequery || g_ClearsFetching ||
         g_ClearsCompletionInFlight.load() ||

@@ -18,4 +18,19 @@ inline void CheckMaintenancePath(const std::filesystem::path& base,const std::fi
         if(fs::canonical(current)!=current)throw std::runtime_error("Redirected cache path");
     }
 }
+// Best-effort removal of an empty, classified directory only. Preserve files,
+// nonempty directories and redirected paths, including legacy user data.
+inline void RemoveEmptyMaintenanceDirectory(const std::filesystem::path& root,
+    const std::filesystem::path& relative) noexcept {
+    namespace fs=std::filesystem;
+    try {
+        if(root.empty()||relative.empty())return;
+        const auto base=fs::canonical(root);
+        CheckMaintenancePath(base,relative);
+        std::error_code ec;
+        const auto target=base/relative;
+        if(fs::is_directory(fs::symlink_status(target,ec))&&!ec)
+            fs::remove(target,ec); // Nonrecursive: fails if anything remains.
+    }catch(...){}
+}
 } // namespace AlterEgo::Storage

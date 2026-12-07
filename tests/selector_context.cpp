@@ -890,11 +890,11 @@ int case_selector_context(int, char**) {
     namespace V=AlterEgo::VaultAssistUI;
     namespace A=AlterEgo::VaultAssist;
     ImGuiID vaultIds[3][5]{};
-    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3];
+    ImVec2 vaultHint[3],vaultCopy[3],vaultMore[3],vaultObjective[3];
     bool vaultOpen[3]{};
     std::vector<std::string> copied;
-    auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false){
-        io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=false;io.MouseWheel=0;
+    auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false,bool right=false){
+        io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=right;io.MouseWheel=0;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(450,350));
         ImGui::Begin("Vault assistance test");
@@ -908,13 +908,19 @@ int case_selector_context(int, char**) {
                 if(vaultIds[period][k])assert(vaultIds[period][k]==id);
                 vaultIds[period][k]=id;
             }
+            A::Options options={{"Destination "+std::to_string(period),"Map","link"+std::to_string(period),"Note"},
+                {"Alternative","Other map",period==0?"":"alternative"+std::to_string(period),"Alternative note"}};
+            A::Sort(options,0);
+            const auto copy=[&](const std::string& link){copied.push_back(link);};
+            ImGui::InvisibleButton("##vobj",ImVec2(280.f,ImGui::GetTextLineHeight()));
+            vaultObjective[period]=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
+            V::LocationContext("objective",options.front(),copy);
             const auto p=ImGui::GetCursorScreenPos();
             const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
             vaultHint[period]=ImVec2(p.x+30,y);
             vaultCopy[period]=ImVec2(p.x+w-action*1.5f,y);
             vaultMore[period]=ImVec2(p.x+w-action*.5f,y);
-            A::Options options={{"Destination "+std::to_string(period),"Map","link"+std::to_string(period),"Note"}};
-            V::Render(options,w,0,[&](const std::string& link){copied.push_back(link);});
+            V::Render(options,w,0,copy);
             vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
         }
         ImGui::End();ImGui::Render();
@@ -934,7 +940,95 @@ int case_selector_context(int, char**) {
     targetVault=vaultMore[2];
     vaultFrame(targetVault,false);vaultFrame(targetVault,true);vaultFrame(targetVault,false);
     assert(vaultOpen[2]&&!vaultOpen[0]&&!vaultOpen[1]&&copied.size()==1);
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    // Exercise actual context popup admission and click its real menu item,
+    // not just an injected callback. Opening and dismissing never copies.
+    auto popupClickTarget=[&](int depth){
+        assert(GImGui->OpenPopupStack.Size==depth);
+        auto* window=GImGui->OpenPopupStack.back().Window;
+        assert(window&&window->Active);
+        return window->DC.LastItemRect.GetCenter();
+    };
+    auto rightClick=[&](ImVec2 hit){
+        vaultFrame(hit,false);vaultFrame(hit,false,false,false,true);
+        vaultFrame(hit,false);vaultFrame(hit,false);
+    };
+    auto leftClick=[&](ImVec2 hit){
+        vaultFrame(hit,false);vaultFrame(hit,true);vaultFrame(hit,false);
+    };
+    copied.clear();
+    rightClick(vaultObjective[0]);
+    assert(copied.empty()&&!vaultOpen[0]);
+    leftClick(popupClickTarget(1));
+    assert(copied.size()==1&&copied.back()=="link0");
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    rightClick(vaultHint[1]);
+    assert(copied.size()==1&&!vaultOpen[1]);
+    leftClick(popupClickTarget(1));
+    assert(copied.size()==2&&copied.back()=="link1");
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultMore[2]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[2]);
+    // Last item of the suggestions popup is the alternative destination group,
+    // including its note. Its nested menu must copy that exact alternative.
+    rightClick(popupClickTarget(1));
+    assert(vaultOpen[2]&&copied.size()==2);
+    leftClick(popupClickTarget(2));
+    assert(copied.size()==3&&copied.back()=="alternative2");
+    vaultFrame(outside,false,false,true);vaultFrame(outside,false);
+    leftClick(vaultMore[0]);vaultFrame(outside,false);vaultFrame(outside,false);
+    assert(vaultOpen[0]);
+    rightClick(popupClickTarget(1));
+    assert(GImGui->OpenPopupStack.Size==1&&vaultOpen[0]&&copied.size()==3);
     vaultFrame(outside,false,false,true);
+    // Existing entity actions and new expansion actions coexist in the same
+    // popup; blank-space actions must not intercept a right-clicked entity.
+    ImVec2 entityHit,groupHit,blankHit;
+    bool entityMenu=false,groupMenu=false,blankMenu=false;
+    int existingActions=0,bulkActions=0;
+    auto expansionFrame=[&](ImVec2 mouse,bool right,bool dismiss=false){
+        io.MousePos=mouse;io.MouseDown[0]=false;io.MouseDown[1]=right;io.MouseWheel=0;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(450,350));
+        ImGui::Begin("Collection expansion context test");
+        if(dismiss&&!GImGui->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+        const auto center=[](){const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();return ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);};
+        ImGui::Selectable("Item");
+        entityHit=center();
+        if(ImGui::BeginPopupContextItem("##entity")){
+            ++existingActions;ImGui::MenuItem("Existing item action");ImGui::EndPopup();
+        }
+        entityMenu=ImGui::IsPopupOpen("##entity");
+        // A text-only disclosure label has no hovered item ID. It must
+        // still take precedence over the generic window context.
+        ImGui::TextUnformatted("Character group");
+        groupHit=center();
+        if(ImGui::BeginPopupContextItem("##group")){
+            ++existingActions;ImGui::MenuItem("Load Character");
+            ImGui::Separator();
+            ExpansionActions(false,true,[&](bool){++bulkActions;});
+            ImGui::EndPopup();
+        }
+        groupMenu=ImGui::IsPopupOpen("##group");
+        const auto cursor=ImGui::GetCursorScreenPos();
+        blankHit=ImVec2(cursor.x+30.f,cursor.y+80.f);
+        ExpansionWindowContext("##all",true,[&](bool){++bulkActions;});
+        blankMenu=ImGui::IsPopupOpen("##all");
+        ImGui::End();ImGui::Render();
+    };
+    expansionFrame(outside,false,true);expansionFrame(outside,false);
+    auto hit=entityHit;
+    expansionFrame(hit,false);expansionFrame(hit,true);expansionFrame(hit,false);
+    assert(entityMenu&&!groupMenu&&!blankMenu&&existingActions>0&&bulkActions==0);
+    expansionFrame(outside,false,true);expansionFrame(outside,false);
+    hit=groupHit;
+    expansionFrame(hit,false);expansionFrame(hit,true);expansionFrame(hit,false);
+    assert(groupMenu&&!entityMenu&&!blankMenu&&bulkActions==0);
+    expansionFrame(outside,false,true);expansionFrame(outside,false);
+    hit=blankHit;
+    expansionFrame(hit,false);expansionFrame(hit,true);expansionFrame(hit,false);
+    assert(blankMenu&&!entityMenu&&!groupMenu&&bulkActions==0);
+    expansionFrame(outside,false,true);
     ImGui::DestroyContext();
     return 0;
 }

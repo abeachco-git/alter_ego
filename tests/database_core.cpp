@@ -4,7 +4,13 @@
 #include "../src/AdditionalCatalogStore.h"
 #include "../src/AdditionalCatalogAcquisition.h"
 #include "../src/WikiEventCache.h"
+#include "../src/VaultObjectiveFacts.h"
+#include "../src/WikiRotationCore.h"
+#include "../src/ClearsRotation.h"
+#include "../src/FractalScales.h"
 #include "../src/WikiPreviewStore.h"
+#include "../src/WikiMetadataCache.h"
+#include "../src/WikiAcquisition.h"
 #include "../src/Database.h"
 #include "../src/SettingsStore.h"
 #include "../src/ExternalResourceSafety.h"
@@ -54,6 +60,63 @@ void Upgrade(DB::Connection& db, int version) {
 }
 
 int case_database_core(int, char**) {
+    {
+        namespace R=AlterEgo::WikiRotations;
+        namespace Q=AlterEgo::WikiAcquisition;
+        Scratch tmp("wiki-rotations");
+        AlterEgo::Cache::WikiCacheConnection db(tmp.path("wiki.db"),DB::Connection::OpenMode::Create);
+        const auto& baseline=R::Embedded();const auto now=std::max(baseline.raid.observed,baseline.fractals.observed)+100;
+        {DB::Transaction tx(db);assert(R::MergeRaid(db,baseline.raid,Q::Qualification::Complete,now));
+         assert(R::MergeFractals(db,baseline.fractals,Q::Qualification::Complete,now));tx.Commit();}
+        auto raid=R::ReadRaid(db,now);auto fractals=R::ReadFractals(db,now);
+        assert(raid&&fractals&&raid->names==baseline.raid.names&&fractals->scales==baseline.fractals.scales);
+        auto bad=*raid;bad.observed=now;bad.names[0][6]="Broken repeat";
+        auto wrong=*fractals;wrong.observed=now;wrong.sets[0].recNames[0]="Wrong";
+        {DB::Transaction tx(db);assert(!R::MergeRaid(db,bad,Q::Qualification::Complete,now));
+         assert(!R::MergeFractals(db,wrong,Q::Qualification::Complete,now));
+         assert(!R::MergeFractals(db,*fractals,Q::Qualification::Partial,now));tx.Commit();}
+        assert(R::ReadRaid(db,now)->observed==raid->observed&&R::ReadFractals(db,now)->observed==fractals->observed);
+        auto candidate=*raid;candidate.embedded=false;candidate.revision=10;candidate.observed=now;
+        candidate.anchorUtc=now-now%86400;candidate.anchorObserved=candidate.anchorUtc+60;
+        candidate.anchorSet=3;
+        std::vector<std::string> members;for(const auto& c:candidate.names)members.push_back(c[3]);
+        {DB::Transaction tx(db);assert(!R::MergeRaid(db,candidate,Q::Qualification::Complete,now,{"Wrong"}));
+         assert(R::MergeRaid(db,candidate,Q::Qualification::Complete,now,members));tx.Commit();}
+        auto stored=R::ReadRaid(db,now);assert(stored&&stored->anchorSet==3);
+        R::Publish(*stored,*fractals);
+        {R::ReadScope held;assert(ClearsRotation::BountySet(candidate.anchorUtc)==3);
+         R::Publish(baseline.raid,baseline.fractals);
+         assert(ClearsRotation::BountySet(candidate.anchorUtc)==3);}
+        {R::ReadScope held;assert(ClearsRotation::BountySet(ClearsRotation::kAnchorUtc)==1);}
+        auto gated=*fractals;gated.embedded=false;gated.observed=now;gated.dailyRevision=1;gated.recommendedRevision=2;gated.scalesRevision=3;
+        {DB::Transaction tx(db);assert(!R::MergeFractals(db,gated,Q::Qualification::Complete,now));tx.Commit();}
+    }
+
+    {
+        namespace V=AlterEgo::VaultObjectiveFacts;
+        namespace Q=AlterEgo::WikiAcquisition;
+        Scratch tmp("vault-reference");
+        AlterEgo::Cache::WikiCacheConnection db(tmp.path("wiki.db"),DB::Connection::OpenMode::Create);
+        const auto now=V::EmbeddedVerifiedAt+100;
+        {DB::Transaction tx(db);V::Merge(db,V::Embedded(),Q::Qualification::Partial,now);tx.Commit();}
+        auto original=V::Read(db,now);
+        assert(original.size()==V::Embedded().size());
+        V::Observation castora{0,"PvE","Defeat 10 Enemies in the Castora Region",10,"Visions of Eternity",276,now-2,1,false};
+        V::Observation janthir{0,"PvE","Defeat 10 Enemies in the Janthir Region",10,"Janthir Wilds",276,now-1,1,false};
+        {DB::Transaction tx(db);V::Merge(db,{castora,janthir},Q::Qualification::Partial,now);tx.Commit();}
+        auto rows=V::Read(db,now);
+        assert(V::Description(rows,0,"PvE",castora.title,10,276)=="Requires the Visions of Eternity expansion.");
+        assert(V::Description(rows,0,"PvE",janthir.title,10,276)=="Requires the Janthir Wilds expansion.");
+        assert(V::Description(rows,1,"PvE",janthir.title,10,276).empty());
+        janthir.expansion="";janthir.observed=now;
+        {DB::Transaction tx(db);V::Merge(db,{janthir},Q::Qualification::Partial,now);tx.Commit();}
+        assert(V::Description(V::Read(db,now),0,"PvE",janthir.title,10,276)=="Requires the Janthir Wilds expansion.");
+        assert(db.Scalar("SELECT observed_at FROM wiki_vault_fact WHERE title LIKE '%Janthir%' AND source_id=276")==now-1);
+        V::Publish(rows);auto held=V::Get();V::Publish(original);
+        assert(V::Description(*held,0,"PvE",janthir.title,10,276)=="Requires the Janthir Wilds expansion.");
+        V::Publish(V::Embedded());
+    }
+
     {
         // Exercise the common void completion path with owned noncopyable
         // results/callables, simultaneous callers and non-std exceptions.
@@ -556,7 +619,7 @@ int case_database_core(int, char**) {
         assert(F::DateMatches(20261101,20261125,20261125));
         assert(!F::DateMatches(20261101,20261124,20261125));
         Scratch scratch;
-        Cache::PublicCacheConnection db(scratch.path("wiki-freshness.db"),DB::Connection::OpenMode::Create);
+        Cache::WikiCacheConnection db(scratch.path("wiki-freshness.db"),DB::Connection::OpenMode::Create);
         W::Replace(db,W::Kind::Metadata,{{"42",{{"vendor","Old"}}}});
         assert(W::ReadFreshness(db).empty());
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="Old");
@@ -568,9 +631,67 @@ int case_database_core(int, char**) {
         assert(failed&&W::ReadFreshness(db).at(42).success==0);
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="Old");
         W::StoreVerified(db,42,{{"vendor","New"}},now+1);
-        W::MarkAttempt(db,42,now+F::SkinInterval+2);
+        failed=false;
+        try{W::StoreVerified(db,42,{{"acquisition","Partial"}},now+2);}catch(...){failed=true;}
+        assert(failed&&W::ReadFreshness(db).at(42).success==now+1);
+        namespace R=AlterEgo::RefreshEngine;
+        namespace A=AlterEgo::WikiAcquisition;
+        using O=ApiActivity::ScopeOutcome;
+        const R::ReferenceScope scope{R::ReferenceSource::Wiki,R::ReferenceDataset::SkinItemAcquisition,
+            R::ScopeKind::Relationship,{R::ScopeIdentity::Numeric(R::EntityType::Skin,42)}};
+        const auto due=now+F::SkinInterval+2;
+        bool paused=false;unsigned recorded=0;
+        auto stop=[&]{return paused;};
+        auto record=[&]{++recorded;W::MarkAttempt(db,42,due);};
+        Skinventory::HttpResponse rejected; // local admission rejection
+        Skinventory::HttpResponse entered;entered.MarkTransportEntry();entered.status_code=503;entered.body="partial";
+        assert(!rejected.attempted&&entered.Incomplete().attempted&&entered.Incomplete().body.empty()&&entered.Incomplete().status_code==0);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+        }
+        assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered.Incomplete());
+            outcome.Observe(rejected);paused=true;
+        }
+        paused=false;assert(recorded==0&&W::ReadFreshness(db).at(42).attempt==now+1);
+        {
+            auto claim=R::ClaimScope(scope,false,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            // Failed first attempt followed by local rejection must retain
+            // the real attempt; partial replacement of accepted metadata fails.
+            entered.AccumulateAttempt(outcome.Attempted());rejected.AccumulateAttempt(outcome.Attempted());
+            bool rejectedPartial=false;
+            try{W::StoreVerified(db,42,{{"acquisition","Partial"}},due);}catch(...){rejectedPartial=true;}
+            assert(rejectedPartial);
+        }
+        assert(recorded==1&&!R::ClaimScope(scope,false,F::SkinRetry));
+        {
+            auto claim=R::ClaimScope(scope,true,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(rejected);
+        }
+        assert(recorded==1&&!R::ClaimScope(scope,false,F::SkinRetry));
+        {
+            Cache::WikiCacheConnection reopened(scratch.path("wiki-freshness.db"),DB::Connection::OpenMode::Existing);
+            const auto durable=W::ReadFreshness(reopened).at(42);
+            assert(durable.success==now+1&&durable.attempt==due);
+            assert(!F::Due(durable,due+F::SkinRetry-1,F::SkinInterval,F::SkinRetry));
+            assert(F::Due(durable,due+F::SkinRetry,F::SkinInterval,F::SkinRetry));
+            assert(W::Project(reopened,W::Kind::Metadata).at("42").at("vendor")=="New");
+        }
         stamp=W::ReadFreshness(db).at(42);
-        assert(stamp.success==now+1&&stamp.attempt==now+F::SkinInterval+2);
+        assert(stamp.success==now+1&&stamp.attempt==due);
+        {
+            auto claim=R::ClaimScope(scope,true,F::SkinRetry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered);
+            W::StoreVerified(db,42,{{"vendor","New"}},due+1);
+            outcome.Complete(O::LegacyAccepted);
+        }
+        assert(recorded==1&&R::ClaimScope(scope,false,F::SkinRetry));
+        assert(W::ReadFreshness(db).at(42).success==due+1);
+        R::ResetMetadata();
         assert(W::Project(db,W::Kind::Metadata).at("42").at("vendor")=="New");
         assert(W::ReadSpecialEvent(db,now).stamp.success==0);
         W::MarkSpecialEventAttempt(db,now);
@@ -589,8 +710,13 @@ int case_database_core(int, char**) {
     {
         namespace W=AlterEgo::WikiEvents;
         Scratch scratch;
-        AlterEgo::Cache::PublicCacheConnection db(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Create);
-        auto first=W::LoadBest(db);
+        AlterEgo::Cache::WikiCacheConnection db(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Create);
+        auto load=[&]{
+            auto selected=W::SelectStored(db);
+            if(selected.changed){DB::Transaction tx(db);W::Store(db,selected.snapshot);tx.Commit();}
+            return selected.snapshot;
+        };
+        auto first=load();
         assert(first.embedded&&first.verified==W::EmbeddedVerifiedAt&&first.timers==W::Embedded().timers);
         auto restamp=[](W::Snapshot s,int64_t stamp){
             s.verified=stamp;s.observed=stamp;s.embedded=false;
@@ -603,12 +729,12 @@ int case_database_core(int, char**) {
         newer.timers.at("Kaineng Blackout")[0]=1;
         W::Validate(newer.timers);
         {DB::Transaction tx(db);W::Store(db,newer);tx.Commit();}
-        assert(!W::LoadBest(db).embedded&&W::LoadBest(db).timers==newer.timers);
+        assert(!load().embedded&&load().timers==newer.timers);
         AlterEgo::PublicCatalog::Mark(db,W::AttemptDataset,newer.verified+10);
-        auto cached=W::LoadBest(db);
+        auto cached=load();
         assert(cached.verified==newer.verified&&cached.attempt==newer.verified+10);
-        assert(!W::Due(cached,newer.verified+29*86400LL,false));
-        assert(W::Due(cached,newer.verified+30*86400LL,false));
+        assert(!W::Due(cached,newer.verified+7*86400LL-1,false));
+        assert(W::Due(cached,newer.verified+7*86400LL,false));
         assert(W::Due(cached,newer.verified+10,true));
         auto broken=newer;broken.verified++;broken.timers.erase("Kaineng Blackout");
         bool failed=false;try{DB::Transaction tx(db);W::Store(db,broken);tx.Commit();}catch(...){failed=true;}
@@ -624,8 +750,61 @@ int case_database_core(int, char**) {
         assert(merged.evidence.at("Fire Elemental").verified==merged.observed&&
                merged.evidence.at("Kaineng Blackout").verified==newer.verified);
         assert(merged.evidence.at("Fire Elemental").revision==123);
-        {DB::Transaction tx(db);W::Store(db,merged);tx.Commit();}
-        auto restored=W::LoadBest(db);
+        namespace R=AlterEgo::RefreshEngine;namespace A=AlterEgo::WikiAcquisition;
+        using O=AlterEgo::ApiActivity::ScopeOutcome;
+        const R::ReferenceScope eventScope{R::ReferenceSource::Wiki,R::ReferenceDataset::EventSchedules,R::ScopeKind::Dataset,{}};
+        const auto attempt=newer.verified+11;
+        bool paused=false;unsigned recorded=0;
+        auto stop=[&]{return paused;};
+        auto record=[&]{++recorded;AlterEgo::PublicCatalog::MarkAttempt(db,W::AttemptDataset,attempt);};
+        Skinventory::HttpResponse localRejection,entered;entered.MarkTransportEntry();entered.status_code=429;
+        {
+            auto claim=R::ClaimScope(eventScope);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(localRejection);
+        }
+        assert(recorded==0&&load().attempt==newer.verified+10);
+        {
+            auto claim=R::ClaimScope(eventScope);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(entered);
+            paused=true;
+        }
+        paused=false;assert(recorded==0&&load().attempt==newer.verified+10);
+        {
+            auto claim=R::ClaimScope(eventScope,false,AlterEgo::PublicCatalog::Retry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            entered.AccumulateAttempt(outcome.Attempted());localRejection.AccumulateAttempt(outcome.Attempted());
+        }
+        assert(recorded==1&&!R::ClaimScope(eventScope));
+        {
+            AlterEgo::Cache::WikiCacheConnection reopened(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Existing);
+            const auto durable=W::SelectStored(reopened).snapshot;
+            assert(durable.verified==newer.verified&&durable.attempt==attempt&&durable.timers==newer.timers);
+            assert(!W::Due(durable,attempt,false)&&W::Due(durable,attempt,true));
+        }
+        {
+            auto claim=R::ClaimScope(eventScope,true,AlterEgo::PublicCatalog::Retry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);outcome.Observe(localRejection);
+        }
+        assert(recorded==1&&!R::ClaimScope(eventScope));
+        {
+            auto claim=R::ClaimScope(eventScope,true,AlterEgo::PublicCatalog::Retry);assert(claim);
+            A::LegacyAttempt outcome(claim,stop,record);
+            Skinventory::HttpResponse partialResponse{200,"qualified partial",true};
+            outcome.Observe(partialResponse);
+            merged.attempt=attempt+1;
+            {DB::Transaction tx(db);W::Store(db,merged);AlterEgo::PublicCatalog::MarkAttempt(db,W::AttemptDataset,merged.attempt);tx.Commit();}
+            outcome.Complete(O::Partial,true);
+        }
+        assert(recorded==1&&!R::ClaimScope(eventScope));
+        {
+            AlterEgo::Cache::WikiCacheConnection reopened(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Existing);
+            const auto durable=W::SelectStored(reopened).snapshot;
+            assert(durable.attempt==attempt+1&&durable.verified==newer.verified&&!durable.complete);
+            assert(durable.timers.at("Fire Elemental")==fire.starts);
+            assert(durable.evidence.at("Kaineng Blackout").verified==newer.verified);
+        }
+        R::ResetMetadata();
+        auto restored=load();
         assert(restored.timers.at("Fire Elemental")==fire.starts&&!restored.complete&&
                restored.evidence.at("Fire Elemental").chatlink==fire.chatlink);
         assert(restored.evidence.at("Kaineng Blackout").verified==newer.verified);
@@ -633,16 +812,53 @@ int case_database_core(int, char**) {
         // Source may omit a previously reported destination. Do not restamp the old link.
         partial.phases.at("Fire Elemental").chatlink.reset();partial.phases.at("Fire Elemental").location.reset();
         auto missing=W::Merge(restored,partial,merged.observed+1);
-        assert(!missing.evidence.at("Fire Elemental").chatlink&&missing.timers.at("Fire Elemental")==fire.starts);
+        assert(missing.evidence.at("Fire Elemental").chatlink==fire.chatlink&&missing.timers.at("Fire Elemental")==fire.starts);
+        assert(missing.evidence.at("Fire Elemental").destinationVerified==restored.evidence.at("Fire Elemental").destinationVerified);
         {DB::Transaction tx(db);W::Store(db,missing);tx.Commit();}
-        assert(!W::Read(db).evidence.at("Fire Elemental").chatlink);
-        // Previous Rev 1 local cache without the two additive evidence tables.
-        db.Exec("DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");
-        W::EnsureEventSchema(db);
+        assert(W::Read(db).evidence.at("Fire Elemental").destinationVerified==restored.evidence.at("Fire Elemental").destinationVerified);
+        // The same canonical destination selection is used by the native
+        // build adapter: unsupported schedules must not block valid links.
+        W::EventProjection destinationOnly;destinationOnly.complete=false;destinationOnly.revision=124;
+        auto link=fire;link.starts.clear();link.kind.clear();link.segment="destination-only";
+        link.chatlink="[&BEgAAAA=]";link.location=W::DecodeLocation(*link.chatlink);
+        destinationOnly.discovered.push_back(link);
+        auto changedDestination=W::Merge(missing,destinationOnly,missing.observed+1);
+        const auto& priorFire=missing.evidence.at("Fire Elemental");
+        const auto& updatedFire=changedDestination.evidence.at("Fire Elemental");
+        assert(changedDestination.timers==missing.timers&&changedDestination.verified==missing.verified);
+        assert(updatedFire.verified==priorFire.verified&&updatedFire.revision==priorFire.revision);
+        assert(updatedFire.segment==priorFire.segment&&updatedFire.kind==priorFire.kind);
+        assert(updatedFire.chatlink==link.chatlink&&updatedFire.destinationVerified==missing.observed+1);
+        assert(updatedFire.destinationSegment==link.segment&&updatedFire.destinationRevision==124);
+        auto ambiguous=destinationOnly;ambiguous.ambiguousLabels.push_back("Fire Elemental");
+        auto rejectedDestination=W::Merge(changedDestination,ambiguous,changedDestination.observed+1);
+        assert(rejectedDestination.evidence.at("Fire Elemental").destinationVerified==updatedFire.destinationVerified);
+        {DB::Transaction tx(db);W::Store(db,changedDestination);tx.Commit();}
+        assert(W::Read(db).evidence.at("Fire Elemental").destinationVerified==updatedFire.destinationVerified);
+        // Keep the following discovery fixture on the current durable snapshot.
+        missing=std::move(changedDestination);
+        W::EventProjection discovery;
+        auto unknown=fire;unknown.group="unknown-group";unknown.name="Unclassified phase";unknown.category="Test region";
+        discovery.discovered.push_back(unknown);
+        {DB::Transaction tx(db);W::StoreDiscovery(db,discovery,missing.observed);tx.Commit();}
+        assert(db.Scalar("SELECT count(*) FROM wiki_event_discovery WHERE source_name='Unclassified phase'")==1);
+        assert(db.Scalar("SELECT count(*) FROM wiki_event_discovery_start")==2);
+        discovery.discovered.front().starts.clear();discovery.discovered.front().chatlink.reset();discovery.discovered.front().location.reset();
+        {DB::Transaction tx(db);W::StoreDiscovery(db,discovery,missing.observed+1);tx.Commit();}
+        assert(db.Scalar("SELECT schedule_at FROM wiki_event_discovery")==missing.observed);
+        assert(db.Scalar("SELECT destination_at FROM wiki_event_discovery")==missing.observed);
+        assert(W::Read(db).timers.count("Unclassified phase")==0);
+        // A timer-only observation has no independently qualified phase facts.
+        db.Exec("DELETE FROM wiki_event_destination_evidence; DELETE FROM wiki_event_phase_evidence; DELETE FROM wiki_event_observation;");
         auto legacy=W::Read(db);
         assert(legacy.legacy&&legacy.verified==missing.verified&&!legacy.evidence.at("Fire Elemental").chatlink);
-        assert(W::LoadBest(db).timers==legacy.timers);
+        assert(load().timers==legacy.timers);
         assert(!W::Read(db).legacy);
+        db.Exec("DROP TABLE wiki_event_observation;");
+        bool rejected=false;
+        try{AlterEgo::Cache::WikiCacheConnection incompatible(scratch.path("wiki-events.db"),DB::Connection::OpenMode::Existing);}
+        catch(const DB::Error&){rejected=true;}
+        assert(rejected&&db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name='wiki_event_observation'")==0);
     }
     {
     using namespace AlterEgo::PublicCatalog;
@@ -1196,7 +1412,8 @@ int case_database_core(int, char**) {
         namespace Cache=AlterEgo::Cache;
         namespace Storage=AlterEgo::Storage;
         for(const auto& v:std::vector<std::pair<int,int>>{{0x41454348,13},{0x41454348,34},
-            {Storage::Rev1::AccountCacheApplicationId,1},{Storage::Rev1::PublicApplicationId,2},{0,0}}){
+            {Storage::Rev1::RetiredPublicApplicationId,1},{Storage::Rev1::WikiApplicationId,1},
+            {Storage::Rev1::PublicApplicationId,1},{Storage::Rev1::AccountCacheApplicationId,1},{Storage::Rev1::PublicApplicationId,2},{0,0}}){
             const auto root=(temp.dir/("public-reject-"+std::to_string(v.first)+"-"+std::to_string(v.second))).u8string();
             const auto path=Storage::Paths(root).PublicCache();
             std::filesystem::create_directories(path.parent_path());
@@ -1210,7 +1427,7 @@ int case_database_core(int, char**) {
             catch(const DB::Error&){rejected=true;}
             assert(rejected&&Storage::ReadMigrationBytes(path)==bytes);
             rejected=false;
-            try{Storage::MaintenanceDetail::InvalidateDatabase(path,Storage::CacheOperation::Artwork);}
+            try{Storage::MaintenanceDetail::InvalidateDatabase(path,Storage::CacheOperation::PublicCatalog);}
             catch(const DB::Error&){rejected=true;}
             assert(rejected&&Storage::ReadMigrationBytes(path)==bytes);
         }
@@ -1221,8 +1438,8 @@ int case_database_core(int, char**) {
         Cache::PublicCacheConnection db(paths.PublicCache().u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA application_id")==Storage::Rev1::PublicApplicationId);
         assert(db.Scalar("PRAGMA user_version")==1&&db.Scalar("PRAGMA synchronous")==1);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==79);
-        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('wiki_event_phase_evidence','wiki_event_observation')")==2);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'")==68);
+        assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'wiki_*'")==0);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'geography_*'")==5);
         assert(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name IN ('character_rows','native_inventory_slots','achievement_progress','commerce_latest_prices','accounts')")==0);
         namespace A=AlterEgo::AdditionalCatalog;
@@ -1864,12 +2081,17 @@ int case_database_core(int, char**) {
         // Selective artwork maintenance must retain verified current public rows.
         namespace Cache=AlterEgo::Cache;
         namespace Storage=AlterEgo::Storage;
-        const auto path=temp.dir/"maintenance-public-rev1.db";
+        const auto root=(temp.dir/"artwork-reset-isolation").u8string();
+        const Storage::Paths paths(root);
+        std::filesystem::create_directories(paths.CacheDirectory());
+        const auto path=paths.PublicCache();
         {
             Cache::PublicCacheConnection db(path.u8string(),DB::Connection::OpenMode::Create);
             db.Exec("INSERT INTO reference_items(id,name,complete,verified_at) VALUES(78,'Retain',1,12345)");
         }
-        Storage::MaintenanceDetail::InvalidateDatabase(path,Storage::CacheOperation::Artwork);
+        std::string error;
+        assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::Artwork,error));
+        assert(Storage::RunStartupMaintenance(root).success);
         DB::Connection db(path.u8string(),DB::Connection::OpenMode::Existing);
         assert(db.Scalar("PRAGMA user_version")==Cache::kPublicSchemaVersion);
         assert(db.Scalar("SELECT count(*) FROM reference_items WHERE id=78 AND verified_at=12345")==1);
@@ -1946,7 +2168,7 @@ int case_database_core(int, char**) {
         assert(!Cache::Wiki::Write(root,WikiKind::Failures,J{{"42",300}}));
         assert(Cache::Wiki::Read(root,WikiKind::Failures)==wikiFailures);
         const AlterEgo::WikiArtwork::Source preview{"File:Hero.jpg","https://wiki.guildwars2.com/images/a/ab/Hero.jpg","Hero","abc123",100,3};
-        Cache::Wiki::WithDb(root,[&](auto& db){
+        AlterEgo::ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){
             assert(Cache::Wiki::ReadPreviewSources(db).empty());
             assert(Cache::Wiki::StorePreviewSource(db,42,preview));
             auto invalid=preview;invalid.revision="../bad";
@@ -1958,7 +2180,7 @@ int case_database_core(int, char**) {
             auto newer=preview;newer.verified=101;newer.revision="new";
             assert(Cache::Wiki::StorePreviewSource(db,42,newer));
         });
-        Cache::Wiki::WithDb(root,[](auto& db){
+        AlterEgo::ArtworkIndex::WithDb(paths.ArtworkCache(),[](auto& db){
             const auto rows=Cache::Wiki::ReadPreviewSources(db);
             assert(rows.size()==1&&rows.at(42).revision=="new"&&rows.at(42).verified==101);
         });
@@ -2007,7 +2229,7 @@ int case_database_core(int, char**) {
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::PublicCatalog,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(Cache::ReadAchievements(root,"A").has_value());
-        Cache::Wiki::WithDb(root,[](auto& db){assert(Cache::Wiki::ReadPreviewSources(db).count(42)==1);});
+        AlterEgo::ArtworkIndex::WithDb(paths.ArtworkCache(),[](auto& db){assert(Cache::Wiki::ReadPreviewSources(db).count(42)==1);});
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::AccountProgress,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!Cache::ReadAchievements(root,"A").has_value());
@@ -2021,7 +2243,7 @@ int case_database_core(int, char**) {
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!std::filesystem::exists(paths.CacheDirectory()/"wiki_images"/"42.jpg"));
         assert(!std::filesystem::exists(paths.WikiImages()/"42.preview.json"));
-        Cache::Wiki::WithDb(root,[](auto& db){assert(Cache::Wiki::ReadPreviewSources(db).empty());});
+        AlterEgo::ArtworkIndex::WithDb(paths.ArtworkCache(),[](auto& db){assert(Cache::Wiki::ReadPreviewSources(db).empty());});
         assert(Cache::Wiki::Read(root,WikiKind::Metadata)==wikiData);
         assert(Cache::Wiki::Read(root,WikiKind::Failures)==
             (J{{"skins",J::object()},{"currencies",J::object()}}));
@@ -2029,16 +2251,16 @@ int case_database_core(int, char**) {
         // opens it or silently discards it.
         std::filesystem::remove(paths.PublicCache());
         Storage::WriteMigrationBytes(paths.PublicCache(),"damaged database");
-        Storage::WriteMigrationBytes(paths.CacheDirectory()/"public.db-wal","sidecar");
+        Storage::WriteMigrationBytes(paths.CacheDirectory()/"public_anet.db-wal","sidecar");
         assert(Storage::ScheduleMaintenance(root,Storage::CacheOperation::All,error));
         assert(Storage::RunStartupMaintenance(root).success);
         assert(!std::filesystem::exists(paths.CacheDirectory()));
         bool quarantined=false;
         for(const auto& entry:std::filesystem::directory_iterator(paths.CacheQuarantine())) {
-            const auto candidate=entry.path()/"cache"/"public.db";
+            const auto candidate=entry.path()/"cache"/"public_anet.db";
             if(std::filesystem::exists(candidate)) {
                 assert(Storage::ReadMigrationBytes(candidate)=="damaged database");
-                assert(Storage::ReadMigrationBytes(candidate.parent_path()/"public.db-wal")=="sidecar");
+                assert(Storage::ReadMigrationBytes(candidate.parent_path()/"public_anet.db-wal")=="sidecar");
                 quarantined=true;
             }
         }
@@ -2699,6 +2921,34 @@ int case_database_core(int, char**) {
             return std::this_thread::get_id();
         });
         const auto privateThread=C::WithAccountCache(paths.AccountCache(),DB::Connection::OpenMode::Existing,[](DB::Connection& db){assert(db.Scalar("PRAGMA synchronous")==1);return std::this_thread::get_id();});
+        namespace W=AlterEgo::WikiEvents;
+        namespace G=AlterEgo::Geography;
+        auto& wikiOwner=C::WikiCacheOwner();
+        assert(wikiOwner.Start(paths.WikiCache()));
+        auto first=W::LoadBest(root);
+        auto next=first;
+        auto& phase=next.evidence.at("Fire Elemental");
+        phase.chatlink="[&BEcAAAA=]";phase.location=71;phase.geography.reset();
+        assert(!W::QualifyFromArenaNet(root,next)&&phase.location==71);
+        C::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](auto& db){
+            const G::Scope scope{"floor_map",1,-1,5,91};
+            auto data=nlohmann::json::parse(R"({"id":91,"name":"Map","points_of_interest":{"71":{"id":71,"type":"waypoint","name":"Waypoint","coord":[1,2],"chat_link":"[&BEcAAAA=]"}}})");
+            DB::Transaction tx(db);assert(G::Store(db,scope,G::Normalize(scope,data),1000));tx.Commit();
+        });
+        assert(W::QualifyFromArenaNet(root,next)&&phase.geography->map==91&&phase.geography->observedUs==1000);
+        assert(phase.verified==first.evidence.at("Fire Elemental").verified);
+        auto wikiThread=C::Wiki::WithDb(root,[&](auto& db){
+            assert(db.Scalar("PRAGMA synchronous")==1&&db.Scalar("PRAGMA user_version")==1);
+            assert(db.Scalar("PRAGMA application_id")==AlterEgo::Storage::Rev1::WikiApplicationId);
+            DB::Transaction tx(db);W::Store(db,next);tx.Commit();
+            return std::this_thread::get_id();
+        });
+        assert(wikiThread!=publicThread&&wikiThread!=privateThread&&wikiThread!=std::this_thread::get_id());
+        assert(wikiOwner.Close());
+        bool wikiClosed=false;try{W::LoadBest(root);}catch(const DB::Error&){wikiClosed=true;}
+        assert(wikiClosed&&wikiOwner.Start(paths.WikiCache()));
+        assert(C::Wiki::WithDb(root,[](auto& db){return W::Read(db);}).evidence.at("Fire Elemental").geography==phase.geography);
+        assert(wikiOwner.Close());
         assert(publicThread!=privateThread&&publicThread!=std::this_thread::get_id());
         // Simulate external SQLite writers: active runtime owners must
         // continue reading their last committed WAL snapshots without
@@ -2731,6 +2981,12 @@ int case_database_core(int, char**) {
             assert(N::Read(root).rosters.at("A").count("Character")==1);
         });publicCaller.join();
         assert(publicOwner.Close());
+        // With the ArenaNet owner closed the last Wiki observation remains usable.
+        assert(wikiOwner.Start(paths.WikiCache()));
+        auto offline=W::LoadBest(root);
+        assert(offline.timers==next.timers&&offline.verified==next.verified);
+        assert(offline.evidence.at("Fire Elemental").geography==phase.geography);
+        assert(wikiOwner.Close());
         bool publicClosed=false;
         try{(void)C::ReadVaultSeason(root);}catch(...){publicClosed=true;}
         assert(publicClosed);

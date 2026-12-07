@@ -1,5 +1,8 @@
 #pragma once
-#include "CacheDatabase.h"
+#include "WikiCacheSchema.h"
+#include "ArtworkIndex.h"
+#include <map>
+#include <optional>
 #include "WikiFreshness.h"
 #include <array>
 #include <limits>
@@ -74,8 +77,7 @@ inline void Replace(Database::Connection& db,Kind kind,const Json& data) {
             currency.Bind(1,key);currency.Bind(2,value.get<int64_t>());currency.Execute();currency.Reset();
         }
     }
-    auto state=db.Prepare("INSERT OR IGNORE INTO wiki_cache_state VALUES(?)");
-    state.Bind(1,std::string(Name(kind)));state.Execute();
+    if(kind==Kind::Metadata)db.Exec("INSERT OR IGNORE INTO wiki_cache_state VALUES('metadata')");
     tx.Commit();
 }
 // Caller owns the read transaction, including snapshot presence checks.
@@ -108,23 +110,23 @@ inline Json Project(Database::Connection& db,Kind kind) {
 inline bool Write(const std::string& root,Kind kind,const Json& input) {
     try {
         auto data=Normalize(kind,input);
-        std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-        auto path=Storage::Paths(root).PublicCache();
-        std::filesystem::create_directories(path.parent_path());
-        return Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db)->bool{
-            Replace(db,kind,data);
-            return true;
-        });
+        if(root.empty())return false;
+        auto replace=[&](Database::Connection& db){Replace(db,kind,data);return true;};
+        if(kind==Kind::Failures)return ArtworkIndex::WithDb(Storage::Paths(root).ArtworkCache(),replace);
+        return WithDb(root,replace);
     } catch(...) {return false;}
 }
 // Native presence wins, including a deliberately empty snapshot. Missing
 // observations are rebuilt by existing retrieval; old experimental files are untouched.
 inline std::optional<Json> Read(const std::string& root,Kind kind) {
     if(root.empty())return std::nullopt;
-    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-    const auto path=Storage::Paths(root).PublicCache();
-    if(!std::filesystem::exists(path))return std::nullopt;
-    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
+    const Storage::Paths paths(root);
+    if(kind==Kind::Failures){
+        if(!std::filesystem::exists(paths.ArtworkCache()))return std::nullopt;
+        return ArtworkIndex::WithDb(paths.ArtworkCache(),[&](auto& db){return Project(db,kind);});
+    }
+    if(!std::filesystem::exists(paths.WikiCache()))return std::nullopt;
+    return WikiCacheOwner().Call(paths.WikiCache(),Database::Connection::OpenMode::Existing,[&](Database::Connection& db)->std::optional<Json>{
         Database::Transaction tx(db,Database::Transaction::Mode::Read);
         std::optional<Json> value;
         if(Present(db,kind))value=ProjectRows(db,kind);
@@ -148,11 +150,16 @@ inline void StoreVerified(Database::Connection& db,uint32_t id,const Json& row,i
     auto existing=db.Prepare("SELECT success FROM wiki_skin_freshness WHERE skin_id=?");
     existing.Bind(1,id);
     if(existing.Step()&&existing.Integer(0)>now)throw std::runtime_error("Older Wiki acquisition snapshot");
+    auto prior=db.Prepare("SELECT acquisition,collection,set_name,vendor_name,vendor_location,vendor_waypoint,vendor_cost,vendor_cost_keys FROM wiki_skin_metadata WHERE skin_id=?");
+    prior.Bind(1,id);
+    if(prior.Step())for(size_t i=0;i<Fields.size();++i)
+        if(!prior.Text(static_cast<int>(i)).empty() && row.value(Fields[i],std::string{}).empty())
+            throw std::runtime_error("Incomplete Wiki acquisition metadata");
     auto put=db.Prepare("INSERT INTO wiki_skin_metadata VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(skin_id) DO UPDATE SET acquisition=excluded.acquisition,collection=excluded.collection,set_name=excluded.set_name,vendor_name=excluded.vendor_name,vendor_location=excluded.vendor_location,vendor_waypoint=excluded.vendor_waypoint,vendor_cost=excluded.vendor_cost,vendor_cost_keys=excluded.vendor_cost_keys");
     put.Bind(1,id);
     for(size_t i=0;i<Fields.size();++i)put.Bind(static_cast<int>(i+2),row.value(Fields[i],std::string{}));
     put.Execute();
-    auto stamp=db.Prepare("INSERT INTO wiki_skin_freshness VALUES(?,?,?) ON CONFLICT(skin_id) DO UPDATE SET success=excluded.success,attempt=excluded.attempt");
+    auto stamp=db.Prepare("INSERT INTO wiki_skin_freshness VALUES(?,?,?) ON CONFLICT(skin_id) DO UPDATE SET success=excluded.success,attempt=max(attempt,excluded.attempt)");
     stamp.Bind(1,id);stamp.Bind(2,now);stamp.Bind(3,now);stamp.Execute();
     db.Exec("INSERT OR IGNORE INTO wiki_cache_state VALUES('metadata')");
     tx.Commit();
@@ -177,7 +184,7 @@ inline SpecialEventSnapshot ReadSpecialEvent(Database::Connection& db,int64_t no
 // into new successful evidence or erase a previously accepted source.
 inline void MarkSpecialEventAttempt(Database::Connection& db,int64_t attempt) {
     if(attempt<=0)throw std::runtime_error("Invalid Wiki special-event attempt");
-    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=excluded.attempt");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,0,?,'') ON CONFLICT(singleton) DO UPDATE SET attempt=max(attempt,excluded.attempt)");
     q.Bind(1,attempt);q.Execute();
 }
 inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEventSnapshot& value) {
@@ -185,17 +192,10 @@ inline void StoreSpecialEventVerified(Database::Connection& db,const SpecialEven
        !WikiFreshness::ValidSpecialBody(value.body))
         throw std::runtime_error("Invalid Wiki special-event observation");
     Database::Transaction tx(db);
-    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=excluded.attempt,body=excluded.body");
+    auto q=db.Prepare("INSERT INTO wiki_special_event VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET success=excluded.success,attempt=max(attempt,excluded.attempt),body=excluded.body WHERE excluded.success>=success");
     // A failed attempt write must not prevent the successful response from
     // being stored. The runtime admits only one special-event worker.
     q.Bind(1,value.stamp.success);q.Bind(2,value.stamp.attempt);q.Bind(3,value.body);q.Execute();
     tx.Commit();
 }
-template<class Fn> inline auto WithDb(const std::string& root,Fn fn) {
-    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-    auto path=Storage::Paths(root).PublicCache();
-    std::filesystem::create_directories(path.parent_path());
-    return Cache::WithPublicCache(path,Database::Connection::OpenMode::Create,std::move(fn));
-}
-
 }

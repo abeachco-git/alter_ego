@@ -2,6 +2,7 @@
 """Conservative consumer verification admission; preprocess, never compile."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,27 @@ SEED_EXCLUSIVE_CANDIDATES = {
     'tools/public_seed_cli.h', 'tools/public_seed_runner.h',
     'tools/public_seed_http.h', 'tests/public_seed_regression.cpp',
     'tests/public_seed_regression.h', 'cmake/SeedTargets.cmake',
+    'tools/anet_seed_refresh.cpp', 'tools/anet_seed_refresh.h', 'tools/seed_candidate_stage.h', 'tools/seed_refresh_evidence.h',
+    'tools/anet_seed_difference.h', 'tools/seed_difference_report.h',
+    'cmake/ArenaNetSeedTargets.cmake', 'cmake/WikiSeedTargets.cmake',
+    'tools/wiki_seed_cli.cpp', 'tools/wiki_seed_cli.h', 'tools/wiki_seed_main.cpp', 'tools/wiki_seed_http.h', 'tests/wiki_seed_regression.cpp',
+    'tools/wiki_seed_retry.h', 'tools/wiki_seed_collection_journal.h', 'tools/wiki_vendor_partition.h',
 }
+
+# These exact host publication/reporting inputs must still run seed verification
+# (including the publisher fixtures); runtime exclusion is conditional on both
+# actual compiler/configure graphs. Classifier changes themselves stay conservative.
+SEED_PUBLICATION_CANDIDATES = {
+    'tools/publish_seed_release.sh', 'tools/test_seed_publication.py',
+    'tools/wiki_seed_schedule.py', 'tools/test_wiki_seed_schedule.py',
+    '.github/workflows/public-seed-candidate.yml', '.github/workflows/wiki-seed-candidate.yml', 'tools/README.md',
+}
+
+SEED_SOURCE_TARGETS = {
+    'anet': {'tools/public_seed_items.cpp', 'tools/public_seed_cli.cpp', 'tests/public_seed_regression.cpp'},
+    'wiki': {'tools/wiki_seed_cli.cpp', 'tests/wiki_seed_regression.cpp'},
+}
+SEED_SOURCE_BUILD_MODULES = {'anet': 'cmake/ArenaNetSeedTargets.cmake', 'wiki': 'cmake/WikiSeedTargets.cmake'}
 
 # Explicit runtime-only build entry/modules. Admission still requires actual
 # before/after configure AND compiler closures to exclude every changed input.
@@ -64,11 +85,19 @@ PRIVATE_DATABASE_INPUTS = {
 # Runtime-only policy, projection and presentation headers must not leak into
 # either actual seed configuration. Shared item/timing/definition primitives
 # remain legitimate compiler dependencies.
+WIKI_PORTABLE_INPUTS = {
+    'src/WikiCacheSchema.cpp', 'src/WikiDatabase.h', 'src/WikiEventSchema.h',
+    'src/WikiEventSchema.cpp', 'src/WikiReferenceStore.h', 'src/WikiReferenceStore.cpp',
+    'src/WikiReferenceParser.cpp', 'src/WikiEventInterpreter.cpp',
+    'src/WikiEventStore.h', 'src/WikiEventStore.cpp', 'src/WikiSeed.h', 'src/WikiSeed.cpp',
+}
 RUNTIME_ONLY_SEED_INPUTS = {
     'src/RefreshPolicy.h', 'src/RefreshEngine.h', 'src/NativeInventoryCore.h',
     'src/PrivateObservationCore.h', 'src/TooltipCore.h', 'src/SkinSearchCore.h',
     'src/ApiActivity.h', 'src/BackgroundWorkers.h',
-}
+    'src/WikiCacheSchema.h', 'src/WikiCacheOwner.cpp', 'src/WikiMetadataCache.h',
+    'src/WikiEventRuntime.h', 'src/WikiConsumerRuntime.h', 'src/WikiSeedStartup.h',
+} | WIKI_PORTABLE_INPUTS
 
 def run(args, cwd):
     return subprocess.check_output(args, cwd=cwd, stderr=subprocess.PIPE)
@@ -253,21 +282,21 @@ def configure_cmake(root, source, build, options):
     return deps
 
 
-def seed_graph(root, scratch):
+def seed_graph(root, scratch, *, source='anet'):
     deps = set()
     for mode in ('OFF', 'ON'):
         build = scratch / mode
         mode_deps = configure_cmake(root, root / 'tests', build,
                                     ['-DCMAKE_BUILD_TYPE=Release',
-                                     '-DAE_SEED_ONLY=ON', '-DAE_SEED_LIVE_HTTP=' + mode])
+                                     '-DAE_SEED_ONLY=ON', '-DAE_SEED_LIVE_HTTP=' + mode,
+                                     '-DAE_SEED_SOURCE=' + source])
         entries = json.loads((build / 'compile_commands.json').read_text())
         if not isinstance(entries, list) or not entries:
             raise ValueError('missing compiler dependency baseline')
         # Seed-only CMake exports all generator, regression and Data Core TUs.
         for entry in entries:
             mode_deps.update(dependency_paths(entry, root))
-        if not {'tools/public_seed_items.cpp', 'tools/public_seed_cli.cpp',
-                'lib/sqlite/sqlite3.c', 'tests/public_seed_regression.cpp'} <= mode_deps:
+        if not (SEED_SOURCE_TARGETS[source] | {'lib/sqlite/sqlite3.c'}) <= mode_deps:
             raise ValueError('seed-only graph missing required build targets')
         deps.update(mode_deps)
     return deps
@@ -303,11 +332,10 @@ def runtime_graph(root, scratch):
         if not expected <= mode_deps:
             raise ValueError('runtime graph missing required build targets')
         deps.update(mode_deps)
-    # These two standalone compilation units are not in the native CMake
-    # graph. Match the sanitizer workflow's compile options.
+    # Match the standalone sanitizer workflow's actual compiler closure.
     flags = shlex.split('-std=c++17 -O1 -g -fno-omit-frame-pointer -fno-pie '
                         '-fsanitize=address,undefined -fno-sanitize-recover=all -Ilib')
-    for unit in ('tests/untrusted_fuzz.cpp', 'src/ChatLink.cpp'):
+    for unit in ('tests/untrusted_fuzz.cpp', 'src/ChatLink.cpp', 'src/WikiReferenceParser.cpp'):
         deps.update(dependency_paths({'directory': str(root), 'file': unit,
                                       'arguments': ['g++', *flags, '-c', unit,
                                                     '-o', 'unused.o']}, root))
@@ -315,14 +343,14 @@ def runtime_graph(root, scratch):
 
 
 def classify(root, base, head, *, force=False, consumer='seed', graph=None,
-             preflight_only=False, jobs=1):
+             preflight_only=False, jobs=1, seed_source='anet'):
     """Return (verification_required, reason); uncertainty requires verification."""
     if consumer not in {'seed', 'runtime'}:
         raise ValueError('unknown consumer')
     if jobs not in (1, 2):
         raise ValueError('dependency graph jobs must be 1 or 2')
     if graph is None:
-        graph = seed_graph if consumer == 'seed' else runtime_graph
+        graph = partial(seed_graph, source=seed_source) if consumer == 'seed' else runtime_graph
     if force:
         return True, 'explicit verification'
     try:
@@ -331,14 +359,15 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
             return False, 'no build inputs changed'
         if preflight_only:
             return True, 'compiler/configure evidence or other verification required'
-        if consumer == 'runtime' and any(p not in SEED_EXCLUSIVE_CANDIDATES
+        if consumer == 'runtime' and any(p not in (SEED_EXCLUSIVE_CANDIDATES | SEED_PUBLICATION_CANDIDATES)
                                          and not docs_only(p, consumer) for p in changes):
             return True, 'not exclusively known host-seed compiler inputs'
         # Only explicitly partitioned opposite-consumer CMake modules qualify
         # through actual configure evidence. Unknown scripts, fixtures, shared
         # build definitions and other non-compiler inputs stay conservative.
         config_candidates = ((RUNTIME_BUILD_CANDIDATES | RUNTIME_ASSET_CANDIDATES)
-                             if consumer == 'seed' else {'cmake/SeedTargets.cmake'})
+                             | set(SEED_SOURCE_BUILD_MODULES.values()) if consumer == 'seed' else
+                             ({'cmake/SeedTargets.cmake', *SEED_SOURCE_BUILD_MODULES.values()} | SEED_PUBLICATION_CANDIDATES))
         unknown = sorted(p for p in changes if not ordinary_code(p) and not docs_only(p, consumer)
                          and p not in config_candidates)
         if unknown:
@@ -368,16 +397,25 @@ def classify(root, base, head, *, force=False, consumer='seed', graph=None,
         return True, f'dependency evidence unavailable: {exc}'
 
 
-def verify_seed_closure(deps):
-    unexpected = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES | RUNTIME_ONLY_SEED_INPUTS) & deps
+def verify_seed_closure(deps, source='anet'):
+    opposite = 'wiki' if source == 'anet' else 'anet'
+    # Wiki persistence and source qualification stay outside the ArenaNet
+    # closure. Package C can move canonical Wiki codecs to a portable target.
+    wiki_seed_allowed = WIKI_PORTABLE_INPUTS
+    runtime_only = RUNTIME_ONLY_SEED_INPUTS if source == 'anet' else RUNTIME_ONLY_SEED_INPUTS - wiki_seed_allowed
+    forbidden = (PRIVATE_DATABASE_INPUTS | RUNTIME_BUILD_CANDIDATES | runtime_only |
+                 SEED_SOURCE_TARGETS[opposite] | {SEED_SOURCE_BUILD_MODULES[opposite]})
+    unexpected = forbidden & deps
     if unexpected:
         raise ValueError('runtime-only inputs in seed graph: ' + ', '.join(sorted(unexpected)))
     print(f'Seed dependency graph verified: {len(deps)} repository inputs; no private database owner or runtime build inputs')
 
 
-def classify_and_verify_seed(root, base, head, *, force=False, jobs=1, graph=seed_graph):
+def classify_and_verify_seed(root, base, head, *, force=False, jobs=1, graph=None, seed_source='anet'):
     """Reuse only a complete HEAD graph from this invocation, never a cached result."""
     observed = None
+    if graph is None:
+        graph = partial(seed_graph, source=seed_source)
 
     def observe(source, scratch):
         nonlocal observed
@@ -386,20 +424,20 @@ def classify_and_verify_seed(root, base, head, *, force=False, jobs=1, graph=see
             observed = deps
         return deps
 
-    required, reason = classify(root, base, head, force=force, jobs=jobs, graph=observe)
+    required, reason = classify(root, base, head, force=force, jobs=jobs, graph=observe, seed_source=seed_source)
     if required:
         if observed is not None:
             # The scan was run on the same checkout with the same options,
             # toolchain, generated inputs and classifier implementation.
             if run(['git', 'rev-parse', 'HEAD'], root).decode().strip() != head:
                 raise ValueError('checkout changed during dependency verification')
-            verify_seed_closure(observed)
+            verify_seed_closure(observed, seed_source)
             print('Reused complete in-process HEAD seed dependency graph')
         else:
             # Explicit, uncertain or failed admission still requires a fresh
             # actual closure. Failure here prevents successful verification.
             with tempfile.TemporaryDirectory(prefix='ae-seed-graph-') as tmp:
-                verify_seed_closure(graph(root, Path(tmp)))
+                verify_seed_closure(graph(root, Path(tmp)), seed_source)
     return required, reason
 
 
@@ -410,6 +448,7 @@ def main():
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--preflight', action='store_true', help='skip only unambiguous docs-only changes')
     parser.add_argument('--runtime', action='store_true')
+    parser.add_argument('--seed-source', choices=SEED_SOURCE_TARGETS, default='anet')
     parser.add_argument('--jobs', type=int, choices=(1, 2), default=1,
                         help='independent base/head graph scans (default: 1)')
     parser.add_argument('--verify-runtime-graph', action='store_true')
@@ -420,8 +459,8 @@ def main():
     args = parser.parse_args()
     if args.verify_seed_graph:
         with tempfile.TemporaryDirectory(prefix='ae-seed-graph-') as tmp:
-            deps = seed_graph(args.root.resolve(), Path(tmp))
-        verify_seed_closure(deps)
+            deps = seed_graph(args.root.resolve(), Path(tmp), source=args.seed_source)
+        verify_seed_closure(deps, args.seed_source)
         return
     if args.verify_runtime_graph:
         with tempfile.TemporaryDirectory(prefix='ae-runtime-graph-') as tmp:
@@ -436,11 +475,11 @@ def main():
         if args.runtime or args.preflight:
             parser.error('--verify-required-seed-graph requires seed classification')
         required, reason = classify_and_verify_seed(
-            args.root.resolve(), args.base, args.head, force=args.force, jobs=args.jobs)
+            args.root.resolve(), args.base, args.head, force=args.force, jobs=args.jobs, seed_source=args.seed_source)
     else:
         required, reason = classify(args.root.resolve(), args.base, args.head,
                                     force=args.force, consumer=consumer,
-                                    preflight_only=args.preflight, jobs=args.jobs)
+                                    preflight_only=args.preflight, jobs=args.jobs, seed_source=args.seed_source)
     print(f'{consumer.capitalize()} verification required: {str(required).lower()} ({reason})')
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a', encoding='utf-8') as f:

@@ -14,6 +14,7 @@
 #include "AutoRefreshPolicy.h"
 #include "CharacterActivity.h"
 #include "RefreshUI.h"
+#include "AcquisitionRuntime.h"
 #include "Commerce.h"
 #include "CommercePriceCore.h"
 #include "RefreshProgress.h"
@@ -203,13 +204,13 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     auto& query=nav.query;auto& scope=nav.scope;auto& binding=nav.binding;
     auto& rarity=nav.rarity;auto& type=nav.type;auto& characterFilter=nav.characters;
     const bool physical=inventoryView.inventoryPreferences.presentation==2,grouped=inventoryView.inventoryPreferences.presentation!=0;
-    auto& freshness=nav.freshness;
+    auto& equipment=nav.equipment;
     inventoryView.physicalContextStorage.clear();
-    auto& minQuantity=nav.minQuantity;auto& transfer=nav.transfer;
+    auto& transfer=nav.transfer;
     if(inventoryView.revealItem){
         nav.item=inventoryView.revealItem;nav.currency=false;nav.group.clear();inventoryView.groupRevealPending=grouped;query=std::to_string(inventoryView.revealItem);inventoryView.revealItem=0;
         scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();
-        freshness=minQuantity=transfer=0;
+        equipment={};transfer=0;
     }
     const bool multi=v->accounts.size()>1,all=multi&&selectedAccount.empty();
     const auto accounts=SelectedAccounts(*v,selectedAccount);
@@ -218,7 +219,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto accessibleGuilds=AccessibleGuilds(*v,accounts);
     if(scope=="Guild bank"&&accessibleGuilds.empty())scope.clear();
     InventorySource::PollVisibleDemand(selectedAccount,scope=="Guild bank"?"Guild bank":"Items",
-        WalletMatchesSelection(scope,!characterFilter.empty(),binding,rarity,type,transfer!=0),
+        WalletMatchesSelection(scope,!characterFilter.empty(),binding,rarity,type,transfer!=0)&&equipment.Matches(type,"Currency"),
         GuildMatchesSelection(scope,!characterFilter.empty(),transfer!=0));
     const UI::SplitPanel split(listWidth,420.f,200.f,240.f);
     AlterEgo::UI::BeginChild("InventoryList",ImVec2(split.left,0),true);
@@ -226,17 +227,19 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto previousQuery=query;
     const int focusSearch=inventoryView.searchFocusFrames;
     if(focusSearch>0)--inventoryView.searchFocusFrames;
-    UI::SearchToolbar("native_inventory","Search items, currencies or ID",query,
+    UI::SearchToolbar("native_inventory","Search items, currencies, ID or link",query,
         [&]{
             UI::FilterChips c;
             for(const auto& [ref,selection]:characterFilter)
                 c.push_back({"character/"+ref.account+"/"+std::to_string(ref.id),CharacterFilterLabel(*v,selection),
                     [ref]{inventoryView.navigation.characters.erase(ref);}});
             if(!scope.empty())c.push_back({"scope",scope,[&]{scope.clear();}});
-            AddFacetChips(c,"binding",binding);AddFacetChips(c,"rarity",rarity);
-            AddFacetChips(c,"type",type);
-            if(freshness)c.push_back({"freshness",freshness==1?"InventorySource::IsFresh":"Stale / failed",[&]{freshness=0;}});
-            if(minQuantity)c.push_back({"quantity","Min "+std::to_string(minQuantity),[&]{minQuantity=0;}});
+            AddFacetChips(c,"binding",binding);
+            for(const auto& value:type)c.push_back({"type/"+value,value,[&type,&equipment,value]{type.erase(value);equipment.Prune(type);}});
+            AddFacetChips(c,"armor_weight",equipment.weight);
+            AddFacetChips(c,"armor_type",equipment.armorType);
+            AddFacetChips(c,"weapon_type",equipment.weaponType);
+            AddFacetChips(c,"rarity",rarity);
             if(transfer)c.push_back({"transfer","Potentially transferable",[&]{transfer=0;}});
             return c;
         },
@@ -252,27 +255,44 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(!accessibleGuilds.empty())storageOptions.push_back("Guild bank");
             UI::FilterChoice("Storage",scope,storageOptions);
             UI::MultiFilterChoice("Binding",binding,Choices({"Unknown","Unbound","Account bound","Character bound"}));
-            UI::MultiFilterChoice("Rarity",rarity,{{"Junk","Junk"},{"Basic","Basic"},{"Fine","Fine"},{"Masterwork","Masterwork"},{"Rare","Rare"},{"Exotic","Exotic"},{"Ascended","Ascended"},{"Legendary","Legendary"}});
             std::set<std::string> types=type;types.insert("Currency");
             for(const auto& r:v->inventory.rows)if(allowed(r.slot.account)&&!r.type.empty())types.insert(r.type);
             for(const auto& id:accessibleGuilds){auto g=v->inventory.guilds.find(id);if(g!=v->inventory.guilds.end())for(const auto& r:g->second.rows)if(!r.type.empty())types.insert(r.type);}
-            UI::MultiFilterChoice("Type",type,Choices(types));
-            const char* freshOptions[]={"All","InventorySource::IsFresh","Stale / failed"};
-            UI::FilterChoice("Freshness",freshness,freshOptions,3);
-            UI::FilterInt("Min quantity",minQuantity);if(minQuantity<0)minQuantity=0;
+            if(UI::MultiFilterChoice("Category",type,Choices(types)))equipment.Prune(type);
+            const auto options=[](const std::vector<std::string>& ordered,const std::set<std::string>& observed){
+                std::vector<std::pair<std::string,std::string>> result;
+                for(const auto& value:ordered)result.emplace_back(value,value);
+                for(const auto& value:observed)if(!value.empty()&&std::find(ordered.begin(),ordered.end(),value)==ordered.end())result.emplace_back(value,value);
+                return result;
+            };
+            std::set<std::string> weights=equipment.weight,armorTypes=equipment.armorType,weapons=equipment.weaponType;
+            const auto collect=[&](const Row& r){
+                if(r.type=="Armor"){weights.insert(r.armorWeight);armorTypes.insert(r.subtype);}
+                if(r.type=="Weapon")weapons.insert(CatalogEquipment::TypeKey(r.type,r.subtype));
+            };
+            for(const auto& r:v->inventory.rows)if(allowed(r.slot.account))collect(r);
+            for(const auto& id:accessibleGuilds){auto g=v->inventory.guilds.find(id);if(g!=v->inventory.guilds.end())for(const auto& r:g->second.rows)collect(r);}
+            if(CatalogEquipment::Allows(type,"Armor")){
+                UI::MultiFilterChoice("Armor weight",equipment.weight,options(CatalogEquipment::ArmorWeights(),weights));
+                UI::MultiFilterChoice("Armor type",equipment.armorType,options(CatalogEquipment::ArmorTypes(),armorTypes));
+            }
+            if(CatalogEquipment::Allows(type,"Weapon"))
+                UI::MultiFilterChoice("Weapon type",equipment.weaponType,options(CatalogEquipment::WeaponTypes(),weapons));
+            UI::MultiFilterChoice("Rarity",rarity,{{"Junk","Junk"},{"Basic","Basic"},{"Fine","Fine"},{"Masterwork","Masterwork"},{"Rare","Rare"},{"Exotic","Exotic"},{"Ascended","Ascended"},{"Legendary","Legendary"}});
             const char* transferOptions[]={"All","Potentially transferable"};
             UI::FilterChoice("Transferability",transfer,transferOptions,2);
         },
-        [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();freshness=minQuantity=transfer=0;},nullptr,nullptr,focusSearch);
+        [&]{scope.clear();binding.clear();rarity.clear();type.clear();characterFilter.clear();equipment={};transfer=0;},nullptr,nullptr,focusSearch);
     // Preserve typed selection while it still matches the rebuilt projection.
     if(query!=previousQuery)inventoryView.groupRevealPending=false;
-    auto tokens=Skinventory::Search::Words(query);
+    const auto catalogLink=AlterEgo::Search::ParseCatalogLink(query);
+    auto tokens=catalogLink.active?std::vector<std::string>{}:Skinventory::Search::Words(query);
     // Explicit Find in Inventory inventoryView.navigation can reveal even an unusually short ID.
-    const bool canSearch=Skinventory::Search::HasMinimumQuery(tokens)||
+    const bool canSearch=catalogLink.active||Skinventory::Search::HasMinimumQuery(tokens)||
         (nav.item!=0&&query==std::to_string(nav.item));
     const auto selectedCharacters=ProjectCharacters(characterFilter,v->bindings,v->credentialEpoch);
     const bool canBrowse=CanBrowseItems(selectedCharacters.restricted,!scope.empty(),
-        !binding.empty(),!rarity.empty(),!type.empty(),freshness!=0,minQuantity>0,transfer!=0);
+        !binding.empty(),!rarity.empty(),!type.empty()||equipment.Active(),false,false,transfer!=0);
     const bool guildEligible=GuildMatchesSelection(scope,selectedCharacters.restricted,transfer!=0);
     const bool showResults=grouped||canSearch||canBrowse;
     if(!showResults)ImGui::TextWrapped("Enter at least 3 characters or select a filter to browse inventory.");
@@ -287,15 +307,15 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     const auto quantityText=[](uint32_t id,bool currency,int64_t count){if(currency&&id==1)return std::to_string(count/10000)+"g "+std::to_string(count/100%100)+"s "+std::to_string(count%100)+"c";return std::to_string(count);};
     static std::shared_ptr<const View> previous;static InventorySearchKey prevKey;static std::vector<Group> groups;
     static uint64_t projectionRevision=0,lastVisit=0;
-    const int64_t freshnessBucket=(freshness||transfer)?Now()/10:0;
+    const int64_t freshnessBucket=transfer?Now()/10:0;
     if(lastVisit!=visit||previous!=v||!prevKey.Matches(showResults,physical,selectedAccount,tokens,scope,
-        binding,rarity,type,selectedCharacters,freshness,minQuantity,transfer,freshnessBucket)){
+        binding,rarity,type,selectedCharacters,0,0,transfer,freshnessBucket,catalogLink,equipment)){
         // Keep the previous publication alive until its borrowed results are replaced.
         auto next=SearchInventory(v->inventory,accessibleGuilds,selectedCharacters,scope,binding,rarity,type,
-            tokens,freshness,minQuantity,transfer!=0,showResults,physical,allowed,
-            [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh);
+            tokens,0,0,transfer!=0,showResults,physical,allowed,
+            [&](const Row& row){return InventorySource::IsFresh(*v,row);},InventorySource::IsGuildFresh,walletFresh,catalogLink,equipment);
         prevKey={showResults,physical,selectedAccount,tokens,scope,binding,rarity,type,selectedCharacters,
-            freshness,minQuantity,transfer,freshnessBucket};
+            0,0,transfer,freshnessBucket,catalogLink,equipment};
         groups=std::move(next);previous=v;lastVisit=visit;++projectionRevision;
     }
     const auto metaFor=[&](uint32_t id)->const ItemPresentation*{
@@ -309,8 +329,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         }
         return out;
     };
+    int bulkExpansion=-1;
+    const bool forceExpand=catalogLink.active||!tokens.empty();
     if(showResults){
-        ImGui::Text("%zu matching results",groups.size());ImGui::Separator();
+        ImGui::Text("%zu matching results",groups.size());
+        if(grouped)UI::ExpansionItemContext("##inventory_count_expansion",true,!forceExpand,[&](bool open){bulkExpansion=open?1:0;});
+        ImGui::Separator();
         if(groups.empty())ImGui::TextDisabled("%s",InventorySource::Busy()?"Refreshing inventory...":"No matching cached items or currencies.");
     }
     auto selected=std::find_if(groups.begin(),groups.end(),[&](const Group& x){return x.id==nav.item&&x.currency==nav.currency;});
@@ -333,7 +357,8 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
     static uint64_t visibleRevision=0;
     static std::set<std::string> visibleExpansion;
     static bool visibleForced=false;
-    const bool forceExpand=!tokens.empty();
+    const auto eligibleBranch=[&](const GroupNode& node){return !physical||!physicalPaths.count(node.key);};
+    const auto setAllGroups=[&](bool open){if(tree.SetAll(inventoryView.expandedInventoryGroups,open,eligibleBranch))saveSettings();};
     if(grouped){
         if(candidateProjection!=projectionRevision){
             candidateProjection=projectionRevision;candidateCharacters.clear();
@@ -380,7 +405,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto path=GuildGroupPath(id);
                 if(g==v->inventory.guilds.end())continue;
                 guildLabels[path.account]="Guild Bank / "+GuildLabel(g->second);
-                if(physical||(tokens.empty()&&binding.empty()&&rarity.empty()&&type.empty()&&!freshness&&!minQuantity))
+                if(physical||(!catalogLink.active&&tokens.empty()&&binding.empty()&&rarity.empty()&&type.empty()&&!equipment.Active()))
                     buckets.try_emplace(path);
             }
             for(const auto& [key,label]:guildLabels){accountOrder.emplace(key,accountOrder.size());accountLabels[key]=label;}
@@ -430,6 +455,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(!nav.group.empty()&&(inventoryView.groupRevealPending||nav.group!=previousGroup||visibleRevision!=treeRevision))
                 tree.Expand(nav.group,inventoryView.expandedInventoryGroups);
         }
+        if(bulkExpansion>=0&&!forceExpand)setAllGroups(bulkExpansion!=0);
         if(visibleRevision!=treeRevision||visibleExpansion!=inventoryView.expandedInventoryGroups||visibleForced!=forceExpand){
             visibleRevision=treeRevision;visibleExpansion=inventoryView.expandedInventoryGroups;visibleForced=forceExpand;
             visibleLines=tree.Flatten(inventoryView.expandedInventoryGroups,forceExpand);
@@ -503,14 +529,21 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(!profession.empty())decorate=[&](ImDrawList* d,ImVec2 a,ImVec2 b){DrawInventoryCharacterLabel(d,a,b,profession,node.label);};
                 const bool open=GroupBrowse::Expanded(inventoryView.expandedInventoryGroups,node.key,false,forceExpand);
                 if(UI::CatalogBranchRow(i,open,node.label,decorate)&&GroupBrowse::Toggle(inventoryView.expandedInventoryGroups,node.key,forceExpand))expansionChanged=true;
-                if(!node.character.empty())UI::EntityContext("##inventory_character_group",[&]{
-                    RenderCharacterIdentityMenuActions(node.character,node.account,true,"Copy Character Name");
+                UI::EntityContext("##inventory_character_group",[&]{
+                    if(!node.character.empty()){
+                        RenderCharacterIdentityMenuActions(node.character,node.account,true,"Copy Character Name");
+                        ImGui::Separator();
+                    }
+                    UI::ExpansionActions(false,!forceExpand,[&](bool open){
+                        expansionChanged=GroupBrowse::SetBranch(inventoryView.expandedInventoryGroups,node,open,eligibleBranch)||expansionChanged;
+                    });
                 });
             }
             ImGui::PopID();
             if(indent>0)ImGui::Unindent(indent);
         });
         if(expansionChanged)saveSettings();
+        UI::ExpansionWindowContext("##inventory_groups_expansion",!forceExpand,setAllGroups);
     }
     ImGui::EndChild();ImGui::EndChild();
     if(split.Divider("##inventory_split",listWidth))saveSettings();
@@ -545,7 +578,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             if(guild)for(const auto* row:group.guildLocations)if(row->slot.account==guildRow->id)matches.insert(row);
             if(path.storage=="Wallet")for(const auto* w:group.balances)if(w->account==path.account)matchingWallet.insert(w);
         }
-        const bool filtering=!tokens.empty()||!binding.empty()||!rarity.empty()||!type.empty()||freshness||minQuantity||transfer;
+        const bool filtering=catalogLink.active||!tokens.empty()||!binding.empty()||!rarity.empty()||!type.empty()||equipment.Active()||transfer;
         ImGui::PushID(nav.group.c_str());
         if(path.storage=="Wallet"){
             std::vector<const WalletRow*> visible;
@@ -626,6 +659,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 if(found!=section.cells.end())GroupBrowse::Reveal(inventoryView.expandedInventoryGroups,expansion,true);
                 const bool open=GroupBrowse::Expanded(inventoryView.expandedInventoryGroups,expansion,true);
                 if(UI::DisclosureHeading("##section",open,label.c_str())&&GroupBrowse::Toggle(inventoryView.expandedInventoryGroups,expansion))saveSettings();
+                UI::ExpansionItemContext("##physical_group_expansion",false,true,[&](bool value){
+                    if(GroupBrowse::SetExpanded(inventoryView.expandedInventoryGroups,expansion,true,value))saveSettings();
+                });
                 if(open){
                     const int cols=UI::CatalogGridColumns(ImGui::GetContentRegionAvail().x,size,gap);
                     const int rows=(static_cast<int>(section.cells.size())+cols-1)/cols;
@@ -644,6 +680,12 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 ImGui::PopID();
             }
             if(layout.empty())ImGui::TextDisabled("No reported slots or items.");
+            if(!layout.empty())UI::ExpansionWindowContext("##physical_all_expansion",true,[&](bool open){
+                bool changed=false;
+                for(const auto& section:layout)changed=GroupBrowse::SetExpanded(inventoryView.expandedInventoryGroups,
+                    GroupBrowse::PathKey({"physical",nav.group,section.key}),true,open)||changed;
+                if(changed)saveSettings();
+            });
         }
         ImGui::PopID();ImGui::EndChild();return;
     }
@@ -678,6 +720,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
             RenderSectionHeader("Currency Information",UI::SectionGold);
             ImGui::TextWrapped("%s",PlainItemDescription(w.description).c_str());
         }
+        Acquisition::Panel(Acquisition::Surface::Inventory,
+            {Acquisition::ScopeIdentity::Numeric(Acquisition::EntityType::Currency,group.id),
+                Acquisition::EntityType::Currency,group.name},selectedAccount);
         ImGui::PopID();ImGui::PopID();ImGui::EndChild();return;
     }
     const auto& representative=*(group.locations.empty()?group.guildLocations.front():group.locations.front());
@@ -855,6 +900,9 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
         ItemInfo prior;prior.type=itemType;prior.rarity=itemRarity;prior.description=meta->description;prior.details=meta->details;
         RenderItemDefinitionDetails(prior,TooltipCore::ItemAll,false);
     }else ImGui::TextDisabled("Detailed metadata not retrieved.");
+    Acquisition::Panel(Acquisition::Surface::Inventory,
+        {Acquisition::ScopeIdentity::Numeric(Acquisition::EntityType::Item,group.id),
+            Acquisition::EntityType::Item,name},selectedAccount);
     ImGui::EndChild();
 }
 void RenderInventoryStatusRow(const std::string& selectedAccount){
@@ -862,7 +910,7 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
     const auto& nav=inventoryView.navigation;
     const auto scope=nav.scope.empty()?std::string("Items"):nav.scope;
     const bool characterFiltered=!nav.characters.empty();
-    const bool includeWallet=WalletMatchesSelection(nav.scope,characterFiltered,nav.binding,nav.rarity,nav.type,nav.transfer!=0);
+    const bool includeWallet=WalletMatchesSelection(nav.scope,characterFiltered,nav.binding,nav.rarity,nav.type,nav.transfer!=0)&&nav.equipment.Matches(nav.type,"Currency");
     const bool includeGuild=GuildMatchesSelection(nav.scope,characterFiltered,nav.transfer!=0);
     auto selections=nav.characters;
     const auto characters=characterFiltered?ProjectCharacters(selections,v->bindings,v->credentialEpoch):CharacterFilter{};
@@ -1005,20 +1053,34 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         if(summaries)for(const auto& [name,group]:summary)summaries->push_back(R::GroupRow(name,group,now));
         return std::make_pair(aggregate,std::move(detail));
     };
-    const auto aggregate=inspect(false).first;
-    const auto kind=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
+    const auto acquisition=Acquisition::Inspect(Acquisition::Surface::Inventory);
+    auto aggregate=inspect(false).first;
+    aggregate.Merge(acquisition.coverage);
+    const auto kind=accounts.empty()&&!acquisition.selected?R::Kind::NoAPI:aggregate.Status();
     const auto detailProvider=[&]() -> std::string {
         if(v->inventory.privateReadFailed)return "Private cache read failed; committed database retained.";
         return v->inventory.metadataError;
     };
-    const auto freshnessProvider=[&]{R::DisplayRows rows;inspect(false,&rows);return rows;};
+    const auto freshnessProvider=[&]{R::DisplayRows rows;inspect(false,&rows);
+        const auto detail=Acquisition::Inspect(Acquisition::Surface::Inventory,true);
+        rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());return rows;};
+    const auto activityProvider=[&]{
+        auto rows=R::ActivityRows(aggregate,now,kind==R::Kind::Ready);
+        const auto detail=Acquisition::Inspect(Acquisition::Surface::Inventory,true);
+        rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());return rows;
+    };
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
     const auto label=R::ActivityLabel(kind,now,aggregate.retryAt);
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
+    const bool storageAction=!operationBusy&&!accounts.empty()&&!incompatible;
     if(RefreshUI::Row("native_inventory_refresh",aggregate,"inventory scope",
-        RefreshUI::StatusState(kind),{},operationBusy||accounts.empty()||incompatible,nullptr,label.c_str(),true,now,disabledReason,
-        nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider)))
-        InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
+        RefreshUI::StatusState(kind),{},!storageAction&&!acquisition.canRefresh,nullptr,label.c_str(),true,now,
+        acquisition.canRefresh?nullptr:disabledReason,
+        nullptr,nullptr,false,nullptr,RefreshUI::LazyDetail::From(detailProvider),RefreshUI::LazyRows::From(freshnessProvider),
+        RefreshUI::LazyRows::From(activityProvider))){
+        if(storageAction)InventorySource::RequestManualRefresh(accounts,v->credentialEpoch,scope,characters,includeWallet,includeGuild);
+        Acquisition::ManualRefresh(Acquisition::Surface::Inventory);
+    }
 }
 }

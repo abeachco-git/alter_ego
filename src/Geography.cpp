@@ -284,21 +284,6 @@ CREATE TABLE geography_expected(scope TEXT PRIMARY KEY) STRICT;
 CREATE TABLE geography_catalog(singleton INTEGER PRIMARY KEY,observed_us INTEGER NOT NULL,stable INTEGER NOT NULL) STRICT;
 )SQL");
 }
-void EnsureSchema(Database::Connection& db){
-    const auto n=db.Scalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'geography_*'");
-    if(n==0){
-        Database::Transaction tx(db);CreateSchema(db);db.Verify();tx.Commit();return;
-    }
-    Database::Connection expected(":memory:",Database::Connection::OpenMode::Create);
-    CreateSchema(expected);
-    const char* sql="SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name GLOB 'geography_*' ORDER BY name";
-    auto actual=db.Prepare(sql),canonical=expected.Prepare(sql);
-    while(canonical.Step()){
-        Require(actual.Step(),"Incomplete geography schema; existing database retained");
-        for(int i=0;i<4;++i)Require(actual.Text(i)==canonical.Text(i),"Incompatible geography schema; existing database retained");
-    }
-    Require(!actual.Step(),"Unexpected geography schema object; existing database retained");
-}
 LocationResolution ResolveLocation(Database::Connection& db,uint32_t id,const std::string& link){
     LocationResolution out;
     if(!ChatLink::EntityIdValid(id)||ChatLink::EncodeEntity(LINK_MAP,id)!=link)return out;
@@ -352,6 +337,13 @@ std::vector<Entry> Read(Database::Connection& db,const Scope& scope){
         " FROM geography_occurrences o JOIN geography_facts f USING(fact_id) WHERE o.scope=? ORDER BY o.entry_key").c_str());
     q.Bind(1,scope.Key());while(q.Step())out.push_back({q.Text(0),ReadFact(q,1)});return out;
 }
+bool LosesEvidence(const Fact& prior,const Fact& incoming){
+    return (prior.name&&!incoming.name)||(prior.type&&!incoming.type)||(prior.detail&&!incoming.detail)||(prior.link&&!incoming.link)||
+        (prior.x&&!incoming.x)||(prior.floor&&!incoming.floor)||(prior.level&&!incoming.level)||(prior.maxLevel&&!incoming.maxLevel)||
+        (prior.mapRect&&!incoming.mapRect)||(prior.continentRect&&!incoming.continentRect)||(prior.region&&!incoming.region)||
+        (prior.continent&&!incoming.continent);
+}
+
 bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64_t stamp,const ScopeEvidence* evidence){
     Require(stamp>0,"Invalid geography observation time");
     const auto key=scope.Key();const auto previous=ReadState(db,scope);
@@ -378,11 +370,8 @@ bool Store(Database::Connection& db,const Scope& scope,const Projection& p,int64
         }
         const auto old=prior.find(e.key);
         if(old!=prior.end()){
-            const auto& v=old->second;
             // Retain prior complete evidence when the new partial row omits it; do not restamp carried fields.
-            if((v.name&&!f.name)||(v.type&&!f.type)||(v.detail&&!f.detail)||(v.link&&!f.link)||
-               (v.x&&!f.x)||(v.floor&&!f.floor)||(v.level&&!f.level)||(v.maxLevel&&!f.maxLevel)||
-               (v.mapRect&&!f.mapRect)||(v.continentRect&&!f.continentRect)||(v.region&&!f.region)||(v.continent&&!f.continent))continue;
+            if(LosesEvidence(old->second,f))continue;
         }
         const auto digest=f.Key();insert.Bind(1,digest);insert.Bind(2,f.kind);Bind(insert,3,f.id);Bind(insert,4,f.continent);
         Bind(insert,5,f.region);Bind(insert,6,f.map);Bind(insert,7,f.floor);Bind(insert,8,f.name);Bind(insert,9,f.type);

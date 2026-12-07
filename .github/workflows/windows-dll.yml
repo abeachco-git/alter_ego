@@ -15,10 +15,6 @@ on:
         description: 'Fallback: install toolchain from Debian instead of GHCR'
         type: boolean
         default: false
-      wiki_refresh:
-        description: 'Force bounded Wiki reference refresh'
-        type: boolean
-        default: false
       wiki_diagnostic:
         description: 'Run optional Wiki connectivity diagnostic'
         type: boolean
@@ -273,28 +269,6 @@ jobs:
         if: steps.runtime_impact.outputs.required != 'false' && contains(github.event.head_commit.message, '[weapon-reference-probe]')
         continue-on-error: true
         run: python3 tools/probe_weapon_reference.py
-      - name: Restore Wiki reference state
-        if: steps.runtime_impact.outputs.required != 'false'
-        uses: actions/cache/restore@v5
-        with:
-          path: .wiki-reference-state
-          key: ae-wiki-v2-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ae-wiki-v2-${{ github.ref_name }}-
-      - name: Refresh daily-eligible Wiki build resources
-        if: steps.runtime_impact.outputs.required != 'false'
-        run: |
-          mkdir -p .wiki-reference-state
-          args=""
-          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.wiki_refresh }}" = "true" ]; then args="--force"; fi
-          python3 tools/wiki_resources.py --state .wiki-reference-state/rotations.json --refresh $args
-      - name: Save Wiki reference state
-        if: steps.runtime_impact.outputs.required != 'false'
-        uses: actions/cache/save@v5
-        continue-on-error: true
-        with:
-          path: .wiki-reference-state
-          key: ae-wiki-v2-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Cache compiler outputs, never final executables or test results.
       - name: Test build measurement and preflight helpers
         if: steps.runtime_impact.outputs.required != 'false'
@@ -351,6 +325,8 @@ jobs:
           if [ "${{ github.ref_name }}" = "main" ] || [ "${{ github.ref_name }}" = "experiment/composable-loadouts" ]; then jobs="$AE_BUILD_JOBS"; fi
           ctest --test-dir build-tests --parallel "$jobs" --output-on-failure
           grep -F "artwork_pipeline:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "wiki_registry:" build-tests/Testing/Temporary/LastTest.log
+          grep -F "wiki_reference:" build-tests/Testing/Temporary/LastTest.log
       - name: Probe real Snow Crows markup (optional, no retained source)
         if: steps.runtime_impact.outputs.required != 'false' && ((github.event_name == 'workflow_dispatch' && inputs.public_api_diagnostic) || contains(github.event.head_commit.message, '[public-api-probe]'))
         continue-on-error: true
@@ -371,7 +347,8 @@ jobs:
           # Cache compilation units, not the linked executable or test result.
           compile g++ $flags -c tests/untrusted_fuzz.cpp -o build-tests/untrusted_fuzz.o
           compile g++ $flags -c src/ChatLink.cpp -o build-tests/untrusted_ChatLink.o
-          g++ -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all build-tests/untrusted_fuzz.o build-tests/untrusted_ChatLink.o -o build-tests/untrusted-fuzz
+          compile g++ $flags -c src/WikiReferenceParser.cpp -o build-tests/untrusted_WikiReferenceParser.o
+          g++ -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all build-tests/untrusted_fuzz.o build-tests/untrusted_ChatLink.o build-tests/untrusted_WikiReferenceParser.o -o build-tests/untrusted-fuzz
       - name: Report sanitizer compiler cache statistics
         id: sanitizer_cache_stats
         if: steps.runtime_impact.outputs.required != 'false'
@@ -418,7 +395,7 @@ jobs:
           if [ "$AE_PROFILE_COMPILE" = true ]; then
             launcher="python3;$GITHUB_WORKSPACE/tools/build_metrics.py;compile;ccache"
           fi
-          cmake -S . -B build -DAE_WIKI_STATE="$PWD/.wiki-reference-state/rotations.json" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher"             -DCMAKE_CXX_FLAGS="-mcrtdll=ucrtbase" -DCMAKE_C_FLAGS="-mcrtdll=ucrtbase"
       - name: Probe restored ucrt cache identity
         if: steps.runtime_impact.outputs.required != 'false' && env.AE_PROFILE_SCENARIOS == 'true'
         run: python3 tools/build_metrics.py cache-identity ucrt build
@@ -478,7 +455,7 @@ jobs:
             build/AlterEgo.dll
             build/AlterEgo.map
             sqlite-benchmark.json
-            .wiki-reference-state/rotations.json
+            assets/reference/wiki/rotations.json
             LICENSE
             THIRD_PARTY_NOTICES.txt
           include-hidden-files: true

@@ -7,6 +7,7 @@ import re
 import time
 import tempfile
 import subprocess
+import sqlite3
 import os
 import urllib.parse
 import urllib.request
@@ -266,8 +267,8 @@ def event_tool(mode, raw):
 
 def parse_events(raw, wrapped=False):
     result=event_tool("--wrapped" if wrapped else "--raw", raw)
-    if not result["timers"]:
-        raise ValueError("No usable event phases: " + "; ".join(result["issues"])[:300])
+    if not result["timers"] and not result["destinations"]:
+        raise ValueError("No usable classified event facts: " + "; ".join(result["issues"])[:300])
     return result
 
 def fetch_events():
@@ -317,6 +318,18 @@ def normalize_event_entry(entry):
         rev=row.get("revision")
         if rev is not None and (type(rev) is not int or not 0 < rev <= 2**63-1):
             raise ValueError("Invalid Wiki revision: "+label)
+        if entry["chatlinks"][label]:
+            dest=row.setdefault("destination_verified",stamp)
+            segment=row.setdefault("destination_segment",row.get("segment",""))
+            revision=row.setdefault("destination_revision",rev)
+            if (type(dest) is not int or not 0 < dest <= observed or not isinstance(segment,str) or
+                len(segment.encode("utf-8"))>128 or any(ord(c)<32 or ord(c)==127 for c in segment) or
+                (revision is not None and (type(revision) is not int or not 0 < revision <= 2**63-1))):
+                raise ValueError("Invalid independent destination evidence: "+label)
+        else:
+            for field in ("destination_verified","destination_segment","destination_revision"):
+                if field in row:
+                    raise ValueError("Destination evidence without link: "+label)
     entry.update(last_observed=observed,complete=complete,phase_evidence=evidence)
     return entry
 
@@ -325,21 +338,41 @@ def merge_event_observation(entry,result,now):
     if now<=next_entry["last_observed"]:
         return next_entry
     keys=set(result["timers"])
-    expected={p[2] for p in EVENT_PHASES}
-    if (not keys or not keys<=expected or keys!=set(result["phases"]) or keys!=set(result["chatlinks"])
+    identities={label:(group,name) for group,name,label in EVENT_PHASES}
+    expected=set(identities)
+    destinations=result["destinations"]
+    if (not isinstance(destinations,dict) or not (keys or destinations)
+            or not keys<=expected or not set(destinations)<=expected
+            or keys!=set(result["phases"]) or keys!=set(result["chatlinks"])
             or result["complete"]!=(keys==expected)):
         raise ValueError("Invalid normalized event projection coverage")
     for label in keys:
         row=result["phases"][label]
+        if (row["group"],row["name"])!=identities[label]:
+            raise ValueError("Unexpected schedule identity: "+label)
+        # Native adapter retains this legacy schedule-link field; it cannot
+        # authorize destination replacement independently of its exact facts.
+        if result["chatlinks"][label]!=destinations.get(label,{}).get("chatlink",""):
+            raise ValueError("Inconsistent classified destination: "+label)
         evidence={key:row[key] for key in ("group","name","segment","kind")}
         evidence["verified"]=now
         if "revision" in result:
             evidence["revision"]=result["revision"]
         next_entry["data"][label]=result["timers"][label]
-        # A missing optional location is part of the new observation. Do not
-        # attach an older link to the newer schedule under the same timestamp.
-        next_entry["chatlinks"][label]=result["chatlinks"][label]
+        if next_entry["chatlinks"][label]:
+            prior=next_entry["phase_evidence"][label]
+            for field in ("destination_verified","destination_segment","destination_revision"):
+                evidence[field]=prior[field]
         next_entry["phase_evidence"][label]=evidence
+    # A destination-only observation must not change schedule evidence,
+    # timer content or the complete-scope verification watermark.
+    for label,row in destinations.items():
+        if ((row["group"],row["name"])!=identities[label]
+                or not row["chatlink"] or not row["segment"]):
+            raise ValueError("Invalid classified destination identity: "+label)
+        next_entry["chatlinks"][label]=row["chatlink"]
+        next_entry["phase_evidence"][label].update(destination_verified=now,
+            destination_segment=row["segment"],destination_revision=result.get("revision"))
     next_entry["last_observed"]=now
     next_entry["complete"]=result["complete"]
     if result["complete"]:
@@ -351,12 +384,20 @@ def merge_event_observation(entry,result,now):
 
 def merge_event_baselines(checked,restored):
     out=normalize_event_entry(copy.deepcopy(restored))
+    checked=normalize_event_entry(copy.deepcopy(checked))
     for _,_,label in EVENT_PHASES:
         candidate=checked["phase_evidence"][label]
-        if candidate["verified"]>out["phase_evidence"][label]["verified"]:
+        previous=out["phase_evidence"][label]
+        dest=candidate if candidate.get("destination_verified",0)>previous.get("destination_verified",0) else previous
+        if candidate["verified"]>previous["verified"]:
             out["phase_evidence"][label]=copy.deepcopy(candidate)
             out["data"][label]=copy.deepcopy(checked["data"][label])
-            out["chatlinks"][label]=checked["chatlinks"][label]
+        out["chatlinks"][label]=checked["chatlinks"][label] if dest is candidate else out["chatlinks"][label]
+        for field in ("destination_verified","destination_segment","destination_revision"):
+            if field in dest:
+                out["phase_evidence"][label][field]=dest[field]
+            else:
+                out["phase_evidence"][label].pop(field,None)
     out["last_success"]=max(out["last_success"],checked["last_success"])
     out["last_observed"]=max(out["last_observed"],checked["last_observed"])
     out["last_attempt"]=max(out["last_attempt"],checked["last_attempt"])
@@ -423,7 +464,7 @@ def validate_vault_facts(rows):
         keys.add(key)
     return keys
 
-def parse_vault_facts(raw, old):
+def extract_vault_facts(raw):
     parser=VaultTables()
     parser.feed(raw)
     rows=[]
@@ -442,12 +483,69 @@ def parse_vault_facts(raw, old):
             match=re.fullmatch(r".{1,100} can be accessed with the ("+
                 "|".join(map(re.escape,VAULT_EXPANSIONS))+r") expansion\.",description)
             if match:
-                rows.append(dict(period=period,track=track,title=title,
-                                 acclaim=int(reward),expansion=match[1]))
+                if not reward.isascii() or len(reward)>5:
+                    continue
+                fact=dict(period=period,track=track,title=title,
+                          acclaim=int(reward),expansion=match[1])
+                try:
+                    validate_vault_facts([fact])
+                except ValueError:
+                    continue
+                rows.append(fact)
+                if len(rows)>2000:
+                    raise ValueError("Excessive Vault fact coverage")
+    # Preserve useful neighboring rows, but don't guess between conflicting
+    # expansion facts with the same contextual identity.
+    candidates,conflicts={},set()
+    for row in rows:
+        key=vault_key(row)
+        if key in candidates and candidates[key]!=row:
+            conflicts.add(key)
+        candidates[key]=row
+    return [row for key,row in candidates.items() if key not in conflicts]
+
+def parse_vault_facts(raw, old):
+    rows=extract_vault_facts(raw)
     keys=validate_vault_facts(rows)
     if not validate_vault_facts(old)<=keys:
         raise ValueError("Previously verified Vault fact coverage missing")
     return rows
+
+def vault_key(row):
+    return (row["period"],row["track"],row["title"],row["acclaim"])
+
+def normalize_vault_entry(entry):
+    keys=validate_vault_facts(entry["data"])
+    # Legacy checked-in and restored snapshots were qualified as one unit.
+    if "fact_ages" not in entry:
+        entry["fact_ages"]=[entry["last_success"]]*len(entry["data"])
+    ages=entry["fact_ages"]
+    if (not isinstance(ages,list) or len(ages)!=len(keys)
+            or any(type(age) is not int or not 0<age<=time.time()+300 for age in ages)):
+        raise ValueError("Invalid Vault per-fact age")
+    return entry
+
+def merge_vault_entries(prior, observed):
+    prior=normalize_vault_entry(copy.deepcopy(prior))
+    observed=normalize_vault_entry(copy.deepcopy(observed))
+    facts={vault_key(row):(row,age) for row,age in zip(prior["data"],prior["fact_ages"])}
+    for row,age in zip(observed["data"],observed["fact_ages"]):
+        key=vault_key(row)
+        if key not in facts or age>facts[key][1]:
+            facts[key]=(row,age)
+    prior.update(data=[row for row,age in facts.values()],
+                 fact_ages=[age for row,age in facts.values()],
+                 last_success=max(prior["last_success"],observed["last_success"]),
+                 last_attempt=max(prior["last_attempt"],observed["last_attempt"]))
+    normalize_vault_entry(prior)
+    return prior
+
+def merge_vault_observation(entry, rows, now):
+    keys=validate_vault_facts(rows)
+    complete=validate_vault_facts(entry["data"])<=keys
+    result=merge_vault_entries(entry,dict(data=rows,fact_ages=[now]*len(rows),
+                last_success=now if complete else entry["last_success"],last_attempt=now))
+    return result,complete
 
 def validate(name, value):
     if name == VAULT_FACTS:
@@ -489,7 +587,7 @@ def validate(name, value):
 
 def refresh(name, old):
     if name == VAULT_FACTS:
-        return fetch_page(VAULT_PAGE, lambda raw: parse_vault_facts(raw,old))
+        return fetch_page(VAULT_PAGE, extract_vault_facts)
     if name == "event_timers":
         return fetch_events()
     if name == "raid_bounties":
@@ -503,7 +601,23 @@ def refresh(name, old):
     rec = fetch_page("Template:Daily Recommended Fractal Schedule", parse_recommended, "wikitext")
     scales = fetch_page("Template:Fractal info", parse_scales, "wikitext")
     rec = [[[n,scales[n-1]] if type(n) is int else n for n in row] for row in rec]
-    return {"sets":[{"daily":d,"recommended":r} for d,r in zip(daily,rec)],"scales":scales}
+    candidate={"sets":[{"daily":d,"recommended":r} for d,r in zip(daily,rec)],"scales":scales}
+    validate("fractals",candidate)
+    # Shape and cross-table agreement alone cannot qualify the current
+    # day-of-year dependency, transclusion/index expression or cycle. This
+    # matches runtime admission: do not promote or restamp a coherent table.
+    if candidate!=old:
+        raise ValueError("Fractal rotation changed; qualify index/dependencies before promotion")
+    raise ValueError("Fractal facts unchanged; index/dependencies unqualified, retain original age")
+
+def select_fractal_baseline(checked,restored):
+    # Pre-correction CI state may have been structurally valid but never
+    # dependency-qualified. No trusted promotion metadata exists yet.
+    # Preserve the reviewed checked-in fallback and its original age,
+    # while retaining actual attempt history to avoid repeated retrieval.
+    selected=copy.deepcopy(checked)
+    selected["last_attempt"]=max(checked["last_attempt"],restored["last_attempt"])
+    return selected
 
 def load(path):
     obj = json.loads(path.read_text(encoding="utf-8"))
@@ -524,17 +638,63 @@ def load(path):
                 raise ValueError("Invalid resource timestamp")
         if name=="event_timers":
             normalize_event_entry(entry)
+        elif name==VAULT_FACTS:
+            normalize_vault_entry(entry)
     return obj
 
 def due(entry, now, days):
     return not entry["last_attempt"] or now-entry["last_attempt"] >= days*DAY
 
+def project_seed(obj, database, manifest, verifier):
+    """Overlay existing embedded scopes using the native seed qualifier."""
+    data = obj["datasets"]
+    with tempfile.TemporaryDirectory(prefix="wiki-event-fallback-") as root:
+        baseline = Path(root) / "baseline.json"
+        baseline.write_text(json.dumps(data["event_timers"]), encoding="utf-8")
+        projected = subprocess.check_output(
+            [str(verifier.resolve()), "--project-events", str(database), str(manifest), str(baseline)],
+            text=True, encoding="utf-8")
+        data["event_timers"] = normalize_event_entry(json.loads(projected))
+    with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        # The embedded Vault fallback has no ArenaNet ID context. Accept
+        # only observations already within that interface, with an exact
+        # existing key and one consistent requirement. Keep each fact's age.
+        vault = data[VAULT_FACTS]
+        known = validate_vault_facts(vault["data"])
+        groups = {}
+        for period, track, title, acclaim, source_id, expansion, stamp in db.execute("""
+            SELECT period,track,title,acclaim,source_id,expansion,observed_at
+            FROM wiki_vault_fact ORDER BY period,track,title,acclaim,source_id"""):
+            key = (period, track, title, acclaim)
+            if key in known:
+                groups.setdefault(key, []).append((source_id, expansion, stamp))
+        rows, ages = [], []
+        for key, values in groups.items():
+            context_free = [(expansion, stamp) for source_id, expansion, stamp in values if source_id == 0]
+            if len(context_free) != 1 or len({value[1] for value in values}) != 1:
+                continue
+            expansion, stamp = context_free[0]
+            rows.append(dict(zip(("period", "track", "title", "acclaim", "expansion"), (*key, expansion))))
+            ages.append(stamp)
+        if rows:
+            data[VAULT_FACTS] = merge_vault_entries(vault, dict(data=rows, fact_ages=ages,
+                last_success=vault["last_success"], last_attempt=vault["last_attempt"]))
+    # Independent scale and rotation facts cannot promote a coherent
+    # fallback with an unqualified anchor or dependency.
+    return obj
+
 def generate(obj, out):
     q = cpp_string
     d = obj["datasets"]
+    vault=normalize_vault_entry(copy.deepcopy(d[VAULT_FACTS]))
     write(out/"WikiVaultObjectiveFacts.inc","\n".join(
         "    {"+str(r["period"])+","+q(r["track"])+","+q(r["title"])+","+
-        str(r["acclaim"])+","+q(r["expansion"])+"}," for r in d[VAULT_FACTS]["data"])+"\n")
+        str(r["acclaim"])+","+q(r["expansion"])+","+str(age)+"},"
+        for r,age in zip(vault["data"],vault["fact_ages"]))+"\n")
+    write(out/"WikiVaultFactMetadata.inc","inline constexpr int64_t EmbeddedVerifiedAt = "+str(d[VAULT_FACTS]["last_success"])+";\n")
+    write(out/"WikiRotationMetadata.inc",
+          "inline constexpr int64_t RaidVerifiedAt = "+str(d["raid_bounties"]["last_success"])+";\n"+
+          "inline constexpr int64_t FractalVerifiedAt = "+str(d["fractals"]["last_success"])+";\n")
     raid = d["raid_bounties"]["data"]
     fractals = d["fractals"]["data"]
     write(out/"WikiRaidBounties.inc", "\n".join("    {"+",".join(map(q,col))+"}," for col in raid)+"\n")
@@ -544,6 +704,16 @@ def generate(obj, out):
         lines.append("    {{{"+",".join(map(q,row["daily"]))+"}}, {{"+",".join(str(x[0]) for x in rec)+"}}, {{"+",".join(q(x[1]) for x in rec)+"}}},")
     write(out/"WikiFractalSets.inc","\n".join(lines)+"\n")
     write(out/"WikiFractalScales.inc","\n".join("    "+q(x)+"," for x in fractals["scales"])+"\n")
+    # Existing authored eight-wing fallback, not a newly acquired Wiki dataset.
+    weekly=json.loads(MANIFEST.read_text())["resources"]["weekly_raid_rotations"]["embedded"]
+    if (weekly["anchor_utc"]!=1779093000 or weekly["anchor_index"]!=1
+            or weekly["call_offset"]!=1 or weekly["wing_ids"]!=[9128,9147,9182,9144,9111,9120,9156,9181]):
+        raise ValueError("Unqualified change to weekly raid fallback")
+    write(out/"WikiWeeklyRaidModifiers.inc",
+          "inline constexpr int64_t AnchorUtc = "+str(weekly["anchor_utc"])+";\n"+
+          "inline constexpr int AnchorIndex = "+str(weekly["anchor_index"])+";\n"+
+          "inline constexpr int CallOffset = "+str(weekly["call_offset"])+";\n"+
+          "inline constexpr std::array<uint32_t,8> Wings{{"+",".join(map(str,weekly["wing_ids"]))+"}};\n")
     write(out/"WikiEventTimers.inc","\n".join("    {"+q(label)+",{"+",".join(map(str,starts))+"}}," for label,starts in sorted(d["event_timers"]["data"].items()))+"\n")
     policy=json.loads(MANIFEST.read_text())
     write(out/"WikiEventMetadata.inc",
@@ -560,18 +730,25 @@ def generate(obj, out):
         args=",".join(map(q,[group,name,label]))
         rows.append("    s.evidence.emplace("+q(label)+",EmbeddedEvidence({"+args+"},"+
                     str(e["verified"])+","+q(d["event_timers"]["chatlinks"][label])+","+
-                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+"));")
+                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+","+
+                    str(e.get("destination_verified",0))+","+q(e.get("destination_segment",""))+","+
+                    str(e.get("destination_revision") or 0)+"));")
     write(out/"WikiEventEvidence.inc","\n".join(rows)+"\n")
-    # Preserve the independently qualified checked-in approach even when the
-    # current source omits its link. It never inherits the new schedule date.
-    fallback=load(SEED)["datasets"]["event_timers"]
+    # Authored approaches retain their own source ages and links across
+    # schedule updates. The reviewed #1319 resource snapshot may be newer.
+    approaches=policy["resources"]["event_timers"]["static_approaches"]
+    stamp=approaches["observed_at"]
+    links=approaches["chatlinks"]
+    if type(stamp) is not int or not 0<stamp<=time.time()+300:
+        raise ValueError("Invalid static approach observation age")
+    validate_event_links(links)
     rows=[]
     for group,name,label in EVENT_PHASES:
-        e=fallback["phase_evidence"][label]
         args=",".join(map(q,[group,name,label]))
+        destination_stamp=stamp if links[label] else 0
         rows.append("    result.emplace("+q(label)+",EmbeddedEvidence({"+args+"},"+
-                    str(e["verified"])+","+q(fallback["chatlinks"][label])+","+
-                    q(e.get("segment",""))+","+q(e.get("kind",""))+","+str(e.get("revision") or 0)+"));")
+                    str(stamp)+","+q(links[label])+','+q("")+','+q("")+",0,"+
+                    str(destination_stamp)+','+q("")+",0));")
     write(out/"WikiEventFallback.inc","\n".join(rows)+"\n")
 
 def probe():
@@ -598,6 +775,9 @@ def main():
     p.add_argument("--refresh",action="store_true")
     p.add_argument("--force",action="store_true")
     p.add_argument("--probe",action="store_true")
+    p.add_argument("--qualified-seed",nargs=3,type=Path,metavar=("DB","MANIFEST","VERIFIER"),
+        help="project an already qualified, normalized Wiki seed without network access")
+    p.add_argument("--write-state",type=Path,help="write a reviewed normalized projection for later builds")
     a=p.parse_args()
     seed=load(SEED)
     try:
@@ -608,8 +788,21 @@ def main():
     for name, entry in seed["datasets"].items():
         if name=="event_timers":
             obj["datasets"][name]=merge_event_baselines(entry,obj["datasets"][name])
+        elif name==VAULT_FACTS:
+            obj["datasets"][name]=merge_vault_entries(entry,obj["datasets"][name])
+        elif name=="fractals":
+            obj["datasets"][name]=select_fractal_baseline(entry,obj["datasets"][name])
         elif entry["last_success"] > obj["datasets"][name]["last_success"]:
             obj["datasets"][name] = copy.deepcopy(entry)
+    if a.write_state and not a.qualified_seed:
+        p.error("--write-state requires --qualified-seed")
+    if a.qualified_seed:
+        if a.refresh or a.force or a.probe:
+            p.error("Seed projection is offline")
+        database, manifest, verifier = a.qualified_seed
+        obj = project_seed(obj, database, manifest, verifier)
+        if a.write_state:
+            write(a.write_state,json.dumps(obj,indent=2,ensure_ascii=True)+"\n")
     if a.refresh:
         days=json.loads(MANIFEST.read_text())["build_interval_days"]
         now=int(time.time())
@@ -626,6 +819,10 @@ def main():
                           len(result["timers"]),"phases",flush=True)
                     for issue in result["issues"]:
                         print("  "+issue,flush=True)
+                elif name==VAULT_FACTS:
+                    merged,complete=merge_vault_observation(entry,result,now)
+                    entry.update(merged)
+                    print(name+": "+("LIVE COMPLETE" if complete else "LIVE PARTIAL; prior facts retained"),flush=True)
                 else:
                     validate(name,result)
                     entry.update(data=result,last_success=now,source="GW2 Wiki (see manifest)")

@@ -228,10 +228,12 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
     }
     if (ImGui::IsItemHovered())
         AlterEgo::UI::Hint("Compared against retrieved character data. Unverified fields lack sufficient API data.");
+    int bulkExpansion=-1;
     ImGui::TextDisabled("%zu matching / %zu different / %zu not fully checked",
         matchingComponents, differentComponents, unknownComponents);
     if (ImGui::IsItemHovered())
         AlterEgo::UI::Hint("Components with no saved data, no comparison rows, or unverified fields are not counted as matches.");
+    AlterEgo::UI::ExpansionItemContext("##compare_count_expansion",true,true,[&](bool open){bulkExpansion=open?1:0;});
     if (saved.gear.empty())
         ImGui::TextDisabled("No saved equipment snapshot.");
     else if (character->equipment.empty())
@@ -294,6 +296,8 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         }
     }
 
+    std::vector<ImGuiID> sectionIds;
+    auto* sectionStorage=ImGui::GetStateStorage();
     for (const auto& section : sections) {
         if (!view.state.showMatches && !section.differences && !section.unverified && !(section.kind=="aquatic"&&result.AquaticPartial()))
             continue;
@@ -311,6 +315,9 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
             "###component_compare_section";
         const ImGuiTreeNodeFlags flags = section.differences
             ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
+        const auto sectionId=ImGui::GetID(title.c_str());
+        sectionIds.push_back(sectionId);
+        if(bulkExpansion>=0)ImGui::SetNextItemOpen(bulkExpansion!=0);
         const bool expanded = ImGui::CollapsingHeader(title.c_str(), flags);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%zu match%s, %zu difference%s, %zu unverified\nSaved component: %s\nRight-click the header for component actions.",
@@ -319,10 +326,13 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
                 section.unverified,
                 section.sourceName.empty() ? "No saved component name" :
                     section.sourceName.c_str());
-        if (!section.sourceId.empty() &&
-            ImGui::BeginPopupContextItem("##component_actions")) {
-            CopyNameMenuItem(section.sourceName);
-            view.componentMenu(section.kind,section.sourceId);
+        if (ImGui::BeginPopupContextItem("##component_actions")) {
+            if(!section.sourceId.empty()){
+                CopyNameMenuItem(section.sourceName);
+                view.componentMenu(section.kind,section.sourceId);
+                ImGui::Separator();
+            }
+            AlterEgo::UI::ExpansionActions(false,true,[&](bool value){sectionStorage->SetInt(sectionId,value?1:0);});
             ImGui::EndPopup();
         }
         if (expanded) {
@@ -439,6 +449,9 @@ static void RenderSavedVsLiveComparison(const AlterEgo::SavedBuild& saved,const 
         }
         ImGui::PopID();
     }
+    int paneExpansion=-1;
+    AlterEgo::UI::ExpansionWindowContext("##compare_sections_expansion",true,[&](bool open){paneExpansion=open?1:0;});
+    if(paneExpansion>=0)for(auto id:sectionIds)sectionStorage->SetInt(id,paneExpansion);
 
 }
 

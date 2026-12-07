@@ -22,7 +22,7 @@ namespace Skinventory {
         // Call once per frame to send deferred batch queries
         static void Tick();
 
-        // Set data directory for disk cache
+        // Set the canonical application data root (not a legacy cache folder)
         static void SetDataDirectory(const std::string& dir);
 
         // Set account name for multi-account native API v3 queries

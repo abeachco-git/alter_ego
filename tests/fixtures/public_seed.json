@@ -5270,7 +5270,7 @@
     "UPDATE public_additional_values SET field='mount' WHERE dataset='gliders' AND field='description'",
     "CREATE TABLE hidden_private(id INTEGER PRIMARY KEY)",
     "CREATE TRIGGER injected AFTER INSERT ON native_currencies BEGIN SELECT 1; END",
-    "INSERT INTO wiki_currency_failures VALUES('local',1)",
+    "CREATE TABLE wiki_currency_failures(currency TEXT PRIMARY KEY,failed_at INTEGER) STRICT; INSERT INTO wiki_currency_failures VALUES('local',1)",
     "INSERT INTO public_catalog_failures VALUES('public_item_discovery',1700000000000000,3,42)",
     "INSERT INTO public_reference_failures VALUES('items',42,1700000000000000)",
     "INSERT INTO reference_freshness VALUES('unknown_key',1700000000)",

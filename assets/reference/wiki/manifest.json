@@ -20,8 +20,40 @@
       "enabled": true,
       "source": "Widget:Event timer/data.json",
       "format": "JSON in MediaWiki wikitext, direct raw JSON fallback",
-      "runtime_interval_days": 30,
-      "runtime_enabled": true
+      "runtime_interval_days": 7,
+      "runtime_enabled": true,
+      "static_approaches": {
+        "observed_at": 1795620600,
+        "chatlinks": {
+          "Svanir Shaman Chief": "[&BMIDAAA=]",
+          "Megadestroyer": "[&BM0CAAA=]",
+          "Fire Elemental": "[&BEcAAAA=]",
+          "The Shatterer": "[&BE4DAAA=]",
+          "Great Jungle Wurm": "[&BEEFAAA=]",
+          "Shadow Behemoth": "[&BPcAAAA=]",
+          "Claw of Jormag": "[&BHoCAAA=]",
+          "Inquest Golem Mark II": "[&BNQCAAA=]",
+          "Tequatl the Sunless": "[&BNABAAA=]",
+          "Battle in Tarir": "[&BAIIAAA=]",
+          "King of the Jungle": "[&BPUHAAA=]",
+          "Dragon's Stand": "[&BBAIAAA=]",
+          "Path to Ascension": "[&BFMKAAA=]",
+          "Maws of Torment": "[&BKMKAAA=]",
+          "Forged with Fire": "[&BO0KAAA=]",
+          "Aetherblade Assault": "[&BGUNAAA=]",
+          "Kaineng Blackout": "[&BBkNAAA=]",
+          "Gang War of Echovald": "[&BMwMAAA=]",
+          "Battle for the Jade Sea": "[&BKIMAAA=]",
+          "Wizard's Tower": "[&BL4NAAA=]",
+          "Defense of Amnytas": "[&BDQOAAA=]",
+          "Of Mists and Monsters": "[&BCoPAAA=]",
+          "A Titanic Voyage": "[&BGEPAAA=]",
+          "Hammerhart Rumble!": "[&BJEPAAA=]",
+          "Secrets of the Weald": "[&BJ4PAAA=]",
+          "Shackles of the Ancients": "[&BPwPAAA=]",
+          "Depths of Cruelty": "[&BDYQAAA=]"
+        }
+      }
     },
     "skin_acquisition": {
       "enabled": false,
@@ -35,7 +67,22 @@
     },
     "weekly_raid_rotations": {
       "enabled": false,
-      "reason": "Validate source and anchor first"
+      "reason": "Validate source and anchor first",
+      "embedded": {
+        "anchor_utc": 1779093000,
+        "anchor_index": 1,
+        "call_offset": 1,
+        "wing_ids": [
+          9128,
+          9147,
+          9182,
+          9144,
+          9111,
+          9120,
+          9156,
+          9181
+        ]
+      }
     },
     "specialization_descriptions": {
       "enabled": false,
@@ -57,7 +104,12 @@
     "arena_new_items_skins_vault_days": 7,
     "arena_stable_definitions_days": 30,
     "wiki_skin_currency_on_demand_days": 30,
-    "wiki_event_timers_days": 30,
+    "wiki_event_timers_days": 7,
     "failed_reference_retry_hours": 24
+  },
+  "offline_baseline": {
+    "windows_run": 47586554729,
+    "artifact_id": 15960564071,
+    "normalized_state_sha256": "8535c707645597b6f0855dc29972d3a922ac2175e90449930c20771d47355b09"
   }
 }

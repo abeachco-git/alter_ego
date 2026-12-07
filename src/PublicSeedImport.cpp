@@ -117,6 +117,7 @@ bool ItemsV1(Database::Connection& db){
 void CheckContainer(Database::Connection& db){
     RequireSeed(db.Scalar("PRAGMA application_id")==Cache::kPublicApplicationId
         &&db.Scalar("PRAGMA user_version")>0,"Foreign seed identity");
+    RequireSeed(db.Scalar("SELECT count(*) FROM sqlite_schema WHERE lower(name) GLOB 'wiki_*'")==0,"Retired mixed public seed layout");
     auto journal=db.Prepare("PRAGMA journal_mode");
     RequireSeed(journal.Step()&&journal.Text(0)=="delete"&&!journal.Step(),"Seed must be standalone DELETE journal");
     // Unknown ordinary tables and indexes may be ignored. Executable schema
@@ -125,7 +126,9 @@ void CheckContainer(Database::Connection& db){
     RequireSeed(db.Scalar("SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type NOT IN ('table')")==0,"Unsupported seed table kind");
     db.Verify();
 }
-ItemImportReport ImportItems(Database::Connection& source,Database::Connection& destination,const SeedCancellation& cancel){
+bool LosesPresent(const Json& prior,const Json& incoming);
+
+ItemImportReport ImportItems(Database::Connection& source,Database::Connection& destination,const SeedCancellation& cancel,bool refresh){
     ItemImportReport report;
     if(!ItemsV1(source))return report;
     report.supported=true;
@@ -188,9 +191,13 @@ WHERE i.complete=1 ORDER BY i.id
             if(previous.Step()){
                 existing.insert(id);
                 if(previous.Integer(0)==1&&stamp>previous.Integer(1)&&row.at("type")==previous.Text(2)){
-                    if(!previous.IsNull(3)&&!row.contains("details"))retainPartial=true;
+                    if(!previous.IsNull(3)){
+                        if(!row.contains("details"))retainPartial=true;
+                        else if(refresh&&LosesPresent(Untrusted::Parse(previous.Text(3),Untrusted::PublicApi),row.at("details")))retainPartial=true;
+                    }
                     if(!previous.IsNull(4)){
                         const auto local=Untrusted::Parse(previous.Text(4),Untrusted::PublicApi);
+                        if(refresh&&LosesPresent(local,row))retainPartial=true;
                         for(const auto& [key,value]:local.items()){
                             (void)value;
                             if(!row.contains(key))retainPartial=true;
@@ -424,7 +431,7 @@ ItemImportReport ImportGroups(Database::Connection& source,Database::Connection&
     else Cache::WriteCatalogRows(dest,Cache::AchievementDataset::Groups,merged);
     return report;
 }
-ItemImportReport ImportAdditional(Database::Connection& source,Database::Connection& dest,const std::string& key,const SeedCancellation& cancel){
+ItemImportReport ImportAdditional(Database::Connection& source,Database::Connection& dest,const std::string& key,const SeedCancellation& cancel,bool refresh){
     ItemImportReport report;
     if(!DatasetV1(source,key.c_str())||!TablesV1(source,{"public_additional_snapshots","public_additional_definitions","public_additional_values"}))return report;
     report.supported=true;
@@ -453,8 +460,11 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
             auto old=local.recordStamps.find(def.id);
             if(old!=local.recordStamps.end()){
                 auto localRow=AdditionalCatalog::Decode(key,*prior.at(def.id));
-                if(old->second>=at||LosesPresent(localRow,row)){
+                const bool missing=(refresh||old->second<at)&&LosesPresent(localRow,row);
+                if(old->second>=at||missing){
                     ++report.retained;
+                    if(refresh&&missing)complete=false;
+                    if(refresh&&old->second>observed){complete=false;continue;}
                     // Retain richer/newer local evidence; still include the
                     // incoming identity in completeness evidence.
                     row=std::move(localRow);
@@ -704,7 +714,7 @@ ItemImportReport ImportProfessions(Database::Connection& source,Database::Connec
     }
     return report;
 }
-ItemImportReport ImportGeography(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel){
+ItemImportReport ImportGeography(Database::Connection& source,Database::Connection& dest,const SeedCancellation& cancel,bool refresh){
     ItemImportReport report;
     if(!DatasetV1(source,"geography")||!TablesV1(source,{"geography_scopes","geography_facts","geography_occurrences","geography_expected","geography_catalog"}))return report;
     report.supported=true;
@@ -719,6 +729,19 @@ ItemImportReport ImportGeography(Database::Connection& source,Database::Connecti
         catch(const std::runtime_error&){++report.rejected;continue;}
         catch(const Json::exception&){++report.rejected;continue;}
         const auto old=Geography::ReadState(dest,scope);
+        if(refresh&&old.observed&&evidence.projection.complete&&evidence.state.observed>old.observed){
+            const auto existing=Geography::Read(dest,scope);
+            std::map<std::string,const Geography::Fact*> fields;
+            for(const auto& entry:existing)fields.emplace(entry.key,&entry.fact);
+            for(const auto& entry:evidence.projection.entries){
+                const auto before=fields.find(entry.key);
+                if(before!=fields.end()&&Geography::LosesEvidence(*before->second,entry.fact)){
+                    evidence.projection.complete=evidence.state.complete=false;
+                    evidence.state.success=0;
+                    break;
+                }
+            }
+        }
         if(Geography::Store(dest,scope,evidence.projection,evidence.state.observed,&evidence)){
             if(old.observed)++report.updated;else ++report.inserted;
         }else ++report.retained;
@@ -741,7 +764,7 @@ ItemImportReport ImportGeography(Database::Connection& source,Database::Connecti
 }
 
 ImportReport ImportSession(Database::Connection& destination,const std::filesystem::path& stagedSource,
-    const SeedCancellation& cancel,bool itemsOnly,ImportTimings* timings=nullptr){
+    const SeedCancellation& cancel,bool itemsOnly,ImportTimings* timings=nullptr,bool refresh=false){
     const auto sourceStarted=ImportTimings::Clock::now();
     cancel.Checkpoint();
     RequireSeed(RegularSeedFile(stagedSource,MaxSeedDatabaseBytes),"Invalid seed file");
@@ -769,7 +792,7 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         catch(const std::logic_error&){destination.Exec("ROLLBACK TO seed_dataset; RELEASE seed_dataset");report[key].failed=true;}
         if(timings)timings->Record("dataset:"+key,started);
     };
-    run("item_details",[&]{return ImportItems(source,destination,cancel);});
+    run("item_details",[&]{return ImportItems(source,destination,cancel,refresh);});
     if(!itemsOnly){
         auto reference=[&](D d,const char* key,const char* table,std::initializer_list<const char*> tables,
                 std::initializer_list<std::pair<const char*,size_t>> children){
@@ -789,8 +812,8 @@ ImportReport ImportSession(Database::Connection& destination,const std::filesyst
         run("achievement_groups",[&]{return ImportGroups(source,destination,cancel);});
         run("skins",[&]{return ImportSkins(source,destination,cancel);});
         run("professions",[&]{return ImportProfessions(source,destination,cancel);});
-        run("geography",[&]{return ImportGeography(source,destination,cancel);});
-        for(const auto* key:AdditionalCatalog::Datasets)run(key,[&]{return ImportAdditional(source,destination,key,cancel);});
+        run("geography",[&]{return ImportGeography(source,destination,cancel,refresh);});
+        for(const auto* key:AdditionalCatalog::Datasets)run(key,[&]{return ImportAdditional(source,destination,key,cancel,refresh);});
     }
     if(timings)timings->Record("merge",mergeStarted);
     const auto verificationStarted=ImportTimings::Clock::now();
@@ -854,6 +877,9 @@ std::string DescribeImport(const ImportReport& report){
 }
 ImportReport ImportCompatibleSeed(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel,ImportTimings* timings){
     return ImportSession(destination,stagedSource,cancel,false,timings);
+}
+ImportReport ImportSeedRefreshObservations(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
+    return ImportSession(destination,stagedSource,cancel,false,nullptr,true);
 }
 ItemImportReport ImportItemDetails(Database::Connection& destination,const std::filesystem::path& stagedSource,const SeedCancellation& cancel){
     return ImportSession(destination,stagedSource,cancel,true).at("item_details");

@@ -1,0 +1,46 @@
+#pragma once
+// Selected-entity runtime adapter. The existing background group, reference
+// scope registry, connection owners and status controls remain authoritative.
+#include "AcquisitionGraph.h"
+#include "ShoppingAcquisitionCore.h"
+#include <unordered_map>
+#include "RefreshStatusCore.h"
+namespace AlterEgo::NativeAccounts::InventorySource {struct ReadModel;}
+namespace AlterEgo::Acquisition {
+struct Inspection {
+    bool selected=false,busy=false,queued=false,canRefresh=false,partial=false;
+    RefreshStatus::Aggregate coverage;
+    RefreshStatus::DisplayRows freshness,activity;
+};
+void BeginFrame();
+void EndFrame();
+void Reset(); // after workers are joined
+void Panel(Surface surface,const Target& target,const std::string& account,bool showHeading=true);
+void ManualRefresh(Surface surface);
+struct VendorOffer {uint32_t item=0;MethodEvidence method;};
+struct ShoppingReference {
+    std::map<uint32_t,std::vector<VendorOffer>> bySkin;
+    uint64_t generation=0;
+    size_t offerCount=0;
+    bool unavailable=false,truncated=false;
+};
+// Local-only cached reference projection: asynchronous on actual visits and
+// manual refresh, independent of search/filter and ordinary row rendering.
+std::shared_ptr<const ShoppingReference> ShoppingOffers(uint64_t visit);
+using SkinCandidateMap=std::unordered_map<uint32_t,std::vector<uint32_t>>;
+const SkinCandidateMap& SkinStockCandidates();
+AcquisitionStock SkinStock(uint32_t skin,const std::string& account,const SkinCandidateMap& candidates);
+// One coherent account read model and per-resource evidence memo per
+// Shopping rebuild. The selected detail uses the same ResourceProgress.
+class PurchaseEvaluation {
+    std::string account_;
+    std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> view_;
+    std::map<ScopeIdentity,StockProgress> resources_;
+public:
+    explicit PurchaseEvaluation(std::string account);
+    AcquisitionStock Stock(uint32_t skin,const SkinCandidateMap& candidates)const;
+    PurchaseOffer Evaluate(const MethodEvidence&,uint32_t,PurchaseSource,bool fresh);
+};
+void RenderPurchaseDetails(const PurchaseOffer&);
+Inspection Inspect(Surface surface,bool details=false);
+}

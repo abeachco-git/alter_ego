@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <map>
 #include "WikiFreshness.h"
+#include "RefreshEngine.h"
 #include "WikiArtworkCore.h"
 
 #include <mutex>
@@ -58,6 +59,7 @@ namespace Skinventory {
 
         // Is an image currently being fetched?
         static bool IsLoading(uint32_t skinId);
+        static int64_t ManualRetryRemaining(uint32_t skinId);
         static std::string ImageStatus(uint32_t skinId);
         struct PreviewLinks {std::string imageUrl,wikiUrl,localPath;};
         static PreviewLinks GetPreviewLinks(uint32_t skinId,const std::string& skinName);
@@ -68,15 +70,18 @@ namespace Skinventory {
     private:
         static void DownloadWorker();
         static void LocalWorker();
-        static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(const std::string& skinName,const std::string& weightClass);
-        static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle);
+        static std::optional<AlterEgo::WikiArtwork::Source> DiscoverPreview(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
+        static WikiSkinData ScrapeAcquisitionFromPage(const std::string& pageTitle,bool& attempted);
         static std::string GetCacheFilePath(uint32_t skinId,const std::string& revision={});
         static std::string TextureId(uint32_t skinId,const std::string& revision);
         static bool LoadFromDisk(uint32_t skinId,const std::string& revision,const std::string& path);
         static void RequestMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
-        static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass);
+        static void RefreshMetadata(uint32_t skinId,const std::string& skinName,const std::string& weightClass,
+                                    const std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim>& claim);
         static void LoadWikiDataCache();
         static void LoadFailedCache();
+        // Caller holds s_mutex.
+        static int64_t ManualRetryRemainingLocked(uint32_t skinId,std::chrono::steady_clock::time_point now);
         static void RecordFailure(uint32_t skinId,bool confirmedMissing,const std::string& reason);
         static std::vector<std::string> QualifyCurrencyIcons(const std::vector<std::string>& keys);
         static void FetchCurrencyIcons(const std::vector<std::string>& keys);
@@ -92,6 +97,7 @@ namespace Skinventory {
             bool manual=false;
             bool localCheck=false;
             bool missingLocal=false;
+            std::shared_ptr<AlterEgo::RefreshEngine::ScopeClaim> metadataClaim{};
         };
 
         static std::unordered_map<uint32_t, Texture_t*> s_imageCache;
@@ -103,9 +109,9 @@ namespace Skinventory {
         static std::unordered_map<uint32_t,std::string> s_textureRevision;
         static std::unordered_map<uint32_t, WikiSkinData> s_wikiDataCache;
         static std::map<uint32_t,AlterEgo::WikiFreshness::Stamp> s_metadataFreshness;
-        static std::unordered_set<uint32_t> s_metadataPending;
         static std::unordered_map<uint32_t, bool> s_loading;
         static std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> s_failed;
+        static std::unordered_map<uint32_t,std::chrono::steady_clock::time_point> s_manualAttempts;
         static std::unordered_map<uint32_t, int64_t> s_failedPersistent; // skin_id -> unix_timestamp
         static std::unordered_map<std::string, int64_t> s_currencyFailedPersistent; // currency key -> unix_timestamp
         static std::unordered_map<uint32_t,std::string> s_imageErrors;

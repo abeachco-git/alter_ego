@@ -2,6 +2,8 @@
 // Standalone generator orchestration. Uses the runtime's native catalog
 // acquisition, projection and persistence primitives. No player databases.
 #include "../src/PublicSeedBootstrap.h"
+#include "seed_candidate_stage.h"
+#include "seed_difference_report.h"
 #include <fstream>
 #include <iostream>
 namespace AlterEgo::PublicSeed {
@@ -15,14 +17,16 @@ class SeedBuilder {
     bool geographyFinished_=false;
     std::set<std::string> geographySeen_;
     Sha256 observations_;
+    SeedCancellation cancel_;
     size_t count_=0;
     uintmax_t bytes_=0;
 public:
-    explicit SeedBuilder(const fs::path& path):db_(path.u8string(),Database::Connection::OpenMode::Create),
-        items_(db_),catalogs_(db_),references_(db_,catalogs_.LegendSkills()){
+    explicit SeedBuilder(const fs::path& path,const SeedCancellation& cancel={}):db_(path.u8string(),Database::Connection::OpenMode::Create),
+        items_(db_),catalogs_(db_),references_(db_,catalogs_.LegendSkills()),cancel_(cancel){
         Database::Migrate(db_,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
     }
     void Store(const Json& row){
+        cancel_.Checkpoint();
         const auto kind=row.at("kind").get<std::string>();
         try{
             if(++count_>MaxItems*8+24)throw std::runtime_error("Too many observations");
@@ -55,6 +59,7 @@ public:
         }
     }
     Json Finish(){
+        cancel_.Checkpoint();
         if(!items_.Finished()||!catalogs_.Finished()||!references_.Finished()||groups_.is_null())
             throw std::runtime_error("Incomplete observation stream");
         if(!geographySeen_.empty()&&!geographyFinished_)throw std::runtime_error("Missing geography coverage");
@@ -204,21 +209,6 @@ inline void ReportCoverage(std::ostream& out,const Json& coverage){
     if(excluded)out<<", "<<excluded<<" excluded";
     out<<"\n";
 }
-template<class Produce>
-void StageSeedOutput(const fs::path& output,Produce produce){
-    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
-    const auto parent=fs::absolute(output).parent_path();
-    fs::path stage;
-    for(unsigned i=0;i<100;++i){
-        const auto attempt=parent/(".public-seed-"+std::to_string(Cache::ReferenceSnapshotTime())+"-"+std::to_string(i));
-        if(fs::create_directory(attempt)){stage=attempt;break;}
-    }
-    RequireSeed(!stage.empty(),"Cannot create private seed stage");
-    struct Cleanup{fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}} cleanup{stage};
-    produce(stage);
-    RequireSeed(!fs::exists(output)&&!fs::is_symlink(output),"Destination already exists");
-    fs::rename(stage,output);
-}
 inline void ReportSeedStorage(const fs::path& file){
     Database::Connection db(file.u8string(),Database::Connection::OpenMode::ReadOnly);
     std::cerr<<"SQLite page bytes: "<<db.Scalar("PRAGMA page_count")*db.Scalar("PRAGMA page_size")<<"\n";
@@ -230,60 +220,83 @@ inline void ReportSeedStorage(const fs::path& file){
     else std::cerr<<"SQLite dbstat unavailable in this build\n";
 }
 inline void WriteVerifiedSeedManifest(const fs::path& stage,Json m){
-    const auto db=stage/"public.db",manifest=stage/"manifest.json";
-    RequireSeed(RegularSeedFile(db,MaxSeedDatabaseBytes),"Invalid standalone seed size");
-    RequireStandaloneSeedFile(db);
-    const auto bytes=fs::file_size(db);
-    m["sha256"]=DigestFile(db,bytes,MaxSeedDatabaseBytes);m["bytes"]=bytes;
-    {std::ofstream out(manifest,std::ios::binary);out<<m.dump(2)<<"\n";out.close();RequireSeed(bool(out),"Cannot write manifest");}
+    const auto db=stage/Storage::Rev1::ArenaNet.filename,manifest=stage/"manifest.json";
+    WriteCandidateManifest(stage,Storage::Rev1::ArenaNet,m);
     VerifyCandidateFile(db,manifest);
     VerifyStandaloneCandidate(db);
     ReportCoverage(std::cerr,m.at("coverage"));
-    std::cerr<<"Verified candidate SHA-256: "<<m.at("sha256")<<"\nVerified standalone bytes: "<<bytes<<"\n";
+    std::cerr<<"Verified candidate SHA-256: "<<m.at("sha256")<<"\nVerified standalone bytes: "<<m.at("bytes")<<"\n";
     ReportSeedStorage(db);
 }
 template<class Generate>
-void BuildCandidate(const fs::path& output,Generate generate){
-    StageSeedOutput(output,[&](const fs::path& stage){
-        const auto db=stage/"public.db";
+void BuildCandidate(const fs::path& output,Generate generate,const SeedCancellation& cancel={}){
+    StageSeedOutputIfChanged(output,[&](const fs::path& stage){
+        const auto db=stage/Storage::Rev1::ArenaNet.filename;
         Json evidence;
-        {SeedBuilder sink(db);generate(sink);evidence=sink.Finish();}
+        {SeedBuilder sink(db,cancel);generate(sink);evidence=sink.Finish();}
         {Database::Connection compact(db.u8string(),Database::Connection::OpenMode::Existing);compact.Exec("VACUUM");}
         WriteVerifiedSeedManifest(stage,{{"format",1},{"scope",FullSeedScope},{"release_eligible",false},
             {"source","https://api.guildwars2.com"},{"language","en"},
             {"observations_sha256",evidence.at("observations_sha256")},{"coverage",evidence.at("coverage")},
             {"profession_schema",ProfessionMetadata::Schema}});
-    });
+        return true;
+    },cancel);
+}
+
+inline void TrimAdditionalCatalogs(const fs::path& file){
+    Database::Connection slim(file.u8string(),Database::Connection::OpenMode::Existing);
+    {Database::Transaction tx(slim);slim.Exec("DELETE FROM public_additional_snapshots; "
+        "DELETE FROM reference_metadata_snapshots WHERE dataset GLOB 'seed_additional_coverage:*'");tx.Commit();}
+    slim.Exec("VACUUM");slim.Verify();
 }
 // Only a verified, freshly generated full candidate is used here. Keep the
 // exact same schema and all base records; cascading deletion removes only
 // the 20 currently inactive additional datasets. No second API scan.
 inline void DeriveStandardSeed(const fs::path& full,const fs::path& output){
     StageSeedOutput(output,[&](const fs::path& stage){
-        const auto source=full/"public.db",sourceManifest=full/"manifest.json",db=stage/"public.db";
+        const auto filename=Storage::Rev1::ArenaNet.filename;
+        const auto source=full/filename,sourceManifest=full/"manifest.json",db=stage/filename;
         VerifyCandidateFile(source,sourceManifest);
-        std::ifstream in(sourceManifest,std::ios::binary);
-        const std::string body((std::istreambuf_iterator<char>(in)),{});
-        auto m=Untrusted::Parse(body,{MaxSeedManifestBytes,6000000,4096,24});
+        auto m=ReadCandidateManifest(sourceManifest);
         RequireSeed(m.at("scope")==FullSeedScope,"Standard seed requires a full-profile candidate");
         fs::copy_file(source,db);
-        {
-            Database::Connection slim(db.u8string(),Database::Connection::OpenMode::Existing);
-            {Database::Transaction tx(slim);slim.Exec("DELETE FROM public_additional_snapshots");tx.Commit();}
-            slim.Exec("VACUUM");slim.Verify();
-        }
+        TrimAdditionalCatalogs(db);
         m["scope"]=StandardSeedScope;
         for(const auto* key:AdditionalCatalog::Datasets)m["coverage"][key]={{"excluded",true}};
         WriteVerifiedSeedManifest(stage,std::move(m));
     });
 }
+// Attach profile digests only after both native verifiers have passed.
+inline void RecordArenaNetReportProfiles(SeedDifferenceReport& report,const fs::path& pair){
+    const auto full=ReadCandidateManifest(pair/"full"/"manifest.json");
+    const auto standard=ReadCandidateManifest(pair/"standard"/"manifest.json");
+    report.data["candidate_sha256"]=full.at("sha256");
+    report.data["profiles"]={{"full",full.at("sha256")},{"standard",standard.at("sha256")}};
+    report.data["standard_excluded"]=AdditionalCatalog::Datasets;
+}
 template<class Generate>
 void BuildSeedPair(const fs::path& output,Generate generate){
-    StageSeedOutput(output,[&](const fs::path& stage){
-        BuildCandidate(stage/"full",generate);
-        DeriveStandardSeed(stage/"full",stage/"standard");
-        std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/"public.db")
-            <<", standard "<<fs::file_size(stage/"standard"/"public.db")<<"\n";
+    SeedDifferenceReport report(Storage::Rev1::ArenaNet);
+    try{
+        StageSeedOutput(output,[&](const fs::path& stage){
+            BuildCandidate(stage/"full",generate);
+            DeriveStandardSeed(stage/"full",stage/"standard");
+            const auto filename=Storage::Rev1::ArenaNet.filename;
+            std::cerr<<"Seed size comparison (compacted SQLite bytes): full "<<fs::file_size(stage/"full"/filename)
+                <<", standard "<<fs::file_size(stage/"standard"/filename)<<"\n";
+        });
+    }catch(...){
+        report.Failed("initial_generation");
+        WriteSeedDifferenceReport(output,report);
+        throw;
+    }
+    TrySeedReport(report,[&]{
+        const auto full=ReadCandidateManifest(output/"full"/"manifest.json");
+        report.Coverage(SummarizeArenaNetSourceCoverage(full.at("coverage")));
+        report.data["observations_sha256"]=full.at("observations_sha256");
+        RecordArenaNetReportProfiles(report,output);
     });
+    report.data["outcome"]="candidate";
+    WriteSeedDifferenceReport(output,report);
 }
 }

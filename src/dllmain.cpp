@@ -66,7 +66,10 @@
 #include "CommercePriceCore.h"
 #include "PublicCatalog.h"
 #include "PublicSeedRuntime.h"
+#include "WikiSeedStartup.h"
 #include "WikiEventRuntime.h"
+#include "WikiConsumerRuntime.h"
+#include "AcquisitionRuntime.h"
 #include "SkinSearchCore.h"
 #include "SkinFilters.h"
 #include "SkinventoryView.h"
@@ -1250,6 +1253,9 @@ bool SaveSession() {
     j["skin_show_owned"] = g_SkinView.showOwned;
     j["skin_show_unowned"] = g_SkinView.showUnowned;
     j["skin_view_mode"] = g_SkinView.viewMode;
+    // Retain as a bounded session extension so older builds can still read
+    // the session; no storage-schema or typed registry revision is needed.
+    j["skin_expanded_groups"] = g_SkinView.expandedGroups;
 
     return SavePreferenceFile(path,j);
 }
@@ -1328,7 +1334,13 @@ static void LoadSession() {
         if (j.contains("skin_selected_id")) g_SkinView.selectedId = j["skin_selected_id"].get<uint32_t>();
         if (j.contains("skin_show_owned")) g_SkinView.showOwned = j["skin_show_owned"].get<bool>();
         if (j.contains("skin_show_unowned")) g_SkinView.showUnowned = j["skin_show_unowned"].get<bool>();
-        if (j.contains("skin_view_mode")) g_SkinView.viewMode = j["skin_view_mode"].get<int>();
+        if (j.contains("skin_view_mode")) g_SkinView.viewMode = Skinventory::Browser::NormalizeMode(j["skin_view_mode"].get<int>());
+        if(j.contains("skin_expanded_groups")&&j["skin_expanded_groups"].is_array()&&j["skin_expanded_groups"].size()<=4096){
+            try{
+                const auto keys=j["skin_expanded_groups"].get<std::set<std::string>>();
+                for(const auto& key:keys)if(!key.empty()&&key.size()<=1024)g_SkinView.expandedGroups.insert(key);
+            }catch(...){}
+        }
     } catch (...) {}
 }
 
@@ -2739,6 +2751,11 @@ void AddonLoad(AddonAPI_t* aApi) {
     if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
+    AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded());
+    const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
+    if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
+    if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");
     ImGui::SetCurrentContext((ImGuiContext*)APIDefs->ImguiContext);
@@ -2760,6 +2777,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     AlterEgo::GW2API::LoadReferenceCaches();
     AlterEgo::PublicCatalog::Load(AlterEgo::GW2API::GetDataDirectory());
     AlterEgo::WikiEvents::Load(AlterEgo::GW2API::GetDataDirectory());
+    AlterEgo::WikiConsumers::Load(AlterEgo::GW2API::GetDataDirectory());
     if(!AlterEgo::PublicCatalog::Get()->upgrades)SeedItemNameCache();
     AlterEgo::GW2API::RepairPendingLibraryNames();
     LoadCharacterActivity();
@@ -2809,13 +2827,13 @@ void AddonLoad(AddonAPI_t* aApi) {
     // Initialize Skinventory subsystems
     {
         std::string dataDir = AlterEgo::GW2API::GetDataDirectory();
-        std::string skinDataDir = dataDir + "\\Skinventory";
-        try { std::filesystem::create_directories(skinDataDir); } catch (...) {}
+        AlterEgo::Storage::RemoveEmptyMaintenanceDirectory(
+            std::filesystem::u8path(dataDir),"Skinventory");
         std::string wikiCacheDir = AlterEgo::Storage::Paths(dataDir).WikiImages().u8string();
 
-        Skinventory::SkinCache::SetDataDirectory(skinDataDir);
-        Skinventory::Commerce::SetDataDirectory(skinDataDir);
-        Skinventory::OwnedSkins::SetDataDirectory(skinDataDir);
+        Skinventory::SkinCache::SetDataDirectory(dataDir);
+        Skinventory::Commerce::SetDataDirectory(dataDir);
+        Skinventory::OwnedSkins::SetDataDirectory(dataDir);
         Skinventory::OwnedSkins::Initialize(APIDefs);
         Skinventory::WikiImage::Initialize(APIDefs, wikiCacheDir);
 
@@ -2930,6 +2948,7 @@ void AddonUnload() {
 
     // All one-shot jobs must finish before their state/API is destroyed.
     AlterEgo::Background::Workers().JoinAll();
+    AlterEgo::Acquisition::Reset();
     // Dedicated artwork workers also finish before shared cache/state reset.
     Skinventory::WikiImage::Shutdown();
     AlterEgo::IconManager::Shutdown();
@@ -2967,6 +2986,8 @@ void AddonUnload() {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry checkpoint incomplete; committed database/WAL retained.");
     if(!AlterEgo::Cache::PublicCacheOwner().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public checkpoint incomplete; committed cache/WAL retained.");
+    if(!AlterEgo::Cache::WikiCacheOwner().Close()&&APIDefs)
+        APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki checkpoint incomplete; committed cache/WAL retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Close()&&APIDefs)
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account checkpoint incomplete; committed cache/WAL retained.");
     if(!AlterEgo::NativeLibrary::RuntimeStore().Close()&&APIDefs)
@@ -3664,6 +3685,7 @@ static void RenderSkinventoryStatusRow() {
     const bool priceMissing=shop?(g_SkinView.shopNeedsPrices||g_SkinView.shopMissingPrices>0):(price.coverage==Skinventory::SkinQuoteCoverage::Missing);
     const bool priceStale=shop?g_SkinView.shopStalePrices>0:price.coverage==Skinventory::SkinQuoteCoverage::Stale;
     const auto priceMsg=shop?Commerce::GetPriceFetchStatus():std::string{};
+    const auto acquisition=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins);
     const char* label=nullptr;
     if(catalogBusy){state=AlterEgo::RefreshUI::State::Working;label="Loading skins";}
     else if(catalogMissing){state=AlterEgo::RefreshUI::State::Error;label="Catalog missing";}
@@ -3674,6 +3696,10 @@ static void RenderSkinventoryStatusRow() {
     else if(priceBusy){state=AlterEgo::RefreshUI::State::Working;label="Fetching prices";}
     else if(priceMissing||price.retry_at>static_cast<int64_t>(std::time(nullptr))||(shop&&priceMsg.find("Some prices could not be retrieved")==0)){
         state=AlterEgo::RefreshUI::State::Error;label="Prices incomplete";
+    }
+    if(acquisition.busy||acquisition.queued){
+        state=AlterEgo::RefreshUI::State::Working;
+        if(!catalogBusy&&!mapBusy&&!querying&&!priceBusy)label=acquisition.busy?"Refreshing acquisition":"Acquisition queued";
     }
     const auto detailProvider=[&]() -> std::string {
         using State=AlterEgo::RefreshUI::State;
@@ -3698,25 +3724,30 @@ static void RenderSkinventoryStatusRow() {
         else if(selected)rows.push_back({"Selected skin price",priceMissing?"Unavailable":priceStale?"Refresh due":
             price.coverage==Skinventory::SkinQuoteCoverage::NoMapping?"Not applicable":price.price?R::Age(price.price->fetched_at_unix,skinNow):"Available",
             priceMissing||priceStale?R::Tone::Warning:R::Tone::Normal});
+        const auto detail=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins,true);
+        rows.insert(rows.end(),detail.freshness.begin(),detail.freshness.end());
         return rows;
     };
     const char* freshnessLabel=(catalog!=CacheStatus::Ready&&catalog!=CacheStatus::Updating)||ownershipMissing||
         ((shop||selected)&&(map.state!=ItemMapState::Ready||priceMissing))?"Incomplete data":
-        priceStale||ownershipDue?"Refresh due":"Data available";
+        priceStale||ownershipDue||(acquisition.coverage.confirmed>acquisition.coverage.current)?"Refresh due":"Data available";
     const auto activityProvider=[&]{
         namespace R=AlterEgo::RefreshStatus;
         using P=AlterEgo::AutoRefreshPolicy::Dataset;
         R::DisplayRows rows{{"Automatic ownership",AlterEgo::AutoRefreshPolicy::Enabled(P::SkinOwnership)?"Enabled":"Off"}};
         if(shop||selected)rows.push_back({"Automatic prices",AlterEgo::AutoRefreshPolicy::Enabled(P::TradingPrices)?"Enabled":"Off"});
         if(price.retry_at>skinNow)rows.push_back({"Price retry",R::Duration(price.retry_at-skinNow),R::Tone::Warning});
+        const auto detail=AlterEgo::Acquisition::Inspect(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins,true);
+        rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());
         return rows;
     };
     const bool priceAction=map.state==ItemMapState::Ready&&!priceBusy&&(shop||(selected&&price.mapped));
     canRefresh=Skinventory::OwnedSkins::IsAccountAvailable()&&!querying;
-    const bool disabled=!(catalogMissing||mapMissing||canRefresh||priceAction);
+    const bool disabled=!(catalogMissing||mapMissing||canRefresh||priceAction||acquisition.canRefresh);
     if(AlterEgo::RefreshUI::Row("skinventory", ownershipStamp,
              "Skin ownership",state,{},disabled,nullptr,label,false,0,
              nullptr,nullptr,nullptr,false,nullptr,nullptr,AlterEgo::RefreshUI::LazyDetail::From(detailProvider),AlterEgo::RefreshUI::LazyRows::From(freshnessProvider),freshnessLabel,AlterEgo::RefreshUI::LazyRows::From(activityProvider))){
+        AlterEgo::Acquisition::ManualRefresh(shop?AlterEgo::Acquisition::Surface::Shopping:AlterEgo::Acquisition::Surface::Skins);
         if(catalogMissing)Skinventory::SkinCache::UpdateCacheAsync(true);
         if(mapMissing)Commerce::BuildItemMapAsync(true);
         if(canRefresh){s_refreshPending=true;s_refreshStartingGeneration=Skinventory::OwnedSkins::GetGeneration();Skinventory::OwnedSkins::RequestOwnedSkinsViaApi();}
@@ -3934,7 +3965,7 @@ static NavigationSnapshot CaptureNavigation() {
                 s.first=g_SkinView.showOwned;s.other=g_SkinView.showUnowned;s.view=g_SkinView.viewMode;
             }else{
                 s.search=g_SkinView.shopQuery;s.skins=g_SkinView.shopFilters;
-                s.category=g_SkinView.shopSource;s.sort=g_SkinView.shopMaxGold;
+                s.category=g_SkinView.shopSource;s.sort=g_SkinView.shopMaxGold;s.purchases=g_SkinView.shopPurchases;
             }
             break;
         case 4:s.id=g_AchView.selectedGroupId;s.record=g_AchView.selectedCatId;s.achievement=g_NavAchievementId;
@@ -3977,14 +4008,14 @@ static void RestoreNavigation(const NavigationSnapshot& s){
 
         case 2:g_SkinView.selectedId=s.record;
             if(s.sub==0){
-                g_SkinView.browserFilters=s.skins;g_SkinView.showOwned=s.first;g_SkinView.showUnowned=s.other;g_SkinView.viewMode=s.view;
+                g_SkinView.browserFilters=s.skins;g_SkinView.showOwned=s.first;g_SkinView.showUnowned=s.other;g_SkinView.viewMode=Skinventory::Browser::NormalizeMode(s.view);
                 snprintf(g_SkinView.search,sizeof(g_SkinView.search),"%s",s.search.c_str());
             }else{
                 g_SkinView.shopQuery=s.search;g_SkinView.shopFilters=s.skins;
-                g_SkinView.shopSource=s.category;g_SkinView.shopMaxGold=s.sort;
+                g_SkinView.shopSource=s.category;g_SkinView.shopMaxGold=s.sort;g_SkinView.shopPurchases=s.purchases;
                 g_SkinView.shopFilterDirty=true;
             }
-            g_SkinView.scrollToSkin=false;break;
+            g_SkinView.scrollToSkin=s.sub==0&&s.record!=0;break;
         case 4:{
             const bool changed=g_AchView.selectedCatId!=s.record;
             g_AchView.selectedCatId=s.record;g_AchView.selectedGroupId=s.id;g_NavAchievementId=s.achievement;
@@ -4522,14 +4553,20 @@ void AddonRender() {
         bool entered=false;
         void Observe(int p){
             page=p;entered=visit.Observe(p);
+            AlterEgo::WikiConsumers::SetDemand(p);
             if(entered&&(p==3||p==6))ResetCompletionMeasurements();
         }
         ~MainPageFrame(){
             if(!g_WindowVisible||page!=StatisticsPage)g_StatisticsPage.Reset();
             if(!g_WindowVisible||(page!=3&&page!=6))ResetCompletionMeasurements();
+            AlterEgo::WikiConsumers::SetDemand(g_WindowVisible?page:-1);
             visit.EndFrame(g_WindowVisible);
         }
     } pageFrame{mainPageVisit};
+    struct AcquisitionFrame {
+        AcquisitionFrame(){AlterEgo::Acquisition::BeginFrame();}
+        ~AcquisitionFrame(){AlterEgo::Acquisition::EndFrame();}
+    } acquisitionFrame;
     g_AchBrowserRendered=false;
     struct AchievementDemandFrameEnd{
         ~AchievementDemandFrameEnd(){

@@ -3147,7 +3147,13 @@ void RenderComponentLibrary() {
     const auto& groups=prepared.groups;
     const auto count=prepared.count;
     bool selectedMatches=prepared.visibleIds.count({session.ComponentSelectedKind,session.ComponentSelectedId})!=0;
+    const auto setAllGroups=[&](bool open){
+        bool changed=false;
+        for(const auto& g:groups)changed=AlterEgo::GroupBrowse::SetExpanded(Browse().collapsedKinds,g.kind,true,open)||changed;
+        if(changed)SaveSession();
+    };
     ImGui::TextDisabled("%zu matching component%s",count,count==1?"":"s");
+    UI::ExpansionItemContext("##component_count_expansion",true,!searching,setAllGroups);
     UI::BeginAnchoredListResults();
     bool first=true;
     const auto revealId=session.ComponentRevealId;
@@ -3163,7 +3169,13 @@ void RenderComponentLibrary() {
         // hit target only over that heading, leaving the chevron alone.
         const auto heading=CompletionTheme::BeginHeadingTarget("##category_actions");
         toggle=ImGui::IsItemClicked(ImGuiMouseButton_Left)||toggle;
-        if(ImGui::BeginPopupContextItem("##category_menu")){ComponentCreationMenu(kind);ImGui::EndPopup();}
+        if(ImGui::BeginPopupContextItem("##category_menu")){
+            ComponentCreationMenu(kind);ImGui::Separator();
+            UI::ExpansionActions(false,!searching,[&](bool open){
+                if(AlterEgo::GroupBrowse::SetExpanded(Browse().collapsedKinds,kind,true,open))SaveSession();
+            });
+            ImGui::EndPopup();
+        }
         CompletionTheme::EndHeadingTarget(heading);
         if(toggle&&AlterEgo::GroupBrowse::Toggle(Browse().collapsedKinds,kind,searching))SaveSession();
         if(expanded)for(const auto& entry:g.items){
@@ -3184,7 +3196,8 @@ void RenderComponentLibrary() {
     }
     if(session.ComponentRevealId==revealId)session.ComponentRevealId.clear();
     if(ImGui::BeginPopupContextWindow("##component_empty_actions",ImGuiPopupFlags_MouseButtonRight|ImGuiPopupFlags_NoOpenOverItems)){
-        ComponentCreationMenu();ImGui::EndPopup();
+        ComponentCreationMenu();ImGui::Separator();
+        UI::ExpansionActions(true,!searching,setAllGroups);ImGui::EndPopup();
     }
     ImGui::EndChild(); // results
     ImGui::EndChild(); // anchored pane

@@ -1,5 +1,6 @@
 #include "PublicSeedRuntime.h"
 #include "PublicSeedStage.h"
+#include "WikiSeedStartup.h"
 #include "SettingsStore.h"
 #include "BackgroundWorkers.h"
 #include "HttpSafety.h"
@@ -31,9 +32,16 @@ bool Begin(const std::string& root,const char* message){
     state={true,message,state.pending};
     (void)root;return true;
 }
+bool Pending(const fs::path& root){
+    return Stage::HasPending(root)||Stage::HasPending(root,Stage::WikiPolicy);
+}
+std::string DownloadUrl(bool full,bool wiki){
+    const std::string prefix="https://github.com/abeachco-git/alter_ego/releases/download/";
+    if(wiki)return prefix+"wiki-reference-v1/wiki-reference.zip";
+    return prefix+"public-seed-v1/public-seed-"+(full?"full":"standard")+".zip";
+}
 bool AssetUrl(const std::string& url){
-    const std::string prefix="https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/";
-    if(url==prefix+"public-seed-standard.zip"||url==prefix+"public-seed-full.zip")return true;
+    if(url==DownloadUrl(false,false)||url==DownloadUrl(true,false)||url==DownloadUrl(false,true))return true;
     if(url.size()>16384)return false;
     for(unsigned char c:url)if(c<=32||c==127||c=='\\')return false;
     return url.rfind("https://release-assets.githubusercontent.com/",0)==0||
@@ -44,11 +52,11 @@ int Code(HINTERNET request){
     if(!HttpQueryInfoA(request,HTTP_QUERY_STATUS_CODE|HTTP_QUERY_FLAG_NUMBER,&code,&size,nullptr))return 0;
     return static_cast<int>(code);
 }
-void GetArchive(bool full,const fs::path& path,const SeedCancellation& cancel){
+void GetArchive(bool full,bool wiki,const fs::path& path,const SeedCancellation& cancel){
     using namespace HttpSafety;
     const auto deadline=BeginRequest();
     auto ready=[&](){cancel.Checkpoint();RequireSeed(Ready(deadline),"Seed download timed out");};
-    std::string url=std::string("https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-")+(full?"full":"standard")+".zip";
+    std::string url=DownloadUrl(full,wiki);
     Handle session(InternetOpenA("AlterEgo/PublicSeed",INTERNET_OPEN_TYPE_PRECONFIG,nullptr,nullptr,0));
     RequireSeed(bool(session),"Cannot open seed download session");
     Configure(session);
@@ -87,8 +95,10 @@ void GetArchive(bool full,const fs::path& path,const SeedCancellation& cancel){
     }
     throw std::runtime_error("Too many seed download redirects");
 }
-void Acquire(const fs::path& root,bool full,const SeedCancellation& cancel){
+void Acquire(const fs::path& root,bool full,const SeedCancellation& cancel,bool wiki=false){
     const auto base=Stage::Root(root);
+    Stage::PruneOnExit prune{base};
+    Stage::Ensure(base);
     Storage::CheckMaintenancePath(base,"public-seed/download.tmp");
     const auto tmp=base/"public-seed"/"download.tmp";
     // Only the exclusive seed operation may own this path; a previous
@@ -98,10 +108,11 @@ void Acquire(const fs::path& root,bool full,const SeedCancellation& cancel){
         fs::remove(tmp);
     }
     struct Cleanup{fs::path p;~Cleanup(){std::error_code ec;fs::remove(p,ec);}} cleanup{tmp};
-    Progress("Downloading public seed...");
-    GetArchive(full,tmp,cancel);
-    Progress("Validating public seed...");
-    Stage::StageFile(root,tmp,true,cancel);
+    Progress(wiki?"Downloading Wiki seed...":"Downloading public seed...");
+    GetArchive(full,wiki,tmp,cancel);
+    Progress(wiki?"Validating Wiki seed...":"Validating public seed...");
+    if(wiki)WikiSeed::StageFile(root,tmp,true,cancel);
+    else Stage::StageFile(root,tmp,true,cancel);
 }
 void LoadPreferences(const std::string& root){
     preferences={};
@@ -115,7 +126,7 @@ void LoadPreferences(const std::string& root){
     }catch(...){}
 }
 void Finish(const fs::path& root,std::string message){
-    Publish(false,std::move(message),Stage::HasPending(root));
+    Publish(false,std::move(message),Pending(root));
 }
 void ReportImport(const fs::path& root,InstallResult result,const ImportReport& report){
     if(result==InstallResult::Installed)Finish(root,DescribeImport(report));
@@ -124,21 +135,17 @@ void ReportImport(const fs::path& root,InstallResult result,const ImportReport& 
 }
 bool ImportLegacy(const fs::path& root,const SeedCancellation& cancel){
     const auto base=Stage::Root(root);
-    const auto relative=fs::path("public-seed")/"public.db";
+    const auto relative=fs::path("public-seed")/Storage::Rev1::ArenaNet.filename;
     Storage::CheckMaintenancePath(base,relative);
     const auto source=base/relative;
     if(!SeedPathPresent(source))return false;
     auto checksum=source;checksum+=".sha256";
     ImportReport report;InstallResult result=InstallResult::Rejected;
     try{
-        Storage::CheckMaintenancePath(base,fs::path("public-seed")/"public.db.sha256");
-        const auto expected=SeedPathPresent(checksum)?ParseSeedChecksum(Stage::ReadSmall(checksum),"public.db"):std::string{};
         Progress("Importing manually supplied public seed...");
-        result=InstallSeedFile(base,relative,cancel,&report,nullptr,expected,true);
+        result=Stage::InstallLegacy(base,cancel,&report);
     }catch(...){}
-    if(result==InstallResult::Installed&&!SeedPathPresent(source)){
-        std::error_code ec;if(fs::is_regular_file(fs::symlink_status(checksum)))fs::remove(checksum,ec);
-    }else if(result==InstallResult::Rejected&&!IsCancelled(nullptr)){
+    if(result==InstallResult::Rejected&&!IsCancelled(nullptr)){
         // Preserve the supplied file after a completed failure, without
         // repeating the same failed import on every startup.
         try{
@@ -164,12 +171,14 @@ State Status(){std::lock_guard<std::mutex> lock(stateMutex);return state;}
 void Initialize(const std::string& root,bool publicReset){
     LoadPreferences(root);cancelled=false;
     const auto dir=fs::u8path(root);
-    Publish(true,"Checking public seed...",Stage::HasPending(dir));
+    Publish(true,"Checking public seed...",Pending(dir));
     const auto cancel=Cancellation();
     try{
         const auto base=Stage::Root(dir);
-        Storage::CheckMaintenancePath(base,"cache/public.db");
-        const bool newDatabase=!SeedPathPresent(base/"cache"/"public.db");
+        Stage::RemoveInterruptedDownload(base);
+        const auto cacheRelative=fs::path("cache")/Storage::Rev1::ArenaNet.filename;
+        Storage::CheckMaintenancePath(base,cacheRelative);
+        const bool newDatabase=!SeedPathPresent(base/cacheRelative);
         if(!Stage::HasPending(dir)){
             Stage::Sweep(base);
             if(ImportLegacy(dir,cancel))return;
@@ -184,28 +193,45 @@ void Initialize(const std::string& root,bool publicReset){
     }catch(const std::exception& e){Finish(dir,std::string("Public seed unavailable: ")+e.what()+". Normal retrieval available.");}
     catch(...){Finish(dir,"Public seed unavailable; normal retrieval available.");}
 }
-void Download(const std::string& root){
-    if(!Begin(root,"Downloading public seed..."))return;
+void InitializeWiki(const std::string& root,const WikiEvents::Snapshot* embedded){
+    const auto dir=fs::u8path(root);
+    Publish(true,"Checking Wiki seed...",Pending(dir));
+    const auto cancel=Cancellation();
+    try{
+        const auto result=WikiSeed::InitializeWithDownload(dir,embedded,preferences.automatic,
+            [&]{Acquire(dir,false,cancel,true);},cancel);
+        if(result==InstallResult::Installed)Finish(dir,"Wiki seed imported.");
+        else if(result==InstallResult::Rejected)Finish(dir,"Wiki seed rejected; existing cache and fallbacks retained.");
+        else Finish(dir,"No pending Wiki seed.");
+    }catch(const std::exception& e){Finish(dir,std::string("Wiki seed unavailable: ")+e.what()+". Existing cache and fallbacks retained.");}
+    catch(...){Finish(dir,"Wiki seed unavailable; existing cache and fallbacks retained.");}
+}
+void Download(const std::string& root,bool wiki){
+    if(!Begin(root,wiki?"Downloading Wiki seed...":"Downloading public seed..."))return;
     const auto dir=fs::u8path(root);const bool full=preferences.full;
-    Background::Workers().Launch([dir,full]{
-        try{Acquire(dir,full,Cancellation());Finish(dir,"Seed ready - pending next startup.");}
+    Background::Workers().Launch([dir,full,wiki]{
+        try{Acquire(dir,full,Cancellation(),wiki);Finish(dir,"Seed ready - pending next startup.");}
         catch(const std::exception& e){Finish(dir,IsCancelled(nullptr)?"Seed download cancelled.":std::string("Seed download failed: ")+e.what());}
         catch(...){Finish(dir,"Seed download failed.");}
     },[dir]{Finish(dir,"Seed download unavailable or cancelled.");});
 }
-void ChooseLocal(const std::string& root){
+void ChooseLocal(const std::string& root,bool wiki){
     if(Status().busy||Background::Workers().Stopping())return;
     wchar_t file[32768]{};
     OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.lpstrFile=file;
     dialog.nMaxFile=static_cast<DWORD>(sizeof(file)/sizeof(file[0]));
-    dialog.lpstrTitle=L"Select Alter Ego public seed";
+    dialog.lpstrTitle=wiki?L"Select Alter Ego Wiki seed":L"Select Alter Ego public seed";
     dialog.lpstrFilter=L"Public seed files\0*.zip;*.db;*.sqlite;*.sqlite3\0All files\0*.*\0";
     dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     if(GetOpenFileNameW(&dialog)!=TRUE)return;
     const auto source=fs::path(file),dir=fs::u8path(root);
     if(!Begin(root,"Validating public seed..."))return;
-    Background::Workers().Launch([dir,source]{
-        try{Stage::StageFile(dir,source,false,Cancellation());Finish(dir,"Seed ready - pending next startup.");}
+    Background::Workers().Launch([dir,source,wiki]{
+        try{
+            if(wiki)WikiSeed::StageFile(dir,source,false,Cancellation());
+            else Stage::StageFile(dir,source,false,Cancellation());
+            Finish(dir,"Seed ready - pending next startup.");
+        }
         catch(const std::exception& e){Finish(dir,IsCancelled(nullptr)?"Seed import cancelled.":std::string("Seed rejected: ")+e.what());}
         catch(...){Finish(dir,"Seed rejected.");}
     },[dir]{Finish(dir,"Seed staging unavailable or cancelled.");});

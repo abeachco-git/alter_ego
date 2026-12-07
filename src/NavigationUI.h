@@ -4,6 +4,7 @@
 #include "NavigationHistory.h"
 #include "InventoryNavigationTypes.h"
 #include "SkinFilters.h"
+#include "ShoppingAcquisitionCore.h"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -22,6 +23,7 @@ struct NavigationSnapshot {
     bool first=false,other=false,manual=false;
     std::set<std::string> modes,componentKinds;
     Skinventory::SkinFilters skins;
+    AlterEgo::Acquisition::PurchaseFilters purchases;
     AlterEgo::NativeAccounts::InventoryNavigation inventory;
     std::map<ImGuiID,float> scroll;
     bool SameDestination(const NavigationSnapshot& o) const;

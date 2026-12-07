@@ -28,9 +28,9 @@ class SeedArchiveTest(unittest.TestCase):
             for entries in (
                 [(DATABASE, data)],
                 [(DATABASE, data + b'x'), (CHECKSUM, checksum)],
-                [(DATABASE, data), (CHECKSUM, 'x' * 75)],
+                [(DATABASE, data), (CHECKSUM, 'x' * len(checksum))],
                 [(DATABASE, data), (CHECKSUM, checksum), ('extra', b'x')],
-                [(DATABASE, data), ('../public.db.sha256', checksum)],
+                [(DATABASE, data), ('../public_anet.db.sha256', checksum)],
                 [(DATABASE, data), (DATABASE, data)],
             ):
                 with warnings.catch_warnings():

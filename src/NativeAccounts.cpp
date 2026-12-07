@@ -1707,13 +1707,16 @@ std::vector<Location> Locations(uint32_t id){
     return out;
 }
 uint64_t InventoryGeneration(){return inventoryGeneration.load();}
-int64_t LooseCount(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
-    auto v=Snapshot();if(account.empty()||std::none_of(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==account;}))return 0;
-    const auto it=v->index.find(id);if(it==v->index.end())return 0;
-    auto flags=v->inventory.flags.find(id);const auto f=flags==v->inventory.flags.end()?ItemFlags{}:flags->second;
+int64_t InventorySource::LooseCount(const ReadModel& v,uint32_t id,const std::string& account,const std::string& character,int64_t stat){
+    if(account.empty()||v.blockedCredentials.count(account)||std::none_of(v.accounts.begin(),v.accounts.end(),[&](const Account& a){return a.id==account;}))return 0;
+    const auto it=v.index.find(id);if(it==v.index.end())return 0;
+    auto flags=v.inventory.flags.find(id);const auto f=flags==v.inventory.flags.end()?ItemFlags{}:flags->second;
     int64_t count=0;
-    for(auto i:it->second){const auto& r=v->inventory.rows[i];if(UsableLoose(r.slot,account,character,f,Fresh(*v,r),stat))count+=r.slot.count;}
+    for(auto i:it->second){const auto& r=v.inventory.rows[i];if(UsableLoose(r.slot,account,character,f,Fresh(v,r),stat))count+=r.slot.count;}
     return count;
+}
+int64_t LooseCount(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
+    return InventorySource::LooseCount(*Snapshot(),id,account,character,stat);
 }
 void Initialize(const std::string& directory){
     root=directory;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);

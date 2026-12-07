@@ -57,6 +57,7 @@ bool ReconstructionNeeded(Database::Connection& db);
 bool Start(const std::filesystem::path& root);
 // Must precede public seed import; copies only locally qualified artwork.
 bool ImportLegacyWiki(const std::filesystem::path& root,int64_t now);
+void InvalidateLegacySkinFailures(Database::Connection& db);
 void SetWikiSkinFailure(Database::Connection& db,uint32_t id,int64_t stamp);
 void SetWikiCurrencyFailure(Database::Connection& db,const std::string& key,int64_t stamp);
 std::filesystem::path FindPreview(const std::filesystem::path& cache,uint32_t id,const std::string& revision);

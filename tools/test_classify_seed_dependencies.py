@@ -8,7 +8,7 @@ import threading
 import unittest
 from classify_seed_dependencies import (classify, classify_and_verify_seed, configure_cmake, dependency_paths, seed_graph,
                                         PRIVATE_DATABASE_INPUTS, RUNTIME_BUILD_CANDIDATES, RUNTIME_ONLY_SEED_INPUTS,
-                                        RUNTIME_ASSET_CANDIDATES,
+                                        RUNTIME_ASSET_CANDIDATES, WIKI_PORTABLE_INPUTS,
                                         verify_seed_closure)
 
 
@@ -122,6 +122,66 @@ endif()
         self.append('src/presentation.cpp')
         self.append('src/transitive.h')
         self.result(True)
+
+    def test_independent_arena_net_and_wiki_workloads(self):
+        self.git('mv', 'cmake/SeedTargets.cmake', 'cmake/ArenaNetSeedTargets.cmake')
+        self.write('cmake/SeedTargets.cmake', '''if(AE_SEED_SOURCE STREQUAL "wiki")
+  include("${CMAKE_CURRENT_LIST_DIR}/WikiSeedTargets.cmake")
+else()
+  include("${CMAKE_CURRENT_LIST_DIR}/ArenaNetSeedTargets.cmake")
+endif()
+''')
+        self.write('cmake/WikiSeedTargets.cmake', '''add_library(wiki_seed STATIC ../tools/wiki_seed_cli.cpp)
+target_link_libraries(wiki_seed PRIVATE ae_data_core)
+add_executable(wiki_seed_fixture wiki_seed_regression.cpp)
+target_link_libraries(wiki_seed_fixture PRIVATE wiki_seed)
+if(AE_SEED_LIVE_HTTP)
+  target_compile_definitions(wiki_seed PRIVATE WIKI_HTTP)
+endif()
+''')
+        self.write('tools/wiki_seed_cli.cpp', '''#include "../src/shared.h"
+#ifdef WIKI_HTTP
+#include "wiki_seed_http.h"
+#endif
+int wiki_fixture(){return 0;}
+''')
+        self.write('tools/wiki_seed_http.h', '#pragma once\n')
+        self.write('tests/wiki_seed_regression.cpp', 'int main(){return 0;}\n')
+        self.write('tools/seed_difference_report.h', '#pragma once\n')
+        self.write('tools/anet_seed_difference.h', '#include "seed_difference_report.h"\n')
+        self.append('tools/public_seed_cli.cpp', '#include "anet_seed_difference.h"\n')
+        self.append('tools/wiki_seed_cli.cpp', '#include "seed_difference_report.h"\n')
+        self.write('tests/public_seed_regression.h', '#include "../tools/anet_seed_difference.h"\n')
+        self.append('tests/public_seed_regression.cpp', '#include "public_seed_regression.h"\n')
+        self.write('tools/publish_seed_release.sh', '# host publisher\n')
+        self.write('tools/test_seed_publication.py', '# host fixture\n')
+        self.write('.github/workflows/public-seed-candidate.yml', '# host workflow\n')
+        base = self.commit()
+        for path, expected in (('src/presentation.cpp', (False, False, True)),
+                               ('src/SettingsStore.cpp', (False, False, True)),
+                               ('tools/public_seed_cli.cpp', (True, False, False)),
+                               ('tools/wiki_seed_cli.cpp', (False, True, False)),
+                               ('tools/wiki_seed_http.h', (False, True, False)),
+                               ('tools/anet_seed_difference.h', (True, False, False)),
+                               ('tools/seed_difference_report.h', (True, True, False)),
+                               ('tests/public_seed_regression.h', (True, False, False)),
+                               ('tools/publish_seed_release.sh', (True, True, False)),
+                               ('tools/test_seed_publication.py', (True, True, False)),
+                               ('.github/workflows/public-seed-candidate.yml', (True, True, False)),
+                               ('cmake/WikiSeedTargets.cmake', (False, True, False)),
+                               ('src/shared.h', (True, True, True)),
+                               ('docs/roadmap.md', (False, False, False)),
+                               ('tools/unclassified-input.dat', (True, True, True))):
+            with self.subTest(path=path):
+                self.git('reset', '--hard', base)
+                self.append(path, '# changed\n' if path.endswith('.cmake') else '// changed\n')
+                head = self.commit()
+                for source, affected in zip(('anet', 'wiki'), expected):
+                    required, reason = classify(self.root, base, head, seed_source=source, jobs=2)
+                    self.assertEqual(affected, required, reason)
+                    self.assertNotIn('evidence unavailable', reason)
+                required, reason = classify(self.root, base, head, consumer='runtime', graph=self.runtime_fixture_graph)
+                self.assertEqual(expected[2], required, reason)
 
     def test_core_archive_dependency(self):
         self.append('src/core_only.h')
@@ -378,6 +438,19 @@ endif()
         self.append('tools/public_seed_cli.h')
         self.runtime_result(True)
 
+    def test_reporting_inputs_consumed_by_runtime(self):
+        self.write('tools/seed_difference_report.h', '#pragma once\n')
+        self.write('src/presentation.cpp', '#include "../tools/seed_difference_report.h"\n')
+        self.write('tools/publish_seed_release.sh', '# host script\n')
+        self.append('cmake/RuntimeTargets.cmake',
+                    'configure_file(tools/publish_seed_release.sh report-copy.sh COPYONLY)\n')
+        self.base = self.commit()
+        self.append('tools/seed_difference_report.h')
+        self.runtime_result(True)
+        self.base = self.git('rev-parse', 'HEAD')
+        self.append('tools/publish_seed_release.sh', '# edited\n')
+        self.runtime_result(True)
+
     def test_runtime_gate_missing_baseline(self):
         self.append('tools/public_seed_cli.cpp')
         head = self.commit()
@@ -444,6 +517,22 @@ endif()
             raise ValueError('fixture unavailable')
         with self.assertRaisesRegex(ValueError, 'fixture unavailable'):
             classify_and_verify_seed(self.root, self.base, head, jobs=2, graph=missing)
+
+    def test_wiki_portable_partition(self):
+        verify_seed_closure(WIKI_PORTABLE_INPUTS, 'wiki')
+        with self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+            verify_seed_closure(WIKI_PORTABLE_INPUTS, 'anet')
+        # Wiki owns the portable event store and typed import. ArenaNet
+        # still rejects both. The startup and runtime adapters stay private.
+        for path in ('src/WikiEventStore.cpp', 'src/WikiSeed.cpp'):
+            with self.subTest(path=path):
+                verify_seed_closure({path}, 'wiki')
+                with self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+                    verify_seed_closure({path}, 'anet')
+        for path in ('src/WikiCacheOwner.cpp', 'src/WikiCacheSchema.h', 'src/WikiEventRuntime.h',
+                     'src/WikiConsumerRuntime.h', 'src/WikiSeedStartup.h', 'src/CacheDatabase.cpp'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'runtime-only inputs'):
+                verify_seed_closure({path}, 'wiki')
 
     def test_runtime_policy_and_presentation_excluded(self):
         for path in RUNTIME_ONLY_SEED_INPUTS:

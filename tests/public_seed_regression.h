@@ -4,6 +4,9 @@
 #include "../src/Geography.h"
 #include "../src/PublicSeedImport.h"
 #include "../tools/public_seed_runner.h"
+#include "../tools/anet_seed_refresh.h"
+#include "../tools/seed_refresh_evidence.h"
+#include "../tools/anet_seed_difference.h"
 #include "ScratchDirectory.h"
 #include <sstream>
 #include <cstdlib>
@@ -58,7 +61,7 @@ struct Sql {
     }
 };
 inline void Expect(const fs::path& dir,const std::string& sql,const Json& expected){
-    Sql db(dir/"public.db");const auto actual=db.Rows(sql);
+    Sql db(dir/"public_anet.db");const auto actual=db.Rows(sql);
     Check(actual==expected,sql+"\nExpected "+expected.dump()+"\nActual "+actual.dump());
 }
 inline Json Range(int first,int last){Json a=Json::array();for(int i=first;i<=last;++i)a.push_back(i);return a;}
@@ -195,22 +198,28 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         {
             Database::Connection imported(":memory:",Database::Connection::OpenMode::Create);
             Database::Migrate(imported,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
-            const auto report=ImportCompatibleSeed(imported,dest/"public.db");
+            const auto report=ImportCompatibleSeed(imported,dest/"public_anet.db");
             Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,"Geography scopes imported");
-            Database::Connection original((dest/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            Database::Connection original((dest/"public_anet.db").u8string(),Database::Connection::OpenMode::ReadOnly);
             Check(G::Coverage(imported)==G::Coverage(original),"Geography original scope/occurrence coverage changed");
         }
-        // Proposal B seed shape: geography exists, event-specific local tables do not.
-        const auto beforeEvents=root/"before-events.db";fs::copy_file(dest/"public.db",beforeEvents);
-        {Sql old(beforeEvents,true);old.Exec("DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");}
+        // Both current public owners are Rev 1. Reject the retired identity
+        // and mixed Wiki DDL even when somebody relabels the file as ArenaNet.
+        const auto retired=root/"retired.db";fs::copy_file(dest/"public_anet.db",retired);
+        {Sql old(retired,true);old.Exec("PRAGMA application_id=0x41453150; CREATE TABLE wiki_event_observation(singleton INTEGER PRIMARY KEY) STRICT;");}
+        Database::Connection destination(":memory:",Database::Connection::OpenMode::Create);
+        Database::Migrate(destination,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
+        for(int id:{Storage::Rev1::RetiredPublicApplicationId,Cache::kPublicApplicationId}){
+            {Sql old(retired,true);old.Exec("PRAGMA application_id="+std::to_string(id));}
+            bool rejected=false;try{ImportCompatibleSeed(destination,retired);}catch(const std::exception&){rejected=true;}
+            Check(rejected&&destination.Scalar("SELECT count(*) FROM geography_facts")==0,"Retired mixed seed admitted");
+        }
         {
-            Database::Connection imported(":memory:",Database::Connection::OpenMode::Create);
-            Database::Migrate(imported,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
-            const auto report=ImportCompatibleSeed(imported,beforeEvents);
-            Check(report.at("geography").supported&&!report.at("geography").failed&&report.at("geography").inserted==2,
-                  "Pre-event seed geography admission");
-            Check(imported.Scalar("SELECT count(*) FROM wiki_event_phase_evidence")==0&&
-                  imported.Scalar("SELECT count(*) FROM wiki_event_observation")==0,"Local event evidence never imported");
+            bool rejected=false;
+            try{Database::Connection old((dest/"public_anet.db").u8string(),Database::Connection::OpenMode::ReadOnly,
+                    Database::Connection::ExpectedSchema{Storage::Rev1::RetiredPublicApplicationId,1});}
+            catch(const Database::Error&){rejected=true;}
+            Check(rejected,"Retired owner admitted new seed");
         }
         const auto pair=root/"geography-pair";
         const auto result=Invoke(tool,{"--from-observations-pair",observationFile.u8string(),pair.u8string()});
@@ -225,13 +234,13 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
           initial.err.find("Seed catalog totals: 34 complete, 0 partial, 1 unavailable")!=std::string::npos,"Verified coverage report");
     const auto manifest=Read(output/"manifest.json"),coverage=manifest.at("coverage");
     Check(manifest.at("release_eligible")==false&&manifest.at("scope")=="public-reference-catalogs","Manifest scope");
-    Check(IndependentHash(cmake,output/"public.db",root)==manifest.at("sha256"),"Independent database digest");
+    Check(IndependentHash(cmake,output/"public_anet.db",root)==manifest.at("sha256"),"Independent database digest");
     Check(coverage["currencies"]["ids"]==Json::array({1,2})&&coverage["legends"]["skill_ids"]==Json::array({100})&&
           coverage["legends"]["skills_request_us"]==stamp+5&&coverage["skins"]["ids"]==Json::array({42,43})&&
           coverage["achievement_groups"]["category_ids"]==Json::array({1})&&coverage["items"]["closed_us"]==stamp+2&&
           coverage["achievements"]["ids"]==Json::array({1,2}),"Manifest source coverage");
     {
-        Sql db(output/"public.db");
+        Sql db(output/"public_anet.db");
         for(const auto& test:fixture.at("sqlChecks")){
             const auto sql=test.at("sql").get<std::string>();const auto actual=db.Rows(sql);
             Check(actual==test.at("expected"),sql+"\nExpected "+test.at("expected").dump()+"\nActual "+actual.dump());
@@ -243,7 +252,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     // Exercise the item-specific adapter independently of coverage.
     {
         const auto candidate=root/"compatible-items.db";
-        fs::copy_file(output/"public.db",candidate);
+        fs::copy_file(output/"public_anet.db",candidate);
         {Sql db(candidate,true);db.Exec("ALTER TABLE reference_items ADD COLUMN future_field TEXT; CREATE TABLE future_catalog(id INTEGER PRIMARY KEY) STRICT;");}
         Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
         Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
@@ -285,11 +294,11 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     {
         Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
         Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
-        const auto report=ImportCompatibleSeed(target,output/"public.db");
+        const auto report=ImportCompatibleSeed(target,output/"public_anet.db");
         for(const char* key:{"item_details","item_coverage","skills","traits","specializations","itemstats","colors","achievements","achievement_groups","currencies","pets","legends","vault","skins","professions","geography","mount_types","recipes"})
             Check(report.at(key).supported&&report.at(key).rejected==0,std::string("Compatible dataset ")+key);
         for(const char* table:{"reference_items","public_item_index","public_upgrade_items","commerce_skin_items","commerce_vendor_prices","commerce_item_name_ids","reference_skills","reference_traits","reference_specializations","reference_itemstats","reference_dyes","achievement_definitions","achievement_groups","native_currencies","public_pets","public_pet_skills","public_legends","public_legend_utilities","public_vault_objectives","skins","skin_flags","skin_extra_snapshots","public_professions","public_profession_extra_snapshots","public_additional_definitions"}){
-            Database::Connection original((output/"public.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            Database::Connection original((output/"public_anet.db").u8string(),Database::Connection::OpenMode::ReadOnly);
             const auto sql=std::string("SELECT count(*) FROM ")+table;
             Check(target.Scalar(sql.c_str())==original.Scalar(sql.c_str()),std::string("Imported row parity ")+table);
         }
@@ -298,7 +307,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check(mount.stamp>0&&!mount.definitions.empty(),"Missing mount fixture");
         auto localMount=AdditionalCatalog::Decode("mount_types",mount.definitions.front());localMount["name"]="Newer local mount";
         {Database::Transaction tx(target);AdditionalCatalog::Store(target,"mount_types",Json::array({localMount.at("id")}),Json::array({localMount}),mount.observed+100000,false);tx.Commit();}
-        auto repeat=ImportCompatibleSeed(target,output/"public.db");
+        auto repeat=ImportCompatibleSeed(target,output/"public_anet.db");
         auto after=AdditionalCatalog::Read(target,"mount_types");
         Check(after.observed==mount.observed+100000&&AdditionalCatalog::Stamp(target,"mount_types")==mount.stamp&&AdditionalCatalog::Decode("mount_types",after.definitions.front()).at("name")=="Newer local mount","Older complete catalog evidence or newer record lost");
         for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
@@ -308,13 +317,13 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     // Actual old-format shape (no geography), explicit newer representation,
     // isolated malformed fields, untrusted objects and transaction cancellation.
     {
-        auto legacy=root/"legacy.db";fs::copy_file(output/"public.db",legacy);
-        {Sql db(legacy,true);db.Exec("DROP TABLE geography_occurrences; DROP TABLE geography_facts; DROP TABLE geography_scopes; DROP TABLE geography_expected; DROP TABLE geography_catalog; DROP TABLE wiki_event_phase_evidence; DROP TABLE wiki_event_observation;");}
+        auto legacy=root/"legacy.db";fs::copy_file(output/"public_anet.db",legacy);
+        {Sql db(legacy,true);db.Exec("DROP TABLE geography_occurrences; DROP TABLE geography_facts; DROP TABLE geography_scopes; DROP TABLE geography_expected; DROP TABLE geography_catalog;");}
         Database::Connection target(":memory:",Database::Connection::OpenMode::Create);
         Database::Migrate(target,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
         auto report=ImportCompatibleSeed(target,legacy);
         Check(!report.at("geography").supported&&report.at("item_details").inserted==rows.size()&&report.at("skills").inserted>0,"Legacy missing geography blocked compatible rows");
-        const auto future=root/"future.db";fs::copy_file(output/"public.db",future);
+        const auto future=root/"future.db";fs::copy_file(output/"public_anet.db",future);
         {Sql db(future,true);db.Exec("PRAGMA user_version=2; CREATE TABLE public_seed_dataset_revisions(dataset TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT; INSERT INTO public_seed_dataset_revisions VALUES('item_details',1),('skills',1),('traits',2),('future_catalog',1); ALTER TABLE reference_skills ADD COLUMN future_column TEXT; CREATE TABLE future_catalog(id INTEGER PRIMARY KEY) STRICT;");}
         Database::Connection futureTarget(":memory:",Database::Connection::OpenMode::Create);
         Database::Migrate(futureTarget,Cache::kPublicApplicationId,Cache::kPublicSchemaVersion,Cache::CreatePublicCacheSchema);
@@ -328,7 +337,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         const SeedCancellation stop{[](void* p)noexcept{
             try{return static_cast<Database::Connection*>(p)->Scalar("SELECT count(*) FROM reference_items")>0;}catch(...){return true;}
         },&interrupted};
-        bool cancelled=false;try{ImportCompatibleSeed(interrupted,output/"public.db",stop);}catch(const std::exception&){cancelled=true;}
+        bool cancelled=false;try{ImportCompatibleSeed(interrupted,output/"public_anet.db",stop);}catch(const std::exception&){cancelled=true;}
         Check(cancelled&&interrupted.Scalar("SELECT count(*) FROM reference_items")==0,"Mid-import cancellation did not roll back");
     }
     Json responses=Json::object();
@@ -470,7 +479,7 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Expect(dest,"SELECT count(*) FROM reference_freshness WHERE dataset='ach_name_index_verified'",Json::parse("[[0]]"));
     }
     auto verify=[&](const fs::path& dir,std::vector<std::string> tail={}){
-        std::vector<std::string> args{"--verify",(dir/"public.db").u8string(),(dir/"manifest.json").u8string()};
+        std::vector<std::string> args{"--verify",(dir/"public_anet.db").u8string(),(dir/"manifest.json").u8string()};
         args.insert(args.end(),tail.begin(),tail.end());return Invoke(tool,args);
     };
     // One observation stream produces two independently admitted Rev 1 profiles.
@@ -490,8 +499,397 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         else Check(sv==value,"Base coverage drift: "+key);
     }
     Check(excluded==20,"Standard catalog exclusion count");
+    auto reportFor=[&](const fs::path& path){
+        auto report=Read(SeedDiagnosticsDirectory(path)/"report.json");
+        Check(!report.value("report_error",false),"Difference report comparison failed: "+report.dump());
+        return report;
+    };
+    auto hasChange=[](const Json& report,const char* dataset,int id,const char* change){
+        for(const auto& row:report.at("changes"))
+            if(row.at("dataset")==dataset&&row.at("id")==id&&row.at("change")==change)return true;
+        return false;
+    };
+    const auto initialReport=reportFor(pair);
+    Check(initialReport.at("outcome")=="candidate"&&initialReport.at("historical_comparison")==false&&initialReport.at("changes").empty()&&
+        initialReport.at("profiles").at("full")==fm.at("sha256")&&initialReport.at("profiles").at("standard")==sm.at("sha256"),
+        "Initial difference report invented history or lost profile identity");
     {
-        Sql f(full/"public.db"),sdb(standard/"public.db");
+        const auto baselineDigest=fm.at("sha256").get<std::string>();
+        auto old=Invoke(tool,{"--refresh-from-observations-pair",full.u8string(),observationFile.u8string(),(root/"unchanged").u8string()});
+        Check(old.code==SeedUnchangedExit&&!fs::exists(root/"unchanged"),"Equal observations replaced the seed: "+old.err);
+        const auto unchanged=reportFor(root/"unchanged");
+        Check(unchanged.at("outcome")=="no_newer_evidence"&&unchanged.at("historical_comparison")==true&&
+            unchanged.at("changes").empty()&&unchanged.at("retained_sha256")==baselineDigest,
+            "Equal acquisition not distinguished from outage");
+        auto refresh=[&](const Json& data,const Json& extras,const fs::path& baseline,const fs::path& dest){
+            std::string body;
+            bool inserted=false;
+            for(const auto& row:data){
+                if(!inserted&&(row.at("kind")=="reference_begin"||row.at("kind")=="reference_unavailable")){
+                    for(const auto& extra:extras)body+=extra.dump()+"\n";
+                    inserted=true;
+                }
+                body+=row.dump()+"\n";
+            }
+            Write(observationFile,body);
+            return Invoke(tool,{"--refresh-from-observations-pair",baseline.u8string(),observationFile.u8string(),dest.u8string()});
+        };
+        auto data=records;
+        constexpr int64_t offset=60000000;
+        for(auto& row:data)for(const char* field:{"request_us","skills_request_us","category_request_us"})
+            if(row.contains(field)&&row.at(field).get<int64_t>()>0)row[field]=row.at(field).get<int64_t>()+offset;
+        auto extras=additional;
+        for(auto& row:extras)row={{"kind",row.at("kind")},{"unavailable",true}};
+        data[1]["rows"][0]["name"]="New qualified rune";
+        data[1]["rows"][1].erase("details");
+        data[1]["rows"].erase(data[1]["rows"].end()-1);
+        data[2]["stable"]=false;
+        const auto degraded=root/"refresh-degraded";
+        auto result=refresh(data,extras,full,degraded);
+        Check(result.code==0,"Degraded refresh failed: "+result.err);
+        const auto degradedReport=reportFor(degraded);
+        const auto& itemCounts=degradedReport.at("datasets").at("items");
+        Check(degradedReport.at("outcome")=="candidate"&&degradedReport.at("historical_comparison")==true&&
+            degradedReport.at("source_coverage").at("items").at("state")=="partial"&&
+            itemCounts.at("modified")==1&&itemCounts.at("removed")==0&&itemCounts.at("added")==0&&
+            itemCounts.at("retained").get<size_t>()>=2&&itemCounts.at("reverified").get<size_t>()>0&&
+            hasChange(degradedReport,"items",1,"modified"),"Degraded difference classifications");
+        for(const auto& row:degradedReport.at("changes"))
+            if(row.at("dataset")=="items"&&row.at("id")==1)
+                Check(row.at("fields")==Json::array({"name"})&&row.at("name")=="New qualified rune","Changed field names");
+        Check(degradedReport.at("source_coverage").at("recipes").at("state")=="unavailable"&&
+            degradedReport.at("datasets").at("recipes").at("modified")==0,"Unavailable catalog misreported");
+        std::cout<<"Representative seed difference (synthetic fixture): "
+            <<Json{{"items",itemCounts},{"source_items",degradedReport.at("source_coverage").at("items")},
+                {"comparison_ms",degradedReport.at("comparison_ms")},
+                {"report_bytes",fs::file_size(SeedDiagnosticsDirectory(degraded)/"report.json")},
+                {"peak_rss_kib_before",degradedReport.value("process_peak_rss_kib_before",int64_t(-1))},
+                {"peak_rss_kib_after",degradedReport.value("process_peak_rss_kib_after",int64_t(-1))}}.dump()<<"\n";
+        for(const auto* profile:{"full","standard"}){
+            const auto dir=degraded/profile;
+            Check(verify(dir).code==0,"Refreshed seed verification failed");
+            Expect(dir,"SELECT name,verified_at FROM reference_items WHERE id IN (1,2,7) ORDER BY id",Json::array({
+                Json::array({"New qualified rune",stamp+offset+1}),
+                Json::array({records[1]["rows"][1]["name"],stamp+1}),
+                Json::array({records[1]["rows"][6]["name"],stamp+1})}));
+            Expect(dir,"SELECT saved_at FROM reference_freshness WHERE dataset='public_item_discovery'",Json::array({Json::array({stamp/1000000})}));
+            const auto home=root/(std::string("degraded-import-")+profile);
+            const auto installed=Invoke(tool,{"--import-db",(dir/"public_anet.db").u8string(),home.u8string()});
+            Check(installed.code==0,"Degraded seed import: "+installed.err);
+        }
+        Expect(degraded/"full","SELECT observed_us FROM public_additional_snapshots ORDER BY observed_us LIMIT 1",
+            Sql(full/"public_anet.db").Rows("SELECT observed_us FROM public_additional_snapshots ORDER BY observed_us LIMIT 1"));
+        Check(IndependentHash(cmake,full/"public_anet.db",root)==baselineDigest,"Baseline was modified");
+        Check(refresh(data,extras,standard,root/"wrong-profile").code==1&&!fs::exists(root/"wrong-profile"),"Standard baseline was accepted");
+        Check(refresh(data,extras,root/"missing-baseline",root/"missing-result").code==1&&!fs::exists(root/"missing-result"),"Refresh without baseline");
+        const auto foreign=root/"foreign-baseline";
+        fs::copy(full,foreign,fs::copy_options::recursive);
+        const auto foreignDb=foreign/"public_anet.db";
+        {Sql mutated(foreignDb,true);mutated.Exec("PRAGMA application_id="+std::to_string(Storage::Rev1::Wiki.applicationId));}
+        auto foreignProof=fm;
+        foreignProof["sha256"]=IndependentHash(cmake,foreignDb,root);
+        Write(foreign/"manifest.json",foreignProof.dump());
+        Check(refresh(data,extras,foreign,root/"wrong-owner").code==1&&!fs::exists(root/"wrong-owner"),"Foreign owner was accepted as baseline");
+        auto complete=data;
+        complete[0]["index"]=complete[1]["ids"]=complete[2]["index"]=Range(1,6);
+        complete[2]["stable"]=true;
+        complete[1]["rows"][1]=records[1]["rows"][1];
+        const auto retired=root/"refresh-retired";
+        auto removal=refresh(complete,extras,full,retired);
+        Check(removal.code==0,"Authoritative removal: "+removal.err);
+        const auto retiredReport=reportFor(retired);
+        Check(retiredReport.at("datasets").at("items").at("removed")==1&&hasChange(retiredReport,"items",7,"removed"),
+            "Authoritative removal missing from difference");
+        auto newItem=data;
+        newItem[0]["index"]=newItem[1]["ids"]=newItem[2]["index"]=Range(1,8);
+        auto addition=records[1]["rows"][6];addition["id"]=8;addition["name"]="New fixture item";
+        newItem[1]["rows"].push_back(addition);
+        const auto added=root/"refresh-added";
+        const auto addedResult=refresh(newItem,extras,full,added);
+        Check(addedResult.code==0,"Independent new item refresh: "+addedResult.err);
+        const auto addedReport=reportFor(added);
+        Check(addedReport.at("datasets").at("items").at("added")==1&&hasChange(addedReport,"items",8,"added"),
+            "New item missing from difference");
+        auto sameContent=records;
+        for(auto& row:sameContent)for(const char* field:{"request_us","skills_request_us","category_request_us"})
+            if(row.contains(field)&&row.at(field).get<int64_t>()>0)row[field]=row.at(field).get<int64_t>()+offset;
+        const auto reverified=root/"refresh-reverified";
+        auto reverifiedResult=refresh(sameContent,additional,full,reverified);
+        Check(reverifiedResult.code==0,"Newer equivalent observation: "+reverifiedResult.err);
+        const auto reverifiedReport=reportFor(reverified);
+        const auto& reverifiedItems=reverifiedReport.at("datasets").at("items");
+        Check(reverifiedItems.at("modified")==0&&reverifiedItems.at("added")==0&&
+            reverifiedItems.at("removed")==0&&reverifiedItems.at("reverified").get<size_t>()>0,
+            "Timestamp-only changes counted as substantive");
+        // A diagnostic destination collision cannot invalidate a seed.
+        const auto noReport=root/"refresh-report-collision";
+        fs::create_directory(SeedDiagnosticsDirectory(noReport));
+        Write(SeedDiagnosticsDirectory(noReport)/"report.json","preserve existing diagnostics");
+        const auto noReportResult=refresh(complete,extras,full,noReport);
+        Check(noReportResult.code==0&&verify(noReport/"full").code==0&&
+            noReportResult.err.find("difference report unavailable")!=std::string::npos&&
+            fs::file_size(SeedDiagnosticsDirectory(noReport)/"report.json")==29,
+            "Reporting failure blocked or overwrote a qualified result");
+        // Re-run the read-only comparison against the final verified bytes.
+        const auto finalDigest=IndependentHash(cmake,degraded/"full"/"public_anet.db",root);
+        SeedDifferenceReport repeated(Storage::Rev1::ArenaNet);
+        {
+            Database::Connection db((degraded/"full"/"public_anet.db").u8string(),Database::Connection::OpenMode::ReadOnly);
+            auto attach=[&](const fs::path& path,const char* sql){
+                auto q=db.Prepare(sql);q.Bind(1,path.u8string());q.Execute();
+            };
+            attach(full/"public_anet.db","ATTACH DATABASE ? AS prior");
+            attach(full/"public_anet.db","ATTACH DATABASE ? AS scan");
+            db.Exec("PRAGMA query_only=ON");
+            ArenaNetDifference::CompareCatalogs(db,repeated,{});
+        }
+        Check(repeated.data.at("datasets")==degradedReport.at("datasets")&&
+            repeated.data.at("changes")==degradedReport.at("changes")&&
+            IndependentHash(cmake,degraded/"full"/"public_anet.db",root)==finalDigest&&
+            IndependentHash(cmake,full/"public_anet.db",root)==baselineDigest,"Read-only deterministic comparison or digest stability");
+
+        Expect(retired/"full","SELECT count(*) FROM reference_items WHERE id=7",Json::array({Json::array({0})}));
+        auto older=refresh(records,additional,degraded/"full",root/"older-refresh");
+        Check(older.code==SeedUnchangedExit&&!fs::exists(root/"older-refresh"),"Older refresh replaced evidence: "+older.err);
+        Check(reportFor(root/"older-refresh").at("changes").empty(),"Discarded older refresh reported changes");
+
+        // Model a valid format-2 baseline with independently aged skin common
+        // metadata, as allowed by the typed importer. Keep the later catalog
+        // evidence and all independent dye/extra stamps unchanged.
+        const auto independent=root/"independent-skin-baseline";
+        fs::copy(degraded/"full",independent,fs::copy_options::recursive);
+        const auto independentDb=independent/"public_anet.db";
+        {Sql db(independentDb,true);db.Exec("UPDATE skins SET common_verified_at=common_verified_at-1,name='Earlier skin name' WHERE id=42");}
+        auto independentProof=Read(independent/"manifest.json");
+        independentProof["sha256"]=IndependentHash(cmake,independentDb,root);
+        independentProof["bytes"]=fs::file_size(independentDb);
+        Write(independent/"manifest.json",independentProof.dump());
+        Check(verify(independent).code==0,"Independent skin baseline not qualified");
+        const auto commonRefresh=root/"refresh-skin-common";
+        auto common=refresh(data,extras,independent,commonRefresh);
+        Check(common.code==0,"Independent common stamp discarded: "+common.err);
+        Check(verify(commonRefresh/"full").code==0&&verify(commonRefresh/"standard").code==0,"Independent skin candidate verification");
+        Check(hasChange(reportFor(commonRefresh),"skins",42,"modified"),"Independent common change missing");
+        Expect(commonRefresh/"full","SELECT name FROM skins WHERE id=42",Json::parse("[[\"Armor\"]]"));
+        Check(Read(commonRefresh/"full"/"manifest.json").at("coverage")==independentProof.at("coverage"),
+            "Fixture did not isolate independent skin evidence");
+        Check(IndependentHash(cmake,independentDb,root)==independentProof.at("sha256"),"Independent baseline changed");
+
+        // A separately aged dye observation can advance without advancing
+        // the catalog or the already-qualified default-dye extra fields.
+        const auto dyeBaseline=root/"independent-dye-baseline";
+        fs::copy(degraded/"full",dyeBaseline,fs::copy_options::recursive);
+        const auto dyeDb=dyeBaseline/"public_anet.db";
+        {Sql db(dyeDb,true);db.Exec("UPDATE skins SET dye_verified_at=dye_verified_at-1 WHERE id=42");}
+        auto dyeProof=Read(dyeBaseline/"manifest.json");
+        dyeProof["sha256"]=IndependentHash(cmake,dyeDb,root);
+        dyeProof["bytes"]=fs::file_size(dyeDb);
+        Write(dyeBaseline/"manifest.json",dyeProof.dump());
+        Check(verify(dyeBaseline).code==0,"Independent dye baseline not qualified");
+        const auto dyeRefresh=root/"refresh-skin-dye";
+        auto dyeResult=refresh(data,extras,dyeBaseline,dyeRefresh);
+        Check(dyeResult.code==0&&verify(dyeRefresh/"full").code==0&&verify(dyeRefresh/"standard").code==0,
+            "Independent dye reverification discarded: "+dyeResult.err);
+        const auto dyeReport=reportFor(dyeRefresh);
+        Check(dyeReport.at("changes").empty()&&dyeReport.at("datasets").at("skins").at("reverified")==1&&
+            Read(dyeRefresh/"full"/"manifest.json").at("coverage")==dyeProof.at("coverage"),
+            "Independent dye advance misclassified or not isolated");
+        Check(IndependentHash(cmake,dyeDb,root)==dyeProof.at("sha256"),"Independent dye baseline changed");
+
+        // Equal-age conflicts cannot overwrite qualified nonempty content.
+        // The existing typed skin writer may fill a blank icon at equal age,
+        // but without a qualified evidence advance that draft is discarded.
+        auto equalConflict=data;
+        for(auto& row:equalConflict){
+            if(row.at("kind")=="reference_batch"&&row.at("dataset")=="skins"){
+                row["rows"][0]["name"]="Conflicting equal-age skin";
+                row["rows"][0]["icon"]="https://render.guildwars2.com/file/fixture/42.png";
+            }
+            if(row.at("kind")=="professions")row["rows"][0]["name"]="Conflicting equal-age profession";
+            if(row.at("kind")=="achievement_groups")row["categories"][0]["name"]="Conflicting equal-age category";
+        }
+        const auto conflict=root/"refresh-equal-conflict";
+        auto conflictResult=refresh(equalConflict,extras,degraded/"full",conflict);
+        Check(conflictResult.code==SeedUnchangedExit&&!fs::exists(conflict)&&reportFor(conflict).at("changes").empty(),
+            "Equal-age content replaced qualified seed: "+conflictResult.err);
+
+        // Independently qualified newer ordered relationships and profession
+        // fields must appear in a real verified paired refresh.
+        auto relationship=data;
+        for(auto& row:relationship){
+            const auto kind=row.at("kind");
+            if(kind=="professions"){
+                row["request_us"]=row.at("request_us").get<int64_t>()+offset;
+                row["rows"][0]["training"][0]["name"]="Changed training";
+            }else if(kind=="achievement_groups"){
+                for(const auto* key:{"request_us","category_request_us"})row[key]=row.at(key).get<int64_t>()+offset;
+                row["categories"][0]["name"]="Changed category";
+                row["categories"][0]["achievements"]=Json::array({2,1});
+            }
+        }
+        const auto relationships=root/"refresh-relationships";
+        auto relationshipResult=refresh(relationship,extras,degraded/"full",relationships);
+        Check(relationshipResult.code==0&&verify(relationships/"full").code==0&&verify(relationships/"standard").code==0,
+            "Qualified relationship refresh failed: "+relationshipResult.err);
+        const auto relationshipReport=reportFor(relationships);
+        Check(hasChange(relationshipReport,"achievement_categories",1,"modified"),"Category modification missing");
+        for(const auto& change:relationshipReport.at("changes"))
+            if(change.at("dataset")=="achievement_categories"&&change.at("id")==1)
+                Check(std::find(change.at("fields").begin(),change.at("fields").end(),Json("achievements"))!=change.at("fields").end(),
+                    "Ordered category membership change missing");
+        bool professionChanged=false;
+        for(const auto& change:relationshipReport.at("changes"))
+            if(change.at("dataset")=="professions"&&change.at("id")=="Guardian"&&change.at("change")=="modified")
+                professionChanged=std::find(change.at("fields").begin(),change.at("fields").end(),Json("training"))!=change.at("fields").end();
+        Check(professionChanged,"Profession child change missing");
+
+        // Real successive observations: the mandatory profession projection
+        // advances, but a missing training field retains its original age.
+        // An intermediate-age training observation must then update only that
+        // independently stamped field, not the newer mandatory projection.
+        auto withoutTraining=relationship;
+        for(auto& row:withoutTraining)if(row.at("kind")=="professions"){
+            row["request_us"]=row.at("request_us").get<int64_t>()+offset;
+            row["rows"][0].erase("training");
+            row["rows"][0]["name"]="Later Guardian";
+        }
+        const auto laterProfession=root/"refresh-profession-without-training";
+        auto laterResult=refresh(withoutTraining,extras,relationships/"full",laterProfession);
+        Check(laterResult.code==0&&verify(laterProfession/"full").code==0,
+            "Missing training observation erased prior qualification: "+laterResult.err);
+        Expect(laterProfession/"full","SELECT name FROM public_profession_training WHERE profession='Guardian'",Json::parse("[[\"Changed training\"]]"));
+        auto intermediate=relationship;
+        for(auto& row:intermediate)if(row.at("kind")=="professions"){
+            row["request_us"]=row.at("request_us").get<int64_t>()+offset/2;
+            row["rows"][0]["name"]="Older Guardian";
+            row["rows"][0]["training"][0]["name"]="Intermediate training";
+        }
+        const auto independentProfession=root/"refresh-profession-training";
+        auto intermediateResult=refresh(intermediate,extras,laterProfession/"full",independentProfession);
+        Check(intermediateResult.code==0&&verify(independentProfession/"full").code==0&&verify(independentProfession/"standard").code==0,
+            "Independent profession field discarded: "+intermediateResult.err);
+        for(const auto* profile:{"full","standard"}){
+            Expect(independentProfession/profile,"SELECT name FROM public_professions WHERE id='Guardian'",Json::parse("[[\"Later Guardian\"]]"));
+            Expect(independentProfession/profile,"SELECT name FROM public_profession_training WHERE profession='Guardian'",Json::parse("[[\"Intermediate training\"]]"));
+        }
+        const auto ipReport=reportFor(independentProfession);
+        bool trainingOnly=false;
+        for(const auto& change:ipReport.at("changes"))
+            if(change.at("dataset")=="professions"&&change.at("id")=="Guardian"&&change.at("change")=="modified")
+                trainingOnly=change.at("fields")==Json::array({"training"});
+        Check(trainingOnly,"Independent profession training change not isolated");
+        Check(Read(independentProfession/"full"/"manifest.json").at("coverage").at("professions")==
+            Read(laterProfession/"full"/"manifest.json").at("coverage").at("professions"),
+            "Older mandatory profession projection advanced");
+
+        auto outage=Json::array({Json{{"kind","items_unavailable"}}});
+        for(const auto& row:data){
+            const auto kind=row.at("kind").get<std::string>();
+            if(kind=="begin"||kind=="batch"||kind=="finish")continue;
+            if(kind=="achievement_groups"){
+                auto groups=row;
+                for(auto field:{"groups","categories","group_ids","category_ids"})groups[field]=Json::array();
+                groups["stable"]=false;
+                outage.push_back(std::move(groups));
+            }else if(kind=="reference_begin")outage.push_back({{"kind","reference_unavailable"},{"dataset",row.at("dataset")}});
+            else if(kind.compare(0,10,"reference_")!=0)outage.push_back({{"kind",kind},{"unavailable",true}});
+        }
+        auto unavailable=refresh(outage,extras,full,root/"outage");
+        Check(unavailable.code==SeedUnchangedExit&&!fs::exists(root/"outage"),"Outage replaced qualified seed: "+unavailable.err);
+        const auto outageReport=reportFor(root/"outage");
+        Check(outageReport.at("outcome")=="no_qualified_observations"&&outageReport.at("changes").empty()&&
+            outageReport.at("source_coverage").at("items").at("state")=="unavailable"&&
+            outageReport.at("datasets").at("items").at("retained").get<size_t>()>0,
+            "Outage was not distinguished from successful unchanged acquisition");
+        auto malformed=data;
+        malformed.insert(malformed.begin()+2,malformed[1]);
+        Check(refresh(malformed,extras,full,root/"interrupted-result").code==1&&!fs::exists(root/"interrupted-result"),"Duplicate batch promoted");
+        const auto failedReport=reportFor(root/"interrupted-result");
+        Check(failedReport.at("outcome")=="failed"&&!failedReport.contains("candidate_sha256")&&failedReport.at("changes").empty(),
+            "Failed generation represented as a candidate");
+        unsigned checks=0;
+        const SeedCancellation cancel{[](void* p) noexcept{return ++*static_cast<unsigned*>(p)>=3;},&checks};
+        bool rejected=false;
+        try{(void)RefreshArenaNetPair(full,root/"cancelled-refresh",[](const fs::path&){},cancel);}
+        catch(const std::runtime_error&){rejected=true;}
+        Check(rejected&&!fs::exists(root/"cancelled-refresh"),"Cancelled refresh published");
+        // Independent synthetic owner exercises the shared orchestration with
+        // source-qualified empty coverage and independent expiry. No Wiki
+        // dataset or relationship schema is assumed here.
+        constexpr auto wiki=Storage::Rev1::Wiki;
+        SeedDifferenceReport wikiReport(wiki);
+        wikiReport.Coverage(Json{{"fixture",{{"state","complete"},{"observed",1},{"expected",1}}}});
+        DifferenceCounts wikiCounts;wikiCounts.added=600;
+        wikiReport.Dataset("fixture",wikiCounts);
+        for(int id=0;id<600;++id)
+            wikiReport.Change("fixture",Json::array({"typed-id",id}),std::string(8192,'x'),"added");
+        Check(wikiReport.data.at("owner")==wiki.filename&&wikiReport.HasObservations()&&
+            wikiReport.data.at("omitted_details").get<size_t>()>0&&
+            wikiReport.data.at("changes").size()+wikiReport.data.at("omitted_details").get<size_t>()==600&&
+            wikiReport.data.at("datasets").at("fixture").at("added")==600&&wikiReport.data.dump().size()<=5*1024*1024,"Bounded reusable report");
+        DifferenceCounts discarded;discarded.added=2;discarded.modified=3;discarded.removed=4;discarded.reverified=5;discarded.retained=6;
+        wikiReport.Dataset("fixture",discarded);
+        wikiReport.RetainBaseline();
+        Check(wikiReport.data.at("changes").empty()&&wikiReport.data.at("omitted_details")==0&&
+            wikiReport.data.at("datasets").at("fixture")==Json{{"added",0},{"modified",0},{"removed",0},{"reverified",0},{"retained",18}},
+            "Discarded report did not preserve baseline identity totals");
+
+        // Exercise content semantics separately from source qualification.
+        const auto priorRows=root/"comparison-prior.db",nextRows=root/"comparison-next.db";
+        {
+            Database::Connection db(priorRows.u8string(),Database::Connection::OpenMode::Create);
+            db.Exec(R"SQL(CREATE TABLE fixture(id INTEGER PRIMARY KEY,name TEXT,stamp INTEGER,optional_metadata TEXT);
+INSERT INTO fixture VALUES(1,'missing to empty',10,NULL),(2,'unordered flags',10,'{"flags":["a","b"]}'),
+(3,'unchanged JSON',10,'{"a":1,"b":2}'),(4,'retained',10,NULL),(5,'removed',10,NULL);
+CREATE TABLE fixture_order(id INTEGER,ordinal INTEGER,value TEXT,PRIMARY KEY(id,ordinal));
+INSERT INTO fixture_order VALUES(3,0,'first'),(3,1,'second');)SQL");
+        }
+        {
+            Database::Connection db(nextRows.u8string(),Database::Connection::OpenMode::Create);
+            db.Exec(R"SQL(CREATE TABLE fixture(id INTEGER PRIMARY KEY,name TEXT,stamp INTEGER,optional_metadata TEXT);
+INSERT INTO fixture VALUES(1,'missing to empty',20,'{}'),(2,'unordered flags',20,'{"flags":["b","a"]}'),
+(3,'unchanged JSON',20,'{"b":2,"a":1}'),(4,'retained',10,NULL),(6,'added',20,NULL);
+CREATE TABLE fixture_order(id INTEGER,ordinal INTEGER,value TEXT,PRIMARY KEY(id,ordinal));
+INSERT INTO fixture_order VALUES(3,0,'second'),(3,1,'first');)SQL");
+        }
+        {
+            Database::Connection db(nextRows.u8string(),Database::Connection::OpenMode::ReadOnly);
+            {auto q=db.Prepare("ATTACH DATABASE ? AS prior");q.Bind(1,priorRows.u8string());q.Execute();}
+            db.Exec("PRAGMA query_only=ON");
+            SeedDifferenceReport typed(wiki);
+            auto fields=ArenaNetDifference::Columns({"name"});
+            ArenaNetDifference::Structured(fields,"optional_metadata");
+            ArenaNetDifference::Child(fields,"ordered","fixture_order","id","ordinal,value");
+            ArenaNetDifference::Compare(db,typed,"fixture","SELECT * FROM @.fixture",fields,{});
+            Check(typed.data.at("datasets").at("fixture")==Json{{"added",1},{"modified",2},{"removed",1},{"reverified",1},{"retained",1}}&&
+                hasChange(typed.data,"fixture",1,"modified")&&hasChange(typed.data,"fixture",3,"modified")&&
+                !hasChange(typed.data,"fixture",2,"modified"),"Canonical empty/ordered/unordered difference");
+        }
+        const auto wikiBaseline=root/"wiki-baseline";
+        fs::create_directory(wikiBaseline);
+        Write(wikiBaseline/wiki.filename,"qualified test baseline");
+        Write(wikiBaseline/"manifest.json","{}");
+        bool observed=false;
+        const auto wikiResult=root/"wiki-complete-empty";
+        const bool wikiChanged=StageSeedRefresh(wikiBaseline,wikiResult,wiki,
+            [&](const fs::path& prior){Check(fs::exists(prior/wiki.filename),"Wrong Wiki baseline staged");},
+            [&](const fs::path& observation){fs::create_directory(observation);observed=true;},
+            [&](const fs::path&,const fs::path&,const fs::path& out){
+                Check(observed,"Wiki observation was not independently staged");
+                const SeedCoverageEvidence completeEmpty{SeedCoverage::Complete,20};
+                const SeedCoverageEvidence partialEmpty{SeedCoverage::Partial,20};
+                Check(completeEmpty.CanRetire(10)&&!completeEmpty.CanRetire(20)&&!partialEmpty.CanRetire(10),"Empty coverage retirement");
+                Check(IsCurrentSeedObservation(19,10,20)&&!IsCurrentSeedObservation(20,10,20),"Retained expired observation considered current");
+                Write(out/wiki.filename,"qualified empty");
+                return true;
+            });
+        Check(wikiChanged&&fs::exists(wikiResult/wiki.filename)&&IndependentHash(cmake,full/"public_anet.db",root)==baselineDigest,
+            "Independent Wiki generation changed the ArenaNet baseline");
+        Check(!StageSeedRefresh(wikiBaseline,root/"wiki-unavailable",wiki,[](const fs::path&){},[](const fs::path&){},
+            [](const fs::path&,const fs::path&,const fs::path&){return false;})&&!fs::exists(root/"wiki-unavailable"),"Wiki outage published");
+    }
+    {
+        Sql f(full/"public_anet.db"),sdb(standard/"public_anet.db");
         Check(sdb.Rows("SELECT count(*) FROM public_additional_snapshots")==Json::parse("[[0]]")&&
               sdb.Rows("SELECT count(*) FROM public_additional_definitions")==Json::parse("[[0]]")&&
               sdb.Rows("SELECT count(*) FROM public_additional_values")==Json::parse("[[0]]"),"Standard additional rows retained");
@@ -506,12 +904,12 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
     for(const auto& candidate:{full,standard}){
         const auto home=root/(std::string("install-")+candidate.filename().u8string());
         fs::create_directories(home/"public-seed");
-        fs::copy_file(candidate/"public.db",home/"public-seed"/"public.db");
+        fs::copy_file(candidate/"public_anet.db",home/"public-seed"/"public_anet.db");
         ImportReport report;
         Check(InstallSuppliedSeed(home,{},&report)==InstallResult::Installed,"Compatible first-install import");
-        const auto installed=home/"cache"/"public.db";
+        const auto installed=home/"cache"/"public_anet.db";
         {
-            Sql input(candidate/"public.db"),target(installed);
+            Sql input(candidate/"public_anet.db"),target(installed);
             Check(input.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id")==target.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id"),"Imported item identity or timestamp changed");
             Check(input.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id")==target.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id"),"Imported record stamps changed");
             Check(input.Rows("SELECT count(*) FROM public_additional_definitions")==target.Rows("SELECT count(*) FROM public_additional_definitions"),"Profile content changed");
@@ -521,38 +919,38 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         // newer local observations and independently learned local-only data.
         {Sql target(installed,true);target.Exec("UPDATE reference_items SET name='Local newest',verified_at="+std::to_string(stamp+100000)+" WHERE id=1; UPDATE reference_record_watermarks SET request_at="+std::to_string(stamp+100000)+" WHERE dataset='native_item_flags' AND id=1; INSERT INTO item_name_aliases VALUES('Local alias',1); INSERT INTO public_reference_failures VALUES('items',2,"+std::to_string(stamp-1)+");");}
         fs::create_directories(home/"public-seed");
-        fs::copy_file(full/"public.db",home/"public-seed"/"public.db");
+        fs::copy_file(full/"public_anet.db",home/"public-seed"/"public_anet.db");
         Check(InstallSuppliedSeed(home,{},&report)==InstallResult::Installed,"Existing cache compatible import");
         {Sql target(installed);Check(target.Rows("SELECT name,verified_at FROM reference_items WHERE id=1")==Json::array({Json::array({"Local newest",stamp+100000})}),"Newer item overwritten");
          Check(target.Rows("SELECT count(*) FROM item_name_aliases")==Json::parse("[[1]]")&&target.Rows("SELECT count(*) FROM public_reference_failures")==Json::parse("[[1]]"),"Local alias or retry erased");}
-        Check(!fs::exists(home/"public-seed"/"public.db"),"Processed seed retained");
+        Check(!fs::exists(home/"public-seed"/"public_anet.db"),"Processed seed retained");
         Database::Connection db(installed.u8string(),Database::Connection::OpenMode::Existing,{},Database::Connection::JournalMode::Wal,Database::Connection::SyncMode::Normal);
         db.Verify();
     }
     const auto empty=root/"no-seed";
-    Check(InstallSuppliedSeed(empty)==InstallResult::Absent&&!fs::exists(empty/"cache"/"public.db"),"Absent seed must allow owner creation");
+    Check(InstallSuppliedSeed(empty)==InstallResult::Absent&&!fs::exists(empty/"cache"/"public_anet.db"),"Absent seed must allow owner creation");
     const auto invalidInstall=root/"invalid-install";
     fs::create_directories(invalidInstall/"public-seed");
-    Write(invalidInstall/"public-seed"/"public.db","not sqlite");
-    Check(InstallSuppliedSeed(invalidInstall)==InstallResult::Rejected&&!fs::exists(invalidInstall/"cache"/"public.db"),"Invalid seed installed");
+    Write(invalidInstall/"public-seed"/"public_anet.db","not sqlite");
+    Check(InstallSuppliedSeed(invalidInstall)==InstallResult::Rejected&&!fs::exists(invalidInstall/"cache"/"public_anet.db"),"Invalid seed installed");
     Check(fs::is_empty(invalidInstall/"cache"),"Failed stage retained");
     const auto interrupted=root/"cancel-install";
     fs::create_directories(interrupted/"public-seed");
-    fs::copy_file(full/"public.db",interrupted/"public-seed"/"public.db");
+    fs::copy_file(full/"public_anet.db",interrupted/"public-seed"/"public_anet.db");
     unsigned checks=0;const SeedCancellation stop{[](void* p)noexcept{return ++*static_cast<unsigned*>(p)>=3;},&checks};
-    Check(InstallSuppliedSeed(interrupted,stop)==InstallResult::Rejected&&!fs::exists(interrupted/"cache"/"public.db")&&fs::exists(interrupted/"public-seed"/"public.db"),"Cancelled seed installation");
+    Check(InstallSuppliedSeed(interrupted,stop)==InstallResult::Rejected&&!fs::exists(interrupted/"cache"/"public_anet.db")&&fs::exists(interrupted/"public-seed"/"public_anet.db"),"Cancelled seed installation");
     size_t n=0;
     for(const auto& mutation:fixture.at("hostile")){
         const auto sql=mutation.get<std::string>();const auto dest=root/("hostile"+std::to_string(n++));
         fs::copy(output,dest,fs::copy_options::recursive);
-        {Sql db(dest/"public.db",true);db.Exec(sql);}
-        auto m=manifest;m["bytes"]=fs::file_size(dest/"public.db");m["sha256"]=IndependentHash(cmake,dest/"public.db",root);
+        {Sql db(dest/"public_anet.db",true);db.Exec(sql);}
+        auto m=manifest;m["bytes"]=fs::file_size(dest/"public_anet.db");m["sha256"]=IndependentHash(cmake,dest/"public_anet.db",root);
         Write(dest/"manifest.json",m.dump());Check(verify(dest).code!=0,"Hostile candidate accepted: "+sql);
     }
-    const auto source=output/"public.db",sourceManifest=output/"manifest.json";
+    const auto source=output/"public_anet.db",sourceManifest=output/"manifest.json";
     const auto manifestHash=IndependentHash(cmake,sourceManifest,root);
     Check(Invoke(tool,{"--verify-db",source.u8string()}).code==0,"Standalone verification failed");
-    Check(Invoke(tool,{"--verify-db",(invalidInstall/"public-seed"/"public.db").u8string()}).code!=0,"Invalid SQLite admitted");
+    Check(Invoke(tool,{"--verify-db",(invalidInstall/"public-seed"/"public_anet.db").u8string()}).code!=0,"Invalid SQLite admitted");
     const auto foreign=root/"foreign.db";fs::copy_file(source,foreign);
     {Sql db(foreign,true);db.Exec("PRAGMA application_id=0");}
     Check(Invoke(tool,{"--verify-db",foreign.u8string()}).code!=0,"Foreign SQLite admitted");

@@ -1,6 +1,7 @@
 #pragma once
 #include "WikiEventStore.h"
 #include <algorithm>
+#include <ctime>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -29,9 +30,16 @@ inline Timers ParseResponse(const std::string& body,bool wrapped) {
     auto timers=projection.Starts();Validate(timers);return timers;
 }
 inline PhaseEvidence EmbeddedEvidence(const PhaseIdentity& phase,int64_t stamp,
-    const std::string& link,const std::string& segment,const std::string& kind,int64_t revision){
+    const std::string& link,const std::string& segment,const std::string& kind,int64_t revision,
+    int64_t destinationStamp=0,const std::string& destinationSegment={},int64_t destinationRevision=0){
     auto e=BaselineEvidence(phase,stamp,link);
     e.segment=segment;e.kind=kind;if(revision>0)e.revision=revision;
+    if(e.chatlink){
+        e.destinationVerified=destinationStamp>0?destinationStamp:stamp;
+        e.destinationSegment=destinationStamp>0?destinationSegment:segment;
+        const auto rev=destinationStamp>0?destinationRevision:revision;
+        if(rev>0)e.destinationRevision=rev;
+    }
     return e;
 }
 inline const std::map<std::string,PhaseEvidence>& StaticApproaches(){
@@ -64,7 +72,8 @@ inline std::shared_ptr<const Snapshot> Get(){
     std::lock_guard<std::mutex> lock(StateMutex());return State();
 }
 inline void Publish(Snapshot value){
-    ValidateSnapshot(value,std::max(value.observed,value.attempt)+300);
+    // Geography can be newer than the last Wiki attempt. Validate both against the clock.
+    ValidateSnapshot(value,static_cast<int64_t>(std::time(nullptr))+300);
     auto next=std::make_shared<const Snapshot>(std::move(value));
     std::lock_guard<std::mutex> lock(StateMutex());State()=std::move(next);
 }

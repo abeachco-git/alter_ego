@@ -76,13 +76,13 @@ inline bool EligiblePage(const Json& page){
     }
     return true;
 }
-struct Gallery {std::vector<std::string> files;std::string set;};
+struct Gallery {std::vector<std::string> files;std::string set;bool skinInfobox=false;std::vector<uint32_t> skinIds;bool skinIdPresent=false;};
 // Literal gallery fields and <gallery> entries only; no template expansion,
 // guessed file URLs, or arbitrary links from prose. Armor-set names must come
 // from the skin page's infobox/gallery parameter.
 inline Gallery ReadGallery(const std::string& text){
     Gallery g;std::istringstream in(text);std::string line;bool inGallery=false;
-    bool infobox=false;int depth=0;
+    bool infobox=false,skinBox=false;int depth=0;
     auto add=[&](std::string s){auto t=FileTitle(std::move(s));if(!t.empty()&&g.files.size()<64&&std::find(g.files.begin(),g.files.end(),t)==g.files.end())g.files.push_back(std::move(t));};
     while(std::getline(in,line)){
         line=Trim(std::move(line));auto low=Lower(line);
@@ -104,7 +104,8 @@ inline Gallery ReadGallery(const std::string& text){
             }
         }
         if(!infobox&&(low.rfind("{{skin infobox",0)==0||low.rfind("{{armor infobox",0)==0||low.rfind("{{item infobox",0)==0||low.rfind("{{weapon infobox",0)==0||low.rfind("{{armor gallery",0)==0)){
-            infobox=true;depth=0;
+            infobox=true;depth=0;skinBox=low.rfind("{{skin infobox",0)==0;
+            if(skinBox)g.skinInfobox=true;
         }
         if(infobox){
             if(!line.empty()&&line.front()=='|'&&depth==1){
@@ -112,6 +113,16 @@ inline Gallery ReadGallery(const std::string& text){
                 if(eq!=std::string::npos){
                     auto key=Lower(Trim(line.substr(1,eq-1)));auto value=Trim(line.substr(eq+1));
                     if(key.rfind("gallery",0)==0&&key.size()>7&&std::all_of(key.begin()+7,key.end(),[](unsigned char c){return std::isdigit(c)!=0;}))add(value);
+                    if(skinBox&&key=="id"){
+                        g.skinIdPresent=true;
+                        std::istringstream ids(value);std::string token;
+                        while(std::getline(ids,token,',')){
+                            token=Trim(std::move(token));
+                            if(token.empty()||token.size()>10||!std::all_of(token.begin(),token.end(),[](unsigned char ch){return ch>='0'&&ch<='9';}))continue;
+                            uint64_t id=0;for(char ch:token)id=id*10+static_cast<unsigned>(ch-'0');
+                            if(id&&id<=4294967295ULL)g.skinIds.push_back(static_cast<uint32_t>(id));
+                        }
+                    }
                     if(key=="set"&&g.set.empty()){
                         if(value.rfind("[[",0)==0&&value.size()>4&&value.substr(value.size()-2)=="]]"){
                             value=value.substr(2,value.size()-4);value=value.substr(0,value.find('|'));
@@ -128,6 +139,14 @@ inline Gallery ReadGallery(const std::string& text){
         }
     }
     return g;
+}
+inline bool SkinIdentityMatches(const Gallery& g,uint32_t id){
+    return g.skinInfobox&&id&&std::find(g.skinIds.begin(),g.skinIds.end(),id)!=g.skinIds.end();
+}
+inline bool PreviewArticleEligible(const Gallery& g,uint32_t id,bool requireIdentity){
+    // Preserve legacy qualified galleries without a published skin ID;
+    // never accept a contradicted ID or an unqualified new disambiguation.
+    return requireIdentity||g.skinIdPresent?SkinIdentityMatches(g,id):true;
 }
 inline int RelatedScore(const std::string& stem,const std::string& base){
     if(base.empty())return 0;
@@ -169,7 +188,16 @@ inline std::vector<std::string> RankedFiles(const Json& j,const std::string& ski
 inline std::string BestFile(const Json& j,const std::string& skinName){
     auto files=RankedFiles(j,skinName);return files.empty()?std::string{}:files.front();
 }
-inline constexpr int SelectionVersion=3;
+// Preserve the direct weapon fast path and qualified armor candidates.
+inline std::vector<std::string> PreviewCandidates(const std::string& name,const std::string& weight){
+    std::vector<std::string> titles;
+    if(!weight.empty()){
+        const auto wc=Lower(weight);
+        titles.push_back(name+" ("+wc+" skin)");titles.push_back(name+" ("+wc+")");
+    }
+    titles.push_back(name+" (skin)");titles.push_back(name);return titles;
+}
+inline constexpr int SelectionVersion=5;
 struct Source {
     std::string file,url,page,revision;
     int64_t verified=0;

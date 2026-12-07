@@ -44,6 +44,11 @@ static bool Section(int bit,const char* title,int& expanded,const Actions& a){
     CompletionTheme::SectionHeading(title,nullptr);
     const auto target=CompletionTheme::BeginHeadingTarget("##section_heading_target");
     toggle=ImGui::IsItemClicked(ImGuiMouseButton_Left)||toggle;
+    UI::ExpansionItemContext("##statistics_group_expansion",false,true,[&](bool value){
+        const int mask=(1<<bit)|(bit==2?Statistics::AccountSections:0);
+        const int next=value?(expanded|mask):(expanded&~mask);
+        if(next!=expanded){expanded=next;a.save();}
+    });
     CompletionTheme::EndHeadingTarget(target);
     if(toggle){expanded^=1<<bit;a.save();open=!open;}
     ImGui::PopID();
@@ -291,6 +296,12 @@ static void AccountTable(const std::vector<AccountDisplay>& accounts,int& expand
         const auto draw=[&](int bit,const char* id,const char* heading,const std::vector<Metric>& metrics){
             bool open=(frameExpanded&(1<<bit))!=0;
             if(UI::DisclosureHeading(id,open,heading)){expanded^=1<<bit;open=!open;a.save();}
+            ImGui::PushID(id);
+            UI::ExpansionItemContext("##statistics_subsection_expansion",false,true,[&](bool value){
+                const int next=value?(expanded|(1<<bit)):(expanded&~(1<<bit));
+                if(next!=expanded){expanded=next;a.save();}
+            });
+            ImGui::PopID();
             if(!open)return;
             if(metrics.empty()){ImGui::TextDisabled("No verified collection totals.");return;}
             // Identical metric/value geometry across subsections; never force
@@ -357,8 +368,13 @@ Prepared Prepare(Statistics::Projection input){
 void Render(Prepared& data,int& expanded,const Actions& a){
     const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
     const auto unknownAccounts=data.unknownAccounts;
+    const auto setAllSections=[&](bool open){
+        const int next=open?Statistics::AllSections:Statistics::SectionMarker;
+        if(next!=expanded){expanded=next;a.save();}
+    };
     ImGui::TextDisabled("Roster: %zu/%zu verified | Crafting: %zu/%zu",t.known,t.count,report.craftKnown,t.count);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Current roster only; deleted characters excluded. Login is locally observed. Unknown values excluded from totals.");
+    UI::ExpansionItemContext("##statistics_count_expansion",true,true,setAllSections);
     if(unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",unknownAccounts);
     if(rows.empty())ImGui::TextDisabled("No verified roster entries are available in this scope.");
     if(Section(0,"Overview",expanded,a)&&CompactTable("##overview_v2",2,30)){
@@ -406,5 +422,6 @@ void Render(Prepared& data,int& expanded,const Actions& a){
         }
         ImGui::EndTable();
     }
+    UI::ExpansionWindowContext("##statistics_all_expansion",true,setAllSections);
 }
 }

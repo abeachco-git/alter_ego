@@ -111,6 +111,10 @@ public:
         auto& branch=Ensure(*nodes,path,storageLabel.empty()?StorageGroupLabel(path.storage):storageLabel,false);
         branch.leaves=std::move(leaves);
     }
+    template<class Eligible>
+    bool SetAll(std::set<std::string>& expanded,bool open,const Eligible& eligible)const{
+        return GroupBrowse::SetTree(expanded,roots_,open,eligible);
+    }
     bool Expand(const std::string& key,std::set<std::string>& expanded)const{return ExpandNodes(roots_,key,expanded);}
     std::vector<GroupLine> Flatten(const std::set<std::string>& expanded,bool force=false)const{
         std::vector<GroupLine> out;FlattenNodes(roots_,expanded,force,0,out);return out;
