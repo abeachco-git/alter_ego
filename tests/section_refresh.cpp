@@ -527,7 +527,7 @@ int case_section_refresh(int, char**) {
     // Missing combined crafting field followed by a deferred narrow repair.
     // The old failure must survive overlapping tickets and periodic snapshots.
     for(const auto* scope:{"Core","BuildTabs","EquipmentTabs","PhysicalSupplement","Crafting","Bags","Equipment"}){
-        A::Tracker tr;
+        A::Tracker tr;tr.Observe(key.first,key.second,34,true,now);
         auto verified=tr.Begin(key,scope,now);
         tr.Success(key,scope,verified,now+1);
         auto failed=tr.Begin(key,scope,now+2000);
@@ -541,6 +541,7 @@ int case_section_refresh(int, char**) {
         tr.Defer(key,scope,narrow,now+2002);
         const auto retained=tr.Inspect(key,scope,now+1,now+2003);
         assert(retained.attempt==failed.started&&retained.error=="HTTP 503");
+        assert(retained.eligibility.reason==F::WaitReason::Retry&&retained.eligibility.at==failed.started+F::FailureSeconds);
         assert(!tr.Due(key,scope,now+1,0,now+2003));
         auto saved=tr.Capture();
         assert(saved.rows.at(key).scopes.at(scope).attempt==failed.started);

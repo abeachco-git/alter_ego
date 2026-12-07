@@ -60,7 +60,7 @@ struct Scope {
     // Baseline of the entire in-flight chain, not the immediately preceding
     // speculative ticket. Neither this baseline nor serial is durable.
     int64_t priorAttempt=0;
-    std::string priorError;
+    std::string priorError{};
 };
 struct Entry {
     int64_t lastSeen=0,login=0,specChanged=0;
