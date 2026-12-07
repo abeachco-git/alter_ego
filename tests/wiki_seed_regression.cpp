@@ -13,6 +13,10 @@
 #include "../src/WikiReferenceQuery.h"
 #ifdef AE_WIKI_STARTUP_REGRESSION
 #include "../src/WikiSeedStartup.h"
+#include "../src/AcquisitionSources.h"
+#include "../src/ShoppingAcquisitionCore.h"
+#include "../src/SkinFilters.h"
+#include "../src/WikiAcquisition.h"
 #endif
 #include "../src/UntrustedInput.h"
 #include "../src/PublicCacheSchema.h"
@@ -36,7 +40,147 @@ static void Save(const fs::path& path,const Json& payload){
     std::ofstream out(path,std::ios::binary);
     out<<payload.dump()<<'\n';out.close();Check(bool(out),"Cannot write fixture");
 }
+#ifdef AE_WIKI_STARTUP_REGRESSION
+// Real production inputs only: the ordinary synthetic CTest entry is unchanged.
+// This executes the same startup adapters, typed projections and purchase
+// helpers as the DLL, with no account credentials or live demand.
+static int QualifyProduction(const fs::path& anetZip,const fs::path& wikiZip,const fs::path& home){
+    using Clock=std::chrono::steady_clock;
+    namespace S=PublicSeed;
+    namespace A=Acquisition;
+    namespace W=WikiReference;
+    Check(!fs::exists(home),"Qualification home already exists");
+    fs::create_directories(home);
+    auto measure=[&](const char* name,auto work){
+        const auto at=Clock::now();work();
+        std::cout<<name<<" milliseconds "<<std::chrono::duration<double,std::milli>(Clock::now()-at).count()<<"\n"<<std::flush;
+    };
+    measure("Stage ArenaNet and Wiki independently",[&]{
+        S::Stage::StageFile(home,anetZip,true);
+        WikiSeed::StageFile(home,wikiZip,true);
+        Check(S::Stage::HasPending(home)&&S::Stage::HasPending(home,S::Stage::WikiPolicy),"Independent pending inputs");
+    });
+    measure("ArenaNet actual startup consume",[&]{
+        Check(S::Stage::Consume(home)==S::InstallResult::Installed,"ArenaNet production startup");
+        Check(S::Stage::HasPending(home,S::Stage::WikiPolicy),"ArenaNet consumption preserved Wiki stage");
+    });
+    measure("Wiki actual startup consume",[&]{
+        Check(WikiSeed::Initialize(home,nullptr)==S::InstallResult::Installed,"Wiki production startup");
+        Check(!S::Stage::HasPending(home)&&!S::Stage::HasPending(home,S::Stage::WikiPolicy),"Both inputs consumed");
+    });
+    const auto wiki=home/"cache"/"public_wiki.db",anet=home/"cache"/"public_anet.db";
+    {
+        Cache::WikiCacheConnection w(wiki.string(),Mode::ReadOnly);
+        Database::Connection a(anet.string(),Mode::ReadOnly);
+        Check(w.Scalar("PRAGMA application_id")==0x4145314B&&a.Scalar("PRAGMA application_id")==0x4145314E,"Independent owner IDs");
+        Check(WikiSeed::ReadCoverage(w).relationships>0,"Production Wiki has useful coverage");
+        std::set<uint32_t> eligible;
+        auto skin=a.Prepare("SELECT id,name,type FROM skins");
+        while(skin.Step()){
+            Skinventory::SkinInfo row;row.id=static_cast<uint32_t>(skin.Integer(0));row.name=skin.Text(1);row.type=skin.Text(2);
+            if(Skinventory::EligibleSkin(row))eligible.insert(row.id);
+        }
+        std::map<uint32_t,std::vector<A::PurchaseOffer>> offers;
+        const auto now=WikiSeed::Now();
+        unsigned requests=0;
+        auto project=[&]{
+            offers.clear();
+            const auto items=A::ReadDeterministicSkinItems(a);
+            std::set<uint32_t> ids;
+            for(const auto& entry:items)ids.insert(entry.first);
+            bool truncated=false;
+            const auto rows=W::QualifiedVendorOffers(w,ids,16384,truncated);
+            Check(!truncated,"Production Shopping exceeds the existing relevant offer budget");
+            size_t fresh=0,complete=0,goldOnly=0,partial=0;
+            for(const auto& row:rows){
+                if(!row.object.id)continue;
+                const auto item=*row.object.id;
+                const auto it=items.find(item);
+                if(it==items.end()||it->second.size()!=1||!eligible.count(*it->second.begin()))continue;
+                const auto method=A::WikiMethod(row);
+                const auto current=RefreshEngine::TimedFresh(method.oldestObserved,now,
+                    WikiAcquisition::For(W::ReferenceDataset::Vendors).interval);
+                auto offer=A::PurchaseFromMethod(method,item,A::PurchaseSource::Vendor,current,
+                    [](const A::Target&,std::optional<int64_t>){return A::StockProgress{};});
+                if(!offer.stale&&!offer.historical&&!offer.availabilityUnknown){
+                    ++fresh;
+                    if(method.componentsComplete&&offer.gold)++complete;
+                    else ++partial;
+                    if(A::ComparableGold(offer))++goldOnly;
+                }
+                offers[*it->second.begin()].push_back(std::move(offer));
+            }
+            Check(!offers.empty(),"Production Shopping has no deterministic vendor associations");
+            std::cout<<"Shopping eligible skins "<<eligible.size()<<" vendor skins "<<offers.size()
+                <<" projected rows "<<rows.size()<<" current quotes "<<fresh
+                <<" complete mapped quotes "<<complete<<" partial current quotes "<<partial
+                <<" comparable gold quotes "<<goldOnly<<"\n";
+        };
+        measure("Shopping first projection",project);
+        measure("Shopping warm projection",project);
+        measure("Shopping 100 steady-state grouping passes",[&]{
+            for(unsigned i=0;i<100;++i){
+                Check(!A::AdmitSelectedWiki(A::Surface::Shopping,[&]{++requests;}),"Shopping cannot admit Wiki");
+                for(const auto& entry:offers){
+                    const auto grouped=A::GroupOffers(entry.second,0,0,{},[](size_t){return true;});
+                    Check(!grouped.indices.empty(),"Grouped vendor offers");
+                }
+            }
+        });
+        Check(requests==0,"No Shopping Wiki admission");
+        std::cout<<"Shopping modeled Wiki admissions "<<requests<<"\n";
+    }
+    measure("Wiki repeated actual staging and startup",[&]{
+        WikiSeed::StageFile(home,wikiZip,true);
+        Check(WikiSeed::Initialize(home,nullptr)==S::InstallResult::Installed,"Repeated Wiki import");
+    });
+    int64_t relationship=0,amount=0,observed=0,mapped=0;
+    std::string reference,mappingSource;
+    {
+        Cache::WikiCacheConnection w(wiki.string(),Mode::Existing);
+        auto row=w.Prepare("SELECT relationship,reference,amount,observed,mapped_at,mapping_source FROM wiki_relationship_cost "
+            "WHERE mapped_id IS NOT NULL AND amount>0 AND amount<100000000 ORDER BY observed LIMIT 1");
+        Check(row.Step(),"Production mapped cost witness");
+        relationship=row.Integer(0);reference=row.Text(1);amount=row.Integer(2)+1;observed=row.Integer(3)+1;
+        mapped=row.Integer(4);mappingSource=row.Text(5);row.Reset();
+        Database::Transaction tx(w);
+        auto parent=w.Prepare("UPDATE wiki_relationship SET observed=max(observed,?) WHERE id=?");
+        parent.Bind(1,observed);parent.Bind(2,relationship);parent.Execute();
+        auto cost=w.Prepare("UPDATE wiki_relationship_cost SET amount=?,observed=? WHERE relationship=? AND reference=?");
+        cost.Bind(1,amount);cost.Bind(2,observed);cost.Bind(3,relationship);cost.Bind(4,reference);cost.Execute();
+        tx.Commit();
+    }
+    measure("Wiki newer-local actual staging and startup",[&]{
+        WikiSeed::StageFile(home,wikiZip,true);
+        Check(WikiSeed::Initialize(home,nullptr)==S::InstallResult::Installed,"Mixed Wiki startup import");
+    });
+    {
+        Cache::WikiCacheConnection w(wiki.string(),Mode::ReadOnly);
+        auto row=w.Prepare("SELECT amount,observed,mapped_at,mapping_source FROM wiki_relationship_cost WHERE relationship=? AND reference=?");
+        row.Bind(1,relationship);row.Bind(2,reference);
+        Check(row.Step()&&row.Integer(0)==amount&&row.Integer(1)==observed&&row.Integer(2)==mapped&&
+            row.Text(3)==mappingSource,"Newer local price and original typed association retained");
+    }
+    const auto invalid=home/"invalid.zip";
+    {std::ofstream out(invalid,std::ios::binary);out<<"PK\\x03\\x04invalid";}
+    bool rejected=false,cancelled=false;
+    try{WikiSeed::StageFile(home,invalid,true);}catch(const std::exception&){rejected=true;}
+    try{WikiSeed::StageFile(home,wikiZip,true,{[](void*) noexcept{return true;},nullptr});}
+    catch(const std::exception&){cancelled=true;}
+    Check(rejected&&cancelled&&!S::Stage::HasPending(home,S::Stage::WikiPolicy),"Corrupt and cancelled staging retain installed Wiki owner");
+    Check(WikiSeed::InitializeWithDownload(home,nullptr,true,[]{throw std::runtime_error("Unexpected existing-owner download");})==
+        S::InstallResult::Existing,"Existing owner does not bootstrap again");
+    std::cout<<"Production startup, Shopping and newer-local preservation passed\n";
+    return 0;
+}
+#endif
 int main(int argc,char** argv){
+#ifdef AE_WIKI_STARTUP_REGRESSION
+    if(argc==5&&std::string_view(argv[1])=="--qualify-production"){
+        try{return QualifyProduction(argv[2],argv[3],argv[4]);}
+        catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
+    }
+#endif
     const auto generated=argc==2?fs::path(argv[1]):fs::path{};
     const auto root=fs::temp_directory_path()/("ae-wiki-seed-"+std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
