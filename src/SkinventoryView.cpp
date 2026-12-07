@@ -1014,7 +1014,7 @@ static void RenderSkinShoppingList(SkinventoryViewState& state,const Skinventory
                     if(entry.matching.size()>limit)ImGui::TextDisabled("Additional offers: %zu; inspect skin for details",entry.matching.size()-limit);
                     ImGui::EndTooltip();
                 };
-                const std::string sourceText=std::string(entry.source==2?"Stock":entry.source==1?(offer.historical?"Historic":offer.availabilityUnknown?"Vendor?":"Vendor"):"TP")+
+                const std::string sourceText=std::string(entry.source==2?"Stock":entry.source==1?"Vendor":"TP")+
                     (entry.matching.size()>1?" +"+std::to_string(entry.matching.size()-1):"");
                 ImGui::TextUnformatted(sourceText.c_str());
                 if(ImGui::IsItemHovered())hoverOffers();

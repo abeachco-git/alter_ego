@@ -50,6 +50,9 @@ struct MethodEvidence {
     int64_t oldestObserved=0;
     bool purchaseRestricted=false; // independently reported requirement or limit
 };
+// Presentation policy only: retain source evidence, but never present obsolete offers.
+inline bool VisibleAcquisition(Availability availability){return availability!=Availability::Historical;}
+inline bool ShowOutputQuantity(std::optional<int64_t> quantity){return quantity&&*quantity>1;}
 struct Methods {
     std::vector<MethodEvidence> alternatives;
     std::set<std::string> exactPages; // independently mapped Wiki endpoint pages
@@ -145,6 +148,14 @@ inline StockProgress CompareStock(int64_t verified,std::optional<int64_t> requir
     if(complete&&required&&*required>=0&&verified<*required)result.shortage=*required-verified;
     return result;
 }
+// A partial positive count is verified stock, not a verified total.
+inline std::string ResourceBalanceText(const StockProgress& p,std::optional<int64_t> required){
+    if(!p.available)return "(Balance unknown)";
+    auto text=std::string(p.coverageComplete?"(Have ":"(Have at least ")+std::to_string(*p.available);
+    if(p.shortage)text+="; "+std::to_string(*p.shortage)+" short";
+    else if(!p.coverageComplete&&required&&*p.available<*required)text+="; total unknown";
+    return text+")";
+}
 inline bool SameTarget(const Target& a,const Target& b){return !(a<b)&&!(b<a);}
 // Lookup may read existing owners, but is called at most once per unique
 // typed target in this projection. Runtime invokes it only on selected or
@@ -172,7 +183,7 @@ template<class Lookup> Node Resolve(const Target& selected,const Expansion& expa
         ancestry.insert(target);
         std::set<std::string> routeKeys;
         for(const auto& method:methods.alternatives){
-            if(method.key.empty()||!routeKeys.insert(method.key).second)continue;
+            if(!VisibleAcquisition(method.availability)||method.key.empty()||!routeKeys.insert(method.key).second)continue;
             if(!take()){result.truncated=true;break;}
             RouteNode route;route.evidence=method;route.evidence.components.clear();
             route.path=path;route.path.push_back(method.key);

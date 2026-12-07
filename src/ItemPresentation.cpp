@@ -81,11 +81,17 @@ float CoinAmountWidth(int64_t copper) {
     add(cop);
     return width;
 }
-void RenderCoins(int64_t copper) {
+void RenderCoins(int64_t copper, bool muted, float wrapRight) {
+    if(muted)ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*.6f);
+    const auto nextDenomination=[&](int64_t amount){
+        const float width=ImGui::CalcTextSize(std::to_string(amount).c_str()).x+12.f;
+        if(wrapRight<=0.f||ImGui::GetItemRectMax().x+2.f+width<=wrapRight)ImGui::SameLine(0,2);
+    };
     if (copper <= 0) {
         ImGui::TextColored(COIN_COPPER, "0");
         ImGui::SameLine(0, 2);
         DrawCoinIcon(COIN_COPPER, 5.0f);
+        if(muted)ImGui::PopStyleVar();
         return;
     }
     const auto gold = copper / 10000;
@@ -100,16 +106,17 @@ void RenderCoins(int64_t copper) {
         needSame = true;
     }
     if (silver > 0 || gold > 0) {
-        if (needSame) ImGui::SameLine(0, 2);
+        if (needSame) nextDenomination(silver);
         ImGui::TextColored(COIN_SILVER, "%d", silver);
         ImGui::SameLine(0, 1);
         DrawCoinIcon(COIN_SILVER, 5.0f);
         needSame = true;
     }
-    if (needSame) ImGui::SameLine(0, 2);
+    if (needSame) nextDenomination(cop);
     ImGui::TextColored(COIN_COPPER, "%d", cop);
     ImGui::SameLine(0, 1);
     DrawCoinIcon(COIN_COPPER, 5.0f);
+    if(muted)ImGui::PopStyleVar();
 }
 
 std::string PlainItemDescription(const std::string& text){return AlterEgo::TooltipCore::StripGW2Markup(text);}

@@ -665,6 +665,23 @@ void AcquisitionGraphFixtures(){
     assert(partial.available==2&&!partial.shortage&&verified.shortage==3);
     assert(!unknown.available&&!unknown.shortage);
     assert(A::CompareStock(0,5,true).available==0&&A::CompareStock(0,5,true).shortage==5);
+    assert(A::ResourceBalanceText(A::CompareStock(850,600,true),600)=="(Have 850)");
+    assert(A::ResourceBalanceText(A::CompareStock(450,600,true),600)=="(Have 450; 150 short)");
+    assert(A::ResourceBalanceText(A::CompareStock(0,600,true),600)=="(Have 0; 600 short)");
+    assert(A::ResourceBalanceText(A::CompareStock(0,600,false),600)=="(Balance unknown)");
+    assert(A::ResourceBalanceText(A::CompareStock(450,600,false),600)=="(Have at least 450; total unknown)");
+    assert(A::ResourceBalanceText(A::CompareStock(600,600,true),600)=="(Have 600)");
+    assert(A::VisibleAcquisition(A::Availability::Unknown)&&A::VisibleAcquisition(A::Availability::Current));
+    assert(!A::VisibleAcquisition(A::Availability::Historical));
+    auto historic=route("obsolete",{});historic.availability=A::Availability::Historical;
+    auto unknownRoute=route("unknown",{});unknownRoute.availability=A::Availability::Unknown;
+    auto currentRoute=route("current",{});currentRoute.availability=A::Availability::Current;
+    auto visibleRoot=A::Resolve(item(1),{},[&](const A::Target&){A::Methods m;m.alternatives={historic,unknownRoute,currentRoute};return m;});
+    assert(visibleRoot.alternatives.size()==2&&visibleRoot.alternatives.front().evidence.key=="unknown"&&
+        visibleRoot.alternatives.back().evidence.key=="current");
+    auto emptyRoot=A::Resolve(item(1),{},[&](const A::Target&){A::Methods m;m.alternatives={historic};return m;});
+    assert(emptyRoot.alternatives.empty());
+    assert(!A::ShowOutputQuantity({})&&!A::ShowOutputQuantity(1)&&A::ShowOutputQuantity(5));
     A::SelectionFence fence;
     auto selected=fence.Current();
     assert(fence.Matches(selected));
@@ -729,7 +746,7 @@ void ShoppingOfferFixtures(){
     assert(choose({tp,vendor})==std::make_pair(A::PurchaseSource::Vendor,true));
     auto bundle=method;bundle.outputQuantity=3;bundle.components={A::Required("coin",coin,15000)};
     const auto expensiveBundle=A::PurchaseFromMethod(bundle,123,A::PurchaseSource::Vendor,true,stock);
-    assert(expensiveBundle.gold==15000&&choose({tp,expensiveBundle}).first==A::PurchaseSource::TradingPost);
+    assert(expensiveBundle.gold==15000&&expensiveBundle.outputQuantity==3&&choose({tp,expensiveBundle}).first==A::PurchaseSource::TradingPost);
     bundle.components={A::Required("coin",coin,12000)};
     const auto cheapBundle=A::PurchaseFromMethod(bundle,123,A::PurchaseSource::Vendor,true,stock);
     assert(cheapBundle.gold==12000&&choose({tp,cheapBundle}).first==A::PurchaseSource::Vendor);
@@ -739,7 +756,11 @@ void ShoppingOfferFixtures(){
     auto unmet=vendor;unmet.requirements=A::Decision::No;
     auto historical=vendor;historical.historical=true;
     auto unknownAvailability=vendor;unknownAvailability.availabilityUnknown=true;
-    for(const auto& alternative:{staleVendor,restricted,unmet,historical,unknownAvailability,mixed,unresolved})
+    assert(!A::MatchesOffer(historical,0,0,{}));
+    assert(A::GroupOffers(std::vector<A::PurchaseOffer>{historical},0,0,{},[](size_t){return true;}).indices.empty());
+    const auto visible=A::GroupOffers(std::vector<A::PurchaseOffer>{historical,tp},0,0,{},[](size_t){return true;});
+    assert(visible.indices.size()==1&&visible.representative==1&&visible.counted);
+    for(const auto& alternative:{staleVendor,restricted,unmet,unknownAvailability,mixed,unresolved})
         assert(choose({tp,alternative})==std::make_pair(A::PurchaseSource::TradingPost,true));
     assert(choose({staleTp,mixed})==std::make_pair(A::PurchaseSource::Vendor,false));
     assert(choose({staleTp,staleVendor})==std::make_pair(A::PurchaseSource::Vendor,false));

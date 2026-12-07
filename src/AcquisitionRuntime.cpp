@@ -130,6 +130,7 @@ void StartShop(){
                 // not deterministic Shopping estimates.
                 if(found==skins.end()||found->second.size()!=1)continue;
                 auto method=WikiMethod(row);
+                if(!VisibleAcquisition(method.availability))continue;
                 next->bySkin[*found->second.begin()].push_back({id,std::move(method)});++next->offerCount;
             }
         }catch(const Background::Cancelled&){return;}
@@ -171,6 +172,10 @@ void Publish(uint64_t token,Snapshot& next){
 }
 void Check(uint64_t token){if(!Allowed(token))throw Background::Cancelled{};}
 void Bound(Methods& m){
+    // Historical evidence remains in its source owner, but must not consume
+    // the visible acquisition projection's finite alternative/component budget.
+    m.alternatives.erase(std::remove_if(m.alternatives.begin(),m.alternatives.end(),
+        [](const auto& route){return !VisibleAcquisition(route.availability);}),m.alternatives.end());
     constexpr size_t limit=128;
     if(m.alternatives.size()>limit){m.alternatives.resize(limit);m.truncated=true;}
     size_t componentsLeft=512;
@@ -323,7 +328,9 @@ std::shared_ptr<const Node> Project(const Target& target,const Expansion& expans
             Check(token);
             if(localRead.insert(item).second)ReadLocal(root,item,entry);
             readWiki(item,entry);
-            const auto n=entry.local.alternatives.size()+entry.wiki.alternatives.size();
+            const auto countVisible=[](const Methods& m){return std::count_if(m.alternatives.begin(),m.alternatives.end(),
+                [](const auto& x){return VisibleAcquisition(x.availability);});};
+            const auto n=countVisible(entry.local)+countVisible(entry.wiki);
             if(n)route.evidence.label+=" ("+std::to_string(n)+" known sources)";
         }
     }
@@ -576,7 +583,8 @@ std::string DisplayName(const Target& t){
     }
     return Label(t);
 }
-void EntityActions(const Target& t,const std::string& label){
+bool EntityActions(const Target& t,const std::string& label,const char* explore=nullptr){
+    bool toggle=false;
     UI::EntityContext("##acquisition_entity",[&]{
         if(t.identity.type==EntityType::Item){
             ReferenceEntityActions(label,LINK_ITEM,t.identity.id);
@@ -585,7 +593,9 @@ void EntityActions(const Target& t,const std::string& label){
         else if(t.identity.type==EntityType::Skin)ReferenceEntityActions(label,LINK_SKIN,t.identity.id);
         else CopyNameMenuItem(label);
         ReferenceWikiSearchAction(label);
+        if(explore){ImGui::Separator();toggle=UI::MenuAction(explore,UI::MenuIcon::Search);}
     });
+    return toggle;
 }
 StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,const std::string& account,
                          const I::ReadModel& view){
@@ -630,20 +640,52 @@ StockProgress ResourceProgress(const Target& t,std::optional<int64_t> required,c
     }
     return {};
 }
-std::string ItemProgress(const Target& t,std::optional<int64_t> required,const std::string& account,
-                         const I::ReadModel& view){
-    if(account.empty())return "Select an account for progress";
-    const auto progress=ResourceProgress(t,required,account,view);
-    if(!progress.available)return "Stock or balance stale or unavailable";
-    if(t.identity.type==EntityType::Currency&&t.identity.id==1){
-        RenderCoins(*progress.available);
-        if(progress.shortage){ImGui::SameLine();ImGui::TextDisabled("short");}
-        return {};
+// Shared immediate-resource row for selected details and Shopping hover.
+// Wrap at the current content edge, preserving the existing denomination icons.
+void CostSameLine(float width,float spacing,float right){
+    if(ImGui::GetItemRectMax().x+spacing+width<=right)ImGui::SameLine(0,spacing);
+}
+void CostText(const std::string& text,bool muted,float right,bool inlineText=false,float spacing=0.f){
+    if(inlineText)CostSameLine(ImGui::CalcTextSize(text.c_str()).x,spacing,right);
+    if(muted)ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+std::max(1.f,right-ImGui::GetCursorScreenPos().x));
+    ImGui::TextWrapped("%s",text.c_str());
+    ImGui::PopTextWrapPos();
+    if(muted)ImGui::PopStyleColor();
+}
+void CostCoins(int64_t amount,bool muted,float right,float spacing=0.f){
+    CostSameLine(CoinAmountWidth(amount),spacing,right);
+    RenderCoins(amount,muted,right);
+}
+void DrawResourceBalance(bool coin,std::optional<int64_t> required,const StockProgress& progress,float right){
+    const float gap=ImGui::GetStyle().ItemInnerSpacing.x;
+    if(!coin||!progress.available){
+        CostText(ResourceBalanceText(progress,required),true,right,true,gap);
+    }else{
+        CostText(progress.coverageComplete?"(Have":"(Have at least",true,right,true,gap);
+        CostCoins(*progress.available,true,right,gap);
+        if(progress.shortage){
+            CostText(";",true,right,true);
+            CostCoins(*progress.shortage,true,right,gap);
+            CostText("short)",true,right,true,gap);
+        }else if(!progress.coverageComplete&&required&&*progress.available<*required)
+            CostText("; total unknown)",true,right,true);
+        else CostText(")",true,right,true);
     }
-    auto text=std::to_string(*progress.available)+(t.identity.type==EntityType::Item?" in verified loose stock":" available");
-    if(progress.shortage)text+="; "+std::to_string(*progress.shortage)+" short";
-    else if(required&&*progress.available<*required)text+="; remaining quantity unverified";
-    return text;
+}
+void DrawResourceCost(const std::string& name,bool coin,std::optional<int64_t> quantity,
+                      std::optional<int64_t> required,bool partial,bool showQuantityState,
+                      const StockProgress& progress,float right){
+    ImGui::Bullet();ImGui::BeginGroup();
+    auto label=name;
+    if(quantity)label+=coin?":":" x"+std::to_string(*quantity);
+    else if(showQuantityState)label+=" (quantity unknown)";
+    CostText(label,false,right);
+    if(coin&&quantity)CostCoins(*quantity,false,right,ImGui::GetStyle().ItemInnerSpacing.x);
+    if(quantity&&!required&&showQuantityState)
+        CostText(partial?"(known portion; total unknown)":"(per method; total unknown)",true,right,true,ImGui::GetStyle().ItemInnerSpacing.x);
+    DrawResourceBalance(coin,required,progress,right);
+    ImGui::EndGroup();
 }
 std::string AchievementProgress(const Target& t,const Snapshot& snapshot,const std::string& account,
                                const I::ReadModel& view){
@@ -670,8 +712,7 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
         const auto id=PathId(route.path);ImGui::PushID(id.c_str());
         auto label=m.label;
         if(m.method==Method::Market&&m.observed>0&&!F::TimedFresh(m.observed,Now(),Skinventory::Commerce::PriceTTL)&&label.find("(stale quote)")==std::string::npos)label+=" (stale quote)";
-        if(m.availability==Availability::Historical)label+=" (historical)";
-        else if(m.key.rfind("wiki:",0)==0&&m.oldestObserved>0&&
+        if(m.key.rfind("wiki:",0)==0&&m.oldestObserved>0&&
             !F::TimedFresh(m.oldestObserved,Now(),Q::For(W::ReferenceDataset::Vendors).interval))label+=" (stale)";
         else if(m.selection==Selection::Choice)label+=" (choice)";
         else if(m.selection==Selection::Random)label+=" (random)";
@@ -684,17 +725,14 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
         if(ImGui::IsItemHovered()){
             std::string hint=m.informational?"Related evidence, not an acquisition guarantee.":"Eligibility and completion are not inferred.";
             if(m.oldestObserved||m.observed)hint+="\nObserved: "+R::Age(m.oldestObserved?m.oldestObserved:m.observed,Now());
+            if(m.method==Method::Container&&m.selection==Selection::Unknown)hint+="\nSelection / chance unknown.";
             if(!m.detail.empty())hint+="\n"+m.detail;
             UI::Hint(hint.c_str());
         }
         if(open&&route.expanded){
             ImGui::Indent();
-            if(m.outputQuantity)ImGui::TextDisabled("Output: %lld",static_cast<long long>(*m.outputQuantity));
+            if(ShowOutputQuantity(m.outputQuantity))ImGui::TextDisabled("Receive x%lld",static_cast<long long>(*m.outputQuantity));
             if(!m.componentsComplete&&(!m.informational||m.key.rfind("wiki:",0)==0))ImGui::TextDisabled("Prerequisites or costs incomplete");
-            if(m.conditional&&!m.informational)ImGui::TextDisabled("Conditions / eligibility not verified");
-            if(m.key.rfind("wiki:",0)==0&&m.availability==Availability::Unknown)
-                ImGui::TextDisabled("Current availability unverified");
-            if(m.method==Method::Container&&m.selection==Selection::Unknown)ImGui::TextDisabled("Selection / chance unknown");
             if(!m.detail.empty())ImGui::TextWrapped("%s",m.detail.c_str());
             for(const auto& child:route.requirements){
                 const auto& c=child.evidence;
@@ -708,38 +746,53 @@ void DrawNode(const Node& node,Runtime& s,const Snapshot& snapshot,const I::Read
                 if(quantity&&!amount.required&&!m.informational)text+=c.quantityPartial?" (known portion; total unknown)":" (per method; total unknown)";
                 if(!quantity&&!m.informational)text+=" (quantity unknown)";
                 const bool childOpen=s.expansion.open.count(child.path)!=0;
-                if(child.boundary==Boundary::Collapsed||child.boundary==Boundary::None||
-                   child.boundary==Boundary::FurtherExpansion){
-                    if(UI::DisclosureHeading("##component",childOpen,text.c_str())){
-                        if(childOpen)s.expansion.open.erase(child.path);
-                        else{
-                            s.expansion.open.insert(child.path);opening=true;
-                            if(child.boundary==Boundary::FurtherExpansion)s.expansion.further.insert(child.path);
-                        }
-                        changed=true;
+                const bool resource=c.target&&(c.target->identity.type==EntityType::Item||c.target->identity.type==EntityType::Currency);
+                // Preserve the existing disclosure of associated equipment, unlock items,
+                // containers and other non-cost paths. Reverse Wallet offer costs
+                // use the same bullet as forward vendor/recipe/market costs.
+                const bool flat=(JointResourceMethod(m.method)&&!m.informational)||
+                    (m.informational&&c.key.rfind("cost:",0)==0);
+                const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+                const bool expandable=child.boundary==Boundary::Collapsed||child.boundary==Boundary::None||
+                    child.boundary==Boundary::FurtherExpansion;
+                const auto toggle=[&]{
+                    if(childOpen)s.expansion.open.erase(child.path);
+                    else{
+                        s.expansion.open.insert(child.path);opening=true;
+                        if(child.boundary==Boundary::FurtherExpansion)s.expansion.further.insert(child.path);
                     }
-                }else ImGui::TextWrapped("%s",text.c_str());
+                    changed=true;
+                };
+                const auto progress=resource&&c.target->identity.id?ResourceProgress(*c.target,amount.required,s.account,view):StockProgress{};
+                if(flat){
+                    DrawResourceCost(name,coin,quantity,amount.required,c.quantityPartial,!m.informational,progress,right);
+                }else{
+                    if(resource)ImGui::BeginGroup();
+                    if(expandable){
+                        if(UI::DisclosureHeading("##component",childOpen,text.c_str()))toggle();
+                    }else ImGui::TextWrapped("%s",text.c_str());
+                    if(resource){
+                        if(coin&&quantity)CostCoins(*quantity,false,right,ImGui::GetStyle().ItemInnerSpacing.x);
+                        DrawResourceBalance(coin,amount.required,progress,right);
+                        ImGui::EndGroup();
+                    }
+                }
                 if(ImGui::IsItemHovered()){
                     if(c.target&&c.target->identity.type==EntityType::Item&&c.target->identity.id){
                         if(const auto item=GW2API::GetItemInfo(c.target->identity.id))RenderItemDefinitionTooltip(*item);
                         else if(c.observed)UI::Hint(("Observed "+R::Age(c.observed,Now())).c_str());
                     }else if(c.observed)UI::Hint(("Observed "+R::Age(c.observed,Now())).c_str());
                 }
-                if(c.target)EntityActions(*c.target,name);
-                if(coin&&quantity){ImGui::Indent();RenderCoins(*quantity);ImGui::Unindent();}
+                if(c.target&&EntityActions(*c.target,name,flat&&expandable?
+                    (childOpen?"Collapse acquisition paths":"Explore acquisition paths"):nullptr))toggle();
                 if(child.boundary==Boundary::Cycle)ImGui::TextDisabled("Cycle; path stops here");
                 else if(child.boundary==Boundary::Budget)ImGui::TextDisabled("Exploration limit reached");
                 else if(child.boundary==Boundary::Unresolved)ImGui::TextDisabled("Identity unresolved");
-                else if(child.boundary==Boundary::FurtherExpansion)ImGui::TextDisabled("Expand to explore beyond the default boundary");
-                if(c.target&&c.target->identity.id){
+                else if(!flat&&child.boundary==Boundary::FurtherExpansion)ImGui::TextDisabled("Expand to explore beyond the default boundary");
+                if(c.target&&c.target->identity.id&&c.target->identity.type==EntityType::Achievement){
                     ImGui::Indent();
-                    if(c.target->identity.type==EntityType::Item||c.target->identity.type==EntityType::Currency){
-                        const auto progress=ItemProgress(*c.target,amount.required,s.account,view);
-                        if(!progress.empty())ImGui::TextDisabled("%s",progress.c_str());
-                    }else if(c.target->identity.type==EntityType::Achievement){
-                        const auto progress=AchievementProgress(*c.target,snapshot,s.account,view);
-                        ImGui::TextDisabled("%s",progress.c_str());
-                    }
+                    const auto progress=AchievementProgress(*c.target,snapshot,s.account,view);
+                    ImGui::TextDisabled("%s",progress.c_str());
                     ImGui::Unindent();
                 }
                 if(childOpen&&child.child){ImGui::Indent();DrawNode(*child.child,s,snapshot,view,amount.required,changed,opening);ImGui::Unindent();}
@@ -877,33 +930,23 @@ PurchaseOffer PurchaseEvaluation::Evaluate(const MethodEvidence& m,uint32_t item
     });
 }
 void RenderPurchaseDetails(const PurchaseOffer& offer){
+    if(offer.historical)return;
     UI::TooltipLine(offer.label.c_str());
     if(offer.stale)UI::TooltipLine("Retained observation; refresh due");
-    if(offer.historical)UI::TooltipLine("Historical offer; not a current purchase");
-    else if(offer.availabilityUnknown)UI::TooltipLine("Current vendor availability unverified; quoted cost only");
     if(offer.stockCount>0)ImGui::Text("Verified loose stock: %lld",(long long)offer.stockCount);
     if(!offer.detail.empty())UI::TooltipLine(offer.detail.c_str());
-    if(offer.goldProgress&&offer.gold){
-        ImGui::TextUnformatted("Coin");ImGui::SameLine();RenderCoins(*offer.gold);
-        if(offer.goldProgress->available){
-            ImGui::SameLine();ImGui::TextDisabled("/ Available:");ImGui::SameLine();RenderCoins(*offer.goldProgress->available);
-        }else ImGui::TextDisabled("Available: unknown");
-    }
+    if(ShowOutputQuantity(offer.outputQuantity))ImGui::TextDisabled("Receive x%lld",static_cast<long long>(*offer.outputQuantity));
+    const float right=ImGui::GetCursorScreenPos().x+UI::TooltipWrapWidth();
+    if(offer.goldProgress&&offer.gold)
+        DrawResourceCost("Coin",true,offer.gold,offer.gold,false,true,*offer.goldProgress,right);
     for(const auto& c:offer.costs){
         const auto& component=c.component;
         const bool coin=component.target&&component.target->identity.type==EntityType::Currency&&component.target->identity.id==1;
         const auto label=component.target?DisplayName(*component.target):component.label;
-        ImGui::TextUnformatted(label.c_str());ImGui::SameLine();
-        const auto amount=c.required?c.required:component.quantity;
-        if(amount){if(coin)RenderCoins(*amount);else ImGui::Text("%lld",(long long)*amount);
-            if(!c.required){ImGui::SameLine();ImGui::TextDisabled(component.quantityPartial?"known portion; total unknown":"per method; total unknown");}}
-        else ImGui::TextDisabled("Cost unknown");
-        if(c.progress.available){
-            ImGui::SameLine();ImGui::TextDisabled("/ Available:");
-            ImGui::SameLine();if(coin)RenderCoins(*c.progress.available);else ImGui::Text("%lld",(long long)*c.progress.available);
-        }else ImGui::TextDisabled("Available: unknown");
+        DrawResourceCost(label,coin,c.required?c.required:component.quantity,c.required,
+            component.quantityPartial,true,c.progress,right);
     }
-    ImGui::TextDisabled("Resources: %s; Requirements: %s",AffordabilityLabel(offer.affordable),RequirementsLabel(offer.requirements));
+    if(offer.requirements==Decision::No)ImGui::TextDisabled("Purchase requirements unmet");
 }
 Inspection Inspect(Surface surface,bool details){
     if(surface==Surface::Shopping){
