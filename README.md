@@ -116,7 +116,7 @@ Find items across your linked accounts without switching characters or opening e
 
 - Search character bags, equipped items, bank, shared inventory, material storage, Legendary Armory and accessible guild storage.
 - Browse wallet balances and uncollected Trading Post deliveries.
-- Switch between List, Groups and physical Inventory views. Browse bags with their recorded slot positions, or search and filter by storage, character, binding, rarity and other properties.
+- Switch between List, Groups and physical Inventory views. Browse bags with their recorded slot positions, or search and filter by storage, character, binding, equipment category, armor weight and type, weapon type, rarity and other properties.
 - Inspect quantities, exact reported item locations and available price estimates. Selected item details can show known acquisition routes; wallet details can show known offers using that currency. Right-click an eligible character-owned item to use **Fast Load** and switch directly to its holder.
 - Open Inventory directly from its separate Nexus quick-access shortcut, with the search field ready for use.
 
@@ -135,9 +135,9 @@ Trading Post estimates are based on available cached prices and do not guarantee
 
 ### Skins
 
-Explore your wardrobe in list or grid view, find unlocked or missing skins, inspect collection progress and keep a shopping list of skins you want to acquire. Search and filter by armor weight, weapon type, rarity and ownership. Select a skin to explore known acquisition methods, including vendor offers, recipes, containers and achievement rewards where supported. Expand individual paths for more detail; missing information does not mean no route exists.
+Explore your wardrobe in Groups, List or Grid view, find unlocked or missing skins, inspect collection progress and keep a shopping list of skins you want to acquire. Search and filter by category, armor weight and type, weapon type, rarity and ownership. Select a skin to explore known acquisition methods, including vendor offers, recipes, containers and achievement rewards where supported. Expand individual paths for more detail; missing information does not mean no route exists.
 
-Shopping compares the items you already own, Trading Post listings and known direct vendor offers. Verified personal stock takes priority; a current, comparable gold-only vendor offer replaces a Trading Post listing only when it is cheaper. Inspect alternative costs, required currencies or materials, resource shortages and purchase requirements. Mixed or unknown costs are not converted into invented gold values. Shopping uses cached reference data rather than querying the Wiki; deeper acquisition exploration is available in the selected skin details.
+Shopping compares the items you already own, Trading Post listings and known direct vendor offers. Verified personal stock takes priority; a current, comparable gold-only vendor offer replaces a Trading Post listing only when it is cheaper. Inspect alternative costs, required currencies or materials, resource shortages and purchase requirements; filter by source, currency or material, available resources and requirements. Mixed or unknown costs are not converted into invented gold values. Shopping uses cached reference data rather than querying the Wiki; deeper acquisition exploration is available in the selected skin details.
 
 Native in-game appearance preview is available when the optional compatible [Pie UI](https://github.com/PieOrCake/pie_ui) integration is present.
 
