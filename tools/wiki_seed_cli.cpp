@@ -578,7 +578,7 @@ struct CollectionTraversal {
     bool legacyDeferralUsed=false;
     bool modernPolicySeen=false;
     bool casePolicy=false;
-    bool excludeLeadingSpace=false;
+    bool excludeLeadingSpace=false,hasHistoricalPrior=false;
     size_t repairGroups=0;
     Json vendorGap;
     bool vendorGapRecovered=false;
@@ -589,6 +589,7 @@ struct CollectionTraversal {
         PartitionTraversal historical;
         std::map<std::string,Json> last;
         for(const auto& record:prior){
+            if(record.at("scope").get<std::string>().rfind("wiki-collection-",0)!=0)hasHistoricalPrior=true;
             if(record.at("scope")!="vendor-partition-page")continue;
             historical.ConfigureReplay(record);
             const auto& body=record.at("response").get_ref<const std::string&>();
@@ -651,6 +652,14 @@ struct CollectionTraversal {
             (mode=="fresh"&&record.at("exclude_leading_space")==true),
             "Leading-space policy requires a fresh collection");
         excludeLeadingSpace=record.value("exclude_leading_space",false);
+        // The recurring policy starts from a fresh root, not the #61
+        // historical vendor partition plan. Retain all supported punctuation
+        // roots that were not already covered by that plan.
+        if(record.value("production_cycle",false)){
+            RequireSeed(mode=="fresh"&&excludeLeadingSpace&&!hasHistoricalPrior,
+                "Recurring collection must start without historical cursors");
+            pending.push_back({"vendor",{"'","-",".","(",")"},0,{},true});
+        }
         // Derive from all replayed states, not the last run. Grouped/empty
         // parent scopes were already subdivided. Only limited singletons
         // omitted lowercase children; terminal scopes need no repair.
@@ -1664,11 +1673,13 @@ void RestoreCollection(CollectionTraversal& traversal,const CollectionJournal& j
         const SeedCancellation& cancel){
     for(const auto& record:journal.Records()){
         cancel.Checkpoint();
-        if(record.at("scope")=="wiki-collection-stop"){
+        if(record.at("scope")=="wiki-collection-stop"||record.at("scope")=="wiki-collection-auth-blocked"){
+            const bool auth=record.at("scope")=="wiki-collection-auth-blocked";
             const auto observed=WikiConsumers::Positive(record.at("observed_at"));
             RequireSeed(observed>0&&observed<=WikiSeed::Now()+300&&record.at("not_before").is_number_integer()&&
-                record.at("not_before").get<int64_t>()>=observed&&record.at("reason")=="transport_or_http",
-                "Invalid collection stop record");
+                record.at("not_before").get<int64_t>()>=observed&&
+                (auth?(record.at("reason")=="authentication_failure"&&record.at("retryable")==false):
+                    record.at("reason")=="transport_or_http"),"Invalid collection stop record");
             const auto fields=traversal.Next().Fields();
             for(const auto& field:fields.items())
                 RequireSeed(record.at(field.key())==field.value(),"Suspension cursor mismatch");
@@ -1728,6 +1739,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         Json policy={{"scope","wiki-collection-case-policy"},{"case_policy",2},
             {"mode",repair?"repair":"fresh"},{"observed_at",WikiSeed::Now()}};
         if(!repair)policy["exclude_leading_space"]=true;
+        if(cycle)policy["production_cycle"]=true;
         traversal.Admit(policy);
         journal.Append(std::move(policy),cancel);
         std::cerr<<"Wiki literal case policy: "<<traversal.repairGroups<<" initial missing-case groups\n";
@@ -1798,7 +1810,16 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     try{http.AuthenticateFromEnvironment(true);}
     catch(const std::exception&){
         cancel.Checkpoint();
-        if(cycle){std::cerr<<"Wiki cycle authentication requires operator review\n";return 5;}
+        if(cycle){
+            auto stop=traversal.Next().Fields();
+            stop["scope"]="wiki-collection-auth-blocked";
+            stop["observed_at"]=stop["not_before"]=WikiSeed::Now();
+            stop["reason"]="authentication_failure";stop["retryable"]=false;
+            journal.Append(std::move(stop),cancel);
+            checkpoint(true);
+            std::cerr<<"Wiki cycle authentication requires operator review\n";
+            return 5;
+        }
         throw;
     }
     http.RestoreAcceptedHistory(priorAccepted,priorFailures);

@@ -27,7 +27,7 @@ from wiki_checkpoint_restore import recover
 INTERVAL = 30 * 86400
 MAX_STATE = 768 * 1024 * 1024
 MAX_ARTIFACT = 768 * 1024 * 1024
-MAX_FILES = 2 * 4096 + 64
+MAX_FILES = 3 * 4096 + 128
 PHASES = ('collect', 'blocked', 'collected', 'unchanged', 'candidate')
 HEADER = json.dumps({'format': 1, 'prior_sha256': hashlib.sha256(b'[]').hexdigest()},
                     sort_keys=True, separators=(',', ':')).encode()
@@ -184,7 +184,9 @@ def download_artifact(artifact, output):
 
 
 def records(journal):
-    require((journal / 'header.json').read_bytes() == HEADER, 'Wrong fresh-cycle journal header')
+    header = journal / 'header.json'
+    require(header.is_file() and not header.is_symlink() and header.stat().st_size == len(HEADER) and
+            header.read_bytes() == HEADER, 'Wrong fresh-cycle journal header')
     entries = sorted(p for p in (journal / 'pages').iterdir() if not p.name.startswith('.public-seed-'))
     require(len(entries) <= 4096, 'Journal record limit')
     total = 0
@@ -216,7 +218,7 @@ def validate_snapshot(root, generation, baseline):
 
 def list_cycle_artifacts(generation, published_at):
     # Only main scheduled executions of this workflow may supply recurring state.
-    date = datetime.fromtimestamp(published_at, timezone.utc).strftime('%Y-%m-%d')
+    date = datetime.fromtimestamp(published_at + INTERVAL, timezone.utc).strftime('%Y-%m-%d')
     pages = api(f'repos/{repo()}/actions/workflows/wiki-seed-candidate.yml/runs?event=schedule&branch=main&created=%3E%3D{date}&per_page=100', True)
     prefix = f'Wiki-Cycle-{generation}-'
     current_run, current_attempt = int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT'])

@@ -29,7 +29,7 @@ def native_manifest(tool, database, manifest):
         [str(tool), "--verify-manifest", str(database), str(manifest)], text=True))
 
 
-def generate(tool, baseline, approved, output, *, now=None, report=False):
+def generate(tool, baseline, approved, output, *, now=None, report=False, publication_at=None, catalogue=None):
     """Use the same admission and outcome rules on Actions and in offline tests."""
     if now is None:
         now = int(time())
@@ -48,7 +48,10 @@ def generate(tool, baseline, approved, output, *, now=None, report=False):
         return "unavailable"
     if type(generated_at) is not int or not 0 < generated_at <= now:
         raise ValueError("Invalid verified generation age")
-    if now - generated_at < GENERATION_INTERVAL:
+    anchor = generated_at if publication_at is None else publication_at
+    if type(anchor) is not int or not generated_at <= anchor <= now:
+        raise ValueError("Invalid verified publication age")
+    if now - anchor < GENERATION_INTERVAL:
         return "not_due"
     if not all(regular(p) for p in (replay, checksum)):
         return "unavailable"
@@ -78,6 +81,10 @@ def generate(tool, baseline, approved, output, *, now=None, report=False):
         if size != count or digest != hashed.hexdigest() or checksum.read_bytes() != f"{digest}  {replay.name}\n".encode("ascii"):
             raise ValueError("Approved replay checksum mismatch")
         args = [tool, "--scheduled-refresh", baseline, staged, output]
+        if catalogue is not None:
+            if not regular(catalogue):
+                raise ValueError("Missing verified identity catalogue")
+            args.extend(("--identity-catalog", catalogue))
         if report:
             args.append("--difference-report")
         status = subprocess.run(args, check=False).returncode
@@ -114,11 +121,15 @@ def main():
     parser.add_argument("--approved", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--difference-report", action="store_true")
+    parser.add_argument("--publication-at", type=int)
+    parser.add_argument("--identity-catalogue", type=Path)
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
     outcome = "error"
     try:
-        outcome = generate(args.tool, args.baseline, args.approved, args.output, report=args.difference_report)
+        outcome = generate(args.tool, args.baseline, args.approved, args.output,
+                           report=args.difference_report, publication_at=args.publication_at,
+                           catalogue=args.identity_catalogue)
     finally:
         if args.github_output:
             report_path = args.output.with_name(args.output.name + ".diagnostics") / "report.json"
