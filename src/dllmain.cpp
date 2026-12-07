@@ -2751,9 +2751,9 @@ void AddonLoad(AddonAPI_t* aApi) {
     if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
     if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");
-    const auto wikiSeed=AlterEgo::WikiSeed::Initialize(std::filesystem::u8path(maintenanceRoot),&AlterEgo::WikiEvents::Embedded());
-    if(wikiSeed==AlterEgo::PublicSeed::InstallResult::Rejected)
-        APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki seed rejected; existing Wiki cache retained.");
+    AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded());
+    const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
+    if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
     if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");
     if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))

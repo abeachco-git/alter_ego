@@ -4,6 +4,11 @@
 #include "WikiSeed.h"
 
 namespace AlterEgo::WikiSeed {
+inline void StageFile(const std::filesystem::path& root,const std::filesystem::path& source,bool remote,
+    const PublicSeed::SeedCancellation& cancel={}){
+    PublicSeed::Stage::StageOwnedFile(root,source,remote,PublicSeed::Stage::WikiPolicy,
+        [](const auto& file,const auto& token){Verify(file,token);},cancel);
+}
 inline PublicSeed::InstallResult Initialize(const std::filesystem::path& root,const WikiEvents::Snapshot* embedded,
     const PublicSeed::SeedCancellation& cancel={}){
     using namespace PublicSeed;
@@ -33,7 +38,7 @@ inline PublicSeed::InstallResult Initialize(const std::filesystem::path& root,co
             RequireSeed(RegularSeedFile(zip,MaxSeedArchiveBytes),"Invalid Wiki seed ZIP");
             const auto bytes=fs::file_size(zip);
             const auto digest=DigestFile(zip,bytes,MaxSeedArchiveBytes,cancel);
-            Stage::StageOwnedFile(base,zip,true,policy,[](const auto& file,const auto& token){Verify(file,token);},cancel);
+            StageFile(base,zip,true,cancel);
             const auto result=Stage::ConsumeOwned(base,policy,[&](const auto& dir,const auto& relative,const auto& token,const auto& checksum){
                 RequireSeed(DigestFile(zip,bytes,MaxSeedArchiveBytes,token)==digest,"Wiki seed ZIP changed");
                 return install(dir,relative,token,checksum,false);
@@ -56,5 +61,19 @@ inline PublicSeed::InstallResult Initialize(const std::filesystem::path& root,co
         }
         return result;
     }catch(...){return InstallResult::Rejected;}
+}
+// A pending or manually supplied input always has priority, including an
+// invalid input. Existing caches are not replaced by automatic bootstrap.
+template<class Download>
+inline PublicSeed::InstallResult InitializeWithDownload(const std::filesystem::path& root,
+    const WikiEvents::Snapshot* embedded,bool automatic,Download download,
+    const PublicSeed::SeedCancellation& cancel={}){
+    using namespace PublicSeed;
+    const auto initial=Initialize(root,embedded,cancel);
+    if(initial!=InstallResult::Absent||!automatic)return initial;
+    cancel.Checkpoint();
+    download();
+    cancel.Checkpoint();
+    return Initialize(root,embedded,cancel);
 }
 }

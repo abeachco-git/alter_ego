@@ -433,6 +433,11 @@ void Render(const Context& view) {
     UI::SameLineIfActionFits("Import Local File");
     if(RenderActionButton("Import Local File")&&!seedState.busy)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory());
     if(ImGui::IsItemHovered())UI::Hint("Select a compatible public seed ZIP or SQLite database. It will be merged during the next startup.");
+    if(RenderActionButton("Download Wiki Seed")&&!seedState.busy)PublicSeedRuntime::Download(GW2API::GetDataDirectory(),true);
+    if(ImGui::IsItemHovered())UI::Hint("Downloads the independent Wiki Reference seed for the next startup, regardless of ArenaNet profile.");
+    UI::SameLineIfActionFits("Import Wiki File");
+    if(RenderActionButton("Import Wiki File")&&!seedState.busy)PublicSeedRuntime::ChooseLocal(GW2API::GetDataDirectory(),true);
+    if(ImGui::IsItemHovered())UI::Hint("Select a compatible Wiki Reference ZIP or SQLite database. It will be merged during the next startup.");
     if(seedState.busy){ImGui::PopStyleVar();ImGui::PopItemFlag();if(RenderActionButton("Cancel seed operation"))PublicSeedRuntime::Cancel();}
     if(!seedState.message.empty())ImGui::TextWrapped("%s",seedState.message.c_str());
     if(seedState.pending)ImGui::TextWrapped("Seed ready - restart the game to merge.");

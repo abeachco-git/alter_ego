@@ -179,8 +179,7 @@ int case_seed_transport(int,char**){
     assert(WS::Initialize(wikiHome,nullptr)==S::InstallResult::Rejected);
     assert(!fs::exists(wikiHome/"cache"/wikiName)&&Read(wikiHome/S::Stage::Pointer)==anetPointer);
     assert(B::WriteStored({{wikiName,wikiPayload},{wikiName+".sha256",wikiChecksum}},namedZip.u8string(),error));
-    S::Stage::StageOwnedFile(wikiHome,namedZip,true,S::Stage::WikiPolicy,
-        [](const auto& path,const auto& cancel){WS::Verify(path,cancel);},{});
+    WS::StageFile(wikiHome,namedZip,true);
     assert(WS::Initialize(wikiHome,nullptr,stopped)==S::InstallResult::Rejected);
     const auto wikiPending=wikiHome/S::Stage::WikiPolicy.pointer;
     assert(fs::exists(wikiPending)&&Read(wikiHome/S::Stage::Pointer)==anetPointer);
@@ -199,6 +198,23 @@ int case_seed_transport(int,char**){
     }
     assert(S::Stage::Consume(wikiHome)==S::InstallResult::Installed);
     assert(!fs::exists(wikiHome/"public-seed"));
+    // Automatic Wiki bootstrap admits only a missing owner; manual data,
+    // existing data and explicit opt-out never admit network acquisition.
+    const auto autoHome=root/"wiki-auto-home";
+    int downloads=0;
+    auto download=[&]{
+        ++downloads;
+        WS::StageFile(autoHome,wikiSeed,false);
+    };
+    assert(WS::InitializeWithDownload(autoHome,nullptr,false,download)==S::InstallResult::Absent&&downloads==0);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,true,download)==S::InstallResult::Installed&&downloads==1);
+    assert(WS::InitializeWithDownload(autoHome,nullptr,true,download)==S::InstallResult::Existing&&downloads==1);
+    assert(!S::Stage::HasPending(autoHome,S::Stage::WikiPolicy));
+    const auto rejectedHome=root/"wiki-auto-rejected";
+    fs::create_directories(rejectedHome/"public-seed");
+    Write(rejectedHome/"public-seed"/"wiki-reference.zip","invalid");
+    assert(WS::InitializeWithDownload(rejectedHome,nullptr,true,download)==S::InstallResult::Rejected&&downloads==1);
+    assert(Read(rejectedHome/"public-seed"/"wiki-reference.zip")=="invalid");
     // The same guarded empty-only removal used for retired Skinventory.
     const auto legacy=home/"Skinventory";
     fs::create_directories(legacy);

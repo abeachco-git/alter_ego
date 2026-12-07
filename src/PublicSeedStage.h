@@ -179,8 +179,8 @@ inline InstallResult InstallLegacy(const fs::path& base,const SeedCancellation& 
     }
     return result;
 }
-inline bool HasPending(const fs::path& root) noexcept{
-    try{return SeedPathPresent(root/Pointer);}catch(...){return false;}
+inline bool HasPending(const fs::path& root,OwnerPolicy policy=ArenaNetPolicy) noexcept{
+    try{return SeedPathPresent(root/policy.pointer);}catch(...){return false;}
 }
 // Startup only, before the public owner starts. The pointer stays intact
 // during import, so interrupted initialization can safely replay. A completed
