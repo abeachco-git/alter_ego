@@ -30,6 +30,8 @@ Delivered packages and owner-accepted live work are closed on this roadmap; evid
 
 **Deferred — evidence or design approval required**
 
+- [ ] **Minis (miniature collection; proposal):** explore account-owned/unlocked miniatures, collection browsing, missing miniature acquisition assistance and reuse of existing collection, inventory and reference helpers. Determine scope and placement before implementation; no new endpoint, schema or source acquisition authorized by this entry.
+
 - [ ] **Exact Revenant variant and unresolved import reconciliation:** ordinary live correction is accepted; Centaur healing conflict, Alliance/Razah alternate and aquatic aliases remain unknown by design. Investigate only with positive paired wire/source evidence, no inferred catalog order. For cold-cache imports consider qualified read-only reconciliation of exact stored palette evidence without changing shared identity or explicit retirement. Preserve raw evidence; no new general Stances redesign.
 - [ ] **Other acquisition aids (proposal):** semantic alternatives, complete Loadout eligibility, broader Shopping mappings, legendary materials/currencies and unused ascended gear/upgrades remain separate proposals. Previously delivered acquisition-path scope is recorded in [development status](development-status.md).
 - [ ] **Achievement assistance (proposal):** verified contextual hints/chat links, no guessed matches or external-page dependency. Review scope and sources before implementation.
