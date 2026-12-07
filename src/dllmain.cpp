@@ -516,7 +516,7 @@ static bool g_DetailsFetched = false;  // Track if we've requested details for c
 static NavigationUIState g_NavigationView;
 void MarkNavigation(){g_NavigationView.intentFrames=3;}
 void MarkInventoryNavigation(){MarkNavigation();}
-static int g_StatisticsExpanded = AlterEgo::StatisticsView::AllSections;
+static AlterEgo::StatisticsDashboard::Preferences g_StatisticsLayout;
 static int g_MainTab = 0;             // Stable session IDs: 0=Characters, 1=Build Library, 2=Skinventory, 3=Vault, 4=Achievements, 5=Compare
 
 // Skinventory render-thread state; the cross-thread list invalidation remains atomic.
@@ -1064,7 +1064,10 @@ bool SaveSettings() {
     j["auto_refresh_on_specialization"] = g_AutoRefreshOnSpecialization;
     j["warn_stale_specialization"] = g_WarnStaleSpecialization;
     j["birthday_mode"] = g_BirthdayMode;
-    j["statistics_expanded"] = g_StatisticsExpanded;
+    j["statistics_expanded"] = g_StatisticsLayout.expanded;
+    j["statistics_card_order"] = g_StatisticsLayout.order;
+    j["statistics_card_hidden"] = g_StatisticsLayout.hidden;
+    j["statistics_card_full"] = g_StatisticsLayout.full;
     j["char_list_width"] = g_CharListWidth;
     j["lib_list_width"] = Browse().loadoutWidth;
     j["skin_list_width"]=g_SkinView.listWidth;
@@ -1141,8 +1144,16 @@ static void LoadSettings() {
     AlterEgo::CharacterActivity::SpecSignal()=g_AutoRefreshOnSpecialization;
     getBool("warn_stale_specialization", g_WarnStaleSpecialization);
     getInt("birthday_mode", g_BirthdayMode);
-    getInt("statistics_expanded",g_StatisticsExpanded);
-    g_StatisticsExpanded = AlterEgo::Statistics::NormalizeSections(g_StatisticsExpanded);
+    {
+        int expanded=AlterEgo::Statistics::AllSections,hidden=0,full=0;
+        getInt("statistics_expanded",expanded);
+        getInt("statistics_card_hidden",hidden);getInt("statistics_card_full",full);
+        const bool legacy=!j.contains("statistics_card_order");
+        std::vector<uint32_t> order;
+        if(!legacy&&j["statistics_card_order"].is_array())
+            order=j["statistics_card_order"].get<std::vector<uint32_t>>();
+        g_StatisticsLayout=AlterEgo::StatisticsDashboard::Preferences::Restore(order,expanded,hidden,full,legacy);
+    }
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", Browse().loadoutWidth);
     getFloat("skin_list_width",g_SkinView.listWidth);
@@ -4567,7 +4578,7 @@ static void RenderStatisticsPage(uint64_t visit){
             found&&!LibraryDraftOpen()&&!CaptureOpen());
     };
     UI::BeginChild("##statistics_page",ImVec2(0,-RefreshUI::RowHeight()),false);
-    StatisticsView::Render(prepared,g_StatisticsExpanded,
+    StatisticsView::Render(prepared,g_StatisticsLayout,
         {open,[](const std::string& p){return GetProfessionColor(p);},
          [](const std::string& p){const auto id=GetProfessionIconId(p);if(!id)return;const auto* icon=IconManager::GetIcon(id);
             if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},

@@ -513,3 +513,7 @@ Owner-authorized focused correction: Inventory storage freshness excludes option
 ### Achievement GuildJen search
 
 Owner approved the native site search only: shared browser action and encoded public names on achievement categories, achievements, objectives and tracker entries. No guide indexing, source acquisition, persistence, tracking parameters or startup changes. URL regression assertions cover empty names, reserved punctuation, UTF-8 and existing Wiki behavior. Exact-commit runtime CI, artifact verification and live menu acceptance remain separate gates.
+
+### Statistics smart-card dashboard
+
+Owner-approved Statistics-only candidate: eleven stable cards, independent account subsections, ordered responsive packing using existing SectionLayout, native variable-height row adapter, existing disclosure/header and measurement helpers, typed preferences, layout menu, context actions and native drag delivery. Statistics projections and refresh footer remain independent. Portable order/packing, settings and native presentation regressions extended; existing completion-page and Library helpers are unchanged. Exact-commit CI and independent DLL delivery are outstanding until verified; live Nexus acceptance is tracked separately.

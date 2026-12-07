@@ -13,6 +13,7 @@
 #include "../src/WikiAcquisition.h"
 #include "../src/Database.h"
 #include "../src/SettingsStore.h"
+#include "../src/StatisticsDashboard.h"
 #include "../src/ExternalResourceSafety.h"
 #include "../src/CacheDatabase.h"
 #include "../src/AchievementCatalogCache.h"
@@ -3109,7 +3110,21 @@ int case_database_core(int, char**) {
         assert(S::Load(root,"settings.json")==prefs);
         assert(S::Load(root,"settings.json")->at("auto_refresh_datasets").is_number_unsigned());
         S::Save(root,"settings.json",{{"show_age",false},{"font",{{"px",19.5}}},{"inventory_presentation",2},{"inventory_wallet_alphabetical",true},{"inventory_combine_bags",true},{"inventory_combine_bank",false}});
+        // Round-trip the actual typed settings owner with normalized dashboard
+        // preferences while retaining unrelated and unknown fields.
+        namespace D=AlterEgo::StatisticsDashboard;
+        auto dashboard=D::Preferences::Restore({7,4,7,999},AlterEgo::Statistics::AllSections,1<<8,1<<7,false);
+        dashboard.SetExpanded(4,false);
+        auto updated=*S::Load(root,"settings.json");
+        updated["statistics_card_order"]=dashboard.order;
+        updated["statistics_expanded"]=dashboard.expanded;
+        updated["statistics_card_hidden"]=dashboard.hidden;
+        updated["statistics_card_full"]=dashboard.full;
+        S::Save(root,"settings.json",updated);
         const auto saved=S::Load(root,"settings.json");
+        assert(D::Preferences::Restore(saved->at("statistics_card_order").get<std::vector<uint32_t>>(),
+            saved->at("statistics_expanded").get<int>(),saved->at("statistics_card_hidden").get<int>(),
+            saved->at("statistics_card_full").get<int>(),false)==dashboard);
         assert(saved->at("future_field")==prefs.at("future_field")&&saved->at("font").at("future")=="opaque");
         assert(!saved->contains("wallet_pins")&&!saved->at("font").contains("path"));
         assert(saved->at("inventory_presentation")==2&&saved->at("inventory_wallet_alphabetical")==true&&saved->at("inventory_combine_bags")==true&&saved->at("inventory_combine_bank")==false);

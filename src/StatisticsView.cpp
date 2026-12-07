@@ -4,10 +4,12 @@
 #include "UIContentMeasurementImGui.h"
 #include "RefreshStatusCore.h"
 #include "CompletionTheme.h"
+#include "StatisticsDashboardImGui.h"
 #include <cstdio>
 #include <cmath>
 namespace AlterEgo::StatisticsView {
 using namespace Statistics;
+namespace Dashboard=StatisticsDashboard;
 static std::string GroupDigits(std::string s){
     const auto dot=s.find('.');size_t end=dot==std::string::npos?s.size():dot;
     while(end>3){end-=3;s.insert(end,",");}return s;
@@ -36,27 +38,8 @@ static void Cell(int col,const std::string& s,bool right=false){
     if(right){const float dx=ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize(s.c_str()).x;if(dx>0)ImGui::SetCursorPosX(ImGui::GetCursorPosX()+dx);}
     ImGui::TextUnformatted(s.c_str());
 }
-static bool Section(int bit,const char* title,int& expanded,const Actions& a){
-    ImGui::Separator();
-    ImGui::PushID(bit);
-    bool open=(expanded&(1<<bit))!=0;
-    bool toggle=CompletionTheme::CenteredSectionToggle(open,title);
-    CompletionTheme::SectionHeading(title,nullptr);
-    const auto target=CompletionTheme::BeginHeadingTarget("##section_heading_target");
-    toggle=ImGui::IsItemClicked(ImGuiMouseButton_Left)||toggle;
-    UI::ExpansionItemContext("##statistics_group_expansion",false,true,[&](bool value){
-        const int mask=(1<<bit)|(bit==2?Statistics::AccountSections:0);
-        const int next=value?(expanded|mask):(expanded&~mask);
-        if(next!=expanded){expanded=next;a.save();}
-    });
-    CompletionTheme::EndHeadingTarget(target);
-    if(toggle){expanded^=1<<bit;a.save();open=!open;}
-    ImGui::PopID();
-    return open;
-}
 static constexpr ImGuiTableFlags TableFlags=ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_Resizable|ImGuiTableFlags_SizingStretchProp;
 static float Em(float n){return n*ImGui::GetFontSize();}
-static void Fixed(const char* label,float em,ImGuiTableColumnFlags flags=0,ImGuiID id=0){ImGui::TableSetupColumn(label,flags|ImGuiTableColumnFlags_WidthFixed,Em(em),id);}
 // The native table consumes one padding pair per column. Header width includes
 // its sort indicator. Measure the same strings used by the visible cells.
 static float TextWidth(const std::string& text){return ImGui::CalcTextSize(text.c_str()).x;}
@@ -82,12 +65,15 @@ static const std::array<float,N>& MeasureColumns(UI::MeasurementCache<std::array
     });
 }
 template<size_t N>
+static float MeasuredWidth(const std::array<float,N>& widths){
+    float total=0;for(float width:widths)total+=std::ceil(width)+2*ImGui::GetStyle().CellPadding.x;
+    return std::ceil(total)+2.f;
+}
+template<size_t N>
 static bool MeasuredTable(const char* id,const std::array<MeasuredColumn,N>& columns,
     const std::array<float,N>& widths,size_t rows,bool sortable=true){
     const auto& style=ImGui::GetStyle();
-    float total=0;
-    for(float width:widths)total+=std::ceil(width)+2*style.CellPadding.x;
-    const float width=std::ceil(total)+2.f;
+    const float width=MeasuredWidth(widths);
     const float available=std::max(1.f,ImGui::GetContentRegionAvail().x);
     // Intrinsic widths are cached; available width, scrolling and row height
     // still react immediately to window and section layout changes.
@@ -103,9 +89,6 @@ static bool MeasuredTable(const char* id,const std::array<MeasuredColumn,N>& col
     }
     return true;
 }
-static bool CompactTable(const char* id,int cols,float em,ImGuiTableFlags extra=0){
-    return ImGui::BeginTable(id,cols,TableFlags|extra,ImVec2(std::min(ImGui::GetContentRegionAvail().x,Em(em)),0));
-}
 static void Pair(const char* label,const std::string& value){ImGui::TableNextRow();Cell(0,label);Cell(1,value,true);}
 static std::vector<BarDisplay> PrepareBars(std::vector<Group> groups,int64_t total,bool hours){
     std::vector<BarDisplay> out;
@@ -119,13 +102,30 @@ static std::vector<BarDisplay> PrepareBars(std::vector<Group> groups,int64_t tot
     }
     return out;
 }
-static void Bars(const char* id,const std::vector<BarDisplay>& groups,int64_t total,bool hours,const Actions& a){
-    if(total<=0){ImGui::TextDisabled("No positive reported values.");return;}
-    const float available=ImGui::GetContentRegionAvail().x;
-    if(!ImGui::BeginTable(id,3,ImGuiTableFlags_SizingStretchProp,ImVec2(std::min(available,Em(58)),0)))return;
-    Fixed("Name",std::min(11.f,available/ImGui::GetFontSize()*.32f));
+static const std::array<float,3>& BarWidths(Prepared& data,size_t index,const std::vector<BarDisplay>& groups,bool hours){
+    return data.barWidths[index].Get(UI::CurrentMeasurementKey(),[&]{
+        std::array<float,3> widths{Em(7),Em(8),Em(6)};
+        const float icon=hours?ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.x:0.f;
+        for(const auto& g:groups){
+            widths[0]=std::max(widths[0],TextWidth(g.name)+icon);
+            widths[2]=std::max(widths[2],TextWidth(g.value));
+        }
+        return widths;
+    });
+}
+static void Bars(const char* id,const std::vector<BarDisplay>& groups,int64_t total,bool hours,
+    const std::array<float,3>& widths,const Actions& a){
+    if(total<=0){ImGui::TextWrapped("No positive reported values.");return;}
+    const float available=std::max(1.f,ImGui::GetContentRegionAvail().x);
+    const auto& style=ImGui::GetStyle();const float minimum=MeasuredWidth(widths);
+    const bool scroll=available<minimum;
+    const float height=scroll?TableScrollHeight(groups.empty()?0:groups.size()-1,
+        ImGui::GetTextLineHeight(),style.CellPadding.y,style.ScrollbarSize)+2.f:0.f;
+    if(!ImGui::BeginTable(id,3,ImGuiTableFlags_SizingStretchProp|(scroll?ImGuiTableFlags_ScrollX:0),
+        ImVec2(std::min(available,std::max(minimum,Em(58))),height),scroll?minimum:0.f))return;
+    ImGui::TableSetupColumn("Name",ImGuiTableColumnFlags_WidthFixed,widths[0]);
     ImGui::TableSetupColumn("Share",ImGuiTableColumnFlags_WidthStretch);
-    Fixed("Value",hours?12.f:9.f);
+    ImGui::TableSetupColumn("Value",ImGuiTableColumnFlags_WidthFixed,widths[2]);
     for(const auto& g:groups){
         const auto color=hours?a.color(g.name):ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram);
         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
@@ -146,17 +146,21 @@ static const std::vector<const Row*>& Sorted(SortOrder& order,const std::vector<
     if(order.column!=column||order.ascending!=ascending){order.column=column;order.ascending=ascending;order.rows=Ordered(rows,column,ascending);}
     return order.rows;
 }
-static void CharacterTable(Prepared& data,const Actions& a){
-    const auto& rows=data.rows;
-    const std::array<MeasuredColumn,9> columns={{{"Character",Name+1},{"Profession",Profession+1},{"Level",Level+1},{"Age",Age+1},
+static constexpr std::array<MeasuredColumn,9> CharacterColumns={{{"Character",Name+1},{"Profession",Profession+1},{"Level",Level+1},{"Age",Age+1},
         {"Birthday in",Birthday+1},{"Hours",Playtime+1,ImGuiTableColumnFlags_DefaultSort|ImGuiTableColumnFlags_PreferSortDescending},
         {"Deaths",Deaths+1,ImGuiTableColumnFlags_PreferSortDescending},{"Deaths/hr",DeathRate+1,ImGuiTableColumnFlags_PreferSortDescending},
         {"Last login",LastLogin+1,ImGuiTableColumnFlags_PreferSortDescending}}};
-    const auto& widths=MeasureColumns(data.characterWidths,columns,[&](auto& measured){
+static const std::array<float,9>& CharacterWidths(Prepared& data){
+    return MeasureColumns(data.characterWidths,CharacterColumns,[&](auto& measured){
         // Reserve the known profession vocabulary, plus actual reported names.
         measured[1].Include("Necromancer");measured[2].Include("80");
         for(const auto& cells:data.characterCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i]);
     });
+}
+static void CharacterTable(Prepared& data,const Actions& a){
+    const auto& rows=data.rows;
+    const auto& columns=CharacterColumns;
+    const auto& widths=CharacterWidths(data);
     if(!MeasuredTable("##character_statistics_measured",columns,widths,rows.size()))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(Playtime+1,false);
     for(const auto* r:Sorted(data.characterOrder,rows,col-1,asc)){
@@ -171,15 +175,19 @@ static void CharacterTable(Prepared& data,const Actions& a){
         for(int i=5;i<=8;++i)Cell(i,cells[i],true);
     }ImGui::EndTable();
 }
-static void CapacityTable(Prepared& data,const Actions& a){
-    const auto& rows=data.rows;
-    const std::array<MeasuredColumn,7> columns={{{"Character",Name+1},{"Bag slots",BagSlots+1},{"Equipped",EquippedBags+1},
+static constexpr std::array<MeasuredColumn,7> CapacityColumns={{{"Character",Name+1},{"Bag slots",BagSlots+1},{"Equipped",EquippedBags+1},
         {"Inventory",InventorySlots+1},{"Free",FreeSlots+1,ImGuiTableColumnFlags_PreferSortDescending},{"Build tabs",BuildTabs+1},{"Equip. tabs",EquipmentTabs+1}}};
-    const auto& widths=MeasureColumns(data.capacityWidths,columns,[&](auto& measured){
+static const std::array<float,7>& CapacityWidths(Prepared& data){
+    return MeasureColumns(data.capacityWidths,CapacityColumns,[&](auto& measured){
         measured[0].Include("Known total");
         for(const auto& cells:data.capacityCells)for(size_t i=0;i<cells.size();++i)measured[i].Include(cells[i]);
         for(int i=0;i<6;++i)measured[i+1].Include(data.capacityTotals[i]);
     });
+}
+static void CapacityTable(Prepared& data,const Actions& a){
+    const auto& rows=data.rows;
+    const auto& columns=CapacityColumns;
+    const auto& widths=CapacityWidths(data);
     if(!MeasuredTable("##character_capacity_measured",columns,widths,rows.size()+1))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(Name+1,true);
     for(const auto* r:Sorted(data.capacityOrder,rows,col-1,asc)){
@@ -193,20 +201,27 @@ static void CapacityTable(Prepared& data,const Actions& a){
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%zu of %zu characters reported",data.capacityKnown[i],rows.size());
     }
     ImGui::EndTable();
-    ImGui::TextDisabled("Reported bag slots include unequipped entries. Free means explicitly empty.");
+    ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Reported bag slots include unequipped entries. Free means explicitly empty.");
+    ImGui::PopStyleColor();
 }
-static void ProfessionTable(Prepared& data,const Actions& a){
-    auto& groups=data.professions;
-    const std::array<MeasuredColumn,5> columns={{{"Profession",1},{"Characters",2},
+static constexpr std::array<MeasuredColumn,5> ProfessionColumns={{{"Profession",1},{"Characters",2},
         {"Hours",3,ImGuiTableColumnFlags_DefaultSort|ImGuiTableColumnFlags_PreferSortDescending},
         {"Deaths",4,ImGuiTableColumnFlags_PreferSortDescending},{"Deaths/hr",5,ImGuiTableColumnFlags_PreferSortDescending}}};
-    const auto& widths=MeasureColumns(data.professionWidths,columns,[&](auto& measured){
+static const std::array<float,5>& ProfessionWidths(Prepared& data){
+    const auto& groups=data.professions;
+    return MeasureColumns(data.professionWidths,ProfessionColumns,[&](auto& measured){
         const float icon=ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.x;
         measured[0].Include("Necromancer",icon);
         for(const auto& g:groups){
             measured[0].Include(g.group.name,icon);for(size_t i=0;i<g.cells.size();++i)measured[i+1].Include(g.cells[i]);
         }
     });
+}
+static void ProfessionTable(Prepared& data,const Actions& a){
+    auto& groups=data.professions;
+    const auto& columns=ProfessionColumns;
+    const auto& widths=ProfessionWidths(data);
     if(!MeasuredTable("##profession_statistics_measured",columns,widths,groups.size()))return;
     ImGui::TableHeadersRow();const auto [col,asc]=Sort(3,false);
     auto metric=[&](const Group& g)->std::optional<double>{const auto& t=g.totals;if(col==2)return double(t.count);if(col==3&&t.playCount)return double(t.seconds);if(col==4&&t.deathCount)return double(t.deaths);if(col==5)return t.Rate();return std::nullopt;};
@@ -274,40 +289,27 @@ static AccountDisplay PrepareAccount(const AccountRow& account,const std::vector
         fact(collections,"Recipes","account_recipes",false,false,true);fact(collections,"Wardrobe skins","skin_ownership",false,false,true);
         return out;
 }
-static void AccountTable(const std::vector<AccountDisplay>& accounts,int& expanded,const Actions& a){
-    const int frameExpanded=expanded;
-    if(accounts.empty()){ImGui::TextDisabled("No linked accounts in this scope.");return;}
-    for(const auto& account:accounts){
-        ImGui::PushID(account.id.c_str());
-        if(accounts.size()>1)ImGui::TextUnformatted(account.label.c_str());
-        const auto& profile=account.profile;const auto& progression=account.progression;
-        const auto& storage=account.storage;const auto& collections=account.collections;
-        const auto& widths=account.widths.Get(UI::CurrentMeasurementKey(),[&]{
-            std::array<float,2> measured{};
-            for(const auto* list:{&profile,&progression,&storage,&collections})for(const auto& metric:*list){
+static const std::array<float,2>& AccountWidths(const AccountDisplay& account){
+    return account.widths.Get(UI::CurrentMeasurementKey(),[&]{
+        std::array<float,2> measured{};
+        for(const auto* list:{&account.profile,&account.progression,&account.storage,&account.collections})
+            for(const auto& metric:*list){
                 measured[0]=std::max(measured[0],TextWidth(metric.label));
                 measured[1]=std::max(measured[1],TextWidth(metric.value));
             }
-            return measured;
-        });
-        float panelMinimum=0;
-        for(float width:widths)panelMinimum+=width+2*ImGui::GetStyle().CellPadding.x;
-        const float panelWidth=std::ceil(panelMinimum)+2.f;
-        const auto draw=[&](int bit,const char* id,const char* heading,const std::vector<Metric>& metrics){
-            bool open=(frameExpanded&(1<<bit))!=0;
-            if(UI::DisclosureHeading(id,open,heading)){expanded^=1<<bit;open=!open;a.save();}
-            ImGui::PushID(id);
-            UI::ExpansionItemContext("##statistics_subsection_expansion",false,true,[&](bool value){
-                const int next=value?(expanded|(1<<bit)):(expanded&~(1<<bit));
-                if(next!=expanded){expanded=next;a.save();}
-            });
-            ImGui::PopID();
-            if(!open)return;
-            if(metrics.empty()){ImGui::TextDisabled("No verified collection totals.");return;}
-            // Identical metric/value geometry across subsections; never force
-            // a half-width pair when the actual labels and values do not fit.
+        return measured;
+    });
+}
+static void AccountTable(const std::vector<AccountDisplay>& accounts,uint32_t id){
+    if(accounts.empty()){ImGui::TextDisabled("No linked accounts in this scope.");return;}
+    for(const auto& account:accounts){
+        ImGui::PushID(account.id.c_str());
+        if(accounts.size()>1)ImGui::TextWrapped("%s",account.label.c_str());
+        const auto& metrics=id==8?account.profile:id==9?account.progression:id==10?account.storage:account.collections;
+        if(metrics.empty())ImGui::TextDisabled("No verified collection totals.");
+        else{
             const std::array<MeasuredColumn,2> columns={{{"",0},{"",0}}};
-            if(MeasuredTable(id,columns,widths,metrics.size(),false)){
+            if(MeasuredTable("##account_metrics",columns,AccountWidths(account),metrics.size(),false)){
                 for(const auto& metric:metrics){
                     Pair(metric.label.c_str(),metric.value);
                     if(metric.stamp>0)FactTooltip(metric.stamp,metric.detail);
@@ -315,19 +317,24 @@ static void AccountTable(const std::vector<AccountDisplay>& accounts,int& expand
                 }
                 ImGui::EndTable();
             }
-        };
-        const bool side=ImGui::GetContentRegionAvail().x>=2*panelWidth+2*ImGui::GetStyle().CellPadding.x*2+ImGui::GetStyle().ItemSpacing.x;
-        if(side&&ImGui::BeginTable("##account_sections",2,ImGuiTableFlags_SizingStretchSame)){
-            ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);draw(8,"##account_profile","Profile",profile);
-            ImGui::TableSetColumnIndex(1);draw(9,"##account_progression","Progression",progression);
-            ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);draw(10,"##account_storage","Storage & Armory",storage);
-            ImGui::TableSetColumnIndex(1);draw(11,"##account_collections","Collections",collections);
-            ImGui::EndTable();
-        }else{
-            draw(8,"##account_profile","Profile",profile);draw(9,"##account_progression","Progression",progression);
-            draw(10,"##account_storage","Storage & Armory",storage);draw(11,"##account_collections","Collections",collections);
         }
         ImGui::PopID();
+    }
+}
+static const std::array<float,2>& OverviewWidths(Prepared& data){
+    return data.overviewWidths.Get(UI::CurrentMeasurementKey(),[&]{
+        std::array<float,2> widths{};
+        for(const auto& m:data.overview){
+            widths[0]=std::max(widths[0],TextWidth(m.label));widths[1]=std::max(widths[1],TextWidth(m.value));
+        }
+        return widths;
+    });
+}
+static void OverviewTable(Prepared& data){
+    const std::array<MeasuredColumn,2> columns={{{"Metric",0},{"Value",0}}};
+    if(MeasuredTable("##overview_v2",columns,OverviewWidths(data),data.overview.size(),false)){
+        for(const auto& metric:data.overview)Pair(metric.label.c_str(),metric.value);
+        ImGui::EndTable();
     }
 }
 Prepared Prepare(Statistics::Projection input){
@@ -365,63 +372,100 @@ Prepared Prepare(Statistics::Projection input){
         {"Deaths/hr",RateText(t.Rate())}};
     return out;
 }
-void Render(Prepared& data,int& expanded,const Actions& a){
-    const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
-    const auto unknownAccounts=data.unknownAccounts;
-    const auto setAllSections=[&](bool open){
-        const int next=open?Statistics::AllSections:Statistics::SectionMarker;
-        if(next!=expanded){expanded=next;a.save();}
-    };
-    ImGui::TextDisabled("Roster: %zu/%zu verified | Crafting: %zu/%zu",t.known,t.count,report.craftKnown,t.count);
-    if(ImGui::IsItemHovered())ImGui::SetTooltip("Current roster only; deleted characters excluded. Login is locally observed. Unknown values excluded from totals.");
-    UI::ExpansionItemContext("##statistics_count_expansion",true,true,setAllSections);
-    if(unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",unknownAccounts);
-    if(rows.empty())ImGui::TextDisabled("No verified roster entries are available in this scope.");
-    if(Section(0,"Overview",expanded,a)&&CompactTable("##overview_v2",2,30)){
-        ImGui::TableSetupColumn("Metric",ImGuiTableColumnFlags_WidthStretch);Fixed("Value",10);
-        for(const auto& metric:data.overview)Pair(metric.label.c_str(),metric.value);ImGui::EndTable();
-    }
-    if(Section(4,"Character Statistics",expanded,a))CharacterTable(data,a);
-    if(Section(1,"Character Capacity",expanded,a))CapacityTable(data,a);
-    if(Section(2,"Account Statistics",expanded,a))AccountTable(data.accounts,expanded,a);
-    if(Section(3,"Playtime by Profession",expanded,a))Bars("##playtime",data.playtimeBars,t.seconds,true,a);
-    if(Section(5,"Profession Statistics",expanded,a))ProfessionTable(data,a);
-    if(Section(6,"Race and Gender Distribution",expanded,a)){
-        ImGui::TextUnformatted("Race");Bars("##race",data.raceBars,int64_t(t.count),false,a);
-        ImGui::TextUnformatted("Gender");Bars("##gender",data.genderBars,int64_t(t.count),false,a);
-    }
-    if(Section(7,"Crafting Disciplines",expanded,a)){
-        auto& list=data.crafts;
-        const std::array<MeasuredColumn,4> columns={{{"Discipline",1,ImGuiTableColumnFlags_DefaultSort},{"Character",2},
+static constexpr std::array<MeasuredColumn,4> CraftColumns={{{"Discipline",1,ImGuiTableColumnFlags_DefaultSort},{"Character",2},
             {"Level",3,ImGuiTableColumnFlags_PreferSortDescending},{"Active",4}}};
-        const auto& widths=MeasureColumns(data.craftWidths,columns,[&](auto& measured){
+static const std::array<float,4>& CraftWidths(Prepared& data){
+    const auto& rows=data.rows;const auto& list=data.crafts;
+    return MeasureColumns(data.craftWidths,CraftColumns,[&](auto& measured){
             for(const auto& cr:list){
                 measured[0].Include(rows[cr.row].crafts[cr.craft].name);measured[1].Include(data.characterCells[cr.row][0]);
                 measured[2].Include(cr.cells[0]);measured[3].Include(cr.cells[1]);
             }
         });
-        if(!MeasuredTable("##crafts_measured",columns,widths,list.size()))return;
-        ImGui::TableHeadersRow();
-        const auto [col,asc]=Sort(1,true);
-        if(data.craftColumn!=col||data.craftAscending!=asc){
-            data.craftColumn=col;data.craftAscending=asc;
-            std::stable_sort(list.begin(),list.end(),[&](const auto& x,const auto& y){
-                const auto& xr=rows[x.row];const auto& yr=rows[y.row];
-                const auto& xc=xr.crafts[x.craft];const auto& yc=yr.crafts[y.craft];
-                if(col==3){const auto a=xc.level,b=yc.level;if((a>=0)!=(b>=0))return a>=0;if(a!=b)return asc?a<b:a>b;}
-                if(col==4){const auto a=xc.active,b=yc.active;if(bool(a)!=bool(b))return bool(a);if(a&&*a!=*b)return asc?*a<*b:*a>*b;}
-                if(col==2&&xr.name!=yr.name)return asc?xr.name<yr.name:xr.name>yr.name;
-                if(xc.name!=yc.name)return asc?xc.name<yc.name:xc.name>yc.name;
-                return IdentityLess(xr,yr);
-            });
-        }
-        for(const auto& cr:list){
-            const auto& row=rows[cr.row];const auto& craft=row.crafts[cr.craft];
-            ImGui::PushID(craft.name.c_str());ImGui::TableNextRow();Cell(0,craft.name);ImGui::TableSetColumnIndex(1);
-            CharacterName(row,data.characterCells[cr.row][0],a);Cell(2,cr.cells[0],true);Cell(3,cr.cells[1],true);ImGui::PopID();
-        }
-        ImGui::EndTable();
+}
+static void CraftTable(Prepared& data,const Actions& a){
+    const auto& rows=data.rows;auto& list=data.crafts;
+    const auto& columns=CraftColumns;const auto& widths=CraftWidths(data);
+    if(!MeasuredTable("##crafts_measured",columns,widths,list.size()))return;
+    ImGui::TableHeadersRow();
+    const auto [col,asc]=Sort(1,true);
+    if(data.craftColumn!=col||data.craftAscending!=asc){
+        data.craftColumn=col;data.craftAscending=asc;
+        std::stable_sort(list.begin(),list.end(),[&](const auto& x,const auto& y){
+            const auto& xr=rows[x.row];const auto& yr=rows[y.row];
+            const auto& xc=xr.crafts[x.craft];const auto& yc=yr.crafts[y.craft];
+            if(col==3){const auto a=xc.level,b=yc.level;if((a>=0)!=(b>=0))return a>=0;if(a!=b)return asc?a<b:a>b;}
+            if(col==4){const auto a=xc.active,b=yc.active;if(bool(a)!=bool(b))return bool(a);if(a&&*a!=*b)return asc?*a<*b:*a>*b;}
+            if(col==2&&xr.name!=yr.name)return asc?xr.name<yr.name:xr.name>yr.name;
+            if(xc.name!=yc.name)return asc?xc.name<yc.name:xc.name>yc.name;
+            return IdentityLess(xr,yr);
+        });
     }
+    for(const auto& cr:list){
+        const auto& row=rows[cr.row];const auto& craft=row.crafts[cr.craft];
+        ImGui::PushID(craft.name.c_str());ImGui::TableNextRow();Cell(0,craft.name);ImGui::TableSetColumnIndex(1);
+        CharacterName(row,data.characterCells[cr.row][0],a);Cell(2,cr.cells[0],true);Cell(3,cr.cells[1],true);ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+static const DashboardMeasurements& DashboardWidths(Prepared& data){
+    return data.dashboardWidths.Get(UI::CurrentMeasurementKey(),[&]{
+        DashboardMeasurements m;
+        for(auto id:Dashboard::DefaultOrder)m.header[id]=Dashboard::View::HeaderWidth(id);
+        m.body[0]=MeasuredWidth(OverviewWidths(data));
+        m.body[4]=MeasuredWidth(CharacterWidths(data));
+        m.body[1]=MeasuredWidth(CapacityWidths(data));
+        m.body[5]=MeasuredWidth(ProfessionWidths(data));
+        m.body[7]=MeasuredWidth(CraftWidths(data));
+        m.body[3]=MeasuredWidth(BarWidths(data,0,data.playtimeBars,true));
+        m.body[6]=std::max(MeasuredWidth(BarWidths(data,1,data.raceBars,false)),
+            MeasuredWidth(BarWidths(data,2,data.genderBars,false)));
+        float accountWidth=TextWidth("No linked accounts in this scope.");
+        for(const auto& account:data.accounts){
+            accountWidth=std::max(accountWidth,MeasuredWidth(AccountWidths(account)));
+            if(data.accounts.size()>1)accountWidth=std::max(accountWidth,TextWidth(account.label));
+        }
+        for(uint32_t id:{8u,9u,10u,11u})m.body[id]=accountWidth;
+        return m;
+    });
+}
+void Render(Prepared& data,Dashboard::Preferences& preferences,const Actions& a){
+    const auto& rows=data.rows;const auto& report=data.report;const auto& t=report.totals;
+    const auto frame=preferences;auto next=frame;
+    const auto setAllSections=[&](bool open){next.ExpandAll(open);};
+    ImGui::TextDisabled("Roster: %zu/%zu verified | Crafting: %zu/%zu",t.known,t.count,report.craftKnown,t.count);
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Current roster only; deleted characters excluded. Login is locally observed. Unknown values excluded from totals.");
+    UI::ExpansionItemContext("##statistics_count_expansion",true,true,setAllSections);
+    Dashboard::View::LayoutMenu(frame,next);
+    if(data.unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",data.unknownAccounts);
+    if(rows.empty())ImGui::TextDisabled("No verified roster entries are available in this scope.");
+    const auto& measured=DashboardWidths(data);
+    Dashboard::Widths minimums{};
+    for(auto id:Dashboard::DefaultOrder)minimums[id]=std::ceil(
+        std::max(measured.header[id],frame.Expanded(id)?measured.body[id]:0.f)+2*ImGui::GetStyle().CellPadding.x);
+    const auto& layout=data.dashboardLayout.Get(frame,minimums,
+        std::floor(ImGui::GetContentRegionAvail().x),Dashboard::View::Gap());
+    if(layout.cards.empty())ImGui::TextDisabled("All cards hidden. Open Layout to show cards.");
+    std::optional<Dashboard::View::Drop> drop;
+    Dashboard::View::RenderRows(layout,[&](uint32_t id,bool sideBySide){
+        Dashboard::View::Header(id,frame,next,drop,sideBySide);
+        if(!frame.Expanded(id))return;
+        ImGui::Separator();
+        switch(id){
+        case 0:OverviewTable(data);break;
+        case 4:CharacterTable(data,a);break;
+        case 1:CapacityTable(data,a);break;
+        case 8:case 9:case 10:case 11:AccountTable(data.accounts,id);break;
+        case 3:Bars("##playtime",data.playtimeBars,t.seconds,true,BarWidths(data,0,data.playtimeBars,true),a);break;
+        case 5:ProfessionTable(data,a);break;
+        case 6:
+            ImGui::TextUnformatted("Race");Bars("##race",data.raceBars,int64_t(t.count),false,BarWidths(data,1,data.raceBars,false),a);
+            ImGui::TextUnformatted("Gender");Bars("##gender",data.genderBars,int64_t(t.count),false,BarWidths(data,2,data.genderBars,false),a);break;
+        case 7:CraftTable(data,a);break;
+        }
+    });
     UI::ExpansionWindowContext("##statistics_all_expansion",true,setAllSections);
+    if(drop)next.Move(drop->moved,drop->target,drop->after);
+    if(!(next==preferences)){preferences=next;a.save();}
 }
 }

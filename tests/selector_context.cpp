@@ -7,6 +7,7 @@
 #include "../src/VaultAssistanceUI.h"
 #include "../src/EntityMenuCore.h"
 #include "../src/FastLoadUIState.h"
+#include "../src/StatisticsDashboardImGui.h"
 #include <cassert>
 int case_selector_context(int, char**) {
     using namespace AlterEgo::UI;
@@ -1030,5 +1031,67 @@ int case_selector_context(int, char**) {
     assert(blankMenu&&!entityMenu&&!groupMenu&&bulkActions==0);
     expansionFrame(outside,false,true);
     ImGui::DestroyContext();
+    {
+        namespace D=AlterEgo::StatisticsDashboard;
+        ImGui::CreateContext();
+        auto& cardIO=ImGui::GetIO();cardIO.IniFilename=nullptr;cardIO.DisplaySize=ImVec2(800,600);
+        unsigned char* atlas=nullptr;int aw=0,ah=0;cardIO.Fonts->GetTexDataAsRGBA32(&atlas,&aw,&ah);
+        D::Preferences prefs;for(auto id:prefs.order)prefs.SetVisible(id,id==0||id==4||id==1);
+        D::Widths minimums;minimums.fill(200.f);
+        std::array<AlterEgo::CompletionTheme::HeadingTarget,12> bounds{};
+        std::array<ImGuiID,12> stable{};
+        int changes=0;bool context=false;
+        const auto cardFrame=[&](ImVec2 mouse,bool down,float w,bool right=false,bool dismiss=false){
+            cardIO.DeltaTime=1.f/60.f;cardIO.MousePos=mouse;cardIO.MouseDown[0]=down;cardIO.MouseDown[1]=right;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(w,500));
+            ImGui::Begin("Statistics card regression",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            if(dismiss)ImGui::ClosePopupToLevel(0,true);
+            auto next=prefs;std::optional<D::View::Drop> drop;
+            D::View::LayoutMenu(prefs,next);
+            const auto layout=D::Pack(prefs,minimums,std::floor(ImGui::GetContentRegionAvail().x),D::View::Gap());
+            D::View::RenderRows(layout,[&](uint32_t id,bool multi){
+                bounds[id]=D::View::Header(id,prefs,next,drop,multi);
+                stable[id]=ImGui::GetID("same-table");
+                if(id==0)context=ImGui::IsPopupOpen("##stat_card_actions");
+                if(prefs.Expanded(id)){
+                    if(ImGui::BeginTable("same-table",2,ImGuiTableFlags_Sortable|ImGuiTableFlags_NoSavedSettings)){
+                        ImGui::TableSetupColumn("Metric");ImGui::TableSetupColumn("Value");
+                        ImGui::TableHeadersRow();
+                        ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted("Fixture");
+                        ImGui::TableSetColumnIndex(1);ImGui::Dummy(ImVec2(20.f,id==0?36.f:80.f));
+                        ImGui::EndTable();
+                    }
+                }
+            });
+            if(drop)next.Move(drop->moved,drop->target,drop->after);
+            if(!(next==prefs)){prefs=next;++changes;}
+            ImGui::End();ImGui::Render();
+        };
+        const auto center=[](const AlterEgo::CompletionTheme::HeadingTarget& b){return ImVec2((b.min.x+b.max.x)*.5f,(b.min.y+b.max.y)*.5f);};
+        cardFrame(outside,false,500);cardFrame(outside,false,500);
+        const auto ids=stable;assert(bounds[0].min.y==bounds[4].min.y&&bounds[1].min.y>bounds[4].max.y+65.f);
+        cardFrame(outside,false,300);cardFrame(outside,false,300);
+        assert(stable==ids&&bounds[4].min.y>bounds[0].max.y&&changes==0);
+        cardFrame(outside,false,500);cardFrame(outside,false,500);
+        // Click the independent disclosure chevron, never the draggable title.
+        auto toggle=center(bounds[0]);toggle.x=bounds[0].min.x-10.f;
+        cardFrame(toggle,false,500);cardFrame(toggle,true,500);cardFrame(toggle,false,500);
+        assert(!prefs.Expanded(0)&&changes==1);
+        cardFrame(toggle,true,500);cardFrame(toggle,false,500);assert(prefs.Expanded(0)&&changes==2);
+        auto hit=center(bounds[0]);cardFrame(hit,false,500);cardFrame(hit,false,500,true);cardFrame(hit,false,500);
+        assert(context&&changes==2);cardFrame(outside,false,500,false,true);
+        // Abandon a native title drag outside any target, then deliver one
+        // to the right half of the adjacent card. No interim preference writes.
+        hit=center(bounds[0]);cardFrame(hit,false,500);cardFrame(hit,true,500);
+        cardFrame(ImVec2(hit.x+30,hit.y+30),true,500);cardFrame(outside,true,500);cardFrame(outside,false,500);
+        assert(changes==2&&prefs.order==D::DefaultOrder);
+        hit=center(bounds[0]);auto target=center(bounds[4]);target.x=bounds[4].max.x-8.f;
+        cardFrame(hit,false,500);cardFrame(hit,true,500);
+        cardFrame(target,true,500);cardFrame(target,true,500);assert(changes==2);
+        cardFrame(target,false,500);cardFrame(outside,false,500);
+        assert(changes==3&&prefs.order[0]==4&&prefs.order[1]==0&&stable==ids);
+        ImGui::DestroyContext();
+    }
     return 0;
 }

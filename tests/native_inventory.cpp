@@ -16,6 +16,7 @@
 #include "../src/CharacterOrderCore.h"
 #include "../src/CharacterRosterSearch.h"
 #include "../src/StatisticsCore.h"
+#include "../src/StatisticsDashboard.h"
 #include "../src/UIContentMeasurement.h"
 #include "../src/CharacterOrderStore.h"
 #include "../src/NativeProgressCore.h"
@@ -1275,6 +1276,47 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(S::NormalizeSections(0)==(S::SectionMarker|S::AccountSections));
         assert(S::NormalizeSections(S::SectionMarker|3)==(S::SectionMarker|3));
         assert(S::NormalizeSections(S::AllSections&~(1<<9))==(S::AllSections&~(1<<9)));
+        {
+            namespace D=AlterEgo::StatisticsDashboard;
+            D::Preferences p;
+            int seen=0;for(auto id:p.order){assert(D::Valid(id)&&!(seen&(1<<id))&&p.Visible(id)&&p.Expanded(id));seen|=1<<id;}
+            assert(seen==D::CardMask&&p.order==D::DefaultOrder);
+            auto restored=D::Preferences::Restore({4,4,999,2,11},S::AllSections,~D::CardMask|(1<<8),1<<3,false);
+            assert(restored.order[0]==4&&restored.order[1]==11&&!restored.Visible(8)&&restored.Full(3));
+            assert(restored==D::Preferences::Restore(std::vector<uint32_t>(restored.order.begin(),restored.order.end()),
+                restored.expanded,restored.hidden,restored.full,false));
+            assert(!D::Preferences::Restore({},0,0,0,true).Expanded(8));
+            assert(D::Preferences::Restore({},255,0,0,true).Expanded(8));
+            p.SetVisible(4,false);const auto hiddenSlot=p.order[1];
+            assert(p.Move(0,1,true)&&p.order[1]==hiddenSlot&&p.order[0]==1&&p.order[2]==0);
+            assert(p.Move(0,1,false)&&p.order==D::DefaultOrder);
+            assert(!p.Move(0,4,false)&&!p.Move(0,0,false));
+            p.SetVisible(4,true);assert(p.order==D::DefaultOrder);
+            p.ExpandAll(false);for(auto id:p.order)assert(!p.Expanded(id));
+            p.SetExpanded(9,true);assert(p.Expanded(9)&&!p.Expanded(8));
+            p.ExpandAll(true);assert(p==D::Preferences{});
+            D::Widths widths; widths.fill(100.f);const auto saved=p.order;
+            D::LayoutCache cache;
+            for(float scale:{1.f,2.f})for(float window:{70.f,209.f,210.f,321.f,700.f}){
+                auto scaled=widths;for(auto& x:scaled)x*=scale;
+                const auto& layout=cache.Get(p,scaled,window*scale,10.f*scale);
+                assert(layout.cards.size()==saved.size());
+                for(size_t i=0;i<layout.cards.size();++i){
+                    const auto& c=layout.cards[i];assert(c.index==saved[i]&&c.x>=0&&c.x+c.width<=window*scale+.01f);
+                    if(i&&c.row==layout.cards[i-1].row)assert(c.x>=layout.cards[i-1].x+layout.cards[i-1].width);
+                }
+                assert((layout.cards[0].row==layout.cards[1].row)==(window>=210.f));
+                assert(p.order==saved);
+                assert(&cache.Get(p,scaled,window*scale,10.f*scale)==&layout);
+            }
+            p.SetFull(4,true);
+            const auto full=D::Pack(p,widths,500.f,10.f);
+            assert(full.cards[1].row>full.cards[0].row&&full.cards[1].width==500.f&&full.cards[2].row>full.cards[1].row);
+            for(auto id:p.order)p.SetVisible(id,false);
+            assert(D::Pack(p,widths,500.f,10.f).cards.empty());
+            p.SetVisible(8,true);assert(D::Pack(p,widths,500.f,10.f).cards.front().index==8);
+            p=D::Preferences{};assert(p.order==saved&&p.hidden==0&&p.full==0);
+        }
         assert(S::TableMinimumWidth({40.f,70.f,20.f},4.f)==154.f);
         assert(S::TableScrollHeight(12,16.f,2.f,14.f)==274.f);
         assert(C::Evaluate(C::Parse("2012-02-29T00:00:00Z"),{2025,2,28}).until==1);

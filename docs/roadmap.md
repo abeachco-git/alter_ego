@@ -78,3 +78,7 @@ Package A qualified eight Rev 1 owners. Wiki is the sole approved ownership expa
 - [ ] **Remaining qualification and integration gate:** review only additional proposed public reference datasets for source identity, rights, actual coverage, optional/unknown fields, duplicates, partial failures, compacted storage cost, profile inclusion and runtime demand/freshness. New datasets require separate approval; the previously approved paired scan is complete. Preserve current source tolerance, canonical typed projection, owner boundaries as established by Package A, original timestamps, compatible offline seed import and strict publisher verification. Geography is a prerequisite for separately proposed assistance features, not approval to implement them. Wiki access remains optional; no bulk GuildJen acquisition, new endpoints, geometry, or provider dependencies without separate approval.
 
 The eight-owner Storage Rev 1 baseline is production-seed qualified. D3 live Nexus acceptance remains mandatory; new fields or datasets require separate approval.
+
+### Approved — Statistics smart-card dashboard
+
+- [ ] Statistics-only responsive eleven-card dashboard, reusable layout/measurement infrastructure, persisted order/visibility/disclosure/width and independent account cards. Candidate implementation and regression coverage tracked in [development status](development-status.md#statistics-smart-card-dashboard); close after exact-commit CI, independently verified DLL and separate live acceptance record.

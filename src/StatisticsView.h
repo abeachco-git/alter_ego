@@ -1,5 +1,6 @@
 #pragma once
 #include "StatisticsCore.h"
+#include "StatisticsDashboard.h"
 #include "UIContentMeasurement.h"
 #include "imgui.h"
 #include <functional>
@@ -25,6 +26,7 @@ struct SortOrder {
 struct BarDisplay {std::string name,value;float share=0;};
 struct ProfessionDisplay {Statistics::Group group;std::array<std::string,4> cells;};
 struct CraftDisplay {size_t row=0,craft=0;std::array<std::string,2> cells;};
+struct DashboardMeasurements {StatisticsDashboard::Widths header{},body{};};
 struct Prepared {
     std::vector<Statistics::Row> rows;
     std::vector<AccountDisplay> accounts;
@@ -44,9 +46,13 @@ struct Prepared {
     std::vector<BarDisplay> playtimeBars,raceBars,genderBars;
     std::vector<ProfessionDisplay> professions;
     std::vector<CraftDisplay> crafts;
+    UI::MeasurementCache<std::array<float,2>> overviewWidths;
+    std::array<UI::MeasurementCache<std::array<float,3>>,3> barWidths;
+    UI::MeasurementCache<DashboardMeasurements> dashboardWidths;
+    StatisticsDashboard::LayoutCache dashboardLayout;
     int professionColumn=-1,craftColumn=-1;
     bool professionAscending=false,craftAscending=false;
 };
 Prepared Prepare(Statistics::Projection input);
-void Render(Prepared& data,int& expanded,const Actions& actions);
+void Render(Prepared& data,StatisticsDashboard::Preferences& preferences,const Actions& actions);
 }
