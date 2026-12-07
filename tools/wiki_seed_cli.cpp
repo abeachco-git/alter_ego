@@ -6,6 +6,7 @@
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiReferenceQuery.h"
 #include "../src/WikiCostQualification.h"
+#include "../src/WikiIdentityQualification.h"
 #include "../src/PublicSeedValidation.h"
 #include <limits>
 #include <sstream>
@@ -1423,7 +1424,7 @@ struct Acquisition {
     void QualifyLocal(Database::Connection& db,const fs::path& catalog,const SeedCancellation& cancel,
             const std::set<std::string>& reserved={},const std::optional<ReviewedCostBatch>& reviewed={}){
         constexpr size_t offerLimit=16384,offerPage=256,componentLimit=8192;
-        size_t offers=0,examined=0,skipped=0,mapped=0,batches=0,pages=0;
+        size_t offers=0,examined=0,skipped=0,mapped=0,batches=0,pages=0,identities=0;
         bool more=false,componentBound=false,offerBound=false;
         const auto totalOffers=static_cast<size_t>(db.Scalar("SELECT count(*) FROM wiki_relationship WHERE kind=0"));
         const auto totalComponents=static_cast<size_t>(db.Scalar("SELECT count(*) FROM wiki_relationship_cost c JOIN wiki_relationship r ON r.id=c.relationship WHERE r.kind=0"));
@@ -1432,7 +1433,7 @@ struct Acquisition {
                 {"legacy_offer_limit",offerLimit},{"offer_page_size",offerPage},{"component_limit",componentLimit},
                 {"offers_total",totalOffers},{"offers_examined",offers},{"offers_deferred",totalOffers-offers},
                 {"examined",examined},{"skipped",skipped},{"mapped",mapped},{"unresolved",examined-mapped},
-                {"deferred",totalComponents-examined-skipped},{"offer_pages",pages},{"component_batches",batches},
+                {"deferred",totalComponents-examined-skipped},{"offer_pages",pages},{"component_batches",batches},{"new_exact_endpoints",identities},
                 {"truncated_offers",offers<totalOffers},{"offer_bound_encountered",offerBound},
                 {"component_bound_encountered",componentBound}};
         };
@@ -1444,6 +1445,13 @@ struct Acquisition {
             const auto digest=DigestFile(catalog,bytes,MaxSeedDatabaseBytes,cancel);
             if(reviewed)RequireSeed(digest==reviewed->digest,"Reviewed identity catalogue changed");
             else VerifyStandaloneCandidate(catalog,cancel);
+            {
+                Database::Connection anet(catalog.u8string(),Database::Connection::OpenMode::ReadOnly);
+                anet.BoundUntrustedRead(std::chrono::seconds(90),cancel.cancelled,cancel.context);
+                Database::Transaction tx(anet,Database::Transaction::Mode::Read);
+                identities=WikiReference::ReconcileCataloguePages(db,anet,"qualified-catalogue-page:"+digest,[&]{cancel.Checkpoint();});
+                tx.Commit();
+            }
             int64_t after=0;
             // Host staging is isolated. Walk stable keyset pages and resume
             // within a page after each component cap; unresolved prefixes
@@ -1480,7 +1488,7 @@ struct Acquisition {
             cancel.Checkpoint();
             // Do not publish staged mappings if the catalogue changed or
             // qualification failed after any writes. Existing baseline stays.
-            if(mapped)throw;
+            if(mapped||identities)throw;
             report("unavailable",{});
             std::cerr<<"Local Wiki cost corroboration unavailable: "<<error.what()<<"\n";
         }

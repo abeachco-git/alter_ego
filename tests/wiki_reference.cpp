@@ -3,6 +3,7 @@
 #include "../src/WikiDatabase.h"
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiCostQualification.h"
+#include "../src/WikiIdentityQualification.h"
 #include "../src/PublicCacheSchema.h"
 #include "../src/WikiConsumerStore.h"
 #include "../src/AcquisitionSources.h"
@@ -481,6 +482,23 @@ void DungeonOfferRestrictions(const std::string& path){
     assert(method.purchaseRestricted&&method.detail.find("Complete The Ruined City of Arah (explorable) 5 times")!=std::string::npos);
     W::Merge(db,parsed,100,W::Origin::Seed);
     W::VerifyPortableRows(db,100);
+    DB::Connection anet(":memory:",DB::Connection::OpenMode::Create);
+    DB::Migrate(anet,AlterEgo::Cache::kPublicApplicationId,AlterEgo::Cache::kPublicSchemaVersion,AlterEgo::Cache::CreatePublicCacheSchema);
+    anet.Exec(R"SQL(INSERT INTO reference_items(id,name,complete,verified_at,default_skin) VALUES
+        (17872,'Axe of the Dragon''s Deep',1,90000000,4445),
+        (17891,'Axe of the Dragon''s Deep',1,90000000,4445),
+        (17910,'Axe of the Dragon''s Deep',1,90000000,4445),
+        (31777,'Orrian Axe',1,90000000,4445))SQL");
+    assert(W::ReconcileCataloguePages(db,anet,"fixture:verified catalogue")==0);
+    assert(W::CataloguePageResolver(anet).Read(E::Item,scope.page).ids.size()==3);
+    // Single exact catalogue candidate on a different source page.
+    auto unique=parsed;unique.scope.page="Orrian Axe";unique.relationships.front().object.page="Orrian Axe";
+    unique.relationships.front().sourceKey=vendor+"#vendor48";
+    W::Merge(db,unique,100,W::Origin::Seed);
+    assert(W::ReconcileCataloguePages(db,anet,"fixture:verified catalogue")==1);
+    auto qualified=One(db,K::Vendor,false,Id(E::Item,31777));
+    assert(qualified.object.observed==90&&qualified.observed==100);
+    assert(W::ReconcileCataloguePages(db,anet,"fixture:verified catalogue")==0);
     auto bad=parsed;
     // Explicitly change the condition, not the neighboring source fields.
     for(auto& fact:bad.relationships.front().facts)if(fact.field==F::Condition)fact.value="unqualified copied prose";

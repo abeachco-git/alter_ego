@@ -793,6 +793,54 @@ bool AssociateEndpoint(Database::Connection& db,int64_t relationship,bool subjec
     i.candidates.clear();i.candidateAt=0;i.candidateSource.clear();
     Save(db,*r);tx.Commit();return true;
 }
+PageEvidence ReadPageEvidence(Database::Connection& db,const std::string& page){
+    PageEvidence out;if(!HasSchema(db))return out;
+    for(int side=0;side<2;++side){
+        const std::string prefix=side?"object_":"subject_";
+        const auto fields=prefix+"type,r."+prefix+"page,r."+prefix+"id";
+        const auto where=" WHERE r.kind IN (0,1,2,4) AND r."+prefix+"type IN (0,1)"+(page.empty()?std::string{}:" AND r."+prefix+"page=?");
+        auto rows=db.Prepare(("SELECT r."+fields+" FROM wiki_relationship r"+where).c_str());
+        if(!page.empty())rows.Bind(1,page);
+        while(rows.Step()){
+            auto& e=out[{static_cast<E>(rows.Integer(0)),rows.Text(1)}];
+            if(rows.IsNull(2))e.missing=true;else e.ids.insert(static_cast<uint32_t>(rows.Integer(2)));
+        }
+        auto candidates=db.Prepare(("SELECT r."+prefix+"type,r."+prefix+"page,c.candidate FROM wiki_relationship r JOIN wiki_relationship_candidate c ON c.relationship=r.id AND c.side="+std::to_string(side)+where).c_str());
+        if(!page.empty())candidates.Bind(1,page);
+        while(candidates.Step())out[{static_cast<E>(candidates.Integer(0)),candidates.Text(1)}].ids.insert(static_cast<uint32_t>(candidates.Integer(2)));
+    }
+    const auto where=std::string(" WHERE r.kind=4 AND r.subject_type=0 AND r.object_type=1")+(page.empty()?"":" AND r.subject_page=?");
+    auto skins=db.Prepare(("SELECT r.subject_page,r.object_id FROM wiki_relationship r"+where+" AND r.object_id IS NOT NULL").c_str());
+    if(!page.empty())skins.Bind(1,page);
+    while(skins.Step())out[{E::Item,skins.Text(0)}].skinIds.insert(static_cast<uint32_t>(skins.Integer(1)));
+    auto candidates=db.Prepare(("SELECT r.subject_page,c.candidate FROM wiki_relationship r JOIN wiki_relationship_candidate c ON c.relationship=r.id AND c.side=1"+where).c_str());
+    if(!page.empty())candidates.Bind(1,page);
+    while(candidates.Step())out[{E::Item,candidates.Text(0)}].skinIds.insert(static_cast<uint32_t>(candidates.Integer(1)));
+    return out;
+}
+size_t PersistMissingEndpoints(Database::Connection& db,const std::vector<PageEndpointProof>& proofs,
+        const std::string& source,const std::function<void()>& checkpoint){
+    if(proofs.empty()||!Exact(source))return 0;
+    Database::Transaction tx(db);
+    const auto evidence=ReadPageEvidence(db);
+    auto subject=db.Prepare("UPDATE wiki_relationship SET subject_id=?,subject_association=1,subject_at=min(subject_at,?),subject_source=? WHERE kind IN (0,1,2,4) AND subject_type=? AND subject_page=? AND subject_id IS NULL AND subject_association<>2");
+    auto object=db.Prepare("UPDATE wiki_relationship SET object_id=?,object_association=1,object_at=min(object_at,?),object_source=? WHERE kind IN (0,1,2,4) AND object_type=? AND object_page=? AND object_id IS NULL AND object_association<>2");
+    size_t count=0;
+    for(const auto& proof:proofs){
+        if(checkpoint)checkpoint();
+        const auto& [type,page]=proof.key;
+        if(!proof.id||proof.observed<=0||!Exact(page)||(type!=E::Item&&type!=E::Skin))continue;
+        const auto it=evidence.find(proof.key);
+        if(it==evidence.end()||!it->second.missing||
+            std::any_of(it->second.ids.begin(),it->second.ids.end(),[&](auto id){return id!=proof.id;}))continue;
+        for(auto* q:{&subject,&object}){
+            q->Bind(1,proof.id);q->Bind(2,proof.observed);q->Bind(3,source);
+            q->Bind(4,N(type));q->Bind(5,page);q->Execute();q->Reset();
+            count+=static_cast<size_t>(db.Scalar("SELECT changes()"));
+        }
+    }
+    tx.Commit();return count;
+}
 std::vector<Relationship> ByEndpoint(Database::Connection& db,Kind k,bool subject,const ScopeIdentity& i){
     if(!i.Valid()||k>Kind::AchievementReward||i.type==E::ReferenceContext||!HasSchema(db))return {};
     Database::Transaction tx(db,Database::Transaction::Mode::Read);

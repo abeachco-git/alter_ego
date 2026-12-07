@@ -2,6 +2,8 @@
 // Canonical portable Wiki-only relationships. No transport or UI dependencies.
 #include "WikiQualification.h"
 #include <cstddef>
+#include <map>
+#include <functional>
 #include <set>
 #include <limits>
 #include <optional>
@@ -191,6 +193,14 @@ size_t AssociateCostToken(Database::Connection&,const std::string& exactReferenc
 bool AssociateEndpoint(Database::Connection&,int64_t relationship,bool subject,
                        const std::string& page,const ScopeIdentity& qualified,int64_t observed,
                        const std::string& sourceKey);
+// The caller owns a coherent transaction. Candidate IDs are vetoes, not joins.
+using PageKey=std::pair<EntityType,std::string>;
+struct PageIdentityEvidence {std::set<uint32_t> ids,skinIds;bool missing=false;};
+using PageEvidence=std::map<PageKey,PageIdentityEvidence>;
+PageEvidence ReadPageEvidence(Database::Connection&,const std::string& page={});
+struct PageEndpointProof {PageKey key;uint32_t id=0;int64_t observed=0;};
+size_t PersistMissingEndpoints(Database::Connection&,const std::vector<PageEndpointProof>&,
+    const std::string& source,const std::function<void()>& checkpoint={});
 // Queries own coherent read transactions and return owned results.
 // Legacy read-only layouts yield no structured relationship rows.
 // Page keys use ScopeIdentity::Page; numeric lookups retain their exact type.
