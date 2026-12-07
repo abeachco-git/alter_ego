@@ -699,7 +699,10 @@ jobs:
               build/wiki-final/ae_wiki_seed_regression --qualify-production \
               "build/anet-pair/$profile/public-seed-$profile.zip" build/e-final/wiki-reference.zip "build/$profile-startup" \
               | tee "build/e-integrated/$profile.log"
-            ! grep -E 'socket\(|connect\(|sendto\(|sendmsg\(|recvfrom\(|recvmsg\(' "build/e-integrated/$profile.network.trace"
+            if grep -E 'socket\(|connect\(|sendto\(|sendmsg\(|recvfrom\(|recvmsg\(' "build/e-integrated/$profile.network.trace"; then
+              echo "::error::Unexpected native startup or Shopping network syscall"
+              exit 1
+            fi
             echo "Actual native production startup and Shopping: zero network syscalls ($profile)"
           done
           git rev-parse HEAD > build/e-integrated/commit.txt
