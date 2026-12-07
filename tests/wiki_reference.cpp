@@ -586,6 +586,15 @@ void PortableMerge(const std::string& localPath,const std::string& stagePath){
     assert(W::ReadAge(local,Vendor).attempt==200&&W::ReadAge(local,Container).attempt==0);
     assert(W::ReadAge(local,Container).qualified==150);
     assert(W::ByEndpoint(local,K::Container,false,Id(E::Item,85825)).size()==1);
+    // Reusing a transaction's merge statements must not carry pair bindings
+    // or scope ages from a previous group, and older imports are idempotent.
+    const auto count=local.Scalar("SELECT count(*) FROM wiki_relationship");
+    W::MergePortable(local,stage,600);
+    assert(local.Scalar("SELECT count(*) FROM wiki_relationship")==count);
+    assert(Cost(One(local,K::Vendor,false,Id(E::Item,86151)),"Coin").amount==180000);
+    assert(W::ByEndpoint(local,K::Container,false,Id(E::Item,85825)).size()==1);
+    assert(W::ReadAge(local,Vendor).qualified==200&&W::ReadAge(local,Vendor).attempt==200);
+    assert(W::ReadAge(local,Container).qualified==150&&W::ReadAge(local,Container).attempt==0);
     // Source data is typed and verified, not an opaque SQLite copy.
     // A corrupt later group must roll back the entire staged merge.
     auto newer=Parse(Fixture(WikiFixtures::VendorFixture),Vendor,700);

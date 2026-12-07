@@ -59,9 +59,13 @@ void ReuseCostAssociation(Database::Connection& db,Cost& c,int64_t max,bool amou
 void BindOptional(Database::Statement& q,int i,const std::optional<uint32_t>& v){if(v)q.Bind(i,*v);else q.BindNull(i);}
 bool HasSchema(Database::Connection& db){return db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='wiki_relationship'")!=0;}
 void ScopeBind(Database::Statement& q,const Scope& s){q.Bind(1,N(s.dataset));q.Bind(2,N(s.role));q.Bind(3,s.page);}
+constexpr const char* AgeUpsert="INSERT INTO wiki_relationship_age VALUES(?,?,?, ?,0,?) ON CONFLICT(dataset,role,page) DO UPDATE SET qualified=max(qualified,excluded.qualified),attempt=max(attempt,excluded.attempt) WHERE excluded.qualified>wiki_relationship_age.qualified OR excluded.attempt>wiki_relationship_age.attempt";
+void SetAge(Database::Statement& q,const Scope& s,int64_t fact,int64_t attempt){
+    ScopeBind(q,s);q.Bind(4,fact);q.Bind(5,attempt);q.Execute();q.Reset();
+}
 void SetAge(Database::Connection& db,const Scope& s,int64_t fact,int64_t attempt){
-    auto q=db.Prepare("INSERT INTO wiki_relationship_age VALUES(?,?,?, ?,0,?) ON CONFLICT(dataset,role,page) DO UPDATE SET qualified=max(qualified,excluded.qualified),attempt=max(attempt,excluded.attempt)");
-    ScopeBind(q,s);q.Bind(4,fact);q.Bind(5,attempt);q.Execute();
+    auto q=db.Prepare(AgeUpsert);
+    SetAge(q,s,fact,attempt);
 }
 // Reuse the canonical typed row decoder and its prepared queries for a
 // complete local result set. No repeated statement compilation per offer.
@@ -485,8 +489,19 @@ void RecordWalletAttempt(Database::Connection& db,int64_t observed){
     q.Bind(1,observed);q.Execute();
 }
 namespace {
+// Reuse merge statements and the schema probe only for this transaction.
+// No state or evidence cache survives the merge, and token proof queries
+// still observe the destination as each semantic group is reconciled.
+struct MergeSession {
+    bool amountSchema;
+    Database::Statement pair,age;
+    std::unique_ptr<RelationshipWriter> writer;
+    explicit MergeSession(Database::Connection& db):amountSchema(HasAmountSchema(db)),
+        pair(db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=? AND source_context=?")),
+        age(db.Prepare(AgeUpsert)){}
+};
 MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t observed,Origin origin,
-        std::unique_ptr<RelationshipWriter>& writer){
+        std::unique_ptr<MergeSession>& session){
     MergeResult result;
     if(!ValidScope(o.scope)||observed<=0)return result;
     if(origin==Origin::Live&&o.qualification!=Qualification::Cancelled&&o.qualification!=Qualification::Unattempted&&
@@ -496,7 +511,8 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
     // Reserve semantic matches across the batch before using source keys.
     // Swapped ordinals and reordered costs do not manufacture new offers.
     std::map<std::tuple<Kind,std::string,std::string,std::string>,std::vector<Relationship>> groups;
-    const bool amountSchema=HasAmountSchema(db);
+    if(!session)session=std::make_unique<MergeSession>(db);
+    const bool amountSchema=session->amountSchema;
     std::map<std::string,std::optional<TokenAssociation>> tokenProofs;
     for(auto r:o.relationships){
         // Scope-wide explicit token evidence may fill missing mappings;
@@ -510,14 +526,14 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
         groups[{r.kind,r.subject.page,r.object.page,r.sourceContext}].push_back(std::move(r));
     }
     auto save=[&](const Relationship& r){
-        if(!writer)writer=std::make_unique<RelationshipWriter>(db);
-        return writer->Save(r);
+        if(!session->writer)session->writer=std::make_unique<RelationshipWriter>(db);
+        return session->writer->Save(r);
     };
     int64_t accepted=0;
     for(auto& [key,incoming]:groups){
-        auto q=db.Prepare("SELECT id FROM wiki_relationship WHERE kind=? AND subject_page=? AND object_page=? AND source_context=?");
+        auto& q=session->pair;
         q.Bind(1,N(std::get<0>(key)));q.Bind(2,std::get<1>(key));q.Bind(3,std::get<2>(key));q.Bind(4,std::get<3>(key));
-        auto prior=Results(db,q);
+        auto prior=Results(db,q);q.Reset();
         const auto baseline=prior.size();
         std::vector<int64_t> match(incoming.size(),0);
         std::set<int64_t> used;
@@ -596,7 +612,7 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
             accepted=std::max(accepted,r.observed);
         }
     }
-    if(accepted)SetAge(db,o.scope,accepted,origin==Origin::Live?observed:0);
+    if(accepted)SetAge(session->age,o.scope,accepted,origin==Origin::Live?observed:0);
     return result;
 }
 Scope ScopeFor(const Relationship& r){
@@ -608,8 +624,8 @@ Scope ScopeFor(const Relationship& r){
 }
 }
 MergeResult Merge(Database::Connection& db,const Observation& o,int64_t observed,Origin origin){
-    Database::Transaction tx(db);std::unique_ptr<RelationshipWriter> writer;
-    auto result=MergeRows(db,o,observed,origin,writer);writer.reset();tx.Commit();return result;
+    Database::Transaction tx(db);std::unique_ptr<MergeSession> session;
+    auto result=MergeRows(db,o,observed,origin,session);session.reset();tx.Commit();return result;
 }
 MergeResult MergePortable(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved){
     if(&destination==&source||maximumObserved<=0)throw std::invalid_argument("Invalid Wiki merge owners");
@@ -679,10 +695,10 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
     std::optional<PortableAges> ages;
     if(mode==PortableMergeMode::StandaloneSeed)ages.emplace();
     std::set<std::string> tokenReferences;
-    std::unique_ptr<RelationshipWriter> writer;
+    std::unique_ptr<MergeSession> session;
     auto flush=[&]{
         if(batch.relationships.empty())return;
-        const auto merged=MergeRows(destination,batch,maximumObserved,Origin::Seed,writer);
+        const auto merged=MergeRows(destination,batch,maximumObserved,Origin::Seed,session);
         total.merged+=merged.merged;total.retained+=merged.retained;total.conflicts+=merged.conflicts;
         batch.relationships.clear();
     };
@@ -698,6 +714,7 @@ MergeResult MergePortableRows(Database::Connection& destination,Database::Connec
         batch.scope=scope;r.rowId=0;batch.relationships.push_back(std::move(r));
     });
     flush();
+    session.reset();
     // Standalone age linkage is checked before the caller can commit the
     // destination transaction, including when a late mismatch follows writes.
     if(ages)ages->Verify(source);
