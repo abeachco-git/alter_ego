@@ -840,10 +840,9 @@ jobs:
           if-no-files-found: error
 
   scheduled:
-    # First publication is distinct from authorization of future live scans.
-    # The owner must explicitly enable this repository variable. A due check
-    # cannot initiate new Wiki acquisition merely because the first seed exists.
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && vars.AE_WIKI_PRODUCTION_ENABLED == 'true'
+    # Owner authorized recurring production on 2026-12-06. Only scheduled
+    # main runs can enter the existing publication-anchored due gate.
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     concurrency:
