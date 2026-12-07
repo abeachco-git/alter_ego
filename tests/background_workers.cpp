@@ -108,24 +108,37 @@ int case_background_workers(int, char**) {
     assert(group.Open());
     std::promise<void> startupEntered,startupRelease;
     auto releaseStartup=startupRelease.get_future();
-    int restored=0,activated=0,shortcutActivations=0;
+    int restored=0,activated=0,shortcutActivations=0,coreActivations=0,coreData=0;
+    assert(startup.State(Startup::Domain::Core)==Startup::Readiness::NotStarted);
+    assert(!startup.ActivateCore(group,[&]{++coreActivations;}));
     assert(!startup.ActivateShortcuts(group,[&](auto){++shortcutActivations;}));
     assert(startup.Start(group,[&]{
         assert(startup.PublishShortcuts({false,true}));
         assert(!startup.PublishShortcuts({true,false}));
+        assert(startup.Begin(Startup::Domain::Core));
+        assert(startup.Begin(Startup::Domain::Achievements));
+        assert(startup.Begin(Startup::Domain::Skinventory));
+        coreData=17;
+        assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Partial));
+        assert(!startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
         startup.Enter(Startup::Step::ArenaNet);
         startupEntered.set_value();
         TestSupport::WaitReady(releaseStartup);
         group.Checkpoint();
         restored=42;
+        assert(startup.Publish(Startup::Domain::Achievements,Startup::Readiness::Partial));
+        assert(startup.Publish(Startup::Domain::Skinventory,Startup::Readiness::Ready));
     }));
     TestSupport::WaitReady(startupEntered.get_future());
     assert(startup.CurrentStep()==Startup::Step::ArenaNet&&!startup.Ready());
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Prepared);
     assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&prefs.inventory);++shortcutActivations;}));
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Active&&!startup.Ready());
+    assert(startup.Available(Startup::Domain::Core)&&!startup.Available(Startup::Domain::Achievements)&&!startup.Available(Startup::Domain::Skinventory));
+    assert(startup.ActivateCore(group,[&]{assert(coreData==17);++coreActivations;}));
     for(int i=0;i<1000;++i){
         assert(!startup.ActivateShortcuts(group,[&](auto){++shortcutActivations;}));
+        assert(!startup.ActivateCore(group,[&]{++coreActivations;}));
         assert(!startup.Activate(group,[&]{++activated;}));
     }
     assert(shortcutActivations==1);
@@ -134,7 +147,9 @@ int case_background_workers(int, char**) {
     TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Prepared;});
     assert(!startup.Ready());
     assert(startup.Activate(group,[&]{assert(restored==42);++activated;}));
-    assert(startup.Ready()&&activated==1);
+    assert(startup.Ready()&&activated==1&&coreActivations==1);
+    assert(startup.Available(Startup::Domain::Core)&&startup.Available(Startup::Domain::Skinventory));
+    assert(startup.State(Startup::Domain::Achievements)==Startup::Readiness::Partial);
     assert(!startup.Activate(group,[&]{++activated;}));
     group.JoinAll();startup.Reset();
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Pending);
@@ -145,6 +160,9 @@ int case_background_workers(int, char**) {
     std::promise<void> startupWaiting;
     assert(startup.Start(group,[&]{
         assert(startup.PublishShortcuts({true,false}));
+        assert(startup.Begin(Startup::Domain::Core));
+        assert(startup.Begin(Startup::Domain::Achievements));
+        assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
         startup.Enter(Startup::Step::Wiki);
         startupWaiting.set_value();
         if(!group.WaitFor(std::chrono::seconds(30)))group.Checkpoint();
@@ -152,6 +170,9 @@ int case_background_workers(int, char**) {
     TestSupport::WaitReady(startupWaiting.get_future());
     group.RequestStop();group.JoinAll();
     assert(startup.Current()==Startup::Phase::Cancelled&&!startup.Ready());
+    assert(startup.Available(Startup::Domain::Core));
+    assert(startup.State(Startup::Domain::Achievements)==Startup::Readiness::Cancelled);
+    assert(!startup.ActivateCore(group,[&]{++coreActivations;}));
     assert(!startup.ActivateShortcuts(group,[&](auto){++shortcutActivations;}));
     assert(!startup.Activate(group,[&]{++activated;}));
     startup.Reset();
@@ -175,6 +196,25 @@ int case_background_workers(int, char**) {
     assert(startup.Ready()&&activated==2&&shortcutActivations==2);
     group.JoinAll();startup.Reset();
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Pending);
+    assert(startup.State(Startup::Domain::Core)==Startup::Readiness::NotStarted);
+
+    // An unexpected optional failure must not retire an already published core.
+    assert(group.Open());
+    assert(startup.Start(group,[&]{
+        assert(startup.Begin(Startup::Domain::Core));
+        assert(startup.Begin(Startup::Domain::Achievements));
+        assert(startup.Begin(Startup::Domain::Skinventory));
+        assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
+        assert(startup.Publish(Startup::Domain::Achievements,Startup::Readiness::Unavailable));
+        assert(startup.Publish(Startup::Domain::Skinventory,Startup::Readiness::Ready));
+        throw std::runtime_error("optional initialization failed");
+    }));
+    TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Failed;});
+    assert(startup.Available(Startup::Domain::Core)&&startup.Available(Startup::Domain::Skinventory));
+    assert(startup.State(Startup::Domain::Achievements)==Startup::Readiness::Unavailable);
+    assert(startup.ActivateCore(group,[&]{++coreActivations;}));
+    assert(!startup.Activate(group,[&]{++activated;}));
+    group.JoinAll();startup.Reset();
 
     // The same idle wait contract serves IconManager and WikiImage.
     // A real queue notification admits work; shutdown wakes an empty queue.

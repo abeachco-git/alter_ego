@@ -458,9 +458,12 @@ void Render(const Context& view) {
         const auto it=publicData->freshness.find(dataset);
         row(label,it==publicData->freshness.end()?0:it->second.first,PublicCatalog::DatasetStatus(dataset),action);
     };
-    row("Equipment upgrades",publicData->upgrades,Skinventory::Commerce::GetFetchStatus(),[]{Skinventory::Commerce::RefreshUpgradeCatalogAsync(true);},std::to_string(publicData->entries.size())+" entries");
-    reference("Item discovery","public_item_discovery",[]{Skinventory::Commerce::RefreshUpgradeCatalogAsync(true,true);});
-    reference("Skins","public_skins",[]{Skinventory::SkinCache::UpdateCacheAsync(true);});
+    if(Startup::Usable(view.skinCatalogs)){
+        row("Equipment upgrades",publicData->upgrades,Skinventory::Commerce::GetFetchStatus(),[]{Skinventory::Commerce::RefreshUpgradeCatalogAsync(true);},std::to_string(publicData->entries.size())+" entries");
+        reference("Item discovery","public_item_discovery",[]{Skinventory::Commerce::RefreshUpgradeCatalogAsync(true,true);});
+        reference("Skins","public_skins",[]{Skinventory::SkinCache::UpdateCacheAsync(true);});
+    }else if(Startup::Pending(view.skinCatalogs))RenderSpinner("Initializing: Skins and Commerce");
+    else ImGui::TextDisabled("Skin and Commerce initialization unavailable.");
     reference("Item stats","public_stats",[]{GW2API::FetchAllItemStatsAsync(true);});
     reference("Dyes","public_dyes",[]{GW2API::FetchDyeColorsAsync(true);});
     reference("Ranger pets","public_pets",[]{PublicCatalog::RefreshPets(GW2API::GetDataDirectory(),true);});

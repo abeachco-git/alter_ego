@@ -1,5 +1,6 @@
 #pragma once
 #include "BackgroundWorkers.h"
+#include <array>
 
 // Startup preparation uses the existing joined worker registry. Independently
 // qualified immutable state may be published before global preparation. The host
@@ -8,6 +9,12 @@ namespace AlterEgo::Startup {
 enum class Phase { Idle, Preparing, Prepared, Activating, Ready, Failed, Cancelled };
 enum class ShortcutPhase { Pending, Prepared, Activating, Active, Failed, Cancelled };
 struct ShortcutPreferences {bool main=true,inventory=true;};
+// Startup admission is distinct from freshness and dataset coverage. Partial
+// means safe to enter with the owning runtime's existing unknown states.
+enum class Domain { Core, Achievements, Skinventory, Count };
+enum class Readiness { NotStarted, Initializing, Ready, Partial, Unavailable, Cancelled };
+inline bool Usable(Readiness value) noexcept {return value==Readiness::Ready||value==Readiness::Partial;}
+inline bool Pending(Readiness value) noexcept {return value==Readiness::NotStarted||value==Readiness::Initializing;}
 enum class Step { Storage, DurableOwners, ShortcutPreferences, Artwork, ArenaNet, Wiki, PrivateOwner,
     ArtworkCaches, CharacterLibrary, PublicReferences, WikiReferences, AccountState,
     Preferences, Achievements, Skinventory };
@@ -38,13 +45,42 @@ class Coordinator {
     // Single preparation writer, immutable after release publication. Reset
     // is legal only after callback drain and worker join.
     ShortcutPreferences shortcutPreferences_{};
+    std::array<std::atomic<Readiness>,static_cast<size_t>(Domain::Count)> domains_{};
+    std::atomic<bool> coreActivated_{false};
+    void FinishPending(Readiness terminal) noexcept {
+        for(auto& domain:domains_){auto old=domain.load();while(Pending(old)&&!domain.compare_exchange_weak(old,terminal)){} }
+    }
 public:
+    Coordinator() noexcept {Reset();}
+    Readiness State(Domain domain) const noexcept {return domains_[static_cast<size_t>(domain)].load(std::memory_order_acquire);}
+    bool Available(Domain domain) const noexcept {return Usable(State(domain));}
+    // Single preparation writer; terminal publication is irreversible for
+    // this session. Subsequent live coverage remains with domain owners.
+    bool Begin(Domain domain) noexcept {
+        if(Current()!=Phase::Preparing)return false;
+        auto expected=Readiness::NotStarted;
+        return domains_[static_cast<size_t>(domain)].compare_exchange_strong(expected,Readiness::Initializing);
+    }
+    bool Publish(Domain domain,Readiness value) noexcept {
+        if(Current()!=Phase::Preparing||Pending(value))return false;
+        auto expected=Readiness::Initializing;
+        return domains_[static_cast<size_t>(domain)].compare_exchange_strong(expected,value);
+    }
+    template<class Finalize>
+    bool ActivateCore(Background::WorkerGroup& workers,Finalize finalize){
+        if(workers.Stopping()||!Available(Domain::Core)||coreActivated_.exchange(true))return false;
+        if(workers.Stopping())return false;
+        try{finalize();return !workers.Stopping();}catch(...){return false;}
+    }
     Phase Current() const noexcept {return phase_.load(std::memory_order_acquire);}
     bool Ready() const noexcept {return Current()==Phase::Ready;}
     Step CurrentStep() const noexcept {return step_.load();}
     void Enter(Step step) noexcept {step_.store(step);}
     // Only the lifecycle owner resets, after callback drain and worker join.
-    void Reset() noexcept {shortcutPreferences_={};shortcutPhase_=ShortcutPhase::Pending;step_=Step::Storage;phase_=Phase::Idle;}
+    void Reset() noexcept {
+        for(auto& domain:domains_)domain.store(Readiness::NotStarted,std::memory_order_relaxed);
+        coreActivated_=false;shortcutPreferences_={};shortcutPhase_=ShortcutPhase::Pending;step_=Step::Storage;phase_=Phase::Idle;
+    }
     ShortcutPhase Shortcuts() const noexcept {return shortcutPhase_.load(std::memory_order_acquire);}
     // Preparation worker only; the preference snapshot never grants data access.
     bool PublishShortcuts(ShortcutPreferences preferences) noexcept {
@@ -77,6 +113,7 @@ public:
             workers.Checkpoint();
             phase_.store(Phase::Prepared,std::memory_order_release);
         },[this,&workers]{
+            FinishPending(workers.Stopping()?Readiness::Cancelled:Readiness::Unavailable);
             phase_.store(workers.Stopping()?Phase::Cancelled:Phase::Failed,std::memory_order_release);
         });
     }

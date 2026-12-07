@@ -1,6 +1,7 @@
 #pragma once
 #include "FastLoadUIState.h"
 #include "FontResolve.h"
+#include "StartupCoordinator.h"
 
 namespace AlterEgo::Storage {
 enum class CacheOperation;
@@ -41,6 +42,7 @@ struct Context {
     void (*syncChatDetection)(bool);
     void (*resetToastPosition)();
     StorageContext storage;
+    Startup::Readiness skinCatalogs=Startup::Readiness::Ready;
 };
 void Render(const Context& view);
 }
