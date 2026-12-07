@@ -27,9 +27,9 @@ These are pinned verified generations, not assurances that future scheduled publ
 
 ## Active engineering checkpoints
 
-### Vault event reminders (candidate)
+### Vault event reminders (engineering delivered)
 
-Session-only UTC occurrence identity and monotonic snooze; local immutable schedule qualification; protected stacked render notification and optional Windows sound; callback-drained teardown. Native state and settings fixture additions are pending exact-commit CI and binary qualification. No live Nexus acceptance claimed.
+Exact runtime `ea72fa5da949fbcd7f5d8ef6c4678ff98c865a14`: [Windows #1444](https://github.com/abeachco-git/alter_ego/actions/runs/47918139207), 49/49 native regression suites, ASan/UBSan, SQLite benchmark, embedded resources/version, UCRT and notices checks passed. [ArenaNet #567](https://github.com/abeachco-git/alter_ego/actions/runs/47918139084), [Wiki #177](https://github.com/abeachco-git/alter_ego/actions/runs/47918139078) and [dependency #1403](https://github.com/abeachco-git/alter_ego/actions/runs/47918139258) passed. Independently retrieved [artifact 16103602725](https://github.com/abeachco-git/alter_ego/actions/runs/47918139207/artifacts/16103602725): ZIP 6,297,340 bytes, SHA-256 `0787e4bc78fae13dfd15cbedf5a123624fd075b18ce69c855910c734616afe53`; DLL 9,569,792 bytes, SHA-256 `541e840b69bcc07a8b05c29466c574b75621dc2a59b3d573a2cd178e2e906d56`. Archive CRC, PE32+ x64, UCRT imports without MSVCRT, GetAddonDef export, embedded version 1.1.2.1444 / attempt 1 / exact run and commit, and license/notices Git blobs verified. Session-only UTC occurrence identity and monotonic snooze; local immutable schedule qualification; protected stacked render notification and optional Windows sound; callback-drained teardown. Native state, menu and preference fixtures passed. Initial #1443 fixture compilation failure corrected in #1444 without weakening tests. Independent portable reminder-core ASan/UBSan harness passed; synthetic empty-state admission measured approximately 1.9 ns per iteration with zero allocations, excluding snapshot acquisition and rendering. Live Nexus acceptance remains outstanding, including actual popup input/focus, waypoint copy, Windows audio and host unload. No main merge or public release.
 
 ### Startup efficiency Package A
 

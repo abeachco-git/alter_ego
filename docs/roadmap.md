@@ -6,8 +6,6 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
-- [ ] **Wizard’s Vault event reminders (owner approved 2026-12-07):** one-time scheduled occurrence reminders, persistent non-modal overlay notifications, five-minute snooze, optional Windows notification sound and hidden-window render ownership. Complete exact-commit CI, independent DLL retrieval and delivery before closing engineering.
-
 - [ ] **Startup efficiency Package B (handoff, separate authorization):** progressive readiness and early Quick Access; mature private-account, Windows/Nexus, Quick Access/feature readiness and whole-runtime memory measurements; mixed missing-owner cases and shutdown/cancellation jointly with C. See [handoff](startup-efficiency.md).
 - [ ] **Startup efficiency Package B2:** engineering qualified at #1439, all four exact-commit workflows and independently verified matching DLL; final lead acceptance remains open. B1 accepted at #1436. See [B2](startup-efficiency.md#package-b2--failure-isolation-corrections-qualified-1439). Host acceptance is separate.
 - [ ] **Startup efficiency Package C (handoff, separate authorization):** production seed installation benchmarks, validated clean-install adoption, post-activation refresh/transport contention; mixed missing-owner cases and cancellation/shutdown jointly with B. See [handoff](startup-efficiency.md).

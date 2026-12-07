@@ -50,7 +50,7 @@ The reference initialization regression executes the shared portable Skinventory
 
 ## Vault event reminders
 
-The existing `vault_assistance` native suite covers qualification, duplicate occurrence identity, independent occurrences, lead-time admission, exactly-once delivery, snooze timing, cancellation, UTC expiration, rollback, missed delivery, newer schedule evidence and shutdown. The `library_backup` suite checks the persisted sound preference through shortcut edits and full restore. Verify the non-modal stacked notification, sound, menu actions, bell, hidden-window behavior and real host unload in Nexus; native state tests are not a host input/focus or audio trace.
+The existing `vault_assistance` native suite covers qualification, duplicate occurrence identity, independent occurrences, lead-time admission, exactly-once delivery, snooze timing, cancellation, UTC expiration, rollback, missed delivery, newer schedule evidence and shutdown. The `library_backup` suite checks the persisted sound preference through shortcut edits and full restore. The production `presentation.selector_context` fixture exercises parent scheduling, helper cancellation and expanded child scheduling while preserving existing clipboard-action assertions. Verify the non-modal stacked notification, sound, menu actions, bell, hidden-window behavior and real host unload in Nexus; native state tests are not a host input/focus or audio trace.
 
 ## Delivery gates
 
