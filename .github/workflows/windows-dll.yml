@@ -503,3 +503,24 @@ jobs:
       image: debian:trixie
     env: *build_env
     steps: *build_steps
+
+  # Offline pinned source comparison, explicitly requested by grid qualification.
+  # No changes to existing native/Windows gates or runtime dependencies.
+  dashboard_grid_reference:
+    if: contains(github.event.head_commit.message, '[dashboard-grid-reference]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Execute pinned upstream geometry reference offline
+        run: |
+          node_bin="$(command -v node || true)"
+          if [ -z "$node_bin" ] || ! "$node_bin" -e "if(typeof require('node:module').stripTypeScriptTypes !== 'function') process.exit(1)"; then
+            node_bin="$(find "$RUNNER_TOOL_CACHE/node" -path '*/x64/bin/node' -type f | sort -V | tail -n 1)"
+          fi
+          test -n "$node_bin"
+          "$node_bin" --version
+          "$node_bin" tools/qualify_dashboard_grid.mjs

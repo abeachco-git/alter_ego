@@ -27,6 +27,10 @@ These are pinned verified generations, not assurances that future scheduled publ
 
 ## Active engineering checkpoints
 
+### Statistics mosaic grid Package A
+
+Native C++17 geometry-only candidate; exact upstream source/license fingerprints retained. Focused GCC and sanitizer tests pass with 4,000 mixed operations and 10,000 narrow-layout edit/reopen sequences. Existing Statistics UI untouched. Independent executed upstream reference, complete exact-commit CI and DLL delivery gates remain open; see [grid contract and host measurements](dashboard-grid.md). No Package B activation or completion claimed.
+
 ### Startup efficiency Package A
 
 Lead accepts `4e41bc3d7d732043cbab34714aaa3fb09c5e63ee`, [Windows #1409](https://github.com/abeachco-git/alter_ego/actions/runs/47846351633), exact artifact 16072248444 (archive SHA-256 c3b202c673ce38990315bd3852d447e503536e90320b4a2f04f893f8d4849313), 46/46 native regressions, ASan/UBSan, SQLite, UCRT, resources/version/notices and independent delivery. Baseline `1ddee87b7808551eec0273caf5e724f4f9651fc1`. Standard combined projection median 507.481 -> 158.750 ms, peak 36676 -> 24132 KiB; Full 509.201 -> 159.068 ms, peak 36688 -> 24144 KiB. Five warm-cache independent native Debug processes per mode; not total startup or Windows timing. Inputs and explicitly transferred requirements retained in [startup efficiency](startup-efficiency.md). A1 narrowly corrects diagnostics and gaps in category/Commerce coverage; exact A1 qualification and delivery remain open until verified. No B/C architecture changes.

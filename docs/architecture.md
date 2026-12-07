@@ -119,3 +119,5 @@ The portable `AcquisitionGraph.h` projects alternatives (OR) and jointly require
 
 
 **Startup orchestration.** `StartupCoordinator.h` coordinates the existing joined worker registry and a once-only host activation. `dllmain.cpp` retains the Nexus/ImGui registration and activation boundary; storage and prepared reference projections stay in their existing owners. See [nonblocking startup preparation](runtime-lifecycle.md#nonblocking-startup-preparation) for dependency order, early callback admission and shutdown.
+
+[Dashboard grid core and future ImGui adapter contract](dashboard-grid.md) — native geometry-only Package A; existing runtime Statistics masonry is unchanged.

@@ -161,6 +161,37 @@
       "policy": "manual",
       "notes": "Pinned upstream miniz source subset; local static export header. Runtime public seed raw DEFLATE and CRC only; compression, ZIP APIs and zlib compatibility API disabled.",
       "depends_on": []
+    },
+    {
+      "id": "gridstack-geometry",
+      "name": "GridStackEngine geometry adaptation",
+      "version": "12.4.2",
+      "type": "library",
+      "source": "https://github.com/gridstack/gridstack.js",
+      "purl": "pkg:github/gridstack/gridstack.js@v12.4.2",
+      "license": "MIT",
+      "paths": [
+        {
+          "path": "src/DashboardGridCore.h",
+          "git_object": "2e1632770967de4a06c50cc19d3bd5f978a1ced0"
+        },
+        {
+          "path": "tests/fixtures/gridstack-v12.4.2/gridstack-engine.ts",
+          "git_object": "b984e76029633182335da4c2cdf372f7f02746f6"
+        },
+        {
+          "path": "tests/fixtures/gridstack-v12.4.2/utils.ts",
+          "git_object": "445d31a16922385eb5a4334a55735090304f004f"
+        },
+        {
+          "path": "tests/fixtures/gridstack-v12.4.2/LICENSE",
+          "git_object": "1473e70e6d65b86679615c3c26df86f5d8c30941"
+        }
+      ],
+      "upstream_commit": "f292def5e17c20099596a794ae80e715e9fe769e",
+      "policy": "manual",
+      "notes": "Selective native C++ geometry port, not linked or activated in Package A. Exact upstream TypeScript blobs are offline reference fixtures only; no JavaScript dependency in addon or ordinary native regressions.",
+      "depends_on": []
     }
   ]
 }
