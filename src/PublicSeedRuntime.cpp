@@ -1,7 +1,7 @@
 #include "PublicSeedRuntime.h"
 #include "PublicSeedStage.h"
 #include "WikiSeedStartup.h"
-#include "SettingsStore.h"
+#include "RetrievalPreferences.h"
 #include "BackgroundWorkers.h"
 #include "HttpSafety.h"
 #include <commdlg.h>
@@ -12,7 +12,7 @@ namespace AlterEgo::PublicSeedRuntime {
 namespace {
 using namespace PublicSeed;
 namespace fs=std::filesystem;
-Preferences preferences;
+Preferences preferences{false,false};
 std::mutex stateMutex;
 State state;
 std::atomic<bool> cancelled{false};
@@ -120,16 +120,11 @@ void Acquire(const fs::path& root,bool full,const SeedCancellation& cancel,bool 
     if(wiki)WikiSeed::StageFile(root,tmp,true,cancel);
     else Stage::StageFile(root,tmp,true,cancel);
 }
-void LoadPreferences(const std::string& root){
-    preferences={};
-    try{
-        const auto doc=Settings::Load(root,"settings.json");
-        if(!doc)return;
-        if(doc->contains("seed_auto_bootstrap")&&doc->at("seed_auto_bootstrap").is_boolean())
-            preferences.automatic=doc->at("seed_auto_bootstrap").get<bool>();
-        if(doc->contains("seed_profile")&&doc->at("seed_profile").is_string())
-            preferences.full=doc->at("seed_profile")=="full";
-    }catch(...){}
+void LoadPreferences(const std::string& root,bool settingsRegistered){
+    RetrievalPreferences::RestoreSeed([&]{
+        if(!settingsRegistered)throw std::runtime_error("Settings owner unavailable");
+        return Settings::Load(root,"settings.json");
+    },preferences);
 }
 void Finish(const fs::path& root,std::string message){
     Publish(false,std::move(message),Pending(root));
@@ -174,8 +169,8 @@ bool ImportLegacy(const fs::path& root,const SeedCancellation& cancel){
 }
 Preferences& Preference(){return preferences;}
 State Status(){std::lock_guard<std::mutex> lock(stateMutex);return state;}
-void Initialize(const std::string& root,bool publicReset){
-    LoadPreferences(root);cancelled=false;
+void Initialize(const std::string& root,bool publicReset,bool settingsRegistered){
+    LoadPreferences(root,settingsRegistered);cancelled=false;
     const auto dir=fs::u8path(root);
     Publish(true,"Checking public seed...",Pending(dir));
     const auto cancel=Cancellation();
@@ -188,7 +183,7 @@ void Initialize(const std::string& root,bool publicReset){
         if(!Stage::HasPending(dir)){
             Stage::Sweep(base);
             if(ImportLegacy(dir,cancel))return;
-            if(preferences.automatic&&(newDatabase||publicReset))
+            if(RetrievalPreferences::BootstrapArenaNet(preferences,newDatabase,publicReset))
                 Acquire(dir,preferences.full,cancel);
         }
         if(Stage::HasPending(dir)){

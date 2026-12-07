@@ -122,6 +122,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "WikiMetadataCache.h"
 #include "StoragePaths.h"
 #include "SettingsStore.h"
+#include "RetrievalPreferences.h"
 #include "GameMemory.h"
 #include "FastLoadUIState.h"
 #include "NativeAccounts.h"
@@ -455,6 +456,7 @@ bool g_WindowVisible = false;
 static AlterEgo::Startup::Coordinator g_Startup;
 static std::chrono::steady_clock::time_point g_StartupOrigin;
 // Restored before core publication; subsequent changes are host-owned.
+static bool g_SettingsOwnerRegistered=false; // worker publishes before core
 static AlterEgo::Settings::RestoreState g_SettingsRestore=AlterEgo::Settings::RestoreState::Unavailable,
     g_SessionRestore=AlterEgo::Settings::RestoreState::Unavailable,
     g_TrackerRestore=AlterEgo::Settings::RestoreState::Unavailable,
@@ -1152,21 +1154,12 @@ static void ApplySettings(const nlohmann::json& j) {
     getBool("show_age", g_ShowAge);
     getBool("show_playtime", g_ShowPlaytime);
     getBool("show_last_login", g_ShowLastLogin);
-    getBool("auto_refresh_enabled", g_AutoRefreshEnabled);
-    auto& seedPrefs=AlterEgo::PublicSeedRuntime::Preference();
-    seedPrefs={};getBool("seed_auto_bootstrap",seedPrefs.automatic);
-    if(j.contains("seed_profile")&&j["seed_profile"].is_string())seedPrefs.full=j["seed_profile"]=="full";
-    if(j.contains("objective_tracking_minutes")&&j["objective_tracking_minutes"].is_number_integer()){
+    const auto automatic=AlterEgo::RetrievalPreferences::ReadAutomatic(j);
+    const auto seed=AlterEgo::RetrievalPreferences::ReadSeed(j);
+    AlterEgo::RetrievalPreferences::StageAutomatic(automatic,g_AutoRefreshEnabled);
+    AlterEgo::PublicSeedRuntime::Preference()=seed;
+    if(j.contains("objective_tracking_minutes")&&j["objective_tracking_minutes"].is_number_integer())
         AlterEgo::RefreshEngine::SetObjectiveMinutes(j["objective_tracking_minutes"].get<int>());
-    }
-    AlterEgo::AutoRefreshPolicy::SetMask(AlterEgo::AutoRefreshPolicy::AllMask);
-    if(j.contains("auto_refresh_datasets")&&j["auto_refresh_datasets"].is_number_unsigned()){
-        auto mask=j["auto_refresh_datasets"].get<uint32_t>();
-        const auto count=j.value("auto_refresh_dataset_count",15u);
-        if(count<=static_cast<uint32_t>(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices))
-            mask|=1u<<static_cast<uint32_t>(AlterEgo::AutoRefreshPolicy::Dataset::TradingPrices);
-        AlterEgo::AutoRefreshPolicy::SetMask(mask);
-    }
     AlterEgo::NativeAccounts::InventoryPreferences inventoryPrefs;
     bool oldGrouped=false;getBool("inventory_grouped",oldGrouped);
     inventoryPrefs.presentation=oldGrouped?1:0;
@@ -1214,10 +1207,20 @@ static void ApplySettings(const nlohmann::json& j) {
         }
     }
 }
+static void FinishRetrievalRestore(){
+    using namespace AlterEgo;
+    RetrievalPreferences::FinishAutomatic(g_SettingsRestore,g_AutoRefreshEnabled);
+    if(g_SettingsRestore==Settings::RestoreState::Absent)PublicSeedRuntime::Preference()={};
+    else if(!Settings::Qualified(g_SettingsRestore))PublicSeedRuntime::Preference()={false,false};
+}
 static void LoadSettings(){
+    AlterEgo::RetrievalPreferences::ResetAutomatic(g_AutoRefreshEnabled);
+    AlterEgo::PublicSeedRuntime::Preference()={false,false};
     g_SettingsRestore=AlterEgo::Settings::RestoreDocument([]{
+        if(!g_SettingsOwnerRegistered)throw std::runtime_error("Settings owner unavailable");
         return AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),"settings.json");
     },ApplySettings);
+    FinishRetrievalRestore();
 }
 
 // Portable restores are staged separately from ordinary settings saves. The
@@ -2639,7 +2642,6 @@ static void LibraryBackupRestoreCurrentState(bool librarySelected, bool otherSel
     }
     if (otherSelected) {
         LoadSettings();
-        AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
         LoadAchTrackerState();
         LoadLegacyLoginHistory();
         MigrateLegacyLoginHistory();
@@ -2845,6 +2847,7 @@ static void PrepareStartup(){
     // applied to the remaining preferences at their original safe boundary.
     const auto readStartupSettings=[&]{
         try{
+            if(!g_SettingsOwnerRegistered)throw std::runtime_error("Settings owner unavailable");
             startupSettings=AlterEgo::Settings::Load(maintenanceRoot,"settings.json");
             startupShortcuts=ReadShortcutPreferences(startupSettings?&*startupSettings:nullptr);
             settingsRead=true;
@@ -2857,8 +2860,10 @@ static void PrepareStartup(){
         g_StorageMaintenanceMessage.clear();
     });
     StartupStep(AlterEgo::Startup::Step::DurableOwners,[&]{
-        StartupTimed("Settings worker registration request",[&]{if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");});
+        StartupTimed("Settings worker registration request",[&]{
+            g_SettingsOwnerRegistered=AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings());
+            if(!g_SettingsOwnerRegistered)APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");
+        });
         StartupTimed("Account registry worker registration request",[&]{if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");});
     });
@@ -2927,7 +2932,7 @@ static void PrepareStartup(){
     logMilestone(g_StartupPersonal?"retained personal observations ready":"retained personal observations unavailable");
     if(arenaReserved)try{StartupStep(AlterEgo::Startup::Step::ArenaNet,[&]{
         // Startup-only seed acquisition and merge precede all public consumers.
-        StartupTimed("ArenaNet seed check/install",[&]{AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);});
+        StartupTimed("ArenaNet seed check/install",[&]{AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset,g_SettingsOwnerRegistered);});
         AlterEgo::Background::Checkpoint();
         const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
         if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
@@ -2944,7 +2949,7 @@ static void PrepareStartup(){
     g_Startup.Publish(Domain::ArenaNet,arenaQualified?Readiness::Ready:Readiness::Unavailable);
     // Preserve the startup preference before the host takes ownership. A
     // later settings change affects the next startup, never an in-flight install.
-    const bool wikiAuto=AlterEgo::PublicSeedRuntime::Preference().automatic;
+    // The Wiki bootstrap uses the final qualified preference snapshot below.
     const bool wikiReserved=AlterEgo::Cache::WikiCacheOwner().Reserve();
     if(!wikiReserved&&APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki owner reservation unavailable; unrelated startup continues.");
     StartupStep(AlterEgo::Startup::Step::ArtworkCaches,[&]{
@@ -2988,12 +2993,13 @@ static void PrepareStartup(){
             ApplyShortcutPreferences({false,false});
         }
         ImportPortableRegistryPreferences();
-        AlterEgo::AutoRefreshPolicy::SetEnabled(g_AutoRefreshEnabled);
+        FinishRetrievalRestore();
         if(sessionRead)g_SessionRestore=AlterEgo::Settings::RestoreLoaded(startupSession,ApplySession);
         else LoadSession();
         startupSession.reset();
         ReloadClearUiSettings();
     });
+    const bool wikiAuto=AlterEgo::PublicSeedRuntime::Preference().automatic;
     // Restore all mutable account/session/host-owned state before publishing
     // core admission. Optional preparation below must not read UI selection
     // or write those fields after ownership passes to the host.
@@ -3224,6 +3230,10 @@ void AddonLoad(AddonAPI_t* aApi) {
     APIDefs=aApi;
     g_Startup.Reset();
     AlterEgo::WikiReferenceStartup::Reset();
+    g_SettingsOwnerRegistered=false;
+    AlterEgo::RetrievalPreferences::ResetAutomatic(g_AutoRefreshEnabled);
+    AlterEgo::AutoRefreshPolicy::SetAccountAvailable(false);
+    AlterEgo::PublicSeedRuntime::Preference()={false,false};
     g_StartupSavedPage=0;g_StartupPageIntent.reset();g_StartupShellPresented=false;
     g_StartupLibraryVisited=false;g_StartupInventoryFocus=false;g_StartupLibraryPreferencesQualified=false;
     g_StartupInitialLibrarySelection.clear();g_StartupLibraryBrowse={};g_StartupLoadouts.reset();
