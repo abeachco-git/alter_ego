@@ -58,7 +58,8 @@ inline constexpr size_t ScopedPendingLimit=64, ScopedRecordLimit=1024;
 // owner releases them, including cancellation/failed worker creation.
 struct MetadataRegistry {
     using Clock=std::chrono::steady_clock;
-    struct Entry{bool pending=false;Clock::time_point retry{};};
+    struct Entry{bool pending=false;Clock::time_point retry{};
+        ApiActivity::ScopeOutcome outcome=ApiActivity::ScopeOutcome::Unattempted;};
     std::mutex mutex;
     std::condition_variable changed;
     std::map<RegistryKey,Entry> records;
@@ -155,8 +156,10 @@ public:
             auto& e=it->second;e.pending=false;
             using O=ApiActivity::ScopeOutcome;
             if(outcome==O::Complete||outcome==O::Empty||outcome==O::LegacyAccepted)e.retry={};
-            else if((outcome==O::Failed||outcome==O::Invalid||outcome==O::Partial)&&retrySeconds_>0)
+            else if((outcome==O::Failed||outcome==O::Invalid||outcome==O::Partial)&&retrySeconds_>0){
                 e.retry=MetadataRegistry::Clock::now()+std::chrono::seconds(retrySeconds_);
+                e.outcome=outcome;
+            }
             if(e.retry<=MetadataRegistry::Clock::now())r.records.erase(it);
         }
         owned_=false;r.changed.notify_all();
@@ -205,6 +208,14 @@ inline bool WaitForScope(const ReferenceScope& scope,Stopping stopping,
     }
 }
 // Read-only inspection for refresh controls; no claim or diagnostic mutation.
+struct ScopedStatus {int64_t retrySeconds=0;ApiActivity::ScopeOutcome outcome=ApiActivity::ScopeOutcome::Unattempted;};
+inline ScopedStatus InspectScope(const ReferenceScope& scope){
+    auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);
+    const auto it=r.records.find(RegistryKey{scope});if(it==r.records.end())return {};
+    const auto remaining=it->second.retry-MetadataRegistry::Clock::now();
+    if(remaining<=MetadataRegistry::Clock::duration::zero())return {};
+    return {std::chrono::duration_cast<std::chrono::seconds>(remaining).count()+1,it->second.outcome};
+}
 struct IdStatus {bool pending=false;int64_t retrySeconds=0;};
 inline IdStatus InspectId(const std::string& dataset,uint32_t id){
     auto& r=Metadata();std::lock_guard<std::mutex> lock(r.mutex);

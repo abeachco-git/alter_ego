@@ -28,6 +28,27 @@ inline F::Eligibility Eligibility(Dataset dataset,EvidenceAge age,int64_t now,bo
     if(!p.interval)return {};
     return F::TimedEligibility(age.qualified,age.failedAttempt,now,p.interval,manual,0,0,p.retry);
 }
+// Selected no-facts results use the existing bounded session retry registry,
+// without manufacturing durable failed-attempt or coverage evidence.
+inline F::Eligibility SelectedEligibility(Dataset dataset,EvidenceAge age,F::ScopedStatus session,int64_t now){
+    auto result=Eligibility(dataset,age,now);
+    if(session.retrySeconds>0){
+        const auto at=F::AddSeconds(now,session.retrySeconds);
+        if(result.due||result.at<at)return {F::WaitReason::Retry,at,false};
+    }
+    return result;
+}
+inline const char* SelectedIssue(EvidenceAge age,F::ScopedStatus session){
+    using O=ApiActivity::ScopeOutcome;
+    if(session.retrySeconds>0){
+        if(session.outcome==O::Failed)return "Wiki retrieval failed";
+        if(session.outcome==O::Invalid)return "Invalid Wiki response";
+        if(session.outcome==O::Partial)return nullptr;
+    }
+    // Historical attempts included unqualified empty responses. Do not
+    // assert an exact failure type without outcome evidence.
+    return age.failedAttempt>age.qualified?"Previous Wiki attempt unverified":nullptr;
+}
 inline bool Meaningful(Demand demand,F::ScopeKind kind){
     switch(demand){
     case Demand::Browsing:return false;
@@ -186,7 +207,7 @@ inline ApiActivity::ScopeOutcome Outcome(Qualification q){
     using O=ApiActivity::ScopeOutcome;
     switch(q){
     case Qualification::Complete:return O::Complete;
-    case Qualification::Partial:return O::Partial;
+    case Qualification::Partial:case Qualification::NoFacts:return O::Partial;
     case Qualification::Empty:return O::Empty;
     case Qualification::Unavailable:return O::Failed;
     case Qualification::Invalid:return O::Invalid;

@@ -124,6 +124,13 @@ int case_section_refresh(int, char**) {
         assert(R::CoverageLabel(ready,now)=="All scopes current");
         assert(R::OldestGroupRetrieval(ready,now)=="; oldest retained: 38m ago");
         assert(R::FreshnessLabel(ready)=="Up to date");
+        const auto storage=ready;
+        assert(R::IndependentActivity(storage.Status(),true,false)==R::Kind::Working);
+        assert(R::IndependentActivity(storage.Status(),false,true)==R::Kind::Queued);
+        assert(R::IndependentActivity(storage.Status(),false,false)==R::Kind::Ready);
+        assert(R::FreshnessLabel(storage)=="Up to date"&&storage.count==ready.count&&storage.Timestamp()==ready.Timestamp());
+        assert(R::IndependentActivity(R::Kind::Failed,true,false)==R::Kind::Failed);
+        assert(R::IndependentActivity(R::Kind::NoAPI,false,true)==R::Kind::NoAPI);
         auto working=current;working.phase=R::Phase::Working;
         R::Aggregate active;active.Add(working,now);
         assert(active.Status()==R::Kind::Working&&R::FreshnessLabel(active)=="Up to date");

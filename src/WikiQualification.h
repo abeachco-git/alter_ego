@@ -4,7 +4,7 @@
 #include <set>
 namespace AlterEgo::WikiAcquisition {
 namespace F=RefreshEngine;
-enum class Qualification { Complete, Partial, Empty, Unavailable, Invalid, Cancelled, Unattempted };
+enum class Qualification { Complete, Partial, Empty, Unavailable, Invalid, Cancelled, Unattempted, NoFacts };
 // Supplied by source-specific parsers; HTTP success alone sets none of these.
 // Absence/removal authority is false until the dataset contract proves it.
 struct SourceEvidence {
@@ -12,6 +12,7 @@ struct SourceEvidence {
     bool envelope=false,bounded=false,scope=false,consistent=false,noErrors=false,warningsQualified=false;
     bool paginationComplete=false,dependenciesComplete=false,coverageProven=false;
     bool hasQualifiedFacts=false,authoritativeEmpty=false;
+    bool observedEmpty=false; // qualified response, not authoritative absence
     enum class Removal { None, ExplicitFact, CompleteScope } removal=Removal::None;
 };
 inline bool ValidEnvelope(const SourceEvidence& e){
@@ -25,7 +26,8 @@ inline Qualification Qualify(const SourceEvidence& e){
     if(!ValidEnvelope(e))return Qualification::Invalid;
     const bool complete=e.paginationComplete&&e.dependenciesComplete&&e.coverageProven;
     if(e.hasQualifiedFacts)return complete?Qualification::Complete:Qualification::Partial;
-    return complete&&e.authoritativeEmpty?Qualification::Empty:Qualification::Invalid;
+    if(complete&&e.authoritativeEmpty)return Qualification::Empty;
+    return e.observedEmpty?Qualification::NoFacts:Qualification::Invalid;
 }
 inline bool CompleteCoverage(Qualification q){return q==Qualification::Complete||q==Qualification::Empty;}
 inline bool AdvanceCoverage(Qualification q,int64_t observed,int64_t prior){

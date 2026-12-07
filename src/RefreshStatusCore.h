@@ -177,6 +177,11 @@ struct Aggregate {
     int64_t Timestamp()const{return count&&!missing?oldest:0;}
     Kind Status()const{return count?kind:Kind::NoScopes;}
 };
+// Optional activity never adds an observation or hides a primary exception.
+inline Kind IndependentActivity(Kind primary,bool busy,bool queued){
+    if(primary!=Kind::Ready&&primary!=Kind::Complete)return primary;
+    return busy?Kind::Working:queued?Kind::Queued:primary;
+}
 // Retrieval age is not freshness: an inactive character can remain current
 // indefinitely. Keep the full-coverage timestamp contract for consumers.
 inline std::string CoverageLabel(const Aggregate& a,int64_t now){

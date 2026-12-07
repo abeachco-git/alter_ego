@@ -33,6 +33,7 @@ struct ScopeEntry {
     W::Scope scope;
     W::Age age;
     bool identityQualified=false;
+    F::ScopedStatus session{},walletSession{};
 };
 struct Entry {
     Methods local,wiki;
@@ -52,7 +53,7 @@ struct Snapshot {
     Expansion expansion;
     std::map<uint32_t,AchievementEvidence> achievements;
     size_t requests=0;
-    bool unavailable=false,limited=false;
+    bool unavailable=false,limited=false,missingWiki=false;
 };
 struct Runtime : SelectedDemand {
     Target target;
@@ -68,7 +69,7 @@ struct Runtime : SelectedDemand {
 Runtime& State(){static Runtime state;return state;}
 struct ShoppingState {
     bool seen=false,pending=false;
-    uint64_t visit=0,publicGeneration=0,wikiGeneration=0;
+    uint64_t visit=0,publicGeneration=0,wikiGeneration=0,activeToken=0;
     std::string root;
     SelectionFence fence;
     std::atomic<bool> busy{false};
@@ -82,7 +83,7 @@ std::shared_ptr<const ShoppingReference> ReadShop(){
 void StartShop(){
     auto& s=Shop();
     if(!s.seen||!s.pending||s.busy.exchange(true))return;
-    s.pending=false;const auto token=s.fence.Current();const auto root=s.root;
+    s.pending=false;const auto token=s.fence.Current();s.activeToken=token;const auto root=s.root;
     Background::Workers().Launch([root,token]{
         auto& state=Shop();struct Done{~Done(){Shop().busy=false;}} done;
         auto allowed=[&]{return state.fence.Matches(token)&&!Background::Workers().Stopping();};
@@ -94,24 +95,31 @@ void StartShop(){
             // requests, no per-skin catalog scans, no nested owner locks.
             std::vector<W::Relationship> rows;
             std::map<uint32_t,std::set<uint32_t>> skins;
-            const auto path=Storage::Paths(root).PublicCache();
-            if(!root.empty()&&std::filesystem::exists(path)){
-                std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
-                Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
-                    Database::Transaction tx(db,Database::Transaction::Mode::Read);
-                    if(!allowed())throw Background::Cancelled{};
-                    skins=ReadDeterministicSkinItems(db);
-                    tx.Commit();
-                });
-            }else next->unavailable=true;
+            try{
+                const auto path=Storage::Paths(root).PublicCache();
+                if(!root.empty()&&std::filesystem::exists(path)){
+                    std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
+                    Cache::WithPublicCache(path,Database::Connection::OpenMode::Existing,[&](auto& db){
+                        Database::Transaction tx(db,Database::Transaction::Mode::Read);
+                        if(!allowed())throw Background::Cancelled{};
+                        skins=ReadDeterministicSkinItems(db);
+                        tx.Commit();
+                    });
+                }else next->publicUnavailable=true;
+            }catch(const Background::Cancelled&){throw;}
+            catch(...){next->publicUnavailable=true;}
             if(!allowed())return;
             std::set<uint32_t> ids;
             for(const auto& [item,links]:skins)ids.insert(item);
-            if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
-                rows=Cache::Wiki::WithDb(root,[&](auto& db){
-                    return W::QualifiedVendorOffers(db,ids,16384,next->truncated);
-                });
-            else next->unavailable=true;
+            try{
+                if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
+                    rows=Cache::Wiki::WithDb(root,[&](auto& db){
+                        return W::QualifiedVendorOffers(db,ids,16384,next->truncated);
+                    });
+                else next->wikiMissing=true;
+            }catch(const Background::Cancelled&){throw;}
+            catch(...){next->wikiUnavailable=true;}
+            next->unavailable=next->publicUnavailable||next->wikiMissing||next->wikiUnavailable;
             if(!allowed())return;
             for(const auto& row:rows){
                 if(!allowed())return;
@@ -125,12 +133,14 @@ void StartShop(){
                 next->bySkin[*found->second.begin()].push_back({id,std::move(method)});++next->offerCount;
             }
         }catch(const Background::Cancelled&){return;}
-        catch(...){next->unavailable=true;}
+        catch(...){next->unavailable=true;next->wikiUnavailable=true;}
         std::lock_guard<std::mutex> lock(state.mutex);
         if(!allowed())return;
         if(next->unavailable&&state.reference){
             auto retained=std::make_shared<ShoppingReference>(*state.reference);
-            retained->unavailable=true;retained->generation=token;state.reference=std::move(retained);
+            retained->unavailable=true;retained->generation=token;
+            retained->publicUnavailable=next->publicUnavailable;retained->wikiMissing=next->wikiMissing;
+            retained->wikiUnavailable=next->wikiUnavailable;state.reference=std::move(retained);
         }else state.reference=std::move(next);
     },[]{Shop().busy=false;});
 }
@@ -139,10 +149,20 @@ bool Allowed(uint64_t token){return State().Allows(token)&&!Background::Workers(
 std::shared_ptr<const Snapshot> ReadSnapshot(){
     auto& s=State();std::lock_guard<std::mutex> lock(s.mutex);return s.snapshot;
 }
+F::ReferenceScope TypedScope(const W::Scope& scope){
+    return {F::ReferenceSource::Wiki,scope.dataset,F::ScopeKind::Relationship,
+        {F::ScopeIdentity::Page(scope.page)},scope.role};
+}
+F::ReferenceScope WalletScope(const W::Scope& scope){
+    return {F::ReferenceSource::Wiki,F::ReferenceDataset::Vendors,F::ScopeKind::Dependent,
+        {F::ScopeIdentity::Page(scope.page),F::ScopeIdentity::Page("Currency")},F::ScopeRole::Cost};
+}
 void Publish(uint64_t token,Snapshot& next){
     const auto now=Now();next.nextEligible=0;
-    for(const auto& [target,entry]:next.entries)for(const auto& scope:entry.scopes){
-        const auto eligibility=Q::Eligibility(scope.scope.dataset,{scope.age.qualified,scope.age.attempt},now);
+    for(auto& [target,entry]:next.entries)for(auto& scope:entry.scopes){
+        scope.session=F::InspectScope(TypedScope(scope.scope));
+        if(scope.scope.dataset==F::ReferenceDataset::Vendors)scope.walletSession=F::InspectScope(WalletScope(scope.scope));
+        const auto eligibility=Q::SelectedEligibility(scope.scope.dataset,{scope.age.qualified,scope.age.attempt},scope.session,now);
         const auto at=eligibility.due?F::AddSeconds(now,60):eligibility.at;
         if(at>now&&(!next.nextEligible||at<next.nextEligible))next.nextEligible=at;
     }
@@ -267,13 +287,19 @@ void ReadWiki(const std::string& root,const Target& target,Entry& e,uint64_t tok
 std::shared_ptr<const Node> Project(const Target& target,const Expansion& expansion,Snapshot& out,
         const std::string& root,uint64_t token,bool wiki,std::set<Target>& localRead,std::set<Target>& wikiRead){
     std::set<Target> used;
+    const auto readWiki=[&](const Target& t,Entry& e){
+        if(!wiki||!wikiRead.insert(t).second)return;
+        try{
+            if(root.empty()||!std::filesystem::exists(Storage::Paths(root).WikiCache()))out.missingWiki=out.unavailable=true;
+            else ReadWiki(root,t,e,token);
+        }catch(const Background::Cancelled&){throw;}
+        catch(...){out.unavailable=true;}
+    };
     auto result=Resolve(target,expansion,[&](const Target& t){
         Check(token);used.insert(t);
         auto& e=out.entries[t];
         if(localRead.insert(t).second)ReadLocal(root,t,e);
-        if(wiki&&wikiRead.insert(t).second){
-            try{ReadWiki(root,t,e,token);}catch(...){out.unavailable=true;}
-        }
+        readWiki(t,e);
         Methods combined=e.local;
         AppendMethods(combined,e.wiki);
         Bound(combined);return combined;
@@ -296,7 +322,7 @@ std::shared_ptr<const Node> Project(const Target& target,const Expansion& expans
             auto& entry=out.entries[item];
             Check(token);
             if(localRead.insert(item).second)ReadLocal(root,item,entry);
-            if(wiki&&wikiRead.insert(item).second)try{ReadWiki(root,item,entry,token);}catch(...){out.unavailable=true;}
+            readWiki(item,entry);
             const auto n=entry.local.alternatives.size()+entry.wiki.alternatives.size();
             if(n)route.evidence.label+=" ("+std::to_string(n)+" known sources)";
         }
@@ -306,14 +332,12 @@ std::shared_ptr<const Node> Project(const Target& target,const Expansion& expans
     return std::make_shared<const Node>(std::move(result));
 }
 bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,uint64_t token,
-                  Q::Budget& budget,size_t& requests){
+                  Q::Budget& budget,size_t& requests,bool& databaseFailed){
     auto scope=entry.scope;
-    const auto typed=F::ReferenceScope{F::ReferenceSource::Wiki,scope.dataset,F::ScopeKind::Relationship,
-        {F::ScopeIdentity::Page(scope.page)},scope.role};
+    const auto typed=TypedScope(scope);
     // Only a legitimately admitted selected vendor acquisition can admit
     // this exact shared class dependency. No Shopping path invokes it.
-    const auto walletScope=F::ReferenceScope{F::ReferenceSource::Wiki,F::ReferenceDataset::Vendors,F::ScopeKind::Dependent,
-        {F::ScopeIdentity::Page(scope.page),F::ScopeIdentity::Page("Currency")},F::ScopeRole::Cost};
+    const auto walletScope=WalletScope(scope);
     std::vector<F::ReferenceScope> dependencies;
     if(scope.dataset==F::ReferenceDataset::Vendors)dependencies.push_back(walletScope);
     auto claim=Q::Admit(typed,Q::Demand::Selected,{entry.age.qualified,entry.age.attempt},Now(),
@@ -321,10 +345,10 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
     if(!claim)return false;
     ApiActivity::ReasonScope reason(claim->Reason());
     const auto allowed=[&]{return claim->Allowed(Allowed(token));};
-    bool changed=false,attempted=false,walletNeeded=false;
+    bool changed=false,attempted=false,accepted=false,walletNeeded=false;
     auto failure=[&]{
         if(!attempted||!allowed())return;
-        try{Cache::Wiki::WithDb(root,[&](auto& db){if(allowed())W::RecordAttempt(db,scope,Now());});}catch(...){}
+        try{Cache::Wiki::WithDb(root,[&](auto& db){if(allowed())W::RecordAttempt(db,scope,Now());});}catch(...){databaseFailed=true;}
     };
     try{
         uint64_t previousOffset=0;
@@ -341,6 +365,7 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
             auto response=Skinventory::HttpClient::GetWikiEx(url,[&]{return !allowed();});
             response.AccumulateAttempt(attempted);
             if(!allowed())throw Background::Cancelled{};
+            if(!response.attempted){claim->Finish(accepted?O::Partial:O::Unattempted,true);return changed;}
             if(response.status_code!=200||!budget.Response(response.body.size())||!claim->Response(response.body.size())){
                 failure();claim->Finish(O::Failed,true);return changed;
             }
@@ -348,14 +373,19 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
             // ParseSmw qualifies exact page relationships, not guessed
             // numerical identities. Keep those independent facts; the typed
             // query adapter never attaches unqualified rows to selected IDs.
+            if(observation.qualification==Q::Qualification::NoFacts){accepted=true;break;}
             if(observation.relationships.size()>W::SmwPageLimit||!Q::ApplyFact(observation.qualification,1,0,true)){
                 failure();claim->Finish(O::Invalid,true);return changed;
             }
-            Cache::Wiki::WithDb(root,[&](auto& db){
-                if(!allowed())throw Background::Cancelled{};
-                auto merged=W::Merge(db,observation,Now());
-                changed|=merged.merged>0||merged.retained>0;
-            });
+            try{
+                Cache::Wiki::WithDb(root,[&](auto& db){
+                    if(!allowed())throw Background::Cancelled{};
+                    auto merged=W::Merge(db,observation,Now());
+                    changed|=merged.merged>0||merged.retained>0;
+                });
+                accepted=true;
+            }catch(const Background::Cancelled&){throw;}
+            catch(...){databaseFailed=true;throw;}
             if(scope.dataset==F::ReferenceDataset::Vendors)
                 for(const auto& row:observation.relationships)for(const auto& cost:row.costs)
                     if(!W::MonetaryMultiplier(cost.reference))walletNeeded=true;
@@ -365,7 +395,9 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
         // One bounded class revision request, shared across offers and
         // subject to both the selected visit budget and dependent retry age.
         if(walletNeeded&&allowed()&&requests<8){
-            const auto age=Cache::Wiki::WithDb(root,[&](auto& db){return W::ReadWalletAge(db);});
+            W::Age age;
+            try{age=Cache::Wiki::WithDb(root,[&](auto& db){return W::ReadWalletAge(db);});}
+            catch(...){databaseFailed=true;throw;}
             const std::string url=std::string("https://wiki.guildwars2.com/api.php?")+W::WalletClassRequest;
             if(auto child=claim->AdmitDependent(walletScope,{age.qualified,age.attempt},Now(),Allowed(token),url.size())){
                 if(!budget.Request(url.size(),false,true))child->Finish(O::Unattempted,true);
@@ -382,27 +414,34 @@ bool RefreshScope(const std::string& root,const ScopeEntry& entry,bool manual,ui
                         if(response.status_code==200&&budget.Response(response.body.size())&&claim->Response(response.body.size()))
                             facts=W::ParseWalletResources(response.body,stamp);
                         if(!childAllowed())throw Background::Cancelled{};
-                        Cache::Wiki::WithDb(root,[&](auto& db){
-                            if(!childAllowed())throw Background::Cancelled{};
-                            Database::Transaction tx(db);
-                            if(!facts.empty())changed|=W::MergeWalletResources(db,facts,stamp)>0;
-                            else if(childAttempted)W::RecordWalletAttempt(db,stamp);
-                            tx.Commit();
-                        });
-                        child->Finish(!facts.empty()?O::Partial:childAttempted?O::Failed:O::Unattempted,true);
+                        try{
+                            if(childAttempted)Cache::Wiki::WithDb(root,[&](auto& db){
+                                if(!childAllowed())throw Background::Cancelled{};
+                                Database::Transaction tx(db);
+                                if(!facts.empty())changed|=W::MergeWalletResources(db,facts,stamp)>0;
+                                else W::RecordWalletAttempt(db,stamp);
+                                tx.Commit();
+                            });
+                        }catch(const Background::Cancelled&){throw;}
+                        catch(...){databaseFailed=true;throw;}
+                        child->Finish(!childAttempted?O::Unattempted:!facts.empty()?O::Partial:
+                            response.status_code==200?O::Invalid:O::Failed,true);
                     }catch(const Background::Cancelled&){child->Finish(O::Cancelled,true);}
                     catch(...){
-                        if(childAttempted&&childAllowed())try{
+                        if(!databaseFailed&&childAttempted&&childAllowed())try{
                             Cache::Wiki::WithDb(root,[&](auto& db){if(childAllowed())W::RecordWalletAttempt(db,Now());});
-                        }catch(...){}
-                        child->Finish(childAllowed()?O::Failed:O::Cancelled,true);
+                        }catch(...){databaseFailed=true;}
+                        child->Finish(!childAllowed()?O::Cancelled:databaseFailed?O::Unattempted:childAttempted?O::Failed:O::Unattempted,true);
                     }
                 }
             }
         }
-        claim->Finish(changed?O::Partial:attempted?O::Invalid:O::Unattempted,true);
+        claim->Finish(accepted?O::Partial:O::Unattempted,true);
     }catch(const Background::Cancelled&){claim->Finish(O::Cancelled,true);}
-    catch(...){failure();claim->Finish(allowed()?attempted?O::Failed:O::Unattempted:O::Cancelled,true);}
+    catch(...){
+        if(!databaseFailed)failure();
+        claim->Finish(!allowed()?O::Cancelled:databaseFailed?O::Unattempted:attempted?O::Failed:O::Unattempted,true);
+    }
     return changed;
 }
 void ReadAchievementProgress(const std::string& root,Snapshot& out,uint64_t token){
@@ -471,14 +510,14 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
                 for(const auto& [t,entry]:next.entries)if(entry.local.localAvailable)localRead.insert(t);
             if(same&&previous->wikiGen==wg&&previous->publicGen==pg&&!previous->unavailable)
                 for(const auto& [t,entry]:next.entries)if(entry.wiki.wikiAvailable)wikiRead.insert(t);
-            next.unavailable=false;
+            next.unavailable=next.missingWiki=false;
             next.tree=Project(target,expansion,next,root,token,false,localRead,wikiRead);
             Publish(token,next);
             next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
         }
         if(!progressCurrent||!prepared)ReadAchievementProgress(root,next,token);
         Publish(token,next);
-        if(!allowLive||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
+        if(next.unavailable||!allowLive||!AutoRefreshPolicy::AllowRequest(manual,AutoRefreshPolicy::Dataset::PublicCatalog))return;
         Q::Budget budget;
         // Only targets reached by the explicitly opened graph are eligible.
         // Freeze this work list; live results never recursively admit more I/O.
@@ -494,7 +533,7 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
             Check(token);
             if(next.requests>=8){next.limited=true;break;}
             const auto before=next.requests;
-            const bool changed=RefreshScope(root,scope,manual,token,budget,next.requests);
+            const bool changed=RefreshScope(root,scope,manual,token,budget,next.requests,next.unavailable);
             Check(token);
             if(next.requests==before)continue; // fresh/denied/cooldown: no repeated reads
             // New exact associations can enrich other paths. Failed requests
@@ -506,6 +545,7 @@ void Run(Surface surface,std::string root,Target target,Expansion expansion,std:
             next.wikiGen=Cache::WikiRelationshipGeneration();
             next.tree=Project(target,expansion,next,root,token,true,localRead,wikiRead);
             Publish(token,next);
+            if(next.unavailable)break;
         }
         if(next.requests)ReadAchievementProgress(root,next,token);
         Publish(token,next);
@@ -766,6 +806,7 @@ void Panel(Surface surface,const Target& target,const std::string& selectedAccou
         const auto fresh=F::TimedFresh(Skinventory::OwnedSkins::GetLastSuccessTime(),Now(),F::SkinOwnershipSeconds);
         ImGui::TextDisabled(fresh?"Skin unlocked":"Skin previously unlocked; ownership observation stale");
     }
+    if(snapshot->unavailable)ImGui::TextColored(UI::WarningText,"%s",snapshot->missingWiki?"Wiki database missing":"Wiki database unavailable");
     bool changed=false,opening=false;
     DrawNode(*snapshot->tree,s,*snapshot,*view,1,changed,opening);
     if(changed)Queue(s,false,opening);
@@ -867,10 +908,17 @@ void RenderPurchaseDetails(const PurchaseOffer& offer){
 Inspection Inspect(Surface surface,bool details){
     if(surface==Surface::Shopping){
         Inspection out;auto& s=Shop();out.selected=s.seen;if(!s.seen)return out;
-        out.busy=s.busy.load();out.queued=s.pending;out.canRefresh=!out.busy&&!out.queued;
-        const auto snapshot=ReadShop();out.partial=true;
-        if(details)out.freshness.push_back({"Cached vendor offers",snapshot?std::to_string(snapshot->offerCount)+(snapshot->truncated?" (limited)":" (partial coverage)"):"Not loaded",R::Tone::Warning});
-        if(details&&snapshot&&snapshot->unavailable)out.freshness.push_back({"Wiki cache","Unavailable; retained offers",R::Tone::Warning});
+        out.busy=s.busy.load()&&s.fence.Matches(s.activeToken);out.queued=s.pending;out.canRefresh=!s.busy&&!out.queued;
+        out.partial=true;
+        if(details){
+            const auto snapshot=ReadShop();
+            if(snapshot&&snapshot->generation==s.fence.Current()){
+                if(snapshot->publicUnavailable)out.freshness.push_back({"ArenaNet reference","Unavailable",R::Tone::Warning});
+                if(snapshot->wikiMissing)out.freshness.push_back({"Wiki database","Missing",R::Tone::Warning});
+                else if(snapshot->wikiUnavailable)out.freshness.push_back({"Wiki database","Unavailable",R::Tone::Warning});
+                if(snapshot->truncated)out.activity.push_back({"Local vendor cache","Read limit reached",R::Tone::Warning});
+            }
+        }
         if(details&&out.busy)out.activity.push_back({"Local vendor cache","Reading"});
         if(details&&out.queued)out.activity.push_back({"Local vendor cache","Read pending"});
         return out;
@@ -878,37 +926,34 @@ Inspection Inspect(Surface surface,bool details){
     auto& s=State();Inspection out;
     out.selected=s.visible&&s.seen&&s.surface==surface;
     if(!out.selected)return out;
-    out.busy=s.busy.load();out.queued=s.pending;out.canRefresh=!out.queued&&!out.busy;
-    auto snapshot=ReadSnapshot();
-    const auto now=Now();
-    if(snapshot&&snapshot->tree&&SameTarget(snapshot->tree->target,s.target)){
-        const auto& tree=*snapshot->tree;
-        out.partial=!tree.coverageComplete;
-        for(const auto& [target,entry]:snapshot->entries)for(const auto& scope:entry.scopes){
-            R::Scope row;row.success=scope.identityQualified?scope.age.qualified:0;
-            row.attempt=scope.age.attempt;
-            row.automatic=AutoRefreshPolicy::Enabled(AutoRefreshPolicy::Dataset::PublicCatalog);
-            row.fresh=F::TimedFresh(row.success,now,Q::For(scope.scope.dataset).interval);
-            row.eligibility=Q::Eligibility(scope.scope.dataset,{scope.age.qualified,scope.age.attempt},now);
-            row.failed=row.attempt>row.success&&!row.fresh;
-            if(row.success>0||row.failed)out.coverage.Add(row,now);
-        }
-        if(details)out.freshness.push_back({"Acquisition",tree.alternatives.empty()?"No qualified methods":
-            std::to_string(tree.alternatives.size())+" methods; partial coverage",R::Tone::Warning});
-        if(details&&out.coverage.oldest)out.freshness.push_back({"Wiki evidence",R::Age(out.coverage.oldest,now)});
-        if(details&&snapshot->unavailable)out.freshness.push_back({"Wiki cache","Unavailable; retained evidence",R::Tone::Warning});
-        if(details&&snapshot->limited)out.freshness.push_back({"Exploration","Request limit reached",R::Tone::Warning});
-    }else out.partial=true;
-    // Discovery completeness is not a page-wide freshness failure.
-    if(out.busy||out.queued){
-        // Activity is not a missing retrieval timestamp. Reuse existing
-        // aggregate phase priorities without inventing a success.
-        if(!out.coverage.count)out.coverage.count=1;
-        if(out.busy)++out.coverage.working;
-        if(out.queued)++out.coverage.queued;
-        const auto kind=out.busy?R::Kind::Working:R::Kind::Queued;
-        if(R::Priority(kind)>R::Priority(out.coverage.kind))out.coverage.kind=kind;
+    out.busy=s.busy.load()&&s.Allows(s.activeToken);out.queued=s.pending;out.canRefresh=!out.queued&&!s.busy;
+    if(details){
+        const auto snapshot=ReadSnapshot();
+        const auto now=Now();
+        if(snapshot&&snapshot->tree&&SameTarget(snapshot->tree->target,s.target)){
+            out.partial=!snapshot->tree->coverageComplete;
+            const char* issue=nullptr;
+            for(const auto& [target,entry]:snapshot->entries)for(const auto& scope:entry.scopes){
+                // Only linked retained fact ages count as selected-item data.
+                // An unresolved numeric identity is not a failed retrieval.
+                if(scope.identityQualified&&scope.age.qualified>0){
+                    R::Scope row;row.success=scope.age.qualified;
+                    row.fresh=F::TimedFresh(row.success,now,Q::For(scope.scope.dataset).interval);
+                    out.coverage.Add(row,now);
+                }
+                const auto found=Q::SelectedIssue({scope.age.qualified,scope.age.attempt},scope.session);
+                if(found&&(!issue||scope.session.retrySeconds>0))issue=found;
+                const auto child=Q::SelectedIssue({},scope.walletSession);
+                if(child)issue=child;
+            }
+            if(issue)out.activity.push_back({"Acquisition",issue,R::Tone::Warning});
+            if(out.coverage.oldest)out.freshness.push_back(R::GroupRow("Wiki evidence",out.coverage,now));
+            if(snapshot->limited)out.activity.push_back({"Exploration","Request limit reached",R::Tone::Warning});
+        }else out.partial=true;
+        if(snapshot&&snapshot->unavailable)out.freshness.push_back({"Wiki database",
+            snapshot->missingWiki?"Missing":"Unavailable",R::Tone::Warning});
     }
+    // No synthetic retrieval scope for queued or active work.
     if(out.busy)if(details)out.activity.push_back({"Acquisition","Active"});
     if(out.queued)if(details)out.activity.push_back({"Acquisition","Queued"});
     return out;

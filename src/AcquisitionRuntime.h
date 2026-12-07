@@ -23,6 +23,7 @@ struct ShoppingReference {
     uint64_t generation=0;
     size_t offerCount=0;
     bool unavailable=false,truncated=false;
+    bool publicUnavailable=false,wikiMissing=false,wikiUnavailable=false;
 };
 // Local-only cached reference projection: asynchronous on actual visits and
 // manual refresh, independent of search/filter and ordinary row rendering.

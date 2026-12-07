@@ -1054,9 +1054,9 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         return std::make_pair(aggregate,std::move(detail));
     };
     const auto acquisition=Acquisition::Inspect(Acquisition::Surface::Inventory);
-    auto aggregate=inspect(false).first;
-    aggregate.Merge(acquisition.coverage);
-    const auto kind=accounts.empty()&&!acquisition.selected?R::Kind::NoAPI:aggregate.Status();
+    const auto aggregate=inspect(false).first;
+    const auto primary=accounts.empty()?R::Kind::NoAPI:aggregate.Status();
+    const auto kind=R::IndependentActivity(primary,acquisition.busy,acquisition.queued);
     const auto detailProvider=[&]() -> std::string {
         if(v->inventory.privateReadFailed)return "Private cache read failed; committed database retained.";
         return v->inventory.metadataError;
@@ -1070,7 +1070,8 @@ void RenderInventoryStatusRow(const std::string& selectedAccount){
         rows.insert(rows.end(),detail.activity.begin(),detail.activity.end());return rows;
     };
     const bool incompatible=(characterFiltered&&(characters.addresses.empty()||(scope!="Items"&&scope!="Bags"&&scope!="Equipment")))||(scope=="Wallet"&&!includeWallet)||(scope=="Guild bank"&&!includeGuild);
-    const auto label=R::ActivityLabel(kind,now,aggregate.retryAt);
+    const auto label=kind!=primary?(acquisition.busy?std::string("Refreshing acquisition"):std::string("Acquisition queued")):
+        R::ActivityLabel(kind,now,aggregate.retryAt);
     const char* disabledReason=accounts.empty()?"Link or select an account.":incompatible?"The current storage and character filters are incompatible.":
         operationBusy?"A storage or account operation is already in progress.":nullptr;
     const bool storageAction=!operationBusy&&!accounts.empty()&&!incompatible;

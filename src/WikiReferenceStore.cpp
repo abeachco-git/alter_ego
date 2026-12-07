@@ -484,7 +484,8 @@ MergeResult MergeRows(Database::Connection& db,const Observation& o,int64_t obse
         std::unique_ptr<RelationshipWriter>& writer){
     MergeResult result;
     if(!ValidScope(o.scope)||observed<=0)return result;
-    if(origin==Origin::Live&&o.qualification!=Qualification::Cancelled&&o.qualification!=Qualification::Unattempted)
+    if(origin==Origin::Live&&o.qualification!=Qualification::Cancelled&&o.qualification!=Qualification::Unattempted&&
+       o.qualification!=Qualification::NoFacts)
         SetAge(db,o.scope,0,observed);
     if(!WikiAcquisition::ApplyFact(o.qualification,observed,0,true))return result;
     // Reserve semantic matches across the batch before using source keys.

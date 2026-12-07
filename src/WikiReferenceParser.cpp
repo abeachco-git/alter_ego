@@ -406,7 +406,7 @@ Observation ParseSmw(const std::string& body,const Scope& scope,int64_t observed
         if(!root.is_object()||root.contains("error")||root.contains("errors")||!WarningsAllowed(root))return out;
         auto query=Find(root,"query");if(!query)return out;
         auto requests=Find(*query,"printrequests"),results=Find(*query,"results"),meta=Find(*query,"meta");
-        if(!requests||!requests->is_array()||requests->size()>64||!results||!results->is_object()||results->size()>4096)return out;
+        if(!requests||!requests->is_array()||requests->size()>64||!results||(!results->is_object()&&!(results->is_array()&&results->empty()))||results->size()>4096)return out;
         std::set<std::string> descriptors;
         if(scope.dataset==D::Vendors){
             descriptors=Descriptors(*requests,VendorFields);
@@ -452,6 +452,11 @@ Observation ParseSmw(const std::string& body,const Scope& scope,int64_t observed
         e.envelope=e.bounded=e.scope=e.consistent=e.noErrors=e.warningsQualified=true;
         e.paginationComplete=page&&!root.contains("query-continue-offset");
         e.hasQualifiedFacts=!out.relationships.empty();
+        // A coherent empty targeted page is a valid observation, not proof
+        // of absence. Nonempty unqualified rows remain invalid.
+        const bool anchored=scope.dataset==D::Vendors?descriptors.count("Sells item")&&descriptors.count("Has vendor"):
+            scope.dataset==D::Containers?descriptors.count("Contains item"):descriptors.count("Is part of collection");
+        e.observedEmpty=results->empty()&&e.paginationComplete&&anchored;
         // No authoritative absence or complete coverage contract has been
         // qualified for these SMW queries, even without continuation.
         out.qualification=WikiAcquisition::Qualify(e);

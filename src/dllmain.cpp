@@ -3782,9 +3782,11 @@ static void RenderSkinventoryStatusRow() {
     else if(priceMissing||price.retry_at>static_cast<int64_t>(std::time(nullptr))||(shop&&priceMsg.find("Some prices could not be retrieved")==0)){
         state=AlterEgo::RefreshUI::State::Error;label="Prices incomplete";
     }
-    if(acquisition.busy||acquisition.queued){
+    if((state==AlterEgo::RefreshUI::State::Ready||state==AlterEgo::RefreshUI::State::Success)&&
+       (acquisition.busy||acquisition.queued)){
         state=AlterEgo::RefreshUI::State::Working;
-        if(!catalogBusy&&!mapBusy&&!querying&&!priceBusy)label=acquisition.busy?"Refreshing acquisition":"Acquisition queued";
+        label=shop?(acquisition.busy?"Reading vendor cache":"Vendor cache queued"):
+            (acquisition.busy?"Refreshing acquisition":"Acquisition queued");
     }
     const auto detailProvider=[&]() -> std::string {
         using State=AlterEgo::RefreshUI::State;
@@ -3815,7 +3817,7 @@ static void RenderSkinventoryStatusRow() {
     };
     const char* freshnessLabel=(catalog!=CacheStatus::Ready&&catalog!=CacheStatus::Updating)||ownershipMissing||
         ((shop||selected)&&(map.state!=ItemMapState::Ready||priceMissing))?"Incomplete data":
-        priceStale||ownershipDue||(acquisition.coverage.confirmed>acquisition.coverage.current)?"Refresh due":"Data available";
+        priceStale||ownershipDue?"Refresh due":"Data available";
     const auto activityProvider=[&]{
         namespace R=AlterEgo::RefreshStatus;
         using P=AlterEgo::AutoRefreshPolicy::Dataset;
