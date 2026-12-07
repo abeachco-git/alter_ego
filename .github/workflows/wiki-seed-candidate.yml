@@ -562,6 +562,79 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+
+  final-offline:
+    # Package E promotion evidence only. No Wiki or ArenaNet source requests.
+    if: >-
+      github.ref == 'refs/heads/experiment/composable-loadouts' &&
+      github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[wiki-e-final-offline]')
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build exact offline native generator
+        run: |
+          cmake -S tests -B build/wiki-final -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-final -j 2
+          ctest --test-dir build/wiki-final --output-on-failure
+      - name: Restore pinned baseline and retained observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/wiki-baseline build/wiki-final-evidence
+          fetch_artifact() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 300 --max-filesize 67108864 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"
+          }
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/a2505a6552009d2ca86c65a651b60d62c0fbf5a6" --jq .content | base64 -d > build/wiki-baseline.zip
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/beba5cc3373cdb981d981e7e47d32b66e9fceb79" --jq .content | base64 -d > build/wiki-baseline/manifest.json
+          echo 'a890db1171782b1facd0ed128c55c67239c7937e5f42351a07ff83b099d72909  build/wiki-baseline.zip' | sha256sum -c -
+          echo '8b762c73f93b37336ebaca785b2364c95af3a1026d35c5a341a0241943a19761  build/wiki-baseline/manifest.json' | sha256sum -c -
+          python3 tools/seed_archive.py verify build/wiki-baseline.zip --database-name public_wiki.db
+          unzip -q build/wiki-baseline.zip -d build/wiki-baseline
+          build/wiki-final/ae_wiki_seed --verify build/wiki-baseline/public_wiki.db build/wiki-baseline/manifest.json
+          fetch_artifact 16015592464 build/wiki-retained.zip
+          echo '8ea819f76d0dbcfff82e40cdb7eec7231f26e8192d743bff91dc529cc1c4ed50  build/wiki-retained.zip' | sha256sum -c -
+          unzip -p build/wiki-retained.zip wiki-collected/observations.json > build/wiki-observations.json
+          echo 'c1c6d0a6c82c125f51c168eb6e5a3d586421c3dfc8962d0938a68da532aeb3fd  build/wiki-observations.json' | sha256sum -c -
+          fetch_artifact 15998193161 build/anet-archives.zip
+          fetch_artifact 15999190376 build/anet-manifests.zip
+          python3 tools/reuse_d2_seed_pair.py build/anet-archives.zip build/anet-manifests.zip build/anet-pair
+      - name: Reconcile both profiles and qualify the actual shared candidate
+        run: |
+          set -euo pipefail
+          tool=build/wiki-final/ae_wiki_seed
+          for profile in standard full; do
+            /usr/bin/time -v -o "build/wiki-final-evidence/$profile-replay.time" "$tool" --refresh-replay build/wiki-baseline build/wiki-observations.json "build/wiki-final-$profile" --identity-catalog "build/anet-pair/$profile/public_anet.db"
+            "$tool" --verify "build/wiki-final-$profile/public_wiki.db" "build/wiki-final-$profile/manifest.json"
+            echo "3304ba2c197096d77f233798f864d2dea31d46cef3533727a136a233cde90609  build/wiki-final-$profile/public_wiki.db" | sha256sum -c -
+            cp "build/wiki-final-$profile/manifest.json" "build/wiki-final-evidence/$profile-manifest.json"
+          done
+          cmp build/wiki-final-standard/public_wiki.db build/wiki-final-full/public_wiki.db
+          python3 tools/seed_archive.py pack build/wiki-final-standard/public_wiki.db build/wiki-final-evidence/wiki-reference.zip --database-name public_wiki.db
+          mkdir build/wiki-final-reopen
+          unzip -q build/wiki-final-evidence/wiki-reference.zip -d build/wiki-final-reopen
+          (cd build/wiki-final-reopen && sha256sum -c public_wiki.db.sha256)
+          "$tool" --verify build/wiki-final-reopen/public_wiki.db build/wiki-final-evidence/standard-manifest.json
+          for trial in clean repeat; do
+            /usr/bin/time -v -o "build/wiki-final-evidence/$trial-import.time" "$tool" --measure-import build/wiki-final-reopen/public_wiki.db build/wiki-final-import.db | tee "build/wiki-final-evidence/$trial-import.log"
+          done
+          (cd build/wiki-final-evidence && sha256sum wiki-reference.zip > wiki-reference.zip.sha256)
+          git rev-parse HEAD > build/wiki-final-evidence/commit.txt
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Reference-E-final-offline
+          path: build/wiki-final-evidence/
+          retention-days: 30
+          if-no-files-found: error
+
   scheduled:
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
