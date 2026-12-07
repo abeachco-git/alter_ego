@@ -57,12 +57,16 @@ struct CardFrame {
     ImRect bounds{},body{},move{},resize{},submittedBody{};
     bool submitted=false,rendered=false,overflow=false;
 };
+enum class CancelReason { None,InvalidRegistration,Lifecycle,Metrics,Policy,Ownership,NotHeld,Escape,Focus,Outside,Rejected };
 struct Result {
     Grid grid;
     ImRect viewport{};
     std::vector<CardFrame> cards;
     int rendered=0,policyUpdates=0,columnUpdates=0,previewEvaluations=0;
     bool preferenceChanged=false,active=false,validPreview=false,policyRejected=false;
+    CancelReason cancelled=CancelReason::None;
+    ImGuiID expectedOwner=0,actualOwner=0;
+    std::optional<G::Rect> snappedCandidate;
 };
 
 // Render-thread, page-owned adapter. Core remains the only layout authority.
@@ -285,11 +289,13 @@ class Editor {
         const ImGuiID active=ImGui::GetActiveID();
         const bool owned=active==drag_->handle||
             (released&&active==0&&GImGui->ActiveIdPreviousFrame==drag_->handle);
-        if(!editing_||!owned||(!released&&!ImGui::IsMouseDown(0))||
-            ImGui::IsKeyPressedMap(ImGuiKey_Escape,false)||
-            !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootWindow|ImGuiFocusedFlags_ChildWindows)){
-            Cancel();return;
-        }
+        out.expectedOwner=drag_->handle;out.actualOwner=active;
+        if(!editing_)out.cancelled=CancelReason::Lifecycle;
+        else if(!owned)out.cancelled=CancelReason::Ownership;
+        else if(!released&&!ImGui::IsMouseDown(0))out.cancelled=CancelReason::NotHeld;
+        else if(ImGui::IsKeyPressedMap(ImGuiKey_Escape,false))out.cancelled=CancelReason::Escape;
+        else if(!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootWindow|ImGuiFocusedFlags_ChildWindows))out.cancelled=CancelReason::Focus;
+        if(out.cancelled!=CancelReason::None){Cancel();return;}
         const bool inside=Area(view)&&view.Contains(m);
         if(inside){
             auto wanted=drag_->initial;
@@ -300,6 +306,7 @@ class Editor {
             }
             // Cache snapped input; the Core also caches its normalized
             // candidate. Core alone owns resize normalization and collision.
+            out.snappedCandidate=wanted;
             if(!drag_->candidate||*drag_->candidate!=wanted){
                 drag_->candidate=wanted;drag_->valid=core_.Preview(wanted);++out.previewEvaluations;
             }
@@ -319,6 +326,7 @@ class Editor {
                 const bool changed=*core_.PreviewLayout()!=core_.Committed();
                 if(core_.Commit()){out.preferenceChanged=changed;drag_.reset();return;}
             }
+            out.cancelled=inside?CancelReason::Rejected:CancelReason::Outside;
             Cancel();return;
         }
         // An outside cursor is not a valid candidate. Keep the last core
@@ -360,11 +368,14 @@ public:
     Result Frame(const char* stableScope,uint64_t scope,const std::vector<Card>& cards,
                  Options options,Render render){
         Result out;
-        if(!Registered(cards)){Cancel();out.policyRejected=true;return out;}
+        if(!Registered(cards)){Cancel();out.policyRejected=true;out.cancelled=CancelReason::InvalidRegistration;return out;}
         const int now=ImGui::GetFrameCount();
         const auto* ctx=ImGui::GetCurrentContext();
         const auto window=ImGui::GetCurrentWindowRead()->ID;
-        if(lastFrame_>=0&&(now!=lastFrame_+1||context_!=ctx||window_!=window||scope_!=scope))Leave();
+        if(lastFrame_>=0&&(now!=lastFrame_+1||context_!=ctx||window_!=window||scope_!=scope)){
+            if(drag_)out.cancelled=CancelReason::Lifecycle;
+            Leave();
+        }
         context_=ImGui::GetCurrentContext();window_=window;scope_=scope;lastFrame_=now;
         ImGui::PushID(stableScope);
         auto g=MakeGrid(options,editing_);
@@ -378,8 +389,10 @@ public:
         std::vector<std::pair<G::Id,G::Policy>> signatures;
         for(const auto& c:cards)signatures.emplace_back(c.id,c.policy);
         std::sort(signatures.begin(),signatures.end(),[](const auto& a,const auto& b){return a.first<b.first;});
-        if(drag_&&((lastGrid_&&!lastGrid_->SameMetrics(g))||metricsChanged||
-            signatures!=policies_))Cancel();
+        if(drag_&&((lastGrid_&&!lastGrid_->SameMetrics(g))||metricsChanged)){
+            out.cancelled=CancelReason::Metrics;Cancel();
+        }
+        if(drag_&&signatures!=policies_){out.cancelled=CancelReason::Policy;Cancel();}
         if(metricsChanged)heights_.clear();
         lastGrid_=g;lastKey_=key;lastExtra_=extra;policies_=std::move(signatures);
         if(!drag_&&!Apply(cards,g,out)){

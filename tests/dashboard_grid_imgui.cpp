@@ -135,7 +135,27 @@ int case_dashboard_grid_imgui(int,char**){
     auto target=ImVec2(source.x-result.grid.pitchX*2.f,source.y+result.grid.pitchY*2.f);
     const auto before=editor.Geometry().Committed();
     frame(source,false);frame(source,true);assert(editor.Active());
-    frame(target,true);assert(editor.Active()&&result.validPreview);
+    auto oracle=editor.Geometry();oracle.Cancel();assert(oracle.Begin(1,G::Operation::Move));
+    auto wanted=G::Find(oracle.Committed(),1)->rect;wanted.x-=2;wanted.y+=2;
+    const bool expectedPreview=oracle.Preview(wanted);
+    frame(target,true);
+    if(!editor.Active()||!result.validPreview){
+        std::cerr<<"diag active="<<editor.Active()<<" preview="<<result.validPreview
+                 <<" reason="<<int(result.cancelled)<<" expectedOwner="<<result.expectedOwner
+                 <<" actualOwner="<<result.actualOwner<<" oracle="<<expectedPreview
+                 <<" wanted="<<wanted.x<<","<<wanted.y<<","<<wanted.w<<","<<wanted.h
+                 <<" mouse="<<target.x<<","<<target.y<<" viewport="
+                 <<result.viewport.Min.x<<","<<result.viewport.Min.y<<"-"
+                 <<result.viewport.Max.x<<","<<result.viewport.Max.y<<" pitch="
+                 <<result.grid.pitchX<<","<<result.grid.pitchY<<" scroll="<<scrollY<<"\n";
+        if(result.snappedCandidate){auto r=*result.snappedCandidate;
+            std::cerr<<"snapped="<<r.x<<","<<r.y<<","<<r.w<<","<<r.h<<"\n";}
+        for(const auto& p:editor.Geometry().Committed())
+            std::cerr<<p.id<<":"<<p.rect.x<<","<<p.rect.y<<","<<p.rect.w<<","<<p.rect.h<<" ";
+        std::cerr<<"\n";
+    }
+    assert(expectedPreview&&editor.Active()&&result.validPreview);
+    assert(*editor.Geometry().PreviewLayout()==*oracle.PreviewLayout());
     const auto preview=*editor.Geometry().PreviewLayout();
     assert(preview!=before&&editor.Geometry().Committed()==before&&writes==0);
     frame(target,true);assert(result.previewEvaluations==0&&*editor.Geometry().PreviewLayout()==preview);
