@@ -51,6 +51,29 @@ int case_library_backup(int, char**) {
     assert(shortcuts->at("show_qa_icon")==true&&shortcuts->at("show_inventory_qa_icon")==false);
     Settings::Save(src,"session.json",nlohmann::json::parse(R"({"main_tab":0,"selected_character_ref":{"account":"A","local_id":42,"name":"Alice"},"compare_character_ref":{"account":"B","local_id":3}})"));
     Settings::Save(src,"ach_tracked.json",nlohmann::json::parse(R"({"pinned":[1,3,5]})"));
+    // The same typed restore and save admission functions serve every
+    // runtime preference group. A partial apply or failed read must not
+    // overwrite the real committed document, including unknown extensions.
+    for(const auto* group:{"session.json","ach_tracked.json","settings.json"}){
+        const auto prior=Settings::Load(src,group);assert(prior);
+        const auto load=[&]{return Settings::Load(src,group);};
+        auto state=Settings::RestoreDocument(load,[](const auto&){throw std::runtime_error("partial application");});
+        assert(state==Settings::RestoreState::Partial);
+        assert(!Settings::SaveRestored(src,group,nlohmann::json::object(),state));
+        assert(Settings::Load(src,group)==prior);
+        state=Settings::RestoreDocument([]()->std::optional<nlohmann::json>{throw std::runtime_error("failed read");},[](const auto&){});
+        assert(state==Settings::RestoreState::Unavailable);
+        assert(!Settings::SaveRestored(src,group,nlohmann::json::object(),state));
+        assert(Settings::Load(src,group)==prior);
+        state=Settings::RestoreDocument(load,[](const auto&){});
+        assert(state==Settings::RestoreState::Restored);
+        assert(Settings::SaveRestored(src,group,*prior,state));
+        auto expected=*prior;
+        if(std::string(group)=="session.json")Settings::PreserveSessionEvidence(expected,*prior);
+        assert(Settings::Load(src,group)==expected);
+        Settings::Replace(src,{{group,prior}});
+    }
+    assert(Settings::RestoreDocument([&]{return Settings::Load(src,"clears_ui.json");},[](const auto&){assert(false);})==Settings::RestoreState::Absent);
     CharacterActivity::Tracker history;
     const CharacterActivity::Key hero{"account-a","Hero"};
     history.Observe(hero.first,hero.second,34,true,2000);

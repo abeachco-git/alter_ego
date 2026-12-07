@@ -73,6 +73,7 @@ Runtime& State(){static Runtime state;return state;}
 struct ShoppingState {
     bool seen=false,pending=false;
     uint64_t visit=0,publicGeneration=0,wikiGeneration=0,activeToken=0;
+    Startup::Readiness wiki=Startup::Readiness::NotStarted;
     std::string root;
     SelectionFence fence;
     std::atomic<bool> busy{false};
@@ -87,7 +88,8 @@ void StartShop(){
     auto& s=Shop();
     if(!s.seen||!s.pending||s.busy.exchange(true))return;
     s.pending=false;const auto token=s.fence.Current();s.activeToken=token;const auto root=s.root;
-    Background::Workers().Launch([root,token]{
+    const auto wiki=s.wiki;
+    Background::Workers().Launch([root,token,wiki]{
         auto& state=Shop();struct Done{~Done(){Shop().busy=false;}} done;
         auto allowed=[&]{return state.fence.Matches(token)&&!Background::Workers().Stopping();};
         auto next=std::make_shared<ShoppingReference>();
@@ -118,7 +120,8 @@ void StartShop(){
             std::set<uint32_t> ids;
             for(const auto& [item,links]:skins)ids.insert(item);
             try{
-                if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
+                if(!Startup::Usable(wiki))next->wikiUnavailable=true;
+                else if(!root.empty()&&std::filesystem::exists(Storage::Paths(root).WikiCache()))
                     rows=Cache::Wiki::WithDb(root,[&](auto& db){
                         auto exact=W::QualifiedVendorOffers(db,ids,16384,next->truncated);
                         exact.erase(std::remove_if(exact.begin(),exact.end(),[](const auto& row){
@@ -846,7 +849,7 @@ void Reset(){
     s.credentialEpoch=0;s.retryLocal={};s.Invalidate();s.activeManual=false;s.activeToken=0;s.automatic=false;s.wiki=Startup::Readiness::NotStarted;
     std::lock_guard<std::mutex> lock(s.mutex);s.snapshot.reset();
     auto& shop=Shop();shop.visit=0;shop.pending=shop.seen=false;shop.fence.Advance();
-    shop.root.clear();shop.publicGeneration=shop.wikiGeneration=0;
+    shop.root.clear();shop.publicGeneration=shop.wikiGeneration=0;shop.wiki=Startup::Readiness::NotStarted;
     std::lock_guard<std::mutex> shopLock(shop.mutex);shop.reference.reset();
 }
 void Panel(Surface surface,const Target& target,const std::string& selectedAccount,bool showHeading){
@@ -906,10 +909,11 @@ std::shared_ptr<const ShoppingReference> ShoppingOffers(uint64_t visit){
     State().Observe(Surface::Shopping);
     auto& s=Shop();s.seen=true;
     const auto root=GW2API::GetDataDirectory();
-    const auto generation=Cache::AcquisitionPublicGeneration(),wg=Cache::WikiRelationshipGeneration();
+    const auto wiki=State().wiki;
+    const auto generation=Cache::AcquisitionPublicGeneration(),wg=Startup::Usable(wiki)?Cache::WikiRelationshipGeneration():uint64_t{0};
     if(s.root!=root){std::lock_guard<std::mutex> lock(s.mutex);s.reference.reset();}
-    if(s.visit!=visit||s.root!=root||s.publicGeneration!=generation||s.wikiGeneration!=wg){
-        s.visit=visit;s.root=root;s.publicGeneration=generation;s.wikiGeneration=wg;s.pending=true;s.fence.Advance();
+    if(s.visit!=visit||s.root!=root||s.publicGeneration!=generation||s.wikiGeneration!=wg||s.wiki!=wiki){
+        s.visit=visit;s.root=root;s.publicGeneration=generation;s.wikiGeneration=wg;s.wiki=wiki;s.pending=true;s.fence.Advance();
     }
     StartShop();return ReadShop();
 }

@@ -78,3 +78,7 @@ The startup coordinator regression also verifies independently published shell a
 Startup private admission regression: the actual private reader runs without AE1N storage, the compact projection excludes blocked accounts, mismatched scope timestamps, installed rows and unverified character bindings, and the subsequent enrichment uses the retained raw projection. Numeric search and account filtering are local. No live acquisition or host timing is inferred from these fixtures.
 
 The Library backup regression also checks the actual settings-store shortcut-only patch retains unrelated typed and unknown fields.
+
+### Startup Package B1 candidate
+
+The background worker regression exercises the shared host admission helper with preparation completing during finalization, reentrant admission, exception and cancellation. Mixed owner availability checks keep the ArenaNet, Skinventory and Wiki batch admission independent of unrelated optional failure. The library backup regression exercises real typed preference storage with failed reads, partial application, retry, absent documents and preservation of prior committed values. These are candidate tests; exact-commit CI must establish their results. Live acceptance and original Package B qualification gaps remain in [startup efficiency](startup-efficiency.md).

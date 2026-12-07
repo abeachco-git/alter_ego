@@ -2200,6 +2200,7 @@ static void RenderVaultTab(const std::string& dailyResetStr, const std::string& 
 // UI-only preferences. Completion fetching remains active while collapsed.
 static bool g_ClearOpen[4] = {true, true, true, true};
 static bool g_ClearUiLoaded = false;
+static AlterEgo::Settings::RestoreState g_ClearUiRestore=AlterEgo::Settings::RestoreState::Unavailable;
 static constexpr const char* kClearLayoutKeys[]={"daily_fractals","daily_bounties","weekly_strikes","weekly_raids"};
 static constexpr const char* kVaultLayoutKeys[]={"daily","weekly","special"};
 template<size_t N>
@@ -2225,21 +2226,22 @@ static void LoadClearUiSettings() {
     g_FractalForecastOpen=g_BountyForecastOpen=true;
     g_ClearLayouts.fill(SL::Mode::Wide);g_VaultLayouts.fill(SL::Mode::Wide);
     g_ShowVaultAssistance = true;
-    try {
-        auto doc=AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json");
-        if(!doc)return;const auto& j=*doc;
-        if (!j.is_object()) return;
+    g_ClearUiRestore=AlterEgo::Settings::RestoreDocument([]{
+        return AlterEgo::Settings::Load(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json");
+    },[](const nlohmann::json& j){
         ReadSectionLayouts(j,"clears_layouts",g_ClearLayouts,kClearLayoutKeys);
         ReadSectionLayouts(j,"vault_layouts",g_VaultLayouts,kVaultLayoutKeys);
         if(j.contains("show_bounty_next_reset")&&j["show_bounty_next_reset"].is_boolean())g_ShowBountyNextReset=j["show_bounty_next_reset"].get<bool>();
         if(j.contains("fractal_forecast_expanded")&&j["fractal_forecast_expanded"].is_boolean())g_FractalForecastOpen=j["fractal_forecast_expanded"].get<bool>();
         if(j.contains("bounty_forecast_expanded")&&j["bounty_forecast_expanded"].is_boolean())g_BountyForecastOpen=j["bounty_forecast_expanded"].get<bool>();
-        if (!j.contains("expanded") || !j["expanded"].is_array()) return;
-        const auto& a = j["expanded"];
-        for (size_t i = 0; i < 4 && i < a.size(); ++i)
-            if (a[i].is_boolean()) g_ClearOpen[i] = a[i].get<bool>();
+        if(j.contains("expanded")){
+            const auto& a=j.at("expanded");
+            if(a.size()>4)throw std::runtime_error("Clears preference exceeds runtime bounds");
+            for(size_t i=0;i<a.size();++i)g_ClearOpen[i]=a[i].get<bool>();
+        }
         if (j.contains("vault_expanded") && j["vault_expanded"].is_array()) {
             const auto& v = j["vault_expanded"];
+            if(v.size()>3)throw std::runtime_error("Vault preference exceeds runtime bounds");
             for (size_t i = 0; i < 3 && i < v.size(); ++i)
                 if (v[i].is_boolean()) g_VaultOpen[i] = v[i].get<bool>();
         }
@@ -2249,7 +2251,7 @@ static void LoadClearUiSettings() {
         g_ClearsHideComplete = j.value("hide_clears_complete", false);
         if (j.contains("show_fractal_next_resets") && j["show_fractal_next_resets"].is_boolean())
             g_ShowFractalNextResets = j["show_fractal_next_resets"].get<bool>();
-    } catch (...) {}
+    });
 }
 void ReloadClearUiSettings() {
     g_ClearUiLoaded = false;
@@ -2257,6 +2259,7 @@ void ReloadClearUiSettings() {
 }
 
 static void SaveClearUiSettings() {
+    if(!AlterEgo::Settings::Qualified(g_ClearUiRestore))return;
     try {
         nlohmann::json j;
         j["expanded"] = {g_ClearOpen[0], g_ClearOpen[1], g_ClearOpen[2], g_ClearOpen[3]};
@@ -2270,7 +2273,7 @@ static void SaveClearUiSettings() {
         j["bounty_forecast_expanded"]=g_BountyForecastOpen;
         j["clears_layouts"]=WriteSectionLayouts(g_ClearLayouts,kClearLayoutKeys);
         j["vault_layouts"]=WriteSectionLayouts(g_VaultLayouts,kVaultLayoutKeys);
-        AlterEgo::Settings::Save(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json",std::move(j));
+        AlterEgo::Settings::SaveRestored(AlterEgo::GW2API::GetDataDirectory(),"clears_ui.json",std::move(j),g_ClearUiRestore);
     } catch (...) {}
 }
 // Shared native heading target: collapse and context menu remain independent.

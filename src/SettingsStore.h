@@ -123,6 +123,21 @@ inline std::optional<Json> Load(const std::string& root,const std::string& group
         Database::Transaction tx(db,Database::Transaction::Mode::Read);auto result=Read(db,group);tx.Commit();return result;
     });
 }
+// A verified absent document permits ordinary default persistence; a failed
+// read or partial application does not. Retrying a full restore requalifies.
+enum class RestoreState { Unavailable, Absent, Restored, Partial };
+inline bool Qualified(RestoreState state) noexcept {
+    return state==RestoreState::Absent||state==RestoreState::Restored;
+}
+template<class Apply> RestoreState RestoreLoaded(const std::optional<Json>& doc,Apply apply) noexcept {
+    if(!doc)return RestoreState::Absent;
+    try{apply(*doc);return RestoreState::Restored;}
+    catch(...){return RestoreState::Partial;}
+}
+template<class ReadDocument,class Apply> RestoreState RestoreDocument(ReadDocument read,Apply apply) noexcept {
+    try{return RestoreLoaded(read(),std::move(apply));}
+    catch(...){return RestoreState::Unavailable;}
+}
 // Normal saves preserve unknown extensions and unconsumed staging; only
 // explicit restore or exact acknowledgement can remove staged evidence.
 inline void Save(const std::string& root,const std::string& group,Json doc){
@@ -135,6 +150,10 @@ inline void Save(const std::string& root,const std::string& group,Json doc){
         }
         Put(db,group,doc);tx.Commit();
     });
+}
+inline bool SaveRestored(const std::string& root,const std::string& group,Json doc,RestoreState state){
+    if(!Qualified(state))return false;
+    Save(root,group,std::move(doc));return true;
 }
 // Update only the two independently qualified shortcut preferences. The
 // transaction reads the latest typed document and preserves every other key.

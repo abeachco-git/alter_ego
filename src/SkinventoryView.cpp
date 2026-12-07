@@ -638,7 +638,7 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
     }
     ImGui::EndGroup();
     if(ImGui::BeginPopupContextItem("##preview_actions")){
-        if(AlterEgo::UI::MenuAction("Refresh Preview",AlterEgo::UI::MenuIcon::Regenerate,!WikiImage::IsLoading(state.selectedId)&&WikiImage::ManualRetryRemaining(state.selectedId)==0))
+        if(AlterEgo::UI::MenuAction("Refresh Preview",AlterEgo::UI::MenuIcon::Regenerate,WikiImage::Ready()&&!WikiImage::IsLoading(state.selectedId)&&WikiImage::ManualRetryRemaining(state.selectedId)==0))
             WikiImage::RequestImage(state.selectedId,skin.name,skin.weight_class,true);
         ImGui::Separator();
         const auto links=WikiImage::GetPreviewLinks(state.selectedId,skin.name);
@@ -656,7 +656,7 @@ static void RenderSkinDetailPanel(SkinventoryViewState& state,const SkinventoryV
     const bool loading=WikiImage::IsLoading(state.selectedId);
     if(!wikiTex||!wikiTex->Resource){
         if(AlterEgo::UI::AvailableActionButton("Try again now",AlterEgo::UI::ButtonRole::Standard,
-                !loading&&remaining==0,loading?"Preview request in progress.":"Manual retry cooldown."))
+                WikiImage::Ready()&&!loading&&remaining==0,!WikiImage::Ready()?"Wiki preview unavailable.":loading?"Preview request in progress.":"Manual retry cooldown."))
             WikiImage::RequestImage(state.selectedId,skin.name,skin.weight_class,true);
         if(remaining>0){
             ImGui::SameLine();

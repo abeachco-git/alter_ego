@@ -34,6 +34,7 @@ namespace Skinventory {
     class WikiImage {
     public:
         static void Initialize(AddonAPI_t* api, const std::string& cacheDir);
+        static bool Ready() noexcept {return s_ready.load(std::memory_order_acquire)&&!s_stopWorker.load();}
         static void RequestStop();
         static void Shutdown();
 
@@ -126,7 +127,7 @@ namespace Skinventory {
         static std::mutex s_mutex;
         static std::thread s_workerThread,s_localThread;
         static std::condition_variable s_queueCV;
-        static std::atomic<bool> s_stopWorker;
+        static std::atomic<bool> s_stopWorker,s_ready;
 
         // Currency icon cache
         static std::unordered_map<std::string, Texture_t*> s_currencyIcons;

@@ -7,11 +7,12 @@
 // never waits for preparation or runs a fallback import on first render.
 namespace AlterEgo::Startup {
 enum class Phase { Idle, Preparing, Prepared, Activating, Ready, Failed, Cancelled };
+enum class CorePhase { Pending, Activating, Active, Failed, Cancelled };
 enum class ShortcutPhase { Pending, Prepared, Activating, Active, Failed, Cancelled };
 struct ShortcutPreferences {bool main=true,inventory=true;};
 // Startup admission is distinct from freshness and dataset coverage. Partial
 // means safe to enter with the owning runtime's existing unknown states.
-enum class Domain { Shell, Library, Personal, Core, Achievements, Wiki, Skinventory, Count };
+enum class Domain { Shell, Library, Personal, ArenaNet, Core, Achievements, Wiki, Skinventory, Count };
 enum class Readiness { NotStarted, Initializing, Ready, Partial, Unavailable, Cancelled };
 inline bool Usable(Readiness value) noexcept {return value==Readiness::Ready||value==Readiness::Partial;}
 inline bool Pending(Readiness value) noexcept {return value==Readiness::NotStarted||value==Readiness::Initializing;}
@@ -46,7 +47,7 @@ class Coordinator {
     // is legal only after callback drain and worker join.
     ShortcutPreferences shortcutPreferences_{};
     std::array<std::atomic<Readiness>,static_cast<size_t>(Domain::Count)> domains_{};
-    std::atomic<bool> coreActivated_{false};
+    std::atomic<CorePhase> corePhase_{CorePhase::Pending};
     std::atomic<Domain> optionalDemand_{Domain::Count};
     void FinishPending(Readiness terminal) noexcept {
         for(auto& domain:domains_){auto old=domain.load();while(Pending(old)&&!domain.compare_exchange_weak(old,terminal)){} }
@@ -82,20 +83,43 @@ public:
         auto expected=Readiness::Initializing;
         return domains_[static_cast<size_t>(domain)].compare_exchange_strong(expected,value);
     }
+    CorePhase CoreActivation() const noexcept {return corePhase_.load(std::memory_order_acquire);}
+    bool CoreActive() const noexcept {return CoreActivation()==CorePhase::Active;}
     template<class Finalize>
     bool ActivateCore(Background::WorkerGroup& workers,Finalize finalize){
-        if(workers.Stopping()||!Available(Domain::Core)||coreActivated_.exchange(true))return false;
-        if(workers.Stopping())return false;
-        try{finalize();return !workers.Stopping();}catch(...){return false;}
+        if(workers.Stopping()||!Available(Domain::Core))return false;
+        auto expected=CorePhase::Pending;
+        if(!corePhase_.compare_exchange_strong(expected,CorePhase::Activating))return false;
+        try{
+            if(workers.Stopping()){corePhase_=CorePhase::Cancelled;return false;}
+            finalize();
+            if(workers.Stopping()){corePhase_=CorePhase::Cancelled;return false;}
+            corePhase_.store(CorePhase::Active,std::memory_order_release);
+            return true;
+        }catch(...){
+            corePhase_=workers.Stopping()?CorePhase::Cancelled:CorePhase::Failed;
+            return false;
+        }
     }
     Phase Current() const noexcept {return phase_.load(std::memory_order_acquire);}
     bool Ready() const noexcept {return Current()==Phase::Ready;}
+    bool PreparationSettled() const noexcept {
+        const auto phase=Current();
+        return phase==Phase::Prepared||phase==Phase::Activating||phase==Phase::Ready||phase==Phase::Failed;
+    }
+    // Preserve the post-preparation batch timing while independently fencing
+    // owners. Full external integration readiness remains a stricter contract.
+    bool PublicRefreshAvailable(Domain domain) const noexcept {
+        if(!CoreActive()||(Current()!=Phase::Ready&&Current()!=Phase::Failed))return false;
+        if(domain==Domain::Wiki)return Available(domain);
+        return Available(Domain::ArenaNet)&&(domain==Domain::ArenaNet||(domain==Domain::Skinventory&&Available(domain)));
+    }
     Step CurrentStep() const noexcept {return step_.load();}
     void Enter(Step step) noexcept {step_.store(step);}
     // Only the lifecycle owner resets, after callback drain and worker join.
     void Reset() noexcept {
         for(auto& domain:domains_)domain.store(Readiness::NotStarted,std::memory_order_relaxed);
-        optionalDemand_=Domain::Count;coreActivated_=false;shortcutPreferences_={};shortcutPhase_=ShortcutPhase::Pending;step_=Step::Storage;phase_=Phase::Idle;
+        optionalDemand_=Domain::Count;corePhase_=CorePhase::Pending;shortcutPreferences_={};shortcutPhase_=ShortcutPhase::Pending;step_=Step::Storage;phase_=Phase::Idle;
     }
     ShortcutPhase Shortcuts() const noexcept {return shortcutPhase_.load(std::memory_order_acquire);}
     // Preparation worker only; the preference snapshot never grants data access.
@@ -137,7 +161,7 @@ public:
     // no database, network, worker join or projection is allowed here.
     template<class Finalize>
     bool Activate(Background::WorkerGroup& workers,Finalize finalize){
-        if(workers.Stopping())return false;
+        if(workers.Stopping()||!CoreActive())return false;
         auto expected=Phase::Prepared;
         if(!phase_.compare_exchange_strong(expected,Phase::Activating))return false;
         try{
@@ -146,7 +170,16 @@ public:
             if(workers.Stopping()){phase_=Phase::Cancelled;return false;}
             phase_.store(Phase::Ready,std::memory_order_release);
             return true;
-        }catch(...){phase_=Phase::Failed;return false;}
+        }catch(...){phase_=workers.Stopping()?Phase::Cancelled:Phase::Failed;return false;}
+    }
+    // Shared host admission: publication alone never grants access. A core
+    // publication racing this callback is finalized on a subsequent callback.
+    template<class Core,class Global,class Announce>
+    bool AdmitHost(Background::WorkerGroup& workers,Core core,Global global,Announce announce){
+        ActivateCore(workers,std::move(core));
+        if(!CoreActive()||workers.Stopping())return false;
+        if(Activate(workers,std::move(global))&&!workers.Stopping())announce();
+        return CoreActive()&&!workers.Stopping();
     }
 };
 }

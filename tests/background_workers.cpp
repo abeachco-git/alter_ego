@@ -223,9 +223,15 @@ int case_background_workers(int, char**) {
     assert(!startup.Activate(group,[&]{++activated;})&&!startup.Ready());
     startup.Reset();
     assert(group.Open());
-    assert(startup.Start(group,[&]{assert(startup.PublishShortcuts({false,false}));}));
+    assert(startup.Start(group,[&]{
+        assert(startup.PublishShortcuts({false,false}));
+        assert(startup.Begin(Startup::Domain::Core));
+        assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
+    }));
     TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Prepared;});
     assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&!prefs.inventory);++shortcutActivations;}));
+    assert(!startup.Activate(group,[&]{++activated;}));
+    assert(startup.ActivateCore(group,[]{}));
     assert(startup.Activate(group,[&]{++activated;}));
     assert(startup.Ready()&&activated==2&&shortcutActivations==2);
     group.JoinAll();startup.Reset();
@@ -239,6 +245,8 @@ int case_background_workers(int, char**) {
         assert(startup.Begin(Startup::Domain::Core));
         assert(startup.Begin(Startup::Domain::Achievements));
         assert(startup.Begin(Startup::Domain::Skinventory));
+        assert(startup.Begin(Startup::Domain::ArenaNet));
+        assert(startup.Publish(Startup::Domain::ArenaNet,Startup::Readiness::Ready));
         assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
         assert(startup.Publish(Startup::Domain::Achievements,Startup::Readiness::Unavailable));
         assert(startup.Publish(Startup::Domain::Skinventory,Startup::Readiness::Ready));
@@ -249,7 +257,61 @@ int case_background_workers(int, char**) {
     assert(startup.State(Startup::Domain::Achievements)==Startup::Readiness::Unavailable);
     assert(startup.ActivateCore(group,[&]{++coreActivations;}));
     assert(!startup.Activate(group,[&]{++activated;}));
+    assert(startup.PublicRefreshAvailable(Startup::Domain::ArenaNet));
+    assert(startup.PublicRefreshAvailable(Startup::Domain::Skinventory));
+    assert(!startup.PublicRefreshAvailable(Startup::Domain::Wiki));
     group.JoinAll();startup.Reset();
+
+    // Wiki owner failure and ArenaNet owner failure have separate admission.
+    assert(group.Open());
+    assert(startup.Start(group,[&]{
+        for(auto domain:{Startup::Domain::Core,Startup::Domain::ArenaNet,Startup::Domain::Wiki,Startup::Domain::Skinventory})assert(startup.Begin(domain));
+        assert(startup.Publish(Startup::Domain::ArenaNet,Startup::Readiness::Unavailable));
+        assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Partial));
+        assert(startup.Publish(Startup::Domain::Wiki,Startup::Readiness::Ready));
+        assert(startup.Publish(Startup::Domain::Skinventory,Startup::Readiness::Partial));
+        throw std::runtime_error("ArenaNet unavailable");
+    }));
+    TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Failed;});
+    assert(!startup.PublicRefreshAvailable(Startup::Domain::Wiki));
+    assert(startup.ActivateCore(group,[]{}));
+    assert(startup.PublicRefreshAvailable(Startup::Domain::Wiki));
+    assert(!startup.PublicRefreshAvailable(Startup::Domain::ArenaNet));
+    assert(!startup.PublicRefreshAvailable(Startup::Domain::Skinventory));
+    group.JoinAll();startup.Reset();
+
+    // Exercise the actual host admission path, including a preparation
+    // publication while core finalization is in progress and reentrant admission.
+    for(int scenario=0;scenario<3;++scenario){
+        assert(group.Open());
+        std::promise<void> published,finish;
+        auto release=finish.get_future();
+        assert(startup.Start(group,[&]{
+            assert(startup.Begin(Startup::Domain::Core));
+            assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
+            published.set_value();TestSupport::WaitReady(release);
+        }));
+        TestSupport::WaitReady(published.get_future());
+        assert(!startup.CoreActive());
+        int core=0,global=0,announced=0;
+        auto activateGlobal=[&]{++global;};
+        auto announce=[&]{++announced;};
+        const bool admitted=startup.AdmitHost(group,[&]{
+            ++core;
+            assert(!startup.AdmitHost(group,[&]{++core;},activateGlobal,announce));
+            finish.set_value();
+            TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Prepared;});
+            assert(!startup.Activate(group,activateGlobal));
+            if(scenario==1)throw std::runtime_error("core finalization failure");
+            if(scenario==2)group.RequestStop();
+        },activateGlobal,announce);
+        assert(admitted==(scenario==0));
+        assert(startup.CoreActive()==(scenario==0));
+        assert(startup.CoreActivation()==(scenario==0?Startup::CorePhase::Active:scenario==1?Startup::CorePhase::Failed:Startup::CorePhase::Cancelled));
+        assert(startup.AdmitHost(group,[&]{++core;},activateGlobal,announce)==(scenario==0));
+        assert(core==1&&global==(scenario==0?1:0)&&announced==global);
+        group.JoinAll();startup.Reset();
+    }
 
     // The same idle wait contract serves IconManager and WikiImage.
     // A real queue notification admits work; shutdown wakes an empty queue.

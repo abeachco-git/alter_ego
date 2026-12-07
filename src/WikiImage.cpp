@@ -52,7 +52,7 @@ namespace Skinventory {
     std::mutex WikiImage::s_mutex;
     std::thread WikiImage::s_workerThread,WikiImage::s_localThread;
     std::condition_variable WikiImage::s_queueCV;
-    std::atomic<bool> WikiImage::s_stopWorker{true};
+    std::atomic<bool> WikiImage::s_stopWorker{true},WikiImage::s_ready{false};
     std::unordered_map<std::string, Texture_t*> WikiImage::s_currencyIcons;
     std::vector<std::pair<std::string,std::string>> WikiImage::s_currencyReadyQueue;
     std::unordered_map<std::string,std::chrono::steady_clock::time_point> WikiImage::s_currencyLocalChecks;
@@ -94,6 +94,7 @@ namespace Skinventory {
             s_stopWorker = false;
             s_localThread = std::thread(LocalWorker);
             s_workerThread = std::thread(DownloadWorker);
+            s_ready.store(true,std::memory_order_release);
         } catch (...) {
             RequestStop();
             if(api)api->Log(LOGL_WARNING,"AlterEgo","Could not start wiki download worker.");
@@ -101,6 +102,7 @@ namespace Skinventory {
     }
 
     void WikiImage::RequestStop() {
+        s_ready.store(false,std::memory_order_release);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_stopWorker = true;
@@ -142,6 +144,7 @@ namespace Skinventory {
         return attrs!=INVALID_FILE_ATTRIBUTES&&!(attrs&FILE_ATTRIBUTE_DIRECTORY);
     }
     WikiSkinData WikiImage::GetWikiData(uint32_t skinId) {
+        if(!Ready())return {};
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_wikiDataCache.find(skinId);
         if (it != s_wikiDataCache.end()) return it->second;
@@ -654,11 +657,12 @@ namespace Skinventory {
             std::chrono::duration_cast<std::chrono::seconds>(now-it->second).count());
     }
     int64_t WikiImage::ManualRetryRemaining(uint32_t id){
+        if(!Ready())return 0;
         std::lock_guard<std::mutex> lock(s_mutex);
         return ManualRetryRemainingLocked(id,std::chrono::steady_clock::now());
     }
     void WikiImage::RequestImage(uint32_t id,const std::string& name,const std::string& weight,bool manual){
-        if(!s_API||s_stopWorker||name.empty()||!id)return;
+        if(!Ready()||!s_API||name.empty()||!id)return;
         const bool allowed=AlterEgo::AutoRefreshPolicy::AllowRequest(manual,AlterEgo::AutoRefreshPolicy::Dataset::PublicCatalog);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -687,7 +691,7 @@ namespace Skinventory {
         if(allowed)RequestMetadata(id,name,weight);
     }
     Texture_t* WikiImage::GetImage(uint32_t id){
-        if(!s_API)return nullptr;
+        if(!Ready()||!s_API)return nullptr;
         std::string rev;Texture_t* old=nullptr;bool pending=false;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -712,10 +716,12 @@ namespace Skinventory {
         return old;
     }
     bool WikiImage::IsLoading(uint32_t id){
+        if(!Ready())return false;
         std::lock_guard<std::mutex> lock(s_mutex);
         return s_loading.count(id)||s_texturePending.count(id);
     }
     std::string WikiImage::ImageStatus(uint32_t skinId){
+        if(!Ready())return "Wiki preview unavailable";
         std::lock_guard<std::mutex> lock(s_mutex);
         if(s_loading.count(skinId))return "Refreshing Wiki preview...";
         if(s_texturePending.count(skinId))return "Loading cached preview...";
@@ -739,7 +745,7 @@ namespace Skinventory {
     }
 
     void WikiImage::Tick() {
-        if(!s_API)return;
+        if(!Ready()||!s_API)return;
         namespace S=AlterEgo::ArtworkScheduling;
         const auto now=[]{return std::chrono::steady_clock::now();};
         const auto stop=[]{return s_stopWorker.load();};
@@ -792,13 +798,14 @@ namespace Skinventory {
     WikiImage::PreviewLinks WikiImage::GetPreviewLinks(uint32_t id,const std::string& name){
         PreviewLinks out;std::string rev;
         (void)name;
+        if(id)out.wikiUrl=AlterEgo::UI::CatalogWikiSearchUrl(AlterEgo::ChatLink::EncodeSkin(id));
+        if(!Ready())return out;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             auto it=s_sources.find(id);
             rev=LocalRevision(id);
             if(it!=s_sources.end())out.imageUrl=it->second.url;
         }
-        if(id)out.wikiUrl=AlterEgo::UI::CatalogWikiSearchUrl(AlterEgo::ChatLink::EncodeSkin(id));
         auto path=GetCacheFilePath(id,rev);
         if(PreviewFileExists(path))out.localPath=path;else out.imageUrl.clear();
         return out;
@@ -928,7 +935,7 @@ namespace Skinventory {
     }
 
     Texture_t* WikiImage::GetCurrencyIcon(const std::string& key) {
-        if (!s_API || !AlterEgo::ExternalResource::SafeCacheKey(key)) return nullptr;
+        if (!Ready() || !s_API || !AlterEgo::ExternalResource::SafeCacheKey(key)) return nullptr;
 
         {
             std::lock_guard<std::mutex> lock(s_mutex);
@@ -960,6 +967,7 @@ namespace Skinventory {
     }
 
     void WikiImage::DownloadCurrencyIcons(const std::string& keys) {
+        if(!Ready())return;
         const auto now=std::chrono::steady_clock::now();
         std::istringstream iss(keys);
         std::string key;
