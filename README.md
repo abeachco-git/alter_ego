@@ -124,12 +124,12 @@ Find items across your linked accounts without switching characters or opening e
 
 Trading Post estimates are based on available cached prices and do not guarantee a sale. An item being owned does not necessarily mean it can be transferred or equipped by another character.
 
-| Find Items and Fast Load | Physical Inventory |
+| Item locations, acquisition and Fast Load | Physical Inventory |
 | --- | --- |
 | [![Find Items and Fast Load](screenshots/inventory-item-locations.png)](screenshots/inventory-item-locations.png) | [![Physical Inventory](screenshots/inventory-physical.png)](screenshots/inventory-physical.png) |
 
 <details>
-<summary>Inventory filter controls</summary>
+<summary>Inventory filters — storage and equipment classification</summary>
 
 [![Inventory Filters](screenshots/inventory-filters.png)](screenshots/inventory-filters.png)
 
@@ -143,7 +143,7 @@ Shopping compares the items you already own, Trading Post listings and known dir
 
 Native in-game appearance preview is available when the optional compatible [Pie UI](https://github.com/PieOrCake/pie_ui) integration is present.
 
-| Skin Browser | Shopping List |
+| Skin Browser and acquisition paths | Shopping List and purchase filters |
 | --- | --- |
 | [![Skin Browser](screenshots/skins-browser.png)](screenshots/skins-browser.png) | [![Shopping List](screenshots/skins-shopping.png)](screenshots/skins-shopping.png) |
 
@@ -159,7 +159,9 @@ Keep track of your objectives and recurring content:
 | --- | --- |
 | [![Wizard's Vault](screenshots/wizards-vault.png)](screenshots/wizards-vault.png) | [![Clears](screenshots/clears.png)](screenshots/clears.png) |
 
-![Achievements](screenshots/achievements.png)
+**Achievement progress, objectives and rewards**
+
+![Achievement progress, objectives and rewards](screenshots/achievements.png)
 
 ### Statistics
 
@@ -184,6 +186,7 @@ Character statistics describe the known current roster. Account lifetime playtim
 | Gear a new character | Import or create a Library loadout, then open Compare. |
 | Check whether my equipment matches my intended build | Assign an Expected Loadout and review Compare. |
 | Find an item I already own | Open Inventory and search for the item. |
+| Find a way to acquire a missing skin | Select it in Skins to explore acquisition paths, or compare direct purchase options in Shopping List. |
 | Complete my daily or weekly objectives | Open Wizard's Vault or Clears. |
 | Work toward a long-term achievement | Find it in Achievements and pin it to the tracker. |
 | Find my most-played character or next birthday | Open Statistics. |
