@@ -342,6 +342,8 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         (void)ImportCompatibleSeed(target,output/"public_anet.db",{},&secondRepeat);
         Check(secondRepeat.datasetChanges.at("mount_types")==0&&secondRepeat.datasetChanges.at("recipes")==0,
             "Unchanged typed catalog coverage wrote rows");
+        Check(secondRepeat.datasetChanges.at("item_details")==0&&secondRepeat.datasetChanges.at("item_coverage")==0&&
+            secondRepeat.datasetChanges.at("skins")==0,"Unchanged item/skin catalog wrote rows");
         Check(secondRepeat.rowChanges==target.Scalar("SELECT total_changes()")-before,
             "Import-only change instrumentation does not match SQLite");
         auto after=AdditionalCatalog::Read(target,"mount_types");

@@ -97,9 +97,9 @@ RETURNING id,name
             alias.Bind(1,name);alias.Bind(2,id);alias.Execute();alias.Reset();
         }
     }
-    auto mark=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=MAX(reference_metadata_snapshots.captured_at,excluded.captured_at)");
+    auto mark=db.Prepare("INSERT INTO reference_metadata_snapshots VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET captured_at=MAX(reference_metadata_snapshots.captured_at,excluded.captured_at) WHERE excluded.captured_at>reference_metadata_snapshots.captured_at");
     mark.Bind(1,std::string(ItemDatasetName(d)));mark.Bind(2,stamp);mark.Execute();
-    auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at)");
+    auto fresh=db.Prepare("INSERT INTO reference_freshness VALUES(?,?) ON CONFLICT(dataset) DO UPDATE SET saved_at=MAX(reference_freshness.saved_at,excluded.saved_at) WHERE excluded.saved_at>reference_freshness.saved_at");
     fresh.Bind(1,std::string(ItemDatasetName(d)));fresh.Bind(2,stamp/1000000);fresh.Execute();
 }
 // Canonical durable item decoder. Keep nullable details distinct from a

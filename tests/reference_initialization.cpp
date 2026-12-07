@@ -738,6 +738,23 @@ int case_reference_initialization(int argc,char** argv) {
         db.Exec("INSERT INTO item_name_aliases(name,item_id) VALUES('Item 1',2)");
         tx.Commit();
     }
+    // Same-age seed observations are not writes, except canonical repair
+    // of independently missing fields or promotion of another projection.
+    {
+        const auto rows=J::array({{{"id",42},{"name","Skin"},{"type","Armor"},{"subtype","Coat"},{"weight_class","Heavy"},
+            {"flags",J::array({"HideIfLocked"})},{"restrictions",J::array()},{"dye_slot_count",1},
+            {"dye_slot_materials",J::array({"cloth"})}}});
+        const Cache::SkinFieldObservations observations{{42,{1000,1000,1000,{}}}};
+        {DB::Transaction tx(db);Cache::StoreSkinRows(db,Cache::SkinProjection::Catalog,rows,nullptr,nullptr,&observations);tx.Commit();}
+        const auto before=db.Scalar("SELECT total_changes()");
+        {DB::Transaction tx(db);Cache::StoreSkinRows(db,Cache::SkinProjection::Catalog,rows,nullptr,nullptr,&observations);tx.Commit();}
+        assert(db.Scalar("SELECT total_changes()")==before);
+        db.Exec("UPDATE skins SET subtype='' WHERE id=42");
+        const auto partial=db.Scalar("SELECT total_changes()");
+        {DB::Transaction tx(db);Cache::StoreSkinRows(db,Cache::SkinProjection::Catalog,rows,nullptr,nullptr,&observations);tx.Commit();}
+        assert(db.Scalar("SELECT total_changes()")==partial+1&&Cache::CommittedSkin(db,42).at("subtype")=="Coat");
+        db.Exec("DELETE FROM skins WHERE id=42");
+    }
     auto oldStartup=MeasureStartup(db,false),newStartup=MeasureStartup(db,true);
     StartupParity(oldStartup,newStartup);
     assert(newStartup.aliases->at("Item 1")==2&&newStartup.aliases->at("Partial name")==999);

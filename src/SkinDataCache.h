@@ -183,6 +183,18 @@ inline void StoreSkinRows(Database::Connection& db,SkinProjection projection,con
      common_verified_at=MAX(skins.common_verified_at,excluded.common_verified_at),
      catalog_verified_at=MAX(skins.catalog_verified_at,excluded.catalog_verified_at),
      dye_verified_at=MAX(skins.dye_verified_at,excluded.dye_verified_at)
+    WHERE excluded.common_verified_at>skins.common_verified_at
+       OR excluded.catalog_verified_at>skins.catalog_verified_at
+       OR excluded.dye_verified_at>skins.dye_verified_at
+       OR excluded.catalog>skins.catalog OR excluded.fashion>skins.fashion
+       OR (skins.common_verified_at=0 AND excluded.name IS NOT skins.name)
+       OR (excluded.type<>'' AND (skins.type='' OR skins.common_verified_at=0) AND excluded.type IS NOT skins.type)
+       OR (excluded.subtype<>'' AND (skins.subtype='' OR skins.common_verified_at=0) AND excluded.subtype IS NOT skins.subtype)
+       OR (excluded.weight_class<>'' AND (skins.weight_class='' OR skins.common_verified_at=0) AND excluded.weight_class IS NOT skins.weight_class)
+       OR (excluded.rarity<>'' AND (skins.rarity='' OR skins.common_verified_at=0) AND excluded.rarity IS NOT skins.rarity)
+       OR (excluded.icon<>'' AND (skins.icon='' OR skins.common_verified_at=0) AND excluded.icon IS NOT skins.icon)
+       OR (excluded.dye_slot_count IS NOT NULL AND (skins.dye_slot_count IS NULL OR skins.dye_verified_at=0)
+           AND excluded.dye_slot_count IS NOT skins.dye_slot_count)
     )SQL");
     auto flagsDelete=db.Prepare("DELETE FROM skin_flags WHERE skin_id=?");
     auto flagsInsert=db.Prepare("INSERT INTO skin_flags VALUES(?,?,?)");
