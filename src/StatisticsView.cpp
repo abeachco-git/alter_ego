@@ -229,7 +229,8 @@ static void ProfessionTable(Prepared& data,const Actions& a){
             const auto& x=a.group;const auto& y=b.group;
             if(col==1)return asc?x.name<y.name:x.name>y.name;
             const auto xv=metric(x),yv=metric(y);if(bool(xv)!=bool(yv))return bool(xv);
-            if(xv&&*xv!=*yv)return asc?*xv<*yv:*xv>*yv;return x.name<y.name;
+            if(xv&&*xv!=*yv)return asc?*xv<*yv:*xv>*yv;
+            return x.name<y.name;
         });
     }
     for(const auto& g:groups){

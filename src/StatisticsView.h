@@ -13,7 +13,7 @@ struct Actions {
     std::function<bool()> save;
     std::function<void(const Statistics::Row&)> characterActions;
 };
-struct Metric {std::string label,value,detail;int64_t stamp=0;};
+struct Metric {std::string label,value,detail{};int64_t stamp=0;};
 struct AccountDisplay {
     std::string id,label;
     std::vector<Metric> profile,progression,storage,collections;
