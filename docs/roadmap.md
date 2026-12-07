@@ -6,6 +6,7 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
+- [ ] **Statistics mosaic Package C (owner authorized):** integrate the accepted A/B1 grid in the production Statistics page; qualify migration, exact native interaction, responsiveness, measurement, lifecycle, performance and exact-commit Windows DLL delivery. Package D is subsequent host qualification. See [grid contract](dashboard-grid.md).
 
 - [ ] **Startup efficiency Package B (handoff, separate authorization):** progressive readiness and early Quick Access; mature private-account, Windows/Nexus, Quick Access/feature readiness and whole-runtime memory measurements; mixed missing-owner cases and shutdown/cancellation jointly with C. See [handoff](startup-efficiency.md).
 - [ ] **Startup efficiency Package C (handoff, separate authorization):** production seed installation benchmarks, validated clean-install adoption, post-activation refresh/transport contention; mixed missing-owner cases and cancellation/shutdown jointly with B. See [handoff](startup-efficiency.md).

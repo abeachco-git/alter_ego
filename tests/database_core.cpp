@@ -13,7 +13,7 @@
 #include "../src/WikiAcquisition.h"
 #include "../src/Database.h"
 #include "../src/SettingsStore.h"
-#include "../src/StatisticsDashboard.h"
+#include "../src/StatisticsMosaic.h"
 #include "../src/ExternalResourceSafety.h"
 #include "../src/CacheDatabase.h"
 #include "../src/AchievementCatalogCache.h"
@@ -3136,8 +3136,14 @@ int case_database_core(int, char**) {
         updated["statistics_expanded"]=dashboard.expanded;
         updated["statistics_card_hidden"]=dashboard.hidden;
         updated["statistics_card_full"]=dashboard.full;
+        AlterEgo::DashboardGrid::Core mosaic;
+        assert(D::InitialMosaic(mosaic,dashboard));
+        const auto raw=D::EncodeMosaic(mosaic.PreferredLayouts());
+        assert(D::DecodeMosaic(raw));
+        updated["statistics_grid_layout_v1"]=raw;
         S::Save(root,"settings.json",updated);
         const auto saved=S::Load(root,"settings.json");
+        assert(saved->at("statistics_grid_layout_v1").get<std::vector<uint32_t>>()==raw);
         assert(D::Preferences::Restore(saved->at("statistics_card_order").get<std::vector<uint32_t>>(),
             saved->at("statistics_expanded").get<int>(),saved->at("statistics_card_hidden").get<int>(),
             saved->at("statistics_card_full").get<int>(),false)==dashboard);

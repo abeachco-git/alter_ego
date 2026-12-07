@@ -20,8 +20,10 @@ inline constexpr const char* Title(uint32_t id){
 struct Preferences {
     std::array<uint32_t,11> order=DefaultOrder;
     int expanded=Statistics::AllSections,hidden=0,full=0;
+    // Absent is legacy; an invalid present payload is retained until explicit replacement.
+    std::optional<std::vector<uint32_t>> mosaic;
     bool operator==(const Preferences& p)const{
-        return order==p.order&&expanded==p.expanded&&hidden==p.hidden&&full==p.full;
+        return order==p.order&&expanded==p.expanded&&hidden==p.hidden&&full==p.full&&mosaic==p.mosaic;
     }
     bool Visible(uint32_t id)const{return Valid(id)&&!(hidden&(1<<id));}
     bool Expanded(uint32_t id)const{return Valid(id)&&(expanded&(1<<id));}

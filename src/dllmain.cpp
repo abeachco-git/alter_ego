@@ -1091,6 +1091,7 @@ bool SaveSettings() {
     j["statistics_card_order"] = g_StatisticsLayout.order;
     j["statistics_card_hidden"] = g_StatisticsLayout.hidden;
     j["statistics_card_full"] = g_StatisticsLayout.full;
+    if(g_StatisticsLayout.mosaic)j["statistics_grid_layout_v1"]=*g_StatisticsLayout.mosaic;
     j["char_list_width"] = g_CharListWidth;
     j["lib_list_width"] = Browse().loadoutWidth;
     j["skin_list_width"]=g_SkinView.listWidth;
@@ -1181,8 +1182,12 @@ static void ApplySettings(const nlohmann::json& j) {
         const bool legacy=!j.contains("statistics_card_order");
         std::vector<uint32_t> order;
         if(!legacy&&j["statistics_card_order"].is_array())
-            order=j["statistics_card_order"].get<std::vector<uint32_t>>();
+            try{order=j["statistics_card_order"].get<std::vector<uint32_t>>();}catch(...){}
         g_StatisticsLayout=AlterEgo::StatisticsDashboard::Preferences::Restore(order,expanded,hidden,full,legacy);
+        if(j.contains("statistics_grid_layout_v1")){
+            try{g_StatisticsLayout.mosaic=j.at("statistics_grid_layout_v1").get<std::vector<uint32_t>>();}
+            catch(...){g_StatisticsLayout.mosaic=std::vector<uint32_t>{};}
+        }
     }
     getFloat("char_list_width", g_CharListWidth);
     getFloat("lib_list_width", Browse().loadoutWidth);
@@ -1488,6 +1493,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 // Forward declarations
 void AddonLoad(AddonAPI_t* aApi);
 void AddonUnload();
+static void ShutdownStatisticsPage();
 void ProcessKeybind(const char* aIdentifier, bool aIsRelease);
 void AddonRender();
 void AddonOptions();
@@ -3284,6 +3290,7 @@ void AddonUnload() {
     // No new callback body can enter; drain admitted work before teardown.
     // Do not hold a subsystem lock while waiting (events may reenter synchronously).
     AlterEgo::Callbacks::Runtime().Drain();
+    ShutdownStatisticsPage();
     const bool startupReady=g_Startup.Available(AlterEgo::Startup::Domain::Core);
     // An admitted UI callback may have crossed its last stop check before
     // shutdown. Remove both shortcuts unconditionally after it returns;
@@ -4570,6 +4577,7 @@ struct StatisticsStatusSample {
 // admission/policy changes invalidate immediately; intermediate worker
 // progress is sampled at the next second if no other key changes.
 struct StatisticsPageState {
+    AlterEgo::StatisticsView::PageEditor mosaic;
     AlterEgo::Statistics::VisitProjection<AlterEgo::StatisticsView::Prepared> data;
     std::vector<AlterEgo::RefreshStatus::Receipt> receipts;
     // Only the live freshness footer uses this index. It never invalidates
@@ -4578,9 +4586,10 @@ struct StatisticsPageState {
     std::map<AlterEgo::CharacterOrder::Key,size_t> statusIndex;
     std::weak_ptr<const AlterEgo::NativeAccounts::InventorySource::ReadModel> statusInventory;
     AlterEgo::RefreshStatus::SampleCache<AlterEgo::Statistics::FooterKey,StatisticsStatusSample> footer;
-    void Reset(){data.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
+    void Reset(){mosaic.Leave();data.Reset();receipts.clear();statusSource.reset();statusIndex.clear();statusInventory.reset();footer.Reset();}
 };
 static StatisticsPageState g_StatisticsPage;
+static void ShutdownStatisticsPage(){g_StatisticsPage.mosaic.Shutdown();g_StatisticsPage.Reset();}
 static void RenderStatisticsRosterContext(){
     AlterEgo::RefreshStatus::Receipt receipt;
     RenderCharacterRosterContextImpl(&receipt);
@@ -4752,8 +4761,10 @@ static void RenderStatisticsPage(uint64_t visit){
         !inventory->blockedCredentials.count(account.id))
         key.authorized.push_back(account.id);
     std::sort(key.authorized.begin(),key.authorized.end());
-    if(!g_StatisticsPage.data.Matches(key)){g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;}
+    const bool scopeChanged=!g_StatisticsPage.data.Matches(key);
+    if(scopeChanged){g_StatisticsPage.receipts.clear();g_StatisticsPage.footer.Reset();refreshed=false;}
     if(refreshed)g_StatisticsPage.footer.Reset();
+    if(scopeChanged||refreshed)g_StatisticsPage.mosaic.ContentChanged(scopeChanged);
     auto& prepared=g_StatisticsPage.data.Ensure(key,refreshed,[&]{return PrepareStatistics(*snapshot,inventory,now);});
     // Freshness and request admission remain live; only displayed statistics
     // are frozen. Reindex just the live status source on publication, not every frame.
@@ -4881,11 +4892,11 @@ static void RenderStatisticsPage(uint64_t visit){
             found&&!LibraryDraftOpen()&&!CaptureOpen());
     };
     UI::BeginChild("##statistics_page",ImVec2(0,-RefreshUI::RowHeight()),false);
-    StatisticsView::Render(prepared,g_StatisticsLayout,
+    StatisticsView::Render(prepared,g_StatisticsLayout,g_StatisticsPage.mosaic,
         {open,[](const std::string& p){return GetProfessionColor(p);},
          [](const std::string& p){const auto id=GetProfessionIconId(p);if(!id)return;const auto* icon=IconManager::GetIcon(id);
             if(icon&&icon->Resource){const float h=ImGui::GetTextLineHeight();ImGui::Image(icon->Resource,ImVec2(h,h));ImGui::SameLine();}},
-         []{SaveSettings();},characterActions});
+         []{return SaveSettings();},characterActions});
     ImGui::EndChild();
     const auto& coverage=prepared.report;
     const bool rosterScope=g_RosterNotice.account.empty()||g_SelectedAccountFilter.empty()||g_RosterNotice.account==g_SelectedAccountFilter;

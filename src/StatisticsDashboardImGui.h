@@ -1,5 +1,6 @@
 #pragma once
-#include "StatisticsDashboard.h"
+#include "StatisticsMosaicImGui.h"
+// Historical ordered-masonry regression fixture only; not used by the production page.
 #include "CompletionTheme.h"
 #include <cmath>
 #include <cstring>
@@ -85,23 +86,6 @@ inline void Target(uint32_t id,const Preferences& frame,const ImRect& rect,std::
         if(payload->IsDelivery())drop=Drop{moved,id,after};
     }
     ImGui::EndDragDropTarget();
-}
-inline void LayoutMenu(const Preferences& frame,Preferences& next){
-    if(UI::Button("Layout",ImVec2(0,0),UI::ButtonRole::Compact))ImGui::OpenPopup("##statistics_layout");
-    if(ImGui::IsItemHovered())ImGui::SetTooltip("Customize Statistics cards");
-    if(ImGui::BeginPopup("##statistics_layout")){
-        UI::MenuSectionHeading("Visible Cards");
-        for(auto id:frame.order){
-            ImGui::PushID(static_cast<int>(id));
-            if(ImGui::MenuItem(Title(id),nullptr,frame.Visible(id)))next.SetVisible(id,!frame.Visible(id));
-            ImGui::PopID();
-        }
-        ImGui::Separator();
-        UI::ExpansionActions(true,true,[&](bool open){next.ExpandAll(open);});
-        ImGui::Separator();
-        if(ImGui::MenuItem("Restore Default Layout"))next=Preferences{};
-        ImGui::EndPopup();
-    }
 }
 
 // Each card owns a single native sizing cell, not a shared row. Its nested

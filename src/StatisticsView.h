@@ -1,6 +1,6 @@
 #pragma once
 #include "StatisticsCore.h"
-#include "StatisticsDashboard.h"
+#include "StatisticsMosaicImGui.h"
 #include "UIContentMeasurement.h"
 #include "imgui.h"
 #include <functional>
@@ -10,7 +10,7 @@ struct Actions {
     std::function<void(const Statistics::Row&)> open;
     std::function<ImVec4(const std::string&)> color;
     std::function<void(const std::string&)> professionIcon;
-    std::function<void()> save;
+    std::function<bool()> save;
     std::function<void(const Statistics::Row&)> characterActions;
 };
 struct Metric {std::string label,value,detail;int64_t stamp=0;};
@@ -26,7 +26,7 @@ struct SortOrder {
 struct BarDisplay {std::string name,value;float share=0;};
 struct ProfessionDisplay {Statistics::Group group;std::array<std::string,4> cells;};
 struct CraftDisplay {size_t row=0,craft=0;std::array<std::string,2> cells;};
-struct DashboardMeasurements {StatisticsDashboard::Widths header{},body{};};
+struct DashboardMeasurements {StatisticsDashboard::Widths header{},body{},height{};};
 struct Prepared {
     std::vector<Statistics::Row> rows;
     std::vector<AccountDisplay> accounts;
@@ -53,5 +53,21 @@ struct Prepared {
     bool professionAscending=false,craftAscending=false;
 };
 Prepared Prepare(Statistics::Projection input);
-void Render(Prepared& data,StatisticsDashboard::Preferences& preferences,const Actions& actions);
+struct PageEditor {
+    DashboardGridImGui::Editor editor;
+    std::optional<std::vector<uint32_t>> loaded;
+    std::array<uint32_t,11> legacyOrder=StatisticsDashboard::DefaultOrder;
+    uint64_t scope=0,revision=0;
+    bool ready=false,invalidSaved=false,saveFailed=false;
+    void Leave(){if(ready)editor.Leave();ready=false;}
+    void ContentChanged(bool scopeChanged){
+        if(scopeChanged){Leave();++scope;}
+        ++revision;
+    }
+    // After callback drain: discard native ownership without accessing a
+    // potentially retired host ImGui context from the unload thread.
+    void Shutdown(){*this=PageEditor{};}
+};
+DashboardGridImGui::Result Render(Prepared& data,StatisticsDashboard::Preferences& preferences,
+    PageEditor& page,const Actions& actions);
 }
