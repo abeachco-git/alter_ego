@@ -436,19 +436,23 @@ void Render(Prepared& data,Dashboard::Preferences& preferences,const Actions& a)
     ImGui::TextDisabled("Roster: %zu/%zu verified | Crafting: %zu/%zu",t.known,t.count,report.craftKnown,t.count);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Current roster only; deleted characters excluded. Login is locally observed. Unknown values excluded from totals.");
     UI::ExpansionItemContext("##statistics_count_expansion",true,true,setAllSections);
-    Dashboard::View::LayoutMenu(frame,next);
+    ImGui::SameLine();Dashboard::View::LayoutMenu(frame,next);
     if(data.unknownAccounts)ImGui::TextWrapped("%zu account(s) have an unavailable or unverified roster.",data.unknownAccounts);
     if(rows.empty())ImGui::TextDisabled("No verified roster entries are available in this scope.");
     const auto& measured=DashboardWidths(data);
     Dashboard::Widths minimums{};
     for(auto id:Dashboard::DefaultOrder)minimums[id]=std::ceil(
         std::max(measured.header[id],frame.Expanded(id)?measured.body[id]:0.f)+2*ImGui::GetStyle().CellPadding.x);
-    const auto& layout=data.dashboardLayout.Get(frame,minimums,
-        std::floor(ImGui::GetContentRegionAvail().x),Dashboard::View::Gap());
-    if(layout.cards.empty())ImGui::TextDisabled("All cards hidden. Open Layout to show cards.");
+    // The compact account/overview family shares a measured column width
+    // so its independently stacked cards align instead of forming ragged lanes.
+    float compact=0.f;for(uint32_t id:{0u,8u,9u,10u,11u})
+        if(frame.Visible(id))compact=std::max(compact,minimums[id]);
+    for(uint32_t id:{0u,8u,9u,10u,11u})minimums[id]=compact;
+    if((frame.hidden&Dashboard::CardMask)==Dashboard::CardMask)
+        ImGui::TextDisabled("All cards hidden. Open Layout to show cards.");
     std::optional<Dashboard::View::Drop> drop;
-    Dashboard::View::RenderRows(layout,[&](uint32_t id,bool sideBySide){
-        Dashboard::View::Header(id,frame,next,drop,sideBySide);
+    Dashboard::View::RenderMasonry(frame,minimums,drop,[&](uint32_t id){
+        Dashboard::View::Header(id,frame,next);
         if(!frame.Expanded(id))return;
         ImGui::Separator();
         switch(id){

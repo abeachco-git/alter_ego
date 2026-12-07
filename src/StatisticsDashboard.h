@@ -1,11 +1,12 @@
 #pragma once
 #include "StatisticsCore.h"
-#include "SectionLayout.h"
+#include <cmath>
 
 namespace AlterEgo::StatisticsDashboard {
 // Stable persisted identifiers are the original Statistics disclosure bits.
 // Bit 2 was the old Account Statistics parent, not an independent card.
-inline constexpr std::array<uint32_t,11> DefaultOrder{0,4,1,8,9,10,11,3,5,6,7};
+inline constexpr std::array<uint32_t,11> PreviousDefault{0,4,1,8,9,10,11,3,5,6,7};
+inline constexpr std::array<uint32_t,11> DefaultOrder{4,0,8,9,10,11,1,7,3,5,6};
 inline constexpr int CardMask=(Statistics::LegacySections|Statistics::AccountSections)&~(1<<2);
 inline constexpr bool Valid(uint32_t id){return id<12&&id!=2;}
 inline constexpr const char* Title(uint32_t id){
@@ -42,6 +43,7 @@ struct Preferences {
         const auto append=[&](uint32_t id){if(Valid(id)&&!(seen&(1<<id))){out.order[n++]=id;seen|=1<<id;}};
         for(auto id:saved)append(id);
         for(auto id:DefaultOrder)append(id);
+        if(out.order==PreviousDefault)out.order=DefaultOrder;
         out.expanded=Statistics::NormalizeSections(expansion);
         // The previous parent could conceal otherwise expanded children.
         // Migrate its effective disclosure state once, then cards are independent.
@@ -74,26 +76,39 @@ struct Preferences {
     }
 };
 using Widths=std::array<float,12>;
-inline SectionLayout::Layout Pack(const Preferences& prefs,const Widths& minimums,float width,float gap){
-    std::vector<SectionLayout::Card> cards;cards.reserve(DefaultOrder.size());
-    for(auto id:prefs.order)if(prefs.Visible(id))
-        cards.push_back({id,prefs.Full(id)?width:std::min(width,minimums[id]),true,true});
-    // Full-width cards use the entire available width. Fixed automatic widths
-    // leave unused space at the end of a row instead of stretching tiny cards.
-    return SectionLayout::Pack(cards,width,gap);
-}
-class LayoutCache {
-    std::optional<Preferences> prefs_;
-    Widths minimums_{};
-    float width_=0,gap_=0;
-    SectionLayout::Layout layout_;
+struct Placement {uint32_t id=0;float x=0,y=0,width=0,height=0;};
+// Ordered skyline, rather than synchronized rows. Each card is measured once
+// during its normal render and committed before finding the next position.
+// No persisted pixel coordinates, speculative heights or second UI pass.
+class Masonry {
+    float width_,gap_,bottom_=0;
+    std::array<Placement,DefaultOrder.size()> placed_{};
+    size_t count_=0;
 public:
-    const SectionLayout::Layout& Get(const Preferences& prefs,const Widths& minimums,float width,float gap){
-        if(!prefs_||!(*prefs_==prefs)||minimums_!=minimums||width_!=width||gap_!=gap){
-            layout_=Pack(prefs,minimums,width,gap);
-            prefs_=prefs;minimums_=minimums;width_=width;gap_=gap;
-        }
-        return layout_;
+    Masonry(float width,float gap):width_(std::max(1.f,width)),gap_(std::max(0.f,gap)){}
+    Placement Next(uint32_t id,float minimum,bool full)const{
+        const float w=full?width_:std::clamp(std::ceil(minimum),1.f,width_);
+        Placement best{id,0,0,w,0};
+        bool found=false;
+        const auto tryX=[&](float x){
+            if(x+w>width_+.001f)return;
+            float y=0;
+            for(size_t i=0;i<count_;++i){
+                const auto& p=placed_[i];
+                if(x<p.x+p.width+gap_-.001f&&x+w+gap_>p.x+.001f)
+                    y=std::max(y,p.y+p.height+gap_);
+            }
+            if(!found||y<best.y||(y==best.y&&x<best.x)){best.x=x;best.y=y;found=true;}
+        };
+        tryX(0);
+        if(!full)for(size_t i=0;i<count_;++i)tryX(placed_[i].x+placed_[i].width+gap_);
+        return best;
     }
+    void Commit(Placement p,float height){
+        if(count_>=placed_.size())return;
+        p.height=std::max(1.f,std::ceil(height));placed_[count_++]=p;
+        bottom_=std::max(bottom_,p.y+p.height);
+    }
+    float Bottom()const{return bottom_;}
 };
 }

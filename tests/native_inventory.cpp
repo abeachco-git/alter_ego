@@ -1323,34 +1323,46 @@ INSERT INTO character_identity_pending VALUES('A',1);
                 restored.expanded,restored.hidden,restored.full,false));
             assert(!D::Preferences::Restore({},0,0,0,true).Expanded(8));
             assert(D::Preferences::Restore({},255,0,0,true).Expanded(8));
-            p.SetVisible(4,false);const auto hiddenSlot=p.order[1];
-            assert(p.Move(0,1,true)&&p.order[1]==hiddenSlot&&p.order[0]==1&&p.order[2]==0);
-            assert(p.Move(0,1,false)&&p.order==D::DefaultOrder);
-            assert(!p.Move(0,4,false)&&!p.Move(0,0,false));
-            p.SetVisible(4,true);assert(p.order==D::DefaultOrder);
+            assert(D::Preferences::Restore(std::vector<uint32_t>(D::PreviousDefault.begin(),D::PreviousDefault.end()),
+                S::AllSections,0,0,false).order==D::DefaultOrder);
+            p.SetVisible(8,false);const auto hiddenSlot=p.order[2];
+            assert(p.Move(0,9,true)&&p.order[2]==hiddenSlot&&p.order[1]==9&&p.order[3]==0);
+            assert(p.Move(0,9,false)&&p.order==D::DefaultOrder);
+            assert(!p.Move(0,8,false)&&!p.Move(0,0,false));
+            p.SetVisible(8,true);assert(p.order==D::DefaultOrder);
             p.ExpandAll(false);for(auto id:p.order)assert(!p.Expanded(id));
             p.SetExpanded(9,true);assert(p.Expanded(9)&&!p.Expanded(8));
             p.ExpandAll(true);assert(p==D::Preferences{});
-            D::Widths widths; widths.fill(100.f);const auto saved=p.order;
-            D::LayoutCache cache;
+            const auto saved=p.order;
+            // Actual height packing: a short card stacks under its short neighbor
+            // without waiting for the tall table, and full width is a barrier.
             for(float scale:{1.f,2.f})for(float window:{70.f,209.f,210.f,321.f,700.f}){
-                auto scaled=widths;for(auto& x:scaled)x*=scale;
-                const auto& layout=cache.Get(p,scaled,window*scale,10.f*scale);
-                assert(layout.cards.size()==saved.size());
-                for(size_t i=0;i<layout.cards.size();++i){
-                    const auto& c=layout.cards[i];assert(c.index==saved[i]&&c.x>=0&&c.x+c.width<=window*scale+.01f);
-                    if(i&&c.row==layout.cards[i-1].row)assert(c.x>=layout.cards[i-1].x+layout.cards[i-1].width);
+                D::Masonry layout(window*scale,10.f*scale);
+                std::vector<D::Placement> cards;
+                for(auto id:p.order){
+                    if(!p.Visible(id))continue;
+                    auto c=layout.Next(id,100.f*scale,p.Full(id));
+                    const float h=(id==4?300.f:50.f)*scale;
+                    c.height=h;layout.Commit(c,h);
+                    assert(c.x>=0&&c.y>=0&&c.x+c.width<=window*scale+.01f);
+                    for(const auto& prev:cards)
+                        assert(c.x>=prev.x+prev.width||prev.x>=c.x+c.width||
+                            c.y>=prev.y+prev.height||prev.y>=c.y+c.height);
+                    cards.push_back(c);
                 }
-                assert((layout.cards[0].row==layout.cards[1].row)==(window>=210.f));
-                assert(p.order==saved);
-                assert(&cache.Get(p,scaled,window*scale,10.f*scale)==&layout);
+                assert(cards.size()==saved.size()&&p.order==saved);
+                assert((cards[0].y==cards[1].y)==(window>=210.f));
+                if(window==210.f)assert(cards[2].x==cards[1].x&&cards[2].y==60.f*scale);
+                assert(layout.Bottom()>=300.f*scale);
             }
-            p.SetFull(4,true);
-            const auto full=D::Pack(p,widths,500.f,10.f);
-            assert(full.cards[1].row>full.cards[0].row&&full.cards[1].width==500.f&&full.cards[2].row>full.cards[1].row);
+            D::Masonry full(500.f,10.f);
+            auto first=full.Next(4,300.f,false);full.Commit(first,200.f);
+            auto small=full.Next(0,100.f,false);full.Commit(small,50.f);
+            auto barrier=full.Next(8,100.f,true);assert(barrier.x==0&&barrier.width==500.f&&barrier.y==210.f);
+            full.Commit(barrier,60.f);assert(full.Next(9,100.f,false).y==280.f);
             for(auto id:p.order)p.SetVisible(id,false);
-            assert(D::Pack(p,widths,500.f,10.f).cards.empty());
-            p.SetVisible(8,true);assert(D::Pack(p,widths,500.f,10.f).cards.front().index==8);
+            assert((p.hidden&D::CardMask)==D::CardMask);
+            p.SetVisible(8,true);assert(p.Visible(8)&&!p.Visible(4));
             p=D::Preferences{};assert(p.order==saved&&p.hidden==0&&p.full==0);
         }
         assert(S::TableMinimumWidth({40.f,70.f,20.f},4.f)==154.f);

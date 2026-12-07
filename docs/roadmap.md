@@ -82,4 +82,4 @@ The eight-owner Storage Rev 1 baseline is production-seed qualified. D3 live Nex
 ### Approved — Statistics smart-card dashboard
 
 - [x] Statistics-only responsive eleven-card dashboard, reusable layout/measurement infrastructure, persisted order/visibility/disclosure/width and independent account cards. Runtime implemented, 46/46 regression tests and Windows #1395 passed, DLL independently verified and delivered; see [development status](development-status.md#statistics-smart-card-dashboard).
-- [ ] Statistics dashboard live Nexus acceptance; use the [live acceptance checklist](live-acceptance.md#statistics-smart-card-dashboard).
+- [ ] Owner rejected #1395 drag interaction and rigid row layout. Approved Statistics-only masonry stacking, visible drag grips and card-sized insertion targets; corrective implementation and exact-commit DLL verification pending. Live Nexus acceptance remains open; use the [live acceptance checklist](live-acceptance.md#statistics-smart-card-dashboard).

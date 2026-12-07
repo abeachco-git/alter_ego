@@ -49,7 +49,6 @@ struct Prepared {
     UI::MeasurementCache<std::array<float,2>> overviewWidths;
     std::array<UI::MeasurementCache<std::array<float,3>>,3> barWidths;
     UI::MeasurementCache<DashboardMeasurements> dashboardWidths;
-    StatisticsDashboard::LayoutCache dashboardLayout;
     int professionColumn=-1,craftColumn=-1;
     bool professionAscending=false,craftAscending=false;
 };

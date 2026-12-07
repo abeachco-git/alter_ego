@@ -1046,12 +1046,12 @@ int case_selector_context(int, char**) {
             ImGui::NewFrame();
             ImGui::SetNextWindowPos(ImVec2(40,40));ImGui::SetNextWindowSize(ImVec2(w,500));
             ImGui::Begin("Statistics card regression",nullptr,ImGuiWindowFlags_NoSavedSettings);
-            if(dismiss)ImGui::ClosePopupToLevel(0,true);
+            if(dismiss&&!GImGui->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
+            ImGui::BeginChild("##statistics_page",ImVec2(0,440),false);
             auto next=prefs;std::optional<D::View::Drop> drop;
             D::View::LayoutMenu(prefs,next);
-            const auto layout=D::Pack(prefs,minimums,std::floor(ImGui::GetContentRegionAvail().x),D::View::Gap());
-            D::View::RenderRows(layout,[&](uint32_t id,bool multi){
-                bounds[id]=D::View::Header(id,prefs,next,drop,multi);
+            D::View::RenderMasonry(prefs,minimums,drop,[&](uint32_t id){
+                bounds[id]=D::View::Header(id,prefs,next);
                 stable[id]=ImGui::GetID("same-table");
                 if(id==0)context=ImGui::IsPopupOpen("##stat_card_actions");
                 if(prefs.Expanded(id)){
@@ -1059,20 +1059,22 @@ int case_selector_context(int, char**) {
                         ImGui::TableSetupColumn("Metric");ImGui::TableSetupColumn("Value");
                         ImGui::TableHeadersRow();
                         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::TextUnformatted("Fixture");
-                        ImGui::TableSetColumnIndex(1);ImGui::Dummy(ImVec2(20.f,id==0?36.f:80.f));
+                        ImGui::TableSetColumnIndex(1);ImGui::Dummy(ImVec2(20.f,id==4?150.f:36.f));
                         ImGui::EndTable();
                     }
                 }
             });
             if(drop)next.Move(drop->moved,drop->target,drop->after);
             if(!(next==prefs)){prefs=next;++changes;}
-            ImGui::End();ImGui::Render();
+            ImGui::EndChild();ImGui::End();ImGui::Render();
         };
         const auto center=[](const AlterEgo::CompletionTheme::HeadingTarget& b){return ImVec2((b.min.x+b.max.x)*.5f,(b.min.y+b.max.y)*.5f);};
         cardFrame(outside,false,500);cardFrame(outside,false,500);
-        const auto ids=stable;assert(bounds[0].min.y==bounds[4].min.y&&bounds[1].min.y>bounds[4].max.y+65.f);
+        const auto ids=stable;
+        assert(bounds[0].min.y==bounds[4].min.y&&bounds[1].min.x==bounds[0].min.x);
+        assert(bounds[1].min.y>bounds[0].max.y&&bounds[1].min.y<bounds[4].max.y+150.f);
         cardFrame(outside,false,300);cardFrame(outside,false,300);
-        assert(stable==ids&&bounds[4].min.y>bounds[0].max.y&&changes==0);
+        assert(stable==ids&&bounds[0].min.y>bounds[4].max.y&&changes==0);
         cardFrame(outside,false,500);cardFrame(outside,false,500);
         // Click the independent disclosure chevron, never the draggable title.
         auto toggle=center(bounds[0]);toggle.x=bounds[0].min.x-10.f;
@@ -1086,11 +1088,12 @@ int case_selector_context(int, char**) {
         hit=center(bounds[0]);cardFrame(hit,false,500);cardFrame(hit,true,500);
         cardFrame(ImVec2(hit.x+30,hit.y+30),true,500);cardFrame(outside,true,500);cardFrame(outside,false,500);
         assert(changes==2&&prefs.order==D::DefaultOrder);
-        hit=center(bounds[0]);auto target=center(bounds[4]);target.x=bounds[4].max.x-8.f;
+        hit=center(bounds[0]);auto target=center(bounds[4]);target.x=bounds[4].min.x+4.f;
         cardFrame(hit,false,500);cardFrame(hit,true,500);
-        cardFrame(target,true,500);cardFrame(target,true,500);assert(changes==2);
+        cardFrame(target,true,500);cardFrame(target,true,500);
+        assert(ImGui::GetDragDropPayload()&&ImGui::GetDragDropPayload()->IsDataType("AE_STAT_CARD")&&changes==2);
         cardFrame(target,false,500);cardFrame(outside,false,500);
-        assert(changes==3&&prefs.order[0]==4&&prefs.order[1]==0&&stable==ids);
+        assert(changes==3&&prefs.order[0]==0&&prefs.order[1]==4&&stable==ids);
         ImGui::DestroyContext();
     }
     return 0;
