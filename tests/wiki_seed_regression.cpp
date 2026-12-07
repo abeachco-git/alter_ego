@@ -2,6 +2,9 @@
 #include "../tools/wiki_seed_cli.h"
 #include "../tools/wiki_vendor_partition.h"
 #include "../tools/wiki_seed_retry.h"
+#ifdef AE_SEED_LIVE_HTTP
+#include "../tools/wiki_seed_http.h"
+#endif
 #include "../tools/wiki_seed_remote_checkpoint.h"
 #include "../tools/wiki_seed_collection_journal.h"
 #include "../src/WikiConsumerParser.h"
@@ -256,6 +259,44 @@ int main(int argc,char** argv){
             WikiNextDayDue(86401,86401,172800)&&
             !WikiNextDayDue(86401,259200,172800)&&WikiNextDayDue(86401,259200,259200),
             "UTC next-day due gate preserves longer server deadlines");
+        using WikiSeedHost::WikiAuthTransient;
+        Check(WikiAuthTransient(0,true,false,false,false,false,{})&&
+            WikiAuthTransient(503,false,false,false,false,true,172800)&&
+            WikiAuthTransient(200,false,true,false,false,false,{})&&
+            !WikiAuthTransient(401,false,false,false,false,false,{})&&
+            !WikiAuthTransient(403,false,false,false,false,true,172800)&&
+            !WikiAuthTransient(503,false,false,true,false,true,172800)&&
+            !WikiAuthTransient(503,false,false,false,true,false,{})&&
+            !WikiAuthTransient(503,false,false,false,false,true,{}),
+            "Authentication transient failures retain the cooldown; denial and invalid evidence remain blocked");
+#ifdef AE_SEED_LIVE_HTTP
+        // Exercise the actual authentication response admission with no curl requests.
+        using WikiSeedHost::Response;
+        using WikiSeedHost::PilotHttp;
+        using WikiSeedHost::WikiAuthenticationSuspended;
+        const auto authDisposition=[](Response response,long status,uint64_t delay){
+            try{PilotHttp::AuthJson(response);return 0;}
+            catch(const WikiAuthenticationSuspended& failure){
+                Check(failure.status==status&&failure.retryAfter==delay,"Authentication cooldown lost");return 3;
+            }
+            catch(const std::exception&){return 5;}
+        };
+        Response timeout;timeout.stop=true;timeout.transportTransient=true;
+        Check(authDisposition(timeout,0,0)==3,"Auth timeout suspends rather than blocks");
+        Response outage;outage.status=503;outage.stop=true;outage.retryHeaderPresent=true;outage.retryAfter=172800;
+        outage.body="<html>unavailable</html>";
+        Check(authDisposition(outage,503,172800)==3,"Auth outage retains longer Retry-After");
+        outage.body=R"({"error":{"code":"permissiondenied"}})";
+        Check(authDisposition(outage,503,172800)==5,"Explicit API denial overrides temporary HTTP status");
+        outage.body=R"({"errors":[{"code":"maxlag"},{"code":1}]})";
+        Check(authDisposition(outage,503,172800)==5,"Malformed mixed errors cannot authorize retry");
+        Response maxlag;maxlag.status=200;maxlag.body=R"({"error":{"code":"maxlag"}})";
+        Check(authDisposition(maxlag,200,0)==3,"Temporary API sign-in error suspends");
+        Response bad;bad.status=401;bad.stop=true;
+        Check(authDisposition(bad,401,0)==5,"Invalid credentials remain blocked");
+        Response invalid;invalid.status=200;invalid.body="not JSON";
+        Check(authDisposition(invalid,200,0)==5,"Malformed authentication response remains blocked");
+#endif
         const auto freshPrior=root/"cycle-prior.json";
         {std::ofstream out(freshPrior);out<<"[]";}
         const auto freshJournal=root/"cycle-journal";

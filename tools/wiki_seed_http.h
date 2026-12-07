@@ -22,6 +22,15 @@ struct Response {
     unsigned consecutiveFailures=0;
     bool denied=false,sessionLimit=false,retryable=false;
 };
+// Only sanitized transport disposition crosses the authentication boundary.
+class WikiAuthenticationSuspended : public std::runtime_error {
+public:
+    const long status;
+    const uint64_t retryAfter;
+    WikiAuthenticationSuspended(long status,uint64_t retryAfter):
+        std::runtime_error("Transient Wiki authentication failure; no data requests admitted"),
+        status(status),retryAfter(retryAfter){}
+};
 class PilotHttp {
     PublicSeed::SeedCancellation cancel_;
     CURL* handle_=nullptr;
@@ -136,21 +145,52 @@ private:
             std::cerr<<"Wiki pilot transport: "<<curl_easy_strerror(result)<<"\n";
             out.stop=true;
             out.transportTransient=result==CURLE_OPERATION_TIMEDOUT||result==CURLE_COULDNT_CONNECT||
-                result==CURLE_RECV_ERROR||result==CURLE_SEND_ERROR||result==CURLE_GOT_NOTHING;
+                result==CURLE_RECV_ERROR||result==CURLE_SEND_ERROR||result==CURLE_GOT_NOTHING||
+                (auth&&result==CURLE_COULDNT_RESOLVE_HOST);
             if(!out.transportTransient)out.hardFailure=true;
         }
         out.stop=out.stop||out.status==401||out.status==403||out.status==429||out.status==503||
             (out.status>=300&&out.status<400);
         return out;
     }
+    static void ClassifyApi(const Response& out,bool& temporary,bool& denied,bool& apiError){
+        if(!out.body.empty()&&!out.hardFailure)try{
+            const auto root=Untrusted::Parse(out.body,Untrusted::Wiki);
+            const auto classify=[&](const Untrusted::Json& error){
+                apiError=true;
+                if(!error.is_object()||!error.contains("code")||!error.at("code").is_string()){denied=true;return;}
+                const auto code=error.at("code").get<std::string>();
+                const bool transientCode=code=="ratelimited"||code=="maxlag"||code=="readonly";
+                const bool deniedCode=code=="permissiondenied"||code=="readapidenied"||code=="blocked"||
+                    code=="autoblocked"||code=="assertuserfailed"||code=="assertbotfailed"||
+                    code=="assertnameduserfailed"||code=="badtoken"||code=="notloggedin"||
+                    code=="mustbeloggedin"||code=="accessdenied"||code=="captcha";
+                // Unknown API error codes do not qualify as transient.
+                temporary=temporary||transientCode;
+                denied=denied||deniedCode||!transientCode;
+            };
+            if(root.is_object()&&root.contains("error"))classify(root.at("error"));
+            if(root.is_object()&&root.contains("errors")){
+                const auto& errors=root.at("errors");
+                if(!errors.is_array()||errors.empty()){apiError=true;denied=true;}
+                else for(const auto& error:errors)classify(error);
+            }
+        }catch(const std::exception&){/* individual source adapters validate body */}
+    }
+public:
+    // Pure response admission, also exercised by the offline HTTP regression.
     static Untrusted::Json AuthJson(const Response& response){
+        bool temporary=false,denied=false,apiError=false;
+        ClassifyApi(response,temporary,denied,apiError);
+        if(WikiAuthTransient(response.status,response.transportTransient,temporary,denied,
+                response.hardFailure||(apiError&&!temporary),response.retryHeaderPresent,response.retryAfter))
+            throw WikiAuthenticationSuspended(response.status,response.retryAfter.value_or(0));
         if(response.stop||response.status!=200)throw std::runtime_error("Wiki authentication HTTP or transport rejection");
         auto root=Untrusted::Parse(response.body,Untrusted::Wiki);
         if(!root.is_object()||root.contains("error")||root.contains("errors")||root.contains("warnings"))
             throw std::runtime_error("API rejection");
         return root;
     }
-public:
     void AuthenticateFromEnvironment(bool required=false){
         if(authenticated_||authUsed_)throw std::runtime_error("Wiki authentication already attempted");
         const auto* user=std::getenv("AE_WIKI_BOT_USERNAME");
@@ -174,6 +214,8 @@ public:
                 throw std::runtime_error("Anonymous session");
             authenticated_=true;
             std::cerr<<"Wiki authenticated API session verified; authentication requests "<<authUsed_<<"\n";
+        }catch(const WikiAuthenticationSuspended&){
+            cancel_.Checkpoint();throw;
         }catch(const std::exception&){
             cancel_.Checkpoint();throw std::runtime_error("Wiki bot authentication failed; no data requests admitted");
         }
@@ -187,28 +229,7 @@ public:
             auto out=Request(query);
             if(out.sessionLimit)return out;
             bool temporary=false,denied=false,apiError=false;
-            if(!out.body.empty()&&!out.hardFailure)try{
-                const auto root=Untrusted::Parse(out.body,Untrusted::Wiki);
-                const auto classify=[&](const Untrusted::Json& error){
-                    apiError=true;
-                    if(!error.is_object()){denied=true;return;}
-                    const auto code=error.value("code",std::string{});
-                    const bool transientCode=code=="ratelimited"||code=="maxlag"||code=="readonly";
-                    const bool deniedCode=code=="permissiondenied"||code=="readapidenied"||code=="blocked"||
-                        code=="autoblocked"||code=="assertuserfailed"||code=="assertbotfailed"||
-                        code=="assertnameduserfailed"||code=="badtoken"||code=="notloggedin"||
-                        code=="mustbeloggedin"||code=="accessdenied"||code=="captcha";
-                    // Unknown API error codes do not qualify as transient.
-                    temporary=temporary||transientCode;
-                    denied=denied||deniedCode||!transientCode;
-                };
-                if(root.is_object()&&root.contains("error"))classify(root.at("error"));
-                if(root.is_object()&&root.contains("errors")){
-                    const auto& errors=root.at("errors");
-                    if(!errors.is_array()||errors.empty()){apiError=true;denied=true;}
-                    else for(const auto& error:errors)classify(error);
-                }
-            }catch(const std::exception&){/* individual source adapters validate body */}
+            ClassifyApi(out,temporary,denied,apiError);
             if(!out.stop&&out.status==200&&!apiError)return out;
             out.retryable=WikiTransient(out.status,out.transportTransient,temporary,denied,
                 out.hardFailure||(apiError&&!temporary),out.retryHeaderPresent,out.retryAfter,

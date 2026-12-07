@@ -58,6 +58,12 @@ jobs:
           cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_WIKI_STARTUP_REGRESSION=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/wiki-offline -j 2
           ctest --test-dir build/wiki-offline --output-on-failure
+      - name: Exercise HTTP-enabled host recovery without source requests
+        run: |
+          cmake -S tests -B build/wiki-http-test -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http-test -j 2
+          ctest --test-dir build/wiki-http-test --output-on-failure
+          AE_WIKI_HTTP_TEST_TOOL=build/wiki-http-test/ae_wiki_seed python3 tools/test_wiki_production_cycle.py
       - name: Check incremental checkpoint snapshot and restore code
         run: |
           node --check tools/wiki_checkpoint_action/index.cjs
@@ -876,6 +882,14 @@ jobs:
         if: steps.due.outputs.due == 'true'
         run: |
           python3 tools/wiki_production_cycle.py restore --tool build/wiki-http/ae_wiki_seed --output "$GITHUB_OUTPUT"
+      - name: Commit fresh collection boundary before any new source request
+        if: steps.restore.outputs.restart == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Wiki-Cycle-${{ steps.due.outputs.generation }}-state-${{ github.run_id }}-${{ github.run_attempt }}-restart
+          path: build/wiki-cycle-state/
+          retention-days: 90
+          if-no-files-found: error
       - uses: actions/checkout@v7.0.1
         if: steps.restore.outputs.phase == 'collect'
         with:
@@ -977,9 +991,15 @@ jobs:
             Partial qualified source coverage, not authoritative absence or personal eligibility.
             See LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights.
         run: bash tools/publish_seed_release.sh wiki-reference-v1 wiki reference
-      - name: Report blocked or retained state
-        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'blocked' || steps.disposition.outputs.phase == 'unchanged' || steps.restore.outputs.phase == 'unchanged' || steps.disposition.outputs.phase == 'unavailable' || steps.restore.outputs.phase == 'unavailable'
-        run: echo "::warning::Wiki cycle retained its last verified release; no automatic source retry of terminal or unchanged evidence."
+      - name: Report blocked state
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'blocked'
+        run: echo "::warning::Wiki cycle requires operator review; existing release and journal retained."
+      - name: Report journal capacity exhaustion
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'capacity-blocked'
+        run: echo "::error::Wiki acquisition journal capacity exhausted; retain release and journal. Operator must resolve the journal resource bound before resuming."
+      - name: Report retained disposition
+        if: steps.disposition.outputs.phase == 'unchanged' || steps.restore.outputs.phase == 'unchanged' || steps.disposition.outputs.phase == 'unavailable' || steps.restore.outputs.phase == 'unavailable'
+        run: echo "::notice::Wiki cycle retained its verified release; next collection is independently scheduled 30 days after disposition."
       - uses: actions/upload-artifact@v7.0.2
         if: always() && steps.due.outputs.due == 'true'
         continue-on-error: true

@@ -22,6 +22,13 @@ inline bool WikiTransient(long status,bool transportTransient,bool apiTemporary,
     return transportTransient||apiTemporary||status==429||status==502||status==503||
         status==504||established403||(status==403&&retryAfter&&*retryAfter);
 }
+// Authentication has no established session. Never treat an HTTP 403 as
+// retryable at sign-in, even with a Retry-After; explicit denials remain blocked.
+inline bool WikiAuthTransient(long status,bool transportTransient,bool apiTemporary,
+        bool denied,bool hardFailure,bool retryHeaderPresent,std::optional<uint64_t> retryAfter){
+    return status!=403&&WikiTransient(status,transportTransient,apiTemporary,denied,
+        hardFailure,retryHeaderPresent,retryAfter,false);
+}
 // The next scheduled session is a new bounded retry sequence, but never
 // shortens a recorded Retry-After or retries permanent access denials.
 inline bool WikiNextDayDue(int64_t observed,int64_t notBefore,int64_t now){

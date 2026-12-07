@@ -1673,13 +1673,18 @@ void RestoreCollection(CollectionTraversal& traversal,const CollectionJournal& j
         const SeedCancellation& cancel){
     for(const auto& record:journal.Records()){
         cancel.Checkpoint();
-        if(record.at("scope")=="wiki-collection-stop"||record.at("scope")=="wiki-collection-auth-blocked"){
+        if(record.at("scope")=="wiki-collection-stop"||record.at("scope")=="wiki-collection-auth-blocked"||
+                record.at("scope")=="wiki-collection-auth-retry"){
             const bool auth=record.at("scope")=="wiki-collection-auth-blocked";
+            const bool authRetry=record.at("scope")=="wiki-collection-auth-retry";
             const auto observed=WikiConsumers::Positive(record.at("observed_at"));
             RequireSeed(observed>0&&observed<=WikiSeed::Now()+300&&record.at("not_before").is_number_integer()&&
                 record.at("not_before").get<int64_t>()>=observed&&
                 (auth?(record.at("reason")=="authentication_failure"&&record.at("retryable")==false):
-                    record.at("reason")=="transport_or_http"),"Invalid collection stop record");
+                    authRetry?(record.at("reason")=="authentication_transient"&&record.at("retryable")==true&&
+                        record.at("http_status").is_number_integer()&&record.at("http_status")!=401&&
+                        record.at("http_status")!=403):record.at("reason")=="transport_or_http"),
+                "Invalid collection stop record");
             const auto fields=traversal.Next().Fields();
             for(const auto& field:fields.items())
                 RequireSeed(record.at(field.key())==field.value(),"Suspension cursor mismatch");
@@ -1707,6 +1712,7 @@ void AssembleCollection(const fs::path& prior,const fs::path& path,const fs::pat
         WriteCollectionFile(stage/"observations.json",bytes);
         WriteCollectionFile(stage/"observations.json.sha256",Digest(bytes)+"  observations.json\n");
         auto report=traversal.Metrics();report["last_stop"]=lastStop;
+        if(cycle)report["journal_capacity_exhausted"]=!traversal.Done()&&!journal.CanAppend(CollectionRecordBytes);
         WriteCollectionFile(stage/"capture.json",report.dump(2));
         std::cout<<report.dump()<<"\n";
         return true;
@@ -1723,6 +1729,12 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     RestoreCollection(traversal,journal,records,lastStop,cancel);
     CollectionRemoteCheckpoint remote(journal.Records().size(),traversal.accepted,cancel);
     const auto checkpoint=[&](bool force=false){remote.Save(journal.Records().size(),traversal.accepted,force);};
+    const auto capacityBlocked=[&](){
+        checkpoint(true);
+        std::cerr<<"Wiki acquisition journal capacity exhausted; operator must resolve the journal resource bound before resumption\n";
+        return 5;
+    };
+    if(cycle&&!traversal.Done()&&!journal.CanAppend(CollectionRecordBytes))return capacityBlocked();
     // A later invocation is an explicit operator resumption, not an automatic
     // retry. No resumption before a server-provided deadline.
     if(!lastStop.is_null()){
@@ -1794,6 +1806,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
             priorFailures=failures;
         }
     }
+    if(cycle&&!traversal.Done()&&!journal.CanAppend(CollectionRecordBytes))return capacityBlocked();
     if(cycle&&!traversal.HasNext()&&!traversal.Done()){
         int64_t last=0;
         for(const auto& entry:traversal.deferralHistory)last=std::max(last,entry.at("deferred_at").get<int64_t>());
@@ -1804,10 +1817,28 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
         journal.Append(std::move(record),cancel);
         checkpoint(true);
     }
+    if(cycle&&!traversal.Done()&&!journal.CanAppend(CollectionRecordBytes))return capacityBlocked();
     if(!traversal.HasNext())return traversal.Done()?0:3;
     PilotHttp http(cancel,CollectionRequestBudget,true);
     http.SetCheckpoint([&](unsigned failure){checkpoint(failure==2);});
     try{http.AuthenticateFromEnvironment(true);}
+    catch(const WikiAuthenticationSuspended& failure){
+        cancel.Checkpoint();
+        if(!cycle)throw;
+        auto stop=traversal.Next().Fields();
+        const auto now=WikiSeed::Now();
+        const auto max=static_cast<uint64_t>(std::numeric_limits<int64_t>::max()-now);
+        stop["scope"]="wiki-collection-auth-retry";
+        stop["observed_at"]=now;
+        stop["not_before"]=now+static_cast<int64_t>(std::min(failure.retryAfter,max));
+        stop["http_status"]=failure.status;
+        stop["reason"]="authentication_transient";stop["retryable"]=true;
+        journal.Append(std::move(stop),cancel);
+        checkpoint(true);
+        if(!journal.CanAppend(CollectionRecordBytes))return capacityBlocked();
+        std::cerr<<"Wiki cycle authentication temporarily unavailable; resume next UTC day after server cooldown\n";
+        return 3;
+    }
     catch(const std::exception&){
         cancel.Checkpoint();
         if(cycle){
@@ -1826,7 +1857,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     while(traversal.HasNext()&&http.BudgetRemaining()){
         cancel.Checkpoint();
         // Keep room for any bounded individual record before issuing a request.
-        if(!journal.CanAppend(CollectionRecordBytes))break;
+        if(!journal.CanAppend(CollectionRecordBytes)){if(cycle)return capacityBlocked();break;}
         const auto task=traversal.Next();
         auto response=http(task.WireQuery());
         if(response.sessionLimit)break;
@@ -1853,6 +1884,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
                 continue;
             }
             std::cerr<<"Wiki collection suspended at "<<task.Key()<<" offset "<<task.offset<<"\n";
+            if(cycle&&!journal.CanAppend(CollectionRecordBytes))return capacityBlocked();
             return cycle&&!response.retryable?5:3;
         }
         Json record=task.Fields();
@@ -1882,6 +1914,7 @@ int CaptureCollection(const fs::path& prior,const fs::path& path,bool resume,con
     checkpoint(true);
     const auto report=traversal.Metrics();
     std::cout<<report.dump()<<"\n";
+    if(cycle&&!traversal.Done()&&!journal.CanAppend(CollectionRecordBytes))return capacityBlocked();
     return traversal.Done()?0:3;
 }
 

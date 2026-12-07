@@ -13,6 +13,10 @@ if(AE_SEED_LIVE_HTTP)
 endif()
 add_executable(ae_wiki_seed_regression wiki_seed_regression.cpp)
 target_link_libraries(ae_wiki_seed_regression PRIVATE ae_wiki_seed_commands)
+if(AE_SEED_LIVE_HTTP)
+    target_link_libraries(ae_wiki_seed_regression PRIVATE PkgConfig::AE_SEED_CURL)
+    target_compile_definitions(ae_wiki_seed_regression PRIVATE AE_SEED_LIVE_HTTP)
+endif()
 add_test(NAME persistence.wiki_seed COMMAND ae_wiki_seed_regression)
 
 

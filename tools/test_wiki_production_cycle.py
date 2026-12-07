@@ -1,5 +1,8 @@
 import hashlib
 import json
+import os
+import subprocess
+import time
 from pathlib import Path
 import shutil
 import tempfile
@@ -7,7 +10,8 @@ import unittest
 from zipfile import ZipFile
 
 from wiki_production_cycle import (HEADER, INTERVAL, publication, restore, snapshot,
-                                   validate_snapshot, phase_after_capture, extract_checked)
+                                   validate_snapshot, phase_after_capture, extract_checked,
+                                   next_collection_clock, collection_due, prepare_restart)
 
 
 def sha(data):
@@ -42,8 +46,114 @@ class CycleTest(unittest.TestCase):
         self.assertEqual(phase_after_capture({'last_stop': {'retryable': True}, 'plan_traversed': False}, 3), 'collect')
         self.assertEqual(phase_after_capture({'last_stop': {'retryable': False}, 'plan_traversed': False}), 'blocked')
         self.assertEqual(phase_after_capture({'last_stop': None, 'plan_traversed': False}, 5), 'blocked')
+        self.assertEqual(phase_after_capture({'last_stop': None, 'plan_traversed': False, 'journal_capacity_exhausted': True}, 5), 'capacity-blocked')
         with self.assertRaises(ValueError):
             phase_after_capture({'last_stop': None, 'plan_traversed': False}, 1)
+
+    def test_retained_disposition_restarts_at_next_interval_and_survives_runner_loss(self):
+        # Simulate multiple 30-day intervals against the same published generation.
+        for phase in ('unchanged', 'unavailable'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                generation, baseline = '123-1', 'a'*64
+                def fetch(artifact, target):
+                    shutil.copytree(artifact['path'], target)
+                clock = 1000000 + INTERVAL
+                entries = []
+                for number in range(1, 4):
+                    journal = root / f'journal-{number}'
+                    assembled = root / f'assembled-{number}'
+                    assembled.mkdir()
+                    (assembled/'observations.json').write_bytes(b'[]')
+                    make_journal(journal, [f'cycle-{number}'.encode()])
+                    terminal = root / f'terminal-{number}'
+                    next_at = next_collection_clock(phase, None, clock)
+                    snapshot(phase, generation, baseline, journal, assembled, terminal,
+                             next_collection_at=next_at)
+                    meta = validate_snapshot(terminal, generation, baseline)
+                    self.assertFalse(collection_due(meta, next_at-1))
+                    self.assertTrue(collection_due(meta, next_at))
+                    self.assertTrue(collection_due(meta, next_at+2*INTERVAL))
+                    self.assertEqual(next_collection_clock(phase, meta, clock+86400), next_at)
+                    entries.append(((number*2-1,1),'state',phase,{'path':terminal}))
+                    restart = root / f'restart-{number}'
+                    prepare_restart(generation, baseline, journal, assembled, restart)
+                    self.assertEqual(validate_snapshot(restart,generation,baseline)['records'],0)
+                    self.assertEqual(list((journal/'pages').iterdir()),[])
+                    entries.append(((number*2,1),'state','restart',{'path':restart}))
+                    scratch = root / f'scratch-{number}'
+                    scratch.mkdir()
+                    output = root / f'recovered-{number}'
+                    recovered = restore(entries,generation,baseline,output,root/f'candidate-{number}',scratch,fetch)
+                    self.assertEqual(recovered['phase'],'restart')
+                    self.assertEqual(list((output/'pages').iterdir()),[])
+                    # First range uploaded in the SAME runner as restart, then loss.
+                    chunk=root/f'chunk-{number}'
+                    make_journal(chunk,[f'new-{number}'.encode()])
+                    manifest={'format':1,'run':f'{400+number}-1','base':generation,'start':0,'end':1,
+                              'previous':None,'header_sha256':sha(HEADER),'records':[sha(f'new-{number}'.encode())]}
+                    raw=json.dumps(manifest).encode()
+                    (chunk/'checkpoint.json').write_bytes(raw)
+                    (chunk/'checkpoint.sha256').write_text(sha(raw))
+                    entries.append(((number*2,1),'range',(0,1),{'path':chunk,
+                        'name':f'Wiki-Cycle-{generation}-range-{400+number}-1-00000000-00000001'}))
+                    scratch2=root/f'scratch-lost-{number}'
+                    scratch2.mkdir()
+                    output2=root/f'recovered-lost-{number}'
+                    self.assertIsNone(restore(entries,generation,baseline,output2,root/f'candidate-lost-{number}',scratch2,fetch))
+                    self.assertEqual((output2/'pages/00000000/record.json').read_bytes(),f'new-{number}'.encode())
+                    clock=next_at
+
+    @unittest.skipUnless(os.environ.get('AE_WIKI_HTTP_TEST_TOOL'), 'HTTP host fixture not selected')
+    def test_native_auth_stop_and_full_journal_are_durable_without_network(self):
+        tool = Path(os.environ['AE_WIKI_HTTP_TEST_TOOL']).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            prior=root/'prior.json'
+            prior.write_bytes(b'[]')
+            journal=root/'journal'
+            # Empty credentials intentionally reject before the first HTTP request.
+            env={**os.environ,'AE_WIKI_BOT_USERNAME':'','AE_WIKI_BOT_PASSWORD':''}
+            env.pop('AE_WIKI_CHECKPOINT_DIR',None)
+            def resume(command='--resume-wiki-cycle'):
+                return subprocess.run([tool,command,prior,journal],env=env,
+                                      capture_output=True,text=True,timeout=30)
+            self.assertEqual(resume('--capture-wiki-cycle').returncode,5)
+            def assemble(name):
+                dest=root/name
+                subprocess.run([tool,'--assemble-wiki-cycle',prior,journal,dest],check=True,
+                               capture_output=True,timeout=30)
+                return json.loads((dest/'capture.json').read_text())
+            blocked=assemble('blocked')
+            stop=blocked['last_stop']
+            self.assertEqual(stop['scope'],'wiki-collection-auth-blocked')
+            self.assertEqual(phase_after_capture(blocked,5),'blocked')
+            self.assertEqual(resume().returncode,5)
+            # Same exact cursor, simulated authentication timeout with a long server deadline.
+            stop.update(scope='wiki-collection-auth-retry',reason='authentication_transient',
+                        retryable=True,http_status=503,not_before=int(time.time())+172800)
+            raw=json.dumps(stop).encode()
+            page=journal/'pages/00000001'
+            (page/'record.json').write_bytes(raw)
+            (page/'record.sha256').write_text(sha(raw))
+            restored=assemble('transient')
+            self.assertEqual(restored['last_stop'],stop)
+            self.assertEqual(phase_after_capture(restored,3),'collect')
+            self.assertEqual(resume().returncode,3)
+            self.assertEqual(len(list((journal/'pages').iterdir())),2)
+            # Fill the actual native record limit; no further request or append is possible.
+            for n in range(2,4096):
+                page=journal/'pages'/f'{n:08d}'
+                page.mkdir()
+                (page/'record.json').write_bytes(raw)
+                (page/'record.sha256').write_text(sha(raw))
+            full=assemble('full')
+            self.assertTrue(full['journal_capacity_exhausted'])
+            self.assertEqual(phase_after_capture(full,5),'capacity-blocked')
+            result=resume()
+            self.assertEqual(result.returncode,5)
+            self.assertIn('journal capacity exhausted',result.stderr)
+            self.assertEqual(len(list((journal/'pages').iterdir())),4096)
 
     def test_cumulative_state_and_runner_loss_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:

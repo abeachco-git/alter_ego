@@ -28,7 +28,8 @@ INTERVAL = 30 * 86400
 MAX_STATE = 768 * 1024 * 1024
 MAX_ARTIFACT = 768 * 1024 * 1024
 MAX_FILES = 3 * 4096 + 128
-PHASES = ('collect', 'blocked', 'collected', 'unavailable', 'unchanged', 'candidate')
+PHASES = ('restart', 'collect', 'blocked', 'capacity-blocked', 'collected', 'unavailable', 'unchanged', 'candidate')
+TERMINAL_RECOLLECT = ('unavailable', 'unchanged')
 HEADER = json.dumps({'format': 1, 'prior_sha256': hashlib.sha256(b'[]').hexdigest()},
                     sort_keys=True, separators=(',', ':')).encode()
 WIKI = 'wiki-reference-v1'
@@ -209,6 +210,12 @@ def validate_snapshot(root, generation, baseline):
             type(meta.get('records')) is int and meta['records'] == records(root / 'journal') and
             re.fullmatch(r'[a-f0-9]{64}', meta.get('observations_sha256') or ''),
             'Checkpoint snapshot is not bound to this committed baseline')
+    if meta['phase'] in TERMINAL_RECOLLECT:
+        require(type(meta.get('next_collection_at')) is int and meta['next_collection_at'] > INTERVAL,
+                'Terminal checkpoint lacks a valid next collection clock')
+    if meta['phase'] == 'restart':
+        require(meta['records'] == 0 and meta['observations_sha256'] == hashlib.sha256(b'[]').hexdigest(),
+                'Restart checkpoint is not an empty fresh collection')
     if meta['phase'] == 'candidate':
         require(meta.get('archive_sha256') == digest(root / 'candidate' / 'wiki-reference.zip', 64 * 1024 * 1024) and
                 meta.get('manifest_sha256') == digest(root / 'candidate' / 'manifest.json', 32 * 1024 * 1024),
@@ -272,10 +279,13 @@ def restore(entries, generation, baseline, journal, candidate, scratch, fetch=do
         if phase == 'candidate':
             shutil.copytree(root / 'candidate', candidate)
         anchor = order
-        require(not any(e[0] == anchor and e[2][1] > meta['records'] for e in ranges),
-                'Snapshot omits a confirmed checkpoint range')
-    later = sorted((e for e in ranges if e[0] > anchor), key=lambda e: (e[0], e[2]))
-    require(not later or meta is None or meta['phase'] == 'collect',
+        if phase != 'restart':
+            require(not any(e[0] == anchor and e[2][1] > meta['records'] for e in ranges),
+                    'Snapshot omits a confirmed checkpoint range')
+    later = sorted((e for e in ranges if e[0] > anchor or
+                    (meta is not None and meta['phase'] == 'restart' and e[0] == anchor)),
+                   key=lambda e: (e[0], e[2]))
+    require(not later or meta is None or meta['phase'] in ('collect', 'restart'),
             'Source acquisition after a terminal or completed phase')
     if not later:
         return meta
@@ -302,7 +312,7 @@ def restore(entries, generation, baseline, journal, candidate, scratch, fetch=do
     return None  # later confirmed ranges supersede the old phase digest
 
 
-def snapshot(phase, generation, baseline, journal, collected, output, candidate=None):
+def snapshot(phase, generation, baseline, journal, collected, output, candidate=None, next_collection_at=None):
     require(phase in PHASES and not output.exists(), 'Invalid snapshot output')
     output.mkdir()
     meta = {'format': 1, 'generation': generation, 'baseline_sha256': baseline,
@@ -317,8 +327,36 @@ def snapshot(phase, generation, baseline, journal, collected, output, candidate=
             shutil.copyfile(candidate / name, target / name)
         meta.update(archive_sha256=digest(target / 'wiki-reference.zip'),
                     manifest_sha256=digest(target / 'manifest.json'))
+    if phase in TERMINAL_RECOLLECT:
+        require(type(next_collection_at) is int and next_collection_at > INTERVAL,
+                'Missing next collection clock')
+        meta['next_collection_at'] = next_collection_at
     atomic_json(output / 'phase.json', meta)
     validate_snapshot(output, generation, baseline)
+
+
+def next_collection_clock(phase, previous, now):
+    """Retained dispositions do not advance publication or postpone recollection."""
+    require(phase in TERMINAL_RECOLLECT, 'Not a retained disposition')
+    if previous is not None and previous['phase'] == phase:
+        return previous['next_collection_at']
+    return now + INTERVAL
+
+
+def collection_due(meta, now):
+    return meta is not None and meta['phase'] in TERMINAL_RECOLLECT and now >= meta['next_collection_at']
+
+
+def prepare_restart(generation, baseline, journal, collected, state):
+    # This empty restart snapshot must be uploaded before any new request.
+    # It fences old ranges even if the runner dies after its first new range.
+    shutil.rmtree(journal)
+    shutil.rmtree(collected)
+    (journal / 'pages').mkdir(parents=True)
+    (journal / 'header.json').write_bytes(HEADER)
+    collected.mkdir()
+    (collected / 'observations.json').write_bytes(b'[]')
+    snapshot('restart', generation, baseline, journal, collected, state)
 
 
 def native_assemble(tool, prior, journal, output):
@@ -328,6 +366,9 @@ def native_assemble(tool, prior, journal, output):
 
 def phase_after_capture(capture, exit_code=None):
     stop = capture.get('last_stop')
+    if capture.get('journal_capacity_exhausted'):
+        require(exit_code in (None, 3, 5), 'Unexpected journal capacity exit')
+        return 'capacity-blocked'
     if exit_code == 5 or (stop and not stop.get('retryable', False)):
         return 'blocked'
     if capture.get('plan_traversed'):
@@ -391,7 +432,17 @@ def main():
                         'Recovered observation stream differs from snapshot')
                 if meta['phase'] in ('collected', 'candidate', 'unchanged', 'unavailable'):
                     require(phase == 'collected', 'Completed state has an incomplete journal')
-                phase = meta['phase']
+                if meta['phase'] == 'restart':
+                    require(phase == 'collect', 'Restart journal is not fresh')
+                elif phase == 'capacity-blocked' and meta['phase'] in ('collect', 'blocked', 'capacity-blocked'):
+                    pass  # a full retained journal must not be retried
+                else:
+                    phase = meta['phase']
+                if collection_due(meta, int(time.time())):
+                    prepare_restart(generation, baseline, journal, collected, state)
+                    output_values(args.output, phase='collect', generation=generation, restart='true')
+                    return
+                atomic_json(build / 'wiki-restored-phase.json', meta)
         output_values(args.output, phase=phase, generation=generation)
         return
     baseline = read_json(baseline_dir / 'manifest.json', 32 * 1024 * 1024)['sha256']
@@ -400,6 +451,8 @@ def main():
         if collected.exists():
             shutil.rmtree(collected)
         phase = phase_after_capture(native_assemble(args.tool, prior, journal, collected), exit_code)
+        if state.exists():
+            shutil.rmtree(state)  # uploaded restart anchor remains immutable remotely
         snapshot(phase, generation, baseline, journal, collected, state)
         output_values(args.output, phase=phase)
     else:
@@ -408,8 +461,11 @@ def main():
         require(phase in PHASES and collected.is_dir(), 'Missing retained collection')
         if state.exists():
             shutil.rmtree(state)
+        previous_path = build / 'wiki-restored-phase.json'
+        previous = read_json(previous_path, 4096) if previous_path.exists() else None
+        clock = next_collection_clock(phase, previous, int(time.time())) if phase in TERMINAL_RECOLLECT else None
         snapshot(phase, generation, baseline, journal, collected, state,
-                 candidate if phase == 'candidate' else None)
+                 candidate if phase == 'candidate' else None, next_collection_at=clock)
 
 
 if __name__ == '__main__':
