@@ -20,6 +20,8 @@ You can link multiple Guild Wars 2 accounts and use the same saved loadouts acro
 4. Open Alter Ego's addon options in Nexus, enter your API key and link your account. You can link additional accounts here as well.
 5. Open Alter Ego using its Nexus quick-access icon. Select a character in **Characters** to view its equipment and build. Use **Refresh** if you need to request updated data.
 
+**First startup:** The Alter Ego quick-access icon may take a minute or longer to appear while the addon downloads and initializes its databases. This is normal on a new installation; the game should remain responsive during initialization.
+
 Automatic API refresh is enabled by default after a usable account key is linked. The first retrieval can take time; the addon caches retrieved information so it can be browsed while newer data is being requested.
 
 <details>
