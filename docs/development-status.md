@@ -29,7 +29,7 @@ These are pinned verified generations, not assurances that future scheduled publ
 
 ### Statistics mosaic grid Package A
 
-Native C++17 geometry-only candidate; exact upstream source/license fingerprints retained. Focused GCC and sanitizer tests pass with 4,000 mixed operations and 10,000 narrow-layout edit/reopen sequences. Existing Statistics UI untouched. Independent executed upstream reference, complete exact-commit CI and DLL delivery gates remain open; see [grid contract and host measurements](dashboard-grid.md). No Package B activation or completion claimed.
+Lead accepts [Package A #1411](https://github.com/abeachco-git/alter_ego/actions/runs/47852478276) at `62e579cbd79b77c1bc5bb9527a76ea70ed3ce7df`: 47/47 native tests, 14/14 reference checks, seed/dependency gates and independently verified DLL. A1 candidate corrects restored policy compaction, cross-column bridge propagation and transactional resize shrink. Exact corrected native/test blobs pass focused GCC and ASan/UBSan, original 4,000 mixed and 10,000 narrow edit sequences plus 4,000 dynamic reopen/round trips. Three added upstream checks pending execution with exact CI and independent corrected DLL verification. See [grid contract and before/after evidence](dashboard-grid.md). Existing Statistics UI untouched; no Package B activation or completion claimed.
 
 ### Startup efficiency Package A
 

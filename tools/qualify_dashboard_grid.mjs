@@ -71,4 +71,15 @@ expect('resize cascade',[1,2,3].map(id=>rect(n(e,id))),[[0,0,3,2],[2,2,2,2],[2,4
 e=create(12,[[0,0,1,12,1,true]]);
 e.addNode({id:'1',x:1,y:0,w:2,h:3});
 expect('insert around locked',[rect(n(e,0)),rect(n(e,1))],[[0,1,12,1],[1,2,2,3]]);
+// Shrink with top gravity, with no unrelated intentional gaps in the
+// comparable fixture. Native local reclaim deliberately preserves such gaps.
+e=create(4,[[1,0,0,2,4],[2,0,4,4,2],[3,2,6,2,2]]);
+assert(e.moveNode(n(e,1),{h:1,pack:true}));
+expect('height shrink bridge',[1,2,3].map(id=>rect(n(e,id))),[[0,0,2,1],[0,1,4,2],[2,3,2,2]]);
+e=create(4,[[1,0,0,4,4],[2,0,4,2,2],[3,2,4,2,2]]);
+assert(e.moveNode(n(e,1),{w:2,pack:true}));
+expect('width shrink vacated columns',[1,2,3].map(id=>rect(n(e,id))),[[0,0,2,4],[0,4,2,2],[2,0,2,2]]);
+e=create(4,[[1,0,0,2,4],[2,0,4,2,2,true],[3,0,6,2,2]]);
+assert(e.moveNode(n(e,1),{h:1,pack:true}));
+expect('shrink before locked barrier',[1,2,3].map(id=>rect(n(e,id))),[[0,0,2,1],[0,4,2,2],[0,6,2,2]]);
 console.log('Upstream reference checks: '+checks+' passed; native equivalents in presentation.dashboard_grid.');

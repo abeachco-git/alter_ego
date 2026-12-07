@@ -65,25 +65,37 @@ inline std::optional<Rect> FindEmpty(const Layout& l,Rect r,int cols){
 }
 class Core {
 public:
-    struct Cache {int columns;Layout preferred;};
+    struct Cache {int columns;Layout preferred;std::optional<Layout> footprint=std::nullopt;};
 private:
     struct Drag {Id id;Operation operation;std::optional<Rect> last;std::optional<Layout> preview;};
     int columns_=1;
     std::vector<Widget> widgets_;
     std::vector<Cache> caches_; // deliberate preferences only, one per edited width
     Layout layout_;
+    bool temporaryPack_=false; // explicit Compact/remove is not a persisted preference
     std::optional<Drag> drag_;
     const Widget& Get(Id id)const{return *std::find_if(widgets_.begin(),widgets_.end(),[&](const auto& w){return w.id==id;});}
     static bool Before(const Placement& a,const Placement& b){return std::tie(a.rect.y,a.rect.x,a.id)<std::tie(b.rect.y,b.rect.x,b.id);}
     static Placement& At(Layout& l,Id id){return *std::find_if(l.begin(),l.end(),[&](const auto& p){return p.id==id;});}
     bool Fixed(Id id)const{const auto& p=Get(id).policy;return p.locked||p.noMove;}
-    // _packNodes top gravity: stop at first blocking rectangle, equivalent
-    // to cell-by-cell upward moves. No lateral reorder or leapfrogging.
-    void Pack(Layout& l,std::optional<Rect> affected=std::nullopt,std::optional<Id> skip=std::nullopt)const{
+    // Global top gravity is explicit. Local reclaim compares supporting
+    // rectangles before and after a vacancy; keep the original gap above
+    // the highest support, and propagate through each moved bridge.
+    void Pack(Layout& l,const Layout* before=nullptr,std::optional<Id> skip=std::nullopt)const{
         std::vector<Placement> order=l;std::sort(order.begin(),order.end(),Before);
-        for(const auto& p:order){auto& r=At(l,p.id).rect;if((skip&&p.id==*skip)||Fixed(p.id)|| (affected&&(!SharesColumns(r,*affected)||r.y<affected->y)))continue;
-            int y=0;for(const auto& q:l)if(q.id!=p.id&&SharesColumns(r,q.rect)&&q.rect.y+q.rect.h<=r.y)y=std::max(y,q.rect.y+q.rect.h);
-            r.y=y;
+        for(const auto& p:order){auto& r=At(l,p.id).rect;if((skip&&p.id==*skip)||Fixed(p.id))continue;
+            int floor=0;for(const auto& q:l)if(q.id!=p.id&&SharesColumns(r,q.rect)&&q.rect.y+q.rect.h<=r.y)floor=std::max(floor,q.rect.y+q.rect.h);
+            if(!before){r.y=floor;continue;}
+            const auto* old=Find(*before,p.id);if(!old)continue;
+            int oldFloor=0;bool released=false;
+            for(const auto& q:*before){if(q.id==p.id||!SharesColumns(old->rect,q.rect)||q.rect.y+q.rect.h>old->rect.y)continue;
+                const int bottom=q.rect.y+q.rect.h;
+                if(bottom<oldFloor)continue;
+                if(bottom>oldFloor){oldFloor=bottom;released=false;}
+                const auto* now=Find(l,q.id);
+                released|=!now||!SharesColumns(r,now->rect)||now->rect.y+now->rect.h<bottom;
+            }
+            if(released&&floor<oldFloor)r.y=std::min(r.y,floor+old->rect.y-oldFloor);
         }
     }
     // _fixCollisions: descending grid order, push intersecting neighbors below
@@ -135,15 +147,21 @@ private:
         if(!best)for(const auto& c:caches_)if(!best||c.columns>best->columns)best=&c;
         return *best;
     }
-    Layout Anchors(int cols)const{
-        const auto& source=Source(cols);Layout result=source.preferred;
+    static Layout Project(Layout result,int from,int cols){
         std::sort(result.begin(),result.end(),Before);
-        if(cols!=source.columns)for(auto& p:result){auto& r=p.rect;r.x=(r.x*cols+source.columns/2)/source.columns;r.w=std::max(1,(r.w*cols+source.columns/2)/source.columns);}
-        // Keep preferred width/height independent of dynamic content policy.
+        if(cols!=from)for(auto& p:result){auto& r=p.rect;r.x=(r.x*cols+from/2)/from;r.w=std::max(1,(r.w*cols+from/2)/from);}
         for(auto& p:result){auto& r=p.rect;r.w=std::clamp(r.w,1,cols);r.h=std::clamp(r.h,1,MaxRows);r.x=std::clamp(r.x,0,cols-1);r.y=std::clamp(r.y,0,MaxRows-1);}
         return result;
     }
-    bool Resolve(Layout anchors,Layout& out,bool autoPlacement=false,bool responsive=false)const{
+    Layout Anchors(int cols)const{const auto& source=Source(cols);return Project(source.preferred,source.columns,cols);}
+    std::optional<Layout> Footprint(int cols)const{
+        const auto& source=Source(cols);if(!source.footprint)return std::nullopt;
+        auto result=Project(*source.footprint,source.columns,cols);
+        for(auto& p:result)p.rect=Normalize(p.rect,Policy{},cols);
+        return result;
+    }
+    Rect Nominal(Rect r,Id id)const{Policy base;base.full=Get(id).policy.full;return Normalize(r,base,columns_);}
+    bool Resolve(Layout anchors,Layout& out,bool autoPlacement=false,bool responsive=false,const Layout* footprint=nullptr)const{
         out.clear();
         // Fixed widgets first, then explicit preferred positions in row order.
         // Auto widgets are processed in caller order, not arbitrary hash order.
@@ -153,8 +171,13 @@ private:
             if(aa!=bb)return !aa;
             return aa?false:std::tie(a.rect.y,a.rect.x)<std::tie(b.rect.y,b.rect.x);
         });
-        for(auto p:anchors){const auto& w=Get(p.id);if(!w.policy.visible)continue;
+        bool vacancy=false;
+        for(auto p:anchors){const auto& w=Get(p.id);
+            if(!w.policy.visible){if(!footprint||Find(*footprint,p.id))vacancy=true;continue;}
+            const auto nominal=Nominal(p.rect,p.id);
             p.rect=Normalize(p.rect,w.policy,columns_);
+            if(!vacancy){if(footprint){const auto* q=Find(*footprint,p.id);vacancy=q&&(p.rect.w<q->rect.w||p.rect.h<q->rect.h);}
+                else vacancy=p.rect.w<nominal.w||p.rect.h<nominal.h;}
             if(autoPlacement&&w.automatic){auto empty=FindEmpty(out,p.rect,columns_);if(!empty)return false;p.rect=*empty;}
             else{
                 // Loading branch of _fixCollisions: place below blockers.
@@ -166,9 +189,16 @@ private:
             }
             out.push_back(p);
         }
+        // Reapply current policy vacancies only, not global gravity. A
+        // deliberate edit records its effective footprint to prevent a
+        // second shrink on reopen when nominal sizes are still larger.
+        if(vacancy){
+            if(footprint)Pack(out,footprint);
+            else {for(auto& p:anchors)p.rect=Nominal(p.rect,p.id);Pack(out,&anchors);}
+        }
         std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.id<b.id;});return Valid(out,columns_);
     }
-    void Save(Layout anchors){auto i=std::find_if(caches_.begin(),caches_.end(),[&](const auto& c){return c.columns==columns_;});if(i==caches_.end())caches_.push_back({columns_,std::move(anchors)});else i->preferred=std::move(anchors);}
+    void Save(Layout anchors,std::optional<Layout> footprint=std::nullopt){auto i=std::find_if(caches_.begin(),caches_.end(),[&](const auto& c){return c.columns==columns_;});if(i==caches_.end())caches_.push_back({columns_,std::move(anchors),std::move(footprint)});else {i->preferred=std::move(anchors);i->footprint=std::move(footprint);}}
 public:
     int Columns()const{return columns_;}
     const Layout& Committed()const{return layout_;}
@@ -184,7 +214,16 @@ public:
             Policy base;w.preferred=Normalize(w.preferred,base,cols);anchors.push_back({w.id,w.preferred});}
         if(!next.Resolve(anchors,next.layout_,true))return false;
         for(auto& p:anchors)if(auto q=Find(next.layout_,p.id);q&&next.Get(p.id).automatic){p.rect.x=q->rect.x;p.rect.y=q->rect.y;}
-        next.Save(std::move(anchors));*this=std::move(next);return true;
+        // Full-width initial policy can exceed its nominal span. Keep a
+        // reference to that support even after the flag is switched off.
+        std::optional<Layout> footprint;
+        if(std::any_of(next.widgets_.begin(),next.widgets_.end(),[](const auto& w){return w.policy.full;})){
+            Layout reference;
+            for(auto p:anchors){if(next.Get(p.id).automatic){if(auto q=Find(next.layout_,p.id))reference.push_back(*q);}
+                else {p.rect=next.Nominal(p.rect,p.id);reference.push_back(p);}}
+            if(Valid(reference,cols))footprint=std::move(reference);
+        }
+        next.Save(std::move(anchors),std::move(footprint));*this=std::move(next);return true;
     }
     bool Restore(int cols,std::vector<Widget> widgets,std::vector<Cache> preferred){
         if(drag_)return false;
@@ -196,9 +235,11 @@ public:
         for(auto& c:preferred){if(c.columns<1||c.columns>MaxColumns||c.preferred.size()!=next.widgets_.size()||std::any_of(next.caches_.begin(),next.caches_.end(),[&](const auto& old){return c.columns==old.columns;}))return false;
             for(const auto& w:next.widgets_){if(std::count_if(c.preferred.begin(),c.preferred.end(),[&](const auto& p){return p.id==w.id;})!=1)return false;}
             for(auto& p:c.preferred)if(!ValidAnchor(p.rect,c.columns))return false;
+            if(c.footprint){if(!Valid(*c.footprint,c.columns))return false;for(const auto& p:*c.footprint)if(!Find(c.preferred,p.id))return false;}
             next.caches_.push_back(std::move(c));
         }
-        if(!next.Resolve(next.Anchors(cols),next.layout_,false,true))return false;
+        const auto footprint=next.Footprint(cols);
+        if(!next.Resolve(next.Anchors(cols),next.layout_,false,true,footprint?&*footprint:nullptr))return false;
         *this=std::move(next);return true;
     }
     bool SetColumns(int cols){
@@ -206,23 +247,41 @@ public:
         if(cols==columns_)return true;
         if(caches_.empty()){columns_=cols;return true;}
         const int old=columns_;auto anchors=Anchors(cols);columns_=cols;Layout next;
-        if(!Resolve(std::move(anchors),next,false,true)){columns_=old;return false;}layout_=std::move(next);return true;
+        const auto footprint=Footprint(cols);
+        if(!Resolve(std::move(anchors),next,false,true,footprint?&*footprint:nullptr)){columns_=old;return false;}layout_=std::move(next);temporaryPack_=false;return true;
     }
     bool SetPolicy(Id id,Policy policy){
         if(drag_||!ValidPolicy(policy))return false;
         auto i=std::find_if(widgets_.begin(),widgets_.end(),[&](const auto& w){return w.id==id;});if(i==widgets_.end())return false;
         const auto old=i->policy;if(old==policy)return true;
-        const auto prior=Find(layout_,id);i->policy=policy;Layout next=layout_;
+        const auto prior=Find(layout_,id);i->policy=policy;
+        if(!prior&&!policy.visible)return true;
+        if(prior&&policy.visible&&Normalize(prior->rect,policy,columns_)==prior->rect&&
+            old.minW==policy.minW&&old.maxW==policy.maxW&&old.minH==policy.minH&&old.maxH==policy.maxH&&old.contentH==policy.contentH&&old.full==policy.full)return true;
+        // Canonical policy projection is independent of the order in which
+        // measurements arrive. Preserve explicitly temporary Pack/remove
+        // arrangements until the next responsive transition or edit.
+        if(!temporaryPack_){
+            Layout resolved;const auto footprint=Footprint(columns_);
+            if(!Resolve(Anchors(columns_),resolved,false,true,footprint?&*footprint:nullptr)){i->policy=old;return false;}
+            for(const auto& p:layout_)if(Fixed(p.id)){
+                const auto* q=Find(resolved,p.id);
+                if(p.id!=id){if(!q||q->rect!=p.rect){i->policy=old;return false;}}
+                else if(policy.visible){const auto expected=Normalize(p.rect,policy,columns_);if(!q||q->rect.x!=expected.x||q->rect.y!=expected.y){i->policy=old;return false;}}
+            }
+            layout_=std::move(resolved);return true;
+        }
+        Layout next=layout_;
         if(!policy.visible){
             next.erase(std::remove_if(next.begin(),next.end(),[&](const auto& v){return v.id==id;}),next.end());
-            if(prior)Pack(next,prior->rect);
+            if(prior)Pack(next,&layout_);
         }else{
             const auto anchors=Anchors(columns_);auto wanted=Find(anchors,id)->rect;
             if(prior){wanted.x=prior->rect.x;wanted.y=prior->rect.y;}
             wanted=Normalize(wanted,policy,columns_);
             if(prior)At(next,id).rect=wanted;else next.push_back({id,wanted});
             if(!Push(next,id,true)){i->policy=old;return false;}
-            if(prior&&(wanted.h<prior->rect.h||wanted.w<prior->rect.w))Pack(next,prior->rect,id);
+            if(prior&&(wanted.h<prior->rect.h||wanted.w<prior->rect.w))Pack(next,&layout_,id);
             std::sort(next.begin(),next.end(),[](const auto& a,const auto& b){return a.id<b.id;});
         }
         layout_=std::move(next);return true;
@@ -240,23 +299,23 @@ public:
             if(!next.Push(next.layout_,widget.id,true))return false;
             std::sort(next.layout_.begin(),next.layout_.end(),[](const auto& a,const auto& b){return a.id<b.id;});
         }
-        if(next.caches_.empty())next.Save({{widget.id,anchor}});
+        if(next.caches_.empty())next.Save({{widget.id,anchor}},next.layout_);
         else{
             auto current=Preferred();current.push_back({widget.id,anchor});
             for(auto p:next.layout_){auto& r=At(current,p.id).rect;r.x=p.rect.x;r.y=p.rect.y;}
             for(auto& c:next.caches_){if(c.columns==columns_)continue;Rect r=anchor;r.x=(r.x*c.columns+columns_/2)/columns_;r.w=std::max(1,(r.w*c.columns+columns_/2)/columns_);r=Normalize(r,base,c.columns);c.preferred.push_back({widget.id,r});}
-            next.Save(std::move(current));
+            next.Save(std::move(current),next.layout_);
         }
-        *this=std::move(next);return true;
+        next.temporaryPack_=false;*this=std::move(next);return true;
     }
     bool Remove(Id id){
         if(drag_)return false;
         auto i=std::find_if(widgets_.begin(),widgets_.end(),[&](const auto& w){return w.id==id;});if(i==widgets_.end())return false;
-        const auto p=Find(layout_,id);const auto area=p?std::optional<Rect>(p->rect):std::nullopt;
-        widgets_.erase(i);for(auto& c:caches_)c.preferred.erase(std::remove_if(c.preferred.begin(),c.preferred.end(),[&](const auto& v){return v.id==id;}),c.preferred.end());
-        layout_.erase(std::remove_if(layout_.begin(),layout_.end(),[&](const auto& v){return v.id==id;}),layout_.end());if(area)Pack(layout_,area);return true;
+        const auto before=layout_;
+        widgets_.erase(i);for(auto& c:caches_){c.preferred.erase(std::remove_if(c.preferred.begin(),c.preferred.end(),[&](const auto& v){return v.id==id;}),c.preferred.end());if(c.footprint)c.footprint->erase(std::remove_if(c.footprint->begin(),c.footprint->end(),[&](const auto& v){return v.id==id;}),c.footprint->end());}
+        layout_.erase(std::remove_if(layout_.begin(),layout_.end(),[&](const auto& v){return v.id==id;}),layout_.end());if(Find(before,id)){Pack(layout_,&before);temporaryPack_=true;}return true;
     }
-    bool Compact(){if(drag_)return false;Pack(layout_);return true;}
+    bool Compact(){if(drag_)return false;Pack(layout_);temporaryPack_=true;return true;}
     bool Begin(Id id,Operation op){
         if(drag_||!Find(layout_,id))return false;
         const auto& p=Get(id).policy;if(p.locked||(op==Operation::Move?p.noMove:p.noResize))return false;
@@ -279,6 +338,7 @@ public:
         d.last=wanted;d.preview.reset();
         Layout trial=layout_;
         if(wanted!=old&&!(d.operation==Operation::Move&&Swap(trial,d.id,wanted))){At(trial,d.id).rect=wanted;if(!Push(trial,d.id))return false;}
+        if(d.operation==Operation::Resize&&(wanted.w<old.w||wanted.h<old.h))Pack(trial,&layout_,d.id);
         d.preview=std::move(trial);return true;
     }
     bool Commit(){
@@ -292,7 +352,7 @@ public:
                 if(p.id==drag_->id&&drag_->operation==Operation::Resize){const auto& policy=Get(p.id).policy;if(!policy.full)r.w=p.rect.w;if(!policy.contentH)r.h=p.rect.h;}
 
             }
-            Save(std::move(anchors));layout_=std::move(next);
+            Save(std::move(anchors),next);layout_=std::move(next);temporaryPack_=false;
         }
         drag_.reset();return true;
     }

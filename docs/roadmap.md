@@ -6,7 +6,7 @@ Active development remains on `experiment/composable-loadouts`. The eight-owner 
 
 ## Remaining approved engineering work
 
-- [ ] **Statistics mosaic dashboard — grid Package A (owner approved 2026-12-07):** portable native GridStackEngine v12.4.2 geometry adaptation only; upstream reference, native regression and exact CI/independent DLL qualification remain required. Existing Statistics UI remains unchanged. Package B ImGui integration is separate. See [geometry contract](dashboard-grid.md).
+- [ ] **Statistics mosaic dashboard — grid Package A1 (lead audit correction):** Package A accepted architecture and #1411 baseline; correct and qualify responsive policy restoration, local cross-column compaction propagation and manual shrink previews. Focused native correction qualified; exact-commit CI, upstream reference and independent corrected DLL delivery remain required. Existing Statistics UI remains unchanged. Package B ImGui integration is separate. See [geometry contract](dashboard-grid.md).
 
 - [ ] **Startup efficiency Package B (handoff, separate authorization):** progressive readiness and early Quick Access; mature private-account, Windows/Nexus, Quick Access/feature readiness and whole-runtime memory measurements; mixed missing-owner cases and shutdown/cancellation jointly with C. See [handoff](startup-efficiency.md).
 - [ ] **Startup efficiency Package C (handoff, separate authorization):** production seed installation benchmarks, validated clean-install adoption, post-activation refresh/transport contention; mixed missing-owner cases and cancellation/shutdown jointly with B. See [handoff](startup-efficiency.md).

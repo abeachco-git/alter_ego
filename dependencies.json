@@ -173,7 +173,7 @@
       "paths": [
         {
           "path": "src/DashboardGridCore.h",
-          "git_object": "2e1632770967de4a06c50cc19d3bd5f978a1ced0"
+          "git_object": "4c47142689e7bf752b60e11ac6959790b138b3b4"
         },
         {
           "path": "tests/fixtures/gridstack-v12.4.2/gridstack-engine.ts",
