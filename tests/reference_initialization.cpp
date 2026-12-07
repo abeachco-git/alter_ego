@@ -13,6 +13,8 @@
 #include "../src/CharacterIdentityStore.h"
 #include "../src/WikiCacheSchema.h"
 #include "../src/WikiEventStore.h"
+#include "../src/PublicSeedStage.h"
+#include "../src/WikiSeedStartup.h"
 #include <ctime>
 #include <cassert>
 #include <chrono>
@@ -559,6 +561,59 @@ void MeasureProgressive(const std::string& root,bool staged){
     assert(library.Close());assert(Cache::AccountCacheOwner().Close());assert(Cache::PublicCacheOwner().Close());
     assert(Cache::WikiCacheOwner().Close());assert(CI::RegistryOwner().Close());assert(Settings::Owner().Close());
 }
+// Production ZIPs already checksum-pinned by the offline benchmark driver.
+// Exercise the same independent staging, canonical merge and owner reopening
+// paths. No host callback, API key, transport, or new source acquisition.
+void MeasureSeedInstall(const std::string& root,const std::string& anetZip,
+    const std::string& wikiZip,const std::string& scenario){
+    using namespace AlterEgo;
+    namespace S=PublicSeed;
+    const Storage::Paths paths(root);
+    const bool arenaMissing=!FS::exists(paths.PublicCache());
+    const bool wikiMissing=!FS::exists(paths.WikiCache());
+    const bool repeat=scenario=="repeat";
+    const bool arenaStage=arenaMissing||repeat,wikiStage=wikiMissing||repeat;
+    assert(Cache::PublicCacheOwner().Reserve()&&Cache::WikiCacheOwner().Reserve());
+    const auto start=Clock::now();const auto cpu=std::clock();
+    auto measure=[&](auto work){const auto t=Clock::now();work();return std::chrono::duration<double,std::milli>(Clock::now()-t).count();};
+    const auto arenaStageMs=measure([&]{if(arenaStage)S::Stage::StageFile(root,anetZip,true);});
+    S::ImportReport report;
+    const auto arenaInstallMs=measure([&]{
+        if(arenaStage)assert(S::Stage::Consume(root,{},&report)==S::InstallResult::Installed&&S::HasQualifiedImport(report));
+        else assert(S::Stage::Consume(root)==S::InstallResult::Absent);
+    });
+    int64_t items=0;
+    const auto arenaOpenMs=measure([&]{
+        assert(Cache::PublicCacheOwner().Start(paths.PublicCache()));
+        items=Cache::WithPublicCache(paths.PublicCache(),DB::Connection::OpenMode::Existing,[](auto& db){
+            return db.Scalar("SELECT count(*) FROM reference_items");
+        });
+        assert(items>0);
+    });
+    const auto wikiStageMs=measure([&]{if(wikiStage)WikiSeed::StageFile(root,wikiZip,true);});
+    unsigned downloads=0;
+    const auto wikiInstallMs=measure([&]{
+        const auto result=WikiSeed::InitializeWithDownload(root,nullptr,true,[&]{++downloads;});
+        assert(result==(wikiStage?S::InstallResult::Installed:S::InstallResult::Existing)&&downloads==0);
+    });
+    int64_t relationships=0;
+    const auto wikiOpenMs=measure([&]{
+        assert(Cache::WikiCacheOwner().Start(paths.WikiCache()));
+        relationships=Cache::Wiki::WithDb(root,[](auto& db){return db.Scalar("SELECT count(*) FROM wiki_relationship");});
+        assert(relationships>0);
+    });
+    assert(!S::Stage::HasPending(root)&&!S::Stage::HasPending(root,S::Stage::WikiPolicy));
+    const auto total=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    const auto cpuMs=1000.0*(std::clock()-cpu)/CLOCKS_PER_SEC;
+    std::cout<<"seed_install arena_stage_ms="<<arenaStageMs<<" arena_install_ms="<<arenaInstallMs
+        <<" arena_open_ms="<<arenaOpenMs<<" wiki_stage_ms="<<wikiStageMs
+        <<" wiki_install_ms="<<wikiInstallMs<<" wiki_open_ms="<<wikiOpenMs
+        <<" total_ms="<<total<<" cpu_ms="<<cpuMs<<" items="<<items<<" relationships="<<relationships
+        <<" downloads="<<downloads<<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")
+        <<" settled_rss_kib="<<ProcessRssKiB("VmRSS:")<<"\n";
+    assert(Cache::WikiCacheOwner().Close()&&Cache::PublicCacheOwner().Close());
+    assert(!FS::exists(FS::path(root)/"public-seed"));
+}
 template<class F> std::optional<Projection> Measure(const char* label,DB::Connection& db,F read) {
     const auto start=Clock::now();
     auto result=read(db);
@@ -570,6 +625,7 @@ template<class F> std::optional<Projection> Measure(const char* label,DB::Connec
 }
 }
 int case_reference_initialization(int argc,char** argv) {
+    if(argc==6&&std::string(argv[1])=="seed_install"){MeasureSeedInstall(argv[2],argv[3],argv[4],argv[5]);return 0;}
     if(argc==5&&std::string(argv[1])=="progressive_prepare"){PrepareProgressiveFixture(argv[2],argv[3],argv[4]);return 0;}
     if(argc==3&&(std::string(argv[1])=="progressive_baseline"||std::string(argv[1])=="progressive_staged")){MeasureProgressive(argv[2],std::string(argv[1])=="progressive_staged");return 0;}
     // Run each mode in a fresh process against the same extracted official

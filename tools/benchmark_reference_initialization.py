@@ -12,6 +12,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 import urllib.request
 
@@ -74,6 +75,83 @@ def measure(exe, mode, db):
     fields = dict(field.split("=", 1) for field in child.stdout.strip().split()[1:])
     return {k: float(v) if k.endswith("_ms") else int(v) for k, v in fields.items()}
 
+def tree_bytes(path):
+    total = 0
+    for p in path.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except FileNotFoundError:
+            pass
+    return total
+
+def measure_install(exe, home, arena, wiki, scenario):
+    # Separate process per observation; copy/preparation outside timed scope.
+    initial = tree_bytes(home)
+    peak = initial
+    with tempfile.TemporaryFile(mode="w+t") as out:
+        with subprocess.Popen([exe, "reference_initialization", "seed_install",
+                               str(home), str(arena), str(wiki), scenario],
+                              stdout=out, stderr=subprocess.STDOUT, text=True) as proc:
+            deadline = time.monotonic() + 600
+            while proc.poll() is None:
+                peak = max(peak, tree_bytes(home))
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                    proc.wait()
+                    raise RuntimeError("Production seed install benchmark timed out")
+                time.sleep(0.05)
+            out.seek(0)
+            result = out.read()
+            if proc.returncode:
+                raise RuntimeError(f"Seed install {scenario} failed: {result}")
+    print(result.strip(), flush=True)
+    line = next(line for line in result.splitlines() if line.startswith("seed_install "))
+    fields = dict(field.split("=", 1) for field in line.split()[1:])
+    values = {k: float(v) if k.endswith("_ms") else int(v) for k, v in fields.items()}
+    values.update(initial_bytes=initial, sampled_peak_bytes=max(peak, tree_bytes(home)),
+                  settled_bytes=tree_bytes(home))
+    return values
+
+def seed_install_samples(exe, root, profile, arena_archive, wiki_archive):
+    # Repeat samples always start with the same installed canonical bytes.
+    # The first clean installation establishes this immutable fixture.
+    samples = {name: [] for name in ("both_missing", "repeat", "arena_missing", "wiki_missing", "healthy")}
+    baseline = root / f"{profile}-installed"
+    baseline.mkdir()
+    samples["both_missing"].append(measure_install(exe, baseline, arena_archive, wiki_archive, "both_missing"))
+    for round_index in range(2):
+        order = ("repeat", "both_missing") if round_index == 0 else ("both_missing", "repeat")
+        for scenario in order:
+            # Two repeat samples and two clean samples (the first is above).
+            if scenario == "both_missing" and round_index == 1:
+                continue
+            home = root / f"{profile}-{scenario}-{round_index}"
+            home.mkdir()
+            if scenario == "repeat":
+                shutil.copytree(baseline / "cache", home / "cache")
+            samples[scenario].append(measure_install(exe, home, arena_archive, wiki_archive, scenario))
+            shutil.rmtree(home)
+    for scenario in ("arena_missing", "wiki_missing", "healthy"):
+        home = root / f"{profile}-{scenario}"
+        shutil.copytree(baseline / "cache", home / "cache")
+        if scenario == "arena_missing":
+            (home / "cache" / "public_anet.db").unlink()
+        if scenario == "wiki_missing":
+            (home / "cache" / "public_wiki.db").unlink()
+        samples[scenario].append(measure_install(exe, home, arena_archive, wiki_archive, scenario))
+        shutil.rmtree(home)
+    shutil.rmtree(baseline)
+    return {
+        "samples": samples,
+        "statistics": {
+            scenario: {key: {"median": statistics.median(row[key] for row in rows),
+                             "min": min(row[key] for row in rows), "max": max(row[key] for row in rows)}
+                       for key in rows[0] if key.endswith(("_ms", "_kib", "_bytes"))}
+            for scenario, rows in samples.items()
+        },
+    }
+
 def main(exe, local=None, category_only=False, progressive=False):
     exe = str(pathlib.Path(exe).resolve())
     report = {}
@@ -96,6 +174,9 @@ def main(exe, local=None, category_only=False, progressive=False):
                     order = tuple(samples)
                     for mode in (order if repeat % 2 == 0 else tuple(reversed(order))):
                         samples[mode].append(measure(exe, mode, staged_root))
+                report[profile]["seed_install"] = seed_install_samples(exe, root, profile,
+                    root / pathlib.Path(FIXTURES[profile][0]).name,
+                    root / pathlib.Path(FIXTURES["wiki"][0]).name)
                 report[profile]["progressive_samples"] = samples
                 report[profile]["progressive_statistics"] = {
                     mode: {key: {"median": statistics.median(v[key] for v in values),
@@ -129,7 +210,7 @@ def main(exe, local=None, category_only=False, progressive=False):
                                      "min": min(v[key] for v in values), "max": max(v[key] for v in values)}
                                for key in values[0] if key.endswith(("_ms", "_kib"))}
             report[profile].update(samples=samples, statistics=stats)
-    scope = ("native staged component sequence, synthetic private/library fixture; excludes host, seed install, transport" if progressive else "category index construction and bucket-reusing live rebuild; excludes catalog read and host" if category_only
+    scope = ("native staged component sequence with synthetic private/library fixture and separately timed production seed installation; excludes host and transport" if progressive else "category index construction and bucket-reusing live rebuild; excludes catalog read and host" if category_only
              else "direct item, alias, Skinventory rows and Commerce mapping projections; excludes owners, indexes, host activation and Wiki import")
     print(json.dumps({"native_build": "Debug (CI)", "scope": scope, "filesystem_cache": "warm", "fixtures": report}, indent=2))
 

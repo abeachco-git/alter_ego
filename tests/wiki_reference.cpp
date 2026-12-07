@@ -589,8 +589,12 @@ void PortableMerge(const std::string& localPath,const std::string& stagePath){
     // Reusing a transaction's merge statements must not carry pair bindings
     // or scope ages from a previous group, and older imports are idempotent.
     const auto count=local.Scalar("SELECT count(*) FROM wiki_relationship");
+    const auto beforeChanges=local.Scalar("SELECT total_changes()");
+    const auto beforeGeneration=AlterEgo::Cache::WikiRelationshipGeneration();
     W::MergePortable(local,stage,600);
     assert(local.Scalar("SELECT count(*) FROM wiki_relationship")==count);
+    assert(local.Scalar("SELECT total_changes()")==beforeChanges);
+    assert(AlterEgo::Cache::WikiRelationshipGeneration()==beforeGeneration);
     assert(Cost(One(local,K::Vendor,false,Id(E::Item,86151)),"Coin").amount==180000);
     assert(W::ByEndpoint(local,K::Container,false,Id(E::Item,85825)).size()==1);
     assert(W::ReadAge(local,Vendor).qualified==200&&W::ReadAge(local,Vendor).attempt==200);
