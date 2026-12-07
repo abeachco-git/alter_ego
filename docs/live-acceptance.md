@@ -1,6 +1,8 @@
-# Outstanding live acceptance
+# Live acceptance and regression scenarios
 
-User-led live testing is deferred. These are acceptance scenarios, not new implementation approvals. Use the [regression testing guide](regression-testing.md) for detailed procedures, the [roadmap](roadmap.md) for actual outstanding implementation, and the [release checklist](release-checklist.md) for distribution gates. CI does not establish host-contract guarantees, antivirus clearance or real-world performance. No intermediate experimental database migration testing is required.
+**Owner disposition (2026-12-07):** the owner considers delivered work live-tested and accepted for roadmap closure, including the integrated seed/startup and Statistics dashboard work. The scenarios below are retained as reference for future regression investigation, not an active backlog for those accepted deliveries. Historical unchecked boxes and statements of pending testing predate this disposition; they do not establish individual test results. Specific measurements and host guarantees not independently documented remain unverified. New defects, new work, conditional endpoint qualification and separate release gates remain distinct.
+
+Historically, user-led live testing was deferred. These are acceptance scenarios, not new implementation approvals. Use the [regression testing guide](regression-testing.md) for detailed procedures, the [roadmap](roadmap.md) for actual outstanding implementation, and the [release checklist](release-checklist.md) for distribution gates. CI does not establish host-contract guarantees, antivirus clearance or real-world performance. No intermediate experimental database migration testing is required.
 
 ### Core acceptance
 

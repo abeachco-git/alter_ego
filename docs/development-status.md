@@ -556,3 +556,7 @@ Owner authorized systemic recovery from retained evidence on experimental only. 
 ### Acquisition identity reconciliation — implementation checkpoint
 
 The wallet alias correction, structured dungeon restrictions/archive classification, canonical exact page corroboration and worker-side same-skin projection are implementation checkpoints. Full seed replay, production-sized before/after qualification, exact-commit CI and independent final DLL/seed delivery remain pending. Main and production publication remain outside authorization.
+
+## Owner live acceptance and roadmap closure — 2026-12-07
+
+The owner considers delivered work live-tested and accepted for roadmap closure. Close the completed Wiki/seed/acquisition program (including D3 live acceptance) and delivered Statistics dashboard corrections in the roadmap; retain earlier evidence, limitations and scenario-level test history in this file and [live acceptance](live-acceptance.md). This is owner acceptance, not independent evidence of every recorded scenario or quantitative host measurement. It does not waive pending engineering CI/delivery, newly identified defects, future source qualification or separate release/promotion authorization. Ordinary refresh and acquisition identity reconciliation remain active where exact-commit verification or implementation is outstanding.
