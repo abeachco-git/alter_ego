@@ -76,3 +76,5 @@ Recurring Wiki lifecycle regressions cover unchanged/unavailable across multiple
 The startup coordinator regression also verifies independently published shell and Library readiness while ArenaNet preparation is blocked and core is not admitted. Live early-list interaction and full memory/latency remain host acceptance scenarios.
 
 Startup private admission regression: the actual private reader runs without AE1N storage, the compact projection excludes blocked accounts, mismatched scope timestamps, installed rows and unverified character bindings, and the subsequent enrichment uses the retained raw projection. Numeric search and account filtering are local. No live acquisition or host timing is inferred from these fixtures.
+
+The Library backup regression also checks the actual settings-store shortcut-only patch retains unrelated typed and unknown fields.

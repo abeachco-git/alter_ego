@@ -213,6 +213,10 @@ bool Section(const char* label,bool& open){
     return open;
 }
 }
+void RenderShortcutControl(const char* label,bool& visible,const char* hint,const std::function<void(bool)>& changed){
+    if(ImGui::Checkbox(label,&visible))changed(visible);
+    if(ImGui::IsItemHovered())UI::Hint(hint);
+}
 void Render(const Context& view) {
     static bool accountsOpen=!NativeAccounts::HasLinkedAccounts(),generalOpen=true,appearanceOpen=true,charactersOpen=true,refreshOpen=true,maintenanceOpen=false;
     static bool catalogsOpen=false,storageOpen=false,apiOpen=false,buildOpen=false;
@@ -224,19 +228,14 @@ void Render(const Context& view) {
     if(Section("Accounts",accountsOpen)){NativeAccounts::RenderOptions();ImGui::Unindent();}
     if(Section("General",generalOpen)){
     ImGui::TextDisabled("Quick Access");
-    if (ImGui::Checkbox("Alter Ego icon", &view.showQuickAccess)) {
-        view.setQuickAccess(view.showQuickAccess);
-        view.savePreferences();
-    }
-    if(ImGui::IsItemHovered())UI::Hint("Toggle the main window.");
+    RenderShortcutControl("Alter Ego icon",view.showQuickAccess,"Toggle the main window.",
+        [&](bool visible){view.setQuickAccess(visible);view.savePreferences();});
     if(ImGui::Checkbox("Loadout mismatch indicator",&view.loadoutAlertEnabled)){
         view.setQuickAccess(view.showQuickAccess);view.savePreferences();
     }
     if(ImGui::IsItemHovered())UI::Hint("Show a persistent alert for verified active-character differences. While enabled and the main icon is shown, Characters automatic refresh keeps the active character current even when the main window is closed.");
-    if(ImGui::Checkbox("Inventory icon",&view.showInventoryQuickAccess)){
-        view.setInventoryQuickAccess(view.showInventoryQuickAccess);view.savePreferences();
-    }
-    if(ImGui::IsItemHovered())UI::Hint("Open Inventory and focus search.");
+    RenderShortcutControl("Inventory icon",view.showInventoryQuickAccess,"Open Inventory and focus search.",
+        [&](bool visible){view.setInventoryQuickAccess(visible);view.savePreferences();});
     ImGui::Spacing();
     {
         using AlterEgo::FastLoadUI::Mode;

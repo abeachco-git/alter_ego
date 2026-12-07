@@ -464,6 +464,8 @@ static bool g_StartupLibraryPreferencesQualified=false;
 static std::string g_StartupInitialLibrarySelection;
 static AlterEgo::LibraryView::BrowseState g_StartupLibraryBrowse;
 static std::shared_ptr<const std::vector<AlterEgo::SavedBuild>> g_StartupLoadouts;
+static std::optional<AlterEgo::Startup::ShortcutPreferences> g_StartupOptionShortcuts;
+static bool g_StartupOptionEdits=false; // host owned until callback drain
 static std::shared_ptr<const AlterEgo::NativeAccounts::StartupPersonalSnapshot> g_StartupPersonal;
 static AlterEgo::AccountScope::Normalizer g_StartupAccountNormalizer;
 static std::string g_StartupSelectedAccount;
@@ -1105,7 +1107,9 @@ bool SaveSettings() {
         {"path", g_FontConfig.customPath},
         {"px",   g_FontConfig.px},
     };
-    return SavePreferenceFile(path,j);
+    const bool saved=SavePreferenceFile(path,j);
+    if(saved)g_StartupOptionEdits=false;
+    return saved;
 }
 
 static AlterEgo::Startup::ShortcutPreferences ReadShortcutPreferences(const nlohmann::json* doc,AlterEgo::Startup::ShortcutPreferences preferences={}){
@@ -3056,6 +3060,7 @@ static void PrepareStartup(){
 static void ActivateStartupShortcuts(){
     using namespace AlterEgo;
     if(g_Startup.ActivateShortcuts(Background::Workers(),[](Startup::ShortcutPreferences preferences){
+        g_StartupOptionShortcuts=preferences;
         UpdateMainShortcut(preferences.main,false);
         UpdateInventoryShortcut(preferences.inventory);
     })){
@@ -3070,6 +3075,7 @@ static bool StartupUiReady(){
     ActivateStartupShortcuts();
     g_Startup.ActivateCore(Background::Workers(),[]{
         // Only the host merges early navigation after core's release boundary.
+        if(g_StartupOptionEdits&&g_StartupOptionShortcuts)ApplyShortcutPreferences(*g_StartupOptionShortcuts);
         if(g_StartupLibraryVisited){
             const bool selected=g_StartupLibraryBrowse.selectedId!=g_StartupInitialLibrarySelection;
             if(selected)Browse().selectedId=std::move(g_StartupLibraryBrowse.selectedId);
@@ -3170,6 +3176,7 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_StartupSavedPage=0;g_StartupPageIntent.reset();g_StartupShellPresented=false;
     g_StartupLibraryVisited=false;g_StartupInventoryFocus=false;g_StartupLibraryPreferencesQualified=false;
     g_StartupInitialLibrarySelection.clear();g_StartupLibraryBrowse={};g_StartupLoadouts.reset();
+    g_StartupOptionShortcuts.reset();g_StartupOptionEdits=false;
     g_StartupPersonal.reset();g_StartupAccountNormalizer={};g_StartupSelectedAccount.clear();
     g_StartupAccountTouched=false;g_StartupInventorySearchPresented=false;g_StartupShellLogged=false;
     g_StartupSavedCharacter={};g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
@@ -3305,6 +3312,16 @@ void AddonUnload() {
     // All one-shot jobs must finish before their state/API is destroyed.
     AlterEgo::Background::Workers().JoinAll();
     DrainRepositoryTimings();
+    // If core has not yet admitted a render, only the early preference
+    // override is qualified. Persist that exact patch after the worker joins.
+    if(g_StartupOptionEdits&&g_StartupOptionShortcuts){
+        try{
+            const auto preferences=*g_StartupOptionShortcuts;
+            if(AlterEgo::Settings::SaveShortcutPreferences(AlterEgo::GW2API::GetDataDirectory(),preferences.main,preferences.inventory))
+                g_StartupOptionEdits=false;
+            if(startupReady)ApplyShortcutPreferences(preferences);
+        }catch(...){if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Early shortcut preference save incomplete; prior preferences retained.");}
+    }
     AlterEgo::Acquisition::Reset();
     // Dedicated artwork workers also finish before shared cache/state reset.
     Skinventory::WikiImage::Shutdown();
@@ -6556,7 +6573,19 @@ void AddonOptions() {
     if (!callbackLease||AlterEgo::Background::Workers().Stopping()) return;
     ThemeGuard themeGuard;
     if(!StartupUiReady()){
-        if(!AlterEgo::Background::Workers().Stopping())RenderStartupStatus();
+        if(!AlterEgo::Background::Workers().Stopping()){
+            if(g_StartupOptionShortcuts&&g_Startup.Shortcuts()==AlterEgo::Startup::ShortcutPhase::Active){
+                ImGui::TextDisabled("Quick Access");
+                auto& prefs=*g_StartupOptionShortcuts;
+                AlterEgo::SettingsView::RenderShortcutControl("Alter Ego icon",prefs.main,"Toggle the main window.",
+                    [](bool visible){g_StartupOptionEdits=true;UpdateMainShortcut(visible,false);});
+                AlterEgo::SettingsView::RenderShortcutControl("Inventory icon",prefs.inventory,"Open Inventory and focus search.",
+                    [](bool visible){g_StartupOptionEdits=true;UpdateInventoryShortcut(visible);});
+                if(g_StartupOptionEdits)ImGui::TextDisabled("Changes applied; saved at normal shutdown or the next settings save.");
+                ImGui::Separator();
+            }
+            RenderStartupStatus();
+        }
         return;
     }
     if(!g_StartupSettingsQualified)ImGui::TextWrapped("Saved preferences could not be restored. Preference changes will not be saved until settings are restored.");
@@ -6566,8 +6595,8 @@ void AddonOptions() {
         g_ShowCraftingIcons, g_ShowAge, g_ShowPlaytime, g_ShowLastLogin,
         g_BirthdayMode, g_FontConfig,
         SaveSettings, TickAutomaticPublicCatalogs, CancelFastLoadUI,
-        [](bool visible){UpdateMainShortcut(visible,false);},
-        [](bool visible){UpdateInventoryShortcut(visible);},
+        [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts)g_StartupOptionShortcuts->main=visible;UpdateMainShortcut(visible,false);},
+        [](bool visible){if(g_StartupOptionEdits&&g_StartupOptionShortcuts)g_StartupOptionShortcuts->inventory=visible;UpdateInventoryShortcut(visible);},
         [](bool enabled){g_ChatDetectionEnabled.store(enabled);},
         []{g_ToastPosX=-1.0f;g_ToastPosY=100.0f;g_ToastPosInitialized=false;},
         {g_StorageMaintenanceResult,g_StorageMaintenancePending,g_StorageMaintenanceMessage,

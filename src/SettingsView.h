@@ -2,6 +2,7 @@
 #include "FastLoadUIState.h"
 #include "FontResolve.h"
 #include "StartupCoordinator.h"
+#include <functional>
 
 namespace AlterEgo::Storage {
 enum class CacheOperation;
@@ -45,5 +46,6 @@ struct Context {
     Startup::Readiness skinCatalogs=Startup::Readiness::Ready;
     Startup::Readiness wiki=Startup::Readiness::Ready;
 };
+void RenderShortcutControl(const char* label,bool& visible,const char* hint,const std::function<void(bool)>& changed);
 void Render(const Context& view);
 }

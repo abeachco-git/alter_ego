@@ -136,6 +136,19 @@ inline void Save(const std::string& root,const std::string& group,Json doc){
         Put(db,group,doc);tx.Commit();
     });
 }
+// Update only the two independently qualified shortcut preferences. The
+// transaction reads the latest typed document and preserves every other key.
+inline bool SaveShortcutPreferences(const std::string& root,bool main,bool inventory){
+    if(root.empty())return false;
+    const auto path=Storage::Paths(root).Settings();
+    std::filesystem::create_directories(path.parent_path());
+    return Owner().Call(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
+        Database::Transaction tx(db);
+        auto doc=Read(db,"settings.json").value_or(Json::object());
+        doc["show_qa_icon"]=main;doc["show_inventory_qa_icon"]=inventory;
+        Put(db,"settings.json",doc);tx.Commit();return true;
+    });
+}
 // The registry transaction is complete before acknowledgement. If the process
 // stops between owners, its idempotent pending-rank insertion can replay.
 // Never clear a newer restore or malformed input because an earlier stage succeeded.
