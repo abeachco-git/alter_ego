@@ -101,6 +101,7 @@ using AlterEgo::CharacterDetailView::DemandVisibleEquipmentMetadata;
 #include "CatalogPresentation.h"
 #include "CharacterToolsCore.h"
 #include "Clears.h"
+#include "VaultReminderUI.h"
 #include "CompletionTheme.h"
 #include "EquipmentTabCore.h"
 #include "EquipmentChoiceCore.h"
@@ -807,6 +808,7 @@ struct BuildToast {
 static BuildToast g_BuildToast;
 // Toast and settings are render-owned. Callbacks only publish copied input.
 static bool g_ChatBuildDetection = true;  // master toggle
+static bool g_EventReminderSound = true;
 static std::atomic<bool> g_ChatDetectionEnabled{true};
 struct ChatBuildInput {ChatMessageType type;std::string content,sender;};
 static AlterEgo::Callbacks::UiInbox<ChatBuildInput,128> g_ChatBuildInbox;
@@ -1106,6 +1108,7 @@ bool SaveSettings() {
     j["equipment_set_list_width"]=Browse().equipmentSetWidth;
     j["library_collection"] = Browse().collection;
     j["chat_build_detection"] = g_ChatBuildDetection;
+    j["event_reminder_sound"] = g_EventReminderSound;
     j["toast_pos_x"] = g_ToastPosX;
     j["toast_pos_y"] = g_ToastPosY;
     j["font"] = {
@@ -1188,6 +1191,8 @@ static void ApplySettings(const nlohmann::json& j) {
     getInt("library_collection", Browse().collection);
     if (Browse().collection < 0 || Browse().collection > 3) Browse().collection = 0;
     getBool("chat_build_detection", g_ChatBuildDetection);
+    g_EventReminderSound=true;
+    getBool("event_reminder_sound",g_EventReminderSound);
     g_ChatDetectionEnabled.store(g_ChatBuildDetection);
     getFloat("toast_pos_x", g_ToastPosX);
     getFloat("toast_pos_y", g_ToastPosY);
@@ -3224,6 +3229,7 @@ static void RenderStartupStatus(){
 void AddonLoad(AddonAPI_t* aApi) {
     const auto began=std::chrono::steady_clock::now();
     g_StartupOrigin=began;
+    g_EventReminderSound=true;
     g_SettingsRestore=g_SessionRestore=g_TrackerRestore=g_CharSortRestore=AlterEgo::Settings::RestoreState::Unavailable;
     APIDefs=aApi;
     g_Startup.Reset();
@@ -3267,6 +3273,7 @@ void AddonLoad(AddonAPI_t* aApi) {
 
     // The early callbacks render only initialization status or enqueue intent.
     // Domain event handlers independently fence on the coordinator's Ready phase.
+    AlterEgo::VaultReminderUI::StartSession();
     AlterEgo::Callbacks::Runtime().Open();
     // Subscribe to MumbleLink identity for current character indicator
     APIDefs->Events_Subscribe("EV_MUMBLE_IDENTITY_UPDATED", OnMumbleIdentityUpdated);
@@ -3311,6 +3318,7 @@ void AddonLoad(AddonAPI_t* aApi) {
 }
 
 void AddonUnload() {
+    AlterEgo::VaultReminderUI::BeginShutdown();
     const auto shutdownAt=AlterEgo::CharacterActivity::Now();
     // Stop worker admission first; an already-admitted UI callback may
     // still reach a demand entry while the callback gate is closing.
@@ -3344,6 +3352,7 @@ void AddonUnload() {
     // Do not hold a subsystem lock while waiting (events may reenter synchronously).
     AlterEgo::Callbacks::Runtime().Drain();
     ShutdownStatisticsPage();
+    AlterEgo::VaultReminderUI::Shutdown();
     const bool startupReady=g_Startup.CoreActive();
     // An admitted UI callback may have crossed its last stop check before
     // shutdown. Remove both shortcuts unconditionally after it returns;
@@ -5238,6 +5247,10 @@ void AddonRender() {
 
     // Render chat build detection toast (always visible, even when main window is hidden)
     RenderBuildToast();
+    AlterEgo::VaultReminderUI::Render(g_EventReminderSound,[](const std::string& link){
+        CopyToClipboard(link);
+        if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
+    },[]{return MessageBeep(MB_ICONINFORMATION)!=FALSE;});
 
     // Achievement tracker popout (independent of main window)
     if(achievementsAvailable)RenderAchPopout();
@@ -6666,7 +6679,7 @@ void AddonOptions() {
     if(!AlterEgo::Settings::Qualified(g_SettingsRestore))ImGui::TextWrapped("Saved preferences could not be restored. Preference changes will not be saved until settings are restored.");
     AlterEgo::SettingsView::Render({
         g_AutoRefreshEnabled, g_AutoRefreshOnSpecialization, g_WarnStaleSpecialization,
-        g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_CompactCharList,
+        g_FastLoadMode, g_ShowQAIcon, g_LoadoutAlertEnabled, g_ShowInventoryQAIcon, g_ChatBuildDetection, g_EventReminderSound, g_CompactCharList,
         g_ShowCraftingIcons, g_ShowAge, g_ShowPlaytime, g_ShowLastLogin,
         g_BirthdayMode, g_FontConfig,
         SaveSettings, TickAutomaticPublicCatalogs, CancelFastLoadUI,

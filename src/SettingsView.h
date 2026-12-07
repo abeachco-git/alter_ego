@@ -28,6 +28,7 @@ struct Context {
     bool& loadoutAlertEnabled;
     bool& showInventoryQuickAccess;
     bool& chatBuildDetection;
+    bool& eventReminderSound;
     bool& compactCharacterList;
     bool& showCraftingIcons;
     bool& showAge;

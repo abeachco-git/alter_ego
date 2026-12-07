@@ -151,7 +151,7 @@ Native in-game appearance preview is available when the optional compatible [Pie
 
 Keep track of your objectives and recurring content:
 
-- **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives.
+- **Wizard's Vault:** View daily, weekly and special objectives, reset countdowns, suggested locations, copyable waypoint links and event timers for supported objectives. Right-click a scheduled event to set or cancel a one-time reminder ten minutes before its start. Notifications remain available with the main window closed and support dismissal, a five-minute snooze when time permits, and qualified waypoint copying. The optional Windows sound is enabled by default. Reminders end at the event start or addon unload.
 - **Clears:** Track daily fractals, raid bounties, weekly strikes and raid encounters. Preview upcoming fractal and raid bounty rotations; forecasts are marked unverified until confirmed. Both Clears and Vault support collapsible sections, completion filters and adjustable section layouts.
 - **Achievements:** Search achievements, review saved progress, tier and objective details, earned and remaining achievement points, rewards and category counts. Filter goals and pin them to a compact tracker. Right-click an achievement, category or named objective to search GuildJen for community guides.
 

@@ -48,6 +48,10 @@ The existing background-worker regression executes the production startup coordi
 
 The reference initialization regression executes the shared portable Skinventory category fill, staging, coherent publication and live bucket-reusing rebuild, including normalized weapon categories, duplicate/blank names and cancellation. Commerce malformed-SQL fixtures distinguish legacy LLP64 narrowing from the canonical persisted integer domain and exercise the shared publication and candidate-price contract. Repository timing fixtures check lazy worker registration, actual connection construction, validation, first command and reopen after retirement. Production category-only opt-in uses the previously pinned archives and reports five paired samples; vector capacities and bucket counts are allocation proxies, not heap-allocation counts. See [startup efficiency](startup-efficiency.md).
 
+## Vault event reminders
+
+The existing `vault_assistance` native suite covers qualification, duplicate occurrence identity, independent occurrences, lead-time admission, exactly-once delivery, snooze timing, cancellation, UTC expiration, rollback, missed delivery, newer schedule evidence and shutdown. The `library_backup` suite checks the persisted sound preference through shortcut edits and full restore. Verify the non-modal stacked notification, sound, menu actions, bell, hidden-window behavior and real host unload in Nexus; native state tests are not a host input/focus or audio trace.
+
 ## Delivery gates
 
 For runtime changes, the exact-commit Windows workflow must pass required native regressions, ASan/UBSan, synthetic SQLite benchmark, UCRT compilation, embedded asset/version and binary/distribution checks. Retrieve the exact artifact, verify its integrity and DLL identity, and deliver the binary and notices per [AGENTS](../AGENTS.md). A CI pass alone does not establish live acceptance. For seed changes, verify the independent native seed workflow; no live acquisition for routine verification. Documentation-only changes require no DLL. Preserve failing evidence and diagnose within scope; do not weaken checks.

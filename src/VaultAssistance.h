@@ -10,6 +10,8 @@
 #include <vector>
 #include <utility>
 #include "WikiEventCore.h"
+#include "EventReminderCore.h"
+#include <limits>
 
 namespace AlterEgo { namespace VaultAssist {
 struct Destination {
@@ -17,6 +19,7 @@ struct Destination {
     int offset = -1, period = 0;
     std::vector<int> starts;
     int64_t scheduleVerified=0,destinationVerified=0,geographyVerifiedUs=0;
+    bool waypointQualified=false;
     Destination(std::string l, std::string m, std::string wp, std::string n,
                 int o = -1, int p = 0, std::vector<int> s = {})
         : label(std::move(l)), map(std::move(m)), link(std::move(wp)),
@@ -54,7 +57,10 @@ inline Options ResolveOptions(Options options,const WikiEvents::Snapshot& snapsh
                 option.geographyVerifiedUs=g.observedUs;
                 if(g.mapName&&!g.mapName->empty())option.map=*g.mapName;
                 if(g.name&&!g.name->empty())append("Source destination: "+*g.name+".");
-                if(g.kind=="poi"&&g.type=="waypoint")append("Qualified waypoint.");
+                if(g.kind=="poi"&&g.type=="waypoint"){
+                    option.waypointQualified=WikiEvents::DecodeLocation(option.link).has_value();
+                    append("Qualified waypoint.");
+                }
                 else if(g.type||g.kind=="heart")append("Map marker; not a qualified teleport waypoint.");
             }
         }
@@ -86,6 +92,19 @@ inline int NextSeconds(const Destination& d, int64_t utc) {
     }
     if (d.period > 0 && d.offset >= 0) return until(d.period,d.offset);
     return -1;
+}
+// Only the positively qualified daily Wiki schedule can admit a reminder.
+inline int64_t QualifiedReminderStart(const Destination& d,int64_t utc){
+    if(utc<=0||d.scheduleVerified<=0||d.label.empty()||
+       !EventReminder::ValidStarts(d.starts))return 0;
+    const int next=NextSeconds(d,utc);
+    return next>0&&utc<=std::numeric_limits<int64_t>::max()-next?utc+next:0;
+}
+inline bool RetainReminder(EventReminder::Record& r,const WikiEvents::Snapshot& snapshot){
+    const auto e=snapshot.evidence.find(r.event.label);
+    const auto t=snapshot.timers.find(r.event.label);
+    if(e==snapshot.evidence.end()||t==snapshot.timers.end())return true;
+    return EventReminder::Retain(r,e->second.verified,t->second);
 }
 inline std::string Countdown(int seconds) {
     if (seconds < 0) return "Variable start";

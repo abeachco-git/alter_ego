@@ -2056,7 +2056,7 @@ static void RenderVaultPeriodSection(int sectionIndex, const char* title,
                     CopyToClipboard(link);
                     if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
                 };
-                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),copy);
+                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),utc,copy);
                 ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
                     ImGui::GetCursorScreenPos().y));
                 AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy);

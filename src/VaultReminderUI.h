@@ -1,0 +1,112 @@
+#pragma once
+#include "VaultAssistance.h"
+#include "UIControls.h"
+#include <atomic>
+#include <chrono>
+#include <ctime>
+
+namespace AlterEgo::VaultReminderUI {
+inline EventReminder::State& Reminders(){static EventReminder::State state;return state;}
+// Only the admission flag crosses threads; callback drain fences all ordinary state.
+inline std::atomic<bool>& Closing(){static std::atomic<bool> closing{true};return closing;}
+inline int64_t Utc(){return static_cast<int64_t>(std::time(nullptr));}
+inline int64_t Monotonic(){
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+inline bool Marked(const VaultAssist::Destination& d,int64_t utc){
+    if(Reminders().Empty())return false;
+    const auto start=VaultAssist::QualifiedReminderStart(d,utc);
+    return start&&Reminders().Has(d.label,start);
+}
+inline void Menu(const VaultAssist::Destination& d,int64_t utc){
+    if(Closing().load())return;
+    const auto start=VaultAssist::QualifiedReminderStart(d,utc);
+    if(!start)return;
+    if(Reminders().Has(d.label,start)){
+        if(UI::MenuAction("Cancel reminder",UI::MenuIcon::Delete))Reminders().Cancel(d.label,start);
+    }else if(UI::MenuAction("Remind me (10 min before)",UI::MenuIcon::Open)){
+        const auto now=Utc();
+        // Do not silently switch an open menu to the next recurring occurrence.
+        if(!Closing().load()&&VaultAssist::QualifiedReminderStart(d,now)==start)
+            Reminders().Add({d.label,d.map,d.waypointQualified?d.link:std::string{},start,d.scheduleVerified},now);
+    }
+}
+// Draw a tiny bell without relying on an optional glyph in the host font.
+inline void Bell(ImDrawList* dl,ImVec2 p,float size){
+    const auto c=ImGui::GetColorU32(UI::WarningText);
+    const float x=p.x,y=p.y,s=size;
+    dl->AddCircleFilled(ImVec2(x+s*.5f,y+s*.31f),s*.29f,c,12);
+    dl->AddRectFilled(ImVec2(x+s*.21f,y+s*.31f),ImVec2(x+s*.79f,y+s*.67f),c);
+    dl->AddTriangleFilled(ImVec2(x+s*.21f,y+s*.52f),ImVec2(x+s*.07f,y+s*.76f),ImVec2(x+s*.93f,y+s*.76f),c);
+    dl->AddRectFilled(ImVec2(x+s*.45f,y+s*.06f),ImVec2(x+s*.55f,y+s*.16f),c);
+    dl->AddCircleFilled(ImVec2(x+s*.5f,y+s*.88f),s*.09f,c,8);
+}
+inline void InlineBell(){
+    const float s=ImGui::GetTextLineHeight()*.8f;
+    ImGui::SameLine();const auto p=ImGui::GetCursorScreenPos();
+    Bell(ImGui::GetWindowDrawList(),p,s);ImGui::Dummy(ImVec2(s,s));
+    if(ImGui::IsItemHovered())UI::Hint("Event reminder scheduled");
+}
+inline void StartSession(){Reminders().StartSession();Closing().store(false);}
+inline void BeginShutdown(){Closing().store(true);}
+inline void Shutdown(){BeginShutdown();Reminders().Shutdown();}
+template<class Copy,class Sound>
+inline void Render(bool soundEnabled,const Copy& copy,const Sound& sound){
+    if(Closing().load())return;
+    auto& state=Reminders();
+    if(state.Empty())return;
+    const auto now=Utc(),mono=Monotonic();
+    if(now<=0)return;
+    // Read the existing immutable local publication only with active
+    // reminders. Look up exact labels, never scan available events.
+    const auto snapshot=WikiEvents::Get();
+    state.Reconcile([&](EventReminder::Record& r){
+        return VaultAssist::RetainReminder(r,*snapshot);
+    });
+    state.Tick(now,mono,[&]{if(soundEnabled&&!Closing().load())(void)sound();});
+    if(Closing().load())return;
+    if(std::none_of(state.Records().begin(),state.Records().end(),[](const auto& r){
+        return r.phase==EventReminder::Phase::Visible;
+    }))return;
+    const auto display=ImGui::GetIO().DisplaySize;
+    const float width=std::min(380.f,std::max(1.f,display.x-32.f));
+    ImGui::SetNextWindowPos(ImVec2(std::max(0.f,display.x-width-16.f),std::max(0.f,display.y*.15f)),ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width,0),ImVec2(width,std::max(120.f,display.y*.65f)));
+    constexpr ImGuiWindowFlags flags=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|
+        ImGuiWindowFlags_NoNav|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoBringToFrontOnFocus|
+        ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings;
+    bool open=true;
+    if(UI::BeginWindow("Event Reminders##AE_EventReminders",&open,flags,UI::BackgroundRole::Protected)){
+        // Each row has independent actions. Closing the notification window
+        // dismisses visible reminders, not future pending/snoozed ones.
+        size_t i=0;bool first=true;
+        while(i<state.Records().size()){
+            const auto& r=state.Records()[i];
+            if(r.phase!=EventReminder::Phase::Visible){++i;continue;}
+            const auto& e=r.event;
+            if(!first)ImGui::Separator();
+            first=false;
+            ImGui::PushID(e.label.c_str());
+            ImGui::PushID(static_cast<int>(e.start%2147483647));
+            ImGui::TextColored(UI::TooltipTitle,"%s",e.label.c_str());
+            ImGui::TextColored(UI::WarningText,"Starts %s",VaultAssist::Countdown(static_cast<int>(std::max<int64_t>(0,std::min<int64_t>(86400,e.start-now)))).c_str());
+            if(!e.map.empty())ImGui::TextDisabled("%s",e.map.c_str());
+            if(!e.waypoint.empty()){
+                if(UI::Button("Copy waypoint"))copy(e.waypoint);
+                ImGui::SameLine();
+            }
+            const bool snooze=UI::AvailableActionButton("Snooze 5m",UI::ButtonRole::Standard,
+                e.start-now>EventReminder::SnoozeDelay,"Five minutes or less remain before the event starts.");
+            ImGui::SameLine();
+            const bool dismiss=UI::Button("Dismiss");
+            ImGui::PopID();ImGui::PopID();
+            if(dismiss){state.Cancel(e.label,e.start);continue;}
+            if(snooze)state.Snooze(e.label,e.start,Utc(),Monotonic());
+            ++i;
+        }
+    }
+    ImGui::End();
+    if(!open)state.DismissVisible();
+}
+}

@@ -44,11 +44,12 @@ int case_library_backup(int, char**) {
     })}};
     Put(FilePath(src,"build_library.json"),builds.dump());
     Put(FilePath(src,"fashion_library.json"),fashion.dump());
-    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true,"future_extension":{"keep":17},"show_qa_icon":false})"));
+    Settings::Save(src,"settings.json",nlohmann::json::parse(R"({"show_age":true,"future_extension":{"keep":17},"show_qa_icon":false,"event_reminder_sound":false})"));
     assert(Settings::SaveShortcutPreferences(src,true,false));
     const auto shortcuts=Settings::Load(src,"settings.json");
     assert(shortcuts&&shortcuts->at("show_age")==true&&shortcuts->at("future_extension").at("keep")==17);
     assert(shortcuts->at("show_qa_icon")==true&&shortcuts->at("show_inventory_qa_icon")==false);
+    assert(shortcuts->at("event_reminder_sound")==false);
     Settings::Save(src,"session.json",nlohmann::json::parse(R"({"main_tab":0,"selected_character_ref":{"account":"A","local_id":42,"name":"Alice"},"compare_character_ref":{"account":"B","local_id":3}})"));
     Settings::Save(src,"ach_tracked.json",nlohmann::json::parse(R"({"pinned":[1,3,5]})"));
     // The same typed restore and save admission functions serve every
@@ -268,6 +269,7 @@ int case_library_backup(int, char**) {
     assert(Prepare(dst, full, Other, true, plan, err));
     assert(Apply(dst, plan, recovery, err));
     assert(Settings::Load(dst,"settings.json")->at("show_age")==true);
+    assert(Settings::Load(dst,"settings.json")->at("event_reminder_sound")==false);
     assert(!Exists(FilePath(dst,"settings.json"))&&!Exists(FilePath(dst,"session.json"))&&!Exists(FilePath(dst,"ach_tracked.json")));
     assert(CharacterActivity::DecodePortableLogins(nlohmann::json::parse(Get(FilePath(dst,"character_logins.json")))).at({hero,{}})==3000);
 

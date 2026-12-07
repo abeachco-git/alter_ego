@@ -1,6 +1,7 @@
 #pragma once
 #include "VaultAssistance.h"
 #include "UIControls.h"
+#include "VaultReminderUI.h"
 
 namespace AlterEgo::VaultAssistUI {
 // All three periods share a native scroll child. Scope every objective
@@ -21,15 +22,20 @@ inline constexpr char LocationContextId[]="##vault_location_actions";
 // Explicit identity is required for groups (their last item ID can be zero or
 // the active child). A changed destination must not retarget an open menu.
 template<class Copy>
-inline void LocationContext(const char* surface,const VaultAssist::Destination& d,const Copy& copy){
-    if(d.link.empty())return;
+inline void LocationContext(const char* surface,const VaultAssist::Destination& d,int64_t utc,const Copy& copy){
+    const auto occurrence=VaultAssist::QualifiedReminderStart(d,utc);
+    if(d.link.empty()&&!occurrence)return;
     ImGui::PushID(surface);
     ImGui::PushID(d.label.c_str());
     ImGui::PushID(d.link.c_str());
+    // An open menu cannot silently acquire the next recurring occurrence.
+    ImGui::PushID(static_cast<int>(occurrence/60));
     if(ImGui::BeginPopupContextItem(LocationContextId)){
-        if(UI::MenuAction("Copy Chat Link",UI::MenuIcon::Link))copy(d.link);
+        if(!d.link.empty()&&UI::MenuAction("Copy Chat Link",UI::MenuIcon::Link))copy(d.link);
+        VaultReminderUI::Menu(d,utc);
         ImGui::EndPopup();
     }
+    ImGui::PopID();
     ImGui::PopID();
     ImGui::PopID();
     ImGui::PopID();
@@ -67,8 +73,11 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
     ImGui::BeginGroup();
     const bool open=ImGui::InvisibleButton("##assist_hint",ImVec2(hintW,lineH));
     const bool hovered=ImGui::IsItemHovered();
+    const bool marked=VaultReminderUI::Marked(first,utc);
+    const float bellW=marked?15.f*scale:0.f;
     UI::DrawEllipsizedText(dl,ImVec2(p.x+8.f*scale,p.y+4.f*scale),
-        ImVec2(p.x+hintW-2.f*scale,p.y+lineH),color,hint);
+        ImVec2(p.x+std::max(1.f,hintW-bellW-2.f*scale),p.y+lineH),color,hint);
+    if(marked&&hintW>=bellW+10.f*scale)VaultReminderUI::Bell(dl,ImVec2(p.x+hintW-bellW,p.y+(lineH-bellW)*.5f),bellW*.8f);
     if(hovered){
         ImGui::BeginTooltip();
         UI::TooltipLine(first.label.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),340.f);
@@ -93,7 +102,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
         ImGui::GetColorU32(ImGuiCol_Text),scale);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("Suggested locations");
     ImGui::EndGroup();
-    LocationContext("helper",first,copy);
+    LocationContext("helper",first,utc,copy);
     if(open||arrow)ImGui::OpenPopup(PopupId);
     if(ImGui::BeginPopup(PopupId)){
         ImGui::TextColored(UI::TooltipTitle,"Suggested locations");
@@ -111,12 +120,13 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
                 if(UI::MenuAction(option.label.c_str(),UI::MenuIcon::Copy))copy(option.link);
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("Copy chat link: %s",option.label.c_str());
             }else ImGui::TextUnformatted(option.label.c_str());
+            if(VaultReminderUI::Marked(option,utc))VaultReminderUI::InlineBell();
             if(!option.map.empty())ImGui::TextDisabled("%s",option.map.c_str());
             if(time>=0)ImGui::TextColored(UI::WarningText,"%s%s",time==0?"":"Scheduled ",Countdown(time).c_str());
             UI::TooltipLine(option.note.c_str(),ImGui::GetStyleColorVec4(ImGuiCol_Text),320.f);
             EvidenceAges(option,utc);
             ImGui::EndGroup();
-            LocationContext("destination",option,copy);
+            LocationContext("destination",option,utc,copy);
             if(i+1<options.size())ImGui::Separator();
             ImGui::PopID();
             ImGui::PopID();

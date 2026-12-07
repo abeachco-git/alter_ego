@@ -272,6 +272,8 @@ void Render(const Context& view) {
         ImGui::Unindent(16.0f);
     }
 
+    if(ImGui::Checkbox("Event reminder sound",&view.eventReminderSound))view.savePreferences();
+    if(ImGui::IsItemHovered())UI::Hint("Play the Windows notification sound when an event reminder is delivered.");
     ImGui::Unindent();}
     if(Section("Appearance",appearanceOpen)){
     ImGui::SetNextItemWidth(UI::SettingField("Window transparency"));
