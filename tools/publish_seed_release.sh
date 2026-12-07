@@ -67,13 +67,13 @@ initial_publish() {
   [[ "$tag" == wiki-reference-v1 && "$asset_prefix" == wiki &&
      "${profile_names[*]}" == reference && "$AE_RELEASE_CANDIDATE" == true &&
      "$GITHUB_REF" == refs/heads/main && -z "${AE_BASELINE_GENERATION:-}" ]]
-  local name=wiki-reference.zip profile=reference manifest proof checksum digest pending payload old_body
+  local name=wiki-reference.zip profile=reference manifest proof checksum digest payload old_body
   local file="packages/$name"
   manifest="verified-manifests/$profile/manifest.json"
   proof="$asset_prefix-$profile.manifest-$suffix.json"
   checksum="$asset_prefix-$profile.archive-sha256-$suffix.txt"
   digest=$(sha256sum "$file" | cut -d' ' -f1)
-  pending="Uncommitted initial Wiki seed: $digest."
+  initial_pending="Uncommitted initial Wiki seed: $digest."
   # Verify locally before creating a draft or modifying any release.
   python3 "$AE_SEED_DOWNLOAD_VERIFIER" download "$AE_SEED_VERIFIER" "$file" "$manifest" "$profile" production-import-reports --benchmark
   # Do not turn access/transport failure into permission to replace a release.
@@ -82,12 +82,12 @@ initial_publish() {
   if [[ -n "$release_id" ]]; then
     [[ "$release_id" =~ ^[0-9]+$ ]]
     old_body=$(committed)
-    [[ "$old_body" == "$pending" ]]
+    [[ "$old_body" == "$initial_pending" ]]
     # A previously interrupted attempt of precisely the same candidate has no
     # committed generation. Retire that release before starting a clean draft.
     api -X DELETE "$base/releases/$release_id" >/dev/null
   fi
-  payload=$(jq -nc --arg tag "$tag" --arg commit "$GITHUB_SHA" --arg body "$pending" \
+  payload=$(jq -nc --arg tag "$tag" --arg commit "$GITHUB_SHA" --arg body "$initial_pending" \
     '{tag_name:$tag,target_commitish:$commit,name:"Wiki Reference seed (Rev 1)",body:$body,draft:true,prerelease:true,make_latest:"false"}')
   release_id=$(api -X POST -H 'Content-Type: application/json' -d "$payload" "$base/releases" | jq -er '.id')
   [[ "$release_id" =~ ^[0-9]+$ ]]
@@ -96,7 +96,7 @@ initial_publish() {
     if (( status != 0 )); then
       set +e
       # Never delete a committed generation if the final response was lost.
-      if [[ "$(committed)" == "$pending" ]]; then
+      if [[ "$(committed)" == "$initial_pending" ]]; then
         api -X DELETE "$base/releases/$release_id" >/dev/null || true
       fi
     fi

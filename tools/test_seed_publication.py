@@ -231,5 +231,103 @@ curl() {
             self.assertEqual(status, 0)
             self.assertEqual(entries, 'public-seed-full.zip\t2\npublic-seed-difference-123-1.json\t3\n')
 
+    @unittest.skipUnless(shutil.which('jq'), 'publisher requires jq')
+    def test_initial_wiki_release_commit_and_rollback(self):
+        script = publisher_shell()
+        begin = script.index('initial_publish() {')
+        end = script.index('\nif [[ "${AE_INITIAL_PUBLICATION', begin)
+        function = script[begin:end]
+        fake = r'''
+set -euo pipefail
+cd "$1"
+tag=wiki-reference-v1
+asset_prefix=wiki
+profile_names=(reference)
+suffix=123-1
+notes='Wiki seed. Seed generation: 123-1.'
+GITHUB_REF=refs/heads/main
+GITHUB_SHA=fixture
+GITHUB_REPOSITORY=fixture/repo
+AE_RELEASE_CANDIDATE=true
+AE_BASELINE_GENERATION=
+AE_SEED_DOWNLOAD_VERIFIER=fixture
+AE_SEED_VERIFIER=fixture
+base=https://example.invalid
+release_id=
+python3() { return 0; }
+committed() { cat body.txt; }
+api() {
+    local method=GET payload='' endpoint=''
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -X) method="$2"; shift 2;;
+            -H) shift 2;;
+            -d) payload="$2"; shift 2;;
+            *) endpoint="$1"; shift;;
+        esac
+    done
+    case "$method" in
+        GET)
+            if [[ "$endpoint" == *'per_page=100' ]]; then
+                if [[ -f body.txt ]]; then echo '[{"tag_name":"wiki-reference-v1","id":1}]'; else echo '[]'; fi
+            else
+                jq -nc '{draft:false,tag_name:"wiki-reference-v1",assets:[]}'
+            fi;;
+        POST) jq -r .body <<< "$payload" > body.txt; echo '{"id":1}';;
+        PATCH)
+            if jq -e 'has("body")' <<< "$payload" >/dev/null; then
+                jq -r .body <<< "$payload" > body.txt
+            else
+                touch exposed
+            fi;;
+        DELETE) rm -f body.txt exposed; rm -rf uploaded;;
+    esac
+}
+upload_asset() {
+    mkdir -p uploaded
+    cp "$1" "uploaded/$2"
+}
+curl() {
+    local out='' url=''
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -o) out="$2"; shift 2;;
+            https://*) url="$1"; shift;;
+            *) shift;;
+        esac
+    done
+    cp "uploaded/${url##*/}" "$out"
+}
+verify_download() {
+    [[ -f exposed ]]
+    [[ "$(cat body.txt)" == "Uncommitted initial Wiki seed: "* ]]
+    [[ ! -f fail-download ]] || return 1
+    cmp "$2" "uploaded/$1"
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'packages').mkdir()
+            (root / 'packages/wiki-reference.zip').write_bytes(b'fixture')
+            (root / 'verified-manifests/reference').mkdir(parents=True)
+            (root / 'verified-manifests/reference/manifest.json').write_text('{}')
+            def invoke():
+                return subprocess.run(['bash', '-s', '--', str(root)],
+                    input=fake + function + '\ninitial_publish\n', text=True, capture_output=True, timeout=10)
+            (root / 'fail-download').touch()
+            failed = invoke()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse((root / 'body.txt').exists())
+            (root / 'fail-download').unlink()
+            digest = hashlib.sha256(b'fixture').hexdigest()
+            (root / 'body.txt').write_text(f'Uncommitted initial Wiki seed: {digest}.')
+            result = invoke()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            body = (root / 'body.txt').read_text()
+            self.assertIn('Seed generation: 123-1.', body)
+            self.assertIn('Verified publication UTC epoch:', body)
+            self.assertNotEqual(invoke().returncode, 0)
+            self.assertEqual((root / 'body.txt').read_text(), body)
+
 if __name__ == '__main__':
     unittest.main()
