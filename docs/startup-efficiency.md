@@ -70,11 +70,37 @@ This is scope transfer by lead disposition, not evidence of successful tests. Ne
 
 B focuses on progressive startup and early Quick Access, with dependency-safe feature readiness. C focuses on seed installation and scheduling. Prior native import evidence (not whole-runtime): Standard 11.08 s, Full 21.38 s, Wiki 21.87 s; independent repeat Standard 10.54 s and Full median 20.63 s. Retain seed merge, newer-local preservation, compatibility and fail-closed validation. No schema changes, new dependency, acquisition, publication, main merge or public DLL release authorized.
 
-## A1 checklist
+## A1 exact qualification and delivery — engineering complete, lead acceptance pending
 
-- Correct eight-owner instrumentation and preserve lazy and dedicated worker semantics.
-- Exercise actual shared category build, staged publication, cancellation and live rebuild; qualify actual production-sized indices.
-- Exercise malformed Commerce mapping, Windows LLP64 comparison and canonical persisted integer contract, prior valid publication and price consumer behavior.
-- Preserve accepted #1409 evidence and transfer outstanding B/C requirements.
-- Reconcile roadmap, development status and technical references.
-- Exact-commit CI, independent matching DLL archive/binary verification, notices and SHA-256; record result after delivery. Final lead acceptance remains separate.
+Runtime commit [26d7690a](https://github.com/abeachco-git/alter_ego/commit/26d7690aa32f64af16c0d9d5f8a6bf7a317f3890), [Windows #1412](https://github.com/abeachco-git/alter_ego/actions/runs/47853431092), attempt 1; [artifact 16074798358](https://github.com/abeachco-git/alter_ego/actions/runs/47853431092/artifacts/16074798358). Exact CI: 47/47 native regressions; sanitizer ASan/UBSan, SQLite benchmark, category-only production benchmark, UCRT build, resources, embedded version, binary and distribution-notice verification all passed. Matching public-seed [#524](https://github.com/abeachco-git/alter_ego/actions/runs/47853431067), Wiki [#134](https://github.com/abeachco-git/alter_ego/actions/runs/47853431032) and dependency [workflow](https://github.com/abeachco-git/alter_ego/actions/runs/47853430958) passed. No acquisition, seed publication or DLL release was authorized or initiated by A1. Initial correction 0e54f4c4 had 46/46 and passed category CI (#1410); final refinement supersedes it. Concurrent Statistics grid work at 62e579cb was preserved without overlap; its independent acceptance is not claimed here.
+
+Independently downloaded ZIP 6,187,974 bytes, SHA-256 `29795de6ccce3383f3505763126c48439dd08da30e3b618d7b6ef93555c88f0a` matches GitHub; ZIP CRCs passed. DLL 9,427,968 bytes, SHA-256 `4b39834531d08d80d0ed705903afb3b5443a58050ec43425570133a6471e827b`, PE32+ x86-64, ucrtbase.dll and GetAddonDef independently confirmed. Embedded version 1.1.2.1412, attempt 1, run 47853431092, exact runtime commit verified from binary. LICENSE and THIRD_PARTY_NOTICES.txt match the commit's exact Git blobs; SHA-256 respectively `f0d956be582da460d417a38963ddb71350cf084f51fa8daf65de978133582bd5` and `057ab91d0c1c2e51fcff51b7f9b4cc487b37762b3f1abfb665913a624ba45c87`. Delivery includes DLL, notices and checksums. This is a development delivery, not publication.
+
+### Category index production benchmark
+
+Five paired native Debug CI samples on the exact pinned Standard and Full input databases; index only, not entire startup. Both have 10,689 catalog skins, 50 categories, 10,582 indexed memberships (107 Gathering excluded), vector capacity 14,808 and 59 buckets for both paths. Shared production category helper gives exact parity for the same ordered native rows. Independent read-only checks found 141 blank skin names and 32 duplicate-name groups per profile (raw category keys); fixtures also cover independent Fashion membership, normalized weapon names, blank/duplicate names, cancellation and coherent generation/status publication.
+
+| Profile | Fresh median ms (range) | Live reuse median ms (range) |
+| --- | ---: | ---: |
+| Standard | 10.8696 (10.8325–11.3740) | 10.9914 (10.7122–11.3115) |
+| Full | 10.8729 (10.6415–11.6396) | 11.0485 (11.0053–11.3226) |
+
+No meaningful additional live rebuild time is demonstrated; reused bucket storage avoids the replacement-table allocation. Additional isolated GCC 14.2 C++17 -O2 host probe: exact shared category header blob be6fa2f8712198f93dbfc69fd70b3ffd81cbe18f, declaration-only adapters with exact normalization, old #1409 non-cancellable loop as baseline, 31 alternating paired iterations per profile after warm-up, exact index equality on every pair. Ordinary C++ operator-new calls per rebuild 473 -> 470, cumulative requested bytes 125872 -> 125064 in both profiles. Standard medians 2.05746 -> 2.06002 ms (old range 1.97864–2.31005, new 1.97750–2.29678), Full 2.09781 -> 2.06681 ms (old 1.98070–3.66454, new 1.96179–4.26506). Input reads excluded. This allocation count is not allocator metadata, process peak or retained memory; the standalone adapters are not a complete runtime build. CI uses the real production headers and regression paths. Do not compare CI absolute times across machines or rerun the accepted #1409 projection benchmarks without material change.
+
+### Malformed Commerce and timing qualification
+
+Read-only scans of both exact production AE1N databases found zero out-of-domain mapping integers, 20,145 association rows, 20,139 names and 279 vendor prices. Existing real Shopping/price selection regressions pass; synthetic malformed fixtures exercise actual typed preparation/publication, preserved ready/generation and prior mapping, LLP64 conversion differences and canonical representable boundaries. Full live consumer and host timing scenarios are not claimed. Independent exact-header worker/diagnostic smoke verified registration, deferred construction, steady-state quietness, failure/retirement, actual reopen distinction, bounded buffer overflow and nonblocking drain under contention. Local full checkout was unavailable; connector reads and exact CI were used rather than claiming a local full runtime build.
+
+### Original A scenario reconciliation
+
+Healthy Standard/Full native projections are accepted at #1409 and index construction qualified at #1412; normal end-to-end warm/cold-process Windows startup, mature private/account/Library restoration, host and feature readiness, CPU/retained memory are B. Clean Standard/Full installation and complete import timing are C. Missing either public owner is B/C. Pending seed with newer-local data and verified adoption remain C; retained native import checks are evidence, not completed production startup timing. Offline startup (unwanted transport, independent availability) and full cancellation/shutdown are B/C; transport contention is C. Original startup goals (under 100 ms host callback and under 5 s healthy initialization where practical) are not independently qualified. Do not infer host SQL/transport absence or healthy seed download suppression solely from native projection tests. The accepted architecture is unchanged and the scope transfer table above remains controlling.
+
+### A1 checklist
+
+- [x] Correct all eight ownership timings; preserve lazy and dedicated worker semantics.
+- [x] Shared category build, publication, live rebuild, cancellation and production-sized qualification.
+- [x] Malformed Commerce/LLP64 regression, canonical persisted integer contract, prior state and price consumer behavior.
+- [x] Retain accepted #1409 measurements/input provenance; explicitly transfer remaining B/C requirements.
+- [x] Reconcile roadmap, development status and technical handoff.
+- [x] Exact-commit CI, independent matching DLL verification, notices and checksum.
+- [ ] Final lead acceptance (separate decision).
