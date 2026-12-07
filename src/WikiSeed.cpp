@@ -45,9 +45,10 @@ Observations Read(Database::Connection& db,int64_t now,const SeedCancellation& c
             OR EXISTS(SELECT 1 FROM wiki_event_phase_evidence WHERE embedded<>0 OR revision IS NULL OR geo_map IS NOT NULL)
             OR EXISTS(SELECT 1 FROM wiki_event_destination_evidence WHERE embedded<>0 OR revision IS NULL)
     )SQL"),"Local or unqualified rows in Wiki seed");
-    auto prohibited=db.Prepare("SELECT count(*) FROM wiki_relationship_fact WHERE field IN (?,?)");
+    // Condition has a strict structured grammar in ValidRelationship;
+    // unrestricted copied source notes remain excluded from seed admission.
+    auto prohibited=db.Prepare("SELECT count(*) FROM wiki_relationship_fact WHERE field=?");
     prohibited.Bind(1,static_cast<int>(WikiReference::Field::Notes));
-    prohibited.Bind(2,static_cast<int>(WikiReference::Field::Condition));
     RequireSeed(prohibited.Step()&&!prohibited.Integer(0),"Unqualified text in Wiki seed");
     prohibited.Reset();
     Observations out;
@@ -117,7 +118,6 @@ Coverage WithSeed(const std::filesystem::path& file,const SeedCancellation& canc
     const auto current=Now();
     const auto now=(generatedAt?std::min(current,generatedAt):current)+300;
     const auto data=Read(source,now,cancel);
-    WikiReference::VerifyPortableRows(source,now);
     read(source,data,now);
     cancel.Checkpoint();input.Commit();
     RequireStandaloneSeedFile(file);
@@ -136,12 +136,15 @@ Coverage ReadCoverage(Database::Connection& db){
         WikiReference::HasResourceSchema(db)?db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_resource"):0};
 }
 Coverage Verify(const std::filesystem::path& file,const SeedCancellation& cancel,int64_t generatedAt){
-    return WithSeed(file,cancel,[](auto&,const auto&,auto){},generatedAt);
+    return WithSeed(file,cancel,[](auto& source,const auto&,auto now){
+        WikiReference::VerifyPortableRows(source,now);
+    },generatedAt);
 }
 WikiEvents::Snapshot ProjectEvents(const std::filesystem::path& file,const WikiEvents::Snapshot& baseline,
     const SeedCancellation& cancel){
     auto result=baseline;
-    WithSeed(file,cancel,[&](auto&,const Observations& data,int64_t now){
+    WithSeed(file,cancel,[&](auto& source,const Observations& data,int64_t now){
+        WikiReference::VerifyPortableRows(source,now);
         WikiEvents::ValidateSnapshot(baseline,now);
         result=OverlayEvents(baseline,data);
         WikiEvents::ValidateSnapshot(result,now);
@@ -155,7 +158,7 @@ Coverage Import(Database::Connection& destination,const std::filesystem::path& f
             destination.Scalar("PRAGMA user_version")==Wiki.schemaVersion,"Wrong Wiki seed destination");
         Cache::VerifyCurrentWikiLayout(destination);
         Database::Transaction write(destination);
-        WikiReference::MergePortableRows(destination,source,now);
+        WikiReference::MergePortableRows(destination,source,now,WikiReference::PortableMergeMode::StandaloneSeed);
         WikiEvents::MergeDiscovery(destination,data.events);
         WikiEvents::MergeClassifications(destination,data.classified);
         if(data.timers.verified||!data.classified.empty()){

@@ -32,7 +32,7 @@ PHASES = ('restart', 'collect', 'blocked', 'capacity-blocked', 'collected', 'una
 TERMINAL_RECOLLECT = ('unavailable', 'unchanged')
 HEADER = json.dumps({'format': 1, 'prior_sha256': hashlib.sha256(b'[]').hexdigest()},
                     sort_keys=True, separators=(',', ':')).encode()
-WIKI = 'wiki-reference-v1'
+WIKI = 'wiki-reference-v2'
 GEN = r'[1-9][0-9]*-[1-9][0-9]*'
 
 

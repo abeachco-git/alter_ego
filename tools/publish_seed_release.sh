@@ -88,7 +88,7 @@ upload_asset() {
 }
 
 initial_publish() {
-  [[ "$tag" == wiki-reference-v1 && "$asset_prefix" == wiki &&
+  [[ ( "$tag" == wiki-reference-v1 || "$tag" == wiki-reference-v2 ) && "$asset_prefix" == wiki &&
      "${profile_names[*]}" == reference && "$AE_RELEASE_CANDIDATE" == true &&
      "$GITHUB_REF" == refs/heads/main && -z "${AE_BASELINE_GENERATION:-}" ]]
   local name=wiki-reference.zip profile=reference manifest proof checksum digest payload old_body
@@ -112,7 +112,7 @@ initial_publish() {
     api -X DELETE "$base/releases/$release_id" >/dev/null
   fi
   payload=$(jq -nc --arg tag "$tag" --arg commit "$GITHUB_SHA" --arg body "$initial_pending" \
-    '{tag_name:$tag,target_commitish:$commit,name:"Wiki Reference seed (Rev 1)",body:$body,draft:true,prerelease:true,make_latest:"false"}')
+    '{tag_name:$tag,target_commitish:$commit,name:(if $tag == "wiki-reference-v2" then "Wiki Reference seed (Rev 1, reader contract 2)" else "Wiki Reference seed (Rev 1)" end),body:$body,draft:true,prerelease:true,make_latest:"false"}')
   release_id=$(api -X POST -H 'Content-Type: application/json' -d "$payload" "$base/releases" | jq -er '.id')
   [[ "$release_id" =~ ^[0-9]+$ ]]
   rollback_initial() {
@@ -319,7 +319,7 @@ for profile in "${profile_names[@]}"; do
 done
 previous_body=$(committed)
 previous_generation=$(grep -oE 'Seed generation: [0-9]+-[0-9]+\.' <<< "$previous_body" | sed -E 's/Seed generation: ([0-9]+-[0-9]+)\./\1/' || true)
-if [[ "$tag" == wiki-reference-v1 ]]; then notes="$notes Verified publication UTC epoch: $(date +%s)."; fi
+if [[ "$tag" == wiki-reference-v1 || "$tag" == wiki-reference-v2 ]]; then notes="$notes Verified publication UTC epoch: $(date +%s)."; fi
 payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
 api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
 # Do not remove any previous valid assets until BOTH public URLs

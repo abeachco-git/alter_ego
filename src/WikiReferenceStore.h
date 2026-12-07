@@ -2,6 +2,8 @@
 // Canonical portable Wiki-only relationships. No transport or UI dependencies.
 #include "WikiQualification.h"
 #include <cstddef>
+#include <map>
+#include <functional>
 #include <set>
 #include <limits>
 #include <optional>
@@ -22,6 +24,11 @@ enum class Field { Quantity, VendorAvailability, Availability, Section, Selectio
 inline bool RestrictionField(Field f){return f>=Field::RequirementPage&&f<=Field::TotalCap;}
 enum class Availability { Unknown, Current, Historical };
 enum class Selection { Unknown, Choice, Random, Guaranteed };
+// Observed Wiki archived vendor subpage convention, independent of offer status.
+inline bool HistoricalVendorPage(const std::string& page){
+    return page.size()>11&&(page.compare(page.size()-11,11,"/historical")==0||
+                            page.compare(page.size()-11,11,"/Historical")==0);
+}
 
 struct Identity {
     EntityType type=EntityType::Item;
@@ -146,7 +153,11 @@ MergeResult Merge(Database::Connection&,const Observation&,int64_t observed,Orig
 // Retains fresher local fields, imports no local retry state, and validates the source.
 MergeResult MergePortable(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved);
 // Caller owns both transactions and has verified the exact source and destination layouts.
-MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved);
+// StandaloneSeed additionally qualifies every portable scope age in the
+// same pass; the caller must roll back on any validation failure.
+enum class PortableMergeMode { Observations, StandaloneSeed };
+MergeResult MergePortableRows(Database::Connection& destination,Database::Connection& source,int64_t maximumObserved,
+    PortableMergeMode mode=PortableMergeMode::Observations);
 void VerifyPortableRows(Database::Connection& source,int64_t maximumObserved);
 Age ReadAge(Database::Connection&,const Scope&);
 void RecordAttempt(Database::Connection&,const Scope&,int64_t observed);
@@ -182,6 +193,20 @@ size_t AssociateCostToken(Database::Connection&,const std::string& exactReferenc
 bool AssociateEndpoint(Database::Connection&,int64_t relationship,bool subject,
                        const std::string& page,const ScopeIdentity& qualified,int64_t observed,
                        const std::string& sourceKey);
+// The caller owns a coherent transaction. Candidate IDs are vetoes, not joins.
+using PageKey=std::pair<EntityType,std::string>;
+struct PageIdentityEvidence {std::set<uint32_t> ids,skinIds;bool missing=false;};
+using PageEvidence=std::map<PageKey,PageIdentityEvidence>;
+PageEvidence ReadPageEvidence(Database::Connection&,const std::string& page={});
+struct PageEndpointProof {PageKey key;uint32_t id=0;int64_t observed=0;};
+size_t PersistMissingEndpoints(Database::Connection&,const std::vector<PageEndpointProof>&,
+    const std::string& source,const std::function<void()>& checkpoint={});
+// A skin-level route is not an exact purchased item. All independently
+// known numeric candidates must belong to the verified same-skin group.
+struct SkinPageProof {uint32_t skin=0;std::set<uint32_t> items;int64_t observed=0;};
+using SkinPageProofs=std::map<std::string,SkinPageProof>;
+std::vector<std::pair<uint32_t,Relationship>> SkinPageRows(Database::Connection&,Kind,
+    const SkinPageProofs&,size_t limit,bool& truncated);
 // Queries own coherent read transactions and return owned results.
 // Legacy read-only layouts yield no structured relationship rows.
 // Page keys use ScopeIdentity::Page; numeric lookups retain their exact type.

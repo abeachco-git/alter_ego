@@ -990,7 +990,7 @@ jobs:
             Contains public_wiki.db and its SHA-256 checksum, with no player data.
             Partial qualified source coverage, not authoritative absence or personal eligibility.
             See LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights.
-        run: bash tools/publish_seed_release.sh wiki-reference-v1 wiki reference
+        run: bash tools/publish_seed_release.sh wiki-reference-v2 wiki reference
       - name: Report blocked state
         if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'blocked'
         run: echo "::warning::Wiki cycle requires operator review; existing release and journal retained."

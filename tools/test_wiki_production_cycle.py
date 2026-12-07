@@ -31,7 +31,7 @@ def make_journal(root, values):
 class CycleTest(unittest.TestCase):
     def test_clock_uses_verified_publication_not_generation_or_restart(self):
         body = 'Seed generation: 123-1. Verified publication UTC epoch: 1000000.'
-        release = {'tag_name': 'wiki-reference-v1', 'draft': False, 'body': body}
+        release = {'tag_name': 'wiki-reference-v2', 'draft': False, 'body': body}
         self.assertEqual(publication(release, 1000000 + INTERVAL - 1), ('123-1', 1000000, False))
         self.assertEqual(publication(release, 1000000 + INTERVAL), ('123-1', 1000000, True))
         for bad in ({**release, 'draft': True}, {**release, 'body': 'Uncommitted initial Wiki seed: x.'},
