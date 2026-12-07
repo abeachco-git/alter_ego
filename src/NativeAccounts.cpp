@@ -8,6 +8,7 @@
 #include "CharacterOrderStore.h"
 #include "PetOwnership.h"
 #include "InventorySource.h"
+#include "StartupPersonalCore.h"
 #include "UntrustedInput.h"
 #include "AccountCommitGate.h"
 #include "NativeInventoryStore.h"
@@ -328,8 +329,13 @@ std::vector<Account> Accounts(std::set<std::string>* pending=nullptr){
         tx.Commit();return out;
     });
 }
-void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State state=RefreshUI::State::Ready){
-    std::lock_guard<std::mutex> serial(publishMutex);
+struct PublicationCandidate {
+    std::shared_ptr<View> next;
+    bool usable=false;
+};
+// All callers hold the credential gate and publication serializer. Registry
+// proof and credential availability are prepared once for the staged startup.
+PublicationCandidate PreparePublication(){
     auto next=std::make_shared<View>();next->credentialEpoch=registryGeneration.load();next->blockedCredentials=credentialBlocked;
     try{
         std::set<std::string> pending;
@@ -359,42 +365,60 @@ void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State st
                 }
             }
         }
-    try{
-        ReadForPublication(root,[&](Projection inventory){
-            next->inventory=std::move(inventory);
-            // Raw names (including unresolved names) remain available to
-            // Fast Load only when the authoritative registry proof matches.
-            auto& rosters=next->inventory.rosters;
-            for(auto it=rosters.begin();it!=rosters.end();){
-                const auto proof=verifiedRosters.find(it->first);
-                const auto stamp=next->inventory.rosterStamps.find(it->first);
-                if(next->blockedCredentials.count(it->first)||identityRosterBlocked.count(it->first)||
-                    proof==verifiedRosters.end()||stamp==next->inventory.rosterStamps.end()||
-                    !CharacterIdentity::RosterMatches(proof->second,it->second,stamp->second)){
-                    next->inventory.rosterStamps.erase(it->first);it=rosters.erase(it);
-                }else ++it;
-            }
-            FilterIdentityView(*next);
-            std::lock_guard<std::mutex> lock(viewMutex);
-            if(replaceMessage){message=msg;messageState=state;}
-            view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
-        });
-    }catch(...){
-        // A successful link/unlink changes the credential epoch even if the
-        // private owner is unreadable. Never retain the old accounts in that
-        // case. Keep the verified registry available for manual repair.
-        std::lock_guard<std::mutex> lock(viewMutex);
-        if(next&&(view->credentialEpoch!=next->credentialEpoch||!registryReady)){
-            next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
-            next->inventory=Projection{};next->inventory.privateReadFailed=true;
-            view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
-        }else if(next){
-            auto retained=std::make_shared<View>(*view);
-            retained->inventory.privateReadFailed=true;view=std::move(retained);++inventoryGeneration;AutoRefreshPolicy::SetAccountAvailable(usable);
-        }
-        throw;
+    return {std::move(next),usable};
+}
+void QualifyRosters(View& next){
+    // Raw names (including unresolved names) remain available to
+    // Fast Load only when the authoritative registry proof matches.
+    auto& rosters=next.inventory.rosters;
+    for(auto it=rosters.begin();it!=rosters.end();){
+        const auto proof=verifiedRosters.find(it->first);
+        const auto stamp=next.inventory.rosterStamps.find(it->first);
+        if(next.blockedCredentials.count(it->first)||identityRosterBlocked.count(it->first)||
+            proof==verifiedRosters.end()||stamp==next.inventory.rosterStamps.end()||
+            !CharacterIdentity::RosterMatches(proof->second,it->second,stamp->second)){
+            next.inventory.rosterStamps.erase(it->first);it=rosters.erase(it);
+        }else ++it;
     }
 }
+void CommitPublication(PublicationCandidate& candidate,Projection inventory,const std::string& msg,
+                       bool replaceMessage,RefreshUI::State state){
+    auto& next=candidate.next;
+    next->inventory=std::move(inventory);
+    QualifyRosters(*next);
+    FilterIdentityView(*next);
+    std::lock_guard<std::mutex> lock(viewMutex);
+    if(replaceMessage){message=msg;messageState=state;}
+    view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(candidate.usable);
+}
+void FailPublication(PublicationCandidate& candidate){
+    auto& next=candidate.next;const bool usable=candidate.usable;
+    // A successful link/unlink changes the credential epoch even if the
+    // private owner is unreadable. Never retain the old accounts in that
+    // case. Keep the verified registry available for manual repair.
+    std::lock_guard<std::mutex> lock(viewMutex);
+    if(next&&(view->credentialEpoch!=next->credentialEpoch||!registryReady)){
+        next->bindings.clear();next->aliases.clear();next->identityRecords.clear();
+        next->inventory=Projection{};next->inventory.privateReadFailed=true;
+        view=std::move(next);++inventoryGeneration;registryReady=true;AutoRefreshPolicy::SetAccountAvailable(usable);
+    }else if(next){
+        auto retained=std::make_shared<View>(*view);
+        retained->inventory.privateReadFailed=true;view=std::move(retained);++inventoryGeneration;AutoRefreshPolicy::SetAccountAvailable(usable);
+    }
+}
+void Publish(const std::string& msg,bool replaceMessage=true,RefreshUI::State state=RefreshUI::State::Ready){
+    std::lock_guard<std::mutex> serial(publishMutex);
+    auto candidate=PreparePublication();
+    try{
+        ReadForPublication(root,[&](Projection inventory){
+            CommitPublication(candidate,std::move(inventory),msg,replaceMessage,state);
+        });
+    }catch(...){FailPublication(candidate);throw;}
+}
+// Never visible to the normal Inventory/Shopping or identity admission APIs.
+// The same private projection is moved into the normal join after AE1N opens.
+std::optional<PublicationCandidate> startupPublication;
+bool startupIdentityPrepared=false;
 std::shared_ptr<const View> Snapshot(){
     std::lock_guard<std::mutex> lock(viewMutex);
     // A registry mutation can complete before its replacement projection.
@@ -1750,44 +1774,96 @@ int64_t InventorySource::LooseCount(const ReadModel& v,uint32_t id,const std::st
 int64_t LooseCount(uint32_t id,const std::string& account,const std::string& character,int64_t stat){
     return InventorySource::LooseCount(*Snapshot(),id,account,character,stat);
 }
-void Initialize(const std::string& directory){
-    root=directory;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
-    // Startup recovery runs before render callbacks or authenticated workers.
-    std::lock_guard<std::mutex> gate(credentialMutex);
-    try{
-        for(const auto& account:Accounts()){
-            try{
-                const auto state=BootstrapIdentity(account.id);
-                if(state.initialized){
-                    const auto historical=GW2API::GetCharacters();
-                    if(AdoptIdentity(state,VerifiedRegistryRoster(account.id))){
-                        // First adoption invalidates unbound dependent scopes.
-                        // Retain matching historical core fields and their
-                        // original verification stamp, never invent freshness.
-                        for(const auto& ch:*historical){
-                            if(ch.account_name!=account.id||ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]<=0)continue;
-                            const auto* binding=state.Current(ch.name);
-                            const auto evidence=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
-                            if(!binding||!evidence||!(binding->evidence==*evidence))continue;
-                            const Json core={{"name",ch.name},{"created",ch.created},{"profession",ch.profession},
-                                {"race",ch.race},{"gender",ch.gender},{"level",ch.level},{"age",ch.age},
-                                {"deaths",ch.deaths},{"last_modified",ch.last_modified}};
-                            (void)GW2API::PublishDiscoveredCore(account.id,ch.name,core,
-                                ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]);
-                        }
+static void RestoreIdentityLocked(){
+    for(const auto& account:Accounts()){
+        Background::Checkpoint();
+        try{
+            const auto state=BootstrapIdentity(account.id);
+            if(state.initialized){
+                const auto historical=GW2API::GetCharacters();
+                if(AdoptIdentity(state,VerifiedRegistryRoster(account.id))){
+                    // First adoption invalidates unbound dependent scopes.
+                    // Retain matching historical core fields and their
+                    // original verification stamp, never invent freshness.
+                    for(const auto& ch:*historical){
+                        if(ch.account_name!=account.id||ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]<=0)continue;
+                        const auto* binding=state.Current(ch.name);
+                        const auto evidence=CharacterIdentity::Normalize({ch.created,ch.profession,ch.race});
+                        if(!binding||!evidence||!(binding->evidence==*evidence))continue;
+                        const Json core={{"name",ch.name},{"created",ch.created},{"profession",ch.profession},
+                            {"race",ch.race},{"gender",ch.gender},{"level",ch.level},{"age",ch.age},
+                            {"deaths",ch.deaths},{"last_modified",ch.last_modified}};
+                        (void)GW2API::PublishDiscoveredCore(account.id,ch.name,core,
+                            ch.scope_stamps[CharacterScopes::Index(CharacterScopes::Core)]);
                     }
                 }
-                else{identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
-            }catch(...){identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
-        }
-        try{RefreshCharacterPreferences();}catch(...){}
-        Publish("");
-    }catch(...){
-        GW2API::DiscardIdentityCache("",{},true);registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+            }
+            else{identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
+        }catch(const Background::Cancelled&){throw;}
+        catch(...){identityRosterBlocked.insert(account.id);InvalidateIdentityProjection(account.id,{},true);}
     }
+    try{RefreshCharacterPreferences();}catch(...){}
+    Background::Checkpoint();
+}
+static void IdentityInitializationFailed(){
+    GW2API::DiscardIdentityCache("",{},true);registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+}
+void Initialize(const std::string& directory){
+    root=directory;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+    // The ordinary backup/repair path retains its complete publication.
+    std::lock_guard<std::mutex> gate(credentialMutex);
+    try{RestoreIdentityLocked();Publish("");}
+    catch(...){IdentityInitializationFailed();}
+}
+std::shared_ptr<const StartupPersonalSnapshot> PrepareStartupPersonal(const std::string& directory){
+    root=directory;registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);
+    std::lock_guard<std::mutex> gate(credentialMutex);
+    startupPublication.reset();startupIdentityPrepared=false;
+    try{
+        RestoreIdentityLocked();startupIdentityPrepared=true;
+        std::lock_guard<std::mutex> serial(publishMutex);
+        auto candidate=PreparePublication();
+        candidate.next->inventory=ReadPrivate(root);
+        // Only proof-matched roster names may enter the early projection.
+        QualifyRosters(*candidate.next);
+        startupPublication=std::move(candidate);
+        const auto now=Now();
+        return std::make_shared<const StartupPersonalSnapshot>(CaptureStartupPersonal(*startupPublication->next,now,
+            [&](const ScopeState& scope){
+                const auto evidence=InventorySource::InspectScope(scope.account,scope.scope,scope.character,&scope,true,now);
+                const auto warning=RefreshStatus::RetainedWarning(evidence,now);
+                return warning?std::string(warning):std::string{};
+            },[]{Background::Checkpoint();}));
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){
+        // A failed early read must not erase valid persisted evidence. The
+        // normal boundary retries the original initialization/publication.
+        if(!startupIdentityPrepared)IdentityInitializationFailed();
+        return {};
+    }
+}
+void FinishStartupPersonal(const std::string& directory){
+    if(!startupIdentityPrepared){Initialize(directory);return;}
+    std::lock_guard<std::mutex> gate(credentialMutex);
+    startupIdentityPrepared=false;
+    try{
+        Background::Checkpoint();
+        if(!startupPublication){Publish("");return;}
+        std::lock_guard<std::mutex> serial(publishMutex);
+        auto candidate=std::move(*startupPublication);startupPublication.reset();
+        if(candidate.next->credentialEpoch!=registryGeneration.load())
+            throw std::runtime_error("Startup credential epoch changed");
+        try{
+            EnrichForPublication(root,std::move(candidate.next->inventory),[&](Projection inventory){
+                CommitPublication(candidate,std::move(inventory),"",true,RefreshUI::State::Ready);
+            });
+        }catch(...){FailPublication(candidate);throw;}
+    }catch(const Background::Cancelled&){throw;}
+    catch(...){IdentityInitializationFailed();}
 }
 void Shutdown(){
     // Called only after managed workers join.
+    startupPublication.reset();startupIdentityPrepared=false;
     registryReady=false;AutoRefreshPolicy::SetAccountAvailable(false);++registryGeneration;privateAccountAdmission.Reset();physicalCache.clear();bagCache.clear();rosterCache.clear();
     identityStates.clear();identityRosterBlocked.clear();credentialBlocked.clear();verifiedRosters.clear();identityProofs.clear();identityConfirmation.clear();identityRecoveryAttempts.clear();
     std::lock_guard<std::mutex> lock(viewMutex);view=std::make_shared<View>();loadoutPreferences=std::make_shared<CharacterLoadout::Projection>();++loadoutPreferenceRevision;petOwnership=std::make_shared<PetOwnership::Projection>();customOrder=std::make_shared<CharacterOrder::OrderProjection>();++customOrderRevision;renameNotices.clear();message.clear();root.clear();

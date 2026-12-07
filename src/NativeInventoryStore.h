@@ -86,7 +86,7 @@ void EnrichProjection(Projection& out,PublicProjection definitions);
 // The credential gate fences private identity; the public gate remains held
 // through the final in-memory join and publication. Never hold both database
 // locks, and the publisher must not call SQL, HTTP, or host callbacks.
-template<class Publish> inline void ReadForPublication(const std::string& root,Publish publish){
+inline Projection ReadPrivate(const std::string& root){
     Projection out;
     {
         std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());
@@ -95,6 +95,11 @@ template<class Publish> inline void ReadForPublication(const std::string& root,P
             out=Cache::WithAccountCache(path,Database::Connection::OpenMode::Existing,
                 [&](Database::Connection& db){return ReadPrivateProjection(db);});
     }
+    return out;
+}
+// The staged projection is owned by the caller. This is also the ordinary
+// publication path, preserving the public lock through the final join.
+template<class Publish> inline void EnrichForPublication(const std::string& root,Projection out,Publish publish){
     std::lock_guard<std::mutex> lock(Cache::PublicCacheMutex());
     PublicProjection definitions;
     try{
@@ -107,6 +112,9 @@ template<class Publish> inline void ReadForPublication(const std::string& root,P
     EnrichProjection(out,std::move(definitions));
     out.publicGeneration=Cache::InventoryPublicGeneration();
     publish(std::move(out));
+}
+template<class Publish> inline void ReadForPublication(const std::string& root,Publish publish){
+    EnrichForPublication(root,ReadPrivate(root),std::move(publish));
 }
 Projection Read(const std::string& root);
 }

@@ -11,6 +11,7 @@
 #include "../src/CharacterIdentityCache.h"
 #include "../src/CharacterActivityStore.h"
 #include "../src/NativeInventoryStore.h"
+#include "../src/StartupPersonalCore.h"
 #include "../src/InventoryPhysicalCore.h"
 #include "../src/InventorySearchCore.h"
 #include "../src/InventoryGroupCore.h"
@@ -61,6 +62,33 @@ int case_native_inventory(int,char**){
         };
         retrieve("A",100,{200,R"([{"id":42,"count":2,"binding":"Account"}])",true,D::Attempted});
         verify("Ready",100,100,2);
+        // The same production private reader can run before AE1N even exists.
+        assert(!std::filesystem::exists(Storage::Paths(root).PublicCache()));
+        auto raw=ReadPrivate(root);
+        assert(raw.rows.size()==1&&raw.rows.front().slot.id==42&&raw.rows.front().name.empty());
+        assert(!std::filesystem::exists(Storage::Paths(root).PublicCache()));
+        NativeAccounts::InventorySource::ReadModel model;
+        model.accounts.push_back({"A","Account A",{},{"account","inventories","characters","wallet"}});
+        model.accounts.push_back({"B","Account B",{},{"account","inventories","characters","wallet"}});
+        model.blockedCredentials.insert("B");
+        model.credentialEpoch=17;model.inventory=raw;
+        auto personal=NativeAccounts::CaptureStartupPersonal(model,1000,[](const auto&){return std::string("Recorded");},[]{});
+        assert(personal.accounts.size()==1&&personal.credentialEpoch==17&&personal.observations.size()==1);
+        assert(personal.observations.front().id==42&&personal.observations.front().count==2&&personal.observations.front().captured==100);
+        NativeAccounts::StartupInventoryBrowse browse;browse.query="42";browse.Prepare(personal,"A");
+        assert(browse.matches.size()==1);browse.Prepare(personal,"B");assert(browse.matches.empty());
+        auto invalid=raw.rows.front();invalid.slot.account="B";model.inventory.rows.push_back(invalid);
+        invalid=raw.rows.front();invalid.captured=99;model.inventory.rows.push_back(invalid);
+        invalid=raw.rows.front();invalid.slot.position="@installed/0";model.inventory.rows.push_back(invalid);
+        invalid=raw.rows.front();invalid.slot.scope="Bags";invalid.slot.character="Unverified";model.inventory.rows.push_back(invalid);
+        model.inventory.states.push_back({"A","Bags","Unverified","Ready",100,100});
+        personal=NativeAccounts::CaptureStartupPersonal(model,1000,[](const auto&){return std::string{};},[]{});
+        assert(personal.observations.size()==1);
+        bool enriched=false;
+        EnrichForPublication(root,std::move(raw),[&](Projection p){
+            enriched=true;assert(p.rows.size()==1&&p.rows.front().slot.count==2&&p.rows.front().captured==100);
+        });
+        assert(enriched&&!std::filesystem::exists(Storage::Paths(root).PublicCache()));
         retrieve("A",101,{0,{},false,D::Deferred});
         retrieve("B",101,{0,{},false,D::Deferred}); // first retrieval: no invented state
         verify("Ready",100,100,2);

@@ -5,6 +5,7 @@
 #include "UiCallbackInbox.h"
 #include "BackgroundWorkers.h"
 #include "StartupCoordinator.h"
+#include "StartupPersonalCore.h"
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -463,6 +464,13 @@ static bool g_StartupLibraryPreferencesQualified=false;
 static std::string g_StartupInitialLibrarySelection;
 static AlterEgo::LibraryView::BrowseState g_StartupLibraryBrowse;
 static std::shared_ptr<const std::vector<AlterEgo::SavedBuild>> g_StartupLoadouts;
+static std::shared_ptr<const AlterEgo::NativeAccounts::StartupPersonalSnapshot> g_StartupPersonal;
+static AlterEgo::AccountScope::Normalizer g_StartupAccountNormalizer;
+static std::string g_StartupSelectedAccount;
+static bool g_StartupAccountTouched=false,g_StartupInventorySearchPresented=false,g_StartupShellLogged=false;
+static AlterEgo::CharacterIdentity::Selection g_StartupSavedCharacter;
+static std::optional<AlterEgo::CharacterIdentity::Address> g_StartupCharacterIntent;
+static AlterEgo::NativeAccounts::StartupInventoryBrowse g_StartupInventoryBrowse;
 
 // UI State
 static AlterEgo::CharacterIdentity::Selection g_SelectedCharacter;
@@ -2806,6 +2814,7 @@ static void PrepareStartup(){
     using AlterEgo::Startup::Domain;using AlterEgo::Startup::Readiness;
     g_Startup.Begin(Domain::Shell);
     g_Startup.Begin(Domain::Library);
+    g_Startup.Begin(Domain::Personal);
     g_Startup.Begin(Domain::Core);
     g_Startup.Begin(Domain::Wiki);
     bool charactersRestored=false,libraryRestored=false,marketRestored=false;
@@ -2839,6 +2848,9 @@ static void PrepareStartup(){
         startupSession=AlterEgo::Settings::Load(maintenanceRoot,"session.json");sessionRead=true;
         if(startupSession){
             g_StartupSavedPage=std::clamp(startupSession->value("main_tab",0),0,8);
+            g_StartupSelectedAccount=startupSession->value("selected_account",std::string{});
+            if(startupSession->contains("selected_character_ref"))
+                if(const auto selection=AlterEgo::CharacterIdentity::DecodeSelection(startupSession->at("selected_character_ref")))g_StartupSavedCharacter=*selection;
             ApplyLibrarySession(*startupSession,g_StartupLibraryBrowse);
         }
         if(startupSettings&&startupSettings->contains("lib_list_width")&&startupSettings->at("lib_list_width").is_number())
@@ -2874,6 +2886,23 @@ static void PrepareStartup(){
                 APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");
         }catch(...){APIDefs->Log(LOGL_WARNING,"AlterEgo","Legacy Wiki artwork migration incomplete; source retained.");}
     });
+    // Private restoration precedes any public runtime open. The reservation
+    // makes an accidental reference read during identity recovery fail closed.
+    if(!AlterEgo::Cache::PublicCacheOwner().Reserve())
+        throw std::runtime_error("ArenaNet owner already active before startup install");
+    StartupStep(AlterEgo::Startup::Step::PrivateOwner,[&]{
+        StartupTimed("Private account worker registration request",[&]{if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
+            APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");});
+    });
+    StartupStep(AlterEgo::Startup::Step::CharacterLibrary,[&]{
+        StartupTimed("Character restoration",[&]{charactersRestored=AlterEgo::GW2API::LoadCharacterData();});
+    });
+    StartupStep(AlterEgo::Startup::Step::AccountState,[&]{
+        LoadCharacterActivity();
+        StartupTimed("Private identity and observations",[&]{g_StartupPersonal=AlterEgo::NativeAccounts::PrepareStartupPersonal(maintenanceRoot);});
+    });
+    g_Startup.Publish(Domain::Personal,g_StartupPersonal?Readiness::Partial:Readiness::Unavailable);
+    logMilestone(g_StartupPersonal?"retained personal observations ready":"retained personal observations unavailable");
     StartupStep(AlterEgo::Startup::Step::ArenaNet,[&]{
         // Startup-only seed acquisition and merge precede all public consumers.
         StartupTimed("ArenaNet seed check/install",[&]{AlterEgo::PublicSeedRuntime::Initialize(maintenanceRoot,g_StorageMaintenanceResult.publicReset);});
@@ -2888,16 +2917,11 @@ static void PrepareStartup(){
     const bool wikiAuto=AlterEgo::PublicSeedRuntime::Preference().automatic;
     if(!AlterEgo::Cache::WikiCacheOwner().Reserve())
         throw std::runtime_error("Wiki owner already active before startup install");
-    StartupStep(AlterEgo::Startup::Step::PrivateOwner,[&]{
-        StartupTimed("Private account worker registration request",[&]{if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
-            APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");});
-    });
     StartupStep(AlterEgo::Startup::Step::ArtworkCaches,[&]{
         AlterEgo::IconManager::Initialize(APIDefs);
     });
     StartupStep(AlterEgo::Startup::Step::CharacterLibrary,[&]{
-        // Load cached character data and build library from disk
-        StartupTimed("Character restoration",[&]{charactersRestored=AlterEgo::GW2API::LoadCharacterData();});
+        // Fashion keeps the normal fully restored Library boundary.
         StartupTimed("Fashion account restoration",[&]{g_FashionView.Reload(AlterEgo::GW2API::GetDataDirectory());});
     });
     StartupStep(AlterEgo::Startup::Step::PublicReferences,[&]{
@@ -2911,9 +2935,9 @@ static void PrepareStartup(){
         AlterEgo::GW2API::RepairPendingLibraryNames();
     });
     StartupStep(AlterEgo::Startup::Step::AccountState,[&]{
-        LoadCharacterActivity();
-        // Replay any interrupted identity/cache adoption before exposing character data.
-        AlterEgo::NativeAccounts::Initialize(AlterEgo::GW2API::GetDataDirectory());
+        // Complete the staged private projection using the now-installed
+        // ArenaNet metadata, without rereading private rows on the healthy path.
+        StartupTimed("Private/public join",[&]{AlterEgo::NativeAccounts::FinishStartupPersonal(maintenanceRoot);});
         LoadLegacyLoginHistory();
         MigrateLegacyLoginHistory();
         ImportPortableLoginHistory();
@@ -3040,6 +3064,7 @@ static void ActivateStartupShortcuts(){
         if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
     }
 }
+static void ApplyAccountScope(const std::string& account);
 static bool StartupUiReady(){
     using namespace AlterEgo;
     ActivateStartupShortcuts();
@@ -3062,6 +3087,33 @@ static bool StartupUiReady(){
             g_NavigationView.pageRequest=page;g_SwitchToLibrary=false;
             if(page==7&&g_StartupInventoryFocus&&g_WindowVisible)g_InventoryShortcutRequested=true;
         }
+        if(g_StartupPersonal&&NativeAccounts::Ready()&&
+           g_StartupPersonal->credentialEpoch==NativeAccounts::SelectionRevision().credentials){
+            const auto registry=NativeAccounts::BrowsingRegistry();
+            if(g_StartupAccountTouched&&registry.available&&(g_StartupSelectedAccount.empty()||
+                std::any_of(registry.accounts.begin(),registry.accounts.end(),[](const auto& account){return account.id==g_StartupSelectedAccount;})))
+            {
+                ApplyAccountScope(g_StartupSelectedAccount);
+                auto revision=NativeAccounts::SelectionRevision();
+                revision.identity=GW2API::ActiveCharacterRevision();
+                g_AccountNormalizer.Update(revision,g_SelectedAccountFilter,
+                    []{return NativeAccounts::BrowsingRegistry();},[]{return std::string{};});
+            }
+            if(g_StartupCharacterIntent){
+                const auto& requested=*g_StartupCharacterIntent;
+                const auto current=NativeAccounts::ResolveCharacterAddress(requested.Reference());
+                if(current&&CharacterIdentity::SameAddress(*current,requested)){
+                    g_SelectedCharacter={current->Reference(),current->binding.evidence,current->name,false};
+                    g_DetailsFetched=false;g_CharacterDetail.buildTab=-1;g_CharacterDetail.equipmentTab=0;
+                }
+            }
+            if(!g_StartupInventoryBrowse.query.empty()){
+                auto nav=NativeAccounts::CaptureInventoryNavigation();
+                nav.query=std::move(g_StartupInventoryBrowse.query);
+                NativeAccounts::RestoreInventoryNavigation(nav);
+            }
+        }
+        g_StartupPersonal.reset();g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
         g_StartupLoadouts.reset();g_StartupLibraryBrowse={};g_StartupPageIntent.reset();
         if(!g_StartupLibraryAlert.empty())APIDefs->GUI_SendAlert(g_StartupLibraryAlert.c_str());
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
@@ -3118,6 +3170,9 @@ void AddonLoad(AddonAPI_t* aApi) {
     g_StartupSavedPage=0;g_StartupPageIntent.reset();g_StartupShellPresented=false;
     g_StartupLibraryVisited=false;g_StartupInventoryFocus=false;g_StartupLibraryPreferencesQualified=false;
     g_StartupInitialLibrarySelection.clear();g_StartupLibraryBrowse={};g_StartupLoadouts.reset();
+    g_StartupPersonal.reset();g_StartupAccountNormalizer={};g_StartupSelectedAccount.clear();
+    g_StartupAccountTouched=false;g_StartupInventorySearchPresented=false;g_StartupShellLogged=false;
+    g_StartupSavedCharacter={};g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
     g_StartupLibraryAlert.clear();
     ResetNavigationInputScope();
     ClearNavigationInputRequest();
@@ -3299,6 +3354,7 @@ void AddonUnload() {
         APIDefs->Log(LOGL_WARNING,"AlterEgo","Library checkpoint incomplete; committed database/WAL retained.");
     g_StartupFeatureIntent.reset();
     g_StartupLoadouts.reset();g_StartupLibraryBrowse={};g_StartupPageIntent.reset();
+    g_StartupPersonal.reset();g_StartupCharacterIntent.reset();g_StartupInventoryBrowse={};
     g_Startup.Reset();
     APIDefs = nullptr;
 }
@@ -4872,6 +4928,51 @@ static void RenderStatisticsPage(uint64_t visit){
 // Keep the same application window, tab bar and destination IDs. Do not
 // touch core session fields while the worker owns them. No live demand
 // originates from this shell; a visible page only requests startup priority.
+static void RenderEarlyAccountSelector(const AlterEgo::NativeAccounts::StartupPersonalSnapshot& personal){
+    using namespace AlterEgo;
+    g_StartupAccountNormalizer.Update({personal.credentialEpoch,1,0,true},g_StartupSelectedAccount,[&]{
+        AccountScope::Registry registry;registry.available=true;
+        for(const auto& account:personal.accounts)registry.accounts.push_back({account.id,account.name});
+        return registry;
+    },[]{return std::string{};});
+    if(personal.accounts.size()<2)return;
+    std::string currentLabel="All Accounts";
+    for(const auto& account:personal.accounts)if(account.id==g_StartupSelectedAccount)
+        currentLabel=NativeAccounts::InventorySource::Display(account);
+    if(RenderThemedCombo("##AccountSelect",currentLabel.c_str(),180.f)){
+        const auto select=[&](std::string account){
+            g_StartupSelectedAccount=std::move(account);g_StartupAccountTouched=true;g_StartupCharacterIntent.reset();
+        };
+        if(UI::SelectableOption("All Accounts",g_StartupSelectedAccount.empty()))select({});
+        for(const auto& account:personal.accounts){
+            ImGui::PushID(account.id.c_str());
+            if(UI::SelectableOption(NativeAccounts::InventorySource::Display(account).c_str(),account.id==g_StartupSelectedAccount))select(account.id);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+}
+static void RenderEarlyCharacters(const AlterEgo::NativeAccounts::StartupPersonalSnapshot& personal){
+    using namespace AlterEgo;
+    if(personal.accounts.empty()){
+        ImGui::TextWrapped("Link your GW2 API key in Nexus > Alter Ego options. Saved Library data remains available.");return;
+    }
+    ImGui::TextDisabled("Verified cached character identities");
+    bool found=false;
+    for(const auto& address:personal.characters){
+        if(!g_StartupSelectedAccount.empty()&&address.account!=g_StartupSelectedAccount)continue;
+        found=true;ImGui::PushID(address.account.c_str());ImGui::PushID(address.name.c_str());
+        const auto& selected=g_StartupCharacterIntent;
+        const bool active=selected?CharacterIdentity::SameAddress(*selected,address):g_StartupSavedCharacter.Matches(address);
+        std::string label=address.name+" ("+address.binding.evidence.profession+")";
+        if(personal.accounts.size()>1&&g_StartupSelectedAccount.empty())
+            for(const auto& a:personal.accounts)if(a.id==address.account){label+=" — "+NativeAccounts::InventorySource::Display(a);break;}
+        if(UI::SelectableOption(label.c_str(),active))g_StartupCharacterIntent=address;
+        ImGui::PopID();ImGui::PopID();
+    }
+    if(!found)ImGui::TextDisabled("No qualified cached character identities in this scope.");
+    ImGui::Separator();RenderStartupDomainStatus(Startup::Domain::Core,"character details and actions");
+}
 static void RenderEarlyStartupShell(){
     using namespace AlterEgo::Startup;
     if(!g_Startup.Available(Domain::Shell)){RenderStartupStatus();return;}
@@ -4879,6 +4980,8 @@ static void RenderEarlyStartupShell(){
         "Wizard's Vault    ##ae_vault_dropdown","Achievements    ##ae_achievements_dropdown","Compare",
         AlterEgo::CompletionUIIds::ClearsTab,"Inventory    ##ae_inventory_dropdown","Statistics"};
     static constexpr int order[]={0,1,5,7,2,3,6,4,8};
+    const auto personal=g_Startup.Available(Domain::Personal)?g_StartupPersonal:nullptr;
+    if(personal)RenderEarlyAccountSelector(*personal);
     const int wanted=g_StartupPageIntent.value_or(g_StartupSavedPage);
     if(ImGui::BeginTabBar("##main_tabs")){
         for(int page:order){
@@ -4893,13 +4996,20 @@ static void RenderEarlyStartupShell(){
             if(page==1&&g_Startup.Available(Domain::Library)&&g_StartupLoadouts){
                 g_StartupLibraryVisited=true;
                 AlterEgo::LibraryView::RenderStartupLoadouts(*g_StartupLoadouts,g_StartupLibraryBrowse,
-                    !Pending(g_Startup.State(Domain::Core)));
+                    g_Startup.State(Domain::Core)==Readiness::Unavailable||g_Startup.State(Domain::Core)==Readiness::Cancelled);
             }else if(page==1)RenderStartupDomainStatus(Domain::Library,"saved Library");
+            else if(page==0&&personal)RenderEarlyCharacters(*personal);
+            else if(page==7&&personal){
+                AlterEgo::NativeAccounts::RenderStartupInventory(*personal,g_StartupSelectedAccount,g_StartupInventoryBrowse,
+                    g_StartupInventoryFocus&&!g_StartupInventorySearchPresented);
+                g_StartupInventorySearchPresented=true;
+            }else if(page==0||page==7)RenderStartupDomainStatus(Domain::Personal,"private account observations");
             else RenderStartupStatus();
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
-        if(!g_StartupShellPresented&&APIDefs){
+        if(!g_StartupShellLogged&&APIDefs){
+            g_StartupShellLogged=true;
             const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
             const auto message=std::string("Startup milestone: shell first visible (")+std::to_string(elapsed)+" ms since addon load)";
             APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
@@ -4919,6 +5029,7 @@ void AddonRender() {
         if(toggles&2)g_UiToggles.Toggle(2);
         if(g_InventoryShortcutRequested.exchange(false)){
             g_WindowVisible=true;g_StartupPageIntent=7;g_StartupInventoryFocus=true;g_StartupShellPresented=false;
+            g_StartupInventorySearchPresented=false;
         }
         if(g_WindowVisible){
             ThemeGuard themeGuard;

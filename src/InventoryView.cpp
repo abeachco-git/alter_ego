@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "NativeAccounts.h"
 #include "InventorySource.h"
+#include "StartupPersonalCore.h"
 #include "PublicCurrencyOwner.h"
 #include "InventoryPhysicalCore.h"
 #include "InventorySearchCore.h"
@@ -197,6 +198,51 @@ std::string RevealAccount(uint32_t id,const std::string& selectedAccount){
         else if(std::any_of(v->accounts.begin(),v->accounts.end(),[&](const Account& a){return a.id==owner;}))otherHas=true;
     }
     return !selectedHas&&otherHas?std::string{}:selectedAccount;
+}
+// This read-only loading-state panel uses the same search field and location
+// labels as Inventory. It deliberately never enters ownership/price logic.
+void RenderStartupInventory(const StartupPersonalSnapshot& snapshot,const std::string& selectedAccount,StartupInventoryBrowse& browse,bool focus){
+    if(snapshot.accounts.empty()){
+        ImGui::TextDisabled("Link an account in Nexus > Alter Ego options to browse Inventory.");return;
+    }
+    ImGui::TextWrapped("Cached observations only. Item names, equipment, stock eligibility and prices initialize separately.");
+    UI::SearchField("startup_inventory","Search cached item or currency ID",browse.query,
+        ImGui::GetContentRegionAvail().x,focus?1:0);
+    browse.Prepare(snapshot,selectedAccount);
+    ImGui::Text("%zu recorded locations / balances",browse.matches.size());
+    if(browse.matches.empty()){
+        ImGui::TextDisabled("No matching recorded observations. Unretrieved scopes are not verified empty.");
+        return;
+    }
+    const int64_t now=Now();
+    if(ImGui::BeginTable("startup_inventory_rows",4,ImGuiTableFlags_Resizable|ImGuiTableFlags_RowBg|
+        ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_ScrollY)){
+        ImGui::TableSetupColumn("ID");ImGui::TableSetupColumn("Location");
+        ImGui::TableSetupColumn("Recorded");ImGui::TableSetupColumn("Last retrieval");
+        ImGui::TableHeadersRow();
+        ImGuiListClipper clipper;clipper.Begin(static_cast<int>(browse.matches.size()));
+        while(clipper.Step())for(int i=clipper.DisplayStart;i<clipper.DisplayEnd;++i){
+            const auto& row=snapshot.observations[browse.matches[i]];
+            ImGui::TableNextRow();ImGui::TableNextColumn();
+            ImGui::Text("%s #%u",row.currency?"Currency":"Item",row.id);
+            ImGui::TableNextColumn();
+            if(snapshot.accounts.size()>1&&selectedAccount.empty()){
+                const auto a=std::find_if(snapshot.accounts.begin(),snapshot.accounts.end(),[&](const auto& entry){return entry.id==row.account;});
+                if(a!=snapshot.accounts.end())ImGui::Text("%s / %s",Display(*a).c_str(),row.location.c_str());
+                else ImGui::TextUnformatted(row.location.c_str());
+            }else ImGui::TextUnformatted(row.location.c_str());
+            ImGui::TableNextColumn();
+            if(row.currency&&row.id==1)ImGui::Text("%lldg %llds %lldc",static_cast<long long>(row.count/10000),
+                static_cast<long long>(row.count/100%100),static_cast<long long>(row.count%100));
+            else ImGui::Text("%lld",static_cast<long long>(row.count));
+            ImGui::TableNextColumn();
+            const auto age=RefreshStatus::Age(row.captured,now);
+            if(row.warning.empty())ImGui::TextUnformatted(age.c_str());
+            else ImGui::Text("%s (%s)",age.c_str(),row.warning.c_str());
+            if(!row.warning.empty()&&ImGui::IsItemHovered())UI::Hint(row.warning.c_str());
+        }
+        ImGui::EndTable();
+    }
 }
 void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth,uint64_t visit){
     auto v=InventorySource::Read();

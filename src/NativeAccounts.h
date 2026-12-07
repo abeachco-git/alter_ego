@@ -117,6 +117,9 @@ CharacterSummaryResult RequestCharacterSummaries(const LinkedAccount& account,
 void PollItemDemand(const std::string& selectedAccount);
 struct Location {std::string account,scope,character,position,binding;int64_t count=0;};
 std::vector<Location> Locations(uint32_t id);
+struct StartupPersonalSnapshot;
+std::shared_ptr<const StartupPersonalSnapshot> PrepareStartupPersonal(const std::string& root);
+void FinishStartupPersonal(const std::string& root);
 void Initialize(const std::string& root);
 void Shutdown();
 void RenderOptions();
@@ -146,6 +149,8 @@ void RestoreInventoryNavigation(const InventoryNavigation& state);
 std::set<std::string> InventoryExpandedGroups();
 void SetInventoryExpandedGroups(const std::set<std::string>& value);
 std::string RevealAccount(uint32_t id,const std::string& selectedAccount);
+struct StartupInventoryBrowse;
+void RenderStartupInventory(const StartupPersonalSnapshot& snapshot,const std::string& selectedAccount,StartupInventoryBrowse& browse,bool focus);
 void RenderInventory(const std::string& selectedAccount,const std::function<void()>& saveSettings,float& listWidth,uint64_t visit);
 void RenderInventoryStatusRow(const std::string& selectedAccount);
 }
