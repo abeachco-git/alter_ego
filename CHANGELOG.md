@@ -21,12 +21,12 @@ These entries describe the forthcoming independent DLL release. Main integration
 - Inventory search includes owned wallet currencies, with shared filters and account-wallet location details.
 - Character gathering, fishing and Jade Bot details; explicit right-click character loading.
 - Portable library import/export, recovery backups and Storage & Cache maintenance controls.
-- Validated Wiki reference schedules for raid bounties, fractals and selected Vault event timers, with daily-eligible build refresh and an embedded/SQLite fallback for event timers. Opted-in runtime event timer refresh is eligible after 30 days.
+- Validated Wiki reference schedules for raid bounties, fractals and selected Vault event timers, with reviewed embedded/SQLite fallback. Opted-in runtime event timer refresh uses seven-day eligibility and 24-hour failed-attempt retry.
 
 - Character and account Statistics, including birthdays, playtime, deaths, profession summaries, progression, storage and collection totals.
 - Read-only contextual weapon references with attunement/Weaver, specialization variants, aquatic skills, conditional mechanics and clickable flip/chain previews.
 - Optional active-character Loadout mismatch indicator and Inventory quick-access shortcut.
-- Offline compatible public seed import into new or existing caches, retaining fresher observations and original timestamps; automatic remote download remains disabled.
+- Independent ArenaNet Standard/Full and shared Wiki Reference public seeds, optional missing/reset-owner bootstrap and offline startup-only compatible import, preserving fresher observations and original timestamps. Existing healthy databases are never periodically replaced.
 
 ### Changed
 - Group gear, skin, owned-item and Loadout assignment actions by target; share native link/name menus and consistent action icons across viewers and editors.

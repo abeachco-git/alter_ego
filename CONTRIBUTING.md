@@ -23,7 +23,7 @@ Extend the relevant regression cases. For runtime changes, verify the exact-comm
 
 ## Distribution
 
-Development CI artifacts are not public releases. DLL publication is separately maintainer-approved from a tested main checkpoint; see the [release checklist](docs/release-checklist.md). Public seed publication is independent, scheduled on main and available through the dedicated seed release. Do not run a live scan just to verify ordinary code or documentation changes. See the [tool inventory](tools/README.md) for seed generation and manual adoption.
+Development CI artifacts are not public releases. DLL publication is separately maintainer-approved from a tested main checkpoint; see the [release checklist](docs/release-checklist.md). Public seed publication is independent and main-only: weekly ArenaNet Standard/Full and an independently gated 30-day Wiki Reference cycle. Recurring Wiki acquisition requires separate maintainer activation. Do not run a live scan just to verify ordinary code or documentation changes. See the [tool inventory](tools/README.md) for seed generation and manual adoption.
 
 ## Submit changes
 

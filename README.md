@@ -221,23 +221,28 @@ Alter Ego stores its local data in an `AlterEgo/` folder beside the DLL, normall
 
 ### Public game data
 
-Alter Ego automatically downloads a public reference database on first use, reducing initial public data retrieval from **approximately 20 minutes to 15 seconds**.
+Alter Ego uses independent public reference caches. Standard (default) and Full contain ArenaNet game definitions; Full adds 20 catalog groups. One shared Wiki Reference seed supplies qualified acquisition relationships, event schedules, rotation facts and Vault assistance for either ArenaNet profile. These archives contain no player data.
 
-The database includes items, skills, traits, skins, achievements and other game reference information. It contains no personal account or character data, and normal API refreshes keep the information current.
+| Seed | Download |
+| --- | --- |
+| ArenaNet Standard (default) | [Standard ZIP](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) |
+| ArenaNet Full | [Full ZIP](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) |
+| Wiki Reference (shared) | [Wiki ZIP](https://github.com/abeachco-git/alter_ego/releases/download/wiki-reference-v1/wiki-reference.zip) |
+
+ArenaNet has a weekly release cadence. Wiki bulk generation has an independent 30-day interval from verified publication; recurring Wiki acquisition requires separate maintainer activation. Runtime refreshes retain original observation ages and qualified local evidence. Wiki coverage is partial, not proof that an acquisition route does not exist.
 
 <details>
 <summary>Advanced seed options and offline installation</summary>
 
-Public reference catalogs can be managed through Alter Ego's Nexus options.
+In Nexus > Alter Ego > Maintenance & Diagnostics > Public reference catalogs:
 
-- Choose between Standard (default) and Full catalogs.
-- Download or import a seed manually, or disable automatic downloading.
-- Manually prepared seeds are merged at the next addon startup, preserving newer and locally retrieved information.
-- Downloads are verified using SHA-256 checksums.
+- Choose Standard or Full. **Download Seed** and **Import Local File** stage ArenaNet data; **Download Wiki Seed** and **Import Wiki File** stage the separate Wiki owner.
+- Automatic download is optional and applies only to missing or explicitly reset owners, not periodic replacement of healthy client databases.
+- For offline installation, select the corresponding downloaded ZIP or database through the local import action, or place the archives (or their extracted databases and checksums) in `AlterEgo/public-seed/` while the game is closed. The two owners are independent.
+- Seed verification and typed merge run at the next addon startup, preserving newer valid local observations. Original files selected through the file picker are retained; successfully imported manually placed copies are consumed.
+- If a seed is unavailable or rejected, normal eligible API/Wiki retrieval and embedded Wiki fallbacks remain available. Shopping uses cached Wiki evidence, without initiating Wiki requests.
 
-For offline installation, download the [Standard](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-standard.zip) or [Full](https://github.com/abeachco-git/alter_ego/releases/download/public-seed-v1/public-seed-full.zip) archive and extract it into the `AlterEgo/public-seed/` directory while the game is closed.
-
-If seed retrieval or import fails, Alter Ego falls back to normal API retrieval.
+The retired AE1P `cache/public.db` is incompatible with the split owners. Follow the [unloaded reset and rollback procedure](docs/storage.md#clean-public-cache-reset-and-rollback); do not delete Library, settings or account data.
 
 </details>
 

@@ -8,7 +8,7 @@ Start here to locate the owning module and its contracts. Do not read every doma
 | --- | --- | --- |
 | Button, menu, filter, UI layout | [UI helper index](ui-components.md) | `UIControls.h/.cpp`, `AddonShared.h`, `SharedPresentation.cpp` |
 | Database, migration, backup, cache reset | [Storage](storage.md) | `StoragePaths.h`, `Database.h`, owner schema/store |
-| Public seed and geography | [Public seed](public-seed.md) | `PublicSeedImport`, `PublicSeedValidation.cpp`, `PublicDatabaseIdentity.h`, `tools/anet_seed_refresh.cpp` |
+| Public seed and geography | [Public seed](public-seed.md) | `PublicSeedImport`, `PublicSeedValidation.cpp`, `WikiSeed`, `WikiSeedStartup`, `PublicSeedRuntime`, `PublicDatabaseIdentity.h`, `tools/anet_seed_refresh.cpp` |
 | Library, gear, skills, stances, sharing | [Library](library.md) | `NativeLibraryStore.cpp`, `NativeLibraryEditing.cpp`, `LibraryDraft.cpp`, `LibraryEditorPresentation.cpp` |
 | Refresh, ArenaNet, Wiki, cache age | [Freshness](freshness.md) | `RefreshEngine.h`, `RefreshPolicy.h`, `NativeAccounts.cpp`, `PublicCatalog.h` |
 | Threads, cancellation, shutdown | [Runtime lifecycle](runtime-lifecycle.md) | `BackgroundWorkers.h`, `dllmain.cpp`, transport and owner code |
