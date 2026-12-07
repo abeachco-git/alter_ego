@@ -63,7 +63,7 @@ int case_dashboard_grid_imgui(int,char**){
     std::array<bool,11> changedDisclosure{};
     std::array<int,11> sortSeen{};
     bool menuSeen=false;int writes=0;float scrollY=0.f,scrollMax=0.f;
-    float fontScale=1.f;float forceScroll=-1.f;
+    float fontScale=1.f;float forceScroll=-1.f;float hostHeight=720.f;
     bool loseOwner=false,loseFocus=false;
     double frameUs=0.,adapterUs=0.,bodyUs=0.;
     uint64_t scope=1;
@@ -85,7 +85,7 @@ int case_dashboard_grid_imgui(int,char**){
         ImGui::SetNextWindowSize(ImVec2(width,790));
         ImGui::Begin("Dashboard grid native fixture",nullptr,ImGuiWindowFlags_NoSavedSettings);
         if(dismiss&&!GImGui->OpenPopupStack.empty())ImGui::ClosePopupToLevel(0,true);
-        ImGui::BeginChild("##statistics_host",ImVec2(0,720),false);
+        ImGui::BeginChild("##statistics_host",ImVec2(0,hostHeight),false);
         if(forceScroll>=0.f){ImGui::SetScrollY(forceScroll);forceScroll=-1.f;}
         scrollY=ImGui::GetScrollY();scrollMax=ImGui::GetScrollMaxY();
         invokes.fill(0);headerInvokes.fill(0);changedDisclosure.fill(false);bodyUs=adapterUs=0.;
@@ -306,8 +306,10 @@ int case_dashboard_grid_imgui(int,char**){
     editor.SetEditing(true);settle();
     assert(FindCard(result,0).resize.GetWidth()==0.f);
     editor.SetEditing(false);cards[0].policy.full=false;settle();
-    // At a narrower viewport exercise parent scroll and logical conversion.
-    settle(520.f);assert(scrollMax>0.f);
+    // The permanent header replaces the taller temporary strip, so a
+    // 720px host may no longer overflow at 520px width. Deliberately
+    // constrain host height while preserving real scroll/coordinate checks.
+    hostHeight=300.f;settle(520.f);assert(scrollMax>0.f);
     forceScroll=std::min(100.f,scrollMax);frame(outside,false,520.f);frame(outside,false,520.f);
     assert(scrollY>0.f);
     for(const auto& c:result.cards){
@@ -315,7 +317,7 @@ int case_dashboard_grid_imgui(int,char**){
         assert(result.grid.X(c.bounds.Min.x)==p->rect.x&&result.grid.Y(c.bounds.Min.y)==p->rect.y);
     }
     forceScroll=0.f;frame(outside,false,520.f);frame(outside,false,520.f);
-    settle();assert(writes==2);
+    hostHeight=720.f;settle();assert(writes==2);
     // Variable native body content: deliberately underestimate, observe
     // overflow inside its clipped child, then converge without overlap.
     const auto measuredBefore=editor.Geometry().Committed();
@@ -360,8 +362,12 @@ int case_dashboard_grid_imgui(int,char**){
     auto begin=[&](G::Id id,G::Operation op,float width=1150.f){
         const auto& c=FindCard(result,id);
         const auto hit=op==G::Operation::Move?c.move:c.resize;
-        const auto point=hit.GetCenter();assert(hit.GetWidth()>0.f&&result.viewport.Contains(point));
+        const auto point=hit.GetCenter();
+        if(hit.GetWidth()<=0.f||!result.viewport.Contains(point))
+            std::cerr<<"begin id="<<id<<" op="<<int(op)<<" point="<<point.x<<","<<point.y<<" scroll="<<scrollY<<"\n";
+        assert(hit.GetWidth()>0.f&&result.viewport.Contains(point));
         frame(point,false,width);frame(point,true,width);
+        if(!editor.Active())std::cerr<<"begin id="<<id<<" cancel="<<int(result.cancelled)<<" owner="<<result.actualOwner<<"\n";
         assert(editor.Active()&&editor.Geometry().Active());
         return point;
     };
@@ -540,6 +546,8 @@ int case_dashboard_grid_imgui(int,char**){
         const int rows=result.contentRows;
         const int beforeWrites=writes;
         auto verify=[&](bool editing){
+            if(editor.Geometry().Committed()!=geometry)
+                std::cerr<<"mode invariant width="<<width<<" edit="<<editing<<" changed="<<G::Changes(geometry,editor.Geometry().Committed()).size()<<"\n";
             assert(editor.Geometry().Committed()==geometry&&SamePreferences(prefs,editor.Geometry().PreferredLayouts()));
             assert(result.contentRows==rows&&result.scrollRows==std::min(G::MaxRows,rows+(editing?3:0)));
             assert(result.policyUpdates==0&&result.columnUpdates==0&&writes==beforeWrites);
@@ -563,6 +571,10 @@ int case_dashboard_grid_imgui(int,char**){
     modeInvariant(1150.f);
     const auto& tiny=FindCard(result,1);
     assert(tiny.rendered&&tiny.body.GetHeight()>=4.f&&tiny.header.GetHeight()<tiny.bounds.GetHeight());
+    // Even an expanded, one-row constrained body executes actual native
+    // content measurement; overflow remains clipped and explicitly visible.
+    expanded[1]=true;++cards[1].revision;modeInvariant(1150.f);
+    assert(FindCard(result,1).rendered&&FindCard(result,1).overflow);
     fontScale=1.15f;modeInvariant(520.f);
     fontScale=1.f;expanded[1]=true;++cards[1].revision;
     cards[2].policy.visible=true;cards[6].policy.full=false;cards[1].policy.minH=1;cards[1].policy.maxH=G::MaxRows;
@@ -627,6 +639,7 @@ int case_dashboard_grid_imgui(int,char**){
         frame(outside,false);
         if(editor.Settling())assert(writes==b2Writes&&editor.Geometry().Committed()==b2Before&&SamePreferences(b2Prefs,editor.Geometry().PreferredLayouts()));
     }
+    if(writes!=b2Writes+1)std::cerr<<"B2 settle frames="<<settlementFrames<<" writes="<<writes-b2Writes<<" cancellation="<<int(result.cancelled)<<"\n";
     assert(writes==b2Writes+1);
     const auto b2Settled=editor.Geometry().Committed();
     const auto narrowed=G::Find(b2Settled,0)->rect;

@@ -173,7 +173,7 @@
       "paths": [
         {
           "path": "src/DashboardGridCore.h",
-          "git_object": "adb70f4f0afd0a240b0eeab97b86e4680ef083a1"
+          "git_object": "487e1beada6c5724d9419a291a313531e7ad22f3"
         },
         {
           "path": "tests/fixtures/gridstack-v12.4.2/gridstack-engine.ts",
@@ -190,7 +190,7 @@
       ],
       "upstream_commit": "f292def5e17c20099596a794ae80e715e9fe769e",
       "policy": "manual",
-      "notes": "Selective native C++ geometry port, not linked or activated in Package A. Exact upstream TypeScript blobs are offline reference fixtures only; no JavaScript dependency in addon or ordinary native regressions.",
+      "notes": "Selective native C++ geometry port. Package B1 adds a transaction-local content-height override and shares existing resize normalization; collision/compaction and upstream source inputs remain unchanged. Exact upstream TypeScript blobs are offline reference fixtures only; no JavaScript dependency in addon or ordinary native regressions.",
       "depends_on": []
     }
   ]
