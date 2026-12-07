@@ -237,16 +237,16 @@ ArenaNet has a weekly release cadence. Wiki bulk generation has an independent 3
 In Nexus > Alter Ego > Maintenance & Diagnostics > Public reference catalogs:
 
 - Choose Standard or Full. **Download Seed** and **Import Local File** stage ArenaNet data; **Download Wiki Seed** and **Import Wiki File** stage the separate Wiki owner.
-- Automatic download is optional and applies only to missing or explicitly reset owners, not periodic replacement of healthy client databases.
-- For offline installation, select the corresponding downloaded ZIP or database through the local import action, or place the archives (or their extracted databases and checksums) in `AlterEgo/public-seed/` while the game is closed. The two owners are independent.
+- Automatic seed download is on by default for missing or explicitly reset owners. Existing saved preferences (including Full or automatic download off) are retained. Healthy client databases are not periodically replaced.
+- For offline installation, select the corresponding ZIP or database through its local import action. Alternatively, while the game is closed, extract the selected ArenaNet ZIP's `public_anet.db` and `public_anet.db.sha256` into `AlterEgo/public-seed/`; the ArenaNet ZIP itself is not a direct startup input. Place `wiki-reference.zip` (or its extracted `public_wiki.db` and matching checksum) in that same folder. Do not mix the Standard and Full database files.
 - Seed verification and typed merge run at the next addon startup, preserving newer valid local observations. Original files selected through the file picker are retained; successfully imported manually placed copies are consumed.
 - If a seed is unavailable or rejected, normal eligible API/Wiki retrieval and embedded Wiki fallbacks remain available. Shopping uses cached Wiki evidence, without initiating Wiki requests.
 
-The retired AE1P `cache/public.db` is incompatible with the split owners. Follow the [unloaded reset and rollback procedure](docs/storage.md#clean-public-cache-reset-and-rollback); do not delete Library, settings or account data.
+The retired AE1P `cache/public.db` is not used as either new public owner. Follow the [unloaded reset and rollback procedure](docs/storage.md#clean-public-cache-reset-and-rollback); never rename that database to one of the new filenames.
 
 </details>
 
-**Upgrading:** Back up your data before installing a preview build. Older incompatible experimental databases are not migrated automatically; use supported portable exports for moving your saved Library. Incompatible local databases are preserved rather than silently overwritten.
+**Upgrading from #1297 to #1378:** Exit Guild Wars 2 completely, back up your data, move aside the retired `cache/public.db` and any matching SQLite sidecars and retired seed inputs, then replace the DLL and restart. The two new public caches initialize independently, automatically using the selected ArenaNet profile and shared Wiki seed if enabled. No Library, settings, account, private cache, market or artwork reset or API key relink is required for this specific upgrade. The first import may take longer; do not interrupt it merely because startup is slower. See the [exact upgrade and rollback steps](docs/storage.md#clean-public-cache-reset-and-rollback). For other older incompatible experimental builds, use the supported portable exports as appropriate; do not assume the same compatibility.
 
 See [Privacy](PRIVACY.md) for how data and credentials are handled.
 
