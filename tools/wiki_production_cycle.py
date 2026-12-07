@@ -205,6 +205,15 @@ def records(journal):
 
 def validate_snapshot(root, generation, baseline):
     meta = read_json(root / 'phase.json', 4096)
+    # upload-artifact can omit empty directories. Only a fresh restart
+    # explicitly certifies zero records; no other missing journal is accepted.
+    if meta.get('phase') == 'restart' and meta.get('records') == 0:
+        journal = root / 'journal'
+        pages = journal / 'pages'
+        require(journal.is_dir() and not journal.is_symlink() and not pages.is_symlink(),
+                'Invalid fresh restart journal')
+        if not pages.exists():
+            pages.mkdir()
     require(meta.get('format') == 1 and meta.get('generation') == generation and
             meta.get('baseline_sha256') == baseline and meta.get('phase') in PHASES and
             type(meta.get('records')) is int and meta['records'] == records(root / 'journal') and

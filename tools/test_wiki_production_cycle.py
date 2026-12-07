@@ -57,7 +57,10 @@ class CycleTest(unittest.TestCase):
                 root = Path(tmp)
                 generation, baseline = '123-1', 'a'*64
                 def fetch(artifact, target):
-                    shutil.copytree(artifact['path'], target)
+                    if 'zip' in artifact:
+                        extract_checked(artifact['zip'], target)
+                    else:
+                        shutil.copytree(artifact['path'], target)
                 clock = 1000000 + INTERVAL
                 entries = []
                 for number in range(1, 4):
@@ -80,7 +83,14 @@ class CycleTest(unittest.TestCase):
                     prepare_restart(generation, baseline, journal, assembled, restart)
                     self.assertEqual(validate_snapshot(restart,generation,baseline)['records'],0)
                     self.assertEqual(list((journal/'pages').iterdir()),[])
-                    entries.append(((number*2,1),'state','restart',{'path':restart}))
+                    # Actual Actions artifacts omit empty folders. Store only
+                    # files, not directory entries, in the restart ZIP.
+                    restart_zip=root/f'restart-{number}.zip'
+                    with ZipFile(restart_zip,'w') as zipped:
+                        for file in restart.rglob('*'):
+                            if file.is_file():
+                                zipped.write(file,file.relative_to(restart).as_posix())
+                    entries.append(((number*2,1),'state','restart',{'zip':restart_zip}))
                     scratch = root / f'scratch-{number}'
                     scratch.mkdir()
                     output = root / f'recovered-{number}'
