@@ -26,9 +26,9 @@
 - Maintain a task-specific checklist of original approved requirements, scope limits, established contracts, outstanding work and delivery gates. Carry it across context transitions and handoffs; reconcile it against the original request and subsequent owner decisions, not just the latest plan or summary.
 - A partial implementation, commit or passing build does not close outstanding requirements. Continue feasible approved work through delivery without requiring owner reminders.
 
-## Required references
+## Startup reading and task references
 
-Start with [Roadmap](docs/roadmap.md) for scope and [Development status](docs/development-status.md) for checkpoints. Read only relevant task-index sections; inspect source and actual callers.
+Read this file, [Roadmap](docs/roadmap.md) and [Development status](docs/development-status.md) at assignment start. Consult the repository workflow when establishing access or performing delivery. Retrieve only relevant sections of other references and historical evidence; inspect source and actual callers.
 
 | Task | Reference |
 | --- | --- |
