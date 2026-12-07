@@ -106,8 +106,8 @@ inline bool LooksUnrotated(const std::vector<uint32_t>& before,
 }
 
 // Daily, weekly and seasonal objectives may legitimately reuse IDs.
-// Only structural rotation or a completed-to-incomplete / claimed-to-unclaimed
-// transition is reset evidence. Forward progress can be yesterday's late update.
+// Structural rotation, a decrease in the same counter, or a completed-to-incomplete /
+// claimed-to-unclaimed transition is reset evidence. Forward progress can be yesterday's late update.
 // A single changed objective is enough; order, reward amount and target changes
 // alone are not evidence. The caller has already validated the API payload.
 template<class Period>
@@ -116,7 +116,12 @@ bool LooksUnrotatedVaultPeriod(const Period& previous, const Period& current) {
     if (previous.objectives.empty()) return false; // no comparison baseline
     if (previous.objectives.size() != current.objectives.size()) return false;
     const auto done=[](int32_t progress,int32_t target){return target>0&&progress>=target;};
+    const auto decreased=[](int32_t before,int32_t beforeTarget,int32_t after,int32_t afterTarget){
+        return beforeTarget>0&&beforeTarget==afterTarget&&after>=0&&after<before;
+    };
     if (previous.meta_reward_claimed && !current.meta_reward_claimed) return false;
+    if (decreased(previous.meta_progress_current,previous.meta_progress_complete,
+                  current.meta_progress_current,current.meta_progress_complete)) return false;
     if (done(previous.meta_progress_current,previous.meta_progress_complete) &&
         !done(current.meta_progress_current,current.meta_progress_complete)) return false;
     for (const auto& old : previous.objectives) {
@@ -124,6 +129,7 @@ bool LooksUnrotatedVaultPeriod(const Period& previous, const Period& current) {
             [&](const auto& o){return o.id==old.id;});
         if (next==current.objectives.end()) return false;
         if (old.claimed && !next->claimed) return false;
+        if (decreased(old.progress_current,old.progress_complete,next->progress_current,next->progress_complete)) return false;
         if (done(old.progress_current,old.progress_complete) &&
             !done(next->progress_current,next->progress_complete)) return false;
     }
@@ -173,5 +179,9 @@ struct RetryState {
         at=now+RetryDelaySeconds(failures)*1000;reason=std::move(why);
     }
     int64_t Remaining(int64_t now)const{return std::max<int64_t>(0,(at-now+999)/1000);}
+    std::string Describe(int64_t now)const{
+        if(reason.empty())return {};
+        return reason+(at>now?"; retry in "+std::to_string(Remaining(now))+"s":at>0?"; retry due":"");
+    }
 };
 } // namespace ClearsReset

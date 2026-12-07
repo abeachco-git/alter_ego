@@ -265,7 +265,13 @@ int case_clears_rotation(int, char**) {
     WeeklyPeriod partiallyDone = forward;
     partiallyDone.objectives.front().progress_current = 2;
     assert(HoldVault(forward,partiallyDone,60,0));
-    assert(HoldVault(partiallyDone,forward,60,0)); // neither is complete
+    assert(!HoldVault(partiallyDone,forward,60,0)); // same counter decreased, neither complete
+    auto seven=forward;seven.objectives.front().progress_current=7;
+    assert(!HoldVault(seven,partiallyDone,60,0));
+    auto changedCounter=partiallyDone;changedCounter.objectives.front().progress_complete=20;
+    assert(HoldVault(seven,changedCounter,60,0)); // incomparable target
+    auto metaPartial=forward;metaPartial.meta_progress_current=4;
+    assert(!HoldVault(metaPartial,forward,60,0));
     WeeklyPeriod completed = forward;
     completed.objectives.front().progress_current = 10;
     assert(HoldVault(forward,completed,60,0));
@@ -304,6 +310,9 @@ int case_clears_rotation(int, char**) {
     assert(HoldClearProgress(prior,prior));assert(!HoldClearProgress(prior,zero));
     assert(!HoldClearProgress(prior,changed));assert(!HoldClearProgress(zero,zero));
     assert(first.at==91000&&first.Remaining(31000)==60);
+    assert(first.Describe(31000)=="held; retry in 60s");
+    assert(first.Describe(91000)=="held; retry due");
+    assert(second.Describe(31000).empty());
     first.Reset();assert(first.Ready(0)&&first.reason.empty());
     assert(FreshPath("/v2/account/wizardsvault/daily",42)=="/v2/account/wizardsvault/daily?ae_refresh=42");
     assert(FreshPath("/v2/test?ids=all",43)=="/v2/test?ids=all&ae_refresh=43");

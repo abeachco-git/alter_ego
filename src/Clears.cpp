@@ -692,7 +692,7 @@ static void ApplyVaultSection(uint8_t type,const std::string& account,uint64_t g
         }else{
             g_VaultBatchFailed=true;
             if(status==401||status==403)g_VaultPermissionDenied=true;
-            const std::string why=held?"API returned unchanged prior period":
+            const std::string why=held?"Rollover unverified: API returned unchanged prior period":
                 !error.empty()?error:status>0?"HTTP "+std::to_string(status):"Refresh failed";
             g_VaultSectionRetry[type].Fail(NowMs(),why);
             if(status==401||status==403)g_VaultSectionRetry[type].at=NowMs()+900000;
@@ -3375,6 +3375,7 @@ void RenderVaultStatusRow() {
     bool failed, pending, waitingForRollover;
     std::string status;
     std::array<R::Scope,3> scopes;
+    std::array<std::string,3> retryDetails;
     std::chrono::steady_clock::time_point successUntil;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
@@ -3384,6 +3385,9 @@ void RenderVaultStatusRow() {
         status = g_VaultStatusMessage;
         for(uint8_t i=0;i<3;++i){
             auto& scope=scopes[i];scope=InspectVaultSectionLocked(i,now,tick);
+            retryDetails[i]=g_VaultSectionRetry[i].Describe(tick);
+            if(g_VaultRetryNeeded[i]&&g_VaultRetryAtMs>0)
+                retryDetails[i]="Rate limited; retry in "+std::to_string(std::max<long long>(0,(g_VaultRetryAtMs-tick+999)/1000))+"s";
             coverage.Add(scope,now);
             waitingForRollover=waitingForRollover||(scope.automatic&&
                 (scope.eligibility.reason==AlterEgo::RefreshEngine::WaitReason::ResetGrace||
@@ -3398,6 +3402,8 @@ void RenderVaultStatusRow() {
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
     const auto detailProvider=[&]() -> std::string {
+        for(uint8_t i=0;i<3;++i)if(!retryDetails[i].empty())
+            return std::string(VaultSectionName(i))+": "+retryDetails[i];
         if(pending)return {};
         if(waitingForRollover)return "Waiting for updated Vault objectives.";
         return failed?status:std::string{};
@@ -3405,7 +3411,10 @@ void RenderVaultStatusRow() {
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!pending&&!failed&&!waitingForRollover&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
-    const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i)rows.push_back(R::ScopeRow(VaultSectionName(i),scopes[i],now));return rows;};
+    const auto freshnessProvider=[&]{R::DisplayRows rows;for(uint8_t i=0;i<3;++i){
+        auto row=R::ScopeRow(VaultSectionName(i),scopes[i],now);
+        if(!retryDetails[i].empty()){row.value+="; "+R::CompactIssue(retryDetails[i]);row.tone=R::Tone::Warning;}
+        rows.push_back(std::move(row));}return rows;};
     if(U::Row("vault",coverage,"Vault",state,{},pending,nullptr,
         !pending&&waitingForRollover?"Awaiting sync":!pending&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
@@ -3423,6 +3432,8 @@ void RenderClearsStatusRow() {
     std::string status;
     long long retryAt=0;
     const char* retrySection=nullptr;
+    std::string retryDetail;
+    std::array<std::string,4> retryDetails;
     bool failed;
     std::array<R::Scope,4> scopes;
     std::chrono::steady_clock::time_point successUntil;
@@ -3431,9 +3442,15 @@ void RenderClearsStatusRow() {
         status = g_ClearsStatusMsg;failed=!status.empty();
         retryAt=g_ClearsRetryAtMs.load();
         for(size_t i=0;i<4;++i){
-            if(retryAt!=0&&!retrySection&&
-               (g_ClearsSectionRetry[i].at==retryAt||g_ClearsProgressRetry[i].at==retryAt))
-                retrySection=ClearLabels[i];
+            const auto& defs=g_ClearsSectionRetry[i];const auto& progress=g_ClearsProgressRetry[i];
+            retryDetails[i]=defs.Describe(tick);
+            if(!progress.reason.empty()){
+                if(!retryDetails[i].empty())retryDetails[i]+="; ";
+                retryDetails[i]+=progress.Describe(tick);
+            }
+            if(retryAt!=0&&!retrySection&&(defs.at==retryAt||progress.at==retryAt)){
+                retrySection=ClearLabels[i];retryDetail=(defs.at==retryAt?defs:progress).Describe(tick);
+            }
             auto& scope=scopes[i];scope=InspectClearSectionLocked(i,now,tick);
             coverage.Add(scope,now);
         }
@@ -3447,17 +3464,17 @@ void RenderClearsStatusRow() {
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
     const auto detailProvider=[&]() -> std::string {
+        if(waitingForRetry&&retrySection)return std::string(retrySection)+": "+retryDetail;
         if(fetching)return {};
-        if(waitingForRetry){
-            const auto remaining=std::max<long long>(0,retryAt-tick);
-            return std::string(retrySection?retrySection:"Clears")+" retry in "+std::to_string((remaining+999)/1000)+"s";
-        }
         return failed?status:std::string{};
     };
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
     if(!fetching&&!failed&&!waitingForRetry&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
-    const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i)rows.push_back(R::ScopeRow(ClearLabels[i],scopes[i],now));return rows;};
+    const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i){
+        auto row=R::ScopeRow(ClearLabels[i],scopes[i],now);
+        if(!retryDetails[i].empty()){row.value+="; "+R::CompactIssue(retryDetails[i]);row.tone=R::Tone::Warning;}
+        rows.push_back(std::move(row));}return rows;};
     if(U::Row("clears",coverage,"Clears",state,{},fetching,nullptr,
         !fetching&&waitingForRetry?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
