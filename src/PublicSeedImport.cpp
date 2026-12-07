@@ -435,7 +435,7 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
     ItemImportReport report;
     if(!DatasetV1(source,key.c_str())||!TablesV1(source,{"public_additional_snapshots","public_additional_definitions","public_additional_values"}))return report;
     report.supported=true;
-    Json index=Json::array(),rows=Json::array();
+    std::vector<AdditionalCatalog::Definition> rows;
     std::map<std::string,int64_t> stamps;
     int64_t observed=0,priorCoverage=0,sourceCoverage=0;
     bool complete=false;
@@ -449,33 +449,38 @@ ItemImportReport ImportAdditional(Database::Connection& source,Database::Connect
         priorCoverage=AdditionalCatalog::Stamp(dest,key);
         observed=snap.observed;sourceCoverage=snap.stamp;
         complete=sourceCoverage==observed&&!report.rejected;
-        // Read already strictly qualifies all local definitions. Keep only an
-        // identity index here; decode one matched local row at a time.
-        std::map<std::string,const AdditionalCatalog::Definition*> prior;
-        for(const auto& def:local.definitions)prior.emplace(def.id,&def);
-        for(const auto& def:snap.definitions){
-            cancel.Checkpoint();auto row=AdditionalCatalog::Decode(key,def);
+        // Read validates exact typed round trips. Move canonical definitions
+        // into the selected set; only project overlapping identities to JSON
+        // when the existing richer-evidence comparison actually needs it.
+        std::map<std::string,AdditionalCatalog::Definition*> prior;
+        for(auto& def:local.definitions)prior.emplace(def.id,&def);
+        rows.reserve(snap.definitions.size());
+        for(auto& def:snap.definitions){
+            cancel.Checkpoint();
             const auto at=snap.recordStamps.at(def.id);
-            index.push_back(row.at("id"));
             auto old=local.recordStamps.find(def.id);
             if(old!=local.recordStamps.end()){
-                auto localRow=AdditionalCatalog::Decode(key,*prior.at(def.id));
-                const bool missing=(refresh||old->second<at)&&LosesPresent(localRow,row);
+                auto& localDef=*prior.at(def.id);
+                const bool missing=(refresh||old->second<at)&&LosesPresent(
+                    AdditionalCatalog::Decode(key,localDef),AdditionalCatalog::Decode(key,def));
                 if(old->second>=at||missing){
                     ++report.retained;
                     if(refresh&&missing)complete=false;
                     if(refresh&&old->second>observed){complete=false;continue;}
-                    // Retain richer/newer local evidence; still include the
-                    // incoming identity in completeness evidence.
-                    row=std::move(localRow);
+                    // The selected record retains the original identity and
+                    // evidence. Existing Store's timestamp guard still applies.
                     stamps.emplace(def.id,old->second<=observed?old->second:at);
-                }else {++report.updated;stamps.emplace(def.id,at);}
-            }else {++report.inserted;stamps.emplace(def.id,at);}
-            rows.push_back(std::move(row));
+                    rows.push_back(std::move(localDef));
+                    continue;
+                }
+                ++report.updated;
+            }else ++report.inserted;
+            stamps.emplace(def.id,at);
+            rows.push_back(std::move(def));
         }
-    } // Release both typed snapshots and the identity index before Store normalizes.
+    } // Release unselected snapshots before the persistence pass.
     if(!rows.empty()){
-        AdditionalCatalog::Store(dest,key,index,rows,observed,complete,&stamps,true);
+        AdditionalCatalog::StoreImportedDefinitions(dest,key,rows,observed,complete,stamps);
         AdditionalCatalog::RememberImportedCoverage(dest,key,std::max(priorCoverage,complete?sourceCoverage:int64_t(0)));
     }
     return report;

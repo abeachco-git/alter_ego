@@ -16,23 +16,24 @@ void RememberImportedCoverage(Database::Connection& db,const std::string& d,int6
     mark.Bind(1,"seed_additional_coverage:"+d);mark.Bind(2,stamp);mark.Execute();
 }
 
-bool Store(Database::Connection& db,const std::string& d,const Json& index,const Json& rows,int64_t stamp,bool stable,
-                  const std::map<std::string,int64_t>* sourceStamps,bool importing){
+namespace {
+template<class Rows,class ProjectRow>
+bool StoreRows(Database::Connection& db,const std::string& d,const Rows& rows,int64_t stamp,bool complete,
+                  const std::map<std::string,int64_t>* sourceStamps,bool importing,ProjectRow project){
     if(stamp<=0)throw std::runtime_error("Invalid catalog timestamp");
-    const auto normalized=Normalize(d,index,rows);
     auto prior=db.Prepare("SELECT observed_us FROM public_additional_snapshots WHERE dataset=?");prior.Bind(1,d);
     const auto latest=prior.Step()?prior.Integer(0):0;prior.Reset();
     bool changed=false;
     if(stamp>latest){
         if(!importing){auto clear=db.Prepare("DELETE FROM reference_metadata_snapshots WHERE dataset=?");clear.Bind(1,"seed_additional_coverage:"+d);clear.Execute();}
         auto mark=db.Prepare("INSERT INTO public_additional_snapshots VALUES(?,?,?) ON CONFLICT(dataset) DO UPDATE SET observed_us=excluded.observed_us,complete=excluded.complete");
-        mark.Bind(1,d);mark.Bind(2,stamp);mark.Bind(3,stable&&normalized.complete?1:0);mark.Execute();changed=true;
+        mark.Bind(1,d);mark.Bind(2,stamp);mark.Bind(3,complete?1:0);mark.Execute();changed=true;
     }
     auto old=db.Prepare("SELECT observed_us FROM public_additional_definitions WHERE dataset=? AND id=?");
     auto erase=db.Prepare("DELETE FROM public_additional_definitions WHERE dataset=? AND id=?");
     auto def=db.Prepare("INSERT INTO public_additional_definitions VALUES(?,?,?)"),value=db.Prepare("INSERT INTO public_additional_values VALUES(?,?,?,?,?,?,?,?)");
-    for(const auto& row:normalized.rows){
-        const auto item=Project(d,row);
+    for(const auto& row:rows){
+        const auto& item=project(row);
         const auto observed=sourceStamps?sourceStamps->at(item.id):stamp;
         if(observed<=0||observed>stamp)throw std::runtime_error("Invalid catalog record timestamp");
         old.Bind(1,d);old.Bind(2,item.id);const auto previous=old.Step()?old.Integer(0):0;old.Reset();
@@ -42,6 +43,30 @@ bool Store(Database::Connection& db,const std::string& d,const Json& index,const
         for(const auto& v:item.values){value.Bind(1,d);value.Bind(2,item.id);value.Bind(3,v.field);value.Bind(4,v.ordinal);value.Bind(5,v.kind);
             if(v.number)value.Bind(6,*v.number);else value.BindNull(6);if(v.text)value.Bind(7,*v.text);else value.BindNull(7);value.Bind(8,v.mask);value.Execute();value.Reset();}
     }return changed;
+}
+}
+bool Store(Database::Connection& db,const std::string& d,const Json& index,const Json& rows,int64_t stamp,bool stable,
+                  const std::map<std::string,int64_t>* sourceStamps,bool importing){
+    if(stamp<=0)throw std::runtime_error("Invalid catalog timestamp");
+    const auto normalized=Normalize(d,index,rows);
+    return StoreRows(db,d,normalized.rows,stamp,stable&&normalized.complete,sourceStamps,importing,
+        [&](const Json& row){return Project(d,row);});
+}
+bool StoreImportedDefinitions(Database::Connection& db,const std::string& d,
+    const std::vector<Definition>& rows,int64_t stamp,bool stable,
+    const std::map<std::string,int64_t>& sourceStamps){
+    (void)Fields(d);
+    if(stamp<=0||rows.empty()||rows.size()>250000||sourceStamps.size()!=rows.size())
+        throw std::runtime_error("Invalid imported catalog envelope");
+    std::set<std::string> identities;
+    for(const auto& row:rows){
+        if(!identities.insert(row.id).second)throw std::runtime_error("Duplicate imported catalog identity");
+        const auto observed=sourceStamps.at(row.id);
+        if(observed<=0||observed>stamp)throw std::runtime_error("Invalid imported catalog timestamp");
+        (void)Decode(d,row); // includes exact Project/typed round-trip comparison
+    }
+    return StoreRows(db,d,rows,stamp,stable,&sourceStamps,true,
+        [](const Definition& row)->const Definition&{return row;});
 }
 
 Snapshot Read(Database::Connection& db,const std::string& d,std::vector<std::string>* rejected){

@@ -307,8 +307,15 @@ inline void Run(const fs::path& fixturePath,const std::string& cmake,int(*tool)(
         Check(mount.stamp>0&&!mount.definitions.empty(),"Missing mount fixture");
         auto localMount=AdditionalCatalog::Decode("mount_types",mount.definitions.front());localMount["name"]="Newer local mount";
         {Database::Transaction tx(target);AdditionalCatalog::Store(target,"mount_types",Json::array({localMount.at("id")}),Json::array({localMount}),mount.observed+100000,false);tx.Commit();}
+        const auto recipesBefore=AdditionalCatalog::Read(target,"recipes");
         auto repeat=ImportCompatibleSeed(target,output/"public_anet.db");
         auto after=AdditionalCatalog::Read(target,"mount_types");
+        const auto recipesAfter=AdditionalCatalog::Read(target,"recipes");
+        Check(recipesBefore.stamp==recipesAfter.stamp&&recipesBefore.observed==recipesAfter.observed&&
+            recipesBefore.recordStamps==recipesAfter.recordStamps&&recipesBefore.definitions.size()==recipesAfter.definitions.size(),"Repeated typed catalog changed coverage");
+        for(size_t i=0;i<recipesBefore.definitions.size();++i)
+            Check(recipesBefore.definitions[i].id==recipesAfter.definitions[i].id&&
+                recipesBefore.definitions[i].values==recipesAfter.definitions[i].values,"Repeated typed catalog changed values");
         Check(after.observed==mount.observed+100000&&AdditionalCatalog::Stamp(target,"mount_types")==mount.stamp&&AdditionalCatalog::Decode("mount_types",after.definitions.front()).at("name")=="Newer local mount","Older complete catalog evidence or newer record lost");
         for(const char* key:{"skills","traits","specializations","itemstats","colors","achievements","mount_types","recipes"})
             Check(repeat.at(key).inserted==0&&repeat.at(key).updated==0,std::string("Idempotent import ")+key);
@@ -912,7 +919,12 @@ INSERT INTO fixture_order VALUES(3,0,'second'),(3,1,'first');)SQL");
             Sql input(candidate/"public_anet.db"),target(installed);
             Check(input.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id")==target.Rows("SELECT id,verified_at,name FROM reference_items ORDER BY id"),"Imported item identity or timestamp changed");
             Check(input.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id")==target.Rows("SELECT * FROM reference_record_watermarks ORDER BY dataset,id"),"Imported record stamps changed");
-            Check(input.Rows("SELECT count(*) FROM public_additional_definitions")==target.Rows("SELECT count(*) FROM public_additional_definitions"),"Profile content changed");
+            for(const char* query:{
+                "SELECT * FROM public_additional_snapshots ORDER BY dataset",
+                "SELECT * FROM public_additional_definitions ORDER BY dataset,id",
+                "SELECT * FROM public_additional_values ORDER BY dataset,id,field,ordinal"}){
+                Check(input.Rows(query)==target.Rows(query),std::string("Imported typed catalog evidence changed: ")+query);
+            }
         }
         Check(!fs::exists(home/"public-seed")&&!fs::exists(home/"cache"/"public-seed-retained"),"Unexpected retained copy or sidecar");
         // Import an older complete seed into a populated cache, preserving
