@@ -147,7 +147,14 @@ int case_dashboard_grid_imgui(int,char**){
                  <<" mouse="<<target.x<<","<<target.y<<" viewport="
                  <<result.viewport.Min.x<<","<<result.viewport.Min.y<<"-"
                  <<result.viewport.Max.x<<","<<result.viewport.Max.y<<" pitch="
-                 <<result.grid.pitchX<<","<<result.grid.pitchY<<" scroll="<<scrollY<<"\n";
+                 <<result.grid.pitchX<<","<<result.grid.pitchY<<" scroll="<<scrollY
+                 <<" gridChanged="<<result.gridMetricsChanged<<" measurementChanged="
+                 <<result.measurementMetricsChanged<<" mask="<<result.measurementMetricDifferences
+                 <<" old/new width="<<result.previousGrid.width<<"/"<<result.grid.width
+                 <<" pitchY="<<result.previousGrid.pitchY<<"/"<<result.grid.pitchY
+                 <<" strip="<<result.previousGrid.strip<<"/"<<result.grid.strip
+                 <<" host="<<result.previousGrid.hostSize.x<<","<<result.previousGrid.hostSize.y
+                 <<"/"<<result.grid.hostSize.x<<","<<result.grid.hostSize.y<<"\n";
         if(result.snappedCandidate){auto r=*result.snappedCandidate;
             std::cerr<<"snapped="<<r.x<<","<<r.y<<","<<r.w<<","<<r.h<<"\n";}
         for(const auto& p:editor.Geometry().Committed())

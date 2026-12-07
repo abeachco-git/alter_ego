@@ -14,6 +14,7 @@ namespace G=DashboardGrid;
 struct Grid {
     int columns=1;
     float width=1.f,gapX=0.f,gapY=0.f,pitchX=1.f,pitchY=1.f,strip=0.f;
+    ImVec2 hostSize{};
     ImVec2 origin{};
     ImRect Pixels(G::Rect r)const {
         const ImVec2 a(origin.x+r.x*pitchX,origin.y+r.y*pitchY);
@@ -35,7 +36,8 @@ struct Grid {
     float BodyWidth(int span)const{return std::max(1.f,span*pitchX-gapX);}
     bool SameMetrics(const Grid& b)const {
         return columns==b.columns&&width==b.width&&gapX==b.gapX&&gapY==b.gapY&&
-            pitchX==b.pitchX&&pitchY==b.pitchY&&strip==b.strip;
+            pitchX==b.pitchX&&pitchY==b.pitchY&&strip==b.strip&&
+            hostSize.x==b.hostSize.x&&hostSize.y==b.hostSize.y;
     }
 };
 struct Options {
@@ -67,6 +69,9 @@ struct Result {
     CancelReason cancelled=CancelReason::None;
     ImGuiID expectedOwner=0,actualOwner=0;
     std::optional<G::Rect> snappedCandidate;
+    bool gridMetricsChanged=false,measurementMetricsChanged=false;
+    Grid previousGrid;
+    uint32_t measurementMetricDifferences=0;
 };
 
 // Render-thread, page-owned adapter. Core remains the only layout authority.
@@ -104,8 +109,16 @@ class Editor {
     static Grid MakeGrid(Options options,bool edit,int fixed=0){
         const auto& style=ImGui::GetStyle();
         Grid g;
+        const auto* host=ImGui::GetCurrentWindowRead();
         g.origin=ImGui::GetCursorScreenPos();
-        g.width=std::max(1.f,std::floor(ImGui::GetContentRegionAvail().x));
+        g.hostSize=host->Size;
+        // Reserve the vertical scrollbar lane even when ImGui has not
+        // materialized a scrollbar yet. A taller preview or a newly measured
+        // body must not change the horizontal snapping pitch mid-transaction.
+        // Current avail already excludes an existing scrollbar.
+        const float reserve=(host->Flags&ImGuiWindowFlags_NoScrollbar)?0.f:
+            std::max(0.f,style.ScrollbarSize-host->ScrollbarSizes.x);
+        g.width=std::max(1.f,std::floor(ImGui::GetContentRegionAvail().x-reserve));
         g.gapX=std::max(0.f,std::min(std::ceil(style.ItemSpacing.x),g.width*.25f));
         g.gapY=std::max(0.f,std::ceil(style.ItemSpacing.y));
         const float font=ImGui::GetFontSize();
@@ -316,8 +329,9 @@ class Editor {
                     float amount=0.f;
                     if(m.y<view.Min.y+edge)amount=-(view.Min.y+edge-m.y)/edge;
                     else if(m.y>view.Max.y-edge)amount=(m.y-view.Max.y+edge)/edge;
-                    if(amount!=0.f)ImGui::SetScrollY(std::max(0.f,ImGui::GetScrollY()+
-                        amount*g.pitchY*12.f*ImGui::GetIO().DeltaTime));
+                    const float oldScroll=ImGui::GetScrollY();
+                    const float next=std::max(0.f,oldScroll+amount*g.pitchY*12.f*ImGui::GetIO().DeltaTime);
+                    if(next!=oldScroll)ImGui::SetScrollY(next);
                 }
             }
         }
@@ -389,7 +403,19 @@ public:
         std::vector<std::pair<G::Id,G::Policy>> signatures;
         for(const auto& c:cards)signatures.emplace_back(c.id,c.policy);
         std::sort(signatures.begin(),signatures.end(),[](const auto& a,const auto& b){return a.first<b.first;});
-        if(drag_&&((lastGrid_&&!lastGrid_->SameMetrics(g))||metricsChanged)){
+        out.gridMetricsChanged=lastGrid_&&!lastGrid_->SameMetrics(g);
+        out.measurementMetricsChanged=metricsChanged;
+        if(lastGrid_)out.previousGrid=*lastGrid_;
+        if(lastKey_){
+            for(size_t i=0;i<key.metrics.size();++i)
+                if(key.metrics[i]!=lastKey_->metrics[i])out.measurementMetricDifferences|=1u<<i;
+            if(key.context!=lastKey_->context||key.font!=lastKey_->font||
+               key.glyphs!=lastKey_->glyphs||key.glyphCount!=lastKey_->glyphCount||
+               key.atlasTexture!=lastKey_->atlasTexture)out.measurementMetricDifferences|=1u<<12;
+            for(size_t i=0;i<extra.size();++i)
+                if(extra[i]!=lastExtra_[i])out.measurementMetricDifferences|=1u<<(13+i);
+        }
+        if(drag_&&(out.gridMetricsChanged||metricsChanged)){
             out.cancelled=CancelReason::Metrics;Cancel();
         }
         if(drag_&&signatures!=policies_){out.cancelled=CancelReason::Policy;Cancel();}
