@@ -840,9 +840,10 @@ jobs:
           if-no-files-found: error
 
   scheduled:
-    # Main alone runs recurring production. No fresh source acquisition until
-    # the first independently verified release reaches the 30-day due gate.
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    # First publication is distinct from authorization of future live scans.
+    # The owner must explicitly enable this repository variable. A due check
+    # cannot initiate new Wiki acquisition merely because the first seed exists.
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && vars.AE_WIKI_PRODUCTION_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     concurrency:
