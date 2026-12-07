@@ -161,7 +161,14 @@ static void Bars(const char* id,const std::vector<BarDisplay>& groups,int64_t to
     ImGui::EndTable();
 }
 static std::pair<int,bool> Sort(int fallback,bool asc){
-    if(auto* specs=ImGui::TableGetSortSpecs();specs&&specs->SpecsCount>0){const auto& s=specs->Specs[0];specs->SpecsDirty=false;return {int(s.ColumnUserID),s.SortDirection==ImGuiSortDirection_Ascending};}
+    auto* specs=ImGui::TableGetSortSpecs();
+    if(specs&&specs->SpecsCount==1){
+        // ImGui 1.80 caches a pointer to this inline record. Growing the
+        // table pool can move the record without refreshing that pointer.
+        const auto& sort=GImGui->CurrentTable->SortSpecsSingle;
+        specs->SpecsDirty=false;
+        return {static_cast<int>(sort.ColumnUserID),sort.SortDirection==ImGuiSortDirection_Ascending};
+    }
     return {fallback,asc};
 }
 static const std::vector<const Row*>& Sorted(SortOrder& order,const std::vector<Row>& rows,int column,bool ascending){

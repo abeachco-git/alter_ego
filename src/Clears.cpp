@@ -99,7 +99,7 @@ static bool g_ClearsDailyRolloverPending = false;
 static std::array<ClearsReset::RetryState,4> g_ClearsSectionRetry,g_ClearsProgressRetry;
 static std::array<std::vector<ClearEntry>,2> g_ClearsPriorWeekly;
 static std::array<std::time_t,4> g_ClearsSectionSuccess{};
-static std::atomic<long long> g_ClearsDailyRolloverRetryAtMs{0};
+static std::atomic<long long> g_ClearsRetryAtMs{0};
 static constexpr const char* ClearKeys[]={"dailyFractals","dailyBounties","weeklyWings","weeklyStrikes"};
 static constexpr const char* ClearLabels[]={"Daily Fractals","Daily Raid Bounties","Weekly Raids","Weekly Strikes"};
 static void UpdateClearsRetryLocked(){
@@ -108,7 +108,7 @@ static void UpdateClearsRetryLocked(){
     long long next=0;
     for(const auto* retries:{&g_ClearsSectionRetry,&g_ClearsProgressRetry})
         for(const auto& retry:*retries)if(retry.at>0&&(next==0||retry.at<next))next=retry.at;
-    g_ClearsDailyRolloverRetryAtMs=next;
+    g_ClearsRetryAtMs=next;
 }
 static bool ClearDefinitionsMissing(size_t i){
     return i==0?g_DailyFractals.empty():i==1?g_DailyBounties.empty():i==2?g_WeeklyWings.empty():!g_WeeklyStrikes.id;
@@ -3279,7 +3279,7 @@ void SyncCompletionAccountCaches() {
         g_ClearsAutoBootPending = false;
         g_ClearsCompletionInFlight = false;
         g_ClearsQueryStartedAtMs = 0;
-        g_ClearsDailyRolloverRetryAtMs = 0;
+        g_ClearsRetryAtMs = 0;
         g_ClearsDailyRolloverPending = false;g_ClearsSectionRetry={};g_ClearsProgressRetry={};g_ClearsPriorWeekly={};g_ClearsSectionSuccess={};
         g_ClearsLastSuccessTime = 0;
         g_ClearsSuccessUntil = {};
@@ -3421,41 +3421,45 @@ void RenderClearsStatusRow() {
     namespace U=AlterEgo::RefreshUI;
     R::Aggregate coverage;const auto now=std::time(nullptr);const auto tick=NowMs();
     std::string status;
-    long long rolloverAt=0;
+    long long retryAt=0;
+    const char* retrySection=nullptr;
     bool failed;
     std::array<R::Scope,4> scopes;
     std::chrono::steady_clock::time_point successUntil;
     {
         std::lock_guard<std::mutex> lock(g_ClearsMutex);
         status = g_ClearsStatusMsg;failed=!status.empty();
-        rolloverAt=g_ClearsDailyRolloverRetryAtMs.load();
+        retryAt=g_ClearsRetryAtMs.load();
         for(size_t i=0;i<4;++i){
+            if(retryAt!=0&&!retrySection&&
+               (g_ClearsSectionRetry[i].at==retryAt||g_ClearsProgressRetry[i].at==retryAt))
+                retrySection=ClearLabels[i];
             auto& scope=scopes[i];scope=InspectClearSectionLocked(i,now,tick);
             coverage.Add(scope,now);
         }
         successUntil = g_ClearsSuccessUntil;
     }
-    const bool waitingForDailyRollover=rolloverAt!=0;
+    const bool waitingForRetry=retryAt!=0;
     const bool recentSuccess=std::chrono::steady_clock::now()<successUntil;
     U::State state = U::State::Ready;
     if(fetching)state=U::State::Working;
-    else if(waitingForDailyRollover)state=U::State::Waiting;
+    else if(waitingForRetry)state=U::State::Waiting;
     else if(failed)state=U::State::Error;
     else if(recentSuccess)state=U::State::Success;
     const auto detailProvider=[&]() -> std::string {
         if(fetching)return {};
-        if(waitingForDailyRollover){
-            const auto remaining=std::max<long long>(0,rolloverAt-tick);
-            return "Daily API delayed; retry in "+std::to_string((remaining+999)/1000)+"s";
+        if(waitingForRetry){
+            const auto remaining=std::max<long long>(0,retryAt-tick);
+            return std::string(retrySection?retrySection:"Clears")+" retry in "+std::to_string((remaining+999)/1000)+"s";
         }
         return failed?status:std::string{};
     };
     const auto label=R::ActivityLabel(coverage.Status(),now,coverage.retryAt);
-    if(!fetching&&!failed&&!waitingForDailyRollover&&state!=U::State::Success)
+    if(!fetching&&!failed&&!waitingForRetry&&state!=U::State::Success)
         state=U::StatusState(coverage.Status());
     const auto freshnessProvider=[&]{R::DisplayRows rows;for(size_t i=0;i<4;++i)rows.push_back(R::ScopeRow(ClearLabels[i],scopes[i],now));return rows;};
     if(U::Row("clears",coverage,"Clears",state,{},fetching,nullptr,
-        !fetching&&waitingForDailyRollover?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
+        !fetching&&waitingForRetry?"Awaiting sync":!fetching&&!failed&&state!=U::State::Success?label.c_str():nullptr,true,now,
         nullptr,nullptr,nullptr,false,nullptr,U::LazyDetail::From(detailProvider),U::LazyRows::From(freshnessProvider))){
         AlterEgo::WikiConsumers::RefreshClears(AlterEgo::GW2API::GetDataDirectory(),true,RaidAnchor());
         FetchClears(true);

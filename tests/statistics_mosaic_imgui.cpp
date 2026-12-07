@@ -113,6 +113,19 @@ int case_statistics_mosaic_imgui(int,char**){
     };
     auto settle=[&](float width=1260.f){for(int i=0;i<8;++i)frame(width);};
     settle();assert(writes==1&&prefs.mosaic&&result.cards.size()==11);
+    // A later table can relocate ImGui's single-sort record. Model the
+    // obsolete pointer with valid storage containing an unrelated record.
+    const ImGuiTableColumnSortSpecs unrelatedSort;
+    const auto characterTableId=ImHashStr("##character_statistics_measured",0,page.profile.bodyIds[4]);
+    auto* characterTable=GImGui->Tables.GetByKey(characterTableId);
+    assert(characterTable&&characterTable->SortSpecs.SpecsCount==1);
+    characterTable->SortSpecs.Specs=&unrelatedSort;
+    frame();
+    assert(data.characterOrder.column==S::Playtime&&!data.characterOrder.ascending);
+    assert(data.characterOrder.rows.size()==data.rows.size()&&page.profile.characterId>0);
+    characterTable=GImGui->Tables.GetByKey(characterTableId);
+    assert(characterTable);
+    characterTable->SortSpecs.Specs=&characterTable->SortSpecsSingle;
     const auto saved=prefs.mosaic;const auto geometry=page.editor.Geometry().Committed();
     page.editor.SetEditing(true);settle();
     assert(page.editor.Geometry().Committed()==geometry&&prefs.mosaic==saved&&writes==1);
