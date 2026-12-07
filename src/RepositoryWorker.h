@@ -1,4 +1,5 @@
 #pragma once
+#include "RepositoryTiming.h"
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -43,9 +44,11 @@ template<class Resource> class RepositoryWorker {
     std::condition_variable ready_;
     std::deque<std::shared_ptr<Pending>> commands_;
     bool stopping_=false;
+    const char* timingOwner_;
     std::thread thread_;
     void Run(){
         State resource;
+        bool first=true,previousOpenAttemptFailed=false,hadResource=false;
         for(;;){
             std::shared_ptr<Pending> command;
             {
@@ -54,8 +57,23 @@ template<class Resource> class RepositoryWorker {
                 if(commands_.empty()&&stopping_)break;
                 command=std::move(commands_.front());commands_.pop_front();
             }
-            try{RepositoryCommandScope scope;command->invoke(resource);}
-            catch(...){command->done.set_exception(std::current_exception());continue;}
+            // First command may deliberately leave the database unopened (Market).
+            // A missing resource after a failed/retired connection is separately timed.
+            const bool missing=!resource;
+            const char* phase=first?"first repository command":
+                missing?(hadResource||previousOpenAttemptFailed?"connection reopen command":"deferred initial connection command"):nullptr;
+            first=false;
+            try{
+                RepositoryCommandScope scope;
+                Timing::Context context(phase?timingOwner_:nullptr);
+                Timing::Span span(phase,phase?timingOwner_:nullptr);
+                command->invoke(resource);
+                hadResource=hadResource||bool(resource);
+                previousOpenAttemptFailed=false;
+            }catch(...){
+                if(missing&&!resource)previousOpenAttemptFailed=true;
+                command->done.set_exception(std::current_exception());continue;
+            }
             command->done.set_value();
         }
         // Resource and its SQLite connection are destroyed on their owner.
@@ -76,7 +94,10 @@ template<class Resource> class RepositoryWorker {
         future.get();
     }
 public:
-    RepositoryWorker():thread_([this]{Run();}){}
+    explicit RepositoryWorker(const char* timingOwner=nullptr):timingOwner_(timingOwner) {
+        Timing::Span span("repository worker establishment",timingOwner_);
+        thread_=std::thread([this]{Run();});
+    }
     RepositoryWorker(const RepositoryWorker&)=delete;
     RepositoryWorker& operator=(const RepositoryWorker&)=delete;
     ~RepositoryWorker(){

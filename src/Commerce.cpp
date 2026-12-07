@@ -251,10 +251,8 @@ namespace Skinventory {
     // Caller owns publication mutex; no DB or network operations under s_mutex.
     void Commerce::AdoptMapping(CommerceCandidates skins,std::unordered_map<uint32_t,std::string> names,std::unordered_map<uint32_t,int> vendors) {
         std::lock_guard<std::mutex> lock(s_mutex);
-        const auto changed=ChangedCommerceCandidates(s_skin_to_item,skins);
-        if(!changed.empty())++s_price_generation;
-        s_skin_to_item=std::move(skins);s_item_names=std::move(names);s_vendor_prices=std::move(vendors);
-        ++s_mapping_generation;
+        StartupProjection::PublishMapping({std::move(skins),std::move(names),std::move(vendors)},
+            s_skin_to_item,s_item_names,s_vendor_prices,s_price_generation,s_mapping_generation);
     }
 
     void Commerce::FetchPricesForSkins(const std::vector<uint32_t>& skin_ids,bool manual) {
@@ -305,10 +303,10 @@ namespace Skinventory {
             auto mapping=AlterEgo::ReferenceStartup::Load(s_data_dir,[](auto& db){
                 return StartupProjection::ReadMapping(db,[]{AlterEgo::Background::Checkpoint();});
             });
-            if(!mapping||AlterEgo::Background::Workers().Stopping())return false;
-            AdoptMapping(std::move(mapping->skins),std::move(mapping->names),std::move(mapping->vendors));
-            s_item_map_ready=true;
-            return true;
+            std::lock_guard<std::mutex> lock(s_mutex);
+            return StartupProjection::PublishStartupMapping(std::move(mapping),s_skin_to_item,s_item_names,
+                s_vendor_prices,s_price_generation,s_mapping_generation,s_item_map_ready,
+                []{return AlterEgo::Background::Workers().Stopping();});
         } catch(...) { return false; }
     }
 

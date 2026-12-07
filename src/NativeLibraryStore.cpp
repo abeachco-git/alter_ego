@@ -109,8 +109,9 @@ std::unique_ptr<Repository> OpenOrMigrate(const Paths& paths,Snapshot& verified)
     const auto target=paths.Library();
     if(Exists(target)) {
         auto db=std::make_unique<Repository>(target.u8string(),Mode::Existing);
-        verified=db->Read();return db;
+        {Database::Timing::Span timing("initial Library snapshot projection");verified=db->Read();}return db;
     }
+    Database::Timing::Span migration("Library staged migration and publication");
     for(const auto* suffix:{"-wal","-shm","-journal"}){
         auto sidecar=target;sidecar+=suffix;
         if(Exists(sidecar))throw std::runtime_error("Existing database recovery sidecar retained; archive manually");
@@ -133,6 +134,7 @@ std::unique_ptr<Repository> OpenOrMigrate(const Paths& paths,Snapshot& verified)
     Scratch stage(target.parent_path());
     const auto candidate=stage.path/"library.db";
     {
+        Database::Timing::Context staging("Library staging");
         Repository db(candidate.u8string(),Mode::Create,ExactFingerprint,true,Journal::Delete);
         const auto empty=db.Read();
         proposed.revision=db.Commit(empty,proposed);
@@ -140,6 +142,7 @@ std::unique_ptr<Repository> OpenOrMigrate(const Paths& paths,Snapshot& verified)
     }
     // Verify after closing/reopening, before either publishing or archiving.
     {
+        Database::Timing::Context staging("Library staging");
         Repository db(candidate.u8string(),Mode::Existing,ExactFingerprint,true,Journal::Delete);
         VerifySnapshot(db.Read(),proposed);
     }
@@ -153,7 +156,7 @@ std::unique_ptr<Repository> OpenOrMigrate(const Paths& paths,Snapshot& verified)
     }
     PublishNew(candidate,target);
     auto db=std::make_unique<Repository>(target.u8string(),Mode::Existing);
-    verified=db->Read();VerifySnapshot(verified,proposed);
+    {Database::Timing::Span timing("initial Library snapshot projection");verified=db->Read();VerifySnapshot(verified,proposed);}
     // The verified DB is now authoritative, even when empty. Remove source
     // files only when identical archived copies exist. A crash before removal
     // is harmless: future startup sees the initialized DB and never reimports.
@@ -228,7 +231,7 @@ bool Store::Open(const std::string& directory,std::string& error) {
     if(loaded_&&directory_==directory) return true;
     if(!CloseUnlocked(&error))return false;
     try {
-        worker_=std::make_unique<Database::RepositoryWorker<Repository>>();
+        worker_=std::make_unique<Database::RepositoryWorker<Repository>>("Library");
         auto verified=worker_->Call([&](auto& db){
             Snapshot snapshot;db=OpenOrMigrate(Paths(directory),snapshot);return snapshot;
         });

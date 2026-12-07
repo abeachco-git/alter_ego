@@ -357,8 +357,15 @@ jobs:
         if: steps.runtime_impact.outputs.required != 'false'
         run: ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build-tests/untrusted-fuzz
       - name: Measure existing public seed reference initialization (opt-in)
-        if: steps.runtime_impact.outputs.required != 'false' && github.event_name == 'push' && contains(github.event.head_commit.message, '[reference-init-benchmark]')
-        run: python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence
+        if: steps.runtime_impact.outputs.required != 'false' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[reference-init-benchmark]') || contains(github.event.head_commit.message, '[category-index-benchmark]'))
+        env:
+          CATEGORY_ONLY: ${{ contains(github.event.head_commit.message, '[category-index-benchmark]') && !contains(github.event.head_commit.message, '[reference-init-benchmark]') }}
+        run: |
+          if [ "$CATEGORY_ONLY" = "true" ]; then
+            python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence --category-only
+          else
+            python3 tools/benchmark_reference_initialization.py build-tests/ae_persistence
+          fi
       - name: Run reproducible SQLite benchmark
         if: steps.runtime_impact.outputs.required != 'false'
         run: python3 tools/benchmark_sqlite.py --output sqlite-benchmark.json

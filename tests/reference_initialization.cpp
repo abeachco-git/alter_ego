@@ -3,6 +3,10 @@
 #include "../src/ItemStartupProjection.h"
 #include "../src/ReferenceStartupProjection.h"
 #include "../src/SkinventoryStartupProjection.h"
+#include "../src/SkinCategoryIndex.h"
+#include <string_view>
+#include <set>
+#include "../src/MarketStore.h"
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -227,6 +231,211 @@ StartupResults MeasureStartup(DB::Connection& db,bool typed){
         <<" peak_rss_kib="<<ProcessRssKiB("VmHWM:")<<" settled_rss_kib="<<ProcessRssKiB("VmRSS:")<<"\n";
     return result;
 }
+namespace SI=Skinventory;
+void CheckIndex(const SI::NativeSkinCatalog& catalog,const SI::CategoryIndex& index){
+    std::set<uint32_t> seen;
+    for(const auto& [key,ids]:index){
+        std::string previous;bool first=true;
+        for(auto id:ids){
+            const auto& skin=catalog.at(id);
+            assert(seen.insert(id).second&&skin.type==key.type);
+            if(key.type=="Armor")assert(skin.subtype==key.subtype&&skin.weight_class==key.weight_class);
+            else if(key.type=="Weapon")assert(SI::SkinCategorySubtype(skin.type,skin.subtype)==key.subtype&&key.weight_class.empty());
+            else assert(key.type=="Back"&&key.subtype.empty()&&key.weight_class.empty());
+            assert(first||previous<=skin.name);first=false;previous=skin.name;
+        }
+    }
+    for(const auto& [id,skin]:catalog)
+        assert(bool(seen.count(id))==(skin.type=="Armor"||skin.type=="Weapon"||skin.type=="Back"));
+}
+void IndexFixture(){
+    SI::NativeSkinCatalog catalog;
+    auto add=[&](uint32_t id,const char* name,const char* type,const char* subtype,const char* weight){
+        SI::SkinInfo skin;skin.id=id;skin.name=name;skin.type=type;skin.subtype=subtype;skin.weight_class=weight;
+        catalog.emplace(id,std::move(skin));
+    };
+    add(1,"","Armor","Coat","Heavy");add(2,"Same","Armor","Coat","Heavy");add(3,"Same","Armor","Coat","Heavy");
+    add(4,"Z","Armor","Coat","Light");add(5,"A","Armor","Helm","Heavy");
+    add(6,"B","Weapon","LongBow","");add(7,"A","Weapon","Longbow","");
+    add(8,"A","Weapon","Speargun","");add(9,"A","Weapon","Harpoon","");
+    add(10,"A","Back","ignored","");add(11,"A","Gathering","Mining","");
+    add(12,"A","Other","","");
+    SI::NativeSkinCatalog published;SI::CategoryIndex index;std::string message;
+    std::atomic<uint64_t> generation{0};std::atomic<SI::CacheStatus> status{SI::CacheStatus::Empty};
+    auto publish=[&](SI::PreparedCatalog prepared,bool stopped){
+        return SI::PublishCatalog(std::move(prepared),published,index,message,generation,status,[&]{return stopped;});
+    };
+    assert(publish(SI::PrepareCatalog(catalog,[]{}),false));
+    assert(status==SI::CacheStatus::Ready&&generation==1&&published.size()==12);
+    CheckIndex(published,index);
+    assert(index.at({"Armor","Coat","Heavy"}).front()==1&&index.at({"Armor","Coat","Heavy"}).size()==3);
+    assert(index.at({"Armor","Coat","Light"})==std::vector<uint32_t>({4}));
+    assert(index.at({"Armor","Helm","Heavy"})==std::vector<uint32_t>({5}));
+    assert(index.at({"Weapon","Longbow",""})==std::vector<uint32_t>({7,6}));
+    assert(index.at({"Weapon","Harpoon Gun",""})==std::vector<uint32_t>({8}));
+    assert(index.at({"Weapon","Spear",""})==std::vector<uint32_t>({9}));
+    assert(index.at({"Back","",""})==std::vector<uint32_t>({10}));
+    auto oldIndex=index;auto oldMessage=message;
+    catalog.erase(1);catalog.at(2).name="Replacement";
+    for(unsigned failAt:{2u,13u}){
+        unsigned n=0;bool failed=false;
+        try{(void)SI::PrepareCatalog(catalog,[&]{if(++n==failAt)throw std::runtime_error("index interrupted");});}
+        catch(const std::runtime_error&){failed=true;}
+        assert(failed&&generation==1&&status==SI::CacheStatus::Ready&&index==oldIndex&&message==oldMessage&&published.count(1));
+    }
+    assert(!publish(SI::PrepareCatalog(catalog,[]{}),true));
+    assert(generation==1&&index==oldIndex&&published.count(1)&&status==SI::CacheStatus::Ready);
+    assert(publish(SI::PrepareCatalog(catalog,[]{}),false));
+    assert(generation==2&&!published.count(1)&&published.at(2).name=="Replacement");
+    CheckIndex(published,index);
+    // Live rebuild uses the actual shared fill path and reuses its buckets.
+    const auto buckets=index.bucket_count();
+    SI::NativeSkinCatalog update;
+    update.emplace(6,published.at(6));update.at(6).name="0";
+    update.emplace(8,published.at(8));update.at(8).subtype="Axe";
+    SI::AdoptCatalogRows(std::move(update),published,index,generation);
+    assert(published.size()==11&&published.count(12));
+    SI::AdoptCatalogRows({},published,index,generation);
+    assert(generation==3&&index.bucket_count()>=buckets);
+    assert(index.at({"Weapon","Longbow",""})==std::vector<uint32_t>({6,7}));
+    assert(!index.count({"Weapon","Harpoon Gun",""})&&index.at({"Weapon","Axe",""})==std::vector<uint32_t>({8}));
+    CheckIndex(published,index);
+}
+void MeasureIndex(DB::Connection& db){
+    auto legacy=BaselineSkins(db),typed=SS::ReadCatalog(db,[]{});
+    assert(legacy&&typed);
+    SI::CategoryIndex old,reused;
+    SI::FillCategoryIndex(old,*legacy,[]{});
+    SI::FillCategoryIndex(reused,*typed,[]{});
+    assert(old==reused);CheckIndex(*typed,reused);
+    const auto oldBuckets=reused.bucket_count();
+    for(unsigned i=0;i<5;++i){
+        SI::CategoryIndex fresh;
+        const auto a=Clock::now();SI::FillCategoryIndex(fresh,*typed,[]{});const auto b=Clock::now();
+        std::atomic<uint64_t> generation{0};SI::RebuildCategoryIndex(reused,*typed,generation);const auto c=Clock::now();
+        assert(fresh==reused&&generation==1&&reused.bucket_count()>=oldBuckets);
+        size_t memberships=0,capacity=0;for(const auto& entry:fresh){memberships+=entry.second.size();capacity+=entry.second.capacity();}
+        const auto ms=[](auto x,auto y){return std::chrono::duration<double,std::milli>(y-x).count();};
+        std::cout<<"category_index fresh_ms="<<ms(a,b)<<" live_reuse_ms="<<ms(b,c)
+                 <<" categories="<<fresh.size()<<" memberships="<<memberships<<" vector_capacity="<<capacity
+                 <<" fresh_buckets="<<fresh.bucket_count()<<" reused_buckets="<<reused.bucket_count()<<"\n";
+    }
+}
+// Explicit LLP64 oracle for decimal SQLite keys. Linux stoul accepts a
+// wider magnitude, while the previous Windows path wrapped negative keys.
+uint32_t LegacyWindowsKey(int64_t value){
+    const uint64_t magnitude=value<0?uint64_t(-(value+1))+1:uint64_t(value);
+    if(magnitude>UINT32_MAX)throw std::out_of_range("Windows unsigned long");
+    return value<0?uint32_t(0)-static_cast<uint32_t>(magnitude):static_cast<uint32_t>(magnitude);
+}
+void MappingFixture(){
+    TestSupport::ScratchDirectory scratch("ae-malformed-commerce");
+    Cache::PublicCacheConnection db(scratch.path("public_anet.db"),DB::Connection::OpenMode::Create);
+    SI::CommerceCandidates skins;std::unordered_map<uint32_t,std::string> names;
+    std::unordered_map<uint32_t,int> vendors;
+    std::atomic<uint64_t> priceGeneration{0},mappingGeneration{0};std::atomic<bool> ready{false};
+    auto publish=[&](std::optional<SS::Mapping> mapping,bool stop=false){
+        return SS::PublishStartupMapping(std::move(mapping),skins,names,vendors,priceGeneration,mappingGeneration,ready,[&]{return stop;});
+    };
+    auto load=[&]{return SS::ReadMapping(db,[]{});};
+    assert(!load()&&!publish(load())&&!ready&&mappingGeneration==0);
+    db.Exec("INSERT INTO reference_freshness VALUES('commerce_item_map',100)");
+    assert(!load()&&!publish(load()));
+    db.Exec("INSERT INTO reference_items(id,name) VALUES(1,''),(2,'Partial');"
+            "INSERT INTO commerce_item_name_ids VALUES(1),(2);"
+            "INSERT INTO commerce_skin_items VALUES(4,2,0),(4,1,1),(4,999,2),(0,0,0),(4294967295,4294967295,0);"
+            "INSERT INTO commerce_vendor_prices VALUES(4,300),(0,-2147483648),(4294967295,2147483647)");
+    auto good=load();assert(good);
+    // Baseline parity for every representable stored integer, including
+    // zero (existing persisted contract) and signed int32 copper.
+    auto old=BaselineMapping(db);assert(old&&old->skins==good->skins&&old->names==good->names&&old->vendors==good->vendors);
+    assert(good->skins.at(4)==std::vector<uint32_t>({2,1,999}));
+    assert(good->names.at(1).empty()&&good->names.at(2)=="Partial"&&!good->names.count(999));
+    assert(publish(good)&&ready&&mappingGeneration==1&&priceGeneration==1);
+    auto unchanged=[&]{assert(ready&&mappingGeneration==1&&priceGeneration==1&&skins==good->skins&&names==good->names&&vendors==good->vendors);};
+    assert(LegacyWindowsKey(-1)==UINT32_MAX&&LegacyWindowsKey(-4294967295LL)==1&&LegacyWindowsKey(4294967295LL)==UINT32_MAX);
+    bool oldRejected=false;try{(void)LegacyWindowsKey(4294967296LL);}catch(const std::out_of_range&){oldRejected=true;}assert(oldRejected);
+    // The previous Windows JSON narrowing path silently manufactured IDs
+    // and copper from noncanonical SQL integers. These cannot be emitted
+    // by the typed writer as those raw integer values.
+    assert(J(-1).get<uint32_t>()==UINT32_MAX&&J(4294967296LL).get<uint32_t>()==0);
+    assert(J(4294967296LL).get<int>()==0);
+    for(const auto value:{-1LL,-4294967295LL,4294967296LL,INT64_MIN+0LL,INT64_MAX+0LL}){
+        bool canonicalRejected=false;try{(void)Cache::CatalogId(std::to_string(value));}catch(...){canonicalRejected=true;}assert(canonicalRejected);
+        bool rejected=false;try{(void)SS::MappingKey(value);}catch(const std::out_of_range&){rejected=true;}assert(rejected);
+    }
+    const char* bad[]={
+        "INSERT INTO commerce_skin_items VALUES(-1,2,0)",
+        "INSERT INTO commerce_skin_items VALUES(4294967296,2,0)",
+        "INSERT INTO commerce_skin_items VALUES(5,-1,0)",
+        "INSERT INTO commerce_skin_items VALUES(5,4294967296,0)",
+        "INSERT INTO commerce_vendor_prices VALUES(-1,10)",
+        "INSERT INTO commerce_vendor_prices VALUES(5,2147483648)",
+        "INSERT INTO commerce_vendor_prices VALUES(5,-2147483649)"
+    };
+    for(auto sql:bad){
+        db.Exec(sql);bool rejected=false;
+        try{(void)publish(load());}catch(const std::out_of_range&){rejected=true;}
+        assert(rejected);db.RequireIdle();unchanged();
+        db.Exec("DELETE FROM commerce_skin_items WHERE skin_id<0 OR skin_id>4294967295 OR item_id<0 OR item_id>4294967295;"
+                "DELETE FROM commerce_vendor_prices WHERE skin_id<0 OR skin_id>4294967295 OR copper<-2147483648 OR copper>2147483647");
+    }
+    bool strict=false;try{db.Exec("INSERT INTO commerce_skin_items VALUES(5,'invalid',0)");}catch(const DB::Error&){strict=true;}assert(strict);
+    unsigned n=0;bool cancelled=false;
+    try{(void)publish(SS::ReadMapping(db,[&]{if(++n==4)throw std::runtime_error("mapping interrupted");}));}
+    catch(const std::runtime_error&){cancelled=true;}
+    assert(cancelled);db.RequireIdle();unchanged();
+    assert(!publish(load(),true));unchanged();
+    db.Exec("DELETE FROM reference_freshness WHERE dataset='commerce_item_map'");
+    assert(!publish(load()));unchanged();
+    db.Exec("INSERT INTO reference_freshness VALUES('commerce_item_map',101);DELETE FROM commerce_skin_items");
+    assert(!publish(load()));unchanged();
+    // Existing price consumer sees incomplete candidate evidence, not a
+    // fabricated winner, and preserves the ordered candidate list.
+    std::unordered_map<uint32_t,SI::PriceInfo> prices;
+    prices.emplace(1,SI::PriceInfo{1,10,20,1,1,true,100});
+    prices.emplace(2,SI::PriceInfo{2,10,30,1,1,true,100});
+    assert(!SI::SelectSkinPrice(skins.at(4),prices));
+    db.Exec("INSERT INTO commerce_skin_items VALUES(4,1,0),(4,2,1)");
+    assert(publish(load())&&mappingGeneration==2&&priceGeneration==2);
+    assert(SI::SelectSkinPrice(skins.at(4),prices)->item_id==1);
+}
+void OwnerTimingFixture(){
+    namespace T=DB::Timing;
+    (void)T::Drain();
+    for(const char* name:{"accounts.db","settings.db","library.db","public_anet.db","public_wiki.db","private.db","market.db","artwork.db"})
+        assert(T::Owner(std::filesystem::path(name)));
+    TestSupport::ScratchDirectory scratch("ae-owner-timing");
+    auto path=std::filesystem::u8path(scratch.path("public_anet.db"));
+    DB::ConnectionOwner<Cache::PublicCacheConnection> owner;
+    assert(owner.Start(path)&&!std::filesystem::exists(path));
+    auto registered=T::Drain();assert(registered.count==1&&std::string_view(registered.events[0].phase)=="repository worker establishment");
+    assert(owner.Call(path,DB::Connection::OpenMode::Create,[](auto& db){return db.Scalar("PRAGMA user_version");})==1);
+    auto opened=T::Drain();auto has=[](const T::Batch& batch,const char* phase,bool success=true){
+        for(size_t i=0;i<batch.count;++i)if(std::string_view(batch.events[i].phase)==phase&&batch.events[i].success==success)return true;
+        return false;
+    };
+    assert(has(opened,"SQLite connection construction")&&has(opened,"schema and compatibility validation")&&
+           has(opened,"schema creation/migration and verification")&&has(opened,"first repository command")&&
+           has(opened,"repository command body (excludes connection construction)"));
+    bool failed=false;try{owner.Call(path,DB::Connection::OpenMode::Existing,[](auto&){throw std::runtime_error("test retirement");});}
+    catch(const std::runtime_error&){failed=true;}assert(failed);
+    assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](auto& db){return db.Scalar("PRAGMA user_version");})==1);
+    auto reopened=T::Drain();assert(has(reopened,"connection reopen command")&&has(reopened,"schema and compatibility validation"));
+    assert(owner.Close());
+    // Market is not ConnectionOwner: opening a missing file starts its
+    // worker but only the first valid observation creates a connection.
+    AlterEgo::Market::Store market;AlterEgo::Market::Prices prices;
+    const auto root=scratch.dir.u8string();
+    assert(market.Open(root,prices)&&prices.empty());
+    auto deferred=T::Drain();
+    assert(has(deferred,"repository worker establishment")&&has(deferred,"first repository command")&&
+           has(deferred,"Market absent; connection deferred")&&!has(deferred,"SQLite connection construction"));
+    prices.emplace(1,SI::PriceInfo{1,10,20,1,1,true,100});
+    assert(market.Write(prices));
+    auto created=T::Drain();assert(has(created,"deferred initial connection command")&&has(created,"SQLite connection construction"));
+    assert(market.Close());
+}
 template<class F> std::optional<Projection> Measure(const char* label,DB::Connection& db,F read) {
     const auto start=Clock::now();
     auto result=read(db);
@@ -243,12 +452,13 @@ int case_reference_initialization(int argc,char** argv) {
     if(argc==3) {
         const std::string mode=argv[1];
         if(mode!="baseline"&&mode!="prototype"&&mode!="parity"&&
-           mode!="startup_baseline"&&mode!="startup_typed"&&mode!="startup_parity")return 2;
+           mode!="startup_baseline"&&mode!="startup_typed"&&mode!="startup_parity"&&mode!="category_index")return 2;
         DB::Connection db(argv[2],DB::Connection::OpenMode::ReadOnly);
         if(db.Scalar("PRAGMA application_id")!=AlterEgo::Storage::Rev1::ArenaNet.applicationId||
            db.Scalar("PRAGMA user_version")!=Cache::kPublicSchemaVersion||
            !Cache::ItemSnapshotExists(db,Cache::ItemDataset::Details))return 2;
-        if(mode=="startup_baseline"||mode=="startup_typed") {
+        if(mode=="category_index")MeasureIndex(db);
+        else if(mode=="startup_baseline"||mode=="startup_typed") {
             auto result=MeasureStartup(db,mode=="startup_typed");assert(result.aliases);
         }
         else if(mode=="startup_parity") {
@@ -261,6 +471,7 @@ int case_reference_initialization(int argc,char** argv) {
         return 0;
     }
     if(argc!=1)return 2;
+    IndexFixture();MappingFixture();OwnerTimingFixture();
     TestSupport::ScratchDirectory scratch("ae-reference-initialization");
     Cache::PublicCacheConnection db(scratch.path("public_anet.db"),DB::Connection::OpenMode::Create);
     assert(!Baseline(db)&&!Prototype(db));

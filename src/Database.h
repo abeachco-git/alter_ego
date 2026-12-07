@@ -2,6 +2,7 @@
 // SQLite connection, statement and transaction ownership. No Nexus or UI calls.
 // One owning thread per connection; do not share a statement across threads.
 // Statements and transactions must be destroyed before their connection.
+#include "RepositoryTiming.h"
 #include <sqlite3.h>
 #include <cstdint>
 #include <cctype>
@@ -119,6 +120,7 @@ template<class Upgrade>
 void Migrate(Connection& db, int applicationId, int target, Upgrade upgrade) {
     if (applicationId <= 0 || target <= 0)
         throw Error(SQLITE_MISUSE, "Invalid schema identity/version");
+    Timing::Span timing("schema creation/migration and verification");
     Transaction tx(db);
     const auto id = db.Scalar("PRAGMA application_id");
     auto version = db.Scalar("PRAGMA user_version");

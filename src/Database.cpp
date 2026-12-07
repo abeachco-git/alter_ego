@@ -120,9 +120,12 @@ Connection::Connection(const std::string& utf8Path, OpenMode mode,
     const int flags = SQLITE_OPEN_NOMUTEX |
         (mode == OpenMode::ReadOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
         (mode == OpenMode::Create ? SQLITE_OPEN_CREATE : 0);
-    const int rc = sqlite3_open_v2(utf8Path.c_str(), &db_, flags, nullptr);
     try {
-        Check(db_, rc, "open");
+        {
+            Timing::Span timing("SQLite connection construction");
+            const int rc = sqlite3_open_v2(utf8Path.c_str(), &db_, flags, nullptr);
+            Check(db_, rc, "open");
+        }
         Check(db_, sqlite3_extended_result_codes(db_, 1), "extended errors");
         Check(db_, sqlite3_busy_timeout(db_, 1500), "busy timeout");
         Check(db_, sqlite3_db_config(db_, SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr),
@@ -131,6 +134,7 @@ Connection::Connection(const std::string& utf8Path, OpenMode mode,
         if (Scalar("PRAGMA foreign_keys") != 1)
             throw Error(SQLITE_ERROR, "Foreign key enforcement unavailable");
         if (expected) {
+            Timing::Span timing("schema and compatibility validation");
             if (expected->applicationId <= 0 || expected->version <= 0)
                 throw Error(SQLITE_MISUSE, "Invalid expected database schema");
             const auto id = Scalar("PRAGMA application_id");
@@ -144,6 +148,7 @@ Connection::Connection(const std::string& utf8Path, OpenMode mode,
                     "Unexpected database identity or schema version; archive/reset manually. Existing database retained.");
             }
         }
+        Timing::Span configuration("SQLite connection configuration");
         if (mode == OpenMode::ReadOnly) {
             Exec("PRAGMA query_only=ON");
             return;

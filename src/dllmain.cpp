@@ -2738,6 +2738,18 @@ static void BuildGW2Theme() {
 
 // All storage, seed and projection work stays on the joined startup worker.
 // Nothing here may touch ImGui or register a Nexus UI callback.
+static void DrainRepositoryTimings(){
+    if(!AlterEgo::Database::Timing::available.load(std::memory_order_acquire))return;
+    const auto batch=AlterEgo::Database::Timing::Drain();
+    if(!APIDefs)return;
+    for(size_t i=0;i<batch.count;++i){
+        const auto& e=batch.events[i];
+        const auto message=std::string("Repository timing: ")+e.owner+" / "+e.phase+" ("+
+            std::to_string(e.microseconds/1000.0)+" ms; "+(e.success?"completed":"failed")+")";
+        APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    }
+    if(batch.dropped)APIDefs->Log(LOGL_WARNING,"AlterEgo","Repository timing buffer overflow; some samples omitted.");
+}
 template<class Work>
 static void StartupTimed(const char* label,Work work){
     AlterEgo::Background::Checkpoint();
@@ -2747,6 +2759,7 @@ static void StartupTimed(const char* label,Work work){
         std::chrono::steady_clock::now()-began).count();
     const auto message=std::string("Startup: ")+label+" ("+std::to_string(elapsed)+" ms)";
     if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
+    DrainRepositoryTimings();
     AlterEgo::Background::Checkpoint();
 }
 template<class Work>
@@ -2763,9 +2776,9 @@ static void PrepareStartup(){
         g_StorageMaintenanceMessage.clear();
     });
     StartupStep(AlterEgo::Startup::Step::DurableOwners,[&]{
-        StartupTimed("Settings owner open",[&]{if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
+        StartupTimed("Settings worker registration request",[&]{if(!AlterEgo::Settings::Owner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Settings()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Settings owner unavailable; existing database retained.");});
-        StartupTimed("Account registry owner open",[&]{if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
+        StartupTimed("Account registry worker registration request",[&]{if(!AlterEgo::CharacterIdentity::RegistryOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).Accounts()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Account registry owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::Artwork,[&]{
@@ -2783,7 +2796,7 @@ static void PrepareStartup(){
         AlterEgo::Background::Checkpoint();
         const auto seed=AlterEgo::PublicSeedRuntime::Status().message;
         if(!seed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",seed.c_str());
-        StartupTimed("ArenaNet owner open",[&]{if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
+        StartupTimed("ArenaNet worker registration request",[&]{if(!AlterEgo::Cache::PublicCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).PublicCache()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Public cache owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::Wiki,[&]{
@@ -2791,11 +2804,11 @@ static void PrepareStartup(){
         AlterEgo::Background::Checkpoint();
         const auto wikiSeed=AlterEgo::PublicSeedRuntime::Status().message;
         if(!wikiSeed.empty())APIDefs->Log(LOGL_INFO,"AlterEgo",wikiSeed.c_str());
-        StartupTimed("Wiki owner open",[&]{if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
+        StartupTimed("Wiki worker registration request",[&]{if(!AlterEgo::Cache::WikiCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).WikiCache()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Wiki cache owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::PrivateOwner,[&]{
-        StartupTimed("Private account owner open",[&]{if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
+        StartupTimed("Private account worker registration request",[&]{if(!AlterEgo::Cache::AccountCacheOwner().Start(AlterEgo::Storage::Paths(maintenanceRoot).AccountCache()))
             APIDefs->Log(LOGL_WARNING,"AlterEgo","Private account cache owner unavailable; existing database retained.");});
     });
     StartupStep(AlterEgo::Startup::Step::ArtworkCaches,[&]{
@@ -3040,6 +3053,7 @@ void AddonUnload() {
 
     // All one-shot jobs must finish before their state/API is destroyed.
     AlterEgo::Background::Workers().JoinAll();
+    DrainRepositoryTimings();
     AlterEgo::Acquisition::Reset();
     // Dedicated artwork workers also finish before shared cache/state reset.
     Skinventory::WikiImage::Shutdown();
@@ -4656,6 +4670,7 @@ void AddonRender() {
         }
         return;
     }
+    DrainRepositoryTimings(); // bounded, only first/deferred/reopen commands produce records
     // Track actual rendered page visits even on hidden-window and collapsed
     // early returns; retain the navigation destination independently.
     static AlterEgo::Navigation::VisiblePageVisit mainPageVisit;

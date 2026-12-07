@@ -111,6 +111,7 @@ WikiCacheConnection::WikiCacheConnection(const std::string& path,OpenMode mode,J
     if(Scalar("PRAGMA application_id")==0)
         Database::Migrate(*this,Storage::Rev1::Wiki.applicationId,Storage::Rev1::SchemaVersion,CreateWikiSchema);
     else if(mode!=OpenMode::ReadOnly&&!WikiReference::HasResourceSchema(*this)){
+        Database::Timing::Span timing("Wiki additive compatibility migration");
         Database::Transaction tx(*this);
         // Another writable opener may have upgraded while waiting for the lock.
         VerifyWikiLayout(*this);

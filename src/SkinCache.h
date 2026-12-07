@@ -33,6 +33,23 @@ namespace Skinventory {
         Error
     };
 
+    struct CategoryKey {
+        std::string type;
+        std::string subtype;
+        std::string weight_class;
+        bool operator==(const CategoryKey& o) const {
+            return type == o.type && subtype == o.subtype && weight_class == o.weight_class;
+        }
+    };
+    struct CategoryKeyHash {
+        size_t operator()(const CategoryKey& k) const {
+            size_t h = std::hash<std::string>{}(k.type);
+            h ^= std::hash<std::string>{}(k.subtype) << 1;
+            h ^= std::hash<std::string>{}(k.weight_class) << 2;
+            return h;
+        }
+    };
+    using CategoryIndex=std::unordered_map<CategoryKey,std::vector<uint32_t>,CategoryKeyHash>;
     class SkinCache {
     public:
         // Set the canonical application data root (not a legacy cache folder)
@@ -91,27 +108,8 @@ namespace Skinventory {
         // Category indices: type -> subtype -> weight_class -> [skin_ids]
         // For weapons: type="Weapon", subtype="Sword", weight_class=""
         // For armor: type="Armor", subtype="Helm", weight_class="Heavy"
-        struct CategoryKey {
-            std::string type;
-            std::string subtype;
-            std::string weight_class;
-            bool operator==(const CategoryKey& o) const {
-                return type == o.type && subtype == o.subtype && weight_class == o.weight_class;
-            }
-        };
-        struct CategoryKeyHash {
-            size_t operator()(const CategoryKey& k) const {
-                size_t h = std::hash<std::string>{}(k.type);
-                h ^= std::hash<std::string>{}(k.subtype) << 1;
-                h ^= std::hash<std::string>{}(k.weight_class) << 2;
-                return h;
-            }
-        };
         static std::unordered_map<CategoryKey, std::vector<uint32_t>, CategoryKeyHash> s_category_index;
 
-        using CategoryIndex=std::unordered_map<CategoryKey,std::vector<uint32_t>,CategoryKeyHash>;
-        static CategoryIndex BuildIndex(const std::unordered_map<uint32_t,SkinInfo>& skins,bool cancellable);
-        static void RebuildIndex();
     };
 
 }

@@ -8,6 +8,7 @@ namespace AlterEgo::Database {
 template<void (*CreateSchema)(Connection&, int)> void VerifyLayout(Connection& db) {
     constexpr const char* query = "SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema ORDER BY type,name";
     static const auto expected = [] {
+        Timing::Context internal(nullptr); // included in outer schema validation, not a runtime owner open
         Connection canonical(":memory:", Connection::OpenMode::Create);
         CreateSchema(canonical, 1);
         std::vector<std::array<std::string,4>> rows;

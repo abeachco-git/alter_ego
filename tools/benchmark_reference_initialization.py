@@ -2,6 +2,7 @@
 """Pinned Rev 1 production seed projection measurements, no live acquisition.
 Native Debug test processes on Linux, warm filesystem cache; not DLL/Nexus timing.
 """
+import argparse
 import hashlib
 import json
 import pathlib
@@ -73,7 +74,7 @@ def measure(exe, mode, db):
     fields = dict(field.split("=", 1) for field in child.stdout.strip().split()[1:])
     return {k: float(v) if k.endswith("_ms") else int(v) for k, v in fields.items()}
 
-def main(exe, local=None):
+def main(exe, local=None, category_only=False):
     exe = str(pathlib.Path(exe).resolve())
     report = {}
     with tempfile.TemporaryDirectory(prefix="ae-reference-benchmark-") as temp:
@@ -87,6 +88,19 @@ def main(exe, local=None):
                           for table in ("reference_items", "reference_skills", "reference_traits", "skins", "commerce_skin_items", "commerce_item_name_ids")}
             report[profile]["counts"] = counts
             print(json.dumps({"profile": profile, **report[profile]}), flush=True)
+            if category_only:
+                child = subprocess.run([exe, "reference_initialization", "category_index", str(db)],
+                                       check=True, capture_output=True, text=True, timeout=180)
+                print(child.stdout, end="", flush=True)
+                samples = [dict(field.split("=", 1) for field in line.split()[1:])
+                           for line in child.stdout.splitlines() if line.startswith("category_index ")]
+                if len(samples) != 5:
+                    raise RuntimeError("Expected five production index measurements")
+                report[profile]["index_samples"] = samples
+                report[profile]["index_median_ms"] = {
+                    key: statistics.median(float(sample[key]) for sample in samples)
+                    for key in ("fresh_ms", "live_reuse_ms")}
+                continue
             for mode in ("parity", "startup_parity"):
                 subprocess.run([exe, "reference_initialization", mode, str(db)], check=True, timeout=180)
             samples = {mode: [] for mode in ("baseline", "prototype", "startup_baseline", "startup_typed")}
@@ -100,10 +114,14 @@ def main(exe, local=None):
                                      "min": min(v[key] for v in values), "max": max(v[key] for v in values)}
                                for key in values[0] if key.endswith(("_ms", "_kib"))}
             report[profile].update(samples=samples, statistics=stats)
-    print(json.dumps({"native_build": "Debug (CI)", "scope": "direct item, alias, Skinventory rows and Commerce mapping projections; excludes owners, indexes, host activation and Wiki import", "filesystem_cache": "warm", "fixtures": report}, indent=2))
+    scope = ("category index construction and bucket-reusing live rebuild; excludes catalog read and host" if category_only
+             else "direct item, alias, Skinventory rows and Commerce mapping projections; excludes owners, indexes, host activation and Wiki import")
+    print(json.dumps({"native_build": "Debug (CI)", "scope": scope, "filesystem_cache": "warm", "fixtures": report}, indent=2))
 
 if __name__ == "__main__":
-    if len(sys.argv) in (2, 3):
-        main(sys.argv[1], pathlib.Path(sys.argv[2]) if len(sys.argv) == 3 else None)
-    else:
-        raise SystemExit("usage: benchmark_reference_initialization.py NATIVE_TEST_EXECUTABLE [VERIFIED_ARCHIVE_DIRECTORY]")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable")
+    parser.add_argument("archives", nargs="?", type=pathlib.Path)
+    parser.add_argument("--category-only", action="store_true")
+    args = parser.parse_args()
+    main(args.executable, args.archives, args.category_only)
