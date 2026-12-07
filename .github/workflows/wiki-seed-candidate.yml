@@ -62,8 +62,11 @@ jobs:
         run: |
           node --check tools/wiki_checkpoint_action/index.cjs
           python3 -m py_compile tools/wiki_checkpoint_restore.py
-      - name: Qualify the scheduled lifecycle and partial fallback offline
-        run: python3 tools/test_wiki_seed_schedule.py build/wiki-offline/ae_wiki_seed
+      - name: Qualify the scheduled lifecycle, publication and checkpoint recovery offline
+        run: |
+          python3 tools/test_wiki_seed_schedule.py build/wiki-offline/ae_wiki_seed
+          python3 tools/test_wiki_production_cycle.py
+          python3 tools/test_seed_publication.py
       - name: Package and independently verify the replay candidate
         run: |
           build/wiki-offline/ae_wiki_seed_regression build/wiki-fixture
@@ -833,83 +836,155 @@ jobs:
           if-no-files-found: error
 
   scheduled:
+    # Main alone runs recurring production. No fresh source acquisition until
+    # the first independently verified release reaches the 30-day due gate.
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     concurrency:
       group: alter-ego-wiki-reference-generation
       cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Admit owner-selected baseline and replay runs
-        id: source
-        env:
-          BASELINE_RUN: ${{ vars.AE_WIKI_VERIFIED_BASELINE_RUN }}
-          REPLAY_RUN: ${{ vars.AE_WIKI_APPROVED_REPLAY_RUN }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
+      - name: Check the committed publication clock
+        id: due
+        run: python3 tools/wiki_production_cycle.py due --output "$GITHUB_OUTPUT"
+      - name: Build and qualify the native cycle generator
+        if: steps.due.outputs.due == 'true'
         run: |
-          if [[ ! "$BASELINE_RUN" =~ ^[1-9][0-9]*$ || ! "$REPLAY_RUN" =~ ^[1-9][0-9]*$ ]]; then
-            echo "Wiki generation is gated on an independently verified baseline and separately approved source evidence."
-            exit 0
-          fi
-          for run in "$BASELINE_RUN" "$REPLAY_RUN"; do
-            if ! verified=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq 'select(.status == "completed" and .conclusion == "success") | .id') || [ "$verified" != "$run" ]; then
-              echo "::warning::A selected Wiki input run is unavailable or did not succeed."
-              exit 0
-            fi
-          done
-          echo "approved=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v8
-        id: baseline
-        if: steps.source.outputs.approved == 'true'
-        continue-on-error: true
-        with:
-          name: Wiki-Reference-verified-baseline
-          run-id: ${{ vars.AE_WIKI_VERIFIED_BASELINE_RUN }}
-          github-token: ${{ github.token }}
-          path: build/approved-baseline
-      - uses: actions/download-artifact@v8
-        id: replay
-        if: steps.source.outputs.approved == 'true'
-        continue-on-error: true
-        with:
-          name: Wiki-Reference-approved-replay
-          run-id: ${{ vars.AE_WIKI_APPROVED_REPLAY_RUN }}
-          github-token: ${{ github.token }}
-          path: build/approved-replay
-      - name: Verify the 30-day gate and generate with approved replay
-        id: generation
-        if: steps.baseline.outcome == 'success' && steps.replay.outcome == 'success'
-        env:
-          DIFFERENCE_REPORT: ${{ vars.AE_WIKI_DIFFERENCE_REPORT }}
-        shell: bash
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          cmake -S tests -B build/wiki-http -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DAE_SEED_LIVE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wiki-http -j 2
+          ctest --test-dir build/wiki-http --output-on-failure
+          python3 tools/test_wiki_seed_schedule.py build/wiki-http/ae_wiki_seed
+          python3 tools/test_wiki_production_cycle.py
+          python3 tools/test_seed_publication.py
+      - name: Verify published baseline and resume durable phase
+        id: restore
+        if: steps.due.outputs.due == 'true'
         run: |
-          cmake -S tests -B build/wiki-offline -DAE_SEED_ONLY=ON -DAE_SEED_SOURCE=wiki -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/wiki-offline -j 2
-          ctest --test-dir build/wiki-offline --output-on-failure
-          options=()
-          if [ "$DIFFERENCE_REPORT" != 'false' ]; then options+=(--difference-report); fi
-          python3 tools/wiki_seed_schedule.py --tool build/wiki-offline/ae_wiki_seed \
-            --baseline build/approved-baseline --approved build/approved-replay \
-            --output build/wiki-scheduled --github-output "$GITHUB_OUTPUT" "${options[@]}"
-      - name: Report unavailable scheduled inputs
-        if: steps.generation.outcome == 'skipped'
-        run: echo 'Wiki scheduled outcome unavailable. The prior verified generation remains in service.'
+          python3 tools/wiki_production_cycle.py restore --tool build/wiki-http/ae_wiki_seed --output "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7.0.1
+        if: steps.restore.outputs.phase == 'collect'
+        with:
+          repository: actions/upload-artifact
+          ref: v7.0.2
+          path: build/wiki-checkpoint-uploader
+          persist-credentials: false
+      - name: Prepare bounded acquisition logs
+        if: steps.restore.outputs.phase == 'collect'
+        run: mkdir -p build/multi-logs
+      - name: Collect or resume exact native Wiki cursor
+        id: collect
+        if: steps.restore.outputs.phase == 'collect'
+        uses: ./tools/wiki_checkpoint_action
+        env:
+          AE_WIKI_PRODUCTION_CYCLE: 'true'
+          AE_WIKI_CHECKPOINT_BASE: ${{ steps.due.outputs.generation }}
+          AE_WIKI_BOT_USERNAME: ${{ secrets.AE_WIKI_BOT_USERNAME }}
+          AE_WIKI_BOT_PASSWORD: ${{ secrets.AE_WIKI_BOT_PASSWORD }}
+      - name: Persist collected or suspended journal before any database generation
+        id: capture
+        if: steps.restore.outputs.phase == 'collect' && steps.collect.outcome == 'success'
+        run: python3 tools/wiki_production_cycle.py capture-state --tool build/wiki-http/ae_wiki_seed --output "$GITHUB_OUTPUT"
+      - name: Renew already collected, blocked or candidate state without Wiki requests
+        if: steps.restore.outputs.phase != '' && steps.restore.outputs.phase != 'collect'
+        env:
+          AE_WIKI_SNAPSHOT_PHASE: ${{ steps.restore.outputs.phase }}
+        run: python3 tools/wiki_production_cycle.py snapshot-candidate
       - uses: actions/upload-artifact@v7.0.2
-        if: steps.generation.outputs.outcome == 'candidate'
+        if: steps.capture.outputs.phase != '' || (steps.restore.outputs.phase != '' && steps.restore.outputs.phase != 'collect')
         with:
-          name: Wiki-Reference-scheduled-candidate
-          path: |
-            build/wiki-scheduled/wiki-reference.zip
-            build/wiki-scheduled/manifest.json
+          name: Wiki-Cycle-${{ steps.due.outputs.generation }}-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.capture.outputs.phase || steps.restore.outputs.phase }}
+          path: build/wiki-cycle-state/
+          retention-days: 90
           if-no-files-found: error
+      - name: Build and verify the current ArenaNet identity catalogue
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'collected'
+        run: |
+          cmake -S tests -B build/anet-identity -DAE_SEED_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/anet-identity -j 2
+          ctest --test-dir build/anet-identity --output-on-failure
+          python3 tools/wiki_production_cycle.py catalogue --tool build/anet-identity/ae_public_seed_items
+      - name: Qualify completed acquisition offline against the last published Wiki owner
+        id: generation
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'collected'
+        env:
+          AE_WIKI_PUBLISHED_AT: ${{ steps.due.outputs.publication_at }}
+          DIFFERENCE_REPORT: ${{ vars.AE_WIKI_DIFFERENCE_REPORT }}
+        run: |
+          set -euo pipefail
+          options=()
+          if [[ "$DIFFERENCE_REPORT" != false ]]; then options+=(--difference-report); fi
+          python3 tools/wiki_seed_schedule.py --tool build/wiki-http/ae_wiki_seed \
+            --baseline build/wiki-production-baseline --approved build/wiki-collected \
+            --output build/wiki-cycle-candidate --publication-at "$AE_WIKI_PUBLISHED_AT" \
+            --identity-catalogue build/wiki-identity-catalogue/public_anet.db \
+            --github-output "$GITHUB_OUTPUT" "${options[@]}"
+      - name: Persist qualified candidate or unchanged disposition before publication
+        id: disposition
+        if: steps.generation.outputs.outcome == 'candidate' || steps.generation.outputs.outcome == 'unchanged' || steps.generation.outputs.outcome == 'unavailable'
+        env:
+          AE_WIKI_SNAPSHOT_PHASE: ${{ steps.generation.outputs.outcome == 'candidate' && 'candidate' || 'unchanged' }}
+        run: |
+          python3 tools/wiki_production_cycle.py snapshot-candidate
+          echo "phase=$AE_WIKI_SNAPSHOT_PHASE" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7.0.2
-        if: always() && steps.generation.outputs.report == 'true'
+        if: steps.disposition.outputs.phase != ''
+        with:
+          name: Wiki-Cycle-${{ steps.due.outputs.generation }}-state-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.disposition.outputs.phase }}
+          path: build/wiki-cycle-state/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Admit exact candidate and verified baseline before release transaction
+        if: steps.generation.outputs.outcome == 'candidate' || steps.restore.outputs.phase == 'candidate'
+        run: |
+          set -euo pipefail
+          mkdir -p packages verified-manifests/reference build/wiki-cycle-reopened
+          cp build/wiki-cycle-candidate/wiki-reference.zip packages/
+          cp build/wiki-cycle-candidate/manifest.json verified-manifests/reference/
+          python3 tools/seed_archive.py verify packages/wiki-reference.zip --database-name public_wiki.db
+          unzip -q packages/wiki-reference.zip -d build/wiki-cycle-reopened
+          build/wiki-http/ae_wiki_seed --verify build/wiki-cycle-reopened/public_wiki.db verified-manifests/reference/manifest.json
+          python3 - <<'PY'
+          import json
+          baseline=json.load(open('build/wiki-production-baseline/manifest.json'))
+          candidate=json.load(open('verified-manifests/reference/manifest.json'))
+          assert candidate['baseline_sha256']==baseline['sha256'], 'Candidate baseline changed'
+          PY
+      - name: Publish only the verified candidate and advance cadence after served verification
+        if: steps.generation.outputs.outcome == 'candidate' || steps.restore.outputs.phase == 'candidate'
+        env:
+          AE_RELEASE_CANDIDATE: 'true'
+          AE_BASELINE_GENERATION: ${{ steps.due.outputs.generation }}
+          AE_SEED_VERIFIER: build/wiki-http/ae_wiki_seed
+          AE_SEED_DOWNLOAD_VERIFIER: tools/seed_publication_verify.py
+          AE_RELEASE_NOTES: >-
+            Public Guild Wars 2 Wiki Reference seed for Alter Ego, Storage Rev 1.
+            Contains public_wiki.db and its SHA-256 checksum, with no player data.
+            Partial qualified source coverage, not authoritative absence or personal eligibility.
+            See LICENSE and THIRD_PARTY_NOTICES.txt for attribution and content rights.
+        run: bash tools/publish_seed_release.sh wiki-reference-v1 wiki reference
+      - name: Report blocked or retained state
+        if: (steps.capture.outputs.phase || steps.restore.outputs.phase) == 'blocked' || steps.disposition.outputs.phase == 'unchanged' || steps.restore.outputs.phase == 'unchanged'
+        run: echo "::warning::Wiki cycle retained its last verified release; no automatic source retry of terminal or unchanged evidence."
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && steps.due.outputs.due == 'true'
         continue-on-error: true
         with:
-          name: Wiki-Reference-scheduled-differences
-          path: build/wiki-scheduled.diagnostics/report.json
+          name: Wiki-Cycle-${{ steps.due.outputs.generation }}-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/multi-logs/
+            build/wiki-collected/capture.json
+            build/wiki-cycle-candidate.diagnostics/report.json
+            production-import-reports/
+          retention-days: 90
           if-no-files-found: ignore

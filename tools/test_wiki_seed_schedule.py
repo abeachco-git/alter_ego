@@ -58,6 +58,12 @@ class ScheduledWikiSeed(unittest.TestCase):
             meta = native_manifest(TOOL, baseline / DATABASE, baseline / 'manifest.json')
             due = meta['generated_at'] + GENERATION_INTERVAL
             self.assertEqual(run_schedule('not-due', due - 1), 'not_due')
+            published = meta['generated_at'] + 600
+            self.assertEqual(generate(TOOL, baseline, approved, root / 'publication-not-due',
+                now=due, publication_at=published), 'not_due')
+            with self.assertRaisesRegex(ValueError, 'publication age'):
+                generate(TOOL, baseline, approved, root / 'publication-fabricated',
+                    now=due, publication_at=meta['generated_at'] - 1)
             with self.assertRaisesRegex(ValueError, 'generation age'):
                 run_schedule('too-early', meta['generated_at'] - 1)
             manifest_path = baseline / 'manifest.json'
