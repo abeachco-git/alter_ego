@@ -117,7 +117,6 @@ Coverage WithSeed(const std::filesystem::path& file,const SeedCancellation& canc
     const auto current=Now();
     const auto now=(generatedAt?std::min(current,generatedAt):current)+300;
     const auto data=Read(source,now,cancel);
-    WikiReference::VerifyPortableRows(source,now);
     read(source,data,now);
     cancel.Checkpoint();input.Commit();
     RequireStandaloneSeedFile(file);
@@ -136,12 +135,15 @@ Coverage ReadCoverage(Database::Connection& db){
         WikiReference::HasResourceSchema(db)?db.Scalar("SELECT count(*) FROM wiki_relationship_wallet_resource"):0};
 }
 Coverage Verify(const std::filesystem::path& file,const SeedCancellation& cancel,int64_t generatedAt){
-    return WithSeed(file,cancel,[](auto&,const auto&,auto){},generatedAt);
+    return WithSeed(file,cancel,[](auto& source,const auto&,auto now){
+        WikiReference::VerifyPortableRows(source,now);
+    },generatedAt);
 }
 WikiEvents::Snapshot ProjectEvents(const std::filesystem::path& file,const WikiEvents::Snapshot& baseline,
     const SeedCancellation& cancel){
     auto result=baseline;
-    WithSeed(file,cancel,[&](auto&,const Observations& data,int64_t now){
+    WithSeed(file,cancel,[&](auto& source,const Observations& data,int64_t now){
+        WikiReference::VerifyPortableRows(source,now);
         WikiEvents::ValidateSnapshot(baseline,now);
         result=OverlayEvents(baseline,data);
         WikiEvents::ValidateSnapshot(result,now);
@@ -155,7 +157,7 @@ Coverage Import(Database::Connection& destination,const std::filesystem::path& f
             destination.Scalar("PRAGMA user_version")==Wiki.schemaVersion,"Wrong Wiki seed destination");
         Cache::VerifyCurrentWikiLayout(destination);
         Database::Transaction write(destination);
-        WikiReference::MergePortableRows(destination,source,now);
+        WikiReference::MergePortableRows(destination,source,now,WikiReference::PortableMergeMode::StandaloneSeed);
         WikiEvents::MergeDiscovery(destination,data.events);
         WikiEvents::MergeClassifications(destination,data.classified);
         if(data.timers.verified||!data.classified.empty()){

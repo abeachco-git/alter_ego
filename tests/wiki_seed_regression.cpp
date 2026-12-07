@@ -1318,6 +1318,30 @@ int main(int argc,char** argv){
             Check(wrote&&interrupted&&rollback.Scalar("SELECT max(observed) FROM wiki_relationship")==older,
                 "Interrupted typed merge rolls back writes and preserves original field ages");
         }
+        // A late standalone age-linkage failure must reject both verification
+        // and the transactional import, even after the merge has written rows.
+        const auto unlinked=root/"unlinked-age.db";
+        fs::copy_file(result/"public_wiki.db",unlinked);
+        {
+            Cache::WikiCacheConnection db(unlinked.string(),Mode::Existing,Journal::Delete);
+            db.Exec("UPDATE wiki_relationship_age SET qualified=qualified-1");
+        }
+        bool verifyRejected=false;
+        try{WikiSeed::Verify(unlinked);}catch(const std::exception&){verifyRejected=true;}
+        Check(verifyRejected,"Standalone verification rejects mismatched scope ages");
+        {
+            Cache::WikiCacheConnection db((root/"unlinked-rollback.db").string(),Mode::Create,Journal::Delete);
+            WikiSeed::Import(db,seed);
+            bool rejected=false,wrote=false;
+            db.ObserveRowChanges([](void* context,int,const char*,const char*,sqlite3_int64) noexcept{
+                *static_cast<bool*>(context)=true;
+            },&wrote);
+            try{WikiSeed::Import(db,unlinked);}catch(const std::exception&){rejected=true;}
+            db.ObserveRowChanges(nullptr);
+            Check(rejected&&wrote&&db.Scalar("SELECT max(observed) FROM wiki_relationship")==older&&
+                db.Scalar("SELECT max(qualified) FROM wiki_relationship_age")==older,
+                "Late scope validation rolls back all imported observations");
+        }
         auto hostile=root/"hostile.db";
         fs::copy_file(seed,hostile);
         {
