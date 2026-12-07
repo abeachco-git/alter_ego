@@ -696,9 +696,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir build/e-integrated
+          # Avoid ptrace stops for unrelated filesystem syscalls; keep the network oracle.
+          strace --seccomp-bpf -f -e trace=network -o build/e-integrated/oracle-canary.trace \
+            python3 -c 'import socket; s=socket.socket(); s.close()'
+          grep -q "socket(" build/e-integrated/oracle-canary.trace
           for profile in standard full; do
             /usr/bin/time -v -o "build/e-integrated/$profile.time" \
-              strace -f -e trace=network -o "build/e-integrated/$profile.network.trace" \
+              strace --seccomp-bpf -f -e trace=network -o "build/e-integrated/$profile.network.trace" \
               build/wiki-final/ae_wiki_seed_regression --qualify-production \
               "build/anet-pair/$profile/public-seed-$profile.zip" build/e-final/wiki-reference.zip "build/$profile-startup" \
               | tee "build/e-integrated/$profile.log"

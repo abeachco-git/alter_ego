@@ -85,7 +85,7 @@ class CycleTest(unittest.TestCase):
             (root/'late-scratch').mkdir()
             with self.assertRaises(ValueError):
                 restore([((1,1),'state','collected',{'path':completed}), entries[1]],
-                        '123-1','a'*64',root/'late',root/'never',root/'late-scratch',fetch)
+                        '123-1','a'*64,root/'late',root/'never',root/'late-scratch',fetch)
             with self.assertRaises(ValueError):
                 validate_snapshot(state,'999-1','a'*64)
 
