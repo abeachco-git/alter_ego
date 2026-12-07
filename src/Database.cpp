@@ -122,7 +122,7 @@ Connection::Connection(const std::string& utf8Path, OpenMode mode,
         (mode == OpenMode::Create ? SQLITE_OPEN_CREATE : 0);
     try {
         {
-            Timing::Span timing("SQLite connection construction");
+            Timing::Span timing(Timing::reopening?"SQLite connection reopening":"SQLite connection construction");
             const int rc = sqlite3_open_v2(utf8Path.c_str(), &db_, flags, nullptr);
             Check(db_, rc, "open");
         }

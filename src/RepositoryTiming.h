@@ -16,6 +16,7 @@ inline std::mutex mutex;
 inline Batch pending;
 inline std::atomic<bool> available{false};
 inline thread_local const char* currentOwner=nullptr;
+inline thread_local bool reopening=false;
 inline const char* Owner(const std::filesystem::path& path){
     const auto name=path.filename();
     if(name=="accounts.db")return "Accounts";
@@ -37,16 +38,17 @@ inline void Record(Event event) noexcept {
         available.store(true,std::memory_order_release);
     }catch(...){} // Diagnostics must never change database behavior.
 }
-inline Batch Drain(){
+inline Batch Drain(bool wait=true){
     if(!available.load(std::memory_order_acquire))return {};
-    std::lock_guard<std::mutex> lock(mutex);
+    std::unique_lock<std::mutex> lock(mutex,std::defer_lock);
+    if(wait)lock.lock();else if(!lock.try_lock())return {};
     auto out=pending;pending={};available.store(false,std::memory_order_release);return out;
 }
 class Context {
-    const char* prior_;
+    const char* prior_;bool priorReopening_;
 public:
-    explicit Context(const char* owner) noexcept:prior_(currentOwner){currentOwner=owner;}
-    ~Context(){currentOwner=prior_;}
+    explicit Context(const char* owner,bool reopen=false) noexcept:prior_(currentOwner),priorReopening_(reopening){currentOwner=owner;reopening=reopen;}
+    ~Context(){currentOwner=prior_;reopening=priorReopening_;}
     Context(const Context&)=delete;
 };
 class Span {

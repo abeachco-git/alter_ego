@@ -60,12 +60,13 @@ template<class Resource> class RepositoryWorker {
             // First command may deliberately leave the database unopened (Market).
             // A missing resource after a failed/retired connection is separately timed.
             const bool missing=!resource;
+            const bool reopen=missing&&(hadResource||previousOpenAttemptFailed);
             const char* phase=first?"first repository command":
-                missing?(hadResource||previousOpenAttemptFailed?"connection reopen command":"deferred initial connection command"):nullptr;
+                missing?(reopen?"repository command after connection retirement":"repository command with deferred connection"):nullptr;
             first=false;
             try{
                 RepositoryCommandScope scope;
-                Timing::Context context(phase?timingOwner_:nullptr);
+                Timing::Context context(phase?timingOwner_:nullptr,reopen);
                 Timing::Span span(phase,phase?timingOwner_:nullptr);
                 command->invoke(resource);
                 hadResource=hadResource||bool(resource);

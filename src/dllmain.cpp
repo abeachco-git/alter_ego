@@ -2738,9 +2738,9 @@ static void BuildGW2Theme() {
 
 // All storage, seed and projection work stays on the joined startup worker.
 // Nothing here may touch ImGui or register a Nexus UI callback.
-static void DrainRepositoryTimings(){
+static void DrainRepositoryTimings(bool wait=true){
     if(!AlterEgo::Database::Timing::available.load(std::memory_order_acquire))return;
-    const auto batch=AlterEgo::Database::Timing::Drain();
+    const auto batch=AlterEgo::Database::Timing::Drain(wait);
     if(!APIDefs)return;
     for(size_t i=0;i<batch.count;++i){
         const auto& e=batch.events[i];
@@ -2982,6 +2982,7 @@ void AddonLoad(AddonAPI_t* aApi) {
         try{StartupTimed("Total background preparation",[]{PrepareStartup();});}
         catch(const AlterEgo::Background::Cancelled&){throw;}
         catch(...){
+            DrainRepositoryTimings();
             if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Startup preparation failed; existing committed data retained.");
             throw;
         }
@@ -4670,7 +4671,7 @@ void AddonRender() {
         }
         return;
     }
-    DrainRepositoryTimings(); // bounded, only first/deferred/reopen commands produce records
+    DrainRepositoryTimings(false); // try-lock only: never wait for a diagnostic producer
     // Track actual rendered page visits even on hidden-window and collapsed
     // early returns; retain the navigation destination independently.
     static AlterEgo::Navigation::VisiblePageVisit mainPageVisit;

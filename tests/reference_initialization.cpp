@@ -421,8 +421,12 @@ void OwnerTimingFixture(){
     bool failed=false;try{owner.Call(path,DB::Connection::OpenMode::Existing,[](auto&){throw std::runtime_error("test retirement");});}
     catch(const std::runtime_error&){failed=true;}assert(failed);
     assert(owner.Call(path,DB::Connection::OpenMode::Existing,[](auto& db){return db.Scalar("PRAGMA user_version");})==1);
-    auto reopened=T::Drain();assert(has(reopened,"connection reopen command")&&has(reopened,"schema and compatibility validation"));
+    auto reopened=T::Drain();assert(has(reopened,"repository command after connection retirement")&&has(reopened,"SQLite connection reopening")&&has(reopened,"schema and compatibility validation"));
+    // Closing a retired connection is not an actual reopen.
+    failed=false;try{owner.Call(path,DB::Connection::OpenMode::Existing,[](auto&){throw std::runtime_error("retire before close");});}
+    catch(const std::runtime_error&){failed=true;}assert(failed);
     assert(owner.Close());
+    auto retired=T::Drain();assert(has(retired,"repository command after connection retirement")&&!has(retired,"SQLite connection reopening"));
     // Market is not ConnectionOwner: opening a missing file starts its
     // worker but only the first valid observation creates a connection.
     AlterEgo::Market::Store market;AlterEgo::Market::Prices prices;
@@ -433,7 +437,7 @@ void OwnerTimingFixture(){
            has(deferred,"Market absent; connection deferred")&&!has(deferred,"SQLite connection construction"));
     prices.emplace(1,SI::PriceInfo{1,10,20,1,1,true,100});
     assert(market.Write(prices));
-    auto created=T::Drain();assert(has(created,"deferred initial connection command")&&has(created,"SQLite connection construction"));
+    auto created=T::Drain();assert(has(created,"repository command with deferred connection")&&has(created,"SQLite connection construction"));
     assert(market.Close());
 }
 template<class F> std::optional<Projection> Measure(const char* label,DB::Connection& db,F read) {
