@@ -22,11 +22,6 @@ release_id=$(api "$base/releases/tags/$tag" | jq -er '.id' || true)
 if ! [[ "$release_id" =~ ^[0-9]+$ ]] && [[ "${AE_RELEASE_FALLBACK_ID:-}" =~ ^[0-9]+$ ]]; then
   release_id=$(api "$base/releases/$AE_RELEASE_FALLBACK_ID" | jq -er --arg tag "$tag" 'select(.tag_name == $tag) | .id' || true)
 fi
-# This is replacement of the established production pair, not
-# release creation. Fail closed if the production release is missing.
-[[ "$release_id" =~ ^[0-9]+$ ]]
-echo "Publishing to release ID $release_id"
-api "$base/releases/$release_id" | jq -e --arg tag "$tag" '.tag_name == $tag and .immutable != true and .draft == false'
 # Stage both new assets before touching either existing public URL.
 # Keep previous assets until both replacements are in place.
 assets() { api "$base/releases/$release_id/assets?per_page=100" | jq -r '.[] | [.name, (.id|tostring)] | @tsv'; }
@@ -50,6 +45,95 @@ verify_download() {
 committed() {
   api "$base/releases/$release_id" | jq -er '.body // ""'
 }
+# First publication has no prior generation to restore. Only the expressly
+# authorized separate Wiki release may enter this path. A draft is not
+# committed; even a lost runner after exposing the URLs cannot advance cadence.
+upload_asset() {
+  local file="$1" name="$2" type="$3" id expected
+  id=$(curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 180 --request POST \
+    --header "Authorization: Bearer $GH_TOKEN" \
+    --header 'Accept: application/vnd.github+json' \
+    --header "Content-Type: $type" \
+    --data-binary "@$file" \
+    "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$name" | jq -er '.id') || return
+  [[ "$id" =~ ^[0-9]+$ ]] || return 1
+  expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+  api "$base/releases/assets/$id" | jq -e --arg digest "$expected" --argjson size "$(stat -c%s "$file")" \
+    '.state == "uploaded" and .digest == $digest and .size == $size' >/dev/null || return
+  printf '%s\n' "$id"
+}
+
+initial_publish() {
+  [[ "$tag" == wiki-reference-v1 && "$asset_prefix" == wiki &&
+     "${profile_names[*]}" == reference && "$AE_RELEASE_CANDIDATE" == true &&
+     "$GITHUB_REF" == refs/heads/main && -z "${AE_BASELINE_GENERATION:-}" ]]
+  local name=wiki-reference.zip profile=reference manifest proof checksum digest pending payload old_body
+  local file="packages/$name"
+  manifest="verified-manifests/$profile/manifest.json"
+  proof="$asset_prefix-$profile.manifest-$suffix.json"
+  checksum="$asset_prefix-$profile.archive-sha256-$suffix.txt"
+  digest=$(sha256sum "$file" | cut -d' ' -f1)
+  pending="Uncommitted initial Wiki seed: $digest."
+  # Verify locally before creating a draft or modifying any release.
+  python3 "$AE_SEED_DOWNLOAD_VERIFIER" download "$AE_SEED_VERIFIER" "$file" "$manifest" "$profile" production-import-reports --benchmark
+  # Do not turn access/transport failure into permission to replace a release.
+  # Authenticated list includes drafts, unlike lookup by tag.
+  release_id=$(api "$base/releases?per_page=100" | jq -er --arg tag "$tag" '[.[] | select(.tag_name == $tag)] | if length > 1 then error("Ambiguous release") elif length == 1 then .[0].id else "" end')
+  if [[ -n "$release_id" ]]; then
+    [[ "$release_id" =~ ^[0-9]+$ ]]
+    old_body=$(committed)
+    [[ "$old_body" == "$pending" ]]
+    # A previously interrupted attempt of precisely the same candidate has no
+    # committed generation. Retire that release before starting a clean draft.
+    api -X DELETE "$base/releases/$release_id" >/dev/null
+  fi
+  payload=$(jq -nc --arg tag "$tag" --arg commit "$GITHUB_SHA" --arg body "$pending" \
+    '{tag_name:$tag,target_commitish:$commit,name:"Wiki Reference seed (Rev 1)",body:$body,draft:true,prerelease:true,make_latest:"false"}')
+  release_id=$(api -X POST -H 'Content-Type: application/json' -d "$payload" "$base/releases" | jq -er '.id')
+  [[ "$release_id" =~ ^[0-9]+$ ]]
+  rollback_initial() {
+    local status=$?
+    if (( status != 0 )); then
+      set +e
+      # Never delete a committed generation if the final response was lost.
+      if [[ "$(committed)" == "$pending" ]]; then
+        api -X DELETE "$base/releases/$release_id" >/dev/null || true
+      fi
+    fi
+  }
+  trap rollback_initial EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  upload_asset "$file" "$name" application/zip >/dev/null
+  upload_asset "$manifest" "$proof" application/json >/dev/null
+  (cd packages && sha256sum "$name" > "$checksum")
+  upload_asset "packages/$checksum" "$checksum" text/plain >/dev/null
+  api -X PATCH -H 'Content-Type: application/json' -d '{"draft":false,"prerelease":true,"make_latest":"false"}' "$base/releases/$release_id" >/dev/null
+  for entry in "$proof" "$checksum"; do
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 15 --max-time 180 --max-filesize 33554432 --retry 2 \
+      "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$entry" -o "packages/$entry.served"
+  done
+  cmp -s "$manifest" "packages/$proof.served"
+  cmp -s "packages/$checksum" "packages/$checksum.served"
+  verify_download "$name" "$file" "$profile"
+  # Anchor the next cycle only after public bytes and native imports verify.
+  notes="$notes Verified publication UTC epoch: $(date +%s)."
+  payload=$(jq -nc --arg notes "$notes" '{body:$notes}')
+  api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
+  [[ "$(committed)" == "$notes" ]]
+  trap - EXIT INT TERM
+  api "$base/releases/$release_id" | jq -e '{html_url, draft, tag_name, assets: [.assets[] | {name, size, browser_download_url}]} | select(.draft == false)'
+}
+if [[ "${AE_INITIAL_PUBLICATION:-false}" == true ]]; then
+  initial_publish
+  exit 0
+fi
+# Existing production replacement remains fail-closed.
+[[ "$release_id" =~ ^[0-9]+$ ]]
+echo "Publishing to release ID $release_id"
+api "$base/releases/$release_id" | jq -e --arg tag "$tag" '.tag_name == $tag and .immutable != true and .draft == false'
+
 recover_interrupted() {
   local body snapshot old_suffix profile name backup current pending id prefix
   local -a generations
@@ -148,20 +232,6 @@ rollback() {
 trap rollback EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-upload_asset() {
-  local file="$1" name="$2" type="$3" id expected
-  id=$(curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 180 --request POST \
-    --header "Authorization: Bearer $GH_TOKEN" \
-    --header 'Accept: application/vnd.github+json' \
-    --header "Content-Type: $type" \
-    --data-binary "@$file" \
-    "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$name" | jq -er '.id') || return
-  [[ "$id" =~ ^[0-9]+$ ]] || return 1
-  expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
-  api "$base/releases/assets/$id" | jq -e --arg digest "$expected" --argjson size "$(stat -c%s "$file")" \
-    '.state == "uploaded" and .digest == $digest and .size == $size' >/dev/null || return
-  printf '%s\n' "$id"
-}
 # Optional maintainer report: publish only after the seed generation commits.
 # A stale report is identifiable by its generation name and cannot affect
 # the canonical archive/manifest transaction.
@@ -234,6 +304,7 @@ for profile in "${profile_names[@]}"; do
 done
 previous_body=$(committed)
 previous_generation=$(grep -oE 'Seed generation: [0-9]+-[0-9]+\.' <<< "$previous_body" | sed -E 's/Seed generation: ([0-9]+-[0-9]+)\./\1/' || true)
+if [[ "$tag" == wiki-reference-v1 ]]; then notes="$notes Verified publication UTC epoch: $(date +%s)."; fi
 payload=$(jq -nc --arg notes "$notes" '{draft:false,prerelease:true,make_latest:"false",body:$notes}')
 api -X PATCH -H 'Content-Type: application/json' -d "$payload" "$base/releases/$release_id" >/dev/null
 # Do not remove any previous valid assets until BOTH public URLs

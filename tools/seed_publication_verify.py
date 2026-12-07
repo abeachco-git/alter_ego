@@ -184,6 +184,40 @@ def verify_download(tool, archive, manifest, profile, report_dir, benchmark):
                             'Local-only item lost')
 
 
+def verify_wiki_download(tool, archive, manifest, report_dir, benchmark):
+    """Use the native typed Wiki verifier/importer on the served ZIP bytes."""
+    report_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='ae-wiki-release-') as directory:
+        root = Path(directory)
+        digest, size = verified_payload(tool, archive, manifest, root, 'wiki-reference', 'public_wiki.db')
+        print(f'VERIFIED reference: database_sha256={digest} database_bytes={size} '
+              f'archive_bytes={archive.stat().st_size}', flush=True)
+        target = root / 'installed.db'
+        first = None
+        for trial in ('first', 'repeat') if benchmark else ('first',):
+            log = report_dir / f'reference-{trial}.log'
+            metrics = report_dir / f'reference-{trial}.time'
+            with log.open('w') as stream:
+                subprocess.run(['/usr/bin/time', '-v', '-o', str(metrics), str(tool),
+                                '--measure-import', str(root / 'public_wiki.db'), str(target)],
+                               stdout=stream, check=True)
+            data = json.loads(log.read_text().splitlines()[0])
+            require(data['relationships'] > 0, 'Empty Wiki reference import')
+            if first is None:
+                first = data
+            else:
+                require(data == first, 'Repeat Wiki import changed coverage')
+            print(log.read_text(), end='', flush=True)
+        with sqlite3.connect(target) as installed:
+            require(installed.execute('PRAGMA application_id').fetchone()[0] == 0x4145314B
+                    and installed.execute('PRAGMA user_version').fetchone()[0] == 1,
+                    'Wrong installed Wiki owner')
+            require(installed.execute('PRAGMA integrity_check').fetchall() == [('ok',)],
+                    'Installed Wiki integrity failure')
+            require(not installed.execute('PRAGMA foreign_key_check').fetchall(),
+                    'Installed Wiki foreign-key failure')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -194,7 +228,7 @@ def main():
     check.add_argument('tool', type=Path)
     check.add_argument('archive', type=Path)
     check.add_argument('manifest', type=Path)
-    check.add_argument('profile', choices=PROFILES)
+    check.add_argument('profile', choices=(*PROFILES, 'reference'))
     check.add_argument('report_dir', type=Path)
     check.add_argument('--benchmark', action='store_true')
     baseline = sub.add_parser('baseline')
@@ -211,6 +245,8 @@ def main():
         prepare_baseline(args.tool, args.archive, args.manifest, args.output)
     elif args.command == 'baseline-assets':
         print(*baseline_assets(read_manifest(args.release)), sep='\n')
+    elif args.profile == 'reference':
+        verify_wiki_download(args.tool, args.archive, args.manifest, args.report_dir, args.benchmark)
     else:
         verify_download(args.tool, args.archive, args.manifest, args.profile, args.report_dir, args.benchmark)
 
