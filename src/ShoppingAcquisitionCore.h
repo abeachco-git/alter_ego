@@ -76,6 +76,7 @@ struct PurchaseOffer {
     bool goldOnly=false,stale=false,historical=false,availabilityUnknown=false;
     Decision affordable=Decision::Unknown,requirements=Decision::Unknown;
     bool purchaseRestricted=false;
+    std::optional<int64_t> outputQuantity; // display only; amounts use AmountFor
 };
 inline std::string ResourceKey(const Component& c){
     if(c.target&&c.target->identity.id){
@@ -91,6 +92,7 @@ template<class Stock> PurchaseOffer PurchaseFromMethod(const MethodEvidence& m,u
     PurchaseOffer out;out.key=m.key;out.label=m.label;out.detail=m.detail;out.item=item;out.source=source;
     out.stale=!fresh;out.historical=m.availability==Availability::Historical;
     out.purchaseRestricted=m.purchaseRestricted;
+    out.outputQuantity=m.outputQuantity;
     out.availabilityUnknown=source==PurchaseSource::Vendor&&m.availability==Availability::Unknown;
     bool known=m.componentsComplete&&!m.components.empty()&&m.outputQuantity&&*m.outputQuantity>0;
     if(known&&m.components.size()==1){
@@ -143,6 +145,7 @@ inline bool MatchesDecision(int filter,Decision d){
     return !filter||(filter==1&&d==Decision::Yes)||(filter==2&&d==Decision::No)||(filter==3&&d==Decision::Unknown);
 }
 inline bool MatchesOffer(const PurchaseOffer& o,int source,int maxGold,const PurchaseFilters& f){
+    if(o.historical)return false;
     if(source==1&&o.source!=PurchaseSource::TradingPost)return false;
     if(source==2&&o.source!=PurchaseSource::Vendor)return false;
     if(source==3&&o.source!=PurchaseSource::Stock)return false;
@@ -182,11 +185,11 @@ inline bool PreferGold(const PurchaseOffer& a,const PurchaseOffer& b){
     return a.source==PurchaseSource::TradingPost&&b.source==PurchaseSource::Vendor;
 }
 // With no comparable current price, retain cached vendor alternatives,
-// preferring current observations to uncertain or historical observations.
+// preferring current observations to uncertain observations.
 // Do not compare different resources or imply that a restriction is met.
 inline int FallbackRank(const PurchaseOffer& o){
     if(o.source!=PurchaseSource::Vendor)return 0;
-    return o.historical?1:o.availabilityUnknown?2:o.stale?3:4;
+    return o.historical?0:o.availabilityUnknown?2:o.stale?3:4;
 }
 struct MatchingOffers {
     std::vector<size_t> indices;

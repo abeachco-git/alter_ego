@@ -3,6 +3,7 @@
 #include "../src/WikiDatabase.h"
 #include "../src/WikiReferenceStore.h"
 #include "../src/WikiCostQualification.h"
+#include "../src/WikiIdentityQualification.h"
 #include "../src/PublicCacheSchema.h"
 #include "../src/WikiConsumerStore.h"
 #include "../src/AcquisitionSources.h"
@@ -121,9 +122,27 @@ void ParsingAndMerge(const std::string& path){
     auto cancelled=invalid;cancelled.qualification=Q::Cancelled;W::Merge(db,cancelled,320);
     assert(W::ReadAge(db,Vendor).attempt==310&&W::ReadAge(db,Vendor).qualified==200);
     auto empty=vendor;Results(empty)=Json::object();empty["query"]["meta"]["count"]=0;
-    assert(Parse(empty,Vendor,330).qualification==Q::Invalid);
-    W::Merge(db,Parse(empty,Vendor,330),330);
+    const auto noFacts=Parse(empty,Vendor,330);
+    assert(noFacts.qualification==Q::NoFacts&&noFacts.relationships.empty());
+    assert(!AlterEgo::WikiAcquisition::CompleteCoverage(noFacts.qualification));
+    assert(!AlterEgo::WikiAcquisition::ApplyFact(noFacts.qualification,330,200,true));
+    W::Merge(db,noFacts,330);
+    assert(W::ReadAge(db,Vendor).attempt==310&&W::ReadAge(db,Vendor).qualified==200&&W::ReadAge(db,Vendor).coverage==0);
     assert(W::ByEndpoint(db,K::Vendor,false,Page(Vendor.page)).size()==1);
+    assert(Cost(One(db,K::Vendor,false,Page(Vendor.page)),"Coin").observed==200);
+    auto emptyContainer=Fixture(WikiFixtures::ContainerFixture);
+    Results(emptyContainer)=Json::array();emptyContainer["query"]["meta"]["count"]=0;
+    assert(Parse(emptyContainer,Container,331).qualification==Q::NoFacts);
+    W::Merge(db,Parse(emptyContainer,Container,331),331);
+    assert(W::ReadAge(db,Container).attempt==0&&W::ReadAge(db,Container).qualified==0);
+    auto badEmpty=empty;badEmpty["query"]["meta"]["count"]=1;
+    assert(Parse(badEmpty,Vendor,332).qualification==Q::Invalid);
+    badEmpty=empty;badEmpty["query"]["printrequests"]=Json::array();
+    assert(Parse(badEmpty,Vendor,333).qualification==Q::Invalid);
+    badEmpty=empty;badEmpty["query-continue-offset"]=20;
+    assert(Parse(badEmpty,Vendor,334).qualification==Q::Invalid);
+    auto badRow=vendor;Fields(badRow).erase("Sells item");
+    assert(Parse(badRow,Vendor,335).qualification==Q::Invalid);
     auto ambiguous=vendor;
     Fields(ambiguous)["Item ID"]=Json::array({86151,99999});
     auto amb=Parse(ambiguous,Vendor,400);assert(amb.relationships.size()==1);
@@ -433,6 +452,83 @@ void CompleteListEvidence(const std::string& localPath,const std::string& stageP
         if(r.costs.size()==2)assert(!r.costsCompleteAt);
     local.Verify();
 }
+void DungeonOfferRestrictions(const std::string& path){
+    namespace A=AlterEgo::Acquisition;
+    AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
+    const W::Scope scope{D::Vendors,R::SoldItem,"Axe of the Dragon's Deep",0};
+    auto wire=Fixture(WikiFixtures::VendorFixture);
+    auto row=Row(wire);auto& f=row["printouts"];
+    const std::string vendor="Dungeon Armor and Weapons/The Ruined City of Arah";
+    f["Sells item"]=Json::array({{{"fulltext",scope.page},{"namespace",0},{"exists",1}}});
+    f["Item ID"]=Json::array();f["Has vendor"]=Json::array({{{"fulltext",vendor},{"namespace",0},{"exists",1}}});
+    f["Vendor availability"]=Json::array();f["Offer availability"]=Json::array({"Current"});
+    f["Has item quantity"]=Json::array({1});
+    f["Location"]=Json::array({{{"fulltext","Fort Marriner"},{"namespace",0},{"exists",1}}});
+    f["Has vendor section"]=Json::array({"The Ruined City of Arah: Weapons"});
+    auto cost=f["Has item cost"].front();
+    cost["Has item value"]["item"]=Json::array({"300"});
+    cost["Has item currency"]["item"]=Json::array({"Tale of Dungeon Delving"});
+    f["Has item cost"]=Json::array({cost});
+    f["Has requirement"]=Json::array({"the explorable mode of [[The Ruined City of Arah]] 5 times"});
+    auto& print=wire["query"]["printrequests"];
+    print.erase(std::remove_if(print.begin(),print.end(),[](const auto& d){return d.value("label",std::string{})=="Has requirement";}),print.end());
+    print.push_back({{"label","Has requirement"},{"key","Has_requirement"},{"typeid","_txt"},{"mode",1}});
+    Results(wire)=Json::object();AddRow(wire,row,vendor+"#vendor47");
+    auto parsed=Parse(wire,scope,100);
+    assert(parsed.relationships.size()==1&&Fact(parsed.relationships.front(),F::Condition));
+    assert(Fact(parsed.relationships.front(),F::Condition)->value=="Complete The Ruined City of Arah (explorable) 5 times");
+    assert(Cost(parsed.relationships.front(),"Tale of Dungeon Delving").amount==300);
+    auto method=A::WikiMethod(parsed.relationships.front());
+    assert(method.purchaseRestricted&&method.detail.find("Complete The Ruined City of Arah (explorable) 5 times")!=std::string::npos);
+    W::Merge(db,parsed,100,W::Origin::Seed);
+    W::VerifyPortableRows(db,100);
+    DB::Connection anet(":memory:",DB::Connection::OpenMode::Create);
+    DB::Migrate(anet,AlterEgo::Cache::kPublicApplicationId,AlterEgo::Cache::kPublicSchemaVersion,AlterEgo::Cache::CreatePublicCacheSchema);
+    anet.Exec(R"SQL(INSERT INTO reference_items(id,name,complete,verified_at,default_skin) VALUES
+        (17872,'Axe of the Dragon''s Deep',1,90000000,4445),
+        (17891,'Axe of the Dragon''s Deep',1,90000000,4445),
+        (17910,'Axe of the Dragon''s Deep',1,90000000,4445),
+        (31777,'Orrian Axe',1,90000000,4445))SQL");
+    assert(W::ReconcileCataloguePages(db,anet,"fixture:verified catalogue")==0);
+    assert(W::CataloguePageResolver(anet).Read(E::Item,scope.page).ids.size()==3);
+    const auto pages=A::ReadSkinPageProofs(anet,{scope.page},nullptr,4445);
+    assert(pages.size()==1&&pages.at(scope.page).items.size()==3);
+    const auto target=A::Numeric(E::Skin,4445);
+    auto methods=A::WikiMethods(db,target,&pages);
+    assert(methods.alternatives.size()==1&&methods.alternatives.front().method==A::Method::Vendor);
+    assert(A::WikiMethods(db,A::Numeric(E::Item,17872)).alternatives.empty());
+    bool truncated=false;
+    auto offers=W::SkinPageRows(db,K::Vendor,pages,10,truncated);
+    assert(!truncated&&offers.size()==1&&offers.front().first==4445&&!offers.front().second.object.id);
+    anet.Exec("UPDATE reference_items SET default_skin=999 WHERE id=17910");
+    assert(A::ReadSkinPageProofs(anet,{scope.page},nullptr,4445).empty());
+    anet.Exec("UPDATE reference_items SET default_skin=4445 WHERE id=17910");
+    // Single exact catalogue candidate on a different source page.
+    auto unique=parsed;unique.scope.page="Orrian Axe";unique.relationships.front().object.page="Orrian Axe";
+    unique.relationships.front().sourceKey=vendor+"#vendor48";
+    W::Merge(db,unique,100,W::Origin::Seed);
+    assert(W::ReconcileCataloguePages(db,anet,"fixture:verified catalogue")==1);
+    auto qualified=One(db,K::Vendor,false,Id(E::Item,31777));
+    assert(qualified.object.observed==90&&qualified.observed==100);
+    assert(W::ReconcileCataloguePages(db,anet,"fixture:verified catalogue")==0);
+    auto bad=parsed;
+    // Explicitly change the condition, not the neighboring source fields.
+    for(auto& fact:bad.relationships.front().facts)if(fact.field==F::Condition)fact.value="unqualified copied prose";
+    assert(!W::ValidRelationship(bad.relationships.front(),scope,100));
+    auto historical=row;
+    historical["printouts"]["Has vendor"][0]["fulltext"]=vendor+"/historical";
+    historical["printouts"]["Has requirement"]=Json::array();
+    Results(wire)=Json::object();AddRow(wire,historical,vendor+"/historical#vendor29");
+    auto old=Parse(wire,scope,100);
+    assert(old.relationships.size()==1&&W::ReadAvailability(old.relationships.front(),F::VendorAvailability)==W::Availability::Historical);
+    assert(!A::VisibleAcquisition(A::WikiMethod(old.relationships.front()).availability));
+    W::Merge(db,old,100,W::Origin::Seed);
+    assert(W::SkinPageRows(db,K::Vendor,pages,10,truncated).size()==1);
+    auto conflict=parsed;auto& identity=conflict.relationships.front().object;
+    identity.candidates={99999};identity.candidateAt=100;identity.candidateSource=conflict.relationships.front().sourceKey;
+    W::Merge(db,conflict,100,W::Origin::Seed);
+    assert(W::SkinPageRows(db,K::Vendor,pages,10,truncated).empty());
+}
 void DirectSkinAssociations(const std::string& path){
     AlterEgo::Cache::WikiCacheConnection db(path,DB::Connection::OpenMode::Create);
     auto j=Fixture(WikiFixtures::CollectionFixture);
@@ -647,6 +743,23 @@ void AcquisitionGraphFixtures(){
     assert(partial.available==2&&!partial.shortage&&verified.shortage==3);
     assert(!unknown.available&&!unknown.shortage);
     assert(A::CompareStock(0,5,true).available==0&&A::CompareStock(0,5,true).shortage==5);
+    assert(A::ResourceBalanceText(A::CompareStock(850,600,true),600)=="(Have 850)");
+    assert(A::ResourceBalanceText(A::CompareStock(450,600,true),600)=="(Have 450; 150 short)");
+    assert(A::ResourceBalanceText(A::CompareStock(0,600,true),600)=="(Have 0; 600 short)");
+    assert(A::ResourceBalanceText(A::CompareStock(0,600,false),600)=="(Balance unknown)");
+    assert(A::ResourceBalanceText(A::CompareStock(450,600,false),600)=="(Have at least 450; total unknown)");
+    assert(A::ResourceBalanceText(A::CompareStock(600,600,true),600)=="(Have 600)");
+    assert(A::VisibleAcquisition(A::Availability::Unknown)&&A::VisibleAcquisition(A::Availability::Current));
+    assert(!A::VisibleAcquisition(A::Availability::Historical));
+    auto historic=route("obsolete",{});historic.availability=A::Availability::Historical;
+    auto unknownRoute=route("unknown",{});unknownRoute.availability=A::Availability::Unknown;
+    auto currentRoute=route("current",{});currentRoute.availability=A::Availability::Current;
+    auto visibleRoot=A::Resolve(item(1),{},[&](const A::Target&){A::Methods m;m.alternatives={historic,unknownRoute,currentRoute};return m;});
+    assert(visibleRoot.alternatives.size()==2&&visibleRoot.alternatives.front().evidence.key=="unknown"&&
+        visibleRoot.alternatives.back().evidence.key=="current");
+    auto emptyRoot=A::Resolve(item(1),{},[&](const A::Target&){A::Methods m;m.alternatives={historic};return m;});
+    assert(emptyRoot.alternatives.empty());
+    assert(!A::ShowOutputQuantity({})&&!A::ShowOutputQuantity(1)&&A::ShowOutputQuantity(5));
     A::SelectionFence fence;
     auto selected=fence.Current();
     assert(fence.Matches(selected));
@@ -711,7 +824,7 @@ void ShoppingOfferFixtures(){
     assert(choose({tp,vendor})==std::make_pair(A::PurchaseSource::Vendor,true));
     auto bundle=method;bundle.outputQuantity=3;bundle.components={A::Required("coin",coin,15000)};
     const auto expensiveBundle=A::PurchaseFromMethod(bundle,123,A::PurchaseSource::Vendor,true,stock);
-    assert(expensiveBundle.gold==15000&&choose({tp,expensiveBundle}).first==A::PurchaseSource::TradingPost);
+    assert(expensiveBundle.gold==15000&&expensiveBundle.outputQuantity==3&&choose({tp,expensiveBundle}).first==A::PurchaseSource::TradingPost);
     bundle.components={A::Required("coin",coin,12000)};
     const auto cheapBundle=A::PurchaseFromMethod(bundle,123,A::PurchaseSource::Vendor,true,stock);
     assert(cheapBundle.gold==12000&&choose({tp,cheapBundle}).first==A::PurchaseSource::Vendor);
@@ -721,7 +834,11 @@ void ShoppingOfferFixtures(){
     auto unmet=vendor;unmet.requirements=A::Decision::No;
     auto historical=vendor;historical.historical=true;
     auto unknownAvailability=vendor;unknownAvailability.availabilityUnknown=true;
-    for(const auto& alternative:{staleVendor,restricted,unmet,historical,unknownAvailability,mixed,unresolved})
+    assert(!A::MatchesOffer(historical,0,0,{}));
+    assert(A::GroupOffers(std::vector<A::PurchaseOffer>{historical},0,0,{},[](size_t){return true;}).indices.empty());
+    const auto visible=A::GroupOffers(std::vector<A::PurchaseOffer>{historical,tp},0,0,{},[](size_t){return true;});
+    assert(visible.indices.size()==1&&visible.representative==1&&visible.counted);
+    for(const auto& alternative:{staleVendor,restricted,unmet,unknownAvailability,mixed,unresolved})
         assert(choose({tp,alternative})==std::make_pair(A::PurchaseSource::TradingPost,true));
     assert(choose({staleTp,mixed})==std::make_pair(A::PurchaseSource::Vendor,false));
     assert(choose({staleTp,staleVendor})==std::make_pair(A::PurchaseSource::Vendor,false));
@@ -1008,6 +1125,7 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
         "* {{token|ms}} [[Magnetite Shard]]s — Wallet.\n"
         "* {{token|tc}} [[Trade Contract]]s — Wallet.\n"
         "* {{token|gc}} [[Guild Commendation]]s — Wallet.\n"
+        "* [[Tale of Dungeon Delving|Tales of Dungeon Delving]] — Wallet.\n"
         "* [[File:Cache Key.png|link=Cache Key|20px]] [[Cache Key]]s — Wallet.\n"
         "== Character-based currencies == \n* [[Hero point]]s — Character.\n"
         "== Tokens ==\n* [[Chak Egg]]s — Inventory.\n";
@@ -1024,15 +1142,15 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
     {DB::Transaction tx(db);assert(W::MergeWalletResources(db,facts,85)==facts.size());tx.Commit();}
     assert(W::ReadWalletAge(db).qualified==85);
     anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon_known) VALUES"
-        "(1,'Coin','',1,1),(28,'Magnetite Shard','',2,1),(34,'Trade Contract','',3,1),(61,'Research Note','',4,1),(16,'Guild Commendation','',5,1)");
-    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,80000000),('native_currencies',28,80000000),('native_currencies',34,80000000),('native_currencies',61,80000000),('native_currencies',16,80000000)");
+        "(1,'Coin','',1,1),(28,'Magnetite Shard','',2,1),(34,'Trade Contract','',3,1),(61,'Research Note','',4,1),(16,'Guild Commendation','',5,1),(69,'Tales of Dungeon Delving','',6,1)");
+    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',1,80000000),('native_currencies',28,80000000),('native_currencies',34,80000000),('native_currencies',61,80000000),('native_currencies',16,80000000),('native_currencies',69,80000000)");
     anet.Exec(R"SQL(INSERT INTO reference_items(id,name,type,complete,verified_at,details,description) VALUES
         (77378,'Magnetite Shard','Consumable',1,90000000,'{"type":"Currency"}',''),
         (96052,'Research Note','Consumable',1,90000000,'{"type":"Generic"}','Double-click to add 1 research note to your wallet.'),
         (39695,'Guild Commendation','Consumable',1,90000000,'{"type":"Generic"}','Trade this item for rewards.'))SQL");
     auto wire=Fixture(WikiFixtures::VendorFixture);
     auto& costs=Fields(wire)["Has item cost"];
-    for(const auto& [ref,amount]:std::vector<std::pair<std::string,int>>{{"Gold",3},{"Trade Contracts",4},{"Research Note",10},{"Guild Commendation",2},{"Unknown token",5}}){
+    for(const auto& [ref,amount]:std::vector<std::pair<std::string,int>>{{"Gold",3},{"Trade Contracts",4},{"Research Note",10},{"Guild Commendation",2},{"Unknown token",5},{"Tale of Dungeon Delving",300}}){
         auto c=costs.front();
         c["Has item currency"]["item"]=Json::array({ref});c["Has item value"]["item"]=Json::array({std::to_string(amount)});
         costs.push_back(std::move(c));
@@ -1055,10 +1173,17 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
     assert(W::Merge(db,parsed,100).merged==1);
     const auto target=Id(E::Item,86151);
     auto proofs=W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,W::ByEndpoint(db,K::Vendor,false,target),512));
-    assert(proofs.size()==5&&W::PersistLocalCosts(db,proofs)==5);
+    anet.Exec("INSERT INTO native_currencies(id,name,description,sort_order,icon_known) VALUES(999,'Tale of Dungeon Delving','',7,1)");
+    anet.Exec("INSERT INTO reference_record_watermarks VALUES('native_currencies',999,80000000)");
+    auto ambiguous=W::CorroborateLocalCosts(anet,W::GatherLocalCostCandidates(db,W::ByEndpoint(db,K::Vendor,false,target),512));
+    assert(ambiguous.size()==5&&std::none_of(ambiguous.begin(),ambiguous.end(),[](const auto& c){return c.reference=="Tale of Dungeon Delving";}));
+    anet.Exec("DELETE FROM reference_record_watermarks WHERE dataset='native_currencies' AND id=999");
+    anet.Exec("DELETE FROM native_currencies WHERE id=999");
+    assert(proofs.size()==6&&W::PersistLocalCosts(db,proofs)==6);
     const auto row=One(db,K::Vendor,false,target);
     assert(Cost(row,"Magnetite Shard").mapped->id==28&&Cost(row,"Trade Contracts").mapped->id==34&&
         Cost(row,"Research Note").mapped->id==61&&W::CanonicalCostAmount(Cost(row,"Gold"))==30000);
+    assert(Cost(row,"Tale of Dungeon Delving").mapped->id==69&&Cost(row,"Tale of Dungeon Delving").mappedAt==80);
     assert(!Cost(row,"Guild Commendation").mapped&&!Cost(row,"Unknown token").mapped&&Cost(row,"Research Note").mappedAt==80);
     auto offer=A::PurchaseFromMethod(A::WikiMethod(row),86151,A::PurchaseSource::Vendor,true,
         [](const A::Target&,std::optional<int64_t> required){return A::CompareStock(1000000,required,true);});
@@ -1075,6 +1200,8 @@ void AutomatedWalletRestrictions(const std::string& path,const std::string& impo
     {DB::Transaction tx(local);W::MergeWalletResources(local,{{"Trade Contracts","Different resource",130,3180011}},130);tx.Commit();}
     const auto conflict=One(local,K::Vendor,false,target);
     assert(!Cost(conflict,"Trade Contracts").mapped&&Cost(conflict,"Trade Contracts").amount==4&&Cost(conflict,"Research Note").mapped);
+    {DB::Transaction tx(local);W::MergeWalletResources(local,{{"Tales of Dungeon Delving","Different resource",130,3180011}},130);tx.Commit();}
+    assert(!Cost(One(local,K::Vendor,false,target),"Tale of Dungeon Delving").mapped);
     assert(local.Scalar("PRAGMA user_version")==1);
 }
 void ShoppingRelevantBudget(const std::string& path){
@@ -1351,6 +1478,7 @@ int case_wiki_reference(int,char**){
     CompetingAlternatives(scratch.path("competing-alternatives.db"));
     CrossContextStaged(scratch.path("context-local.db"),scratch.path("context-stage.db"));
     CompleteListEvidence(scratch.path("list-local.db"),scratch.path("list-stage.db"));
+    DungeonOfferRestrictions(scratch.path("dungeon-offer.db"));
     DirectSkinAssociations(scratch.path("skin-association.db"));
     PortableMerge(scratch.path("local.db"),scratch.path("stage.db"));
     try{LegacyAndBenchmark(scratch.path("legacy.db"));}catch(const std::exception& e){throw std::runtime_error(std::string("LegacyAndBenchmark: ")+e.what());}

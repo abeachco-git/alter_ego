@@ -5,6 +5,7 @@
 #include "AdditionalCatalogStore.h"
 #include "CommerceMappingCore.h"
 #include "AcquisitionGraph.h"
+#include "WikiIdentityQualification.h"
 #include <map>
 #include <set>
 #include <optional>
@@ -37,6 +38,7 @@ struct Discovery {
     std::vector<RewardRoute> rewards;
     int64_t recipeCoverage=0;
     bool recipeRowsPresent=false;
+    WikiReference::SkinPageProofs skinPages;
 };
 // Read only the selected output's typed recipe facts. A missing list or
 // malformed/unsupported component is not a zero-cost recipe.
@@ -300,6 +302,42 @@ inline std::map<uint32_t,std::set<uint32_t>> ReadAssociatedSkins(Database::Conne
     }
     return out;
 }
+// A complete exact-name candidate group can establish a skin-level route
+// without asserting which equipment variant is sold.
+inline WikiReference::SkinPageProofs ReadSkinPageProofs(Database::Connection& db,const std::set<std::string>& names,
+        const std::map<uint32_t,std::set<uint32_t>>* known=nullptr,uint32_t selected=0){
+    WikiReference::CataloguePageResolver resolver(db);
+    std::map<std::string,WikiReference::CataloguePageProof> groups;
+    std::set<uint32_t> ids;
+    for(const auto& name:names){
+        auto proof=resolver.Read(EntityType::Item,name);
+        if(proof.ids.empty()||proof.observed<=0)continue;
+        if(!known)ids.insert(proof.ids.begin(),proof.ids.end());
+        groups.emplace(name,std::move(proof));
+    }
+    auto local=known?std::map<uint32_t,std::set<uint32_t>>{}:ReadAssociatedSkins(db,ids);
+    const auto& links=known?*known:local;
+    WikiReference::SkinPageProofs out;
+    for(auto& [name,proof]:groups){
+        uint32_t skin=0;bool valid=true;
+        for(auto id:proof.ids){
+            const auto it=links.find(id);
+            if(it==links.end()||it->second.size()!=1||(skin&&skin!=*it->second.begin())){
+                valid=false;break;
+            }
+            skin=*it->second.begin();
+        }
+        if(valid&&skin&&(!selected||selected==skin))out.emplace(name,WikiReference::SkinPageProof{skin,std::move(proof.ids),proof.observed});
+    }
+    return out;
+}
+inline WikiReference::SkinPageProofs ReadShoppingSkinPages(Database::Connection& db,
+        const std::map<uint32_t,std::set<uint32_t>>& links){
+    std::set<std::string> names;
+    auto q=db.Prepare("SELECT id,name FROM reference_items WHERE complete=1 AND verified_at>0");
+    while(q.Step())if(links.count(static_cast<uint32_t>(q.Integer(0))))names.insert(q.Text(1));
+    return ReadSkinPageProofs(db,names,&links);
+}
 // For background/explicit demand consumers only; never call from ordinary
 // rendering. Absence is distinct from an observed empty set. Exceptions
 // remain visible to the caller; no failed read can become successful evidence.
@@ -316,6 +354,11 @@ inline std::optional<Discovery> ReadCached(const std::string& root,uint32_t id,b
         if(prepared.root!=root||prepared.generation!=generation)
             prepared={root,generation,BuildReverseIndex(db)};
         auto out=skin?ReadRows(db,id,&prepared.index):ReadItemRows(db,id,&prepared.index);
+        if(skin){
+            std::set<std::string> names;
+            for(const auto& entry:out.items)if(!entry.second.name.empty())names.insert(entry.second.name);
+            out.skinPages=ReadSkinPageProofs(db,names,nullptr,id);
+        }
         tx.Commit();return out;
     });
 }

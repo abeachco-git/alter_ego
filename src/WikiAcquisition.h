@@ -186,7 +186,7 @@ inline ApiActivity::ScopeOutcome Outcome(Qualification q){
     using O=ApiActivity::ScopeOutcome;
     switch(q){
     case Qualification::Complete:return O::Complete;
-    case Qualification::Partial:return O::Partial;
+    case Qualification::Partial:case Qualification::NoFacts:return O::Partial;
     case Qualification::Empty:return O::Empty;
     case Qualification::Unavailable:return O::Failed;
     case Qualification::Invalid:return O::Invalid;

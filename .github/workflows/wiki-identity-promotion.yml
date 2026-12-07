@@ -76,6 +76,8 @@ jobs:
           artifact=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$QUALIFIED_RUN/artifacts?per_page=100" | jq -s -ec '[.[].artifacts[] | select(.name == "Wiki-Identity-offline-evidence" and .expired == false)] | if length == 1 then .[0] else error("Missing or ambiguous exact artifact") end')
           id=$(jq -er '.id' <<<"$artifact")
           digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$")) | sub("^sha256:";"")' <<<"$artifact")
+          test "$id" = 16063321578
+          test "$digest" = 5d42d94edf4faac96bf2806e84c58d6ea12a5e13358d9a0455d8320ea437c8c6
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 --max-filesize 134217728 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o build/identity-promotion/evidence.zip
           echo "$digest  build/identity-promotion/evidence.zip" | sha256sum -c -
           test "$(unzip -p build/identity-promotion/evidence.zip commit.txt)" = "$QUALIFIED_SHA"
