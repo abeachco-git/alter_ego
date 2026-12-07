@@ -120,6 +120,7 @@ int case_background_workers(int, char**) {
         assert(startup.Begin(Startup::Domain::Achievements));
         assert(startup.Begin(Startup::Domain::Skinventory));
         assert(startup.Begin(Startup::Domain::Wiki));
+        assert(startup.NextOptional()==Startup::Domain::Achievements);
         startup.Enter(Startup::Step::ArenaNet);
         arenaEntered.set_value();
         TestSupport::WaitReady(releaseArena);
@@ -127,14 +128,21 @@ int case_background_workers(int, char**) {
         coreData=17;
         assert(startup.Publish(Startup::Domain::Core,Startup::Readiness::Partial));
         assert(!startup.Publish(Startup::Domain::Core,Startup::Readiness::Ready));
+        // A Skinventory request must choose its Wiki prerequisite first.
+        assert(startup.NextOptional()==Startup::Domain::Wiki);
         startup.Enter(Startup::Step::Wiki);
         startupEntered.set_value();
         TestSupport::WaitReady(releaseStartup);
         group.Checkpoint();
         restored=42;
         assert(startup.Publish(Startup::Domain::Wiki,Startup::Readiness::Partial));
+        // The latest visible request changed during the blocked Wiki work.
+        assert(startup.NextOptional()==Startup::Domain::Achievements);
         assert(startup.Publish(Startup::Domain::Achievements,Startup::Readiness::Partial));
+        startup.RequestOptional(Startup::Domain::Skinventory);
+        assert(startup.NextOptional()==Startup::Domain::Skinventory);
         assert(startup.Publish(Startup::Domain::Skinventory,Startup::Readiness::Ready));
+        assert(startup.NextOptional()==Startup::Domain::Count);
     }));
     TestSupport::WaitReady(arenaEntered.get_future());
     assert(startup.CurrentStep()==Startup::Step::ArenaNet&&!startup.Ready());
@@ -143,6 +151,7 @@ int case_background_workers(int, char**) {
     assert(startup.ActivateShortcuts(group,[&](auto prefs){assert(!prefs.main&&prefs.inventory);++shortcutActivations;}));
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Active&&!startup.Ready());
     assert(!startup.ActivateCore(group,[&]{++coreActivations;}));
+    startup.RequestOptional(Startup::Domain::Skinventory);
     arenaRelease.set_value();
     TestSupport::WaitReady(startupEntered.get_future());
     assert(startup.CurrentStep()==Startup::Step::Wiki&&!startup.Ready());
@@ -156,6 +165,7 @@ int case_background_workers(int, char**) {
     }
     assert(shortcutActivations==1);
     assert(!activated);
+    startup.RequestOptional(Startup::Domain::Achievements);
     startupRelease.set_value();
     TestSupport::WaitUntil([&]{return startup.Current()==Startup::Phase::Prepared;});
     assert(!startup.Ready());
@@ -213,6 +223,7 @@ int case_background_workers(int, char**) {
     group.JoinAll();startup.Reset();
     assert(startup.Shortcuts()==Startup::ShortcutPhase::Pending);
     assert(startup.State(Startup::Domain::Core)==Startup::Readiness::NotStarted);
+    assert(startup.NextOptional()==Startup::Domain::Count);
 
     // An unexpected optional failure must not retire an already published core.
     assert(group.Open());

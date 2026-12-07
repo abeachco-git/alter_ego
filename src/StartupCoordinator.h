@@ -47,6 +47,7 @@ class Coordinator {
     ShortcutPreferences shortcutPreferences_{};
     std::array<std::atomic<Readiness>,static_cast<size_t>(Domain::Count)> domains_{};
     std::atomic<bool> coreActivated_{false};
+    std::atomic<Domain> optionalDemand_{Domain::Count};
     void FinishPending(Readiness terminal) noexcept {
         for(auto& domain:domains_){auto old=domain.load();while(Pending(old)&&!domain.compare_exchange_weak(old,terminal)){} }
     }
@@ -54,6 +55,21 @@ public:
     Coordinator() noexcept {Reset();}
     Readiness State(Domain domain) const noexcept {return domains_[static_cast<size_t>(domain)].load(std::memory_order_acquire);}
     bool Available(Domain domain) const noexcept {return Usable(State(domain));}
+    // Host publishes visible demand only; it never starts or interrupts work.
+    // The single preparation writer selects at stage boundaries, preserving
+    // the default order when no optional feature is currently demanded.
+    void RequestOptional(Domain domain) noexcept {
+        if(domain==Domain::Core)domain=Domain::Count;
+        optionalDemand_.store(domain,std::memory_order_release);
+    }
+    Domain NextOptional() const noexcept {
+        const auto pending=[&](Domain domain){return State(domain)==Readiness::Initializing;};
+        const auto demand=optionalDemand_.load(std::memory_order_acquire);
+        if(demand==Domain::Skinventory&&pending(Domain::Wiki))return Domain::Wiki;
+        if(demand!=Domain::Count&&demand!=Domain::Core&&pending(demand))return demand;
+        for(auto domain:{Domain::Achievements,Domain::Wiki,Domain::Skinventory})if(pending(domain))return domain;
+        return Domain::Count;
+    }
     // Single preparation writer; terminal publication is irreversible for
     // this session. Subsequent live coverage remains with domain owners.
     bool Begin(Domain domain) noexcept {
@@ -79,7 +95,7 @@ public:
     // Only the lifecycle owner resets, after callback drain and worker join.
     void Reset() noexcept {
         for(auto& domain:domains_)domain.store(Readiness::NotStarted,std::memory_order_relaxed);
-        coreActivated_=false;shortcutPreferences_={};shortcutPhase_=ShortcutPhase::Pending;step_=Step::Storage;phase_=Phase::Idle;
+        optionalDemand_=Domain::Count;coreActivated_=false;shortcutPreferences_={};shortcutPhase_=ShortcutPhase::Pending;step_=Step::Storage;phase_=Phase::Idle;
     }
     ShortcutPhase Shortcuts() const noexcept {return shortcutPhase_.load(std::memory_order_acquire);}
     // Preparation worker only; the preference snapshot never grants data access.

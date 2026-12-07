@@ -2929,9 +2929,10 @@ static void PrepareStartup(){
             Readiness result=Readiness::Partial;
             StartupStep(step,[&]{result=work();});
             g_Startup.Publish(domain,result);
+            if(result==Readiness::Unavailable)optionalFailure=true;
             const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-g_StartupOrigin).count();
             const auto message=std::string("Startup milestone: ")+AlterEgo::Startup::Label(step)+
-                (result==Readiness::Ready?" ready (":" partial (")+std::to_string(elapsed)+" ms since addon load)";
+                (result==Readiness::Ready?" ready (":result==Readiness::Partial?" partial (":" unavailable (")+std::to_string(elapsed)+" ms since addon load)";
             if(APIDefs)APIDefs->Log(LOGL_INFO,"AlterEgo",message.c_str());
         }catch(const AlterEgo::Background::Cancelled&){throw;}
         catch(...){
@@ -2939,11 +2940,11 @@ static void PrepareStartup(){
             if(APIDefs)APIDefs->Log(LOGL_WARNING,"AlterEgo","Optional startup domain failed; core remains available.");
         }
     };
-    optional(Domain::Achievements,AlterEgo::Startup::Step::Achievements,[&]{
+    const auto prepareAchievements=[&]{optional(Domain::Achievements,AlterEgo::Startup::Step::Achievements,[&]{
         g_Achievements.Restore();
         return g_Achievements.GroupsFetched()&&g_Achievements.NameIndexReady().load()?Readiness::Ready:Readiness::Partial;
-    });
-    optional(Domain::Wiki,AlterEgo::Startup::Step::Wiki,[&]{
+    });};
+    const auto prepareWiki=[&]{optional(Domain::Wiki,AlterEgo::Startup::Step::Wiki,[&]{
         bool ownerStarted=false;
         StartupTimed("Wiki seed check/install",[&]{AlterEgo::PublicSeedRuntime::InitializeWiki(maintenanceRoot,&AlterEgo::WikiEvents::Embedded(),wikiAuto);});
         AlterEgo::Background::Checkpoint();
@@ -2959,8 +2960,8 @@ static void PrepareStartup(){
         StartupTimed("Wiki artwork setup",[&]{Skinventory::WikiImage::Initialize(APIDefs,AlterEgo::Storage::Paths(maintenanceRoot).WikiImages().u8string());});
         AlterEgo::Background::Checkpoint();
         return ownerStarted?Readiness::Ready:Readiness::Partial;
-    });
-    optional(Domain::Skinventory,AlterEgo::Startup::Step::Skinventory,[&]{
+    });};
+    const auto prepareSkins=[&]{optional(Domain::Skinventory,AlterEgo::Startup::Step::Skinventory,[&]{
         bool catalog=false,mapping=false;
         StartupTimed("Skin catalog and index",[&]{catalog=Skinventory::SkinCache::LoadFromDisk();});
         StartupTimed("Commerce mapping",[&]{mapping=Skinventory::Commerce::LoadItemMap();});
@@ -2968,7 +2969,19 @@ static void PrepareStartup(){
         // distinct from a safely initialized owner with partial data.
         if(!g_Startup.Available(Domain::Wiki))return Readiness::Unavailable;
         return catalog&&mapping&&marketRestored?Readiness::Ready:Readiness::Partial;
-    });
+    });};
+    // Choose only between complete stages. No new lane, wait, preemption,
+    // page-triggered install or transport permission is introduced.
+    while(true){
+        AlterEgo::Background::Checkpoint();
+        switch(g_Startup.NextOptional()){
+        case Domain::Achievements:prepareAchievements();continue;
+        case Domain::Wiki:prepareWiki();continue;
+        case Domain::Skinventory:prepareSkins();continue;
+        default:break;
+        }
+        break;
+    }
     if(optionalFailure)throw std::runtime_error("Optional startup domain failed");
 }
 static void ActivateStartupShortcuts(){
@@ -4821,20 +4834,32 @@ void AddonRender() {
     const bool preparationSettled=globalPhase==AlterEgo::Startup::Phase::Ready||globalPhase==AlterEgo::Startup::Phase::Failed;
     // Track actual rendered page visits even on hidden-window and collapsed
     // early returns; retain the navigation destination independently.
+    // Clear priority when demand departs; a still-visible tracker is a
+    // legitimate independent demand even while the main window is hidden.
     static AlterEgo::Navigation::VisiblePageVisit mainPageVisit;
     struct MainPageFrame {
         AlterEgo::Navigation::VisiblePageVisit& visit;
         int page=-1;
         bool entered=false,admitted=false;
+        static AlterEgo::Startup::Domain Demand(int p){
+            using namespace AlterEgo::Startup;
+            if(p==2)return Domain::Skinventory;
+            if(p==4)return Domain::Achievements;
+            if(p==3||p==6)return Pending(g_Startup.State(Domain::Achievements))?Domain::Achievements:Domain::Wiki;
+            if(p==7)return Domain::Wiki;
+            return g_AchView.popoutVisible&&!g_CurrentCharName.empty()?Domain::Achievements:Domain::Count;
+        }
         void Observe(int p,bool ready=true){
             page=p;admitted=ready;entered=ready&&visit.Observe(p);
             AlterEgo::WikiConsumers::SetDemand(ready?p:-1);
+            g_Startup.RequestOptional(Demand(g_WindowVisible?p:-1));
             if(entered&&(p==3||p==6))ResetCompletionMeasurements();
         }
         ~MainPageFrame(){
             if(!g_WindowVisible||page!=StatisticsPage)g_StatisticsPage.Reset();
             if(!g_WindowVisible||(page!=3&&page!=6))ResetCompletionMeasurements();
             AlterEgo::WikiConsumers::SetDemand(g_WindowVisible&&admitted?page:-1);
+            g_Startup.RequestOptional(Demand(g_WindowVisible?page:-1));
             visit.EndFrame(g_WindowVisible&&admitted);
         }
     } pageFrame{mainPageVisit};
